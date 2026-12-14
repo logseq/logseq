@@ -43,28 +43,46 @@ example : let old := (commit ⟨0, 0⟩ 1).2
           now.value = old.after ∧ old.before ≠ now.value ∧ compensate now old = none := by
   decide
 
--- Every entry predating a peer write is fenced, in either stack or in flight.
--- A conflict leaves the field alone. Outbox retention is checked separately.
-def attempt (s : Field) (c : Change) : Field :=
-  match compensate s c with
-  | some (changed, _) => changed
-  | none => s
+-- Interleave any stale undo, redo or retry with more peer writes.
+-- Removing those attempts from the trace must give the same final field.
+inductive Event where
+  | write (value : Nat)
+  | replay (change : Change)
 
-theorem staleHistory (s : Field) (v : Nat) (history : List Change)
-    (old : ∀ c ∈ history, c.revision ≤ s.revision) :
-    history.foldl attempt (peer s v) = peer s v := by
-  induction history with
+def run (s : Field) : List Event → Field
+  | [] => s
+  | .write v :: rest => run (peer s v) rest
+  | .replay c :: rest =>
+      let next := match compensate s c with
+        | some (changed, _) => changed
+        | none => s
+      run next rest
+
+def peerWrites : List Event → List Event
+  | [] => []
+  | .write v :: rest => .write v :: peerWrites rest
+  | .replay _ :: rest => peerWrites rest
+
+theorem staleHistory (events : List Event) (s : Field)
+    (old : ∀ c, Event.replay c ∈ events → c.revision < s.revision) :
+    run s events = run s (peerWrites events) := by
+  induction events generalizing s with
   | nil => rfl
-  | cons c rest ih =>
-    have stale : (peer s v).revision ≠ c.revision :=
-      Nat.ne_of_gt (Nat.lt_succ_of_le (old c (by simp)))
-    have skip : attempt (peer s v) c = peer s v := by simp [attempt, compensate, stale]
-    rw [List.foldl_cons, skip]
-    exact ih (fun item member => old item (by simp [member]))
+  | cons event rest ih =>
+    cases event with
+    | write v =>
+      exact ih (peer s v) (fun c h =>
+        Nat.lt_trans (old c (by simp [h])) (Nat.lt_succ_self _))
+    | replay c =>
+      have stale := Nat.ne_of_gt (old c (by simp))
+      have skip : compensate s c = none := by simp [compensate, stale]
+      simp only [run, peerWrites, skip]
+      exact ih s (fun item h => old item (by simp [h]))
 
 -- A scalar write cannot change a different field, including another tag membership.
 def applyAt (graph : Nat → Field) (key : Nat) (c : Change) (i : Nat) : Field :=
-  if i = key then attempt (graph i) c else graph i
+  if i = key then ((compensate (graph i) c).map Prod.fst).getD (graph i)
+  else graph i
 
 theorem unrelated (g : Nat → Field) (k i : Nat) (c : Change) (other : i ≠ k) :
     applyAt g k c i = g i := by simp [applyAt, other]

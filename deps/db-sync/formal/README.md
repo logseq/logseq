@@ -28,6 +28,33 @@ Model checks with `veil.violationIsError false` reproduce failures in earlier pr
 
 ## Undo and redo preservation study
 
+### Cases excluded from automatic undo and redo
+
+The proposed first version stops at a conflict. Preserve the affected
+content, its dependencies and the reason for recovery. Do not skip forward
+to a different action on the same keystroke. The same rules apply to a
+queued compensation after reconnect.
+
+| Intervening event | Pause | Still eligible |
+| --- | --- | --- |
+| Block deleted, recycled or replaced | Actions needing that identity, including implicit resurrection | Changes to independent blocks |
+| Peer writes the same field, even if the value returns to its original text | Undo and redo of that field, including character-level merging | Independent fields on the same block |
+| Block moved or reordered | Prior placement changes, missing parents or anchors, cycles | A standalone title change on a live block |
+| New child, reference, edit or move on an inserted block | Removal that would erase or detach later work | Removal of a verified untouched insertion |
+| Property or referenced value deleted or recreated under the same name | Writes relying on the old identity | Independent properties |
+| Type, cardinality, allowed values or constraints changed | Old value replay and schema migration reversal | Changes independent of that schema |
+| Partial template, cut/paste, page recycling or cascading delete | A compound action with any unsafe dependency | A separately committed independent action |
+| Missing receipt, partial upload, journal gap or replaced snapshot | Automatic replay until the accepted prefix and dependencies are known | Actions verified against a complete prefix |
+
+A newer server cursor alone does not invalidate redo. Suppose Alice undoes
+a title edit. If Bob moves the block, redo can resolve its UUID and restore
+only the title. If Bob edits that title, the old redo must stop. Check both
+when executing redo and when uploading a redo performed offline. Rebuild
+the opposite from the actual committed report and retain the original
+dependency baseline across retries.
+
+### Reproduction
+
 **Implementation first.** The native simulation reproduced a destructive
 schedule on `979066d187`. Alice inserts a block, Bob adds a child and Alice
 undoes the insertion. Both clients and the simulated server lose the child.
@@ -35,7 +62,7 @@ A second example starts with a shared title. Alice edits it, Bob replaces it
 and Alice undoes her edit. All three replicas return to the original title.
 Convergence alone misses both failures.
 
-This study changes test fixtures only. Run the standalone proof and both
+The worker changes are confined to test fixtures. Run the standalone proof and all three
 Veil instances using the toolchains above. Run the native experiments from
 `deps/db-worker` with the worker's OCaml dependencies installed.
 
@@ -54,8 +81,8 @@ LOGSEQ_HISTORY_BASELINE=1 "$native/test_db_sync_sim_native.exe" test history-stu
 | --- | --- | --- |
 | Existing undo group | 63/63 | Current recording, replay, UI and metadata assertions |
 | Local datom inversion | 56/63 | Reverse the actual report and invert the resulting report for redo |
-| Existing worker in preservation schedules | 5/16 | The two losses above, overlapping writes, offline queues and controls |
-| Guarded prototype on the same schedules | 16/16 | Preserve foreign changes and retain blocked local rows |
+| Existing worker in preservation schedules | 16/38 | The two losses above, overlapping writes, offline queues and controls |
+| Guarded prototype on the same schedules | 38/38 | Preserve foreign changes and retain blocked local rows |
 
 ### Where the complexity comes from
 
@@ -92,14 +119,18 @@ the original edit observed. Using the latest version at undo time would
 authorize overwriting the very peer edit that needs protection.
 
 The [simulation](../../db-worker/test/native/test_db_sync_sim_native.ml)
-tracks one title or insertion. A title edit can coexist with a new child.
+tracks one insertion, move, title or property write. A title edit can coexist with a new child.
 Reversing an insertion requires stronger checks because deleting a parent
 can also delete another person's work. The prototype delegates an untouched
-insert to the existing worker. It writes titles through the outliner and
+insert, move or property operation to the existing worker. It writes titles through the outliner and
 checks the journal again before upload. Own receipts settle matching IDs.
 It marks conflicting unconfirmed rows failed and keeps unrelated uploads.
 The assertions compare both clients and the server, then reopen the outbox
 after cleanup and compare the retained forward and inverse payloads.
+On blocked history the prototype also protects the source rows, including
+the original property definition in these fixtures, from cleanup. The
+protection list is in memory. A later cleanup after restart would need a
+durable recovery record.
 
 The existing server [rejects stale prefixes](../src/logseq/db_sync/worker/handler/sync.cljs).
 This closes the interval between checking and sending only if a retry checks
@@ -110,17 +141,22 @@ earlier values for a field, so it cannot serve as a recovery log.
 ### Verification limits
 
 * [Lean](UndoRedo.lean) proves scalar round trips, isolation of unrelated
-  keys and rejection of any list of changes predating a peer write. The
+  keys and rejection of stale history interleaved with further peer writes. The
   revision abstracts complete observation of foreign writes to that key.
 * [Veil](veil/UndoRedo.lean) explores one queued compensation with up to
   two peer writes, retries, restart and receipt settlement (54 states).
   A second instance covers one insertion, a child and a sibling (21 states).
+  A third checks block removal, placement, property recreation and two
+  cardinality changes at a complete journal prefix (48 states).
   Executable negative controls reproduce stale replay, equal-value overwrite
   and cascading deletion. Positive traces require useful work to succeed.
 * The models assume a complete ordered prefix and atomic outbox decisions.
   The fixture checks SQLite reopen after settlement. It does not implement
   crash-safe grouping across rows, split receipts, snapshot replacement,
-  arbitrary subtree dependencies or user-facing recovery. Production work
+  arbitrary subtree dependencies or user-facing recovery. The native
+  schema schedules use a single-valued property becoming multi-valued.
+  Other type conversions, constraint edits, recycled identities and
+  compound actions in the exclusion table are proposed policy. Production work
   needs durable recovery of **both** versions and their dependencies before
   retiring pending data, plus crash tests at every persistence boundary.
   Keep complex actions out of automatic compensation until those checks pass.

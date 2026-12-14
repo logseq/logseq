@@ -198,3 +198,68 @@ def runSchedule (options : Theory) (steps : List Label) :=
   (fun s => !s.parentLive && s.siblingEdited)
 
 end InsertUndo
+
+/- At a complete journal prefix, decide which of three independent
+   compensations can run. An old property identity may be replaced under
+   the same name. A schema may migrate back to its original cardinality.
+   Compare the observed changes with the final graph at admission. -/
+veil module HistoryDependencies
+
+individual blockLive : Bool
+individual moved : Bool
+individual propertyLive : Bool
+individual replaced : Bool
+individual schemaChanges : Nat
+individual invalidPlacement : Bool
+individual invalidProperty : Bool
+
+after_init {
+  blockLive := true
+  moved := false
+  propertyLive := true
+  replaced := false
+  schemaChanges := 0
+  invalidPlacement := false
+  invalidProperty := false
+}
+
+action deleteBlock {
+  require blockLive
+  blockLive := false
+}
+
+action moveBlock {
+  require blockLive && !moved
+  moved := true
+  invalidPlacement := true
+}
+
+action deleteProperty {
+  require propertyLive
+  propertyLive := false
+  invalidProperty := true
+}
+
+action reuseName {
+  require !propertyLive && !replaced
+  propertyLive := true
+  replaced := true
+}
+
+action changeCardinality {
+  require propertyLive && schemaChanges < 2
+  schemaChanges := schemaChanges + 1
+  invalidProperty := true
+}
+
+-- No peer title edits in this instance. Moves leave the title eligible.
+safety [placement_eligibility]
+  (blockLive && !invalidPlacement) = (blockLive && !moved)
+safety [property_eligibility]
+  (blockLive && !invalidProperty) = (blockLive && propertyLive && !replaced && schemaChanges == 0)
+
+#gen_spec
+
+#model_check interpreted {} {} (sequential := true)
+
+end HistoryDependencies
