@@ -24,8 +24,8 @@
 
 (defn- collect-known-refs
   [block]
-  (->> (concat (state/get-state :editor/block-refs)
-               (map ref-summary (:block/refs block)))
+  (->> (concat (state/get-state :editor/block-refs) (:block/refs block))
+       (map ref-summary)
        (util/distinct-by-last-wins :block/uuid)))
 
 (defn- warn-missing-uuid-refs!
