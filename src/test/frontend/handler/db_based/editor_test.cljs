@@ -118,11 +118,15 @@
           page-class (d/entity @conn :logseq.class/Page)
           entity-datoms (fn [entity]
                           (mapv (juxt :a :v) (d/datoms @conn :eavt (:db/id entity))))
-          target-before (entity-datoms target)
-          page-class-before (entity-datoms page-class)
           ;; same block map that the editor receives from the worker
           chosen-page (:block (block-handler/get-block-and-children
                                @conn (:block/uuid target) {:children? false}))
+          ;; The worker may commit a rename while the editor holds the snapshot.
+          _ (d/transact! conn [{:db/id (:db/id target)
+                                :block/title "Renamed"
+                                :block/name "renamed"}])
+          target-before (entity-datoms target)
+          page-class-before (entity-datoms page-class)
           pipeline-before @ldb/*transact-pipeline-fn]
       (ldb/register-transact-pipeline-fn! worker-pipeline/transact-pipeline)
       (try

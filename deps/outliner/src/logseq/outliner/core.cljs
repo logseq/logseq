@@ -618,7 +618,14 @@
           (swap! *txs-state (fn [txs]
                               (vec (concat txs other-tx)))))
         (swap! *txs-state conj
-               (dissoc m :db/other-tx)))
+               (cond-> (dissoc m :db/other-tx)
+                 ;; A cached ref may contain attributes from before the target was edited.
+                 (seq (:block/refs m))
+                 (update :block/refs (fn [refs]
+                                       (mapv (fn [ref]
+                                               (let [id (:db/id ref)]
+                                                 (if (pos-int? id) id ref)))
+                                             refs))))))
 
       (when (and (not encrypted-title?) (:block/tags block-entity) block-entity)
         (let [;; delete tags when title changed
