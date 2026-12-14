@@ -28,11 +28,6 @@ let apply_history_action :
     ref =
   ref None
 
-(* client-op history lookup — provided by the sync layer *)
-let history_action_ops_provider :
-    (string -> string -> (string * Wire.t) list option) ref =
-  ref (fun _ _ -> None)
-
 let clear_history repo =
   Hashtbl.replace undo_ops repo [];
   Hashtbl.replace redo_ops repo [];
@@ -96,35 +91,6 @@ let data_assoc k v (data : (string * Wire.t) list) =
 
 let data_dissoc ks (data : (string * Wire.t) list) =
   List.filter (fun (k, _) -> not (List.mem k ks)) data
-
-(* undo-redo-action-meta *)
-let undo_redo_action_meta (data : (string * Wire.t) list) ~undo : (string * Wire.t) list =
-  let tx_meta =
-    match data_get "tx-meta" data with
-    | Some (Wire.Map pairs) -> pairs
-    | _ -> []
-  in
-  let source_tx_id = data_get "db-sync/tx-id" data in
-  let meta_pairs =
-    List.filter
-      (fun (k, _) ->
-        match k with Wire.Keyword "db-sync/tx-id" -> false | _ -> true)
-      tx_meta
-  in
-  let meta_pairs =
-    [ ( Wire.keyword "gen-undo-ops?", Wire.Bool false )
-    ; ( Wire.keyword "persist-op?", Wire.Bool true )
-    ; ( Wire.keyword "undo?", Wire.Bool undo )
-    ; ( Wire.keyword "redo?", Wire.Bool (not undo) )
-    ]
-    @ meta_pairs
-  in
-  let meta_pairs =
-    match source_tx_id with
-    | Some v -> (Wire.keyword "db-sync/source-tx-id", v) :: meta_pairs
-    | None -> meta_pairs
-  in
-  [ ("tx-meta", Wire.Map meta_pairs) ]
 
 let rebind_op_db_sync_tx_id (op : undo_op) (history_tx_id : string) : undo_op =
   List.map
@@ -205,22 +171,10 @@ let result_history_tx_id (r : (string * Wire.t) list) =
   | Some (Wire.Uuid u) -> Some u
   | _ -> None
 
-let skippable_worker_result ~undo r =
-  match result_reason r with
-  | Some reason ->
-      if undo then
-        List.mem reason
-          [ "invalid-history-action-ops"; "invalid-history-action-tx"
-          ; "unsupported-history-action" ]
-      else reason = "invalid-history-action-ops"
-  | None -> false
-
-let expected_invalid_history_action_reason r =
-  match result_reason r with
-  | Some reason ->
-      List.mem reason
-        [ "invalid-history-action-ops"; "invalid-history-action-tx" ]
-  | None -> false
+let refused ~undo reason =
+  Wire.Map [ Wire.keyword "undo?", Wire.Bool undo
+           ; Wire.keyword "applied?", Wire.Bool false
+           ; Wire.keyword "reason", Wire.keyword reason ]
 
 let rec undo_redo_aux repo ~undo : Wire.t =
   let op =
@@ -251,25 +205,11 @@ and process_db_op repo ~undo (op : undo_op) : Wire.t =
         | Some (Wire.Uuid u) -> Some u
         | _ -> None
       in
-      (* cljs: tx-meta' = (merge (undo-redo-action-meta data)
-         (select-keys data [:db-sync/forward-outliner-ops
-                            :db-sync/inverse-outliner-ops])) —
-         apply-action receives the keyword-keyed meta map. *)
-      let base =
-        match List.assoc_opt "tx-meta" (undo_redo_action_meta data ~undo) with
+      let policy = match data_get "tx-meta" data with
         | Some (Wire.Map pairs) -> pairs
-        | _ -> []
-      in
-      let tx_meta' =
-        base
-        @ List.filter_map
-            (fun k ->
-              match data_get k data with
-              | Some v -> Some (Wire.keyword k, v)
-              | None -> None)
-            [ "db-sync/forward-outliner-ops"; "db-sync/inverse-outliner-ops" ]
-      in
-      apply_history_action_ repo ~undo op tx_meta' tx_id
+        | _ -> [] in
+      let meta = (Wire.keyword "redo?", Wire.Bool (not undo)) :: policy in
+      apply_history_action_ repo ~undo op meta tx_id
 
 and apply_history_action_ repo ~undo (op : undo_op) (tx_meta : (Wire.t * Wire.t) list) tx_id : Wire.t =
   match !apply_history_action with
@@ -318,42 +258,16 @@ and apply_history_action_ repo ~undo (op : undo_op) (tx_meta : (Wire.t * Wire.t)
                   @ match block_content with
                   | Some c -> [ (Wire.keyword "block-content", Wire.String c) ]
                   | None -> []))
-         else if result_reason worker_result = Some "history-conflict" then
-           Wire.Map [ Wire.keyword "undo?", Wire.Bool undo
-                    ; Wire.keyword "applied?", Wire.Bool false
-                    ; Wire.keyword "reason", Wire.keyword "history-conflict" ]
-         else if skippable_worker_result ~undo worker_result then
-           undo_redo_aux repo ~undo
-         else begin
-           (* cljs (log/error ::undo-redo-worker-action-unavailable ...) *)
-           if not (expected_invalid_history_action_reason worker_result) then
-             Worker_log.error "undo-redo-worker-action-unavailable"
-               [ "undo?", string_of_bool undo
-               ; "repo", repo
-               ; "tx-id", (match tx_id with Some t -> t | None -> "")
-               ; "result",
-                   Ds_wire.edn_of_transit
-                     (Wire.Map
-                        (List.map
-                           (fun (k, v) -> Wire.Keyword k, v)
-                           worker_result)) ];
-           clear_history repo;
-           empty_stack_result ~undo
-         end
-       with e ->
-         (* skippable worker error → recur, else clear + rethrow *)
-         (match e with
-          | Failure msg when msg = "invalid-history-action-ops" ->
-              undo_redo_aux repo ~undo
-          | _ ->
-              (* cljs (log/error ::undo-redo-worker-failed e) *)
-              Worker_log.error "undo-redo-worker-failed"
-                [ "error", Printexc.to_string e ];
-              clear_history repo;
-              raise e))
-  | None ->
-      clear_history repo;
-      empty_stack_result ~undo
+         else
+           (* One keypress addresses exactly one entry. A failed step
+              must never trigger an older, unrelated action. *)
+           refused ~undo (Option.value (result_reason worker_result) ~default:"error")
+       with
+       | Failure msg when msg = "invalid-history-action-ops" -> refused ~undo msg
+       | e ->
+           Worker_log.error "undo-redo-worker-failed" [ "error", Printexc.to_string e ];
+           raise e)
+  | None -> refused ~undo "missing-history-action"
 
 let undo repo = undo_redo_aux repo ~undo:true
 
@@ -403,72 +317,24 @@ let user_action get =
       | Some (Wire.Keyword _) -> true
       | _ -> get "db-sync/history-op" = Some (Wire.Keyword "apply-outliner-ops"))
 
-(* gen-undo-ops! — called from the transact path when it's ported. *)
-let gen_undo_ops repo ~(tx_data : datom list) ~(tx_meta : (string * Wire.t) list)
-    ~(db_before : db) ~(db_after : db) ~(tx_id : string)
+(* The outbox owns both directions of an edit. The session stack only
+   needs its transaction ID, replay policy and cursor positions. *)
+let gen_undo_ops repo ~(tx_meta : (string * Wire.t) list) ~(tx_id : string)
     ~(apply_history : string -> string option -> bool ->
       (Wire.t * Wire.t) list -> (string * Wire.t) list) : unit =
   (match !apply_history_action with
    | None -> apply_history_action := Some apply_history
    | Some _ -> ());
   if user_action (fun key -> List.assoc_opt key tx_meta) then begin
-    let pending_ops =
-      !history_action_ops_provider repo tx_id
-    in
-    let forward_ops =
-      Option.bind pending_ops
-        (List.assoc_opt "db-sync/forward-outliner-ops")
-    in
-    let inverse_ops =
-      Option.bind pending_ops
-        (List.assoc_opt "db-sync/inverse-outliner-ops")
-    in
-    let all_ids =
-      List.sort_uniq compare (List.map (fun (d : datom) -> d.e) tx_data)
-    in
-    let retracted_ids =
-      List.filter
-        (fun id ->
-          entity db_before (Entity_id id) <> None
-          && entity db_after (Entity_id id) = None)
-        all_ids
-    in
-    let added_ids =
-      List.filter
-        (fun id ->
-          entity db_before (Entity_id id) = None
-          && entity db_after (Entity_id id) <> None)
-        all_ids
-    in
     let editor_info =
       match List.assoc_opt "undo-redo/editor-info" tx_meta with
       | Some Wire.Nil | None -> take_pending_editor_info repo
       | v -> v
     in
-    let data =
-      [ ("db-sync/tx-id", Wire.Uuid tx_id)
-      ; ( "tx-meta",
-          Wire.Map
-            (List.map
-               (fun (k, v) -> (Wire.keyword k, v))
-               (List.filter
-                  (fun (k, _) -> k <> "outliner-ops")
-                  tx_meta)) )
-      ; ( "added-ids",
-          Wire.Set (List.map (fun i -> Wire.Int i) added_ids) )
-      ; ( "retracted-ids",
-          Wire.Set (List.map (fun i -> Wire.Int i) retracted_ids) )
-      ]
-      (* cljs puts both keys in data with nil values when the row has none;
-         an assoc-list nil entry is indistinguishable from absent, so only
-         non-nil values are kept *)
-      @ (match forward_ops with
-         | Some (Wire.Nil) | None -> []
-         | Some v -> [ ("db-sync/forward-outliner-ops", v) ])
-      @ (match inverse_ops with
-         | Some (Wire.Nil) | None -> []
-         | Some v -> [ ("db-sync/inverse-outliner-ops", v) ])
-    in
+    let policy = List.filter_map (fun key ->
+        Option.map (fun v -> Wire.keyword key, v) (List.assoc_opt key tx_meta))
+        ["db-sync/history-op"; "db-sync/history-datoms?"; "db-sync/unsupported-history?"] in
+    let data = ["db-sync/tx-id", Wire.Uuid tx_id; "tx-meta", Wire.Map policy] in
     let op : undo_op =
       (match editor_info with
        | Some info -> [ Record_editor_info info ]

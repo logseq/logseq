@@ -663,12 +663,12 @@ let () =
   Sync_deps.gen_undo_ops :=
     Some
       (fun repo (r : Datascript.tx_report) tx_id ->
-        Undo_redo.gen_undo_ops repo ~tx_data:r.tx_data
+        Undo_redo.gen_undo_ops repo
           ~tx_meta:
             (List.map
                (fun (a, v) -> (a, Ds_wire.transit_of_value v))
                r.tx_meta)
-          ~db_before:r.db_before ~db_after:r.db_after ~tx_id
+          ~tx_id
           ~apply_history:(fun repo tx_id_opt undo pairs ->
             let tx_meta =
               List.filter_map

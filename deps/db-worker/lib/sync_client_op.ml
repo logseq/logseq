@@ -1089,20 +1089,9 @@ let mark_failed_txs repo (tx_ids : string list) : int =
                       removed + count)
             0 ids))
 
-(* client-op/history-action-ops-by-tx-id — feeds Undo_redo hook *)
 (* apply-txs/clear-pending-txs! — mark every pending tx non-pending *)
 let clear_pending_txs repo : int =
   mark_pending_txs_false repo (get_pending_local_tx_ids repo ())
-
-let history_action_ops_by_tx_id repo (tx_id : string)
-    : (string * Wire.t) list option =
-  match get_local_tx_entry repo tx_id with
-  | Some e ->
-      let ops_or_nil = function [] -> Wire.Nil | ops -> Wire.Array ops in
-      Some
-        [ "db-sync/forward-outliner-ops", ops_or_nil e.forward_outliner_ops
-        ; "db-sync/inverse-outliner-ops", ops_or_nil e.inverse_outliner_ops ]
-  | None -> None
 
 (* ---- asset ops ---- *)
 

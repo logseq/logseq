@@ -16,12 +16,6 @@
    the cljs direct-namespace references through injection refs, so the
    fixture binds:
      Undo_redo.apply_history_action        — cljs *apply-history-action!
-     Undo_redo.history_action_ops_provider — cljs client-op/history-action-ops-by-tx-id
-                                             (a direct call in cljs; nothing in
-                                             lib/ binds the OCaml provider, so
-                                             without this gen_undo_ops records
-                                             no forward/inverse ops — reported
-                                             as missing lib wiring)
      Sync_deps.gen_undo_ops                — cljs gen-undo-ops! call inside
                                              persist-local-tx! (bound by
                                              Sync_client module init in prod;
@@ -128,10 +122,10 @@ let apply_history_action_adapter repo tx_id_opt undo pairs =
 
 (* cljs worker-undo-redo/gen-undo-ops! invoked from persist-local-tx!. *)
 let gen_undo_ops_adapter repo (r : tx_report) tx_id =
-  Undo_redo.gen_undo_ops repo ~tx_data:r.tx_data
+  Undo_redo.gen_undo_ops repo
     ~tx_meta:
       (List.map (fun (a, v) -> (a, Ds_wire.transit_of_value v)) r.tx_meta)
-    ~db_before:r.db_before ~db_after:r.db_after ~tx_id
+    ~tx_id
     ~apply_history:apply_history_action_adapter
 
 (* cljs db-test/create-conn — full seeded graph. Seeding takes ~25s, so
@@ -177,8 +171,6 @@ let with_worker_conns f =
   let client_ops_db = new_client_ops_db test_repo in
   Worker_state.set_datascript_conn test_repo conn;
   Undo_redo.apply_history_action := Some apply_history_action_adapter;
-  Undo_redo.history_action_ops_provider :=
-    (fun repo tx_id -> Sync_client_op.history_action_ops_by_tx_id repo tx_id);
   Sync_deps.gen_undo_ops := Some gen_undo_ops_adapter;
   let listen_key =
     Datascript.listen conn "::gen-undo-ops"
@@ -190,7 +182,6 @@ let with_worker_conns f =
       Datascript.unlisten conn listen_key;
       Undo_redo.clear_history test_repo;
       Undo_redo.apply_history_action := None;
-      Undo_redo.history_action_ops_provider := (fun _ _ -> None);
       Worker_state.drop_datascript_conn test_repo;
       Hashtbl.remove Sync_state.client_ops_conns test_repo;
       Sqlite.close client_ops_db)
@@ -393,7 +384,17 @@ let redo_all () : Wire.t list =
 let stack_of tbl repo = Option.value (Hashtbl.find_opt tbl repo) ~default:[]
 
 let db_transact_data (op : Undo_redo.undo_op) : (string * Wire.t) list option =
-  List.find_map (function Undo_redo.Db_transact d -> Some d | _ -> None) op
+  (* Inspect the durable action referenced by the stack, as replay does. *)
+  List.find_map (function
+      | Undo_redo.Db_transact data ->
+          (match List.assoc_opt "db-sync/tx-id" data with
+           | Some (Wire.Uuid id) ->
+               Option.map (fun (entry : Sync_client_op.local_tx_entry) ->
+                   ("db-sync/forward-outliner-ops", Wire.Array entry.forward_outliner_ops) ::
+                   ("db-sync/inverse-outliner-ops", Wire.Array entry.inverse_outliner_ops) :: data)
+                 (Sync_client_op.get_local_tx_entry test_repo id)
+           | _ -> None)
+      | _ -> None) op
 
 let latest_history_data tbl repo : (string * Wire.t) list option =
   match List.rev (stack_of tbl repo) with
@@ -856,19 +857,18 @@ let test_redo_invalid_history_action_result_keeps_redo_strict () =
               (fun _repo _tx_id _undo _tx_meta ->
                 [ ("applied?", Wire.Bool false)
                 ; ("reason", Wire.Keyword "invalid-history-action-tx") ]);
-          check "redo returns empty stack"
-            (Undo_redo.redo test_repo
-            = Undo_redo.empty_stack_result ~undo:false);
+          check "redo refused"
+            (Wire.get "applied?" (Undo_redo.redo test_repo) = Some (Wire.Bool false));
           check "title stays v1"
             (match ent_at_uuid (db_of conn) child_uuid with
              | Some e -> ent_title_of e = Some "v1"
              | None -> false);
-          check "undo stack empty"
-            (stack_of Undo_redo.undo_ops test_repo = []);
+          check "older undo survives"
+            (List.length (stack_of Undo_redo.undo_ops test_repo) = 1);
           check "redo stack empty"
             (stack_of Undo_redo.redo_ops test_repo = [])))
 
-let test_undo_skippable_worker_error_does_not_fallback () =
+let test_undo_invalid_worker_error_stops_at_one_entry () =
   with_worker_conns (fun () ->
       Undo_redo.clear_history test_repo;
       let conn = conn () in
@@ -885,9 +885,10 @@ let test_undo_skippable_worker_error_does_not_fallback () =
             Some
               (fun _repo _tx_id _undo _tx_meta ->
                 failwith "invalid-history-action-ops");
-          check "undo empty stack"
-            (Undo_redo.undo test_repo
-            = Undo_redo.empty_stack_result ~undo:true);
+          check "invalid action refused"
+            (Wire.get "applied?" (Undo_redo.undo test_repo) = Some (Wire.Bool false));
+          check "one keypress never consumes a second action"
+            (List.length (stack_of Undo_redo.undo_ops test_repo) = 1);
           check "title stays v2"
             (match ent_at_uuid (db_of conn) child_uuid with
              | Some e -> ent_title_of e = Some "v2"
@@ -1037,9 +1038,7 @@ let test_undo_history_allows_non_semantic_outliner_op () =
       | None -> Alcotest.fail "no undo op"
       | Some data ->
           check "no inverse ops"
-            (match data_get "db-sync/inverse-outliner-ops" data with
-             | None | Some Wire.Nil -> true
-             | _ -> false))
+            (data_get "db-sync/inverse-outliner-ops" data = Some (Wire.Array [])))
 
 let test_view_creation_preserves_user_history () =
   with_worker_conns (fun () ->
@@ -3307,8 +3306,8 @@ let cases =
       "redo-invalid-history-action-result-keeps-redo-strict-test" `Quick
       test_redo_invalid_history_action_result_keeps_redo_strict
   ; Alcotest.test_case
-      "undo-skippable-worker-error-does-not-fallback-to-local-tx-test" `Quick
-      test_undo_skippable_worker_error_does_not_fallback
+      "undo-invalid-worker-error-stops-at-one-entry" `Quick
+      test_undo_invalid_worker_error_stops_at_one_entry
   ; Alcotest.test_case
       "undo-row-missing-and-poisoned-tx-data-does-not-clear-history-test"
       `Quick test_undo_row_missing_and_poisoned_tx_data_does_not_clear_history

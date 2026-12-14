@@ -144,9 +144,8 @@ let op name args = Wire.Array [ Wire.Keyword name; Wire.Array args ]
 
 let uuids_list uuids = Wire.List (List.map (fun u -> Wire.Uuid u) uuids)
 
-(* tx-meta :outliner-op — required for multi-op batches or the worker
-   skips undo recording (gen_undo_ops requires local-tx? + outliner-op;
-   single-op batches get it auto-derived from the op name) *)
+(* Name a compound command for semantic replay. Unnamed user batches
+   still have one history boundary. *)
 let op_opts name = Wire.Map [ kw "outliner-op" (Wire.Keyword name) ]
 
 (* cljs apply-outliner-ops generates a fresh :ui/perf-id per call; the

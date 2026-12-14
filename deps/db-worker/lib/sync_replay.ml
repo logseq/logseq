@@ -316,11 +316,14 @@ let previous_placement ~page_root_fallback ~repo current_db rebase_db_before tar
           | None -> page_root ()))
   | _ -> page_root ()
 
-let rebase_resolve_target_and_sibling ~page_root_fallback ~repo ~opts
+exception History_conflict
+
+let rebase_resolve_target_and_sibling ~history ~page_root_fallback ~repo ~opts
     ?(excluded = lazy Int_set.empty) current_db rebase_db_before target_id sibling =
   let target_ref = rebase_target_ref target_id in
   match entity_of_wire_ref current_db target_ref with
   | Some target -> Some (target, sibling)
+  | None when history -> None
   | None ->
       let ancestors = Option.fold ~none:[] ~some:Wire.as_seq (Wire.get placement_ancestors_key opts) in
       match ancestors with
@@ -489,8 +492,6 @@ let resolve_temp_id
       Wire.Array (op :: e' :: a :: v' :: rest)
   | _ -> datom_v
 
-exception History_conflict
-
 let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
     ?(repo : string = "") ?(history = false) (rebase_db_before : db option)
     : Wire.t option =
@@ -500,6 +501,12 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
     | None -> invalid_rebase_op op_entry (Wire.Map [])
   in
   let db = Conn.db conn in
+  let resolve_blocks ids =
+    let refs = replay_entity_id_coll db ids in
+    let blocks = List.filter_map (entity_of_wire_ref db) refs in
+    if history && (blocks = [] || List.length blocks <> List.length refs) then
+      raise History_conflict;
+    blocks in
   match (op, args) with
   | "save-block", [ block; opts ] ->
       let block_uuid = Wire.get "block/uuid" block in
@@ -556,7 +563,7 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
           Option.fold ~none:ids ~some:(fun id -> Int_set.add id ids) eid)
           Int_set.empty blocks) in
       let resolved =
-        rebase_resolve_target_and_sibling ~repo ~opts ~excluded db rebase_db_before
+        rebase_resolve_target_and_sibling ~history ~repo ~opts ~excluded db rebase_db_before
           target_id ~page_root_fallback:true sibling
       in
       (match resolved with
@@ -602,7 +609,7 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
         else opts
       in
       let resolved =
-        rebase_resolve_target_and_sibling ~repo ~opts:placement_opts db rebase_db_before
+        rebase_resolve_target_and_sibling ~history ~repo ~opts:placement_opts db rebase_db_before
           target_id ~page_root_fallback:sibling sibling
       in
       let invalid reason =
@@ -669,15 +676,14 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
            None
        | _ -> invalid "missing-template-or-target-block")
   | "move-blocks", [ ids; target_id; opts ] -> (
-      let ids' = replay_entity_id_coll db ids in
-      let blocks = List.filter_map (entity_of_wire_ref db) ids' in
+      let blocks = resolve_blocks ids in
       let opts = opts_wire_map opts in
       let sibling = Wire.get "sibling?" opts = Some (Wire.Bool true) in
       let excluded = lazy (List.fold_left (fun ids (block : entity) ->
           Int_set.add block.id ids) Int_set.empty blocks) in
       let resolved =
         (* A move onto a deleted parent cannot fall back to the page root. *)
-        rebase_resolve_target_and_sibling ~repo ~opts ~excluded db rebase_db_before
+        rebase_resolve_target_and_sibling ~history ~repo ~opts ~excluded db rebase_db_before
           ~page_root_fallback:sibling target_id sibling
       in
       match (blocks, resolved) with
@@ -691,16 +697,14 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
       | _ ->
           invalid_rebase_op (Wire.keyword op) (Wire.Map [ Wire.keyword "args", Wire.Array args ]))
   | "move-blocks-up-down", [ ids; up ] ->
-      let ids' = replay_entity_id_coll db ids in
-      let blocks = List.filter_map (entity_of_wire_ref db) ids' in
+      let blocks = resolve_blocks ids in
       let up = match up with Wire.Bool b -> b | _ -> false in
       (match blocks with
        | [] -> ()
        | _ -> Outliner_core.move_blocks_up_down_conn conn blocks up);
       None
   | "indent-outdent-blocks", [ ids; indent; opts ] ->
-      let ids' = replay_entity_id_coll db ids in
-      let blocks = List.filter_map (entity_of_wire_ref db) ids' in
+      let blocks = resolve_blocks ids in
       let indent = match indent with Wire.Bool b -> b | _ -> false in
       (match blocks with
        | [] ->
@@ -711,8 +715,7 @@ let rec replay_canonical_outliner_op (conn : conn) (op_entry : Wire.t)
              (block_map_wire (opts_wire_map opts)));
       None
   | "delete-blocks", [ ids; _opts ] ->
-      let ids' = replay_entity_id_coll db ids in
-      let blocks = List.filter_map (entity_of_wire_ref db) ids' in
+      let blocks = resolve_blocks ids in
       (match blocks with
        | [] -> ()
        | _ ->
@@ -1241,6 +1244,7 @@ let apply_history_action repo (tx_id : string) (undo : bool)
                 ignore (Db_listener.take_outliner_op_delta (Some history_tx_id));
                 ignore (Db_listener.take_outliner_op_perf (Some history_tx_id));
                 let reason = history_action_error_reason e in
+                Sync_client_op.retain_history repo tx_id;
                 if not (expected_history_action_error_reason reason) then
                   Worker_log.error "undo-redo-failed"
                     [ "repo", repo; "error", Printexc.to_string e ];
@@ -2842,7 +2846,7 @@ let invalidate_foreign_history repo conn display_before ~confirmed_ids ~receipts
           match Wire.get "tx-data" row with
           | Some data ->
               List.fold_left (fun keys key -> SSet.add key keys) acc
-                (history_keys display_before Incoming (tx_items_of data))
+                (history_keys ~confirmed:(Conn.db conn) display_before Incoming (tx_items_of data))
           | None -> acc) SSet.empty remote_txs in
   if not (SSet.is_empty touched) then begin
     let pending = Hashtbl.create 16 in

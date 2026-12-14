@@ -205,10 +205,10 @@ let apply_history_action_adapter repo tx_id_opt undo pairs =
    | _ -> [])
 
 let gen_undo_ops_adapter repo (r : tx_report) tx_id =
-  Undo_redo.gen_undo_ops repo ~tx_data:r.tx_data
+  Undo_redo.gen_undo_ops repo
     ~tx_meta:
       (List.map (fun (a, v) -> (a, Ds_wire.transit_of_value v)) r.tx_meta)
-    ~db_before:r.db_before ~db_after:r.db_after ~tx_id
+    ~tx_id
     ~apply_history:apply_history_action_adapter
 
 (* cljs with-test-repos *)
@@ -249,7 +249,6 @@ let with_test_repos (repos : (string * repo_conns) list) (f : unit -> 'a) :
   in
   let prev_ops = Hashtbl.copy Sync_state.client_ops_conns in
   let prev_apply_history = !Undo_redo.apply_history_action in
-  let prev_history_provider = !Undo_redo.history_action_ops_provider in
   let prev_gen_undo_ops = !Sync_deps.gen_undo_ops in
   let prev_clear_history = !Sync_deps.clear_history in
   let prev_update_checksum = !Db_listener.update_checksum in
@@ -286,8 +285,6 @@ let with_test_repos (repos : (string * repo_conns) list) (f : unit -> 'a) :
     repos;
   List.iter (fun (repo, _) -> Undo_redo.clear_history repo) repos;
   Undo_redo.apply_history_action := Some apply_history_action_adapter;
-  Undo_redo.history_action_ops_provider :=
-    (fun repo tx_id -> Sync_client_op.history_action_ops_by_tx_id repo tx_id);
   Sync_deps.gen_undo_ops := Some gen_undo_ops_adapter;
   Sync_deps.clear_history := Some Undo_redo.clear_history;
   List.iter
@@ -329,7 +326,6 @@ let with_test_repos (repos : (string * repo_conns) list) (f : unit -> 'a) :
       Hashtbl.reset Undo_redo.undo_ops;
       Hashtbl.reset Undo_redo.redo_ops;
       Undo_redo.apply_history_action := prev_apply_history;
-      Undo_redo.history_action_ops_provider := prev_history_provider;
       Sync_deps.gen_undo_ops := prev_gen_undo_ops;
       Sync_deps.clear_history := prev_clear_history)
     f
@@ -7135,7 +7131,7 @@ let test_rapid_enter_burst_rebuild_cost () =
 module History_preservation = struct
   type event =
     | Edit | Undo | Redo | Peer of string | Child | Side | Sync | Peer_sync
-    | Lose_reply | Expect of string
+    | Local_child | Peer_child_edit | Lose_reply | Expect of string
     | Batch | Peer_second | Delete_second | Expect_second of string option
     | Peer_delete | Peer_move | Local_move | Set_value | Drop_property | Make_many
 
@@ -7219,6 +7215,8 @@ module History_preservation = struct
       | Undo -> ignore (Undo_redo.undo repo_a)
       | Redo -> ignore (Undo_redo.redo repo_a)
       | Peer value -> update_title_bang b block value
+      | Local_child -> create_block_bang a (ent a block) "local child" child
+      | Peer_child_edit -> update_title_bang b child "peer child"
       | Child -> create_block_bang b (ent b block) "peer child" child
       | Side -> create_block_bang a (ent a page) "local sibling" side
       | Sync -> sync ()
@@ -7266,7 +7264,7 @@ module History_preservation = struct
         end;
         List.iter (fun event ->
           match event with
-          | Edit | Batch | Set_value | Local_move | Undo | Redo ->
+          | Edit | Batch | Set_value | Local_move | Local_child | Undo | Redo ->
               (* A compensation can emit only derived reference changes.
                  Group by the ids produced, never by guessing from its attrs. *)
               let prior = List.map source_id (Sync_apply.pending_txs repo_a ()) in
@@ -7276,7 +7274,7 @@ module History_preservation = struct
               sources := List.rev_append fresh !sources
           | _ -> step event) events;
         sync ();
-        if List.mem Child events then begin
+        if List.mem Child events || List.mem Peer_child_edit events then begin
           check_all child (Some "peer child");
           List.iter (fun c ->
             check "child still attached"
@@ -7318,7 +7316,7 @@ module History_preservation = struct
           && Sync_client_op.read_transit (Sync_client_op.col_text row 2) = e.reversed_tx) rows) in
       let blocked = List.filter (fun row -> Sync_client_op.col_int row 4 = 1) rows in
       let conflict = List.exists (function
-          | Peer _ | Peer_delete | Peer_second | Delete_second | Drop_property | Make_many -> true
+          | Peer_child_edit | Peer _ | Peer_delete | Peer_second | Delete_second | Drop_property | Make_many -> true
           | Child | Peer_move -> not (List.mem Edit events)
           | _ -> false) events in
       if conflict then List.iter (check_payload blocked) !sources
@@ -7437,6 +7435,10 @@ module History_preservation = struct
     ; case "overlap before upload" [Edit; peer; Peer_sync; Sync; Undo] (Some "Bob") 1
     ; case "online round trip" [Edit; Sync; Undo; Sync; Expect "base"; Redo] (Some "Alice") 0
     ; case "offline round trip" [Edit; Undo; Sync; Expect "base"; Redo] (Some "Alice") 0
+    ; case "second undo cannot erase a peer edit to a later child"
+        [Local_child; Sync; Peer_child_edit; Peer_sync; Sync; Undo; Undo] (Some "base") 0
+    ; case "offline undo of parent and child meets a peer edit"
+        [Local_child; Sync; Undo; Undo; Peer_child_edit; Peer_sync] (Some "base") 2
     ; case "untouched insert" [Undo] None 0
     ; case "independent upload" [Edit; Undo; Side; peer; Peer_sync] (Some "Bob") 2
     ; case "lost reply" [Edit; Lose_reply; Sync; Expect "Alice"; Undo] (Some "base") 0
