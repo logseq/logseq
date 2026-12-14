@@ -3,33 +3,16 @@ open Cli_effect.Infix
 module Session = Bot_session
 module Manager = Bot_session_manager
 
-type agent = Codex | Devin
-
-let backend ~report_directory = function
-  | Codex ->
-      let module Agent = struct
-        include Bot_codex
-        let start = Bot_codex.start ~report_directory
-        let attachment_loader = Bot_codex.attachment_loader ~report_directory
-      end in
-      (module Agent : Session.AGENT)
-  | Devin -> (module Bot_devin : Session.AGENT)
-
-let resume_thread ~prefix thread =
-  match thread with
-  | None -> Ok None
-  | Some id when prefix = "" && not (String.contains id ':') -> Ok thread
-  | Some id when prefix <> "" && String.starts_with ~prefix id ->
-      let offset = String.length prefix in
-      Ok (Some (String.sub id offset (String.length id - offset)))
-  | _ -> Error "Saved session uses a different agent. Restart the listener with its original --agent"
+let resume_thread = function
+  | Some id when String.contains id ':' ->
+      Error "Saved session uses an unsupported agent. Start a new Journal request."
+  | thread -> Ok thread
 
 type t = {
   repo : Cli_primitive.repo;
   name : string;
   store : Bot_store.t;
   workspace : string;
-  agent : agent;
 }
 
 let digest text = Digest.string text |> Digest.to_hex
@@ -211,8 +194,8 @@ let publication_ops bot config bot_page ~root ~origin ~attachments (result : Ses
           Bot_graph.append_ops ~bot_page ~target ~uuid:response_id
             ~title ~children:reply.details ~tasks:reply.tasks ~attachments
         in
-        (match bot.agent, reply.attachments with
-        | Codex, Some { files = [ file ]; _ } ->
+        (match reply.attachments with
+        | Some [ file ] ->
             let uuid = Bot_attachments.uuid ~response_id ~name:file.name in
             if Vec.exists (fun (block : Block.t) -> block.uuid = Some uuid) attachments then
               let title = Printf.sprintf "%s [[%s]]" title uuid in
@@ -242,13 +225,13 @@ let publication_ops bot config bot_page ~root ~origin ~attachments (result : Ses
         in
         Cli_effect.pure (Vec.append reply_ops (Vec.append page_ops memory_ops), false)
 
-let publish bot config bot_page ~attachment_loader ~root ~(expected : Session.input) ~directory ~active
+let publish bot config bot_page ~root ~(expected : Session.input) ~directory ~active
     (result : Session.turn_result) =
   let repo = bot.repo in
   let batch = Option.bind result.reply (fun reply -> reply.attachments) in
   let cleanup_report () =
-    match bot.agent, batch with
-    | Codex, Some { files = [ file ]; _ } ->
+    match batch with
+    | Some [ file ] ->
         (try Bot_codex.remove_report (report_directory bot) file.name
          with _ -> warn bot (root ^ " could not remove the staged Markdown report"))
     | _ -> ()
@@ -280,7 +263,7 @@ let publish bot config bot_page ~attachment_loader ~root ~(expected : Session.in
           | Some current when Session.same_content current.input expected && claim_tx current = [] ->
               (match prepared, batch with
               | None, Some batch ->
-                  Bot_attachments.prepare directory config repo ~attachment_loader ~active
+                  Bot_attachments.prepare directory config repo ~report_directory:(report_directory bot) ~active
                     ~response_id:result.response_id batch
                   >>= fun blocks -> check (Some blocks)
               | _ ->
@@ -346,7 +329,6 @@ let rec claim_latest bot config bot_page ~root ~valid slot =
   else Cli_effect.pure (claimed, expected)
 
 let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
-  let module Agent = (val backend ~report_directory:(report_directory bot) bot.agent) in
   let scope =
     Manager.{ graph = Cli_primitive.string_of_repo bot.repo; bot_page = bot_page.uuid; startup }
   in
@@ -465,7 +447,7 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
         acknowledge ()
     | Session.Publish { run; expected; result; _ } ->
         Cli_effect.on_any (Cli_effect.pure () >>= fun () ->
-          publish bot config bot_page ~attachment_loader:Agent.attachment_loader
+          publish bot config bot_page
             ~root ~expected ~directory ~active:(fun () -> !watching) result)
           (fun outcome -> event (Session.Publication_finished (run, outcome)))
           block
@@ -499,7 +481,7 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
               else if not (Manager.is_eligible !manager session) then (
                 finish (Session.Start_deferred run);
                 failwith "Bot root is no longer eligible");
-              event (Session.Thread_bound (run, Agent.thread_prefix ^ id));
+              event (Session.Thread_bound (run, id));
               if not (current ()) then failwith "Could not checkpoint the Bot thread"
             in
             let on_progress (update : Session.progress) =
@@ -515,10 +497,11 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
                     ~clear:false update.content))
             in
             let completed =
-              match resume_thread ~prefix:Agent.thread_prefix thread with
+              match resume_thread thread with
               | Error reason -> Cli_effect.pure (Error (input.revision, reason))
               | Ok thread ->
-                  let agent_run = Agent.start ~workspace:bot.workspace ~thread ~on_thread ~on_progress
+                  let agent_run = Bot_codex.start ~report_directory:(report_directory bot)
+                    ~workspace:bot.workspace ~thread ~on_thread ~on_progress
                     ~memory:(Bot_graph.outline ~include_references:true nodes) input
                   in
                   slot.agent_run <- Some agent_run;

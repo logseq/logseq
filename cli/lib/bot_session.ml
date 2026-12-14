@@ -16,7 +16,7 @@ type input = {
 }
 
 type attachment = { name : string; title : string }
-type attachments = { session_id : thread_id; files : attachment list }
+type attachments = attachment list
 
 type repeat = { unit_name : string; frequency : int; kind : string }
 type schedule = { task_title : string; scheduled_ms : int64; repeat : repeat option }
@@ -39,20 +39,6 @@ type plan_status = Pending | In_progress | Completed
 type plan_step = { step_title : string; status : plan_status }
 type progress_content = Summary of string | Plan of plan_step list
 type progress = { input_revision : revision; content : progress_content }
-type attachment_loader = limit:int -> string -> (string, string) result Cli_effect.t
-
-module type AGENT = sig
-  val thread_prefix : string
-  val start :
-    workspace:string ->
-    thread:thread_id option ->
-    on_thread:(thread_id -> unit) ->
-    on_progress:(progress -> unit) ->
-    memory:string ->
-    input ->
-    agent_run
-  val attachment_loader : thread_id -> (attachment_loader, string) result Cli_effect.t
-end
 
 type turn_result = {
   reply : reply option;
@@ -320,15 +306,13 @@ let decode_input value =
 
 let encode_attachments attachments =
   let file { name; title } = map [ "name", str name; "title", str title ] in
-  map [ "session-id", str attachments.session_id;
-        "files", Edn_util.vector (List.map file attachments.files) ]
+  map [ "files", Edn_util.vector (List.map file attachments) ]
 
 let decode_attachments value =
   let file entry =
     { name = text (field entry "name"); title = text (field entry "title") }
   in
-  { session_id = text (field value "session-id");
-    files = List.map file (values (field value "files")) }
+  List.map file (values (field value "files"))
 
 let decode_schedule value =
   let task_title = text (field value "title") |> String.trim in

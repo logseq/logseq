@@ -49,8 +49,7 @@ type attachment = { name : string; title : string }
 (** [name] is the exact name of the uploaded file. [title] is the text shown in
     the graph. Neither field is a local path. *)
 
-type attachments = { session_id : thread_id; files : attachment list }
-(** The adapter supplies the cloud session ID from its connection. *)
+type attachments = attachment list
 
 type repeat = private { unit_name : string; frequency : int; kind : string }
 type schedule = private { task_title : string; scheduled_ms : int64; repeat : repeat option }
@@ -86,31 +85,6 @@ type progress_content = Summary of string | Plan of plan_step list
 
 type progress = { input_revision : revision; content : progress_content }
 
-type attachment_loader = limit:int -> string -> (string, string) result Cli_effect.t
-(** Load the named file as bytes, honoring the byte limit. *)
-
-module type AGENT = sig
-  val thread_prefix : string
-  (** Checkpoint namespace, including a trailing colon. The default backend
-      uses the empty prefix for its existing unqualified thread IDs. *)
-
-  val start :
-    workspace:string ->
-    thread:thread_id option ->
-    on_thread:(thread_id -> unit) ->
-    on_progress:(progress -> unit) ->
-    memory:string ->
-    input ->
-    agent_run
-  (** Create or resume the backend's session. Call [on_thread] before
-      submitting work, so the listener can persist the ID. If checkpointing
-      fails, stop without sending the request. Report progress only for active
-      work. The listener coalesces progress and decides when to publish it. *)
-
-  val attachment_loader : thread_id -> (attachment_loader, string) result Cli_effect.t
-  (** Open a loader scoped to the backend session, or report that attachments
-      are unavailable. *)
-end
 
 type turn_result = {
   reply : reply option;

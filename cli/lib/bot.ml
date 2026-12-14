@@ -7,7 +7,6 @@ type action = {
   name : string;
   workspace : string option;
   repo : Cli_primitive.repo;
-  agent : Bot_runtime.agent;
 }
 
 let command_id _ = Command_id.Bot_listen
@@ -30,19 +29,18 @@ let validate (Parsed_listen { name; workspace; agent }) =
       Error (Error.invalid_options "--workspace must be a directory")
   | Some _ ->
       (match agent with
-      | None | Some "codex" -> Ok Bot_runtime.Codex
-      | Some "devin" -> Ok Bot_runtime.Devin
-      | Some _ -> Error (Error.invalid_options "--agent must be codex or devin"))
+      | None | Some "codex" -> Ok ()
+      | Some _ -> Error (Error.invalid_options "--agent must be codex"))
 
-let validate_parsed parsed = Result.map ignore (validate parsed)
+let validate_parsed = validate
 
 let build ?registry:_ config globals (Parsed_listen { name; workspace; _ } as parsed) =
-  Error.bind (validate parsed) (fun agent ->
+  Error.bind (validate parsed) (fun () ->
       match Cli_config.pick_graph config globals with
       | None -> Error (Error.make Error.Missing_graph "graph is required")
       | Some graph ->
           Ok { name = Option.get name |> String.lowercase_ascii;
-               workspace; repo = Cli_config.graph_to_repo graph; agent })
+               workspace; repo = Cli_config.graph_to_repo graph })
 
 let execute action config =
   let (Output.Mode.Packed mode) = Output_mode.for_config config in
@@ -74,7 +72,7 @@ let execute action config =
        let release = Bot_store.lock store in
        Cli_effect.finally
          (Bot_runtime.listen config
-            Bot_runtime.{ repo = action.repo; name = action.name; store; workspace; agent = action.agent }
+            Bot_runtime.{ repo = action.repo; name = action.name; store; workspace }
           |> Cli_effect.map finish)
          (fun () -> release (); Cli_effect.pure ()))
     (fun exn ->
