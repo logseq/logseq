@@ -95,7 +95,7 @@ let edit config repo name uuid make_ops =
   | None ->
       Cli_effect.pure (Error (Error.make Error.Entity_not_found
         ("No scheduled task with that UUID on [[" ^ name ^ "/schedule]]")))
-  | Some (node, ms) ->
+  | Some ((node, ms) as task) ->
       (* Recheck membership and time before applying edits in the same transaction. *)
       let guards = match Graph.status node with
         | Some status when Option.is_some (Graph.title node) ->
@@ -103,8 +103,11 @@ let edit config repo name uuid make_ops =
         | _ -> Graph.schedule_guards node ms
       in
       let guard = Graph.op "transact" [ Edn_util.vector guards; Edn_util.map [] ] in
-      Graph.write config repo (Vec.of_list (guard :: make_ops node))
-      |> Cli_effect.map (fun () -> success uuid)
+      match make_ops task with
+      | [] -> Cli_effect.pure (success uuid)
+      | ops ->
+          Graph.write config repo (Vec.of_list (guard :: ops))
+          |> Cli_effect.map (fun () -> success uuid)
 
 let execute config repo name = function
   | List_tasks ->
@@ -116,10 +119,11 @@ let execute config repo name = function
       Graph.schedule_ops config repo ~bot_page ~uuid schedule >>= fun ops ->
       Graph.write config repo ops |> Cli_effect.map (fun () -> success uuid)
   | Update { uuid; title; scheduled_ms; repeat } ->
-      edit config repo name uuid (fun _ ->
+      edit config repo name uuid (fun (_, current_ms) ->
         let content = Option.to_list (Option.map (Graph.save_title uuid) title) in
         let schedule = match scheduled_ms with
           | None -> []
+          | Some ms when ms = current_ms -> []
           | Some ms ->
               [ Graph.set_property uuid Graph.scheduled_key (Edn_util.int64 ms);
                 Graph.set_property uuid Graph.status_key (Graph.kw Graph.todo) ]
@@ -131,7 +135,7 @@ let execute config repo name = function
         in
         content @ schedule @ recurrence)
   | Cancel uuid ->
-      edit config repo name uuid (fun node ->
+      edit config repo name uuid (fun (node, _) ->
         let release =
           if Graph.status node = Some Graph.doing then
             [ Graph.set_property uuid Graph.status_key (Graph.kw Graph.todo) ]
