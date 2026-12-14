@@ -23,53 +23,20 @@
             [logseq.outliner.tx-meta :as outliner-tx-meta]
             [logseq.outliner.validate :as outliner-validate]))
 
-(defn- page-ref-rewrite-targets
-  "Collect entities that reference `page-entity` via node refs and need title rewrite."
-  [page-entity]
-  (let [refs (->> (:block/_refs page-entity)
-                  ;; remove child or self that refed this page
-                  (remove (fn [ref]
-                            (or (= (:db/id ref) (:db/id page-entity))
-                                (= (:db/id (:block/page ref)) (:db/id page-entity))))))
-        id-ref->page #(db-content/content-id-ref->page % [page-entity])]
-    (->> refs
-         (keep (fn [ref]
-                 (let [raw-title (:block/raw-title ref)
-                       block-uuid (:block/uuid ref)]
-                   (when raw-title
-                     (let [content' (id-ref->page raw-title)]
-                       (when (not= raw-title content')
-                         (let [remaining-refs (->> (:block/refs ref)
-                                                   (remove (fn [ref']
-                                                             (= (:db/id ref') (:db/id page-entity))))
-                                                   vec)]
-                           {:ref-id (:db/id ref)
-                            :ref-uuid block-uuid
-                            :title content'
-                            :refs remaining-refs})))))))
-         seq)))
-
 (defn- db-refs->page
   "Replace [[page name]] with page name."
-  [page-entity]
-  (let [page-id (:db/id page-entity)]
-    (some->> (page-ref-rewrite-targets page-entity)
-             (mapcat (fn [{:keys [ref-id title]}]
-                       [[:db/retract ref-id :block/refs page-id]
-                        {:db/id ref-id
-                         :block/title title}])))))
-
-(defn- db-refs->page-save-ops
-  [page-entity]
-  (some->> (page-ref-rewrite-targets page-entity)
-           (keep (fn [{:keys [ref-uuid title refs]}]
-                   (when ref-uuid
-                     [:save-block [{:block/uuid ref-uuid
-                                    :block/title title
-                                    :block/refs refs}
-                                   {}]])))
-           seq
-           vec))
+  [page]
+  (let [page-id (:db/id page)]
+    (mapcat (fn [ref]
+              (let [ref-id (:db/id ref)]
+                (when-not (or (= ref-id page-id)
+                              (= (:db/id (:block/page ref)) page-id))
+                  (when-let [raw-title (:block/raw-title ref)]
+                    (let [title (db-content/content-id-ref->page raw-title [page])]
+                      (when (not= raw-title title)
+                        [[:db/retract ref-id :block/refs page-id]
+                         {:db/id ref-id :block/title title}]))))))
+            (:block/_refs page))))
 
 (defn ^:api build-page-retract-tx
   "Build cleanup tx-data for deleting a schema page.
@@ -113,18 +80,20 @@
   1. today page content is truncated but the page itself can't be deleted
   2. properties and tags will be hard retracted
   3. other pages will be moved to Recycle"
-  [conn page-uuid & {:keys [persist-op? rename? error-handler deleted-by-uuid now-ms skip-ref-title-rewrite?]
+  [conn page-uuid & {:keys [persist-op? rename? error-handler skip-ref-title-rewrite?]
                      :or {persist-op? true
-                          error-handler (fn [{:keys [msg]}] (js/console.error msg))}}]
+                          error-handler (fn [{:keys [msg]}] (js/console.error msg))}
+                     :as opts}]
   (assert (uuid? page-uuid) (str ::delete! " wrong page-uuid: " (if page-uuid page-uuid "nil")))
   (when page-uuid
     (when-let [page (d/entity @conn [:block/uuid page-uuid])]
-      (let [tx-meta (cond-> (outliner-tx-meta/ensure-outliner-ops
+      (let [delete-opts (outliner-recycle/deletion-options
+                         (select-keys opts [:deleted-by-uuid :now-ms :deletion-id]))
+            tx-meta (cond-> (outliner-tx-meta/ensure-outliner-ops
                              {:outliner-op :delete-page
                               :deleted-page (:block/title page)
                               :persist-op? persist-op?}
-                             [:delete-page [page-uuid {:deleted-by-uuid deleted-by-uuid
-                                                       :now-ms now-ms}]])
+                             [:delete-page [page-uuid delete-opts]])
                       rename?
                       (assoc :source-outliner-op :rename-page)
                       skip-ref-title-rewrite?
@@ -147,17 +116,12 @@
             (ldb/transact! conn tx-data tx-meta)
             true)
 
+          (outliner-recycle/deletion-stamp page)
+          nil
+
           :else
-          (let [ref-rewrite-tx-data (when-not skip-ref-title-rewrite? (db-refs->page page))
-                ref-rewrite-save-ops (when-not skip-ref-title-rewrite? (db-refs->page-save-ops page))
-                tx-data (concat ref-rewrite-tx-data
-                                (outliner-recycle/recycle-page-tx-data @conn page {:deleted-by-uuid deleted-by-uuid
-                                                                                   :now-ms now-ms}))
-                tx-meta' (cond-> tx-meta
-                           (seq ref-rewrite-save-ops)
-                           (update :outliner-ops (fnil into []) ref-rewrite-save-ops))]
-            (when (seq tx-data)
-              (ldb/transact! conn tx-data tx-meta'))
+          (let [tx-data (outliner-recycle/recycle-page-tx-data @conn page delete-opts)]
+            (ldb/transact! conn tx-data tx-meta)
             true))))))
 
 (defn- throw-private-create-page-tag

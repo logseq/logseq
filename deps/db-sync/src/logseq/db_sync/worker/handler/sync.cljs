@@ -368,6 +368,7 @@
 
 (def ^:private delete-outliner-ops
   #{:delete-blocks
+    :recycle-gc
     :delete-page})
 
 (defn- request-context->tx-meta

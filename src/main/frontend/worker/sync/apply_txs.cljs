@@ -297,7 +297,7 @@
 
 (defn- tx-meta-outliner-op
   [{:keys [original-outliner-op outliner-op db-migrate?]}]
-  (if (contains? #{:fix :db-migrate} original-outliner-op)
+  (if (contains? #{:fix :db-migrate :recycle-gc} original-outliner-op)
     original-outliner-op
     (or outliner-op (when db-migrate? :db-migrate))))
 
@@ -898,6 +898,12 @@
        :forward-outliner-ops forward-outliner-ops
        :inverse-outliner-ops inverse-outliner-ops})))
 
+(defn- refresh-history-deletion
+  [[op [target opts] :as op-entry]]
+  (if (or (= op :delete-page) (and (= op :delete-blocks) (:cut? opts)))
+    [op [target (outliner-recycle/deletion-options (dissoc opts :now-ms :deletion-id))]]
+    op-entry))
+
 (defn ^:large-vars/cleanup-todo apply-history-action!
   [repo tx-id undo? tx-meta]
   (if-let [conn (worker-state/get-datascript-conn repo)]
@@ -908,7 +914,11 @@
          :reason :unsupported-history-action
          :action action}
         (let [{:keys [tx reversed-tx forward-outliner-ops inverse-outliner-ops]} action
-            ops (->> (if undo? inverse-outliner-ops forward-outliner-ops)
+            ;; Undo/redo is a new local action. Its subsequent sync replays keep
+            ;; the deletion stamp generated here.
+            history-ops (some->> (if undo? inverse-outliner-ops forward-outliner-ops)
+                                 (mapv refresh-history-deletion))
+            ops (->> history-ops
                      (filter (fn [op-entry]
                                (and (sequential? op-entry)
                                     (contains? op-construct/semantic-outliner-ops
@@ -933,9 +943,7 @@
                               :db-sync/tx-id history-tx-id
                               :db-sync/source-tx-id (or (:db-sync/source-tx-id tx-meta)
                                                         tx-id)
-                              :db-sync/forward-outliner-ops (if undo?
-                                                              (:inverse-outliner-ops action)
-                                                              (:forward-outliner-ops action))
+                              :db-sync/forward-outliner-ops history-ops
                               :db-sync/inverse-outliner-ops (if undo?
                                                               (:forward-outliner-ops action)
                                                               (:inverse-outliner-ops action))}
@@ -1634,14 +1642,18 @@
           root (d/entity @conn root-ref)
           tx-data (when root
                     (seq (outliner-recycle/restore-tx-data @conn root)))]
-      (when-not tx-data
-        (invalid-rebase-op! op {:args args
-                                :reason :invalid-restore-target}))
-      (ldb/transact! conn tx-data
-                     {:outliner-op :restore-recycled}))
+      (if tx-data
+        (ldb/transact! conn tx-data {:outliner-op :restore-recycled})
+        (when-not (and (:block/uuid root) (not (ldb/recycled? root)))
+          (invalid-rebase-op! op {:args args
+                                  :reason :invalid-restore-target}))))
+
+    :recycle-gc
+    (when-let [tx-data (seq (outliner-recycle/gc-tx-data @conn (first args)))]
+      (ldb/transact! conn tx-data {:outliner-op :recycle-gc :gen-undo-ops? false}))
 
     :recycle-delete-permanently
-    (let [[root-id] args
+    (let [[root-id stamp] args
           root-ref (cond
                      (and (vector? root-id)
                           (= :block/uuid (first root-id)))
@@ -1653,7 +1665,7 @@
                      :else
                      root-id)
           root (d/entity @conn root-ref)
-          tx-data (when root
+          tx-data (when (and stamp (= stamp (outliner-recycle/deletion-stamp root)))
                     (seq (outliner-recycle/permanently-delete-tx-data @conn root)))]
       ;; Keep replay idempotent under concurrent edits where the recycled root may
       ;; already be permanently removed by a preceding remote tx.
