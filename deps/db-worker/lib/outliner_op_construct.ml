@@ -12,9 +12,6 @@ open Datascript
 
 (* ---------- constants ---------- *)
 
-(* op-construct/semantic-outliner-ops *)
-let semantic_outliner_ops = Outliner_op.semantic_outliner_op_names
-
 let transient_block_keys =
   [ "db/id"; "block/tx-id"; "block/created-at"; "block/updated-at"
   ; "block/meta"; "block/unordered"; "block/level"; "block.temp/ast-title"
@@ -1721,10 +1718,6 @@ let page_top_level_blocks (page : entity) : entity list =
        | None -> false)
   |> Ldb.sort_by_order
 
-(* op-construct/entity->save-op *)
-let entity_to_save_op db_before (ent : entity) : Wire.t option =
-  build_inverse_save_block db_before (wire_map_of_entity ent) Wire.Nil
-
 (* op-construct/build-inverse-delete-page *)
 let build_inverse_delete_page db_before db_after (page_uuid : Wire.t)
     : Wire.t list option =
@@ -2078,25 +2071,6 @@ let has_replace_empty_target_insert_op (forward_ops : Wire.t list) : bool =
        | _ -> false)
     forward_ops
 
-(* op-construct/contains-transact-op? *)
-let contains_transact_op (ops : Wire.t) : bool =
-  let entries =
-    match ops with
-    | Wire.Nil -> []
-    | (Wire.Array xs | Wire.List xs) as w ->
-        (match xs with
-         | Wire.Keyword _ :: _ -> [ w ]
-         | _ -> xs)
-    | _ -> [ ops ]
-  in
-  List.exists
-    (fun entry ->
-       match entry with
-       | Wire.Array (Wire.Keyword "transact" :: _)
-       | Wire.List (Wire.Keyword "transact" :: _) -> true
-       | _ -> false)
-    entries
-
 (* op-construct/normalize-op-entries *)
 let normalize_op_entries (ops : Wire.t) : Wire.t list option =
   match Wire.as_seq ops with
@@ -2286,28 +2260,14 @@ let patch_forward_delete_block_op_ids db_before (ops : Wire.t list)
        | _ -> w)
     ops
 
-(* op-construct/canonicalize-outliner-op-groups *)
-let meta_get (k : string) (tx_meta : (Wire.t * Wire.t) list) : Wire.t option =
-  List.assoc_opt (Wire.keyword k) tx_meta
+let op_meta (tx_meta : tx_meta) key =
+  Option.map Ds_wire.transit_of_value (List.assoc_opt key tx_meta)
 
-let canonicalize_outliner_op_groups db (tx_meta : (Wire.t * Wire.t) list)
-    (tx_data : Wire.t list) : Wire.t list list option =
-  let explicit_forward =
-    match meta_get "db-sync/forward-outliner-ops" tx_meta with
-    | Some w -> normalize_op_entries w
-    | None -> None
-  in
-  let outliner_ops =
-    match meta_get "outliner-ops" tx_meta with
-    | Some w -> normalize_op_entries w
-    | None -> None
-  in
-  match explicit_forward, outliner_ops with
-  | Some (_ :: _ as e), _ ->
-      canonicalize_explicit_outliner_op_groups db tx_data (Wire.Array e)
-  | _, Some (_ :: _ as o) ->
-      canonicalize_explicit_outliner_op_groups db tx_data (Wire.Array o)
-  | _ -> None
+let canonicalize_outliner_op_groups db tx_meta tx_data =
+  List.find_map (fun key ->
+      Option.bind (op_meta tx_meta key) (canonicalize_explicit_outliner_op_groups db tx_data))
+    ["db-sync/forward-outliner-ops"; "outliner-ops"]
+  |> Option.value ~default:[]
 
 (* ---- stale numeric id checks ---- *)
 
@@ -2396,75 +2356,41 @@ let assert_no_stale_numeric_ids db (ops : Wire.t list) (stage : string)
              ; Wire.Keyword "op", entry ] ))
   | None -> ()
 
-(* op-construct/assert-no-numeric-entity-ids! *)
-let assert_no_numeric_entity_ids db (ops : Wire.t list) (stage : string)
-    : unit =
-  assert_no_stale_numeric_ids db ops stage
-
-(* op-construct/derive-history-outliner-ops *)
-let derive_history_outliner_ops db_before db_after tx_data tx_meta
-    : Wire.t * Wire.t =
-  let canonical_forward_op_groups =
-    match canonicalize_outliner_op_groups db_after tx_meta tx_data with
-    | None -> []
-    | Some groups ->
-        List.map
-          (fun group ->
-             group
-             |> patch_forward_delete_block_op_ids db_before
-             |> List.map (normalize_op_entry_ids db_after))
-          groups
+let derive_history_outliner_ops db_before db_after tx_data tx_meta =
+  let groups =
+    canonicalize_outliner_op_groups db_after tx_meta tx_data
+    |> List.map (fun group ->
+         patch_forward_delete_block_op_ids db_before group
+         |> List.map (normalize_op_entry_ids db_after))
   in
-  let forward_ops = List.concat canonical_forward_op_groups in
-  assert_no_stale_numeric_ids db_after forward_ops "forward-outliner-ops";
-  let forward_op_group_sizes =
-    List.map List.length canonical_forward_op_groups
-  in
-  let built_inverse_ops =
-    match
-      build_strict_inverse_outliner_ops db_before db_after tx_data forward_ops
-        forward_op_group_sizes
-    with
-    | None -> []
-    | Some ops -> List.map (normalize_op_entry_ids db_before) ops
-  in
-  assert_no_stale_numeric_ids db_before built_inverse_ops
-    "built-inverse-outliner-ops";
-  let explicit_inverse_ops =
-    match
-      (match meta_get "db-sync/inverse-outliner-ops" tx_meta with
-       | Some w -> canonicalize_explicit_outliner_ops db_after tx_data w
-       | None -> None)
-    with
+  let forward = List.concat groups in
+  assert_no_stale_numeric_ids db_after forward "forward-outliner-ops";
+  let explicit_inverse () =
+    match Option.bind (op_meta tx_meta "db-sync/inverse-outliner-ops")
+            (canonicalize_explicit_outliner_ops db_after tx_data) with
     | None -> []
     | Some ops ->
+        let ops = patch_inverse_delete_block_ops ops forward
+                  |> List.map (normalize_op_entry_ids db_after) in
+        assert_no_stale_numeric_ids db_after ops "explicit-inverse-outliner-ops";
         ops
-        |> (fun o -> patch_inverse_delete_block_ops o forward_ops)
-        |> List.map (normalize_op_entry_ids db_after)
   in
-  assert_no_stale_numeric_ids db_after explicit_inverse_ops
-    "explicit-inverse-outliner-ops";
-  let is_apply_template_undo =
-    (match meta_get "outliner-op" tx_meta with
-     | Some (Wire.Keyword "apply-template") -> true
-     | _ -> false)
-    && truthy_opt (meta_get "undo?" tx_meta)
-    &&
-    (match meta_get "db-sync/inverse-outliner-ops" tx_meta with
-     | Some w -> Wire.as_seq w <> []
-     | None -> false)
+  (* Template undo must reuse the original copied identities. Replacing an
+     empty target requires the inverse computed from the actual transaction. *)
+  let inverse =
+    if List.assoc_opt "outliner-op" tx_meta = Some (Keyword "apply-template")
+       && List.assoc_opt "undo?" tx_meta = Some (Bool true)
+       && (match List.assoc_opt "db-sync/inverse-outliner-ops" tx_meta with
+           | Some (Vector (_ :: _) | List (_ :: _)) -> true
+           | _ -> false)
+    then explicit_inverse ()
+    else
+      match build_strict_inverse_outliner_ops db_before db_after tx_data forward
+              (List.map List.length groups) with
+      | Some (_ :: _ as ops) -> ops
+      | _ when has_replace_empty_target_insert_op forward -> []
+      | _ -> explicit_inverse ()
   in
-  let inverse_ops =
-    if is_apply_template_undo then explicit_inverse_ops
-    else if has_replace_empty_target_insert_op forward_ops then built_inverse_ops
-    else if built_inverse_ops <> [] then built_inverse_ops
-    else explicit_inverse_ops
-  in
-  let inverse_ops = List.map (normalize_op_entry_ids db_before) inverse_ops in
-  assert_no_stale_numeric_ids db_before inverse_ops "inverse-outliner-ops";
-  ( (match forward_ops with [] -> Wire.Nil | _ -> Wire.Array forward_ops)
-  , (match inverse_ops with [] -> Wire.Nil | _ -> Wire.Array inverse_ops) )
-
-(* Sync_deps slots bound from Sync_apply module init — Sync_apply is the
-   only caller and keeping the references there keeps this module in the
-   link closure (dead-module elimination drops unreferenced units). *)
+  let inverse = List.map (normalize_op_entry_ids db_before) inverse in
+  assert_no_stale_numeric_ids db_before inverse "inverse-outliner-ops";
+  forward, inverse

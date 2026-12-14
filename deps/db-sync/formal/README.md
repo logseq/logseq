@@ -70,7 +70,7 @@ prototype passed 38. The current tests use the production worker directly.
 ### Worker behavior
 
 * The [editor](../../ui/src/editor/outliner_ops.ml) marks user commands
-  explicitly. [History](../../db-worker/lib/undo_redo.ml) requires both
+  explicitly. [History](../../db-worker/lib/history_stack.ml) requires both
   locality and this opt-in. Unmarked SDK calls, initialization, automatic
   journal creation and sync repairs do not consume undo or clear redo.
   Their overlapping writes still invalidate older actions. A manual template

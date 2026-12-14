@@ -4596,7 +4596,7 @@ let test_cut_paste_restores_asset_identity () =
               ; Wire.Keyword "sibling?", Wire.Bool true
               ; Wire.Keyword "replace-empty-target?", Wire.Bool replace_empty ] ] ]
   in
-  let report = Option.get (Db_tx.last_report_during conn (fun () -> paste target_uuid true)) in
+  let report = Option.get (Test_shared.last_report_during conn (fun () -> paste target_uuid true)) in
   check "paste restores the original asset UUID" (entity_by_uuid conn uuid <> None);
   let moved = entity_by_uuid_exn conn uuid in
   List.iter (fun attr ->
@@ -4611,13 +4611,13 @@ let test_cut_paste_restores_asset_identity () =
   let forward, inverse =
     Outliner_op_construct.derive_history_outliner_ops report.db_before report.db_after
       (Db_normalize.wire_of_datoms report.tx_data)
-      (List.map (fun (a, v) -> Wire.Keyword a, Ds_wire.transit_of_value v) report.tx_meta)
+      report.tx_meta
   in
   let replay = Datascript.conn_from_db report.db_after in
-  apply_ops replay (Wire.as_seq inverse);
+  apply_ops replay inverse;
   check "paste inverse restores the empty destination"
     (entity_by_uuid replay uuid = None && entity_by_uuid replay target_uuid <> None);
-  apply_ops replay (Wire.as_seq forward);
+  apply_ops replay forward;
   check "paste replay restores the asset in place of the placeholder"
     (Option.exists Ldb.asset (entity_by_uuid replay uuid)
      && entity_by_uuid replay target_uuid = None);
@@ -5145,13 +5145,8 @@ let cut_paste_cases : unit Alcotest.test_case list =
 
    17 of 17 deftests ported.
    Notes:
-   - cljs derive-history-outliner-ops returns {:forward-outliner-ops
-     :inverse-outliner-ops}; the OCaml port returns the pair
-     (forward, inverse) as Wire.Arrays — derive_ops unwraps to entry lists.
-   - cljs tx-meta is a plain map; the OCaml port takes a (kw, wire) list —
-     tx_meta builds it literally. cljs literal tx-data {:e :a :v :added}
-     maps -> Wire.Map items; real tx-report datoms go through
-     Db_normalize.wire_of_datoms.
+   - The fixtures use wire maps for transaction metadata and tx-data.
+     Real tx-report datoms go through Db_normalize.wire_of_datoms.
    - cljs = on persistent data is unordered for maps/sets and sequential
      across list/vector — wire_equal mirrors that.
    - cljs derive-history-outliner-ops-delete-blocks-inverse-avoids-self-
@@ -5193,17 +5188,9 @@ let tx_datom e a v added : Wire.t =
     ; wkw "v", v
     ; wkw "added", Wire.Bool added ]
 
-(* cljs (op-construct/derive-history-outliner-ops db-before db-after
-   tx-data tx-meta) -> {:forward-outliner-ops _ :inverse-outliner-ops _};
-   the OCaml port returns (forward-wire, inverse-wire) — unwrapped to
-   op-entry lists here. *)
-let derive_ops db_before db_after tx_data (meta : (Wire.t * Wire.t) list)
-    : Wire.t list * Wire.t list =
-  let f, i =
-    Outliner_op_construct.derive_history_outliner_ops db_before db_after
-      tx_data meta
-  in
-  (Wire.as_seq f, Wire.as_seq i)
+let derive_ops before after data meta =
+  Outliner_op_construct.derive_history_outliner_ops before after data
+    (Ds_wire.tx_meta_of_transit (Wire.Map meta))
 
 (* op entry = [op-name [args]] *)
 let op_name (entry : Wire.t) : string =
@@ -6206,7 +6193,7 @@ let test_insert_batch_properties_survive_canonical_replay () =
   let page = Option.get (find_page conn "Views") in
   let owner = find_block conn "Owner" in
   let view_uuid = gen_uuid () in
-  let report = Option.get (Db_tx.last_report_during conn (fun () ->
+  let report = Option.get (Test_shared.last_report_during conn (fun () ->
     apply_ops conn [
       wop "insert-blocks" [warr [wmap [wkw "block/uuid", Wire.Uuid view_uuid;
         wkw "block/title", Wire.String "Table"]]; Wire.Uuid (uuid_of page);
@@ -6215,11 +6202,10 @@ let test_insert_batch_properties_survive_canonical_replay () =
         Wire.Int owner.id; wmap []];
       wop "batch-set-property" [warr [Wire.Uuid view_uuid]; wkw "logseq.property.view/feature-type";
         wkw "query-result"; wmap []]])) in
-  let forward, _ = derive_ops report.db_before report.db_after
-    (Db_normalize.wire_of_datoms report.tx_data)
-    (List.map (fun (key, value) -> wkw key, Ds_wire.transit_of_value value) report.tx_meta) in
+  let forward, _ = Outliner_op_construct.derive_history_outliner_ops report.db_before report.db_after
+    (Db_normalize.wire_of_datoms report.tx_data) report.tx_meta in
   let replay = Datascript.conn_from_db report.db_before in
-  List.iter (fun entry -> ignore (Sync_replay.replay_canonical_outliner_op replay entry None)) forward;
+  List.iter (fun entry -> ignore (Sync_replay.replay_canonical_outliner_op replay entry Sync_replay.History)) forward;
   let view = entity_by_uuid_exn replay view_uuid in
   check "inserted view retains its owner after canonical replay"
     (match Ldb.ref_ent view "logseq.property/view-for" with

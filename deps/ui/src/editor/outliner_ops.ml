@@ -2337,43 +2337,28 @@ let finish_history ?owner ~through ~undo result =
     apply_history_result ?owner result
   end
 
-let undo ?owner () =
+let run_history ?owner ~undo () =
   let context = Runtime.model () in
   let owner = refresh_owner_for owner in
   let current () = refresh_current ?owner context in
   match context.Model.repo with
-  | Some repo ->
-      (let* () = flush_pending_save () in
-      let* () = await_saves repo in
-      if not (current ()) then Js.Promise.resolve () else
-      let through = !autosave_revision in
-      let* result = Runtime.invoke1 "thread-api/undo-redo-undo" (Wire.String repo) in
-      if not (current ()) then Js.Promise.resolve ()
-      else finish_history ?owner ~through ~undo:true result)
-      |> Js.Promise.catch (fun e ->
-             Ui_services.log_error ("undo failed", e);
-             Toast.error (I18n.t "editor/undo-error");
-             Js.Promise.resolve ())
   | None -> Js.Promise.resolve ()
+  | Some repo ->
+      let endpoint = if undo then "thread-api/undo-redo-undo" else "thread-api/undo-redo-redo" in
+      (let* () = flush_pending_save () in
+       let* () = await_saves repo in
+       if not (current ()) then Js.Promise.resolve () else
+       let through = !autosave_revision in
+       let* result = Runtime.invoke1 endpoint (Wire.String repo) in
+       if not (current ()) then Js.Promise.resolve ()
+       else finish_history ?owner ~through ~undo result)
+      |> Js.Promise.catch (fun e ->
+             Ui_services.log_error ((if undo then "undo failed" else "redo failed"), e);
+             Toast.error (if undo then I18n.t "editor/undo-error" else I18n.t "editor/redo-error");
+             Js.Promise.resolve ())
 
-let redo ?owner () =
-  let context = Runtime.model () in
-  let owner = refresh_owner_for owner in
-  let current () = refresh_current ?owner context in
-  match context.Model.repo with
-  | Some repo ->
-      (let* () = flush_pending_save () in
-      let* () = await_saves repo in
-      if not (current ()) then Js.Promise.resolve () else
-      let through = !autosave_revision in
-      let* result = Runtime.invoke1 "thread-api/undo-redo-redo" (Wire.String repo) in
-      if not (current ()) then Js.Promise.resolve ()
-      else finish_history ?owner ~through ~undo:false result)
-      |> Js.Promise.catch (fun e ->
-             Ui_services.log_error ("redo failed", e);
-             Toast.error (I18n.t "editor/redo-error");
-             Js.Promise.resolve ())
-  | None -> Js.Promise.resolve ()
+let undo ?owner () = run_history ?owner ~undo:true ()
+let redo ?owner () = run_history ?owner ~undo:false ()
 
 (* Rendered video embeds persist their resize through the editor write
    path. The render layer owns the drag interaction; this hook owns the

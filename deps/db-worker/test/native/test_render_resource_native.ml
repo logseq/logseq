@@ -2483,7 +2483,7 @@ let test_view_ref_watch_keys_cover_block_ref_edits () =
      [[<page-uuid>]] while keeping the name text *)
   let report =
     match
-      Db_tx.last_report_during conn (fun () ->
+      Test_shared.last_report_during conn (fun () ->
           ignore
             (Outliner_op.apply_ops conn
                (Wire.Array

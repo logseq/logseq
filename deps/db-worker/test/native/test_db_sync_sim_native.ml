@@ -181,36 +181,6 @@ let create_remote_conn () : conn =
        []);
   conn
 
-(* ---------- sync wiring (cljs fixture binds apply-history-action) ---------- *)
-
-let apply_history_action_adapter repo tx_id_opt undo pairs =
-  let tx_meta =
-    List.filter_map
-      (fun (k, v) ->
-        match k with
-        | Wire.Keyword s -> Some (s, Ds_wire.value_of_transit v)
-        | _ -> None)
-      pairs
-  in
-  (match
-     Sync_replay.apply_history_action repo
-       (Option.value ~default:"" tx_id_opt)
-       undo tx_meta
-   with
-   | Wire.Map kvs ->
-       List.filter_map
-         (fun (k, v) ->
-           match k with Wire.Keyword s -> Some (s, v) | _ -> None)
-         kvs
-   | _ -> [])
-
-let gen_undo_ops_adapter repo (r : tx_report) tx_id =
-  Undo_redo.gen_undo_ops repo
-    ~tx_meta:
-      (List.map (fun (a, v) -> (a, Ds_wire.transit_of_value v)) r.tx_meta)
-    ~tx_id
-    ~apply_history:apply_history_action_adapter
-
 (* cljs with-test-repos *)
 type repo_conns = { conn : conn; ops_conn : Sqlite.db option }
 
@@ -248,9 +218,6 @@ let with_test_repos (repos : (string * repo_conns) list) (f : unit -> 'a) :
     List.map (fun (repo, _) -> repo, Worker_state.datascript_conn repo) repos
   in
   let prev_ops = Hashtbl.copy Sync_state.client_ops_conns in
-  let prev_apply_history = !Undo_redo.apply_history_action in
-  let prev_gen_undo_ops = !Sync_deps.gen_undo_ops in
-  let prev_clear_history = !Sync_deps.clear_history in
   let prev_update_checksum = !Db_listener.update_checksum in
   (* production wires this in Sync_client's module init, which the test
      binary never links; bind it the same way for the run *)
@@ -284,9 +251,6 @@ let with_test_repos (repos : (string * repo_conns) list) (f : unit -> 'a) :
       | None -> ())
     repos;
   List.iter (fun (repo, _) -> Undo_redo.clear_history repo) repos;
-  Undo_redo.apply_history_action := Some apply_history_action_adapter;
-  Sync_deps.gen_undo_ops := Some gen_undo_ops_adapter;
-  Sync_deps.clear_history := Some Undo_redo.clear_history;
   List.iter
     (fun (repo, { conn; ops_conn }) ->
       match ops_conn with
@@ -324,10 +288,7 @@ let with_test_repos (repos : (string * repo_conns) list) (f : unit -> 'a) :
         prev_ops;
       List.iter (fun (repo, _) -> Undo_redo.clear_history repo) repos;
       Hashtbl.reset Undo_redo.undo_ops;
-      Hashtbl.reset Undo_redo.redo_ops;
-      Undo_redo.apply_history_action := prev_apply_history;
-      Sync_deps.gen_undo_ops := prev_gen_undo_ops;
-      Sync_deps.clear_history := prev_clear_history)
+      Hashtbl.reset Undo_redo.redo_ops)
     f
 
 (* cljs make-client *)
