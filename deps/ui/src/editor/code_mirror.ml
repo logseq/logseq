@@ -288,26 +288,44 @@ let keys_for_uuid uuid =
        if st.uuid = uuid then instance_key :: acc else acc)
     instances []
 
+let scope_of_element el =
+  match D.el_closest el "[data-cid]" with
+  | Some host -> Option.value (D.el_get_attr host "data-cid") ~default:"main"
+  | None -> "main"
+
+let instance_scope st = scope_of_element (get_wrapper st.cm)
+
 let block_instance_for_uuid uuid =
-  let scan () = keys_for_uuid uuid |> List.find_map block_instance in
+  let keys = keys_for_uuid uuid in
+  let scan () = keys |> List.find_map block_instance in
+  let instance_in_scope scope =
+    keys
+    |> List.find_map (fun instance_key ->
+           match block_instance instance_key with
+           | Some st when instance_scope st = scope -> Some st
+           | _ -> None)
+  in
   match Hashtbl.find_opt focused_instances uuid with
-  | Some instance_key -> (
-      match block_instance instance_key with
-      | Some _ as focused -> focused
-      | None -> scan ())
-  | None -> scan ()
+  | Some instance_key -> block_instance instance_key
+  | None -> (
+      match S.editing () with
+      | Some editing when editing.S.uuid = uuid ->
+          instance_in_scope editing.S.scope
+      | _ -> scan ())
 
 let instance uuid =
   Option.map (fun st -> st.cm) (block_instance_for_uuid uuid)
 
 (* Exit paths must not read the editor's mutable document. *)
 let live_value uuid =
-  Option.map (fun st -> st.committed) (block_instance_for_uuid uuid)
+  if S.is_raw_code uuid then None
+  else Option.map (fun st -> st.committed) (block_instance_for_uuid uuid)
 
 (* installed as the code-block focus provider: focus() then place the cursor;
    a click that already focused the editor keeps the native cursor position *)
 let focus_block ~caret uuid =
-  match instance uuid with
+  if S.is_raw_code uuid then false
+  else match instance uuid with
   | Some c ->
       if has_focus c then true
       else begin
@@ -382,14 +400,17 @@ let on_cm_blur instance_key uuid c =
       st.composition_live <- false;
       cancel_composition st;
       (match S.editing () with
-       | Some e when e.S.uuid = uuid -> A.blur_commit ()
+       | Some e when e.S.uuid = uuid && e.S.scope = instance_scope st -> A.blur_commit ()
        | _ -> ())
 
-let on_cm_focus instance_key uuid =
-  Hashtbl.replace focused_instances uuid instance_key;
-  match S.editing () with
-  | Some e when e.S.uuid = uuid -> ()
-  | _ -> A.enter_edit uuid (String.length (A.model_title uuid))
+let on_cm_focus instance_key uuid c =
+  match current_instance instance_key c with
+  | None -> ()
+  | Some st ->
+      Hashtbl.replace focused_instances uuid instance_key;
+      (match S.editing () with
+       | Some e when e.S.uuid = uuid && e.S.scope = instance_scope st -> ()
+       | _ -> A.enter_edit ~scope:(instance_scope st) uuid (String.length (A.model_title uuid)))
 
 let composing_key st ev =
   st.composition <> None || event_composing ev || D.ev_key_code ev = 229
@@ -523,9 +544,7 @@ let mount ?(read_only = false) ~instance_key uuid textarea =
               (fun () -> current_instance instance_key c <> None)
               st
         | None -> ())
-      ~on_focus:(fun c ->
-        if current_instance instance_key c <> None then
-          on_cm_focus instance_key uuid)
+      ~on_focus:(fun c -> on_cm_focus instance_key uuid c)
       ~on_blur:(fun c -> on_cm_blur instance_key uuid c)
       ()
   in
