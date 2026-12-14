@@ -6,9 +6,9 @@
 
    source-role "block" — interior
    <textarea id=edit-block-<uuid> data-lang>; the host is
-   display:contents so the .CodeMirror wrapper fromTextArea inserts
+   display:contents so the CodeMirror root inserted by the adapter
    keeps the flex slot it had as a direct .code-editor child.
-   Code_mirror.mount_async binds the vendored CM5 and owns its lifecycle.
+   Code_mirror.mount_async binds the lazy CM6 editor and owns its lifecycle.
 
    source-role "query" — interior
    <pre class=CodeMirror-line contenteditable role=textbox

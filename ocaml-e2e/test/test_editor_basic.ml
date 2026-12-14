@@ -2618,12 +2618,12 @@ let () =
         let* () = Util.input_command env "Code block" in
         let* _ = Assert.is_visible env ".CodeMirror, .cm-editor" in
         let* code_uuid =
-          Pw.attr env ".ls-block:has(.CodeMirror)" "blockid"
+          Pw.attr env ".ls-block:has(.CodeMirror)" "data-blockid"
         in
         let code_uuid = Option.value ~default:"" code_uuid in
         (* virtualization can remount the code block mid-test; click+type
            only lands if focus actually sits inside CM. Verify, retrying
-           the click until the hidden textarea owns focus. *)
+           the click until CM's editable content owns focus. *)
         let cm_focused env =
           let* (v : Js.Json.t) =
             Pw.eval_js env
@@ -2646,7 +2646,7 @@ let () =
           let* () =
             Pw.click_l
               (Playwright.locator_first
-                 (Pw.q env "pre.CodeMirror-line"))
+                 (Pw.q env ".extensions__code .cm-line"))
           in
           let rec wait n' =
             let* f = cm_focused env in
