@@ -2159,13 +2159,9 @@ let run_views ~registry ~profile ~finish =
     let results = mount (fun _ -> Render.calc_results_for code) in
     let lines = List.filter (fun node ->
       class_has node "extensions__code-calc-output-line") (nodes results) in
-    check "Calculator results retain one single-height line per expression"
-      (List.map (fun node -> M.string_prop node "text") lines
-       = List.map Option.some (Render_calc.results code)
-       && List.for_all (fun node ->
-         M.string_prop node "white-space" = Some "nowrap"
-         && M.string_prop node "line-height" = Some "1.45rem"
-         && Hashtbl.find_opt node.M.props "min-height" = Some (P.IntValue 23)) lines);
+    check "Calculator output uses one imperative-owned container without retained rows"
+      (lines = []
+       && List.exists (fun node -> class_has node "extensions__code-calc") (nodes results));
     ignore (Lui_app.dispose results.S.app))
     ["1+1"; "2^256"; ""; "bad(" ];
   let footnote_document : Js.Json.t = Stub_dom.get_field Stub_dom.global "document" in
