@@ -339,6 +339,41 @@ let icon_el uuid icon : t =
         ~style_class:"ui__icon" ~line_height:"24px" ~text_alignment:`center []
   | None -> Icon_picker.icon_el ~key ~size:14. ~cls:"ui__icon" icon
 
+let order_elements ~library ~marker_width ~wide_order_gutter uuid b =
+  let marker =
+    row ~width:marker_width ~main:(if wide_order_gutter then `end_ else `center) ~cross:`center
+      [ label ~key:("ol-" ^ uuid) ~value:(order_marker b)
+          ~line_height:"24px" ~white_space:`nowrap
+          ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))" [] ]
+  in
+  match node_icon ~library b with
+  | Some icon ->
+      [marker; row ~width:list_icon_width ~main:`center ~cross:`center [icon_el uuid icon]]
+  | None when wide_order_gutter -> [spacer ~width:list_icon_width []; marker]
+  | None -> [marker]
+
+(* Motion previews share the marker geometry without drag, focus or menu handlers. *)
+let preview_marker ~library ~scope uuid (b : Model.block) =
+  let ordered = b.block_order_list = Some "number" in
+  let collapsed = S.effective_collapsed ~scope b in
+  let size = bullet_size ~library b in
+  let children =
+    if not collapsed && Settings_state.document_mode () then []
+    else if ordered then
+      order_elements ~library ~marker_width:(number_width b) ~wide_order_gutter:false uuid b
+    else match node_icon ~library b with
+      | Some icon -> [icon_el uuid icon]
+      | None -> [Ui_components.block_bullet ()]
+  in
+  row ~margin_left:(collapse_control_width - (if ordered then 3 else 0))
+    ~height:24 ~cross:`center ~shrink:0.
+    [row ~style_class:("bullet-container" ^
+       if ordered then " as-order-list typed-list" else if collapsed then " bullet-closed" else "")
+       ~width:size ~height:(if ordered then 24 else size) ~main:`center ~cross:`center
+       ~corner_radius:8
+       ~background:(if collapsed && not ordered then Ui_components.block_bullet_ring else "transparent")
+       children]
+
 (* cljs ldb/private-tags: built-in classes hidden/locked for direct use *)
 let private_tag_ident (ident : string) : bool =
   List.mem ident
@@ -461,12 +496,16 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
     "bullet-container cursor"
     ^ if order_list then " as-order-list typed-list" else ""
   in
+  let can_fold = S.can_fold_block b in
   (* cljs block-control: an untitled block between its first and last
      sibling renders a bare .bullet-container until the row is hovered *)
   let empty_bullet =
-    String.trim b.Model.block_title = ""
-    &&
-    match siblings with
+    not can_fold && String.trim b.Model.block_title = ""
+    && not (Settings_state.config_bool "ui/show-empty-bullets?" ~default:false)
+    && not (Option.fold ~none:false
+              ~some:(fun created -> Ui_services.time_now () -. created < 500.)
+              b.block_created_at)
+    && match siblings with
     | Some siblings ->
         (match List.find_index (fun b -> b.Model.block_uuid = Some uuid) siblings with
          | Some i -> i > 0 && i < List.length siblings - 1
@@ -474,7 +513,6 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
     | None -> S.has_siblings_on_both_sides ~scope uuid
   in
   let heading = block_heading_lvl b in
-  let can_fold = S.can_fold_block b in
   let heading_attrs =
     ("data-has-children", string_of_bool can_fold)
     ::
@@ -538,7 +576,8 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
           cs (Signal.value (Lazy.force hover)))
         [arrow]
   in
-  let wide_order_gutter = flat || wide_order_gutter || uses_wide_order_gutter ~library b in
+  (* A virtual row has no sibling group to reserve an icon column for. *)
+  let wide_order_gutter = wide_order_gutter && not flat in
   let marker_width = if wide_order_gutter then max 36 (number_width b) else number_width b in
   let control_size =
     if order_list && wide_order_gutter then marker_width + list_icon_width
@@ -568,14 +607,6 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
         link ~key ~accessibility_identifier ~label ~url:"#" ~target:`self_
           ~main:`center ~cross:`center ~corner_radius:8 ~width:control_size
           ~min_width:control_size ~height:bullet_height
-          ?background_signal ?data_attrs_signal children
-    else if order_list && not (Ui_services.env_native_block_controls ()) then
-      (* Master renders the ordered-list bullet container as a span.  The
-         browser stylesheet centers it inline; native keeps the typed row
-         container because a text node is a leaf there. *)
-      fun ?background_signal ?data_attrs_signal children ->
-        text ~key ~accessibility_identifier ~corner_radius:8
-          ~width:control_size ~min_width:control_size ~height:bullet_height
           ?background_signal ?data_attrs_signal children
     else
       fun ?background_signal ?data_attrs_signal children ->
@@ -644,8 +675,11 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
         control
   in
   let bullet_control =
-    Ui_parts.class_signal cs
-                (fun c -> bullet_cls ^ if c then " bullet-closed" else "")
+    Ui_parts.string_prop Lui_protocol.StyleClass
+                ~value:(reactive (fun collapsed _ ->
+                  bullet_cls ^ if collapsed then " bullet-closed"
+                  else if Settings_state.document_mode () then " hide-inner-bullet"
+                  else "") cs (Settings_state.signal ()))
                 (Ui_components.with_props
                   (if order_list then [] else
                     [ Ui_components.Prop.hover_background Ui_components.block_bullet_ring ])
@@ -664,16 +698,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
                           @ (if accessible_preview_bullet then [ ("tabindex", "-1") ] else []))
                         editing)
                    (if order_list then
-                      [ label ~key:("ol-" ^ uuid) ~value:(order_marker b)
-                          ~width:marker_width
-                          ~line_height:"24px" ~white_space:`nowrap
-                          ~foreground:"var(--lx-gray-11, var(--ls-secondary-text-color))" [] ]
-                      @ (match node_icon ~library b with
-                         | Some icon ->
-                             [row ~width:list_icon_width ~main:`center ~cross:`center
-                                [icon_el uuid icon]]
-                         | None when wide_order_gutter -> [spacer ~width:list_icon_width []]
-                         | None -> [])
+                      order_elements ~library ~marker_width ~wide_order_gutter uuid b
                     else [ (match node_icon ~library b with
                       | Some icon -> icon_el uuid icon
                       | None
@@ -712,9 +737,6 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
                                 "selected bullet"
                               else "bullet") (S.selection_sig ()))
                             (Ui_components.block_bullet ~key:("b-" ^ uuid)
-                               ~opacity:(reactive (fun collapsed _ ->
-                                 if not collapsed && Settings_state.document_mode () then 0. else 0.8)
-                                 cs (Signal.value (Settings_state.state ())))
                                ~data_attrs:
                                  [ ("data-blockid", uuid) ]
                          ())
@@ -735,24 +757,32 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
                                  (fun (config : Plugin_protocol.bullet_threading_config) ->
                                    if not config.Plugin_protocol.threading_enabled then bullet_el
                                    else
-                                     Ui_parts.string_prop Lui_protocol.BorderColorValue
-                                       ~value:(reactive (fun chain ->
-                                         (* the original ring follows the bullet color: gray when idle,
-                                            thread color on the active path *)
-                                         if List.mem uuid chain then
-                                           color_of config chain
-                                         else Ui_components.block_bullet_ring)
-                                         active_chain)
-                                       (Ui_parts.string_prop Lui_protocol.BackgroundValue
-                                           ~value:(reactive (fun chain ->
-                                             (* the original paints the whole bullet in the
-                                                thread color on the active path *)
-                                             color_of config chain)
-                                             active_chain)
-                                           bullet_el))
+                                     Ui_parts.string_prop Lui_protocol.BackgroundValue
+                                       ~value:(reactive (color_of config) active_chain)
+                                       bullet_el)
                                  threading
                            | _ -> bullet_el))
                 ])))
+  in
+  let visible_bullet =
+    if not (Ui_services.env_native_block_controls ()) then bullet_control
+    else
+      let hovered = Signal.value (Lazy.force hover) in
+      let opacity collapsed hovered empty =
+        if not (hovered || collapsed) && (empty || Settings_state.document_mode ())
+        then 0. else 1.
+      in
+      if empty_bullet then
+        Ui_parts.float_prop Lui_protocol.Opacity
+          ~value:(reactive (fun collapsed hovered target _ ->
+            opacity collapsed hovered (target <> Some (uuid, scope)))
+            cs hovered (S.editing_target_sig ()) (Settings_state.signal ()))
+          bullet_control
+      else
+        Ui_parts.float_prop Lui_protocol.Opacity
+          ~value:(reactive (fun collapsed hovered _ -> opacity collapsed hovered false)
+            cs hovered (Settings_state.signal ()))
+          bullet_control
   in
   (* Native ignores the browser's relative top offset. Paired margins
      shift the heading controls and their hit targets within the same row space. *)
@@ -833,7 +863,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
            (Rtc_flows.editor_for_block ctx uuid))
     ; collapse_control
     ; (if Ui_services.env_native_block_controls () && not order_list then
-         bullet_control
+         visible_bullet
        else
          row ~key:("blw-" ^ uuid) ~style_class:"bullet-link-wrap" ~cross:`center
            ~margin_left:(if order_list then -3 else 0)
@@ -843,7 +873,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
                , "display:inline-flex;align-items:center;line-height:1;\
                   vertical-align:middle" )
              ]
-           [ bullet_control ])
+           [ visible_bullet ])
     ]))
 
 (* -- content vs editor -- *)
@@ -1274,6 +1304,45 @@ let row_drop_indicators ~scope uuid =
               (box ~height:2 ~corner_radius:1 ~background:"var(--ls-link-text-color)" [])))
        (S.drag_sig ()) ]
 
+let positioned_line ctx ~scope ~uuid ~key ~extras b title =
+  let right_items =
+    if Comments.is_comments_area b then
+      [ spacer ~key:("tags-" ^ uuid) [] ]
+    else if b.Model.block_tags <> [] then
+      [ tags_el uuid b ]
+    else []
+  in
+  let right_data = Properties_area.block_right_data_signal ctx uuid in
+  let line_height, line_offset = positioned_properties_line b in
+  let right_side =
+    [ reactive
+        ~equal:(fun (a : Properties_state.area_data) (b : Properties_state.area_data) ->
+          (a.right = []) = (b.right = []))
+        (fun (d : Properties_state.area_data) ->
+          if d.right = [] && right_items = [] then Logseq_el.fragment []
+          else
+            row ~key:("br-" ^ key)
+              ~style_class:"ls-block-right"
+              ~min_height:line_height ~margin_top:line_offset ~gap:4 ~cross:`center
+              ~data_attrs:
+                [ ( "style"
+                  , "flex-shrink:0;\
+                 position:relative;\
+                 align-self:flex-start" )
+                ]
+              (Properties_area.block_right_chips ~scope ~uuid :: right_items))
+        right_data ]
+  in
+  row ~key:("row-" ^ key)
+      ~style_class:"block-row"
+      ~grow:1. ~gap:4 ~cross:`start
+      ~min_width:0
+      ([ Properties_area.block_left_chips ~scope ~uuid ~page_title:false
+           ~first_line:(Some (line_height, line_offset))
+       ; title
+       ]
+      @ extras @ right_side)
+
 let rec block_row
     ?(depth = 0) ?(scope = "main") ?(editable = true) ?(library = false)
     ?(virtualize = false) ?extras (b : Model.block) : t =
@@ -1313,42 +1382,11 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
     && Render.title_outer_kind b = Some `inline
     && Render_inline.plain_text ~allow_newlines:true resolved_title <> None
   in
-  let right_items =
-    if Comments.is_comments_area b then
-      [ spacer ~key:("tags-" ^ uuid) [] ]
-    else if b.Model.block_tags <> [] then
-      [ tags_el uuid b ]
-    else []
-  in
-  let right_data = Properties_area.block_right_data_signal ctx uuid in
-  let line_height, line_offset = positioned_properties_line b in
-  let right_side =
-    [ reactive
-        ~equal:(fun (a : Properties_state.area_data) (b : Properties_state.area_data) ->
-          (a.right = []) = (b.right = []))
-        (fun (d : Properties_state.area_data) ->
-          if d.right = [] && right_items = [] then Logseq_el.fragment []
-          else
-            row ~key:("br-" ^ key)
-              ~style_class:"ls-block-right"
-              ~min_height:line_height ~margin_top:line_offset ~gap:4 ~cross:`center
-              ~data_attrs:
-                [ ( "style"
-                  , "flex-shrink:0;\
-                 position:relative;\
-                 align-self:flex-start" )
-                ]
-              (Properties_area.block_right_chips ~scope ~uuid :: right_items))
-        right_data ]
-  in
   let block_line =
-    row ~key:("row-" ^ key)
-      ~style_class:"block-row"
-      ~grow:1. ~gap:4 ~cross:`start
-      ~min_width:0
-      ([ Properties_area.block_left_chips ~scope ~uuid ~page_title:false
-           ~first_line:(Some (line_height, line_offset))
-       ; (if Comments.is_comments_area b then
+    let extras = match extras with None -> []
+      | Some extras -> Option.to_list (extras.right_of_block b) in
+    positioned_line ctx ~scope ~uuid ~key ~extras b
+      (if Comments.is_comments_area b then
             Comments.area_view uuid b
           else
             let owner = match query_owner b with Some _ as owner -> owner | None -> inherited_query in
@@ -1357,10 +1395,6 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
             content_or_editor ?page_title ?query_function
               ~editable ~editing uuid
               scope b)
-       ]
-      @ (match extras with None -> []
-         | Some extras -> Option.to_list (extras.right_of_block b))
-      @ right_side)
   in
   let content_cell =
     Ui_components.with_props

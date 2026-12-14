@@ -860,6 +860,10 @@ let file_cell_el (w : W.t) : t =
       (W.map_get_string w "logseq.property.asset/type")
       ~default:""
   in
+  if ext = "pdf" then
+    box ~style_class:"block-content" ~max_height:30
+      [ text ~value:(Decode.block_of_wire w).Model.block_title [] ]
+  else
   let file = uuid ^ "." ^ ext in
   let cache_key = A.cache_key (repo ()) file in
   let ready = ready_for uuid ext ctx in

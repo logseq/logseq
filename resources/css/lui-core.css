@@ -1651,17 +1651,11 @@ a.page-title {
   display: revert;
 }
 
-/* cljs block-control hides an untitled middle block's dot until the
-   row shows its controls */
-.bullet-container[data-empty-bullet="true"] .bullet {
-  visibility: hidden;
-}
-
-.block-main-container:hover
+/* Keep the gutter in place when the marker is only shown on hover. */
+.block-main-container:not(:hover)
   > .block-control-wrap
-  .bullet-container[data-empty-bullet="true"]
-  .bullet {
-  visibility: visible;
+  .bullet-container:not(.bullet-closed):is([data-empty-bullet="true"], .hide-inner-bullet) {
+  visibility: hidden;
 }
 
 .bullet-container {

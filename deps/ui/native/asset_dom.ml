@@ -1120,6 +1120,8 @@ let file_cell_el (w : Wire.t) : Lui_elements.t =
   Lui_elements.box ~style_class:"block-content" ~max_height:30
     [ if image_extension ext then
         Lui_elements.image ~url:(asset_source file) ~alt:file ~max_height:30 ~loading:`lazy_ []
+      else if ext = "pdf" then
+        Lui_elements.text ~value:((Decode.block_of_wire w).Model.block_title) []
       else Lui_elements.text ~value:file [] ]
 
 let open_pdf_asset ~uuid ~ext ~b mod_click =
@@ -1544,7 +1546,7 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
            | Some asset -> asset.Model.pdf_block_uuid = Some uuid
            | None -> false
          in
-         Lui_elements.text ~value:(uuid ^ "." ^ ext)
+         Lui_elements.text ~value:b.block_title
            ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
            ~background:(reactive (fun asset ->
              if is_open asset then "var(--lx-accent-04, var(--rx-accent-04))"

@@ -3356,13 +3356,40 @@ let test_move_block_chord (h : host) =
               stop_propagation = (fun () -> ()); stop_immediate = (fun () -> ()) });
         let* () = h.wait_ms 25 in
         let* () = settle h 40 in
-        let expected_move = moves && not (mac && meta && editing) in
+        let expected_move = moves in
         check (Printf.sprintf "move chord mac=%b meta=%b alt=%b editing=%b up=%b"
             mac meta alt editing up)
           (List.mem (Ops.move_up_down [ "b2" ] up) !ops = expected_move);
         reset_editor ();
         run rest
-  in run cases
+  in
+  let* () = run cases in
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "first";
+                Test_check.block "b2" "middle"; Test_check.block "b3" "last" ];
+  reset_editor ();
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b2" ~buffer:"middle" ~caret:3 ~base:"middle";
+  let prevented = ref false and stopped = ref false in
+  Editor_keys.on_global_key
+    { Ui_services.x = 0.; y = 0.; shift = true; meta = mac; ctrl = false;
+      alt = not mac; composing = false; key = Some "ArrowUp"; key_char = None;
+      buttons = 0; button = 0; repeat = false; movement_x = 0.; movement_y = 0.;
+      default_prevented = false; target = None; touches = [];
+      detail = (fun _ -> None); detail_json = (fun _ -> None);
+      clipboard_get = (fun _ -> "");
+      clipboard_snapshot = (fun () -> Ui_services.empty_clipboard_snapshot);
+      clipboard_set = (fun _ _ -> ()); data_transfer_get = (fun _ -> "");
+      files = []; has_files = false;
+      prevent_default = (fun () -> prevented := true);
+      stop_propagation = (fun () -> ());
+      stop_immediate = (fun () -> stopped := true) };
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "capture-phase move chord dispatches while editing"
+    (!prevented && !stopped && List.mem (Ops.move_up_down [ "b2" ] true) !ops);
+  reset_editor ();
+  Js.Promise.resolve ()
 
 let test_platform_delete (h : host) =
   let mac = Ui_services.env_is_mac () in

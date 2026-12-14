@@ -776,6 +776,17 @@ let () =
         (Js.Re.fromString ("^" ^ value ^ "[.]$")) in
     let* () = marker first "1" in
     let* () = marker second "2" in
+    (* Measure the painted number, since the label may reserve a whole column. *)
+    let* gap_em = Pw.eval_js_arg env
+      {|id => {
+          const marker = document.querySelector('#dot-' + id + ' label');
+          const title = document.querySelector('#block-content-' + id + ' .block-title-wrap');
+          const range = document.createRange();
+          range.selectNodeContents(marker);
+          const gap = title.getBoundingClientRect().left - range.getBoundingClientRect().right;
+          return gap / parseFloat(getComputedStyle(title).fontSize);
+        }|} first in
+    Fest.equal (gap_em > 0. && gap_em <= 1.) true Fest.expect;
     let* () = K.press_in_editor env "Tab" in
     let* () = marker second "a" in
     let* () = B.new_block env "third" in

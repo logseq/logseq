@@ -2494,6 +2494,35 @@ let with_test_entry run =
       Editor_state.st := previous; Editor_state.field_sigs_opt := fields;
       Settings_state.st := preferences) run)
 
+let () =
+  with_test_entry (fun () ->
+    let store = Lui_store.create () in
+    let backend =
+      { backend_profile = profile MacOS GenericHost
+      ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) }
+    in
+    let registry = Lui_extension.registry () in
+    Logseq_el.register_all registry;
+    Logseq_katex.register registry;
+    Logseq_codemirror.register registry;
+    Logseq_editor.register registry;
+    let uuid = "10000000-0000-4000-8000-000000000014" in
+    let title = "Reading notes" in
+    let block = { (Model.empty_block ~uuid ~title ~is_page:false) with
+      block_asset_type = Some "pdf"; block_asset_url = Some "file:///docs/source.pdf" } in
+    let previous = !Pdf_assets.current_asset_state in
+    Pdf_assets.current_asset_state := None;
+    let app = Lui_app.create_with_extensions backend registry () (fun () () -> ())
+        (fun _ _ _ -> Asset_dom.content_view uuid block) in
+    Fun.protect ~finally:(fun () ->
+      ignore (Lui_app.dispose app);
+      Pdf_assets.current_asset_state := previous) (fun () ->
+      ignore (Lui_app.start app);
+      ignore (Lui_app.flush app);
+      let labels = List.filter_map (fun id -> Lui_store.string_prop store id "text")
+          (Lui_store.preorder store) in
+      check "PDF asset renders the block title once" (labels = [title])))
+
 let test_media_keyboard_focus ?(audio_webm = false) ~source ~extension ~remote () =
   with_test_entry (fun () ->
     let store = Lui_store.create () in
@@ -5309,7 +5338,7 @@ let () = with_test_entry (fun () ->
     (fun ctx _ _ ->
       let items = Signal.state ctx.Lui_ui.ui_scheduler projection in
       source := Some items;
-      Lazy_children.window_rows ~estimate_height:(fun item ->
+      Lazy_children.window_rows ~preview_row:(Flat_outliner.journal_preview ~library:false) ~estimate_height:(fun item ->
         incr estimates;
         if P.key item = key 2 then incr first_row_estimates;
         32.) ~estimate_block_height:32.

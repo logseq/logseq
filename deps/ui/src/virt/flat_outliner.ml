@@ -203,6 +203,44 @@ let threading_elbow ~library ~threading ~active_chain ~source =
           (box ~key:"threading-elbow-corner" ~width:radius ~height:radius [ring]))) in
       Logseq_el.fragment [line; corner]))
 
+(* Use the exact gap height, including fractional measurements. Plain titles
+   are cheap to display. Rich content waits for the interactive row. *)
+let journal_preview ~library item height =
+  let contents = match item with
+    | Outliner_projection.Header section ->
+        [text ~font_size:"2.25rem" ~font_weight:700 ~margin_top:20
+           ~value:section.page.page_title []]
+    | Block item ->
+        let b = item.block in
+        let uuid = Option.value b.block_uuid ~default:"" in
+        let title = b.block_title in
+        let plain = if String.length title <= 160 then Render_inline.plain_text title else None in
+        let content = box ~grow:1. ~min_width:0
+          [match plain with
+           | Some value ->
+               text ~font_size:"1rem" ~line_height:"24px"
+                 ~line_clamp:1 ~text_overflow:`ellipsis ~overflow:`hidden ~value []
+           | None ->
+               box ~margin_top:8 ~width:(min 420 (String.length title * 7))
+                 ~height:12 ~corner_radius:4 ~background:"hsl(var(--secondary))" []] in
+        let line =
+          if uuid = "" || not (Properties_state.block_needs_area b) then content
+          else Lui_elements.scoped (fun ctx ->
+            Tree.positioned_line ctx ~scope:item.scope ~uuid ~key:item.row_key ~extras:[] b content)
+        in
+        [row ~margin_left:(Tree.children_indent * item.depth - 20)
+           ~gap:4 ~cross:`start ~margin_top:2 ~min_width:0
+           [Tree.preview_marker ~library ~scope:item.scope uuid b; line]]
+    | Footer section when section.page.page_outline_pending ->
+        List.map (fun width ->
+          box ~margin_top:16 ~margin_left:20 ~width ~height:12 ~corner_radius:4
+            ~background:"hsl(var(--secondary))" []) [240; 320; 180]
+    | Footer _ -> [] in
+  let attrs = ["aria-hidden", "true"; "data-outline-preview", ""] in
+  if Float.is_integer height then Ui_components.with_props [Ui_components.Prop.overflow `hidden]
+    (box ~height:(int_of_float height) ~data_attrs:attrs contents)
+  else Logseq_el.el ~attrs ~ext_props:["height", Lui_protocol.StringValue (string_of_float height)] contents
+
 let block_row ~state ~library ~threading ~active_chain ~source : t =
  Lui_elements.scoped (fun ctx ->
   S.ensure ctx;
@@ -522,16 +560,18 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
          | Some uuid when (journals || state.native_windowed) && Properties_state.block_needs_area row.block
                           && not (Properties_state.block_area_primed uuid) ->
              Lui_elements.scoped (fun ctx ->
-               let ready = Signal.state ctx.Lui_ui.ui_scheduler false in
-               Outline_viewport_state.after_attachment ctx (fun () ->
-                 if Properties_state.block_area_primed uuid then Runtime.signal_set ready true
-                 else ignore (Js.Promise.then_ (fun () ->
+               (* The preview and the interactive row share one property request,
+                  including when a fling settles before the reply arrives. *)
+               let area = Properties_area.block_data ctx uuid in
+               let ready = Signal.state ctx.Lui_ui.ui_scheduler (Option.is_none area.a_initial_load) in
+               Option.iter (fun load ->
+                 ignore (Js.Promise.then_ (fun () ->
                    if Ui_effect.alive ctx.Lui_ui.ui_scope then Runtime.signal_set ready true;
-                   Js.Promise.resolve ()) (Properties_state.await_block_area uuid)));
+                   Js.Promise.resolve ()) load)) area.a_initial_load;
                let pending = Logseq_el.own ctx (Signal.map not (Signal.value ready)) in
                column [
                  if_ ~test:pending
-                   (spacer ~min_height:(int_of_float (Float.round (P.estimated_row_height initial))) []);
+                   (journal_preview ~library initial (P.estimated_row_height initial));
                  if_ ~test:(Signal.value ready) block ] )
          | _ -> block)
     | P.Header _ -> header ~source:(reactive section_of_row source)
@@ -587,7 +627,7 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
         (Logseq_el.own ctx (Signal.map (function "" -> None | key -> Some key)
           state.editing_target))) in
       let estimate_block_height = P.estimated_block_height in
-      Lazy_children.main_rows ~mount ~active_key:active ~estimate_height ~estimate_block_height
+      Lazy_children.main_rows ~preview:(journal_preview ~library) ~mount ~active_key:active ~estimate_height ~estimate_block_height
         ~on_scroll_target:(Outline_viewport_state.register_scroll_target state)
         ~on_window_target:(Outline_viewport_state.register_window_target state)
         ~on_end:(fun () -> if Signal.get state.row_count > 0 then on_end ()) state.projection
@@ -610,7 +650,7 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
         (fun count ->
           if windowed count then
             Virt_list.rows_sig ~key:P.key ~cmp:String.compare ~mount
-              ?preview:(if journals then Some (Outline_motion.journal_preview, state.editing_target) else None)
+              ?preview:(if journals then Some (journal_preview ~library, state.editing_target) else None)
               ?overscan:(if journals then Some 2 else None)
               ?on_projection_measure:
                 (Option.map (fun (_, section_measurements) ->

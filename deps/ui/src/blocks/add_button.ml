@@ -88,9 +88,4 @@ let el ?puuid ?(scope = "main") ?(library = false)
                         box ~key:"bab-bc" ~style_class:"bullet-container"
                           ~main:`center ~cross:`center ~width:16 ~height:16
                           ~corner_radius:8
-                          [ box ~key:"bab-b" ~style_class:"bullet"
-                              ~transition:"transform 0.2s" ~width:6 ~height:6
-                              ~corner_radius:999 ~opacity:1.
-                              ~background:
-                                "var(--lx-gray-09, var(--ls-block-bullet-color))"
-                              [] ] ]) ] ])))))
+                          [ Ui_components.block_bullet ~key:"bab-b" () ] ]) ] ])))))

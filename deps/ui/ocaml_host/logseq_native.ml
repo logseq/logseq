@@ -4606,6 +4606,15 @@ let () =
   let handbook_escape key =
     key = Input.Escape && in_handbook_popup (dom_key_target ())
   in
+  let move_block_key key mods =
+    match key with
+    | Input.Arrow_up | Input.Arrow_down ->
+        Editor_keys.move_block_chord
+          ~key:(if key = Input.Arrow_up then "ArrowUp" else "ArrowDown")
+          ~meta:mods.Input.meta ~ctrl:mods.Input.ctrl
+          ~shift:mods.Input.shift ~alt:mods.Input.alt
+    | _ -> false
+  in
   let shared_keydown_first key mods =
     if Keyboard_capture.active ()
        || (Ui.ime ui).Lui_ime.marked_text <> ""
@@ -4616,7 +4625,7 @@ let () =
        native input or overlay default. *)
     else if cmdk_activation key || sidebar_search_keydown key mods
             || overlay_editor_escape key mods || keymap_search_escape key
-            || handbook_escape key then true
+            || handbook_escape key || move_block_key key mods then true
     else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
        || block_context_menu_editable_focus ()
     then false

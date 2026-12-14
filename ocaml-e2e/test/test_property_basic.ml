@@ -226,24 +226,14 @@ let () =
            ".property-pair:has-text('%s'):has-text('Initial value')"
            property_name)
     in
-    (* The value cell is a full-width row, but .block-content is only as
-       wide as the text. Clicking the .ls-block center hits the
-       tabindex=-1 property-block-container and never opens the editor. *)
     let* () =
       Pw.click_l
-        (Playwright.locator_first
-           (Ls_locator.filter env
-              ~has_text:"Initial value"
-              ".property-pair .property-value .block-content"))
+        (Ls_locator.filter env ~has_text:"Initial value"
+           ".property-pair .property-value .pv-scalar")
     in
     let* () = Util.wait_editor_visible env in
-    let* () =
-      Pw.fill env
-        (Printf.sprintf
-           ".property-pair:has-text('%s') .editor-wrapper textarea"
-           property_name)
-        "Updated value"
-    in
+    let* () = Keyboard.press env "ControlOrMeta+a" in
+    let* () = Playwright.press_sequentially (Pw.q env ".ed-input:focus") "Updated value" in
     let* () = Keyboard.esc env in
     let* _ =
       E2e_assert.is_visible env
@@ -263,7 +253,7 @@ let () =
            "[role='menuitem']")
     in
     let* () =
-      Pw.click env "div[role='alertdialog'] button:text('Confirm')"
+      Pw.click env "[role='alertdialog'] button:has-text('Confirm')"
     in
     let* () =
       E2e_assert.have_count env
@@ -284,43 +274,46 @@ let picker_chosen_label env =
   let* t =
     Pw.maybe
       (Util.get_text env
-         ".ls-property-dialog .cp__select-results a.menu-link.chosen strong")
+         ".ls-property-dialog .lui-list-item[data-highlighted]")
   in
   Js.Promise.resolve (String.trim (Option.value ~default:"" t))
 
 let () =
   if Util.is_main "test_property_basic.js" then
   Fest.Promise.test "keyboard-highlight-selects-property-test" (fun () ->
-    let* env = env in
-    let* () = Fixtures.new_logseq_page env in
-    let* () = Block.new_blocks env [ "picker target" ] in
-    let* () =
-      Keyboard.press env
-        (if Config.mac then "ControlOrMeta+p" else "Control+Alt+p")
-    in
-    let* () =
-      Pw.wait_for env
-        ".ls-property-dialog .cp__select-results a.menu-link.chosen"
-    in
-    let* first_label = picker_chosen_label env in
-    let* () = Keyboard.arrow_down env in
-    let* () = Util.wait_timeout env 100. in
-    let* highlighted = picker_chosen_label env in
-    Fest.equal (first_label <> "") true Fest.expect;
-    Fest.equal (first_label <> highlighted) true Fest.expect;
-    let* () = Keyboard.enter env in
-    let* _ =
-      E2e_assert.is_visible_l
-        (Playwright.locator_first
-           (Ls_locator.or_ env
-              (Printf.sprintf ".ls-property-dialog input[placeholder='Set %s']"
-                 highlighted)
-              ".ls-property-dialog [data-type]"))
-    in
-    let* () =
-      E2e_assert.have_count env
-        (Printf.sprintf ".ls-property-dialog input[placeholder='Set %s']"
-           first_label)
-        0
-    in
-    Fixtures.validate_graph env)
+    (* Recently created properties change the top results and can open
+       a calendar or an inline editor instead of the value picker. *)
+    Fixtures.with_page_open (fun env ->
+      let* _ = E2e_assert.graph_loaded env in
+      let* () = Fixtures.new_logseq_page env in
+      let* () = Block.new_blocks env [ "picker target" ] in
+      let* () =
+        Keyboard.press env
+          (if Config.mac then "ControlOrMeta+p" else "Control+Alt+p")
+      in
+      let* () =
+        Pw.wait_for env
+          ".ls-property-dialog .lui-list-item[data-highlighted]"
+      in
+      let* first_label = picker_chosen_label env in
+      let* () = Keyboard.arrow_down env in
+      let* () = Util.wait_timeout env 100. in
+      let* highlighted = picker_chosen_label env in
+      Fest.equal (first_label <> "") true Fest.expect;
+      Fest.equal (first_label <> highlighted) true Fest.expect;
+      let* () = Keyboard.enter env in
+      let* _ =
+        E2e_assert.is_visible_l
+          (Playwright.locator_first
+             (Ls_locator.or_ env
+                (Printf.sprintf ".ls-property-dialog input[placeholder='Set %s']"
+                   highlighted)
+                ".ls-property-dialog [data-type]"))
+      in
+      let* () =
+        E2e_assert.have_count env
+          (Printf.sprintf ".ls-property-dialog input[placeholder='Set %s']"
+             first_label)
+          0
+      in
+      Fixtures.validate_graph env))

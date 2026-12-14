@@ -1414,6 +1414,27 @@ let bottom_pills_rows () =
    row "00000000-0000-4000-8000-000000000032" "fixture/bottom-number" "Bottom Number" "number" (Wire.Int 42);
    row "00000000-0000-4000-8000-000000000035" "fixture/bottom-checkbox" "Bottom Checkbox" "checkbox" (Wire.Bool true)]
 
+let journal_preview_keeps_properties ~registry ~profile =
+  let uuid = "00000000-0000-4000-8000-000000000038" in
+  let block = { (Test_check.block uuid "Scroll target") with block_tag_ids = [1] } in
+  let row = Outliner_projection.Block
+    { block; scope = "main"; row_key = uuid; header_key = "header";
+      page_uuid = None; depth = 0; ancestors = [] } in
+  let key = Properties_area.block_key uuid in
+  let values = bottom_pills_rows () in
+  Properties_state.prime_area key { Properties_state.empty_area_data with
+    left = [List.nth values 1]; right = [List.nth values 2] };
+  let session = S.mount ~registry ~profile ~initial:Model.initial ~reducer:(fun model () -> model)
+    ~view:(fun _ _ _ -> Flat_outliner.journal_preview ~library:false row 28.) () in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose session.S.app);
+    Hashtbl.remove Properties_state.primed key) (fun () ->
+    let rendered = nodes session in
+    List.iter (fun cls ->
+      check ("Fast journal scroll keeps " ^ cls)
+        (List.exists (fun node -> class_has node cls) rendered))
+      ["bullet"; "block-left"; "block-right"])
+
 let bottom_pills_fixture ?source ?(overlays = false) profile initial_rows =
   let rows = ref None in
   let source = Option.value source ~default:(ref initial_rows) in
@@ -1688,6 +1709,7 @@ let run_views ~registry ~profile ~finish =
   hidden_property_scope ();
   let finish () = bottom_pills_commit ~profile ~finish in
   bottom_pills ~profile;
+  journal_preview_keeps_properties ~registry ~profile;
   many_text_property_rendering ~registry ~profile;
   preview_block_spacing ~registry ~profile;
   zoom_breadcrumb_links ~registry ~profile;

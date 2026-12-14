@@ -236,7 +236,7 @@ type mounted_row = { node : int; mutable laid_out : bool }
 (* The full source stays available to editor operations. Only nearby rows
    and pinned controls have a native subtree. A gap preserves the measured
    height of each contiguous run of unmounted rows. *)
-let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_window_target ~on_end source : t =
+let window_rows ~preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_window_target ~on_end source : t =
  Lui_elements.custom (fun ctx parent ->
   let key = Outliner_projection.key in
   let canonical = Lui_runtime.canonical_node ctx.Lui_ui.ui_application in
@@ -387,7 +387,7 @@ let window_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_w
                Lui_elements.mount row_ctx (Logseq_el.el ~key:("outline-gap-" ^ string_of_int index)
                  ~ext_prop_signals:["height", height] [])
            | Window_preview (item, height) ->
-               Lui_elements.mount row_ctx (journal_preview item height)
+               Lui_elements.mount row_ctx (preview_row item height)
            | Window_row first ->
                let id = key first in
                let content = Signal.own_signal row_ctx.Lui_ui.ui_scope
@@ -582,11 +582,11 @@ let export_windows_begin () =
 let export_windows_end () =
   List.iter (fun view -> view.export_end ()) !windows
 
-let main_rows ~mount ~estimate_height ~estimate_block_height ~active_key ~on_scroll_target
+let main_rows ~preview:preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_scroll_target
     ~on_window_target ~on_end source : t =
  Lui_elements.custom (fun ctx parent ->
   if !windowed_rows_enabled then
-    Lui_elements.mount ctx ?parent (window_rows ~mount ~estimate_height ~estimate_block_height
+    Lui_elements.mount ctx ?parent (window_rows ~preview_row ~mount ~estimate_height ~estimate_block_height
       ~active_key ~on_window_target ~on_end source)
   else
     let rows = D.own ctx (Signal.map Outliner_projection.rows source) in
