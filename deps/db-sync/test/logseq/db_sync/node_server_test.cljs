@@ -99,9 +99,9 @@
                                                                         :cognito-client-id "desktop-client"})
                          _ (reset! stop-server! stop!)
                          db (aget env "DB")
-                         _ (index/<index-upsert! db graph-id "Test graph" "owner" nil false)
+                         _ (index/<create-graph! db graph-id "Test graph" "owner" nil false true)
                          _ (index/<graph-member-upsert! db graph-id "manager" "manager" "owner")
-                         _ (index/<index-upsert! db shared-graph-id "Shared graph" "another-owner" nil false)
+                         _ (index/<create-graph! db shared-graph-id "Shared graph" "another-owner" nil false true)
                          _ (index/<graph-member-upsert! db shared-graph-id "owner" "manager" "another-owner")
                          path (str base-url "/api/v1/personal-access-tokens")
                          body {:graph-id graph-id :permission "read"}
