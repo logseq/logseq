@@ -1731,8 +1731,32 @@ let build_fast_filter_pred db (filters : view_filters) (input : string) :
          | _ -> None)
     | _ -> None
 
+type filter_read_cache =
+  { fc_property_entities : (attr, entity option) Hashtbl.t
+  ; fc_empty_id : entity_id option option ref }
+
+let create_filter_read_cache () =
+  { fc_property_entities = Hashtbl.create 7
+  ; fc_empty_id = ref None }
+
+let cached_filter_property_entity cache db ident =
+  match Hashtbl.find_opt cache.fc_property_entities ident with
+  | Some prop_entity -> prop_entity
+  | None ->
+      let prop_entity = Ldb.ent_of_ref db (Ident ident) in
+      Hashtbl.replace cache.fc_property_entities ident prop_entity;
+      prop_entity
+
+let cached_empty_placeholder_id cache db =
+  match !(cache.fc_empty_id) with
+  | Some empty_id -> empty_id
+  | None ->
+      let empty_id = Db_class.ident_eid db "logseq.property/empty-placeholder" in
+      cache.fc_empty_id := Some empty_id;
+      empty_id
+
 (* view/row-matched? — entity-level clause evaluation *)
-let row_matched row_cache db (row : entity) (filters : view_filters) (input : string) : bool =
+let row_matched row_cache filter_cache db (row : entity) (filters : view_filters) (input : string) : bool =
   let title_ok =
     Unicode.trim input = ""
     || (match Db_content.block_title row with
@@ -1747,8 +1771,10 @@ let row_matched row_cache db (row : entity) (filters : view_filters) (input : st
       let raw = row_get ~cache:row_cache row c.f_ident in
       let value' = row_value_list raw in
       let entity_in_values = match value' with Ref _ :: _ -> true | _ -> false in
-      let prop_entity = Ldb.ent_of_ref db (Ident c.f_ident) in
-      let treat_as_entity vid = match_property_value_as_entity db vid prop_entity in
+      let treat_as_entity vid =
+        match_property_value_as_entity db vid
+          (cached_filter_property_entity filter_cache db c.f_ident)
+      in
       let uuid_hit negate =
         let items = match_items c.f_match in
         let found =
@@ -1790,7 +1816,7 @@ let row_matched row_cache db (row : entity) (filters : view_filters) (input : st
                (match Option.bind raw (get_property_value_content db) with
                 | Some pv -> cljs_truthy pv = m
                 | None -> not m)
-           | Keyword "empty" -> empty_value_opt (Db_class.ident_eid db "logseq.property/empty-placeholder") raw
+           | Keyword "empty" -> empty_value_opt (cached_empty_placeholder_id filter_cache db) raw
            | m when is_empty_coll m -> true
            | _ ->
                if entity_in_values then
@@ -1805,7 +1831,7 @@ let row_matched row_cache db (row : entity) (filters : view_filters) (input : st
                (match Option.bind raw (get_property_value_content db) with
                 | Some pv -> cljs_truthy pv <> m
                 | None -> m)
-           | Keyword "empty" -> not (empty_value_opt (Db_class.ident_eid db "logseq.property/empty-placeholder") raw)
+           | Keyword "empty" -> not (empty_value_opt (cached_empty_placeholder_id filter_cache db) raw)
            | m when is_empty_coll m && value' <> [] -> true
            | m when (not (is_empty_coll m)) && value' = [] -> true
            | _ ->
@@ -3400,7 +3426,8 @@ let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
             | Some p -> List.filter p entities
             | None ->
               let row_cache = create_row_read_cache () in
-              List.filter (fun e -> row_matched row_cache db e filters input) entities
+              let filter_cache = create_filter_read_cache () in
+              List.filter (fun e -> row_matched row_cache filter_cache db e filters input) entities
           else entities
         in
         let nested_list_view =
@@ -3414,6 +3441,7 @@ let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
           feat_type = Some "linked-references" && group_by_page && list_view
           && (not filters.vf_present) && Unicode.trim input = ""
         in
+        let group_empty_id = ref None in
         let group_values (ent : entity) : group_key list =
           let pvalue =
             match group_by_ident with
@@ -3427,7 +3455,14 @@ let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
             | Some v -> [ v ]
             | None -> [ Nil ]
           in
-          let empty_id = Db_class.ident_eid db "logseq.property/empty-placeholder" in
+          let empty_id =
+            match !group_empty_id with
+            | Some empty_id -> empty_id
+            | None ->
+                let empty_id = Db_class.ident_eid db "logseq.property/empty-placeholder" in
+                group_empty_id := Some empty_id;
+                empty_id
+          in
           let items = List.filter (fun value -> not (empty_value_opt empty_id (Some value))) items in
           let items = if items = [] then [Nil] else items in
           List.map
