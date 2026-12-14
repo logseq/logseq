@@ -39,6 +39,14 @@ let parse_repeat text =
       | _ -> invalid ()
 
 let parse_time text =
+  let text = String.trim text in
+  (* Check the written date before the UTC offset can move it to another day.
+     JavaScript normalizes impossible dates such as February 29 in a common year. *)
+  if String.length text >= 10 && text.[4] = '-' then (
+    let day = String.sub text 0 10 in
+    match Time.parse_date_as_utc day with
+    | Some date when String.starts_with ~prefix:day (Time.rfc3339_millis date) -> ()
+    | _ -> invalid_arg "Invalid calendar date in --scheduled");
   match Time.parse_time text with
   | Some date -> Bot_session.schedule_time (Time.time_to_epoch_ms date)
   | None -> invalid_arg "Expected --scheduled as an RFC3339 datetime or epoch milliseconds"
