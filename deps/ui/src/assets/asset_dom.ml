@@ -522,9 +522,9 @@ let asset_img uuid (b : Model.block) file : t =
     ~on_load:(fun _ -> measure_on_load uuid b)
     []
 
-let lightbox_trigger uuid b file : t =
+let lightbox_trigger uuid child : t =
  Lui_elements.custom (fun context parent ->
-  let node = Lui_elements.mount context ?parent (row ~key:("asset-press-" ^ uuid) [asset_img uuid b file]) in
+  let node = Lui_elements.mount context ?parent (row ~key:("asset-press-" ^ uuid) [child]) in
   let attr = "data-asset-lightbox-trigger" in
   let occurrence = string_of_int node in
   let on_press _ =
@@ -571,7 +571,7 @@ let asset_container uuid (b : Model.block) : t =
                  ~style_class:"ls-resize-image"
                  ~on_pointer_enter:(fun _ -> hover true)
                  ~on_pointer_leave:(fun _ -> hover false)
-                 (lightbox_trigger uuid b file
+                 (lightbox_trigger uuid (asset_img uuid b file)
                   :: if Ui_services.env_publishing () then [] else
                     let height = max 30 (h * 15 / 100) in
                     List.map (resize_handle ~scope:context.ui_scope
@@ -662,7 +662,7 @@ let external_http_media_url source =
 (* cljs asset-link non-image branches: <audio>/<video> for media,
    a.asset-ref[href][download] for everything else — the elements ride
    the dom channel since controls/src/download/href have no props *)
-let file_block uuid (b : Model.block) : t =
+let file_block ?(captioned = false) uuid (b : Model.block) : t =
  Lui_elements.scoped (fun context ->
   let ext = Option.value b.Model.block_asset_type ~default:"" in
   let file = uuid ^ "." ^ ext in
@@ -713,7 +713,7 @@ let file_block uuid (b : Model.block) : t =
     else
       (* cljs web: a.asset-ref[href=src][download=file-name] *)
       Logseq_el.el ~key:("afl-" ^ uuid) ~tag:"a"
-        ~text:label
+        ~text:(if captioned then String.uppercase_ascii ext else label)
         ~attrs_signal_v:
           (Logseq_el.attrs_signal url (fun u ->
                if u = "" then [ ("download", label) ]
@@ -725,7 +725,7 @@ let file_block uuid (b : Model.block) : t =
 (* cljs a.asset-ref.is-pdf — data-url resolves to the blob object URL
    async via the same url signal *)
 
-let pdf_block uuid (b : Model.block) : t =
+let pdf_block ?(captioned = false) uuid (b : Model.block) : t =
  Lui_elements.scoped (fun context ->
   let file = uuid ^ ".pdf" in
   let href = "../assets/" ^ file in
@@ -737,7 +737,9 @@ let pdf_block uuid (b : Model.block) : t =
        let url = Runtime.signal_get st in
        Pdf_assets.open_pdf_file ~original_path:href
          ~href:(if url = "" then href else url) ~b)
-     (text ~key:("pdf-" ^ uuid) ~value:b.Model.block_title
+     (text ~key:("pdf-" ^ uuid)
+         ~value:(if captioned then String.uppercase_ascii (Option.get b.Model.block_asset_type)
+                 else b.Model.block_title)
          [])))
 
 (* whiteboard asset types map to their webview-island plugin — the
@@ -827,12 +829,12 @@ let whiteboard_block uuid ext (b : Model.block) : t =
       Ui_parts.pressable ~on_press:open_editor
         (box ~key:("wb-" ^ uuid) ~style_class:"whiteboard-preview" [ body ]))
 
-let content_view uuid (b : Model.block) : t =
+let content_view ?(captioned = false) uuid (b : Model.block) : t =
   match b.Model.block_asset_type with
   | Some ext when is_image ext -> image_block uuid b
-  | Some "pdf" -> pdf_block uuid b
+  | Some "pdf" -> pdf_block ~captioned uuid b
   | Some ext when whiteboard_plugin ext <> None -> whiteboard_block uuid ext b
-  | _ -> file_block uuid b
+  | _ -> file_block ~captioned uuid b
 
 (* whole asset branch — .asset-block-wrap replaces .block-content inside
    .block-content-wrapper (cljs block.cljs asset render path). PDF and
@@ -853,48 +855,19 @@ let block_view uuid (b : Model.block) : t =
   column ~key:("abw-" ^ uuid) ~style_class:"asset-block-wrap" ~grow:1.
     ([ box ~key:("abcc-" ^ uuid) ~grow:1. [ content_view uuid b ] ] @ title_row)
 
-(* File-column cell for the Asset class tag page (cljs objects.cljs
-   build-class-object-columns :file). Image nodes reject an empty URL
-   (LUI "node properties conflict") and abort the whole patch batch —
-   wait for a real object URL before mounting image, like gallery_cover. *)
-let file_cell_el (w : W.t) : t =
- Lui_elements.scoped (fun ctx ->
-  let uuid = Option.value (W.map_get_uuid w "block/uuid") ~default:"" in
-  let ext =
-    Option.value
-      (W.map_get_string w "logseq.property.asset/type")
-      ~default:""
-  in
-  if ext = "pdf" then
-    box ~style_class:"block-content" ~max_height:30
-      [ text ~value:(Decode.block_of_wire w).Model.block_title [] ]
-  else
-  let file = uuid ^ "." ^ ext in
-  let cache_key = A.cache_key (repo ()) file in
-  let ready = ready_for uuid ext ctx in
-  (match Hashtbl.find_opt A.url_cache cache_key with
-   | Some _ -> Runtime.signal_set ready true
-   | None ->
-       if not (Runtime.signal_get ready) then resolve_img uuid file ext ready);
-  (box ~style_class:"block-content" ~max_height:30
-    [ reactive
-        (fun ok ->
-          if not ok then spacer []
-          else
-            match Hashtbl.find_opt A.url_cache cache_key with
-            | Some url when url <> "" ->
-                image ~url ~alt:file ~loading:`lazy_ []
-            | _ -> spacer [])
-        (Signal.value ready) ]))
-
-let gallery_cover ~width ~height (value : W.t) : t =
+let gallery_cover ?(captioned = false) ~width ~height (value : W.t) : t =
   let block = Decode.block_of_wire value in
+  let thumbnail uuid url =
+    box ~width ~height ~style_class:"asset-container"
+      [lightbox_trigger uuid
+        (Ui_components.with_props [Ui_components.Prop.image_fit `fit; Ui_components.Prop.accessibility_label block.Model.block_title]
+          (image ~url ~alt:"" ~width ~height
+             ~loading:`lazy_ ~referrer_policy:`no_referrer []))] in
   match block.Model.block_uuid, block.Model.block_asset_type with
   | Some uuid, Some ext when is_image ext ->
       (match block.Model.block_asset_url with
        | Some url when url <> "" ->
-           image ~url ~alt:block.Model.block_title ~width ~height
-             ~loading:`lazy_ ~referrer_policy:`no_referrer []
+           thumbnail uuid url
        | _ -> Lui_elements.scoped (fun context ->
            let ready = ready_for uuid ext context in
            let file = uuid ^ "." ^ ext in
@@ -903,10 +876,13 @@ let gallery_cover ~width ~height (value : W.t) : t =
               [reactive (fun ready ->
                  if not ready then spacer []
                  else
-                   let url = Hashtbl.find A.url_cache (A.cache_key (repo ()) file) in
-                   image ~url ~alt:block.Model.block_title ~width ~height
-                     ~loading:`lazy_ ~referrer_policy:`no_referrer [])
+                   match Hashtbl.find_opt A.url_cache (A.cache_key (repo ()) file) with
+                   | Some url when url <> "" -> thumbnail uuid url
+                   | _ -> spacer [])
                  (Signal.value ready)])))
+  | Some uuid, Some ext when ext <> "" ->
+      Ui_components.with_props [Ui_components.Prop.overflow `hidden]
+        (column ~width ~height ~main:`end_ ~cross:`center [content_view ~captioned uuid block])
   | _ -> spacer []
 
 

@@ -20,6 +20,13 @@
   --ls-z-index-level-5: 99999;
 }
 
+/* Raw LUI buttons share the focus treatment of the app button recipes. */
+.lui-button:focus-visible, .lui-toggle-button:focus-visible {
+  box-shadow: none;
+  --lui-current-hover-bg: var(--lui-hover-bg);
+  outline: none;
+}
+
 html {
   overflow: hidden;
 }

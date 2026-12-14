@@ -174,7 +174,7 @@ let body_el ?(equal=body_eq) inst : t =
     ]
 
 let reference_section_visible (s : V.vstate) =
-  Wr.row_count s.V.data > 0 || s.V.items_count > 0
+  Wr.has_rows s.V.data
   || (s.V.data <> Wr.VEmpty && s.V.view_error = None
       && (s.V.filters <> [] || s.V.input <> ""
           || s.V.ref_includes <> [] || s.V.ref_excludes <> []))
@@ -196,6 +196,8 @@ let view_el inst : t =
     | V.KLinkedRefs | V.KUnlinkedRefs ->
         a.V.fetch_limit = b.V.fetch_limit
         && (not inst.V.virtualize || V.Sset.equal a.V.collapsed_groups b.V.collapsed_groups)
+    | _ when inst.V.virtualize && a.V.display_type = "list" ->
+        V.Sset.equal a.V.collapsed_groups b.V.collapsed_groups
     | _ -> true
   in
   let inner =
