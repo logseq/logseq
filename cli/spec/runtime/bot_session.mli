@@ -83,14 +83,8 @@ type agent_run = {
       which execution failed. *)
 }
 
-type plan_status = Pending | In_progress | Completed
-type plan_step = { step_title : string; status : plan_status }
-type progress_content = Summary of string | Plan of plan_step list
-(** A user-facing activity title or the agent's current ordered checklist.
-    An empty plan clears the previous checklist. Keep private reasoning,
-    raw commands and tool output out. *)
-
-type progress = { input_revision : revision; content : progress_content }
+type progress = { input_revision : revision; summary : string }
+(** The short user-facing title of the current step. *)
 
 
 type turn_result = {

@@ -41,13 +41,6 @@ let tasks bot (bot_page : Bot_graph.page) (root : Bot_graph.node) =
   in
   (claimed, Bot_graph.journal_tasks ~claimed root.children)
 
-let scheduled_time (node : Bot_graph.node) =
-  if node.bot_authored || not (Bot_graph.has_task_tag node)
-     || Option.is_some (Edn_util.get node.raw "logseq.property.node/display-type")
-     || not (Option.exists (fun s -> String.trim s <> "") (Bot_graph.title node))
-  then None
-  else Edn_util.get_int64 node.raw Bot_graph.scheduled_key
-
 let scheduled_input revision occurrence node =
   let rec instructions (node : Bot_graph.node) =
     let node = Bot_graph.without_progress node in
@@ -67,7 +60,7 @@ let schedule_observations bot (bot_page : Bot_graph.page) revision now nodes =
   let now_ms = Time.time_to_epoch_ms now in
   let next_scan = ref (Int64.add now_ms 5000L) in
   let roots = List.filter_map (fun (node : Bot_graph.node) ->
-    match scheduled_time node, Bot_graph.status node with
+    match Bot_graph.scheduled_time node, Bot_graph.status node with
     | Some ms, Some status when status = Bot_graph.todo && ms > now_ms ->
         next_scan := min !next_scan ms;
         None
@@ -89,8 +82,8 @@ let schedule_observations bot (bot_page : Bot_graph.page) revision now nodes =
 let observation bot config ~bot_page =
   let repo = bot.repo in
   Bot_graph.revision config repo >>= fun revision ->
-  Bot_graph.journal config repo ~bot_page >>= fun roots ->
   Bot_graph.schedule config repo ~bot_page >>= fun scheduled ->
+  Bot_graph.journal config repo ~bot_page ~scheduled >>= fun roots ->
   Bot_graph.revision config repo >>= fun observed ->
   Cli_effect.pure
     (if observed <> revision then None
@@ -118,7 +111,8 @@ type source = { node : Bot_graph.node; input : Session.input; pending : Bot_grap
 
 let source bot config bot_page ~root revision = function
   | Session.Journal ->
-      Bot_graph.journal config bot.repo ~bot_page |> Cli_effect.map (fun roots ->
+      Bot_graph.schedule config bot.repo ~bot_page >>= fun scheduled ->
+      Bot_graph.journal config bot.repo ~bot_page ~scheduled |> Cli_effect.map (fun roots ->
         List.find_opt (fun (node : Bot_graph.node) -> node.uuid = root) roots
         |> Option.map (fun node ->
           let (_, pending as current_tasks) = tasks bot bot_page node in
@@ -126,7 +120,7 @@ let source bot config bot_page ~root revision = function
   | Session.Scheduled occurrence ->
       Bot_graph.schedule config bot.repo ~bot_page |> Cli_effect.map (fun nodes ->
         List.find_opt (fun (node : Bot_graph.node) ->
-          node.uuid = occurrence.task && scheduled_time node = Some occurrence.scheduled_ms
+          node.uuid = occurrence.task && Bot_graph.scheduled_time node = Some occurrence.scheduled_ms
           && List.mem (Bot_graph.status node) [ Some Bot_graph.todo; Some Bot_graph.doing ]) nodes
         |> Option.map (fun node ->
           { node; input = scheduled_input revision occurrence node; pending = [] }))
@@ -163,12 +157,20 @@ let claim bot config bot_page ~root ~valid ~(expected : Session.input) =
             matches current && Bot_graph.status current.node = Some Bot_graph.doing)))
   | _ -> Cli_effect.pure false
 
+(* A scheduled occurrence disappears from discovery when it completes or
+   repeats. Clear its progress before the status change in the same write. *)
+let scheduled_cleanup config repo current =
+  match current.input.origin with
+  | Journal -> Cli_effect.pure Vec.empty
+  | Scheduled _ -> Bot_graph.progress_ops config repo current.node None
+
 let release_tasks bot config bot_page ~root origin =
   source bot config bot_page ~root 0L origin >>= function
   | None -> Cli_effect.pure ()
   | Some current ->
       let tx = transition current ~status:Bot_graph.doing ~into:(Some Bot_graph.todo) in
-      Bot_graph.write_tasks config bot.repo Vec.empty tx
+      scheduled_cleanup config bot.repo current >>= fun cleanup ->
+      Bot_graph.write_tasks config bot.repo cleanup tx
 
 let publication_ops bot config bot_page ~root ~origin ~attachments (result : Session.turn_result) =
   (match origin with
@@ -270,12 +272,13 @@ let publish bot config bot_page ~root ~(expected : Session.input) ~directory ~ac
                   let attachments = Option.value prepared ~default:Vec.empty in
                   publication_ops bot config bot_page ~root ~origin:expected.origin ~attachments result
                   >>= fun (ops, memory_changed) ->
+                  scheduled_cleanup config repo current >>= fun cleanup ->
                   Bot_graph.revision config repo >>= fun observed ->
                   if not (active ()) then Cli_effect.pure Session.Root_unavailable
                   else if observed <> revision then check prepared
                   else (
                     let tx = transition current ~status:Bot_graph.doing ~into:None in
-                    Bot_graph.write_tasks config repo ops tx >>= fun () ->
+                    Bot_graph.write_tasks config repo (Vec.append cleanup ops) tx >>= fun () ->
                     cleanup_report ();
                     if memory_changed then
                       warn bot "Memory page changed during the turn. Skipped saving new memory.";
@@ -293,20 +296,20 @@ let publish bot config bot_page ~root ~(expected : Session.input) ~directory ~ac
   in
   check None
 
-let rec publish_progress bot config ~bot_page ~root ~valid ~(expected : Session.input) ~clear content =
+let rec publish_progress bot config ~bot_page ~root ~valid ~(expected : Session.input) summary =
   let repo = bot.repo in
   if not (valid ()) then Cli_effect.pure false
   else
     Bot_graph.revision config repo >>= fun revision ->
     source bot config bot_page ~root revision expected.origin >>= function
-    | Some { node; input; _ } when valid () && (clear || Session.same_content input expected) ->
-        Bot_graph.progress_ops config repo ~bot_page node ~clear content >>= fun ops ->
+    | Some { node; input; _ } when valid () && (summary = None || Session.same_content input expected) ->
+        Bot_graph.progress_ops config repo node summary >>= fun ops ->
         if Vec.is_empty ops then Cli_effect.pure false
         else
           Bot_graph.revision config repo >>= fun observed ->
           if not (valid ()) then Cli_effect.pure false
           else if observed <> revision then
-            publish_progress bot config ~bot_page ~root ~valid ~expected ~clear content
+            publish_progress bot config ~bot_page ~root ~valid ~expected summary
           else
             Cli_effect.map (fun () -> true) (Bot_graph.write config repo ops)
     | _ -> Cli_effect.pure false
@@ -361,10 +364,10 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
         flush ()
   in
   let clear_progress root slot =
-    Option.iter (fun (update : Session.progress) ->
+    Option.iter (fun _ ->
       let valid () = !watching && not (Hashtbl.mem active root) in
       enqueue_progress root (fun () ->
-        publish_progress bot config ~bot_page ~root ~valid ~expected:slot.input ~clear:true update.content))
+        publish_progress bot config ~bot_page ~root ~valid ~expected:slot.input None))
       slot.last_progress
   in
   let dirty = ref true in
@@ -494,7 +497,7 @@ let watch bot config (bot_page : Bot_graph.page) ~startup ~roots ~directory =
                 let expected = slot.input in
                 enqueue_progress root (fun () ->
                   publish_progress bot config ~bot_page ~root ~valid ~expected
-                    ~clear:false update.content))
+                    (Some update.summary)))
             in
             let completed =
               match resume_thread thread with

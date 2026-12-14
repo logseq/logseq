@@ -147,7 +147,7 @@ let start ~report_directory ~workspace ~thread ~on_thread ~on_progress ~memory
   let repair = ref false in
   let outcome = ref None in
   let report summary =
-    on_progress Bot_session.{ input_revision = !processing; content = Summary summary }
+    on_progress Bot_session.{ input_revision = !processing; summary }
   in
   let current_turn params =
     !turn_id = None || Json_util.string_field params "turnId" = !turn_id
@@ -211,7 +211,7 @@ let start ~report_directory ~workspace ~thread ~on_thread ~on_progress ~memory
         (match method_ with
         | "turn/plan/updated" when current_turn params ->
             Option.bind (Json_util.field params "plan")
-              (plan_progress ~active:"inProgress" ~title_field:"step") |> Option.iter report
+              plan_progress |> Option.iter report
         | "item/completed" when current_turn params ->
             (match Json_util.object_field params "item" with
             | Some item when Json_util.string_field item "type" = Some "agentMessage" ->

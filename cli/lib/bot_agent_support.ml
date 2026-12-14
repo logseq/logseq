@@ -6,12 +6,12 @@ let progress_title title =
   if title <> "" && String.length title <= 120 && String.for_all plain title then Some title
   else None
 
-let plan_progress ~active ~title_field plan =
+let plan_progress plan =
   Option.bind (Js.Json.decodeArray plan) (fun steps ->
     Array.find_map (fun step ->
       match Js.Json.decodeObject step with
-      | Some step when Json_util.string_field step "status" = Some active ->
-          Option.bind (Json_util.string_field step title_field) progress_title
+      | Some step when Json_util.string_field step "status" = Some "inProgress" ->
+          Option.bind (Json_util.string_field step "step") progress_title
       | _ -> None) steps)
 
 let schedule_instructions (input : Bot_session.input) =

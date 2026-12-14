@@ -179,22 +179,6 @@ let authored_by (bot_page : page) node =
   Option.bind (Edn_util.get node.raw creator_key)
     (fun value -> Edn_util.get_int64 value "db/id") = Some bot_page.id
 
-let journal config repo ~(bot_page : page) =
-  journal_page config repo (journal_day (Time.now ())) >>= function
-  | None -> Cli_effect.pure []
-  | Some today ->
-      bot_page_ids config repo >>= fun bot_pages ->
-      let bot_pages = Bot_ids.add bot_page.id bot_pages in
-      Cli_effect.map
-        (List.filter (fun node ->
-             Option.is_none (Edn_util.get node.raw "logseq.property.node/display-type")
-             && (if node.bot_authored then authored_by bot_page node else Option.exists
-               (fun refs ->
-                 List.exists (fun ref_ -> Edn_util.get_string ref_ "block/uuid" = Some bot_page.uuid)
-                   (values refs))
-               (Edn_util.get node.raw "block/refs"))))
-        (children ~bot_pages config repo today)
-
 let revision config repo =
   query config repo "[:find ?rev . :in $ :where [(get $ :max-tx) ?rev]]" []
   |> Cli_effect.map (fun result -> Option.get (Edn_util.as_int64 result))
@@ -246,6 +230,38 @@ let has_task_tag node =
   Option.exists (fun tags ->
     List.exists (fun tag -> Edn_util.get_string tag "db/ident" = Some task) (values tags))
     (Edn_util.get node.raw "block/tags")
+
+let scheduled_time node =
+  if node.bot_authored || not (has_task_tag node)
+     || Option.is_some (Edn_util.get node.raw "logseq.property.node/display-type")
+     || not (Option.exists (fun s -> String.trim s <> "") (Edn_util.get_string node.raw "block/title"))
+  then None
+  else Edn_util.get_int64 node.raw scheduled_key
+
+let references node uuid =
+  Option.exists (fun refs ->
+    List.exists (fun ref_ -> Edn_util.get_string ref_ "block/uuid" = Some uuid) (values refs))
+    (Edn_util.get node.raw "block/refs")
+
+let is_scheduled_result ~bot_page ~scheduled node =
+  authored_by bot_page node &&
+  Option.exists (fun title ->
+    List.exists (fun source ->
+      String.starts_with ~prefix:("[[" ^ source.uuid ^ "]] ") title
+      && references node source.uuid && Option.is_some (scheduled_time source)) scheduled)
+    (Edn_util.get_string node.raw "block/title")
+
+let journal config repo ~(bot_page : page) ~scheduled =
+  journal_page config repo (journal_day (Time.now ())) >>= function
+  | None -> Cli_effect.pure []
+  | Some today ->
+      bot_page_ids config repo >>= fun bot_pages ->
+      let bot_pages = Bot_ids.add bot_page.id bot_pages in
+      children ~bot_pages config repo today
+      |> Cli_effect.map (List.filter (fun node ->
+        Option.is_none (Edn_util.get node.raw "logseq.property.node/display-type")
+        && (if node.bot_authored then is_scheduled_result ~bot_page ~scheduled node
+            else references node bot_page.uuid)))
 
 let rec journal_tasks ~claimed nodes =
   List.concat_map
@@ -375,7 +391,7 @@ let owns_description config repo node block =
     [ Edn_util.uuid block.uuid; kw description; Edn_util.uuid node.uuid ]
   |> Cli_effect.map (fun result -> Option.is_some (Edn_util.as_int64 result))
 
-let text_progress_ops config repo node summary =
+let progress_ops config repo node summary =
   let progress_line = Option.map (( ^ ) progress_prefix) summary in
   match Edn_util.get node.raw description, description_block node, progress_line with
   | None, _, Some text ->
@@ -463,71 +479,6 @@ let schedule_ops config repo ~bot_page ~uuid (schedule : Bot_session.schedule) =
     :: Option.fold ~none:[] ~some:(repeat_ops uuid) schedule.repeat
   in
   Cli_effect.pure (Vec.append ops (Vec.of_list task))
-
-let delete_blocks = function
-  | [] -> Vec.empty
-  | blocks ->
-      let uuids = List.map (fun block -> Edn_util.uuid block.uuid) blocks in
-      Vec.singleton (op "delete-blocks" [ Edn_util.vector uuids; Edn_util.map [] ])
-
-let plan_step_title (step : Bot_session.plan_step) =
-  let mark = match step.status with Pending -> "[ ] " | In_progress -> "[>] " | Completed -> "[x] " in
-  mark ^ step.step_title
-
-let plan_progress_ops config repo ~(bot_page : page) node steps =
-  let own = authored_by bot_page in
-  let rec owned_tree block = own block && List.for_all owned_tree block.children in
-  let step_titles = List.map plan_step_title steps in
-  let step_blocks () =
-    List.map (fun title -> Block.make ~uuid:(Add.generate_uuid ()) ~title ()) step_titles
-    |> Vec.of_list
-  in
-  let insert_steps target =
-    insert_blocks_op ~author:bot_page ~target (step_blocks ())
-  in
-  let update_steps block =
-    let current = List.filter own block.children in
-    if steps = [] then delete_blocks (List.filter owned_tree current)
-    else if List.compare_lengths current step_titles = 0 then
-      List.map2 (fun block next ->
-        if title block = Some next then None else Some (save_title block.uuid next)) current step_titles
-      |> List.filter_map Fun.id |> Vec.of_list
-    else if List.for_all owned_tree current then
-      Vec.push_back (delete_blocks current) (insert_steps block.uuid)
-    else Vec.empty
-  in
-  match Edn_util.get node.raw description, description_block node with
-  | None, _ when steps <> [] ->
-      let uuid = Add.generate_uuid () in
-      let create = op "create-property-text-block"
-        [ Edn_util.uuid node.uuid; kw description; Edn_util.string progress_title;
-          Edn_util.map [ kw "new-block-id", Edn_util.uuid uuid ] ]
-      in
-      let author = op "batch-set-property"
-        [ target uuid; kw creator_key; Edn_util.int64 bot_page.id; Edn_util.map [] ]
-      in
-      Cli_effect.pure (Vec.of_list [ create; author; insert_steps uuid ])
-  | Some _, Some block ->
-      owns_description config repo node block |> Cli_effect.map (fun owned ->
-        if not owned then Vec.empty
-        else if own block && is_plan_block block then
-          if steps = [] && owned_tree block then Vec.singleton (remove_description node.uuid)
-          else if steps = [] then Vec.push_back (update_steps block) (save_title block.uuid "")
-          else update_steps block
-        else
-          match List.find_opt (fun child -> own child && is_plan_block child) block.children with
-          | Some plan when steps = [] && owned_tree plan -> delete_blocks [ plan ]
-          | Some plan -> update_steps plan
-          | None when steps = [] -> Vec.empty
-          | None ->
-              let plan = Block.make ~uuid:(Add.generate_uuid ()) ~title:progress_title
-                ~children:(step_blocks ()) () in
-              Vec.singleton (insert_blocks_op ~author:bot_page ~target:block.uuid (Vec.singleton plan)))
-  | _ -> Cli_effect.pure Vec.empty
-
-let progress_ops config repo ~bot_page node ~clear = function
-  | Bot_session.Summary summary -> text_progress_ops config repo node (if clear then None else Some summary)
-  | Bot_session.Plan steps -> plan_progress_ops config repo ~bot_page node (if clear then [] else steps)
 
 let input_uuids nodes =
   let rec collect ids node = List.fold_left collect (node.uuid :: ids) node.children in
