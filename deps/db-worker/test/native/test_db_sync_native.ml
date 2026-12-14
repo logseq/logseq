@@ -363,7 +363,6 @@ type seed_tx =
   ; s_outliner_op : string option
   ; s_undo_redo : string option
   ; s_forward_ops : Wire.t list
-  ; s_inverse_ops : Wire.t list
   ; s_inferred : bool
   ; s_tx_data : Wire.t
   ; s_reversed_tx_data : Wire.t
@@ -371,7 +370,7 @@ type seed_tx =
 
 let seed_tx ?created_at ?(pending = true) ?(failed = false)
     ?(outliner_op : string option) ?(undo_redo : string option)
-    ?(forward_ops = ([] : Wire.t list)) ?(inverse_ops = ([] : Wire.t list))
+    ?(forward_ops = ([] : Wire.t list))
     ?(inferred = false) ?(tx_data_v = Wire.Array [])
     ?(reversed_tx_data = Wire.Array []) (tx_id : string) : seed_tx =
   { s_tx_id = tx_id
@@ -382,7 +381,6 @@ let seed_tx ?created_at ?(pending = true) ?(failed = false)
   ; s_outliner_op = outliner_op
   ; s_undo_redo = undo_redo
   ; s_forward_ops = forward_ops
-  ; s_inverse_ops = inverse_ops
   ; s_inferred = inferred
   ; s_tx_data = tx_data_v
   ; s_reversed_tx_data = reversed_tx_data
@@ -397,7 +395,6 @@ let seed_client_op_txs (repo : string) (txs : seed_tx list) : unit =
             ~failed:t.s_failed ~outliner_op:t.s_outliner_op
             ~undo_redo:t.s_undo_redo
             ~forward_outliner_ops:t.s_forward_ops
-            ~inverse_outliner_ops:t.s_inverse_ops
             ~inferred_outliner_ops:t.s_inferred
             ~normalized_tx_data:t.s_tx_data
             ~reversed_tx_data:t.s_reversed_tx_data ()))
@@ -821,7 +818,6 @@ let upsert_local_tx_entry_from (e : Sync_client_op.local_tx_entry)
     (Sync_client_op.upsert_local_tx_entry test_repo ~tx_id:e.tx_id
        ~pending:true ~failed:false ~outliner_op:e.outliner_op
        ~undo_redo:e.undo_redo ~forward_outliner_ops
-       ~inverse_outliner_ops:e.inverse_outliner_ops
        ~inferred_outliner_ops:e.inferred_outliner_ops
        ~normalized_tx_data:e.tx ~reversed_tx_data:e.reversed_tx ())
 
@@ -4376,9 +4372,9 @@ let check_move_op (label : string) (ops : Wire.t list) (ids_uuid : string)
         (Wire.get "sibling?" opts = Some (Wire.Bool true))
   | _ -> Alcotest.fail (label ^ ": unexpected ops")
 
-(* cljs indent-outdent-direct-outdent-last-child-builds-forward-and-inverse-move-history-test *)
+(* cljs indent-outdent-direct-outdent-last-child-restores-sibling-order-test *)
 let
-    test_indent_outdent_direct_outdent_last_child_builds_forward_and_inverse_move_history
+    test_indent_outdent_direct_outdent_last_child_restores_sibling_order
     () =
   preserve_state (fun () ->
       let conn, ops, parent, _c1, child2, child3 = setup_parent_child () in
@@ -4388,12 +4384,15 @@ let
           let row = List.hd pending in
           check_move_op "forward" row.Sync_client_op.forward_outliner_ops
             (ent_block_uuid child3) (ent_block_uuid parent);
-          check_move_op "inverse" row.Sync_client_op.inverse_outliner_ops
-            (ent_block_uuid child3) (ent_block_uuid child2)))
+          let undo = Sync_replay.apply_history_action test_repo row.tx_id true [] in
+          check "undo outdent" (Result.is_ok undo);
+          let restored = Option.get (Ldb.ent_of_id (Conn.db conn) child3.id) in
+          check "previous sibling restored"
+            (Option.map ent_block_uuid (Ldb.get_left_sibling restored) = Some (ent_block_uuid child2))))
 
-(* cljs indent-outdent-direct-outdent-with-right-sibling-persists-semantic-move-history-test *)
+(* cljs indent-outdent-direct-outdent-with-right-sibling-restores-previous-sibling-test *)
 let
-    test_indent_outdent_direct_outdent_with_right_sibling_persists_semantic_move_history
+    test_indent_outdent_direct_outdent_with_right_sibling_restores_previous_sibling
     () =
   preserve_state (fun () ->
       let conn, ops, parent, child1, child2, _c3 = setup_parent_child () in
@@ -4403,8 +4402,11 @@ let
           let row = List.hd pending in
           check_move_op "forward" row.Sync_client_op.forward_outliner_ops
             (ent_block_uuid child2) (ent_block_uuid parent);
-          check_move_op "inverse" row.Sync_client_op.inverse_outliner_ops
-            (ent_block_uuid child2) (ent_block_uuid child1)))
+          let undo = Sync_replay.apply_history_action test_repo row.tx_id true [] in
+          check "undo outdent" (Result.is_ok undo);
+          let restored = Option.get (Ldb.ent_of_id (Conn.db conn) child2.id) in
+          check "previous sibling restored"
+            (Option.map ent_block_uuid (Ldb.get_left_sibling restored) = Some (ent_block_uuid child1))))
 
 (* cljs indent-outdent-direct-outdent-undo-restores-right-sibling-parent-test *)
 let test_indent_outdent_direct_outdent_undo_restores_right_sibling_parent
@@ -4448,8 +4450,8 @@ let test_indent_outdent_direct_outdent_undo_restores_right_sibling_parent
           check "child3 restored"
             (parent_uuid_of child3_uuid = Some parent_uuid)))
 
-(* cljs indent-outdent-undo-enqueues-concrete-move-blocks-history-test *)
-let test_indent_outdent_undo_enqueues_concrete_move_blocks_history () =
+(* cljs indent-outdent-compensations-store-only-facts-test *)
+let test_indent_outdent_compensations_store_only_facts () =
   preserve_state (fun () ->
       let conn, ops, _p, _c1, child2, _c3 = setup_parent_child () in
       let invalid_payload = ref false in
@@ -4464,7 +4466,7 @@ let test_indent_outdent_undo_enqueues_concrete_move_blocks_history () =
             Sync_replay.apply_history_action test_repo tx_id true []
           in
           let redo_result =
-            Sync_replay.apply_history_action test_repo tx_id false []
+            Sync_replay.apply_history_action test_repo (Result.get_ok undo_result).history_tx_id false []
           in
           check "op"
             (match row.Sync_client_op.forward_outliner_ops with
@@ -4475,6 +4477,13 @@ let test_indent_outdent_undo_enqueues_concrete_move_blocks_history () =
             (Result.is_ok undo_result);
           check "redo applied"
             (Result.is_ok redo_result);
+          List.iter (fun result ->
+              let id = (Result.get_ok result).Sync_replay.history_tx_id in
+              let tx = Option.get (Sync_client_op.get_local_tx_entry test_repo id) in
+              check "compensation has no upload commands" (tx.forward_outliner_ops = []);
+              check "compensation retains both directions"
+                (Wire.as_seq tx.tx <> [] && Wire.as_seq tx.reversed_tx <> []))
+            [undo_result; redo_result];
           check "no invalid tx" (not !invalid_payload);
           let child2' =
             Option.get (Ldb.ent_of_id (Datascript.db conn) child2.id)
@@ -4860,8 +4869,8 @@ let test_apply_history_action_does_not_reuse_original_tx_id () =
                  .forward_outliner_ops
              = Some "hello")))
 
-(* cljs apply-history-action-preserves-source-forward-inverse-ops-test *)
-let test_apply_history_action_preserves_source_forward_inverse_ops () =
+(* cljs apply-history-action-preserves-source-transaction-test *)
+let test_apply_history_action_preserves_source_transaction () =
   preserve_state (fun () ->
       let conn, ops, _p, child1, _c2, _c3 = setup_parent_child () in
       let child_uuid = entity_block_uuid child1 in
@@ -4899,19 +4908,10 @@ let test_apply_history_action_preserves_source_forward_inverse_ops () =
           check "source fwd title"
             (op_entry_first_block_title source_pending.forward_outliner_ops
              = Some "hello");
-          check "source inv title"
-            (op_entry_first_block_title source_pending.inverse_outliner_ops
-             = Some "child 1");
           let undo_pending = Option.get undo_pending in
-          check "undo fwd title"
-            (op_entry_first_block_title undo_pending.forward_outliner_ops
-             = Some "child 1");
-          check "undo inv title"
-            (op_entry_first_block_title undo_pending.inverse_outliner_ops
-             = Some "hello");
-          let r2 =
-            Sync_replay.apply_history_action test_repo source_tx_id false []
-          in
+          check "compensation has no upload command" (undo_pending.forward_outliner_ops = []);
+          check "undo records actual transaction" (Wire.as_seq undo_pending.reversed_tx <> []);
+          let r2 = Sync_replay.apply_history_action test_repo undo_history_tx_id false [] in
           check "redo applied" (Result.is_ok r2);
           let redo_history_tx_id = (Result.get_ok r2).history_tx_id in
           check "uuid" (redo_history_tx_id <> "");
@@ -4933,12 +4933,11 @@ let test_apply_history_action_preserves_source_forward_inverse_ops () =
           check "source fwd title"
             (op_entry_first_block_title source_pending2.forward_outliner_ops
              = Some "hello");
-          check "source inv title"
-            (op_entry_first_block_title source_pending2.inverse_outliner_ops
-             = Some "child 1")))
+          check "source inverse facts unchanged"
+            (source_pending2.reversed_tx = source_pending.reversed_tx)))
 
-(* cljs apply-history-action-semantic-op-must-not-fallback-to-raw-tx-test *)
-let test_apply_history_action_semantic_op_must_not_fallback_to_raw_tx () =
+(* cljs apply-history-action-missing-reverse-cannot-use-upload-intent-test *)
+let test_apply_history_action_missing_reverse_cannot_use_upload_intent () =
   preserve_state (fun () ->
       let conn, ops, _p, child1, _c2, _c3 = setup_parent_child () in
       let tx_id = fresh_uuid () in
@@ -4957,7 +4956,7 @@ let test_apply_history_action_semantic_op_must_not_fallback_to_raw_tx () =
       in
       with_datascript_conns conn (Some ops) (fun () ->
           seed_client_op_txs test_repo
-            [ seed_tx ~created_at:1 ~outliner_op:"save-block"
+            [ seed_tx ~undo_redo:"undo" ~created_at:1 ~outliner_op:"save-block"
                 ~forward_ops:
                   [ save_block_op
                       (wire_map
@@ -4968,14 +4967,14 @@ let test_apply_history_action_semantic_op_must_not_fallback_to_raw_tx () =
           let r = Sync_replay.apply_history_action test_repo tx_id false [] in
           check "not applied" (Result.is_error r);
           check "reason"
-            (r = Error "invalid-history-action-ops");
+            (r = Error "history-conflict");
           check "title unchanged"
             (match ent_by_block_uuid (Datascript.db conn) (wire_uuid_str child_uuid) with
              | Some e -> Ldb.value e "block/title" = Some (String before_title)
              | None -> false)))
 
-(* cljs apply-history-action-stored-semantic-op-rejects-numeric-ref-ids-test *)
-let test_apply_history_action_stored_semantic_op_rejects_numeric_ref_ids () =
+(* cljs apply-history-action-rejects-stale-numeric-refs-test *)
+let test_apply_history_action_rejects_stale_numeric_refs () =
   preserve_state (fun () ->
       let conn, ops, _p, child1, _c2, _c3 = setup_parent_child () in
       let tx_id = fresh_uuid () in
@@ -4989,20 +4988,16 @@ let test_apply_history_action_stored_semantic_op_rejects_numeric_ref_ids () =
                    ; "block/tags", Wire.List [ Wire.Int stale_ref_id ] ])
                 (wire_map []) ]
           in
-          let inv =
-            [ save_block_op
-                (wire_map
-                   [ "block/uuid", child_uuid
-                   ; "block/title", Wire.String "child 1" ])
-                (wire_map []) ]
-          in
           check "missing durable row"
             (Sync_replay.apply_history_action test_repo tx_id false [] = Error "history-conflict");
           seed_client_op_txs test_repo
-            [ seed_tx ~outliner_op:"save-block" ~forward_ops:fwd ~inverse_ops:inv tx_id ];
+            [ seed_tx ~undo_redo:"undo" ~outliner_op:"save-block" ~forward_ops:fwd
+                ~tx_data_v:(Wire.Array [db_retract (block_uuid_lookup child_uuid) "block/tags" (Wire.Int stale_ref_id)])
+                ~reversed_tx_data:(Wire.Array [db_add (block_uuid_lookup child_uuid) "block/tags" (Wire.Int stale_ref_id)])
+                tx_id ];
           let before = Conn.db conn in
           check "stale numeric reference rejected"
-            (Sync_replay.apply_history_action test_repo tx_id false [] = Error "invalid-history-action-ops");
+            (Sync_replay.apply_history_action test_repo tx_id false [] = Error "history-conflict");
           check "no mutation" (Conn.db conn == before)))
 
 (* cljs apply-history-action-redo-invalid-insert-conflict-skips-fail-fast-test *)
@@ -5022,7 +5017,7 @@ let test_apply_history_action_redo_invalid_insert_conflict_skips_fail_fast ()
                 , block_uuid_lookup (Wire.Uuid missing_parent_uuid) ) ]
           in
           seed_client_op_txs test_repo
-            [ seed_tx ~created_at:1 ~outliner_op:"insert-blocks"
+            [ seed_tx ~undo_redo:"undo" ~created_at:1 ~outliner_op:"insert-blocks"
                 ~forward_ops:
                   [ Wire.Array
                       [ kw "insert-blocks"
@@ -5032,13 +5027,17 @@ let test_apply_history_action_redo_invalid_insert_conflict_skips_fail_fast ()
                           ; wire_map
                               [ "sibling?", Wire.Bool false
                               ; "keep-uuid?", Wire.Bool true ] ] ] ]
+                ~tx_data_v:(Wire.Array [db_retract_entity (block_uuid_lookup (Wire.Uuid inserted_uuid))])
+                ~reversed_tx_data:(Wire.Array
+                   [ db_add (Wire.String inserted_uuid) "block/uuid" (Wire.Uuid inserted_uuid)
+                   ; db_add (Wire.String inserted_uuid) "block/parent" (block_uuid_lookup (Wire.Uuid missing_parent_uuid)) ])
                 tx_id ];
           Sync_util.fail_fast_fn :=
             (fun _tag _data -> Failure "fail-fast-called");
           let r = Sync_replay.apply_history_action test_repo tx_id false [] in
           check "not applied" (Result.is_error r);
           check "reason"
-            (r = Error "invalid-history-action-ops");
+            (r = Error "history-conflict");
           check "failed action retained"
             (match Sync_apply.pending_tx_by_id test_repo tx_id with
              | Some row -> row.outliner_op = Some "insert-blocks"
@@ -5052,10 +5051,10 @@ let test_apply_history_action_save_block_ignores_stale_db_id_when_uuid_exists
       let tx_id = fresh_uuid () in
       let child_uuid = entity_block_uuid child1 in
       let stale_db_id = 99999999 in
-      let new_title = "semantic replay with stale db id" in
+      let new_title = "compensated title" in
       with_datascript_conns conn (Some ops) (fun () ->
           seed_client_op_txs test_repo
-            [ seed_tx ~created_at:1 ~outliner_op:"save-block"
+            [ seed_tx ~undo_redo:"undo" ~created_at:1 ~outliner_op:"save-block"
                 ~forward_ops:
                   [ save_block_op
                       (wire_map
@@ -5063,6 +5062,8 @@ let test_apply_history_action_save_block_ignores_stale_db_id_when_uuid_exists
                          ; "block/uuid", child_uuid
                          ; "block/title", Wire.String new_title ])
                       (wire_map []) ]
+                ~tx_data_v:(Wire.Array [db_add (block_uuid_lookup child_uuid) "block/title" (Wire.String "child 1")])
+                ~reversed_tx_data:(Wire.Array [db_add (block_uuid_lookup child_uuid) "block/title" (Wire.String new_title)])
                 tx_id ];
           let r = Sync_replay.apply_history_action test_repo tx_id false [] in
           check "applied" (Result.is_ok r);
@@ -5074,13 +5075,12 @@ let test_apply_history_action_save_block_ignores_stale_db_id_when_uuid_exists
 (* cljs local-tx map → local_tx_entry *)
 let mk_local_tx_entry ?(outliner_op : string option)
     ?(forward_ops = ([] : Wire.t list))
-    ?(inverse_ops = ([] : Wire.t list)) ?(tx = Wire.Array [])
+     ?(tx = Wire.Array [])
     ?(reversed_tx = Wire.Array []) (tx_id : string)
     : Sync_client_op.local_tx_entry =
   { tx_id
   ; outliner_op
   ; forward_outliner_ops = forward_ops
-  ; inverse_outliner_ops = inverse_ops
   ; inferred_outliner_ops = false
   ; undo_redo = None
   ; tx
@@ -5224,12 +5224,6 @@ let test_apply_remote_txs_drops_stale_save_block_reverse () =
                          [ "block/uuid", Wire.Uuid missing_uuid
                          ; "block/title", Wire.String "stale forward" ])
                       (wire_map []) ]
-                ~inverse_ops:
-                  [ save_block_op
-                      (wire_map
-                         [ "block/uuid", Wire.Uuid missing_uuid
-                         ; "block/title", Wire.String "stale reverse" ])
-                      (wire_map []) ]
                 ~tx_data_v:
                   (Wire.Array
                      [ db_add (block_uuid_lookup (Wire.Uuid missing_uuid))
@@ -5318,21 +5312,17 @@ let test_apply_history_action_undo_delete_blocks_noops_when_target_missing ~mixe
       let missing_uuid = fresh_uuid () in
       with_datascript_conns conn (Some ops) (fun () ->
           seed_client_op_txs test_repo
-            [ seed_tx ~created_at:1 ~outliner_op:"delete-blocks"
+            [ seed_tx ~undo_redo:"none" ~created_at:1 ~outliner_op:"delete-blocks"
                 ~forward_ops:
                   [ save_block_op
                       (wire_map
                          [ "block/uuid", child_uuid
                          ; "block/title", Wire.String "semantic source" ])
                       Wire.Nil ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "delete-blocks"
-                      ; Wire.Array
-                          [ Wire.Array
-                              ((if mixed then [block_uuid_lookup child_uuid] else [])
-                               @ [block_uuid_lookup (Wire.Uuid missing_uuid)])
-                          ; wire_map [] ] ] ]
+                ~tx_data_v:(Wire.Array [db_add (Wire.String missing_uuid) "block/uuid" (Wire.Uuid missing_uuid)])
+                ~reversed_tx_data:(Wire.Array
+                  ((if mixed then [db_retract_entity (block_uuid_lookup child_uuid)] else [])
+                   @ [db_retract_entity (block_uuid_lookup (Wire.Uuid missing_uuid))]))
                 tx_id ];
           let r = Sync_replay.apply_history_action test_repo tx_id true [] in
           check "no phantom compensation" (Result.is_error r);
@@ -5343,8 +5333,8 @@ let test_apply_history_action_undo_delete_blocks_noops_when_target_missing ~mixe
                (wire_uuid_str child_uuid)
              <> None)))
 
-(* cljs enqueue-local-tx-persists-semantic-undo-ops-test *)
-let test_enqueue_local_tx_persists_semantic_undo_ops () =
+(* cljs enqueue-local-tx-stores-reverse-facts-test *)
+let test_enqueue_local_tx_stores_reverse_facts () =
   preserve_state (fun () ->
       let conn, ops, _p, child1, _c2, _c3 = setup_parent_child () in
       let tx_id = fresh_uuid () in
@@ -5356,13 +5346,6 @@ let test_enqueue_local_tx_persists_semantic_undo_ops () =
                ; "block/title", Wire.String "undo value" ])
             (wire_map []) ]
       in
-      let inverse_ops =
-        [ save_block_op
-            (wire_map
-               [ "block/uuid", child_uuid
-               ; "block/title", Wire.String "child 1" ])
-            (wire_map []) ]
-      in
       let tx_report =
         Datascript.with_tx (Datascript.db conn)
           ~tx_meta:
@@ -5371,8 +5354,6 @@ let test_enqueue_local_tx_persists_semantic_undo_ops () =
             ; "db-sync/tx-id", Uuid tx_id
             ; ( "db-sync/forward-outliner-ops"
               , Vector (List.map Ds_wire.value_of_transit forward_ops) )
-            ; ( "db-sync/inverse-outliner-ops"
-              , Vector (List.map Ds_wire.value_of_transit inverse_ops) )
             ; "outliner-op", Keyword "save-block"
             ; "undo?", Bool true
             ; "gen-undo-ops?", Bool false ]
@@ -5387,16 +5368,14 @@ let test_enqueue_local_tx_persists_semantic_undo_ops () =
             Sync_client_op.get_local_tx_entry test_repo tx_id
           in
           check "tx-id" (pending.tx_id = tx_id);
-          check "fwd"
-            (pending.forward_outliner_ops = forward_ops);
-          check "raw fwd"
+          check "legacy commands ignored"
+            (pending.forward_outliner_ops = []);
+          check "no commands in store"
             (match raw_pending with
-             | Some e -> e.forward_outliner_ops = forward_ops
+             | Some e -> e.forward_outliner_ops = []
              | None -> false);
-          check "raw inv"
-            (match raw_pending with
-             | Some e -> e.inverse_outliner_ops = inverse_ops
-             | None -> false)))
+          check "keeps reverse transaction data"
+            (Wire.as_seq pending.reversed_tx <> [])))
 
 (* cljs direct-outliner-page-delete-persists-delete-page-outliner-op-test *)
 let test_direct_outliner_page_delete_persists_delete_page_outliner_op () =
@@ -5429,7 +5408,7 @@ let test_direct_outliner_page_delete_persists_delete_page_outliner_op () =
              | Wire.Array [ _; Wire.Array (Wire.Uuid u :: _) ] :: _ ->
                  u = page_uuid
              | _ -> false);
-          check "inverse ops" (pending.inverse_outliner_ops <> [])))
+          check "reverse facts" (Wire.as_seq pending.reversed_tx <> [])))
 
 (* cljs [:db/retract e a v] *)
 let db_retract (e : Wire.t) (a : string) (v : Wire.t) : Wire.t =
@@ -5471,8 +5450,8 @@ let ent_refs (db : db) (uuid_str : string) (attr : string) : value list =
 let ref_ids (vs : value list) : int list =
   List.filter_map (fun v -> match v with Ref id -> Some id | _ -> None) vs
 
-(* cljs delete-page-rewrites-node-refs-and-semantic-undo-redo-test *)
-let test_delete_page_rewrites_node_refs_and_semantic_undo_redo () =
+(* cljs delete-page-rewrites-node-refs-and-transaction-undo-redo-test *)
+let test_delete_page_rewrites_node_refs_and_transaction_undo_redo () =
   preserve_state (fun () ->
       let conn =
         Db_test_util.create_conn_with_blocks
@@ -5512,7 +5491,6 @@ let test_delete_page_rewrites_node_refs_and_semantic_undo_redo () =
           ignore (Outliner_page.delete_conn conn page_uuid (Wire.Map []));
           let tx = last_pending_tx_with_op "delete-page" in
           let fwd = tx.forward_outliner_ops in
-          let inv = tx.inverse_outliner_ops in
           check "first op delete-page"
             (match fwd with
              | e :: _ -> op_entry_name e = Some "delete-page"
@@ -5531,22 +5509,6 @@ let test_delete_page_rewrites_node_refs_and_semantic_undo_redo () =
                          = Some (Wire.String title_content)
                   | None -> false)
                fwd);
-          check "inv restore-recycled"
-            (List.exists
-               (fun e ->
-                  op_entry_name e = Some "restore-recycled"
-                  && op_entry_arg0 e = Some (Wire.Uuid page_uuid))
-               inv);
-          check "inv node-ref save-block"
-            (List.exists
-               (fun e ->
-                  match save_block_entry_block e with
-                  | Some b ->
-                      Wire.get "block/uuid" b = Some (Wire.Uuid ref_block_uuid)
-                      && Wire.get "block/title" b
-                         = Some (Wire.String node_ref_content)
-                  | None -> false)
-               inv);
           ( match ent_by_block_uuid (Datascript.db conn) ref_block_uuid with
             | Some e ->
                 check "raw title rewritten"
@@ -5571,7 +5533,7 @@ let test_delete_page_rewrites_node_refs_and_semantic_undo_redo () =
              | Some e -> Ldb.value e "logseq.property/deleted-at" = None
              | None -> false);
           let r_redo =
-            Sync_replay.apply_history_action test_repo tx.tx_id false []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r_undo).history_tx_id false []
           in
           check "redo applied"
             (Result.is_ok r_redo);
@@ -5877,16 +5839,10 @@ let test_apply_history_action_batch_set_property_lookup_refs () =
                           ; kw "user.property/x7"
                           ; page_y_ref
                           ; wire_map [ "entity-id?", Wire.Bool true ] ] ] ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "batch-remove-property"
-                      ; Wire.Array
-                          [ Wire.Array [ block_ref ]; kw "user.property/x7" ] ]
-                  ]
-                ~tx_data_v:
+                ~undo_redo:"undo" ~reversed_tx_data:
                   (Wire.Array
                      [ db_add block_ref "user.property/x7" page_y_ref ])
-                ~reversed_tx_data:
+                ~tx_data_v:
                   (Wire.Array
                      [ db_retract block_ref "user.property/x7" page_y_ref ])
                 action_tx_id ];
@@ -5901,7 +5857,7 @@ let test_apply_history_action_batch_set_property_lookup_refs () =
                      "user.property/x7"))
              = [ "page y" ]);
           let r2 =
-            Sync_replay.apply_history_action test_repo action_tx_id true []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id true []
           in
           check "undo" (Result.is_ok r2);
           check "x7 empty"
@@ -5948,17 +5904,11 @@ let batch_set_property_raw_uuid_body () =
                           ; kw "logseq.property/heading"
                           ; Wire.Int 2
                           ; Wire.Nil ] ] ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "batch-remove-property"
-                      ; Wire.Array
-                          [ Wire.Array [ block_ref ]
-                          ; kw "logseq.property/heading" ] ] ]
-                ~tx_data_v:
+                ~undo_redo:"undo" ~reversed_tx_data:
                   (Wire.Array
                      [ db_add block_ref "logseq.property/heading"
                          (Wire.Int 2) ])
-                ~reversed_tx_data:
+                ~tx_data_v:
                   (Wire.Array
                      [ db_retract block_ref "logseq.property/heading"
                          (Wire.Int 2) ])
@@ -5977,7 +5927,7 @@ let batch_set_property_raw_uuid_body () =
              | [ Float f ] -> f = 2.
              | _ -> false);
           let r2 =
-            Sync_replay.apply_history_action test_repo action_tx_id true []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id true []
           in
           check "undo" (Result.is_ok r2);
           check "heading cleared"
@@ -6023,14 +5973,10 @@ let test_apply_history_action_set_block_property_lookup_refs () =
                       [ kw "set-block-property"
                       ; Wire.Array [ block_ref; kw "user.property/x7"; page_y_ref ]
                       ] ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "remove-block-property"
-                      ; Wire.Array [ block_ref; kw "user.property/x7" ] ] ]
-                ~tx_data_v:
+                ~undo_redo:"undo" ~reversed_tx_data:
                   (Wire.Array
                      [ db_add block_ref "user.property/x7" page_y_ref ])
-                ~reversed_tx_data:
+                ~tx_data_v:
                   (Wire.Array
                      [ db_retract block_ref "user.property/x7" page_y_ref ])
                 action_tx_id ];
@@ -6045,7 +5991,7 @@ let test_apply_history_action_set_block_property_lookup_refs () =
                      "user.property/x7"))
              = [ "page y" ]);
           let r2 =
-            Sync_replay.apply_history_action test_repo action_tx_id true []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id true []
           in
           check "undo" (Result.is_ok r2);
           check "x7 empty"
@@ -6061,7 +6007,7 @@ let test_apply_history_action_skips_sync_fix_pending_tx () =
       let missing_block_ref = block_uuid_lookup (Wire.Uuid (fresh_uuid ())) in
       with_datascript_conns conn (Some ops) (fun () ->
           seed_client_op_txs test_repo
-            [ seed_tx ~outliner_op:"fix"
+            [ seed_tx ~undo_redo:"none" ~outliner_op:"fix"
                 ~tx_data_v:
                   (Wire.Array
                      [ db_add missing_block_ref "block/title"
@@ -6108,7 +6054,7 @@ let test_replay_recycle_delete_permanently_removes_recycled_page () =
            (Wire.Array
               [ kw "recycle-delete-permanently"
               ; Wire.Array [ block_uuid_lookup (Wire.Uuid page_uuid) ] ])
-           Sync_replay.History
+           ~repo:test_repo
          <> None);
       check "page gone"
         (ent_by_block_uuid (Datascript.db conn) page_uuid = None);
@@ -6155,7 +6101,7 @@ let test_replay_recycle_delete_permanently_removes_recycled_block () =
            (Wire.Array
               [ kw "recycle-delete-permanently"
               ; Wire.Array [ block_uuid_lookup (Wire.Uuid parent_uuid) ] ])
-           Sync_replay.History
+           ~repo:test_repo
          <> None);
       check "parent gone"
         (ent_by_block_uuid (Datascript.db conn) parent_uuid = None);
@@ -6178,7 +6124,7 @@ let test_replay_recycle_delete_permanently_missing_root_is_idempotent () =
            (Wire.Array
               [ kw "recycle-delete-permanently"
               ; Wire.Array [ block_uuid_lookup (Wire.Uuid (fresh_uuid ())) ] ])
-           Sync_replay.History
+           ~repo:test_repo
          = None))
 
 (* cljs apply-history-action-replays-set-block-property-from-tx-data-with-raw-uuid-id-test
@@ -6219,13 +6165,9 @@ let set_block_property_raw_uuid_body () =
                       ; Wire.Array
                           [ Wire.Uuid block_uuid; kw "block/tags"; tag_ref ] ]
                   ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "remove-block-property"
-                      ; Wire.Array [ block_ref; kw "block/tags" ] ] ]
-                ~tx_data_v:
+                ~undo_redo:"undo" ~reversed_tx_data:
                   (Wire.Array [ db_add block_ref "block/tags" tag_ref ])
-                ~reversed_tx_data:
+                ~tx_data_v:
                   (Wire.Array [ db_retract block_ref "block/tags" tag_ref ])
                 action_tx_id ];
           let r1 =
@@ -6238,7 +6180,7 @@ let set_block_property_raw_uuid_body () =
                   "block/tags")
              = [ tag1.id ]);
           let r2 =
-            Sync_replay.apply_history_action test_repo action_tx_id true []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id true []
           in
           check "undo" (Result.is_ok r2);
           check "tags cleared"
@@ -6358,10 +6300,6 @@ let test_apply_history_action_redo_replays_insert_blocks () =
                   (wire_list
                      (op_arg (List.hd pending.forward_outliner_ops) 0)))
              = Some inserted_uuid);
-          check "inverse uuid"
-            (List.hd
-               (wire_list (op_arg (List.hd pending.inverse_outliner_ops) 0))
-             = inserted_uuid);
           let r1 =
             Sync_replay.apply_history_action test_repo tx_id true []
           in
@@ -6371,7 +6309,7 @@ let test_apply_history_action_redo_replays_insert_blocks () =
                (wire_uuid_str inserted_uuid)
              = None);
           let r2 =
-            Sync_replay.apply_history_action test_repo tx_id false []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id false []
           in
           check "redo" (Result.is_ok r2);
           match
@@ -6417,7 +6355,7 @@ let test_apply_history_action_redo_replays_save_block () =
           check "undo" (Result.is_ok r1);
           check_title "child 1";
           let r2 =
-            Sync_replay.apply_history_action test_repo tx_id false []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id false []
           in
           check "redo" (Result.is_ok r2);
           check_title "child 1 inline edit"))
@@ -6451,7 +6389,7 @@ let test_apply_history_action_redo_rejects_save_block_late_query_ref () =
           check "source exists"
             (ent_by_block_uuid (Datascript.db conn) source_uuid <> None);
           seed_client_op_txs test_repo
-            [ seed_tx ~outliner_op:"save-block"
+            [ seed_tx ~undo_redo:"undo" ~outliner_op:"save-block"
                 ~forward_ops:
                   [ Wire.Array
                       [ kw "save-block"
@@ -6476,25 +6414,16 @@ let test_apply_history_action_redo_rejects_save_block_late_query_ref () =
                                     (Wire.Uuid source_page_uuid) )
                               ; "block/order", Wire.String "a0" ]
                           ; Wire.Nil ] ] ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "remove-block-property"
-                      ; Wire.Array
-                          [ Wire.Uuid source_uuid
-                          ; kw "logseq.property/query" ] ]
-                  ; Wire.Array
-                      [ kw "delete-blocks"
-                      ; Wire.Array
-                          [ Wire.Array
-                              [ block_uuid_lookup
-                                  (Wire.Uuid query_block_uuid) ]
-                          ; wire_map [] ] ] ]
+                ~tx_data_v:(Wire.Array [db_retract (block_uuid_lookup (Wire.Uuid source_uuid))
+                  "logseq.property/query" (block_uuid_lookup (Wire.Uuid query_block_uuid))])
+                ~reversed_tx_data:(Wire.Array [db_add (block_uuid_lookup (Wire.Uuid source_uuid))
+                  "logseq.property/query" (block_uuid_lookup (Wire.Uuid query_block_uuid))])
                 tx_id ];
           let result =
             Sync_replay.apply_history_action test_repo tx_id false []
           in
           check "applied?" (Result.is_error result);
-          check "reason" (result = Error "error");
+          check "reason" (result = Error "history-conflict");
           check "query block not created"
             (ent_by_block_uuid (Datascript.db conn) query_block_uuid = None);
           check "source query nil"
@@ -6542,7 +6471,7 @@ let test_replay_save_block_missing_block_is_invalid () =
                                 , block_uuid_lookup (Wire.Uuid page_uuid) )
                               ; "block/order", Wire.String "a0" ]
                           ; Wire.Nil ] ])
-                   Sync_replay.History));
+                   ~repo:test_repo));
           false
         with _ -> true
       in
@@ -6590,7 +6519,7 @@ let test_apply_history_action_redo_replays_status_property () =
           check "undo" (Result.is_ok r1);
           check_status "logseq.property/status.todo";
           let r2 =
-            Sync_replay.apply_history_action test_repo tx_id false []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id false []
           in
           check "redo" (Result.is_ok r2);
           check_status "logseq.property/status.doing"))
@@ -6661,12 +6590,7 @@ let test_apply_history_action_redo_replays_upsert_property () =
                    check "forward ident"
                      (op_arg (List.hd pending.forward_outliner_ops) 0
                       = kw created_ident);
-                   check "inverse op"
-                     (op_name (List.hd pending.inverse_outliner_ops)
-                      = Some "delete-page");
-                   check "inverse uuid"
-                     (op_arg (List.hd pending.inverse_outliner_ops) 0
-                      = Wire.Uuid created_uuid)
+                     check "transaction has inverse facts" (Wire.as_seq pending.reversed_tx <> [])
                | None -> Alcotest.fail "pending tx missing");
               let r1 =
                 Sync_replay.apply_history_action test_repo tx_id true []
@@ -6675,7 +6599,7 @@ let test_apply_history_action_redo_replays_upsert_property () =
               check "ident gone"
                 (Datascript.entity (Datascript.db conn) (Ident created_ident) = None);
               let r2 =
-                Sync_replay.apply_history_action test_repo tx_id false []
+                Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id false []
               in
               check "redo" (Result.is_ok r2);
               match Datascript.entity (Datascript.db conn) (Ident created_ident) with
@@ -6719,15 +6643,7 @@ let test_undo_upsert_property_many_node_restores_previous_schema () =
                local_tx_meta);
           let pending = Sync_apply.pending_txs test_repo () in
           let last = List.nth pending (List.length pending - 1) in
-          (match last.inverse_outliner_ops with
-           | inv :: _ ->
-               check "inverse op" (op_name inv = Some "upsert-property");
-               check "inverse ident" (op_arg inv 0 = kw property_id);
-               check "transit writes"
-                 (Transit_codec.to_string
-                    (Wire.Array last.inverse_outliner_ops)
-                  <> "")
-           | [] -> Alcotest.fail "no inverse ops");
+          check "stored schema facts" (Wire.as_seq last.reversed_tx <> []);
           let check_card expected =
             match Datascript.entity (Datascript.db conn) (Ident property_id) with
             | Some e ->
@@ -6784,7 +6700,6 @@ let test_apply_history_action_redo_replays_block_concat () =
                            ; "block/title", Wire.String "hellohellohello" ]
                        ; Wire.Nil ] ] ]
                local_tx_meta);
-          let tx_id = (List.hd (Sync_apply.pending_txs test_repo ())).tx_id in
           let check_titles expected_left right_gone =
             (match ent_by_block_uuid (Datascript.db conn) left_uuid with
              | Some e ->
@@ -6795,15 +6710,9 @@ let test_apply_history_action_redo_replays_block_concat () =
               ((ent_by_block_uuid (Datascript.db conn) right_uuid = None) = right_gone)
           in
           check_titles "hellohellohello" true;
-          let r1 =
-            Sync_replay.apply_history_action test_repo tx_id true []
-          in
-          check "undo" (Result.is_ok r1);
+          check "undo" (Wire.get "editor-cursors" (Undo_redo.undo test_repo) <> None);
           check_titles "hellohello" false;
-          let r2 =
-            Sync_replay.apply_history_action test_repo tx_id false []
-          in
-          check "redo" (Result.is_ok r2);
+          check "redo" (Wire.get "editor-cursors" (Undo_redo.redo test_repo) <> None);
           check_titles "hellohellohello" true))
 
 (* cljs apply-history-action-redo-replays-save-then-insert-test *)
@@ -6833,7 +6742,6 @@ let test_apply_history_action_redo_replays_save_then_insert () =
                        ; Wire.Int child1.id
                        ; wire_map [ "sibling?", Wire.Bool true ] ] ] ]
                local_tx_meta);
-          let tx_id = (List.hd (Sync_apply.pending_txs test_repo ())).tx_id in
           let inserted =
             Option.get
               (Db_test_util.find_block_by_content (Datascript.db conn) "inserted after save")
@@ -6848,15 +6756,9 @@ let test_apply_history_action_redo_replays_save_then_insert () =
             check "inserted gone"
               ((ent_by_block_uuid (Datascript.db conn) inserted_uuid' = None) = inserted_gone)
           in
-          let r1 =
-            Sync_replay.apply_history_action test_repo tx_id true []
-          in
-          check "undo" (Result.is_ok r1);
+          check "undo" (Wire.get "editor-cursors" (Undo_redo.undo test_repo) <> None);
           check_titles "child 1" true;
-          let r2 =
-            Sync_replay.apply_history_action test_repo tx_id false []
-          in
-          check "redo" (Result.is_ok r2);
+          check "redo" (Wire.get "editor-cursors" (Undo_redo.redo test_repo) <> None);
           check_titles "child 1 edited" false))
 
 (* cljs apply-history-action-redo-replays-paste-into-empty-target-test *)
@@ -6919,27 +6821,6 @@ let test_apply_history_action_redo_replays_paste_into_empty_target () =
             in
             wire_uuid_str (entity_block_uuid e)
           in
-          let inverse = pending.inverse_outliner_ops in
-          check "inverse has delete-blocks target"
-            (List.exists
-               (fun entry ->
-                  op_name entry = Some "delete-blocks"
-                  && List.map wire_uuid_str (wire_list (op_arg entry 0))
-                     = [ empty_target_uuid ])
-               inverse);
-          check "inverse has insert-blocks"
-            (List.exists
-               (fun entry ->
-                  op_name entry = Some "insert-blocks"
-                  && Wire.get "block/uuid"
-                       (List.hd (wire_list (op_arg entry 0)))
-                     = Some (Wire.Uuid empty_target_uuid))
-               inverse);
-          check "no save-block inverse"
-            (not
-               (List.exists
-                  (fun entry -> op_name entry = Some "save-block")
-                  inverse));
           let r1 =
             Sync_replay.apply_history_action test_repo tx_id true []
           in
@@ -6952,7 +6833,7 @@ let test_apply_history_action_redo_replays_paste_into_empty_target () =
           check "pasted child gone"
             (ent_by_block_uuid (Datascript.db conn) pasted_child_uuid = None);
           let r2 =
-            Sync_replay.apply_history_action test_repo tx_id false []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id false []
           in
           check "redo" (Result.is_ok r2);
           match ent_by_block_uuid (Datascript.db conn) pasted_uuid with
@@ -7030,12 +6911,12 @@ let test_apply_history_action_redo_replays_insert_save_delete_sequence () =
           check "undo save" (Result.is_ok r2);
           check_title "draft";
           let r3 =
-            Sync_replay.apply_history_action test_repo save_id false []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r2).history_tx_id false []
           in
           check "redo save" (Result.is_ok r3);
           check_title "published";
           let r4 =
-            Sync_replay.apply_history_action test_repo delete_id false []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id false []
           in
           check "redo delete" (Result.is_ok r4);
           check "gone again" (ent_by_block_uuid (Datascript.db conn) inserted_uuid' = None)))
@@ -7074,12 +6955,12 @@ let test_apply_history_action_undo_keeps_working_after_remote_update () =
           check "undo" (Result.is_ok r1);
           check_title "child 1";
           let r2 =
-            Sync_replay.apply_history_action test_repo tx_id false []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id false []
           in
           check "redo" (Result.is_ok r2);
           check_title "local-2"))
 
-(* cljs apply-history-action-undo-restores-hard-deleted-block-via-semantic-inverse-test *)
+(* cljs apply-history-action-undo-restores-hard-deleted-block-from-transaction-test *)
 let test_apply_history_action_undo_restores_hard_deleted_block () =
   preserve_state (fun () ->
       let conn, ops, parent, child1, _c2, _c3 = setup_parent_child () in
@@ -7101,9 +6982,6 @@ let test_apply_history_action_undo_restores_hard_deleted_block () =
             |> Option.get
           in
           check "deleted" (ent_by_block_uuid (Datascript.db conn) child_uuid = None);
-          check "inverse is insert-blocks"
-            (op_name (List.hd delete_action.inverse_outliner_ops)
-             = Some "insert-blocks");
           let r1 =
             Sync_replay.apply_history_action test_repo delete_action.tx_id
               true []
@@ -7125,7 +7003,7 @@ let test_apply_history_action_undo_restores_hard_deleted_block () =
                 (Ldb.value restored "logseq.property/deleted-at" = None)
           | None -> Alcotest.fail "restored missing"))
 
-(* cljs apply-history-action-undo-restores-multi-parent-delete-via-semantic-inverse-test *)
+(* cljs apply-history-action-undo-restores-multi-parent-delete-from-transaction-test *)
 let test_apply_history_action_undo_restores_multi_parent_delete () =
   preserve_state (fun () ->
       let conn, ops, parent_a, parent_b, a_child_1, b_child_1 =
@@ -7165,8 +7043,8 @@ let test_apply_history_action_undo_restores_multi_parent_delete () =
           check_parent a_uuid parent_a_uuid;
           check_parent b_uuid parent_b_uuid))
 
-(* cljs move-blocks-multi-parent-builds-per-root-inverse-history-test *)
-let test_move_blocks_multi_parent_builds_per_root_inverse_history () =
+(* cljs move-blocks-multi-parent-round-trip-test *)
+let test_move_blocks_multi_parent_round_trip () =
   preserve_state (fun () ->
       let conn, ops, parent_a, parent_b, a_child_1, b_child_1 =
         setup_two_parents ()
@@ -7194,23 +7072,18 @@ let test_move_blocks_multi_parent_builds_per_root_inverse_history () =
               pending
             |> Option.get
           in
-          let inverse = move_action.inverse_outliner_ops in
-          check "2 inverse ops" (List.length inverse = 2);
-          let check_move uuid target =
-            List.exists
-              (fun entry ->
-                op_name entry = Some "move-blocks"
-                && wire_list (op_arg entry 0)
-                   = [ Wire.Uuid uuid ]
-                && op_arg entry 1 = Wire.Uuid target
-                && Wire.get "sibling?" (op_arg entry 2)
-                   = Some (Wire.Bool false))
-              inverse
-          in
-          check "a move" (check_move a_uuid parent_a_uuid);
-          check "b move" (check_move b_uuid parent_b_uuid)))
+          let undo = Sync_replay.apply_history_action test_repo move_action.tx_id true [] in
+          check "undo committed" (Result.is_ok undo);
+          let parent uuid =
+            Option.bind (ent_by_block_uuid (Conn.db conn) uuid)
+              (fun e -> Option.map ent_block_uuid (Ldb.ref_ent e "block/parent")) in
+          check "first parent restored" (parent a_uuid = Some parent_a_uuid);
+          check "second parent restored" (parent b_uuid = Some parent_b_uuid);
+          let redo = Sync_replay.apply_history_action test_repo (Result.get_ok undo).history_tx_id false [] in
+          check "both roots move together"
+            (Result.is_ok redo && parent a_uuid = Some parent_b_uuid && parent b_uuid = Some parent_b_uuid)))
 
-(* cljs apply-history-action-undo-restores-multi-parent-move-via-semantic-inverse-test *)
+(* cljs apply-history-action-undo-restores-multi-parent-move-from-transaction-test *)
 let test_apply_history_action_undo_restores_multi_parent_move () =
   preserve_state (fun () ->
       let conn, ops, parent_a, parent_b, a_child_1, b_child_1 =
@@ -7268,7 +7141,7 @@ let test_apply_history_action_undo_replays_move_blocks_nested_lookup_ref () =
       and target_parent_uuid = wire_uuid_str (entity_block_uuid parent_b) in
       with_datascript_conns conn (Some ops) (fun () ->
           seed_client_op_txs test_repo
-            [ seed_tx ~outliner_op:"move-blocks"
+            [ seed_tx ~undo_redo:"none" ~outliner_op:"move-blocks"
                 ~forward_ops:
                   [ Wire.Array
                       [ kw "save-block"
@@ -7277,15 +7150,10 @@ let test_apply_history_action_undo_replays_move_blocks_nested_lookup_ref () =
                               [ "block/uuid", Wire.Uuid child_uuid
                               ; "block/title", Wire.String "semantic source" ]
                           ; Wire.Nil ] ] ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "move-blocks"
-                      ; Wire.Array
-                          [ Wire.Array
-                              [ block_uuid_lookup (Wire.Uuid child_uuid) ]
-                          ; block_uuid_lookup
-                              (Wire.Uuid target_parent_uuid)
-                          ; wire_map [ "sibling?", Wire.Bool false ] ] ] ]
+                ~tx_data_v:(Wire.Array [db_retract (block_uuid_lookup (Wire.Uuid child_uuid))
+                  "block/parent" (block_uuid_lookup (Wire.Uuid target_parent_uuid))])
+                ~reversed_tx_data:(Wire.Array [db_add (block_uuid_lookup (Wire.Uuid child_uuid))
+                  "block/parent" (block_uuid_lookup (Wire.Uuid target_parent_uuid))])
                 tx_id ];
           let r1 =
             Sync_replay.apply_history_action test_repo tx_id true []
@@ -7353,12 +7221,6 @@ let test_rebase_create_page_keeps_page_uuid () =
           check "forward uuid"
             (Wire.get "uuid" (op_arg (List.hd pending_before.forward_outliner_ops) 1)
              = Some page_uuid);
-          check "inverse op"
-            (op_name (List.hd pending_before.inverse_outliner_ops)
-             = Some "delete-page");
-          check "inverse uuid"
-            (op_arg (List.hd pending_before.inverse_outliner_ops) 0
-             = page_uuid);
           await_unit
             (Sync_replay.apply_remote_tx test_repo (mk_client ())
                [ db_add (Wire.Int parent.id) "block/title"
@@ -7504,11 +7366,6 @@ let test_rebase_drops_stale_title_add_for_deleted_reference_view () =
                               ; "today-journal?", Wire.Bool true
                               ; "tags", Wire.List []
                               ; "uuid", Wire.Uuid local_page_uuid ] ] ] ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "delete-page"
-                      ; Wire.Array
-                          [ Wire.Uuid local_page_uuid; wire_map [] ] ] ]
                 ~tx_data_v:(Wire.Array local_page_tx_data)
                 ~reversed_tx_data:local_page_reversed_tx_data
                 (fresh_uuid ()) ];
@@ -7610,7 +7467,6 @@ let test_rebase_local_insert_then_save_keeps_cardinality_one_values () =
                           ; wire_map
                               [ "sibling?", Wire.Bool false
                               ; "keep-uuid?", Wire.Bool true ] ] ] ]
-                ~inverse_ops:[]
                 ~tx_data_v:
                   (Wire.Array
                      [ db_add
@@ -7630,7 +7486,6 @@ let test_rebase_local_insert_then_save_keeps_cardinality_one_values () =
                               [ "block/uuid", Wire.Uuid block_uuid
                               ; "block/title", Wire.String "local saved" ]
                           ; Wire.Nil ] ] ]
-                ~inverse_ops:[]
                 ~tx_data_v:
                   (Wire.Array
                      [ db_add
@@ -7849,12 +7704,6 @@ let test_rebase_replays_pending_insert_before_save_when_missed () =
                           ; wire_map
                               [ "sibling?", Wire.Bool false
                               ; "keep-uuid?", Wire.Bool true ] ] ] ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "delete-blocks"
-                      ; Wire.Array
-                          [ Wire.Array [ Wire.Uuid block_uuid ]
-                          ; wire_map [] ] ] ]
                 ~tx_data_v:
                   (Wire.Array
                      [ db_add (Wire.String block_uuid) "block/uuid"
@@ -7887,20 +7736,6 @@ let test_rebase_replays_pending_insert_before_save_when_missed () =
                               [ "block/uuid", Wire.Uuid block_uuid
                               ; ( "block/title"
                                 , Wire.String "local unsynced text" )
-                              ; ( "block/parent"
-                                , block_uuid_lookup
-                                    (Wire.Uuid parent_uuid) )
-                              ; ( "block/page"
-                                , block_uuid_lookup (Wire.Uuid page_uuid) )
-                              ; "block/order", Wire.String "a0" ]
-                          ; wire_map [] ] ] ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "save-block"
-                      ; Wire.Array
-                          [ wire_map
-                              [ "block/uuid", Wire.Uuid block_uuid
-                              ; "block/title", Wire.String ""
                               ; ( "block/parent"
                                 , block_uuid_lookup
                                     (Wire.Uuid parent_uuid) )
@@ -12494,7 +12329,7 @@ let test_local_fallback_delete_preserves_moved_subtree () =
        (Wire.Array
           [ kw "transact"
           ; Wire.Array [ Wire.Array tx; Wire.Map [] ] ])
-       Sync_replay.History);
+       ~repo:test_repo);
   let db = Datascript.db conn in
   let moved = Ldb.ent_of_id db moved.id in
   let grandchild = ent_by_block_uuid db grandchild_uuid in
@@ -12941,8 +12776,7 @@ let test_rechecks_local_edit_races_without_local_batch () =
             (Ldb.value child' "block/title"
              = Some (String "remote child"))))
 
-(* cljs rebase-persisted-row-contains-forward-and-inverse-outliner-ops-test *)
-let test_rebase_persisted_row_forward_and_inverse_ops () =
+let test_rebase_preserves_reverse_facts () =
   preserve_state (fun () ->
       let conn, ops, parent, child1, _c2, _c3 = setup_parent_child () in
       wire_no_e2ee ();
@@ -12960,7 +12794,7 @@ let test_rebase_persisted_row_forward_and_inverse_ops () =
           (match Sync_apply.pending_txs test_repo () with
            | first :: _ ->
                check "before forward" (first.forward_outliner_ops <> []);
-               check "before inverse" (first.inverse_outliner_ops <> [])
+               check "before inverse" (Wire.as_seq first.reversed_tx <> [])
            | [] -> check "pending exists" false);
           await_unit
             (Sync_replay.apply_remote_tx test_repo (mk_client ())
@@ -12978,7 +12812,7 @@ let test_rebase_persisted_row_forward_and_inverse_ops () =
                 (match row.tx with
                  | Wire.Array (_ :: _) | Wire.List (_ :: _) -> true
                  | _ -> false);
-              check "inverse ops" (row.inverse_outliner_ops <> [])
+              check "reverse facts" (Wire.as_seq row.reversed_tx <> [])
           | None -> check "pending kept" false))
 
 (* cljs apply-remote-txs-rebases-create-delete-page-as-recycled-test *)
@@ -13068,9 +12902,8 @@ let test_legacy_rebase_row_missing_history_persisted_with_both_ops () =
           let row = List.hd pending_after in
           check "tx_id kept" (row.tx_id = tx_id);
           check "rebase op" (row.outliner_op = Some "rebase");
-          (* cljs asserts (vector? ...) — empty vector qualifies *)
-          check "forward ops" true;
-          check "inverse ops" true))
+          check "no inferred commands" (row.forward_outliner_ops = []);
+          check "reverse facts kept" (row.reversed_tx = legacy_pending.s_reversed_tx_data)))
 
 (* substring check without str *)
 let string_contains (haystack : string) (needle : string) : bool =
@@ -20087,21 +19920,21 @@ let () =
             `Quick
             test_indent_outdent_enqueues_canonical_move_blocks_pending_op
         ; Alcotest.test_case
-            "indent-outdent-direct-outdent-last-child-builds-forward-and-inverse-move-history"
+            "indent-outdent-direct-outdent-last-child-restores-sibling-order"
             `Quick
-            test_indent_outdent_direct_outdent_last_child_builds_forward_and_inverse_move_history
+            test_indent_outdent_direct_outdent_last_child_restores_sibling_order
         ; Alcotest.test_case
-            "indent-outdent-direct-outdent-with-right-sibling-persists-semantic-move-history"
+            "indent-outdent-direct-outdent-with-right-sibling-restores-previous-sibling"
             `Quick
-            test_indent_outdent_direct_outdent_with_right_sibling_persists_semantic_move_history
+            test_indent_outdent_direct_outdent_with_right_sibling_restores_previous_sibling
         ; Alcotest.test_case
             "indent-outdent-direct-outdent-undo-restores-right-sibling-parent"
             `Quick
             test_indent_outdent_direct_outdent_undo_restores_right_sibling_parent
         ; Alcotest.test_case
-            "indent-outdent-undo-enqueues-concrete-move-blocks-history"
+            "indent-outdent-compensations-store-only-facts"
             `Quick
-            test_indent_outdent_undo_enqueues_concrete_move_blocks_history
+            test_indent_outdent_compensations_store_only_facts
         ; Alcotest.test_case "enqueue-local-tx-preserves-existing-tx-id"
             `Quick test_enqueue_local_tx_preserves_existing_tx_id
         ; Alcotest.test_case
@@ -20136,17 +19969,17 @@ let () =
             "apply-history-action-does-not-reuse-original-tx-id" `Quick
             test_apply_history_action_does_not_reuse_original_tx_id
         ; Alcotest.test_case
-            "apply-history-action-preserves-source-forward-inverse-ops"
+            "apply-history-action-preserves-source-transaction"
             `Quick
-            test_apply_history_action_preserves_source_forward_inverse_ops
+            test_apply_history_action_preserves_source_transaction
         ; Alcotest.test_case
-            "apply-history-action-semantic-op-must-not-fallback-to-raw-tx"
+            "apply-history-action-missing-reverse-cannot-use-upload-intent"
             `Quick
-            test_apply_history_action_semantic_op_must_not_fallback_to_raw_tx
+            test_apply_history_action_missing_reverse_cannot_use_upload_intent
         ; Alcotest.test_case
-            "apply-history-action-stored-semantic-op-rejects-numeric-ref-ids"
+            "apply-history-action-rejects-stale-numeric-refs"
             `Quick
-            test_apply_history_action_stored_semantic_op_rejects_numeric_ref_ids
+            test_apply_history_action_rejects_stale_numeric_refs
         ; Alcotest.test_case
             "apply-history-action-redo-invalid-insert-conflict-skips-fail-fast"
             `Quick
@@ -20171,15 +20004,15 @@ let () =
             (test_apply_history_action_undo_delete_blocks_noops_when_target_missing ~mixed:false)
         ; Alcotest.test_case "history-delete-rejects-partially-missing-batch" `Quick
             (test_apply_history_action_undo_delete_blocks_noops_when_target_missing ~mixed:true)
-        ; Alcotest.test_case "enqueue-local-tx-persists-semantic-undo-ops"
-            `Quick test_enqueue_local_tx_persists_semantic_undo_ops
+        ; Alcotest.test_case "enqueue-local-tx-stores-reverse-facts"
+            `Quick test_enqueue_local_tx_stores_reverse_facts
         ; Alcotest.test_case
             "direct-outliner-page-delete-persists-delete-page-outliner-op"
             `Quick
             test_direct_outliner_page_delete_persists_delete_page_outliner_op
         ; Alcotest.test_case
-            "delete-page-rewrites-node-refs-and-semantic-undo-redo" `Quick
-            test_delete_page_rewrites_node_refs_and_semantic_undo_redo
+            "delete-page-rewrites-node-refs-and-transaction-undo-redo" `Quick
+            test_delete_page_rewrites_node_refs_and_transaction_undo_redo
         ; Alcotest.test_case
             "direct-outliner-property-set-persists-set-block-property-outliner-op"
             `Quick
@@ -20264,19 +20097,19 @@ let () =
             `Quick
             test_apply_history_action_undo_keeps_working_after_remote_update
         ; Alcotest.test_case
-            "apply-history-action-undo-restores-hard-deleted-block-via-semantic-inverse"
+            "apply-history-action-undo-restores-hard-deleted-block-from-transaction"
             `Quick
             test_apply_history_action_undo_restores_hard_deleted_block
         ; Alcotest.test_case
-            "apply-history-action-undo-restores-multi-parent-delete-via-semantic-inverse"
+            "apply-history-action-undo-restores-multi-parent-delete-from-transaction"
             `Quick
             test_apply_history_action_undo_restores_multi_parent_delete
         ; Alcotest.test_case
-            "move-blocks-multi-parent-builds-per-root-inverse-history"
+            "move-blocks-multi-parent-round-trip"
             `Quick
-            test_move_blocks_multi_parent_builds_per_root_inverse_history
+            test_move_blocks_multi_parent_round_trip
         ; Alcotest.test_case
-            "apply-history-action-undo-restores-multi-parent-move-via-semantic-inverse"
+            "apply-history-action-undo-restores-multi-parent-move-from-transaction"
             `Quick test_apply_history_action_undo_restores_multi_parent_move
         ; Alcotest.test_case
             "apply-history-action-undo-replays-move-blocks-with-nested-lookup-ref-id"
@@ -20510,8 +20343,8 @@ let () =
             "rechecks-local-edit-races-without-local-batch" `Quick
             test_rechecks_local_edit_races_without_local_batch
         ; Alcotest.test_case
-            "rebase-persisted-row-forward-and-inverse-ops" `Quick
-            test_rebase_persisted_row_forward_and_inverse_ops
+            "rebase-preserves-reverse-facts" `Quick
+            test_rebase_preserves_reverse_facts
         ; Alcotest.test_case
             "apply-remote-txs-rebases-create-delete-page-as-recycled"
             `Quick

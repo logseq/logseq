@@ -130,6 +130,23 @@ theorem batchRoundTrip (inputs : List (Field × Nat)) :
     simp only [preflight, ih.1, ih.2]
     simp [compensate, commit]
 
+-- Each step receives only the last committed batch, including its actual
+-- before images. No original command or separate redo payload is available.
+def alternate : Nat → List (Field × Change) → Option (List (Field × Change))
+  | 0, batch => some batch
+  | n + 1, batch => (preflight batch).bind (alternate n)
+
+theorem repeatedBatchRoundTrip (n : Nat) (inputs : List (Field × Nat)) :
+    alternate (2 * n) (edits inputs) = some (edits inputs) ∧
+    alternate (2 * n + 1) (edits inputs) = some (inverses inputs) := by
+  obtain ⟨undo, redo⟩ := batchRoundTrip inputs
+  induction n with
+  | zero => simp [alternate, undo]
+  | succ n ih =>
+    rw [Nat.mul_succ]
+    simp only [alternate, undo, redo, Option.bind_some, Option.some_bind] at *
+    exact ih
+
 -- Acknowledged items form a covered prefix in these batch theorems.
 def remaining {Item : Type} [BEq Item] (original acknowledged : List Item) : List Item :=
   acknowledged.foldl List.erase original

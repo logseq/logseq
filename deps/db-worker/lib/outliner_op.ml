@@ -19,22 +19,27 @@ let canonical_op_name op =
 
 (* Every new operation needs a deliberate history policy. Dynamic property
    identifiers are arguments, never operation names. *)
-type history_policy = Semantic | Datoms | Disabled
+type operation_policy = Upload_command | Upload_facts | Disabled
 
-let history_policy = function
+let operation_policy = function
   | "save-block" | "insert-blocks" | "apply-template" | "move-blocks"
   | "move-blocks-up-down" | "indent-outdent-blocks" | "delete-blocks"
   | "create-page" | "rename-page" | "delete-page" | "restore-recycled"
   | "recycle-delete-permanently" | "upsert-property"
-  | "paste" | "apply-outliner-ops" -> Some Semantic
+  | "paste" | "apply-outliner-ops" -> Some Upload_command
   | "collapse-expand-blocks" | "set-block-property" | "remove-block-property"
   | "delete-property-value" | "batch-delete-property-value" | "create-property-text-block"
   | "collapse-expand-block-property" | "batch-set-property" | "batch-remove-property"
   | "class-add-property" | "class-remove-property" | "upsert-closed-value"
   | "delete-closed-value" | "add-existing-values-to-closed-values"
-  | "toggle-reaction" | "transact" | "update-property" -> Some Datoms
+  | "toggle-reaction" | "transact" | "update-property" -> Some Upload_facts
   | "batch-import-edn" | "fix" -> Some Disabled
   | _ -> None
+
+let supports_history op =
+  match operation_policy op with
+  | Some (Upload_command | Upload_facts) -> true
+  | Some Disabled | None -> false
 
 (* ---------- wire arg decoding ---------- *)
 
@@ -1074,18 +1079,18 @@ let apply_ops_batch (conn : conn) raw_entries (opts : Wire.t) : Wire.t =
                   | _ -> args
                 in
                 record_tx db_before_parse before_parse;
-                let history_op = canonical_op_name wire_op in
+                let canonical_op = canonical_op_name wire_op in
                 let before_op = !collected in
                 let db_before_op = Conn.db temp in
                 let result = apply_op ~orphan_cleanup ~prepared:(raw_content_op wire_op)
-                    temp opts' history_op args in
+                    temp opts' canonical_op args in
                 (match result with
                  | Some v -> result_ref := v
                  | None -> ());
                 (* cljs rewrites the op entry from the result's
                    :tx-meta :outliner-ops before conj *)
                 let op_entry' =
-                  match history_op with
+                  match canonical_op with
                   | "insert-blocks" ->
                       Option.map
                         (fun result ->
@@ -1112,10 +1117,10 @@ let apply_ops_batch (conn : conn) raw_entries (opts : Wire.t) : Wire.t =
                                 ; Cljs_map.assoc insert_opts "template-blocks"
                                     blocks ] ])
                         result
-                  | _ -> Some (Wire.Array [ Wire.Keyword history_op; Wire.Array args ])
+                  | _ -> Some (Wire.Array [ Wire.Keyword canonical_op; Wire.Array args ])
                 in
                 match op_entry' with
-                | Some e when history_policy history_op = Some Semantic ->
+                | Some e when operation_policy canonical_op = Some Upload_command ->
                     semantic_ops := e :: !semantic_ops
                 | _ when raw_batch -> record_tx db_before_op before_op
                 | _ -> ())
@@ -1146,16 +1151,11 @@ let apply_ops_batch (conn : conn) raw_entries (opts : Wire.t) : Wire.t =
           (Ds_wire.value_of_transit (Cljs_map.assoc cursor "block-uuid" uuid))
     | _ -> tx_meta
   in
-  (* A semantic prefix cannot stand in for the complete transaction.
-     In particular SDK property creation also assigns one or more values. *)
-  let policies = List.map (fun (name, _) -> history_policy (canonical_op_name name)) op_entries in
+  (* A disabled or unknown step blocks the entire user command. *)
   let tx_meta =
-    if List.exists (function None | Some Disabled -> true | _ -> false) policies then
+    if List.exists (fun (name, _) ->
+         not (supports_history (canonical_op_name name))) op_entries then
       Outliner_tx_meta.tx_meta_put tx_meta "db-sync/unsupported-history?" (Bool true)
-    else tx_meta in
-  let tx_meta =
-    if not raw_batch && (List.mem (Some Datoms) policies || Cljs_map.get opts' "additional-tx" <> None)
-    then Outliner_tx_meta.tx_meta_put tx_meta "db-sync/history-datoms?" (Bool true)
     else tx_meta in
   let tx_meta = Outliner_tx_meta.tx_meta_put tx_meta "outliner-ops"
       (Vector (List.rev_map Ds_wire.value_of_transit !semantic_ops)) in

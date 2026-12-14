@@ -272,7 +272,7 @@ let enqueue_built_in_sync_repair repo conn =
           ~tx_id:built_in_sync_repair_tx_id
           ~created_at:built_in_sync_repair_timestamp ~pending:true
           ~failed:false ~outliner_op:(Some "fix") ~undo_redo:(Some "none")
-          ~forward_outliner_ops:[] ~inverse_outliner_ops:[]
+          ~forward_outliner_ops:[]
           ~inferred_outliner_ops:false
           ~normalized_tx_data:(Wire.Array (built_in_sync_repair_tx_data ()))
           ~reversed_tx_data:(Wire.Array []) ()

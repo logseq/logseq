@@ -438,3 +438,85 @@ def runTrace (guarded : Bool) (steps : List Label) :=
   (fun s => !s.childLive && !s.parentLive)
 
 end NestedUndo
+
+/- A template copy has value 1. Its source can change independently.
+   The opposite stack receives the value just replaced. A peer write to
+   the copy invalidates the whole group, even when it restores that value.
+   The two switches expose stale-command and value-only counterexamples. -/
+veil module CommittedHistory
+
+immutable individual useReceipt : Bool
+immutable individual guardPeer : Bool
+
+individual source : Nat
+individual copyValue : Nat
+individual previous : Nat
+individual undone : Bool
+individual changedByPeer : Bool
+individual peerValue : Nat
+
+after_init {
+  source := 1
+  copyValue := 1
+  previous := 0
+  undone := false
+  changedByPeer := false
+  peerValue := 0
+}
+
+action editSource {
+  require source = 1
+  source := 2
+}
+
+action peerWrite {
+  require !changedByPeer
+  changedByPeer := true
+  peerValue := 3
+  copyValue := 3
+}
+
+action peerRestore {
+  require changedByPeer && peerValue = 3
+  if undone then
+    peerValue := 0
+    copyValue := 0
+  else
+    peerValue := 1
+    copyValue := 1
+}
+
+action compensate {
+  require !guardPeer || !changedByPeer
+  require (undone && copyValue = 0) || (!undone && copyValue = 1)
+  if undone && !useReceipt then
+    copyValue := source
+  else
+    copyValue := previous
+  if undone then
+    previous := 0
+  else
+    previous := 1
+  undone := !undone
+}
+
+safety [peer_owns_copy] changedByPeer → copyValue = peerValue
+safety [redo_keeps_copy] !changedByPeer && !undone → copyValue = 1 && previous = 0
+safety [undo_keeps_receipt] !changedByPeer && undone → copyValue = 0 && previous = 1
+#gen_spec
+#model_check interpreted {} { useReceipt := true, guardPeer := true } (sequential := true)
+
+def runTrace (options : Theory) (steps : List Label) :=
+  let system := enumerableTransitionSystem options
+  system.initStates.head?.bind fun start =>
+    steps.foldlM (m := Option) (fun current step =>
+      ((system.tr options current).successes.find? (fun edge => decide (edge.1 = step))).map Prod.snd) start
+
+#guard (runTrace { useReceipt := false, guardPeer := true }
+  [.compensate, .editSource, .compensate]).any (fun s => s.copyValue = 2)
+#guard (runTrace { useReceipt := true, guardPeer := false }
+  [.compensate, .peerWrite, .peerRestore, .compensate]).any (fun s => s.copyValue != s.peerValue)
+#guard (runTrace { useReceipt := true, guardPeer := true }
+  [.compensate, .editSource, .compensate, .compensate, .compensate]).any (fun s => s.copyValue = 1)
+
+end CommittedHistory
