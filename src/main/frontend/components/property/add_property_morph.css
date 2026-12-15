@@ -1,0 +1,124 @@
+/* "Add property" row → property combobox morph (`new-property` in
+   property.cljs).
+
+   The combobox opens as a popover laid over the row, its input text on the
+   row label's exact box: the label reads as turning into the placeholder, and
+   only the "+" and the chrome around it change. The popover grows out of the
+   row's own box, rightwards along the row and down into the results. */
+
+/* The row hands its place over, and takes it back once the popover has closed
+   and the row has moved below the property it added. */
+.ls-new-property > .jtrigger > * {
+  transition: opacity 140ms ease-out;
+}
+
+.ls-new-property[data-morph] > .jtrigger {
+  background-color: transparent;
+  box-shadow: none;
+}
+
+.ls-new-property[data-morph] > .jtrigger > * {
+  opacity: 0;
+  transition-duration: 60ms;
+}
+
+.ls-add-property-morph.ui__dropdown-menu-content {
+  transform: translate(var(--apm-shift-x, 0), var(--apm-shift-y, 0));
+  animation:
+    ls-add-property-morph-fade 120ms ease-out,
+    ls-add-property-morph-grow 240ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@keyframes ls-add-property-morph-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+/* From the row's box (4px: the button's radius) to past the popover's edges,
+   so the shadow is in view when the clip drops at the end. */
+@keyframes ls-add-property-morph-grow {
+  from {
+    clip-path: inset(0 calc(100% - var(--apm-trigger-width))
+                     calc(100% - var(--apm-trigger-height)) 0 round 4px);
+  }
+  to {
+    clip-path: inset(-16px round 6px);
+  }
+}
+
+/* A still copy of the closed combobox holds the row until the property it
+   added lands, then fades over it (`leave-add-property-morph-ghost!`). */
+.ls-add-property-morph-ghost.ls-add-property-morph {
+  position: fixed;
+  margin: 0;
+  pointer-events: none;
+  animation: none;
+  transition: opacity 140ms ease-in;
+}
+
+.ls-add-property-morph-ghost.is-leaving {
+  opacity: 0;
+}
+
+/* The input takes the label's place and type: its padding puts the text on the
+   label's box (measured, see `pin-add-property-morph-text!`). */
+.ls-add-property-morph .ls-property-key .cp__select .input-wrap input.cp__select-input {
+  padding: var(--apm-text-y, var(--apm-text-y-guess))
+           12px
+           calc(var(--apm-text-y, var(--apm-text-y-guess)) + 4px)
+           var(--apm-text-x, var(--apm-text-x-guess)) !important;
+  font-size: var(--apm-font-size);
+  font-weight: var(--apm-font-weight);
+  line-height: var(--apm-line-height);
+}
+
+/* The input row spans the popover edge to edge, its top-left corner on the
+   row's; the results keep the popover's padding (p-1). */
+.ls-add-property-morph .ls-property-key .cp__select .input-wrap {
+  @apply border-b;
+  margin: -0.25rem -0.25rem 0;
+}
+
+/* Picking a new name swaps the input for the name and a type select (or a
+   value editor). The name stays on the box its text was typed in, its bullet
+   in the gutter the "+" had, and the select's text on the name's line. The
+   search row is `.ls-property-add.property-key`; this one is the other. */
+.ls-add-property-morph .ls-property-input > .ls-property-add:not(.property-key) {
+  @apply items-start;
+  margin: -0.25rem 0 0 -0.25rem;
+  padding-left: var(--apm-text-x, var(--apm-text-x-guess));
+}
+
+.ls-add-property-morph .ls-property-input > .ls-property-add:not(.property-key) > .property-key {
+  @apply relative;
+  min-height: 0;
+  padding-top: var(--apm-text-y, var(--apm-text-y-guess));
+  font-size: var(--apm-font-size);
+  font-weight: var(--apm-font-weight);
+  line-height: var(--apm-line-height);
+}
+
+.ls-add-property-morph .ls-property-input > .ls-property-add:not(.property-key) > .property-key > .bullet-container,
+.ls-add-property-morph .ls-property-input > .ls-property-add:not(.property-key) > .property-key > .ui__icon {
+  @apply absolute flex items-center;
+  right: 100%;
+  top: var(--apm-text-y, var(--apm-text-y-guess));
+  height: var(--apm-line-height);
+  margin-right: 0.25rem;
+}
+
+.ls-add-property-morph .ls-property-input > .ls-property-add:not(.property-key) .ui__select-trigger {
+  height: calc(var(--apm-line-height) + 2 * var(--apm-text-y, var(--apm-text-y-guess))) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ls-add-property-morph.ui__dropdown-menu-content {
+    animation: ls-add-property-morph-fade 100ms linear;
+  }
+
+  .ls-new-property > .jtrigger > *,
+  .ls-new-property[data-morph] > .jtrigger > * {
+    transition: none;
+  }
+}
