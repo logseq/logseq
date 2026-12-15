@@ -954,8 +954,9 @@ let open_property_menu inst ~anchor (c : V.column) (p : W.t) =
 
 (* open the column menu with the header cell as anchor — the cell carries
    an id so the click handler can resolve the live element *)
-let header_cell_id inst (c : V.column) =
-  "vhc-" ^ string_of_int inst.V.id ^ "-" ^ c.V.c_id
+let header_cell_id ?group_key inst (c : V.column) =
+  let group = match group_key with Some key -> key ^ "-" | None -> "" in
+  "vhc-" ^ string_of_int inst.V.id ^ "-" ^ group ^ c.V.c_id
 
 let resize_handle inst (c : V.column) : t =
  Lui_elements.custom (fun context parent ->
@@ -1004,7 +1005,7 @@ let resize_handle inst (c : V.column) : t =
     | _ -> ());
   node)
 
-let header_cell ?rows ?start_drag ?drag_pointer inst (c : V.column) : t =
+let header_cell ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) : t =
   with_column_width inst c
   (if Ui_services.env_publishing () then
     box [ text ~value:c.V.c_name [] ]
@@ -1025,12 +1026,12 @@ let header_cell ?rows ?start_drag ?drag_pointer inst (c : V.column) : t =
       let menu () =
         match c.V.c_prop with
         | Some p -> (
-            match Ui_services.dom_by_id (header_cell_id inst c) with
+            match Ui_services.dom_by_id (header_cell_id ?group_key inst c) with
             | Some anchor -> open_property_menu inst ~anchor c p
             | None -> ())
         | None ->
             if sortable c then
-              match Ui_services.dom_by_id (header_cell_id inst c) with
+              match Ui_services.dom_by_id (header_cell_id ?group_key inst c) with
               | Some anchor ->
                   ignore
                     (P.show_menu ~anchor
@@ -1055,7 +1056,7 @@ let header_cell ?rows ?start_drag ?drag_pointer inst (c : V.column) : t =
              ; Ui_components.Prop.shadow "inset -1px 0 0 hsl(var(--border))"
              ; Ui_components.Prop.hover_background "hsl(var(--muted) / 0.5)" ]
              (row ~cross:`center ~style_class:"ls-table-header-cell"
-                ~accessibility_identifier:(header_cell_id inst c)
+                ~accessibility_identifier:(header_cell_id ?group_key inst c)
                 ~foreground:fg
                 ?on_pointer_down:start_drag
                 [ Ui_components.with_props
@@ -1715,7 +1716,7 @@ let nearest_column x rects =
 
 (* the header — one static mount per body snapshot; sort arrow is a
    reactive prop off the inst signal *)
-let table_header ?rows inst cols : t =
+let table_header ?rows ?group_key inst cols : t =
  Lui_elements.scoped (fun ctx ->
   let scope = ctx.Lui_ui.ui_scope in
   let drag_pointer = Drag_drop.Pointer.create () in
@@ -1747,7 +1748,7 @@ let table_header ?rows inst cols : t =
             let measurements =
               Array.of_list
                 (List.map
-                   (fun c -> Ui_services.dom_measure_rect (header_cell_id inst c))
+                   (fun c -> Ui_services.dom_measure_rect (header_cell_id ?group_key inst c))
                    drag_columns)
             in
             Ui_effect.task ~scope (Ui_task.all measurements)
@@ -1780,9 +1781,9 @@ let table_header ?rows inst cols : t =
   in
   let cell_item group c =
     let cell =
-      if is_select c then header_cell ?rows inst c
+      if is_select c then header_cell ?rows ?group_key inst c
       else
-        header_cell ?rows inst c
+        header_cell ?rows ?group_key inst c
           ~start_drag:(start_column_drag group c)
           ~drag_pointer
     in
@@ -1950,7 +1951,7 @@ let grouped_table ?(paginate = false) ~group_key inst ~rows : t =
             [ Ui_components.Prop.position `relative
             ; Ui_components.Prop.padding_bottom 38 ]
             (column ~min_width:0
-            [ overlay [ table_header ~rows inst cols ]
+            [ overlay [ table_header ~rows ~group_key inst cols ]
             ; box ~accessibility_identifier:"virtuoso-item-list"
                 ~data_attrs:[ ("data-testid", "virtuoso-item-list") ]
                 [ row_stream ~paginate ~clip_rows:false ~group_key inst cols rows ]
