@@ -136,34 +136,22 @@ let rename ?(finish_title_edit = fun _ -> None) ?(after_refresh = fun () -> ())
     else Js.Promise.resolve ()
 
 let delete uuid =
-  (* cljs delete-page! stays on the page route; page.cljs recycled?
-     swaps the body for :page/moved-to-recycle. Do not bounce Home.
-     Classes/properties are hard-retracted — accept_missing so the
-     stale route_page is replaced with the not-found shell. *)
-  let route_page = (Runtime.model ()).Model.route_page in
-  let title, today, permanent =
-    match route_page with
-    | Some p when p.Model.page_uuid = Some uuid ->
-        ( p.page_title
-        , (match p.page_journal_day with
-           | Some d -> d = Dates.today_journal_day ()
-           | None -> false)
-        , p.page_is_tag || p.page_is_property )
-    | _ -> ("", false, false)
-  in
-  let route = Runtime.route () in
-  let* _ = Sdk_util.apply_op "delete-page" [ Wire.Uuid uuid; Wire.Map [] ] in
-  if today then
-    Toast.success (I18n.t "page.delete/today-journal-truncate-success")
-  else if title <> "" then
-    Toast.success (I18n.t1 "page.delete/success" title);
-  if Runtime.route () = route then (
-    match permanent, route with
-    | true, Model.Page name ->
-        ignore
-          (Router.load_page_ref ~accept_missing:true route
-             (Wire.page_ref name))
-    | _ -> reload ());
+  let context = Runtime.model () in
+  let* response = Outliner_ops.apply_result
+      [ Outliner_ops.op "delete-page" [Wire.Uuid uuid; Wire.Map []] ] in
+  (match Option.bind response (fun r -> Wire.get r "result") with
+   | Some result when Wire.get result "truncated?" = Some (Wire.Bool true) ->
+       Toast.success (I18n.t "page.delete/today-journal-truncate-success");
+       reload ()
+   | Some (Wire.Bool true) ->
+       (match context.route_page, context.route with
+        | Some p, Model.Page name when p.page_uuid = Some uuid ->
+            Toast.success (I18n.t1 "page.delete/success" p.page_title);
+            if p.page_is_tag || p.page_is_property then
+              ignore (Router.load_page_ref ~accept_missing:true context.route (Wire.page_ref name))
+            else Router.leave_recycled_page ()
+        | _ -> reload ())
+   | _ -> ());
   Js.Promise.resolve ()
 
 let convert_to_tag db_id =

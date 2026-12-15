@@ -896,7 +896,7 @@ let navigate ?boot_config ?sidebar_page requested =
       if current () then Ui_services.log_error ("Navigation load failed", error);
       missing requested)
 
-let rec resolve ?boot_config ?sidebar_page () =
+let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
   Ui_services.perf_mark "router:resolve";
   let route = parse_hash () and source_repo = repo () in
   let sidebar_page = match !sidebar_page_hint with
@@ -920,15 +920,25 @@ let rec resolve ?boot_config ?sidebar_page () =
     end
     else if !Editor_state.structure_pending || !Editor_state.pending_focus_actions <> [] then
       ignore (Editor_actions.after_pending_input (fun () ->
-          if source_repo = repo () && route = parse_hash () then resolve ?boot_config ?sidebar_page ();
+          if source_repo = repo () && route = parse_hash () then resolve ?boot_config ?sidebar_page ~record_history ();
           Js.Promise.resolve ()))
     else begin
       Editor_actions.flush_edit ();
-      Editor_actions.History_ui.record_navigation ~before:displayed ~after:route;
+      if record_history then
+        Editor_actions.History_ui.record_navigation ~before:displayed ~after:route;
       if Dialogs_state.ready () then Dialogs_state.close_all ();
       ignore (navigate ?boot_config ?sidebar_page route)
     end
   end
+
+(* Returning from a recycled page belongs to the deletion. Recording it
+   separately would make the next undo navigate to the recycle notice. *)
+let leave_recycled_page () =
+  let target = match Ui_services.nav_pop_hash () with
+    | Some hash when hash <> "" && hash <> Ui_services.nav_hash () -> hash
+    | _ -> Runtime.nav_hash "#/" in
+  Ui_services.nav_replace_hash target;
+  resolve ~record_history:false ()
 
 let resolve_initial ~config ~on_ready () =
   initial_route_ready := on_ready;

@@ -584,7 +584,8 @@ let set_rtc_test_mode () : unit =
 let history_obj () =
   let h = Js.Json.object_ (Js.Dict.empty ()) in
   set_field h "pushState" (fun _a _b _c -> ());
-  set_field h "replaceState" (fun _a _b _c -> ());
+  set_field h "replaceState" (fun _state _title hash ->
+    set_field (get_field global "location") "hash" (json_of hash));
   set_field h "back" (fun () -> ());
   set_field h "forward" (fun () -> ());
   set_field h "state" Js.null;

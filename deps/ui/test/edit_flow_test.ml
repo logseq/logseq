@@ -2307,6 +2307,38 @@ let test_navigation_retires_dirty_editor (h : host) =
   in
   switch [ false; true ]
 
+let test_page_delete_history (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  let saved = h.snapshot () and hash = Ui_services.nav_hash () and worker = !Runtime.worker in
+  Ui_services.nav_replace_hash "#/page/previous";
+  Ui_services.nav_set_hash "#/page/p";
+  let deleted = ref [] and navigations = ref 0 in
+  let result = ref (W.Map [W.kw "truncated?", W.Bool true]) in
+  Runtime.worker := Some {(Option.get worker) with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/apply-outliner-ops", [_; W.Array [op]; opts] when op_name op = "delete-page" ->
+        deleted := W.get opts "gen-undo-ops?" :: !deleted;
+        Js.Promise.resolve (W.Map [W.kw "result", !result])
+    | "thread-api/undo-redo-record-ui-state", _ ->
+        incr navigations; Js.Promise.resolve W.Nil
+    | _ -> Js.Promise.resolve (worker_handler h name args))};
+  stage_page h [Test_check.block "b1" "journal entry"];
+  let* () = Page_ops.delete "p" in
+  check "Truncating today's journal preserves its route" (Ui_services.nav_hash () = "#/page/p");
+  result := W.Bool true;
+  stage_page h [Test_check.block "b2" "page content"];
+  let* () = Page_ops.delete "p" in
+  let* () = h.wait_ms 25 in
+  check "Both kinds of page deletion participate in undo and redo"
+    (!deleted = [Some (W.Bool true); Some (W.Bool true)]);
+  check "Recycling a page returns to the previous location without another undo step"
+    (Ui_services.nav_hash () = "#/page/previous" && !navigations = 0);
+  Ui_services.nav_replace_hash hash;
+  Runtime.worker := worker;
+  h.restore saved;
+  Js.Promise.resolve ()
+
 let test_navigation_history (h : host) =
   let* () = settle h 40 in
   reset_editor ();
@@ -4548,6 +4580,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_navigation_retires_dirty_editor h in
   let* () = test_history_after_navigation h in
   let* () = test_navigation_history h in
+  let* () = test_page_delete_history h in
   let* () = test_queued_history_origin h in
   let* () = test_delete_selection_history h in
   let* () = test_property_command_refresh h in

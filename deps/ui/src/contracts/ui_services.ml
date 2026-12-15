@@ -56,6 +56,7 @@ type nav = {
   (* Push a destination: updates the hash and notifies observers. *)
   replace_hash : string -> unit;
   (* Quiet rewrite: no history entry and no observer notification. *)
+  pop_hash : unit -> string option;
   back : unit -> unit;
   forward : unit -> unit;
   on_change : (unit -> unit) -> unit;
@@ -474,6 +475,7 @@ let theme_apply_snapshot v = (get ()).theme.apply_snapshot v
 let nav_hash () = (get ()).nav.hash ()
 let nav_set_hash h = (get ()).nav.set_hash h
 let nav_replace_hash h = (get ()).nav.replace_hash h
+let nav_pop_hash () = (get ()).nav.pop_hash ()
 let nav_back () = (get ()).nav.back ()
 let nav_forward () = (get ()).nav.forward ()
 let nav_on_change f = (get ()).nav.on_change f

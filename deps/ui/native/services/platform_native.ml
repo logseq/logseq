@@ -670,12 +670,16 @@ let hash_query_param name =
 
 let replace_url_fragment hash = hash_ref := hash
 
-let history_back () =
+let pop_hash () =
   match !back_stack with
-  | [] -> ()
-  | h :: t ->
+  | [] -> None
+  | h :: t -> back_stack := t; Some h
+
+let history_back () =
+  match pop_hash () with
+  | None -> ()
+  | Some h ->
       fwd_stack := !hash_ref :: !fwd_stack;
-      back_stack := t;
       hash_ref := h;
       notify_hash ()
 
@@ -872,6 +876,7 @@ let install_ui_services ~paints_caret ~assert_owner ~request_flush ~dom ~timers 
         { hash = location_hash
         ; set_hash = set_location_hash
         ; replace_hash = replace_url_fragment
+        ; pop_hash
         ; back = history_back
         ; forward = history_forward
         ; on_change = on_hash_change
