@@ -848,14 +848,13 @@ let cm_sub_el (st : S.t) (idx : int) (y : float)
                (List.mapi (cm_sub_item_el st) items) ])
   | S.Sub_picker picker ->
       let uuids =
-        if multi && Ui_services.dom_selected_block_uuids () <> [] then
-          Ui_services.dom_selected_block_uuids ()
+        if multi then Editor_actions.selected_uuids ()
         else [ block_id ]
       in
       let on_chosen choice =
         (match picker, choice with
          | S.Picker_icon, choice ->
-             List.iter (fun uuid -> Page.set_icon uuid choice) uuids
+             Page.set_icons uuids choice
          | S.Picker_emoji, Icon_picker.Emoji id ->
              List.iter (fun uuid -> Comments_view.toggle_reaction uuid id) uuids
          | S.Picker_emoji, _ -> ());
@@ -1777,9 +1776,8 @@ let open_block_picker uuid emoji_only =
   with
   | Some anchor ->
       let uuids =
-        match Ui_services.dom_selected_block_uuids () with
-        | [] -> [ uuid ]
-        | sel -> sel
+        if Editor_state.is_selected uuid then Editor_actions.selected_uuids ()
+        else [uuid]
       in
       if emoji_only then
         ignore
@@ -1796,8 +1794,7 @@ let open_block_picker uuid emoji_only =
         ignore
           (Icon_picker.open_picker_with_opts ~anchor ~del:false
              ~opts:{ Icon_picker.emoji_only = false; sub = false }
-             ~on_chosen:(fun c ->
-               List.iter (fun u -> Page.set_icon u c) uuids))
+             ~on_chosen:(Page.set_icons uuids))
   | None -> ()
 
 let handle_block_picker _st (ev : Ui_services.ev) =

@@ -25,14 +25,18 @@ let plain_map_wire db (e : entity) : Wire.t =
   Plain_value.with_explicit_ref_fields_recursive
     (Plain_value.entity_forward_map db e)
 
-(* page tags as [{ident, title}] — the UI needs both (ident for
-   class checks, title for data-page-tags) *)
+(* Carry tag identity and icons with the route so a page can render from one snapshot. *)
 let tags_wire (page : entity) : Wire.t =
   Wire.List
     (List.map
        (fun (t : entity) ->
          Wire.Map
-           [ ( Wire.keyword "ident",
+           [ Wire.keyword "db/id", Wire.Int t.id
+           ; Wire.keyword "block/uuid", Ds_wire.transit_of_value
+               (Option.value (Ldb.value t "block/uuid") ~default:Nil)
+           ; Wire.keyword "icon", Ds_wire.transit_of_value
+               (Option.value (Ldb.value t "logseq.property/icon") ~default:Nil)
+           ; ( Wire.keyword "ident",
                match Ldb.ident_of t with
                | Some i -> Wire.String i
                | None -> Wire.nil )
@@ -73,6 +77,10 @@ let get_journal_page_by_day args =
 
 let () = Dispatcher.register "thread-api/get-journal-page-by-day" get_journal_page_by_day
 
+(* A sequential request can seek directly to the previous page boundary.
+   Keep only scalar keys so an old database or lazy scan cannot stay alive. *)
+let journal_cursor = ref None
+
 (* :thread-api/get-latest-journals [repo n ?offset] *)
 let get_latest_journals args =
   with_conn args (fun db ->
@@ -80,10 +88,21 @@ let get_latest_journals args =
       let offset =
         Option.value (Option.bind (arg args 2) Wire.as_int) ~default:0
       in
-      let js =
-        Ldb.get_latest_journals db |> Seq.drop offset |> Seq.take n
-        |> List.of_seq
+      let today = Ldb.journal_today () in
+      let pages =
+        match !journal_cursor with
+        | Some (uid, date, next, after)
+          when uid = db.db_uid && date = today && next = offset ->
+            Ldb.get_latest_journals ~today ~after db
+        | _ -> Ldb.get_latest_journals ~today db |> Seq.drop offset
       in
+      let js = pages |> Seq.take n |> List.of_seq in
+      journal_cursor :=
+        (match List.rev js with
+         | last :: _ ->
+             Option.map (fun day -> db.db_uid, today, offset + List.length js, (day, last.id))
+               (Ldb.int64_value last "block/journal-day")
+         | [] -> None);
       Db_worker_effect.pure
         (Wire.Array (List.map (page_summary db) js)))
 
@@ -936,6 +955,28 @@ let page_parent_subtree db (page : entity) (have : entity_id list) :
     (List.map (fun (e : entity) -> Entity_id e.id) extras)
   |> List.filter_map (fun x -> x)
 
+(* Read each child once. Its wildcard pull already includes the two
+   exclusion attributes, and the tree builder orders siblings. *)
+let pull_page_subtree db (root_id : entity_id) =
+  let selector = Datascript.parse_pull_pattern_string db "[*]" in
+  let rec loop acc = function
+    | [] -> acc
+    | id :: rest ->
+        match Datascript.pull db selector (Entity_id id) with
+        | None -> loop acc rest
+        | Some block ->
+            let excluded = id <> root_id &&
+              (List.mem_assoc (Keyword "logseq.property/created-from-property") block.pulled_attrs
+               || List.mem_assoc (Keyword "block/closed-value-property") block.pulled_attrs) in
+            if excluded then loop acc rest
+            else
+              let pending = Seq.fold_left (fun pending (d : datom) ->
+                if d.e = root_id then invalid_arg "Cycle in page outline";
+                d.e :: pending) rest (datoms db Avet ~a:"block/parent" ~v:(Ref id) ()) in
+              loop (block :: acc) pending
+  in
+  loop [] [root_id]
+
 let page_blocks_tree_wire db ref_t option =
   match ref_t with
   | Some ref_t -> (
@@ -951,31 +992,23 @@ let page_blocks_tree_wire db ref_t option =
                  conversion retracts :block/page but keeps
                  :block/parent) *)
               match Ldb.value page "block/uuid" with
-              | Some (Uuid u) ->
+              | Some (Uuid _) ->
                   let perf = Sys.getenv_opt "LOGSEQ_PERF" <> None in
                   let t0 = Time.monotonic_now () in
-                  let entities = Ldb.get_block_and_children db u in
+                  let blocks = pull_page_subtree db page.id in
                   let t1 = Time.monotonic_now () in
-                  let blocks =
-                    entities
-                    |> List.map (fun (e : entity) -> Entity_id e.id)
-                    |> Datascript.pull_many_string db "[*]"
-                    |> List.filter_map (fun x -> x)
-                  in
-                  let t2 = Time.monotonic_now () in
                   let tree =
                     Outliner_tree.page_blocks_vec_tree db blocks page
                   in
-                  let t3 = Time.monotonic_now () in
+                  let t2 = Time.monotonic_now () in
                   if perf then
                     Printf.eprintf
                       "[perf] get-page-blocks-tree entities=%d \
-                       fetch=%.0fms pull=%.0fms tree=%.0fms\n\
+                       pull=%.0fms tree=%.0fms\n\
                        %!"
                       (List.length blocks)
                       (Time.diff_monotonic_ms t0 t1)
-                      (Time.diff_monotonic_ms t1 t2)
-                      (Time.diff_monotonic_ms t2 t3);
+                      (Time.diff_monotonic_ms t1 t2);
                   Wire.Array tree
               | _ ->
                   let blocks = Ldb.get_page_blocks db page.id in

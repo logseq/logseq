@@ -615,7 +615,6 @@ let strip_db_prefix repo =
 let dispatch name detail =
   emit_event name (Js.Json.JObject [ ("detail", detail) ])
 
-let selected_block_uuids () = []
 
 (* native elements are Json snapshots — attrs ride the "attrs" object the
    native host attaches, same decode as Dom_ext.el_attr *)

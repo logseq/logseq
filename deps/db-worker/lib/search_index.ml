@@ -942,10 +942,16 @@ let node_ref_title_entry ~replace_block_refs (r : Ev.node) =
    resolve to the entity first). *)
 let node_title_ref_nodes (ent : Ev.node) : Ev.node list =
   match ent, Ev.title ent with
-  | Ev.E e, Some t ->
+  | Ev.Batch (db, _, _, read), Some t ->
       List.filter_map
         (fun u ->
-          match Datascript.entity e.db (Lookup_ref ("block/uuid", Uuid u))
+          Option.bind (find_datom db Avet ~a:"block/uuid" ~v:(Uuid u) ())
+            (fun (d : datom) -> read d.e))
+        (Db_content.get_matched_ids t)
+  | Ev.E { db; _ }, Some t ->
+      List.filter_map
+        (fun u ->
+          match Datascript.entity db (Lookup_ref ("block/uuid", Uuid u))
           with
           | Some re -> Some (Ev.of_entity re)
           | None -> None)
@@ -1633,14 +1639,26 @@ let hidden_entity_datom (db : db) (e : entity_id) : bool =
             | None -> true)
    | [] -> false)
 
-let get_all_block_ids (db : db) : entity_id list =
+let block_candidates (db : db) =
   datoms db Avet ~a:"block/uuid" ()
   |> Seq.filter_map (fun (d : datom) ->
          match d.v with
-         | Uuid _ ->
-             if hidden_entity_datom db d.e then None
-             else Some d.e
+         | Uuid _ -> Some d.e
          | _ -> None)
+
+let index_batch db ~include_vector_title ids =
+  let read = Ev.batch_reader db in
+  List.filter_map
+    (fun id ->
+       match read id with
+       | Some node when not (hidden_entity node) ->
+           block_to_index ~include_vector_title node
+       | _ -> None)
+    ids
+
+let get_all_block_ids db =
+  block_candidates db
+  |> Seq.filter (fun id -> not (hidden_entity_datom db id))
   |> List.of_seq
 
 let get_all_blocks (db : db) : entity list =

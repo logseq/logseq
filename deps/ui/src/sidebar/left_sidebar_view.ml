@@ -787,13 +787,31 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
         element
     else element
   in
+  let hover_background = "var(--lx-gray-04, var(--ls-quaternary-background-color))" in
+  (* Keep the fade inside the navigation target so only the button owns menu clicks. *)
+  let backdrop =
+    Ui_components.with_props
+      [ Ui_components.Prop.position `absolute
+      ; Ui_components.Prop.inset_top 0.
+      ; Ui_components.Prop.inset_right 4.
+      ; Ui_components.Prop.pointer_enabled false ]
+      (row ~style_class:"sidebar-page-actions-mask"
+         [ box ~width:16 ~height:32
+             ~background:("linear-gradient(90deg, transparent, " ^ hover_background ^ ")") []
+         ; box ~width:32 ~height:32 ~background:hover_background [] ])
+  in
+  let mask =
+    if native then
+      Ui_parts.float_prop Lui_protocol.Opacity
+        ~value:(reactive (fun h -> if h then 1. else 0.) (Signal.value hovered)) backdrop
+    else backdrop
+  in
   Ui_components.with_props
     [ Ui_components.Prop.position `relative
     ; Ui_components.Prop.font_weight 500
     ; Ui_components.Prop.cursor `pointer
     ; Ui_components.Prop.user_select `none
-    ; Ui_components.Prop.hover_background
-        "var(--lx-gray-04, var(--ls-quaternary-background-color))" ]
+    ; Ui_components.Prop.hover_background hover_background ]
     (column ~key ~style_class:li_class ~corner_radius:6
       ?on_pointer_enter:(on_hover true) ?on_pointer_leave:(on_hover false)
       ~data_attrs:[("tabindex", "0")]
@@ -821,13 +839,13 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
            [ row ~cross:`center ~style_class:"page-icon" ~margin_right:4 ~shrink:0.
                [ Icon_picker.page_icon_el ~size:16. p ]
            ; Ui_components.with_props
-               [ Ui_components.Prop.overflow `hidden
-               ; Ui_components.Prop.padding_right 32 ]
+               [ Ui_components.Prop.overflow `hidden ]
                (text ~style_class:"page-title" ~value:p.Model.page_title
                   ~foreground:"hsl(var(--foreground))"
                   ~font_size:sidebar_link_font_size ~line_height:"1.25rem"
                   ~white_space:`nowrap ~text_overflow:`ellipsis ~grow:1.
-                  ~min_width:0 []) ] ]))
+                  ~min_width:0 []) ]
+            ; mask ]))
         (* The menu button is outside the navigation target. *)
         ; Ui_components.with_props
             [ Ui_components.Prop.position `absolute

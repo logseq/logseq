@@ -11,7 +11,7 @@
      cljs `[:modal/show-cards]` is its own event, not a named dialog.
    - listens for `ls:open-right-sidebar` {detail: {uuid}} (sdk
      `open_in_right_sidebar`, cmdk shift+enter) and document shift+click
-     on a.page-ref / [data-testid='page title'] to add right-sidebar
+     on page references and page titles to add right-sidebar
      items.
    - refresh: subscribes to the "sync-db-changes" broadcast via
      Runtime.on_sync and re-fetches sidebar data + the current route. *)
@@ -43,6 +43,7 @@ let item_scope (item : item) = "sidebar-" ^ item.key
 type item_source =
   { repo : string
   ; blocks : Model.block list ref
+  ; refresh : Ui_effect.request
   ; unregister : unit -> unit
   }
 
@@ -186,8 +187,6 @@ let bind_editor_sources st (ctx : Lui_ui.ui_context) =
       (fun _ -> retire_missing_sources st) in
   Signal.on_dispose ctx.ui_scope (fun () -> Signal.dispose_subscription subscription)
 
-let items_req = Ui_effect.request ()
-
 let set_items ?save_item_order st items =
   let repo = Runtime.repo () in
   List.iter (fun item ->
@@ -201,8 +200,9 @@ let set_items ?save_item_order st items =
         let focused_root = match item.kind with
           | "block" | "block-ref" -> item.uuid
           | _ -> None in
+        let refresh = Ui_effect.request () in
         let publish_blocks next =
-          ignore (Ui_effect.issue items_req);
+          ignore (Ui_effect.issue refresh);
           blocks := next;
           Signal.update st.items (List.map (fun (current : item) ->
             if current.key <> item.key then current
@@ -211,7 +211,7 @@ let set_items ?save_item_order st items =
         let unregister = Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
           ?focused_root ~publish_blocks
           (fun () -> if Runtime.repo () = repo then !blocks else []) in
-        Hashtbl.replace st.block_sources scope {repo; blocks; unregister}) items;
+        Hashtbl.replace st.block_sources scope {repo; blocks; refresh; unregister}) items;
   Runtime.signal_set st.items items;
   retire_missing_sources st;
   (* Keep a closing editor's source until the ordinary save/exit completes. *)
@@ -236,13 +236,6 @@ let loaded_repo : string option ref = ref None
 let last_page_key : string option ref = ref None
 
 (* ---------- dom event helpers (host ops via the Ui_services dom group) ---------- *)
-
-let jbool (name : string) (ev : Ui_services.ev) =
-  match name with
-  | "shiftKey" -> ev.Ui_services.shift
-  | "metaKey" -> ev.Ui_services.meta
-  | "ctrlKey" -> ev.Ui_services.ctrl
-  | _ -> false
 
 let closest (target : Ui_services.el) sel = target.Ui_services.closest sel
 
@@ -1105,16 +1098,6 @@ let open_sticky_item st kind =
         (match static_item "help" "help" (t "nav/help") with
          | Some it -> push_item st it
          | None -> ())
-    | (("rtc" | "undo-redo" | "profiler") as kind) -> (
-        let label =
-          match kind with
-          | "rtc" -> "(Dev) RTC"
-          | "undo-redo" -> "(Dev) Undo/Redo"
-          | _ -> "(Dev) Profiler"
-        in
-        match static_item kind kind label with
-        | Some it -> push_item st it
-        | None -> ())
     | "shortcut-settings" ->
         (match
            static_item "shortcut-settings" "shortcut-settings"
@@ -1157,27 +1140,38 @@ let refresh_item repo (it : item) : item Js.Promise.t =
       | None -> fallback)
   | _ -> fallback
 
-let refresh_items repo st =
-  let gen = Ui_effect.issue items_req in
-  let items = Runtime.signal_get st.items in
-  if items <> [] then
+let refresh_items ?(matches = fun _ -> true) repo st =
+  (* A delayed response can only replace the panel that requested it.
+     Independent changes in two panels may finish in either order. *)
+  let requests = Runtime.signal_get st.items |> List.filter_map (fun item ->
+    match item.kind with
+    | ("contents" | "page" | "block" | "block-ref") when matches item ->
+        let scope = item_scope item in
+        let source = Hashtbl.find st.block_sources scope in
+        let token = Ui_effect.issue source.refresh in
+        Some (let* fresh = refresh_item repo item in
+          Js.Promise.resolve (scope, source, token, {fresh with key = item.key}))
+    | _ -> None) in
+  if requests <> [] then
     ignore
-      ((let* arr = Js.Promise.all (Array.of_list (List.map (refresh_item repo) items)) in
-       if Ui_effect.is_current items_req gen && Runtime.repo () = repo then (
-         let refreshed = Hashtbl.create (Array.length arr) in
-         Array.iter2 (fun original fresh ->
-             Hashtbl.replace refreshed original.key { fresh with key = original.key })
-           (Array.of_list items) arr;
-         set_items st
-           (List.map (fun current ->
-                match current.kind, Hashtbl.find_opt refreshed current.key with
-                | "search", _ -> current
-                | _, None -> current
-                | _, Some fresh ->
-                    { fresh with collapsed = current.collapsed
-                    ; props_collapsed = current.props_collapsed })
-              (Runtime.signal_get st.items)));
-       Js.Promise.resolve ())
+      ((let* arr = Js.Promise.all (Array.of_list requests) in
+        let refreshed = Hashtbl.create (Array.length arr) in
+        Array.iter (fun (scope, source, token, fresh) ->
+          if Ui_effect.is_current source.refresh token &&
+             Option.exists ((==) source) (Hashtbl.find_opt st.block_sources scope)
+          then Hashtbl.replace refreshed fresh.key fresh) arr;
+        if Runtime.repo () = repo && Hashtbl.length refreshed > 0 then
+          set_items st (List.map (fun current ->
+            match Hashtbl.find_opt refreshed current.key with
+            | None -> current
+            | Some fresh ->
+                let blocks = Model.merge_blocks current.blocks fresh.blocks in
+                { fresh with collapsed = current.collapsed; blocks
+                ; page = Option.map (fun page ->
+                    { page with Model.page_blocks = blocks }) fresh.page
+                ; props_collapsed = current.props_collapsed })
+            (Runtime.signal_get st.items));
+        Js.Promise.resolve ())
        |> Js.Promise.catch (fun _ ->
               Ui_services.log_error "sidebar refresh failed";
               Js.Promise.resolve ()))
@@ -1294,7 +1288,7 @@ let page_set_tags =
   [ "page-membership"; "page-lookup"; "route-page"; "journals"
   ; "recycle-roots"; "class-tree" ]
 
-let item_hits affected st =
+let item_hits affected =
   let changed = Hashtbl.create (List.length affected) in
   List.iter (function
       | Wire.Array [ Wire.Keyword ("entity" | "children"); Wire.Uuid uuid ] ->
@@ -1305,11 +1299,9 @@ let item_hits affected st =
   let rec block_hits (b : Model.block) =
     Option.exists hit b.block_uuid || List.exists block_hits b.block_children
   in
-  Hashtbl.length changed > 0 &&
-  List.exists
-    (fun (i : item) ->
-      Option.exists hit i.uuid || List.exists block_hits i.blocks)
-    (Runtime.signal_get st.items)
+  fun (item : item) ->
+    Hashtbl.length changed > 0 &&
+    (Option.exists hit item.uuid || List.exists block_hits item.blocks)
 
 let navigation_hits affected pages =
   let hit uuid = List.mem (Subs_state.watch_key_uuid "entity" uuid) affected in
@@ -1338,7 +1330,8 @@ let on_sync st affected =
       if sets_hit || navigation_hits affected
           (Option.to_list (Runtime.signal_get st.home_page)) then
         load_home_page repo st;
-      if sets_hit || item_hits affected st then refresh_items repo st
+      if sets_hit then refresh_items repo st
+      else refresh_items ~matches:(item_hits affected) repo st
   | None -> ()
 
 let install_worker_hook st =
@@ -1594,39 +1587,13 @@ let on_doc_click st ev =
   | None ->
       (* cljs left_sidebar.cljs: below the sm breakpoint a tap on a
          navigation target inside the open sidebar closes it *)
-      if
-        sm_breakpoint ()
-        && (model ()).Model.left_sidebar_open
-      then
-        match
-          click_target
-            "#left-sidebar .sidebar-navigations .item, \
-             #left-sidebar .favorites .bd, \
-             #left-sidebar .recent .bd, #left-sidebar .nav-header"
-            ev
-        with
-        | Some _ -> Runtime.send Action.Toggle_left_sidebar
-        | None ->
-            if jbool "shiftKey" ev then
-              match click_target "[data-testid='page title']" ev with
-              | Some _ -> (
-                  match (Runtime.model ()).Model.route_page with
-                  | Some p -> (
-                      match p.Model.page_uuid with
-                      | Some u -> open_uuid st u
-                      | None -> ())
-                  | None -> ())
-              | None -> ()
-      else if jbool "shiftKey" ev then
-        match click_target "[data-testid='page title']" ev with
-        | Some _ -> (
-            match (Runtime.model ()).Model.route_page with
-            | Some p -> (
-                match p.Model.page_uuid with
-                | Some u -> open_uuid st u
-                | None -> ())
-            | None -> ())
-        | None -> ()
+      if sm_breakpoint () && (model ()).Model.left_sidebar_open
+         && click_target
+              "#left-sidebar .sidebar-navigations .item, \
+               #left-sidebar .favorites .bd, \
+               #left-sidebar .recent .bd, #left-sidebar .nav-header" ev <> None
+      then Runtime.send Action.Toggle_left_sidebar
+      else Option.iter (open_uuid st) (Block_selection.shift_page_title_uuid ev)
 
 let on_doc_keydown st (ev : Ui_services.ev) =
   match ev.Ui_services.key with

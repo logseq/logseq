@@ -872,6 +872,37 @@ let page_disclosure ~registry ~profile =
       ignore (Lui_app.dispose session.S.app);
       Hashtbl.remove Properties_state.areas (Properties_area.page_key uuid)) [false;true])
 
+let tag_hover ~registry ~profile =
+  let previous_flush = !Runtime.app_flush in
+  let exercise ident dbid removable =
+    let session = S.mount ~registry ~profile ~initial:Model.initial
+      ~reducer:(fun model () -> model)
+      ~view:(fun _ _ _ -> Tree.tag_chip ~key:"chip" ~owner_uuid:"owner"
+        ~tag:"Project" ~tuuid:"tag-id" ~ident ~dbid) () in
+    Fun.protect ~finally:(fun () ->
+      Runtime.app_flush := previous_flush;
+      ignore (Lui_app.dispose session.S.app)) (fun () ->
+      Runtime.app_flush := (fun () -> S.flush session);
+      let find cls = List.find (fun n -> class_has n cls) (nodes session) in
+      let has cls = List.exists (fun n -> class_has n cls) (nodes session) in
+      let chip = (find "block-tag").M.id and link = (find "tag").M.id in
+      let resting () = has "hash-symbol" && not (has "tag-x") in
+      check "Tag starts with a hash and no hidden remove button" (resting ());
+      S.dispatch session (P.PointerEnter chip);
+      if removable then begin
+        check "Hover swaps only the tag prefix and retains the link"
+          (not (has "hash-symbol") && (find "tag").M.id = link
+           && button_label (find "tag-x") = Some (I18n.t "block/remove-this-tag"));
+        S.dispatch session (P.PointerLeave chip);
+        check "Leaving the chip restores the hash and keeps the link"
+          (resting () && (find "tag").M.id = link)
+      end else
+        check "Private and unresolved tags keep their hash on hover" (resting ()))
+  in
+  exercise "user.class/Project" 42 true;
+  exercise "logseq.class/Journal" 43 false;
+  exercise "" 0 false
+
 let reference_disclosure ~registry ~profile =
   let previous_flush = !Runtime.app_flush and previous_worker = !Runtime.worker in
   let previous_settings = !Settings_state.st in
@@ -916,6 +947,8 @@ let reference_disclosure ~registry ~profile =
         (editable "reference-root" && editable child_id);
       let content_columns = List.filter (fun node ->
         class_has node "block-content-or-editor-inner") (nodes session) in
+      check "A single reference tag mounts one interactive chip"
+        (List.length (List.filter (fun node -> class_has node "block-tag") (nodes session)) = 1);
       check "Reference content fills its row so Tags align at the right edge"
         (List.exists (fun node -> class_has node "block-tags") (nodes session)
          && content_columns <> [] && List.for_all (fun node ->
@@ -1351,6 +1384,53 @@ let zoom_breadcrumb_links ~registry ~profile =
         && not (Hashtbl.mem n.M.props "white-space")) all);
     check "Empty breadcrumbs do not mount an ellipsis row" (Page.breadcrumb_row []=[]))
 
+let property_area_wire_sharing () =
+  let ident = "fixture/property-area-shared-definition" in
+  let definition title ty =
+    Wire.Map
+      [ Wire.kw "db/ident", Wire.kw ident
+      ; Wire.kw "block/title", Wire.String title
+      ; Wire.kw "block/uuid", Wire.Uuid "00000000-0000-4000-8000-000000000040"
+      ; Wire.kw "logseq.property/type", Wire.kw ty ]
+  in
+  let batch uuid definition value =
+    Wire.Map
+      [ Wire.kw "properties", Wire.Map [ Wire.kw ident, definition ]
+      ; Wire.kw "areas", Wire.Map
+          [ Wire.Uuid uuid, Wire.Map
+              [ Wire.kw "block.temp/positioned-properties", Wire.Map
+                  [ Wire.kw "block-left", Wire.Array [ Wire.kw ident ] ]
+              ; Wire.kw "block.temp/display-properties", Wire.Map
+                  [ Wire.kw "full-properties", Wire.Array
+                      [ Wire.Map
+                          [ Wire.kw "property-id", Wire.kw ident
+                          ; Wire.kw "property", Wire.kw ident
+                          ; Wire.kw "value", value ] ] ] ] ] ]
+  in
+  let unpack uuid property value =
+    let wire = batch uuid property (Wire.String value) in
+    match Properties_data.unpack_property_areas wire with
+    | [ _, area ] ->
+        let data = Properties_state.area_data_of_block_wire area in
+        let row = List.hd data.rows in
+        check "Sharing definitions preserves each block's value"
+          (Properties_data.row_value row = Wire.String value);
+        check "Positioned and display rows share their property"
+          (Properties_data.row_prop (List.hd data.left) == Properties_data.row_prop row);
+        Properties_data.row_prop row
+    | _ -> invalid_arg "Expected one unpacked property area"
+  in
+  let first = definition "Original" "default" and second = definition "Original" "default" in
+  let a = unpack "00000000-0000-4000-8000-000000000041" first "first" in
+  let b = unpack "00000000-0000-4000-8000-000000000042" second "second" in
+  check "Equal definitions are shared across independent property batches"
+    (first != second && a == b);
+  let changed = definition "Renamed" "number" in
+  let c = unpack "00000000-0000-4000-8000-000000000043" changed "third" in
+  check "Updated property metadata supersedes the old definition" (c = changed && c != a)
+
+let () = property_area_wire_sharing ()
+
 let bottom_pills_rows () =
   let row uuid ident title ty value = Wire.Map [
     Wire.kw "property-id", Wire.kw ident;
@@ -1364,6 +1444,62 @@ let bottom_pills_rows () =
        Wire.kw "block/uuid", Wire.Uuid "00000000-0000-4000-8000-000000000033"]);
    row "00000000-0000-4000-8000-000000000032" "fixture/bottom-number" "Bottom Number" "number" (Wire.Int 42);
    row "00000000-0000-4000-8000-000000000035" "fixture/bottom-checkbox" "Bottom Checkbox" "checkbox" (Wire.Bool true)]
+
+let journal_preview_keeps_properties ~registry ~profile =
+  let uuid = "00000000-0000-4000-8000-000000000038" in
+  let block = { (Test_check.block uuid "Scroll target") with block_tag_ids = [1] } in
+  let row = Outliner_projection.Block
+    { block; scope = "main"; row_key = uuid; header_key = "header";
+      page_uuid = None; depth = 0; ancestors = [] } in
+  let key = Properties_area.block_key uuid in
+  let values = bottom_pills_rows () in
+  Properties_state.prime_area key { Properties_state.empty_area_data with
+    left = [List.nth values 1]; right = [List.nth values 2] };
+  let session = S.mount ~registry ~profile ~initial:Model.initial ~reducer:(fun model () -> model)
+    ~view:(fun _ _ _ -> Flat_outliner.journal_preview ~library:false row 28.) () in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose session.S.app);
+    Hashtbl.remove Properties_state.primed key) (fun () ->
+    let rendered = nodes session in
+    List.iter (fun cls ->
+      check ("Fast journal scroll keeps " ^ cls)
+        (List.exists (fun node -> class_has node cls) rendered))
+      ["bullet"; "block-left"; "block-right"])
+
+let journal_preview_content ~registry ~profile =
+  let scope = "preview-content" in
+  let target = "00000000-0000-4000-8000-000000000044" in
+  let before = Test_check.block "preview-before" ("Read [[" ^ target ^ "]]") in
+  let blank = Test_check.block "preview-blank" "" in
+  let after = Test_check.block "preview-after" "" in
+  let remove = Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
+      (fun () -> [before; blank; after]) in
+  let preview block =
+    let row = Outliner_projection.Block
+      {block; scope; row_key=Option.get block.Model.block_uuid; header_key="header";
+       page_uuid=None; depth=0; ancestors=[]} in
+    Flat_outliner.journal_preview ~library:false row 28. in
+  let read = !Runtime.read_model and source = !Runtime.model_source in
+  let initial = {Model.initial with repo=Some scope} in
+  Fun.protect ~finally:(fun () ->
+    remove ();
+    Runtime.read_model := read;
+    Runtime.model_source := source;
+    Hashtbl.remove Render_inline.pull_caches scope) (fun () ->
+    let cache = Render_inline.repo_cache scope in
+    Hashtbl.replace cache.c_uuid_meta target (Render_inline.plain_ref_meta "Journal preview" true false);
+    let session = S.mount ~registry ~profile ~initial ~reducer:(fun model () -> model)
+      ~view:(fun _ model _ ->
+        Runtime.read_model := (fun () -> Signal.get model);
+        Runtime.model_source := Some model;
+        Lui_elements.column [preview before; preview blank; preview after]) () in
+    Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose session.S.app)) (fun () ->
+      let rendered = nodes session in
+      let count cls = List.length (List.filter (fun node -> class_has node cls) rendered) in
+      check "Motion previews keep the empty gutter but hide only the interior dot"
+        (count "bullet-container" = 3 && count "bullet" = 2);
+      check "Page references render before the interactive journal row mounts"
+        (List.exists (fun node -> M.string_prop node "text" = Some "Journal preview") rendered)))
 
 let bottom_pills_fixture ?source ?(overlays = false) profile initial_rows =
   let rows = ref None in
@@ -1635,14 +1771,89 @@ let many_text_property_rendering ~registry ~profile =
     (List.length (List.filter (fun n -> class_has n "property-block-container") rendered) = 1);
   ignore (Lui_app.dispose session.S.app)
 
+let property_panel_navigation ~registry ~profile =
+  let open Wire in
+  let uuid n = Printf.sprintf "00000000-0000-4000-8000-%012d" n in
+  let value n order extra = Map ([
+      kw "block/uuid", Uuid (uuid n); kw "block/order", String order;
+      kw "block/title", String (Printf.sprintf "Item %d" n)] @ extra) in
+  let row ?(many=false) ty v =
+    Map [kw "property-id", kw ("fixture/" ^ ty);
+         kw "property", Map [kw "block/title", String ty;
+           kw "logseq.property/type", kw ty;
+           kw "db/cardinality", kw (if many then "db.cardinality/many" else "db.cardinality/one")];
+         kw "value", v] in
+  let placeholder = Map [kw "block/uuid", Uuid (uuid 99);
+                         kw "db/ident", kw "logseq.property/empty-placeholder"] in
+  let text_row = row ~many:true "default" (Set [
+      value 3 "b" []; placeholder; value 1 "a" [kw "block/children", Array [value 2 "a" []]]]) in
+  let image = "https://example.org/thumbnail.png" in
+  let rows = [text_row; row "checkbox" (Bool true); row "number" (Int 0);
+              row "class" (value 4 "c" [kw "block/tags", Set [kw "logseq.class/Tag"]]);
+              row ~many:true "asset" (Set [
+                value 5 "d" [kw "logseq.property.asset/type", String "png";
+                  kw "logseq.property.asset/external-url", String image];
+                value 6 "e" [kw "logseq.property.asset/type", String "mp4"]])] in
+  let block_uuid = uuid 0 in
+  let ctx : Properties_value.ctx = {
+    owner_key="panel-test"; block_uuid; block_id=None;
+    jump_owner=Jump_state.owner ~scope:"main" ~container:block_uuid;
+    refresh=ignore; is_page=false; class_schema=false } in
+  let session = S.mount ~registry ~profile ~initial:Model.initial ~reducer:(fun model () -> model)
+    ~view:(fun _ _ _ ->
+      Properties_area.panel_view ctx ~owner_is_tag:false ~owner_title:"" ~can_toggle:false
+        {Properties_state.empty_area_data with rows; hidden=[row "date" Nil]}) () in
+  let rendered = nodes session in
+  let matching cls = List.filter (fun n -> class_has n cls) rendered in
+  let open Property_navigation in
+  let stops = stops ctx.jump_owner in
+  check "Panel navigation follows visible sorted roots and children, omitting placeholders and hidden rows"
+    (match stops with
+     | [Field a; Field b; Field c; Control {edit=false;_}; Control {edit=true;_};
+        Control {edit=false;_}; Control {edit=false;_}] ->
+         a.uuid = uuid 1 && b.uuid = uuid 2 && c.uuid = uuid 3
+         && field_owner b.scope = Some ctx.jump_owner
+     | _ -> false);
+  check "Nested text values mount one editor per visible block"
+    (List.length (matching "property-block-container") = 3);
+  let values = matching "pv-scalar" in
+  check "Property values suppress duplicate label tooltips"
+    (List.length values >= 3 && List.for_all (fun node ->
+       let attrs = Option.value (M.string_prop node "data-attrs") ~default:"" in
+       List.assoc_opt "data-tooltip" (P.data_attrs_decode attrs) = Some "") values);
+  check "Block-backed property text inherits the document size and line height"
+    (List.length (List.filter (fun node ->
+       M.string_prop node "font-size" = Some "inherit"
+       && M.string_prop node "line-height" = Some "1.5") values) = 3);
+  check "Hover shading belongs to the checkbox, class and asset values only"
+    (List.length (List.filter (fun n -> M.string_prop n "hover-background" <> None)
+      (matching "property-value-panel-inner")) = 3
+     && List.for_all (fun n -> M.string_prop n "hover-background" = None)
+          (matching "property-value-panel"));
+  check "Class values retain their tag prefix"
+    (List.exists (fun n -> M.string_prop n "text" = Some "#Item 4") rendered);
+  check "Image properties render a thumbnail in the value container"
+    (List.exists (fun n -> n.M.kind = "image" && M.string_prop n "url" = Some image) rendered);
+  check "Video values mount a labelled trigger without starting a player"
+    (List.exists (fun n -> n.M.kind = "button" && M.string_prop n "text" = Some "Item 6") rendered
+     && not (List.exists (fun n -> n.M.kind = "video") rendered));
+  ignore (Lui_app.dispose session.S.app);
+  check "Unmounting the panel removes its keyboard targets"
+    (Property_navigation.stops ctx.jump_owner = [] &&
+     List.for_all (function Field f -> field_owner f.scope = None | _ -> true) stops)
+
 let run_views ~registry ~profile ~finish =
   hidden_property_scope ();
   let finish () = bottom_pills_commit ~profile ~finish in
   bottom_pills ~profile;
+  journal_preview_keeps_properties ~registry ~profile;
+  journal_preview_content ~registry ~profile;
   many_text_property_rendering ~registry ~profile;
+  property_panel_navigation ~registry ~profile;
   preview_block_spacing ~registry ~profile;
   zoom_breadcrumb_links ~registry ~profile;
   page_disclosure ~registry ~profile;
+  tag_hover ~registry ~profile;
   reference_disclosure ~registry ~profile;
   preview_reference_disclosure ~registry ~profile;
   show_brackets_rendering ~registry ~profile;
@@ -1653,6 +1864,44 @@ let run_views ~registry ~profile ~finish =
   table_resize_transaction ();
   table_range_selection ();
   grouped_table_selection ~registry ~profile;
+  let uuid = "00000000-0000-0000-0000-000000000091" in
+  let asset_view = Views_state.make ~sched:(Signal.scheduler ())
+      ~kind:(Views_state.KTagPage uuid) ~feature:"class-objects" ~owner:(Wire.Uuid uuid) in
+  let list = Views_state.apply_view_entity (Views_state.empty_vstate ())
+      (Option.get (Views_wire.decode_view_ent (Wire.Map [
+        Wire.kw "block/uuid", Wire.Uuid uuid;
+        Wire.kw "logseq.property.view/type", Wire.kw "logseq.property.view/type.list"]))) in
+  let group display state = Views_state.effective_group_by
+      (Views_state.configure_display_type asset_view display state) in
+  check "List default grouping never leaks into a tag table or gallery"
+    (Views_state.effective_group_by list = Some "block/page"
+     && group "table" list = None && group "gallery" list = None
+     && group "table" {list with group_by=Some "block/page"} = Some "block/page");
+  let empty_refs = {list with Views_state.items_count=208; data=Views_wire.VGrouped []} in
+  check "A reference total without visible rows does not mount an empty section"
+    (not (Views_view.reference_section_visible empty_refs)
+     && not (Views_view.reference_section_visible
+          {empty_refs with data=Views_wire.VFlat {rows=[]; count=208;
+            previews=Hashtbl.create 0; qprops=[]}}));
+  check "Real class mentions and controls for clearing a filter remain visible"
+    (Views_view.reference_section_visible
+      {empty_refs with data=Views_wire.VGrouped [{gv=Wire.Nil; grows=[uuid]}]}
+     && Views_view.reference_section_visible {empty_refs with input="no matches"});
+  check "Gallery fits four default cards on the Asset page and reflows at the gutter"
+    (List.map (fun width -> Views_wire.gallery_columns ~width ~card_width:220)
+       [120;455;456;927;928;940] = [1;1;2;3;4;4]);
+  check "A compact gallery uses the configured card width"
+    (Views_wire.gallery_columns ~width:940 ~card_width:160 = 5);
+  let fit w h = Views_wire.gallery_image_dimensions ~width:220 ~height:286
+      ~natural_width:(Some w) ~natural_height:(Some h) in
+  check "Gallery fits landscape and portrait images without upscaling tiny assets"
+    (fit 800 600 = (220,165) && fit 400 800 = (143,286) && fit 32 32 = (32,32));
+  let file title ext = Views_wire.asset_file_label ~title ~uuid:"id" ~ext in
+  check "File cells preserve the human title and avoid duplicate extensions"
+    (file "Screen Recording" "mp4" = "Screen Recording.mp4"
+     && file "clip.MP4" "mp4" = "clip.MP4"
+     && file "My paper" "pdf" = "My paper"
+     && file "" "zip" = "id.zip");
   reference_group_spacing ~registry ~profile;
   reference_group_disclosure ~registry ~profile;
   settings_config ~registry ~profile ~finish:(fun () ->
@@ -2047,16 +2296,12 @@ let run_views ~registry ~profile ~finish =
     ignore (Lui_app.dispose browser_link.S.app);
     restore_browser ()) [false;true];
   List.iter (fun code ->
-    let results = mount (fun _ -> Render.calc_results_for code) in
+    let results = mount (fun _ -> Render.code_block "calc" code) in
     let lines = List.filter (fun node ->
       class_has node "extensions__code-calc-output-line") (nodes results) in
-    check "Calculator results retain one single-height line per expression"
-      (List.map (fun node -> M.string_prop node "text") lines
-       = List.map Option.some (Render_calc.results code)
-       && List.for_all (fun node ->
-         M.string_prop node "white-space" = Some "nowrap"
-         && M.string_prop node "line-height" = Some "1.45rem"
-         && Hashtbl.find_opt node.M.props "min-height" = Some (P.IntValue 23)) lines);
+    check "Calculator output uses one imperative-owned container without retained rows"
+      (lines = []
+       && List.exists (fun node -> class_has node "extensions__code-calc") (nodes results));
     ignore (Lui_app.dispose results.S.app))
     ["1+1"; "2^256"; ""; "bad(" ];
   let footnote_document : Js.Json.t = Stub_dom.get_field Stub_dom.global "document" in
@@ -2131,6 +2376,8 @@ let run_views ~registry ~profile ~finish =
   List.iter (fun n ->
     let label = Option.value (M.string_prop n "accessibility-label")
       ~default:(Option.value (M.string_prop n "text") ~default:"button") in
+    check (label ^ " suppresses the default button ring")
+      (M.string_prop n "focus-shadow" = Some "none");
     check (label ^ " declares a neutral semantic button appearance")
       (match M.string_prop n "variant" with
        | Some ("ghost" | "outline" | "secondary") -> true | _ -> false);
@@ -2479,6 +2726,7 @@ let run_views ~registry ~profile ~finish =
             | "thread-api/get-all-properties" -> Wire.Array [prop]
             | "thread-api/get-property-closed-values" -> Wire.Array closed
             | "thread-api/get-property-values" -> Wire.Array (Option.value used ~default:[])
+            | "thread-api/get-block-property-areas" -> Fake_worker.empty_property_areas
             | _ -> Wire.Nil) in
           Runtime.worker := Some {worker with invoke_fn=(fun name args ->
             if name="thread-api/get-property-values" && used=None then
@@ -3443,7 +3691,40 @@ let run_views ~registry ~profile ~finish =
           Settings_state.st := previous_settings;
           done_ ()) 20)) 20)) 20)) 20)
   in
+  let threading_elbow_check () =
+    let module Projection = Outliner_projection in
+    let child = Test_check.block "thread-child" "Child" in
+    let parent = {(Test_check.block "thread-parent" "Parent") with Model.block_children = [child]} in
+    let page = Test_check.page [parent] in
+    let projection = Projection.create ~expanded:(fun ~scope:_ _ -> true)
+      ~children_of:(fun b -> b.Model.block_children)
+      [{Projection.section_key="thread";repository=None;scope="main";page;is_last=true}] in
+    let nested = List.find (function Projection.Block row -> row.ancestors <> [] | _ -> false)
+      (Projection.rows projection) in
+    let previous_flush = !Runtime.app_flush and chain = ref None in
+    let mounted = mount (fun _ -> Lui_elements.scoped (fun context ->
+      let scheduler = context.Lui_ui.ui_scheduler in
+      let active = Signal.state scheduler ["thread-parent"] in
+      chain := Some active;
+      let threading = Signal.constant scheduler {Plugin_protocol.threading_enabled=true;
+        threading_width=Some 2.; threading_color=Some "red"} in
+      Lui_elements.column [Flat_outliner.threading_elbow ~library:false ~threading
+        ~active_chain:(Signal.value active) ~source:(Signal.constant scheduler nested)])) in
+    let elbows () =
+      S.flush mounted;
+      List.filter (fun node -> M.string_prop node "background" = Some "red") (nodes mounted) in
+    check "A sibling on the thread does not light this child's connector" (elbows () = []);
+    Signal.set (Option.get !chain) ["thread-parent"; "thread-child"];
+    check "The focused child mounts a connector with the configured width"
+      (List.exists (fun node -> Hashtbl.find_opt node.M.props "height" = Some (P.IntValue 2))
+         (elbows ()));
+    Signal.set (Option.get !chain) [];
+    check "Leaving the thread removes the connector" (elbows () = []);
+    ignore (Lui_app.dispose mounted.S.app);
+    Runtime.app_flush := previous_flush
+  in
   let ordinary_reference_count_check done_ =
+    threading_elbow_check ();
     let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
     and previous_flush = !Runtime.app_flush
     and previous_editor = !Editor_state.st and previous_fields = !Editor_state.field_sigs_opt
@@ -3458,6 +3739,7 @@ let run_views ~registry ~profile ~finish =
       if name="thread-api/get-render-snapshots" && !failed then
         Js.Promise.make (fun ~resolve:_ ~reject -> reject (Failure "reference count rejected") [@u])
       else Js.Promise.resolve (match name,args with
+        | "thread-api/get-block-property-areas", _ -> Fake_worker.empty_property_areas
         | "thread-api/get-render-snapshots",[_;request] ->
             let resources=Option.value (Wire.get request "resources") ~default:Wire.Nil in
             Wire.Map [Wire.kw "slots",Wire.Map (List.map (fun key ->
@@ -3538,6 +3820,7 @@ let run_views ~registry ~profile ~finish =
     let persisted = ref false and premature = ref false and source = ref None in
     Runtime.worker := Some {
       Worker_client.invoke_fn = (fun name args -> Js.Promise.resolve (match name,args with
+        | "thread-api/get-block-property-areas", _ -> Fake_worker.empty_property_areas
         | "thread-api/get-render-snapshots", [_;request] ->
             let resources = Option.value (Wire.get request "resources") ~default:Wire.Nil in
             Wire.Map [Wire.kw "slots", Wire.Map (List.filter_map (fun key ->
@@ -4266,7 +4549,8 @@ let run_views ~registry ~profile ~finish =
       let owner_key = ctx.owner_key ^ "-22222222-2222-4222-8222-222222222222" in
       let scope = Properties_value.text_editor_scope { ctx with owner_key } "fixture/text" in
       List.find_opt (fun n ->
-        M.string_prop n "data-attrs" = Some (P.data_attrs_encode ["data-field-editor-scope", scope]))
+        let attrs = Option.value (M.string_prop n "data-attrs") ~default:"" in
+        List.assoc_opt "data-field-editor-scope" (P.data_attrs_decode attrs) = Some scope)
         (nodes session)
     in
     let beta = beta_entry editor in
@@ -4424,6 +4708,22 @@ let run_views ~registry ~profile ~finish =
       {owner_key="property-date-fixture";block_uuid="date-owner";block_id=Some 79;
        jump_owner=Jump_state.owner ~scope:"main" ~container:"date-owner";
        refresh=(fun () -> ());is_page=false;class_schema=false} in
+    let reads = ref 0 in
+    ignore (Fake_worker.install (fun name _ ->
+      if name = "thread-api/entity" then incr reads;
+      Wire.Nil));
+    let area = Properties_state.area_data_of_block_wire (Wire.Map [
+      Wire.kw "block.temp/owner-repeated?", Wire.Bool true;
+      Wire.kw "block.temp/positioned-properties", Wire.Map [
+        Wire.kw "block-below", Wire.Array [Wire.Map [
+          Wire.kw "db/ident", Wire.kw "fixture/date";
+          Wire.kw "logseq.property/type", Wire.kw "datetime"]]];
+      Wire.kw "fixture/date", Wire.Float (Dates.make ~year:2000 ~month:1 ~day:1 ())]) in
+    let date = mount (fun _ -> Properties_value.view ~hover:None ctx (List.hd area.below)) in
+    check "Packed date rows render repeat styling without another owner read"
+      (!reads = 0 && List.exists (fun n -> n.M.kind = "link" &&
+        M.string_prop n "foreground" = Some "var(--lx-property-overdue-fg)") (nodes date));
+    ignore (Lui_app.dispose date.S.app);
     ignore (Fake_worker.install (fun _ _ -> Wire.Nil));
     List.iter (fun (positioned,many,icon) ->
       let value=Wire.Map ([Wire.kw "db/id",Wire.Int 80;Wire.kw "block/title",Wire.String "High"]
@@ -4890,9 +5190,9 @@ let run_views ~registry ~profile ~finish =
   let panel_editor = !Editor_state.st and panel_fields = !Editor_state.field_sigs_opt
   and panel_settings = !Settings_state.st in
   Editor_state.st := None; Editor_state.field_sigs_opt := None; Settings_state.st := None;
-  let reference_panel = mount (fun _ -> Lui_elements.column
+  let reference_panel = mount (fun ms -> Lui_elements.column
     [Right_sidebar_view.item_title reference_item;
-     Right_sidebar_view.item_body st 0 reference_item]) in
+     Right_sidebar_view.item_body ~blocks:(Signal.constant (Signal.signal_owner ms) reference_item.blocks) st 0 reference_item]) in
   check "Block-reference sidebar panels use Master's Block references heading"
     (List.exists (fun node -> M.string_prop node "text" = Some (I18n.t "reference/blocks"))
       (nodes reference_panel));
@@ -5983,6 +6283,12 @@ let run_views ~registry ~profile ~finish =
     in
     Option.get (find root)
   in
+  check "Table rows retain their bottom border"
+    (M.string_prop (body_of "flat-select-fixture") "shadow" =
+     Some "inset 0 -1px 0 hsl(var(--border))");
+  check "Table cells retain their vertical divider"
+    (List.exists (fun n -> class_has n "ls-table-cell" &&
+       M.string_prop n "shadow" = Some "inset -1px 0 0 hsl(var(--border))") (nodes sorting));
   check "Flat query rows clip sticky body cells just like Master's indexed item wrappers"
     (M.string_prop (body_of "flat-select-fixture") "overflow"=Some "hidden");
   check "Grouped query rows preserve sticky body cells while Pages rows still scroll away"
@@ -6738,7 +7044,7 @@ let run_views ~registry ~profile ~finish =
       end;
       was_open := open_);
     let open_search items =
-      Cmdk_state.set search_st {Cmdk_state.initial_view with open_=true;persist=false;
+      Cmdk_state.set search_st {Cmdk_state.initial_view with open_=true;
         groups=[{gid=G_nodes;gtitle="Results";gitems=items;gtotal=List.length items;
           glimit=10;gexpanded=false;gfilter_active=false}]};
       drain (); focus input in
@@ -6751,7 +7057,7 @@ let run_views ~registry ~profile ~finish =
          && Stub_dom.get_field document "activeElement" == body)) [pages;[]];
     open_search pages; escape ();
     run_timer (); run_timer ();
-    Cmdk_state.set search_st {Cmdk_state.initial_view with open_=true;persist=false};
+    Cmdk_state.set search_st {Cmdk_state.initial_view with open_=true};
     focus input; drain ();
     check "Reopening the palette cancels pending Escape body focus"
       ((Cmdk_state.get search_st).open_

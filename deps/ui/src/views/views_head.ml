@@ -159,11 +159,8 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
                      s.V.view_uuid = v0.Wr.vu
                      && inst.V.feature <> "query-result"
                      && inst.V.kind <> V.KUnlinkedRefs
-                     && (count_of s > 0
-                         || (* a filter combination can yield zero rows —
-                               cljs still shows the 0/total suffix so the
-                               filtered state stays visible *)
-                            (inst.V.kind = V.KLinkedRefs && s.V.refs_total > 0)))
+                     && (inst.V.kind <> V.KLinkedRefs || Wr.has_rows s.V.data)
+                     && count_of s > 0)
                    isig))
            (text ~font_size:"0.75rem" ~line_height:"1rem"
               ~foreground:"hsl(var(--muted-foreground))"
@@ -488,7 +485,8 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
         | Some (W.Keyword "property-values") ->
             List.mapi
               (fun index it ->
-                { P.si_label = (match W.map_get_string it "label" with Some label -> label
+                { P.si_label = (match W.get it "label" with
+                    | Some label -> Wr.prop_text label
                     | None -> invalid_arg "view filter value lacks a label")
                 ; si_value = string_of_int index
                 ; si_extra = Some (match W.get it "value" with Some value -> value
@@ -759,7 +757,7 @@ let rec show_more_menu inst =
                              (fun c ->
                                P.MCheck
                                  ( c.V.c_name
-                                 , s.V.group_by = Some c.V.c_id
+                                 , V.effective_group_by s = Some c.V.c_id
                                  , fun checked ->
                                      (V.ops ()).V.o_reconfigure inst
                                        (fun s -> { s with
@@ -782,7 +780,7 @@ let rec show_more_menu inst =
                          ; mk_group_sort inst "block/created-at"
                              (I.t "view.table/group-page-created-date") ] ) ]
                  else [])
-              ; (if s.V.group_by <> None then
+              ; (if V.effective_group_by s <> None then
                    let desc =
                      match s.V.group_desc with
                      | Some d -> d

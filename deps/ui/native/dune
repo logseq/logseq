@@ -61,6 +61,8 @@
 (rule
  (copy ../src/blocks/tree.ml tree.ml))
 (rule
+ (copy ../src/virt/outline_motion.ml outline_motion.ml))
+(rule
  (copy ../src/virt/outliner_projection.ml outliner_projection.ml))
 (rule
  (copy ../src/virt/issued_reveal.ml issued_reveal.ml))
@@ -224,6 +226,8 @@
  (copy ../src/render/render.ml render.ml))
 (rule
  (copy ../src/render/render_calc.ml render_calc.ml))
+(rule
+ (copy ../src/render/render_code.ml render_code.ml))
 (rule
  (copy ../src/render/render_html.ml render_html.ml))
 (rule

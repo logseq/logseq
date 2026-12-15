@@ -233,11 +233,15 @@ and keyed_card st b : t =
         (fst (Signal.get item_sig)))))
 
 let practice_again_btn st =
-  Ui_components.button ~key:"again" ~variant:`outline ~size:`sm
-    ~accessibility_identifier:"card-practice-again"
-    ~text:(t_ "flashcard.review/practice-again")
-    ~on_press:(fun _ -> Cards_state.practice_again st)
-    []
+  row ~key:"btns" ~margin_top:16
+    [ Ui_components.button ~key:"again" ~variant:`outline ~size:`sm
+        ~style:(Slot_style.make
+          ~hover_background:"var(--lx-gray-02, var(--rx-gray-02))"
+          ~hover_foreground:"var(--lx-gray-12, var(--rx-gray-12))" ())
+        ~accessibility_identifier:"card-practice-again"
+        ~text:(t_ "flashcard.review/practice-again")
+        ~on_press:(fun _ -> Cards_state.practice_again st)
+        [] ]
 
 (* A rejected deck/card fetch gets its own state with a retry — the
    same empty-looking body must not serve loading, empty, and failure. *)
@@ -310,16 +314,14 @@ let cards_body st =
                   ~value:(t_ "flashcard.empty/no-due-title") []
               ; paragraph ~key:"d"
                   ~value:(t_ "flashcard.empty/no-due-desc") []
-              ; box ~key:"btns" ~margin_top:16
-                  [ practice_again_btn st ] ]
+              ; practice_again_btn st ]
           else
             column ~key:"fin" ~style_class:"ls-card content ls-ml"
               ~margin_left:8
               ~min_height:(int_of_float (0.6 *. Ui_services.dom_viewport_height ()))
               [ paragraph ~key:"d"
                   ~value:(t_ "flashcard.review/finished") []
-              ; box ~key:"btns" ~margin_top:16
-                  [ practice_again_btn st ] ])
+              ; if all = [] then Logseq_el.nothing else practice_again_btn st ])
     (Logseq_el.own ctx
        (Signal.map2
           (fun (a, b) (phase, cur, all, loading, failed) ->

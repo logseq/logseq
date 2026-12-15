@@ -108,6 +108,7 @@ let page blocks : Model.page =
   ; page_tag_db_ids = []
   ; page_tag_icons = []
   ; page_blocks = blocks
+  ; page_outline_pending = false
   ; page_linked_refs = []
   ; page_parents = []
   }

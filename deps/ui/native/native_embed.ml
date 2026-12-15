@@ -914,30 +914,14 @@ let pump () =
       perf_mark "pump.total" t0;
       out)
 
-let rec prepare_window_close () =
+let prepare_window_close () =
   let open Promise_ext in
   let* () = Worker_client.await_idle () in
-  if !Editor_state.structure_pending then begin
-    let waiting = Js.Promise.make (fun ~resolve ~reject:_ ->
-      ignore (Host.set_timeout (fun () -> resolve ()) 16)) in
-    let* () = waiting in
-    prepare_window_close ()
-  end else begin
-    !(Editor_state.close_property_editor) ();
-    let* () = Worker_client.await_idle () in
-    let* () =
-      match Editor_state.editing () with
-      | Some e when Editor_state.is_draft e ->
-          (* Explicit drafts own their persistence (comment drafts write
-             through their owner as they change); they are not block
-             autosaves and must not reject close preparation. *)
-          Js.Promise.resolve ()
-      | Some e -> Editor_actions.commit_result e.uuid (Editor_actions.live_buffer e.uuid)
-      | None -> Js.Promise.resolve ()
-    in
-    let* () = Outliner_ops.flush_pending_save () in
-    Worker_client.await_idle ()
-  end
+  !(Editor_state.close_property_editor) ();
+  let* () = Worker_client.await_idle () in
+  (* Use the navigation barrier so input queued behind structural operations
+     and saves still preparing their worker requests are also drained. *)
+  Editor_actions.after_pending_input ~dismiss_drafts:false Worker_client.await_idle
 
 let enqueue_platform_event name payload =
   Host.enqueue (fun () -> Platform.emit_event name payload)
@@ -1087,7 +1071,13 @@ let keyboard_event node payload values =
        | Some "logseq-editor" -> ()
        | Some _ -> invalid_arg "Keyboard target is not an editor conduit"
        | None -> ());
-      ignore (Lui_app.flush app)) !current_app;
+      ignore (Lui_app.flush app);
+      (* A split can replace the editor before the next SDL event in
+         this very poll. Publish its focus request with the new sink. *)
+      if Option.is_some !Editor_state.pending_focus then begin
+        Editor_actions.focus_pending ();
+        ignore (Lui_app.flush app)
+      end) !current_app;
     prevented, take_patches_dbg "keyboard")
 
 let dispose () =

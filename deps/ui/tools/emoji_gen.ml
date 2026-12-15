@@ -33,10 +33,9 @@ let () =
   match Sys.argv with
   | [| _; emoji_js_path; out_path |] ->
       let ic = open_in_bin emoji_js_path in
-      let raw = really_input_string ic (in_channel_length ic) in
+      let raw = input_line ic in
       close_in ic;
-      (* strip the `globalThis.__emojiData=` assignment prefix and any
-         trailing `;` — the payload is plain JSON *)
+      (* The generator keeps the JSON literal on the factory's first line. *)
       let json_text =
         match
           (String.index_opt raw '{', String.rindex_opt raw '}')

@@ -567,7 +567,7 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
       guard ();
       let* result = match ops with
         | [] -> Js.Promise.resolve Wire.Nil
-        | _ -> Sdk_util.apply_ops_for_repo ~before_commit:guard
+        | _ -> Sdk_util.apply_ops_for_repo ~origin:Sdk ~before_commit:guard
             ~validate_ops:(fun ops -> try check_wire (Wire.Array ops) with Rejected error -> stop error)
             ~refresh:false repo ops (Wire.Map []) in
       guard ();

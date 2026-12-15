@@ -40,6 +40,7 @@ type nav = {
   hash : unit -> string;
   set_hash : string -> unit;
   replace_hash : string -> unit;
+  pop_hash : unit -> string option;
   back : unit -> unit;
   forward : unit -> unit;
   on_change : (unit -> unit) -> unit;
@@ -317,7 +318,6 @@ type dom = {
   scroll_row_into_view : scroller:el -> row:el -> unit;
   scroll_table_cell_into_view : el -> unit;
   ensure_fixups : unit -> unit;
-  selected_block_uuids : unit -> string list;
 }
 
 type t = {
@@ -364,6 +364,9 @@ val theme_apply_snapshot : theme_snapshot -> unit
 val nav_hash : unit -> string
 val nav_set_hash : string -> unit
 val nav_replace_hash : string -> unit
+
+(* Take the preceding in-app location without publishing a navigation event. *)
+val nav_pop_hash : unit -> string option
 val nav_back : unit -> unit
 val nav_forward : unit -> unit
 val nav_on_change : (unit -> unit) -> unit
@@ -453,7 +456,6 @@ val dom_confirm : string -> bool
 val dom_scroll_row_into_view : scroller:el -> row:el -> unit
 val dom_scroll_table_cell_into_view : el -> unit
 val dom_ensure_fixups : unit -> unit
-val dom_selected_block_uuids : unit -> string list
 
 val timers_timeout : (unit -> unit) -> int -> int
 val timers_clear_timeout : int -> unit

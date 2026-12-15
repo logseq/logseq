@@ -149,7 +149,7 @@ and apply_pending () : unit Ui_task.t =
      Apply them in transaction order so an older broadcast cannot overwrite
      a newer save after its response has marked the broadcast echo applied. *)
   let deltas =
-    Page_delta.drain_deferred () @ !pending_deltas
+    Page_delta.drain_deferred () @ List.rev !pending_deltas
     |> List.stable_sort (fun a b ->
       Option.compare Int.compare (Wire.map_get_int a "rev") (Wire.map_get_int b "rev"))
   in
@@ -386,7 +386,7 @@ let on_db_changes (payload : Wire.t) =
   let h = hooks_or_fail () in
   (match Wire.get payload "delta" with
    | Some delta ->
-       pending_deltas := !pending_deltas @ [ delta ];
+       pending_deltas := delta :: !pending_deltas;
        h.invalidate_pull_uuids (Page_delta.delta_uuids delta)
    | None ->
        pending_unknown_delta := true;

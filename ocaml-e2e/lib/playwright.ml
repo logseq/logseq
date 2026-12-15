@@ -269,6 +269,9 @@ external page_wait_for_url : page -> 'a -> 'opts Js.t -> unit Js.Promise.t
 
 (* {2 Keyboard} *)
 
+external keyboard_down : keyboard -> string -> unit Js.Promise.t = "down" [@@mel.send]
+external keyboard_up : keyboard -> string -> unit Js.Promise.t = "up" [@@mel.send]
+
 external keyboard_press :
   keyboard -> string -> 'opts Js.t -> unit Js.Promise.t = "press" [@@mel.send]
 

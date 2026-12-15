@@ -100,7 +100,66 @@ let lazy_row ?node_key ?(style_class="") ?(pinned=fun () -> false)
        (Lui_elements.custom (fun child_ctx child_parent ->
           Lui_elements.mount child_ctx ?parent:child_parent (render_child ())))]))
 
-let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
+(* The desktop host can collect the incoming rows before painting the scroll
+   transform. Keep the measured height on the same keyed row across a fling,
+   and retain interactive rows until they leave the overscan band. *)
+type row_phase = Spacer of int | Interactive
+
+type viewport = {
+  visible_gap : right:int -> y:float -> height:float -> bool;
+  update : right:int -> y:float -> h:float -> height:float -> pinned:bool -> bool;
+}
+
+let view_rows = Hashtbl.create 64
+let has_view_rows () = Hashtbl.length view_rows > 0
+
+let register_view ctx node view =
+  let canonical () = Lui_runtime.canonical_node ctx.Lui_ui.ui_application node in
+  Hashtbl.add view_rows node (canonical, view);
+  Signal.on_dispose ctx.ui_scope (fun () -> Hashtbl.remove view_rows node)
+
+let has_visible_spacer ~height ~rect_of =
+  Hashtbl.to_seq_values view_rows |> Seq.exists (fun (canonical, view) ->
+    match rect_of (canonical ()) with
+    | Some (y, h, right) when h > 0. && y < height && y +. h > 0. ->
+        view.visible_gap ~right ~y ~height
+    | _ -> false)
+
+let update_view_rows ~rect_of ~height ~pinned =
+  Hashtbl.fold (fun _ (canonical, view) changed ->
+    let node = canonical () in
+    match rect_of node with
+    | Some (y, h, right) when h > 0. ->
+        view.update ~right ~y ~h ~height ~pinned:(pinned node) || changed
+    | _ -> changed) view_rows false
+
+let view_row ~initial ~estimate render =
+  Lui_elements.custom (fun ctx parent ->
+    let phase = Signal.state ctx.Lui_ui.ui_scheduler
+        (if initial then Interactive else Spacer estimate) in
+    let draw = function
+      | Spacer _ -> Logseq_el.nothing
+      | Interactive -> render () in
+    let node = Lui_elements.mount ctx ?parent
+        (Ui_parts.int_prop Lui_protocol.MinHeight
+          ~value:(reactive (function Spacer h -> h | _ -> 0) (Signal.value phase))
+          (column ~shrink:0. ~min_width:0 [reactive draw (Signal.value phase)])) in
+    let visible_gap ~right:_ ~y:_ ~height:_ =
+      match Signal.get_state phase with Spacer _ -> true | _ -> false in
+    let update ~right:_ ~y ~h ~height ~pinned =
+        let current = Signal.get_state phase in
+        let next =
+          if y >= height +. 192. || y +. h <= -192. then
+            match current with
+            | Interactive when pinned -> current
+            | Interactive -> Spacer (int_of_float (Float.round h))
+            | Spacer _ -> current
+          else Interactive in
+        if next = current then false else (Signal.set phase next; true) in
+    register_view ctx node {visible_gap; update};
+    node)
+
+let list ?(prepaint = false) ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
     ?(estimate_size = fun _ -> 32.) ?(initial_rows = -1) ?(list_attrs = [])
     ?(list_class = "ls-virt-list") ?(pin_key = fun () -> None)
     ?(pin_sig = fun () -> None)
@@ -208,12 +267,19 @@ let list ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
             end))))
       (pin_sig ());
     let shared_extent = Signal.state sched 0. in
+    let estimates = Hashtbl.create 32 in
+    if prepaint then Array.iteri (fun i it ->
+      Hashtbl.replace estimates (key_of it) (int_of_float (estimate_size i))) data;
     let row_mount (it : 'a) : t =
       let k = key_of it in
       (* Hosts without a lazy-mount spine emit every
          row eagerly — the spacer would otherwise latch at 0px forever *)
       if initial_rows < 0 || not (lazy_spine ctx) then
-        box  [ render it ]
+        box [ render it ]
+      else if prepaint then
+          let estimate = match Hashtbl.find_opt estimates k with
+            | Some size -> size | None -> int_of_float (estimate_size 0) in
+          view_row ~initial:(Hashtbl.mem eager k) ~estimate (fun () -> render it)
       else
         let near = near_of k in
         let ns = (Signal.value (near)) in
@@ -245,46 +311,81 @@ let enable_table_windows () = table_windows := true
 let table_windows_supported () = !table_windows
 let table_window_overscan = 2
 
-let windowed ~label:_ ~entry_href:_ ~row_height ~rows ~count ~offset ~request
-    ~on_viewport ~key_of:_ ~render:_ ~render_live : t =
- Lui_elements.custom (fun ctx parent ->
+let recycled_rows (ctx : Lui_ui.ui_context) ~row_height ~rows ~count ~render_live =
   let height n = int_of_float (float n *. row_height) in
-  let previous = ref [] and next_slot = ref 0 in
+  (* Consecutive indices form a ring. When the viewport moves by one row
+     only its outgoing slot changes, including when scrolling backwards. *)
   let slots = Signal.own_signal ctx.ui_scope (Signal.map (fun rows ->
-    (* Keep overlapping rows in their slots and reuse departing slots for
-       arrivals. A distant scroll can retain all the row and cell nodes. *)
-    let positions = Hashtbl.create (List.length rows) in
-    List.iter (fun (index, _) -> Hashtbl.add positions index ()) rows;
-    let retained = Hashtbl.create (List.length rows) in
-    let free = List.filter_map (fun (index, slot) ->
-      if Hashtbl.mem positions index then (Hashtbl.add retained index slot; None)
-      else Some slot) !previous |> ref in
-    let pick index = match Hashtbl.find_opt retained index with
-      | Some slot -> slot
-      | None ->
-          (match !free with
-           | slot :: rest -> free := rest; slot
-           | [] -> let slot = !next_slot in incr next_slot; slot) in
-    let result = List.map (fun (index, item) -> index, pick index, item) rows in
-    previous := List.map (fun (index, slot, _) -> index, slot) result;
-    result) rows) in
-  let node =
-    Lui_elements.mount ctx ?parent (column ~accessibility_identifier:"all-pages-window" ~shrink:0.
-       ~data_attrs:(reactive (fun offset ->
-         [ "data-window-offset", string_of_float offset ]) offset)
+    let size = List.length rows in
+    List.map (fun (index, item) -> index mod size, item) rows) rows) in
        [ Ui_parts.int_prop Lui_protocol.HeightValue
            ~value:(reactive (function
              | (first, _) :: _ -> height first
              | [] -> 0) rows) (box ~shrink:0. [])
-       ; keyed ~source:slots ~cmp:Int.compare ~key:(fun (_, slot, _) -> slot)
+       ; keyed ~source:slots ~cmp:Int.compare ~key:fst
            ~mount:(fun slot -> Lui_elements.scoped (fun ctx ->
-             let item = Signal.own_signal ctx.ui_scope (Signal.map (fun (_, _, item) -> item) slot) in
+             let item = Signal.own_signal ctx.ui_scope (Signal.map snd slot) in
              (render_live item)))
        ; Ui_parts.int_prop Lui_protocol.HeightValue
            ~value:(reactive (fun rows count ->
              let stop = List.fold_left (fun _ (i, _) -> i + 1) 0 rows in
              height (max 0 (count - stop))) rows count) (box ~shrink:0. [])
-       ]) in
+       ]
+
+(* Class tables have a loaded prefix and a fixed row height. Publish the
+   visible slice before paint, using the same row pool as All Pages. *)
+let table ~initial_rows ~key_of:_ ~row_height ~items ~on_end ~render_live ~render:_ =
+  Lui_elements.custom (fun ctx parent ->
+    let own s = Signal.own_signal ctx.Lui_ui.ui_scope s in
+    let data = own (Signal.map Array.of_list items) in
+    let count = own (Signal.map Array.length data) in
+    (* The desktop host resolves the visible band before presenting.
+       Reserve the full height, but do not lay out a speculative prefix. *)
+    let initial = if table_windows_supported () then 0 else initial_rows in
+    let band = Signal.state ctx.ui_scheduler (0, initial) in
+    (* Keep revealed editors mounted when the user scrolls back left. *)
+    let extent = Signal.state ctx.ui_scheduler (if table_windows_supported () then 0 else max_int) in
+    let render_live = render_live (Signal.value extent) in
+    let rows = own (Signal.map2 (fun (first, stop) data ->
+      List.init (max 0 (min (Array.length data) stop - first))
+        (fun i -> first+i, data.(first+i))) (Signal.value band) data) in
+    let row_height = float row_height in
+    let node = Lui_elements.mount ctx ?parent
+      (column ~shrink:0. ~min_width:0
+        ~data_attrs:(reactive (fun n -> ["data-virt-count", string_of_int n]) count)
+        (recycled_rows ctx ~row_height ~rows ~count ~render_live)) in
+    Platform.register_dom_handler node ~events:"virt-end" (fun _ _ -> on_end ());
+    Signal.on_dispose ctx.ui_scope (fun () -> Platform.unregister_dom_handlers node);
+    let span ~y ~height =
+      let index x = max 0 (min (Signal.get count) (int_of_float x)) in
+      index (floor (-.y /. row_height)), index (ceil ((height -. y) /. row_height)) in
+    let row_gap ~y ~height =
+      let first, stop = span ~y ~height in
+      let a, b = Signal.get_state band in
+      first < a || stop > b in
+    let visible_gap ~right ~y ~height =
+      right > Signal.get_state extent || row_gap ~y ~height in
+    let update ~right ~y ~h:_ ~height ~pinned:_ =
+      let wider = right > Signal.get_state extent in
+      if wider then Signal.set extent right;
+      let first, stop = span ~y ~height in
+      let available = max 0. (height -. max 0. y) in
+      let size = int_of_float (ceil (available /. row_height)) + 2 * table_window_overscan + 1 in
+      let first = max 0 (min (Signal.get count - size) (first - table_window_overscan)) in
+      let next = first, max stop (first + size) in
+      if not (row_gap ~y ~height) || Signal.get_state band = next then wider
+      else (Signal.set band next; true) in
+    register_view ctx node {visible_gap; update};
+    node)
+
+let windowed ~label:_ ~entry_href:_ ~row_height ~rows ~count ~offset ~request
+    ~on_viewport ~key_of:_ ~render:_ ~render_live : t =
+ Lui_elements.custom (fun ctx parent ->
+  let node =
+    Lui_elements.mount ctx ?parent (column ~accessibility_identifier:"all-pages-window" ~shrink:0.
+       ~data_attrs:(reactive (fun offset ->
+         [ "data-window-offset", string_of_float offset ]) offset)
+       (recycled_rows ctx ~row_height ~rows ~count ~render_live)) in
   let geometry = ref None in
   Platform.register_dom_handler node ~events:"virt-window" (fun _ payload ->
     let open Js.Json in
@@ -299,7 +400,7 @@ let windowed ~label:_ ~entry_href:_ ~row_height ~rows ~count ~offset ~request
   Signal.on_dispose ctx.ui_scope (fun () -> Platform.unregister_dom_handlers node);
   node)
 
-let rows_sig ~key ~cmp ~mount ?(on_end = fun () -> ())
+let rows_sig ~key ~cmp ~mount ?preview:_ ?(on_end = fun () -> ())
     ?(initial_rows = -1) ?overscan
     ?(on_projection_measure = fun (_ : string) (_ : string) (_ : string) (_ : float) -> ())
     ?(on_projection_width = fun (_ : float) -> ()) ~estimate_size
@@ -348,7 +449,7 @@ let rows_sig ~key ~cmp ~mount ?(on_end = fun () -> ())
     else
       let near = near_of k in
       let ns = (Signal.value (near)) in
-      lazy_row ~key:k ~estimate_size near ns (fun () -> mount item_sig)
+      lazy_row ~key:k ~estimate_size:(fun _ -> estimate_size (Signal.get item_sig)) near ns (fun () -> mount item_sig)
   in
   (* TODO(component): same data-virt-count + virt-end dom-event Swift spine
      contract as [list] — stays a logseq-div *)

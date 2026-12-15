@@ -321,7 +321,7 @@ type area =
   ; a_state : area_data Signal.state
   ; a_fetch : unit -> unit Js.Promise.t
   ; a_scheduler : Signal.scheduler
-  ; a_primed : bool
+  ; a_initial_load : unit Js.Promise.t option
   }
 
 let areas : (string, area) Hashtbl.t = Hashtbl.create 16
@@ -336,7 +336,10 @@ let guarded (refresh : unit -> unit Js.Promise.t) =
 
 (* Keep the fetched snapshot independent of the mounted row. Virtualized
    rows can leave the viewport and remount without losing their properties. *)
-let primed : (string, bool * area_data) Hashtbl.t = Hashtbl.create 16
+type snapshot = { hidden : bool; data : area_data; mutable last_used : int }
+let primed : (string, snapshot) Hashtbl.t = Hashtbl.create 16
+let access = ref 0
+let touch () = incr access; !access
 let primed_repo = ref None
 
 let ensure_primed_repo () =
@@ -354,15 +357,25 @@ let primed_key_uuid key =
 let primed_area key =
   ensure_primed_repo ();
   match Hashtbl.find_opt primed key with
-  | Some (hidden, data) when hidden = show_empty_enabled (primed_key_uuid key) ->
-      Some data
+  | Some snapshot when snapshot.hidden = show_empty_enabled (primed_key_uuid key) ->
+      snapshot.last_used <- touch ();
+      Some snapshot.data
   | _ -> None
 
 let prime_area key data =
   ensure_primed_repo ();
-  if Hashtbl.length primed >= 8192 && not (Hashtbl.mem primed key) then
-    Hashtbl.clear primed;
-  Hashtbl.replace primed key (show_empty_enabled (primed_key_uuid key), data)
+  (* The journal window can reload cold rows before mounting them.
+     Keep recent hits across scroll reversals and avoid a full cache flush. *)
+  let capacity = match (Runtime.model ()).Model.route with
+    | Model.Home | Model.Journals -> 1024
+    | _ -> 8192 in
+  if Hashtbl.length primed >= capacity && not (Hashtbl.mem primed key) then begin
+    let cutoff = !access - capacity / 2 in
+    Hashtbl.filter_map_inplace (fun _ snapshot ->
+      if snapshot.last_used > cutoff then Some snapshot else None) primed
+  end;
+  let hidden = show_empty_enabled (primed_key_uuid key) in
+  Hashtbl.replace primed key { hidden; data; last_used = touch () }
 
 (* cljs properties' drops icon/query/class-properties from the visible
    panel rows *)
@@ -436,7 +449,17 @@ let area_data_of_block_wire block_w : area_data =
       let rows, hidden = D.split_display display in
       let rows = List.filter is_panel_row rows in
       let hidden = List.filter is_panel_row hidden in
-      { empty_area_data with left; right; below; rows; hidden }
+      (* The compact batch includes the date owner flag once per block.
+         Keep it on the row so a refresh also updates the mounted date. *)
+      let dates = match W.get block_w "block.temp/owner-repeated?" with
+        | Some (W.Bool _ as repeated) ->
+            List.map (fun row -> match row, D.row_type row with
+              | W.Map fields, ("date" | "datetime") ->
+                  W.Map ((W.Keyword "block.temp/owner-repeated?", repeated) :: fields)
+              | _ -> row)
+        | _ -> Fun.id in
+      { empty_area_data with left = dates left; right = dates right; below = dates below;
+                             rows = dates rows; hidden = dates hidden }
   | _ -> empty_area_data
 
 let prime_empty_block_areas uuids =
@@ -447,16 +470,8 @@ let block_needs_area (block : Model.block) =
 
 let block_area_primed uuid = Option.is_some (primed_area ("block:" ^ uuid))
 
-let await_block_area uuid =
-  let repo = Runtime.repo () in
-  let show_hidden = show_empty_enabled uuid in
-  let* wire = D.block_render_data ~show_hidden uuid in
-  if Runtime.repo () = repo && show_empty_enabled uuid = show_hidden then
-    prime_area ("block:" ^ uuid) (area_data_of_block_wire wire);
-  Js.Promise.resolve ()
-
-(* pre-mount priming for the load pipeline: one batched get-blocks
-   render-data call for every block about to render, decoded into the
+(* pre-mount priming for the load pipeline: one batched property area
+   request for every block about to render, decoded into the
    primed cache so first-frame chips carry their data. *)
 let prime_block_areas ~current uuids : unit Js.Promise.t =
   let key uuid = "block:" ^ uuid in
@@ -496,9 +511,9 @@ let prime_block_tree_areas ~current blocks =
 (* shared per-key data state — created with the mounting context's
    scheduler on first use; the fetch fires once and every refresh()
    republishes into the same signal *)
-let area_state (context : Lui_ui.ui_context) ~key
+let area (context : Lui_ui.ui_context) ~key
     ~(fetch : (area_data -> unit) -> unit Js.Promise.t) :
-    area_data Signal.state =
+    area =
   (* entries are keyed by block/page but the signal belongs to the
      mounting scheduler — multi-boot harnesses (and any future
      multi-scheduler host) must never combine a stale entry's state
@@ -511,22 +526,23 @@ let area_state (context : Lui_ui.ui_context) ~key
     in
     let st = Signal.state context.Lui_ui.ui_scheduler initial in
     let fetch_generation = ref 0 in
+    let refresh () =
+      incr fetch_generation;
+      let generation = !fetch_generation in
+      let repo = Runtime.repo () in
+      let show_hidden = show_empty_enabled (primed_key_uuid key) in
+      fetch (fun d ->
+        if generation = !fetch_generation && Runtime.repo () = repo
+           && show_empty_enabled (primed_key_uuid key) = show_hidden then begin
+          prime_area key d;
+          if Runtime.signal_get st <> d then Runtime.signal_set st d
+        end)
+    in
     { a_consumers = 0
     ; a_state = st
-    ; a_fetch =
-        (fun () ->
-          incr fetch_generation;
-          let generation = !fetch_generation in
-          let repo = Runtime.repo () in
-          let show_hidden = show_empty_enabled (primed_key_uuid key) in
-          fetch (fun d ->
-            if generation = !fetch_generation && Runtime.repo () = repo
-               && show_empty_enabled (primed_key_uuid key) = show_hidden then begin
-              prime_area key d;
-              if Runtime.signal_get st <> d then Runtime.signal_set st d
-            end))
+    ; a_fetch = refresh
     ; a_scheduler = context.Lui_ui.ui_scheduler
-    ; a_primed = freshly_primed
+    ; a_initial_load = if freshly_primed then None else Some (guarded refresh)
     }
   in
   let a =
@@ -551,8 +567,10 @@ let area_state (context : Lui_ui.ui_context) ~key
         match Hashtbl.find_opt areas key with
         | Some current when current == a -> Hashtbl.remove areas key
         | _ -> ());
-  if a.a_consumers = 1 && not a.a_primed then ignore (guarded a.a_fetch);
-  a.a_state
+  a
+
+let area_state context ~key ~fetch =
+  (area context ~key ~fetch).a_state
 
 let refresh_key key =
   Hashtbl.remove primed key;
@@ -579,8 +597,8 @@ let drop_row ~owner_uuid ~title =
   let suffix = ":" ^ owner_uuid in
   let owned key = String.ends_with ~suffix key in
   Hashtbl.filter_map_inplace
-    (fun key ((hidden, data) as snapshot) ->
-      Some (if owned key then (hidden, drop_title_of data title) else snapshot))
+    (fun key snapshot ->
+      Some (if owned key then {snapshot with data=drop_title_of snapshot.data title} else snapshot))
     primed;
   Hashtbl.iter
     (fun key a ->
@@ -617,6 +635,7 @@ let area_hit affected key data =
         :: _ ->
           true
       | W.Keyword "display-properties" :: W.Uuid u :: _ -> u = uuid
+      | W.Keyword "bidirectional" :: W.Uuid u :: _ -> u = uuid
       | W.Keyword "entity" :: W.Uuid u :: _ ->
           u = uuid || area_displays_value data u
       | _ -> false)
@@ -637,8 +656,8 @@ let pending_affected = ref None
 
 let refresh_affected affected =
   ensure_primed_repo ();
-  Hashtbl.filter_map_inplace (fun key ((_, data) as snapshot) ->
-      if affected = [] || area_hit affected key data then None else Some snapshot)
+  Hashtbl.filter_map_inplace (fun key snapshot ->
+      if affected = [] || area_hit affected key snapshot.data then None else Some snapshot)
     primed;
   match !pending_affected with
   | Some pending ->
@@ -669,11 +688,37 @@ let refresh_all_now () =
   Runtime.flush_now ();
   Js.Promise.resolve ()
 
+(* immediate targeted rebuild for commit paths. Empty affected keys mean
+   the transaction did not describe its impact, so keep the full refresh. *)
+let refresh_affected_now affected =
+  if affected = [] then refresh_all_now ()
+  else begin
+    ensure_primed_repo ();
+    Hashtbl.filter_map_inplace (fun key snapshot ->
+        if area_hit affected key snapshot.data then None else Some snapshot)
+      primed;
+    let targets =
+      Hashtbl.fold (fun key a acc ->
+          if area_hit affected key (Runtime.signal_get a.a_state) then a :: acc
+          else acc)
+        areas []
+    in
+    let* _ =
+      List.map (fun a -> guarded a.a_fetch) targets
+      |> Array.of_list
+      |> Js.Promise.all
+    in
+    Runtime.flush_now ();
+    Js.Promise.resolve ()
+  end
+
 (* sdk apply_ops awaits this before resolving — avoids a
    properties->sdk dependency cycle *)
 let () =
   Runtime.hooks.refresh_property_areas <-
-    (fun () -> Subs_state.task_of_promise (refresh_all_now ()))
+    (fun () -> Subs_state.task_of_promise (refresh_all_now ()));
+  Runtime.hooks.refresh_property_areas_affected <-
+    (fun affected -> Subs_state.task_of_promise (refresh_affected_now affected))
 
 (* Immediate refresh for flows that must render before the next user
    action (e.g. a pending inline editor must mount before the user can

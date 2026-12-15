@@ -413,6 +413,9 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                              [Ui_components.Prop.hover_background highlight_background;
                               Ui_components.Prop.hover_foreground "var(--ls-secondary-text-color, hsl(var(--popover-foreground)))"]
                              (list_item ~key:(item_key index) ~disabled:(not actionable)
+                           ~data_attrs:(reactive (fun state ->
+                             if state.active = index then ["data-highlighted", ""] else [])
+                             (Signal.value st))
                            ?height:(if node_picker then Some 36 else if compact then Some 32 else None)
                            ?min_height:(if node_picker then Some 36 else if compact then Some 32 else None)
                            ?padding_horizontal:(if node_picker then Some 8 else if compact then Some 8 else None)

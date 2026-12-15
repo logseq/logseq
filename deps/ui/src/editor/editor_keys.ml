@@ -81,6 +81,12 @@ let table_horizontal_navigation_key ev =
        (fun target -> target.Ui_services.attr "data-table-keyboard-nav" = Some "true")
        ev.Ui_services.target
 
+let property_navigation_key ev =
+  not (mods ev || ev.Ui_services.alt)
+  && List.mem (ev_key ev) ["ArrowUp"; "ArrowDown"; "ArrowLeft"; "ArrowRight"; "Enter"; " "]
+  && Option.exists (fun target -> Option.is_some (target.Ui_services.attr "data-property-nav"))
+       ev.Ui_services.target
+
 let input_composing ev =
   ev.Ui_services.composing
   || (match S.editing () with
@@ -557,9 +563,12 @@ let insert_link_model (m : Edit_model.t) =
 
 (* up/down inside the editing model: alt/meta+shift moves the block, mod
    collapses, boundary arrows leave the buffer *)
-let move_block_chord ~shift ~alt ~meta ~ctrl =
-  shift && not ctrl
-  && if Ui_services.env_is_mac () then meta && not alt else alt && not meta
+let move_block_chord ~key ~shift ~alt ~meta ~ctrl =
+  match key with
+  | "ArrowUp" | "ArrowDown" ->
+      let id = if key = "ArrowUp" then "editor/move-block-up" else "editor/move-block-down" in
+      Keymap_data.matches_key id ~key ~meta ~ctrl ~shift ~alt
+  | _ -> false
 
 type vertical_outcome =
   | Vertical_inside
@@ -570,18 +579,7 @@ type vertical_outcome =
 let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
     (m : Edit_model.t) =
   let up = kev.Edit_model.key = "ArrowUp" in
-  let mac_doc_selection_chord =
-    Ui_services.env_is_mac () && kev.shift && kev.meta
-    && not (kev.alt || kev.ctrl)
-  in
-  if mac_doc_selection_chord then
-    (* Inside a text caret, macOS cmd+shift+up/down extends the text
-       selection to the document boundary. Block movement remains the
-       same chord outside editing, where there is no text-selection
-       conflict. *)
-    Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false)),
-    Vertical_inside
-  else if move_block_chord ~shift:kev.shift ~alt:kev.alt ~meta:kev.meta ~ctrl:kev.ctrl then (
+  if move_block_chord ~key:kev.key ~shift:kev.shift ~alt:kev.alt ~meta:kev.meta ~ctrl:kev.ctrl then (
     A.move_blocks_up_down ~uuid up;
     Edit_model.clear_vertical_goal m, Vertical_inside)
   else if kev.meta || kev.ctrl then (
@@ -819,12 +817,6 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
             m
         | "e" when meta ->
             A.quick_add ();
-            m
-        | "p" when (meta || ctrl) && not shift ->
-            (* cljs :editor/add-property mod+p — the new-property dialog
-               on the editing block *)
-            Popups_state.emit_cmd "add-property"
-              [ "block", Json.String uuid ];
             m
         | "." when (meta || ctrl) && zoom_in_binding_live () ->
             (* editor/zoom-in: mod+. and mod+shift+. both zoom — on
@@ -1082,7 +1074,10 @@ let title_tab_traversal ev =
    while editing, non-editor commands still fire (global-prevent-default)
    except the non-editing-only set *)
 let chord_may_run ~target ~control ~title_tab editing cid =
-  if editing && (cid = "editor/copy" || cid = "editor/cut") then false
+  if (cid = "go/backward" || cid = "go/forward")
+     && closest ".CodeMirror, .code-editor" target <> None
+  then false
+  else if editing && (cid = "editor/copy" || cid = "editor/cut") then false
   else if cid = "editor/indent" || cid = "editor/outdent" then
     not control && (S.editing () <> None || !S.pending_focus <> None
                     || (S.selection_active () && not title_tab))
@@ -1173,7 +1168,7 @@ let on_global_key ev =
     ev.Ui_services.stop_immediate ())
   else if ev.Ui_services.default_prevented || input_composing ev
      || closest ".pswp" ev.Ui_services.target <> None
-     || control_owned_key ev || table_horizontal_navigation_key ev
+     || control_owned_key ev || table_horizontal_navigation_key ev || property_navigation_key ev
   then cancel_pending_chord ()
   (* the open cmdk palette owns every key *)
   else if not (ac_popup_open ()) then
@@ -1195,16 +1190,8 @@ let on_global_key ev =
           in
           let control = control_target ev in
           let title_tab = title_tab_traversal ev in
-          let mac_doc_selection_chord =
-            Ui_services.env_is_mac () && ev.Ui_services.shift
-            && ev.Ui_services.meta && not (ev.Ui_services.alt || ev.Ui_services.ctrl)
-            && (ev_key ev = "ArrowUp" || ev_key ev = "ArrowDown")
-          in
           let tbl = List.filter (fun (binding, cid) ->
             (is_prefix cand binding || is_prefix single binding)
-            && not
-                 (mac_doc_selection_chord && editing
-                  && (cid = "editor/move-block-up" || cid = "editor/move-block-down"))
             && chord_may_run ~target:ev.Ui_services.target ~control
                  ~title_tab:(title_tab && binding = single) editing cid) tbl in
           let tbl = if palette_open () then
@@ -1231,7 +1218,7 @@ let on_global_key ev =
               else if (cid = "editor/indent" || cid = "editor/outdent")
                       && A.split_input_pending ()
               then
-                A.enqueue_after_structure ~wake:false (fun () ->
+                A.enqueue_after_structure (fun () ->
                   Cmdk_state.dispatch_id cid)
               else if not
                 (cid = "ui/toggle-settings" && stroke = "mod+,"
@@ -1323,17 +1310,8 @@ let on_normal_key ev =
   and alt = ev.Ui_services.alt
   and meta = ev.Ui_services.meta in
   let selected () = S.selection_active () in
-  let move = move_block_chord ~shift ~alt ~meta ~ctrl:ev.Ui_services.ctrl in
+  let move = move_block_chord ~key ~shift ~alt ~meta ~ctrl:ev.Ui_services.ctrl in
   match key with
-  | "p" when meta && not shift && selected () ->
-      (* cljs :editor/add-property mod+p — the new-property dialog on the
-         first selected block *)
-      ev.Ui_services.prevent_default ();
-      (match A.selected_uuids () with
-       | u :: _ ->
-           Popups_state.emit_cmd "add-property"
-             [ "block", Json.String u ]
-       | [] -> ())
   | "Backspace" | "Delete" when selected () ->
       ev.Ui_services.prevent_default ();
       A.delete_selection ()
@@ -1385,7 +1363,7 @@ let on_normal_key ev =
       A.indent_or_outdent ~indent:(not shift)
   | "Enter" when mods ev ->
       ev.Ui_services.prevent_default ();
-      List.iter Editor_commands.cycle_todo (A.selected_uuids ())
+      Editor_cmds.cycle_todos (A.selected_uuids ())
   | "Enter" when shift && selected () ->
       (* cljs shift+enter = open-selected-blocks-in-sidebar *)
       ev.Ui_services.prevent_default ();
@@ -2171,6 +2149,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
   end
 
 let () =
+  A.drain_navigation_input := cancel_pending_vertical;
   S.surface_input := (fun frame uuid input -> apply_input ~frame uuid input);
   Editor_sink.key_passthrough := (fun uuid key ->
     key = "Tab" && S.editing_uuid () = Some uuid && ac_popup_open ())
@@ -2470,7 +2449,7 @@ let consume_drag_click () =
 
 let on_keydown ev =
   if Ui_services.env_native_drag () && ev_key ev = "Escape" then drag_cancel ();
-  if table_horizontal_navigation_key ev then () else
+  if table_horizontal_navigation_key ev || property_navigation_key ev then () else
   let control = control_target ev in
   if blocked_default ~control ev then begin
     ev.Ui_services.prevent_default ();

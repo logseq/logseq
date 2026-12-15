@@ -167,6 +167,7 @@ type page =
   ; page_tag_db_ids : int list (* aligned with page_tags *)
   ; page_tag_icons : icon list (* ordered by tag entity ID *)
   ; page_blocks : block list
+  ; page_outline_pending : bool (* A journal summary has no editable rows yet. *)
   ; page_linked_refs : block list (* linked references, for journal items *)
   ; page_parents : block list (* block-zoom breadcrumb chain, root first *)
   ; page_db_collapsable : bool
@@ -558,7 +559,7 @@ let split_insert ?above ?inherit_order_list page ~uuid ~before ~new_block ~sibli
        ~uuid ~before ~new_block ~sibling)
 
 (* Remove the row from its sibling list and leave unrelated rows intact. *)
-let delete_block ?before (page : page) uuid : page option =
+let delete_in_blocks ?before (blocks : block list) uuid : block list option =
   let matches = block_has_uuid uuid in
   let removed = ref false in
   let[@tail_mod_cons] rec remove = function
@@ -570,12 +571,16 @@ let delete_block ?before (page : page) uuid : page option =
         if adjacent then (removed := true; rest) else blocks
     | b :: rest -> b :: remove rest
   in
-  match map_list_where matches remove page.page_blocks with
-  | Some blocks when !removed -> Some {page with page_blocks = blocks}
+  match map_list_where matches remove blocks with
+  | Some blocks when !removed -> Some blocks
   | _ -> None
 
+let delete_block ?before (page : page) uuid : page option =
+  Option.map (fun blocks -> {page with page_blocks = blocks})
+    (delete_in_blocks ?before page.page_blocks uuid)
+
 (* Move the selected run beneath its previous sibling before worker refresh. *)
-let indent_blocks (page : page) (uuids : string list) : page option =
+let indent_in_blocks (blocks : block list) (uuids : string list) : block list option =
   let sel = List.sort_uniq compare uuids in
   let is_sel b =
     match b.block_uuid with Some u -> List.mem u sel | None -> false
@@ -609,15 +614,19 @@ let indent_blocks (page : page) (uuids : string list) : page option =
     loop [] blocks
   in
   match
-    map_list_where is_sel absorb_runs page.page_blocks
+    map_list_where is_sel absorb_runs blocks
   with
   | Some blocks' when !changed ->
-      Some { page with page_blocks = blocks' }
+      Some blocks'
   | _ -> None
+
+let indent_blocks (page : page) (uuids : string list) : page option =
+  Option.map (fun blocks -> {page with page_blocks = blocks})
+    (indent_in_blocks page.page_blocks uuids)
 
 (* optimistic outdent: lift selected children out of their parent and
    reinsert them after it *)
-let outdent_blocks ~logical (page : page) (uuids : string list) : page option =
+let outdent_in_blocks ~logical (blocks : block list) (uuids : string list) : block list option =
   let sel = List.sort_uniq compare uuids in
   let is_sel b =
     match b.block_uuid with Some u -> List.mem u sel | None -> false
@@ -667,27 +676,31 @@ let outdent_blocks ~logical (page : page) (uuids : string list) : page option =
   match
     map_list_where
       (fun b -> List.exists is_sel b.block_children)
-      lift page.page_blocks
+      lift blocks
   with
   | Some blocks' when !changed ->
-      Some { page with page_blocks = blocks' }
+      Some blocks'
   | _ -> None
+
+let outdent_blocks ~logical (page : page) (uuids : string list) : page option =
+  Option.map (fun blocks -> {page with page_blocks = blocks})
+    (outdent_in_blocks ~logical page.page_blocks uuids)
 
 (* optimistic reorder for move-up/down: only handles the common case of a
    contiguous run of top-level blocks; anything else is left for the worker
    refresh to reconcile *)
-let move_selected_top_blocks (page : page) (uuids : string list) (up : bool)
-    : page =
+let move_selected_top_in_blocks (blocks : block list) (uuids : string list) (up : bool)
+    : block list =
   let sel = List.sort_uniq compare uuids in
   let idx =
-    List.mapi (fun i b -> (b, i)) page.page_blocks
+    List.mapi (fun i b -> (b, i)) blocks
     |> List.filter_map (fun (b, i) ->
            match b.block_uuid with
            | Some u when List.mem u sel -> Some (i, b)
            | _ -> None)
   in
   match idx with
-  | [] -> page
+  | [] -> blocks
   | _ ->
       let positions = List.map fst idx in
       let contiguous =
@@ -699,14 +712,14 @@ let move_selected_top_blocks (page : page) (uuids : string list) (up : bool)
                  (first + 1, true) rest)
         | [] -> false
       in
-      if not contiguous then page
+      if not contiguous then blocks
       else
         let first = List.hd positions in
         let n = List.length positions in
-        if up && first = 0 then page
-        else if (not up) && first + n >= List.length page.page_blocks then page
+        if up && first = 0 then blocks
+        else if (not up) && first + n >= List.length blocks then blocks
         else
-          let arr = Array.of_list page.page_blocks in
+          let arr = Array.of_list blocks in
           if up then (
             let pivot = arr.(first - 1) in
             Array.blit arr first arr (first - 1) n;
@@ -715,7 +728,12 @@ let move_selected_top_blocks (page : page) (uuids : string list) (up : bool)
             let pivot = arr.(first + n) in
             Array.blit arr first arr (first + 1) n;
             arr.(first) <- pivot);
-          { page with page_blocks = Array.to_list arr }
+          Array.to_list arr
+
+let move_selected_top_blocks (page : page) (uuids : string list) (up : bool)
+    : page =
+  let blocks = move_selected_top_in_blocks page.page_blocks uuids up in
+  if blocks == page.page_blocks then page else {page with page_blocks = blocks}
 
 (* Preserve record identity across refresh decodes: a re-fetched block
    that is structurally unchanged keeps its previous record (and
@@ -725,22 +743,22 @@ let move_selected_top_blocks (page : page) (uuids : string list) (up : bool)
    refresh. Children pair by uuid, not position, so splices still match
    correctly. *)
 let rec merge_blocks (prev : block list) (next : block list) : block list =
-  match prev with
-  | [] -> next
+  match prev, next with
+  | [], _ -> next
+  | _, [] -> []
   | _ ->
-      let table =
-        List.fold_left
-          (fun t (b : block) ->
-            match b.block_uuid with
-            | Some u -> (u, b) :: t
-            | None -> t)
-          [] prev
-      in
+      let table = Hashtbl.create (List.length prev) in
+      List.iter
+        (fun (b : block) ->
+          match b.block_uuid with
+          | Some u -> Hashtbl.replace table u b
+          | None -> ())
+        prev;
       List.map
         (fun (b : block) ->
           match b.block_uuid with
           | Some u -> (
-              match List.assoc_opt u table with
+              match Hashtbl.find_opt table u with
               | Some old -> merge_block old b
               | None -> b)
           | None -> b)

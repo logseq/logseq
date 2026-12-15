@@ -68,12 +68,10 @@ let block_bullet_ring =
 
 let block_bullet ?key ?(font_size = 16.) ?(opacity = 0.8) ?opacity_signal
     ?data_attrs () : t =
-  (* Typed dimensions are whole pixels; master's dot diameter is 0.4em plus
-     the ring the bullet carries, which lands at 0.5em for the outer edge. *)
-  let size = int_of_float (Float.round (font_size *. 0.5)) in
+  (* The 0.4em dot sits inside the separate 1em hover/collapse target. *)
+  let size = int_of_float (Float.round (font_size *. 0.4)) in
   box ?key ~style_class:"bullet" ~width:size ~height:size ~corner_radius:999
     ~opacity ?opacity_signal ~background:block_bullet_color
-    ~border_width:1 ~border_color:block_bullet_ring
     ~transition:"transform 0.2s" ?data_attrs []
 
 (* Application form colors belong to the shared view layer. Constructor
@@ -198,6 +196,7 @@ let button_recipe make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_hor
          (Slot_style.typography ~user_select:`none ~font_size:font ~line_height:line ~font_weight:500 ())
          (Slot_style.text_flow ~white_space:`nowrap ())) in
   let style = match style with None -> defaults | Some style -> Slot_style.merge defaults style in
+  let style = Slot_style.merge style (Slot_style.make ~focus_shadow:"none" ()) in
   make ?style:(Some style)
       ?key ?gap ?main ?cross ?grow ?padding ?padding_horizontal
     ?padding_vertical ?margin ?margin_horizontal ?margin_vertical ?margin_top ?margin_right ?margin_bottom ?margin_left
@@ -1242,19 +1241,18 @@ let sub_card_shadow =
   ( Prop.shadow "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / \
         0.1)" )
 
-(* Floating dialog close — the .ui__dialog-close spec (absolute
-   top-right, 16px ghost icon, hover/focus opacity) as props. Mounts
-   inside .lui-dialog-body; the fixed-positioned .lui-dialog section is
-   the containing block. *)
+(* Keep the icon center 24px from each edge with a padded 32px target. *)
 let dialog_close ~key ~label ~on_press : t =
   with_props
     [ Prop.position `absolute
-    ; Prop.inset_top 16.
-    ; Prop.inset_right 16.
+    ; Prop.inset_top 8.
+    ; Prop.inset_right 8.
     ; Prop.opacity 0.7
     ; Prop.hover_opacity 1. ]
-    (icon_button ~key ~variant:`ghost ~size:`icon ~width:16 ~height:16
-       ~corner_radius:4 ~icon:(`app "x") ~label ~on_press [])
+    (button ~key ~variant:`ghost ~width:32 ~height:32 ~padding:8 ~corner_radius:4
+       ~text:"" ~label ~main:`center ~cross:`center ~on_press
+       [with_props [Prop.pointer_enabled false]
+          (icon ~name:(`app "x") ~point_size:16 [])])
 
 (* -- editor chrome (task 5) -------------------------------------------- *)
 

@@ -113,8 +113,6 @@ let run ?quick_capture_repo () =
     else if Ui_services.env_native_block_controls () && not (Ui_services.env_publishing ())
     then Rtc_flows.defer_start () else fun () -> () in
   apply_storage_env ();
-  (* emoji-mart: registers <em-emoji> + SearchIndex *)
-  Emoji_mart.install ();
   (* pdf: Pdf_state.open_request -> mount/teardown the viewer portal *)
   Pdf.install ();
   let w = Worker_client.create () in

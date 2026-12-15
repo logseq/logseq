@@ -265,11 +265,7 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
                   <> None))
              (Properties_data.entity_by_uuid uuid)))
   ; open_tag_dialog = Dialogs_state.open_tag
-  ; open_property_dialog =
-      (fun uuid ->
-        match uuid with
-        | Some u -> Properties_dialog.open_for_block u
-        | None -> Properties_dialog.open_for_current ())
+  ; open_property_dialog = Properties_dialog.open_for_current
   ; open_named_property =
       (fun ~uuids ~ident ->
         match uuids with
@@ -383,7 +379,7 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; toggle_collapse = Editor_actions.toggle_collapse
   ; set_collapsed = Editor_actions.set_collapsed
   ; toggle_open_blocks = Editor_actions.toggle_open_blocks
-  ; cycle_todo = List.iter Editor_commands.cycle_todo
+  ; cycle_todo = Editor_cmds.cycle_todos
   ; undo = Editor_actions.undo
   ; redo = Editor_actions.redo
   ; quick_add = Editor_actions.quick_add

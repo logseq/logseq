@@ -1110,7 +1110,8 @@ let get_display_properties_endpoint args =
       | Some block ->
           let opts = Wire.get "opts" opts_v in
           pure
-            (Display_properties.display_properties db block
+            (Outliner_tree.with_property_cache db @@ fun cache ->
+             Display_properties.display_properties ~cache db block
                ~gallery_view:(opt_bool opts "gallery-view?" ~default:false)
                ~page_title:(opt_bool opts "page-title?" ~default:false)
                ~sidebar_properties:(opt_bool opts "sidebar-properties?" ~default:false)

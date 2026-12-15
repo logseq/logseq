@@ -564,13 +564,15 @@ let worker_op_logs logs op_names =
 
 let editor_input_state env =
   js_json env
-    "(() => { \
-     const editor = document.querySelector('.editor-wrapper textarea'); \
+    "(async () => { \
+     const uuid = await logseq.api.check_editing(); \
+     const editor = uuid && document.getElementById('edit-block-' + uuid); \
+     const cursor = editor && await logseq.api.get_editing_cursor_position(); \
      return JSON.stringify({ \
-     value: editor?.value ?? null, \
+     value: editor && await logseq.api.get_editing_block_content(), \
      focused: editor === document.activeElement, \
-     selectionStart: editor?.selectionStart ?? null, \
-     selectionEnd: editor?.selectionEnd ?? null, \
+     caret: cursor?.pos, \
+     collapsed: window.getSelection().isCollapsed, \
      blockTitles: Array.from(document.querySelectorAll('.page-blocks-inner .block-title-wrap')) \
      .map((node) => node.textContent.trim()) \
      }); \
@@ -774,6 +776,17 @@ let () =
         (Js.Re.fromString ("^" ^ value ^ "[.]$")) in
     let* () = marker first "1" in
     let* () = marker second "2" in
+    (* Measure the painted number, since the label may reserve a whole column. *)
+    let* gap_em = Pw.eval_js_arg env
+      {|id => {
+          const marker = document.querySelector('#dot-' + id + ' label');
+          const title = document.querySelector('#block-content-' + id + ' .block-title-wrap');
+          const range = document.createRange();
+          range.selectNodeContents(marker);
+          const gap = title.getBoundingClientRect().left - range.getBoundingClientRect().right;
+          return gap / parseFloat(getComputedStyle(title).fontSize);
+        }|} first in
+    Fest.equal (gap_em > 0. && gap_em <= 1.) true Fest.expect;
     let* () = K.press_in_editor env "Tab" in
     let* () = marker second "a" in
     let* () = B.new_block env "third" in
@@ -1041,6 +1054,33 @@ let () =
         let* () = Pw.wait_for_hidden env ".ls-context-menu-content" in
         let* () = assert_no_stack_overflow env errs in
         Assert.is_visible env "div[data-testid='page title']");
+
+    t "selection-menu-formats-all-and-only-selected-blocks" (fun env ->
+        let* () = B.new_blocks env [ "first"; "second"; "outside" ] in
+        let* () = Util.exit_edit env in
+        let apply action =
+          let* () = Pw.click env ".block-title-wrap:text-is('first')" in
+          let* () = K.esc env in
+          let* () = K.shift_arrow_down env in
+          let* () = Assert.have_count env ".ls-block.selected" 2 in
+          let* () = Pw.click env ".selection-action-bar [aria-label='Show more']" in
+          Pw.click env (".ls-context-menu-content " ^ action)
+        in
+        let* () = apply "[aria-label='Heading 1']" in
+        let* () = Assert.have_count env
+          ".ls-block:has([data-heading='1'])" 2 in
+        let* () = K.esc env in
+        let* () = apply ":text-is('Toggle number list')" in
+        let* () = Assert.have_count env
+          ".ls-block.is-order-list" 2 in
+        let* () = apply "[aria-label='Yellow']" in
+        let* () = Assert.have_count env
+          ".ls-block .block-content-or-editor-wrap[style*='highlight-color-yellow']" 2 in
+        let* () = K.esc env in
+        let* () = apply ":text-is('Rotate the TODO state')" in
+        let* () = Assert.have_count env ".ls-block .ls-icon-todo" 2 in
+        Assert.have_count env
+          ".ls-block[data-block-title='outside']:is(.is-order-list, :has([data-heading], .ls-icon-todo, [style*='highlight-color-yellow']))" 0);
 
     t "block-context-menu-tab-does-not-overflow-test" (fun env ->
         let errs = Queue.create () in
@@ -1570,9 +1610,9 @@ let () =
       (fun env ->
         let* () = B.new_block env "rapid enter start" in
         let* () = Keyboard.enter_in_editor env in
-        let* () = Util.type_in_editor env "rapid enter alpha" in
+        let* () = Keyboard.type_in_editor env "rapid enter alpha" in
         let* () = Keyboard.enter_in_editor env in
-        let* () = Util.type_in_editor env "rapid enter beta" in
+        let* () = Keyboard.type_in_editor env "rapid enter beta" in
         let* () = Util.wait_timeout env 800. in
         let* st = editor_input_state env in
         let value =
@@ -1581,11 +1621,8 @@ let () =
         Fest.deep_equal value "rapid enter beta" Fest.expect;
         Fest.deep_equal (Api.get_bool st "focused") (Some true)
           Fest.expect;
-        let ss = Option.value ~default:(-1) (Api.get_int st "selectionStart") in
-        let se = Option.value ~default:(-2) (Api.get_int st "selectionEnd") in
-        Fest.deep_equal (String.length value, ss, se)
-          (String.length value, String.length value, String.length value)
-          Fest.expect;
+        Fest.deep_equal (Api.get_int st "caret") (Some (String.length value)) Fest.expect;
+        Fest.deep_equal (Api.get_bool st "collapsed") (Some true) Fest.expect;
         let* () = Util.exit_edit env in
         let* st' = editor_input_state env in
         let block_titles =
@@ -2619,12 +2656,12 @@ let () =
         let* () = Util.input_command env "Code block" in
         let* _ = Assert.is_visible env ".CodeMirror, .cm-editor" in
         let* code_uuid =
-          Pw.attr env ".ls-block:has(.CodeMirror)" "blockid"
+          Pw.attr env ".ls-block:has(.CodeMirror)" "data-blockid"
         in
         let code_uuid = Option.value ~default:"" code_uuid in
         (* virtualization can remount the code block mid-test; click+type
            only lands if focus actually sits inside CM. Verify, retrying
-           the click until the hidden textarea owns focus. *)
+           the click until CM's editable content owns focus. *)
         let cm_focused env =
           let* (v : Js.Json.t) =
             Pw.eval_js env
@@ -2647,7 +2684,7 @@ let () =
           let* () =
             Pw.click_l
               (Playwright.locator_first
-                 (Pw.q env "pre.CodeMirror-line"))
+                 (Pw.q env ".extensions__code .cm-line"))
           in
           let rec wait n' =
             let* f = cm_focused env in

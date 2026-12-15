@@ -17,12 +17,29 @@ let canonical_op_name op =
   else if op = save_block_input then "save-block"
   else op
 
-(* op-construct/semantic-outliner-ops *)
-let semantic_outliner_op_names =
-  [ "save-block"; "insert-blocks"; "apply-template"; "move-blocks"
-  ; "move-blocks-up-down"; "indent-outdent-blocks"; "delete-blocks"
-  ; "create-page"; "rename-page"; "delete-page"; "restore-recycled"
-  ; "recycle-delete-permanently"; "upsert-property" ]
+(* Every new operation needs a deliberate history policy. Dynamic property
+   identifiers are arguments, never operation names. *)
+type operation_policy = Upload_command | Upload_facts | Disabled
+
+let operation_policy = function
+  | "save-block" | "insert-blocks" | "apply-template" | "move-blocks"
+  | "move-blocks-up-down" | "indent-outdent-blocks" | "delete-blocks"
+  | "create-page" | "rename-page" | "delete-page" | "restore-recycled"
+  | "recycle-delete-permanently" | "upsert-property"
+  | "paste" | "apply-outliner-ops" -> Some Upload_command
+  | "collapse-expand-blocks" | "set-block-property" | "remove-block-property"
+  | "delete-property-value" | "batch-delete-property-value" | "create-property-text-block"
+  | "collapse-expand-block-property" | "batch-set-property" | "batch-remove-property"
+  | "class-add-property" | "class-remove-property" | "upsert-closed-value"
+  | "delete-closed-value" | "add-existing-values-to-closed-values"
+  | "toggle-reaction" | "transact" | "update-property" -> Some Upload_facts
+  | "batch-import-edn" | "fix" -> Some Disabled
+  | _ -> None
+
+let supports_history op =
+  match operation_policy op with
+  | Some (Upload_command | Upload_facts) -> true
+  | Some Disabled | None -> false
 
 (* ---------- wire arg decoding ---------- *)
 
@@ -954,8 +971,11 @@ let apply_ops_batch (conn : conn) raw_entries (opts : Wire.t) : Wire.t =
   let opts' =
     match single_op_outliner_op, Cljs_map.get opts' "outliner-op" with
     | Some op, (None | Some Wire.Nil) -> Cljs_map.assoc opts' "outliner-op" (Wire.Keyword op)
-    | None, (None | Some Wire.Nil) when raw_batch ->
-        Cljs_map.assoc opts' "outliner-op" (Wire.Keyword "apply-outliner-ops")
+    | None, (None | Some Wire.Nil) when op_entries <> [] ->
+        (* History needs a batch boundary. Preserve the original upload
+           kind for ordinary batches, since it controls server validation. *)
+        Cljs_map.assoc opts' (if raw_batch then "outliner-op" else "db-sync/history-op")
+          (Wire.Keyword "apply-outliner-ops")
     | _ -> opts'
   in
   let opts' =
@@ -1059,18 +1079,18 @@ let apply_ops_batch (conn : conn) raw_entries (opts : Wire.t) : Wire.t =
                   | _ -> args
                 in
                 record_tx db_before_parse before_parse;
-                let history_op = canonical_op_name wire_op in
+                let canonical_op = canonical_op_name wire_op in
                 let before_op = !collected in
                 let db_before_op = Conn.db temp in
                 let result = apply_op ~orphan_cleanup ~prepared:(raw_content_op wire_op)
-                    temp opts' history_op args in
+                    temp opts' canonical_op args in
                 (match result with
                  | Some v -> result_ref := v
                  | None -> ());
                 (* cljs rewrites the op entry from the result's
                    :tx-meta :outliner-ops before conj *)
                 let op_entry' =
-                  match history_op with
+                  match canonical_op with
                   | "insert-blocks" ->
                       Option.map
                         (fun result ->
@@ -1097,10 +1117,10 @@ let apply_ops_batch (conn : conn) raw_entries (opts : Wire.t) : Wire.t =
                                 ; Cljs_map.assoc insert_opts "template-blocks"
                                     blocks ] ])
                         result
-                  | _ -> Some (Wire.Array [ Wire.Keyword history_op; Wire.Array args ])
+                  | _ -> Some (Wire.Array [ Wire.Keyword canonical_op; Wire.Array args ])
                 in
                 match op_entry' with
-                | Some e when List.mem history_op semantic_outliner_op_names ->
+                | Some e when operation_policy canonical_op = Some Upload_command ->
                     semantic_ops := e :: !semantic_ops
                 | _ when raw_batch -> record_tx db_before_op before_op
                 | _ -> ())
@@ -1131,6 +1151,12 @@ let apply_ops_batch (conn : conn) raw_entries (opts : Wire.t) : Wire.t =
           (Ds_wire.value_of_transit (Cljs_map.assoc cursor "block-uuid" uuid))
     | _ -> tx_meta
   in
+  (* A disabled or unknown step blocks the entire user command. *)
+  let tx_meta =
+    if List.exists (fun (name, _) ->
+         not (supports_history (canonical_op_name name))) op_entries then
+      Outliner_tx_meta.tx_meta_put tx_meta "db-sync/unsupported-history?" (Bool true)
+    else tx_meta in
   let tx_meta = Outliner_tx_meta.tx_meta_put tx_meta "outliner-ops"
       (Vector (List.rev_map Ds_wire.value_of_transit !semantic_ops)) in
   if tx_data <> [] then begin
@@ -1231,205 +1257,3 @@ let apply_ops conn ops opts =
        | _ -> raise (Invalid_outliner_op "preview-ops must be the only operation"))
   | Wire.Array entries | Wire.List entries -> apply_ops_batch conn entries opts
   | _ -> raise (Invalid_outliner_op "ops must be a vector")
-
-(* ---------- Sync_deps hook wiring ----------
-   cljs callers of the outliner !-fns see the committed tx-report (the
-   ldb/transact! result); the ported *_conn fns discard it, so each
-   adapter recovers the commit via Db_tx.last_report_during. The
-   (string * value) opts list is a Block_map — the cljs opts map. *)
-
-let report_of (conn : conn) (f : unit -> 'a) : tx_report =
-  match Db_tx.last_report_during conn f with
-  | Some r -> r
-  | None -> Db_tx.empty_report conn
-
-let () =
-  (* outliner-op/apply-ops! conn ops opts *)
-  Sync_deps.outliner_apply_ops :=
-    Some
-      (fun conn ops opts ->
-        report_of conn (fun () ->
-            ignore
-              (apply_ops conn (Wire.Array ops) (Block_map.to_transit opts))));
-  (* outliner-core/save-block! conn block opts *)
-  Sync_deps.outliner_save_block :=
-    Some
-      (fun conn block opts ->
-        report_of conn (fun () ->
-            ignore
-              (Outliner_core.save_block_conn conn (block_map_of_wire block)
-                 (save_opts_of (Block_map.to_transit opts)) opts)));
-  (* outliner-core/insert-blocks! conn blocks target-block opts *)
-  Sync_deps.outliner_insert_blocks :=
-    Some
-      (fun conn blocks target_block_id opts ->
-        let opts_wire = Block_map.to_transit opts in
-        report_of conn (fun () ->
-            match
-              Option.bind (uuid_of_wire target_block_id)
-                (entity_of_uuid (Conn.db conn))
-            with
-            | Some target_block ->
-                ignore
-                  (Outliner_core.insert_blocks_conn conn
-                     (List.map block_map_of_wire (get_block_ids blocks))
-                     (Block_map.of_entity target_block)
-                     (insert_opts_of opts_wire)
-                     (block_map_of_wire opts_wire))
-            | None -> ()));
-  (* outliner-core/move-blocks! conn block-ids target-block sibling? —
-     the cljs op carries the flag as {:sibling? bool} in its opts map *)
-  Sync_deps.outliner_move_blocks :=
-    Some
-      (fun conn block_ids target_block_id sibling ->
-        let opts_wire =
-          Wire.Map [ (Wire.Keyword "sibling?", Wire.Bool sibling) ]
-        in
-        report_of conn (fun () ->
-            let db = Conn.db conn in
-            let blocks = entities_of_uuids db (get_block_ids block_ids) in
-            match Option.bind (uuid_of_wire target_block_id) (entity_of_uuid db)
-            with
-            | Some target_block when blocks <> [] ->
-                Outliner_core.move_blocks_conn conn blocks target_block
-                  (insert_opts_of opts_wire)
-                  (block_map_of_wire opts_wire)
-            | _ -> ()));
-  (* outliner-core/move-blocks-up-down! conn block-ids up? — the cljs
-     fn takes no opts; the hook's map is unused *)
-  Sync_deps.outliner_move_blocks_up_down :=
-    Some
-      (fun conn block_ids up _opts ->
-        report_of conn (fun () ->
-            match entities_of_uuids (Conn.db conn) (get_block_ids block_ids)
-            with
-            | [] -> ()
-            | blocks -> Outliner_core.move_blocks_up_down_conn conn blocks up));
-  (* outliner-core/indent-outdent-blocks! conn block-ids indent? opts *)
-  Sync_deps.outliner_indent_outdent_blocks :=
-    Some
-      (fun conn block_ids indent opts ->
-        let opts_wire = Block_map.to_transit opts in
-        report_of conn (fun () ->
-            let db = Conn.db conn in
-            match entities_of_uuids db (get_block_ids block_ids) with
-            | [] -> ()
-            | blocks ->
-                let parent_original, opts' =
-                  resolve_indent_outdent_opts db opts_wire
-                in
-                Outliner_core.indent_outdent_blocks_conn conn blocks indent
-                  ?parent_original
-                  ~logical_outdenting:(opt_bool opts' "logical-outdenting?")
-                  (block_map_of_wire opts')));
-  (* outliner-core/delete-blocks! conn block-ids opts *)
-  Sync_deps.outliner_delete_blocks :=
-    Some
-      (fun conn block_ids opts ->
-        report_of conn (fun () ->
-            let blocks =
-              entities_of_uuids (Conn.db conn) (get_block_ids block_ids)
-            in
-            ignore
-              (Outliner_core.delete_blocks_conn conn
-                 (List.map Block_map.of_entity blocks) opts)));
-  (* outliner-op apply-template-op! — arg is the [template-id
-     target-block-id] pair, opts the cljs opts map *)
-  Sync_deps.outliner_apply_template :=
-    Some
-      (fun conn arg opts ->
-        let template_id, target_block_id =
-          match arg with
-          | Wire.Array (t :: b :: _) | Wire.List (t :: b :: _) -> (t, b)
-          | w -> (w, Wire.Nil)
-        in
-        let result_ref = ref None in
-        report_of conn (fun () ->
-            apply_template_op conn result_ref template_id target_block_id
-              (Block_map.to_transit opts)));
-  (* outliner-page/create! conn title opts *)
-  Sync_deps.outliner_page_create :=
-    Some
-      (fun conn title opts ->
-        let bool_opt a = Option.value (Block_map.bool_attr opts a) ~default:false
-        in
-        let str_opt a =
-          Option.bind (Block_map.attr_value opts a) (function
-            | String s | Keyword s | Symbol s -> Some s
-            | _ -> None)
-        in
-        let tags =
-          match Block_map.attr_value opts "tags" with
-          | Some (Vector xs) | Some (List xs) | Some (Set xs) ->
-              Some (List.map Ds_wire.transit_of_value xs)
-          | _ -> None
-        in
-        let properties =
-          match Block_map.attr_value opts "properties" with
-          | Some (Map kvs) ->
-              Some
-                (List.filter_map
-                   (fun (k, v) ->
-                     match k with
-                     | Keyword s | String s ->
-                         Some (s, Ds_wire.transit_of_value v)
-                     | _ -> None)
-                   kvs)
-          | _ -> None
-        in
-        report_of conn (fun () ->
-            ignore
-              (Outliner_page.create_bang conn title
-                 ~opts:(fun () ->
-                   Outliner_page.create (Conn.db conn) title
-                     ?uuid:(str_opt "uuid") ?tags ?properties
-                     ~persist_op:
-                       (Option.value
-                          (Block_map.bool_attr opts "persist-op?")
-                          ~default:true)
-                     ~class_:(bool_opt "class?")
-                     ~journal:(bool_opt "journal?")
-                     ~today_journal:(bool_opt "today-journal?")
-                     ~split_namespace:(bool_opt "split-namespace?")
-                     ?class_ident_namespace:
-                       (str_opt "class-ident-namespace")
-                     ())
-                 ())));
-  (* outliner-page/delete! conn page-uuid opts *)
-  Sync_deps.outliner_page_delete :=
-    Some
-      (fun conn page_uuid opts ->
-        report_of conn (fun () ->
-            ignore
-              (Outliner_page.delete_conn conn page_uuid
-                 (Block_map.to_transit opts))));
-  (* outliner-property/upsert-property! conn property-id schema opts *)
-  Sync_deps.outliner_upsert_property :=
-    Some
-      (fun conn property_id schema opts ->
-        let property_id =
-          match property_id with
-          | Ident s when s <> "" -> Some s
-          | _ -> None
-        in
-        let property_name =
-          Option.bind (Block_map.attr_value opts "property-name") (function
-            | String s | Keyword s | Symbol s -> Some s
-            | _ -> None)
-        in
-        let properties =
-          match Block_map.attr_value opts "properties" with
-          | Some (Map kvs) ->
-              List.filter_map
-                (fun (k, v) ->
-                  match k with
-                  | Keyword s | String s ->
-                      Some (s, Ds_wire.transit_of_value v)
-                  | _ -> None)
-                kvs
-          | _ -> []
-        in
-        report_of conn (fun () ->
-            ignore
-              (Outliner_property.upsert_property conn property_id
-                 (Wire.Map schema) ~property_name ~properties)))

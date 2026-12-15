@@ -64,8 +64,8 @@ let scope_of_route = function
   | Model.Block_zoom uuid -> "zoom-" ^ uuid
   | _ -> "main"
 
-let route_section_key = function
-  | Model.Page name -> "page:" ^ name
+let route_section_key (page : Model.page) = function
+  | Model.Page name -> "page:" ^ Option.value page.page_uuid ~default:name
   | Model.Block_zoom uuid -> "zoom:" ^ uuid
   | Model.Library -> "library"
   | _ -> invalid_arg "Non-page route has an outliner page"
@@ -87,7 +87,7 @@ let sections (model : Model.t) =
   | (Model.Page _ | Model.Block_zoom _ | Model.Library) as route ->
       (match model.route_page with
        | Some page ->
-           [{Outliner_projection.section_key = route_section_key route;
+           [{Outliner_projection.section_key = route_section_key page route;
              repository = model.repo; scope = scope_of_route route; page; is_last = true}]
        | None -> [])
   | _ -> []
@@ -105,6 +105,26 @@ let key_for_editor projection mounted ~scope ~uuid =
           Some editor.key
       | _ -> None
 
+(* Appending older days can add collapsed IDs without changing the
+   expansion of any projected row. Include embedded occurrences and
+   conservatively rebuild on removals or changes to local overrides. *)
+let can_reuse_expansion (projection : Outliner_projection.t) (before : S.collapse_view)
+    (after : S.collapse_view) =
+  let module Set = S.String_set in
+  before == after || S.equal_collapse_view before after ||
+  (before.cv_expanded == after.cv_expanded
+   && before.cv_expanded_ui == after.cv_expanded_ui
+   && before.cv_collapsed_ui == after.cv_collapsed_ui
+   && Set.subset before.cv_collapsed after.cv_collapsed
+   && let added = Set.diff after.cv_collapsed before.cv_collapsed in
+      let unchanged = function
+        | Outliner_projection.Block {block={block_uuid=Some id; _}; _} -> not (Set.mem id added)
+        | _ -> true in
+      let unchanged_chunk (chunk : Outliner_projection.body_chunk) =
+        Array.for_all unchanged chunk.entries in
+      List.for_all (fun (section : Outliner_projection.projected_section) ->
+        List.for_all unchanged_chunk section.body) projection.sections)
+
 let create ctx (model : Model.t Signal.signal) =
   S.ensure ctx;
   let alive = ref true and cancel_navigation = ref None in
@@ -121,9 +141,9 @@ let create ctx (model : Model.t Signal.signal) =
   let native_windowed = Lui_ui.host ctx = Lui_protocol.GenericHost in
   let previous = ref None and previous_collapse = ref None in
   let projection = own (Signal.map2 (fun sections collapse ->
-    let reuse_roots = native_windowed && match !previous_collapse with
-      | Some previous -> previous == collapse || S.equal_collapse_view previous collapse
-      | None -> false in
+    let reuse_roots = match !previous, !previous_collapse with
+      | Some projection, Some before -> can_reuse_expansion projection before collapse
+      | _ -> false in
     let refreshed = Outliner_projection.create ?previous:!previous ~reuse_roots ~children_of:S.children_of
       ~expanded:(fun ~scope (block : Model.block) ->
         not (Comments_ops.is_comments_area block)
@@ -348,7 +368,11 @@ let install_editor_scroller () =
                     (fun row -> row.Ui_services.attr "data-projection-key") in
                   if element.attr "data-blockid" = Some uuid && same_scope
                     && row_key = Some key && element.connected () then
-                    element.scroll_into_view_nearest ()) (Ui_services.dom_query_all ".ls-block")
+                    let endpoint =
+                      if S.is_selected uuid then
+                        Option.value (element.query ".block-control-wrap") ~default:element
+                      else element in
+                    endpoint.scroll_into_view_nearest ()) (Ui_services.dom_query_all ".ls-block")
             | Some _ ->
                 Option.iter (fun cancel -> cancel ()) !(state.cancel_navigation);
                 ignore (state.request_scroll ~key);

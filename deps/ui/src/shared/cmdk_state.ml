@@ -177,10 +177,6 @@ type view =
   ; tip : int (* 0 = filter-results, 1 = open-sidebar (cljs rand-tip) *)
   ; sidebar : bool (* cljs :sidebar? — drops the hints row and the group
                       show-more link *)
-  ; persist : bool (* default-context search writes the last query.
-                      A command-palette session forces the Commands
-                      filter; persisting that would make the next
-                      Cmd-K open on "Search only: Commands". *)
   }
 
 type t =
@@ -201,8 +197,7 @@ let initial_view =
   { open_ = false; input = ""; results_query = ""; move_mode = false; groups = []
   ; filter_results = None
   ; expanded = []; hl = -1; mouse = false; filter = None
-  ; recents = []; files = []; edited = false; tip = 0; sidebar = false
-  ; persist = true }
+  ; recents = []; files = []; edited = false; tip = 0; sidebar = false }
 
 let latest_vs : view Signal.signal option ref = ref None
 let latest_t : t option ref = ref None
@@ -1209,75 +1204,6 @@ let on_composition st composing =
 
 (* -- open/close ------------------------------------------------------ *)
 
-(* cljs components/cmdk/state.cljs: the global palette's last query and
-   filter persist per repo in localStorage "ls-cmdk-last-search" and are
-   restored on the next default-context open *)
-let last_search_key = "ls-cmdk-last-search"
-
-let filter_name = function
-  | G_nodes -> Some "nodes"
-  | G_commands -> Some "commands"
-  | G_files -> Some "files"
-  | G_themes -> Some "themes"
-  | G_codes -> Some "codes"
-  | G_current_page -> Some "current-page"
-  | _ -> None
-
-let filter_of_name = function
-  | "nodes" -> Some G_nodes
-  | "commands" -> Some G_commands
-  | "files" -> Some G_files
-  | "themes" -> Some G_themes
-  | "codes" -> Some G_codes
-  | "current-page" -> Some G_current_page
-  | _ -> None
-
-let save_last_search (svs : Svs.t) (v : view) =
-  let repo = Option.value (svs.Svs.repo ()) ~default:"__no-repo__" in
-  let entry =
-    Json.Obj
-      [ "query", Json.Str v.input
-      ; ( "filter-group"
-        , (match Option.bind v.filter filter_name with
-           | Some s -> Json.Str s
-           | None -> Json.Null) )
-      ; "updated-at", Json.Num (svs.Svs.now_ms ()) ]
-  in
-  let map =
-    match Ui_services.storage_get last_search_key with
-    | Some s -> (
-        try
-          match Json.get_obj (Json.decode s) with
-          | Some o -> o
-          | None -> []
-        with _ -> [])
-    | None -> []
-  in
-  let map = (repo, entry) :: List.remove_assoc repo map in
-  Ui_services.storage_set last_search_key (Json.encode (Json.Obj map))
-
-let load_last_search (svs : Svs.t) : (string * group_id option) option =
-  let repo = Option.value (svs.Svs.repo ()) ~default:"__no-repo__" in
-  match Ui_services.storage_get last_search_key with
-  | None -> None
-  | Some s -> (
-      try
-        match Json.member repo (Json.decode s) with
-        | Some eo -> (
-            let q =
-              match Json.member "query" eo with
-              | Some (Json.Str s) -> s
-              | _ -> ""
-            in
-            let fg =
-              match Json.member "filter-group" eo with
-              | Some (Json.Str s) -> filter_of_name s
-              | _ -> None
-            in
-            Some (q, fg))
-        | None -> None
-      with _ -> None)
-
 let cancel_requests st =
   st.composing := false;
   st.next_search := None;
@@ -1295,21 +1221,17 @@ let open_palette ?(move = false) st =
      in one batch, which the store/dom replay cannot survive *)
   let svs = st.svs in
   let tip = if svs.Svs.random () < 0.5 then 0 else 1 in
-  let saved = if move then None else load_last_search svs in
   set_in st (fun v ->
           { v with groups = []; hl = -1; recents = []; files = []
-          ; input = (match saved with Some (q, _) -> q | None -> "")
+          ; input = (if move then "" else v.input)
           ; move_mode = move
           ; mouse = false
           ; edited = false
           ; filter_results = None
           (* cljs move-selected-blocks opens via go-to-search! :nodes,
              which pins the nodes filter — keeps recents/filters out *)
-          ; filter =
-              (if move then Some G_nodes
-               else match saved with Some (_, g) -> g | None -> None)
-          ; tip
-          ; persist = true });
+          ; filter = (if move then Some G_nodes else None)
+          ; tip });
   set_in st (fun v -> { v with open_ = true });
   let q = (get st).input in
   (* prime synchronously so commands show before the search lands *)
@@ -1318,23 +1240,15 @@ let open_palette ?(move = false) st =
   (match svs.Svs.repo () with
    | Some repo -> load_recents st repo
    | None -> ());
-  (* focus+fill+select on mount — cljs .select the restored query so
-     typing replaces it; the host retries until the modal input exists *)
+  (* focus+fill on mount — the host retries until the modal input exists *)
   svs.Svs.focus_input_init q
 
 let close st =
   cancel_requests st;
-  let v = get st in
-  (* cljs persist-cmdk-query-state! runs on unmount and every committed
-     action; move mode is outside the default context. A command-palette
-     session (persist = false) must not overwrite the last real search
-     with its forced Commands filter. Embedded searches intentionally
-     never write the modal's saved query, including committed actions. A
-     command dispatched while the modal is already closed must not rewrite
-     that saved query either. *)
-  if v.open_ && v.persist && not v.move_mode && not v.sidebar then
-    save_last_search st.svs v;
-  set_in st (fun v -> { v with open_ = v.sidebar; persist = not v.sidebar })
+  set_in st (fun v ->
+      { v with open_ = v.sidebar
+      ; input = (if v.sidebar then v.input else "")
+      ; filter = (if v.sidebar then v.filter else None) })
 
 let clear_filter st =
   set_in st (fun v -> { v with filter = None });
@@ -1344,7 +1258,7 @@ let clear_filter st =
 let make_sidebar scheduler svs q : t =
   let st = make ~register:false scheduler svs in
   set_in st (fun v -> { v with input = q; edited = true; sidebar = true;
-    open_ = true; persist = false });
+    open_ = true });
   refresh st;
   st
 
@@ -1518,8 +1432,9 @@ let apply_create st op label on_ok =
       st.svs.Svs.exit_edit ();
       ignore
         ((let* w =
-           st.svs.Svs.invoke "thread-api/apply-outliner-ops"
-             [ Wire.String repo; Wire.Array [ op ]; Wire.Map [] ]
+           Outliner_request.submit ~origin:User_edit
+             (fun name graph ops opts -> st.svs.Svs.invoke name [graph; ops; opts])
+             (Wire.String repo) (Wire.Array [op]) (Wire.Map [])
          in
          match created_uuid w with
          | Some uuid -> on_ok repo uuid
@@ -2013,9 +1928,7 @@ and run_command st repo (cid : string) =
       st.svs.Svs.settings_toggle_theme ()
   | "editor/add-property" ->
       close st;
-      (match target_uuids st with
-       | u :: _ -> st.svs.Svs.open_property_dialog (Some u)
-       | [] -> st.svs.Svs.open_property_dialog None)
+      st.svs.Svs.open_property_dialog ()
   (* cljs :editor/new-property {:property-key _} — the named property's
      dedicated picker, not the generic property sheet *)
   | "editor/add-property-deadline" | "editor/add-property-status"
@@ -2101,7 +2014,7 @@ let open_current_item_link st =
    mode first; everything else dispatches straight through run_command *)
 let open_commands st =
   open_palette st;
-  set_in st (fun v -> {v with filter = Some G_commands; input = ""; persist = false});
+  set_in st (fun v -> {v with filter = Some G_commands; input = ""});
   st.svs.Svs.set_input_value "";
   refresh st
 

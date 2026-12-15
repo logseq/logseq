@@ -1203,9 +1203,6 @@
  :plugin.themes/group "Temes ({1})"
  :plugin.themes/light-and-dark "temes clars & foscos"
 
- :profiler/input-fn-placeholder "introduïu el nom de la funció aquí"
- :profiler/unregister "Desregistrar"
-
  :property/add-choice "Afegir opció"
  :property/add-choices "Afegir opcions"
  :property/add-description "Afegeix una descripció"

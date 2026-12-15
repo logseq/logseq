@@ -20,6 +20,13 @@
   --ls-z-index-level-5: 99999;
 }
 
+/* Raw LUI buttons share the focus treatment of the app button recipes. */
+.lui-button:focus-visible, .lui-toggle-button:focus-visible {
+  box-shadow: none;
+  --lui-current-hover-bg: var(--lui-hover-bg);
+  outline: none;
+}
+
 html {
   overflow: hidden;
 }
@@ -715,7 +722,7 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
   }
 
   :is(.favorite-item, .recent-item):not(:hover):not(:focus-within)
-    > .sidebar-page-actions-slot {
+    :is(.sidebar-page-actions-mask, .sidebar-page-actions-slot) {
     opacity: 0;
   }
 
@@ -981,7 +988,6 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
           text-overflow: ellipsis;
           flex-grow: 1;
           overflow: hidden;
-          padding-right: 2rem;
           line-height: 1.25rem;
 
           * {
@@ -1029,6 +1035,11 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
   }
 
   /* cljs keeps the mb-16 trailing space inside .page */
+
+  /* Only the item list scrolls when an outline grows or reorders. */
+  .cp__right-sidebar-scrollable.lui-scroll[data-orientation='vertical'] {
+    overflow: visible;
+  }
 
   .sidebar-item-list {
     margin-left: 0.25rem;
@@ -1192,26 +1203,17 @@ a.page-title {
   color: inherit;
 }
 
+/* The web host sets an inline pointer on interactive title and link nodes. */
+[data-sidebar-shift="true"] :is(.journal-title, .page-title,
+    .ls-page-title .block-title-wrap, .block-ref, .page-ref, a.tag,
+    .bullet-container.cursor) {
+  cursor: e-resize !important;
+}
+
 /* ==================== Page properties panel ============================= */
-/* cljs components/property.css — two-column grid rows under the page
-   title: .ls-properties-area > .properties-panel > .property-pair
-   (name column fit-content(260px), value column minmax(0,1fr)). */
-
-/* cljs property.css: block-level property areas indent +7px and sit
-   2px below the block's own content row */
-
+/* Panel rows use LUI's flex layout. Both columns start at zero width
+   and share the available space through their grow weights. */
 .ls-properties-area {
-
-  .property-pair.property-panel-row {
-    display: grid;
-    grid-template-columns: fit-content(260px) minmax(0, 1fr);
-    align-items: start;
-    gap: 0.75rem;
-    width: 100%;
-    padding-right: 0.75rem;
-    margin-left: 0;
-  }
-
   .property-key-panel {
     display: flex;
     align-items: center;
@@ -1667,17 +1669,11 @@ a.page-title {
   display: revert;
 }
 
-/* cljs block-control hides an untitled middle block's dot until the
-   row shows its controls */
-.bullet-container[data-empty-bullet="true"] .bullet {
-  visibility: hidden;
-}
-
-.block-main-container:hover
+/* Keep the gutter in place when the marker is only shown on hover. */
+.block-main-container:not(:hover)
   > .block-control-wrap
-  .bullet-container[data-empty-bullet="true"]
-  .bullet {
-  visibility: visible;
+  .bullet-container:not(.bullet-closed):is([data-empty-bullet="true"], .hide-inner-bullet) {
+  visibility: hidden;
 }
 
 .bullet-container {
@@ -2036,6 +2032,16 @@ a.page-title {
 
 /* fenced code block (CodeMirror) */
 
+.ui-fenced-code-editor,
+.ls-code-editor-wrap,
+.code-editor {
+  min-width: 0;
+}
+
+.code-editor {
+  contain: inline-size;
+}
+
 .ls-code-editor-wrap {
   position: relative;
   width: 100%;
@@ -2085,13 +2091,46 @@ a.page-title {
   }
 }
 
+
+.code-editor--calc {
+  max-height: 80vh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  align-items: flex-start;
+}
+
+.code-editor--calc .cm-editor {
+  flex: 1 1 auto;
+  width: auto;
+  max-height: none;
+}
+
+.code-editor--calc .extensions__code-calc {
+  flex: 0 0 auto;
+  max-width: 40%;
+  overflow-x: auto;
+  padding: 4px 0;
+}
+
+.code-editor--calc .extensions__code-calc-output-line {
+  font-size: 14px;
+  line-height: 1.45em !important;
+  height: 1.45em !important;
+  min-height: 0 !important;
+}
+
+.ls-code-editor-wrap:has(.code-editor--calc) > .code-block-actions {
+  right: calc(0.25rem + var(--calc-output-width, 0px) + var(--calc-scrollbar-width, 0px));
+}
+
 .CodeMirror {
   height: auto;
-  max-height: 1024px;
+  max-height: 80vh;
   width: 100%;
+  min-width: 0;
   font-family: 'Fira Code', Monaco, Menlo, Consolas, 'COURIER NEW', monospace;
   border-radius: 2px;
-  line-height: 1.45em;
+  line-height: 1.45;
 
   &:not(.CodeMirror-focused) .CodeMirror-activeline-background {
     background: unset !important;
@@ -2107,12 +2146,36 @@ a.page-title {
 }
 
 .CodeMirror pre.CodeMirror-line,
+.CodeMirror .cm-line,
+.CodeMirror .cm-scroller,
+.CodeMirror .cm-content,
 .CodeMirror-scroll,
 .CodeMirror-sizer,
 .CodeMirror-gutter,
+.CodeMirror .cm-gutter,
 .CodeMirror-gutters,
-.CodeMirror-linenumber {
+.CodeMirror .cm-gutters,
+.CodeMirror-linenumber,
+.CodeMirror .cm-gutterElement {
   font-size: 14px;
+}
+
+.CodeMirror .cm-scroller {
+  font-family: inherit;
+  line-height: inherit;
+  max-height: 80vh;
+  min-width: 0;
+}
+
+.code-editor--calc .cm-scroller {
+  height: auto;
+  max-height: none;
+  overflow-y: visible;
+}
+
+.CodeMirror:not(.cm-focused) .cm-activeLine,
+.CodeMirror:not(.cm-focused) .cm-activeLineGutter {
+  background: unset !important;
 }
 
 .cp__right-sidebar-topbar {
@@ -2216,29 +2279,9 @@ a.tag {
 /* flex display, position, paddings and the hover fill are typed on
    the chip box; the anchors' font/opacity are typed on the links */
 .block-tag {
-  a.tag,
-  a.hash-symbol {
+  a.tag {
     display: flex;
     align-items: center;
-  }
-
-  /* the remove-tag 'x' is hover-only: hidden until the tag is hovered
-     (cljs tag_hover swapped it in; it's a text node now, not an <a>,
-     so the a.* rules above no longer cover it) */
-  .tag-x {
-    display: none;
-    font-size: 0.875rem;
-    font-weight: 400;
-    align-items: center;
-    opacity: 0.7;
-  }
-
-  &:hover .tag-x {
-    display: flex;
-  }
-
-  .tag-x:hover {
-    opacity: 1;
   }
 
   span {
@@ -2425,5 +2468,20 @@ a.tag {
     user-select: none;
     cursor: pointer;
     background-color: var(--lx-gray-02, var(--ls-secondary-background-color));
+  }
+}
+
+.ls-virt-list [data-outline-preview] {
+  overflow: hidden;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ls-virt-list [data-outline-preview] {
+    animation: journal-preview 1.2s ease-in-out infinite alternate;
+  }
+  @keyframes journal-preview {
+    from { opacity: .75; }
+    to { opacity: 1; }
   }
 }

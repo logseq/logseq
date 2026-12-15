@@ -144,9 +144,8 @@ let op name args = Wire.Array [ Wire.Keyword name; Wire.Array args ]
 
 let uuids_list uuids = Wire.List (List.map (fun u -> Wire.Uuid u) uuids)
 
-(* tx-meta :outliner-op — required for multi-op batches or the worker
-   skips undo recording (gen_undo_ops requires local-tx? + outliner-op;
-   single-op batches get it auto-derived from the op name) *)
+(* Name a compound command for semantic replay. Unnamed user batches
+   still have one history boundary. *)
 let op_opts name = Wire.Map [ kw "outliner-op" (Wire.Keyword name) ]
 
 (* cljs apply-outliner-ops generates a fresh :ui/perf-id per call; the
@@ -184,6 +183,11 @@ let is_source_block (block : Model.block) =
   | _ -> false
 
 let source_block uuid = Option.fold ~none:false ~some:is_source_block (S.find uuid)
+
+let code_block uuid =
+  match S.find uuid with
+  | Some block -> block.Model.block_display_type = Some "code"
+  | None -> false
 
 (* Prose is trimmed at editing boundaries, never during autosave. *)
 let trim_title uuid title = if source_block uuid then title else String.trim title
@@ -898,12 +902,13 @@ let prefetch_anchor_refs_for ~current repo (blocks : Model.block list) :
   | [] -> Js.Promise.resolve ()
   | _ when not (current ()) -> Js.Promise.resolve ()
   | _ ->
+      let generation = !Render_inline.name_generation in
       (let* w =
          Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
            (Wire.Array reqs)
        in
        check_loader_result w;
-       if current () then Render_inline.prime_pull_caches repo w;
+       if current () then Render_inline.prime_pull_caches ~generation repo w;
        Js.Promise.resolve ())
 
 let prefetch_anchor_refs repo blocks =
@@ -914,7 +919,7 @@ let prefetch_anchor_refs repo blocks =
    fill → collapse application → library view filter → tag-title resolution.
    ~plain skips the collapse/embed/view shaping — sidebar items only need
    decoded + tag-resolved blocks and must not touch editor collapse state. *)
-let blocks_of_tree_wire_for ~current ?(plain = false)
+let blocks_of_tree_wire_for ~current ?(plain = false) ?(prefetch_refs = true)
     ?(publish_collapsed = fun ~current collapsed -> set_collapsed ~current collapsed)
     repo (p : Model.page) blocks_w =
   check_loader_result blocks_w;
@@ -924,7 +929,8 @@ let blocks_of_tree_wire_for ~current ?(plain = false)
     let collapsed = ref S.String_set.empty in
     collapsed := collect_collapsed !collapsed blocks_w;
     let decoded = Decode.blocks_of_wire blocks_w in
-    let refs = prefetch_anchor_refs_for ~current repo decoded in
+    let refs = if prefetch_refs then prefetch_anchor_refs_for ~current repo decoded
+      else Js.Promise.resolve () in
     let* blocks = fill_embed_children ~current repo (ancestors_of p) collapsed decoded in
     let* () = refs in
     if not (current ()) then Js.Promise.resolve blocks else begin
@@ -943,8 +949,7 @@ let blocks_of_tree_wire ?plain repo p blocks_w =
 let prime_queries_hook : (string list -> unit Js.Promise.t) ref =
   ref (fun _ -> Js.Promise.resolve ())
 
-let fetch_page_blocks_for ~current ?(plain = false) ?(initial_viewport = false)
-    ?publish_collapsed repo (p : Model.page) =
+let fetch_page_tree_for ~current ~plain ~prefetch_refs ?publish_collapsed repo (p : Model.page) =
   let* v =
     Runtime.invoke3 "thread-api/get-page-blocks-tree" (Wire.String repo)
       (Wire.page_ref
@@ -952,75 +957,44 @@ let fetch_page_blocks_for ~current ?(plain = false) ?(initial_viewport = false)
       Wire.Nil
   in
   if not (current ()) then Js.Promise.resolve [] else
-  let* blocks = blocks_of_tree_wire_for ~current ~plain ?publish_collapsed repo p v in
+  let* blocks = blocks_of_tree_wire_for ~current ~plain ~prefetch_refs ?publish_collapsed repo p v in
   if not (current ()) then Js.Promise.resolve [] else
-  let blocks = Model.page_outliner_blocks p blocks in
-  (* prime positioned-property data (task status/priority chips) before
-     the caller publishes — first paint carries the icons instead of
-     popping them in a roundtrip later *)
-  let rec collect acc (bs : Model.block list) =
-    List.fold_left
-      (fun acc (b : Model.block) ->
-        let acc =
-          match b.Model.block_uuid with
-          | Some u ->
-              ( u
-              , Properties_state.block_needs_area b )
-              :: acc
-          | None -> acc
-        in
-        collect acc b.Model.block_children)
-      acc bs
-  in
-  let render_data_blocks = collect [] blocks in
-  let plain_uuids, render_data_uuids =
-    List.fold_left
-      (fun (plain, render_data) (uuid, needs_render_data) ->
-        if needs_render_data then (plain, uuid :: render_data)
-        else (uuid :: plain, render_data))
-      ([], []) render_data_blocks
-  in
-  (* Plain untagged blocks cannot have own or class-inherited property
-     rows. Prime them locally and reserve worker round-trips for blocks
-     that can actually carry property chips. *)
-  if current () then Properties_state.prime_empty_block_areas plain_uuids;
-  let render_data_uuids =
-    if not initial_viewport then render_data_uuids
-    else
-      let visible, _ = Outliner_projection.initial_page_window
-          ~height:(Ui_services.dom_viewport_height ()) {p with Model.page_blocks = blocks} in
-      List.filter_map (fun block ->
-        if Properties_state.block_needs_area block then block.Model.block_uuid else None) visible
-  in
-  let render_data_uuids =
-    match p.Model.page_uuid with
-    | Some uuid when not plain && List.mem "logseq.class/Task" p.page_tag_idents ->
-        uuid :: render_data_uuids
-    | _ -> render_data_uuids in
-  (* Await the batch for both the task title and its initially visible blocks. *)
-  let* () = Properties_state.prime_block_areas ~current render_data_uuids in
-  (* query blocks: warm the shared query instances in the same pipeline
-     so first paint carries results. Collapsed query blocks are skipped —
-     a folded query must not execute at all. *)
-  let rec collect_queries acc (bs : Model.block list) =
-    List.fold_left
-      (fun acc (b : Model.block) ->
-        let acc =
-          match b.Model.block_uuid with
-          | Some u
-            when List.mem "logseq.class/Query" b.Model.block_tag_idents
-                 && not (Editor_state.effective_collapsed ~scope:"main" b) ->
-              u :: acc
-          | _ -> acc
-        in
-        collect_queries acc b.Model.block_children)
-      acc bs
-  in
-  let* () =
-    if current () && Sys.getenv_opt "LOGSEQ_NO_PRIME" <> Some "1" then
-      !prime_queries_hook (collect_queries [] blocks)
-    else Js.Promise.resolve ()
-  in
+  Js.Promise.resolve (Model.page_outliner_blocks p blocks)
+
+(* The input is flat. Following children here would cross the viewport boundary. *)
+let prime_rows ~current ?task rows =
+  let rich, queries = List.fold_left (fun (rich, queries) (block : Model.block) ->
+    match block.block_uuid with
+    | None -> rich, queries
+    | Some uuid ->
+        let rich = if Properties_state.block_needs_area block then uuid :: rich else rich in
+        let queries =
+          if List.mem "logseq.class/Query" block.block_tag_idents
+             && not (Editor_state.effective_collapsed ~scope:"main" block)
+          then uuid :: queries else queries in
+        rich, queries) ([], []) rows in
+  let rich = match task with None -> rich | Some uuid -> uuid :: rich in
+  let* () = Properties_state.prime_block_areas ~current rich in
+  if queries <> [] && current () && Sys.getenv_opt "LOGSEQ_NO_PRIME" <> Some "1"
+  then !prime_queries_hook queries
+  else Js.Promise.resolve ()
+
+let fetch_page_blocks_for ~current ?(plain = false) ?(initial_viewport = false)
+    ?publish_collapsed repo (p : Model.page) =
+  let* blocks = fetch_page_tree_for ~current ~plain ~prefetch_refs:true ?publish_collapsed repo p in
+  if not (current ()) then Js.Promise.resolve [] else
+  let rec collect acc (block : Model.block) =
+    List.fold_left collect (block :: acc) block.block_children in
+  let all = List.fold_left collect [] blocks in
+  Properties_state.prime_empty_block_areas (List.filter_map (fun block ->
+    if Properties_state.block_needs_area block then None else block.Model.block_uuid) all);
+  let rows = if initial_viewport then
+      fst (Outliner_projection.initial_page_window
+        ~height:(Ui_services.dom_viewport_height ()) {p with Model.page_blocks = blocks})
+    else List.rev all in
+  let task = if not plain && List.mem "logseq.class/Task" p.page_tag_idents
+    then p.page_uuid else None in
+  let* () = prime_rows ~current ?task rows in
   Js.Promise.resolve blocks
 
 let fetch_page_blocks ?plain repo p =
@@ -1260,7 +1234,7 @@ let submit_result ?(invoke3 = Runtime.invoke3) ?current ?(capture_history = true
         | _ -> opts
       in
       let p =
-        let* r = invoke3 "thread-api/apply-outliner-ops"
+        let* r = Outliner_request.submit ~origin:User_edit invoke3
             (Wire.String repo) (Wire.Array ops) opts in
         check_loader_result r;
         (* Autosave has no immediate refresh. Only its current context
@@ -1383,8 +1357,11 @@ let save_pending_result ?current ?(refresh_quick_add = true) save =
     end;
     let* () =
       match accepted, result, save.editor with
+      (* CodeMirror already owns the accepted source buffer; a full
+         quick-add reload would remount the editor and drop focus. *)
       | true, Some _, Some editor when refresh_quick_add && editor.S.scope = "quick-add"
            && save.context.repo = (Runtime.model ()).Model.repo
+           && not (code_block save.uuid)
            && Dialogs_state.is_open "quick-add" ->
           Quick_add_state.refresh ()
           |> Js.Promise.catch (fun error ->
@@ -1449,6 +1426,16 @@ let apply_result ?current ?flush_save ?opts ops =
   let current = Option.value current
       ~default:(fun () -> refresh_current ?owner context) in
   apply_result_for ~current context ?flush_save ?opts ops
+
+(* Derived metadata must not consume the editor cursor or flush a draft. *)
+let apply_maintenance ops =
+  match (Runtime.model ()).Model.repo with
+  | None -> Js.Promise.resolve ()
+  | Some repo ->
+      let* result = Outliner_request.submit ~origin:Maintenance Runtime.invoke3
+          (Wire.String repo) (Wire.Array ops) (Wire.Map []) in
+      check_loader_result result;
+      Js.Promise.resolve ()
 
 let apply ?opts ops =
   let* _ = apply_result ?opts ops in
@@ -1705,14 +1692,18 @@ let refresh_journals_via_delta ?owner (delta : Wire.t) : unit Js.Promise.t =
    (rapid Enters) only pays one refresh pass at the end. *)
 let side_refresh_pending : Model.page list ref = ref []
 let side_refresh_props = ref false
+let side_refresh_affected : Wire.t list ref = ref []
+let side_refresh_affected_unknown = ref false
 let side_refresh_armed = ref false
 let side_refresh_context : Model.t option ref = ref None
 
-let request_side_refresh ~props owners =
+let request_side_refresh ~props ~affected owners =
   (match !side_refresh_context with
    | Some context when not (context_current context) ->
        side_refresh_pending := [];
-       side_refresh_props := false
+       side_refresh_props := false;
+       side_refresh_affected := [];
+       side_refresh_affected_unknown := false
    | _ -> ());
   side_refresh_context := Some (Runtime.model ());
   side_refresh_pending :=
@@ -1725,7 +1716,11 @@ let request_side_refresh ~props owners =
         then acc
         else p :: acc)
       !side_refresh_pending owners;
-  if props then side_refresh_props := true;
+  if props then begin
+    side_refresh_props := true;
+    if affected = [] then side_refresh_affected_unknown := true
+    else side_refresh_affected := List.rev_append affected !side_refresh_affected
+  end;
   if not !side_refresh_armed then begin
     side_refresh_armed := true;
     ignore
@@ -1736,12 +1731,17 @@ let request_side_refresh ~props owners =
            side_refresh_pending := [];
            let props = !side_refresh_props in
            side_refresh_props := false;
+           let affected =
+             if !side_refresh_affected_unknown then [] else !side_refresh_affected
+           in
+           side_refresh_affected := [];
+           side_refresh_affected_unknown := false;
            let context = !side_refresh_context in
            side_refresh_context := None;
            match context with
            | Some context when context_current context ->
                if props then
-                 ignore (Runtime.hooks.refresh_property_areas ());
+                 ignore (Runtime.hooks.refresh_property_areas_affected affected);
                List.iter
                  (fun p -> Runtime.hooks.refresh_journal_side p)
                  owners
@@ -1757,6 +1757,7 @@ let splice_journals_for ?owner ?(strict = false) ~props (deltas : Wire.t list) :
   let deltas = Page_delta.drain_deferred () @ deltas in
   let batch_fields = match deltas with _ :: _ :: _ -> true | _ -> false in
   let touched = List.concat_map Page_delta.delta_uuids deltas in
+  let affected = List.concat_map Page_delta.delta_affected deltas in
   let build_index (js : Model.page list) =
     let idx = Hashtbl.create 512 in
     List.iteri
@@ -1896,7 +1897,7 @@ let splice_journals_for ?owner ?(strict = false) ~props (deltas : Wire.t list) :
                    send_refresh ?owner (Action.Journals_spliced journals);
                    if current () then begin
                      S.prune_overrides touched;
-                     request_side_refresh ~props (List.map (Array.get arr) !owners)
+                     request_side_refresh ~props ~affected (List.map (Array.get arr) !owners)
                    end
                  end;
                  Ui_task.resolve ok
@@ -1945,12 +1946,14 @@ let refresh_via_delta ?owner (resp : Wire.t option) : unit Js.Promise.t =
              still need their cheap refresh *)
           !Runtime.refresh_page_side page';
           (* property areas hold worker data outside the spliced model;
-             the broadcast echo of this tx is deduped, so refresh them
-             here or their chips stay stale. Not awaited — the refresh
-             is a full-area refetch and would gate the caller's next
-             step (the Enter refocus mounts the new editor ~150ms
-             late) on cosmetic property chips *)
-          ignore (Runtime.hooks.refresh_property_areas ());
+             the broadcast echo of this tx is deduped, so refresh their
+             affected areas here or their chips stay stale. Not awaited —
+             even a targeted refetch would gate the caller's next step
+             (the Enter refocus mounts the new editor ~150ms late) on
+             cosmetic property chips *)
+          ignore
+            (Runtime.hooks.refresh_property_areas_affected
+               (List.concat_map Page_delta.delta_affected deltas));
           Js.Promise.resolve ()
       | Some _ ->
           (* page moved on mid-splice — this page is gone *)
@@ -2299,10 +2302,15 @@ let history_cursor result =
 
 let restore_history ?owner ?(wait_for_properties = true) result =
   let context = Runtime.model () in
+  let affected =
+    match Wire.get result "delta" with
+    | Some delta -> Page_delta.delta_affected delta
+    | None -> []
+  in
   (* Property value blocks live outside the page tree. Refresh their
      sources before rebuilding the editor from the history cursor. *)
   let* () = if wait_for_properties then
-      Subs_state.promise_of_task (Runtime.hooks.refresh_property_areas ())
+      Subs_state.promise_of_task (Runtime.hooks.refresh_property_areas_affected affected)
     else Js.Promise.resolve () in
   if refresh_current ?owner context then !(S.restore_history) result
   else Js.Promise.resolve ()
@@ -2327,47 +2335,38 @@ let apply_history_result ?owner result =
       | Some owner -> require_refresh_success owner
       | None -> Js.Promise.resolve ()
 
-let undo ?owner () =
-  let context = Runtime.model () in
-  let owner = refresh_owner_for owner in
-  let current () = refresh_current ?owner context in
-  match context.Model.repo with
-  | Some repo ->
-      (let* () = flush_pending_save () in
-      let* () = await_saves repo in
-      if not (current ()) then Js.Promise.resolve () else
-      let through = !autosave_revision in
-      let* result = Runtime.invoke1 "thread-api/undo-redo-undo" (Wire.String repo) in
-      if not (current ()) then Js.Promise.resolve () else (
-      check_loader_result result;
-      S.clear_overrides ~through ();
-      apply_history_result ?owner result))
-      |> Js.Promise.catch (fun e ->
-             Ui_services.log_error ("undo failed", e);
-             Toast.error (I18n.t "editor/undo-error");
-             Js.Promise.resolve ())
-  | None -> Js.Promise.resolve ()
+let finish_history ?owner ~through ~undo result =
+  check_loader_result result;
+  if Wire.get result "applied?" = Some (Wire.Bool false) then begin
+    Toast.error (if undo then I18n.t "editor/undo-error" else I18n.t "editor/redo-error");
+    Js.Promise.resolve ()
+  end else begin
+    S.clear_overrides ~through ();
+    apply_history_result ?owner result
+  end
 
-let redo ?owner () =
+let run_history ?owner ~undo () =
   let context = Runtime.model () in
   let owner = refresh_owner_for owner in
   let current () = refresh_current ?owner context in
   match context.Model.repo with
-  | Some repo ->
-      (let* () = flush_pending_save () in
-      let* () = await_saves repo in
-      if not (current ()) then Js.Promise.resolve () else
-      let through = !autosave_revision in
-      let* result = Runtime.invoke1 "thread-api/undo-redo-redo" (Wire.String repo) in
-      if not (current ()) then Js.Promise.resolve () else (
-      check_loader_result result;
-      S.clear_overrides ~through ();
-      apply_history_result ?owner result))
-      |> Js.Promise.catch (fun e ->
-             Ui_services.log_error ("redo failed", e);
-             Toast.error (I18n.t "editor/redo-error");
-             Js.Promise.resolve ())
   | None -> Js.Promise.resolve ()
+  | Some repo ->
+      let endpoint = if undo then "thread-api/undo-redo-undo" else "thread-api/undo-redo-redo" in
+      (let* () = flush_pending_save () in
+       let* () = await_saves repo in
+       if not (current ()) then Js.Promise.resolve () else
+       let through = !autosave_revision in
+       let* result = Runtime.invoke1 endpoint (Wire.String repo) in
+       if not (current ()) then Js.Promise.resolve ()
+       else finish_history ?owner ~through ~undo result)
+      |> Js.Promise.catch (fun e ->
+             Ui_services.log_error ((if undo then "undo failed" else "redo failed"), e);
+             Toast.error (if undo then I18n.t "editor/undo-error" else I18n.t "editor/redo-error");
+             Js.Promise.resolve ())
+
+let undo ?owner () = run_history ?owner ~undo:true ()
+let redo ?owner () = run_history ?owner ~undo:false ()
 
 (* Rendered video embeds persist their resize through the editor write
    path. The render layer owns the drag interaction; this hook owns the

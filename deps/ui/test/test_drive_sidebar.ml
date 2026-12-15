@@ -48,7 +48,6 @@ let cmdk_instance_ownership () =
   let main = Option.get !C.latest_t in
   let previous_view = C.get main and previous_services = !C.services_ref in
   let previous_items = Runtime.signal_get state.items in
-  let previous_saved = Ui_services.storage_get C.last_search_key in
   let model = Drive.Session.read_model session in
   let panel query = { (push_item ("search-" ^ query) query) with kind = "search" } in
   let first = panel "Instance action" and second = panel "Second query" in
@@ -64,9 +63,6 @@ let cmdk_instance_ownership () =
     Sidebar_state.set_items state previous_items;
     C.services_ref := previous_services;
     C.set main previous_view;
-    (match previous_saved with
-     | Some saved -> Ui_services.storage_set C.last_search_key saved
-     | None -> Ui_services.storage_remove C.last_search_key);
     if (Drive.Session.read_model session).Model.left_sidebar_open <> model.Model.left_sidebar_open then
       Runtime.send Action.Toggle_left_sidebar;
     if (Drive.Session.read_model session).Model.right_sidebar_open <> model.Model.right_sidebar_open then
@@ -78,9 +74,6 @@ let cmdk_instance_ownership () =
           [{Cmdk_services.id = "ui/toggle-left-sidebar"; label = "Instance action";
             i18n = false; sc = ""; dev = false}]);
         plugin_commands = (fun () -> [])};
-      C.set main {previous_view with input = "modal retained"; sidebar = false; persist = true};
-      C.close main;
-      let saved = Ui_services.storage_get C.last_search_key in
       if not model.Model.right_sidebar_open then Runtime.send Action.Toggle_right_sidebar;
       Sidebar_state.set_items state [first; second];
       Runtime.flush ();
@@ -100,8 +93,9 @@ let cmdk_instance_ownership () =
       let target = List.hd (M.children session.Drive.Session.tree action.M.id) in
       Drive.Session.press session target.M.id;
       Runtime.flush ();
-      check "sidebar actions keep the modal's saved query"
-        (Ui_services.storage_get C.last_search_key = saved) in
+      check "sidebar actions keep each sidebar query local"
+        (M.string_prop (input 0) "text" = Some "Different query"
+         && M.string_prop (input 1) "text" = Some "Instance action") in
   try run (); cleanup () with exn -> cleanup (); raise exn
 
 let block_instance_ownership () =
@@ -143,7 +137,7 @@ let block_instance_ownership () =
       Sidebar_state.set_items state [page_panel];
       check "sidebar page refreshes for a changed descendant"
         (Sidebar_state.item_hits
-          [Subs_state.watch_key_uuid "entity" "instance-target"] state);
+          [Subs_state.watch_key_uuid "entity" "instance-target"] page_panel);
       Sidebar_state.set_items state [page_panel; block_panel];
       let page_scope = panel_scope 0 and root_scope = panel_scope 1 in
       check "sidebar repeated instances have distinct rendered owners" (page_scope <> root_scope);

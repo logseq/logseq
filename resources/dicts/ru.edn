@@ -1203,9 +1203,6 @@
  :plugin.themes/group "{1} темы"
  :plugin.themes/light-and-dark "светлые & тёмные темы"
 
- :profiler/input-fn-placeholder "введите имя функции"
- :profiler/unregister "Отменить регистрацию"
-
  :property/add-choice "Добавить вариант"
  :property/add-choices "Добавить варианты"
  :property/add-description "Добавить описание"

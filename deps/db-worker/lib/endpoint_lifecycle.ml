@@ -272,7 +272,7 @@ let enqueue_built_in_sync_repair repo conn =
           ~tx_id:built_in_sync_repair_tx_id
           ~created_at:built_in_sync_repair_timestamp ~pending:true
           ~failed:false ~outliner_op:(Some "fix") ~undo_redo:(Some "none")
-          ~forward_outliner_ops:[] ~inverse_outliner_ops:[]
+          ~forward_outliner_ops:[]
           ~inferred_outliner_ops:false
           ~normalized_tx_data:(Wire.Array (built_in_sync_repair_tx_data ()))
           ~reversed_tx_data:(Wire.Array []) ()
@@ -368,15 +368,7 @@ let initialize_db ~ensure_open ~before_restore args =
                         else db_path repo)
                  in
                  Worker_state.set_sqlite_conn repo db;
-                 (* cljs enable-sqlite-wal-mode! + the graph db's
-                    wal_autocheckpoint=0 *)
-                 Sqlite.exec db ~sql:"pragma locking_mode=exclusive" ~bind:[||];
-                 Sqlite.exec db ~sql:"pragma journal_mode=WAL" ~bind:[||];
-                 Sqlite.exec db ~sql:"pragma wal_autocheckpoint=0" ~bind:[||];
-                 (* synchronous=NORMAL: WAL checkpoints still fsync, but
-                    per-commit fsyncs are skipped — matches the cljs
-                    sql.js in-memory durability envelope. *)
-                 Sqlite.exec db ~sql:"pragma synchronous=NORMAL" ~bind:[||];
+                 Common_sqlite.enable_wal ~manual_checkpoint:true db;
                  (db, true)
            in
            (* cljs get-dbs opens the client-ops sqlite beside the graph

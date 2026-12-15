@@ -538,6 +538,7 @@
  :editor/select-all "全选"
  :editor/show-block-menu "显示块菜单"
  :editor/template-insert-error "模板插入错误：{1}"
+ :editor/toggle-line-wrapping "切换自动换行"
  :editor/undo-error "撤销失败。"
  :editor/unfold-code "展开代码"
 
@@ -1469,11 +1470,6 @@
  :plugin.themes/default-name "默认主题（{1}）"
  :plugin.themes/group "{1}"
  :plugin.themes/light-and-dark "浅色与深色主题"
-
- :profiler/fn-not-found-error "未找到函数：{1}"
- :profiler/fn-unqualified-error "请使用带命名空间的函数名，例如 cljs.core/map。"
- :profiler/input-fn-placeholder "在此输入函数名"
- :profiler/unregister "注销"
 
  :profiler.native/fps-idle-label "空闲"
  :profiler.native/fps-label "{1} FPS"

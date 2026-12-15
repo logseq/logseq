@@ -155,14 +155,14 @@ let dispatch kind payload =
    cadence cap (a route reload landing mid-interaction remounts the
    element under the pointer and the click misses or hits the wrong
    row) *)
-let last_ui_input_ms = ref 0.0
+let last_ui_input_ms = Editor_state.last_ui_input_ms
 
 (* each full-route reload pays a worker fetch plus ~280ms of whole-tree
    rebuild+flush; while an editor is open during an RTC flood that cost
    starves keystroke dispatch, so reloads are capped to a much slower
    cadence — a block left in edit mode still refreshes eventually *)
 let edit_reload_min_ms = 8000.0
-let edit_input_idle_ms = 750.0
+let edit_input_idle_ms = Editor_state.edit_input_idle_ms
 
 let ui_busy ~now ~last_fire =
   let editing_active =
@@ -187,6 +187,8 @@ let ui_busy ~now ~last_fire =
      <> None
 
 let init () =
+  (* Keep the initial Today query out of the startup frame too. *)
+  Editor_state.note_ui_input ();
   (* the subscription pipeline's touch points into the app — one place
      to read every edge between worker events and the UI *)
   Subs_state.i18n := I18n.t;
@@ -261,10 +263,18 @@ let init () =
          on the freshly loaded page *)
       Editor_actions.cancel_pending_focus ();
       if Editor_state.ready () then Editor_actions.clear_selection ~scope:"main" ());
-  Ui_services.dom_on_document_event ~capture:true "pointerdown"
-    (fun _ -> last_ui_input_ms := Ui_services.time_now ());
-  Ui_services.dom_on_document_event ~capture:true "keydown"
-    (fun _ -> last_ui_input_ms := Ui_services.time_now ());
+  List.iter (fun event ->
+    Ui_services.dom_on_document_event ~capture:true event
+      (fun _ -> Editor_state.note_ui_input ()))
+    ["pointerdown"; "keydown"; "wheel"; "scroll"];
+  (* A hidden browser tab can suspend the debounce timer. Send the
+     pending edit while the worker is still reachable. *)
+  Ui_services.dom_on_document_event "visibilitychange" (fun _ ->
+    if not (Ui_services.dom_document_visible ()) && not !Editor_state.structure_pending then
+      match !Outliner_ops.pending_save with
+      | Some save when not (!Outliner_ops.autocomplete_owns_save_block save.uuid) ->
+          ignore (Outliner_ops.flush_pending_save ())
+      | _ -> ());
   Ui_services.dom_on_document_event "ls:toast" (fun ev ->
       let text =
         Option.value (ev.Ui_services.detail "msg") ~default:""

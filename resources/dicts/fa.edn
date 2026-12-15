@@ -1203,9 +1203,6 @@
  :plugin.themes/group "تم‌های {1}"
  :plugin.themes/light-and-dark "تم‌های روشن و تیره"
 
- :profiler/input-fn-placeholder "نام تابع را اینجا وارد کنید"
- :profiler/unregister "لغو ثبت"
-
  :property/add-choice "افزودن گزینه"
  :property/add-choices "افزودن گزینه‌ها"
  :property/add-description "افزودن توضیح"

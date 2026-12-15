@@ -641,7 +641,48 @@ let test_get_latest_journals_bounded_scan () =
   in
   check "get-latest-journals-bounded-scan count" (List.length realized = 1);
   check "get-latest-journals-bounded-scan bounded"
-    (!Ldb.journal_day_scans < journal_count)
+    (!Ldb.journal_day_scans < journal_count);
+  register_conn conn;
+  let page offset size =
+    await (Dispatcher.invoke "thread-api/get-latest-journals"
+      [Wire.String test_repo; Wire.Int size; Wire.Int offset])
+    |> wire_maps |> List.map (wire_string_field "block/title")
+  in
+  let expected = page 0 journal_count in
+  Ldb.journal_day_scans := 0;
+  let paged = List.init 25 (fun i -> page (i * 2) 2) |> List.concat in
+  check "sequential journal pages match a single read" (paged = expected);
+  check "journal pagination scans at most one extra boundary per page"
+    (!Ldb.journal_day_scans <= journal_count + 25);
+  check "nonsequential journal reads seek the requested offset"
+    (page 4 3 = List.take 3 (List.drop 4 expected));
+  ignore (Datascript.transact_conn_string conn
+    "[{:block/title \"newer\" :block/name \"newer\" :block/journal-day 20240201
+       :block/tags :logseq.class/Journal}]");
+  check "a transaction invalidates the previous journal boundary"
+    (page 7 2 = List.take 2 (List.drop 6 expected))
+
+let test_read_only_graph_retention () =
+  let conn = Db_test_util.create_conn () in
+  register_conn conn;
+  let read_batch first =
+    let db = Datascript.db (Option.get (Worker_state.datascript_conn test_repo)) in
+    for i = first to first + 99 do
+      ignore (Seq.uncons (datoms db Eavt ~e:i ()));
+      ignore (Seq.uncons (datoms db Avet ~a:"block/name" ~v:(String (string_of_int i)) ()))
+    done
+  in
+  let retained () =
+    Gc.full_major ();
+    (Gc.stat ()).live_words * (Sys.word_size / 8)
+  in
+  let before = retained () in
+  for batch = 1 to 500 do read_batch (100 * batch) done;
+  let growth = retained () - before in
+  check "read-only scans retain bounded memory without a transaction"
+    (growth < 4 * 1024 * 1024);
+  check "the registered graph is still readable after the scan"
+    (Option.is_some (entity (db_of conn) (Ident "logseq.class/Journal")))
 
 (* (deftest q-executes-datascript-query ...) *)
 let test_q_executes_datascript_query () =
@@ -3987,6 +4028,7 @@ let db_test_cases : unit Alcotest.test_case list =
     Alcotest.test_case "get-bidirectional-properties-performance-multi-property" `Quick test_get_bidirectional_properties_performance_multi_property;
     Alcotest.test_case "get-latest-journals-returns-worker-maps" `Quick test_get_latest_journals_returns_worker_maps;
     Alcotest.test_case "get-latest-journals-bounded-scan" `Quick test_get_latest_journals_bounded_scan;
+    Alcotest.test_case "read-only-graph-retention" `Quick test_read_only_graph_retention;
     Alcotest.test_case "q-executes-datascript-query" `Quick test_q_executes_datascript_query;
     Alcotest.test_case "get-class-extends" `Quick test_get_class_extends;
     Alcotest.test_case "q-returns-nil-for-nonexistent-conn" `Quick test_q_returns_nil_for_nonexistent_conn;

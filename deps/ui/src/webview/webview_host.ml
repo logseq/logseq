@@ -347,7 +347,7 @@ let update_asset_checksum repo path (u8 : Js.Typed_array.Uint8Array.t) =
           ((let ( let* ) p f = Js.Promise.then_ f p in
             let* checksum = Asset_store.sha256_hex u8 in
             let op name args = Wire.Array [ Wire.Keyword name; Wire.Array args ] in
-            let* _r = Runtime.invoke3 "thread-api/apply-outliner-ops"
+            let* _r = Outliner_request.submit ~origin:Maintenance Runtime.invoke3
               (Wire.String repo)
               (Wire.Array
                  [ op "set-block-property"

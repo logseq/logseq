@@ -298,7 +298,7 @@ let () =
     ignore
       (Sync_client_op.upsert_local_tx_entry repo ~tx_id ~created_at ~pending
          ~outliner_op:None ~undo_redo:None ~forward_outliner_ops:[]
-         ~inverse_outliner_ops:[] ~inferred_outliner_ops:false
+         ~inferred_outliner_ops:false
          ~normalized_tx_data:(Wire.Array [])
          ~reversed_tx_data:(Wire.Array []) ())
   in

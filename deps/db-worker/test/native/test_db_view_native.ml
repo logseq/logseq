@@ -1322,6 +1322,38 @@ let test_class_objects_or_and_and_filters () =
   str_list_eq' "or" (result_titles db or_result) [ "A"; "C" ];
   str_list_eq' "and" (result_titles db and_result) [ "B" ]
 
+let test_time_filter_preserves_order_and_membership () =
+  let pages =
+    [ "A", 20, ["Parent"; "Child"]; "B", 30, ["Child"]; "C", 10, ["Parent"]
+    ; "D", 5, ["Parent"]; "Other", 40, [] ] in
+  let conn = create_conn_with_blocks
+    ~classes:[ "Parent", { default_class with c_title = Some "Parent" }
+             ; "Child", { default_class with c_title = Some "Child"; c_extends = ["Parent"] } ]
+    ~pages_and_blocks:(List.map (fun (name, _, tags) ->
+        { page = { default_page with pg_title = Some name; pg_tags = tags }
+        ; blocks = [] }) pages) () in
+  let id = ident_eid (db_of conn) "user.class/Parent" in
+  let view = create_view_id conn ~view_for_id:id "class-objects" in
+  transact_maps conn (List.map (fun (name, time, _) ->
+    [ "db/id", Int64 (eid_of_title (db_of conn) name); "block/updated-at", Int64 time ]) pages);
+  let db = db_of conn in
+  let run ?(or_ = false) ?(offset = 0) ?(limit = 5) clauses =
+    Db_view.get_view_data db (Some view)
+      (opts [ "view-feature-type", kw "class-objects"; "view-for-id", Wire.Int id
+            ; "filters", filters ~or_ clauses
+            ; "sorting", sorting [ "block/title", true; "block/updated-at", false ]
+            ; "row-offset", Wire.Int offset; "row-limit", Wire.Int limit ]) in
+  let after = clause "block/updated-at" "after" (Wire.Int 20) in
+  let before = clause "block/updated-at" "before" (Wire.Int 20) in
+  str_list_eq' "inclusive after, title first" (result_titles db (run [after])) ["A"; "B"];
+  str_list_eq' "inclusive before" (result_titles db (run [before])) ["A"; "C"; "D"];
+  let window = run ~offset:1 ~limit:1 [after] in
+  check "count excludes unrelated pages and counts subclasses once" (view_count window = 2);
+  str_list_eq' "pagination follows user sort" (result_titles db window) ["B"];
+  str_list_eq' "OR keeps matches outside the time range"
+    (result_titles db (run ~or_:true [after; clause "block/title" "text-contains" (Wire.String "D")]))
+    ["A"; "B"; "D"]
+
 let test_class_objects_ref_filter_first_window_instant () =
   let pages =
     List.init 80
@@ -1990,6 +2022,31 @@ let test_groups_page_level_linked_references () =
         | _ -> check "one partition" false))
   | _ -> check "single group" false
 
+let test_linked_class_window_counts_page_links_only () =
+  let page title tags =
+    { page = {default_page with pg_title=Some title; pg_tags=tags}; blocks=[] } in
+  let conn = create_conn_with_blocks
+    ~classes:["Topic", {default_class with c_title=Some "Topic"}]
+    ~pages_and_blocks:[page "Tagged" ["Topic"]; page "Mention" []; page "Another" []] () in
+  let target = ident_eid (db_of conn) "user.class/Topic" in
+  let view = create_view_id conn ~view_for_id:target "linked-references" in
+  let reference title =
+    let source = eid_of_title (db_of conn) title in
+    transact_maps conn [op_db_add (Int64 source) "block/refs" (Int64 target)] in
+  let linked () =
+    Db_view.get_view_data (db_of conn) (Some view)
+      (opts ["view-feature-type", kw "linked-references"; "view-for-id", Wire.Int target;
+             "row-limit", Wire.Int 1]) in
+  reference "Tagged";
+  let empty = linked () in
+  check "Class objects must not inflate an empty Linked References section"
+    (view_count empty = 0 && data_wire empty = []);
+  reference "Mention";
+  reference "Another";
+  let result = linked () in
+  check "The first window counts all real page mentions, including later rows"
+    (view_count result = 2 && List.length (data_wire result) = 1)
+
 let test_linked_references_row_limit_keeps_total () =
   let conn =
     create_conn_with_blocks
@@ -2555,6 +2612,8 @@ let () =
         ; Alcotest.test_case
             "get-view-data-class-objects-or-and-and-filters-test" `Quick
             test_class_objects_or_and_and_filters
+        ; Alcotest.test_case "time filter preserves order and membership"
+            `Quick test_time_filter_preserves_order_and_membership
         ; Alcotest.test_case
             "get-view-data-class-objects-ref-filter-first-window-is-instant-test"
             `Quick test_class_objects_ref_filter_first_window_instant
@@ -2605,6 +2664,8 @@ let () =
         ; Alcotest.test_case
             "get-view-data-linked-references-row-limit-keeps-total-test"
             `Quick test_linked_references_row_limit_keeps_total
+        ; Alcotest.test_case "linked class windows exclude tagged objects"
+            `Quick test_linked_class_window_counts_page_links_only
         ; Alcotest.test_case
             "get-view-data-class-objects-ref-filter-fast-path-test" `Quick
             test_class_objects_ref_filter_fast_path

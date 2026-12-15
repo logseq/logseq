@@ -584,7 +584,7 @@ let main_content (ms : Model.t Signal.signal) : t =
                             "cp__content-wrap cp__content-wrap--flush"
                         | _ -> "cp__content-wrap")
                       (reactive
-                         ~equal:(fun (a : Model.t) (b : Model.t) -> a.route = b.route)
+                         ~equal:Page.same_page_route
                          (fun (m : Model.t) ->
                            let data_attrs =
                              (* cljs div.mx-auto centers the content

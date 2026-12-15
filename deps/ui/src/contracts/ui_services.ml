@@ -56,6 +56,7 @@ type nav = {
   (* Push a destination: updates the hash and notifies observers. *)
   replace_hash : string -> unit;
   (* Quiet rewrite: no history entry and no observer notification. *)
+  pop_hash : unit -> string option;
   back : unit -> unit;
   forward : unit -> unit;
   on_change : (unit -> unit) -> unit;
@@ -275,7 +276,7 @@ type el = {
   token : int;
   (* Host-assigned element handle — lets an impl relate two els it built
      (contains, scroll_row_into_view) without exposing host payloads.
-     Values are unique within the impl's bounded handle table. *)
+     The host keeps the mapping alive while the handle is reachable. *)
   closest : string -> el option;
   attr : string -> string option;
   rect : unit -> float * float * float * float; (* x, y, width, height *)
@@ -411,7 +412,6 @@ type dom = {
   ensure_fixups : unit -> unit;
   (* Register DOM content fixups (hidden delimiters, internal attrs) —
      a no-op on hosts that render source directly. *)
-  selected_block_uuids : unit -> string list;
   (* Block selection as uuid list — empty where the host has no block
      selection concept. *)
 }
@@ -475,6 +475,7 @@ let theme_apply_snapshot v = (get ()).theme.apply_snapshot v
 let nav_hash () = (get ()).nav.hash ()
 let nav_set_hash h = (get ()).nav.set_hash h
 let nav_replace_hash h = (get ()).nav.replace_hash h
+let nav_pop_hash () = (get ()).nav.pop_hash ()
 let nav_back () = (get ()).nav.back ()
 let nav_forward () = (get ()).nav.forward ()
 let nav_on_change f = (get ()).nav.on_change f
@@ -597,7 +598,6 @@ let dom_scroll_row_into_view ~scroller ~row =
 let dom_scroll_table_cell_into_view cell =
   (get ()).dom.scroll_table_cell_into_view cell
 let dom_ensure_fixups () = (get ()).dom.ensure_fixups ()
-let dom_selected_block_uuids () = (get ()).dom.selected_block_uuids ()
 
 let timers_timeout f ms = (get ()).timers.timeout f ms
 let timers_clear_timeout id = (get ()).timers.clear_timeout id

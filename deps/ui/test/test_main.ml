@@ -386,6 +386,29 @@ let test_decode2 () =
    | None -> check "page_of_summary" false);
   check "non-map -> None"
     (Decode.page_of_summary (Wire.String "x") = None);
+  let icon id = Wire.Map [Wire.kw "type", Wire.String "emoji"; Wire.kw "id", Wire.String id] in
+  let tag id title ident = Wire.Map [
+    Wire.kw "db/id", Wire.Int id; Wire.kw "block/uuid", Wire.Uuid ("uuid-" ^ title);
+    Wire.kw "title", Wire.String title; Wire.kw "ident", Wire.String ident;
+    Wire.kw "icon", icon title] in
+  let journal = Wire.Map [
+    Wire.kw "block/title", Wire.String "Stored";
+    Wire.kw "block/raw-title", Wire.String "Formatted";
+    Wire.kw "block/journal-day", Wire.Int 20260927;
+    Wire.kw "icon", icon "calendar";
+    Wire.kw "tags", Wire.List [tag 9 "Journal" "logseq.class/Journal"; tag 1 "Page" "logseq.class/Page"]] in
+  (match Router.journal_summaries (Wire.Array [journal]) with
+   | [page] ->
+       check "Journal summaries preserve the formatted title and current day"
+         (page.page_title = "Formatted" && page.page_journal_day = Some 20260927);
+       check "Journal chips retain their menu identities and exclude the implicit Page class"
+         (page.page_tags = ["Journal"] && page.page_tag_idents = ["logseq.class/Journal"]
+          && page.page_tag_db_ids = [9] && page.page_tag_uuids = ["uuid-Journal"]
+          && page.page_internal && not page.page_recycled);
+       check "Journal summaries carry both the explicit and ordered inherited icons"
+         (page.page_icon = Some (Node_icon.emoji "calendar") &&
+          page.page_tag_icons = List.map Node_icon.emoji ["Page"; "Journal"])
+   | _ -> check "Journal summary decoded" false);
   (* repos: upload-temp filtered, non-Array -> [] *)
   let repos =
     Wire.Array
@@ -1109,6 +1132,18 @@ let test_decode5 () =
                 ; wmap [ ("ident", Wire.String "x") ]
                 ; wmap [ ("title", Wire.String "T2") ] ]) ]))
     (String.concat ",");
+  let route = Option.get (Decode.page_of_route_info (wmap [
+    "page-title", Wire.String "Route";
+    "tags", Wire.Array [
+      wmap ["ident", Wire.String "logseq.class/Page"; "title", Wire.String "Page";
+            "db/id", Wire.Int 1; "block/uuid", Wire.Uuid "page-class";
+            "icon", wmap ["type", Wire.kw "emoji"; "id", Wire.String "e1"]];
+      wmap ["ident", Wire.String "user.class/Team"; "title", Wire.String "Team";
+            "db/id", Wire.Int 2; "block/uuid", Wire.Uuid "team-class"]]])) in
+  check "Route tags keep visible chip identities and implicit inherited icons"
+    (route.page_tags = ["Team"] && route.page_tag_idents = ["user.class/Team"]
+     && route.page_tag_db_ids = [2] && route.page_tag_uuids = ["team-class"]
+     && route.page_tag_icons = [Node_icon.emoji "e1"]);
   check "icon"
     (Node_icon.decode
        (wmap [ ("type", Wire.kw "emoji"); ("id", Wire.String "e1") ])
@@ -1267,6 +1302,24 @@ let test_editor_state () =
     (removed.P.row_count = base.P.row_count
      && P.contains added present && not (P.contains removed present)
      && rows removed = rows base);
+  let journal = List.init 600 (fun i -> block ("root-" ^ string_of_int i) "") in
+  let check_move previous after =
+    let next = project ~previous ~reuse_roots:true after in
+    let expected = project after in
+    check "Reparented journal rows match full projection, including ancestors and key lookups"
+      (P.rows next = P.rows expected && List.for_all (fun row ->
+         P.row_for_key next (P.key row) = Some row) (P.rows expected));
+    next in
+  let before_move = project journal in
+  let indent = Option.get (Model.indent_blocks (page journal) ["root-593"]) in
+  let indented = check_move before_move indent.Model.page_blocks in
+  let outdent = Option.get (Model.outdent_blocks ~logical:false indent ["root-593"]) in
+  let lifted = check_move indented outdent.Model.page_blocks in
+  check "Local reparenting shares the journal index and preserves earlier snapshots"
+    (indented.P.base_index == before_move.base_index && lifted.base_index == before_move.base_index
+     && P.rows before_move = P.rows lifted && P.rows indented <> P.rows lifted);
+  let across = Option.get (Model.indent_blocks (page journal) ["root-64"]) in
+  ignore (check_move before_move across.Model.page_blocks);
   let initial = Option.get (P.key_for_uuid base ~scope:"main" ~uuid:"stable-key") in
   let removed_initial = project ~previous:base ~reuse_roots:true linked_tail in
   check "Deleting an indexed root clears it only in the new snapshot"
@@ -2030,7 +2083,7 @@ let test_cmdk_block_reveal ~finish =
         let st = C.make ~register:false scheduler services in
         let sidebar = origin_shape = `Sidebar in
         let filter = if sidebar then Some C.G_nodes else None in
-        C.set st {C.initial_view with open_ = true; persist = false; sidebar; filter};
+        C.set st {C.initial_view with open_ = true; sidebar; filter};
         C.run_item st (cmdk_item ~act:(C.Open_block "block-b") "block");
         if sidebar then C.clear_filter st;
         ignore (Ui_services.timers_timeout (fun () ->
@@ -2235,7 +2288,7 @@ let test_cmdk_blank_sidebar_pin () =
         matches_shortcut = (fun _ _ -> false);
         sidebar_add_search = (fun query -> pinned := Some query) } in
     let st = C.make ~register:false (Signal.scheduler ()) services in
-    C.set st { C.initial_view with open_ = true; input; persist = false };
+    C.set st { C.initial_view with open_ = true; input };
     ignore (Cmdk_view.handle_keydown st
       { key = "Enter"; ctrl = false; meta = true; shift = false; alt = false;
         composing = false; query_text_selected = false });
@@ -2252,16 +2305,16 @@ let test_cmdk_whitespace_escape () =
         set_input_value = (fun _ -> ()) } in
     let st = C.make ~register:false (Signal.scheduler ()) services in
     C.set st
-      { C.initial_view with open_ = true; move_mode; input; persist = false;
+      { C.initial_view with open_ = true; move_mode; input;
         filter = (if move_mode then Some C.G_nodes else None) };
     ignore (C.clear_or_close st);
     let v = C.get st in
     (v.open_, v.input)
   in
   check "Cmd+K Escape closes whitespace-only queries in one press"
-    (escape ~move_mode:false "   " = (false, "   ")
-     && escape ~move_mode:false {js| |js} = (false, {js| |js})
-     && escape ~move_mode:true "   " = (false, "   ")
+    (escape ~move_mode:false "   " = (false, "")
+     && escape ~move_mode:false {js| |js} = (false, "")
+     && escape ~move_mode:true "   " = (false, "")
      && escape ~move_mode:false "query" = (true, ""))
 
 let test_cmdk_move_shift_return () =
@@ -3602,6 +3655,11 @@ let test_popups_state () =
   check "contains_ci" (I18n.contains_ci "Hello World" "world");
   check "contains_ci miss" (not (I18n.contains_ci "abc" "z"));
   check "contains_ci empty" (I18n.contains_ci "abc" "");
+  check "substring lookup keeps empty search semantics"
+    (I18n.contains "" "" && I18n.contains_ci "Text" "" && I18n.index_ci "Text" "" = None);
+  check "substring lookup preserves case and mixed-language suffixes"
+    (I18n.contains "a中B" "中B" && not (I18n.contains "a中B" "中b")
+     && I18n.index_ci "a中B" "中b" = Some 1 && I18n.index_ci "a中B" "中bb" = None);
   (* with_headers: banner only on group transitions, only when shown *)
   let items =
     [ ac_it ~group:"g1" "Alpha"; ac_it ~group:"g1" "Beta"
@@ -5735,10 +5793,17 @@ let test_pure_helpers () =
 
   (* Icon_picker_names: the compiled-in table is populated *)
   check "icon names populated"
-    (Array.length Icon_picker_names.items > 1000);
+    (Array.length (Icon_picker_names.items ()) > 1000);
   check "icon names are (display, kebab) pairs"
-    (let d, k = Icon_picker_names.items.(0) in
+    (let d, k = (Icon_picker_names.items ()).(0) in
      String.length d > 0 && String.length k > 0);
+  check "stored picker ids resolve to the original registry names"
+    (Array.for_all
+       (fun (display, name) ->
+         Icons.app_ref_of_id (Icon_picker.icon_id display) = `app name)
+       (Icon_picker_names.items ()));
+  check "unlisted icon ids still use kebab case"
+    (Icons.app_ref_of_id "customExtensionIcon" = `app "custom-extension-icon");
 
   (* Version: generated once, populated *)
   check "version app set" (String.length Version.app > 0);
@@ -5759,14 +5824,22 @@ let test_delta_merge_sibling_order () =
   Hashtbl.add idx_nodes "c" old_c;
   List.iter (fun (label, children) ->
     let env : D.env =
-      { p; canon_nodes; idx_nodes; consumed = Hashtbl.create 1; failed = false } in
+      { p; destinations = D.destinations p; canon_nodes; idx_nodes; consumed = Hashtbl.create 1; failed = false } in
     let updated = D.splice_children env (Some "page") children 1 in
     check ("delta merges " ^ label ^ " siblings by patch order and UUID")
       (not env.failed && Hashtbl.mem env.consumed "page"
        && List.map (fun (block : Model.block) -> block.block_uuid, block.block_order) updated
           = [Some "a", Some "a1"; Some "c", Some "z9"; Some "d", Some "a1"; Some "z", Some "z1"]))
     ["sorted", [old_c; deleted; removed; a; d; z];
-     "unsorted", [d; old_c; z; deleted; a; removed]]
+     "unsorted", [d; old_c; z; deleted; a; removed]];
+  let env : D.env = {p; destinations = D.destinations p; canon_nodes; idx_nodes;
+    consumed = Hashtbl.create 1; failed = false} in
+  let misplaced = {a with Model.block_children = [old_c; deleted; d]} in
+  check "A committed move removes the optimistic child under a different parent"
+    (match D.splice_children env (Some "page") [misplaced] 1 with
+     | [parent; moved] -> moved.Model.block_uuid = Some "c"
+         && List.map (fun b -> b.Model.block_uuid) parent.block_children = [Some "d"]
+     | _ -> false)
 
 let test_coalesced_root_insertions () =
   let module D = Page_delta in
@@ -5784,7 +5857,7 @@ let test_coalesced_root_insertions () =
          Wire.kw "upsert", Wire.Array [pair uuid order]]]] in
   let apply old wire =
     let p = Option.get (D.parse wire) in
-    let env : D.env = {p; idx_nodes = Hashtbl.create 8; canon_nodes = Hashtbl.create 8;
+    let env : D.env = {p; destinations = D.destinations p; idx_nodes = Hashtbl.create 8; canon_nodes = Hashtbl.create 8;
       consumed = Hashtbl.create 8; failed = false} in
     List.iter (fun (b : Model.block) -> Hashtbl.add env.idx_nodes (Option.get b.block_uuid) b) old;
     D.SMap.iter (fun uuid wire -> Hashtbl.add env.canon_nodes uuid (Decode.block_of_wire wire)) p.canon;
@@ -5825,7 +5898,7 @@ let test_delta_preserves_embed_children () =
       affected=[];patches=(if membership then D.SMap.singleton "page"
         {D.base_rev=0;remove=D.SSet.empty;upsert=["embed-target","a1"]}
         else D.SMap.empty)} in
-    let env : D.env = {p;canon_nodes;idx_nodes;consumed=Hashtbl.create 1;failed=false} in
+    let env : D.env = {p;destinations=D.destinations p;canon_nodes;idx_nodes;consumed=Hashtbl.create 1;failed=false} in
     let updated = D.splice_children env (Some "page") [old] 1 in
     check ("delta preserves loaded children when an existing UUID becomes an embed: "
       ^ string_of_bool membership)
@@ -5853,7 +5926,7 @@ let test_delta_recursive_embed () =
     let canon_nodes = Hashtbl.create 1 and idx_nodes = Hashtbl.create 1 in
     Hashtbl.add canon_nodes "page-link" canonical;
     Hashtbl.add idx_nodes "source-parent" source;
-    let env : D.env = {p;canon_nodes;idx_nodes;consumed=Hashtbl.create 1;failed=false} in
+    let env : D.env = {p;destinations=D.destinations p;canon_nodes;idx_nodes;consumed=Hashtbl.create 1;failed=false} in
     let updated = D.splice_children env (Some "host")
       [occurrence "first"; occurrence "second"] 1 in
     let valid (outer : Model.block) = match outer.block_embed_children with
@@ -5990,10 +6063,12 @@ let () =
   test_props_value ();
   test_props_value2 ();
   test_scan_gate ();
+  Structure_sync_test.run ();
   (* Drive view tests run their worker-fed assertions on a promise tick;
      the summary + exit must wait for that stage. The parity suite runs
      first: it mounts its own app session and cleans up on its own drain
      stage, so it does not depend on the shared drive mount. *)
+  Ui_dom_web_regression_test.worker_call_lifetime ~finish:(fun () ->
   Ui_dom_web_regression_test.page_rename_route ~finish:(fun () ->
   Theme_web_test.custom_css_graph_switch ~finish:(fun () ->
   test_cards_retry ~finish:(fun () ->
@@ -6011,4 +6086,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ())))))))))))))
+          test_editor_cmds ()))))))))))))))

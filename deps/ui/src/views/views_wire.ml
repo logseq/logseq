@@ -229,6 +229,26 @@ let gallery_dimensions view =
       max 100 (min 1024 width), max 100 (min 1024 height)
   | _ -> 220, 320
 
+let gallery_column_gap = 16
+let gallery_row_gap = 32
+
+let gallery_columns ~width ~card_width =
+  max 1 ((width + gallery_column_gap) / (card_width + gallery_column_gap))
+
+let gallery_image_dimensions ~width ~height ~natural_width ~natural_height =
+  match natural_width, natural_height with
+  | Some w, Some h when w > 0 && h > 0 ->
+      let scale = min 1. (min (float width /. float w) (float height /. float h)) in
+      let scaled x = max 1 (int_of_float (Float.round (float x *. scale))) in
+      scaled w, scaled h
+  | _ -> width, height
+
+let asset_file_label ~title ~uuid ~ext =
+  let name = if title = "" then uuid else title in
+  if ext = "" || (ext = "pdf" && title <> "") ||
+     Filename.check_suffix (String.lowercase_ascii name) ("." ^ String.lowercase_ascii ext)
+  then name else name ^ "." ^ ext
+
 let gallery_asset_ident ~asset_class ~infer ~cover_idents view =
   if asset_class then Some "block/uuid"
   else match Option.bind view (fun view -> view.vgallery_asset) with
@@ -300,6 +320,14 @@ let join_flat_windows data windows =
       in
       VFlat { first with rows; previews }
   | _ -> data
+
+(* A total can be available before the first page of rows. *)
+let has_rows = function
+  | VFlat {rows; _} -> rows <> []
+  | VGrouped groups -> List.exists (fun g -> g.grows <> []) groups
+  | VGroupedList groups ->
+      List.exists (fun g -> List.exists (fun (_, rows) -> rows <> []) g.glparts) groups
+  | VEmpty -> false
 
 let row_count = function
   | VFlat { rows; count; _ } -> max count (List.length rows)

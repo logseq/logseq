@@ -5,6 +5,33 @@ module W = Wire
 
 let repo = Runtime.repo
 
+(* Reuse confirmed results across virtual row remounts in the same feed.
+   Capture the table before issuing a request. Once the graph changes,
+   a late response can only update the retired table. *)
+module Journal_refs = struct
+  type entry = Block_count of int | Empty_catalog_and_no_refs
+  let current : (string * int * (string, entry) Hashtbl.t) option ref = ref None
+  let () = ignore (Runtime.on_sync (fun _ -> current := None))
+
+  let table repo =
+    match Runtime.route () with
+    | Model.Home | Model.Journals ->
+        let generation = !Runtime.load_gen in
+        (match !current with
+         | Some (r, g, entries) when r = repo && g = generation -> Some entries
+         | _ ->
+             let entries = Hashtbl.create 128 in
+             current := Some (repo, generation, entries);
+             Some entries)
+    | _ -> None
+
+  let find table uuid = Option.bind table (fun entries -> Hashtbl.find_opt entries uuid)
+  let remember table uuid (entry : entry) =
+    Option.iter (fun entries ->
+      if Hashtbl.length entries >= 4096 then Hashtbl.clear entries;
+      Hashtbl.replace entries uuid entry) table
+end
+
 let catch_quiet ?(on_error = fun () -> ()) (p : unit Js.Promise.t) =
   Js.Promise.catch
     (fun e ->
@@ -124,12 +151,13 @@ let get_all_classes f =
   |> catch_quiet
   |> ignore
 
-let get_all_properties ?(on_error = fun () -> ()) f =
+let get_all_properties ?(on_error = fun () -> ())
+    ?(remove_non_queryable = false) f =
   (let* w =
     Runtime.invoke2 "thread-api/get-all-properties" (W.String (repo ()))
       (W.Map
          [ (W.kw "remove-built-in-property?", W.Bool false)
-         ; (W.kw "remove-non-queryable-built-in-property?", W.Bool true)
+         ; (W.kw "remove-non-queryable-built-in-property?", W.Bool remove_non_queryable)
          ])
   in
   Outliner_ops.check_loader_result w;
@@ -462,7 +490,7 @@ let insert_view_block ~current ?(on_error = fun () -> ())
           @ refs_props)
       in
       (let* result =
-        Runtime.invoke3 "thread-api/apply-outliner-ops" (W.String repo)
+        Outliner_request.submit ~origin:Maintenance Runtime.invoke3 (W.String repo)
           (W.Array
              [ Outliner_ops.op "insert-blocks"
                  [ W.List [ block_map ]
@@ -504,7 +532,7 @@ let insert_object_block ~uuid ~page_uuid ~title ~tags ~props f =
       @ tags_w @ props)
   in
   (let* w =
-    Runtime.invoke3 "thread-api/apply-outliner-ops" (W.String (repo ()))
+    Outliner_request.submit ~origin:User_edit Runtime.invoke3 (W.String (repo ()))
       (W.Array
          [ Outliner_ops.op "insert-blocks"
              [ W.List [ block_map ]

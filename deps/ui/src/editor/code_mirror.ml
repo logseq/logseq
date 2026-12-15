@@ -1,15 +1,7 @@
-(* CodeMirror 5 bindings + lifecycle for code-fence blocks — port of
-   frontend.extensions.code. A real CodeMirror mounts on the textarea
-   inside each .code-editor (emitted by Render.code_block) via the shared
-   extension adapter; instances are keyed by block uuid and released
-   when their extension unmounts.
-
-   Interop is OCaml-only: the vendored npm codemirror@5 package and all
-   its mode/addon modules are pulled in through [@@mel.module] externals
-   (js_app emits CommonJS; a prim-named `= "pkg" [@@mel.module]` external
-   binds `require("pkg")` — the CodeMirror module object for the package's
-   `module.exports = CodeMirror` main and a side-effect import for the
-   modes/addons whose registration happens on require). *)
+(* CodeMirror 6 bindings + lifecycle for code-fence blocks — port of
+   frontend.extensions.code. The lazy cm6_editor.mjs adapter owns the
+   official @codemirror packages; this module owns Logseq's controlled-value,
+   IME, focus, and editor-action semantics. *)
 
 open Promise_ext
 module D = Web_dom
@@ -25,13 +17,39 @@ type t
 
 external raw_require : string -> Js.Json.t = "require"
 
+external shim_load_cm_core : Js.Json.t -> cm_module Js.Promise.t
+  = "loadCmCore" [@@mel.send]
 
-(* codemirror.js and every mode/addon touch `document` at load time, so
-   they must not require under the node test runner — the whole ui lib is
-   linked into test_main. The core package and addons ship as ONE lazy
-   chunk (shims/lazy_assets.mjs loadCmCore) fetched on first use; a
-   literal require here would pull it back into main.js, so cm () is
-   fail-fast and every call site sits behind ensure_core. *)
+external create_editor : cm_module -> D.el -> Js.Json.t -> t
+  = "createEditor" [@@mel.send]
+
+external get_value : t -> string = "getValue" [@@mel.send]
+external set_value : t -> string -> unit = "setValue" [@@mel.send]
+external destroy : t -> unit = "destroy" [@@mel.send]
+external apply_options : t -> Js.Json.t -> unit = "applyOptions" [@@mel.send]
+external cm_set_language : t -> string -> bool Js.Promise.t = "setLanguage" [@@mel.send]
+external has_focus : t -> bool = "hasFocus" [@@mel.send]
+external cm_focus : t -> unit = "focus" [@@mel.send]
+external save : t -> unit = "save" [@@mel.send]
+external refresh : t -> unit = "refresh" [@@mel.send]
+external get_wrapper : t -> D.el = "getWrapperElement" [@@mel.send]
+external get_input : t -> D.el = "getInputField" [@@mel.send]
+external set_cursor_offset : t -> int -> unit = "setCursorOffset" [@@mel.send]
+external selection_start : t -> int = "selectionStart" [@@mel.send]
+external selection_end : t -> int = "selectionEnd" [@@mel.send]
+external doc_length : t -> int = "docLength" [@@mel.send]
+external language_names : cm_module -> string array = "languageNames" [@@mel.get]
+external event_composing : D.ev -> bool = "isComposing" [@@mel.get]
+
+external remove_listener : D.el -> string -> (D.ev -> unit) -> bool -> unit
+  = "removeEventListener" [@@mel.send]
+
+external window_obj : Js.Json.t = "window"
+  [@@mel.scope "globalThis"]
+
+(* codemirror packages touch document at load time, so they must not require
+   under the node test runner. The whole editor is one lazy chunk fetched on
+   first use; cm () is fail-fast and every call site sits behind ensure_core. *)
 let cm_cache : cm_module option ref = ref None
 
 let cm () : cm_module =
@@ -39,188 +57,138 @@ let cm () : cm_module =
   | Some m -> m
   | None -> failwith "codemirror core not loaded"
 
-(* -- lazy mode loading --
-
-   shims/lazy_assets.mjs exposes one dynamic-import chunk per
-   codemirror/mode/<name>/<name>.js — each mode module imports the same
-   "codemirror" package the core chunk loads, so registration lands on
-   the shared CodeMirror singleton. mode_loads dedups in-flight
-   loads; a rejected load is uncached so the next mount retries, and the
-   editor stays plain-text — same surface an unknown language already
-   gets. *)
-
-external shim_load_cm_mode :
-  Js.Json.t -> string -> Js.Json.t Js.Promise.t = "loadCmMode"
-  [@@mel.send]
-
-let mode_loads : (string, unit Js.Promise.t) Hashtbl.t = Hashtbl.create 8
-
-let ensure_mode file : unit Js.Promise.t =
-  match Hashtbl.find_opt mode_loads file with
-  | Some p -> p
-  | None ->
-      let p =
-        shim_load_cm_mode (raw_require "lui-shims/lazy-assets") file
-        |> Js.Promise.then_ (fun _ -> Js.Promise.resolve ())
-        |> Js.Promise.catch (fun e ->
-               Hashtbl.remove mode_loads file;
-               Ui_services.log_error
-                 ("codemirror mode load failed", file, e);
-               Js.Promise.resolve ())
-      in
-      Hashtbl.replace mode_loads file p;
-      p
-
-
-external from_textarea : cm_module -> D.el -> Js.Json.t -> t
-  = "fromTextArea" [@@mel.send]
-
-external get_value : t -> string = "getValue" [@@mel.send]
-external set_value : t -> string -> unit = "setValue" [@@mel.send]
-external to_textarea : t -> unit = "toTextArea" [@@mel.send]
-
-external set_option : t -> string -> Js.Json.t -> unit = "setOption"
-  [@@mel.send]
-external get_option : t -> string -> Js.Json.t = "getOption" [@@mel.send]
-
-(* CM event handlers are invoked as (cm, event) — a 1-arg OCaml fn
-   ignores the extra argument *)
-external on_event : t -> string -> (t -> unit) -> unit = "on"
-  [@@mel.send]
-external on_dom_event : t -> string -> (t -> D.ev -> unit) -> unit = "on"
-  [@@mel.send]
-external ignore_cm_event : D.ev -> bool -> unit = "codemirrorIgnore"
-  [@@mel.set]
-external event_composing : D.ev -> bool = "isComposing" [@@mel.get]
-external remove_listener : D.el -> string -> (D.ev -> unit) -> bool -> unit
-  = "removeEventListener" [@@mel.send]
-external get_history : t -> Js.Json.t = "getHistory" [@@mel.send]
-external set_history : t -> Js.Json.t -> unit = "setHistory" [@@mel.send]
-external list_selections : t -> Js.Json.t = "listSelections" [@@mel.send]
-external set_selections : t -> Js.Json.t -> unit = "setSelections" [@@mel.send]
-
-external has_focus : t -> bool = "hasFocus" [@@mel.send]
-external cm_focus : t -> unit = "focus" [@@mel.send]
-external save : t -> unit = "save" [@@mel.send]
-external refresh : t -> unit = "refresh" [@@mel.send]
-
-external get_wrapper : t -> D.el = "getWrapperElement" [@@mel.send]
-
-external get_input : t -> D.el = "getInputField" [@@mel.send]
-external last_line : t -> int = "lastLine" [@@mel.send]
-external get_line : t -> int -> string = "getLine" [@@mel.send]
-
-external set_cursor : t -> Js.Json.t -> unit = "setCursor" [@@mel.send]
-external pos : cm_module -> int -> int -> Js.Json.t = "Pos" [@@mel.send]
-
-external get_cursor : t -> string -> Js.Json.t = "getCursor"
-  [@@mel.send]
-
-external find_mode_by_name : cm_module -> string -> Js.Json.t option
-  = "findModeByName"
-  [@@mel.send] [@@mel.return nullable]
-
-external find_mode_by_ext : cm_module -> string -> Js.Json.t option
-  = "findModeByExtension"
-  [@@mel.send] [@@mel.return nullable]
-
-external mode_infos : cm_module -> Js.Json.t array = "modeInfo"
-  [@@mel.get]
-
-external window_obj : Js.Json.t = "window"
-  [@@mel.scope "globalThis"]
-
-external shim_load_cm_core : Js.Json.t -> cm_module Js.Promise.t
-  = "loadCmCore"
-  [@@mel.send]
-
-(* core + addons + mode/meta arrive as one lazy chunk on first use —
-   mount/picker await it; window.CodeMirror lands with the module *)
 let core_load =
   lazy
     (shim_load_cm_core (raw_require "lui-shims/lazy-assets")
      |> Js.Promise.then_ (fun m ->
             cm_cache := Some m;
-            (* cljs exposes the module on window (extensions/dev helpers) *)
             Web_dom.js_set window_obj "CodeMirror" m;
             Js.Promise.resolve ()))
 
 let ensure_core () : unit Js.Promise.t = Lazy.force core_load
 
+(* -- master-compatible editor options -- *)
 
-(* -- json helpers -- *)
+type editor_options =
+  { line_wrapping : bool
+  ; line_numbers : bool
+  ; read_only : bool
+  ; auto_close_brackets : bool
+  ; match_brackets : bool
+  ; style_active_line : bool
+  ; tab_size : int
+  ; indent_unit : int
+  }
 
-let json_field j key =
-  match Js.Json.decodeObject j with
-  | Some o -> Js.Dict.get o key
-  | None -> None
+let options_json o =
+  Js.Json.object_
+    (Js.Dict.fromList
+       [ "lineWrapping", Js.Json.boolean o.line_wrapping
+       ; "lineNumbers", Js.Json.boolean o.line_numbers
+       ; "readOnly", Js.Json.boolean o.read_only
+       ; "autoCloseBrackets", Js.Json.boolean o.auto_close_brackets
+       ; "matchBrackets", Js.Json.boolean o.match_brackets
+       ; "styleActiveLine", Js.Json.boolean o.style_active_line
+       ; "tabSize", Js.Json.number (Float.of_int o.tab_size)
+       ; "indentUnit", Js.Json.number (Float.of_int o.indent_unit)
+       ])
 
-let json_string j key = Option.bind (json_field j key) Js.Json.decodeString
+let config_entries_of_model model =
+  match Wire.get model.Model.graph_config "editor/extra-codemirror-options" with
+  | Some (Wire.Map entries) -> entries
+  | _ -> []
 
-let json_int j key =
-  Option.map int_of_float
-    (Option.bind (json_field j key) Js.Json.decodeNumber)
+let config_entries () = config_entries_of_model (Runtime.model ())
 
-(* -- lang/mode resolution (cljs text->cm-mode + the src-cp alias map) -- *)
+let config_value entries key =
+  List.fold_left
+    (fun found (k, v) ->
+       match found with
+       | Some _ -> found
+       | None -> (
+           match k with
+           | Wire.Keyword s | Wire.String s | Wire.Symbol s when s = key -> Some v
+           | _ -> None))
+    None entries
+
+let config_bool entries key =
+  match config_value entries key with
+  | Some (Wire.Bool b) -> Some b
+  | _ -> None
+
+let config_int entries key =
+  match config_value entries key with
+  | Some (Wire.Int n) -> Some n
+  | Some (Wire.Float n) when Float.is_integer n && n > 0. -> Some (int_of_float n)
+  | _ -> None
 
 let normalize_lang = function
   | "edn" | "clj" | "cljc" | "cljs" | "clojurescript" -> "clojure"
   | l -> l
 
-(* meta.js entry for a fence language (name first, then extension) *)
-let mode_info lang =
-  match find_mode_by_name (cm ()) lang with
-  | Some _ as m -> m
-  | None -> find_mode_by_ext (cm ()) lang
+let lisp_like lang = List.mem lang [ "scheme"; "lisp"; "clojure"; "edn" ]
 
-(* the CM `mode:` option for a language — its declared mime, or the raw
-   language string when meta.js has no entry *)
-let cm_mode lang =
-  match mode_info lang with
-  | Some info -> Option.value (json_string info "mime") ~default:lang
-  | None -> lang
+let configured_line_wrapping_entries entries ~lang =
+  let lang = normalize_lang lang in
+  lang <> "calc"
+  && Option.value (config_bool entries "lineWrapping") ~default:true
 
-(* mode file stem (mode/<stem>/<stem>.js) for a language, or None for
-   unknown languages and the "null" mode *)
-let mode_file lang =
-  match mode_info lang with
-  | Some info -> (
-      match json_string info "mode" with
-      | Some "null" | None -> None
-      | file -> file)
-  | None -> None
+let configured_line_wrapping_in_model model ~lang =
+  configured_line_wrapping_entries (config_entries_of_model model) ~lang
 
-let lisp_like mode = List.mem mode [ "scheme"; "lisp"; "clojure"; "edn" ]
-
-(* cljs theme-name: lsradix when :ui/radix-color is set, else solarized *)
-let theme_name () =
-  let dark = D.el_class_contains D.document_element "dark" in
-  let mode = if dark then "dark" else "light" in
-  let radix =
-    match Ui_services.storage_get "radix-color" with
-    | Some s when String.trim s <> "" && s <> "null" && s <> "\"\"" -> true
-    | _ -> false
-  in
-  (if radix then "lsradix " else "solarized ") ^ mode
-
-(* -- instances keyed by block uuid -- *)
-
-type composition =
-  { history : Js.Json.t
-  ; selections : Js.Json.t
-  ; mutable cancelled : bool
+(* Calc results are row-aligned with logical source lines; wrapping calc
+   expressions would make one source line span a different number of visual
+   rows than its single output cell. *)
+let effective_options ~line_wrap_override ~lang ~surface_read_only
+    ~ignore_user_read_only =
+  let entries = config_entries () in
+  let bool key default = Option.value (config_bool entries key) ~default in
+  let int key default = Option.value (config_int entries key) ~default in
+  { line_wrapping =
+      lang <> "calc"
+      && (match line_wrap_override with
+          | Some value -> value
+          | None -> bool "lineWrapping" true)
+  ; line_numbers = bool "lineNumbers" true
+  ; read_only =
+      surface_read_only
+      || ((not ignore_user_read_only) && bool "readOnly" false)
+  ; auto_close_brackets = bool "autoCloseBrackets" true
+  ; match_brackets = bool "matchBrackets" (lisp_like lang)
+  ; style_active_line = bool "styleActiveLine" true
+  ; tab_size = max 1 (int "tabSize" 4)
+  ; indent_unit = max 1 (int "indentUnit" 2)
   }
 
+(* cljs theme-name: lsradix when :ui/radix-color is set, else solarized.
+   The JS adapter applies these classes at mount time. *)
+
+(* -- instances keyed by mount identity; the block uuid stays semantic -- *)
+
+type composition = { mutable cancelled : bool }
+
 type block_instance =
-  { cm : t
+  { uuid : string
+  ; cm : t
   ; mutable committed : string
   ; mutable composition : composition option
   ; mutable composition_live : bool
   ; mutable synchronizing : bool
   ; mutable listeners : (D.el * string * (D.ev -> unit) * bool) list
+  ; mutable lang : string
+  ; mutable surface_read_only : bool
+  ; ignore_user_read_only : bool
+  ; mutable line_wrap_override : bool option
+  ; mutable options : editor_options
   }
 
 let instances : (string, block_instance) Hashtbl.t = Hashtbl.create 8
+let line_wrap_overrides : (string, bool) Hashtbl.t = Hashtbl.create 4
+let focused_instances : (string, string) Hashtbl.t = Hashtbl.create 4
+
+let canonical_line_wrap_override ~lang value =
+  if value = configured_line_wrapping_in_model (Runtime.model ()) ~lang then None
+  else Some value
 
 type file_owner =
   { mutable file_live : bool
@@ -250,9 +218,10 @@ let composition_active (ev : Ui_services.ev) =
                     && focused_client (get_input st.cm)))
        instances false
   || (match !file_instance with
-      | Some { file_live = true; file_editor = Some st } -> st.composition_live
-                   && D.el_is_connected (get_wrapper st.cm)
-                   && focused_client (get_input st.cm)
+      | Some { file_live = true; file_editor = Some st } ->
+          st.composition_live
+          && D.el_is_connected (get_wrapper st.cm)
+          && focused_client (get_input st.cm)
       | _ -> false)
   || List.exists (fun source -> source ()) !composition_sources
 
@@ -261,72 +230,108 @@ let with_model_update st f =
   st.synchronizing <- true;
   Fun.protect ~finally:(fun () -> st.synchronizing <- previous) f
 
+let restore_committed st =
+  with_model_update st (fun () ->
+      if get_value st.cm <> st.committed then set_value st.cm st.committed)
+
 let cancel_composition st =
   match st.composition with
   | None -> ()
   | Some pending ->
       pending.cancelled <- true;
-      with_model_update st (fun () ->
-          if get_value st.cm <> st.committed then
-            set_value st.cm st.committed;
-          set_history st.cm pending.history;
-          set_selections st.cm pending.selections)
+      restore_committed st
 
-let release_instance uuid =
-  match Hashtbl.find_opt instances uuid with
+let refresh_instance_options st =
+  let next =
+    effective_options ~line_wrap_override:st.line_wrap_override ~lang:st.lang
+      ~surface_read_only:st.surface_read_only
+      ~ignore_user_read_only:st.ignore_user_read_only
+  in
+  if next <> st.options then begin
+    st.options <- next;
+    apply_options st.cm (options_json next)
+  end
+
+let release_instance instance_key =
+  match Hashtbl.find_opt instances instance_key with
   | None -> ()
   | Some st ->
-      Hashtbl.remove instances uuid;
+      Hashtbl.remove instances instance_key;
+      Hashtbl.remove line_wrap_overrides instance_key;
+      (match Hashtbl.find_opt focused_instances st.uuid with
+       | Some focused when focused = instance_key ->
+           Hashtbl.remove focused_instances st.uuid
+       | _ -> ());
       List.iter
         (fun (el, name, f, capture) -> remove_listener el name f capture)
         st.listeners;
       st.listeners <- [];
       cancel_composition st;
-      to_textarea st.cm
+      destroy st.cm
 
-let block_instance uuid =
-  match Hashtbl.find_opt instances uuid with
+let block_instance instance_key =
+  match Hashtbl.find_opt instances instance_key with
   | Some st when D.el_is_connected (get_wrapper st.cm) -> Some st
   | Some _ ->
-      release_instance uuid;
+      release_instance instance_key;
       None
   | None -> None
 
-let current_instance uuid c =
-  match block_instance uuid with
+let current_instance instance_key c =
+  match block_instance instance_key with
   | Some st when st.cm == c -> Some st
   | _ -> None
 
-let instance uuid =
-  Option.map (fun st -> st.cm) (block_instance uuid)
+let keys_for_uuid uuid =
+  Hashtbl.fold
+    (fun instance_key st acc ->
+       if st.uuid = uuid then instance_key :: acc else acc)
+    instances []
 
-(* Exit paths must not read CM5's mutable, possibly marked document. *)
-let live_value uuid =
-  Option.map (fun st -> st.committed) (block_instance uuid)
+let scope_of_element el =
+  match D.el_closest el "[data-cid]" with
+  | Some host -> Option.value (D.el_get_attr host "data-cid") ~default:"main"
+  | None -> "main"
 
-(* caret = char offset over the whole doc -> {line, ch} *)
-let pos_of_offset c off =
-  let last = last_line c in
-  let rec go line off =
-    let len = String.length (get_line c line) in
-    if off <= len then (line, off)
-    else if line >= last then (last, len)
-    else go (line + 1) (off - len - 1)
+let instance_scope st = scope_of_element (get_wrapper st.cm)
+
+let block_instance_for_uuid uuid =
+  let keys = keys_for_uuid uuid in
+  let scan () = keys |> List.find_map block_instance in
+  let instance_in_scope scope =
+    keys
+    |> List.find_map (fun instance_key ->
+           match block_instance instance_key with
+           | Some st when instance_scope st = scope -> Some st
+           | _ -> None)
   in
-  go 0 (max 0 off)
+  match Hashtbl.find_opt focused_instances uuid with
+  | Some instance_key -> block_instance instance_key
+  | None -> (
+      match S.editing () with
+      | Some editing when editing.S.uuid = uuid ->
+          instance_in_scope editing.S.scope
+      | _ -> scan ())
 
-(* installed as the code-block focus provider: focus() then place the
-   cursor; a click that already focused the editor keeps the native
-   cursor position *)
+let instance uuid =
+  Option.map (fun st -> st.cm) (block_instance_for_uuid uuid)
+
+(* Exit paths must not read the editor's mutable document. *)
+let live_value uuid =
+  if S.is_raw_code uuid then None
+  else Option.map (fun st -> st.committed) (block_instance_for_uuid uuid)
+
+(* installed as the code-block focus provider: focus() then place the cursor;
+   a click that already focused the editor keeps the native cursor position *)
 let focus_block ~caret uuid =
-  match instance uuid with
+  if S.is_raw_code uuid then false
+  else match instance uuid with
   | Some c ->
       if has_focus c then true
       else begin
         cm_focus c;
         if has_focus c then begin
-          let line, ch = pos_of_offset c caret in
-          set_cursor c (pos (cm ()) line ch);
+          set_cursor_offset c caret;
           true
         end
         else false
@@ -335,21 +340,21 @@ let focus_block ~caret uuid =
 
 (* -- editor event handlers -- *)
 
-(* Esc (cljs extraKeys "Esc" -> save-editor!): persist, arm raw-mode,
-   then re-enter the plain block editor at end (via exit_edit finish).
-   A second Esc selects. *)
-let on_escape uuid =
-  match block_instance uuid with
+(* Esc: persist, arm raw-mode, then re-enter the plain block editor at end
+   (via exit_edit finish). A second Esc selects. *)
+let on_escape instance_key uuid =
+  match block_instance instance_key with
   | Some st when st.composition = None ->
       A.sync_buffer uuid st.committed;
       Editor_state.pending_raw_reenter := Some uuid;
       A.exit_edit ~select:false
   | _ -> ()
 
-(* Shift-Enter (cljs wrapper keydown): save + insert a sibling block *)
-let on_shift_enter uuid =
-  match block_instance uuid with
-  | Some st when st.composition = None -> A.insert_sibling_after ~force_sibling:true ~source:st.committed uuid
+(* Shift-Enter: save + insert a sibling block *)
+let on_shift_enter instance_key uuid =
+  match block_instance instance_key with
+  | Some st when st.composition = None ->
+      A.insert_sibling_after ~force_sibling:true ~source:st.committed uuid
   | _ -> ()
 
 (* Web CodeMirror owns its output DOM directly; calc output is not part of
@@ -372,95 +377,79 @@ let update_calc c =
       | None -> ())
   | None -> ()
 
-(* mirror cljs save-code-editor!: the doc value flows into the block
-   buffer + the debounced worker save; calc results recompute live *)
-let on_change uuid c =
-  match current_instance uuid c with
+let on_change ?on_input instance_key uuid c =
+  match current_instance instance_key c with
   | Some st when not st.synchronizing && st.composition = None ->
       let v = get_value c in
       if v <> st.committed then begin
         st.committed <- v;
-        A.sync_buffer uuid v;
-        Ops.schedule_save uuid v;
-        update_calc c
+        match on_input with
+        | Some publish -> publish v
+        | None ->
+            A.sync_buffer uuid v;
+            Ops.schedule_save uuid v;
+            update_calc c
       end
   | _ -> ()
 
-(* cljs blur: save + drop the edit state (skipped after Esc — the escape
-   path already committed) *)
-let on_cm_blur uuid c =
-  match current_instance uuid c with
+let on_cm_blur instance_key uuid c =
+  match current_instance instance_key c with
   | None -> ()
   | Some st ->
+      (match Hashtbl.find_opt focused_instances uuid with
+       | Some focused when focused = instance_key ->
+           Hashtbl.remove focused_instances uuid
+       | _ -> ());
       st.composition_live <- false;
       cancel_composition st;
       (match S.editing () with
-       | Some e when e.S.uuid = uuid -> A.blur_commit ()
+       | Some e when e.S.uuid = uuid && e.S.scope = instance_scope st -> A.blur_commit ()
        | _ -> ())
 
-(* cljs focus: edit-block! runs whenever the focused CM is not the
-   current edit block — so clicking a code block enters edit state even
-   when nothing was editing; the click-placed caret is kept since CM is
-   already focused (focus_block short-circuits) *)
-let on_cm_focus uuid =
-  match S.editing () with
-  | Some e when e.S.uuid = uuid -> ()
-  | _ -> A.enter_edit uuid (String.length (A.model_title uuid))
+let on_cm_focus instance_key uuid c =
+  match current_instance instance_key c with
+  | None -> ()
+  | Some st ->
+      Hashtbl.replace focused_instances uuid instance_key;
+      (match S.editing () with
+       | Some e when e.S.uuid = uuid && e.S.scope = instance_scope st -> ()
+       | _ -> A.enter_edit ~scope:(instance_scope st) uuid (String.length (A.model_title uuid)))
 
 let composing_key st ev =
   st.composition <> None || event_composing ev || D.ev_key_code ev = 229
 
-let on_cm_keydown uuid c ev =
-  match current_instance uuid c with
-  | Some st when composing_key st ev ->
-      ignore_cm_event ev true;
-      D.ev_stop_propagation ev
-  | None ->
-      ignore_cm_event ev true;
-      D.ev_stop_propagation ev
-  | _ -> ()
+let at_start c = selection_start c = 0
+let at_end c = selection_end c = doc_length c
 
-external ev_code : D.ev -> string = "code" [@@mel.get]
-
-let cursor_start c =
-  let j = get_cursor c "start" in
-  match (json_int j "line", json_int j "ch") with
-  | Some l, Some ch -> Some (l, ch)
-  | _ -> None
-
-let at_start c = cursor_start c = Some (0, 0)
-
-let at_end c =
-  match cursor_start c with
-  | Some (l, ch) ->
-      l = last_line c && ch = String.length (get_line c l)
-  | None -> false
-
-(* wrapper keydown (cljs element listener): arrows that hit a document
-   boundary move to the neighbor block; Cmd/Ctrl+[ and Cmd/Ctrl+] are
-   swallowed so they don't trigger browser history navigation *)
-let wrapper_keydown uuid c ev =
-  match current_instance uuid c with
-  | None -> D.ev_stop_propagation ev
-  | Some st when composing_key st ev -> D.ev_stop_propagation ev
+(* Capture-phase wrapper keydown: CM6 keymap commands move the caret before
+   bubble listeners run, so document-boundary checks must observe the pre-key
+   selection. Only keys consumed here are stopped before the editor. *)
+let wrapper_keydown_capture instance_key uuid c ev =
+  match current_instance instance_key c with
+  | None -> ()
+  | Some st when composing_key st ev -> ()
   | Some _ -> (
       let key = D.ev_key ev in
+      let consume () =
+        D.ev_prevent_default ev;
+        D.ev_stop_propagation ev
+      in
       match (key, D.ev_ctrl ev || D.ev_meta ev, D.ev_shift ev) with
-      | _, true, _ -> (
-          match ev_code ev with
-          | "BracketLeft" | "BracketRight" ->
-              D.ev_stop_propagation ev;
-              D.ev_prevent_default ev
-          | _ -> ())
-      | "ArrowLeft", false, false -> if at_start c then ignore (A.arrow_nav uuid true)
+      | "ArrowLeft", false, false ->
+          if at_start c then begin consume (); ignore (A.arrow_nav uuid true) end
       | "ArrowRight", false, false ->
-          if at_end c then ignore (A.arrow_nav uuid false)
-      | "ArrowUp", false, false -> if at_start c then ignore (A.arrow_nav uuid true)
-      | "ArrowDown", false, false -> if at_end c then ignore (A.arrow_nav uuid false)
+          if at_end c then begin consume (); ignore (A.arrow_nav uuid false) end
+      | "ArrowUp", false, false ->
+          if at_start c then begin consume (); ignore (A.arrow_nav uuid true) end
+      | "ArrowDown", false, false ->
+          if at_end c then begin consume (); ignore (A.arrow_nav uuid false) end
       | _ -> ())
 
-(* cljs pointerdown on the wrapper: stop propagation + clear the
-   block-range selection *)
+let wrapper_keydown_bubble instance_key c ev =
+  match current_instance instance_key c with
+  | Some _ -> D.ev_stop_propagation ev
+  | None -> ()
+
 let wrapper_pointerdown _uuid ev =
   D.ev_stop_propagation ev;
   if S.selection_active () then
@@ -472,214 +461,251 @@ let wrapper_pointerdown _uuid ev =
 
 (* -- mount -- *)
 
-let make_options ~uuid ~lang ~mode ~read_only =
-  let extra_keys =
-    Js.Dict.fromList
-      [ ("Esc", fun c ->
-            if current_instance uuid c <> None then on_escape uuid)
-      ; ("Shift-Enter", fun c ->
-            if current_instance uuid c <> None then on_shift_enter uuid)
-      ]
-  in
-  let opts =
-    Js.Dict.fromList
-      [ ("theme", Js.Json.string (theme_name ()))
-      ; ("autoCloseBrackets", Js.Json.boolean true)
-      ; ("lineNumbers", Js.Json.boolean true)
-      ; ("matchBrackets", Js.Json.boolean (lisp_like mode))
-      ; ("styleActiveLine", Js.Json.boolean true)
-      ; ("mode", Js.Json.string mode)
-      ; (* do not accept TAB-in, since TAB is bound globally (cljs) *)
-        ("tabIndex", Js.Json.number (-1.))
-      ]
-  in
-  (* extraKeys values are cm callbacks, not json — set via js_set *)
-  Web_dom.js_set (Js.Json.object_ opts) "extraKeys" extra_keys;
-  if read_only then Js.Dict.set opts "readOnly" (Js.Json.boolean true);
-  if lang = "calc" then
-    (* cljs: calc editors expand to the whole buffer *)
-    Js.Dict.set opts "viewportMargin" (Js.Json.number Float.infinity);
-  Js.Json.object_ opts
+let make_spec ~id ~lang ~options ?on_escape ?on_shift_enter ?on_change
+    ?on_composition_start ?on_composition_end ?on_focus ?on_blur () =
+  let dict = Js.Dict.empty () in
+  Js.Dict.set dict "id" (Js.Json.string id);
+  Js.Dict.set dict "lang" (Js.Json.string lang);
+  Js.Dict.set dict "options" (options_json options);
+  let spec = Js.Json.object_ dict in
+  Option.iter (fun f -> Web_dom.js_set spec "onEscape" f) on_escape;
+  Option.iter (fun f -> Web_dom.js_set spec "onShiftEnter" f) on_shift_enter;
+  Option.iter (fun f -> Web_dom.js_set spec "onChange" f) on_change;
+  Option.iter
+    (fun f -> Web_dom.js_set spec "onCompositionStart" f)
+    on_composition_start;
+  Option.iter
+    (fun f -> Web_dom.js_set spec "onCompositionEnd" f)
+    on_composition_end;
+  Option.iter (fun f -> Web_dom.js_set spec "onFocus" f) on_focus;
+  Option.iter (fun f -> Web_dom.js_set spec "onBlur" f) on_blur;
+  spec
 
-let mount ?(read_only = false) uuid textarea =
+let listen st el name capture f =
+  D.el_listen el name f capture;
+  st.listeners <- (el, name, f, capture) :: st.listeners
+
+let composition_start current st =
+  if current () then begin
+    cancel_composition st;
+    st.composition_live <- true;
+    st.composition <- Some { cancelled = false }
+  end
+
+let composition_end current st =
+  if current () then
+    match st.composition with
+    | Some pending ->
+        st.composition_live <- false;
+        if pending.cancelled then restore_committed st;
+        st.composition <- None
+    | None -> ()
+
+let mount ?(read_only = false) ?query ~instance_key uuid textarea =
   let lang =
     normalize_lang
       (Option.value (D.el_get_attr textarea "data-lang") ~default:"")
   in
-  let mode = cm_mode lang in
-  let c =
-    from_textarea (cm ()) textarea
-      (make_options ~uuid ~lang ~mode ~read_only)
+  release_instance instance_key;
+  let line_wrap_override =
+    match Hashtbl.find_opt line_wrap_overrides instance_key with
+    | Some value ->
+        let canonical = canonical_line_wrap_override ~lang value in
+        (match canonical with
+         | Some value -> Hashtbl.replace line_wrap_overrides instance_key value
+         | None -> Hashtbl.remove line_wrap_overrides instance_key);
+        canonical
+    | None -> None
   in
-  release_instance uuid;
+  let options =
+    effective_options ~line_wrap_override ~lang ~surface_read_only:read_only
+      ~ignore_user_read_only:false
+  in
+  let id = Option.value (D.el_get_attr textarea "id") ~default:("edit-block-" ^ uuid) in
+  (* The callbacks receive the live editor handle from the JS adapter, so no
+     partially initialized OCaml instance is exposed during construction. *)
+  let in_outline f c =
+    if current_instance instance_key c <> None then f instance_key uuid
+  in
+  let escape, shift_enter, input, focus =
+    match query with
+    | None -> in_outline on_escape, Some (in_outline on_shift_enter), None,
+              Some (on_cm_focus instance_key uuid)
+    | Some (publish, flush) ->
+        (fun c -> if current_instance instance_key c <> None then flush ()),
+        None, Some publish, None
+  in
+  let spec =
+    make_spec ~id ~lang ~options ~on_escape:escape ?on_shift_enter:shift_enter
+      ~on_change:(on_change ?on_input:input instance_key uuid)
+      ~on_composition_start:(fun c ->
+        match current_instance instance_key c with
+        | Some st ->
+            composition_start
+              (fun () -> current_instance instance_key c <> None)
+              st
+        | None -> ())
+      ~on_composition_end:(fun c ->
+        match current_instance instance_key c with
+        | Some st ->
+            composition_end
+              (fun () -> current_instance instance_key c <> None)
+              st
+        | None -> ())
+      ?on_focus:focus
+      ~on_blur:(fun c -> on_cm_blur instance_key uuid c)
+      ()
+  in
+  let c = create_editor (cm ()) textarea spec in
   let st =
-    { cm = c; committed = get_value c; composition = None
+    { uuid
+    ; cm = c
+    ; committed = get_value c
+    ; composition = None
     ; composition_live = false
-    ; synchronizing = false; listeners = [] }
+    ; synchronizing = false
+    ; listeners = []
+    ; lang
+    ; surface_read_only = read_only
+    ; ignore_user_read_only = false
+    ; line_wrap_override
+    ; options
+    }
   in
-  Hashtbl.replace instances uuid st;
-  on_event c "change" (fun c -> on_change uuid c);
-  on_event c "blur" (on_cm_blur uuid);
-  on_event c "focus" (fun c ->
-      if current_instance uuid c <> None then on_cm_focus uuid);
-  on_dom_event c "keydown" (on_cm_keydown uuid);
-  let listen el name capture f =
-    D.el_listen el name f capture;
-    st.listeners <- (el, name, f, capture) :: st.listeners
-  in
-  listen (get_input c) "compositionstart" true (fun _ ->
-      if current_instance uuid c <> None then begin
-        cancel_composition st;
-        st.composition_live <- true;
-        st.composition <- Some
-          { history = get_history c; selections = list_selections c
-          ; cancelled = false }
-      end);
-  (* CM5's textarea listener polls synchronously before this listener. *)
-  listen (get_input c) "compositionend" false (fun _ ->
-      match current_instance uuid c, st.composition with
-      | Some _, Some pending ->
-          if pending.cancelled then cancel_composition st;
-          st.composition_live <- false;
-          st.composition <- None;
-          if not pending.cancelled then on_change uuid c
-      | _ -> ());
-  listen (get_wrapper c) "keydown" false (wrapper_keydown uuid c);
-  listen (get_wrapper c) "pointerdown" false (fun ev ->
-      if current_instance uuid c <> None then wrapper_pointerdown uuid ev);
-  (* cljs .save()/.refresh() right after mount: textarea value -> doc
-     state, then a layout pass while the container is on screen *)
+  Hashtbl.replace instances instance_key st;
+  if Option.is_none query then
+    listen st (get_wrapper c) "keydown" true
+      (wrapper_keydown_capture instance_key uuid c);
+  listen st (get_wrapper c) "keydown" false
+    (wrapper_keydown_bubble instance_key c);
+  listen st (get_wrapper c) "pointerdown" false (fun ev ->
+      if current_instance instance_key c <> None then wrapper_pointerdown uuid ev);
+  if lang = "calc" then
+    D.request_animation_frame (fun () ->
+        if current_instance instance_key c <> None then update_calc c);
   save c;
   refresh c;
-  (* modes ship as lazy chunks — the editor paints plain-text first and
-     gets its real mode once the chunk registers it. Skip the swap if
-     this instance was unmounted meanwhile (stale uuid -> fresh editor) *)
-  match mode_file lang with
-  | Some file ->
-      ignore
-        (ensure_mode file
-         |> Js.Promise.then_ (fun () ->
-                (match instance uuid with
-                 | Some c' when c' == c && Js.Json.decodeString (get_option c "mode") = Some mode ->
-                     set_option c "mode" (Js.Json.string mode)
-                 | _ -> ());
-                Js.Promise.resolve ()))
-  | None -> ()
+  ignore (cm_set_language c lang)
 
 (* live read-only toggle for the extension's read-only prop *)
-let set_read_only uuid flag =
-  match block_instance uuid with
+let set_read_only instance_key flag =
+  match block_instance instance_key with
   | Some st ->
       if flag then cancel_composition st;
-      set_option st.cm "readOnly" (Js.Json.boolean flag)
+      st.surface_read_only <- flag;
+      refresh_instance_options st
   | None -> ()
 
-let set_controlled_value uuid value =
-  match block_instance uuid with
+let set_controlled_value instance_key value =
+  match block_instance instance_key with
   | Some st when st.committed <> value
               || (st.composition = None && get_value st.cm <> value) ->
       cancel_composition st;
       st.committed <- value;
       with_model_update st (fun () -> set_value st.cm value);
-      (match st.composition with
-       | Some _ ->
-           st.composition <- Some
-             { history = get_history st.cm; selections = list_selections st.cm
-             ; cancelled = true }
-       | None -> ());
       update_calc st.cm
   | _ -> ()
 
-let set_language uuid lang =
+let set_language instance_key lang =
   let lang = normalize_lang lang in
-  match instance uuid with
+  match block_instance instance_key with
   | None -> ()
-  | Some c ->
-      let mode = cm_mode lang in
-      set_option c "mode" (Js.Json.string mode);
-      set_option c "matchBrackets" (Js.Json.boolean (lisp_like mode));
-      (match mode_file lang with
-       | None -> ()
-       | Some file ->
-           ignore
-             (ensure_mode file
-              |> Js.Promise.then_ (fun () ->
-                     (match instance uuid with
-                      | Some current when current == c && Js.Json.decodeString (get_option c "mode") = Some mode ->
-                          set_option c "mode" (Js.Json.string mode)
-                      | _ -> ());
-                     Js.Promise.resolve ())))
+  | Some st ->
+      st.lang <- lang;
+      refresh_instance_options st;
+      ignore (cm_set_language st.cm lang)
 
-(* cljs sync-editor-code!: a title written by another path (undo, db
-   refresh, /code conversion) is pushed into an unfocused editor *)
+(* sync-editor-code!: a title written by another path is pushed into an
+   unfocused editor *)
 let sync_titles (_st : S.t) =
   Hashtbl.iter
-    (fun uuid _c ->
-      match (instance uuid, S.find uuid) with
-      | Some c, Some b ->
+    (fun instance_key st ->
+      match S.find st.uuid with
+      | Some b ->
           let code = b.Model.block_title in
-          if (not (has_focus c)) && get_value c <> code then
-            set_controlled_value uuid code
-      | _ -> ())
+          if (not (has_focus st.cm)) && get_value st.cm <> code
+             && D.el_is_connected (get_wrapper st.cm)
+          then set_controlled_value instance_key code
+      | None -> ())
     instances
 
-let watch : unit Signal.signal option ref = ref None
+let refresh_all_options () =
+  Hashtbl.iter (fun _ st -> refresh_instance_options st) instances;
+  match !file_instance with
+  | Some { file_live = true; file_editor = Some st } -> refresh_instance_options st
+  | _ -> ()
 
-(* S.state throws until the first block row mounts the editor state —
-   subscribe lazily from the explicit mount instead of at install *)
+let sync_model model =
+  sync_titles model;
+  refresh_all_options ()
+
+let editor_watch : unit Signal.signal option ref = ref None
+let model_watch : unit Signal.signal option ref = ref None
+
 let ensure_watch () =
-  match !watch with
+  (match !editor_watch with
+   | Some _ -> ()
+   | None ->
+       if S.ready () then
+         editor_watch := Some (Signal.map sync_model (S.signal ())));
+  match !model_watch with
   | Some _ -> ()
   | None ->
-      if S.ready () then
-        watch := Some (Signal.map sync_titles (S.signal ()))
+      (try
+         model_watch :=
+           Some
+             (Signal.map
+                (fun (_ : Model.t) -> refresh_all_options ())
+                (Runtime.model_signal ()))
+       with Invalid_argument _ -> ())
 
 (* Lazy mounts are deduplicated until the core chunk arrives. *)
-let pending_mounts : (string, D.el) Hashtbl.t = Hashtbl.create 4
+let pending_mounts : (string, string * D.el) Hashtbl.t = Hashtbl.create 4
 
-let mount_async uuid el =
+let mount_async ?query ~instance_key uuid el =
   ensure_watch ();
-  if instance uuid = None && not (Hashtbl.mem pending_mounts uuid) then begin
-    Hashtbl.replace pending_mounts uuid el;
+  if block_instance instance_key = None
+     && not (Hashtbl.mem pending_mounts instance_key)
+  then begin
+    Hashtbl.replace pending_mounts instance_key (uuid, el);
     ignore
       (ensure_core ()
        |> Js.Promise.then_ (fun () ->
-              (match Hashtbl.find_opt pending_mounts uuid with
-               | Some pending when pending == el ->
-                   Hashtbl.remove pending_mounts uuid;
-                   if instance uuid = None && D.el_is_connected el then
-                     mount
+              (match Hashtbl.find_opt pending_mounts instance_key with
+               | Some (pending_uuid, pending) when pending == el ->
+                   Hashtbl.remove pending_mounts instance_key;
+                   if block_instance instance_key = None && D.el_is_connected el
+                   then
+                     mount ?query ~instance_key
                        ~read_only:(D.el_get_attr el "readonly" <> None)
-                       uuid el
+                       pending_uuid el
                | _ -> ());
               Js.Promise.resolve ()))
   end
 
-(* The adapter releases its block-role instance on node removal. *)
-let unmount uuid =
-  Hashtbl.remove pending_mounts uuid;
-  release_instance uuid
+let unmount instance_key =
+  Hashtbl.remove pending_mounts instance_key;
+  Hashtbl.remove line_wrap_overrides instance_key;
+  release_instance instance_key
+
+(* Temporary per-instance wrapping overrides are memory-only. Returning to
+   the configured value removes the override so later config edits still apply. *)
+let set_line_wrap_override instance_key value =
+  match block_instance instance_key with
+  | Some st ->
+      let canonical = canonical_line_wrap_override ~lang:st.lang value in
+      st.line_wrap_override <- canonical;
+      (match canonical with
+       | Some value -> Hashtbl.replace line_wrap_overrides instance_key value
+       | None -> Hashtbl.remove line_wrap_overrides instance_key);
+      refresh_instance_options st
+  | None -> Hashtbl.replace line_wrap_overrides instance_key value
 
 (* -- language picker (.code-block-actions .select-language) -- *)
-(* cljs shows the picker as a menu anchored under the button —
-   Views_popup.show_menu owns placement, keyboard nav and dismissal. *)
 
 let pick_lang uuid lang =
   ignore
     (let* () = ensure_core () in
-     (match (instance uuid, mode_file lang) with
-      | Some c, Some file ->
-          (* fetch the mode chunk first, then swap — same post-load path
-             as mount *)
-          ignore
-            (ensure_mode file
-             |> Js.Promise.then_ (fun () ->
-                    (match instance uuid with
-                     | Some c' when c' == c ->
-                         set_option c "mode" (Js.Json.string file)
-                     | _ -> ());
-                    Js.Promise.resolve ()))
-      | _ -> ());
      ignore
        (Ops.apply_and_refresh
           [ Ops.set_block_property uuid "logseq.property.code/lang"
@@ -690,19 +716,16 @@ let open_lang_picker uuid =
   ignore
     (let* () = ensure_core () in
      (match
-        Ui_services.dom_query
-          ("#ls-block-" ^ uuid ^ " .select-language")
+        Ui_services.dom_query ("#ls-block-" ^ uuid ^ " .select-language")
       with
       | Some button ->
           Views_popup.show_code_language_picker ~anchor:button
-            ~languages:(List.filter_map (fun info -> json_string info "name")
-              (Array.to_list (mode_infos (cm ()))))
+            ~languages:(Array.to_list (language_names (cm ())))
             ~on_choose:(pick_lang uuid)
       | None -> ());
      Js.Promise.resolve ())
 
-(* .code-block-actions copy button (cljs copy-code!: clipboard +
-   "Copied!" notification) *)
+(* .code-block-actions copy button: clipboard + "Copied!" notification *)
 let copy_button uuid =
   match instance uuid with
   | Some c ->
@@ -720,8 +743,8 @@ let copy_button uuid =
          Ui_task.resolve ()))
   | None -> ()
 
-(* File editors share committed-document semantics with code blocks,
-   but publish through the file controller rather than block saves. *)
+(* File editors share committed-document semantics with code blocks, but
+   publish through the file controller rather than block saves. *)
 
 let current_file_instance owner c =
   match !file_instance with
@@ -745,16 +768,24 @@ let dispose_file owner =
           st.listeners;
         st.listeners <- [];
         cancel_composition st;
-        to_textarea st.cm
+        destroy st.cm
     | None -> ()
   end
+
+let editing_config_file () =
+  match Runtime.route () with
+  | Model.File path when path = Sdk_config.config_path -> true
+  | _ -> false
 
 let mount_file ~owner ~on_change ~on_commit textarea =
   let lang =
     normalize_lang
       (Option.value (D.el_get_attr textarea "data-lang") ~default:"")
   in
-  let mode = cm_mode lang in
+  let ignore_user_read_only = editing_config_file () in
+  let options =
+    effective_options ~line_wrap_override:None ~lang ~surface_read_only:false ~ignore_user_read_only
+  in
   let publish c =
     match current_file_instance owner c with
     | Some st when not st.synchronizing && st.composition = None ->
@@ -772,76 +803,56 @@ let mount_file ~owner ~on_change ~on_commit textarea =
         on_commit (get_value c)
     | None -> ()
   in
-  let extra_keys =
-    Js.Dict.fromList [ ("Esc", commit) ]
+  let id = Option.value (D.el_get_attr textarea "id") ~default:"ls-file-editor" in
+  let spec =
+    make_spec ~id ~lang ~options
+      ~on_escape:(fun c -> commit c)
+      ~on_change:(fun c -> publish c)
+      ~on_composition_start:(fun c ->
+        match current_file_instance owner c with
+        | Some st ->
+            composition_start
+              (fun () -> current_file_instance owner c <> None)
+              st
+        | None -> ())
+      ~on_composition_end:(fun c ->
+        match current_file_instance owner c with
+        | Some st ->
+            composition_end
+              (fun () -> current_file_instance owner c <> None)
+              st
+        | None -> ())
+      ~on_blur:(fun c ->
+        match current_file_instance owner c with
+        | Some st ->
+            st.composition_live <- false;
+            cancel_composition st;
+            commit c
+        | None -> ())
+      ()
   in
-  let opts =
-    Js.Dict.fromList
-      [ ("theme", Js.Json.string (theme_name ()))
-      ; ("autoCloseBrackets", Js.Json.boolean true)
-      ; ("lineNumbers", Js.Json.boolean true)
-      ; ("matchBrackets", Js.Json.boolean (lisp_like mode))
-      ; ("styleActiveLine", Js.Json.boolean true)
-      ; ("mode", Js.Json.string mode)
-      ; ("tabIndex", Js.Json.number (-1.)) ]
-  in
-  let opts_json = Js.Json.object_ opts in
-  (* extraKeys values are cm callbacks, not json — set via js_set *)
-  Web_dom.js_set opts_json "extraKeys" extra_keys;
-  let c = from_textarea (cm ()) textarea opts_json in
+  let c = create_editor (cm ()) textarea spec in
   let st =
-    { cm = c; committed = get_value c; composition = None
-    ; composition_live = false; synchronizing = false; listeners = [] }
+    { uuid = ""
+    ; cm = c
+    ; committed = get_value c
+    ; composition = None
+    ; composition_live = false
+    ; synchronizing = false
+    ; listeners = []
+    ; lang
+    ; surface_read_only = false
+    ; ignore_user_read_only
+    ; line_wrap_override = None
+    ; options
+    }
   in
   owner.file_editor <- Some st;
-  on_event c "change" publish;
-  on_event c "blur" (fun c ->
-      match current_file_instance owner c with
-      | Some st ->
-          st.composition_live <- false;
-          cancel_composition st;
-          commit c
-      | None -> ());
-  on_dom_event c "keydown" (fun c ev ->
-      match current_file_instance owner c with
-      | Some st when composing_key st ev ->
-          ignore_cm_event ev true;
-          D.ev_stop_propagation ev
-      | _ -> ());
-  let listen name capture f =
-    let input = get_input c in
-    D.el_listen input name f capture;
-    st.listeners <- (input, name, f, capture) :: st.listeners
-  in
-  listen "compositionstart" true (fun _ ->
-      if current_file_instance owner c <> None then begin
-        cancel_composition st;
-        st.composition_live <- true;
-        st.composition <- Some
-          { history = get_history c; selections = list_selections c
-          ; cancelled = false }
-      end);
-  listen "compositionend" false (fun _ ->
-      match current_file_instance owner c, st.composition with
-      | Some _, Some pending ->
-          if pending.cancelled then cancel_composition st;
-          st.composition_live <- false;
-          st.composition <- None;
-          if not pending.cancelled then publish c
-      | _ -> ());
+  listen st (get_wrapper c) "keydown" false (fun _ev ->
+      if current_file_instance owner c <> None then D.ev_stop_propagation _ev);
   save c;
   refresh c;
-  match mode_file lang with
-  | Some file ->
-      ignore
-        (ensure_mode file
-         |> Js.Promise.then_ (fun () ->
-                (match current_file_instance owner c with
-                 | Some _ ->
-                     set_option c "mode" (Js.Json.string mode)
-                 | _ -> ());
-                Js.Promise.resolve ()))
-  | None -> ()
+  ignore (cm_set_language c lang)
 
 let mount_file_async ~owner ~on_change ~on_commit el =
   ignore
@@ -851,9 +862,10 @@ let mount_file_async ~owner ~on_change ~on_commit el =
               mount_file ~owner ~on_change ~on_commit el;
             Js.Promise.resolve ()))
 
-(* file_view calls this after the flush that mounts its textarea;
-   native has no CM5 adapter so its twin is a no-op *)
+(* file_view calls this after the flush that mounts its textarea; native has
+   no browser CodeMirror adapter so its twin is a no-op *)
 let attach_file_editor ~on_change ~on_commit () =
+  ensure_watch ();
   Option.iter dispose_file !file_instance;
   let owner = { file_live = true; file_editor = None } in
   file_instance := Some owner;
@@ -867,7 +879,6 @@ let installed = ref false
 let install () =
   if not !installed then begin
     installed := true;
-    (* hooks for editor_actions without a module cycle *)
     S.code_buffer_of := live_value;
     S.code_focus := focus_block;
     ()

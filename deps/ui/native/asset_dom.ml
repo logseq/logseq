@@ -448,7 +448,7 @@ let retry_pending () =
 let asset_source file =
   Platform.resource_url (Asset_store.asset_path (Runtime.repo ()) file)
 
-let image_extension ext =
+let is_image ext =
   List.mem (String.lowercase_ascii ext)
     [ "gif"; "svg"; "jpeg"; "jpe"; "jfif"; "ico"; "png"; "jpg"; "bmp"; "webp"; "avif";
       "cr2"; "jxl"; "heic"; "heif" ]
@@ -480,7 +480,7 @@ let measure_asset_image measurement =
   let height = Dom_ext.natural_size_fetch ~url:measurement.measure_url el "height" in
   if width > 0. && height > 0. then begin
     ignore
-      (Outliner_ops.apply
+      (Outliner_ops.apply_maintenance
          [ Outliner_ops.set_block_property measurement.measure_uuid
              "logseq.property.asset/width" (W.Int (int_of_float width))
          ; Outliner_ops.set_block_property measurement.measure_uuid
@@ -614,7 +614,7 @@ let video_extension ext =
     [ "mp4"; "webm"; "mov"; "flv"; "avi"; "mkv" ]
 
 let is_media ext =
-  image_extension ext || audio_extension ext || video_extension ext
+  is_image ext || audio_extension ext || video_extension ext
 
 (* shared tree.ml routes whiteboard asset blocks like media; the native
    host has no webview island runtime yet, so nothing owns an asset type
@@ -638,6 +638,14 @@ let media_dimensions (b : Model.block) video =
     else 40
   in
   (width, height)
+
+let preview_dimensions (b : Model.block) =
+  match b.block_asset_type with
+  | Some ext when is_image ext -> Some (image_block_dimensions b)
+  | Some ext when video_extension ext || audio_extension ext ->
+      let audio = ext = "webm" && Str_util.starts_with b.block_title "Audio-" && Platform.is_mac () in
+      Some (media_dimensions b (video_extension ext && not audio))
+  | _ -> None
 
 let media_size_props ~width ~height =
   [ "width", Lui_protocol.StringValue (Printf.sprintf "%dpx" width)
@@ -1110,18 +1118,6 @@ let plugin_media_element ~is_video ~source ~width ~height : Lui_elements.t =
     ~label:(media_url_label ~is_video source) ~is_video ~audio_webm ~ext ~width ~height
     ~plugin_media:true ()
 
-let file_cell_el (w : Wire.t) : Lui_elements.t =
-  let uuid = Option.value (Wire.map_get_uuid w "block/uuid") ~default:"" in
-  let ext =
-    Option.value
-      (Wire.map_get_string w "logseq.property.asset/type") ~default:""
-  in
-  let file = uuid ^ "." ^ ext in
-  Lui_elements.box ~style_class:"block-content" ~max_height:30
-    [ if image_extension ext then
-        Lui_elements.image ~url:(asset_source file) ~alt:file ~max_height:30 ~loading:`lazy_ []
-      else Lui_elements.text ~value:file [] ]
-
 let open_pdf_asset ~uuid ~ext ~b mod_click =
   if mod_click then Pdf_assets.open_pdf_file_in_new_window ~uuid ~ext ~b
   else Pdf_assets.open_pdf_file ~uuid ~ext ~b
@@ -1142,60 +1138,6 @@ let gallery_media_dimensions ~width ~height (block : Model.block) is_video =
     | _ ->
         let width = min width 480 in
         width, min height (width * 9 / 16)
-
-let gallery_cover ~width ~height (value : W.t) : Lui_elements.t =
-  let block = Decode.block_of_wire value in
-  match block.Model.block_uuid, block.Model.block_asset_type with
-  | Some uuid, Some ext when ext <> "" ->
-      let file = uuid ^ "." ^ ext in
-      let source = match block.Model.block_asset_url with
-        | Some url when url <> "" -> url
-        | _ -> asset_source file in
-      let content =
-        if image_extension ext then
-          Lui_elements.image ~url:source ~alt:block.Model.block_title ~width ~height ~loading:`lazy_ []
-        else if audio_extension ext || video_extension ext then
-          let source = media_playback_source source in
-          let audio_webm =
-            ext = "webm" && Str_util.starts_with block.Model.block_title "Audio-"
-            && Platform.is_mac ()
-            && (http_media_url source || Option.is_some (local_webm_path source))
-          in
-          let is_video = video_extension ext && not audio_webm in
-          let label = if is_video || block.Model.block_title = "" then file else block.Model.block_title in
-          let width, height = gallery_media_dimensions ~width ~height block is_video in
-          media_player_sized ~uuid ~source ~label ~is_video ~audio_webm
-            ~ext:(Some ext) ~width ~height ()
-        else
-          let label =
-            if block.Model.block_title = "" then file
-            else if ext = "pdf" then block.Model.block_title
-            else block.Model.block_title ^ "." ^ ext
-          in
-          let label_text =
-            if ext = "pdf" then
-              Lui_elements.text ~value:label ~white_space:`nowrap
-                ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
-                ~on_press_detail:(fun detail ->
-                  if detail.Lui_protocol.button = 0 then
-                    let mod_click =
-                      if Ui_services.env_is_mac () then detail.Lui_protocol.modifiers land 4 <> 0
-                      else detail.Lui_protocol.modifiers land 1 <> 0
-                    in
-                    open_pdf_asset ~uuid ~ext ~b:block mod_click)
-                []
-            else
-              Lui_elements.text ~value:label ~white_space:`nowrap
-                ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))" []
-          in
-          Ui_components.with_props
-            [ Ui_components.Prop.overflow `hidden
-            ; Ui_components.Prop.text_overflow `ellipsis ]
-            label_text
-      in
-      if image_extension ext then content
-      else Lui_elements.column ~width ~height ~main:`end_ ~cross:`center [ content ]
-  | _ -> Lui_elements.spacer []
 
 (* web opens PhotoSwipe on pdf preview thumbs; native shows previews
    inline via the asset extension tag — nothing to lightbox *)
@@ -1507,6 +1449,63 @@ let open_image_lightbox ~numbering ~selector ~clicked ~source ~alt =
       show_image_lightbox ~sources ~start:0 ~alt
   | None, _ -> show_image_lightbox ~sources:[| source |] ~start:0 ~alt
 
+let gallery_cover ?(captioned = false) ~width ~height (value : W.t) : Lui_elements.t =
+  let block = Decode.block_of_wire value in
+  match block.Model.block_uuid, block.Model.block_asset_type with
+  | Some uuid, Some ext when ext <> "" ->
+      let file = uuid ^ "." ^ ext in
+      let source = match block.Model.block_asset_url with
+        | Some url when url <> "" -> url
+        | _ -> asset_source file in
+      let content =
+        if is_image ext then
+          Ui_parts.pressable
+            ~on_press:(fun _ ->
+              show_image_lightbox ~sources:[|source|] ~start:0 ~alt:block.Model.block_title)
+            (Lui_elements.row ~width ~height ~style_class:"asset-container"
+               [Ui_components.with_props [Ui_components.Prop.image_fit `fit; Ui_components.Prop.accessibility_label block.Model.block_title]
+                  (Lui_elements.image ~url:source ~alt:""
+                    ~width ~height ~loading:`lazy_ [])])
+        else if audio_extension ext || video_extension ext then
+          let source = media_playback_source source in
+          let audio_webm =
+            ext = "webm" && Str_util.starts_with block.Model.block_title "Audio-"
+            && Platform.is_mac ()
+            && (http_media_url source || Option.is_some (local_webm_path source))
+          in
+          let is_video = video_extension ext && not audio_webm in
+          let label = if is_video || block.Model.block_title = "" then file else block.Model.block_title in
+          let width, height = gallery_media_dimensions ~width ~height block is_video in
+          media_player_sized ~uuid ~source ~label ~is_video ~audio_webm
+            ~ext:(Some ext) ~width ~height ()
+        else
+          let label = if captioned then String.uppercase_ascii ext
+            else Views_wire.asset_file_label ~title:block.Model.block_title ~uuid ~ext in
+          let label_text =
+            if ext = "pdf" then
+              Lui_elements.text ~value:label ~white_space:`nowrap
+                ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
+                ~on_press_detail:(fun detail ->
+                  if detail.Lui_protocol.button = 0 then
+                    let mod_click =
+                      if Ui_services.env_is_mac () then detail.Lui_protocol.modifiers land 4 <> 0
+                      else detail.Lui_protocol.modifiers land 1 <> 0
+                    in
+                    open_pdf_asset ~uuid ~ext ~b:block mod_click)
+                []
+            else
+              Lui_elements.text ~value:label ~white_space:`nowrap
+                ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))" []
+          in
+          Ui_components.with_props
+            [ Ui_components.Prop.overflow `hidden
+            ; Ui_components.Prop.text_overflow `ellipsis ]
+            label_text
+      in
+      if is_image ext then content
+      else Lui_elements.column ~width ~height ~main:`end_ ~cross:`center [ content ]
+  | _ -> Lui_elements.spacer []
+
 (* minimal asset render — the asset extension tag carries the block
    uuid + stored file path so the Swift renderer can resolve it *)
 let block_view_content uuid (b : Model.block) : Lui_elements.t =
@@ -1544,7 +1543,7 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
            | Some asset -> asset.Model.pdf_block_uuid = Some uuid
            | None -> false
          in
-         Lui_elements.text ~value:(uuid ^ "." ^ ext)
+         Lui_elements.text ~value:b.block_title
            ~foreground:"var(--lx-accent-11, var(--ls-link-text-color))"
            ~background:(reactive (fun asset ->
              if is_open asset then "var(--lx-accent-04, var(--rx-accent-04))"
@@ -1566,7 +1565,7 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
            | Some url when url <> "" -> url
            | _ -> asset_source file
          in
-         if image_extension ext then begin
+         if is_image ext then begin
            let clicked = ref None in
            let open_ () =
              open_image_lightbox ~numbering:`From_clicked
@@ -1638,10 +1637,11 @@ let block_view uuid (b : Model.block) : Lui_elements.t =
               else
                 let message = Lui_elements.text
                     ~value:(I18n.t1 "asset/missing-file" ("assets/" ^ file)) [] in
-                if image_extension ext then
-                  let width, height = image_block_dimensions b in
-                  Lui_elements.box ~width ~height [message]
-                else message)
+                match preview_dimensions b with
+                | Some (width, height) ->
+                    (* A wrapped filename can be taller than the reserved media slot. *)
+                    Lui_elements.column ~width ~min_height:height [message]
+                | None -> message)
             (Signal.value ready))
   | _ -> content
 

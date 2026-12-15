@@ -325,6 +325,12 @@ let derive_block_page_fixups (db : db) (tx_data : value list)
         | String s when Ldb.is_uuid_string s -> Uuid s
         | _ -> v)
   in
+  (* A subtree can refer to its new parent by a string tempid. It
+     resolves in this transaction's overlay, never in the prior db. *)
+  let hierarchy_ref = function
+    | String _ -> true
+    | v -> Option.is_some (entity_ref_of_value v)
+  in
   let parent_of : (value, value) Hashtbl.t = Hashtbl.create 8 in
   let page_of : (value, value) Hashtbl.t = Hashtbl.create 8 in
   (* retracts mask per attr, not per entity: a page retract (the normal
@@ -348,12 +354,12 @@ let derive_block_page_fixups (db : db) (tx_data : value list)
            match map_get "db/id" item with
            | Some e -> (
                (match map_get "block/parent" item with
-                | Some v when entity_ref_of_value v <> None ->
+                | Some v when hierarchy_ref v ->
                     Hashtbl.replace parent_of (key_of e) v
                 | Some Nil -> Hashtbl.replace retracted_parents (key_of e) ()
                 | _ -> ());
                (match map_get "block/page" item with
-                | Some v when entity_ref_of_value v <> None ->
+                | Some v when hierarchy_ref v ->
                     Hashtbl.replace page_of (key_of e) v
                 | Some Nil -> Hashtbl.replace retracted_pages (key_of e) ()
                 | _ -> ());
@@ -385,7 +391,7 @@ let derive_block_page_fixups (db : db) (tx_data : value list)
                           (if a = "block/parent" then retracted_parents
                            else retracted_pages)
                           (key_of e) ()
-                      else if entity_ref_of_value v <> None then begin
+                      else if hierarchy_ref v then begin
                         if a = "block/parent" then
                           Hashtbl.replace parent_of (key_of e) v
                         else Hashtbl.replace page_of (key_of e) v

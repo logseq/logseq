@@ -79,6 +79,16 @@ if [ -n "$hits" ]; then
   fail=1
 fi
 
+# Callers must classify the write. The native transport also matches the
+# endpoint name to serialize writes, but never builds the request.
+hits=$(grep -rEn --include='*.ml' '"thread-api/apply-outliner-ops"|"gen-undo-ops\?"' src native \
+  | grep -vE '^src/shared/outliner_request\.ml:|^native/daemon_client\.ml:.*\| "thread-api/transact"')
+if [ -n "$hits" ]; then
+  echo "FAIL: submit outliner writes through Outliner_request with an explicit origin"
+  echo "$hits" | head -15
+  fail=1
+fi
+
 if [ "$fail" -eq 0 ]; then
   echo "shared-boundaries: OK"
 fi

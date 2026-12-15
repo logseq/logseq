@@ -286,5 +286,5 @@ let run () =
     if name = "puzzle" || name = "logseq-logo" then Some "extension-url" else None) () in
   check "extension icons override the canonical catalog" (resolve "puzzle" = Some (Icons.Uri "extension-url"));
   check "custom icons override extensions" (resolve "logseq-logo" <> Some (Icons.Uri "extension-url"));
-  check "icon names populated" (Array.length Icon_picker_names.items > 1000);
+  check "icon names populated" (Array.length (Icon_picker_names.items ()) > 1000);
   check "version app set" (String.length Version.app > 0)

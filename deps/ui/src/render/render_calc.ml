@@ -391,6 +391,9 @@ let results (source : string) : string list =
 (* Shared calculator output chrome. Web CodeMirror fills the mounted empty
    container imperatively; native hosts bind the same rows to the textarea
    signal inside the native code-editor surface. *)
+let container_el ?(key = "calc") () : Lui_elements.t =
+  Lui_elements.column ~key ~style_class:"extensions__code-calc" []
+
 let output_el ?(key = "calc") (source : string) : Lui_elements.t =
   let line_el line =
     Lui_elements.text ~style_class:"extensions__code-calc-output-line"

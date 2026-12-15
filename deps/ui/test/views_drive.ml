@@ -935,6 +935,9 @@ let reference_filter_removal (h : (_, _) Shared_scenarios_views.host) ~finish =
 let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_worker_restore ~finish =
   let previous_worker = !Runtime.worker and previous_read = !Runtime.read_model
   and previous_source = !Runtime.model_source and previous_flush = !Runtime.app_flush in
+  let previous_input = !Editor_state.last_edit_input_ms, !Editor_state.last_ui_input_ms in
+  Editor_state.last_edit_input_ms := 0.;
+  Editor_state.last_ui_input_ms := 0.;
   let uuid = "configured-journal-marker" in
   let query = Edn.parse {|{:title "Journal default" :query [:find (pull ?b [*]) :in $ ?today :where [?b :block/title "Journal marker"]] :inputs [:today] :collapsed? false}|} in
   let config = W.Map [kw "default-queries",W.Map [kw "journals",W.Array [query]]] in
@@ -963,20 +966,34 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
         Page.today_queries page) () in
     Runtime.app_flush:=(fun () -> S.flush mounted); mounted in
   h.hold "thread-api/get-view-data";
+  let after_idle f =
+    ignore (Ui_services.timers_timeout (fun () -> h.after 30 f)
+      (int_of_float Editor_state.edit_input_idle_ms + 100)) in
+  Editor_state.note_input ();
   let mounted = mount page in
   let subscription = List.hd (List.rev !Subs_state.sync_subs) in
+  subscription.Subs_state.run [];
+  ignore (Lui_app.send mounted.S.app (Action.Journals_spliced [page]));
+  S.flush mounted;
   let header mounted = List.find_opt (fun n ->
     Shared_scenarios_views.has_tok n "custom-query-title") (M.all_nodes mounted.S.tree) in
   let marker mounted = List.exists (fun n -> M.string_prop n "accessibility-identifier"
     =Some ("ls-block-" ^ uuid)) (M.all_nodes mounted.S.tree) in
   h.after 30 (fun () ->
+    check "Mount, sync and journal edits defer configured queries while typing" (!specs=[]);
+    after_idle (fun () ->
     S.flush mounted;
+    check "Idle resumes exactly one configured query" (List.length !specs = 1);
     check "Initial configured query results wait for their view data"
       (header mounted=None && List.mem "thread-api/get-view-data" (h.pending ()));
     ignore (Lui_app.send mounted.S.app (Action.Journals_loaded [page]));
     S.flush mounted;
+    Editor_state.note_ui_input ();
     h.release "thread-api/get-view-data";
     h.after 30 (fun () ->
+    S.flush mounted;
+    check "Input during a running journal query defers result publication" (header mounted=None);
+    after_idle (fun () ->
     S.flush mounted;
     check "Configured journal queries load collapsed, overriding configured collapsed=false"
       (header mounted<>None && not (marker mounted)
@@ -1006,11 +1023,39 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
       (List.exists (fun n -> Shared_scenarios_views.has_tok n "results-count"
          && Hashtbl.find_opt n.M.props "height"=Some (Lui_protocol.IntValue 24)
          && M.string_prop n "line-height"=Some "20px") (M.all_nodes mounted.S.tree));
+    let scope = (List.find (fun source -> source.Editor_state.focused_root = Some uuid)
+      !Editor_state.extra_sources).Editor_state.source_scope in
+    let edit_and_exit ?commit scope =
+      let editing = Editor_state.mk_editing ~scope ~uuid ~base:"Journal marker"
+        ~buffer:"Edited marker" () in
+      Editor_state.set_silent (fun state -> {state with editing=Some editing});
+      previous_flush (); S.flush mounted;
+      Editor_state.note_input ();
+      subscription.Subs_state.run [];
+      Option.iter (fun title ->
+        Editor_state.override_title uuid title;
+        (* The page acknowledged the edit before the result snapshot. *)
+        Editor_state.retire_title_override uuid title) commit;
+      Editor_state.set_silent (fun state -> {state with editing=None});
+      previous_flush (); S.flush mounted in
+    h.after 30 (fun () ->
+    let calls = List.length !specs in
+    edit_and_exit "main";
+    h.after 30 (fun () ->
+    check "Editing the same block in the journal keeps Today queries idle"
+      (List.length !specs = calls);
     Hashtbl.replace query_rows "" [];
-    subscription.Subs_state.run [];
+    edit_and_exit ~commit:"Edited marker" scope;
+    check "A result shows its committed title on the first frame after exit"
+      (List.exists (fun n -> M.string_prop n "text" = Some "Edited marker")
+         (M.all_nodes mounted.S.tree));
     h.after 30 (fun () ->
       S.flush mounted;
+      check "Exiting a Today result refreshes its query and publishes before idle"
+        (List.length !specs = calls + 1 && Editor_state.journal_query_delay_ms () > 0);
       check "Empty built-in journal queries disappear like Master" (header mounted=None && not (marker mounted));
+      Editor_state.last_edit_input_ms := 0.;
+      Editor_state.last_ui_input_ms := 0.;
       Hashtbl.replace query_err "" "Journal query failed";
       subscription.Subs_state.run [];
       h.after 30 (fun () ->
@@ -1034,7 +1079,10 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
                 Hashtbl.remove titles uuid; Hashtbl.remove query_rows "";
                 Runtime.read_model:=previous_read;
                 Runtime.model_source:=previous_source; Runtime.app_flush:=previous_flush;
-                before_worker_restore (fun () -> Runtime.worker:=previous_worker; finish ())
+                before_worker_restore (fun () ->
+                  Editor_state.last_edit_input_ms := fst previous_input;
+                  Editor_state.last_ui_input_ms := snd previous_input;
+                  Runtime.worker:=previous_worker; finish ())
             | (title,expected)::rest ->
                 let query = match query with W.Map fields -> W.Map
                   ((kw "title",title)::List.remove_assoc (kw "title") fields) | _ -> assert false in
@@ -1050,7 +1098,7 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
                   ignore (Lui_app.dispose mounted.S.app);
                   title_cases rest) in
           title_cases [Edn.parse {|[:h3 "Hiccup journal default"]|},["Hiccup journal default"];
-                       W.Array [],[]])))))
+                       W.Array [],[]])))))))))
 
 let configured_journal_reload (h : (_, _) Shared_scenarios_views.host) ~mounted ~finish =
   let previous_model = Lui_app.model mounted.S.app in

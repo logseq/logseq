@@ -644,3 +644,77 @@ let () = Native_embed.with_entry_lock (fun () ->
         ["success"; "failure"; "source-ABA"; "selection-ABA"; "owner-ABA";
          "mount-ABA"; "route-generation-ABA"; "dispose"; "cancel"]);
   print_endline "native deferred cut source and owner freshness: OK")
+
+let () = Native_embed.with_entry_lock (fun () ->
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=generic_profile ();
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let previous = !Virt_list.table_windows in
+  Virt_list.enable_table_windows ();
+  let app = Lui_app.create backend Model.initial (fun model _ -> model)
+    (fun ctx _ _ ->
+       let items = Signal.constant ctx.Lui_ui.ui_scheduler (List.init 221 string_of_int) in
+       Virt_list.table ~initial_rows:12 ~key_of:Fun.id ~row_height:33 ~items
+         ~on_end:ignore ~render:(fun _ -> failwith "Expected recycled native rows")
+         ~render_live:(fun right value ->
+           Lui_elements.row [Lui_elements.text ~value_signal:value [];
+             Ui_parts.int_prop Lui_protocol.WidthValue ~value_signal:right (Lui_elements.box [])])) in
+  Fun.protect ~finally:(fun () ->
+    Virt_list.table_windows := previous;
+    ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    let flush () = ignore (Lui_app.flush app) in
+    flush ();
+    let height = 330. in
+    let scroll ?(right = 800) y =
+      let rect_of _ = Some (y, 221. *. 33., right) in
+      let changed = Virt_list.update_view_rows ~rect_of ~height ~pinned:(fun _ -> false) in
+      if changed then flush ();
+      check "Visible table rows must be complete before paint"
+        (not (Virt_list.has_visible_spacer ~height ~rect_of));
+      let rows = List.filter_map (fun id ->
+        Option.map int_of_string (Lui_store.string_prop store id "text"))
+        (Lui_store.preorder store) in
+      let first = max 0 (int_of_float (floor (-.y /. 33.))) in
+      let last = min 221 (int_of_float (ceil ((height -. y) /. 33.))) in
+      check "Table only mounts the viewport and overscan" (List.length rows <= last - first + 5);
+      for index = first to last - 1 do
+        check "A visible row was skipped" (List.mem index rows)
+      done;
+      check "A stationary table never replaces the visible rows"
+        (not (Virt_list.update_view_rows ~rect_of ~height ~pinned:(fun _ -> false)))
+    in
+    scroll 165.;
+    scroll ~right:1200 165.;
+    scroll 165.;
+    check "Scrolling left retains the revealed columns"
+      (List.exists (fun id -> Lui_store.int_prop store id "width" = Some 1200)
+         (Lui_store.preorder store));
+    List.iter (fun y -> scroll y) [0.; -33.; -1848.5; -6963.; -2376.; 0.]);
+  check "Disposing a table must remove the viewport subscription"
+    (not (Virt_list.has_view_rows ())))
+
+let () = Native_embed.with_entry_lock (fun () ->
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=generic_profile ();
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let asset ext = Wire.Map [
+    Wire.kw "block/uuid", Wire.Uuid "00000000-0000-0000-0000-000000000090";
+    Wire.kw "block/title", Wire.String "Gallery fixture";
+    Wire.kw "logseq.property.asset/type", Wire.String ext;
+    Wire.kw "logseq.property.asset/external-url", Wire.String "https://example.invalid/fixture"] in
+  let app = Lui_app.create backend Model.initial (fun model _ -> model)
+    (fun _ _ _ -> Lui_elements.column
+      (List.map (fun ext ->
+         Asset_dom.gallery_cover ~width:220 ~height:286 ~captioned:true (asset ext))
+         ["png"; "zip"; "pdf"])) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let nodes = Lui_store.preorder store in
+    let image = List.find (fun id -> Lui_store.kind store id = "image") nodes in
+    check "A missing gallery image must not paint a second caption"
+      (Lui_store.string_prop store image "alt" = Some ""
+       && Lui_store.string_prop store image "accessibility-label" = Some "Gallery fixture");
+    let labels = List.filter_map (fun id -> Lui_store.string_prop store id "text") nodes in
+    check "File covers show the format without repeating the caption"
+      (labels = ["ZIP"; "PDF"])))

@@ -322,9 +322,14 @@ let insert_tag_templates (tx_report : tx_report) : tx_op list =
 
 (* ---------- fix-page-tags ---------- *)
 
+let has_added_tag_datoms tx_data =
+  List.exists (fun (d : datom) -> d.a = "block/tags" && d.added) tx_data
+
 (* cljs fix-page-tags *)
 let fix_page_tags (report : tx_report) : tx_op list =
-  if flag report.tx_meta "rtc-tx?" then []
+  if flag report.tx_meta "rtc-tx?"
+     || not (has_added_tag_datoms report.tx_data)
+  then []
   else
     let db = report.db_after in
     let page_tag = entity db (Ident "logseq.class/Page") in
@@ -456,7 +461,9 @@ let remove_inline_page_class_from_title (block : entity) (page_tag : entity)
   Unicode.trim (replace_sub_all raw needle)
 
 let fix_inline_built_in_page_classes (report : tx_report) : tx_op list =
-  if rtc_tx_or_download_graph report.tx_meta then []
+  if rtc_tx_or_download_graph report.tx_meta
+     || not (has_added_tag_datoms report.tx_data)
+  then []
   else
     let db = report.db_after in
     let class_idents =
@@ -519,7 +526,14 @@ let fix_inline_built_in_page_classes (report : tx_report) : tx_op list =
 (* ---------- toggle-page-and-block ---------- *)
 
 let toggle_page_and_block (db : db) (report : tx_report) : tx_op list =
-  if rtc_tx_or_download_graph report.tx_meta then []
+  let relevant =
+    (not (rtc_tx_or_download_graph report.tx_meta))
+    && List.exists
+         (fun (d : datom) ->
+            d.a = "block/tags" || (d.a = "block/parent" && d.added))
+         report.tx_data
+  in
+  if not relevant then []
   else
     let page_tag = entity db (Ident "logseq.class/Page") in
     let library_page = Ldb.get_library_page report.db_after in
@@ -779,20 +793,28 @@ let add_missing_properties_to_typed_display_blocks (db : db)
 
 let ensure_query_property_on_tag_additions (report : tx_report) : tx_op list =
   let db = report.db_after in
-  let query_class = entity db (Ident "logseq.class/Query") in
-  let query_property = entity db (Ident "logseq.property/query") in
+  let inactive_meta =
+    rtc_tx_or_download_graph report.tx_meta
+    || flag report.tx_meta "undo?" || flag report.tx_meta "redo?"
+  in
+  let tagged_block_ids =
+    if inactive_meta then []
+    else
+      List.sort_uniq compare
+        (List.filter_map
+           (fun (d : datom) ->
+             if d.a = "block/tags" && d.added then Some d.e else None)
+           report.tx_data)
+  in
+  let active = tagged_block_ids <> [] in
+  let query_class =
+    if active then entity db (Ident "logseq.class/Query") else None
+  in
+  let query_property =
+    if active then entity db (Ident "logseq.property/query") else None
+  in
   match query_class, query_property with
-  | Some qc, Some qp
-    when not
-           (rtc_tx_or_download_graph report.tx_meta
-            || flag report.tx_meta "undo?" || flag report.tx_meta "redo?") ->
-      let tagged_block_ids =
-        List.sort_uniq compare
-          (List.filter_map
-             (fun (d : datom) ->
-               if d.a = "block/tags" && d.added then Some d.e else None)
-             report.tx_data)
-      in
+  | Some qc, Some qp ->
       List.concat_map
         (fun eid ->
           match entity db (Entity_id eid) with
@@ -841,11 +863,17 @@ let ensure_query_property_on_tag_additions (report : tx_report) : tx_op list =
 let ensure_comments_blocks_property_on_tag_additions (report : tx_report)
     : tx_op list =
   let db = report.db_after in
-  match entity db (Ident "logseq.class/Comments") with
-  | Some comments_class
-    when not
-           (rtc_tx_or_download_graph report.tx_meta
-            || flag report.tx_meta "undo?" || flag report.tx_meta "redo?") ->
+  let active =
+    (not
+       (rtc_tx_or_download_graph report.tx_meta
+        || flag report.tx_meta "undo?" || flag report.tx_meta "redo?"))
+    && has_added_tag_datoms report.tx_data
+  in
+  let comments_class =
+    if active then entity db (Ident "logseq.class/Comments") else None
+  in
+  match comments_class with
+  | Some comments_class ->
       List.sort_uniq compare
         (List.filter_map
            (fun (d : datom) ->
@@ -1121,9 +1149,10 @@ let compute_extra_tx_data (report : tx_report) : tx_op list =
   let ensure_comments_tx_data =
     ensure_comments_blocks_property_on_tag_additions report
   in
+  (* History restores the committed effects of commands and tag templates. *)
+  let replay = flag tx_meta "undo?" || flag tx_meta "redo?" || rtc_tx_or_download_graph tx_meta in
   let commands_tx =
-    if flag tx_meta "undo?" || outliner_op tx_meta = Some "rebase"
-       || rtc_tx_or_download_graph tx_meta
+    if replay || outliner_op tx_meta = Some "rebase"
     then []
     else Commands.run_commands report.db_after report.tx_data
   in
@@ -1143,8 +1172,7 @@ let compute_extra_tx_data (report : tx_report) : tx_op list =
     | None -> db
   in
   let insert_templates_tx =
-    if rtc_tx_or_download_graph tx_meta || flag tx_meta "undo?"
-       || flag tx_meta "db-sync/replayed-tx-data?"
+    if replay || flag tx_meta "db-sync/replayed-tx-data?"
     then []
     else
       insert_tag_templates

@@ -1203,9 +1203,6 @@
  :plugin.themes/group "Themes ({1})"
  :plugin.themes/light-and-dark "helle & dunkle Themes"
 
- :profiler/input-fn-placeholder "Funktionsnamen hier eingeben"
- :profiler/unregister "Abmelden"
-
  :property/add-choice "Auswahl hinzufügen"
  :property/add-choices "Auswahlen hinzufügen"
  :property/add-description "Beschreibung hinzufügen"

@@ -1320,11 +1320,6 @@
  :plugin.themes/group "{1} temalar"
  :plugin.themes/light-and-dark "açık & koyu temalar"
 
- :profiler/fn-not-found-error "Fonksiyon bulunamadı: {1}"
- :profiler/fn-unqualified-error "cljs.core/map gibi tam nitelikli bir fonksiyon adı kullanın."
- :profiler/input-fn-placeholder "fonksiyon adını buraya girin"
- :profiler/unregister "Kaydı Sil"
-
  :property/add-choice "Seçenek ekle"
  :property/add-choices "Seçenekler ekle"
  :property/add-description "Açıklama ekle"

@@ -375,7 +375,7 @@ let unpublish ~page_uuid url =
             if ok <> Some true || Runtime.repo () <> repo then
               Js.Promise.reject (Failure "Unpublish did not complete")
             else
-              let* _ = Sdk_util.apply_op_for_repo repo "remove-block-property"
+              let* _ = Sdk_util.apply_op_for_repo ~origin:Maintenance repo "remove-block-property"
                   [W.Uuid page_uuid; W.kw published_url_ident] in
               Toast.show ~kind:"success" ~duration:0 (I18n.t "publish/unpublished");
               Js.Promise.resolve ())
@@ -420,7 +420,7 @@ let publish ~base ~repo ~page_db_id ~page_uuid:expected_uuid ~password
           (match result with
            | Error _ as error -> Js.Promise.resolve error
            | Ok url ->
-               let* _ = Sdk_util.apply_op_for_repo repo "set-block-property"
+               let* _ = Sdk_util.apply_op_for_repo ~origin:Maintenance repo "set-block-property"
                    [W.Uuid page_uuid; W.kw published_url_ident; W.String url] in
                Toast.link ~label:(I18n.t1 "publish/published-to" url) url;
                Js.Promise.resolve (Ok ()))

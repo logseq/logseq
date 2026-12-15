@@ -1203,9 +1203,6 @@
  :plugin.themes/group "{1} 테마"
  :plugin.themes/light-and-dark "라이트 및 다크 테마"
 
- :profiler/input-fn-placeholder "함수 이름을 입력하세요"
- :profiler/unregister "등록 해제"
-
  :property/add-choice "선택지 추가"
  :property/add-choices "선택지 추가"
  :property/add-description "설명 추가"

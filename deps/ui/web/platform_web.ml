@@ -170,6 +170,11 @@ let promise_of task =
 let install ~request_flush ~dom ~timers ~files =
   if Platform.local_storage_obj = None then
     invalid_arg "Browser local storage is unavailable";
+  (* Only return to a location observed within this app. Browser history
+     can include another site when the graph opened on a deep link. *)
+  let current = ref (Platform.location_hash ()) and previous = ref None in
+  let remember hash =
+    if hash <> !current then (previous := Some !current; current := hash) in
   Ui_services.install
     { storage =
         { get = Platform.local_storage_get
@@ -191,8 +196,9 @@ let install ~request_flush ~dom ~timers ~files =
         }
     ; nav =
         { hash = Platform.location_hash
-        ; set_hash = Platform.set_location_hash
-        ; replace_hash = Platform.replace_url_fragment
+        ; set_hash = (fun hash -> Platform.set_location_hash hash; remember (Platform.location_hash ()))
+        ; replace_hash = (fun hash -> current := hash; Platform.replace_url_fragment hash)
+        ; pop_hash = (fun () -> let hash = !previous in previous := None; hash)
         ; back = Platform.history_back
         ; forward = Platform.history_forward
         ; on_change
@@ -200,7 +206,7 @@ let install ~request_flush ~dom ~timers ~files =
             let listener _ = callback () in
             Platform.add_window_listener "hashchange" listener;
             fun () -> Platform.remove_window_listener "hashchange" listener)
-        ; on_navigate
+        ; on_navigate = (fun f -> on_navigate (fun () -> remember (Platform.location_hash ()); f ()))
         ; search = Platform.location_search
         ; query_param = Platform.query_param
         ; hash_query_param = Platform.hash_query_param

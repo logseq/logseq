@@ -2,7 +2,7 @@
 
    source-role "block": the web adapter builds
    textarea#edit-block-<uuid>[data-lang] inside the extension node and
-   mounts the vendored CodeMirror 5 on it (editor/code_mirror.ml owns the
+   mounts the lazy CodeMirror 6 editor on it (editor/code_mirror.ml owns the
    instance). The DOM contract the rest of the codebase relies on —
    .code-editor textarea, #edit-block-<uuid> lookups, .CodeMirror
    wrappers — is emitted by the adapter, so document scans and
@@ -38,6 +38,8 @@ let schema =
         false None
     ; Lui_extension.property "accessibility-identifier"
         Lui_extension.StringScalar false None
+    ; Lui_extension.property "instance-key" Lui_extension.StringScalar false
+        None
     ]
     [ Lui_extension.event "cm-event"
         [ Lui_extension.event_field "name" Lui_extension.StringScalar
@@ -55,8 +57,8 @@ let register registry =
 let string_of_wire = function StringValue s -> s | _ -> ""
 
 (* File-route editor surface. On the web this stays a plain textarea at
-   mount time; Code_mirror.attach_file_editor upgrades it to the vendored
-   CM5 file editor after the row is published. *)
+   mount time; Code_mirror.attach_file_editor upgrades it to the lazy
+   CodeMirror 6 file editor after the row is published. *)
 let file_editor ?key ?(uuid = "") ?(lang = "") ?(value = "")
     ?(id = "") ?(style_class = "") ?on_input ?on_commit:(_on_commit) () =
   ignore uuid;
@@ -66,17 +68,21 @@ let file_editor ?key ?(uuid = "") ?(lang = "") ?(value = "")
     ~data_attrs:(if lang = "" then [] else [ ("data-lang", lang) ])
     ?on_input []
 
-(* [cm ~source_role ...] — source_role is "block" or "query". on_event
+(* [cm ~source_role ...] — "block" and "query-code" use code editors. "query" edits DSL. on_event
    receives the decoded cm-event fields: ~name, ~value, ~key. source-role
-   is emitted last so the web adapter can materialize its interior DOM
-   once every build prop has landed. *)
-let cm ?key ?(uuid = "") ?(lang = "") ?(value = "") ?(read_only = false)
-    ?(source_role = "block") ?(id = "") ?(style_class = "") ?on_event ()
+   follows the mount identity and interior build props so the web adapter can
+   materialize the correct editor surface when it arrives. *)
+let cm ?key ?(uuid = "") ?(instance_key = "") ?(lang = "") ?(value = "")
+    ?(read_only = false) ?(source_role = "block") ?(id = "") ?(style_class = "")
+    ?on_event ()
     : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
   let node = Lui_ui.extension context identifier in
   Option.iter (Lui_ui.key context node) key;
   Lui_ui.extension_property context node "uuid" (StringValue uuid);
+  if instance_key <> "" then
+    Lui_ui.extension_property context node "instance-key"
+      (StringValue instance_key);
   if lang <> "" then
     Lui_ui.extension_property context node "lang" (StringValue lang);
   Lui_ui.extension_property context node "value" (StringValue value);

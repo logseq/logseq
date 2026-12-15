@@ -329,6 +329,12 @@ let test_block_tree () =
          (fun n ->
            check "bullet container"
              (subtree_contains n (fun c -> has_tok c "bullet-container"));
+           check "plain bullet has a 0.4em dot without a permanent ring"
+             (subtree_contains n (fun c ->
+                  has_tok c "bullet"
+                  && Hashtbl.find_opt c.M.props "width" = Some (Wv.IntValue 6)
+                  && Hashtbl.find_opt c.M.props "height" = Some (Wv.IntValue 6)
+                  && not (Hashtbl.mem c.M.props "border-width")));
            check "bullet uses the darker gray"
              (subtree_contains n (fun c ->
                   has_tok c "bullet"
@@ -691,13 +697,12 @@ let test_dialogs () =
 let test_property_dialog_target () =
   let editor = Editor_state.read () in
   let current_page = !Runtime.current_page in
-  let root = Web_dom.create_element "div" in
-  Web_dom.el_append_child Web_dom.document_body root;
-  let add_row ?uuid cls =
-    let row = Web_dom.create_element "div" in
-    Web_dom.el_set_class row cls;
-    Option.iter (Web_dom.el_set_attr row "data-blockid") uuid;
-    Web_dom.el_append_child root row
+  let scope = "property-selection" in
+  let unregister = Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
+      (fun () -> [block "selected-z" "Z"; block "unselected" "Other"; block "selected-a" "A"]) in
+  let select uuids =
+    Editor_state.set (fun st -> { st with Editor_state.editing = None;
+      selection_scope = scope; selected = Editor_state.String_set.of_list uuids })
   in
   let open_target label expected =
     Properties_dialog.close ();
@@ -719,7 +724,7 @@ let test_property_dialog_target () =
   Fun.protect
     ~finally:(fun () ->
       Properties_dialog.close ();
-      Web_dom.el_remove root;
+      unregister ();
       Runtime.current_page := current_page;
       Editor_state.set (fun _ -> editor);
       flush ())
@@ -728,18 +733,15 @@ let test_property_dialog_target () =
       Runtime.current_page := Some
         { (page []) with Model.page_uuid = Some "page-target"
         ; page_db_id = Some 42; page_is_tag = true; page_title = "Page target" };
-      add_row ~uuid:"unselected" "ls-block";
-      add_row ~uuid:"selected-z" "ls-block selected";
-      add_row "ls-block selected";
-      add_row ~uuid:"selected-a" "ls-block selected";
-      open_target "selected blocks in DOM order"
+      select ["selected-a"; "selected-z"];
+      open_target "selected blocks in outline order without mounted rows"
         (target ~uuids:["selected-z"; "selected-a"] "selected-z");
-      Web_dom.el_replace_children root;
+      select [];
       open_target "current page fallback"
         (target ~db_id:42 ~is_tag:true ~title:"Page target" "page-target");
       Runtime.current_page := None;
       open_target "no editing, selection, or page" None;
-      add_row ~uuid:"selected-z" "ls-block selected";
+      select ["selected-z"];
       let editing = Editor_state.mk_editing ~uuid:"editing-target"
         ~buffer:"Editing" ~scope:"main" ~base:"Editing" () in
       Editor_state.set (fun st -> { st with Editor_state.editing = Some editing });
@@ -880,7 +882,12 @@ let test_appearance () =
   send Action.Dismiss_all;
   absent "class:ls-dots-menu";
   send (Action.Appearance_set true);
-  send (Action.Appearance_set false);
+  let panel = Option.get (first "prop:accessibility-identifier=\"appearance_settings\"") in
+  (match List.find_opt (fun n -> n.M.kind = "button"
+      && M.string_prop n "accessibility-label" = Some (I18n.t "ui/close"))
+      (M.children (tree ()) panel.M.id) with
+   | Some close -> click_node close
+   | None -> check "Appearance has a close button" false);
   absent "prop:accessibility-identifier=\"appearance_settings\"";
   (match previous_accent with
    | Some value -> Ui_services.storage_set "radix-color" value
@@ -1386,6 +1393,8 @@ let worker_handler name args : W.t =
   | "thread-api/get-ent-tags" -> W.List []
   | "thread-api/get-contents-blocks" -> W.List []
   | "thread-api/pull-many" -> W.List []
+  | "thread-api/get-block-property-areas" ->
+      Fake_worker.empty_property_areas
   | "thread-api/get-blocks" -> blocks_response (List.nth_opt args 1)
   | "thread-api/get-all-properties" -> W.List []
   | "thread-api/get-render-snapshots" ->
@@ -1600,19 +1609,56 @@ let journal_day ?(uuid = "jd1") blocks : Model.page =
   ; page_journal_day = Some 20261004
   ; page_title = "Oct 4th, 2026" }
 
-let virtualizer_test_dom : string -> string -> (unit -> unit) =
-  [%mel.raw "function(listId,scrollId){
+let virtualizer_test_dom : string -> string -> int -> (unit -> unit) =
+  [%mel.raw "function(listId,scrollId,height){
     const lookup=document.getElementById,view=document.defaultView;
     const list=document.createElement('div'),scroll=document.createElement('div');
     for(const element of [list,scroll]){
-      element.ownerDocument=document;element.offsetWidth=100;element.offsetHeight=0;
+      element.ownerDocument=document;element.offsetWidth=100;element.offsetHeight=height;
       element.scrollTop=0;element.scrollLeft=0;element.scrollTo=()=>{};
-      element.getBoundingClientRect=()=>({x:0,y:0,left:0,top:0,right:100,bottom:0,width:100,height:0});
+      element.getBoundingClientRect=()=>({x:0,y:0,left:0,top:0,right:100,bottom:height,width:100,height:height});
     }
     document.defaultView=window;
     document.getElementById=id=>id===listId?list:id===scrollId?scroll:lookup.call(document,id);
     return ()=>{document.getElementById=lookup;document.defaultView=view};
   }"]
+
+let test_virtualizer_signal_splices () =
+  let location = Stub_dom.get_field Stub_dom.global "location" in
+  let previous_search = Stub_dom.get_field location "search" in
+  Stub_dom.set_field location "search" (Stub_dom.json_of "?rtc-test=true&virtualized=true");
+  let previous_flush = !Runtime.app_flush in
+  let session = S.mount ~registry:(Views_drive.registry ()) ~profile:Logseq_el.web_profile
+      ~initial:["a","Alpha"; "b","Beta"] ~reducer:(fun _ next -> next)
+      ~view:(fun _ source _ ->
+        Virt_list.rows_sig ~key:fst ~cmp:String.compare ~estimate_size:(fun _ -> 32.)
+          ~mount:(fun item -> Lui_elements.text ~value_signal:(Signal.map snd item) []) source) () in
+  Stub_dom.set_field location "search" previous_search;
+  let nodes () = M.all_nodes session.S.tree in
+  let id label = List.find_map (fun node ->
+      if M.string_prop node "text" = Some label then Some node.M.id else None) (nodes ()) in
+  let publish rows = ignore (Lui_app.send session.S.app rows); S.flush session in
+  let list_id = nodes () |> List.find_map (fun node ->
+    M.string_prop node "accessibility-identifier") |> Option.get in
+  let restore = virtualizer_test_dom list_id "main-content-container" 160 in
+  Runtime.app_flush := (fun () -> S.flush session);
+  Js.Promise.(resolve () |> then_ (fun () ->
+    Fun.protect ~finally:(fun () ->
+      ignore (Lui_app.dispose session.S.app);
+      Runtime.app_flush := previous_flush;
+      restore ()) (fun () ->
+        S.flush session;
+        let a = id "Alpha" and b = id "Beta" in
+        check "the first virtual window mounts both items" (a <> None && b <> None);
+        publish ["b","Updated"; "c","Gamma"; "a","Alpha"];
+        check "a moved row receives its updated content without a remount"
+          (id "Alpha" = a && id "Updated" = b && id "Beta" = None && id "Gamma" <> None);
+        publish ["a","Last"];
+        check "a surviving item can move past the end of a truncated window"
+          (id "Last" = a && id "Updated" = None && id "Gamma" = None);
+        publish [];
+        check "an empty window retires every row" (id "Last" = None));
+    resolve ()))
 
 let test_virtualizer_first_window () =
   let run ~dispose =
@@ -1624,7 +1670,7 @@ let test_virtualizer_first_window () =
     let list_id = M.all_nodes session.S.tree
       |> List.find_map (fun node -> M.string_prop node "accessibility-identifier")
       |> Option.get in
-    let restore_dom = virtualizer_test_dom list_id scroll_id in
+    let restore_dom = virtualizer_test_dom list_id scroll_id 0 in
     if dispose then ignore (Lui_app.dispose session.S.app);
     Js.Promise.(resolve () |> then_ (fun () ->
       let attached = Logseq_virt.instance_of list_id <> None in
@@ -1637,6 +1683,80 @@ let test_virtualizer_first_window () =
       resolve ()))
   in
   Js.Promise.then_ (fun () -> run ~dispose:true) (run ~dispose:false)
+  |> Js.Promise.then_ test_virtualizer_signal_splices
+
+let test_virtualizer_measurements () =
+  let open Outline_motion in
+  check "fast journal movement keeps previews at a clipped boundary"
+    (fast_step ~distance:80. ~height:800. ~clipped:false ~previous:false
+     && fast_step ~distance:0. ~height:800. ~clipped:true ~previous:true
+     && not (fast_step ~distance:20. ~height:800. ~clipped:false ~previous:true));
+  let moving = advance Steady ~fast:true ~pending:false in
+  let budget = ref (mount_limit moving) in
+  check "a fling skips only fresh rows and never replaces a pinned editor"
+    (defer_row moving budget ~fresh:true && not (defer_row moving budget ~fresh:false));
+  let restoring = advance moving ~fast:false ~pending:true in
+  let budget = ref (mount_limit restoring) in
+  check "settling restores two fresh rows per frame and can be interrupted"
+    (not (defer_row restoring budget ~fresh:true)
+     && not (defer_row restoring budget ~fresh:false)
+     && not (defer_row restoring budget ~fresh:true)
+     && defer_row restoring budget ~fresh:true
+     && advance restoring ~fast:true ~pending:true = Fling
+     && advance restoring ~fast:false ~pending:false = Steady);
+  let day1 = page [block "a" "first"] in
+  let day2 = page [block ~children:[block "c" "nested"] "b" "second"] in
+  let rows, footers = Outliner_projection.initial_journal_window ~height:625. [day1; day2] in
+  check "short journals share one viewport and skipped children and footers stay cold"
+    (List.map (fun b -> b.Model.block_uuid) rows = [Some "a"; Some "b"]
+     && footers = [day1]);
+  let rows, footers = Outliner_projection.initial_journal_window ~height:400. [day1; day2] in
+  check "a short day still occupies its minimum height"
+    (rows = day1.Model.page_blocks && footers = [day1]);
+  let window : int -> int -> int -> int -> string -> Virtualizer.t =
+    [%mel.raw {|
+      (first, count, total, height, direction) => {
+        const measurementsCache = Array.from({length: total}, (_, index) =>
+          ({index, key: String(index), start: index * height}));
+        return {
+          measurementsCache, scrollDirection: direction, isScrolling: direction !== '',
+          getVirtualItems: () => measurementsCache.slice(first, first + count)
+        };
+      }|}] in
+  let last = ref (-1) in
+  let rows first count total height direction =
+    Logseq_virt.rows_of last (window first count total height direction)
+    |> List.map (fun r -> r.Logseq_virt.v_index, int_of_float r.v_start)
+  in
+  ignore (rows 1 5 10 20 "forward");
+  check "taller measurements keep trailing rows at the new offsets during forward scroll"
+    (rows 2 2 10 40 "forward" = [2,80; 3,120; 4,160; 5,200]);
+  check "settling discards the extra rows"
+    (rows 2 2 10 40 "" = [2,80; 3,120]);
+  check "scrolling backwards releases the old forward edge"
+    (rows 0 2 10 40 "backward" = [0,0; 1,40]);
+  ignore (rows 0 10 10 20 "forward");
+  check "a large correction keeps at most one extra window"
+    (rows 0 1 10 200 "forward" = [0,0; 1,200]);
+  check "a truncated window never reads beyond the last measurement"
+    (rows 0 1 1 200 "forward" = [0,0]);
+  check "an empty window releases its rows" (rows 0 0 0 200 "forward" = [])
+
+let test_virtualizer_splices () =
+  let versions = Hashtbl.create 4 in
+  let update = Logseq_virt.update_versions versions ~key_of:fst ~same_item:( = ) in
+  let a = "a", 1 and b = "b", 1 and c = "c", 1 in
+  check "unchanged items do not publish a new window" (not (update [|a;b|] [|a;b|]));
+  check "append keeps mounted rows" (update [|a;b|] [|a;b;c|] && Hashtbl.length versions = 0);
+  let b2 = "b", 2 in
+  check "reorder refreshes only changed rows"
+    (update [|a;b;c|] [|c;a;b2|] && Hashtbl.length versions = 1 && Hashtbl.find versions "b" = 1);
+  check "moving an unchanged item preserves its version"
+    (update [|c;a;b2|] [|b2;c;a|] && Hashtbl.find versions "b" = 1);
+  check "a removed key releases its version" (update [|b2;c;a|] [|c;a|] && Hashtbl.length versions = 0);
+  check "editing in place and truncating releases the old version"
+    (update [|c;a|] [|c;"a",2|] && Hashtbl.mem versions "a"
+     && update [|c;"a",2|] [|c|] && Hashtbl.length versions = 0)
 
 let test_virtualizer_lifecycle () =
   List.iter (fun dispose_during_publish ->
@@ -1651,7 +1771,7 @@ let test_virtualizer_lifecycle () =
     let ctx=Option.get !context and items=Option.get !source in
     let data_signal=Logseq_el.own ctx (Signal.map Fun.id (Signal.value items)) in
     let list_id=Logseq_virt.fresh_id () and scroll_id="virtualizer-lifecycle-scroll" in
-    let restore_dom=virtualizer_test_dom list_id scroll_id in
+    let restore_dom=virtualizer_test_dom list_id scroll_id 0 in
     let publications=ref 0 in
     Runtime.app_flush:=(fun () ->
       incr publications;
@@ -1734,6 +1854,27 @@ let test_signal_rows_modes () =
 (* Leaving journals and coming back must still show the loaded day.
    Navigate_to keeps model.journals; the region remounts on the route
    change and has to paint the same day title and blocks. *)
+let test_journal_summary () =
+  Stub_dom.set_rtc_test_mode ();
+  send (Action.Navigate_to Model.Home);
+  let first = journal_day [block "first-day" "Keep this mounted"] in
+  let older = {(journal_day ~uuid:"cold-day" []) with
+    Model.page_title="Oct 3rd, 2026"; page_journal_day=Some 20261003;
+    page_outline_pending=true} in
+  send (Action.Journals_loaded [first; older]);
+  flush ();
+  let existing = block_row_ids ["first-day"] in
+  let section : Outliner_projection.section =
+    {page=older; section_key="cold"; repository=None; scope="main"; is_last=true} in
+  check "A skipped day reserves a full journal without mounting any block"
+    (Outline_motion.journal_footer_height section +. Outliner_projection.estimated_heading_height
+     = Outliner_projection.journal_min_height && find_block "cold-block" = None);
+  send (Action.Journals_spliced [first; {older with page_outline_pending=false;
+    page_blocks=[block "cold-block" "Visible after settling"]}]);
+  flush ();
+  check "Resolving a journal summary preserves mounted rows of other days"
+    (existing <> [None] && existing = block_row_ids ["first-day"] && find_block "cold-block" <> None)
+
 let test_journal_roundtrip () =
   Stub_dom.set_rtc_test_mode ();
   send (Action.Navigate_to Model.Home);
@@ -2625,6 +2766,112 @@ let test_fsrs_timestamp_roundtrip ~check =
       Fsrs_sched.[Again; Hard; Good; Easy])
     [1793824014528L; 2208988800000L]
 
+let test_journal_reference_remount () =
+  let open Promise_ext in
+  let repo = "logseq_db_journal_reference_remount" in
+  let previous_worker = !Runtime.worker and previous_reader = !Runtime.read_model in
+  Runtime.read_model := (fun () ->
+    { Model.initial with repo = Some repo; route = Model.Journals });
+  let owner = W.Uuid sdk_page_u and kind = Views_state.KLinkedRefs in
+  let calls = ref [] in
+  ignore (Fake_worker.install (fun method_ args ->
+    calls := method_ :: !calls;
+    match method_, args with
+    | "thread-api/get-render-snapshots", [_; request] ->
+        let resources = Option.get (W.get request "resources") in
+        W.Map [W.kw "slots", W.Map (List.map (fun key ->
+          let value = match W.elems key with
+            | W.Keyword "views" :: _ -> W.Array []
+            | [W.Keyword "block-ref-count"; _] -> W.Int 0
+            | _ -> W.Nil in
+          W.Array [W.kw "resource"; key], W.Map [W.kw "value", value])
+          (W.elems resources))]
+    | _ -> W.Nil));
+  let mount () =
+    S.mount ~registry:(Views_drive.registry ()) ~profile:Logseq_el.web_profile
+      ~initial:() ~reducer:(fun () () -> ())
+      ~view:(fun _ _ _ -> Views_view.route_view ~virtualize:false ~kind ~owner) () in
+  let operation =
+    let* _ = Views_view.prepare ~current:(fun () -> true) ~kind ~owner in
+    check "empty journal references need no empty block fetch"
+      (!calls = ["thread-api/get-render-snapshots"; "thread-api/get-render-snapshots"]);
+    calls := [];
+    let session = mount () in
+    let* () = Js.Promise.resolve () in
+    check "remounting confirmed empty journal references makes no worker calls" (!calls = []);
+    ignore (Lui_app.dispose session.S.app);
+    let module Refs = Views_db.Journal_refs in
+    let stale = Refs.table repo in
+    Subs_state.run_sync_subs [Subs_state.watch_key_uuid "refs" sdk_page_u];
+    Refs.remember stale sdk_page_u Empty_catalog_and_no_refs;
+    check "a stale reference response cannot undo sync invalidation"
+      (Refs.find (Refs.table repo) sdk_page_u = None);
+    calls := [];
+    let session = mount () in
+    let* () = Js.Promise.resolve () in
+    let* () = Js.Promise.resolve () in
+    check "a journal remount after sync requests current references"
+      (List.mem "thread-api/get-render-snapshots" !calls);
+    ignore (Lui_app.dispose session.S.app);
+    Js.Promise.resolve ()
+  in
+  let cleanup () =
+    Runtime.worker := previous_worker;
+    Runtime.read_model := previous_reader
+  in
+  operation
+  |> Js.Promise.then_ (fun () -> cleanup (); Js.Promise.resolve ())
+  |> Js.Promise.catch (fun _ -> cleanup (); operation)
+
+let test_missing_name_refs () =
+  let open Promise_ext in
+  let repo = "logseq_db_missing_name_refs" in
+  let previous_worker = !Runtime.worker and previous_reader = !Runtime.read_model in
+  let context = ref None in
+  let session = S.mount ~registry:(Views_drive.registry ()) ~profile:Logseq_el.web_profile
+      ~initial:() ~reducer:(fun () () -> ())
+      ~view:(fun ctx _ _ -> context := Some ctx; Lui_elements.column []) () in
+  Runtime.read_model := (fun () ->
+    { (previous_reader ()) with Model.repo = Some repo; route_page = None });
+  let pulls = ref 0 and result = ref W.Nil in
+  ignore (Fake_worker.install (fun method_ _ ->
+    if method_ = "thread-api/pull" then (incr pulls; !result) else W.Nil));
+  let resolve name = Render_inline.name_uuid_state (Option.get !context) name in
+  let found = W.Map [W.kw "block/uuid", W.Uuid sdk_page_u] in
+  let operation =
+    ignore (resolve "Missing");
+    let* () = Js.Promise.resolve () in
+    ignore (resolve "missing");
+    check "remount reuses a missing anchor lookup" (!pulls = 1);
+    result := found;
+    Render_inline.invalidate_pull_uuids [sdk_page_u];
+    let state = resolve "Missing" in
+    let* () = Js.Promise.resolve () in
+    ignore (Lui_app.flush session.S.app);
+    check "a previously missing name resolves after creation or rename"
+      (!pulls = 2 && Signal.get (Signal.value state) = sdk_page_u);
+    result := W.Nil;
+    ignore (resolve "Late");
+    Render_inline.invalidate_pull_uuids [];
+    let* () = Js.Promise.resolve () in
+    result := found;
+    let state = resolve "Late" in
+    let* () = Js.Promise.resolve () in
+    ignore (Lui_app.flush session.S.app);
+    check "a late miss cannot hide a new name after a graph change"
+      (!pulls = 4 && Signal.get (Signal.value state) = sdk_page_u);
+    Js.Promise.resolve ()
+  in
+  let cleanup () =
+    Runtime.worker := previous_worker;
+    Runtime.read_model := previous_reader;
+    Hashtbl.remove Render_inline.pull_caches repo;
+    ignore (Lui_app.dispose session.S.app)
+  in
+  operation
+  |> Js.Promise.then_ (fun () -> cleanup (); Js.Promise.resolve ())
+  |> Js.Promise.catch (fun _ -> cleanup (); operation)
+
 let test_title_refs_class_identity () =
   let open Promise_ext in
   let entity uuid title ident =
@@ -2803,8 +3050,11 @@ let run ~finish =
   test_render_libs_dom ();
   test_cloze_inline_answer ();
   test_embed_parity ();
+  test_virtualizer_measurements ();
+  test_virtualizer_splices ();
   test_virtualizer_lifecycle ();
   test_signal_rows_modes ();
+  test_journal_summary ();
   test_journal_roundtrip ();
   test_journal_splice_row_level ();
   test_page_splice_row_level ();
@@ -2857,7 +3107,9 @@ let run ~finish =
                              Js.Promise.then_
                                (fun () -> finish (); Js.Promise.resolve ())
                                (Js.Promise.then_
-                                  (fun () -> test_title_refs_class_identity ())
+                                  (fun () -> test_title_refs_class_identity ()
+                                     |> Js.Promise.then_ test_missing_name_refs
+                                     |> Js.Promise.then_ test_journal_reference_remount)
                                   (Js.Promise.then_
                                      (fun () ->
                                        test_readonly_block_interaction ()

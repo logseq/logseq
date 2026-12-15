@@ -181,6 +181,18 @@ let search_build_memory_tests () =
       Entity { db_id = Some (Entity_id (i + 1)); attrs =
         [ "block/uuid", One_value (Uuid (Printf.sprintf "00000000-0000-4000-8000-%012d" (i + 1)))
         ; "block/title", One_value (String ("Search row " ^ string_of_int i)) ] })));
+    if count > 0 then
+      (* Put a hidden parent and its child at opposite ends of UUID order.
+         Visibility must survive the yield between indexing batches. *)
+      ignore (transact_conn conn
+        [ Entity { db_id = Some (Entity_id (count + 1)); attrs =
+            [ "block/uuid", One_value (Uuid "00000000-0000-4000-8000-000000000000")
+            ; "block/title", One_value (String "Hidden parent")
+            ; "logseq.property/hide?", One_value (Bool true) ] }
+        ; Entity { db_id = Some (Entity_id (count + 2)); attrs =
+            [ "block/uuid", One_value (Uuid "ffffffff-ffff-4fff-8fff-ffffffffffff")
+            ; "block/title", One_value (String "Hidden child")
+            ; "block/parent", One_value (Ref (count + 1)) ] } ]);
     let sql = Sqlite.open_db ~path:":memory:" in
     Search_index.create_tables_and_triggers sql;
     let retained () = Gc.full_major (); (Gc.quick_stat ()).live_words * (Sys.word_size / 8) in
@@ -207,6 +219,8 @@ let search_build_memory_tests () =
         let rows = Sqlite.query sql ~sql:"SELECT count(*) FROM blocks" ~bind:[||] in
         check "search build indexes every eligible block"
           (rows = [[|Sqlite.Integer (Int64.of_int count)|]]);
+        check "search build excludes hidden ancestors and descendants"
+          (Sqlite.query sql ~sql:"SELECT id FROM blocks WHERE title LIKE 'hidden%'" ~bind:[||] = []);
         Printf.printf "search build retained %d additional bytes at completion for %d blocks\n%!"
           !build_peak count;
         check "search build bounds temporary retained entities and results"

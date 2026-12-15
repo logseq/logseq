@@ -4,12 +4,8 @@
    undo/redo history actions live there).
 
    Cross-package deps via Sync_deps:
-     - gen_undo_ops / clear_history (frontend.worker.undo-redo)
      - crypt hooks: graph_e2ee, ensure_graph_aes_key, encrypt_tx_data,
        decrypt_tx_data, encrypt_text_value, decrypt_text_value
-     - op-construct hooks: derive_history_outliner_ops,
-       semantic_outliner_ops, assert_no_numeric_entity_ids,
-       rewrite_block_title_with_retracted_refs
      - capture_error (platform capture-error channel; optional)
 *)
 
@@ -131,12 +127,6 @@ let send (ws : Sync_state.ws_endpoint) (message : Wire.t)
 
 let tx_items_of (w : Wire.t) : Wire.t list =
   match w with Wire.Array xs | Wire.List xs -> xs | _ -> []
-
-let outliner_op_to_string (op : Wire.t option) : string option =
-  match op with
-  | Some (Wire.Keyword s) -> Some s
-  | Some w -> Some (Transit_codec.to_string w)
-  | None -> None
 
 let report_upload_response_timeout (client : Sync_state.client)
     (request : Sync_state.upload_request) : unit =
@@ -303,58 +293,12 @@ let request_asset_download repo asset_uuid : unit =
 
 (* ---- history op helpers ---- *)
 
-(* op-construct impls — this module is the sole caller of these slots,
-   so binding them here keeps Outliner_op_construct in the link closure
-   (cljs binds them via direct namespace refs loaded alongside sync). *)
-let () =
-  Sync_deps.derive_history_outliner_ops :=
-    Some Outliner_op_construct.derive_history_outliner_ops;
-  Sync_deps.rewrite_block_title_with_retracted_refs :=
-    Some Outliner_op_construct.rewrite_block_title_with_retracted_refs;
-  Sync_deps.assert_no_numeric_entity_ids :=
-    Some
-      (fun conn ops stage ->
-         Outliner_op_construct.assert_no_numeric_entity_ids
-           (Datascript.Conn.db conn) ops stage);
-  Sync_deps.semantic_outliner_ops :=
-    Some (fun op -> List.mem op Outliner_op.semantic_outliner_op_names)
-
-let derive_history_outliner_ops db_before db_after tx_data
-    (tx_meta : tx_meta) : Wire.t list * Wire.t list =
-  let tx_meta_wire =
-    List.map (fun (k, v) -> (Wire.keyword k, Ds_wire.transit_of_value v)) tx_meta
-  in
-  let fwd, inv =
-    Sync_deps.require "derive_history_outliner_ops"
-      Sync_deps.derive_history_outliner_ops db_before db_after tx_data
-      tx_meta_wire
-  in
-  (tx_items_of fwd, tx_items_of inv)
-
-let semantic_outliner_op (op : Wire.t) : bool =
-  match op with
-  | Wire.Keyword s ->
-      Sync_deps.require "semantic_outliner_ops" Sync_deps.semantic_outliner_ops
-        s
-  | _ -> false
-
-(* cljs rebase-history-ops: forward ops are canonicalized so replay
-   preserves the inserted block identities (op-construct/canonicalize-
-   insert-ops on the pre-rebase db). *)
-let normalize_tx_data_for_rebase (tx_data : Wire.t) : Wire.t list =
-  let items =
-    match tx_data with
-    | Wire.Array xs | Wire.List xs ->
-        List.map
-          (fun item ->
-             match item with
-             | Wire.Array ([ op; e; a; v; _t ] as l) when List.length l = 5 ->
-                 Wire.Array [ op; e; a; v ]
-             | _ -> item)
-          xs
-    | _ -> []
-  in
-  Db_normalize.reorder_retract_entity items
+let normalize_tx_data_for_rebase tx_data =
+  tx_items_of tx_data
+  |> List.map (function
+       | Wire.Array [ op; e; a; v; _t ] -> Wire.Array [ op; e; a; v ]
+       | item -> item)
+  |> Db_normalize.reorder_retract_entity
 
 let inferred_outliner_ops (tx_meta : tx_meta) : bool =
   List.assoc_opt "outliner-ops" tx_meta = None
@@ -756,45 +700,6 @@ let entity_block_uuid (db : db) (eid : int) : string option =
       | Some (One_value (Uuid s)) -> Some s
       | _ -> None)
   | None -> None
-
-let drop_stale_adds_after_remote_entity_delete (tx_data : Wire.t list)
-    : Wire.t list =
-  let deleted_eids =
-    List.filter_map
-      (fun item ->
-         if tx_item_retract item && tx_item_attr item = Wire.keyword "block/uuid" then
-           match tx_item_entity item with
-           | Wire.Int n -> Some n
-           | _ -> None
-         else None)
-      tx_data
-  in
-  let recreated_eids =
-    List.filter_map
-      (fun item ->
-         if tx_item_add item && tx_item_attr item = Wire.keyword "block/uuid" then
-           match tx_item_entity item with
-           | Wire.Int n -> Some n
-           | _ -> None
-         else None)
-      tx_data
-  in
-  (* cljs (set/difference deleted-eids recreated-eids) *)
-  let to_set =
-    List.fold_left (fun s e -> Int_set.add e s) Int_set.empty
-  in
-  let stale_eids =
-    Int_set.diff (to_set deleted_eids) (to_set recreated_eids)
-  in
-  List.filter
-    (fun item ->
-       not
-         (tx_item_add item
-          &&
-          match tx_item_entity item with
-          | Wire.Int n -> Int_set.mem n stale_eids
-          | _ -> false))
-    tx_data
 
 let remote_txs_db_migrate (remote_txs : Wire.t list) : bool =
   List.exists
@@ -2391,6 +2296,111 @@ let normalized_local_tx_data (tx_report : tx_report) =
   in
   normalized, reversed_datoms
 
+(* History uses stable identities even when a replay allocates different
+   local eids. A field edit reads its subject's lifetime and its schema.
+   Creation/deletion also reads all uses of that object, since the inverse
+   can remove a subtree. Placement is one field across all three attributes. *)
+type history_scope = Watch | Incoming | Upload of string option
+
+let history_keys ?confirmed db scope items =
+  let local = scope <> Incoming in
+  let watch = scope = Watch in
+  let relocatable = match scope with
+    | Upload (Some ("apply-template" | "insert-blocks" | "paste" | "toggle-reaction")) -> true
+    | _ -> false in
+  let temp_id_uuid = tx_temp_id_uuid items in
+  let keys = Hashtbl.create 16 in
+  let add kind id = Hashtbl.replace keys (kind ^ id) () in
+  (* An ancestor may have been inserted in a different command. Undoing
+     it can cascade through an edited descendant, even if an offline
+     delete already hid the whole path from the display. *)
+  let protect_path graph =
+    let seen = Hashtbl.create 16 in
+    let rec visit e =
+      if not (Hashtbl.mem seen e) then begin
+        Hashtbl.add seen e ();
+        Option.iter (fun parent ->
+            Option.iter (add "object:") (Db_sync_order.block_uuid_of graph parent);
+            visit parent) (Db_sync_order.parent_eid graph e)
+      end in
+    fun uuid -> Option.iter visit (Datascript.entid graph "block/uuid" (Uuid uuid)) in
+  let reference =
+    if local then add "alive:"
+    else
+      let display_path = protect_path db in
+      let confirmed_path = Option.map protect_path confirmed in
+      let visited = Hashtbl.create 16 in
+      fun uuid ->
+        if not (Hashtbl.mem visited uuid) then begin
+          Hashtbl.add visited uuid ();
+          add "object:" uuid;
+          display_path uuid;
+          Option.iter (fun protect -> protect uuid) confirmed_path
+        end in
+  let schema ident =
+    let known = Hashtbl.mem keys ("schema:" ^ ident) in
+    add "schema:" ident;
+    if local && not known then
+      Option.iter (fun (d : datom) ->
+          Option.iter (add "object:") (Db_sync_order.block_uuid_of db d.e))
+        (find_datom db Avet ~a:"db/ident" ~v:(Keyword ident) ())
+  in
+  let visit item =
+    let attr = tx_item_attr item in
+    let subject = tx_item_entity item in
+    if watch || not local then begin
+      List.iter reference (tx_item_ref_block_uuids item);
+      List.iter reference (tx_item_ref_value_uuids db item)
+    end;
+    (match subject with
+     | Wire.Keyword ident -> schema ident
+     | _ -> ());
+    (match attr, item_nth item 3 with
+     | Wire.Keyword "db/ident", Wire.Keyword ident ->
+         schema ident;
+         if local then add "uses:" ident
+     | Wire.Keyword a, _ ->
+         if local then schema a else add "uses:" a
+     | _ -> ());
+    match tx_item_entity_block_uuid ~temp_id_uuid db item with
+    | None -> ()
+    | Some id ->
+        if not relocatable && attr <> Wire.keyword "block/updated-at" then reference id;
+        match attr with
+        | Wire.Keyword ("block/uuid" | "logseq.property/deleted-at") | Wire.Nil ->
+            if not local then add "alive:" id
+            else if watch || (not relocatable && not (tx_item_add item && attr = Wire.keyword "block/uuid")) then
+              add "object:" id
+        | Wire.Keyword ("block/updated-at" | "block/updated-by") -> ()
+        | Wire.Keyword a ->
+            let field = match a with
+              | "block/order" | "block/parent" | "block/page" -> "placement"
+              | _ -> a in
+            add ("field:" ^ id ^ ":") field
+        | _ -> ()
+  in
+  List.iter visit items;
+  Hashtbl.fold (fun key () acc -> key :: acc) keys []
+
+(* A move records position, not the sibling that defined that position.
+   Protect its neighbors from the actual before and after graphs. *)
+let history_anchors (report : tx_report) =
+  let moved = List.fold_left (fun ids (d : datom) ->
+      match d.a with
+      | "block/parent" | "block/order" -> Int_set.add d.e ids
+      | _ -> ids) Int_set.empty report.tx_data in
+  let at db eid keys =
+    match Ldb.ent_of_id db eid with
+    | None -> keys
+    | Some block ->
+        let anchor = match Ldb.get_left_sibling block with
+          | Some left -> Some left
+          | None -> Ldb.ref_ent block "block/parent" in
+        match Option.bind anchor (fun e -> Ldb.uuid_value e "block/uuid") with
+        | None -> keys
+        | Some id -> ("alive:" ^ id) :: ("field:" ^ id ^ ":placement") :: keys in
+  Int_set.fold (fun eid keys -> at report.db_before eid (at report.db_after eid keys)) moved []
+
 let rec enqueue_local_tx_aux ~after_commit repo (tx_report : tx_report) : string option =
   let normalized, reversed_datoms = normalized_local_tx_data tx_report in
   match normalized with
@@ -2416,15 +2426,18 @@ and persist_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report :
       | _ -> Uuid_gen.uuid ()
     in
     let outliner_op = tx_meta_outliner_op tx_meta in
-    let forward_ops, inverse_ops =
-      derive_history_outliner_ops tx_report.db_before tx_report.db_after
-        (Db_normalize.wire_of_datoms tx_report.tx_data)
-        tx_meta
-    in
+    let source = match List.assoc_opt "db-sync/source-tx-id" tx_meta with
+      | Some (Uuid id) -> Some id
+      | _ -> None in
+    let user_action = Option.is_none source && History_stack.user_action tx_meta in
+    let tracked = user_action || Option.is_some source in
     let forward_ops =
-      List.map
-        (remember_placement ~before:tx_report.db_before ~after:tx_report.db_after)
-        forward_ops
+      if Option.is_some source then []
+      else
+        Outliner_op_construct.derive_upload_ops
+          tx_report.db_before tx_report.db_after
+          (Db_normalize.wire_of_datoms tx_report.tx_data) tx_meta
+        |> List.map (remember_placement ~before:tx_report.db_before ~after:tx_report.db_after)
     in
     let result =
       Sync_client_op.upsert_local_tx_entry repo ~tx_id
@@ -2443,17 +2456,20 @@ and persist_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report :
            | _, Some (Bool true) -> Some "redo"
            | _ -> Some "none")
         ~forward_outliner_ops:forward_ops
-        ~inverse_outliner_ops:inverse_ops
         ~inferred_outliner_ops:(inferred_outliner_ops tx_meta)
         ~normalized_tx_data:(Wire.Array normalized)
         ~reversed_tx_data:(Wire.Array reversed) ()
     in
     if Ldb.get_key_value tx_report.db_after "logseq.kv/graph-remote?" <> Some (Bool true) then
       History_store.record_local_tx repo tx_report reversed;
+    if tracked then
+      Sync_client_op.record_history repo ~tx_id ~source
+        (List.rev_append (history_anchors tx_report)
+           (history_keys tx_report.db_before Watch (List.rev_append normalized reversed)))
+    else
+      Sync_client_op.invalidate_local_history repo (history_keys tx_report.db_before Incoming normalized);
     after_commit (fun () ->
-        (match !Sync_deps.gen_undo_ops with
-         | Some f -> f repo tx_report tx_id
-         | None -> ());
+        if user_action then History_stack.record_transaction repo tx_id tx_meta;
         if result.should_inc_pending then begin
           Sync_client_op.adjust_pending_local_tx_count repo 1;
           broadcast_rtc_state (current_client repo)

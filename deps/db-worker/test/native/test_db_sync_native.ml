@@ -49,7 +49,8 @@ let () = Unix.putenv "LOGSEQ_WORKER_DB_DIR" (Filename.get_temp_dir_name ())
 let local_tx_meta : Wire.t =
   Wire.Map
     [ Wire.Keyword "client-id", Wire.String "test-client"
-    ; Wire.Keyword "local-tx?", Wire.Bool true ]
+    ; Wire.Keyword "local-tx?", Wire.Bool true
+    ; Wire.Keyword "gen-undo-ops?", Wire.Bool true ]
 
 (* ---------- effect helpers ---------- *)
 
@@ -178,21 +179,6 @@ let preserve_state (f : unit -> 'a) : 'a =
   and sd_preflight = !(SD.preflight_upload_e2ee)
   and sd_rsa = !(SD.ensure_user_rsa_keys)
   and sd_grant = !(SD.grant_graph_access)
-  and sd_derive = !(SD.derive_history_outliner_ops)
-  and sd_semantic = !(SD.semantic_outliner_ops)
-  and sd_no_numeric = !(SD.assert_no_numeric_entity_ids)
-  and sd_rewr_title = !(SD.rewrite_block_title_with_retracted_refs)
-  and sd_apply_ops = !(SD.outliner_apply_ops)
-  and sd_page_create = !(SD.outliner_page_create)
-  and sd_page_delete = !(SD.outliner_page_delete)
-  and sd_upsert_prop = !(SD.outliner_upsert_property)
-  and sd_save_block = !(SD.outliner_save_block)
-  and sd_insert = !(SD.outliner_insert_blocks)
-  and sd_move = !(SD.outliner_move_blocks)
-  and sd_move_ud = !(SD.outliner_move_blocks_up_down)
-  and sd_indent = !(SD.outliner_indent_outdent_blocks)
-  and sd_del_blocks = !(SD.outliner_delete_blocks)
-  and sd_template = !(SD.outliner_apply_template)
   and sd_trunc = !(SD.search_truncate_table)
   and sd_import = !(SD.batch_import_edn_fn)
   and sd_canonical = !(SD.canonical_blocks_fn)
@@ -201,8 +187,6 @@ let preserve_state (f : unit -> 'a) : 'a =
   and sd_inv_search = !(SD.invalidate_search_db)
   and sd_open_db = !(SD.create_or_open_db)
   and sd_rehydrate = !(SD.rehydrate_large_titles)
-  and sd_gen_undo = !(SD.gen_undo_ops)
-  and sd_clear_hist = !(SD.clear_history)
   and sd_capture = !(SD.capture_error)
   and sd_fetch_json = !(SD.fetch_json)
   and sd_http_stream = !(SD.http_send_stream) in
@@ -268,21 +252,6 @@ let preserve_state (f : unit -> 'a) : 'a =
       SD.preflight_upload_e2ee := sd_preflight;
       SD.ensure_user_rsa_keys := sd_rsa;
       SD.grant_graph_access := sd_grant;
-      SD.derive_history_outliner_ops := sd_derive;
-      SD.semantic_outliner_ops := sd_semantic;
-      SD.assert_no_numeric_entity_ids := sd_no_numeric;
-      SD.rewrite_block_title_with_retracted_refs := sd_rewr_title;
-      SD.outliner_apply_ops := sd_apply_ops;
-      SD.outliner_page_create := sd_page_create;
-      SD.outliner_page_delete := sd_page_delete;
-      SD.outliner_upsert_property := sd_upsert_prop;
-      SD.outliner_save_block := sd_save_block;
-      SD.outliner_insert_blocks := sd_insert;
-      SD.outliner_move_blocks := sd_move;
-      SD.outliner_move_blocks_up_down := sd_move_ud;
-      SD.outliner_indent_outdent_blocks := sd_indent;
-      SD.outliner_delete_blocks := sd_del_blocks;
-      SD.outliner_apply_template := sd_template;
       SD.search_truncate_table := sd_trunc;
       SD.batch_import_edn_fn := sd_import;
       SD.canonical_blocks_fn := sd_canonical;
@@ -291,8 +260,6 @@ let preserve_state (f : unit -> 'a) : 'a =
       SD.invalidate_search_db := sd_inv_search;
       SD.create_or_open_db := sd_open_db;
       SD.rehydrate_large_titles := sd_rehydrate;
-      SD.gen_undo_ops := sd_gen_undo;
-      SD.clear_history := sd_clear_hist;
       SD.capture_error := sd_capture;
       SD.fetch_json := sd_fetch_json;
       SD.http_send_stream := sd_http_stream)
@@ -396,7 +363,6 @@ type seed_tx =
   ; s_outliner_op : string option
   ; s_undo_redo : string option
   ; s_forward_ops : Wire.t list
-  ; s_inverse_ops : Wire.t list
   ; s_inferred : bool
   ; s_tx_data : Wire.t
   ; s_reversed_tx_data : Wire.t
@@ -404,7 +370,7 @@ type seed_tx =
 
 let seed_tx ?created_at ?(pending = true) ?(failed = false)
     ?(outliner_op : string option) ?(undo_redo : string option)
-    ?(forward_ops = ([] : Wire.t list)) ?(inverse_ops = ([] : Wire.t list))
+    ?(forward_ops = ([] : Wire.t list))
     ?(inferred = false) ?(tx_data_v = Wire.Array [])
     ?(reversed_tx_data = Wire.Array []) (tx_id : string) : seed_tx =
   { s_tx_id = tx_id
@@ -415,7 +381,6 @@ let seed_tx ?created_at ?(pending = true) ?(failed = false)
   ; s_outliner_op = outliner_op
   ; s_undo_redo = undo_redo
   ; s_forward_ops = forward_ops
-  ; s_inverse_ops = inverse_ops
   ; s_inferred = inferred
   ; s_tx_data = tx_data_v
   ; s_reversed_tx_data = reversed_tx_data
@@ -430,7 +395,6 @@ let seed_client_op_txs (repo : string) (txs : seed_tx list) : unit =
             ~failed:t.s_failed ~outliner_op:t.s_outliner_op
             ~undo_redo:t.s_undo_redo
             ~forward_outliner_ops:t.s_forward_ops
-            ~inverse_outliner_ops:t.s_inverse_ops
             ~inferred_outliner_ops:t.s_inferred
             ~normalized_tx_data:t.s_tx_data
             ~reversed_tx_data:t.s_reversed_tx_data ()))
@@ -854,7 +818,6 @@ let upsert_local_tx_entry_from (e : Sync_client_op.local_tx_entry)
     (Sync_client_op.upsert_local_tx_entry test_repo ~tx_id:e.tx_id
        ~pending:true ~failed:false ~outliner_op:e.outliner_op
        ~undo_redo:e.undo_redo ~forward_outliner_ops
-       ~inverse_outliner_ops:e.inverse_outliner_ops
        ~inferred_outliner_ops:e.inferred_outliner_ops
        ~normalized_tx_data:e.tx ~reversed_tx_data:e.reversed_tx ())
 
@@ -4409,9 +4372,9 @@ let check_move_op (label : string) (ops : Wire.t list) (ids_uuid : string)
         (Wire.get "sibling?" opts = Some (Wire.Bool true))
   | _ -> Alcotest.fail (label ^ ": unexpected ops")
 
-(* cljs indent-outdent-direct-outdent-last-child-builds-forward-and-inverse-move-history-test *)
+(* cljs indent-outdent-direct-outdent-last-child-restores-sibling-order-test *)
 let
-    test_indent_outdent_direct_outdent_last_child_builds_forward_and_inverse_move_history
+    test_indent_outdent_direct_outdent_last_child_restores_sibling_order
     () =
   preserve_state (fun () ->
       let conn, ops, parent, _c1, child2, child3 = setup_parent_child () in
@@ -4421,12 +4384,15 @@ let
           let row = List.hd pending in
           check_move_op "forward" row.Sync_client_op.forward_outliner_ops
             (ent_block_uuid child3) (ent_block_uuid parent);
-          check_move_op "inverse" row.Sync_client_op.inverse_outliner_ops
-            (ent_block_uuid child3) (ent_block_uuid child2)))
+          let undo = Sync_replay.apply_history_action test_repo row.tx_id true [] in
+          check "undo outdent" (Result.is_ok undo);
+          let restored = Option.get (Ldb.ent_of_id (Conn.db conn) child3.id) in
+          check "previous sibling restored"
+            (Option.map ent_block_uuid (Ldb.get_left_sibling restored) = Some (ent_block_uuid child2))))
 
-(* cljs indent-outdent-direct-outdent-with-right-sibling-persists-semantic-move-history-test *)
+(* cljs indent-outdent-direct-outdent-with-right-sibling-restores-previous-sibling-test *)
 let
-    test_indent_outdent_direct_outdent_with_right_sibling_persists_semantic_move_history
+    test_indent_outdent_direct_outdent_with_right_sibling_restores_previous_sibling
     () =
   preserve_state (fun () ->
       let conn, ops, parent, child1, child2, _c3 = setup_parent_child () in
@@ -4436,8 +4402,11 @@ let
           let row = List.hd pending in
           check_move_op "forward" row.Sync_client_op.forward_outliner_ops
             (ent_block_uuid child2) (ent_block_uuid parent);
-          check_move_op "inverse" row.Sync_client_op.inverse_outliner_ops
-            (ent_block_uuid child2) (ent_block_uuid child1)))
+          let undo = Sync_replay.apply_history_action test_repo row.tx_id true [] in
+          check "undo outdent" (Result.is_ok undo);
+          let restored = Option.get (Ldb.ent_of_id (Conn.db conn) child2.id) in
+          check "previous sibling restored"
+            (Option.map ent_block_uuid (Ldb.get_left_sibling restored) = Some (ent_block_uuid child1))))
 
 (* cljs indent-outdent-direct-outdent-undo-restores-right-sibling-parent-test *)
 let test_indent_outdent_direct_outdent_undo_restores_right_sibling_parent
@@ -4475,14 +4444,14 @@ let test_indent_outdent_direct_outdent_undo_restores_right_sibling_parent
             Sync_replay.apply_history_action test_repo tx_id true []
           in
           check "undo applied"
-            (Wire.get "applied?" undo_result = Some (Wire.Bool true));
+            (Result.is_ok undo_result);
           check "child2 restored"
             (parent_uuid_of child2_uuid = Some parent_uuid);
           check "child3 restored"
             (parent_uuid_of child3_uuid = Some parent_uuid)))
 
-(* cljs indent-outdent-undo-enqueues-concrete-move-blocks-history-test *)
-let test_indent_outdent_undo_enqueues_concrete_move_blocks_history () =
+(* cljs indent-outdent-compensations-store-only-facts-test *)
+let test_indent_outdent_compensations_store_only_facts () =
   preserve_state (fun () ->
       let conn, ops, _p, _c1, child2, _c3 = setup_parent_child () in
       let invalid_payload = ref false in
@@ -4497,7 +4466,7 @@ let test_indent_outdent_undo_enqueues_concrete_move_blocks_history () =
             Sync_replay.apply_history_action test_repo tx_id true []
           in
           let redo_result =
-            Sync_replay.apply_history_action test_repo tx_id false []
+            Sync_replay.apply_history_action test_repo (Result.get_ok undo_result).history_tx_id false []
           in
           check "op"
             (match row.Sync_client_op.forward_outliner_ops with
@@ -4505,9 +4474,16 @@ let test_indent_outdent_undo_enqueues_concrete_move_blocks_history () =
                  op = "move-blocks"
              | _ -> false);
           check "undo applied"
-            (Wire.get "applied?" undo_result = Some (Wire.Bool true));
+            (Result.is_ok undo_result);
           check "redo applied"
-            (Wire.get "applied?" redo_result = Some (Wire.Bool true));
+            (Result.is_ok redo_result);
+          List.iter (fun result ->
+              let id = (Result.get_ok result).Sync_replay.history_tx_id in
+              let tx = Option.get (Sync_client_op.get_local_tx_entry test_repo id) in
+              check "compensation has no upload commands" (tx.forward_outliner_ops = []);
+              check "compensation retains both directions"
+                (Wire.as_seq tx.tx <> [] && Wire.as_seq tx.reversed_tx <> []))
+            [undo_result; redo_result];
           check "no invalid tx" (not !invalid_payload);
           let child2' =
             Option.get (Ldb.ent_of_id (Datascript.db conn) child2.id)
@@ -4873,16 +4849,9 @@ let test_apply_history_action_does_not_reuse_original_tx_id () =
                    Wire.Nil ]
                local_tx_meta);
           let tx_id = (List.hd (Sync_apply.pending_txs test_repo ())).tx_id in
-          let r =
-            Sync_replay.apply_history_action test_repo tx_id true
-              [ "db-sync/tx-id", Uuid tx_id ]
-          in
-          check "applied" (Wire.get "applied?" r = Some (Wire.Bool true));
-          let history_tx_id =
-            match Wire.get "history-tx-id" r with
-            | Some (Wire.Uuid s) -> s
-            | _ -> ""
-          in
+          let r = Sync_replay.apply_history_action test_repo tx_id true [] in
+          check "applied" (Result.is_ok r);
+          let history_tx_id = (Result.get_ok r).history_tx_id in
           check "uuid" (history_tx_id <> "");
           check "new id" (history_tx_id <> tx_id);
           let pending = Sync_apply.pending_txs test_repo () in
@@ -4900,8 +4869,8 @@ let test_apply_history_action_does_not_reuse_original_tx_id () =
                  .forward_outliner_ops
              = Some "hello")))
 
-(* cljs apply-history-action-preserves-source-forward-inverse-ops-test *)
-let test_apply_history_action_preserves_source_forward_inverse_ops () =
+(* cljs apply-history-action-preserves-source-transaction-test *)
+let test_apply_history_action_preserves_source_transaction () =
   preserve_state (fun () ->
       let conn, ops, _p, child1, _c2, _c3 = setup_parent_child () in
       let child_uuid = entity_block_uuid child1 in
@@ -4920,12 +4889,8 @@ let test_apply_history_action_preserves_source_forward_inverse_ops () =
           let r =
             Sync_replay.apply_history_action test_repo source_tx_id true []
           in
-          check "undo applied" (Wire.get "applied?" r = Some (Wire.Bool true));
-          let undo_history_tx_id =
-            match Wire.get "history-tx-id" r with
-            | Some (Wire.Uuid s) -> s
-            | _ -> ""
-          in
+          check "undo applied" (Result.is_ok r);
+          let undo_history_tx_id = (Result.get_ok r).history_tx_id in
           check "uuid" (undo_history_tx_id <> "");
           check "new id" (undo_history_tx_id <> source_tx_id);
           let source_pending =
@@ -4943,25 +4908,12 @@ let test_apply_history_action_preserves_source_forward_inverse_ops () =
           check "source fwd title"
             (op_entry_first_block_title source_pending.forward_outliner_ops
              = Some "hello");
-          check "source inv title"
-            (op_entry_first_block_title source_pending.inverse_outliner_ops
-             = Some "child 1");
           let undo_pending = Option.get undo_pending in
-          check "undo fwd title"
-            (op_entry_first_block_title undo_pending.forward_outliner_ops
-             = Some "child 1");
-          check "undo inv title"
-            (op_entry_first_block_title undo_pending.inverse_outliner_ops
-             = Some "hello");
-          let r2 =
-            Sync_replay.apply_history_action test_repo source_tx_id false []
-          in
-          check "redo applied" (Wire.get "applied?" r2 = Some (Wire.Bool true));
-          let redo_history_tx_id =
-            match Wire.get "history-tx-id" r2 with
-            | Some (Wire.Uuid s) -> s
-            | _ -> ""
-          in
+          check "compensation has no upload command" (undo_pending.forward_outliner_ops = []);
+          check "undo records actual transaction" (Wire.as_seq undo_pending.reversed_tx <> []);
+          let r2 = Sync_replay.apply_history_action test_repo undo_history_tx_id false [] in
+          check "redo applied" (Result.is_ok r2);
+          let redo_history_tx_id = (Result.get_ok r2).history_tx_id in
           check "uuid" (redo_history_tx_id <> "");
           check "new id" (redo_history_tx_id <> source_tx_id);
           let source_pending2 =
@@ -4981,12 +4933,11 @@ let test_apply_history_action_preserves_source_forward_inverse_ops () =
           check "source fwd title"
             (op_entry_first_block_title source_pending2.forward_outliner_ops
              = Some "hello");
-          check "source inv title"
-            (op_entry_first_block_title source_pending2.inverse_outliner_ops
-             = Some "child 1")))
+          check "source inverse facts unchanged"
+            (source_pending2.reversed_tx = source_pending.reversed_tx)))
 
-(* cljs apply-history-action-semantic-op-must-not-fallback-to-raw-tx-test *)
-let test_apply_history_action_semantic_op_must_not_fallback_to_raw_tx () =
+(* cljs apply-history-action-missing-reverse-cannot-use-upload-intent-test *)
+let test_apply_history_action_missing_reverse_cannot_use_upload_intent () =
   preserve_state (fun () ->
       let conn, ops, _p, child1, _c2, _c3 = setup_parent_child () in
       let tx_id = fresh_uuid () in
@@ -5005,7 +4956,7 @@ let test_apply_history_action_semantic_op_must_not_fallback_to_raw_tx () =
       in
       with_datascript_conns conn (Some ops) (fun () ->
           seed_client_op_txs test_repo
-            [ seed_tx ~created_at:1 ~outliner_op:"save-block"
+            [ seed_tx ~undo_redo:"undo" ~created_at:1 ~outliner_op:"save-block"
                 ~forward_ops:
                   [ save_block_op
                       (wire_map
@@ -5014,17 +4965,16 @@ let test_apply_history_action_semantic_op_must_not_fallback_to_raw_tx () =
                       (wire_map []) ]
                 ~tx_data_v:tx_data tx_id ];
           let r = Sync_replay.apply_history_action test_repo tx_id false [] in
-          check "not applied" (Wire.get "applied?" r = Some (Wire.Bool false));
+          check "not applied" (Result.is_error r);
           check "reason"
-            (Wire.get "reason" r
-             = Some (kw "invalid-history-action-ops"));
+            (r = Error "history-conflict");
           check "title unchanged"
             (match ent_by_block_uuid (Datascript.db conn) (wire_uuid_str child_uuid) with
              | Some e -> Ldb.value e "block/title" = Some (String before_title)
              | None -> false)))
 
-(* cljs apply-history-action-inline-semantic-op-rejects-numeric-ref-ids-test *)
-let test_apply_history_action_inline_semantic_op_rejects_numeric_ref_ids () =
+(* cljs apply-history-action-rejects-stale-numeric-refs-test *)
+let test_apply_history_action_rejects_stale_numeric_refs () =
   preserve_state (fun () ->
       let conn, ops, _p, child1, _c2, _c3 = setup_parent_child () in
       let tx_id = fresh_uuid () in
@@ -5038,25 +4988,17 @@ let test_apply_history_action_inline_semantic_op_rejects_numeric_ref_ids () =
                    ; "block/tags", Wire.List [ Wire.Int stale_ref_id ] ])
                 (wire_map []) ]
           in
-          let inv =
-            [ save_block_op
-                (wire_map
-                   [ "block/uuid", child_uuid
-                   ; "block/title", Wire.String "child 1" ])
-                (wire_map []) ]
-          in
-          let r =
-            Sync_replay.apply_history_action test_repo tx_id false
-              [ "outliner-op", Keyword "save-block"
-              ; ( "db-sync/forward-outliner-ops"
-                , Vector (List.map Ds_wire.value_of_transit fwd) )
-              ; ( "db-sync/inverse-outliner-ops"
-                , Vector (List.map Ds_wire.value_of_transit inv) ) ]
-          in
-          check "not applied" (Wire.get "applied?" r = Some (Wire.Bool false));
-          check "reason"
-            (Wire.get "reason" r
-             = Some (kw "invalid-history-action-ops"))))
+          check "missing durable row"
+            (Sync_replay.apply_history_action test_repo tx_id false [] = Error "history-conflict");
+          seed_client_op_txs test_repo
+            [ seed_tx ~undo_redo:"undo" ~outliner_op:"save-block" ~forward_ops:fwd
+                ~tx_data_v:(Wire.Array [db_retract (block_uuid_lookup child_uuid) "block/tags" (Wire.Int stale_ref_id)])
+                ~reversed_tx_data:(Wire.Array [db_add (block_uuid_lookup child_uuid) "block/tags" (Wire.Int stale_ref_id)])
+                tx_id ];
+          let before = Conn.db conn in
+          check "stale numeric reference rejected"
+            (Sync_replay.apply_history_action test_repo tx_id false [] = Error "history-conflict");
+          check "no mutation" (Conn.db conn == before)))
 
 (* cljs apply-history-action-redo-invalid-insert-conflict-skips-fail-fast-test *)
 let test_apply_history_action_redo_invalid_insert_conflict_skips_fail_fast ()
@@ -5075,7 +5017,7 @@ let test_apply_history_action_redo_invalid_insert_conflict_skips_fail_fast ()
                 , block_uuid_lookup (Wire.Uuid missing_parent_uuid) ) ]
           in
           seed_client_op_txs test_repo
-            [ seed_tx ~created_at:1 ~outliner_op:"insert-blocks"
+            [ seed_tx ~undo_redo:"undo" ~created_at:1 ~outliner_op:"insert-blocks"
                 ~forward_ops:
                   [ Wire.Array
                       [ kw "insert-blocks"
@@ -5085,17 +5027,20 @@ let test_apply_history_action_redo_invalid_insert_conflict_skips_fail_fast ()
                           ; wire_map
                               [ "sibling?", Wire.Bool false
                               ; "keep-uuid?", Wire.Bool true ] ] ] ]
+                ~tx_data_v:(Wire.Array [db_retract_entity (block_uuid_lookup (Wire.Uuid inserted_uuid))])
+                ~reversed_tx_data:(Wire.Array
+                   [ db_add (Wire.String inserted_uuid) "block/uuid" (Wire.Uuid inserted_uuid)
+                   ; db_add (Wire.String inserted_uuid) "block/parent" (block_uuid_lookup (Wire.Uuid missing_parent_uuid)) ])
                 tx_id ];
           Sync_util.fail_fast_fn :=
             (fun _tag _data -> Failure "fail-fast-called");
           let r = Sync_replay.apply_history_action test_repo tx_id false [] in
-          check "not applied" (Wire.get "applied?" r = Some (Wire.Bool false));
+          check "not applied" (Result.is_error r);
           check "reason"
-            (Wire.get "reason" r
-             = Some (kw "invalid-history-action-ops"));
-          check "action outliner-op"
-            (match Wire.get "action" r with
-             | Some a -> Wire.get "outliner-op" a = Some (kw "insert-blocks")
+            (r = Error "history-conflict");
+          check "failed action retained"
+            (match Sync_apply.pending_tx_by_id test_repo tx_id with
+             | Some row -> row.outliner_op = Some "insert-blocks"
              | None -> false)))
 
 (* cljs apply-history-action-save-block-ignores-stale-db-id-when-uuid-exists-test *)
@@ -5106,10 +5051,10 @@ let test_apply_history_action_save_block_ignores_stale_db_id_when_uuid_exists
       let tx_id = fresh_uuid () in
       let child_uuid = entity_block_uuid child1 in
       let stale_db_id = 99999999 in
-      let new_title = "semantic replay with stale db id" in
+      let new_title = "compensated title" in
       with_datascript_conns conn (Some ops) (fun () ->
           seed_client_op_txs test_repo
-            [ seed_tx ~created_at:1 ~outliner_op:"save-block"
+            [ seed_tx ~undo_redo:"undo" ~created_at:1 ~outliner_op:"save-block"
                 ~forward_ops:
                   [ save_block_op
                       (wire_map
@@ -5117,9 +5062,11 @@ let test_apply_history_action_save_block_ignores_stale_db_id_when_uuid_exists
                          ; "block/uuid", child_uuid
                          ; "block/title", Wire.String new_title ])
                       (wire_map []) ]
+                ~tx_data_v:(Wire.Array [db_add (block_uuid_lookup child_uuid) "block/title" (Wire.String "child 1")])
+                ~reversed_tx_data:(Wire.Array [db_add (block_uuid_lookup child_uuid) "block/title" (Wire.String new_title)])
                 tx_id ];
           let r = Sync_replay.apply_history_action test_repo tx_id false [] in
-          check "applied" (Wire.get "applied?" r = Some (Wire.Bool true));
+          check "applied" (Result.is_ok r);
           check "new title"
             (match ent_by_block_uuid (Datascript.db conn) (wire_uuid_str child_uuid) with
              | Some e -> Ldb.value e "block/title" = Some (String new_title)
@@ -5128,13 +5075,12 @@ let test_apply_history_action_save_block_ignores_stale_db_id_when_uuid_exists
 (* cljs local-tx map → local_tx_entry *)
 let mk_local_tx_entry ?(outliner_op : string option)
     ?(forward_ops = ([] : Wire.t list))
-    ?(inverse_ops = ([] : Wire.t list)) ?(tx = Wire.Array [])
+     ?(tx = Wire.Array [])
     ?(reversed_tx = Wire.Array []) (tx_id : string)
     : Sync_client_op.local_tx_entry =
   { tx_id
   ; outliner_op
   ; forward_outliner_ops = forward_ops
-  ; inverse_outliner_ops = inverse_ops
   ; inferred_outliner_ops = false
   ; undo_redo = None
   ; tx
@@ -5278,12 +5224,6 @@ let test_apply_remote_txs_drops_stale_save_block_reverse () =
                          [ "block/uuid", Wire.Uuid missing_uuid
                          ; "block/title", Wire.String "stale forward" ])
                       (wire_map []) ]
-                ~inverse_ops:
-                  [ save_block_op
-                      (wire_map
-                         [ "block/uuid", Wire.Uuid missing_uuid
-                         ; "block/title", Wire.String "stale reverse" ])
-                      (wire_map []) ]
                 ~tx_data_v:
                   (Wire.Array
                      [ db_add (block_uuid_lookup (Wire.Uuid missing_uuid))
@@ -5364,8 +5304,7 @@ let test_enqueue_local_tx_keeps_mixed_semantic_forward_outliner_ops () =
              | _ -> false)))
 
 (* cljs apply-history-action-undo-delete-blocks-noops-when-target-missing-test *)
-let test_apply_history_action_undo_delete_blocks_noops_when_target_missing ()
-    =
+let test_apply_history_action_undo_delete_blocks_noops_when_target_missing ~mixed () =
   preserve_state (fun () ->
       let conn, ops, _p, child1, _c2, _c3 = setup_parent_child () in
       let tx_id = fresh_uuid () in
@@ -5373,30 +5312,29 @@ let test_apply_history_action_undo_delete_blocks_noops_when_target_missing ()
       let missing_uuid = fresh_uuid () in
       with_datascript_conns conn (Some ops) (fun () ->
           seed_client_op_txs test_repo
-            [ seed_tx ~created_at:1 ~outliner_op:"delete-blocks"
+            [ seed_tx ~undo_redo:"none" ~created_at:1 ~outliner_op:"delete-blocks"
                 ~forward_ops:
                   [ save_block_op
                       (wire_map
                          [ "block/uuid", child_uuid
                          ; "block/title", Wire.String "semantic source" ])
                       Wire.Nil ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "delete-blocks"
-                      ; Wire.Array
-                          [ Wire.Array
-                              [ block_uuid_lookup (Wire.Uuid missing_uuid) ]
-                          ; wire_map [] ] ] ]
+                ~tx_data_v:(Wire.Array [db_add (Wire.String missing_uuid) "block/uuid" (Wire.Uuid missing_uuid)])
+                ~reversed_tx_data:(Wire.Array
+                  ((if mixed then [db_retract_entity (block_uuid_lookup child_uuid)] else [])
+                   @ [db_retract_entity (block_uuid_lookup (Wire.Uuid missing_uuid))]))
                 tx_id ];
           let r = Sync_replay.apply_history_action test_repo tx_id true [] in
-          check "applied" (Wire.get "applied?" r = Some (Wire.Bool true));
+          check "no phantom compensation" (Result.is_error r);
+          check "no partial commit" (Sync_apply.pending_txs test_repo () |> List.for_all
+            (fun (entry : Sync_client_op.local_tx_entry) -> entry.tx_id = tx_id));
           check "child exists"
             (ent_by_block_uuid (Datascript.db conn)
                (wire_uuid_str child_uuid)
              <> None)))
 
-(* cljs enqueue-local-tx-persists-semantic-undo-ops-test *)
-let test_enqueue_local_tx_persists_semantic_undo_ops () =
+(* cljs enqueue-local-tx-stores-reverse-facts-test *)
+let test_enqueue_local_tx_stores_reverse_facts () =
   preserve_state (fun () ->
       let conn, ops, _p, child1, _c2, _c3 = setup_parent_child () in
       let tx_id = fresh_uuid () in
@@ -5408,13 +5346,6 @@ let test_enqueue_local_tx_persists_semantic_undo_ops () =
                ; "block/title", Wire.String "undo value" ])
             (wire_map []) ]
       in
-      let inverse_ops =
-        [ save_block_op
-            (wire_map
-               [ "block/uuid", child_uuid
-               ; "block/title", Wire.String "child 1" ])
-            (wire_map []) ]
-      in
       let tx_report =
         Datascript.with_tx (Datascript.db conn)
           ~tx_meta:
@@ -5423,8 +5354,6 @@ let test_enqueue_local_tx_persists_semantic_undo_ops () =
             ; "db-sync/tx-id", Uuid tx_id
             ; ( "db-sync/forward-outliner-ops"
               , Vector (List.map Ds_wire.value_of_transit forward_ops) )
-            ; ( "db-sync/inverse-outliner-ops"
-              , Vector (List.map Ds_wire.value_of_transit inverse_ops) )
             ; "outliner-op", Keyword "save-block"
             ; "undo?", Bool true
             ; "gen-undo-ops?", Bool false ]
@@ -5439,16 +5368,14 @@ let test_enqueue_local_tx_persists_semantic_undo_ops () =
             Sync_client_op.get_local_tx_entry test_repo tx_id
           in
           check "tx-id" (pending.tx_id = tx_id);
-          check "fwd"
-            (pending.forward_outliner_ops = forward_ops);
-          check "raw fwd"
+          check "legacy commands ignored"
+            (pending.forward_outliner_ops = []);
+          check "no commands in store"
             (match raw_pending with
-             | Some e -> e.forward_outliner_ops = forward_ops
+             | Some e -> e.forward_outliner_ops = []
              | None -> false);
-          check "raw inv"
-            (match raw_pending with
-             | Some e -> e.inverse_outliner_ops = inverse_ops
-             | None -> false)))
+          check "keeps reverse transaction data"
+            (Wire.as_seq pending.reversed_tx <> [])))
 
 (* cljs direct-outliner-page-delete-persists-delete-page-outliner-op-test *)
 let test_direct_outliner_page_delete_persists_delete_page_outliner_op () =
@@ -5481,7 +5408,7 @@ let test_direct_outliner_page_delete_persists_delete_page_outliner_op () =
              | Wire.Array [ _; Wire.Array (Wire.Uuid u :: _) ] :: _ ->
                  u = page_uuid
              | _ -> false);
-          check "inverse ops" (pending.inverse_outliner_ops <> [])))
+          check "reverse facts" (Wire.as_seq pending.reversed_tx <> [])))
 
 (* cljs [:db/retract e a v] *)
 let db_retract (e : Wire.t) (a : string) (v : Wire.t) : Wire.t =
@@ -5523,8 +5450,8 @@ let ent_refs (db : db) (uuid_str : string) (attr : string) : value list =
 let ref_ids (vs : value list) : int list =
   List.filter_map (fun v -> match v with Ref id -> Some id | _ -> None) vs
 
-(* cljs delete-page-rewrites-node-refs-and-semantic-undo-redo-test *)
-let test_delete_page_rewrites_node_refs_and_semantic_undo_redo () =
+(* cljs delete-page-rewrites-node-refs-and-transaction-undo-redo-test *)
+let test_delete_page_rewrites_node_refs_and_transaction_undo_redo () =
   preserve_state (fun () ->
       let conn =
         Db_test_util.create_conn_with_blocks
@@ -5564,7 +5491,6 @@ let test_delete_page_rewrites_node_refs_and_semantic_undo_redo () =
           ignore (Outliner_page.delete_conn conn page_uuid (Wire.Map []));
           let tx = last_pending_tx_with_op "delete-page" in
           let fwd = tx.forward_outliner_ops in
-          let inv = tx.inverse_outliner_ops in
           check "first op delete-page"
             (match fwd with
              | e :: _ -> op_entry_name e = Some "delete-page"
@@ -5583,22 +5509,6 @@ let test_delete_page_rewrites_node_refs_and_semantic_undo_redo () =
                          = Some (Wire.String title_content)
                   | None -> false)
                fwd);
-          check "inv restore-recycled"
-            (List.exists
-               (fun e ->
-                  op_entry_name e = Some "restore-recycled"
-                  && op_entry_arg0 e = Some (Wire.Uuid page_uuid))
-               inv);
-          check "inv node-ref save-block"
-            (List.exists
-               (fun e ->
-                  match save_block_entry_block e with
-                  | Some b ->
-                      Wire.get "block/uuid" b = Some (Wire.Uuid ref_block_uuid)
-                      && Wire.get "block/title" b
-                         = Some (Wire.String node_ref_content)
-                  | None -> false)
-               inv);
           ( match ent_by_block_uuid (Datascript.db conn) ref_block_uuid with
             | Some e ->
                 check "raw title rewritten"
@@ -5610,7 +5520,7 @@ let test_delete_page_rewrites_node_refs_and_semantic_undo_redo () =
             Sync_replay.apply_history_action test_repo tx.tx_id true []
           in
           check "undo applied"
-            (Wire.get "applied?" r_undo = Some (Wire.Bool true));
+            (Result.is_ok r_undo);
           ( match ent_by_block_uuid (Datascript.db conn) ref_block_uuid with
             | Some e ->
                 check "undo raw title"
@@ -5623,10 +5533,10 @@ let test_delete_page_rewrites_node_refs_and_semantic_undo_redo () =
              | Some e -> Ldb.value e "logseq.property/deleted-at" = None
              | None -> false);
           let r_redo =
-            Sync_replay.apply_history_action test_repo tx.tx_id false []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r_undo).history_tx_id false []
           in
           check "redo applied"
-            (Wire.get "applied?" r_redo = Some (Wire.Bool true));
+            (Result.is_ok r_redo);
           ( match ent_by_block_uuid (Datascript.db conn) ref_block_uuid with
             | Some e ->
                 check "redo raw title"
@@ -5929,23 +5839,17 @@ let test_apply_history_action_batch_set_property_lookup_refs () =
                           ; kw "user.property/x7"
                           ; page_y_ref
                           ; wire_map [ "entity-id?", Wire.Bool true ] ] ] ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "batch-remove-property"
-                      ; Wire.Array
-                          [ Wire.Array [ block_ref ]; kw "user.property/x7" ] ]
-                  ]
-                ~tx_data_v:
+                ~undo_redo:"undo" ~reversed_tx_data:
                   (Wire.Array
                      [ db_add block_ref "user.property/x7" page_y_ref ])
-                ~reversed_tx_data:
+                ~tx_data_v:
                   (Wire.Array
                      [ db_retract block_ref "user.property/x7" page_y_ref ])
                 action_tx_id ];
           let r1 =
             Sync_replay.apply_history_action test_repo action_tx_id false []
           in
-          check "apply" (Wire.get "applied?" r1 = Some (Wire.Bool true));
+          check "apply" (Result.is_ok r1);
           check "x7 = page y"
             (List.sort compare
                (prop_names (Datascript.db conn)
@@ -5953,9 +5857,9 @@ let test_apply_history_action_batch_set_property_lookup_refs () =
                      "user.property/x7"))
              = [ "page y" ]);
           let r2 =
-            Sync_replay.apply_history_action test_repo action_tx_id true []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id true []
           in
-          check "undo" (Wire.get "applied?" r2 = Some (Wire.Bool true));
+          check "undo" (Result.is_ok r2);
           check "x7 empty"
             (check_property_value (Datascript.db conn) block_uuid
                "user.property/x7"
@@ -6000,17 +5904,11 @@ let batch_set_property_raw_uuid_body () =
                           ; kw "logseq.property/heading"
                           ; Wire.Int 2
                           ; Wire.Nil ] ] ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "batch-remove-property"
-                      ; Wire.Array
-                          [ Wire.Array [ block_ref ]
-                          ; kw "logseq.property/heading" ] ] ]
-                ~tx_data_v:
+                ~undo_redo:"undo" ~reversed_tx_data:
                   (Wire.Array
                      [ db_add block_ref "logseq.property/heading"
                          (Wire.Int 2) ])
-                ~reversed_tx_data:
+                ~tx_data_v:
                   (Wire.Array
                      [ db_retract block_ref "logseq.property/heading"
                          (Wire.Int 2) ])
@@ -6018,7 +5916,7 @@ let batch_set_property_raw_uuid_body () =
           let r1 =
             Sync_replay.apply_history_action test_repo action_tx_id false []
           in
-          check "apply" (Wire.get "applied?" r1 = Some (Wire.Bool true));
+          check "apply" (Result.is_ok r1);
           let heading_v =
             check_property_value (Datascript.db conn) block_uuid
               "logseq.property/heading"
@@ -6029,9 +5927,9 @@ let batch_set_property_raw_uuid_body () =
              | [ Float f ] -> f = 2.
              | _ -> false);
           let r2 =
-            Sync_replay.apply_history_action test_repo action_tx_id true []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id true []
           in
-          check "undo" (Wire.get "applied?" r2 = Some (Wire.Bool true));
+          check "undo" (Result.is_ok r2);
           check "heading cleared"
             (check_property_value (Datascript.db conn) block_uuid
                "logseq.property/heading"
@@ -6075,21 +5973,17 @@ let test_apply_history_action_set_block_property_lookup_refs () =
                       [ kw "set-block-property"
                       ; Wire.Array [ block_ref; kw "user.property/x7"; page_y_ref ]
                       ] ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "remove-block-property"
-                      ; Wire.Array [ block_ref; kw "user.property/x7" ] ] ]
-                ~tx_data_v:
+                ~undo_redo:"undo" ~reversed_tx_data:
                   (Wire.Array
                      [ db_add block_ref "user.property/x7" page_y_ref ])
-                ~reversed_tx_data:
+                ~tx_data_v:
                   (Wire.Array
                      [ db_retract block_ref "user.property/x7" page_y_ref ])
                 action_tx_id ];
           let r1 =
             Sync_replay.apply_history_action test_repo action_tx_id false []
           in
-          check "apply" (Wire.get "applied?" r1 = Some (Wire.Bool true));
+          check "apply" (Result.is_ok r1);
           check "x7 = page y"
             (List.sort compare
                (prop_names (Datascript.db conn)
@@ -6097,9 +5991,9 @@ let test_apply_history_action_set_block_property_lookup_refs () =
                      "user.property/x7"))
              = [ "page y" ]);
           let r2 =
-            Sync_replay.apply_history_action test_repo action_tx_id true []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id true []
           in
-          check "undo" (Wire.get "applied?" r2 = Some (Wire.Bool true));
+          check "undo" (Result.is_ok r2);
           check "x7 empty"
             (check_property_value (Datascript.db conn) block_uuid
                "user.property/x7"
@@ -6113,7 +6007,7 @@ let test_apply_history_action_skips_sync_fix_pending_tx () =
       let missing_block_ref = block_uuid_lookup (Wire.Uuid (fresh_uuid ())) in
       with_datascript_conns conn (Some ops) (fun () ->
           seed_client_op_txs test_repo
-            [ seed_tx ~outliner_op:"fix"
+            [ seed_tx ~undo_redo:"none" ~outliner_op:"fix"
                 ~tx_data_v:
                   (Wire.Array
                      [ db_add missing_block_ref "block/title"
@@ -6124,9 +6018,9 @@ let test_apply_history_action_skips_sync_fix_pending_tx () =
                          (Wire.String "missing") ])
                 tx_id ];
           let r = Sync_replay.apply_history_action test_repo tx_id true [] in
-          check "not applied" (Wire.get "applied?" r = Some (Wire.Bool false));
+          check "not applied" (Result.is_error r);
           check "reason"
-            (Wire.get "reason" r = Some (kw "unsupported-history-action"))))
+            (r = Error "unsupported-history-action")))
 
 (* cljs replay-recycle-delete-permanently-removes-recycled-page-test *)
 let test_replay_recycle_delete_permanently_removes_recycled_page () =
@@ -6160,7 +6054,7 @@ let test_replay_recycle_delete_permanently_removes_recycled_page () =
            (Wire.Array
               [ kw "recycle-delete-permanently"
               ; Wire.Array [ block_uuid_lookup (Wire.Uuid page_uuid) ] ])
-           None
+           ~repo:test_repo
          <> None);
       check "page gone"
         (ent_by_block_uuid (Datascript.db conn) page_uuid = None);
@@ -6207,7 +6101,7 @@ let test_replay_recycle_delete_permanently_removes_recycled_block () =
            (Wire.Array
               [ kw "recycle-delete-permanently"
               ; Wire.Array [ block_uuid_lookup (Wire.Uuid parent_uuid) ] ])
-           None
+           ~repo:test_repo
          <> None);
       check "parent gone"
         (ent_by_block_uuid (Datascript.db conn) parent_uuid = None);
@@ -6230,7 +6124,7 @@ let test_replay_recycle_delete_permanently_missing_root_is_idempotent () =
            (Wire.Array
               [ kw "recycle-delete-permanently"
               ; Wire.Array [ block_uuid_lookup (Wire.Uuid (fresh_uuid ())) ] ])
-           None
+           ~repo:test_repo
          = None))
 
 (* cljs apply-history-action-replays-set-block-property-from-tx-data-with-raw-uuid-id-test
@@ -6271,28 +6165,24 @@ let set_block_property_raw_uuid_body () =
                       ; Wire.Array
                           [ Wire.Uuid block_uuid; kw "block/tags"; tag_ref ] ]
                   ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "remove-block-property"
-                      ; Wire.Array [ block_ref; kw "block/tags" ] ] ]
-                ~tx_data_v:
+                ~undo_redo:"undo" ~reversed_tx_data:
                   (Wire.Array [ db_add block_ref "block/tags" tag_ref ])
-                ~reversed_tx_data:
+                ~tx_data_v:
                   (Wire.Array [ db_retract block_ref "block/tags" tag_ref ])
                 action_tx_id ];
           let r1 =
             Sync_replay.apply_history_action test_repo action_tx_id false []
           in
-          check "apply" (Wire.get "applied?" r1 = Some (Wire.Bool true));
+          check "apply" (Result.is_ok r1);
           check "tags = #{tag}"
             (ref_ids
                (check_property_value (Datascript.db conn) block_uuid
                   "block/tags")
              = [ tag1.id ]);
           let r2 =
-            Sync_replay.apply_history_action test_repo action_tx_id true []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id true []
           in
-          check "undo" (Wire.get "applied?" r2 = Some (Wire.Bool true));
+          check "undo" (Result.is_ok r2);
           check "tags cleared"
             (check_property_value (Datascript.db conn) block_uuid "block/tags"
              = [])))
@@ -6372,46 +6262,11 @@ let op_arg (entry : Wire.t) (i : int) : Wire.t =
   | Some v -> v
   | None -> Wire.Nil
 
-(* cljs (reset! undo-redo/*apply-history-action! apply-history-action!) —
-   in OCaml the hook installs through gen-undo-ops during
-   enqueue-local-tx-aux, so wire Sync_deps.gen_undo_ops exactly like
-   Sync_client's startup wiring. *)
 (* cljs tests run with sync-crypt/graph-e2ee? stubbed off *)
 let wire_no_e2ee () : unit =
   Sync_deps.graph_e2ee := Some (fun _ -> false);
   Sync_deps.ensure_graph_aes_key :=
     Some (fun _ _ -> Db_worker_effect.pure Wire.Nil)
-
-let wire_gen_undo_ops () : unit =
-  Sync_deps.gen_undo_ops :=
-    Some
-      (fun repo (r : Datascript.tx_report) tx_id ->
-        Undo_redo.gen_undo_ops repo ~tx_data:r.tx_data
-          ~tx_meta:
-            (List.map
-               (fun (a, v) -> (a, Ds_wire.transit_of_value v))
-               r.tx_meta)
-          ~db_before:r.db_before ~db_after:r.db_after ~tx_id
-          ~apply_history:(fun repo tx_id_opt undo pairs ->
-            let tx_meta =
-              List.filter_map
-                (fun (k, v) ->
-                  match k with
-                  | Wire.Keyword s -> Some (s, Ds_wire.value_of_transit v)
-                  | _ -> None)
-                pairs
-            in
-            let result =
-              Sync_replay.apply_history_action repo
-                (Option.value ~default:"" tx_id_opt) undo tx_meta
-            in
-            match result with
-            | Wire.Map kvs ->
-                List.filter_map
-                  (fun (k, v) ->
-                    match k with Wire.Keyword s -> Some (s, v) | _ -> None)
-                  kvs
-            | _ -> []))
 
 (* cljs apply-history-action-redo-replays-insert-blocks-test *)
 let test_apply_history_action_redo_replays_insert_blocks () =
@@ -6445,22 +6300,18 @@ let test_apply_history_action_redo_replays_insert_blocks () =
                   (wire_list
                      (op_arg (List.hd pending.forward_outliner_ops) 0)))
              = Some inserted_uuid);
-          check "inverse uuid"
-            (List.hd
-               (wire_list (op_arg (List.hd pending.inverse_outliner_ops) 0))
-             = inserted_uuid);
           let r1 =
             Sync_replay.apply_history_action test_repo tx_id true []
           in
-          check "undo" (Wire.get "applied?" r1 = Some (Wire.Bool true));
+          check "undo" (Result.is_ok r1);
           check "inserted gone"
             (ent_by_block_uuid (Datascript.db conn)
                (wire_uuid_str inserted_uuid)
              = None);
           let r2 =
-            Sync_replay.apply_history_action test_repo tx_id false []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id false []
           in
-          check "redo" (Wire.get "applied?" r2 = Some (Wire.Bool true));
+          check "redo" (Result.is_ok r2);
           match
             ent_by_block_uuid (Datascript.db conn)
               (wire_uuid_str inserted_uuid)
@@ -6501,12 +6352,12 @@ let test_apply_history_action_redo_replays_save_block () =
           let r1 =
             Sync_replay.apply_history_action test_repo tx_id true []
           in
-          check "undo" (Wire.get "applied?" r1 = Some (Wire.Bool true));
+          check "undo" (Result.is_ok r1);
           check_title "child 1";
           let r2 =
-            Sync_replay.apply_history_action test_repo tx_id false []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id false []
           in
-          check "redo" (Wire.get "applied?" r2 = Some (Wire.Bool true));
+          check "redo" (Result.is_ok r2);
           check_title "child 1 inline edit"))
 
 (* cljs apply-history-action-redo-rejects-save-block-with-late-created-query-ref-test *)
@@ -6538,7 +6389,7 @@ let test_apply_history_action_redo_rejects_save_block_late_query_ref () =
           check "source exists"
             (ent_by_block_uuid (Datascript.db conn) source_uuid <> None);
           seed_client_op_txs test_repo
-            [ seed_tx ~outliner_op:"save-block"
+            [ seed_tx ~undo_redo:"undo" ~outliner_op:"save-block"
                 ~forward_ops:
                   [ Wire.Array
                       [ kw "save-block"
@@ -6563,26 +6414,16 @@ let test_apply_history_action_redo_rejects_save_block_late_query_ref () =
                                     (Wire.Uuid source_page_uuid) )
                               ; "block/order", Wire.String "a0" ]
                           ; Wire.Nil ] ] ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "remove-block-property"
-                      ; Wire.Array
-                          [ Wire.Uuid source_uuid
-                          ; kw "logseq.property/query" ] ]
-                  ; Wire.Array
-                      [ kw "delete-blocks"
-                      ; Wire.Array
-                          [ Wire.Array
-                              [ block_uuid_lookup
-                                  (Wire.Uuid query_block_uuid) ]
-                          ; wire_map [] ] ] ]
+                ~tx_data_v:(Wire.Array [db_retract (block_uuid_lookup (Wire.Uuid source_uuid))
+                  "logseq.property/query" (block_uuid_lookup (Wire.Uuid query_block_uuid))])
+                ~reversed_tx_data:(Wire.Array [db_add (block_uuid_lookup (Wire.Uuid source_uuid))
+                  "logseq.property/query" (block_uuid_lookup (Wire.Uuid query_block_uuid))])
                 tx_id ];
           let result =
             Sync_replay.apply_history_action test_repo tx_id false []
           in
-          check "applied?" (Wire.get "applied?" result = Some (Wire.Bool false));
-          check "reason" (Wire.get "reason" result = Some (kw "error"));
-          check "error" (Wire.get "error" result = None);
+          check "applied?" (Result.is_error result);
+          check "reason" (result = Error "history-conflict");
           check "query block not created"
             (ent_by_block_uuid (Datascript.db conn) query_block_uuid = None);
           check "source query nil"
@@ -6630,7 +6471,7 @@ let test_replay_save_block_missing_block_is_invalid () =
                                 , block_uuid_lookup (Wire.Uuid page_uuid) )
                               ; "block/order", Wire.String "a0" ]
                           ; Wire.Nil ] ])
-                   None));
+                   ~repo:test_repo));
           false
         with _ -> true
       in
@@ -6675,12 +6516,12 @@ let test_apply_history_action_redo_replays_status_property () =
           let r1 =
             Sync_replay.apply_history_action test_repo tx_id true []
           in
-          check "undo" (Wire.get "applied?" r1 = Some (Wire.Bool true));
+          check "undo" (Result.is_ok r1);
           check_status "logseq.property/status.todo";
           let r2 =
-            Sync_replay.apply_history_action test_repo tx_id false []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id false []
           in
-          check "redo" (Wire.get "applied?" r2 = Some (Wire.Bool true));
+          check "redo" (Result.is_ok r2);
           check_status "logseq.property/status.doing"))
 
 (* cljs apply-history-action-redo-replays-upsert-property-test *)
@@ -6749,23 +6590,18 @@ let test_apply_history_action_redo_replays_upsert_property () =
                    check "forward ident"
                      (op_arg (List.hd pending.forward_outliner_ops) 0
                       = kw created_ident);
-                   check "inverse op"
-                     (op_name (List.hd pending.inverse_outliner_ops)
-                      = Some "delete-page");
-                   check "inverse uuid"
-                     (op_arg (List.hd pending.inverse_outliner_ops) 0
-                      = Wire.Uuid created_uuid)
+                     check "transaction has inverse facts" (Wire.as_seq pending.reversed_tx <> [])
                | None -> Alcotest.fail "pending tx missing");
               let r1 =
                 Sync_replay.apply_history_action test_repo tx_id true []
               in
-              check "undo" (Wire.get "applied?" r1 = Some (Wire.Bool true));
+              check "undo" (Result.is_ok r1);
               check "ident gone"
                 (Datascript.entity (Datascript.db conn) (Ident created_ident) = None);
               let r2 =
-                Sync_replay.apply_history_action test_repo tx_id false []
+                Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id false []
               in
-              check "redo" (Wire.get "applied?" r2 = Some (Wire.Bool true));
+              check "redo" (Result.is_ok r2);
               match Datascript.entity (Datascript.db conn) (Ident created_ident) with
               | Some restored ->
                   check "uuid restored"
@@ -6790,7 +6626,6 @@ let test_undo_upsert_property_many_node_restores_previous_schema () =
       in
       let ops = new_client_ops_db () in
       let property_id = "user.property/p-many" in
-      wire_gen_undo_ops ();
       with_datascript_conns conn (Some ops) (fun () ->
           raw_transact_string conn
             [ db_add (kw property_id) "logseq.property/classes"
@@ -6808,15 +6643,7 @@ let test_undo_upsert_property_many_node_restores_previous_schema () =
                local_tx_meta);
           let pending = Sync_apply.pending_txs test_repo () in
           let last = List.nth pending (List.length pending - 1) in
-          (match last.inverse_outliner_ops with
-           | inv :: _ ->
-               check "inverse op" (op_name inv = Some "upsert-property");
-               check "inverse ident" (op_arg inv 0 = kw property_id);
-               check "transit writes"
-                 (Transit_codec.to_string
-                    (Wire.Array last.inverse_outliner_ops)
-                  <> "")
-           | [] -> Alcotest.fail "no inverse ops");
+          check "stored schema facts" (Wire.as_seq last.reversed_tx <> []);
           let check_card expected =
             match Datascript.entity (Datascript.db conn) (Ident property_id) with
             | Some e ->
@@ -6873,7 +6700,6 @@ let test_apply_history_action_redo_replays_block_concat () =
                            ; "block/title", Wire.String "hellohellohello" ]
                        ; Wire.Nil ] ] ]
                local_tx_meta);
-          let tx_id = (List.hd (Sync_apply.pending_txs test_repo ())).tx_id in
           let check_titles expected_left right_gone =
             (match ent_by_block_uuid (Datascript.db conn) left_uuid with
              | Some e ->
@@ -6884,15 +6710,9 @@ let test_apply_history_action_redo_replays_block_concat () =
               ((ent_by_block_uuid (Datascript.db conn) right_uuid = None) = right_gone)
           in
           check_titles "hellohellohello" true;
-          let r1 =
-            Sync_replay.apply_history_action test_repo tx_id true []
-          in
-          check "undo" (Wire.get "applied?" r1 = Some (Wire.Bool true));
+          check "undo" (Wire.get "editor-cursors" (Undo_redo.undo test_repo) <> None);
           check_titles "hellohello" false;
-          let r2 =
-            Sync_replay.apply_history_action test_repo tx_id false []
-          in
-          check "redo" (Wire.get "applied?" r2 = Some (Wire.Bool true));
+          check "redo" (Wire.get "editor-cursors" (Undo_redo.redo test_repo) <> None);
           check_titles "hellohellohello" true))
 
 (* cljs apply-history-action-redo-replays-save-then-insert-test *)
@@ -6922,7 +6742,6 @@ let test_apply_history_action_redo_replays_save_then_insert () =
                        ; Wire.Int child1.id
                        ; wire_map [ "sibling?", Wire.Bool true ] ] ] ]
                local_tx_meta);
-          let tx_id = (List.hd (Sync_apply.pending_txs test_repo ())).tx_id in
           let inserted =
             Option.get
               (Db_test_util.find_block_by_content (Datascript.db conn) "inserted after save")
@@ -6937,15 +6756,9 @@ let test_apply_history_action_redo_replays_save_then_insert () =
             check "inserted gone"
               ((ent_by_block_uuid (Datascript.db conn) inserted_uuid' = None) = inserted_gone)
           in
-          let r1 =
-            Sync_replay.apply_history_action test_repo tx_id true []
-          in
-          check "undo" (Wire.get "applied?" r1 = Some (Wire.Bool true));
+          check "undo" (Wire.get "editor-cursors" (Undo_redo.undo test_repo) <> None);
           check_titles "child 1" true;
-          let r2 =
-            Sync_replay.apply_history_action test_repo tx_id false []
-          in
-          check "redo" (Wire.get "applied?" r2 = Some (Wire.Bool true));
+          check "redo" (Wire.get "editor-cursors" (Undo_redo.redo test_repo) <> None);
           check_titles "child 1 edited" false))
 
 (* cljs apply-history-action-redo-replays-paste-into-empty-target-test *)
@@ -7008,31 +6821,10 @@ let test_apply_history_action_redo_replays_paste_into_empty_target () =
             in
             wire_uuid_str (entity_block_uuid e)
           in
-          let inverse = pending.inverse_outliner_ops in
-          check "inverse has delete-blocks target"
-            (List.exists
-               (fun entry ->
-                  op_name entry = Some "delete-blocks"
-                  && List.map wire_uuid_str (wire_list (op_arg entry 0))
-                     = [ empty_target_uuid ])
-               inverse);
-          check "inverse has insert-blocks"
-            (List.exists
-               (fun entry ->
-                  op_name entry = Some "insert-blocks"
-                  && Wire.get "block/uuid"
-                       (List.hd (wire_list (op_arg entry 0)))
-                     = Some (Wire.Uuid empty_target_uuid))
-               inverse);
-          check "no save-block inverse"
-            (not
-               (List.exists
-                  (fun entry -> op_name entry = Some "save-block")
-                  inverse));
           let r1 =
             Sync_replay.apply_history_action test_repo tx_id true []
           in
-          check "undo" (Wire.get "applied?" r1 = Some (Wire.Bool true));
+          check "undo" (Result.is_ok r1);
           (match ent_by_block_uuid (Datascript.db conn) empty_target_uuid with
            | Some restored ->
                check "restored empty title"
@@ -7041,9 +6833,9 @@ let test_apply_history_action_redo_replays_paste_into_empty_target () =
           check "pasted child gone"
             (ent_by_block_uuid (Datascript.db conn) pasted_child_uuid = None);
           let r2 =
-            Sync_replay.apply_history_action test_repo tx_id false []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id false []
           in
-          check "redo" (Wire.get "applied?" r2 = Some (Wire.Bool true));
+          check "redo" (Result.is_ok r2);
           match ent_by_block_uuid (Datascript.db conn) pasted_uuid with
           | Some redone ->
               check "pasted title"
@@ -7082,7 +6874,10 @@ let test_apply_history_action_redo_replays_insert_save_delete_sequence () =
                            ; "block/title", Wire.String "published" ]
                        ; wire_map [] ] ] ]
                local_tx_meta);
-          delete_blocks conn [ inserted ];
+          ignore (apply_ops conn
+              [Wire.Array [kw "delete-blocks";
+                Wire.Array [Wire.Array [entity_block_uuid inserted]; wire_map []]]]
+              local_tx_meta);
           let pending = Sync_apply.pending_txs test_repo () in
           let find_op op =
             List.find_opt
@@ -7108,22 +6903,22 @@ let test_apply_history_action_redo_replays_insert_save_delete_sequence () =
           let r1 =
             Sync_replay.apply_history_action test_repo delete_id true []
           in
-          check "undo delete" (Wire.get "applied?" r1 = Some (Wire.Bool true));
+          check "undo delete" (Result.is_ok r1);
           check_title "published";
           let r2 =
             Sync_replay.apply_history_action test_repo save_id true []
           in
-          check "undo save" (Wire.get "applied?" r2 = Some (Wire.Bool true));
+          check "undo save" (Result.is_ok r2);
           check_title "draft";
           let r3 =
-            Sync_replay.apply_history_action test_repo save_id false []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r2).history_tx_id false []
           in
-          check "redo save" (Wire.get "applied?" r3 = Some (Wire.Bool true));
+          check "redo save" (Result.is_ok r3);
           check_title "published";
           let r4 =
-            Sync_replay.apply_history_action test_repo delete_id false []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id false []
           in
-          check "redo delete" (Wire.get "applied?" r4 = Some (Wire.Bool true));
+          check "redo delete" (Result.is_ok r4);
           check "gone again" (ent_by_block_uuid (Datascript.db conn) inserted_uuid' = None)))
 
 (* cljs apply-history-action-undo-keeps-working-after-remote-non-structural-update-test *)
@@ -7157,15 +6952,15 @@ let test_apply_history_action_undo_keeps_working_after_remote_update () =
           let r1 =
             Sync_replay.apply_history_action test_repo tx_id true []
           in
-          check "undo" (Wire.get "applied?" r1 = Some (Wire.Bool true));
+          check "undo" (Result.is_ok r1);
           check_title "child 1";
           let r2 =
-            Sync_replay.apply_history_action test_repo tx_id false []
+            Sync_replay.apply_history_action test_repo (Result.get_ok r1).history_tx_id false []
           in
-          check "redo" (Wire.get "applied?" r2 = Some (Wire.Bool true));
+          check "redo" (Result.is_ok r2);
           check_title "local-2"))
 
-(* cljs apply-history-action-undo-restores-hard-deleted-block-via-semantic-inverse-test *)
+(* cljs apply-history-action-undo-restores-hard-deleted-block-from-transaction-test *)
 let test_apply_history_action_undo_restores_hard_deleted_block () =
   preserve_state (fun () ->
       let conn, ops, parent, child1, _c2, _c3 = setup_parent_child () in
@@ -7187,14 +6982,11 @@ let test_apply_history_action_undo_restores_hard_deleted_block () =
             |> Option.get
           in
           check "deleted" (ent_by_block_uuid (Datascript.db conn) child_uuid = None);
-          check "inverse is insert-blocks"
-            (op_name (List.hd delete_action.inverse_outliner_ops)
-             = Some "insert-blocks");
           let r1 =
             Sync_replay.apply_history_action test_repo delete_action.tx_id
               true []
           in
-          check "undo" (Wire.get "applied?" r1 = Some (Wire.Bool true));
+          check "undo" (Result.is_ok r1);
           match ent_by_block_uuid (Datascript.db conn) child_uuid with
           | Some restored ->
               check "page uuid"
@@ -7211,7 +7003,7 @@ let test_apply_history_action_undo_restores_hard_deleted_block () =
                 (Ldb.value restored "logseq.property/deleted-at" = None)
           | None -> Alcotest.fail "restored missing"))
 
-(* cljs apply-history-action-undo-restores-multi-parent-delete-via-semantic-inverse-test *)
+(* cljs apply-history-action-undo-restores-multi-parent-delete-from-transaction-test *)
 let test_apply_history_action_undo_restores_multi_parent_delete () =
   preserve_state (fun () ->
       let conn, ops, parent_a, parent_b, a_child_1, b_child_1 =
@@ -7237,7 +7029,7 @@ let test_apply_history_action_undo_restores_multi_parent_delete () =
             Sync_replay.apply_history_action test_repo delete_action.tx_id
               true []
           in
-          check "undo" (Wire.get "applied?" r1 = Some (Wire.Bool true));
+          check "undo" (Result.is_ok r1);
           let check_parent uuid expected =
             match ent_by_block_uuid (Datascript.db conn) uuid with
             | Some e ->
@@ -7251,8 +7043,8 @@ let test_apply_history_action_undo_restores_multi_parent_delete () =
           check_parent a_uuid parent_a_uuid;
           check_parent b_uuid parent_b_uuid))
 
-(* cljs move-blocks-multi-parent-builds-per-root-inverse-history-test *)
-let test_move_blocks_multi_parent_builds_per_root_inverse_history () =
+(* cljs move-blocks-multi-parent-round-trip-test *)
+let test_move_blocks_multi_parent_round_trip () =
   preserve_state (fun () ->
       let conn, ops, parent_a, parent_b, a_child_1, b_child_1 =
         setup_two_parents ()
@@ -7280,23 +7072,18 @@ let test_move_blocks_multi_parent_builds_per_root_inverse_history () =
               pending
             |> Option.get
           in
-          let inverse = move_action.inverse_outliner_ops in
-          check "2 inverse ops" (List.length inverse = 2);
-          let check_move uuid target =
-            List.exists
-              (fun entry ->
-                op_name entry = Some "move-blocks"
-                && wire_list (op_arg entry 0)
-                   = [ Wire.Uuid uuid ]
-                && op_arg entry 1 = Wire.Uuid target
-                && Wire.get "sibling?" (op_arg entry 2)
-                   = Some (Wire.Bool false))
-              inverse
-          in
-          check "a move" (check_move a_uuid parent_a_uuid);
-          check "b move" (check_move b_uuid parent_b_uuid)))
+          let undo = Sync_replay.apply_history_action test_repo move_action.tx_id true [] in
+          check "undo committed" (Result.is_ok undo);
+          let parent uuid =
+            Option.bind (ent_by_block_uuid (Conn.db conn) uuid)
+              (fun e -> Option.map ent_block_uuid (Ldb.ref_ent e "block/parent")) in
+          check "first parent restored" (parent a_uuid = Some parent_a_uuid);
+          check "second parent restored" (parent b_uuid = Some parent_b_uuid);
+          let redo = Sync_replay.apply_history_action test_repo (Result.get_ok undo).history_tx_id false [] in
+          check "both roots move together"
+            (Result.is_ok redo && parent a_uuid = Some parent_b_uuid && parent b_uuid = Some parent_b_uuid)))
 
-(* cljs apply-history-action-undo-restores-multi-parent-move-via-semantic-inverse-test *)
+(* cljs apply-history-action-undo-restores-multi-parent-move-from-transaction-test *)
 let test_apply_history_action_undo_restores_multi_parent_move () =
   preserve_state (fun () ->
       let conn, ops, parent_a, parent_b, a_child_1, b_child_1 =
@@ -7329,7 +7116,7 @@ let test_apply_history_action_undo_restores_multi_parent_move () =
             Sync_replay.apply_history_action test_repo move_action.tx_id
               true []
           in
-          check "undo" (Wire.get "applied?" r1 = Some (Wire.Bool true));
+          check "undo" (Result.is_ok r1);
           let check_parent uuid expected =
             match ent_by_block_uuid (Datascript.db conn) uuid with
             | Some e ->
@@ -7354,7 +7141,7 @@ let test_apply_history_action_undo_replays_move_blocks_nested_lookup_ref () =
       and target_parent_uuid = wire_uuid_str (entity_block_uuid parent_b) in
       with_datascript_conns conn (Some ops) (fun () ->
           seed_client_op_txs test_repo
-            [ seed_tx ~outliner_op:"move-blocks"
+            [ seed_tx ~undo_redo:"none" ~outliner_op:"move-blocks"
                 ~forward_ops:
                   [ Wire.Array
                       [ kw "save-block"
@@ -7363,20 +7150,15 @@ let test_apply_history_action_undo_replays_move_blocks_nested_lookup_ref () =
                               [ "block/uuid", Wire.Uuid child_uuid
                               ; "block/title", Wire.String "semantic source" ]
                           ; Wire.Nil ] ] ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "move-blocks"
-                      ; Wire.Array
-                          [ Wire.Array
-                              [ block_uuid_lookup (Wire.Uuid child_uuid) ]
-                          ; block_uuid_lookup
-                              (Wire.Uuid target_parent_uuid)
-                          ; wire_map [ "sibling?", Wire.Bool false ] ] ] ]
+                ~tx_data_v:(Wire.Array [db_retract (block_uuid_lookup (Wire.Uuid child_uuid))
+                  "block/parent" (block_uuid_lookup (Wire.Uuid target_parent_uuid))])
+                ~reversed_tx_data:(Wire.Array [db_add (block_uuid_lookup (Wire.Uuid child_uuid))
+                  "block/parent" (block_uuid_lookup (Wire.Uuid target_parent_uuid))])
                 tx_id ];
           let r1 =
             Sync_replay.apply_history_action test_repo tx_id true []
           in
-          check "undo" (Wire.get "applied?" r1 = Some (Wire.Bool true));
+          check "undo" (Result.is_ok r1);
           match ent_by_block_uuid (Datascript.db conn) child_uuid with
           | Some e ->
               check "parent uuid"
@@ -7439,12 +7221,6 @@ let test_rebase_create_page_keeps_page_uuid () =
           check "forward uuid"
             (Wire.get "uuid" (op_arg (List.hd pending_before.forward_outliner_ops) 1)
              = Some page_uuid);
-          check "inverse op"
-            (op_name (List.hd pending_before.inverse_outliner_ops)
-             = Some "delete-page");
-          check "inverse uuid"
-            (op_arg (List.hd pending_before.inverse_outliner_ops) 0
-             = page_uuid);
           await_unit
             (Sync_replay.apply_remote_tx test_repo (mk_client ())
                [ db_add (Wire.Int parent.id) "block/title"
@@ -7590,11 +7366,6 @@ let test_rebase_drops_stale_title_add_for_deleted_reference_view () =
                               ; "today-journal?", Wire.Bool true
                               ; "tags", Wire.List []
                               ; "uuid", Wire.Uuid local_page_uuid ] ] ] ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "delete-page"
-                      ; Wire.Array
-                          [ Wire.Uuid local_page_uuid; wire_map [] ] ] ]
                 ~tx_data_v:(Wire.Array local_page_tx_data)
                 ~reversed_tx_data:local_page_reversed_tx_data
                 (fresh_uuid ()) ];
@@ -7696,7 +7467,6 @@ let test_rebase_local_insert_then_save_keeps_cardinality_one_values () =
                           ; wire_map
                               [ "sibling?", Wire.Bool false
                               ; "keep-uuid?", Wire.Bool true ] ] ] ]
-                ~inverse_ops:[]
                 ~tx_data_v:
                   (Wire.Array
                      [ db_add
@@ -7716,7 +7486,6 @@ let test_rebase_local_insert_then_save_keeps_cardinality_one_values () =
                               [ "block/uuid", Wire.Uuid block_uuid
                               ; "block/title", Wire.String "local saved" ]
                           ; Wire.Nil ] ] ]
-                ~inverse_ops:[]
                 ~tx_data_v:
                   (Wire.Array
                      [ db_add
@@ -7935,12 +7704,6 @@ let test_rebase_replays_pending_insert_before_save_when_missed () =
                           ; wire_map
                               [ "sibling?", Wire.Bool false
                               ; "keep-uuid?", Wire.Bool true ] ] ] ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "delete-blocks"
-                      ; Wire.Array
-                          [ Wire.Array [ Wire.Uuid block_uuid ]
-                          ; wire_map [] ] ] ]
                 ~tx_data_v:
                   (Wire.Array
                      [ db_add (Wire.String block_uuid) "block/uuid"
@@ -7973,20 +7736,6 @@ let test_rebase_replays_pending_insert_before_save_when_missed () =
                               [ "block/uuid", Wire.Uuid block_uuid
                               ; ( "block/title"
                                 , Wire.String "local unsynced text" )
-                              ; ( "block/parent"
-                                , block_uuid_lookup
-                                    (Wire.Uuid parent_uuid) )
-                              ; ( "block/page"
-                                , block_uuid_lookup (Wire.Uuid page_uuid) )
-                              ; "block/order", Wire.String "a0" ]
-                          ; wire_map [] ] ] ]
-                ~inverse_ops:
-                  [ Wire.Array
-                      [ kw "save-block"
-                      ; Wire.Array
-                          [ wire_map
-                              [ "block/uuid", Wire.Uuid block_uuid
-                              ; "block/title", Wire.String ""
                               ; ( "block/parent"
                                 , block_uuid_lookup
                                     (Wire.Uuid parent_uuid) )
@@ -8905,6 +8654,16 @@ let test_fragment_rebase_preserves_later_remote_edit ?first_save_attr ?(send_fir
             if outcome = Committed_then_deleted then None else Some "Later remote title" in
           Alcotest.(check (option string)) "the projection catches up with the remote edit"
             remote_title (title display edited_uuid);
+          if outcome = Not_committed then begin
+            await_unit (Sync_apply.flush_pending test_repo reopened);
+            check "the conflicting uncommitted batch is not resent" (!resumed = []);
+            check "the peer title remains authoritative and the copy stays local"
+              (title server edited_uuid = remote_title && title server copied_uuid = None);
+            check "the full batch remains available for recovery"
+              (match Sync_client_op.get_unconfirmed_local_txs test_repo with
+               | [saved] -> saved.tx_id = pending.tx_id && Sync_apply.tx_items_of saved.tx = outbox_items
+               | _ -> false)
+          end else
           begin
             await_unit (Sync_apply.flush_pending test_repo reopened);
             let entry =
@@ -8912,10 +8671,8 @@ let test_fragment_rebase_preserves_later_remote_edit ?first_save_attr ?(send_fir
               | [ message ] -> payload_tx_entry message
               | _ -> Alcotest.fail "the rebased paste must remain uploadable" in
             ack_journal reopened (t + 2) (t + 3) [ journal_uploaded_entry server (t + 3) entry ];
-            let expected_title =
-              if outcome = Not_committed then Some "Local title" else remote_title in
-            Alcotest.(check (option string)) "the rebased tail saves the title only if it never committed"
-              expected_title (title server edited_uuid);
+            Alcotest.(check (option string)) "the rebased tail preserves the later title"
+              remote_title (title server edited_uuid);
             Alcotest.(check (option string)) "the paste survives the deleted destination"
               (Some "Pasted content") (title server copied_uuid);
             let pasted = Option.get (ent_by_block_uuid (Conn.db server) copied_uuid) in
@@ -9183,8 +8940,9 @@ let test_paste_rebases_twice_before_send ~committed_title () =
           Alcotest.(check (option string)) "first preparation chooses the nearest surviving parent"
             (Some (uuid parent)) (prepared_parent ());
           check "history still uses the resolved transaction"
-            (Option.bind (Sync_client_op.history_action_ops_by_tx_id test_repo pending.tx_id)
-               (List.assoc_opt "db-sync/forward-outliner-ops") = Some Wire.Nil);
+            (match Sync_client_op.get_local_tx_entry test_repo pending.tx_id with
+             | Some entry -> entry.forward_outliner_ops = []
+             | None -> false);
           pull_journal client (started + 2) [ delete (started + 2) (uuid parent) ];
           await_task !(client.send_queue);
           Alcotest.(check (option string)) "second preparation chooses the surviving grandparent"
@@ -12671,14 +12429,16 @@ let test_rebase_saves_remote_title_and_name_conflicts () =
                              (block_uuid_lookup (Wire.Uuid page_uuid))
                              "block/title" (Wire.String "remote page") ] ) ] ]);
           let db = Datascript.db conn in
-          check "local block kept"
+          check "the conflicting local batch remains recoverable"
+            (Sync_client_op.get_failed_local_tx_count test_repo = 1);
+          check "remote block kept"
             (Ldb.value (Option.get (ent_by_block_uuid db block_uuid))
                "block/title"
-             = Some (String "local block"));
-          check "local page kept"
+             = Some (String "remote block"));
+          check "remote page kept"
             (Ldb.value (Option.get (ent_by_block_uuid db page_uuid))
                "block/title"
-             = Some (String "local page"));
+             = Some (String "remote page"));
           let rows =
             sync_conflict_rows ops block_uuid
             @ sync_conflict_rows ops page_uuid
@@ -12949,7 +12709,7 @@ let test_local_fallback_delete_preserves_moved_subtree () =
        (Wire.Array
           [ kw "transact"
           ; Wire.Array [ Wire.Array tx; Wire.Map [] ] ])
-       None);
+       ~repo:test_repo);
   let db = Datascript.db conn in
   let moved = Ldb.ent_of_id db moved.id in
   let grandchild = ent_by_block_uuid db grandchild_uuid in
@@ -13396,8 +13156,7 @@ let test_rechecks_local_edit_races_without_local_batch () =
             (Ldb.value child' "block/title"
              = Some (String "remote child"))))
 
-(* cljs rebase-persisted-row-contains-forward-and-inverse-outliner-ops-test *)
-let test_rebase_persisted_row_forward_and_inverse_ops () =
+let test_rebase_preserves_reverse_facts () =
   preserve_state (fun () ->
       let conn, ops, parent, child1, _c2, _c3 = setup_parent_child () in
       wire_no_e2ee ();
@@ -13415,7 +13174,7 @@ let test_rebase_persisted_row_forward_and_inverse_ops () =
           (match Sync_apply.pending_txs test_repo () with
            | first :: _ ->
                check "before forward" (first.forward_outliner_ops <> []);
-               check "before inverse" (first.inverse_outliner_ops <> [])
+               check "before inverse" (Wire.as_seq first.reversed_tx <> [])
            | [] -> check "pending exists" false);
           await_unit
             (Sync_replay.apply_remote_tx test_repo (mk_client ())
@@ -13433,7 +13192,7 @@ let test_rebase_persisted_row_forward_and_inverse_ops () =
                 (match row.tx with
                  | Wire.Array (_ :: _) | Wire.List (_ :: _) -> true
                  | _ -> false);
-              check "inverse ops" (row.inverse_outliner_ops <> [])
+              check "reverse facts" (Wire.as_seq row.reversed_tx <> [])
           | None -> check "pending kept" false))
 
 (* cljs apply-remote-txs-rebases-create-delete-page-as-recycled-test *)
@@ -13523,9 +13282,8 @@ let test_legacy_rebase_row_missing_history_persisted_with_both_ops () =
           let row = List.hd pending_after in
           check "tx_id kept" (row.tx_id = tx_id);
           check "rebase op" (row.outliner_op = Some "rebase");
-          (* cljs asserts (vector? ...) — empty vector qualifies *)
-          check "forward ops" true;
-          check "inverse ops" true))
+          check "no inferred commands" (row.forward_outliner_ops = []);
+          check "reverse facts kept" (row.reversed_tx = legacy_pending.s_reversed_tx_data)))
 
 (* substring check without str *)
 let string_contains (haystack : string) (needle : string) : bool =
@@ -14386,36 +14144,6 @@ let setup_rebase_apply_template_repro_state () =
   , template_3_uuid, empty_target_uuid, local_empty_uuid
   , seed_conn, ops )
 
-(* cljs (reset! undo-redo/*apply-history-action! sync-apply/apply-history-action!) *)
-let apply_history_wrapper (repo : string) (tx_id_opt : string option)
-    (undo : bool) (pairs : (Wire.t * Wire.t) list) :
-    (string * Wire.t) list =
-  let tx_meta =
-    List.filter_map
-      (fun (k, v) ->
-        match k with
-        | Wire.Keyword s -> Some (s, Ds_wire.value_of_transit v)
-        | _ -> None)
-      pairs
-  in
-  let result =
-    Sync_replay.apply_history_action repo
-      (Option.value ~default:"" tx_id_opt) undo tx_meta
-  in
-  match result with
-  | Wire.Map kvs ->
-      List.filter_map
-        (fun (k, v) ->
-          match k with Wire.Keyword s -> Some (s, v) | _ -> None)
-        kvs
-  | _ -> []
-
-let with_apply_history_action (f : unit -> 'a) : 'a =
-  let prev = !Undo_redo.apply_history_action in
-  Undo_redo.apply_history_action := Some apply_history_wrapper;
-  Fun.protect f ~finally:(fun () ->
-      Undo_redo.apply_history_action := prev)
-
 (* cljs rebase-apply-template-preserves-followup-insert-target-uuid-test *)
 let test_rebase_apply_template_preserves_followup_insert () =
   preserve_state (fun () ->
@@ -14528,43 +14256,42 @@ let test_redo_after_apply_template_undo_all_preserves_followup () =
       let conn = Datascript.conn_from_db (Datascript.db seed_conn) in
       let followup_uuid = fresh_uuid () in
       with_datascript_conns conn (Some ops) (fun () ->
-          with_apply_history_action (fun () ->
-              ignore
-                (apply_template_to_empty_target conn template_root_uuid
-                   empty_target_uuid);
-              let inserted_three =
-                Option.get
-                  (select_offline_inserted conn template_root_uuid "3")
-              in
-              ignore
-                (apply_ops conn
-                   [ Wire.Array
-                       [ kw "insert-blocks"
-                       ; Wire.Array
-                           [ Wire.Array
-                               [ wire_map
-                                   [ "block/uuid",
-                                     Wire.Uuid followup_uuid
-                                   ; "block/title",
-                                     Wire.String "followup" ] ]
-                           ; Wire.Int inserted_three.id
-                           ; wire_map
-                               [ "sibling?", Wire.Bool true
-                               ; "keep-uuid?", Wire.Bool true ] ] ] ]
-                   local_tx_meta);
-              undo_all test_repo;
-              check "followup gone"
-                (ent_by_block_uuid (Datascript.db conn) followup_uuid
-                 = None);
-              redo_all test_repo;
-              let followup =
-                Option.get
-                  (ent_by_block_uuid (Datascript.db conn) followup_uuid)
-              in
-              check "followup restored" true;
-              check "followup title"
-                (Ldb.value followup "block/title"
-                 = Some (String "followup")))))
+          ignore
+            (apply_template_to_empty_target conn template_root_uuid
+               empty_target_uuid);
+          let inserted_three =
+            Option.get
+              (select_offline_inserted conn template_root_uuid "3")
+          in
+          ignore
+            (apply_ops conn
+               [ Wire.Array
+                   [ kw "insert-blocks"
+                   ; Wire.Array
+                       [ Wire.Array
+                           [ wire_map
+                               [ "block/uuid",
+                                 Wire.Uuid followup_uuid
+                               ; "block/title",
+                                 Wire.String "followup" ] ]
+                       ; Wire.Int inserted_three.id
+                       ; wire_map
+                           [ "sibling?", Wire.Bool true
+                           ; "keep-uuid?", Wire.Bool true ] ] ] ]
+               local_tx_meta);
+          undo_all test_repo;
+          check "followup gone"
+            (ent_by_block_uuid (Datascript.db conn) followup_uuid
+             = None);
+          redo_all test_repo;
+          let followup =
+            Option.get
+              (ent_by_block_uuid (Datascript.db conn) followup_uuid)
+          in
+          check "followup restored" true;
+          check "followup title"
+            (Ldb.value followup "block/title"
+             = Some (String "followup"))))
 
 (* cljs apply-history-action-redo-after-non-empty-template-insert-preserves-followup-insert-test *)
 let test_redo_after_non_empty_template_insert_preserves_followup () =
@@ -14577,47 +14304,46 @@ let test_redo_after_non_empty_template_insert_preserves_followup () =
       let conn = Datascript.conn_from_db (Datascript.db seed_conn) in
       let followup_uuid = fresh_uuid () in
       with_datascript_conns conn (Some ops) (fun () ->
-          with_apply_history_action (fun () ->
-              raw_transact_string conn
-                [ db_add
-                    (block_uuid_lookup (Wire.Uuid empty_target_uuid))
-                    "block/title" (Wire.String "target") ];
-              ignore
-                (apply_template_with_opts conn template_root_uuid
-                   empty_target_uuid []);
-              let inserted_three =
-                Option.get
-                  (select_offline_inserted conn template_root_uuid "3")
-              in
-              ignore
-                (apply_ops conn
-                   [ Wire.Array
-                       [ kw "insert-blocks"
-                       ; Wire.Array
-                           [ Wire.Array
-                               [ wire_map
-                                   [ "block/uuid",
-                                     Wire.Uuid followup_uuid
-                                   ; "block/title",
-                                     Wire.String "followup" ] ]
-                           ; Wire.Int inserted_three.id
-                           ; wire_map
-                               [ "sibling?", Wire.Bool true
-                               ; "keep-uuid?", Wire.Bool true ] ] ] ]
-                   local_tx_meta);
-              undo_all test_repo;
-              check "followup gone"
-                (ent_by_block_uuid (Datascript.db conn) followup_uuid
-                 = None);
-              redo_all test_repo;
-              let followup =
-                Option.get
-                  (ent_by_block_uuid (Datascript.db conn) followup_uuid)
-              in
-              check "followup restored" true;
-              check "followup title"
-                (Ldb.value followup "block/title"
-                 = Some (String "followup")))))
+          raw_transact_string conn
+            [ db_add
+                (block_uuid_lookup (Wire.Uuid empty_target_uuid))
+                "block/title" (Wire.String "target") ];
+          ignore
+            (apply_template_with_opts conn template_root_uuid
+               empty_target_uuid []);
+          let inserted_three =
+            Option.get
+              (select_offline_inserted conn template_root_uuid "3")
+          in
+          ignore
+            (apply_ops conn
+               [ Wire.Array
+                   [ kw "insert-blocks"
+                   ; Wire.Array
+                       [ Wire.Array
+                           [ wire_map
+                               [ "block/uuid",
+                                 Wire.Uuid followup_uuid
+                               ; "block/title",
+                                 Wire.String "followup" ] ]
+                       ; Wire.Int inserted_three.id
+                       ; wire_map
+                           [ "sibling?", Wire.Bool true
+                           ; "keep-uuid?", Wire.Bool true ] ] ] ]
+               local_tx_meta);
+          undo_all test_repo;
+          check "followup gone"
+            (ent_by_block_uuid (Datascript.db conn) followup_uuid
+             = None);
+          redo_all test_repo;
+          let followup =
+            Option.get
+              (ent_by_block_uuid (Datascript.db conn) followup_uuid)
+          in
+          check "followup restored" true;
+          check "followup title"
+            (Ldb.value followup "block/title"
+             = Some (String "followup"))))
 
 (* cljs undo-redo-apply-template-without-template-blocks-keeps-followup-insert-target-test *)
 let test_undo_redo_apply_template_simple_keeps_followup () =
@@ -14630,47 +14356,46 @@ let test_undo_redo_apply_template_simple_keeps_followup () =
       let conn = Datascript.conn_from_db (Datascript.db seed_conn) in
       let followup_uuid = fresh_uuid () in
       with_datascript_conns conn (Some ops) (fun () ->
-          with_apply_history_action (fun () ->
-              raw_transact_string conn
-                [ db_add
-                    (block_uuid_lookup (Wire.Uuid empty_target_uuid))
-                    "block/title" (Wire.String "target") ];
-              ignore
-                (apply_template_simple conn template_root_uuid
-                   empty_target_uuid);
-              let inserted_three =
-                Option.get
-                  (select_offline_inserted conn template_root_uuid "3")
-              in
-              ignore
-                (apply_ops conn
-                   [ Wire.Array
-                       [ kw "insert-blocks"
-                       ; Wire.Array
-                           [ Wire.Array
-                               [ wire_map
-                                   [ "block/uuid",
-                                     Wire.Uuid followup_uuid
-                                   ; "block/title",
-                                     Wire.String "followup" ] ]
-                           ; Wire.Int inserted_three.id
-                           ; wire_map
-                               [ "sibling?", Wire.Bool true
-                               ; "keep-uuid?", Wire.Bool true ] ] ] ]
-                   local_tx_meta);
-              undo_all test_repo;
-              check "followup gone"
-                (ent_by_block_uuid (Datascript.db conn) followup_uuid
-                 = None);
-              redo_all test_repo;
-              let followup =
-                Option.get
-                  (ent_by_block_uuid (Datascript.db conn) followup_uuid)
-              in
-              check "followup restored" true;
-              check "followup title"
-                (Ldb.value followup "block/title"
-                 = Some (String "followup")))))
+          raw_transact_string conn
+            [ db_add
+                (block_uuid_lookup (Wire.Uuid empty_target_uuid))
+                "block/title" (Wire.String "target") ];
+          ignore
+            (apply_template_simple conn template_root_uuid
+               empty_target_uuid);
+          let inserted_three =
+            Option.get
+              (select_offline_inserted conn template_root_uuid "3")
+          in
+          ignore
+            (apply_ops conn
+               [ Wire.Array
+                   [ kw "insert-blocks"
+                   ; Wire.Array
+                       [ Wire.Array
+                           [ wire_map
+                               [ "block/uuid",
+                                 Wire.Uuid followup_uuid
+                               ; "block/title",
+                                 Wire.String "followup" ] ]
+                       ; Wire.Int inserted_three.id
+                       ; wire_map
+                           [ "sibling?", Wire.Bool true
+                           ; "keep-uuid?", Wire.Bool true ] ] ] ]
+               local_tx_meta);
+          undo_all test_repo;
+          check "followup gone"
+            (ent_by_block_uuid (Datascript.db conn) followup_uuid
+             = None);
+          redo_all test_repo;
+          let followup =
+            Option.get
+              (ent_by_block_uuid (Datascript.db conn) followup_uuid)
+          in
+          check "followup restored" true;
+          check "followup title"
+            (Ldb.value followup "block/title"
+             = Some (String "followup"))))
 
 (* cljs undo-redo-apply-template-without-template-blocks-rewrites-property-value-refs-test *)
 let test_undo_redo_apply_template_rewrites_property_value_refs () =
@@ -14682,75 +14407,74 @@ let test_undo_redo_apply_template_rewrites_property_value_refs () =
       in
       let conn = Datascript.conn_from_db (Datascript.db seed_conn) in
       with_datascript_conns conn (Some ops) (fun () ->
-          with_apply_history_action (fun () ->
-              raw_transact_string conn
-                [ db_add
-                    (block_uuid_lookup (Wire.Uuid template_1_uuid))
-                    "user.property/p1"
-                    (block_uuid_lookup (Wire.Uuid template_3_uuid))
-                ; db_add
-                    (block_uuid_lookup (Wire.Uuid empty_target_uuid))
-                    "block/title" (Wire.String "target") ];
-              ignore
-                (apply_template_simple conn template_root_uuid
-                   empty_target_uuid);
-              let check_ref () =
-                let inserted_one =
-                  Option.get
-                    (select_offline_inserted conn template_root_uuid "1")
-                in
-                let inserted_three =
-                  Option.get
-                    (select_offline_inserted conn template_root_uuid "3")
-                in
-                (* cljs (cond (map? v) (:block/uuid v) (and (vector? v)
-                   (= :block/uuid (first v))) (second v) :else v) — the
-                   property value may be an entity map, a [:block/uuid u]
-                   lookup vector, or a raw value *)
-                let ref_uuid =
-                  match Ldb.value inserted_one "user.property/p1" with
-                  | Some (Vector [ Keyword "block/uuid"; Uuid u ])
-                  | Some (List [ Keyword "block/uuid"; Uuid u ]) -> Some u
-                  | Some (Map kvs) -> (
-                      match
-                        List.find_map
-                          (fun (k, v) ->
-                             match k, v with
-                             | (Keyword "block/uuid" | String "block/uuid")
-                               , Uuid u -> Some u
-                             | _ -> None)
-                          kvs
-                      with
-                      | Some u -> Some u
-                      | None -> None)
-                  | Some (Ref id) -> (
+          raw_transact_string conn
+            [ db_add
+                (block_uuid_lookup (Wire.Uuid template_1_uuid))
+                "user.property/p1"
+                (block_uuid_lookup (Wire.Uuid template_3_uuid))
+            ; db_add
+                (block_uuid_lookup (Wire.Uuid empty_target_uuid))
+                "block/title" (Wire.String "target") ];
+          ignore
+            (apply_template_simple conn template_root_uuid
+               empty_target_uuid);
+          let check_ref () =
+            let inserted_one =
+              Option.get
+                (select_offline_inserted conn template_root_uuid "1")
+            in
+            let inserted_three =
+              Option.get
+                (select_offline_inserted conn template_root_uuid "3")
+            in
+            (* cljs (cond (map? v) (:block/uuid v) (and (vector? v)
+               (= :block/uuid (first v))) (second v) :else v) — the
+               property value may be an entity map, a [:block/uuid u]
+               lookup vector, or a raw value *)
+            let ref_uuid =
+              match Ldb.value inserted_one "user.property/p1" with
+              | Some (Vector [ Keyword "block/uuid"; Uuid u ])
+              | Some (List [ Keyword "block/uuid"; Uuid u ]) -> Some u
+              | Some (Map kvs) -> (
+                  match
+                    List.find_map
+                      (fun (k, v) ->
+                         match k, v with
+                         | (Keyword "block/uuid" | String "block/uuid")
+                           , Uuid u -> Some u
+                         | _ -> None)
+                      kvs
+                  with
+                  | Some u -> Some u
+                  | None -> None)
+              | Some (Ref id) -> (
+                  match Ldb.ent_of_id (Datascript.db conn) id with
+                  | Some e -> Some (ent_block_uuid e)
+                  | None -> None)
+              | Some (Int64 id) -> (
+                  match Datascript.Util.int64_to_int id with
+                  | Some id -> (
                       match Ldb.ent_of_id (Datascript.db conn) id with
                       | Some e -> Some (ent_block_uuid e)
                       | None -> None)
-                  | Some (Int64 id) -> (
-                      match Datascript.Util.int64_to_int id with
-                      | Some id -> (
-                          match Ldb.ent_of_id (Datascript.db conn) id with
-                          | Some e -> Some (ent_block_uuid e)
-                          | None -> None)
-                      | None -> None)
-                  | Some (Keyword ident) -> (
-                      match
-                        Ldb.ent_of_ref (Datascript.db conn) (Ident ident)
-                      with
-                      | Some e -> Some (ent_block_uuid e)
-                      | None -> None)
-                  | Some _ | None -> None
-                in
-                check "ref = inserted three"
-                  (ref_uuid = Some (ent_block_uuid inserted_three));
-                check "ref <> template-3"
-                  (ref_uuid <> Some template_3_uuid)
-              in
-              check_ref ();
-              undo_all test_repo;
-              redo_all test_repo;
-              check_ref ())))
+                  | None -> None)
+              | Some (Keyword ident) -> (
+                  match
+                    Ldb.ent_of_ref (Datascript.db conn) (Ident ident)
+                  with
+                  | Some e -> Some (ent_block_uuid e)
+                  | None -> None)
+              | Some _ | None -> None
+            in
+            check "ref = inserted three"
+              (ref_uuid = Some (ent_block_uuid inserted_three));
+            check "ref <> template-3"
+              (ref_uuid <> Some template_3_uuid)
+          in
+          check_ref ();
+          undo_all test_repo;
+          redo_all test_repo;
+          check_ref ()))
 
 (* (deftest sync-conflict-store-roundtrip-test)
    add-sync-conflicts! persists title conflicts keyed by block uuid
@@ -15875,37 +15599,36 @@ let test_template_uploads_after_rebase_and_undo_redo () =
                        (Datascript.db conn) "seed")
                 in
                 with_datascript_conns conn (Some ops) (fun () ->
-                    with_apply_history_action (fun () ->
-                        ignore
-                          (apply_template_to_empty_target conn
-                             template_root_uuid empty_target_uuid);
-                        let inserted =
-                          Option.get
-                            (select_offline_inserted conn
-                               template_root_uuid "3")
-                        in
-                        let inserted_uuid = ent_block_uuid inserted in
-                        (if undo_redo then begin
-                           ignore (Undo_redo.undo test_repo);
-                           ignore (Undo_redo.redo test_repo)
-                        end);
-                        (if rebase then
-                           remote_tx_to_client server_conn
-                             [ Add
-                                 ( Entity_id seed.id
-                                 , "block/title"
-                                 , String "Remote seed" ) ]);
-                        check "inserted title 3"
-                          (match
-                             ent_by_block_uuid (Datascript.db conn)
-                               inserted_uuid
-                           with
-                           | Some e ->
-                               Ldb.string_value e "block/title"
-                               = Some "3"
-                           | None -> false);
-                        upload_pending_and_assert_converged conn
-                          server_conn))))
+                    ignore
+                      (apply_template_to_empty_target conn
+                         template_root_uuid empty_target_uuid);
+                    let inserted =
+                      Option.get
+                        (select_offline_inserted conn
+                           template_root_uuid "3")
+                    in
+                    let inserted_uuid = ent_block_uuid inserted in
+                    (if undo_redo then begin
+                       ignore (Undo_redo.undo test_repo);
+                       ignore (Undo_redo.redo test_repo)
+                    end);
+                    (if rebase then
+                       remote_tx_to_client server_conn
+                         [ Add
+                             ( Entity_id seed.id
+                             , "block/title"
+                             , String "Remote seed" ) ]);
+                    check "inserted title 3"
+                      (match
+                         ent_by_block_uuid (Datascript.db conn)
+                           inserted_uuid
+                       with
+                       | Some e ->
+                           Ldb.string_value e "block/title"
+                           = Some "3"
+                       | None -> false);
+                    upload_pending_and_assert_converged conn
+                      server_conn)))
          [ false; true ])
     [ false; true ]
 
@@ -16054,139 +15777,137 @@ let test_template_text_property_uploads_after_rebase_and_undo_redo () =
                                     in
                                     with_datascript_conns conn
                                       (Some ops) (fun () ->
-                                          with_apply_history_action
-                                            (fun () ->
-                                                ignore
-                                                  (apply_template_with_opts
-                                                     conn
-                                                     template_root_uuid
-                                                     empty_target_uuid
-                                                     [ "sibling?",
-                                                       Wire.Bool true ]);
-                                                let inserted =
-                                                  Option.get
-                                                    (select_offline_inserted
-                                                       conn
-                                                       template_root_uuid
-                                                       "3")
-                                                in
-                                                let inserted_uuid =
-                                                  ent_block_uuid inserted
-                                                in
-                                                let value_uuid =
-                                                  ent_block_uuid
-                                                    (Option.get
-                                                       (Ldb.ref_ent
-                                                          inserted
-                                                          "user.property/\
-                                                           template-notes"))
-                                                in
-                                                let edit () =
-                                                  ignore
-                                                    (apply_ops conn
-                                                       [ Wire.Array
-                                                           [ kw
-                                                               "save-block"
-                                                           ; Wire.Array
-                                                               [ (match
-                                                                    reference_uuid
-                                                                  with
-                                                                  | Some
-                                                                      r ->
-                                                                    wire_map
-                                                                      [ "block/uuid",
-                                                                        Wire
-                                                                          .Uuid
-                                                                          value_uuid
-                                                                      ; "block/title",
-                                                                        Wire
-                                                                          .String
-                                                                          ("Edited "
-                                                                           ^ property_text)
-                                                                      ; "block/refs",
-                                                                        Wire
-                                                                          .Array
-                                                                          [ wire_map
-                                                                              [ "block/uuid",
-                                                                                Wire
-                                                                                  .Uuid
-                                                                                  r ]
-                                                                          ] ]
-                                                                  | None ->
-                                                                    wire_map
-                                                                      [ "block/uuid",
-                                                                        Wire
-                                                                          .Uuid
-                                                                          value_uuid
-                                                                      ; "block/title",
-                                                                        Wire
-                                                                          .String
-                                                                          ("Edited "
-                                                                           ^ property_text)
-                                                                      ])
-                                                               ; wire_map
-                                                                   [] ] ]
-                                                       ]
-                                                       local_tx_meta)
-                                                in
-                                                check
-                                                  "value uuid differs from \
-                                                   source"
-                                                  (Option.map
-                                                     ent_block_uuid
-                                                     source_value
-                                                   <> Some value_uuid);
-                                                (if undo_redo then begin
-                                                   ignore
-                                                     (Undo_redo.undo
-                                                        test_repo);
-                                                   ignore
-                                                     (Undo_redo.redo
-                                                        test_repo)
-                                                end);
-                                                (if edit_before_rebase then
-                                                   edit ());
-                                                (if rebase then
-                                                   List.iter
-                                                     (fun title ->
-                                                        remote_tx_to_client
-                                                          server_conn
-                                                          [ Add
-                                                              ( Entity_id
-                                                                  seed.id
-                                                              , "block/title"
-                                                              , String
-                                                                  title )
-                                                          ])
-                                                     [ "Remote seed"
-                                                     ; "Remote seed again" ]);
-                                                (if
-                                                   not edit_before_rebase
-                                                 then edit ());
-                                                upload_pending_and_assert_converged
-                                                  conn server_conn;
-                                                List.iter
-                                                  (fun (side, db) ->
-                                                     assert_template_text_property
-                                                       ~tag:
-                                                         (Printf.sprintf
-                                                            "[ev=%b ref=%b nonempty=%b rebase=%b ur=%b edit=%b %s] "
-                                                            explicit_value_block
-                                                            with_reference
-                                                            nonempty_target
-                                                            rebase undo_redo
-                                                            edit_before_rebase
-                                                            side)
-                                                       db inserted_uuid
-                                                       value_uuid
-                                                       template_3_uuid
-                                                       property_text
-                                                       reference_uuid)
-                                                  [ "client"
-                                                  , Datascript.db conn
-                                                  ; "server"
-                                                  , Datascript.db
-                                                      server_conn ]))))
+                                          ignore
+                                            (apply_template_with_opts
+                                               conn
+                                               template_root_uuid
+                                               empty_target_uuid
+                                               [ "sibling?",
+                                                 Wire.Bool true ]);
+                                          let inserted =
+                                            Option.get
+                                              (select_offline_inserted
+                                                 conn
+                                                 template_root_uuid
+                                                 "3")
+                                          in
+                                          let inserted_uuid =
+                                            ent_block_uuid inserted
+                                          in
+                                          let value_uuid =
+                                            ent_block_uuid
+                                              (Option.get
+                                                 (Ldb.ref_ent
+                                                    inserted
+                                                    "user.property/\
+                                                     template-notes"))
+                                          in
+                                          let edit () =
+                                            ignore
+                                              (apply_ops conn
+                                                 [ Wire.Array
+                                                     [ kw
+                                                         "save-block"
+                                                     ; Wire.Array
+                                                         [ (match
+                                                              reference_uuid
+                                                            with
+                                                            | Some
+                                                                r ->
+                                                              wire_map
+                                                                [ "block/uuid",
+                                                                  Wire
+                                                                    .Uuid
+                                                                    value_uuid
+                                                                ; "block/title",
+                                                                  Wire
+                                                                    .String
+                                                                    ("Edited "
+                                                                     ^ property_text)
+                                                                ; "block/refs",
+                                                                  Wire
+                                                                    .Array
+                                                                    [ wire_map
+                                                                        [ "block/uuid",
+                                                                          Wire
+                                                                            .Uuid
+                                                                            r ]
+                                                                    ] ]
+                                                            | None ->
+                                                              wire_map
+                                                                [ "block/uuid",
+                                                                  Wire
+                                                                    .Uuid
+                                                                    value_uuid
+                                                                ; "block/title",
+                                                                  Wire
+                                                                    .String
+                                                                    ("Edited "
+                                                                     ^ property_text)
+                                                                ])
+                                                         ; wire_map
+                                                             [] ] ]
+                                                 ]
+                                                 local_tx_meta)
+                                          in
+                                          check
+                                            "value uuid differs from \
+                                             source"
+                                            (Option.map
+                                               ent_block_uuid
+                                               source_value
+                                             <> Some value_uuid);
+                                          (if undo_redo then begin
+                                             ignore
+                                               (Undo_redo.undo
+                                                  test_repo);
+                                             ignore
+                                               (Undo_redo.redo
+                                                  test_repo)
+                                          end);
+                                          (if edit_before_rebase then
+                                             edit ());
+                                          (if rebase then
+                                             List.iter
+                                               (fun title ->
+                                                  remote_tx_to_client
+                                                    server_conn
+                                                    [ Add
+                                                        ( Entity_id
+                                                            seed.id
+                                                        , "block/title"
+                                                        , String
+                                                            title )
+                                                    ])
+                                               [ "Remote seed"
+                                               ; "Remote seed again" ]);
+                                          (if
+                                             not edit_before_rebase
+                                           then edit ());
+                                          upload_pending_and_assert_converged
+                                            conn server_conn;
+                                          List.iter
+                                            (fun (side, db) ->
+                                               assert_template_text_property
+                                                 ~tag:
+                                                   (Printf.sprintf
+                                                      "[ev=%b ref=%b nonempty=%b rebase=%b ur=%b edit=%b %s] "
+                                                      explicit_value_block
+                                                      with_reference
+                                                      nonempty_target
+                                                      rebase undo_redo
+                                                      edit_before_rebase
+                                                      side)
+                                                 db inserted_uuid
+                                                 value_uuid
+                                                 template_3_uuid
+                                                 property_text
+                                                 reference_uuid)
+                                            [ "client"
+                                            , Datascript.db conn
+                                            ; "server"
+                                            , Datascript.db
+                                                server_conn ])))
                              [ false; true ])
                         [ false; true ])
                    [ false; true ])
@@ -17727,22 +17448,18 @@ let test_upload_rebase_releases_temporary_db outcome () =
           let entry = List.hd (Sync_apply.pending_tx_rows test_repo ()) in
           let temporary_db = Weak.create 1 in
           let pipeline = Option.get !(Db_tx.transact_pipeline_fn) in
+          let calls = ref 0 in
           Db_tx.transact_pipeline_fn := Some (fun report ->
+              incr calls;
+              if outcome = `Exception && !calls = 2 then failwith "rebase interrupted";
               let report = pipeline report in
               Weak.set temporary_db 0 (Some report.db_after);
               report);
-          let rewrite = Option.get !(Sync_deps.rewrite_block_title_with_retracted_refs) in
-          let rewrites = ref 0 in
-          Sync_deps.rewrite_block_title_with_retracted_refs := Some (fun db block ->
-              incr rewrites;
-              if outcome = `Exception && !rewrites = 2 then failwith "rebase interrupted";
-              rewrite db block);
           let result =
             let receipts = lazy (Sync_client_op.acknowledged_upload_fragments test_repo) in
             try Ok (Sync_replay.rebase_pending_entry receipts test_repo conn entry)
             with e -> Error e in
           Db_tx.transact_pipeline_fn := Some pipeline;
-          Sync_deps.rewrite_block_title_with_retracted_refs := Some rewrite;
           check "expected rebase outcome"
             (match outcome, result with
              | `Success, Ok true | `Invalid, Ok false -> true
@@ -19112,6 +18829,191 @@ let test_expired_recycled_page_is_not_reopened_by_name () =
                     (ent_block_uuid nested <> nested_uuid
                      && Option.map ent_block_uuid (Ldb.ref_ent nested "block/parent") = Some new_uuid)))))
 
+let test_template_history change () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let root, _, _, _, target, _, conn, ops = setup_rebase_apply_template_repro_state () in
+      let lookup id = block_uuid_lookup (Wire.Uuid id) in
+      let title id = Option.bind (ent_by_block_uuid (Conn.db conn) id)
+          (fun e -> Ldb.string_value e "block/title") in
+      with_datascript_conns conn (Some ops) (fun () ->
+          (* Slash command: save the editor buffer, then expand the template. *)
+          let steps =
+            [ save_block_op (wire_map ["block/uuid", Wire.Uuid target; "block/title", Wire.String ""]) Wire.Nil
+            ; Outliner_op_construct.op_entry "apply-template"
+                [ Wire.Uuid root; Wire.Uuid target; wire_map ["replace-empty-target?", Wire.Bool true] ] ] in
+          let opts = wire_map ["outliner-op", kw "apply-template"] in
+          let opts = if change = `Background then opts
+            else Cljs_map.assoc opts "gen-undo-ops?" (Wire.Bool true) in
+          ignore (apply_ops conn steps opts);
+          let copy name = ent_block_uuid (Option.get (select_offline_inserted conn root name)) in
+          let nested = Option.get (ent_by_block_uuid (Conn.db conn) target)
+            |> Ldb.get_children |> List.hd |> ent_block_uuid in
+          let sibling = copy "3" in
+          check "generated child is nested under the reused target" (title nested = Some "2");
+          check "command reuses the empty target" (title target = Some "1");
+          check "one manual command, no automatic entry"
+            (List.length (Undo_redo.referenced_history_tx_ids test_repo) =
+               (if change = `Background then 0 else 1));
+          ignore (Sync_client_op.clear_pending_txs test_repo);
+          let peer_uuid = fresh_uuid () in
+          let peer items = await_unit (Sync_replay.apply_remote_tx test_repo (mk_client ()) items) in
+          (match change with
+           | `Background | `Roundtrip -> ()
+           | `Edited -> peer [db_add (lookup nested) "block/title" (Wire.String "peer")]
+           | `Moved -> peer [db_add (lookup nested) "block/parent" (lookup sibling)]
+           | `Child ->
+               let page = Option.get (Ldb.ref_ent (Option.get (ent_by_block_uuid (Conn.db conn) nested)) "block/page") in
+               let e = Wire.String peer_uuid in
+               peer [db_add e "block/uuid" (Wire.Uuid peer_uuid);
+                     db_add e "block/title" (Wire.String "peer child");
+                     db_add e "block/parent" (lookup nested);
+                     db_add e "block/page" (lookup (ent_block_uuid page));
+                     db_add e "block/order" (Wire.String "a0");
+                     db_add e "block/created-at" (Wire.Int 1);
+                     db_add e "block/updated-at" (Wire.Int 1)]
+           | `Stale_redo | `Source_changed -> ());
+          let result = Undo_redo.undo test_repo in
+          match change with
+          | `Background ->
+              check "automation is not user history" (result = Undo_redo.empty_stack_result ~undo:true);
+              check "the generated subtree stays intact" (title nested = Some "2")
+          | `Roundtrip | `Stale_redo | `Source_changed ->
+              check "undo removes the generated tree together"
+                (title nested = None && title sibling = None && title target = Some "");
+              ignore (Sync_client_op.clear_pending_txs test_repo);
+              if change = `Source_changed then
+                peer [db_add (lookup root) "block/title" (Wire.String "new template")];
+              if change = `Stale_redo then
+                peer [db_add (lookup target) "block/title" (Wire.String "peer")];
+              let redo = Undo_redo.redo test_repo in
+              if change = `Stale_redo then
+                check "no partial regeneration after the target changed"
+                  (Wire.get "applied?" redo = Some (Wire.Bool false) && title target = Some "peer"
+                   && title nested = None && title sibling = None)
+              else check "redo restores the same identities"
+                  (title target = Some "1" && title nested = Some "2" && title sibling = Some "3")
+          | `Edited | `Moved | `Child ->
+              check "peer change stops the entire command"
+                (Wire.get "reason" result = Some (kw "history-conflict")
+                 && title sibling = Some "3" && title target = Some "1");
+              check "nested write survives" (title nested = Some (if change = `Edited then "peer" else "2"));
+              if change = `Child then check "peer child survives" (title peer_uuid = Some "peer child");
+              if change = `Moved then check "peer placement survives"
+                (Option.map ent_block_uuid
+                   (Ldb.ref_ent (Option.get (ent_by_block_uuid (Conn.db conn) nested)) "block/parent")
+                 = Some sibling)))
+
+let test_pending_history_boundary boundary () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source, ops, _, child, _, _ = setup_parent_child () in
+      mark_graph_remote source;
+      let uuid = ent_block_uuid child in
+      with_datascript_conns source (Some ops) (fun () ->
+          let display = Option.get (Worker_state.datascript_conn test_repo) in
+          ignore (apply_ops display [save_block_op (wire_map
+              ["block/uuid", Wire.Uuid uuid; "block/title", Wire.String "edit"]) Wire.Nil]
+              (local_tx_meta_with_outliner_op "save-block"));
+          let edit = List.hd (Sync_apply.pending_txs test_repo ()) in
+          let cap = !Sync_apply.max_upload_request_datoms in
+          let result = Fun.protect ~finally:(fun () -> Sync_apply.max_upload_request_datoms := cap)
+              (fun () ->
+                 if boundary = `Oversize then Sync_apply.max_upload_request_datoms := 1;
+                 Sync_replay.apply_history_action test_repo edit.tx_id true []) in
+          if boundary = `Oversize then begin
+            check "do not split a history action" (result = Error "history-conflict");
+            check "original edit remains queued" (Sync_apply.pending_txs test_repo () = [edit])
+          end else begin
+            check "undo committed" (Result.is_ok result);
+            let pair = Sync_apply.pending_txs test_repo () in
+            check "both edit and compensation are pending" (List.length pair = 2);
+            (match boundary with
+             | `Reject ->
+                 check "rejection retires the complete group"
+                   (Sync_apply.mark_failed_txs test_repo [edit.tx_id] = 2)
+             | `Repair ->
+                 let graph_id = fresh_uuid () in
+                 Sync_client_op.set_meta ops "graph-uuid" graph_id;
+                 Sync_client_op.install_snapshot_checkpoint test_repo ~graph_id ~generation:(fresh_uuid ())
+                   ~t:1 ~verified_checksum:None ~repair_receipts:(Some [edit.tx_id, 1])
+             | `Oversize -> assert false);
+            ignore (Sync_client_op.cleanup_finished_history_ops test_repo []);
+            check "nothing stale can be sent" (Sync_apply.pending_txs test_repo () = []);
+            List.iter (fun (row : Sync_client_op.local_tx_entry) ->
+                check "retained but never replayed"
+                  (Sync_client_op.history_blocked test_repo row.tx_id &&
+                   Sync_client_op.get_local_tx_entry test_repo row.tx_id = Some row)) pair
+          end))
+
+let test_history_interrupted_receipt fault () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let source, _, _, child, other, _ = setup_parent_child () in
+      mark_graph_remote source;
+      let uuid = ent_block_uuid child and second = ent_block_uuid other in
+      let lookup id = block_uuid_lookup (Wire.Uuid id) in
+      let journal id t items =
+        wire_map ["t", Wire.Int t; "tx-id", Wire.String id;
+                  "tx", Wire.String (Transit_codec.to_string (Wire.Array items))] in
+      let deliver t rows =
+        let client = mk_client () in
+        pull_journal client t rows;
+        await_task !(client.send_queue) in
+      let target graph ops = match fault with Graph_checkpoint -> graph | _ -> ops in
+      with_journal_files (fun with_dbs ->
+          let trace = ref None in
+          with_dbs (fun sql ops ->
+              let confirmed = persist_journal_test_graph sql source in
+              with_datascript_conns confirmed (Some ops) (fun () ->
+                  let display = Option.get (Worker_state.datascript_conn test_repo) in
+                  let save id value = save_block_op (wire_map
+                      ["block/uuid", Wire.Uuid id; "block/title", Wire.String value]) Wire.Nil in
+                  ignore (apply_ops display [save uuid "first"; save second "second"]
+                    (local_tx_meta_with_outliner_op "apply-outliner-ops"));
+                  let edit = List.hd (Sync_apply.pending_txs test_repo ()) in
+                  deliver 1 [journal edit.tx_id 1 (Sync_apply.tx_items_of edit.tx)];
+                  check "original batch acknowledged" (Sync_apply.pending_txs test_repo () = []);
+                  let result = Sync_replay.apply_history_action test_repo edit.tx_id true [] in
+                  check "undo is pending" (Result.is_ok result);
+                  let undo = List.hd (Sync_apply.pending_txs test_repo ()) in
+                  let items = Sync_apply.tx_items_of undo.tx |> List.filter (fun item ->
+                      Sync_apply.tx_item_entity item = lookup uuid) in
+                  check "prefix is smaller than the batch"
+                    (items <> [] && List.length items < List.length (Sync_apply.tx_items_of undo.tx));
+                  let fragment = Sync_client_op.register_upload_fragment test_repo
+                      ~parent_id:undo.tx_id ~sent_after:1 items in
+                  let rows = [journal fragment 2 items;
+                              journal (fresh_uuid ()) 3 [db_add (lookup second) "block/title" (Wire.String "peer")]] in
+                  let trigger = match fault with
+                    | Graph_checkpoint -> "insert on sync_journal_checkpoint when new.t > 1"
+                    | Outbox -> "update on client_ops when old.pending = 1 and new.pending = 0"
+                    | Processed_cursor -> "update on sync_meta when new.key = 'local-tx'" in
+                  Sqlite.exec (target sql ops) ~bind:[||]
+                    ~sql:("create trigger interrupt_history before " ^ trigger
+                          ^ " begin select raise(abort, 'interrupt history'); end");
+                  deliver 3 rows;
+                  check "the cursor cannot skip a failed commit"
+                    (Sync_client_op.get_local_tx test_repo = Some 1);
+                  trace := Some (rows, [edit; undo], fragment)));
+          let rows, saved, fragment = Option.get !trace in
+          with_dbs (fun sql ops ->
+              Sqlite.exec (target sql ops) ~bind:[||] ~sql:"drop trigger interrupt_history";
+              let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
+              with_datascript_conns conn (Some ops) (fun () ->
+                  deliver 3 rows;
+                  check "cursor caught up after restart" (Sync_client_op.get_local_tx test_repo = Some 3);
+                  check "no conflicting suffix remains uploadable" (Sync_apply.pending_tx_rows test_repo () = []);
+                  check "peer value survives restart"
+                    (Ldb.string_value (Option.get (ent_by_block_uuid (Conn.db conn) second)) "block/title" = Some "peer");
+                  ignore (Sync_client_op.cleanup_finished_history_ops test_repo []);
+                  List.iter (fun (e : Sync_client_op.local_tx_entry) ->
+                      check "recover the full action" (Sync_client_op.get_local_tx_entry test_repo e.tx_id = Some e
+                        && Sync_client_op.history_blocked test_repo e.tx_id)) saved;
+                  check "accepted fragment is distinguishable from the unsent tail"
+                    (Sqlite.query ops ~bind:[|Sqlite.Text fragment|]
+                       ~sql:"select 1 from history_receipts where id = ? and confirmed_at = 2" <> [])))))
+
 let test_reopen_journal_at_commit_boundary fault () =
   preserve_state (fun () ->
       wire_no_e2ee ();
@@ -19991,6 +19893,19 @@ let () =
             (test_hello_preserves_an_edit_when_the_legacy_client_purged_its_target ~encrypted:true)
         ; Alcotest.test_case "lost-ack-keeps-later-remote-edit" `Quick
             test_lost_ack_journal_confirms_before_pending_overlay
+        ; Alcotest.test_case "template-history-Background" `Quick (test_template_history `Background)
+        ; Alcotest.test_case "template-history-Roundtrip" `Quick (test_template_history `Roundtrip)
+        ; Alcotest.test_case "template-history-Edited" `Quick (test_template_history `Edited)
+        ; Alcotest.test_case "template-history-Moved" `Quick (test_template_history `Moved)
+        ; Alcotest.test_case "template-history-Child" `Quick (test_template_history `Child)
+        ; Alcotest.test_case "template-history-Stale_redo" `Quick (test_template_history `Stale_redo)
+        ; Alcotest.test_case "history-restart-Graph_checkpoint" `Quick (test_history_interrupted_receipt Graph_checkpoint)
+        ; Alcotest.test_case "history-restart-Outbox" `Quick (test_history_interrupted_receipt Outbox)
+        ; Alcotest.test_case "history-restart-Processed_cursor" `Quick (test_history_interrupted_receipt Processed_cursor)
+        ; Alcotest.test_case "template-redo-uses-original-copy" `Quick (test_template_history `Source_changed)
+        ; Alcotest.test_case "history-rejected-group" `Quick (test_pending_history_boundary `Reject)
+        ; Alcotest.test_case "history-repaired-snapshot" `Quick (test_pending_history_boundary `Repair)
+        ; Alcotest.test_case "history-oversized" `Quick (test_pending_history_boundary `Oversize)
         ; Alcotest.test_case "restart-before-graph-checkpoint" `Quick
             (test_reopen_journal_at_commit_boundary Graph_checkpoint)
         ; Alcotest.test_case "restart-before-outbox-retirement" `Quick
@@ -20074,7 +19989,7 @@ let () =
             (test_title_conflicts_follow_the_latest_foreign_value ~paged:true)
         ; Alcotest.test_case "fragment-rebase-keeps-later-remote-edit" `Quick
             (test_fragment_rebase_preserves_later_remote_edit Committed_then_edited)
-        ; Alcotest.test_case "fragment-rebase-retries-uncommitted-edit" `Quick
+        ; Alcotest.test_case "fragment-rebase-retains-conflicting-uncommitted-batch" `Quick
             (test_fragment_rebase_preserves_later_remote_edit Not_committed)
         ; Alcotest.test_case "fragment-rebase-survives-deletion-of-saved-block" `Quick
             (test_fragment_rebase_preserves_later_remote_edit Committed_then_deleted)
@@ -20385,21 +20300,21 @@ let () =
             `Quick
             test_indent_outdent_enqueues_canonical_move_blocks_pending_op
         ; Alcotest.test_case
-            "indent-outdent-direct-outdent-last-child-builds-forward-and-inverse-move-history"
+            "indent-outdent-direct-outdent-last-child-restores-sibling-order"
             `Quick
-            test_indent_outdent_direct_outdent_last_child_builds_forward_and_inverse_move_history
+            test_indent_outdent_direct_outdent_last_child_restores_sibling_order
         ; Alcotest.test_case
-            "indent-outdent-direct-outdent-with-right-sibling-persists-semantic-move-history"
+            "indent-outdent-direct-outdent-with-right-sibling-restores-previous-sibling"
             `Quick
-            test_indent_outdent_direct_outdent_with_right_sibling_persists_semantic_move_history
+            test_indent_outdent_direct_outdent_with_right_sibling_restores_previous_sibling
         ; Alcotest.test_case
             "indent-outdent-direct-outdent-undo-restores-right-sibling-parent"
             `Quick
             test_indent_outdent_direct_outdent_undo_restores_right_sibling_parent
         ; Alcotest.test_case
-            "indent-outdent-undo-enqueues-concrete-move-blocks-history"
+            "indent-outdent-compensations-store-only-facts"
             `Quick
-            test_indent_outdent_undo_enqueues_concrete_move_blocks_history
+            test_indent_outdent_compensations_store_only_facts
         ; Alcotest.test_case "enqueue-local-tx-preserves-existing-tx-id"
             `Quick test_enqueue_local_tx_preserves_existing_tx_id
         ; Alcotest.test_case
@@ -20434,17 +20349,17 @@ let () =
             "apply-history-action-does-not-reuse-original-tx-id" `Quick
             test_apply_history_action_does_not_reuse_original_tx_id
         ; Alcotest.test_case
-            "apply-history-action-preserves-source-forward-inverse-ops"
+            "apply-history-action-preserves-source-transaction"
             `Quick
-            test_apply_history_action_preserves_source_forward_inverse_ops
+            test_apply_history_action_preserves_source_transaction
         ; Alcotest.test_case
-            "apply-history-action-semantic-op-must-not-fallback-to-raw-tx"
+            "apply-history-action-missing-reverse-cannot-use-upload-intent"
             `Quick
-            test_apply_history_action_semantic_op_must_not_fallback_to_raw_tx
+            test_apply_history_action_missing_reverse_cannot_use_upload_intent
         ; Alcotest.test_case
-            "apply-history-action-inline-semantic-op-rejects-numeric-ref-ids"
+            "apply-history-action-rejects-stale-numeric-refs"
             `Quick
-            test_apply_history_action_inline_semantic_op_rejects_numeric_ref_ids
+            test_apply_history_action_rejects_stale_numeric_refs
         ; Alcotest.test_case
             "apply-history-action-redo-invalid-insert-conflict-skips-fail-fast"
             `Quick
@@ -20466,16 +20381,18 @@ let () =
         ; Alcotest.test_case
             "apply-history-action-undo-delete-blocks-noops-when-target-missing"
             `Quick
-            test_apply_history_action_undo_delete_blocks_noops_when_target_missing
-        ; Alcotest.test_case "enqueue-local-tx-persists-semantic-undo-ops"
-            `Quick test_enqueue_local_tx_persists_semantic_undo_ops
+            (test_apply_history_action_undo_delete_blocks_noops_when_target_missing ~mixed:false)
+        ; Alcotest.test_case "history-delete-rejects-partially-missing-batch" `Quick
+            (test_apply_history_action_undo_delete_blocks_noops_when_target_missing ~mixed:true)
+        ; Alcotest.test_case "enqueue-local-tx-stores-reverse-facts"
+            `Quick test_enqueue_local_tx_stores_reverse_facts
         ; Alcotest.test_case
             "direct-outliner-page-delete-persists-delete-page-outliner-op"
             `Quick
             test_direct_outliner_page_delete_persists_delete_page_outliner_op
         ; Alcotest.test_case
-            "delete-page-rewrites-node-refs-and-semantic-undo-redo" `Quick
-            test_delete_page_rewrites_node_refs_and_semantic_undo_redo
+            "delete-page-rewrites-node-refs-and-transaction-undo-redo" `Quick
+            test_delete_page_rewrites_node_refs_and_transaction_undo_redo
         ; Alcotest.test_case
             "direct-outliner-property-set-persists-set-block-property-outliner-op"
             `Quick
@@ -20560,19 +20477,19 @@ let () =
             `Quick
             test_apply_history_action_undo_keeps_working_after_remote_update
         ; Alcotest.test_case
-            "apply-history-action-undo-restores-hard-deleted-block-via-semantic-inverse"
+            "apply-history-action-undo-restores-hard-deleted-block-from-transaction"
             `Quick
             test_apply_history_action_undo_restores_hard_deleted_block
         ; Alcotest.test_case
-            "apply-history-action-undo-restores-multi-parent-delete-via-semantic-inverse"
+            "apply-history-action-undo-restores-multi-parent-delete-from-transaction"
             `Quick
             test_apply_history_action_undo_restores_multi_parent_delete
         ; Alcotest.test_case
-            "move-blocks-multi-parent-builds-per-root-inverse-history"
+            "move-blocks-multi-parent-round-trip"
             `Quick
-            test_move_blocks_multi_parent_builds_per_root_inverse_history
+            test_move_blocks_multi_parent_round_trip
         ; Alcotest.test_case
-            "apply-history-action-undo-restores-multi-parent-move-via-semantic-inverse"
+            "apply-history-action-undo-restores-multi-parent-move-from-transaction"
             `Quick test_apply_history_action_undo_restores_multi_parent_move
         ; Alcotest.test_case
             "apply-history-action-undo-replays-move-blocks-with-nested-lookup-ref-id"
@@ -20815,8 +20732,8 @@ let () =
             "rechecks-local-edit-races-without-local-batch" `Quick
             test_rechecks_local_edit_races_without_local_batch
         ; Alcotest.test_case
-            "rebase-persisted-row-forward-and-inverse-ops" `Quick
-            test_rebase_persisted_row_forward_and_inverse_ops
+            "rebase-preserves-reverse-facts" `Quick
+            test_rebase_preserves_reverse_facts
         ; Alcotest.test_case
             "apply-remote-txs-rebases-create-delete-page-as-recycled"
             `Quick

@@ -29,8 +29,7 @@ let mart_sheet = lazy (data_prop "sheet")
 (* the npm lib ships as a lazy chunk (shims/lazy_assets.mjs
    loadEmojiMart) — a literal require would pull it into main.js, so
    init/search reach the module through the memoized promise. <em-emoji>
-   elements render unupgraded until init lands, then the browser
-   upgrades them — so boot fires and forgets. *)
+   elements trigger loading on first mount and upgrade when ready. *)
 external raw_require : string -> Js.Json.t = "require"
 
 external shim_load_emoji_mart : Js.Json.t -> Js.Json.t Js.Promise.t

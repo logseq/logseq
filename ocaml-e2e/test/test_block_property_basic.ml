@@ -299,18 +299,18 @@ let () =
     in
     let* () =
       Assert.have_count env
-        ".ls-page-blocks .ls-block-reactions \
+        "#main-content-container .page-blocks-inner .ls-block-reactions \
          button:has(em-emoji[id='+1'])"
         2
     in
     let* () =
       Pw.click env
-        ".ls-page-blocks .ls-block:has-text('reaction sample a') \
+        "#main-content-container .page-blocks-inner .ls-block:has-text('reaction sample a') \
          .ls-block-reactions button:has(em-emoji[id='+1'])"
     in
     let* () =
       Assert.have_count env
-        ".ls-page-blocks .ls-block:has-text('reaction sample a') \
+        "#main-content-container .page-blocks-inner .ls-block:has-text('reaction sample a') \
          .ls-block-reactions button:has(em-emoji[id='+1'])"
         0
     in
@@ -323,7 +323,7 @@ let () =
     let* () = Pw.fill env ".ls-comment-add textarea" "reaction comment" in
     let* () = Pw.click env ".ls-comment-submit" in
     let* () =
-      Pw.click env ".ls-comment-row button[title='Add reaction']"
+      Pw.click env ".ls-comment-actions button[aria-label='Add reaction']"
     in
     let* () = Pw.fill env ".ls-icon-picker input" "red heart" in
     let* () =
@@ -337,7 +337,7 @@ let () =
     in
     let* () =
       Assert.have_count env
-        ".ls-page-blocks .ls-block-reactions \
+        "#main-content-container .page-blocks-inner .ls-block-reactions \
          button:has(em-emoji[id='heart'])"
         1
     in
@@ -346,11 +346,10 @@ let () =
 let () =
   Fest.Promise.test "icon-and-structural-tag-visibility-test" (fun () ->
     let* env = env in
-    let* () = Fixtures.new_logseq_page env in
-    let page_name = "icon sample page" in
-    let* () = Page.new_page env page_name in
+    let* page_name = Fixtures.create_page ~name:"icon sample page" env in
     let* () = Util.exit_edit env in
-    let* () = Pw.click env "button:text('Add icon')" in
+    let* () = Pw.hover_l (Pw.q env ".ls-page-title-actions") in
+    let* () = Pw.click env ".ls-page-title-actions button[aria-label='Add icon']" in
     let* () = Pw.fill env ".cp__emoji-icon-picker input" "books" in
     let* () =
       Pw.click env

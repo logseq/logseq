@@ -442,7 +442,7 @@ let all_block_properties_for_repo origin_repo db_id props =
 
 (* dispatch outliner ops; each op entry is [kw-name, [args...]].
    Response is {result: <last op result>, ...} — unwrap it. *)
-let apply_ops_for_repo ?(before_commit = fun () -> ()) ?(validate_ops = fun _ -> ()) ?(refresh = true) origin_repo ops opts =
+let apply_ops_for_repo ~origin ?(before_commit = fun () -> ()) ?(validate_ops = fun _ -> ()) ?(refresh = true) origin_repo ops opts =
   let context_revision =
     let entry_model = Runtime.model () in
     if entry_model.Model.repo = Some origin_repo then
@@ -458,7 +458,7 @@ let apply_ops_for_repo ?(before_commit = fun () -> ()) ?(validate_ops = fun _ ->
   validate_ops ops;
   before_commit ();
   let* w =
-    Runtime.invoke3 "thread-api/apply-outliner-ops"
+    Outliner_request.submit ~origin Runtime.invoke3
       (Wire.String origin_repo)
       (Wire.Array ops)
       opts
@@ -468,12 +468,17 @@ let apply_ops_for_repo ?(before_commit = fun () -> ()) ?(validate_ops = fun _ ->
     | Some r -> r
     | None -> Wire.Nil
   in
+  let affected =
+    match Wire.get w "delta" with
+    | Some delta -> Page_delta.delta_affected delta
+    | None -> []
+  in
   (* the sync-db-changes broadcast refresh is debounced;
      refresh before resolving so callers observe applied
      state (matches cljs' reactive frontend db) *)
   let* () =
     if refresh && context_is_current () then
-      Subs_state.promise_of_task (Runtime.hooks.refresh_property_areas ())
+      Subs_state.promise_of_task (Runtime.hooks.refresh_property_areas_affected affected)
     else resolved ()
   in
   let* () =
@@ -483,14 +488,12 @@ let apply_ops_for_repo ?(before_commit = fun () -> ()) ?(validate_ops = fun _ ->
   in
   Js.Promise.resolve result
 
-let apply_ops ops opts = apply_ops_for_repo (repo ()) ops opts
-
-let apply_op_for_repo origin_repo op args =
-  apply_ops_for_repo origin_repo
+let apply_op_for_repo ~origin origin_repo op args =
+  apply_ops_for_repo ~origin origin_repo
     [ Wire.Array [ Wire.Keyword op; Wire.Array args ] ]
     (Wire.Map [])
 
-let apply_op op args = apply_op_for_repo (repo ()) op args
+let apply_op ~origin op args = apply_op_for_repo ~origin (repo ()) op args
 
 (* get-blocks [{id, opts}] -> [[{id, block?}...]] — resolve first result *)
 let get_by_id_for_repo origin_repo id_wire =

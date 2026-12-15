@@ -387,6 +387,15 @@ let get_journal_page_by_day db (journal_day : int) : entity option =
    between the owner's replayed display conn and remote clients' server
    conns and silently diverges the rendered order until the duplicate
    fix lands. *)
+let compare_block_order ~order_of ~uuid_of a b =
+  match order_of a, order_of b with
+  | None, None -> String.compare (uuid_of a) (uuid_of b)
+  | None, Some _ -> -1
+  | Some _, None -> 1
+  | Some x, Some y ->
+      let c = String.compare x y in
+      if c <> 0 then c else String.compare (uuid_of a) (uuid_of b)
+
 let sort_by_order (ents : entity list) : entity list =
   let order_of (e : entity) =
     match value e "block/order" with Some (String s) -> Some s | _ -> None
@@ -396,16 +405,7 @@ let sort_by_order (ents : entity list) : entity list =
     | Some (Uuid u) | Some (String u) -> u
     | _ -> ""
   in
-  List.stable_sort
-    (fun a b ->
-       match (order_of a, order_of b) with
-       | None, None -> String.compare (uuid_of a) (uuid_of b)
-       | None, Some _ -> -1
-       | Some _, None -> 1
-       | Some x, Some y ->
-           let c = String.compare x y in
-           if c <> 0 then c else String.compare (uuid_of a) (uuid_of b))
-    ents
+  List.stable_sort (compare_block_order ~order_of ~uuid_of) ents
 
 
 (* entity-plus/lookup-kv-then-entity :block/_parent — raw children minus
@@ -748,9 +748,13 @@ let page_exists db (page_name : string) (tag_idents : string list) : bool =
 (* ldb/get-latest-journals — journal entities ordered by journal-day
    descending, LAZILY like cljs: callers `Seq.take n` to bound the work
    to the requested page size. *)
-let get_latest_journals db : entity Seq.t =
-  let today =
-    Int64.of_int (Date_time_util.date_to_int (Date_time_util.time_ms ()))
+let journal_today () =
+  Int64.of_int (Date_time_util.date_to_int (Date_time_util.time_ms ()))
+
+let get_latest_journals ?(today = journal_today ()) ?after db : entity Seq.t =
+  let day, eid = match after with
+    | None -> today, None
+    | Some (day, id) -> day, Some id
   in
   let seen = Hashtbl.create 31 in
   (* cljs take-while over the rseek seq, counting each pulled datom *)
@@ -761,8 +765,9 @@ let get_latest_journals db : entity Seq.t =
         Seq.Cons (d, take_while_journals rest)
     | _ -> Seq.Nil
   in
-  rseek_datoms db Avet ~a:"block/journal-day" ~v:(Int64 today) ()
+  rseek_datoms db Avet ~a:"block/journal-day" ~v:(Int64 day) ?e:eid ()
   |> take_while_journals
+  |> Seq.drop_while (fun (d : datom) -> Some d.e = eid)
   |> Seq.filter_map (fun (d : datom) ->
          match d.v with
          | Int64 day when day <= today -> (

@@ -269,18 +269,6 @@ let open_url url =
         Js.Promise.resolve ()))
   | _ -> browser_open_url url
 
-external qs_all_arr : string -> Js.Json.t array = "querySelectorAll"
-  [@@mel.scope "document"]
-
-external get_attribute : Js.Json.t -> string -> string option
-  = "getAttribute" [@@mel.send] [@@mel.return nullable]
-
-(* uuid list of .ls-block.selected blocks, in DOM order *)
-let selected_block_uuids () =
-  qs_all_arr ".ls-block.selected"
-  |> Array.to_list
-  |> List.filter_map (fun el -> get_attribute el "data-blockid")
-
 let on_hash_change f = add_window_listener "hashchange" (fun _ -> f ())
 
 external history_back : unit -> unit = "back" [@@mel.scope "history"]

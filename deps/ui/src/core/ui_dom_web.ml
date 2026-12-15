@@ -204,21 +204,20 @@ let num j key =
       | _ -> 0.)
   | None -> 0.
 
-(* element-handle table backing [token]: bounded ring, values are
-   valid while the token hasn't wrapped — els are consumed inside the
-   event/frame that produced them *)
-let token_ring_size = 1024
-let token_ring : Js.Json.t array = Array.make token_ring_size Js.Json.null
+(* Keep the DOM node available exactly as long as its portable handle.
+   A strong ring pins detached subtrees and can alias a still-live handle. *)
+type element_index
+external make_index : unit -> element_index = "WeakMap" [@@mel.new]
+external register : element_index -> Ui_services.el -> Js.Json.t -> unit = "set" [@@mel.send]
+external lookup : element_index -> Ui_services.el -> Js.Json.t Js.Undefined.t = "get" [@@mel.send]
+
+let elements = make_index ()
 let token_next = ref 0
 
-let token_register (e : Js.Json.t) : int =
-  let i = !token_next land (token_ring_size - 1) in
-  token_ring.(i) <- e;
-  incr token_next;
-  i
-
-let token_el (el : Ui_services.el) : Js.Json.t =
-  token_ring.(el.Ui_services.token land (token_ring_size - 1))
+let token_el el =
+  match Js.Undefined.toOption (lookup elements el) with
+  | Some e -> e
+  | None -> invalid_arg "Unknown web element handle"
 
 (* Js.Promise -> Ui_task bridge (completion lands on the app thread via
    the installed scheduler) *)
@@ -290,7 +289,8 @@ let file_of_json (f : Js.Json.t) : Ui_services.file =
   }
 
 let rec el_of (e : Js.Json.t) : Ui_services.el =
-  { Ui_services.token = token_register e
+  incr token_next;
+  let handle = { Ui_services.token = !token_next
   ; closest =
       (fun sel ->
         match closest_js e sel with
@@ -366,7 +366,9 @@ let rec el_of (e : Js.Json.t) : Ui_services.el =
                 |> Option.value ~default:Js.Json.null) with
         | Some s -> s
         | None -> "")
-  }
+  } in
+  register elements handle e;
+  handle
 
 (* .closest/getAttribute exist on Elements (nodeType 1) only — event
    targets can be document/window *)
@@ -604,7 +606,6 @@ let ops : Ui_services.dom =
         let o = Js.Dict.empty () in
         Js.Dict.set o "name" (Js.Json.string name);
         Web_dom.dispatch_custom "ls:open-dialog" (Js.Json.object_ o))
-  ; selected_block_uuids = Platform.selected_block_uuids
   }
 
 let timers : Ui_services.timers =

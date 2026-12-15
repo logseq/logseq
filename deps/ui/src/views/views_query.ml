@@ -234,7 +234,7 @@ let collect_uuids view acc =
   | Some (Ok value) -> collect acc value
   | None | Some (Error _) -> acc
 
-let run ?page_title ?(built_in=false) ?source inst f =
+let run ?page_title ?(built_in=false) ?(resume = fun f -> f ()) ?source inst f =
   match inst.V.kind with
   | V.KQuery { block_uuid } -> (
       let state = V.get inst in
@@ -249,10 +249,11 @@ let run ?page_title ?(built_in=false) ?source inst f =
       in
       let gen = V.new_fetch inst in
       let finish ?results update =
-        if V.fetch_fresh inst gen then begin
-          publish_functions inst results;
-          f update
-        end
+        resume (fun () ->
+          if V.fetch_fresh inst gen then begin
+            publish_functions inst results;
+            f update
+          end)
       in
       let fail () = finish (query_error "") in
       match parse_src_result src with
@@ -289,7 +290,7 @@ let run ?page_title ?(built_in=false) ?source inst f =
           if needs_config src_kind then
             Sdk_config.read_config (Runtime.repo ())
             |> Js.Promise.then_ (fun cfg ->
-                   run_with_cfg cfg;
+                   resume (fun () -> run_with_cfg cfg);
                    Js.Promise.resolve ())
             |> Db.catch_quiet ~on_error:fail
             |> ignore
@@ -465,7 +466,7 @@ let save_src ?(after = fun () -> ()) inst src =
             | [] -> ())
   | _ -> ()
 
-let cm_host inst : Lui_elements.t =
+let cm_host ?(advanced = false) inst : Lui_elements.t =
   Lui_elements.scoped (fun ctx ->
     let cur =
       match parse_src_result (V.get inst).V.qsrc with
@@ -492,11 +493,9 @@ let cm_host inst : Lui_elements.t =
       else V.update inst (fun s -> { s with V.qsrc = src });
       autosave flush_save
     in
-    if Lui_ui.host ctx <> Lui_protocol.WebHost then begin
-      (* The CodeMirror extension only supports the web host. Native
-         hosts already have a typed multiline text control, so use it
-         for the same query-source editing contract. *)
-      let editor_id = "query-source-editor-" ^ (V.get inst).V.view_uuid in
+    let native = Lui_ui.host ctx <> Lui_protocol.WebHost in
+    let editor_id = "query-source-editor-" ^ (V.get inst).V.view_uuid in
+    if native then
       Ui_services.dom_subscribe_document_event ~scope:ctx.Lui_ui.ui_scope
         ~capture:true "keydown" (fun ev ->
           match ev.Ui_services.key, ev.Ui_services.target with
@@ -512,6 +511,16 @@ let cm_host inst : Lui_elements.t =
               end;
               flush_save ()
           | _ -> ());
+    let on_event ~name ~value ~key =
+      match name, value, key with
+      | "input", Some src, _ -> refresh_and_save src
+      | "key", _, Some "Escape" -> flush_save ()
+      | _ -> ()
+    in
+    if advanced then
+      Render_code.block ~self:(V.get inst).V.query_block_uuid ~lang:"clojure"
+        ~native ~id:editor_id ~source_role:"query-code" ~on_event cur
+    else if native then
       Ui_components.with_props
         [ Ui_components.Prop.font_family "var(--ls-font-family-code, monospace)"
         ; Ui_components.Prop.font_size "0.875rem"
@@ -520,16 +529,6 @@ let cm_host inst : Lui_elements.t =
            ~accessibility_identifier:editor_id ~grow:1. ~min_height:72
            ~padding:8 ~text:cur ~autofocus:true
            ~on_input:refresh_and_save [])
-    end else
+    else
       Logseq_codemirror.cm ~key:"cm" ~source_role:"query" ~value:cur
-        ~style_class:"CodeMirror"
-        ~on_event:(fun ~name ~value ~key ->
-          match (name, key) with
-          | "input", _ ->
-              refresh_and_save (Option.value value ~default:"")
-          | "key", Some "Escape" ->
-              (* Another placement may have saved since this editor's last
-                 input. Only a local edit waiting for autosave can be flushed. *)
-              flush_save ()
-          | _ -> ())
-        ())
+        ~style_class:"CodeMirror" ~on_event ())

@@ -291,7 +291,7 @@ external set_timeout_id : (unit -> unit) -> int -> int = "setTimeout"
 external clear_timeout : int -> unit = "clearTimeout"
   [@@mel.scope "window"]
 
-type vrow = { v_index : int; v_key : string; v_start : float }
+type vrow = { v_index : int; v_key : string; v_start : float; v_preview : float option }
 
 type vstate = { v_rows : vrow list; v_total : float }
 
@@ -570,19 +570,83 @@ let observe_projection_rows (ctx : Lui_ui.ui_context) ~root_id ~on_measure ~on_w
     if !sync_timer >= 0 then clear_timeout !sync_timer;
     !cleanup ())
 
-let rows_of (v : V.t) =
-  Array.to_list (V.get_virtual_items v)
-  |> List.map (fun it ->
-         { v_index = V.item_index it
-         ; v_key = V.item_key it
-         ; v_start = V.item_start it
-         })
+(* Measuring a tall row can shrink the forward window several times within
+   one frame. Keep its already mounted trailing rows while scrolling down,
+   bounded by one window. Read their updated offsets from the virtualizer. *)
+let rows_of last_mounted (v : V.t) =
+  let items = V.get_virtual_items v in
+  let count = Array.length items in
+  if count = 0 then (last_mounted := -1; [])
+  else
+    let last = V.item_index items.(count - 1) in
+    let stop =
+      if !last_mounted > last && V.is_scrolling v
+         && Js.Nullable.toOption (V.scroll_direction v) = Some "forward"
+         && !last_mounted < Array.length (V.measurements_cache v)
+      then min !last_mounted (last + count)
+      else last
+    in
+    last_mounted := stop;
+    let prepend it rest =
+      { v_index = V.item_index it; v_key = V.item_key it; v_start = V.item_start it; v_preview = None } :: rest
+    in
+    let rec trailing i acc =
+      if i <= last then acc
+      else trailing (i - 1) (prepend (V.measurements_cache v).(i) acc)
+    in
+    Array.fold_right prepend items (trailing stop [])
+
+(* Appending a page needs no key table. Only a splice that moves keys
+   needs to match the remaining items against their previous positions. *)
+let update_versions versions ~key_of ~same_item old items =
+  let n = Array.length old and m = Array.length items in
+  let dirty = ref (n <> m) in
+  let update key before after =
+    if not (same_item before after) then begin
+      dirty := true;
+      let version = Option.value (Hashtbl.find_opt versions key) ~default:0 in
+      Hashtbl.replace versions key (version + 1)
+    end
+  in
+  let rec prefix i =
+    if i = n || i = m then i
+    else if old.(i) == items.(i) then prefix (i + 1)
+    else
+      let key = key_of items.(i) in
+      if key <> key_of old.(i) then i
+      else begin
+        update key old.(i) items.(i);
+        prefix (i + 1)
+      end
+  in
+  let first = prefix 0 in
+  if first = m then begin
+    for i = first to n - 1 do
+      Hashtbl.remove versions (key_of old.(i))
+    done
+  end else if first < n then begin
+    dirty := true;
+    let previous = Hashtbl.create (n - first) in
+    for i = first to n - 1 do
+      Hashtbl.add previous (key_of old.(i)) old.(i)
+    done;
+    for i = first to m - 1 do
+      let key = key_of items.(i) in
+      match Hashtbl.find_opt previous key with
+      | None -> ()
+      | Some before ->
+          Hashtbl.remove previous key;
+          update key before items.(i)
+    done;
+    Hashtbl.iter (fun key _ -> Hashtbl.remove versions key) previous
+  end;
+  !dirty
 
 (* Attach after the host commits the list element, before the browser paints
    the first window. The list scope owns cleanup. *)
 let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
     data versions key_of overscan estimate_size pin_key pin_sig data_sig
-    ?on_projection_measure ?on_projection_width same_item on_end =
+    ?(previews = false) ?on_projection_measure ?on_projection_width same_item on_end =
   match get_by_id list_id, get_by_id scroll_parent_id with
   | Some list_el, Some scroll_el ->
       let scrollbar_label = get_attr list_el "data-scrollbar-label" in
@@ -607,6 +671,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
       let last_width = ref None in
       let width_measure_timer = ref (-1) in
       let phase=ref `Starting in
+      let last_mounted = ref (-1) in
       let sample_list_width () =
         match on_projection_width with
         | None -> `Unchanged
@@ -630,11 +695,14 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
               0
         | _ -> ()
       in
-      let publish v = match !phase with
+      let motion = ref Outline_motion.Steady in
+      let last_move = ref 0. in
+      let frame_pending = ref false in
+      let rec publish ?(sync_scroll = false) v = match !phase with
       | `Starting | `Disposed -> ()
       | `Active ->
         notify_list_width v;
-        let rows = rows_of v in
+        let rows = rows_of last_mounted v in
         let rows =
           match pin_key () with
           | Some key
@@ -649,6 +717,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
                   let r =
                     { v_index = i
                     ; v_key = key
+                    ; v_preview = None
                     ; v_start = V.item_start (V.measurements_cache v).(i)
                     }
                   in
@@ -659,6 +728,52 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
                   in
                   insert rows)
           | _ -> rows
+        in
+        let rows =
+          if not previews then rows else begin
+            let open Outline_motion in
+            let offset = scroll_top scroll_el in
+            if Block_selection.is_down () then motion := Steady
+            else if sync_scroll && offset <> !last_scroll then begin
+              (* TanStack coalesces scroll events. Normalize movement to a frame. *)
+              let now = Js.Date.now () in
+              let elapsed = Float.min 64. (Float.max 16. (now -. !last_move)) in
+              last_move := now;
+              let distance = Float.abs (offset -. !last_scroll) *. 16. /. elapsed in
+              let height = D.el_client_height scroll_el in
+              let clipped = offset +. height >= D.el_scroll_height scroll_el -. 1. in
+              let fast = fast_step ~distance ~height ~clipped ~previous:(!motion = Fling) in
+              motion := advance !motion ~fast ~pending:true
+            end else if not (V.is_scrolling v) then
+              motion := advance !motion ~fast:false ~pending:true;
+            if !motion = Steady then rows else begin
+              let previous = (Signal.sample (Signal.value st)).v_rows in
+              let mounted = Hashtbl.create (List.length previous) in
+              List.iter (fun row -> if row.v_preview = None then
+                Hashtbl.add mounted row.v_key ()) previous;
+              Option.iter (fun key -> Hashtbl.replace mounted key ()) (pin_key ());
+              (* Measurements can publish repeatedly within one frame. *)
+              let budget = ref (if !frame_pending then 0 else mount_limit !motion) in
+              let pending = ref false in
+              let rows = List.map (fun row ->
+                let fresh = not (Hashtbl.mem mounted row.v_key) in
+                if defer_row !motion budget ~fresh then begin
+                  pending := true;
+                  let height = V.item_size (V.measurements_cache v).(row.v_index) in
+                  {row with v_preview = Some height}
+                end else row) rows in
+              if !motion = Settling then begin
+                if not !pending then motion := Steady
+                else if not !frame_pending then begin
+                  frame_pending := true;
+                  D.request_animation_frame (fun () ->
+                    frame_pending := false;
+                    if !phase = `Active && !motion = Settling then publish v)
+                end
+              end;
+              rows
+            end
+          end
         in
         Signal.set st { v_rows = rows; v_total = V.get_total_size v };
         (* scroll-driven republishes must commit inside this task — the
@@ -705,9 +820,21 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
          undershoot real journal rows (~75px) so hard that fast
          scrolling overshoots the estimated document end — the window
          then covers pure gap and every row unmounts (white frames) *)
+      (* The virtualizer may revisit every unmeasured row on each resize.
+         Retain estimates only while their source rows are unchanged. *)
+      let estimates = ref [||] in
+      let update_estimates old items =
+        if previews then
+          estimates := Array.mapi (fun i item ->
+            if i < Array.length old && item == old.(i) then !estimates.(i)
+            else estimate_size i) items
+      in
       let measured_avg = ref 0. in
       let estimate_adaptive i =
-        if !measured_avg > 0. then !measured_avg else estimate_size i
+        (* Re-estimating skipped days from the last measured row moves the
+           entire viewport when a preview becomes an interactive row. *)
+        if previews then !estimates.(i)
+        else if !measured_avg = 0. then estimate_size i else !measured_avg
       in
       let note_measurement height =
         if height > 0. then
@@ -721,7 +848,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
           ~estimateSize:estimate_adaptive ~scrollToFn:V.element_scroll
           ~observeElementRect:V.observe_element_rect
           ~observeElementOffset:V.observe_element_offset
-          ~onChange:(fun inst _sync -> publish inst)
+          ~onChange:(fun inst sync_scroll -> publish ~sync_scroll inst)
           ~getItemKey:(fun i -> key_of !data.(i))
           ~overscan ~scrollMargin:!margin
           ~useAnimationFrameWithResizeObserver:true
@@ -747,6 +874,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
       (match data_sig with
        | Some s -> data := Signal.sample s
        | None -> ());
+      update_estimates [||] !data;
       let v = V.make (options ()) in
       let list_resize =
         match on_projection_width with
@@ -767,6 +895,10 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
           match index_of_key key with
           | -1 -> false
           | i ->
+              if !motion <> Outline_motion.Steady then begin
+                motion := Outline_motion.Steady;
+                publish v
+              end;
               let it = V.get_virtual_items v in
               let rendered =
                 Array.exists (fun r -> V.item_index r = i) it
@@ -800,7 +932,6 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
       (* spliced page snapshots push a fresh items array — swap it in
          and republish so only the touched rows re-render instead of a
          whole-list remount *)
-      let prev_items : (string, 'a) Hashtbl.t = Hashtbl.create 16 in
       let data_sub =
         match data_sig with
         | Some s ->
@@ -812,38 +943,9 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
                       state) survive the splice *)
                    let old = !data in
                    data := arr;
-                   Hashtbl.reset prev_items;
-                   Array.iter
-                     (fun it -> Hashtbl.replace prev_items (key_of it) it)
-                     old;
-                   let dirty =
-                     ref (Array.length old <> Array.length arr)
-                   in
-                   Array.iteri
-                     (fun i it ->
-                       let k = key_of it in
-                       let unchanged_at i = key_of old.(i) = k in
-                       let unchanged =
-                         i < Array.length old
-                         && unchanged_at i
-                         &&
-                         match Hashtbl.find_opt prev_items k with
-                         | Some old_it -> same_item old_it it
-                         | None -> false
-                       in
-                       if not unchanged then begin
-                         dirty := true;
-                         match Hashtbl.find_opt prev_items k with
-                         | Some old_it when same_item old_it it -> ()
-                         | _ ->
-                             Hashtbl.replace versions k
-                               (1
-                                + Option.value
-                                    (Hashtbl.find_opt versions k)
-                                    ~default:0)
-                       end)
-                     arr;
-                   if !dirty then begin
+                   update_estimates old arr;
+                   if update_versions versions ~key_of ~same_item old arr then begin
+                     last_mounted := -1;
                      V.set_options v (options ());
                      publish v
                    end))

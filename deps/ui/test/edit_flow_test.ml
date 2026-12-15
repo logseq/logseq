@@ -167,6 +167,7 @@ let apply_ops (h : host) (os : W.t list) =
 let worker_handler (h : host) name args : W.t =
   calls := !calls @ [ name ];
   match name with
+  | "thread-api/get-block-property-areas" -> Fake_worker.empty_property_areas
   | "thread-api/apply-outliner-ops" -> (
       (match args with
        | [ W.String _repo; W.Array os; _ ] -> ops := !ops @ os
@@ -547,6 +548,7 @@ let test_fast_switch_waits_for_submitted_text (h : host) =
                       Js.Promise.resolve ())))
           else worker.Worker_client.invoke_fn name args
       | _ -> worker.Worker_client.invoke_fn name args) };
+  let controlled = !Runtime.worker in
   let first = A.commit_result "b1" "first edit" in
   let rec wait_for_submit remaining =
     if Option.is_some !release || remaining = 0 then Js.Promise.resolve ()
@@ -574,6 +576,29 @@ let test_fast_switch_waits_for_submitted_text (h : host) =
   check "the database receives the latest title after the earlier edit"
     (match !submitted with
      | [a; b; c] -> wire_has "first edit" a && wire_has "edit on second" b && wire_has "latest edit" c
+     | _ -> false);
+  (* The persisted base is stale while the first save is outstanding. *)
+  reset_editor ();
+  stage_page h [Test_check.block "b1" "latest edit"];
+  Runtime.worker := controlled;
+  submitted := [];
+  release := None;
+  set_editing ~uuid:"b1" ~buffer:"first edit" ~caret:10 ~base:"latest edit";
+  let first = A.commit_result "b1" "first edit" in
+  let* () = wait_for_submit 40 in
+  check "The first edit reached the worker" (Option.is_some !release);
+  A.update_model "b1" (fun m -> EM.set_source m "latest edit");
+  A.flush_edit ();
+  let exited = ref false in
+  let close = A.after_pending_input (fun () -> exited := true; Js.Promise.resolve ()) in
+  let* () = h.wait_ms 20 in
+  check "Context changes wait for a submitted save after the editor unmounts" (not !exited);
+  Option.iter (fun finish -> finish ()) !release;
+  let* () = first in
+  let* () = close in
+  check "Reverting to the original title during an older write survives exit"
+    (!exited && match !submitted with
+     | [a; b] -> wire_has "first edit" a && wire_has "latest edit" b
      | _ -> false);
   Runtime.worker := Some worker;
   reset_editor ();
@@ -1154,6 +1179,19 @@ let test_undo_redo_resync (h : host) =
   eqs "redo forces buffer resync" "redone-title" (editing_now ()).S.buffer;
   check "redo op reached worker"
     (List.mem "thread-api/undo-redo-redo" !calls);
+  let worker = Option.get !Runtime.worker in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn=(fun name args ->
+      match name with
+      | "thread-api/undo-redo-undo" | "thread-api/undo-redo-redo" ->
+          Js.Promise.resolve (W.Map [W.kw "applied?", W.Bool false;
+                                      W.kw "reason", W.kw "history-conflict"])
+      | _ -> worker.invoke_fn name args)};
+  set_editing ~uuid:"b1" ~buffer:"keep draft" ~caret:10 ~base:"orig";
+  let* () = Ops.undo () in
+  eqs "blocked undo preserves the buffer" "keep draft" (editing_now ()).S.buffer;
+  let* () = Ops.redo () in
+  eqs "blocked redo preserves the buffer" "keep draft" (editing_now ()).S.buffer;
+  Runtime.worker := Some worker;
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -1248,6 +1286,35 @@ let test_enter_split (h : host) =
   check "settled enter ordering" (current_titles () = [ "ab"; ""; "cd" ]);
   let* () = settle h 40 in
   h.sync_page ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_exit_during_input (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "A" ];
+  set_editing ~uuid:"b1" ~buffer:"A" ~caret:1 ~base:"A";
+  install_worker ~repo:h.repo h;
+  let e = editing_now () in
+  Editor_keys.start_vertical "b1" e.S.scope e.S.epoch (EI.Key (EM.key_ev "End", false)) 1;
+  Editor_keys.apply_input "b1" (EI.Insert "B");
+  A.flush_edit ();
+  let* () = A.after_pending_input (fun () -> Js.Promise.resolve ()) in
+  check "Opening a dialog drains text queued behind native caret measurement"
+    (List.exists (wire_has "AB") !ops && Option.is_none !Editor_keys.pending_vertical);
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "A" ];
+  set_editing ~uuid:"b1" ~buffer:"A" ~caret:1 ~base:"A";
+  install_worker ~repo:h.repo h;
+  let input event = Editor_keys.apply_input (editing_now ()).S.uuid event in
+  let enter () = input (EI.Key (EM.key_ev "Enter", false)) in
+  enter ();
+  input (EI.Insert "B");
+  enter ();
+  input (EI.Insert "C");
+  let* () = A.after_pending_input (fun () -> Js.Promise.resolve ()) in
+  h.sync_page ();
+  check "Exit persists each line of a burst without waiting between Enter and text"
+    (current_titles () = ["A"; "B"; "C"] && S.editing () = None);
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -1736,10 +1803,11 @@ let test_indent_type_double_undo_caret (h : host) =
   (* G2 undo-typing: master restore-cursor! prefers start-pos on undo. *)
   stage_page h [Test_check.block "b1" "abc"];
   set_editing ~uuid:"b1" ~buffer:"abc" ~caret:3 ~base:"abc";
-  check "history_editing records master start-pos/end-pos"
+  S.clear_editor_start_pos ();
+  check "A new transaction after autosave starts at the live caret"
     (match S.history_editing (editing_now ()) with
      | W.Map kvs ->
-         W.get (W.Map kvs) "start-pos" = Some (W.Int 0)
+         W.get (W.Map kvs) "start-pos" = Some (W.Int 3)
          && W.get (W.Map kvs) "end-pos" = Some (W.Int 3)
          && W.get (W.Map kvs) "caret" = Some (W.Int 3)
      | _ -> false);
@@ -1749,7 +1817,8 @@ let test_indent_type_double_undo_caret (h : host) =
       ; W.Keyword "scope", W.String "main"
       ; W.Keyword "start-pos", W.Int 0
       ; W.Keyword "end-pos", W.Int 3
-      ; W.Keyword "caret", W.Int 3 ]
+      ; W.Keyword "caret", W.Int 3
+      ; W.Keyword "anchor", W.Int 1 ]
   in
   set_editing ~uuid:"b1" ~buffer:"abc" ~caret:3 ~base:"abc";
   let* () = A.restore_history
@@ -1763,8 +1832,19 @@ let test_indent_type_double_undo_caret (h : host) =
   let* () = A.restore_history
       (W.Map [ W.Keyword "undo?", W.Bool false;
                W.Keyword "editor-cursors", W.List [cursor] ]) in
-  check "Redo restores end-pos / caret"
-    (S.editing_uuid () = Some "b1" && (editing_now ()).model.EM.caret = 3);
+  check "Redo restores a collapsed caret at end-pos"
+    (S.editing_uuid () = Some "b1" && (editing_now ()).model.EM.caret = 3
+     && not (EM.has_selection (editing_now ()).model));
+  let restore_one undo key =
+    let cursor = W.Map [W.Keyword "block-uuid", W.Uuid "b1";
+                        W.Keyword "scope", W.String "main"; W.Keyword key, W.Int 2] in
+    A.restore_history (W.Map [W.Keyword "undo?", W.Bool undo;
+      W.Keyword "editor-cursors", W.List [cursor]]) in
+  let* () = restore_one true "end-pos" in
+  check "Undo uses end-pos when start-pos is absent" ((editing_now ()).model.EM.caret = 2);
+  set_editing ~uuid:"b1" ~buffer:"abc" ~caret:0 ~base:"abc";
+  let* () = restore_one false "start-pos" in
+  check "Redo uses start-pos when end-pos is absent" ((editing_now ()).model.EM.caret = 2);
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -2227,6 +2307,63 @@ let test_navigation_retires_dirty_editor (h : host) =
   in
   switch [ false; true ]
 
+let test_property_history (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  let saved = h.snapshot () and worker = !Runtime.worker in
+  stage_page h [Test_check.block "b1" "first"; Test_check.block "b2" "second"];
+  let writes = ref [] in
+  Runtime.worker := Some {(Option.get worker) with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/apply-outliner-ops", [_; W.Array [op]; opts] ->
+        writes := (op_name op, W.get opts "gen-undo-ops?") :: !writes;
+        Js.Promise.resolve (W.Map [W.kw "result", W.Bool true])
+    | _ -> Js.Promise.resolve (worker_handler h name args))};
+  let ident = "user.property/status" and value = W.String "ready" in
+  let* _ = Properties_data.set_block_property ~block_uuid:"b1" ~ident ~value in
+  let* _ = Properties_data.batch_set_property ~block_uuids:["b1";"b2"] ~ident ~value in
+  let* () = Ops.apply_maintenance [Ops.set_block_property "b1" ident value] in
+  let* _ = Sdk_write.apply_op "set-block-property" [W.Uuid "b1"; W.kw ident; value] in
+  check "Only interactive property writes record history, with one entry for a batch"
+    (List.rev !writes =
+      ["set-block-property", Some (W.Bool true); "batch-set-property", Some (W.Bool true);
+       "set-block-property", None; "set-block-property", None]);
+  Runtime.worker := worker;
+  h.restore saved;
+  Js.Promise.resolve ()
+
+let test_page_delete_history (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  let saved = h.snapshot () and hash = Ui_services.nav_hash () and worker = !Runtime.worker in
+  Ui_services.nav_replace_hash "#/page/previous";
+  Ui_services.nav_set_hash "#/page/p";
+  let deleted = ref [] and navigations = ref 0 in
+  let result = ref (W.Map [W.kw "truncated?", W.Bool true]) in
+  Runtime.worker := Some {(Option.get worker) with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/apply-outliner-ops", [_; W.Array [op]; opts] when op_name op = "delete-page" ->
+        deleted := W.get opts "gen-undo-ops?" :: !deleted;
+        Js.Promise.resolve (W.Map [W.kw "result", !result])
+    | "thread-api/undo-redo-record-ui-state", _ ->
+        incr navigations; Js.Promise.resolve W.Nil
+    | _ -> Js.Promise.resolve (worker_handler h name args))};
+  stage_page h [Test_check.block "b1" "journal entry"];
+  let* () = Page_ops.delete "p" in
+  check "Truncating today's journal preserves its route" (Ui_services.nav_hash () = "#/page/p");
+  result := W.Bool true;
+  stage_page h [Test_check.block "b2" "page content"];
+  let* () = Page_ops.delete "p" in
+  let* () = h.wait_ms 25 in
+  check "Both kinds of page deletion participate in undo and redo"
+    (!deleted = [Some (W.Bool true); Some (W.Bool true)]);
+  check "Recycling a page returns to the previous location without another undo step"
+    (Ui_services.nav_hash () = "#/page/previous" && !navigations = 0);
+  Ui_services.nav_replace_hash hash;
+  Runtime.worker := worker;
+  h.restore saved;
+  Js.Promise.resolve ()
+
 let test_navigation_history (h : host) =
   let* () = settle h 40 in
   reset_editor ();
@@ -2506,8 +2643,8 @@ let test_task_cycle (h : host) =
              | W.Array [W.Keyword "batch-set-property";
                         W.Array [_; W.Keyword "logseq.property/status"; W.Int id; _]] ->
                  status := Some id; writes := !writes @ [!status]
-             | W.Array [W.Keyword "remove-block-property";
-                        W.Array [_; W.Keyword "logseq.property/status"]] ->
+             | W.Array [W.Keyword "batch-remove-property";
+                        W.Array [W.List [W.Uuid "b1"]; W.Keyword "logseq.property/status"]] ->
                  status := None; writes := !writes @ [None]
              | _ -> ()) mutations
          | _ -> ());
@@ -3355,13 +3492,40 @@ let test_move_block_chord (h : host) =
               stop_propagation = (fun () -> ()); stop_immediate = (fun () -> ()) });
         let* () = h.wait_ms 25 in
         let* () = settle h 40 in
-        let expected_move = moves && not (mac && meta && editing) in
+        let expected_move = moves in
         check (Printf.sprintf "move chord mac=%b meta=%b alt=%b editing=%b up=%b"
             mac meta alt editing up)
           (List.mem (Ops.move_up_down [ "b2" ] up) !ops = expected_move);
         reset_editor ();
         run rest
-  in run cases
+  in
+  let* () = run cases in
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "first";
+                Test_check.block "b2" "middle"; Test_check.block "b3" "last" ];
+  reset_editor ();
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b2" ~buffer:"middle" ~caret:3 ~base:"middle";
+  let prevented = ref false and stopped = ref false in
+  Editor_keys.on_global_key
+    { Ui_services.x = 0.; y = 0.; shift = true; meta = mac; ctrl = false;
+      alt = not mac; composing = false; key = Some "ArrowUp"; key_char = None;
+      buttons = 0; button = 0; repeat = false; movement_x = 0.; movement_y = 0.;
+      default_prevented = false; target = None; touches = [];
+      detail = (fun _ -> None); detail_json = (fun _ -> None);
+      clipboard_get = (fun _ -> "");
+      clipboard_snapshot = (fun () -> Ui_services.empty_clipboard_snapshot);
+      clipboard_set = (fun _ _ -> ()); data_transfer_get = (fun _ -> "");
+      files = []; has_files = false;
+      prevent_default = (fun () -> prevented := true);
+      stop_propagation = (fun () -> ());
+      stop_immediate = (fun () -> stopped := true) };
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "capture-phase move chord dispatches while editing"
+    (!prevented && !stopped && List.mem (Ops.move_up_down [ "b2" ] true) !ops);
+  reset_editor ();
+  Js.Promise.resolve ()
 
 let test_platform_delete (h : host) =
   let mac = Ui_services.env_is_mac () in
@@ -4363,7 +4527,24 @@ let test_tag_alias_completion (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_journal_refresh_identity () =
+  let row i = block (string_of_int i) "Journal row" in
+  let previous = List.init 600 row in
+  let inserted = block "new" "Inserted" in
+  let child = block "child" "Child" in
+  let refresh = List.init 600 (fun i ->
+    if i = 592 then block ~children:[child] "592" "Updated" else row i) in
+  let merged = Model.merge_blocks previous (inserted :: List.rev refresh) in
+  check "journal refresh preserves new order and reuses only unchanged rows"
+    (List.hd merged == inserted &&
+     List.for_all2 (fun old fresh ->
+       if old.Model.block_uuid = Some "592" then
+         fresh.Model.block_title = "Updated" && fresh.block_children = [child]
+       else old == fresh)
+       previous (List.rev (List.tl merged)))
+
 let run (_h : host) =
+  test_journal_refresh_identity ();
   test_measure_deferred ();
   test_stale_line_ranges ()
 
@@ -4400,6 +4581,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_quick_add_resync_preserves_saved_draft h in
   let* () = test_undo_redo_resync h in
   let* () = test_enter_split h in
+  let* () = test_exit_during_input h in
   let* () = test_fast_numbered_enter h in
   let* () = test_fast_enter_backspace_empty_new_block h in
   let* () = test_delete_merge_next h in
@@ -4423,6 +4605,8 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_navigation_retires_dirty_editor h in
   let* () = test_history_after_navigation h in
   let* () = test_navigation_history h in
+  let* () = test_property_history h in
+  let* () = test_page_delete_history h in
   let* () = test_queued_history_origin h in
   let* () = test_delete_selection_history h in
   let* () = test_property_command_refresh h in

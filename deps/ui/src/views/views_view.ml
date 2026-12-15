@@ -174,7 +174,7 @@ let body_el ?(equal=body_eq) inst : t =
     ]
 
 let reference_section_visible (s : V.vstate) =
-  Wr.row_count s.V.data > 0 || s.V.items_count > 0
+  Wr.has_rows s.V.data
   || (s.V.data <> Wr.VEmpty && s.V.view_error = None
       && (s.V.filters <> [] || s.V.input <> ""
           || s.V.ref_includes <> [] || s.V.ref_excludes <> []))
@@ -196,6 +196,8 @@ let view_el inst : t =
     | V.KLinkedRefs | V.KUnlinkedRefs ->
         a.V.fetch_limit = b.V.fetch_limit
         && (not inst.V.virtualize || V.Sset.equal a.V.collapsed_groups b.V.collapsed_groups)
+    | _ when inst.V.virtualize && a.V.display_type = "list" ->
+        V.Sset.equal a.V.collapsed_groups b.V.collapsed_groups
     | _ -> true
   in
   let inner =
@@ -539,7 +541,7 @@ let fetch_column_properties inst ~fresh ~on_error all_props f =
 
 (* Fetch using the next configuration, then install it with the result. *)
 let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
-    ?on_ready ?(selecting=false) ?(reset_table_window=false)
+    ?on_ready ?(resume = fun f -> f ()) ?(selecting=false) ?(reset_table_window=false)
     ?(configure = Fun.id) ?(after = fun () -> ()) inst =
   let gen = V.new_fetch inst in
   inst.V.pending_data := Some gen;
@@ -567,7 +569,7 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
   let view_uuid = state.V.view_uuid in
   let key = Db.key_view_data view_uuid ctx in
   let fresh () = V.fetch_fresh inst gen in
-  let finish update collapse =
+  let publish update collapse =
     if fresh () && !(inst.V.pending_data) = Some gen then begin
       inst.V.pending_data := None;
       inst.V.pending_selection := None;
@@ -581,6 +583,8 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
           after ()
     end
   in
+  let finish update collapse =
+    if fresh () then resume (fun () -> publish update collapse) in
   let no_collapse ~current:_ = () in
   let on_error () =
     if row_offset > 0 then begin
@@ -715,12 +719,8 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
   in
   if built_in then begin
     let repo = Db.repo () in
-    ignore ((let* entities = Runtime.invoke3 "thread-api/pull-many"
-        (W.String repo) (W.String "[:db/id]")
-        (W.Array (List.map (fun uuid -> W.Array [W.kw "block/uuid"; W.Uuid uuid])
-          state.V.query_rows)) in
-      Outliner_ops.check_loader_result entities;
-      if not (V.fetch_fresh inst gen) then Js.Promise.resolve () else
+    let load_rows entities =
+      if not (fresh ()) then Js.Promise.resolve () else
       let fields = match ctx with W.Map fields -> fields | _ -> assert false in
       let fields = List.filter_map (fun (k,v) -> match k with
         | W.Keyword "query-row-uuids" | W.Keyword "group-by-property-ident" -> None
@@ -731,7 +731,15 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
           W.Int (Option.get (W.map_get_int entity "db/id"))) (W.elems entities))) :: fields in
       let* data = Runtime.invoke3 "thread-api/get-view-data" (W.String repo) W.Nil (W.Map fields) in
       Outliner_ops.check_loader_result data;
-      apply (Some data); Js.Promise.resolve ()) |> Db.catch_quiet ~on_error)
+      if fresh () then resume (fun () -> apply (Some data));
+      Js.Promise.resolve () in
+    ignore ((let* entities = Runtime.invoke3 "thread-api/pull-many"
+        (W.String repo) (W.String "[:db/id]")
+        (W.Array (List.map (fun uuid -> W.Array [W.kw "block/uuid"; W.Uuid uuid])
+          state.V.query_rows)) in
+      Outliner_ops.check_loader_result entities;
+      if fresh () then resume (fun () -> ignore (load_rows entities |> Db.catch_quiet ~on_error));
+      Js.Promise.resolve ()) |> Db.catch_quiet ~on_error)
   end else if Ui_services.env_publishing () && view_uuid = "" then
     let repo = Db.repo () in
     let owner_ref = match inst.V.owner with
@@ -799,9 +807,9 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
         ~f:(fun snap -> apply (Db.snapshot_value snap key))
         [ Db.resource_view_data view_uuid ctx ]
 
-let load_query_results ?(built_in=false) ?(after = fun () -> ()) inst configure =
+let load_query_results ?(built_in=false) ?(resume = fun f -> f ()) ?(after = fun () -> ()) inst configure =
   let state = configure (V.get inst) in
-  if state.V.query_rows <> [] then load_view_data ~built_in ~configure ~after inst
+  if state.V.query_rows <> [] then load_view_data ~built_in ~resume ~configure ~after inst
   else
     let gen = !(inst.V.data_gen) in
     let fresh () = V.fetch_fresh inst gen in
@@ -814,8 +822,11 @@ let load_query_results ?(built_in=false) ?(after = fun () -> ()) inst configure 
         after ()
       end in
     fetch_blocks ~fresh ~on_error state ~list_row_uuids:[] uuids (fun blocks _ ->
-      V.update inst (fun s -> { (configure s) with V.blocks; columns; loading = false });
-      after ())
+      resume (fun () ->
+        if fresh () then begin
+          V.update inst (fun s -> { (configure s) with V.blocks; columns; loading = false });
+          after ()
+        end))
 
 let configured_query ~(page : Model.page) query : t =
  Lui_elements.scoped (fun ctx ->
@@ -829,6 +840,33 @@ let configured_query ~(page : Model.page) query : t =
   let render_content = Signal.state ctx.Lui_ui.ui_scheduler false in
   let breadcrumbs = Signal.state ctx.Lui_ui.ui_scheduler V.Smap.empty in
   let breadcrumb_request = Ui_effect.request () in
+  (* Each journal query owns one pending task. A refresh supersedes
+     any continuation of its previous request, including a config read
+     that completed after the user resumed typing. *)
+  let pending = ref None and idle_timer = ref None in
+  let cancel_pending () =
+    pending := None;
+    Option.iter Ui_services.timers_clear_timeout !idle_timer;
+    idle_timer := None in
+  let rec run_when_idle () =
+    idle_timer := None;
+    if Ui_effect.alive ctx.Lui_ui.ui_scope then
+      match Editor_state.journal_query_delay_ms () with
+      | 0 ->
+          let task = !pending in
+          pending := None;
+          Option.iter (fun f -> f ()) task
+      | ms -> idle_timer := Some (Ui_services.timers_timeout run_when_idle ms) in
+  let schedule task =
+    if Ui_effect.alive ctx.Lui_ui.ui_scope then begin
+      let start = Option.is_none !pending in
+      pending := Some task;
+      if start then
+        ignore (Js.Promise.(resolve () |> then_ (fun () -> run_when_idle (); resolve ())))
+    end in
+  let resume task =
+    if Option.is_none !pending && Ui_effect.alive ctx.Lui_ui.ui_scope then
+      if Editor_state.journal_query_delay_ms () = 0 then task () else schedule task in
   let refresh_breadcrumbs () =
     let state = V.get inst in
     if show_breadcrumbs && not (Runtime.signal_get collapsed)
@@ -865,9 +903,9 @@ let configured_query ~(page : Model.page) query : t =
                            V.Smap.add uuid (List.map Decode.block_of_wire blocks) acc)
                   | None -> acc)
                   parents keys in
-                load parents rest
+                resume (fun () -> if fresh () then load parents rest)
               end) in
-      load V.Smap.empty (Views_table.all_row_uuids state)
+      resume (fun () -> if fresh () then load V.Smap.empty (Views_table.all_row_uuids state))
     end in
   let list_row_prefix =
     if show_breadcrumbs then
@@ -890,30 +928,43 @@ let configured_query ~(page : Model.page) query : t =
         collapse_timer := None
     | None -> ()
   in
+  let css = Ui_services.env_css_animations () in
+  let progress = Signal.state ctx.ui_scheduler 0. in
+  let animate closing =
+    let from = Runtime.signal_get progress in
+    let target = if closing then 0. else 1. in
+    let start = Ui_services.time_now () in
+    let duration = 200. *. abs_float (target -. from) in
+    let rec tick () =
+      let elapsed = Ui_services.time_now () -. start in
+      if elapsed >= duration then begin
+        collapse_timer := None;
+        Signal.set progress target;
+        if closing then Signal.set render_content false
+      end else begin
+        let t = elapsed /. duration in
+        let eased = t *. t *. (3. -. 2. *. t) in
+        Signal.set progress (from +. (target -. from) *. eased);
+        collapse_timer := Some (Ui_services.timers_timeout tick 16)
+      end;
+      Runtime.flush ()
+    in
+    tick () in
   let toggle_collapsed () =
     clear_collapse_timer ();
     let next = not (Runtime.signal_get collapsed) in
     if not next then Signal.set render_content true;
     Signal.set collapsed next;
-    if not next then begin
-      refresh_breadcrumbs ();
-      !refresh_ref ()
-    end;
-    if next then
-      if Ui_services.env_css_animations () then
-        collapse_timer :=
-          Some
-            (Ui_services.timers_timeout
-               (fun () ->
-                 collapse_timer := None;
-                 Signal.set render_content false;
-                 Runtime.flush ())
-               200)
-      else begin
-        Signal.set render_content false;
-        Runtime.flush ()
-      end;
-    Runtime.flush ()
+    if not next then !refresh_ref ();
+    if not css then animate next
+    else begin
+      if next then
+        collapse_timer := Some (Ui_services.timers_timeout (fun () ->
+          collapse_timer := None;
+          Signal.set render_content false;
+          Runtime.flush ()) 200);
+      Runtime.flush ()
+    end
   in
   let title, title_label = match W.get query "title", W.get query "title-key" with
     | _, Some (W.Keyword key) ->
@@ -936,30 +987,42 @@ let configured_query ~(page : Model.page) query : t =
     group_by=None});
   (* Configured journal queries supply the header count even while
      collapsed. Outliner query blocks have a separate folding lifecycle. *)
-  let refresh () =
+  let refresh ~resume () =
     if Ui_effect.alive ctx.Lui_ui.ui_scope then begin
       Ui_services.perf_mark "query:configured-journal";
-      Views_query.run ~page_title:page.page_title ~built_in:true inst
-        (load_query_results ~built_in:true ~after:refresh_breadcrumbs inst)
+      Views_query.run ~page_title:page.page_title ~built_in:true ~resume inst
+        (load_query_results ~built_in:true ~resume ~after:refresh_breadcrumbs inst)
     end in
-  refresh_ref := refresh;
-  let refresh_pending = ref false in
-  let schedule_refresh () =
-    if not !refresh_pending then begin
-      refresh_pending := true;
-      ignore (Js.Promise.(resolve () |> then_ (fun () ->
-        refresh_pending := false; refresh (); resolve ())))
-    end in
-  let sub = Runtime.on_sync (fun _ -> schedule_refresh ()) in
+  let refresh_when_idle () = schedule (refresh ~resume) in
+  refresh_ref := refresh_when_idle;
+  (* The same block can be edited in the journal or in several queries.
+     Only the originating view bypasses idle on editor exit, including
+     the continuations that fetch and publish its result rows. *)
+  Editor_state.ensure ctx;
+  let target = Editor_state.editing_target_sig () in
+  let list_prefix = inst.V.collapse_scope ^ ":" in
+  let table_scope = "view-" ^ string_of_int inst.V.id in
+  let previous = ref (Signal.get target) in
+  ignore (Signal.own ctx.Lui_ui.ui_scope
+    (Signal.subscribe ~emit_initial:false target (fun next ->
+      let exited = !previous in
+      previous := next;
+      match exited with
+      | Some (_, scope) when scope = table_scope || String.starts_with ~prefix:list_prefix scope ->
+          cancel_pending ();
+          refresh ~resume:(fun task -> if Ui_effect.alive ctx.Lui_ui.ui_scope then task ()) ()
+      | _ -> ())));
+  let sub = Runtime.on_sync (fun _ -> refresh_when_idle ()) in
   ignore (Signal.own ctx.Lui_ui.ui_scope
     (Signal.subscribe ~emit_initial:false (Runtime.model_signal ()) (fun model ->
       if model.Model.context_revision <> !(inst.V.data_context_revision) then
-        schedule_refresh ())));
+        refresh_when_idle ())));
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
     clear_collapse_timer ();
+    cancel_pending ();
     Runtime.off_sync sub; incr inst.V.data_gen;
     Editor_state.clear_collapse_scope ~descendants:true ~scope:inst.V.collapse_scope ());
-  schedule_refresh ();
+  refresh_when_idle ();
   let collapsed_sig = Signal.value collapsed in
   let arrow =
     if Ui_services.env_css_animations () then
@@ -1014,21 +1077,41 @@ let configured_query ~(page : Model.page) query : t =
                             []) ] ])
              ]) ]
   in
+  let content = if_ ~test:(Signal.value render_content)
+      (column ~style_class:"custom-query-results" ~margin_left:4 ~margin_top:4
+         [ reactive ~equal:body_eq
+             (fun s ->
+               match query_content_key s with
+               | `Table -> Views_table.result_el ?list_row_prefix inst s
+               | _ -> query_content inst s)
+             (sig_of inst) ]) in
   let results =
-    Ui_parts.class_signal collapsed_sig
-      (fun c -> "ls-foldable-content" ^ if c then " is-collapsed" else "")
-      (box ~key:"query-fold" ~grow:1.
-         ~transition:"grid-template-rows 0.2s ease-in-out"
-         [ box ~key:"query-fold-inner" ~style_class:"ls-foldable-content-inner"
-             ~transition:"opacity 0.2s ease-in-out, transform 0.2s ease-in-out"
-             [ if_ ~test:(Signal.value render_content)
-                 (column ~style_class:"custom-query-results" ~margin_left:4 ~margin_top:4
-                    [ reactive ~equal:body_eq
-                        (fun s ->
-                          match query_content_key s with
-                          | `Table -> Views_table.result_el ?list_row_prefix inst s
-                          | _ -> query_content inst s)
-                        (sig_of inst) ]) ] ])
+    if css then
+      Ui_parts.class_signal collapsed_sig
+        (fun c -> "ls-foldable-content" ^ if c then " is-collapsed" else "")
+        (box ~key:"query-fold" ~grow:1.
+           ~transition:"grid-template-rows 0.2s ease-in-out"
+           [ box ~key:"query-fold-inner" ~style_class:"ls-foldable-content-inner"
+               ~transition:"opacity 0.2s ease-in-out, transform 0.2s ease-in-out"
+               [content] ])
+    else
+      (* Clip the measured, non-shrinking body. Only the clip and opacity
+         change during motion, so result editors keep their identity. *)
+      let height = Signal.state ctx.ui_scheduler 0 in
+      let measure (frame : Lui_event_payloads.frame) =
+        let h = int_of_float (ceil frame.height) in
+        if Runtime.signal_get height <> h then Signal.set height h in
+      let body =
+        Ui_components.with_props
+          [ Ui_components.Prop.position `absolute; Ui_components.Prop.inset_top 0.
+          ; Ui_components.Prop.inset_left 0.; Ui_components.Prop.inset_right 0. ]
+          (column ~key:"query-fold-inner" ~on_frame:measure [content]) in
+      Ui_parts.int_prop Lui_protocol.HeightValue
+        ~value:(reactive (fun h t -> int_of_float (Float.round (float h *. t)))
+          (Signal.value height) (Signal.value progress))
+        (Ui_parts.float_prop Lui_protocol.Opacity ~value:(reactive Fun.id (Signal.value progress))
+           (Ui_components.with_props [Ui_components.Prop.overflow `hidden]
+              (column ~key:"query-fold" [body])))
   in
   (* the shell waits for a first answer like Master: an empty query
      disappears instead of offering a caret to nothing, and primed or
@@ -1090,7 +1173,7 @@ let load_views ?(on_error = fun () -> ()) inst ~on_done =
               match W.as_uuid uuid with
               | Some uuid -> uuid
               | None -> invalid_arg "Invalid view catalog UUID") uuids in
-          Db.get_blocks us ~metadata:true ~on_error:fail (fun ents ->
+          let accept ents =
             if V.fetch_fresh inst gen then begin
               (* get_blocks order is storage order — tabs follow the
                  resource's uuid order (cljs view-uuids), which also picks
@@ -1108,7 +1191,10 @@ let load_views ?(on_error = fun () -> ()) inst ~on_done =
                   { s with
                     V.views = List.filter_map (Hashtbl.find_opt by_uuid) us
                   });
-              if V.fetch_fresh inst gen then on_done () end))
+              if V.fetch_fresh inst gen then on_done () end
+          in
+          if us = [] then accept []
+          else Db.get_blocks us ~metadata:true ~on_error:fail accept)
       | _ -> fail ())
     [ Db.resource_views inst.V.owner inst.V.feature ]
 
@@ -1162,6 +1248,9 @@ let create_view ~title ~uuid inst ~after =
 (* auto-create the default "All" view (cljs create-view! auto-triggered?);
    when the owner or $$$views page cannot be resolved the view settles
    into its empty state instead of staying on Loading *)
+let empty_linked_refs s =
+  {s with V.loading=false; items_count=0; data=Wr.VGroupedList []; view_error=None}
+
 let ensure_default_view ?on_ready inst =
   let gen = !(inst.V.data_gen) in
   let current () = V.fetch_fresh inst gen in
@@ -1214,13 +1303,14 @@ let ensure_default_view ?on_ready inst =
             in
             if inst.V.kind = V.KLinkedRefs then
               let key = Db.key_ref_count ouuid in
+              let cache = Db.Journal_refs.table (Runtime.repo ()) in
               Db.snapshots ~on_error [Db.res key] ~f:(fun snap ->
                 if current () then
                   match Db.snapshot_value snap key with
                   | Some (W.Int count) when count > 0 -> create ()
                   | Some (W.Int 0) ->
-                      settle (fun s -> {s with V.loading=false; items_count=0;
-                        data=Wr.VGroupedList []; view_error=None})
+                      Db.Journal_refs.remember cache ouuid Empty_catalog_and_no_refs;
+                      settle empty_linked_refs
                   | _ -> invalid_arg "Missing linked-reference count before default view creation")
             else create ()
         | None -> settle (fun s -> { s with V.loading = false }))
@@ -1251,19 +1341,43 @@ let rename_editor_box inst (v : Wr.view_ent) : Lui_elements.t =
              | s -> Signal.set value s)
            ~on_submit:(fun _ -> commit ()) []) ]))
 
-let export_edn inst =
-  let s =
-    (V.get inst).V.blocks |> Hashtbl.to_seq_values |> List.of_seq
-    |> List.map (fun b -> Edn.to_string b)
-    |> String.concat "\n"
-  in
+let export_rows_wire (data : Wr.view_data) : W.t =
+  W.Array (List.map (fun uuid -> W.Uuid uuid) (dedupe_uuids (row_uuids_of data)))
+
+let copy_view_nodes_export (data : Wr.view_data) =
+  let open Promise_ext in
   ignore
-    (Ui_task.bind (Ui_services.clipboard_write_text s) (fun () ->
-     Runtime.send
-       (A.Toast_push
-          { M.toast_id = 0; toast_key = None; toast_text = (I.t "export/view-nodes-data-copied")
-          ; toast_kind = "success"; toast_code = None; toast_duration = None });
-     Ui_task.resolve ()))
+    ((let* result =
+        Runtime.invoke2 "thread-api/export-edn" (W.String (Db.repo ()))
+          (W.Map
+             [ (W.kw "export-type", W.Keyword "view-nodes")
+             ; (W.kw "rows", export_rows_wire data) ])
+      in
+      match W.get result "export-edn-error" with
+      | Some error ->
+          Toast.error (Wr.prop_text error);
+          Js.Promise.resolve ()
+      | None ->
+          let text = Edn.pretty result in
+          ignore
+            (Ui_task.catch
+               (Ui_task.bind (Ui_services.clipboard_write_text text) (fun () ->
+                    Runtime.send
+                      (A.Toast_push
+                         { M.toast_id = 0; toast_key = None
+                         ; toast_text = (I.t "export/view-nodes-data-copied")
+                         ; toast_kind = "success"; toast_code = None
+                         ; toast_duration = None });
+                    Ui_task.resolve ()))
+               (fun error ->
+                  Ui_services.log_error_message
+                    ("[views] export EDN clipboard write failed: " ^ Printexc.to_string error);
+                  Ui_task.resolve ()));
+          Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+       Ui_services.log_error ("[views] export EDN failed", error);
+       Toast.error (I.t "export/error-unexpected");
+       Js.Promise.resolve ()))
 
 (* Next reference window. A worker that ignored row-limit left every
    uuid in [data]; slice that locally. A windowed worker returned only
@@ -1399,6 +1513,13 @@ let ensure_full_action_rows inst on_done =
     try fetch () with e ->
       Ui_services.log_error ("full view-data request failed", e);
       finish (Error "Full view data is unavailable")
+
+let export_edn inst =
+  ensure_full_action_rows inst (function
+    | Ok data -> copy_view_nodes_export data
+    | Error message ->
+        Ui_services.log_error_message ("[views] full export rows unavailable: " ^ message);
+        Toast.error (I.t "view/error"))
 
 let add_new_object inst =
   let repo = Db.repo () in
@@ -1537,7 +1658,7 @@ let query_settings_on_page ~page_title ~block_uuid : t =
       let advanced = state.V.is_advanced || match Views_query.parse_src_result state.V.qsrc with
         | Ok (Views_query.QDatalog _) -> true
         | _ -> false in
-      if advanced then Views_query.cm_host inst
+      if advanced then Views_query.cm_host ~advanced:true inst
       else
         let source = Signal.state editor_ctx.Lui_ui.ui_scheduler false in
         let builder _ =
@@ -1685,7 +1806,7 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
           if Ui_effect.alive ctx.Lui_ui.ui_scope && Runtime.repo () = repo then
           (match kind, initial with
            | V.KQuery _, _ -> refresh inst
-           | V.KLinkedRefs, Some _ ->
+           | V.KLinkedRefs, Some prepared when prepared.state.V.view_uuid <> "" ->
                Views_head.load_ref_filters inst;
                kick_page_extras inst
            | _, Some _ -> ()
@@ -1758,7 +1879,13 @@ let route_view ~virtualize ~kind ~owner : t =
  Lui_elements.custom (fun ctx parent ->
   let initial = match take_prepared ~kind ~owner with
     | None when kind = V.KLinkedRefs && on_journals (Runtime.route ()) ->
-        Hashtbl.find_opt journal_refs (Runtime.repo (), owner)
+        let repo = Runtime.repo () in
+        (match owner with
+         | W.Uuid u when Db.Journal_refs.find (Db.Journal_refs.table repo) u
+                         = Some Empty_catalog_and_no_refs ->
+             Some {kind; owner; state=empty_linked_refs (V.empty_vstate ());
+                   collapse=(fun ~current:_ -> ())}
+         | _ -> Hashtbl.find_opt journal_refs (repo, owner))
     | initial -> initial in
   match initial with
   | None -> Lui_elements.mount ctx ?parent (view ~kind ~owner)

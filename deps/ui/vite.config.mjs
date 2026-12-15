@@ -1,5 +1,5 @@
 // Bundles the Melange-emitted ESM tree into static/js/main.js (+ lazy
-// chunks for i18n dicts and CodeMirror modes), loaded by
+// chunks for i18n dicts and CodeMirror languages), loaded by
 // resources/index.html as a module script.
 // Build order: `dune build js_api` (in deps/db-worker),
 // `dune build js_app` (in deps/ui), then `vite build`.
@@ -11,25 +11,14 @@
 // vite defaults env.mode to "production" for every build, so the flag is
 // detected on argv, not through ConfigEnv.mode.
 import { execSync } from "node:child_process";
-import { builtinModules, createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { builtinModules } from "node:module";
+import { resolve } from "node:path";
 import { defineConfig } from "vite";
 import { browserVectorBackend } from "../db-worker/browser-platform.mjs";
 
 const entry = resolve(
   import.meta.dirname,
   "_build/default/js_app/js_app/js_app/main.js",
-);
-
-// Resolve codemirror the same way the emitted tree's require() calls do,
-// so the lazy mode chunks register onto the same CodeMirror instance.
-const cmModeDir = join(
-  dirname(
-    createRequire(import.meta.url).resolve("codemirror/package.json", {
-      paths: [import.meta.dirname],
-    }),
-  ),
-  "mode",
 );
 
 let revision = "";
@@ -91,11 +80,6 @@ export default defineConfig(() => {
           find: "lui-shims/lazy-assets",
           replacement: resolve(import.meta.dirname, "shims/lazy_assets.mjs"),
         },
-        {
-          // import.meta.glob target for CodeMirror modes.
-          find: /^@codemirror-modes/,
-          replacement: cmModeDir,
-        },
       ],
     },
     define: {
@@ -126,7 +110,8 @@ export default defineConfig(() => {
           chunkFileNames: "chunks/[name]-[hash].js",
           // These are application bundles. Vite's ES library default
           // preserves whitespace for downstream library consumers.
-          ...(production ? { minify: true } : {}),
+          // A single wide glyph otherwise widens the entire script source in V8.
+          ...(production ? { minify: { codegen: { asciiOnly: true, removeWhitespace: true } } } : {}),
         },
       },
     },
