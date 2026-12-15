@@ -153,6 +153,15 @@
 ;; ---------------------------------------------------------------------------
 ;; Toolbar pieces
 
+(defn stop-escape!
+  "`onEscapeKeyDown` for menus opened from the picker. Radix calls it from its
+  document-capture listener, before it closes the menu (which unmounts it, so
+  the key never bubbles through React). Stopping it there keeps the Escape
+  from also reaching window listeners, such as the property dialog's, which
+  would close the whole dialog."
+  [^js e]
+  (.stopPropagation e))
+
 (hsx/defc month-chip
   [{:keys [month on-change]}]
   (let [idx (.getMonth month)]
@@ -165,7 +174,7 @@
                     :aria-label (t :date.picker/month-label)}
                    (month-label idx)))
      (shui/dropdown-menu-content
-      {:align "start" :class "ls-date-picker-months"}
+      {:align "start" :class "ls-date-picker-months" :onEscapeKeyDown stop-escape!}
       (for [i (range 12)]
         (shui/dropdown-menu-checkbox-item
          {:key i

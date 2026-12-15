@@ -390,9 +390,11 @@ html.dark .ls-date-picker .ls-date-picker-time-input {
 
   /* The month menu and the popovers hosting the picker open without the
      zoom / slide entry animation. */
-  .ls-date-picker-months,
-  :is(.ui__dropdown-menu-content, .ui__popover-content):has(> :is(.ls-date-picker, .ls-property-date-picker, .ls-editor-date-picker)),
-  .ui__dropdown-menu-content:has(> .ls-property-dialog .ls-property-date-picker) {
+  /* [data-state] lifts these above the shui `data-[state=open]:animate-in`
+     utility (0,2,0), which comes later in the bundle. */
+  .ui__dropdown-menu-content.ls-date-picker-months[data-state],
+  :is(.ui__dropdown-menu-content, .ui__popover-content)[data-state]:has(> :is(.ls-date-picker, .ls-property-date-picker, .ls-editor-date-picker)),
+  .ui__dropdown-menu-content[data-state]:has(> .ls-property-dialog .ls-property-date-picker) {
     animation: none;
   }
 }

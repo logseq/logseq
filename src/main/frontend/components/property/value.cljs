@@ -531,6 +531,7 @@
              {:class "ls-date-picker-repeat-select"}
              (shui/select-value {:placeholder (t :property/select-property-placeholder)}))
             (shui/select-content
+             {:onEscapeKeyDown datepicker/stop-escape!}
              (map (fn [choice]
                     (shui/select-item {:key (str (:db/id choice))
                                        :value (:db/id choice)} (db-property/built-in-display-title choice t))) properties)))]
