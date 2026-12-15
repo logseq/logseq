@@ -699,11 +699,95 @@ let rtrim line =
   let stop = last (len - 1) in
   String.sub line 0 (stop + 1)
 
+let find_char_from s ch start =
+  let n = String.length s in
+  let rec go i =
+    if i >= n then -1
+    else if s.[i] = ch then i
+    else go (i + 1)
+  in
+  go start
+
+let known_html_tags =
+  String.split_on_char '|'
+    "a|abbr|address|area|article|aside|audio|b|base|bdi|bdo|blockquote|body|br|button|canvas|caption|cite|code|col|colgroup|data|datalist|dd|del|dfn|div|dl|dt|em|embed|fieldset|figcaption|figure|footer|form|h1|h2|h3|h4|h5|h6|head|header|hr|html|i|iframe|img|input|ins|kbd|keygen|label|legend|li|link|main|map|mark|meta|meter|nav|noscript|object|ol|optgroup|option|output|p|param|pre|progress|q|rb|rp|rt|rtc|ruby|s|samp|script|section|select|small|source|span|strong|style|sub|sup|table|tbody|td|template|textarea|tfoot|th|thead|time|title|tr|track|u|ul|var|video|details|summary|wbr"
+
+let raw_html_pair_at s i =
+  let n = String.length s in
+  if
+    i + 2 < n && s.[i] = '<'
+    && ((s.[i + 1] >= 'a' && s.[i + 1] <= 'z')
+        || (s.[i + 1] >= 'A' && s.[i + 1] <= 'Z'))
+  then begin
+    let rec tag_end j =
+      if j < n && s.[j] <> ' ' && s.[j] <> '\t' && s.[j] <> '>' then
+        tag_end (j + 1)
+      else j
+    in
+    let stop = tag_end (i + 1) in
+    let tag = String.sub s (i + 1) (stop - i - 1) in
+    if List.mem (String.lowercase_ascii tag) known_html_tags then begin
+      let open_close = find_char_from s '>' stop in
+      if
+        open_close >= stop
+        && s.[open_close - 1] <> '/'
+      then begin
+        let close_tag = "</" ^ String.lowercase_ascii tag ^ ">" in
+        let lower = String.lowercase_ascii s in
+        let close_len = String.length close_tag in
+        let matches_close j =
+          let rec scan k =
+            k = close_len
+            || (lower.[j + k] = close_tag.[k] && scan (k + 1))
+          in
+          scan 0
+        in
+        let lower_tag = String.lowercase_ascii tag in
+        let open_prefix = "<" ^ lower_tag in
+        let open_len = String.length open_prefix in
+        let matches_open j =
+          j + open_len <= n
+          &&
+          let rec scan_prefix k =
+            k = open_len
+            || (lower.[j + k] = open_prefix.[k] && scan_prefix (k + 1))
+          in
+          scan_prefix 0
+          &&
+          (j + open_len < n
+           &&
+           match lower.[j + open_len] with
+           | '>' | ' ' | '\t' | '\r' | '\n' -> true
+           | _ -> false)
+        in
+        let rec scan_nested j depth =
+          if j >= n then -1
+          else if j + close_len <= n && matches_close j then
+            if depth = 1 then j else scan_nested (j + 1) (depth - 1)
+          else if matches_open j then begin
+            let open_end = find_char_from lower '>' (j + open_len) in
+            if open_end < 0 then -1
+            else if lower.[open_end - 1] = '/' then
+              scan_nested (open_end + 1) depth
+            else scan_nested (open_end + 1) (depth + 1)
+          end
+          else scan_nested (j + 1) depth
+        in
+        let close_start = scan_nested (open_close + 1) 1 in
+        if close_start >= 0 then Some (close_start + close_len) else None
+      end
+      else None
+    end
+    else None
+  end
+  else None
+
 type html_line_segment =
   | Html_text_segment of string list
   | Html_fence_segment of string option * string list
   | Html_quote_segment of string list
   | Html_table_segment of string list
+  | Html_raw_html_segment
   | Html_hr_segment
   | Html_latex_segment of string list
 
@@ -794,6 +878,26 @@ let table_row line =
   let line = Str_util.trim line in
   String.length line >= 2 && line.[0] = '|'
 
+let markdown_quote_line line =
+  let len = String.length line in
+  let start = blank_prefix_length line in
+  if start < len && line.[start] = '>' then begin
+    let content_start = start + 1 in
+    let content_start =
+      if content_start < len && line.[content_start] = ' ' then content_start + 1
+      else content_start
+    in
+    Some (String.sub line content_start (len - content_start))
+  end
+  else None
+
+let raw_html_block_suffix line =
+  let start = blank_prefix_length line in
+  match raw_html_pair_at line start with
+  | Some html_end when html_end > start ->
+      Some (String.sub line html_end (String.length line - html_end))
+  | _ -> None
+
 let horizontal_rule line =
   match Str_util.trim line with
   | "---" | "***" | "___" -> true
@@ -805,7 +909,12 @@ let split_html_line_segments lines =
     | [] -> None
     | line :: rest ->
         if fence_close marker line then Some (List.rev acc, rest)
-        else collect_content marker (line :: acc) rest
+        else
+          (* Blank continuation lines are normalized to an empty string by
+             the outline parser; inside a fence they still carry the
+             two-space list continuation indent. *)
+          let line = if line = "" then "  " else line in
+          collect_content marker (line :: acc) rest
   in
   let rec collect_until stop acc lines =
     match lines with
@@ -862,21 +971,45 @@ let split_html_line_segments lines =
                   scan [] (Html_latex_segment latex_lines :: segments) after_close
               | None -> scan (line :: text) segments rest
             end
-            else if table_row line then begin
-              let rec take_rows acc lines =
-                match lines with
-                | row :: rows when table_row row -> take_rows (row :: acc) rows
-                | _ -> (List.rev acc, lines)
-              in
-              let rows, after_rows = take_rows [] lines in
-              let segments = flush_text text segments in
-              scan [] (Html_table_segment rows :: segments) after_rows
-            end
-            else if horizontal_rule line then begin
-              let segments = flush_text text segments in
-              scan [] (Html_hr_segment :: segments) rest
-            end
-            else scan (line :: text) segments rest)
+            else begin
+              match raw_html_block_suffix line with
+              | Some suffix ->
+                  let rest =
+                    if Str_util.trim suffix = "" then rest else suffix :: rest
+                  in
+                  let segments = flush_text text segments in
+                  scan [] (Html_raw_html_segment :: segments) rest
+              | None -> (
+                  match markdown_quote_line line with
+                  | Some first ->
+                      let rec take_quote acc lines =
+                        match lines with
+                        | quote_line :: quote_rest -> (
+                            match markdown_quote_line quote_line with
+                            | Some content -> take_quote (content :: acc) quote_rest
+                            | None -> (List.rev acc, lines))
+                        | [] -> (List.rev acc, [])
+                      in
+                      let quote_lines, after_quote = take_quote [ first ] rest in
+                      let segments = flush_text text segments in
+                      scan [] (Html_quote_segment quote_lines :: segments) after_quote
+                  | None ->
+                      if table_row line then begin
+                        let rec take_rows acc lines =
+                          match lines with
+                          | row :: rows when table_row row -> take_rows (row :: acc) rows
+                          | _ -> (List.rev acc, lines)
+                        in
+                        let rows, after_rows = take_rows [] lines in
+                        let segments = flush_text text segments in
+                        scan [] (Html_table_segment rows :: segments) after_rows
+                      end
+                      else if horizontal_rule line then begin
+                        let segments = flush_text text segments in
+                        scan [] (Html_hr_segment :: segments) rest
+                      end
+                      else scan (line :: text) segments rest)
+            end)
   in
   scan [] [] lines
 
@@ -1023,15 +1156,6 @@ let normalize_timestamp_body body =
       | None -> None)
   | _ -> None
 
-let find_char_from s ch start =
-  let n = String.length s in
-  let rec go i =
-    if i >= n then -1
-    else if s.[i] = ch then i
-    else go (i + 1)
-  in
-  go start
-
 let rec timestamp_at s i =
   let n = String.length s in
   if i < n && (s.[i] = '<' || s.[i] = '[') then begin
@@ -1177,80 +1301,6 @@ let angle_email inner =
         Some inner
       else None
   | _ -> None
-
-let known_html_tags =
-  String.split_on_char '|'
-    "a|abbr|address|area|article|aside|audio|b|base|bdi|bdo|blockquote|body|br|button|canvas|caption|cite|code|col|colgroup|data|datalist|dd|del|dfn|div|dl|dt|em|embed|fieldset|figcaption|figure|footer|form|h1|h2|h3|h4|h5|h6|head|header|hr|html|i|iframe|img|input|ins|kbd|keygen|label|legend|li|link|main|map|mark|meta|meter|nav|noscript|object|ol|optgroup|option|output|p|param|pre|progress|q|rb|rp|rt|rtc|ruby|s|samp|script|section|select|small|source|span|strong|style|sub|sup|table|tbody|td|template|textarea|tfoot|th|thead|time|title|tr|track|u|ul|var|video|details|summary|wbr"
-
-let raw_html_pair_at s i =
-  let n = String.length s in
-  if
-    i + 2 < n && s.[i] = '<'
-    && ((s.[i + 1] >= 'a' && s.[i + 1] <= 'z')
-        || (s.[i + 1] >= 'A' && s.[i + 1] <= 'Z'))
-  then begin
-    let rec tag_end j =
-      if j < n && s.[j] <> ' ' && s.[j] <> '\t' && s.[j] <> '>' then
-        tag_end (j + 1)
-      else j
-    in
-    let stop = tag_end (i + 1) in
-    let tag = String.sub s (i + 1) (stop - i - 1) in
-    if List.mem (String.lowercase_ascii tag) known_html_tags then begin
-      let open_close = find_char_from s '>' stop in
-      if
-        open_close >= stop
-        && s.[open_close - 1] <> '/'
-      then begin
-        let close_tag = "</" ^ String.lowercase_ascii tag ^ ">" in
-        let lower = String.lowercase_ascii s in
-        let close_len = String.length close_tag in
-        let matches_close j =
-          let rec scan k =
-            k = close_len
-            || (lower.[j + k] = close_tag.[k] && scan (k + 1))
-          in
-          scan 0
-        in
-        let lower_tag = String.lowercase_ascii tag in
-        let open_prefix = "<" ^ lower_tag in
-        let open_len = String.length open_prefix in
-        let matches_open j =
-          j + open_len <= n
-          &&
-          let rec scan_prefix k =
-            k = open_len
-            || (lower.[j + k] = open_prefix.[k] && scan_prefix (k + 1))
-          in
-          scan_prefix 0
-          &&
-          (j + open_len < n
-           &&
-           match lower.[j + open_len] with
-           | '>' | ' ' | '\t' | '\r' | '\n' -> true
-           | _ -> false)
-        in
-        let rec scan_nested j depth =
-          if j >= n then -1
-          else if j + close_len <= n && matches_close j then
-            if depth = 1 then j else scan_nested (j + 1) (depth - 1)
-          else if matches_open j then begin
-            let open_end = find_char_from lower '>' (j + open_len) in
-            if open_end < 0 then -1
-            else if lower.[open_end - 1] = '/' then
-              scan_nested (open_end + 1) depth
-            else scan_nested (open_end + 1) (depth + 1)
-          end
-          else scan_nested (j + 1) depth
-        in
-        let close_start = scan_nested (open_close + 1) 1 in
-        if close_start >= 0 then Some (close_start + close_len) else None
-      end
-      else None
-    end
-    else None
-  end
-  else None
 
 let entity_unicode_table =
   let table = Hashtbl.create 512 in
@@ -1931,31 +1981,33 @@ let opml_latex lines =
   |> List.filter (fun line -> line <> "")
   |> String.concat " "
 
+let segment_is_structured = function
+  | Html_text_segment _ -> false
+  | Html_fence_segment _ | Html_quote_segment _ | Html_table_segment _
+  | Html_raw_html_segment | Html_hr_segment | Html_latex_segment _ -> true
+
+let segments_with_head head lines =
+  let candidate_segments = split_html_line_segments (head :: lines) in
+  match candidate_segments with
+  | segment :: _ when segment_is_structured segment -> candidate_segments
+  | _ -> split_html_line_segments lines
+
 let opml_structured_paragraph ?head lines =
   let segments =
     match head with
-    | Some head when fence_open head <> None ->
-        let candidate = head :: lines in
-        let candidate_segments = split_html_line_segments candidate in
-        (match candidate_segments with
-         | Html_fence_segment _ :: _ -> candidate_segments
-         | _ -> split_html_line_segments lines)
-    | _ -> split_html_line_segments lines
+    | Some head -> segments_with_head head lines
+    | None -> split_html_line_segments lines
   in
-  let structured =
-    List.exists
-      (function
-        | Html_text_segment _ -> false
-        | Html_fence_segment _ | Html_quote_segment _ | Html_table_segment _
-        | Html_hr_segment | Html_latex_segment _ -> true)
-      segments
-  in
+  let structured = List.exists segment_is_structured segments in
   if not structured then opml_paragraph (List.map rtrim lines)
   else begin
     let render_segment = function
-      | Html_fence_segment (_, fence_lines) -> String.concat " " fence_lines
+      | Html_fence_segment (_, fence_lines) ->
+          (* Match OPML's flattened source lines, including the two spaces
+             that represent each source-line break. *)
+          String.concat " " (List.map (fun line -> line ^ "  ") fence_lines)
       | Html_quote_segment quote_lines -> opml_content_paragraph quote_lines
-      | Html_table_segment _ | Html_hr_segment -> ""
+      | Html_table_segment _ | Html_raw_html_segment | Html_hr_segment -> ""
       | Html_latex_segment latex_lines -> opml_latex latex_lines
       | Html_text_segment text_lines -> opml_content_paragraph text_lines
     in
@@ -1978,6 +2030,8 @@ let opml_structured_paragraph ?head lines =
               loop 3 (render_segment segment :: acc) rest
           | Html_table_segment _ | Html_hr_segment ->
               loop 1 (render_segment segment :: acc) rest
+          | Html_raw_html_segment ->
+              loop pending_spaces (render_segment segment :: acc) rest
           | Html_latex_segment _ ->
               loop 1 (render_segment segment :: acc) rest)
     in
@@ -2008,13 +2062,32 @@ let drop_last_space text =
   if len > 0 && text.[len - 1] = ' ' then String.sub text 0 (len - 1)
   else text
 
-let head_fence_consumed head parts =
-  match parts with
-  | Paragraph_part lines :: _ -> (
+let head_structured_consumed head parts =
+  let lines =
+    match parts with
+    | Paragraph_part lines :: _ -> Some lines
+    | [] -> Some []
+    | Footnote_part _ :: _ -> None
+  in
+  match lines with
+  | Some lines -> (
       match split_html_line_segments (head :: lines) with
-      | Html_fence_segment _ :: _ -> true
+      | segment :: _ when segment_is_structured segment -> true
       | _ -> false)
-  | [] | Footnote_part _ :: _ -> false
+  | None -> false
+
+let ends_with_line_break_segment head parts =
+  if not (head_structured_consumed head parts) then false
+  else begin
+    let lines =
+      match parts with
+      | Paragraph_part lines :: _ -> lines
+      | [] | Footnote_part _ :: _ -> []
+    in
+    match List.rev (split_html_line_segments (head :: lines)) with
+    | Html_quote_segment _ :: _ | Html_fence_segment _ :: _ -> true
+    | _ -> false
+  end
 
 let opml ~title ~indent_unit ?(removals = no_removals) ?(level = None)
     content =
@@ -2032,11 +2105,21 @@ let opml ~title ~indent_unit ?(removals = no_removals) ?(level = None)
     pad b depth;
     Buffer.add_string b "<outline text=\"";
     let head_text =
-      if head_fence_consumed n.text n.parts then "" else opml_inline n.text
+      if head_structured_consumed n.text n.parts then "" else opml_inline n.text
     in
-    let parts_text = opml_parts ~head:n.text n.parts in
+    let parts =
+      match n.parts with
+      | [] when head_structured_consumed n.text n.parts -> [ Paragraph_part [] ]
+      | parts -> parts
+    in
+    let parts_text = opml_parts ~head:n.text parts in
     let text = head_text ^ parts_text in
-    let text = if final_block && n.kids = [] then drop_last_space text else text in
+    let preserve_trailing_space = ends_with_line_break_segment n.text n.parts in
+    let text =
+      if final_block && n.kids = [] && not preserve_trailing_space then
+        drop_last_space text
+      else text
+    in
     esc_attr b text;
     match n.kids with
     | [] -> Buffer.add_string b "\"/>\n"
@@ -2533,15 +2616,19 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
       lines;
     Buffer.add_string b "</pre>"
   in
-  let add_quote lines =
-    Buffer.add_string b "<blockquote><p>";
+  let add_quote depth lines =
+    Buffer.add_string b "<blockquote>\n";
+    pad b (depth + 2);
+    Buffer.add_string b "<p>";
     List.iter
       (fun line ->
         if Str_util.trim line <> "" then
           Buffer.add_string b (inline_html (rtrim (strip_outline_prefix line)));
         Buffer.add_string b "<br/>")
       lines;
-    Buffer.add_string b "</p></blockquote>"
+    Buffer.add_string b "</p>\n";
+    pad b (depth + 1);
+    Buffer.add_string b "</blockquote>"
   in
   let add_latex lines =
     Buffer.add_string b "<pre>";
@@ -2601,7 +2688,7 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
       rows;
     Buffer.add_string b "</table>"
   in
-  let add_html_segments segments trailing_boundary =
+  let add_html_segments depth segments trailing_boundary =
     let segment_count = List.length segments in
     List.iteri
       (fun segment_index segment ->
@@ -2611,19 +2698,26 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
               ~boundary:(segment_index + 1 < segment_count || trailing_boundary)
               lines
         | Html_fence_segment (language, lines) -> add_fence language lines
-        | Html_quote_segment lines -> add_quote lines
+        | Html_quote_segment lines -> add_quote depth lines
         | Html_table_segment rows -> add_table rows
+        | Html_raw_html_segment -> ()
         | Html_hr_segment -> Buffer.add_string b "<hr/>"
         | Html_latex_segment lines -> add_latex lines)
       segments
   in
   let head_structured_segments text parts =
-    match parts with
-    | [ Paragraph_part lines ] -> (
+    let lines =
+      match parts with
+      | [] -> Some []
+      | [ Paragraph_part lines ] -> Some lines
+      | _ -> None
+    in
+    match lines with
+    | Some lines -> (
         match split_html_line_segments (text :: lines) with
         | Html_text_segment _ :: _ | [] -> None
         | segments -> Some segments)
-    | _ -> None
+    | None -> None
   in
   let rec node depth final_block (n : node) =
     pad b depth;
@@ -2642,19 +2736,23 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
              let segment_count = List.length segments in
              List.iteri
                (fun segment_index segment ->
-                 pad b (depth + 1);
-                 (match segment with
-                  | Html_text_segment lines ->
-                      add_text_paragraph
-                        ~boundary:(segment_index + 1 < segment_count || not final_block)
-                        lines
-                  | Html_fence_segment (language, lines) ->
-                      add_fence language lines
-                  | Html_quote_segment lines -> add_quote lines
-                  | Html_table_segment rows -> add_table rows
-                  | Html_hr_segment -> Buffer.add_string b "<hr/>"
-                  | Html_latex_segment lines -> add_latex lines);
-                 Buffer.add_string b "\n")
+                 match segment with
+                 | Html_raw_html_segment -> ()
+                 | segment ->
+                     pad b (depth + 1);
+                     (match segment with
+                      | Html_text_segment lines ->
+                          add_text_paragraph
+                            ~boundary:(segment_index + 1 < segment_count || not final_block)
+                            lines
+                      | Html_fence_segment (language, lines) ->
+                          add_fence language lines
+                      | Html_quote_segment lines -> add_quote depth lines
+                      | Html_table_segment rows -> add_table rows
+                      | Html_raw_html_segment -> ()
+                      | Html_hr_segment -> Buffer.add_string b "<hr/>"
+                      | Html_latex_segment lines -> add_latex lines);
+                     Buffer.add_string b "\n")
                segments;
              pad b depth;
              Buffer.add_string b "</li>\n"
@@ -2676,7 +2774,7 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
                       separate lines when there is no head text node. *)
                    Buffer.add_string b "<li>\n";
                    pad b (depth + 1);
-                   add_html_segments
+                   add_html_segments depth
                      (split_html_line_segments lines)
                      (n.kids <> [] || not final_block);
                    Buffer.add_string b "\n";
@@ -2690,7 +2788,7 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
                      (fun part_index part ->
                        match part with
                        | Paragraph_part lines ->
-                           add_html_segments
+                           add_html_segments depth
                              (split_html_line_segments lines)
                              (part_index + 1 < part_count || n.kids <> []
                               || not final_block)
