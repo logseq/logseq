@@ -276,6 +276,7 @@ let visible_columns (s : V.vstate) =
   match s.V.ordered with
   | [] -> cols
   | ord ->
+      let ord = "select" :: List.filter (fun id -> id <> "select") ord in
       let firsts =
         List.filter_map
           (fun id -> List.find_opt (fun c -> c.V.c_id = id) cols)
@@ -283,7 +284,7 @@ let visible_columns (s : V.vstate) =
       in
       firsts
       @ List.filter
-          (fun c -> c.V.c_id = "select" || not (List.mem c.V.c_id ord))
+          (fun c -> not (List.mem c.V.c_id ord))
           cols
 
 (* The rendered row puts the checkbox and pinned property cells first. *)
