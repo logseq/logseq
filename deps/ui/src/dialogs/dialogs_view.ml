@@ -144,6 +144,11 @@ let confirm_view (c : Dialogs_state.confirm) =
                        ~foreground:"hsl(var(--muted-foreground))"
                        ~style_class:"ls-confirm-desc"
                        ~value:c.desc [] ]) ] )
+        @ (match c.warning with
+           | None -> []
+           | Some warning ->
+               [ paragraph ~key:"cfrm-warning" ~font_size:"0.875rem"
+                   ~line_height:"1.25rem" ~value:warning [] ])
         @ (if c.details = "" then [] else
             [ scroll ~key:"cfrm-details" ~orientation:`vertical ~max_height:200
                 [ text ~key:"cfrm-paths" ~value:c.details ~white_space:`pre_wrap [] ] ])
