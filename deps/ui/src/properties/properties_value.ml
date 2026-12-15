@@ -2258,6 +2258,13 @@ let rec view ?panel_active ?(jump_target = true) ?(positioned = false) ?(table_v
         if ident = "logseq.property.class/extends" then
           extends_view ~jump_target ~table_view ctx row'
         else node_view ~jump_target ~table_view ~bottom_pill ~bottom_expanded ctx row'
+    | "keyword" ->
+        let value = D.row_value row' in
+        let display = match value with
+          | W.Keyword s -> ":" ^ s
+          | _ -> D.value_display value
+        in
+        text ~value:display ~white_space:`pre_wrap []
     | _ ->
         let cell = if ty = "default" && not (D.row_many row)
           then text_edit_cell ~jump_target ctx row
