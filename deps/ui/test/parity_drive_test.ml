@@ -583,9 +583,7 @@ let test_editor_escape ~finish =
   stage_main_session [ block "b1" "Hello" ];
   set_editing "b1" "Hello" ~caret:0;
   Editor_keys.apply_input "b1"
-    (Edit_input.Key
-       ({ Edit_model.key = "Escape"; shift = false; alt = false
-        ; meta = false; ctrl = false }, false));
+    (Edit_input.Key (Edit_model.key_ev "Escape", false));
   (* exit_edit commits on a promise — the select lands a hop later.
      finish_exit marks the block selected; the editing record itself is
      the commit/restore race the fake worker's canned replies cannot
