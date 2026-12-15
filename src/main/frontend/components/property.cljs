@@ -616,10 +616,11 @@
 (def ^:private add-property-morph-class "ls-add-property-morph")
 
 (def ^:private add-property-morph-min-room
-  "Viewport height the combobox needs below the row's top edge: its input row
-   plus the fixed-height results list of the property dialog. With less, the
-   row's scroll container makes up the difference; failing that the combobox
-   opens the ordinary way, free to flip above."
+  "Height the combobox needs below the row's top edge: its input row plus the
+   fixed-height results list of the property dialog. With less, the row's
+   scroll container makes up the difference; failing that the list is sized
+   to the room left, or the combobox opens the ordinary way, flipped above,
+   when that has more."
   330)
 
 (defn- scroll-parent
@@ -633,14 +634,35 @@
         (recur (.-parentElement node))))))
 
 (defn- add-property-morph-room
+  "Room around the row's top edge, within the window or, in a dialog, the area
+   its popups stay in (above the footer), less shui's collision padding:
+   `:below` for the combobox laid over the row, `:above` for one opened the
+   ordinary way and flipped above it."
   [^js trigger]
-  (- js/window.innerHeight (.-top (.getBoundingClientRect trigger))))
+  (let [y (.-top (.getBoundingClientRect trigger))
+        [top bottom] (if-let [^js boundary (shui-popup/popup-boundary trigger)]
+                       (let [rect (.getBoundingClientRect boundary)]
+                         [(max 0 (+ (.-top rect) 8))
+                          (min js/window.innerHeight (- (.-bottom rect) 8))])
+                       [0 js/window.innerHeight])]
+    {:below (- bottom y)
+     :above (- y top)}))
+
+(defn- add-property-morph-fits?
+  "Whether the combobox should open over the row: with room for its whole
+   list, or failing that at least the room it would get flipped above, where
+   the ordinary combobox goes. Below, laid over the row, it always has more
+   than the ordinary one opened under the row."
+  [^js trigger]
+  (let [{:keys [below above]} (add-property-morph-room trigger)]
+    (or (>= below add-property-morph-min-room)
+        (>= below above))))
 
 (defn- make-room-for-add-property-morph!
   "Scrolls the row up just enough for the combobox to drop below it. Instant, so
    the row has settled before it is measured."
   [^js trigger]
-  (let [deficit (- add-property-morph-min-room (add-property-morph-room trigger))]
+  (let [deficit (- add-property-morph-min-room (:below (add-property-morph-room trigger)))]
     (when (pos? deficit)
       (some-> (scroll-parent trigger)
               (.scrollBy #js {:top deficit :behavior "instant"})))))
@@ -665,12 +687,12 @@
 
 (defn- add-property-morph-popup-opts
   "Popup options that lay the combobox over `trigger`, the row's button, opened
-   by `opening-click`. Nil when the row has no label to hand over or no room
-   below it."
+   by `opening-click`. Nil when the row has no label to hand over or the
+   ordinary combobox would have more room (`add-property-morph-fits?`)."
   [^js trigger ^js opening-click {:keys [id on-before-hide on-after-hide]}]
   (when-let [^js label (.querySelector trigger ".ls-new-property-label")]
     (make-room-for-add-property-morph! trigger)
-    (when (>= (add-property-morph-room trigger) add-property-morph-min-room)
+    (when (add-property-morph-fits? trigger)
       (let [trigger-rect (.getBoundingClientRect trigger)
             label-rect (.getBoundingClientRect label)
             label-style (js/getComputedStyle label)
