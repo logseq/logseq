@@ -1544,6 +1544,15 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
               e.apply_actions (Ui.scroll_by ~axis:Ui.X e.ui e.store scroller dx)
           end
       | _ -> ()) target
+  | "scroll-by" ->
+    (match target with
+     | Some id ->
+       let dx = jfloat "dx" parsed and dy = jfloat "dy" parsed in
+       if dx <> 0. then
+         e.apply_actions (Ui.scroll_by ~axis:Ui.X e.ui e.store id dx);
+       if dy <> 0. then
+         e.apply_actions (Ui.scroll_by e.ui e.store id dy)
+     | None -> ())
   | "set-scroll-top" ->
     (match target with
      | Some id ->
