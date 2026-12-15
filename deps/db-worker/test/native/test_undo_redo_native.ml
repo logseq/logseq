@@ -3135,8 +3135,67 @@ let test_history_ignores_upload_payloads () =
         check "redo from committed compensation" (title () = Some "changed")
       done)
 
+let with_history_pipeline f =
+  with_worker_conns (fun () ->
+      let previous = !Db_tx.transact_pipeline_fn in
+      Db_tx.transact_pipeline_fn := Some Worker_pipeline.transact_pipeline;
+      Fun.protect ~finally:(fun () -> Db_tx.transact_pipeline_fn := previous)
+        (fun () -> f (conn ())))
+
+let test_redo_paste_preserves_class_template () =
+  with_history_pipeline (fun conn ->
+      let template, _, _, target = setup_template conn in
+      ignore (transact_conn conn
+        [Add (Lookup_ref ("block/uuid", Uuid template), "logseq.property/template-applied-to",
+              Ref_to (Ident "logseq.class/Task"))]);
+      Undo_redo.clear_history test_repo;
+      let pasted = Uuid_gen.uuid () in
+      let ops = edn_wire (Printf.sprintf
+          "[[:insert-blocks [[{:block/uuid %s :block/title \"pasted\" :block/tags #{:logseq.class/Task}}] %s {:sibling? true :keep-uuid? true}]]]"
+          (uuid_lit pasted) (uuid_lit target)) in
+      ignore (apply_user_ops conn (normalize_ops (db_of conn) ops) (edn_wire "{:outliner-op :paste}"));
+      let subtree () =
+        let block = Option.get (ent_at_uuid (db_of conn) pasted) in
+        match Ldb.get_children block with
+        | [a] ->
+            (match Ldb.get_children a with
+             | [b] when ent_title_of a = Some "a" && ent_title_of b = Some "b"
+                        && Ldb.get_children b = [] -> [ent_uuid_of a; ent_uuid_of b]
+             | _ -> Alcotest.fail "expected one nested template child b")
+        | children -> Alcotest.failf "expected one template child a, found %d" (List.length children)
+      in
+      let generated = subtree () in
+      for _ = 1 to 2 do
+        ignore (Undo_redo.undo test_repo);
+        List.iter (fun id -> check "undo removes the entire paste"
+            (ent_at_uuid (db_of conn) id = None)) (pasted :: generated);
+        ignore (Undo_redo.redo test_repo);
+        Alcotest.(check (list string)) "redo preserves generated UUIDs" generated (subtree ())
+      done)
+
+let test_redo_preserves_property_history () =
+  with_history_pipeline (fun conn ->
+      let _, _, child = seed_page_parent_child () in
+      let history () =
+        let block = Option.get (ent_at_uuid (db_of conn) child) in
+        Ldb.ref_ents block "logseq.property.history/_block" |> List.map ent_uuid_of
+      in
+      ignore (apply_ops_edn conn (Printf.sprintf
+        "[[:set-block-property [%s :logseq.property/status :logseq.property/status.todo]]]"
+        (uuid_lit child)));
+      let original = history () in
+      check "one original status event" (List.length original = 1);
+      for _ = 1 to 2 do
+        ignore (Undo_redo.undo test_repo);
+        check "undo removes status history" (history () = []);
+        ignore (Undo_redo.redo test_repo);
+        Alcotest.(check (list string)) "redo restores only the original event" original (history ())
+      done)
+
 let cases =
-  [ Alcotest.test_case "registered-operations-have-history-policy" `Quick (fun () ->
+  [ Alcotest.test_case "redo-paste-preserves-class-template" `Quick test_redo_paste_preserves_class_template
+  ; Alcotest.test_case "redo-preserves-property-history" `Quick test_redo_preserves_property_history
+  ; Alcotest.test_case "registered-operations-have-history-policy" `Quick (fun () ->
       List.iter (fun (op, _) -> check op (Outliner_op.operation_policy op <> None))
         Outliner_op.op_args_spec;
       check "unregistered operations cannot opt in implicitly"

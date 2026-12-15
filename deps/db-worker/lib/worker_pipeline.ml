@@ -1149,9 +1149,10 @@ let compute_extra_tx_data (report : tx_report) : tx_op list =
   let ensure_comments_tx_data =
     ensure_comments_blocks_property_on_tag_additions report
   in
+  (* History restores the committed effects of commands and tag templates. *)
+  let replay = flag tx_meta "undo?" || flag tx_meta "redo?" || rtc_tx_or_download_graph tx_meta in
   let commands_tx =
-    if flag tx_meta "undo?" || outliner_op tx_meta = Some "rebase"
-       || rtc_tx_or_download_graph tx_meta
+    if replay || outliner_op tx_meta = Some "rebase"
     then []
     else Commands.run_commands report.db_after report.tx_data
   in
@@ -1171,8 +1172,7 @@ let compute_extra_tx_data (report : tx_report) : tx_op list =
     | None -> db
   in
   let insert_templates_tx =
-    if rtc_tx_or_download_graph tx_meta || flag tx_meta "undo?"
-       || flag tx_meta "db-sync/replayed-tx-data?"
+    if replay || flag tx_meta "db-sync/replayed-tx-data?"
     then []
     else
       insert_tag_templates
