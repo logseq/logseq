@@ -1876,6 +1876,7 @@ let list_row_el inst ~row_uuid ~blk : t =
     | Some _ -> b
     | None -> { b with Model.block_uuid = Some row_uuid }
   in
+  let b = Decode.mark_default_collapsed b in
   let persist_collapse =
     match inst.V.kind with
     | V.KLinkedRefs | V.KUnlinkedRefs -> false

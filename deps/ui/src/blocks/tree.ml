@@ -1319,7 +1319,8 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
        below the content-or-editor cell, before the
        reactions and the .ls-block-content-indent
        properties area *)
-    [ Properties_area.block_below_pills ~scope ~uuid ]
+    [ if_ ~test:(reactive not (collapsed_sig ~scope b))
+        (Properties_area.block_below_pills ~scope ~uuid) ]
   in
   let reactions = match b.Model.block_db_id with
     | None ->
@@ -1383,7 +1384,8 @@ and row_el ?extras ~depth ~editable ~virtualize ?threading ?active_chain scope ~
     ([ row_main ?extras ~depth ~editable ~library ?threading ?active_chain scope b
     ; (* .ls-block-content-indent: block properties area + block-below
          pills, sibling of .block-main-container *)
-      Properties_area.block_area ~scope ~uuid
+      if_ ~test:(reactive not (collapsed_sig ~scope b))
+        (Properties_area.block_area ~scope ~uuid)
     ; query_body ~scope b
     ] @ (match extras with None -> [] | Some extras -> Option.to_list (extras.below_block b))
       @ [ (if has_children && not (Comments.is_comments_area b) then
@@ -1469,8 +1471,14 @@ and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?wide_order_gutte
           row_main ?page_title ?extras ?inherited_query ~wide_order_gutter
             ~flat ~depth ~editable ~library ?threading ?active_chain scope b)
         row_inputs
-    ; Properties_area.block_area ~scope
-        ~uuid:(Option.value b0.Model.block_uuid ~default:"")
+    ; if_
+        ~test:(reactive
+          (fun (b : Model.block) (collapse : Editor_state.collapse_view) ->
+            not (Editor_state.effective_collapsed_in_view ~scope
+              (Option.value b.Model.block_uuid ~default:"") b.Model.block_default_collapsed collapse))
+          bs (Editor_state.collapse_sig ()))
+        (Properties_area.block_area ~scope
+          ~uuid:(Option.value b0.Model.block_uuid ~default:""))
     ; (* the query/cards shell keys off the live block record — a block
          that becomes a query/cards block after mount (title or property
          edit) republishes bs and mounts the section instead of keeping
@@ -1755,7 +1763,8 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
                         ; (* same as row_main: block-below pills under
                              the content cell — list-view rows render
                              these (Rating/Published/Finished) *)
-                          Properties_area.block_below_pills ~scope:collapse_scope ~uuid
+                          if_ ~test:(reactive not (collapsed_sig ~scope:collapse_scope b))
+                            (Properties_area.block_below_pills ~scope:collapse_scope ~uuid)
                         ]
                     ]
                 ]
@@ -1767,7 +1776,8 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
                      ~load_initially:(not b.Model.block_reactions_loaded) uuid)
             ]
         ]
-    ; Properties_area.block_area ~scope:"reference" ~uuid
+    ; if_ ~test:(reactive not (collapsed_sig ~scope:collapse_scope b))
+        (Properties_area.block_area ~scope:"reference" ~uuid)
     ; (if has_children then
          children_static_el ~depth ~library ?highlight ~collapse_scope
            ~persist_collapse ~on_toggle uuid b
