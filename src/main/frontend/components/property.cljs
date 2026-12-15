@@ -880,6 +880,7 @@
              {:variant :secondary
               :size :sm
              :class (str "jtrigger flex"
+                         (when-not icon-only? " ls-new-property-row")
                          (when bottom-property-add-button? " bottom-property-add-btn"))
              :tab-index (or tab-index 0)
              :data-bottom-row-nav (when bottom-row-nav? true)

@@ -73,6 +73,13 @@
   line-height: var(--apm-line-height);
 }
 
+/* The resting label's colour (property.css), so the label turns into the
+   placeholder without changing colour either. */
+.ls-add-property-morph .ls-property-key .cp__select .input-wrap input.cp__select-input::placeholder {
+  color: var(--ls-new-property-color);
+  opacity: 1;
+}
+
 /* The input row spans the popover edge to edge, its top-left corner on the
    row's; the results keep the popover's padding (p-1). */
 .ls-add-property-morph .ls-property-key .cp__select .input-wrap {

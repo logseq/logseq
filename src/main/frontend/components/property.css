@@ -1011,3 +1011,51 @@ html:not(.is-mobile) .ls-bidirectional-block-container {
 .ls-page-properties .ls-new-property {
   margin-left: var(--ls-new-property-gutter-pull, -12px);
 }
+
+/* At rest the row is an affordance, not a property, so it reads quieter than
+   the names above it: no pill, and its label and "+" in the grey for
+   low-contrast text. Hover and keyboard focus lift it to the names' colour.
+
+   That grey is Radix step 11, the step made for low-contrast text. It is the
+   Figma's colour (#9ba1a6 in the slate dark theme), and at least 4.5:1 on every
+   theme's background. The "Add description" placeholders' --muted-foreground
+   only reaches 3.2–3.7:1. The default accent's dark theme leaves step 11 unset,
+   and its body text is the names' colour, so the row takes that text a little
+   way toward the background instead (still 4.8:1 in dialogs).
+
+   The morph's placeholder uses the same colour (add_property_morph.css), so the
+   label turns into it without changing colour. */
+.ls-new-property,
+.ls-add-property-morph {
+  --ls-new-property-color:
+    var(
+      --lx-gray-11,
+      color-mix(in srgb, var(--ls-primary-text-color) 85%, var(--ls-primary-background-color))
+    );
+}
+
+.ls-new-property > .jtrigger.ls-new-property-row {
+  color: var(--ls-new-property-color);
+  background-color: transparent;
+}
+
+/* The "+" takes the label's colour, and a 1px stroke: lighter than the label's
+   1.5px stems (Inter Medium at 14px), as in the Figma. The icon's default
+   stroke drew it at 1.33px in full-strength text colour, and it read heavier
+   than the word beside it. */
+.ls-new-property > .jtrigger.ls-new-property-row > .ui__icon {
+  color: inherit;
+}
+
+.ls-new-property > .jtrigger.ls-new-property-row > .ui__icon > svg {
+  stroke-width: 1.5;
+}
+
+.ls-new-property:not([data-morph]) > .jtrigger.ls-new-property-row:hover,
+.ls-new-property:not([data-morph]) > .jtrigger.ls-new-property-row:focus-visible {
+  color: var(--ls-primary-text-color);
+}
+
+.ls-new-property:not([data-morph]) > .jtrigger.ls-new-property-row:hover {
+  background-color: hsl(var(--secondary));
+}
