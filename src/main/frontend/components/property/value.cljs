@@ -707,6 +707,9 @@
                           (shui/popup-show! (.-target e) content-fn
                                             {:align "start"
                                              :auto-focus? true
+                                             ;; In a dialog, scroll its body so the
+                                             ;; whole picker shows.
+                                             :make-room? true
                                              :content-props {:without-animation true
                                                              :onPointerDownOutside prevent-bottom-property-edit-pointer-dismiss}}))))
         repeated-task? (:logseq.property.repeat/repeated? block)]
