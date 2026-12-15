@@ -808,9 +808,6 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
             Ui_services.clipboard_copy
               (Printf.sprintf "{{embed ((%s))}}" uuid);
             m
-        | "e" when meta ->
-            A.quick_add ();
-            m
         | "." when (meta || ctrl) && zoom_in_binding_live () ->
             (* editor/zoom-in: mod+. and mod+shift+. both zoom — on
                non-mac ctrl is the primary modifier and does not fold
@@ -1423,10 +1420,6 @@ let on_normal_key ev =
       | "y" when mods ev ->
           ev.Ui_services.prevent_default ();
           A.redo ()
-      | "e" when mods ev ->
-          (* cljs mod+e quick-add also fires outside edit mode *)
-          ev.Ui_services.prevent_default ();
-          A.quick_add ()
       | "c" when ev.Ui_services.meta ->
           (* editor/copy and copy-text share the text-copy path *)
           ev.Ui_services.prevent_default ();
