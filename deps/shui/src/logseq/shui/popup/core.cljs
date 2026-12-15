@@ -1,9 +1,10 @@
 (ns logseq.shui.popup.core
   (:require [dommy.core :as d]
             [io.factorhouse.hsx.core :as hsx]
+            [logseq.shui.hooks :as hooks]
+            [logseq.shui.popup.scrollbar :as scrollbar]
             [logseq.shui.util :as util :refer [use-atom]]
-            [medley.core :as medley]
-            ))
+            [medley.core :as medley]))
 
 ;; ui
 (def button (util/lsui-wrap "Button"))
@@ -207,6 +208,7 @@
 (hsx/defc install-popups
   []
   (let [[popups _set-popups!] (use-atom *popups)]
+    (hooks/use-effect! scrollbar/install! [])
     [:<>
      (for [config popups
            :when (and (map? config) (:id config) (not (:all? config)))]

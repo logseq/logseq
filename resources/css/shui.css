@@ -241,6 +241,49 @@ div[data-radix-popper-content-wrapper] {
   &:has(> .repos-list) {
     @apply !z-[var(--ls-z-index-level-5)];
   }
+
+  /* Popups draw an overlay thumb instead of the native bar
+     (logseq.shui.popup.scrollbar): no track, no reserved gutter. */
+  &, & * {
+    scrollbar-width: none;
+  }
+
+  & ::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.ui__overlay-scrollbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  border-radius: 9999px;
+  background-color: var(--lx-gray-08-alpha, var(--rx-gray-08-alpha));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease-out, background-color 120ms ease-out;
+
+  &[data-axis=y] {
+    width: 6px;
+  }
+
+  &[data-axis=x] {
+    height: 6px;
+  }
+
+  &[data-visible] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  &:hover, &[data-dragging] {
+    background-color: var(--lx-gray-09-alpha, var(--rx-gray-09-alpha));
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
 }
 
 .ui__dialog-overlay {
