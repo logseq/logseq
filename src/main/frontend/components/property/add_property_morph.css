@@ -7,9 +7,11 @@
    row's own box, rightwards along the row and down into the results. */
 
 /* The row hands its place over, and takes it back once the popover has closed
-   and the row has moved below the property it added. */
+   and the row has moved below the property it added. It comes back a beat
+   late, so that when it has not moved (the property was already listed) it
+   does not cross-fade, overlapping, with the still copy leaving its place. */
 .ls-new-property > .jtrigger > * {
-  transition: opacity 140ms ease-out;
+  transition: opacity 140ms ease-out 100ms;
 }
 
 .ls-new-property[data-morph] > .jtrigger {
@@ -20,6 +22,7 @@
 .ls-new-property[data-morph] > .jtrigger > * {
   opacity: 0;
   transition-duration: 60ms;
+  transition-delay: 0s;
 }
 
 .ls-add-property-morph.ui__dropdown-menu-content {
@@ -39,9 +42,12 @@
    so the shadow is in view when the clip drops at the end. */
 @keyframes ls-add-property-morph-grow {
   from {
-    clip-path: inset(0 calc(100% - var(--apm-trigger-width))
-                     calc(100% - var(--apm-trigger-height)) 0 round 4px);
+    clip-path:
+      inset(
+        0 calc(100% - var(--apm-trigger-width)) calc(100% - var(--apm-trigger-height)) 0 round 4px
+      );
   }
+
   to {
     clip-path: inset(-16px round 6px);
   }
@@ -64,10 +70,11 @@
 /* The input takes the label's place and type: its padding puts the text on the
    label's box (measured, see `pin-add-property-morph-text!`). */
 .ls-add-property-morph .ls-property-key .cp__select .input-wrap input.cp__select-input {
-  padding: var(--apm-text-y, var(--apm-text-y-guess))
-           12px
-           calc(var(--apm-text-y, var(--apm-text-y-guess)) + 4px)
-           var(--apm-text-x, var(--apm-text-x-guess)) !important;
+  padding:
+    var(--apm-text-y, var(--apm-text-y-guess))
+    12px
+    calc(var(--apm-text-y, var(--apm-text-y-guess)) + 4px)
+    var(--apm-text-x, var(--apm-text-x-guess)) !important;
   font-size: var(--apm-font-size);
   font-weight: var(--apm-font-weight);
   line-height: var(--apm-line-height);
@@ -125,7 +132,8 @@
   }
 
   .ls-new-property > .jtrigger > *,
-  .ls-new-property[data-morph] > .jtrigger > * {
+  .ls-new-property[data-morph] > .jtrigger > *,
+  .ls-add-property-morph-ghost.ls-add-property-morph {
     transition: none;
   }
 }
