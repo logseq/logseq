@@ -2781,7 +2781,7 @@
      (when-not sidebar? (hints state first-item))]))
 
 (hsx/defc cmdk-modal [props]
-  [:div {:class "cp__cmdk__modal rounded-lg w-[90dvw] max-w-4xl relative h-full"
+  [:div {:class "cp__cmdk__modal rounded-lg w-full relative h-full"
          :data-keep-selection true}
    (cmdk props)])
 
