@@ -550,8 +550,7 @@ kbd.shui-shortcut-key-pressed,
   background-color: var(--lx-accent-08-alpha, var(--color-level-4));
 }
 
-.ui__dropdown-menu-content, div[data-radix-menu-content],
-.ui__select-content {
+.ui__dropdown-menu-content, div[data-radix-menu-content] {
   @apply overflow-y-auto;
 
   &[data-side=top] {
@@ -560,6 +559,23 @@ kbd.shui-shortcut-key-pressed,
 
   &[data-side=bottom] {
     max-height: calc(var(--radix-dropdown-menu-content-available-height) - 10px);
+  }
+
+  &.text-popover-foreground {
+    color: inherit;
+  }
+}
+
+/* Select names its available height itself. */
+.ui__select-content {
+  @apply overflow-y-auto;
+
+  &[data-side=top] {
+    max-height: calc(var(--radix-select-content-available-height) - 20px);
+  }
+
+  &[data-side=bottom] {
+    max-height: calc(var(--radix-select-content-available-height) - 10px);
   }
 
   &.text-popover-foreground {

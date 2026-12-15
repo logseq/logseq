@@ -153,7 +153,7 @@
   (doseq [{:keys [id]} @*popups]
     (hide! id 0 {:all? true})))
 
-(defn- popup-boundary
+(defn popup-boundary
   "The `[data-popup-boundary]` a popup anchored at `el` has to stay in. A popup
   opened from inside another popup inherits that popup's boundary."
   [^js el]
