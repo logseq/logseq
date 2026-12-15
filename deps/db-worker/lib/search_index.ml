@@ -1118,7 +1118,7 @@ let pull_search_result_blocks (db : db) (results : result list) :
                      Hashtbl.replace tbl u (Ev.of_pulled pe)
                  | _ -> ())
             | None -> ())
-         (pull_many_string db search_result_pull_selector refs));
+         (Ds_timed.pull_many_string db search_result_pull_selector refs));
   tbl
 
 (* ---- merge / unique / RRF ---- *)

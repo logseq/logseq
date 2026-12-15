@@ -10,13 +10,13 @@
 (documentation https://docs.logseq.com)
 
 (pin
- (url "git+https://github.com/logseq/datascript-ocaml.git#c790abc2f4c7bc9c049064cc6c9bd489b300c15b")
+ (url "git+https://github.com/logseq/datascript-ocaml.git#4183e63761501bb63f6486510ad8f68afd08afea")
  (package (name datascript_ocaml)))
 (pin
- (url "git+https://github.com/logseq/datascript-ocaml.git#c790abc2f4c7bc9c049064cc6c9bd489b300c15b")
+ (url "git+https://github.com/logseq/datascript-ocaml.git#4183e63761501bb63f6486510ad8f68afd08afea")
  (package (name datascript-ocaml-melange)))
 (pin
- (url "git+https://github.com/logseq/datascript-ocaml.git#c790abc2f4c7bc9c049064cc6c9bd489b300c15b")
+ (url "git+https://github.com/logseq/datascript-ocaml.git#4183e63761501bb63f6486510ad8f68afd08afea")
  (package (name datascript-ocaml-native)))
 (pin
  (url "git+https://github.com/logseq/persistent-sorted-set-ocaml.git#main")

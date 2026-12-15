@@ -2234,7 +2234,7 @@ let build_graph_ontology_export ~epuuids (db : db) (options : export_options) : 
     | _ -> false
   in
   let user_property_idents =
-    q_string db
+    Ds_timed.q_string db
       "[:find [?db-ident ...] :where [?p :db/ident ?db-ident] [?p :block/tags :logseq.class/Property] (not [?p :logseq.property/built-in?])]"
     |> List.filter_map (function
            | [ Result_value (Keyword k) ] -> Some k
@@ -2248,7 +2248,7 @@ let build_graph_ontology_export ~epuuids (db : db) (options : export_options) : 
       { options with include_properties = true }
   in
   let class_ents =
-    q_string db
+    Ds_timed.q_string db
       "[:find [?class ...] :where [?class :block/tags :logseq.class/Tag] (not [?class :logseq.property/built-in?])]"
     |> List.filter_map (function
            | [ Result_entity id ] -> Ldb.ent_of_id db id

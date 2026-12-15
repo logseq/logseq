@@ -78,7 +78,7 @@ let fsrs_card_block_ids db (cards_id : Wire.t) ~(due_only : bool) : Wire.t =
     | None -> Arg_rules []
   in
   let rows =
-    q_string db q
+    Ds_timed.q_string db q
       ~inputs:
         [ Arg_collection (List.map (fun id -> Result_entity id) card_ids)
         ; Arg_scalar (Result_value now_inst_ms)

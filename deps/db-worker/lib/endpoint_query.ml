@@ -323,7 +323,7 @@ let execute_custom_query (db : db) (query_m : Wire.t)
          else [])
     in
     let query_edn = Ds_wire.edn_of_query_form (QueryFormVector resolved_query) in
-    let output = Datascript.q_return_map_string db query_edn ~inputs:query_args in
+    let output = Ds_timed.q_return_map_string db query_edn ~inputs:query_args in
     Db_worker_effect.pure (Ds_wire.wire_of_query_output output)
 
 (* ---------- endpoints ---------- *)
@@ -431,7 +431,7 @@ type history_item =
 (* block-status-history — rows sorted by :block/created-at *)
 let block_status_history (db : db) (block_id : int) : history_item list =
   let rows =
-    Datascript.q_string db
+    Ds_timed.q_string db
       "[:find ?history ?created-at ?status :in $ ?block-id :where \
        [?history :logseq.property.history/block ?block-id] \
        [?history :logseq.property.history/property :logseq.property/status] \

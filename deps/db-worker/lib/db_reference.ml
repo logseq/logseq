@@ -184,7 +184,7 @@ let get_block_alias db (eid : entity_id) : entity_id list =
     "[[(alias ?e2 ?e1) [?e2 :block/alias ?e1]] \
       [(alias ?e2 ?e1) [?e1 :block/alias ?e2]]]"
   in
-  q_string db
+  Ds_timed.q_string db
     "[:find [?e ...] :in $ ?eid % :where (alias ?eid ?e)]"
     ~inputs:
       [ Arg_scalar (Result_entity eid);
