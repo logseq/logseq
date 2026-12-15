@@ -1318,7 +1318,11 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
        below the content-or-editor cell, before the
        reactions and the .ls-block-content-indent
        properties area *)
-    [ if_ ~test:(reactive not (collapsed_sig ~scope b))
+    [ if_
+        ~test:(reactive
+          (fun collapse ->
+            not (effective_collapsed_cv ~scope uuid b.Model.block_default_collapsed collapse))
+          (S.collapse_sig ()))
         (Properties_area.block_below_pills ~scope ~uuid) ]
   in
   let reactions = match b.Model.block_db_id with
@@ -1383,7 +1387,11 @@ and row_el ?extras ~depth ~editable ~virtualize ?threading ?active_chain scope ~
     ([ row_main ?extras ~depth ~editable ~library ?threading ?active_chain scope b
     ; (* .ls-block-content-indent: block properties area + block-below
          pills, sibling of .block-main-container *)
-      if_ ~test:(reactive not (collapsed_sig ~scope b))
+      if_
+        ~test:(reactive
+          (fun collapse ->
+            not (effective_collapsed_cv ~scope uuid b.Model.block_default_collapsed collapse))
+          (S.collapse_sig ()))
         (Properties_area.block_area ~scope ~uuid)
     ; query_body ~scope b
     ] @ (match extras with None -> [] | Some extras -> Option.to_list (extras.below_block b))
@@ -1762,7 +1770,12 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
                         ; (* same as row_main: block-below pills under
                              the content cell — list-view rows render
                              these (Rating/Published/Finished) *)
-                          if_ ~test:(reactive not (collapsed_sig ~scope:collapse_scope b))
+                          if_
+                            ~test:(reactive
+                              (fun collapse ->
+                                not (effective_collapsed_cv ~scope:collapse_scope uuid
+                                  b.Model.block_default_collapsed collapse))
+                              (S.collapse_sig ()))
                             (Properties_area.block_below_pills ~scope:collapse_scope ~uuid)
                         ]
                     ]
@@ -1775,7 +1788,12 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
                      ~load_initially:(not b.Model.block_reactions_loaded) uuid)
             ]
         ]
-    ; if_ ~test:(reactive not (collapsed_sig ~scope:collapse_scope b))
+    ; if_
+        ~test:(reactive
+          (fun collapse ->
+            not (effective_collapsed_cv ~scope:collapse_scope uuid
+              b.Model.block_default_collapsed collapse))
+          (S.collapse_sig ()))
         (Properties_area.block_area ~scope:"reference" ~uuid)
     ; (if has_children then
          children_static_el ~depth ~library ?highlight ~collapse_scope
