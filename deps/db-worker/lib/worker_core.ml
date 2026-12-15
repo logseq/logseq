@@ -83,6 +83,7 @@ let init () =
     ignore Endpoint_block.get_blocks;
     ignore Render_resource.get_render_snapshots;
     ignore Endpoint_search.clear_search_index_builds;
+    ignore Endpoint_history.pure_nil;
     ignore Endpoint_sync.pure_nil;
     Sync_crypt.init ();
     ignore Endpoint_query.query_dsl_query;

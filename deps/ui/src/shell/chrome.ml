@@ -223,7 +223,7 @@ let index_progress (ms : Model.t Signal.signal) : t =
 let left_menu_button ?(key = "left-menu-btn") () =
   icon_btn ~key ~id:"left-menu" ~shortcut_id:"ui/toggle-left-sidebar"
     ~cls:(ghost_btn_cls ())
-    ~icon:"menu-2" ~tip:(I18n.t "header/toggle-left-sidebar")
+    ~icon:"layout-sidebar" ~tip:(I18n.t "header/toggle-left-sidebar")
     ~on_click:(fun _ -> Runtime.send Action.Toggle_left_sidebar) ()
 
 (* cljs header.cljs: home button hidden on the :home route and on a

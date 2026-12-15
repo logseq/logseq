@@ -121,6 +121,33 @@
               (is (= "retryable user content"
                      (:block/title (d/entity @(storage/open-conn sql) [:block/uuid failed-uuid])))))))))))
 
+(deftest history-journal-stores-reverse-and-page-index-test
+  (with-memory-sql
+    (fn [sql]
+      (let [conn (storage/open-conn sql)
+            page-uuid (random-uuid)
+            block-uuid (random-uuid)
+            page-ref [:block/uuid page-uuid]
+            block-ref [:block/uuid block-uuid]]
+        (d/transact! conn [{:block/uuid page-uuid
+                            :block/name "history-page"
+                            :block/title "history page"}
+                           {:block/uuid block-uuid
+                            :block/title "v1"
+                            :block/page page-ref
+                            :block/parent page-ref
+                            :block/order "a1"}])
+        (d/transact! conn [[:db/add block-ref :block/title "v2"]])
+        (let [entries (storage/fetch-history-page sql 2 0 10)
+              versions (storage/fetch-page-history-versions sql (str page-uuid) 2 0 10)]
+          (is (= [2 1] (mapv :t entries)))
+          (is (every? (fn [entry]
+                        (and (string? (:reverse-tx entry))
+                             (seq (common/read-transit (:reverse-tx entry)))
+                             (contains? (set (:page-uuids entry)) (str page-uuid))))
+                      entries))
+          (is (= [2 1] (mapv :t versions))))))))
+
 (deftest missing-entity-and-invalid-data-rejections-are-not-retryable-test
   (with-memory-sql
     (fn [sql]

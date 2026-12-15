@@ -1236,6 +1236,7 @@
  :page/delete "Delete page"
  :page/go-back-home "Go back home"
  :page/hide-properties "Hide properties"
+ :page/history "History"
  :page/local-storage "local storage"
  :page/logseq-is-having-a-problem "Logseq is having a problem. To try to get it back to a working state, please try the following safe steps in order:"
  :page/make-private "Make it private"
@@ -1289,6 +1290,11 @@
  :page.delete/today-journal-truncate-success "Today's journal page content was deleted."
  :page.delete/total "Total: {1}"
  :page.delete/warning "These pages had their content deleted but were unable to be deleted: {1}. See javascript console for more details."
+
+ :page.history/load-error "Unable to load page history."
+ :page.history/no-versions "No history versions yet."
+ :page.history/read-only "Read-only historical version"
+ :page.history/version "Version {1}"
 
  :page.validation/alias-batch-multiple-owners "Aliases can't be batch-set on multiple pages."
  :page.validation/alias-duplicate-owner "This page is already an alias of another page."

@@ -2448,6 +2448,8 @@ and persist_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report :
         ~normalized_tx_data:(Wire.Array normalized)
         ~reversed_tx_data:(Wire.Array reversed) ()
     in
+    if Ldb.get_key_value tx_report.db_after "logseq.kv/graph-remote?" <> Some (Bool true) then
+      History_store.record_local_tx repo tx_report reversed;
     after_commit (fun () ->
         (match !Sync_deps.gen_undo_ops with
          | Some f -> f repo tx_report tx_id
