@@ -1128,6 +1128,7 @@
 
  :page.delete/batch-confirm-title "確定要刪除這些頁面嗎？屬性與標籤將被永久刪除，頁面將被移入資源回收筒。"
  :page.delete/confirm-title "確認要刪除此頁面嗎？"
+ :page.delete/incoming-links-warning "頁面移入資源回收筒後，其他頁面中指向它的連結會變成純文字。還原頁面時，這些連結不會還原。"
  :page.delete/permanent-confirm-title "確定要永久刪除此頁面嗎？"
  :page.delete/success "頁面「{1}」已成功刪除！"
  :page.delete/today-journal-truncate-success "今天的日誌頁面內容已刪除。"
