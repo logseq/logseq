@@ -65,7 +65,8 @@
                             (ui-outliner-tx/transact!
                              {:outliner-op :insert-blocks}
                              (doseq [{:keys [title] page-uuid :uuid} pages]
-                               (outliner-op/create-page! title {:uuid page-uuid :split-namespace? true}))
+                               (outliner-op/create-page! title {:uuid page-uuid :split-namespace? true
+                                                               :require-planned-uuid? true}))
                              (doseq [{:keys [blocks target-id opts]} inserts]
                                (outliner-op/insert-blocks! blocks target-id opts))))]
     (when error (throw (ex-info error {})))

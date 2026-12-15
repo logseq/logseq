@@ -399,8 +399,11 @@
     (apply ldb/transact! conn args)
 
     :create-page
-    (let [[title options] args]
-      (reset! *result (outliner-page/create! conn title (or options {}))))
+    (let [[title options] args
+          result (outliner-page/create! conn title (dissoc (or options {}) :require-planned-uuid?))]
+      (when (and (:require-planned-uuid? options) (not= (:uuid options) (second result)))
+        (throw (ex-info "Referenced page changed during insert. Retry the request." {:title title})))
+      (reset! *result result))
 
     :rename-page
     (let [[page-uuid new-title] args]
@@ -500,7 +503,9 @@
                           :upsert-property (let [[_ schema property-opts] args]
                                              [:upsert-property [(:db/ident result) schema property-opts]])
                           :create-page (let [[title page-opts] args]
-                                         [:create-page [title (assoc page-opts :uuid (second result))]])
+                                         [:create-page [title (-> page-opts
+                                                                  (dissoc :require-planned-uuid?)
+                                                                  (assoc :uuid (second result)))]])
                           :insert-blocks (when result [:insert-blocks [blocks target-id insert-opts]])
                           :apply-template (when result [:apply-template [(first args) target-id
                                                                          (assoc insert-opts :template-blocks blocks)]])
