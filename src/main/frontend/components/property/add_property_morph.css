@@ -6,10 +6,12 @@
    only the "+" and the chrome around it change. The popover grows out of the
    row's own box, rightwards along the row and down into the results. */
 
-/* The row hands its place over, and takes it back once the popover has closed
-   and the row has moved below the property it added. It comes back a beat
-   late, so that when it has not moved (the property was already listed) it
-   does not cross-fade, overlapping, with the still copy leaving its place. */
+/* The row hands its place over once the popover is over it (until then it
+   stays, so a slow first frame shows the row, not an empty one), and takes it
+   back once the popover has closed and the row has moved below the property it
+   added. It comes back a beat late, so that when it has not moved (the property
+   was already listed) it does not cross-fade, overlapping, with the still copy
+   leaving its place. */
 .ls-new-property > .jtrigger > * {
   transition: opacity 140ms ease-out 100ms;
 }
@@ -19,7 +21,7 @@
   box-shadow: none;
 }
 
-.ls-new-property[data-morph] > .jtrigger > * {
+.ls-new-property:is([data-morph="covered"], [data-morph="settling"]) > .jtrigger > * {
   opacity: 0;
   transition-duration: 60ms;
   transition-delay: 0s;
@@ -132,7 +134,7 @@
   }
 
   .ls-new-property > .jtrigger > *,
-  .ls-new-property[data-morph] > .jtrigger > *,
+  .ls-new-property:is([data-morph="covered"], [data-morph="settling"]) > .jtrigger > *,
   .ls-add-property-morph-ghost.ls-add-property-morph {
     transition: none;
   }

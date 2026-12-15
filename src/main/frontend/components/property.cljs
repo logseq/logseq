@@ -709,8 +709,10 @@
    input's padding puts its baseline on the label's rounded one. Across, text
    is not snapped: the padding takes the whole pixels of the difference and
    the popover moves by the rest, plus a hair so that a glyph on a half device
-   pixel rounds the way the label's does."
-  [^js label]
+   pixel rounds the way the label's does.
+
+   Calls `on-placed` once the popover is over the row."
+  [^js label on-placed]
   (let [deadline (+ (js/performance.now) 1000)
         step (fn step []
                (let [^js content (add-property-morph-content)
@@ -740,7 +742,8 @@
                      ;; + a hair: at a tie the label's glyphs round right
                      (set-px! "--apm-shift-x" (+ (- dx (js/Math.floor dx)) 0.01))
                      (set-px! "--apm-text-y" (js/Math.round (- text-top input-top)))
-                     (set-px! "--apm-shift-y" shift-y))
+                     (set-px! "--apm-shift-y" shift-y)
+                     (on-placed))
                    (when (< (js/performance.now) deadline)
                      (js/requestAnimationFrame step)))))]
     (js/requestAnimationFrame step)))
@@ -784,9 +787,11 @@
 
 (defn- use-add-property-morph
   "The row's side of the morph. Returns `[morph open!]`: `morph` is nil while
-   the row shows, :open while the combobox covers it, and :settling from the
-   combobox closing until the row has moved below the property it added, so
-   the row never flashes in its old place. `(open! trigger)` returns popup
+   the row shows, :open from the click until the combobox is over the row (the
+   row still shows: the combobox can take a few frames to place), :covered
+   while it is, and :settling from the combobox closing until the row has
+   moved below the property it added, so the row never flashes in its old
+   place. `(open! trigger)` returns popup
    options that open the combobox over `trigger`, or nil for the ordinary way."
   [*root]
   (let [[morph set-morph!] (hooks/use-state nil)
@@ -820,12 +825,14 @@
                   (clear-add-property-morph-ghost! (:ghost @*session))
                   (reset! *session {:top (.-top (.getBoundingClientRect (hooks/deref *root)))})
                   (set-morph! :open)
-                  (pin-add-property-morph-text! (.querySelector trigger ".ls-new-property-label"))
+                  (pin-add-property-morph-text!
+                   (.querySelector trigger ".ls-new-property-label")
+                   #(set-morph! (fn [m] (if (= m :open) :covered m))))
                   popup-opts))]
     (hooks/use-effect!
      (fn []
        (case morph
-         :open
+         (:open :covered)
          (let [on-key-down (fn [^js e]
                              (swap! *session assoc :last-key [(.-key e) (js/performance.now)]))]
            (.addEventListener js/window "keydown" on-key-down true)
@@ -885,7 +892,7 @@
              :tab-index (or tab-index 0)
              :data-bottom-row-nav (when bottom-row-nav? true)
              :aria-label (t :property/add-new)
-             :aria-expanded (= morph :open)
+             :aria-expanded (contains? #{:open :covered} morph)
              ;; Enter and Space reach this as the button's own click: handling
              ;; their key events too opened Space's combobox twice.
              :on-click add-new-property!}
