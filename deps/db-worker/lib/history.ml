@@ -55,20 +55,22 @@ let page_entity_checker (db : db) =
            || has_datom db entity_id "block/tags" (Keyword ident))
          (tags ())
 
-let containing_page_id (db : db) ~is_page entity_id : entity_id option =
+let containing_page_ids (db : db) ~is_page entity_id : entity_id list =
+  let pages = Hashtbl.create 7 in
+  let add page = Hashtbl.replace pages page () in
+  (match ref_value db entity_id "block/page" with
+   | Some page -> add page
+   | None -> ());
   let rec loop current seen depth =
-    if depth >= 64 || Int_set.mem current seen then None
-    else
-      match ref_value db current "block/page" with
-      | Some page -> Some page
-      | None ->
-          if is_page current then Some current
-          else
-            match ref_value db current "block/parent" with
-            | Some parent -> loop parent (Int_set.add current seen) (depth + 1)
-            | None -> None
+    if depth < 64 && not (Int_set.mem current seen) then begin
+      if is_page current then add current;
+      match ref_value db current "block/parent" with
+      | Some parent -> loop parent (Int_set.add current seen) (depth + 1)
+      | None -> ()
+    end
   in
-  loop entity_id Int_set.empty 0
+  loop entity_id Int_set.empty 0;
+  Hashtbl.fold (fun page () acc -> page :: acc) pages []
 
 let entity_uuid (db : db) (entity_id : entity_id) : string option =
   match Seq.uncons (datoms db Eavt ~e:entity_id ~a:"block/uuid" ()) with
@@ -99,9 +101,9 @@ let tx_page_uuids ~(db_before : db) ~(db_after : db) ~(tx_data : datom list)
     (fun entity_id () ->
       List.iter
         (fun (db, is_page) ->
-          match containing_page_id db ~is_page entity_id with
-          | Some page_id -> Hashtbl.replace pages page_id ()
-          | None -> ())
+          List.iter
+            (fun page_id -> Hashtbl.replace pages page_id ())
+            (containing_page_ids db ~is_page entity_id))
         [ db_before, page_before; db_after, page_after ])
     touched;
   let uuids = Hashtbl.create 7 in

@@ -265,21 +265,22 @@
       (has-tag? entity :logseq.class/Tag)
       (has-tag? entity :logseq.class/Property)))
 
-(defn- containing-page-id [db entity-id]
-  (loop [current-id entity-id
-         seen #{}
-         depth 0]
-    (when (and (integer? current-id)
+(defn- containing-page-ids [db entity-id]
+  (let [entity (d/entity db entity-id)
+        direct-page-id (some-> entity :block/page ref-entity-id)]
+    (loop [current-id entity-id
+           seen #{}
+           depth 0
+           pages (if (integer? direct-page-id) #{direct-page-id} #{})]
+      (if (and (integer? current-id)
                (not (contains? seen current-id))
                (< depth 64))
-      (when-let [entity (d/entity db current-id)]
-        (let [direct-page-id (ref-entity-id (:block/page entity))
-              parent-id (ref-entity-id (:block/parent entity))]
-          (cond
-            (integer? direct-page-id) direct-page-id
-            (page-entity? entity) current-id
-            (integer? parent-id) (recur parent-id (conj seen current-id) (inc depth))
-            :else nil))))))
+        (if-let [entity (d/entity db current-id)]
+          (let [parent-id (ref-entity-id (:block/parent entity))
+                pages (if (page-entity? entity) (conj pages current-id) pages)]
+            (recur parent-id (conj seen current-id) (inc depth) pages))
+          pages)
+        pages))))
 
 (defn- tx-page-uuids
   "User-page ownership touched by a raw tx report, in either direction.
@@ -300,9 +301,7 @@
                   (fn [pages entity-id]
                     (reduce
                      (fn [pages db]
-                       (if-let [page-id (containing-page-id db entity-id)]
-                         (conj pages page-id)
-                         pages))
+                       (into pages (containing-page-ids db entity-id)))
                      pages
                      [db-before db-after]))
                   #{}
@@ -363,6 +362,7 @@
                       "update tx_log set reverse_tx = null where created_at < ? and reverse_tx is not null"
                       created-before))))
 
+(def history-retention-ms (* 365 24 60 60 1000))
 (def ^:private history-prune-interval-ms (* 24 60 60 1000))
 
 (defn prune-history-if-due!
@@ -477,6 +477,7 @@
   (when-not (or (:db-sync/skip-tx-log? tx-meta)
                 (empty? tx-data))
     (let [created-at (common/now-ms)
+          _ (prune-history-if-due! sql history-retention-ms created-at)
           normalized-data (->> tx-data
                                (db-normalize/normalize-tx-data db-after db-before)
                                vec)

@@ -34,7 +34,6 @@
 (def ^:private snapshot-upload-receipt-key :snapshot-upload-receipt)
 (def ^:private large-tx-min-items 500)
 (def ^:private large-tx-max-chunk-items 500)
-(def ^:private history-retention-ms (* 365 24 60 60 1000))
 (def ^:private history-default-limit 1024)
 (def ^:private history-max-limit 4096)
 ;; 10m
@@ -984,7 +983,7 @@
                (number? limit) (pos? limit))
       {:before before
        :limit (min limit history-max-limit)
-       :min-created-at (- (common/now-ms) history-retention-ms)})))
+       :min-created-at (- (common/now-ms) storage/history-retention-ms)})))
 
 (defn- handle-history-pull
   [^js self request ^js url]
@@ -993,7 +992,7 @@
       (p/let [ready-for-sync? (<ready-for-sync? self graph-id)]
         (if (and ready-for-sync? (snapshot-upload-finished? self))
           (do
-            (storage/prune-history-if-due! (.-sql self) history-retention-ms (common/now-ms))
+            (storage/prune-history-if-due! (.-sql self) storage/history-retention-ms (common/now-ms))
             (http/json-response :sync/history-pull
                                 {:type "history/pull/ok"
                                  :txs (storage/fetch-history-page (.-sql self) before min-created-at limit)}))
@@ -1010,7 +1009,7 @@
       (p/let [ready-for-sync? (<ready-for-sync? self graph-id)]
         (if (and ready-for-sync? (snapshot-upload-finished? self))
           (do
-            (storage/prune-history-if-due! (.-sql self) history-retention-ms (common/now-ms))
+            (storage/prune-history-if-due! (.-sql self) storage/history-retention-ms (common/now-ms))
             (http/json-response :sync/page-history
                                 {:type "history/page/ok"
                                  :versions (storage/fetch-page-history-versions

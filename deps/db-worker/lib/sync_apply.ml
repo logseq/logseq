@@ -2460,6 +2460,7 @@ and persist_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report :
         ~normalized_tx_data:(Wire.Array normalized)
         ~reversed_tx_data:(Wire.Array reversed) ()
     in
+    History_store.prune_if_due repo;
     if Ldb.get_key_value tx_report.db_after "logseq.kv/graph-remote?" <> Some (Bool true) then
       History_store.record_local_tx repo tx_report reversed;
     if tracked then
@@ -2503,21 +2504,37 @@ let enqueue_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report :
          && tx_report.tx_data <> [] then
         ignore (enqueue_local_tx_aux ~after_commit repo tx_report)
 
+
+let record_unpersisted_local_history repo (tx_report : tx_report) : unit =
+  if tx_report.tx_data <> []
+     && tx_meta_outliner_op tx_report.tx_meta = Some (Keyword "recycle-gc")
+     && Ldb.get_key_value tx_report.db_after "logseq.kv/graph-remote?" <> Some (Bool true)
+  then
+    match
+      reverse_tx_data ~memo:(Db_normalize.create_memo ())
+        tx_report.db_before tx_report.db_after tx_report.tx_data
+    with
+    | [] -> ()
+    | reversed ->
+        History_store.prune_if_due repo;
+        History_store.record_local_tx ~index_pages:false repo tx_report reversed
+
 let handle_local_tx_impl ~after_commit repo (tx_report : tx_report) : unit =
-  if tx_report.tx_data <> [] && persistable_local_tx_meta tx_report.tx_meta
-     && not !Sync_state.pending_replay
-  then begin
-    enqueue_local_tx ~after_commit repo tx_report;
-    Sync_asset_db_listener.generate_asset_ops repo ~db_after:tx_report.db_after
-      ~tx_data:tx_report.tx_data;
-    after_commit (fun () ->
-        match current_client repo with
-        | Some client when Ldb.get_key_value tx_report.db_after "logseq.kv/graph-remote?" = Some (Bool true) ->
-            Sync_assets.enqueue_asset_sync repo client
-              ~enqueue_asset_task:Sync_assets.enqueue_asset_task
-              ~current_client
-              ~broadcast_rtc_state:(fun c -> broadcast_rtc_state (Some c))
-        | _ -> ())
+  if tx_report.tx_data <> [] && not !Sync_state.pending_replay then begin
+    if persistable_local_tx_meta tx_report.tx_meta then begin
+      enqueue_local_tx ~after_commit repo tx_report;
+      Sync_asset_db_listener.generate_asset_ops repo ~db_after:tx_report.db_after
+        ~tx_data:tx_report.tx_data;
+      after_commit (fun () ->
+          match current_client repo with
+          | Some client when Ldb.get_key_value tx_report.db_after "logseq.kv/graph-remote?" = Some (Bool true) ->
+              Sync_assets.enqueue_asset_sync repo client
+                ~enqueue_asset_task:Sync_assets.enqueue_asset_task
+                ~current_client
+                ~broadcast_rtc_state:(fun c -> broadcast_rtc_state (Some c))
+          | _ -> ())
+    end
+    else record_unpersisted_local_history repo tx_report
   end
 
 let () = handle_local_tx_ref := handle_local_tx_impl ~after_commit:(fun notify -> notify ())

@@ -33,6 +33,12 @@ let read_payload (payload : string) : Wire.t list =
 let db repo = Sync_client_op.store repo
 
 let insert_row_txn db (row : row) =
+  let replacing =
+    Sync_client_op.row db
+      "select 1 from history_tx where source = ? and version = ?"
+      [ Sqlite.Text row.source; Sqlite.Integer (Int64.of_int row.version) ]
+    <> None
+  in
   Sync_client_op.run db
     ( "insert into history_tx (source, version, created_at, outliner_op, tx_id, reverse_tx) "
     ^ "values (?, ?, ?, ?, ?, ?) on conflict(source, version) do update set "
@@ -44,8 +50,9 @@ let insert_row_txn db (row : row) =
     ; Sync_client_op.text_opt row.outliner_op
     ; Sync_client_op.text_opt row.tx_id
     ; Sqlite.Text (write_payload row.reverse_tx) ];
-  Sync_client_op.run db "delete from history_page where source = ? and version = ?"
-    [ Sqlite.Text row.source; Sqlite.Integer (Int64.of_int row.version) ];
+  if replacing then
+    Sync_client_op.run db "delete from history_page where source = ? and version = ?"
+      [ Sqlite.Text row.source; Sqlite.Integer (Int64.of_int row.version) ];
   List.iter
     (fun page_uuid ->
       Sync_client_op.run db
@@ -74,7 +81,7 @@ let recorded_local_start_version repo =
   | Some value -> (try Some (int_of_string value) with _ -> None)
   | None -> None
 
-let record_local_tx repo (tx_report : tx_report) (reversed : Wire.t list) =
+let record_local_tx ?(index_pages = true) repo (tx_report : tx_report) (reversed : Wire.t list) =
   ignore (local_start_version repo ~current_version:tx_report.db_before.max_tx);
   let tx_meta = tx_report.tx_meta in
   let tx_id =
@@ -95,8 +102,10 @@ let record_local_tx repo (tx_report : tx_report) (reversed : Wire.t list) =
     ; tx_id
     ; reverse_tx = reversed
     ; page_uuids =
-        History.tx_page_uuids ~db_before:tx_report.db_before
-          ~db_after:tx_report.db_after ~tx_data:tx_report.tx_data
+        (if index_pages then
+           History.tx_page_uuids ~db_before:tx_report.db_before
+             ~db_after:tx_report.db_after ~tx_data:tx_report.tx_data
+         else [])
     }
 
 let string_list_wire w =
