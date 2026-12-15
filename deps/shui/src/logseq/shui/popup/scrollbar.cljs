@@ -181,6 +181,13 @@
     (.observe resize scroller)
     (some->> (.-firstElementChild scroller) (.observe resize))
     (.observe mutation host #js {:childList true :subtree true})
+    ;; Removing the host or any ancestor (the popup closing) is a child
+    ;; change one level up: catch it so the observers and the detached
+    ;; nodes they hold are released right away, not on the next activation.
+    (loop [^js node (.-parentNode host)]
+      (when node
+        (.observe mutation node #js {:childList true})
+        (recur (.-parentNode node))))
     (swap! *state assoc :observers [resize mutation])))
 
 (defn- activate!
@@ -218,7 +225,8 @@
   [^js e]
   (let [target (.-target e)
         {:keys [scroller drag]} @*state]
-    (when-not drag
+    ;; A touch has no hover: it would keep the thumb up after a touch scroll.
+    (when-not (or drag (= "touch" (.-pointerType e)))
       (cond
         (thumb-axis target)
         (do (swap! *state assoc :hovered? true)
