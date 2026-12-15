@@ -4402,7 +4402,7 @@ let test_retry_after_pending_insert_failure () =
       let rejected =
         match save () with
         | () -> false
-        | exception Sqlite.Sqlite_error _ -> true
+        | exception Db_listener.Pending_tx_rolled_back (Sqlite.Sqlite_error _) -> true
       in
       check "save reports the failed pending insert" rejected;
       check "failed edit is absent from display and queue"
@@ -4411,6 +4411,32 @@ let test_retry_after_pending_insert_failure () =
       save ();
       check "retry queues exactly one edit" (List.length (Sync_apply.pending_txs repo_a ()) = 1);
       check "retry survives display restart" (visible (restart_sim_client repo_a)))
+
+let test_retry_history_after_pending_failure () =
+  let conn = create_remote_conn () and ops = new_client_ops_db () in
+  let page = Uuid_gen.uuid () and block = Uuid_gen.uuid () in
+  with_test_repos [ repo_a, { conn; ops_conn = Some ops } ] (fun () ->
+      Sync_client_op.update_local_tx repo_a 0;
+      ensure_base_page_bang conn page;
+      let entity id = Option.get (ent_at_uuid (db_of_conn conn) id) in
+      create_block_bang conn (entity page) "before" block;
+      update_title_bang conn block "after";
+      Datascript.unlisten conn ("db-sync-sim/" ^ repo_a);
+      Db_listener.listen_db_changes ~handler_keys:[ "db-sync" ] repo_a conn;
+      let sql sql = Sqlite.exec ops ~sql ~bind:[||] in
+      let retry action before after =
+        sql "create temp trigger reject_tx before insert on client_ops when new.kind='tx' \
+             begin select raise(abort, 'pending insert failed'); end";
+        let result = action repo_a in
+        check "failed history action leaves the title unchanged"
+          (Wire.get "applied?" result = Some (Wire.Bool false)
+           && ent_title_value (entity block) = Some before);
+        sql "drop trigger reject_tx";
+        ignore (action repo_a);
+        check "retry applies the same history entry" (ent_title_value (entity block) = Some after)
+      in
+      retry Undo_redo.undo "after" "before";
+      retry Undo_redo.redo "before" "after")
 
 let test_offline_delete_preserves_concurrent_move () =
   let page = Uuid_gen.uuid ()
@@ -7638,4 +7664,6 @@ let () =
         ; Alcotest.test_case "three-clients-offline-subtree-seed" `Quick
             (fun () -> chaos_run_seed [ repo_a; repo_b; repo_c ] 20364161)
         ; Alcotest.test_case "retry-after-pending-insert-failure" `Quick
-            test_retry_after_pending_insert_failure ] ) ]
+            test_retry_after_pending_insert_failure
+        ; Alcotest.test_case "retry-history-after-pending-failure" `Quick
+            test_retry_history_after_pending_failure ] ) ]

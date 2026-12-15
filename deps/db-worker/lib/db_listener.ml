@@ -9,6 +9,8 @@ open Datascript
 
 type handler = string -> tx_report -> unit
 
+exception Pending_tx_rolled_back of exn
+
 (* deferred handlers keyed by cljs listen-key name ("markdown-mirror",
    "search", ...); :db-sync is hoisted out below like cljs does. *)
 let deferred_handlers : (string, handler) Hashtbl.t = Hashtbl.create 8
@@ -423,7 +425,9 @@ let process_committed_tx ~persist_enabled ~checksum_enabled
           A later revision must never be overwritten by the rollback. *)
        Conn.update_db conn (fun current ->
            if current == r.db_after then r.db_before else current);
+       let rolled_back = Conn.db conn == r.db_before in
        report_post_commit_error repo r.tx_meta "persist-local-tx" error;
+       if rolled_back then raise (Pending_tx_rolled_back error);
        raise error);
   List.iter (run_post_commit repo r.tx_meta "notify-local-tx") (List.rev !notifications);
   let checksum_at = !checksum_at in
