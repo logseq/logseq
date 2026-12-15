@@ -511,8 +511,10 @@
 (defn- base-chrono-parser
   [{:keys [chrono-path little-endian?]}]
   (if little-endian?
-    (chrono/Chrono. (.createCasualConfiguration (apply gobj/getValueByKeys chrono (butlast chrono-path)) true))
-    (.clone (apply gobj/getValueByKeys chrono chrono-path))))
+    (let [^js lang (apply gobj/getValueByKeys chrono (butlast chrono-path))]
+      (chrono/Chrono. (.createCasualConfiguration lang true)))
+    (let [^js parser (apply gobj/getValueByKeys chrono chrono-path)]
+      (.clone parser))))
 
 (defn- build-chrono-parser
   "The locale's chrono parser with the extras its config enables."
