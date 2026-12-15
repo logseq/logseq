@@ -130,7 +130,10 @@ let transact args : Wire.t Db_worker_effect.t =
        ignore
          (Db_transact.transact conn tx_data'
             (Ds_wire.tx_meta_of_transit tx_meta'));
-     maybe_run_recycle_gc repo;
+     (* The save has committed. Leave overdue cleanup due for a later retry. *)
+     (try maybe_run_recycle_gc repo with
+      | Query_timeout message ->
+          Worker_log.warn "recycle-gc-timeout" [ "message", message ]);
      Db_worker_effect.pure Wire.Nil
    with e ->
      (* cljs (log/error ::worker-transact-failed {...}) then rethrow *)
