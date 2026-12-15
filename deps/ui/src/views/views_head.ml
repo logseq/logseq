@@ -593,6 +593,7 @@ let filter_popup inst anchor =
 
 let column_visibility_items inst =
   let s = V.get inst in
+  let hidden = V.effective_hidden s in
   List.filter
     (fun c ->
       c.V.c_id <> "select" && c.V.c_id <> "id" && not c.V.c_disable_hide)
@@ -600,7 +601,7 @@ let column_visibility_items inst =
   |> List.map (fun c ->
          P.MCheck
            ( c.V.c_name
-           , not (V.Sset.mem c.V.c_id (V.effective_hidden s))
+           , not (V.Sset.mem c.V.c_id hidden)
            , fun checked ->
                V.update inst (fun s ->
                    let hidden = V.effective_hidden s in
