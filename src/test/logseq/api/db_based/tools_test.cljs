@@ -275,6 +275,9 @@
                    "``a ` [[Example]]``"
                    "```clojure\n[[Example]] `x`\n```"
                    "~~~\n[[Example]]\n~~~"
+                   "\\\\`[[Example]]`"
+                   "`a | [[Example]]`"
+                   "| a | b |\n|---|---|\n| `[[Example]]` | ``[[Example]]`` |"
                    "`[[Block Tools Page]]` and `[[00000000-0000-0000-0000-000000000000]]`"]]
       (is (= {:pages [] :title title :refs 0} (build title)) title))
     (is (= {:pages ["Example"] :title "`[[Example]]` is [[id of Example]], not `[[Example]]`" :refs 1}
@@ -282,7 +285,12 @@
         "the same name is linked outside code only")
     (doseq [[title expected] [["`open [[Example]]" "`open [[id of Example]]"]
                               ["\\`[[Example]]\\`" "\\`[[id of Example]]\\`"]
+                              ["\\\\`dir` from [[Example]], then `help`"
+                               "\\\\`dir` from [[id of Example]], then `help`"]
                               ["`a\n[[Example]]`" "`a\n[[id of Example]]`"]
+                              ["| a | b | c |\n|---|---|---|\n| ` | [[Example]] | ` |"
+                               "| a | b | c |\n|---|---|---|\n| ` | [[id of Example]] | ` |"]
+                              ["| ``a | [[Example]]`` |" "| ``a | [[id of Example]]`` |"]
                               ["`a` [[Example]] `b`" "`a` [[id of Example]] `b`"]
                               ["```\na\n```\n[[Example]]" "```\na\n```\n[[id of Example]]"]]]
       (is (= {:pages ["Example"] :title expected :refs 1} (build title))

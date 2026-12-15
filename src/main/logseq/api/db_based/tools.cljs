@@ -457,10 +457,11 @@
 
 (def ^:private code-or-ref-re
   "Matches code and `[[ref]]`s from left to right, with the code rules of mldoc:
-  an escaped backtick, a fenced block, a run of four backticks (plain text), or
-  an inline code span on one line. Only a ref has groups: an optional `#` and
-  its inner text."
-  #"(?m)\\`|^[ \t]*(?:```|~~~).*\n(?:[\s\S]*?\n)??[ \t]*(?:```|~~~)|````|``(?:(?!``).)+``|`[^`\n]+`|(#?)\[\[(.*?)\]\]")
+  an escaped backslash or backtick, a fenced block, a run of four backticks
+  (plain text), or an inline code span on one line. In a table row, a line that
+  starts and ends with `|`, a span can't contain `|` because cells are parsed
+  separately. Only a ref has groups: an optional `#` and its inner text."
+  #"(?m)\\\\|\\`|^[ \t]*(?:```|~~~).*\n(?:[\s\S]*?\n)??[ \t]*(?:```|~~~)|````|(?:(?<!^[ \t]*\|.*)|(?!.*\|[ \t]*$))(?:``(?:(?!``).)+``|`[^`\n]+`)|``(?:(?!``)[^|\n])+``|`[^`|\n]+`|(#?)\[\[(.*?)\]\]")
 
 (defn- existing-namespace-page
   "The page that namespaced `title` such as `Projects/Alpha` names: the
