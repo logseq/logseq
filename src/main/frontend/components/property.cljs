@@ -645,16 +645,36 @@
       (some-> (scroll-parent trigger)
               (.scrollBy #js {:top deficit :behavior "instant"})))))
 
+(defn- opening-gesture-tail-fn
+  "A predicate for the rest of a double-click that opened the combobox with
+   `opening-click`: a press where that click was, moments later. Making room
+   can scroll the row up from under the pointer, and that press would then pick
+   the result it lands on, or close the combobox from outside it while it is
+   still growing."
+  [^js opening-click]
+  (if (pos? (.-detail opening-click)) ; 0: Enter or Space
+    (let [x (.-clientX opening-click)
+          y (.-clientY opening-click)
+          at (js/performance.now)]
+      (fn [^js e]
+        (and (some? e)
+             (< (- (js/performance.now) at) 500)
+             (< (js/Math.abs (- (.-clientX e) x)) 4)
+             (< (js/Math.abs (- (.-clientY e) y)) 4))))
+    (constantly false)))
+
 (defn- add-property-morph-popup-opts
-  "Popup options that lay the combobox over `trigger`, the row's button. Nil
-   when the row has no label to hand over or no room below it."
-  [^js trigger {:keys [id on-before-hide on-after-hide]}]
+  "Popup options that lay the combobox over `trigger`, the row's button, opened
+   by `opening-click`. Nil when the row has no label to hand over or no room
+   below it."
+  [^js trigger ^js opening-click {:keys [id on-before-hide on-after-hide]}]
   (when-let [^js label (.querySelector trigger ".ls-new-property-label")]
     (make-room-for-add-property-morph! trigger)
     (when (>= (add-property-morph-room trigger) add-property-morph-min-room)
       (let [trigger-rect (.getBoundingClientRect trigger)
             label-rect (.getBoundingClientRect label)
             label-style (js/getComputedStyle label)
+            gesture-tail? (opening-gesture-tail-fn opening-click)
             px #(str % "px")]
         {:id id
          :align "start"
@@ -671,6 +691,19 @@
           :withoutAnimation true
           ;; Esc closes only the combobox, not a dialog the row lives in.
           :onEscapeKeyDown (fn [^js e] (.stopPropagation e))
+          ;; shui's popup closes unless this returns false.
+          :onPointerDownOutside (fn [^js e]
+                                  (if (gesture-tail? (.. e -detail -originalEvent))
+                                    (let [^js focused js/document.activeElement]
+                                      (.preventDefault e)
+                                      ;; The press still moves focus out.
+                                      (js/setTimeout #(.focus focused) 0)
+                                      false)
+                                    true))
+          :onClickCapture (fn [^js e]
+                            (when (gesture-tail? e)
+                              (.preventDefault e)
+                              (.stopPropagation e)))
           ;; A JS object: shui camel-cases the keys of nested maps, which
           ;; custom properties don't survive.
           :style #js {"--apm-trigger-width" (px (.-width trigger-rect))
@@ -897,7 +930,7 @@
     #(some-> @*frame js/cancelAnimationFrame)))
 
 (defn- use-add-property-morph
-  "The row's side of the morph. Returns `[morph open!]`.
+  "The row's side of the morph. Returns `[morph open! open?]`.
 
    `morph` is nil while the row shows, :open from the click until the combobox
    is over the row (the row still shows: the combobox can take a few frames to
@@ -905,8 +938,9 @@
    the row has moved below the property it added, so the row never flashes in
    its old place.
 
-   `(open! trigger)` returns popup options that open the combobox over
-   `trigger`, or nil for the ordinary way.
+   `(open! trigger click)` returns popup options that open the combobox over
+   `trigger`, or nil for the ordinary way. `(open?)` is true from then until
+   the combobox closes.
 
    While open, the combobox moves with the row (a scroll, a resized window
    re-centring a dialog): it stands in for the row, and what was typed stays.
@@ -933,9 +967,10 @@
                         (if (:dismissed? @*session)
                           (hand-back!)
                           (set-morph! :settling)))
-        open! (fn [^js trigger]
+        open! (fn [^js trigger ^js opening-click]
                 (when-let [popup-opts (add-property-morph-popup-opts
                                        trigger
+                                       opening-click
                                        {:id popup-id
                                         :on-before-hide on-before-hide
                                         :on-after-hide on-after-hide})]
@@ -976,7 +1011,7 @@
          ;; reads as picking a property. No fade: the page under it is gone.
          (some-> ^js (:ghost @*session) .remove)))
      [])
-    [morph open!]))
+    [morph open! #(boolean (:open? @*session))]))
 
 (hsx/defc new-property
   [block opts]
@@ -986,21 +1021,25 @@
           tab-index (:tab-index opts)
           bottom-row-nav? (:bottom-row-nav? opts)
           *root (hooks/use-ref nil)
-          [morph open-morph!] (use-add-property-morph *root)
+          [morph open-morph! morph-open?] (use-add-property-morph *root)
           add-new-property!
           (fn [^js e]
-            (let [^js trigger (.-currentTarget e)
-                  popup-opts (when-not (or icon-only? (util/mobile?))
-                               (open-morph! trigger))]
-              (state/pub-event! [:editor/new-property
-                                 (cond-> (merge opts {:block block
-                                                      :target trigger})
-                                   popup-opts
-                                   (assoc :popup-opts popup-opts
-                                          ;; The label becomes the placeholder,
-                                          ;; so they are the same string.
-                                          :select-opts (assoc (:select-opts opts)
-                                                              :input-default-placeholder (t :property/add-new))))])))
+            (let [^js trigger (.-currentTarget e)]
+              ;; Already open: the second click of a double-click lands here
+              ;; before the combobox covers the row.
+              (when-not (or (morph-open?)
+                            (.hasAttribute trigger "data-popup-active"))
+                (let [popup-opts (when-not (or icon-only? (util/mobile?))
+                                   (open-morph! trigger e))]
+                  (state/pub-event! [:editor/new-property
+                                     (cond-> (merge opts {:block block
+                                                          :target trigger})
+                                       popup-opts
+                                       (assoc :popup-opts popup-opts
+                                              ;; The label becomes the placeholder,
+                                              ;; so they are the same string.
+                                              :select-opts (assoc (:select-opts opts)
+                                                                  :input-default-placeholder (t :property/add-new))))])))))
           button
           (shui/button
              {:variant :secondary
