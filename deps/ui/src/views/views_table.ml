@@ -1757,6 +1757,29 @@ let table_header ?rows ?group_key inst cols : t =
           | Some rects when live () -> nearest_column x rects
           | _ -> None
         in
+        let pending_drop = ref None in
+        let apply_drop (event : Ui_services.ev) =
+          match hit event.x with
+          | Some target when target <> source ->
+              let visible_order = move_column_to_target ~source ~target ids in
+              if visible_order <> ids then begin
+                let state = V.get inst in
+                let source_pinned = is_pinned state c in
+                let in_group id =
+                  (id = "select" || id = "id" || V.Sset.mem id state.V.pinned)
+                  = source_pinned
+                in
+                let ordered =
+                  merge_column_order ~previous:state.V.ordered ~group:visible_order
+                    ~in_group
+                in
+                (V.ops ()).V.o_reconfigure inst
+                  (fun s -> { s with V.ordered })
+                  (fun ~current ~previous:_ next after ->
+                    V.write_ordered ~current next after)
+              end
+          | _ -> ()
+        in
         let measurement_started = ref false in
         let measure_columns () =
           if not !measurement_started then begin
@@ -1770,12 +1793,16 @@ let table_header ?rows ?group_key inst cols : t =
             in
             Ui_effect.task ~scope (Ui_task.all measurements)
               ~ok:(fun rects ->
-                if live () then
+                if live () then begin
                   bounds :=
                     Some
                       (Array.map2
                          (fun rect c -> (rect, c.V.c_id))
-                         rects columns_array))
+                         rects columns_array);
+                  let event = !pending_drop in
+                  pending_drop := None;
+                  Option.iter apply_drop event
+                end)
               ~error:(fun _ -> ())
           end
         in
@@ -1783,27 +1810,11 @@ let table_header ?rows ?group_key inst cols : t =
           ~label:c.V.c_name
           ~move:(fun _ -> measure_columns ())
           ~drop:(fun event ->
-            match hit event.x with
-            | Some target when target <> source ->
-                let visible_order = move_column_to_target ~source ~target ids in
-                if visible_order <> ids then begin
-                  let state = V.get inst in
-                  let source_pinned = is_pinned state c in
-                  let in_group id =
-                    (id = "select" || id = "id" || V.Sset.mem id state.V.pinned)
-                    = source_pinned
-                  in
-                  let ordered =
-                    merge_column_order ~previous:state.V.ordered ~group:visible_order
-                      ~in_group
-                  in
-                  (V.ops ()).V.o_reconfigure inst
-                    (fun s -> { s with V.ordered })
-                    (fun ~current ~previous:_ next after ->
-                      V.write_ordered ~current next after)
-                end
-            | _ -> ())
-          ~on_cancel:(fun () -> ())
+            match !bounds with
+            | Some _ -> apply_drop event
+            | None when live () -> pending_drop := Some event
+            | None -> ())
+          ~on_cancel:(fun () -> pending_drop := None)
       end
     end
   in
