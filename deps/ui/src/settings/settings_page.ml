@@ -2223,7 +2223,9 @@ let appearance_body ms : t =
                     (* cljs cp__settings-appearance-dialog-inner:
                        flex-col gap-4 between the .it rows *)
                     column ~key:"app-rows" ~gap:16 (appearance_rows ctx))
-                  (S.signal ()) ms ]
+                  (S.signal ()) ms
+              ; Ui_components.dialog_close ~key:"appearance-close" ~label:(T.t "ui/close")
+                  ~on_press:(fun _ -> Runtime.send (Action.Appearance_set false)) ]
           ])
   in
   node)

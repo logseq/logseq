@@ -882,7 +882,12 @@ let test_appearance () =
   send Action.Dismiss_all;
   absent "class:ls-dots-menu";
   send (Action.Appearance_set true);
-  send (Action.Appearance_set false);
+  let panel = Option.get (first "prop:accessibility-identifier=\"appearance_settings\"") in
+  (match List.find_opt (fun n -> n.M.kind = "button"
+      && M.string_prop n "accessibility-label" = Some (I18n.t "ui/close"))
+      (M.children (tree ()) panel.M.id) with
+   | Some close -> click_node close
+   | None -> check "Appearance has a close button" false);
   absent "prop:accessibility-identifier=\"appearance_settings\"";
   (match previous_accent with
    | Some value -> Ui_services.storage_set "radix-color" value
