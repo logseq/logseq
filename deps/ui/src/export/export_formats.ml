@@ -2160,7 +2160,14 @@ let opml ~title ~indent_unit ?(removals = no_removals) ?(level = None)
     in
     let parts_text = opml_parts ~head:n.text parts in
     let text = head_text ^ parts_text in
-    let preserve_trailing_space = ends_with_line_break_segment n.text n.parts in
+    let literal_head_trailing_space =
+      n.parts = []
+      && String.length n.text > 0
+      && n.text.[String.length n.text - 1] = ' '
+    in
+    let preserve_trailing_space =
+      literal_head_trailing_space || ends_with_line_break_segment n.text n.parts
+    in
     let text =
       if final_block && n.kids = [] && not preserve_trailing_space then
         drop_last_space text
