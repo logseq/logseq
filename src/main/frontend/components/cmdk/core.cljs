@@ -1075,11 +1075,7 @@
                                (state/sidebar-add-block! (state/get-current-repo) (:db/id block) :page)
                                (shui/dialog-close!))
 
-                           ;; An Esc a popup consumed closes only that popup, and one
-                           ;; for a dialog opened on top (a confirm) only that dialog.
-                           (and (= key "Escape")
-                                (not (shui/popup-escape-handled? e))
-                                (= :ls-dialog-cmdk (state/get-modal-id)))
+                           (shui/dialog-escape-for? e :ls-dialog-cmdk)
                            (do (.preventDefault e)
                                (shui/dialog-close! :ls-dialog-cmdk)))))]
          (.addEventListener js/document "keydown" handler)

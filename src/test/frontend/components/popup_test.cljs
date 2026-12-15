@@ -1,7 +1,9 @@
 (ns frontend.components.popup-test
   (:require [cljs.test :refer [deftest is testing]]
+            [logseq.shui.dialog.core :as shui-dialog]
             [logseq.shui.popup.core :as shui-popup]
-            [logseq.shui.popup.scrollbar :as scrollbar]))
+            [logseq.shui.popup.scrollbar :as scrollbar]
+            [logseq.shui.select.core :as shui-select]))
 
 (deftest popup-without-anchor-event-test
   (let [id :popup-without-anchor]
@@ -69,12 +71,154 @@
     (testing "a cramped boundary is dropped so the popup uses the window"
       (is (nil? (roomy-boundary boundary 220 40))))))
 
+(defn- with-globals
+  "Runs `f` with the JS globals in `m` (name -> value) set, then restores them."
+  [m f]
+  (let [g js/globalThis
+        saved (into {} (map (fn [k] [k (aget g k)])) (keys m))]
+    (doseq [[k v] m] (aset g k v))
+    (try (f)
+         (finally
+           (doseq [[k v] saved]
+             (if (undefined? v) (js-delete g k) (aset g k v)))))))
+
+(def ^:private in-popper (fake-el {"[data-radix-popper-content-wrapper]" #js {}}))
+
 (deftest escape-handled-test
   (let [e #js {:defaultPrevented false}]
     (is (false? (shui-popup/escape-handled? e)))
-    (testing "an Escape a popup closed on is handled"
+    (testing "an Escape a popup handled is handled"
       (.add @#'shui-popup/*escape-events e)
-      (is (true? (shui-popup/escape-handled? e))))))
+      (is (true? (shui-popup/escape-handled? e)))))
+  (testing "an Escape a popup prevented inside its own content is handled"
+    (is (true? (shui-popup/escape-handled? #js {:defaultPrevented true :target in-popper}))))
+  (testing "a dialog preventing its own Escape doesn't count as a popup's"
+    (is (false? (shui-popup/escape-handled? #js {:defaultPrevented true :target (fake-el {})})))
+    (is (false? (shui-popup/escape-handled? #js {:defaultPrevented true :target #js {}}))))
+  (testing "an Escape nobody prevented inside a popup is not handled yet"
+    (is (false? (shui-popup/escape-handled? #js {:defaultPrevented false :target in-popper})))))
+
+(deftest escape-pending-test
+  (testing "nothing open: a capture-phase Escape handler may act"
+    (is (false? (shui-popup/escape-pending? #js {:target (fake-el {})}))))
+  (testing "pressed inside a popup's content (e.g. a select menu)"
+    (is (true? (shui-popup/escape-pending? #js {:target in-popper}))))
+  (testing "an open popup takes the Escape first (e.g. `[[` with focus in the editor)"
+    (shui-popup/show! [10 10] (fn [] [:div "Pages"]) {:id :escape-pending-popup})
+    (is (true? (shui-popup/escape-pending? #js {:target (fake-el {})})))
+    (shui-popup/hide! :escape-pending-popup)
+    (is (false? (shui-popup/escape-pending? #js {:target (fake-el {})})))))
+
+(deftest dialog-escape-for-test
+  (let [esc (fn [] #js {:key "Escape" :defaultPrevented false})]
+    (shui-dialog/open! {:id :escape-page-dialog :content "Tag page"})
+    (testing "Esc closes the dialog while it is the topmost modal"
+      (is (true? (shui-dialog/escape-for? (esc) :escape-page-dialog))))
+    (testing "Esc a popup handled closes only the popup"
+      (let [e (esc)]
+        (.add @#'shui-popup/*escape-events e)
+        (is (false? (shui-dialog/escape-for? e :escape-page-dialog)))))
+    (testing "other keys don't close it"
+      (is (false? (shui-dialog/escape-for? #js {:key "Enter"} :escape-page-dialog))))
+    (testing "Esc for a dialog opened on top (a confirm) leaves the one below"
+      (shui-dialog/open! {:id :escape-confirm :content "Sure?"})
+      (is (false? (shui-dialog/escape-for? (esc) :escape-page-dialog)))
+      (is (true? (shui-dialog/escape-for? (esc) :escape-confirm)))
+      (shui-dialog/detach-modal! :escape-confirm))
+    (shui-dialog/detach-modal! :escape-page-dialog)))
+
+(defn- fake-node
+  "A stand-in for a DOM node that records attributes and answers
+  `querySelectorAll` from `children-by-selector`."
+  [children-by-selector & {:keys [attrs]}]
+  (let [*attrs (atom (or attrs {}))
+        *classes (atom #{"dialog-phase-enter"})
+        node #js {:scrollTop 0 :scrollLeft 0}]
+    (set! (.-attrs node) *attrs)
+    (set! (.-classes node) *classes)
+    (set! (.-setAttribute node) (fn [k v] (swap! *attrs assoc k v)))
+    (set! (.-removeAttribute node) (fn [k] (swap! *attrs dissoc k)))
+    (set! (.-classList node) #js {:remove (fn [c] (swap! *classes disj c))})
+    (set! (.-querySelectorAll node)
+          (fn [selector]
+            (let [arr (into-array (get children-by-selector selector []))]
+              (set! (.-item arr) (fn [i] (aget arr i)))
+              arr)))
+    node))
+
+(deftest dialog-crossfade-snapshot-test
+  (let [id :crossfade-test
+        with-id (fake-node {} :attrs {"id" "block-1"})
+        iframe (fake-node {} :attrs {"srcdoc" "<p>x</p>"})
+        video (fake-node {} :attrs {"autoplay" ""})
+        copy-children [(fake-node {}) (fake-node {})]
+        copy (fake-node {"[id]" [with-id] "iframe" [iframe] "video, audio" [video]
+                         "*" copy-children}
+                        :attrs {"data-modal-content" (str id)})
+        live-children [#js {:scrollTop 0 :scrollLeft 0} #js {:scrollTop 40 :scrollLeft 0}]
+        live #js {:cloneNode (fn [_deep] copy)
+                  :querySelectorAll (fn [_] (into-array live-children))}
+        *selectors (atom [])]
+    (shui-dialog/open! {:id id :content "Search"})
+    (with-globals {"document" #js {:querySelector (fn [selector]
+                                                    (swap! *selectors conj selector)
+                                                    live)}}
+      #(shui-dialog/transition-to! id "Tag page"))
+    (let [[_ config] (shui-dialog/get-modal id)
+          {:keys [node scrolled]} (:prev-snapshot config)]
+      (testing "the exit layer gets a still, inert copy of the old content"
+        (is (= [(str "[data-modal-content=\"" id "\"]")] @*selectors))
+        (is (identical? copy node))
+        (is (= {"inert" ""} @(.-attrs copy)))
+        (is (not (contains? @(.-classes copy) "dialog-phase-enter")))
+        (is (= {} @(.-attrs with-id)) "ids are left to the live content")
+        (is (= {"src" "about:blank"} @(.-attrs iframe)))
+        (is (= {"preload" "none"} @(.-attrs video)))
+        (is (= [[1 40 0]] scrolled) "scroll offsets are recorded"))
+      (testing "the new content starts a fresh crossfade"
+        (is (= "Tag page" (:content config)))
+        (is (true? (:transitioning? config)))
+        (is (= 1 (:transition-n config))))
+      (testing "the copy is attached once, at the old scroll offsets"
+        (let [*appended (atom [])
+              layer #js {:contains (fn [n] (boolean (some #(identical? n %) @*appended)))
+                         :appendChild (fn [n] (swap! *appended conj n))}]
+          (#'shui-dialog/attach-snapshot! (:prev-snapshot config) layer)
+          (#'shui-dialog/attach-snapshot! (:prev-snapshot config) layer)
+          (is (= 1 (count @*appended)))
+          (is (= 40 (.-scrollTop (second copy-children)))))))
+    (testing "cleanup drops the snapshot and keeps the new content"
+      (shui-dialog/clear-transition! id)
+      (let [[_ config] (shui-dialog/get-modal id)]
+        (is (nil? (:prev-snapshot config)))
+        (is (nil? (:transitioning? config)))
+        (is (= "Tag page" (:content config)))
+        (is (= 1 (:transition-n config)) "the layers keep their keys")))
+    (shui-dialog/detach-modal! id)
+    (is (nil? (shui-dialog/get-modal id)))))
+
+(deftest select-content-boundary-test
+  (let [content-boundary #'shui-select/content-boundary
+        with-boundary #'shui-select/with-boundary
+        dialog-body #js {}
+        trigger (fake-el {"[data-popup-boundary]" dialog-body})
+        *selectors (atom [])]
+    (testing "the list finds its trigger through aria-controls and takes its boundary"
+      (is (identical? dialog-body
+                      (with-globals {"document" #js {:querySelector (fn [s] (swap! *selectors conj s) trigger)}
+                                     "CSS" #js {:escape (fn [s] (str "esc:" s))}}
+                        #(content-boundary #js {:id "radix-:r1:"}))))
+      (is (= ["[aria-controls=\"esc:radix-:r1:\"]"] @*selectors)))
+    (testing "no trigger in a marked container: no boundary"
+      (is (nil? (with-globals {"document" #js {:querySelector (fn [_] (fake-el {}))}
+                               "CSS" #js {:escape identity}}
+                  #(content-boundary #js {:id "radix-:r2:"})))))
+    (testing "the boundary becomes the collision boundary, with padding"
+      (is (= {:position "popper" :collision-boundary dialog-body :collision-padding 8}
+             (with-boundary {:position "popper"} dialog-body)))
+      (is (= {:position "popper"} (with-boundary {:position "popper"} nil))))
+    (testing "a caller's own collision boundary wins"
+      (is (= {:collision-boundary :own} (with-boundary {:collision-boundary :own} dialog-body))))))
 
 (deftest overlay-scrollbar-thumb-geometry-test
   (let [thumb-geometry #'scrollbar/thumb-geometry

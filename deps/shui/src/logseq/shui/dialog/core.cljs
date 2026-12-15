@@ -3,6 +3,7 @@
             [logseq.shui.base.core :as base]
             [logseq.shui.form.core :as form]
             [logseq.shui.hooks :as hooks]
+            [logseq.shui.popup.core :as shui-popup]
             [logseq.shui.util :as util]
             [medley.core :as medley]
             [promesa.core :as p]))
@@ -109,6 +110,15 @@
 (defn get-last-modal-id
   []
   (some-> (last @*modals) (:id)))
+
+(defn escape-for?
+  "Whether an Escape keydown is for the modal `id`: not one a popup consumed
+  (that closes only the popup), and only while `id` is the topmost modal (an
+  Escape for a confirm opened on top closes only the confirm)."
+  [^js e id]
+  (and (= (.-key e) "Escape")
+       (not (shui-popup/escape-handled? e))
+       (= id (get-last-modal-id))))
 
 (defn get-first-modal-id
   []

@@ -139,6 +139,7 @@
 (def dialog-alert! dialog-core/alert!)
 (def dialog-confirm! dialog-core/confirm!)
 (def dialog-close! dialog-core/close!)
+(def dialog-escape-for? dialog-core/escape-for?)
 (def dialog-close-all! dialog-core/close-all!)
 (def dialog-transition-to! dialog-core/transition-to!)
 (def dialog-get dialog-core/get-modal)
