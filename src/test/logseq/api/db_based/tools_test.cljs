@@ -193,6 +193,51 @@
            (build {:blockIds [(uuid-str b)] :targetId (uuid-str a) :position "before"}))
         "before the first block goes to the top of its parent")))
 
+(deftest build-insert-block-tree-rejects-pages-that-cannot-be-created
+  (load-block-tools-page!)
+  (let [db (conn/get-db)
+        a (test-helper/find-block-by-content "a")
+        build (fn [title]
+                (api-tools/build-insert-block-tree db {:targetId (uuid-str a) :blocks [{:title title}]}))]
+    (is (thrown-with-msg? js/Error #"\[\[C#\]\] can't be created: Page name can't include"
+          (build "Notes on [[C#]]")))
+    (is (thrown-with-msg? js/Error #"can't be created: Page name can't include"
+          (build "Notes on [[Lang/C#]]")))
+    (is (thrown-with-msg? js/Error #"can't be created: Cannot create this page unless all parents are pages"
+          (build "[[Task/Sub]]"))
+        "Task is a tag")
+    (is (identical? db (conn/get-db)) "planning doesn't write to the graph")))
+
+(deftest build-block-tools-reject-what-the-outliner-skips
+  (test-helper/load-test-files
+   {:properties {:link {:logseq.property/type :url}}
+    :pages-and-blocks
+    [{:page {:block/title "Guard Page"}
+      :blocks [{:block/title "owner"
+                :build/properties {:link "https://logseq.com"}}
+               {:block/title "plain"}
+               {:block/title "area"
+                :build/tags [:logseq.class/Comments]
+                :build/children [{:block/title "a comment"}]}]}]})
+  (let [db (conn/get-db)
+        owner (test-helper/find-block-by-content "owner")
+        link (:user.property/link owner)
+        plain (test-helper/find-block-by-content "plain")
+        area (test-helper/find-block-by-content "area")
+        a-comment (test-helper/find-block-by-content "a comment")
+        insert #(api-tools/build-insert-block-tree db {:targetId (uuid-str %) :blocks [{:title "x"}]})
+        move (fn [block target position]
+               (api-tools/build-move-blocks db {:blockIds [(uuid-str block)]
+                                                :targetId (uuid-str target)
+                                                :position position}))]
+    (is (thrown-with-msg? js/Error #"can't be inserted here" (insert link)))
+    (is (some? (insert owner)) "a block that has a URL value still takes children")
+    (is (thrown-with-msg? js/Error #"can't be moved here" (move plain link "first-child")))
+    (is (thrown-with-msg? js/Error #"can't be moved here" (move plain area "first-child")))
+    (is (thrown-with-msg? js/Error #"can't be moved here" (move plain a-comment "after")))
+    (is (thrown-with-msg? js/Error #"can't be moved here" (move a-comment plain "after")))
+    (is (some? (move plain area "after")) "next to a comments area is fine")))
+
 (deftest build-insert-block-tree-plans-ref-pages
   (load-block-tools-page!)
   (let [db (conn/get-db)
@@ -204,8 +249,8 @@
         block (first (:blocks (first inserts)))
         new-one (some #(when (= "New One" (:title %)) %) pages)
         sub (some #(when (= "Area/Sub" (:title %)) %) pages)]
-    (is (= ["New One" "Area/Sub"] (mapv :title pages))
-        "a name is created once, an existing page and #[[tag]] are not created")
+    (is (= ["New One" "Area" "Area/Sub"] (mapv :title pages))
+        "a name is created once and parents come first; an existing page and #[[tag]] are not created")
     (is (= #{[:block/uuid (:block/uuid page)] [:block/uuid (:uuid new-one)] [:block/uuid (:uuid sub)]}
            (set (:block/refs block))))
     (is (string/includes? (:block/title block) "#[[Tagged Thing]]"))

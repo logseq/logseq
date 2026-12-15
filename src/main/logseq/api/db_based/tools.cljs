@@ -6,7 +6,6 @@
             [logseq.common.util :as common-util]
             [logseq.common.util.date-time :as date-time-util]
             [logseq.common.util.namespace :as ns-util]
-            [logseq.common.uuid :as common-uuid]
             [logseq.db :as ldb]
             [logseq.db.frontend.class :as db-class]
             [logseq.db.frontend.content :as db-content]
@@ -14,6 +13,7 @@
             [logseq.db.frontend.property :as db-property]
             [logseq.db.frontend.property.type :as db-property-type]
             [logseq.outliner.core :as outliner-core]
+            [logseq.outliner.page :as outliner-page]
             [logseq.outliner.tree :as otree]
             [logseq.outliner.validate :as outliner-validate]
             [malli.core :as m]
@@ -477,40 +477,60 @@
             (ldb/get-page db root)
             parts)))
 
+(defn- ensure-page!
+  "Returns the uuid of the page `title` names. A missing or recycled page is
+  created in `preview`, with the checks of the real create, and added to
+  `*new-pages`."
+  [preview *new-pages title namespaced?]
+  (let [db @preview
+        page (if namespaced? (existing-namespace-page db title) (ldb/get-page db title))]
+    (if (and page (not (ldb/recycled? page)))
+      (:block/uuid page)
+      (let [[_ page-uuid] (try
+                            (outliner-page/create! preview title {:uuid (random-uuid)
+                                                                  :split-namespace? true})
+                            (catch :default e
+                              (invalid-input! (str "[[" title "]] can't be created: " (ex-message e)))))]
+        (when-not (identical? db @preview)
+          (vswap! *new-pages conj {:title title :uuid page-uuid}))
+        page-uuid))))
+
+(defn- ensure-namespace-page!
+  "Like `ensure-page!` for a namespaced `title`. Ensures `Area`, `Area/Sub` and
+  `Area/Sub/Leaf` one by one, because creating only the leaf gives its missing
+  parents uuids that other refs can't know."
+  [preview *new-pages title]
+  (let [parts (->> (string/split title ns-util/parent-re)
+                   (map string/trim)
+                   (remove string/blank?))]
+    (when (empty? parts)
+      (invalid-input! (str "[[" title "]] isn't a page name")))
+    (last (mapv #(ensure-page! preview *new-pages % true)
+                (reductions #(str %1 ns-util/parent-char %2) parts)))))
+
 (defn- resolve-title-ref
   "Resolves the inner text of a `[[ref]]` like the editor does: a uuid must be
   an existing node, a name links an existing page, or a page created before the
-  insert (namespaced names create their parent pages, recycled pages are
-  restored). Returns {:ref for :block/refs, :replacement for title-ref->id-ref}."
-  [db *new-pages value]
+  insert. Returns {:ref for :block/refs, :replacement for title-ref->id-ref}."
+  [preview *new-pages value]
   (if (common-util/uuid-string? value)
-    (let [entity (d/entity db [:block/uuid (uuid value)])]
+    (let [entity (d/entity @preview [:block/uuid (uuid value)])]
       (when (or (nil? entity) (ldb/recycled? entity))
         (invalid-input! (str "[[" value "]] doesn't refer to an existing node")))
       {:ref [:block/uuid (:block/uuid entity)]})
     (let [journal-day (date-time-util/journal-title->int
                        value
                        (date-time-util/safe-journal-title-formatters
-                        (:logseq.property.journal/title-format (d/entity db :logseq.class/Journal))))
-          page (if (and (nil? journal-day) (ns-util/namespace-page? value))
-                 (existing-namespace-page db value)
-                 (ldb/get-page db value))
-          page-uuid (if (and page (not (ldb/recycled? page)))
-                      (:block/uuid page)
-                      (let [page-name (common-util/page-name-sanity-lc value)]
-                        (or (some #(when (= page-name (:name %)) (:uuid %)) @*new-pages)
-                            (let [id (cond
-                                       page (:block/uuid page)
-                                       journal-day (common-uuid/gen-uuid :journal-page-uuid journal-day)
-                                       :else (random-uuid))]
-                              (vswap! *new-pages conj {:name page-name :title value :uuid id})
-                              id))))]
+                        (:logseq.property.journal/title-format (d/entity @preview :logseq.class/Journal))))
+          page-uuid (if (and (nil? journal-day) (ns-util/namespace-page? value))
+                      (ensure-namespace-page! preview *new-pages value)
+                      (ensure-page! preview *new-pages value false))]
       {:ref [:block/uuid page-uuid]
        :replacement {:block/uuid page-uuid :block/title value}})))
 
 (defn- node->block
-  [db *new-pages {node-uuid :uuid title :title}]
-  (let [resolved (map #(resolve-title-ref db *new-pages %) (title-ref-values title))
+  [preview *new-pages {node-uuid :uuid title :title}]
+  (let [resolved (mapv #(resolve-title-ref preview *new-pages %) (title-ref-values title))
         refs (mapv :ref resolved)]
     (cond-> {:block/uuid node-uuid
              :block/title (db-content/title-ref->id-ref title (keep :replacement resolved)
@@ -528,13 +548,13 @@
 (defn- insert-ops
   "One insert per list of siblings: `nodes` at [target-id opts], then the children
   of each node appended under it."
-  [db *new-pages nodes target-id opts]
-  (into [{:blocks (mapv #(node->block db *new-pages %) nodes)
+  [preview *new-pages nodes target-id opts]
+  (into [{:blocks (mapv #(node->block preview *new-pages %) nodes)
           :target-id target-id
           :opts opts}]
         (mapcat (fn [{node-uuid :uuid children :children}]
                   (when (seq children)
-                    (insert-ops db *new-pages children node-uuid
+                    (insert-ops preview *new-pages children node-uuid
                                 (assoc insert-opts :sibling? false :bottom? true)))))
         nodes))
 
@@ -559,12 +579,19 @@
         _ (validate-block-tree! db blocks)
         [target' opts] (or (outliner-core/resolve-position db target position')
                            (invalid-input! (str "position " position " can't be used with a page or property value target")))
+        _ (when-not (outliner-core/insert-allowed? db target' opts)
+            (invalid-input! "Blocks can't be inserted here: the target is a property value that can't have children"))
         nodes (assign-uuids blocks)
         *new-pages (volatile! [])
-        inserts (insert-ops db *new-pages nodes (:block/uuid target') (merge opts insert-opts))]
-    {:pages (mapv #(select-keys % [:title :uuid]) @*new-pages)
-     :inserts inserts
-     :blocks (->result-tree nodes)}))
+        ;; Isolated copy where the pages that refs need are created
+        preview (ldb/temp-conn-from-db db)]
+    (try
+      (let [inserts (insert-ops preview *new-pages nodes (:block/uuid target') (merge opts insert-opts))]
+        {:pages @*new-pages
+         :inserts inserts
+         :blocks (->result-tree nodes)})
+      (finally
+        (reset! preview nil)))))
 
 (defn ^:api build-move-blocks
   "Builds the move for the moveBlocks tool from `args` {:blockIds :targetId
@@ -581,6 +608,8 @@
         moving-ids (set (map :db/id blocks))]
     (when-let [page (some #(when (entity-util/page? %) %) blocks)]
       (invalid-input! (str "Page " (pr-str (:block/title page)) " can't be moved")))
+    (when (some outliner-validate/built-in-entity? blocks)
+      (invalid-input! "Built-in nodes can't be moved"))
     (when (contains? moving-ids (:db/id target))
       (invalid-input! "targetId can't be one of blockIds"))
     (when (some #(contains? moving-ids (:db/id %))
@@ -588,6 +617,8 @@
       (invalid-input! "A block can't be moved into its own children"))
     (let [[target' opts] (or (outliner-core/resolve-position db target position moving-ids)
                              (invalid-input! (str "position " position " can't be used with a page or property value target")))]
+      (when-not (outliner-core/move-allowed? db blocks target' opts)
+        (invalid-input! "Blocks can't be moved here: comments can't be moved or be a target, and some property values can't have children"))
       {:block-ids (mapv :block/uuid blocks)
        :target-id (:block/uuid target')
        :opts opts})))

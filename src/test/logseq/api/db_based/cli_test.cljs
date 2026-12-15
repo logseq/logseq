@@ -312,6 +312,34 @@
                    (is false (str error))))
         (p/finally done))))
 
+(deftest insert-block-tree-links-new-namespace-parents
+  (async done
+    (load-block-tools-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (p/let [page (test-helper/find-page-by-title "Tree Page")
+                    _ (cli-api/insert-block-tree
+                       (clj->js {:targetId (uuid-str page)
+                                 :blocks [{:title "see [[Area/Sub/Leaf]] and [[Area/Sub]]"
+                                           :children [{:title "root [[Area]]"}]}]})
+                       nil)
+                    block (test-helper/find-block-by-content #"^see \[\[")
+                    child (test-helper/find-block-by-content #"^root \[\[")
+                    refs (into {} (map (juxt :block/name identity)) (:block/refs block))
+                    {:strs [leaf sub]} refs
+                    area (first (:block/refs child))]
+              (is (= #{"leaf" "sub"} (set (keys refs))))
+              (is (= (:db/id sub) (:db/id (:block/parent leaf))))
+              (is (= "area" (:block/name area)))
+              (is (= (:db/id area) (:db/id (:block/parent sub))))
+              (is (= (str "see [[" (:block/uuid leaf) "]] and [[" (:block/uuid sub) "]]")
+                     (:block/raw-title block))
+                  "a parent linked after its descendant points at the created page")
+              (is (= (str "root [[" (:block/uuid area) "]]") (:block/raw-title child))))))
+        (p/catch (fn [error]
+                   (is false (str error))))
+        (p/finally done))))
+
 (deftest move-blocks-to-last-child-with-current-last-child
   (async done
     (load-block-tools-page!)
