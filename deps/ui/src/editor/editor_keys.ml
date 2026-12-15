@@ -836,12 +836,6 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
             (* cljs editor/paste-text-in-one-block-at-point *)
             paste_text_at_caret uuid;
             m
-        | _ when Keymap_data.matches_key "editor/quick-add"
-                  ~key:(shortcut_key_str key) ~meta ~ctrl ~shift ~alt:kev.alt ->
-            (* The document chord layer yields while autocomplete is open;
-               quick-add is global-prevent-default and remains available. *)
-            A.quick_add ();
-            m
         | _ -> defer ())
 
 (* -- global shortcut chords (cljs modules/shortcut/config.cljs) --
@@ -1722,6 +1716,21 @@ and cancel_pending_vertical () =
    Logseq keymap owns the commands first, Edit_input handles the rest,
    and buffer changes schedule the debounced save plus popup matching *)
 and apply_input ?frame ?(vertical_retry = false) uuid ev =
+  let quick_add_key =
+    match ev with
+    | Edit_input.Key (key, _) ->
+        Keymap_data.matches_key "editor/quick-add"
+          ~key:(shortcut_key_str key.Edit_model.key) ~meta:key.Edit_model.meta
+          ~ctrl:key.Edit_model.ctrl ~shift:key.Edit_model.shift ~alt:key.Edit_model.alt
+    | _ -> false
+  in
+  if quick_add_key then
+    (* Match the physical key before platform editing normalization rewrites
+       it (for example Ctrl+Left into Alt+Left for word movement). The
+       document chord layer yields while autocomplete is open, and the same
+       stroke submits Quick Add from its dialog. *)
+    A.quick_add ()
+  else
   let ev =
     match ev with
     | Edit_input.Key (key, repeat)
