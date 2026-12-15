@@ -1023,11 +1023,39 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
       (List.exists (fun n -> Shared_scenarios_views.has_tok n "results-count"
          && Hashtbl.find_opt n.M.props "height"=Some (Lui_protocol.IntValue 24)
          && M.string_prop n "line-height"=Some "20px") (M.all_nodes mounted.S.tree));
+    let scope = (List.find (fun source -> source.Editor_state.focused_root = Some uuid)
+      !Editor_state.extra_sources).Editor_state.source_scope in
+    let edit_and_exit ?commit scope =
+      let editing = Editor_state.mk_editing ~scope ~uuid ~base:"Journal marker"
+        ~buffer:"Edited marker" () in
+      Editor_state.set_silent (fun state -> {state with editing=Some editing});
+      previous_flush (); S.flush mounted;
+      Editor_state.note_input ();
+      subscription.Subs_state.run [];
+      Option.iter (fun title ->
+        Editor_state.override_title uuid title;
+        (* The page acknowledged the edit before the result snapshot. *)
+        Editor_state.retire_title_override uuid title) commit;
+      Editor_state.set_silent (fun state -> {state with editing=None});
+      previous_flush (); S.flush mounted in
+    h.after 30 (fun () ->
+    let calls = List.length !specs in
+    edit_and_exit "main";
+    h.after 30 (fun () ->
+    check "Editing the same block in the journal keeps Today queries idle"
+      (List.length !specs = calls);
     Hashtbl.replace query_rows "" [];
-    subscription.Subs_state.run [];
+    edit_and_exit ~commit:"Edited marker" scope;
+    check "A result shows its committed title on the first frame after exit"
+      (List.exists (fun n -> M.string_prop n "text" = Some "Edited marker")
+         (M.all_nodes mounted.S.tree));
     h.after 30 (fun () ->
       S.flush mounted;
+      check "Exiting a Today result refreshes its query and publishes before idle"
+        (List.length !specs = calls + 1 && Editor_state.journal_query_delay_ms () > 0);
       check "Empty built-in journal queries disappear like Master" (header mounted=None && not (marker mounted));
+      Editor_state.last_edit_input_ms := 0.;
+      Editor_state.last_ui_input_ms := 0.;
       Hashtbl.replace query_err "" "Journal query failed";
       subscription.Subs_state.run [];
       h.after 30 (fun () ->
@@ -1070,7 +1098,7 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
                   ignore (Lui_app.dispose mounted.S.app);
                   title_cases rest) in
           title_cases [Edn.parse {|[:h3 "Hiccup journal default"]|},["Hiccup journal default"];
-                       W.Array [],[]])))))))
+                       W.Array [],[]])))))))))
 
 let configured_journal_reload (h : (_, _) Shared_scenarios_views.host) ~mounted ~finish =
   let previous_model = Lui_app.model mounted.S.app in

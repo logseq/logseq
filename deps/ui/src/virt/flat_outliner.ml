@@ -212,11 +212,16 @@ let row_height = function
   | P.Block row as item ->
       (match media_box row.block with
        | Some (_, height) -> Float.max P.estimated_block_height (float (height + 4))
-       | None -> P.estimated_row_height item)
+       | None ->
+           let estimate = P.estimated_row_height item in
+           match Tree.block_heading_tag row.block with
+           | Some tag when Render.heading_has_rule tag ->
+               let margins = Render.heading_top_margin tag + 8 + Render.heading_rule_bottom_padding () in
+               Float.max estimate (Render.heading_line_height_px tag +. float (margins + 4))
+           | _ -> estimate)
   | item -> P.estimated_row_height item
 
-(* Use the exact gap height, including fractional measurements. Plain titles
-   are cheap to display. Rich content waits for the interactive row. *)
+(* Keep the measured gap while painting inline titles without editor controls. *)
 let journal_preview ~library item height =
   let contents = match item with
     | Outliner_projection.Header section ->
@@ -231,10 +236,16 @@ let journal_preview ~library item height =
           | Some (width, height) ->
               box ~width ~height ~corner_radius:4 ~background:"hsl(var(--secondary))" []
           | None ->
-              match if String.length title <= 160 then Render_inline.plain_text title else None with
+              let short = String.length title <= 160 in
+              match if short && b.block_heading = None then Render_inline.plain_text title else None with
               | Some value ->
                   text ~font_size:"1rem" ~line_height:"24px"
                     ~line_clamp:1 ~text_overflow:`ellipsis ~overflow:`hidden ~value []
+              | None when (short || Str_util.contains title "[[")
+                          && not b.block_is_query && Render.title_outer_kind b = Some `inline ->
+                  Ui_components.with_props [Ui_components.Prop.pointer_enabled false]
+                    (row ~min_height:24 ~min_width:0 ~cross:`center ~flex_wrap:`wrap
+                       [Render.content ?heading:b.block_heading ~self:uuid title])
               | None ->
                   box ~margin_top:8 ~width:(min 420 (String.length title * 7))
                     ~height:12 ~corner_radius:4 ~background:"hsl(var(--secondary))" [] in

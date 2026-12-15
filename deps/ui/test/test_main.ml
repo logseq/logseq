@@ -2083,7 +2083,7 @@ let test_cmdk_block_reveal ~finish =
         let st = C.make ~register:false scheduler services in
         let sidebar = origin_shape = `Sidebar in
         let filter = if sidebar then Some C.G_nodes else None in
-        C.set st {C.initial_view with open_ = true; persist = false; sidebar; filter};
+        C.set st {C.initial_view with open_ = true; sidebar; filter};
         C.run_item st (cmdk_item ~act:(C.Open_block "block-b") "block");
         if sidebar then C.clear_filter st;
         ignore (Ui_services.timers_timeout (fun () ->
@@ -2288,7 +2288,7 @@ let test_cmdk_blank_sidebar_pin () =
         matches_shortcut = (fun _ _ -> false);
         sidebar_add_search = (fun query -> pinned := Some query) } in
     let st = C.make ~register:false (Signal.scheduler ()) services in
-    C.set st { C.initial_view with open_ = true; input; persist = false };
+    C.set st { C.initial_view with open_ = true; input };
     ignore (Cmdk_view.handle_keydown st
       { key = "Enter"; ctrl = false; meta = true; shift = false; alt = false;
         composing = false; query_text_selected = false });
@@ -2305,16 +2305,16 @@ let test_cmdk_whitespace_escape () =
         set_input_value = (fun _ -> ()) } in
     let st = C.make ~register:false (Signal.scheduler ()) services in
     C.set st
-      { C.initial_view with open_ = true; move_mode; input; persist = false;
+      { C.initial_view with open_ = true; move_mode; input;
         filter = (if move_mode then Some C.G_nodes else None) };
     ignore (C.clear_or_close st);
     let v = C.get st in
     (v.open_, v.input)
   in
   check "Cmd+K Escape closes whitespace-only queries in one press"
-    (escape ~move_mode:false "   " = (false, "   ")
-     && escape ~move_mode:false {js| |js} = (false, {js| |js})
-     && escape ~move_mode:true "   " = (false, "   ")
+    (escape ~move_mode:false "   " = (false, "")
+     && escape ~move_mode:false {js| |js} = (false, "")
+     && escape ~move_mode:true "   " = (false, "")
      && escape ~move_mode:false "query" = (true, ""))
 
 let test_cmdk_move_shift_return () =

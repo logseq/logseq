@@ -880,24 +880,32 @@ type title_override =
 
 let display_overrides : (string, title_override) Hashtbl.t = Hashtbl.create 8
 
-(* Field-editor rows can outlive the worker snapshot they were built
-   from. Let them latch the exact committed display title when an edit is
-   accepted; the listener registration returns its scoped unhook. *)
-let committed_title_listeners : (int * string * (string -> unit)) list ref = ref []
-let committed_title_listener_seq = ref 0
+(* Field editors and query rows can outlive their worker snapshot.
+   Index callbacks by block so a commit only touches its mounted copies. *)
+let committed_title_listeners : (string, (string -> unit) list) Hashtbl.t = Hashtbl.create 32
+
+let title_listeners uuid =
+  Option.value (Hashtbl.find_opt committed_title_listeners uuid) ~default:[]
 
 let on_committed_title uuid f =
-  incr committed_title_listener_seq;
-  let id = !committed_title_listener_seq in
-  committed_title_listeners := (id, uuid, f) :: !committed_title_listeners;
+  Hashtbl.replace committed_title_listeners uuid (f :: title_listeners uuid);
   fun () ->
-    committed_title_listeners :=
-      List.filter (fun (id', _, _) -> id' <> id) !committed_title_listeners
+    match List.filter (fun other -> other != f) (title_listeners uuid) with
+    | [] -> Hashtbl.remove committed_title_listeners uuid
+    | remaining -> Hashtbl.replace committed_title_listeners uuid remaining
 
 let notify_committed_title uuid title =
-  List.iter
-    (fun (_, listened_uuid, f) -> if listened_uuid = uuid then f title)
-    !committed_title_listeners
+  List.iter (fun f -> f title) (title_listeners uuid)
+
+(* Keep the accepted title until this particular snapshot is replaced.
+   The page can acknowledge a save before the query has fetched its rows. *)
+let snapshot_mirror (ctx : Lui_ui.ui_context) ~scope uuid =
+  let committed = Signal.state ctx.ui_scheduler None in
+  Signal.on_dispose ctx.ui_scope (on_committed_title uuid (fun title ->
+    Signal.set committed (Some title)));
+  Signal.own_signal ctx.ui_scope (Signal.map2 (fun live saved ->
+    match live with Some _ -> live | None -> saved)
+    (mirror_occurrence ctx ~scope uuid) (Signal.value committed))
 
 let override_title ?revision uuid title =
   Hashtbl.replace display_overrides uuid { displayed = title; revision; stored = None };

@@ -363,8 +363,11 @@ let window_rows ~preview_row ~mount ~estimate_height ~estimate_block_height ~act
       if above then pending_above := Some last;
       let preview = not above && defer_row bounds.motion mount_budget ~fresh in
       if preview && bounds.motion <> Fling then mount_debt := true;
+      (* Keep visible previews painted until their interactive rows take
+         over, even on the first visit before we have a measurement. *)
       let show = not preview || bounds.motion = Fling
-          || (bounds.motion = Settling && Hashtbl.mem measured id) in
+          || (bounds.motion = Settling &&
+              (Hashtbl.mem measured id || (first < bounds.visible_stop && last > bounds.visible_start))) in
       if pinned || (in_window && not defer && not above && show) then begin
         flush_gap ();
         (* Keep real rows alive while they remain visible. Newly crossed

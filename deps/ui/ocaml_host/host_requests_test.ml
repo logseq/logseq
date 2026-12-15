@@ -5321,7 +5321,7 @@ let () = with_test_entry (fun () ->
     (Wire.Map [Wire.Keyword "block/uuid", Wire.Uuid "outline";
                Wire.Keyword "block/title", Wire.String "outline"])) in
   let page = {summary with Model.page_blocks = List.init 4200 (fun id ->
-    Model.empty_block ~uuid:(uuid id) ~title:"" ~is_page:false)} in
+    Model.empty_block ~uuid:(uuid id) ~title:(if id = 5 then "Visible preview" else "") ~is_page:false)} in
   let project ?previous page =
     P.create ?previous ~reuse_roots:true ~expanded:(fun ~scope:_ _ -> true)
       ~children_of:Editor_state.children_of
@@ -5445,6 +5445,9 @@ let () = with_test_entry (fun () ->
       update ();
       check "The first settling pass restores the leading rows in a bounded batch"
         (row 0 <> None && row 2 = None);
+      check "Visible unmeasured rows keep their preview during settling"
+        (row 5 = None && List.exists (fun id ->
+           Lui_store.string_prop store id "text" = Some "Visible preview") (Lui_store.preorder store));
       for _ = 1 to 12 do update () done;
       let restored = row 9 in
       check "Settling without further input restores the viewport and retires distant rows"

@@ -1466,6 +1466,41 @@ let journal_preview_keeps_properties ~registry ~profile =
         (List.exists (fun node -> class_has node cls) rendered))
       ["bullet"; "block-left"; "block-right"])
 
+let journal_preview_content ~registry ~profile =
+  let scope = "preview-content" in
+  let target = "00000000-0000-4000-8000-000000000044" in
+  let before = Test_check.block "preview-before" ("Read [[" ^ target ^ "]]") in
+  let blank = Test_check.block "preview-blank" "" in
+  let after = Test_check.block "preview-after" "" in
+  let remove = Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
+      (fun () -> [before; blank; after]) in
+  let preview block =
+    let row = Outliner_projection.Block
+      {block; scope; row_key=Option.get block.Model.block_uuid; header_key="header";
+       page_uuid=None; depth=0; ancestors=[]} in
+    Flat_outliner.journal_preview ~library:false row 28. in
+  let read = !Runtime.read_model and source = !Runtime.model_source in
+  let initial = {Model.initial with repo=Some scope} in
+  Fun.protect ~finally:(fun () ->
+    remove ();
+    Runtime.read_model := read;
+    Runtime.model_source := source;
+    Hashtbl.remove Render_inline.pull_caches scope) (fun () ->
+    let cache = Render_inline.repo_cache scope in
+    Hashtbl.replace cache.c_uuid_meta target (Render_inline.plain_ref_meta "Journal preview" true false);
+    let session = S.mount ~registry ~profile ~initial ~reducer:(fun model () -> model)
+      ~view:(fun _ model _ ->
+        Runtime.read_model := (fun () -> Signal.get model);
+        Runtime.model_source := Some model;
+        Lui_elements.column [preview before; preview blank; preview after]) () in
+    Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose session.S.app)) (fun () ->
+      let rendered = nodes session in
+      let count cls = List.length (List.filter (fun node -> class_has node cls) rendered) in
+      check "Motion previews keep the empty gutter but hide only the interior dot"
+        (count "bullet-container" = 3 && count "bullet" = 2);
+      check "Page references render before the interactive journal row mounts"
+        (List.exists (fun node -> M.string_prop node "text" = Some "Journal preview") rendered)))
+
 let bottom_pills_fixture ?source ?(overlays = false) profile initial_rows =
   let rows = ref None in
   let source = Option.value source ~default:(ref initial_rows) in
@@ -1812,6 +1847,7 @@ let run_views ~registry ~profile ~finish =
   let finish () = bottom_pills_commit ~profile ~finish in
   bottom_pills ~profile;
   journal_preview_keeps_properties ~registry ~profile;
+  journal_preview_content ~registry ~profile;
   many_text_property_rendering ~registry ~profile;
   property_panel_navigation ~registry ~profile;
   preview_block_spacing ~registry ~profile;
@@ -7008,7 +7044,7 @@ let run_views ~registry ~profile ~finish =
       end;
       was_open := open_);
     let open_search items =
-      Cmdk_state.set search_st {Cmdk_state.initial_view with open_=true;persist=false;
+      Cmdk_state.set search_st {Cmdk_state.initial_view with open_=true;
         groups=[{gid=G_nodes;gtitle="Results";gitems=items;gtotal=List.length items;
           glimit=10;gexpanded=false;gfilter_active=false}]};
       drain (); focus input in
@@ -7021,7 +7057,7 @@ let run_views ~registry ~profile ~finish =
          && Stub_dom.get_field document "activeElement" == body)) [pages;[]];
     open_search pages; escape ();
     run_timer (); run_timer ();
-    Cmdk_state.set search_st {Cmdk_state.initial_view with open_=true;persist=false};
+    Cmdk_state.set search_st {Cmdk_state.initial_view with open_=true};
     focus input; drain ();
     check "Reopening the palette cancels pending Escape body focus"
       ((Cmdk_state.get search_st).open_

@@ -2,7 +2,7 @@
    shared Drive harness, same host record as Shared_scenarios. Covers the
    batch-3c contract: query entry produces ordered results, selection
    moves over flat items, Enter dispatches navigation, Escape clears
-   then closes, and closing persists the query for the next open. *)
+   then closes, and closing does not retain the query for the next open. *)
 
 module M = Drive.Model
 module S = Drive.Session
@@ -262,21 +262,23 @@ let escape_close (h : ('m, 'a) Shared_scenarios.host) =
        true
      with _ -> false)
 
-(* Closing persists the query for the next open (cljs
-   persist-cmdk-query-state!). *)
-let close_persists (h : ('m, 'a) Shared_scenarios.host) =
+(* Closing does not retain the query for the next open. *)
+let close_does_not_remember (h : ('m, 'a) Shared_scenarios.host) =
   open_palette h;
   let input = input_node h in
   S.text_changed (h.session ()) input.M.id "seeded";
   h.flush ();
   close_palette h;
-  h.H.check "last search persists on close"
-    (match h.storage_get "ls-cmdk-last-search" with
-     | Some s -> contains "\"seeded\"" s
-     | None -> false)
+  h.H.check "close does not save the last search"
+    (h.storage_get "ls-cmdk-last-search" = None);
+  open_palette h;
+  let input = input_node h in
+  h.H.check "reopened cmdk starts blank"
+    (M.string_prop input "text" = Some "");
+  close_palette h
 
-(* command-palette/toggle forces "Search only: Commands". That session
-   must not become the next Cmd-K's restored filter — pages and blocks
+(* command-palette/toggle forces "Search only: Commands" for that session
+   only. The next Cmd-K opens blank and unfiltered, so pages and blocks
    stay searchable. *)
 let command_palette_filter_does_not_stick
     (h : ('m, 'a) Shared_scenarios.host) =
@@ -296,21 +298,13 @@ let command_palette_filter_does_not_stick
   h.H.check "command palette opens on commands"
     (search_only () && H.exists_class h "cp__cmdk__modal");
   close_palette h;
-  let saved_search = h.storage_get "ls-cmdk-last-search" in
-  h.H.check "command palette does not overwrite the last search"
-    (match saved_search with
-     | Some s ->
-         contains "\"seeded-pages\"" s && not (contains "\"commands\"" s)
-     | None -> false);
-  List.iter (fun command ->
-    h.command command;
-    h.flush ();
-    h.H.check "a closed-palette command preserves the last search"
-      (h.storage_get "ls-cmdk-last-search" = saved_search))
-    ["editor/toggle-number-list"; "editor/new-block"];
+  h.H.check "command palette does not save the last search"
+    (h.storage_get "ls-cmdk-last-search" = None);
   open_palette h;
-  h.H.check "cmd-k searches everything after the command palette"
-    (H.exists_class h "cp__cmdk__modal" && not (search_only ()));
+  let input = input_node h in
+  h.H.check "cmd-k starts blank and searches everything after the command palette"
+    (H.exists_class h "cp__cmdk__modal" && not (search_only ())
+     && M.string_prop input "text" = Some "");
   close_palette h
 
 let structure_props (h : ('m, 'a) Shared_scenarios.host) =
@@ -544,7 +538,7 @@ let run h =
   selection_moves h;
   enter_navigates h;
   escape_close h;
-  close_persists h;
+  close_does_not_remember h;
   command_palette_filter_does_not_stick h;
   structure_props h;
   move_mode_placeholder h;

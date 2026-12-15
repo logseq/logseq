@@ -352,20 +352,42 @@ let order_elements ~library ~marker_width ~wide_order_gutter uuid b =
   | None when wide_order_gutter -> [spacer ~width:list_icon_width []; marker]
   | None -> [marker]
 
+(* cljs block-control: an untitled block between its first and last
+   sibling renders a bare .bullet-container until the row is hovered *)
+let hide_empty_bullet ?siblings ~scope uuid (b : Model.block) =
+  not (S.can_fold_block b) && String.trim b.Model.block_title = ""
+  && not (Settings_state.config_bool "ui/show-empty-bullets?" ~default:false)
+  && not (Option.fold ~none:false
+            ~some:(fun created -> Ui_services.time_now () -. created < 500.)
+            b.block_created_at)
+  && match siblings with
+  | Some siblings ->
+      (match List.find_index (fun b -> b.Model.block_uuid = Some uuid) siblings with
+       | Some i -> i > 0 && i < List.length siblings - 1
+       | None -> false)
+  | None -> S.has_siblings_on_both_sides ~scope uuid
+
+let heading_control_offset heading =
+  if Ui_services.env_native_block_controls () then
+    match heading with Some 1 -> Some 16 | Some 2 -> Some 10 | _ -> None
+  else None
+
 (* Motion previews share the marker geometry without drag, focus or menu handlers. *)
 let preview_marker ~library ~scope uuid (b : Model.block) =
   let ordered = b.block_order_list = Some "number" in
   let collapsed = S.effective_collapsed ~scope b in
   let size = bullet_size ~library b in
+  let offset = heading_control_offset (block_heading_lvl b) in
   let children =
-    if not collapsed && Settings_state.document_mode () then []
+    if not collapsed && (Settings_state.document_mode () || hide_empty_bullet ~scope uuid b) then []
     else if ordered then
       order_elements ~library ~marker_width:(number_width b) ~wide_order_gutter:false uuid b
     else match node_icon ~library b with
       | Some icon -> [icon_el uuid icon]
       | None -> [Ui_components.block_bullet ()]
   in
-  row ~margin_left:(collapse_control_width - (if ordered then 3 else 0))
+  row ?margin_top:offset ?margin_bottom:(Option.map Int.neg offset)
+    ~margin_left:(collapse_control_width - (if ordered then 3 else 0))
     ~height:24 ~cross:`center ~shrink:0.
     [row ~style_class:("bullet-container" ^
        if ordered then " as-order-list typed-list" else if collapsed then " bullet-closed" else "")
@@ -412,21 +434,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
     ^ if order_list then " as-order-list typed-list" else ""
   in
   let can_fold = S.can_fold_block b in
-  (* cljs block-control: an untitled block between its first and last
-     sibling renders a bare .bullet-container until the row is hovered *)
-  let empty_bullet =
-    not can_fold && String.trim b.Model.block_title = ""
-    && not (Settings_state.config_bool "ui/show-empty-bullets?" ~default:false)
-    && not (Option.fold ~none:false
-              ~some:(fun created -> Ui_services.time_now () -. created < 500.)
-              b.block_created_at)
-    && match siblings with
-    | Some siblings ->
-        (match List.find_index (fun b -> b.Model.block_uuid = Some uuid) siblings with
-         | Some i -> i > 0 && i < List.length siblings - 1
-         | None -> false)
-    | None -> S.has_siblings_on_both_sides ~scope uuid
-  in
+  let empty_bullet = hide_empty_bullet ?siblings ~scope uuid b in
   let heading = block_heading_lvl b in
   let heading_attrs =
     ("data-has-children", string_of_bool can_fold)
@@ -699,16 +707,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
             cs hovered (Settings_state.signal ()))
           bullet_control
   in
-  (* Native ignores the browser's relative top offset. Paired margins
-     shift the heading controls and their hit targets within the same row space. *)
-  let native_heading_offset =
-    if Ui_services.env_native_block_controls () then
-      match heading with
-      | Some 1 -> Some 16
-      | Some 2 -> Some 10
-      | _ -> None
-    else None
-  in
+  let native_heading_offset = heading_control_offset heading in
   (* threading elbow: the original plugin's curved connector
      (border-left + border-bottom + bottom-left-radius on the control
      row's ::before) linking the parent's vertical thread into this
@@ -1727,7 +1726,7 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
                                         [ Properties_area.block_left_chips ~scope:"reference" ~uuid ~page_title:false
                                             ~first_line:(Some (line_height, line_offset))
                                         ; content_or_editor ?highlight ~editable ~editing
-                                            ~mirror:(S.mirror_occurrence ctx ~scope:collapse_scope uuid) uuid collapse_scope b ]
+                                            ~mirror:(S.snapshot_mirror ctx ~scope:collapse_scope uuid) uuid collapse_scope b ]
                                     ; Ui_parts.int_prop Lui_protocol.MinHeight
                                         ~value:(reactive (fun narrow -> if narrow then 24 else line_height) narrow)
                                       (Ui_parts.int_prop Lui_protocol.MarginTop

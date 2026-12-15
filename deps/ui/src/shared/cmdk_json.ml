@@ -1,6 +1,6 @@
 (* Minimal JSON codec for cmdk's localStorage payloads
-   ("commands-history", "ls-cmdk-last-search") — the shared slice cannot
-   link Js.Json and the values are plain JSON. *)
+   ("commands-history") — the shared slice cannot link Js.Json and the
+   values are plain JSON. *)
 
 type t =
   | Null

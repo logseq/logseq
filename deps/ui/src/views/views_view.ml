@@ -844,6 +844,10 @@ let configured_query ~(page : Model.page) query : t =
      any continuation of its previous request, including a config read
      that completed after the user resumed typing. *)
   let pending = ref None and idle_timer = ref None in
+  let cancel_pending () =
+    pending := None;
+    Option.iter Ui_services.timers_clear_timeout !idle_timer;
+    idle_timer := None in
   let rec run_when_idle () =
     idle_timer := None;
     if Ui_effect.alive ctx.Lui_ui.ui_scope then
@@ -924,27 +928,43 @@ let configured_query ~(page : Model.page) query : t =
         collapse_timer := None
     | None -> ()
   in
+  let css = Ui_services.env_css_animations () in
+  let progress = Signal.state ctx.ui_scheduler 0. in
+  let animate closing =
+    let from = Runtime.signal_get progress in
+    let target = if closing then 0. else 1. in
+    let start = Ui_services.time_now () in
+    let duration = 200. *. abs_float (target -. from) in
+    let rec tick () =
+      let elapsed = Ui_services.time_now () -. start in
+      if elapsed >= duration then begin
+        collapse_timer := None;
+        Signal.set progress target;
+        if closing then Signal.set render_content false
+      end else begin
+        let t = elapsed /. duration in
+        let eased = t *. t *. (3. -. 2. *. t) in
+        Signal.set progress (from +. (target -. from) *. eased);
+        collapse_timer := Some (Ui_services.timers_timeout tick 16)
+      end;
+      Runtime.flush ()
+    in
+    tick () in
   let toggle_collapsed () =
     clear_collapse_timer ();
     let next = not (Runtime.signal_get collapsed) in
     if not next then Signal.set render_content true;
     Signal.set collapsed next;
     if not next then !refresh_ref ();
-    if next then
-      if Ui_services.env_css_animations () then
-        collapse_timer :=
-          Some
-            (Ui_services.timers_timeout
-               (fun () ->
-                 collapse_timer := None;
-                 Signal.set render_content false;
-                 Runtime.flush ())
-               200)
-      else begin
-        Signal.set render_content false;
-        Runtime.flush ()
-      end;
-    Runtime.flush ()
+    if not css then animate next
+    else begin
+      if next then
+        collapse_timer := Some (Ui_services.timers_timeout (fun () ->
+          collapse_timer := None;
+          Signal.set render_content false;
+          Runtime.flush ()) 200);
+      Runtime.flush ()
+    end
   in
   let title, title_label = match W.get query "title", W.get query "title-key" with
     | _, Some (W.Keyword key) ->
@@ -967,14 +987,31 @@ let configured_query ~(page : Model.page) query : t =
     group_by=None});
   (* Configured journal queries supply the header count even while
      collapsed. Outliner query blocks have a separate folding lifecycle. *)
-  let refresh () =
+  let refresh ~resume () =
     if Ui_effect.alive ctx.Lui_ui.ui_scope then begin
       Ui_services.perf_mark "query:configured-journal";
       Views_query.run ~page_title:page.page_title ~built_in:true ~resume inst
         (load_query_results ~built_in:true ~resume ~after:refresh_breadcrumbs inst)
     end in
-  let refresh_when_idle () = schedule refresh in
+  let refresh_when_idle () = schedule (refresh ~resume) in
   refresh_ref := refresh_when_idle;
+  (* The same block can be edited in the journal or in several queries.
+     Only the originating view bypasses idle on editor exit, including
+     the continuations that fetch and publish its result rows. *)
+  Editor_state.ensure ctx;
+  let target = Editor_state.editing_target_sig () in
+  let list_prefix = inst.V.collapse_scope ^ ":" in
+  let table_scope = "view-" ^ string_of_int inst.V.id in
+  let previous = ref (Signal.get target) in
+  ignore (Signal.own ctx.Lui_ui.ui_scope
+    (Signal.subscribe ~emit_initial:false target (fun next ->
+      let exited = !previous in
+      previous := next;
+      match exited with
+      | Some (_, scope) when scope = table_scope || String.starts_with ~prefix:list_prefix scope ->
+          cancel_pending ();
+          refresh ~resume:(fun task -> if Ui_effect.alive ctx.Lui_ui.ui_scope then task ()) ()
+      | _ -> ())));
   let sub = Runtime.on_sync (fun _ -> refresh_when_idle ()) in
   ignore (Signal.own ctx.Lui_ui.ui_scope
     (Signal.subscribe ~emit_initial:false (Runtime.model_signal ()) (fun model ->
@@ -982,8 +1019,7 @@ let configured_query ~(page : Model.page) query : t =
         refresh_when_idle ())));
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
     clear_collapse_timer ();
-    pending := None;
-    Option.iter Ui_services.timers_clear_timeout !idle_timer;
+    cancel_pending ();
     Runtime.off_sync sub; incr inst.V.data_gen;
     Editor_state.clear_collapse_scope ~descendants:true ~scope:inst.V.collapse_scope ());
   refresh_when_idle ();
@@ -1041,21 +1077,41 @@ let configured_query ~(page : Model.page) query : t =
                             []) ] ])
              ]) ]
   in
+  let content = if_ ~test:(Signal.value render_content)
+      (column ~style_class:"custom-query-results" ~margin_left:4 ~margin_top:4
+         [ reactive ~equal:body_eq
+             (fun s ->
+               match query_content_key s with
+               | `Table -> Views_table.result_el ?list_row_prefix inst s
+               | _ -> query_content inst s)
+             (sig_of inst) ]) in
   let results =
-    Ui_parts.class_signal collapsed_sig
-      (fun c -> "ls-foldable-content" ^ if c then " is-collapsed" else "")
-      (box ~key:"query-fold" ~grow:1.
-         ~transition:"grid-template-rows 0.2s ease-in-out"
-         [ box ~key:"query-fold-inner" ~style_class:"ls-foldable-content-inner"
-             ~transition:"opacity 0.2s ease-in-out, transform 0.2s ease-in-out"
-             [ if_ ~test:(Signal.value render_content)
-                 (column ~style_class:"custom-query-results" ~margin_left:4 ~margin_top:4
-                    [ reactive ~equal:body_eq
-                        (fun s ->
-                          match query_content_key s with
-                          | `Table -> Views_table.result_el ?list_row_prefix inst s
-                          | _ -> query_content inst s)
-                        (sig_of inst) ]) ] ])
+    if css then
+      Ui_parts.class_signal collapsed_sig
+        (fun c -> "ls-foldable-content" ^ if c then " is-collapsed" else "")
+        (box ~key:"query-fold" ~grow:1.
+           ~transition:"grid-template-rows 0.2s ease-in-out"
+           [ box ~key:"query-fold-inner" ~style_class:"ls-foldable-content-inner"
+               ~transition:"opacity 0.2s ease-in-out, transform 0.2s ease-in-out"
+               [content] ])
+    else
+      (* Clip the measured, non-shrinking body. Only the clip and opacity
+         change during motion, so result editors keep their identity. *)
+      let height = Signal.state ctx.ui_scheduler 0 in
+      let measure (frame : Lui_event_payloads.frame) =
+        let h = int_of_float (ceil frame.height) in
+        if Runtime.signal_get height <> h then Signal.set height h in
+      let body =
+        Ui_components.with_props
+          [ Ui_components.Prop.position `absolute; Ui_components.Prop.inset_top 0.
+          ; Ui_components.Prop.inset_left 0.; Ui_components.Prop.inset_right 0. ]
+          (column ~key:"query-fold-inner" ~on_frame:measure [content]) in
+      Ui_parts.int_prop Lui_protocol.HeightValue
+        ~value:(reactive (fun h t -> int_of_float (Float.round (float h *. t)))
+          (Signal.value height) (Signal.value progress))
+        (Ui_parts.float_prop Lui_protocol.Opacity ~value:(reactive Fun.id (Signal.value progress))
+           (Ui_components.with_props [Ui_components.Prop.overflow `hidden]
+              (column ~key:"query-fold" [body])))
   in
   (* the shell waits for a first answer like Master: an empty query
      disappears instead of offering a caret to nothing, and primed or
