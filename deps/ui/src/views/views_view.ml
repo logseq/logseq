@@ -1285,19 +1285,65 @@ let rename_editor_box inst (v : Wr.view_ent) : Lui_elements.t =
              | s -> Signal.set value s)
            ~on_submit:(fun _ -> commit ()) []) ]))
 
-let export_edn inst =
-  let s =
-    (V.get inst).V.blocks |> Hashtbl.to_seq_values |> List.of_seq
-    |> List.map (fun b -> Edn.to_string b)
-    |> String.concat "\n"
-  in
+let export_rows_wire (data : Wr.view_data) : W.t =
+  let uuid_rows rows = W.Array (List.map (fun uuid -> W.Uuid uuid) rows) in
+  match data with
+  | Wr.VFlat f -> uuid_rows f.rows
+  | Wr.VGrouped groups ->
+      W.Array
+        (List.map
+           (fun (g : Wr.vrow_group) -> W.Array [ g.Wr.gv; uuid_rows g.Wr.grows ])
+           groups)
+  | Wr.VGroupedList groups ->
+      W.Array
+        (List.map
+           (fun (g : Wr.vrow_group_list) ->
+              W.Array
+                [ g.Wr.glv
+                ; W.Array
+                    (List.map
+                       (fun (breadcrumb, rows) ->
+                          W.Array [ W.Uuid breadcrumb; uuid_rows rows ])
+                       g.Wr.glparts) ])
+           groups)
+  | Wr.VEmpty -> W.Array []
+
+let copy_view_nodes_export inst (data : Wr.view_data) =
+  let group_by = V.effective_group_by (V.get inst) <> None in
+  let open Promise_ext in
   ignore
-    (Ui_task.bind (Ui_services.clipboard_write_text s) (fun () ->
-     Runtime.send
-       (A.Toast_push
-          { M.toast_id = 0; toast_key = None; toast_text = (I.t "export/view-nodes-data-copied")
-          ; toast_kind = "success"; toast_code = None; toast_duration = None });
-     Ui_task.resolve ()))
+    ((let* result =
+        Runtime.invoke2 "thread-api/export-edn" (W.String (Db.repo ()))
+          (W.Map
+             [ (W.kw "export-type", W.Keyword "view-nodes")
+             ; (W.kw "rows", export_rows_wire data)
+             ; (W.kw "group-by?", W.Bool group_by) ])
+      in
+      match W.get result "export-edn-error" with
+      | Some error ->
+          Toast.error (Wr.prop_text error);
+          Js.Promise.resolve ()
+      | None ->
+          let text = Edn.pretty result in
+          ignore
+            (Ui_task.catch
+               (Ui_task.bind (Ui_services.clipboard_write_text text) (fun () ->
+                    Runtime.send
+                      (A.Toast_push
+                         { M.toast_id = 0; toast_key = None
+                         ; toast_text = (I.t "export/view-nodes-data-copied")
+                         ; toast_kind = "success"; toast_code = None
+                         ; toast_duration = None });
+                    Ui_task.resolve ()))
+               (fun error ->
+                  Ui_services.log_error_message
+                    ("[views] export EDN clipboard write failed: " ^ Printexc.to_string error);
+                  Ui_task.resolve ()));
+          Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+       Ui_services.log_error ("[views] export EDN failed", error);
+       Toast.error (I.t "export/error-unexpected");
+       Js.Promise.resolve ()))
 
 (* Next reference window. A worker that ignored row-limit left every
    uuid in [data]; slice that locally. A windowed worker returned only
@@ -1433,6 +1479,13 @@ let ensure_full_action_rows inst on_done =
     try fetch () with e ->
       Ui_services.log_error ("full view-data request failed", e);
       finish (Error "Full view data is unavailable")
+
+let export_edn inst =
+  ensure_full_action_rows inst (function
+    | Ok data -> copy_view_nodes_export inst data
+    | Error message ->
+        Ui_services.log_error_message ("[views] full export rows unavailable: " ^ message);
+        Toast.error (I.t "view/error"))
 
 let add_new_object inst =
   let repo = Db.repo () in
