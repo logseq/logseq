@@ -10,6 +10,7 @@
             [frontend.worker.state :as worker-state]
             [frontend.worker.input-test-helper :as input-helper]
             [logseq.common.util :as common-util]
+            [logseq.common.util.block-ref :as block-ref]
             [logseq.common.util.date-time :as date-time-util]
             [logseq.common.util.page-ref :as page-ref]
             [logseq.db :as ldb]
@@ -247,6 +248,39 @@
         "Deleting a child does not revise its surviving direct parent.")
     (is (= (revision db-before ancestor) (revision @conn ancestor)))
     (is (= (revision db-before page) (revision @conn page)))))
+
+(deftest delete-block-keeps-page-ref-index-test
+  (let [a-uuid (random-uuid)
+        b-uuid (random-uuid)
+        conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Journal"}
+                :blocks [{:block/title "A [[LabTarget]]"
+                          :block/uuid a-uuid
+                          :build/keep-uuid? true}
+                         {:block/title (str "B ref " (block-ref/->block-ref a-uuid))
+                          :block/uuid b-uuid
+                          :build/keep-uuid? true
+                          :block/refs [{:block/uuid a-uuid}]}
+                         {:block/title (str "C ref " (block-ref/->block-ref b-uuid))
+                          :block/refs [{:block/uuid b-uuid}]}]}
+               {:page {:block/title "LabTarget"}}])
+        a (d/entity @conn [:block/uuid a-uuid])
+        lab (db-test/find-page-by-title @conn "LabTarget")]
+    (with-transact-pipeline
+      #(outliner-core/delete-blocks! conn [a] {}))
+    (let [b (d/entity @conn [:block/uuid b-uuid])
+          c (db-test/find-block-by-content @conn #"^C ref")
+          stored (:v (first (d/datoms @conn :eavt (:db/id b) :block/title)))
+          ref-ids (set (map :db/id (:block/refs b)))
+          linked (set (map :db/id (:ref-blocks (db-reference/get-linked-references @conn (:db/id lab)))))
+          unlinked (set (map :db/id (or (db-reference/get-unlinked-references @conn (:db/id lab)) [])))]
+      (is (nil? (d/entity @conn [:block/uuid a-uuid])))
+      (is (string/includes? stored (str (:block/uuid lab))))
+      (is (not (string/includes? stored "LabTarget")))
+      (is (contains? ref-ids (:db/id lab)))
+      (is (contains? (set (map :db/id (:block/refs c))) (:db/id b)))
+      (is (contains? linked (:db/id b)))
+      (is (not (contains? unlinked (:db/id b)))))))
 
 (deftest direct-child-visibility-keeps-its-membership-owner-revision-test
   (doseq [[label attr value-for]

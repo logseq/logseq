@@ -1,10 +1,30 @@
 (ns logseq.db.common.delete-blocks-test
   (:require [cljs.test :refer [deftest is testing]]
+            [clojure.string :as string]
             [datascript.core :as d]
             [logseq.common.util :as common-util]
+            [logseq.common.util.block-ref :as block-ref]
+            [logseq.common.util.page-ref :as page-ref]
             [logseq.db :as ldb]
             [logseq.db.common.delete-blocks :as delete-blocks]
+            [logseq.db.common.reference :as db-reference]
             [logseq.db.test.helper :as db-test]))
+
+(defn- stored-title
+  [db eid]
+  (:v (first (d/datoms db :eavt eid :block/title))))
+
+(defn- ref-ids
+  [entity]
+  (set (map :db/id (:block/refs entity))))
+
+(defn- linked-ref-ids
+  [db page]
+  (set (map :db/id (:ref-blocks (db-reference/get-linked-references db (:db/id page))))))
+
+(defn- unlinked-ref-ids
+  [db page]
+  (set (map :db/id (or (db-reference/get-unlinked-references db (:db/id page)) []))))
 
 (deftest delete-blocks-removes-reactions
   (testing "reactions targeting deleted blocks are retracted"
@@ -307,6 +327,57 @@
           extra (delete-blocks/update-refs-history @conn retracts {})]
       (is (some #(= [:db/retractEntity (:db/id view)] %) extra))
       (is (not-any? #(= [:db/add (:db/id view) :block/title "Unlinked references"] %) extra)))))
+
+(deftest delete-block-keeps-page-ref-index
+  (testing "deleting a block whose title is a page ref reindexes that page on remaining references"
+    (doseq [[label ->ref] [["block-ref" block-ref/->block-ref]
+                           ["page-ref" page-ref/->page-ref]]]
+      (testing label
+        (let [a-uuid (random-uuid)
+              b-uuid (random-uuid)
+              conn (db-test/create-conn-with-blocks
+                    {:pages-and-blocks
+                     [{:page {:block/title "Journal"}
+                       :blocks [{:block/title "A [[LabTarget]]"
+                                 :block/uuid a-uuid
+                                 :build/keep-uuid? true}
+                                {:block/title (str "B ref " (->ref a-uuid))
+                                 :block/uuid b-uuid
+                                 :build/keep-uuid? true
+                                 :block/refs [{:block/uuid a-uuid}]}
+                                {:block/title (str "C ref " (block-ref/->block-ref b-uuid))
+                                 :block/refs [{:block/uuid b-uuid}]}]}
+                      {:page {:block/title "LabTarget"}}]})
+              a (d/entity @conn [:block/uuid a-uuid])
+              b (d/entity @conn [:block/uuid b-uuid])
+              c (db-test/find-block-by-content @conn #"^C ref")
+              lab (db-test/find-page-by-title @conn "LabTarget")
+              retracts [[:db/retractEntity (:db/id a)]]
+              extra (delete-blocks/update-refs-history @conn retracts {})]
+          (is (contains? (ref-ids a) (:db/id lab)))
+          (is (contains? (linked-ref-ids @conn lab) (:db/id a)))
+          (is (some (fn [tx]
+                      (and (= :db/add (first tx))
+                           (= (:db/id b) (second tx))
+                           (= :block/title (nth tx 2))
+                           (string/includes? (nth tx 3) (str (:block/uuid lab)))
+                           (not (string/includes? (nth tx 3) "LabTarget"))))
+                    extra)
+              "Rewritten title keeps the page as an id ref")
+          (is (some #{[:db/add (:db/id b) :block/refs (:db/id lab)]} extra)
+              "Rewritten title adds :block/refs to the page")
+          (ldb/transact! conn retracts)
+          (let [b' (d/entity @conn (:db/id b))
+                c' (d/entity @conn (:db/id c))
+                stored (stored-title @conn (:db/id b'))]
+            (is (nil? (d/entity @conn [:block/uuid a-uuid])))
+            (is (string/includes? stored (str (:block/uuid lab))))
+            (is (not (string/includes? stored "LabTarget")))
+            (is (contains? (ref-ids b') (:db/id lab)))
+            (is (not (contains? (ref-ids b') (:db/id a))))
+            (is (contains? (ref-ids c') (:db/id b)))
+            (is (contains? (linked-ref-ids @conn lab) (:db/id b')))
+            (is (not (contains? (unlinked-ref-ids @conn lab) (:db/id b'))))))))))
 
 (deftest delete-blocks-does-not-rewrite-title-for-deleted-history
   (testing "reference title rewrite should skip history entities deleted by the same cleanup"
