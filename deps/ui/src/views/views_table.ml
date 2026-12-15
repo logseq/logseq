@@ -176,7 +176,7 @@ let column_of_ident (s : V.vstate) (ident : string) : V.column option =
       Some
         (builtin_column ident
            (I.built_in_display_title ~ident ~fallback ())
-           "datetime" ())
+           "raw-number" ())
   | "logseq.property/type" ->
       (match Hashtbl.find_opt s.V.all_props ident with
        | Some p -> column_of_property p
