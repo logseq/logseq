@@ -11,7 +11,7 @@
      cljs `[:modal/show-cards]` is its own event, not a named dialog.
    - listens for `ls:open-right-sidebar` {detail: {uuid}} (sdk
      `open_in_right_sidebar`, cmdk shift+enter) and document shift+click
-     on a.page-ref / [data-testid='page title'] to add right-sidebar
+     on page references and page titles to add right-sidebar
      items.
    - refresh: subscribes to the "sync-db-changes" broadcast via
      Runtime.on_sync and re-fetches sidebar data + the current route. *)
@@ -1593,14 +1593,7 @@ let on_doc_click st ev =
                #left-sidebar .favorites .bd, \
                #left-sidebar .recent .bd, #left-sidebar .nav-header" ev <> None
       then Runtime.send Action.Toggle_left_sidebar
-      else if ev.Ui_services.shift then
-        (* Journals has one title per day and no single route page. *)
-        match click_target "[data-testid='page title']" ev with
-        | Some title ->
-            (match title.Ui_services.attr "data-page-uuid" with
-             | Some uuid when uuid <> "" -> open_uuid st uuid
-             | _ -> ())
-        | None -> ()
+      else Option.iter (open_uuid st) (Block_selection.shift_page_title_uuid ev)
 
 let on_doc_keydown st (ev : Ui_services.ev) =
   match ev.Ui_services.key with

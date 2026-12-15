@@ -220,7 +220,8 @@ let row_height = function
 let journal_preview ~library item height =
   let contents = match item with
     | Outliner_projection.Header section ->
-        [text ~font_size:"2.25rem" ~font_weight:700 ~margin_top:20
+        [text ~font_size:"var(--ls-page-title-size, 32px)" ~font_weight:500
+           ~margin_top:2 ~margin_left:2
            ~value:section.page.page_title []]
     | Block item ->
         let b = item.block in
