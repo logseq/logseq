@@ -141,7 +141,7 @@ while [[ $# -gt 0 ]]; do
             exit 0
             ;;
         --prefix)
-            INSTALL_DIR="$2"
+            INSTALL_DIR="${2:?--prefix requires a directory}"
             shift 2
             ;;
         --user)
@@ -232,8 +232,22 @@ else
     DOWNLOAD_URL="https://github.com/logseq/logseq/releases/download/${VERSION}/Logseq-linux-${ARCH}-${VERSION}.zip"
 fi
 
-TEMP_DIR=$(mktemp -d)
-trap 'rm -rf "$TEMP_DIR"' EXIT
+# Stage on the destination filesystem. Keep other files in a custom prefix untouched.
+mkdir -p "$INSTALL_DIR"
+INSTALL_DIR=$(realpath -- "$INSTALL_DIR")
+APP_DIR="$INSTALL_DIR/logseq-desktop"
+if [[ -L "$APP_DIR" || ( -e "$APP_DIR" && ! -f "$APP_DIR/.logseq-installed" ) ]]; then
+    log_error "Refusing to replace an unmanaged path: $APP_DIR"
+    exit 1
+fi
+TEMP_DIR=$(mktemp -d "$INSTALL_DIR/.logseq.XXXXXXXX")
+cleanup() {
+    if [[ -d "$TEMP_DIR/previous" && ! -e "$APP_DIR" ]]; then
+        mv "$TEMP_DIR/previous" "$APP_DIR" || return 1
+    fi
+    rm -rf "$TEMP_DIR"
+}
+trap cleanup EXIT
 if [[ "$VERBOSE" == true ]]; then
     log_info "Using temporary directory: $TEMP_DIR"
 fi
@@ -269,17 +283,28 @@ else
     exit 1
 fi
 
-log_info "Installing files..."
-mkdir -p "$INSTALL_DIR"
-cp -R "$EXTRACTED_DIR/." "$INSTALL_DIR/"
-chmod +x "$INSTALL_DIR/$LOGSEQ_BIN"
-ln -sf "$INSTALL_DIR/$LOGSEQ_BIN" "$BIN_DIR/logseq"
-
-# Fix sandbox permissions
-if [[ "$USER_INSTALL" == false && -f "$INSTALL_DIR/chrome-sandbox" ]]; then
+chmod +x "$EXTRACTED_DIR/$LOGSEQ_BIN"
+if [[ "$USER_INSTALL" == false && -f "$EXTRACTED_DIR/chrome-sandbox" ]]; then
     log_info "Setting sandbox permissions..."
-    chown root:root "$INSTALL_DIR/chrome-sandbox"
-    chmod 4755 "$INSTALL_DIR/chrome-sandbox"
+    chown root:root "$EXTRACTED_DIR/chrome-sandbox"
+    chmod 4755 "$EXTRACTED_DIR/chrome-sandbox"
+fi
+
+# Electron prefers app.asar over app/. Replace the entire payload on version changes.
+log_info "Installing files..."
+touch "$EXTRACTED_DIR/.logseq-installed"
+if [[ -d "$APP_DIR" ]]; then
+    mv "$APP_DIR" "$TEMP_DIR/previous"
+fi
+mv -T "$EXTRACTED_DIR" "$APP_DIR"
+if ! ln -sfT "$APP_DIR/$LOGSEQ_BIN" "$BIN_DIR/logseq"; then
+    mv "$APP_DIR" "$TEMP_DIR/failed"
+    exit 1
+fi
+
+if [[ "$USER_INSTALL" == true && -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns &&
+      $(</proc/sys/kernel/apparmor_restrict_unprivileged_userns) == 1 ]]; then
+    log_warn "AppArmor restricts user namespaces. Ask your administrator for a profile allowing Logseq to use them or install system-wide."
 fi
 
 # Desktop integration
@@ -308,7 +333,7 @@ if [[ "$SKIP_DESKTOP" == false ]]; then
 Version=1.0
 Name=Logseq
 Comment=Logseq - A privacy-first, open-source platform for knowledge management and collaboration
-Exec=$INSTALL_DIR/$LOGSEQ_BIN $([ "$USER_INSTALL" = true ] && echo "--no-sandbox") %U
+Exec="$BIN_DIR/logseq" %U
 Icon=$ICON_DIR/logseq.png
 Terminal=false
 Type=Application
@@ -321,14 +346,14 @@ DESKTOP_EOF
     chmod +x "$DESKTOP_FILE"
 
     # 1. Find and copy the icon (try current paths first, then fallbacks)
-    if [[ -f "$INSTALL_DIR/resources/app/icons/logseq.png" ]]; then
-        cp "$INSTALL_DIR/resources/app/icons/logseq.png" "$ICON_DIR/logseq.png"
-    elif [[ -f "$INSTALL_DIR/resources/app.asar.unpacked/dist/icon.png" ]]; then
-        cp "$INSTALL_DIR/resources/app.asar.unpacked/dist/icon.png" "$ICON_DIR/logseq.png"
-    elif [[ -f "$INSTALL_DIR/resources/app/icon.png" ]]; then
-        cp "$INSTALL_DIR/resources/app/icon.png" "$ICON_DIR/logseq.png"
-    elif [[ -f "$INSTALL_DIR/logseq.png" ]]; then
-        cp "$INSTALL_DIR/logseq.png" "$ICON_DIR/logseq.png"
+    if [[ -f "$APP_DIR/resources/app/icons/logseq.png" ]]; then
+        cp "$APP_DIR/resources/app/icons/logseq.png" "$ICON_DIR/logseq.png"
+    elif [[ -f "$APP_DIR/resources/app.asar.unpacked/dist/icon.png" ]]; then
+        cp "$APP_DIR/resources/app.asar.unpacked/dist/icon.png" "$ICON_DIR/logseq.png"
+    elif [[ -f "$APP_DIR/resources/app/icon.png" ]]; then
+        cp "$APP_DIR/resources/app/icon.png" "$ICON_DIR/logseq.png"
+    elif [[ -f "$APP_DIR/logseq.png" ]]; then
+        cp "$APP_DIR/logseq.png" "$ICON_DIR/logseq.png"
     fi
 
     # 2. Update desktop file to use purely the icon name for system-wide installs
@@ -352,7 +377,7 @@ if command -v logseq >/dev/null 2>&1; then
 
     log_info "Logseq installed successfully!"
     log_info "Version: $INSTALLED_VERSION"
-    log_info "Location: $INSTALL_DIR"
+    log_info "Location: $APP_DIR"
     log_info "Command: logseq"
 
     if [[ "$SKIP_DESKTOP" == false ]]; then
