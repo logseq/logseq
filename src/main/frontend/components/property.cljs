@@ -1120,6 +1120,7 @@
               [:span.ls-new-property-label (t :property/add-new)]))]
       [:div.ls-new-property
        {:ref *root
+        :class (when (:page-row? opts) "is-page-row")
         :data-morph (some-> morph name)}
        (if icon-only?
          (ui/tooltip button [:span (t :property/add-new)])
@@ -1986,7 +1987,10 @@
          (and (empty? full-properties) (empty? hidden-properties) (not class?) (not has-bidirectional-properties?))
          (when show-properties?
            ^{:key (str id "-add-property")}
-           [new-property block opts])
+           ;; Alone, without the page properties around it: still a row of
+           ;; them, with its "+" in the gutter (property.css).
+           [new-property block (cond-> opts
+                                 (entity-util/page? block) (assoc :page-row? true))])
 
          :else
          (let [remove-properties #{:logseq.property/icon :logseq.property/query}

@@ -1007,8 +1007,12 @@ html:not(.is-mobile) .ls-bidirectional-block-container {
    The button's own box puts its label 32px in (12px padding + a 16px icon + a
    4px gap), and the box starts at the properties area's left edge, which is the
    gutter. Pulling it back by the padding lands the icon on the bullet column and
-   the label on the spine, without flattening the button's padding to do it. */
-.ls-page-properties .ls-new-property {
+   the label on the spine, without flattening the button's padding to do it.
+
+   A page with no properties shows the row alone (`.is-page-row`), in the box
+   the properties would have had, so it takes the same pull. */
+.ls-page-properties .ls-new-property,
+.ls-new-property.is-page-row {
   margin-left: var(--ls-new-property-gutter-pull, -12px);
 }
 
