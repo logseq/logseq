@@ -253,3 +253,12 @@
                  (p/catch (fn [error]
                             (is false (str error))
                             (done))))))))
+
+(deftest journal-day->local-date-test
+  (let [->date #'property-value/journal-day->local-date
+        ymd (fn [^js d] [(.getFullYear d) (inc (.getMonth d)) (.getDate d)
+                         (.getHours d) (.getMinutes d)])]
+    (is (= [2026 12 25 0 0] (ymd (->date 20261225))) "local midnight, no UTC shift")
+    (is (= [2027 1 1 0 0] (ymd (->date 20270101))))
+    (is (= [2028 2 29 0 0] (ymd (->date 20280229))) "leap day")
+    (is (= [1000 1 1 0 0] (ymd (->date 10000101))))))

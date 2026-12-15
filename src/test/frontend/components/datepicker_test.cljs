@@ -5,6 +5,7 @@
             [frontend.commands :as commands]
             [frontend.components.datepicker :as datepicker]
             [frontend.date :as date]
+            [frontend.date.nlp :as nlp]
             [frontend.handler.editor :as editor-handler]
             [frontend.state :as state]))
 
@@ -69,3 +70,45 @@
     (testing "navigation is clamped to years 1000-3000"
       (is (= [3000 12 31] (ymd (add-days (js/Date. 3000 11 31) 1))))
       (is (= [1000 1 1] (ymd (add-months (js/Date. 1000 0 15) -1)))))))
+
+(defn- ymd-hm
+  [^js d]
+  [(.getFullYear d) (inc (.getMonth d)) (.getDate d) (.getHours d) (.getMinutes d)])
+
+(deftest commit-value-test
+  (let [commit-value #'datepicker/commit-value
+        picked (js/Date. 2026 11 25 0 0 0)]
+    (testing "a date pick stores local midnight"
+      (is (= [2026 12 25 0 0] (ymd-hm (commit-value (js/Date. 2026 11 25 17 45) {:datetime? false})))))
+    (testing "a datetime pick takes the time field's time"
+      (is (= [2026 12 25 14 30] (ymd-hm (commit-value picked {:datetime? true :time-value "14:30"}))))
+      (is (= [2026 12 25 0 0] (ymd-hm (commit-value picked {:datetime? true :time-value "00:00"})))))
+    (testing "a typed time wins over the time field"
+      (let [ref (js/Date. 2026 11 15 12 0 0)
+            timed (nlp/parse "tomorrow 9am" {:ref-date ref :locale :en})
+            untimed (nlp/parse "tomorrow" {:ref-date ref :locale :en})
+            commit (fn [{:keys [date time?]}]
+                     (ymd-hm (commit-value date {:datetime? true :explicit-time? time?
+                                                 :time-value "14:30"})))]
+        (is (= [2026 12 16 9 0] (commit timed)))
+        (is (= [2026 12 16 14 30] (commit untimed)))))
+    (testing "picks are clamped to years 1000-3000"
+      (is (= [3000 12 31 0 0] (ymd-hm (commit-value (js/Date. 3001 0 5) {:datetime? false})))))))
+
+(deftest time-commit-value-test
+  (let [time-commit-value #'datepicker/time-commit-value
+        today (js/Date. 2026 11 15 0 0 0)
+        stored (js/Date. 2026 11 25 9 30 0)]
+    (testing "an unchanged time commits nothing"
+      (is (nil? (time-commit-value "09:30" stored today))))
+    (testing "a changed time rewrites the stored day's time"
+      (is (= [2026 12 25 18 5] (ymd-hm (time-commit-value "18:05" stored today)))))
+    (testing "00:00 on an empty value stores nothing (it means no time)"
+      (is (nil? (time-commit-value "00:00" nil today))))
+    (testing "a time on an empty value applies to today"
+      (is (= [2026 12 15 8 0] (ymd-hm (time-commit-value "08:00" nil today)))))
+    (testing "00:00 on a stored value with a time clears the time"
+      (is (= [2026 12 25 0 0] (ymd-hm (time-commit-value "00:00" stored today)))))
+    (testing "invalid input commits nothing"
+      (is (nil? (time-commit-value "" stored today)))
+      (is (nil? (time-commit-value "9" nil today))))))

@@ -7,9 +7,12 @@
   Shared by the editor `/Date picker` command, date/datetime property values,
   view filters and the query builder."
   (:require [clojure.string :as string]
+            [datascript.core :as d]
             [frontend.commands :as commands]
             [frontend.context.i18n :refer [t] :as i18n]
             [frontend.date :as date]
+            [frontend.db :as db]
+            [frontend.db.async :as db-async]
             [frontend.date.nlp :as nlp]
             [frontend.handler.editor :as editor-handler]
             [frontend.state :as state]
@@ -17,7 +20,8 @@
             [io.factorhouse.hsx.core :as hsx]
             [logseq.common.util.page-ref :as page-ref]
             [logseq.shui.hooks :as hooks]
-            [logseq.shui.ui :as shui]))
+            [logseq.shui.ui :as shui]
+            [promesa.core :as p]))
 
 ;; ---------------------------------------------------------------------------
 ;; Local-date helpers (js/Date only; react-day-picker rejects goog.date.Date)
@@ -108,6 +112,26 @@
   (let [[h m] (or (parse-hh-mm hh-mm) [0 0])]
     (js/Date. (.getFullYear d) (.getMonth d) (.getDate d) h m 0 0)))
 
+(defn- commit-value
+  "The js/Date a pick of `d` stores: local midnight, or with `datetime?` the
+  day at the time field's `time-value`, unless the typed text named a time
+  itself (`explicit-time?`). Clamped to the years 1000-3000."
+  [^js d {:keys [datetime? explicit-time? time-value]}]
+  (let [d (clamp-day d)]
+    (if datetime?
+      (if explicit-time? d (with-time d time-value))
+      (->day d))))
+
+(defn- time-commit-value
+  "The js/Date to store when the time field commits `v` (\"HH:mm\"), or nil
+  when nothing changes: an invalid or unchanged time, or 00:00 (\"no time\")
+  without a stored value. Without a stored value the time applies to
+  `today`."
+  [v ^js selected ^js today]
+  (when (and (parse-hh-mm v)
+             (if selected (not= v (->hh-mm selected)) (not= v "00:00")))
+    (with-time (or selected today) v)))
+
 (defn- format-preview
   "Readable echo of a parsed date, e.g. \"Thu, Dec 25\" (year and time only when useful)."
   [^js d show-time?]
@@ -149,6 +173,27 @@
                    16)))
 
 (def ^:private capture-opts #js {:capture true})
+
+(defn- tabbables
+  [^js root]
+  (filterv (fn [^js el]
+             (and (>= (.-tabIndex el) 0)
+                  (not (.-disabled el))
+                  (nil? (.closest el "[inert]"))
+                  (pos? (.-length (.getClientRects el)))))
+           (array-seq (.querySelectorAll root "button, input, select, textarea, a[href], [tabindex]"))))
+
+(defn- wrap-tab!
+  "Tab on the picker's last control moves to its first and Shift+Tab on the
+  first to the last, so focus stays in the picker in every host (dropdown
+  hosts trap focus without looping)."
+  [^js root ^js e]
+  (when root
+    (let [els (tabbables root)
+          [edge target] (if (.-shiftKey e) [(first els) (peek els)] [(peek els) (first els)])]
+      (when (and edge (identical? edge js/document.activeElement))
+        (.preventDefault e)
+        (.focus target)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Toolbar pieces
@@ -315,6 +360,28 @@
        (update! "")))
    [text month]
    capture-opts))
+
+(defn- use-outside-enter-commits!
+  "While focus is outside the picker (mobile doesn't focus its input, so the
+  keyboard stays down), Enter commits via `commit-active!`, as the old
+  property picker did. Enter inside the picker, or in another popup, menu or
+  list (e.g. the repeat unit list), is left alone."
+  [enabled? *root commit-active!]
+  (hooks/use-event-listener
+   js/window "keydown"
+   (fn [^js e]
+     (let [^js root (hooks/deref *root)
+           ^js target (.-target e)
+           ^js popup (when (instance? js/Element target)
+                       (.closest target "[data-radix-popper-content-wrapper], [role='menu'], [role='listbox'], [role='dialog']"))]
+       (when (and enabled? root
+                  (= "Enter" (.-key e))
+                  (not (.-isComposing e))
+                  (not (.contains root target))
+                  (or (nil? popup) (.contains popup root)))
+         (util/stop e)
+         (commit-active!))))
+   [enabled? commit-active!]))
 
 (defn- input-key-handler
   "Header input keys: Enter commits the typed date (or the active day when
@@ -496,8 +563,10 @@
   - `:on-clear`    when present, a trash button clears the value (receives the event).
   - `:footer`      element rendered under the grid (e.g. repeat settings).
   - `:auto-focus?` focus the header input on open (default: not on mobile).
+  - `:outside-enter?` without auto focus, Enter while focus is outside the
+                   picker commits the active day (property values).
   - `:id`, `:class` root element id/class."
-  [{:keys [selected on-select datetime? on-clear footer auto-focus? id class]
+  [{:keys [selected on-select datetime? on-clear footer auto-focus? outside-enter? id class]
     :or {auto-focus? (not (util/mobile?))}}]
   (let [*root (hooks/use-ref nil)
         *input (hooks/use-ref nil)
@@ -511,16 +580,14 @@
         active (or preview selected-day today)
         wso (week-starts-on)
         commit! (fn [^js d explicit-time?]
-                  (let [d (clamp-day d)
-                        value (if datetime?
-                                (if explicit-time? d (with-time d time-value))
-                                (->day d))]
+                  (let [value (commit-value d {:datetime? datetime? :explicit-time? explicit-time?
+                                               :time-value time-value})]
                     ;; Datetime pickers stay open after a pick: show the stored
                     ;; value rather than the text that produced it.
                     ((:reset! typed))
-                    (set-month* d)
+                    (set-month* value)
                     (when (and datetime? explicit-time?)
-                      (set-time-value! (->hh-mm d)))
+                      (set-time-value! (->hh-mm value)))
                     (on-select value)))
         enter-grid! (fn [^js d]
                       (set-month* d)
@@ -544,6 +611,8 @@
      [(some-> selected .getTime)])
 
     (use-escape-clears-text! *input typed month)
+    (use-outside-enter-commits! (and outside-enter? (not auto-focus?)) *root
+                                #(commit! active false))
 
     [:div.ls-date-picker
      {:id id
@@ -553,10 +622,13 @@
       ;; clicks in the picker as outside clicks.
       :on-mouse-down util/stop-propagation
       ;; Keys stay in the picker: the block editor (still editing under the
-      ;; /Date picker popup) handles arrows, Delete and "$" on window. Escape
-      ;; and Tab still reach the popup and the hosting dialog.
+      ;; /Date picker popup) handles arrows, Delete, "$" and Tab (indent) on
+      ;; window. Tab moves focus natively and wraps at the edges; Escape
+      ;; still reaches the popup and the hosting dialog.
       :on-key-down (fn [^js e]
-                     (when-not (contains? #{"Escape" "Tab"} (.-key e))
+                     (when-not (= "Escape" (.-key e))
+                       (when (= "Tab" (.-key e))
+                         (wrap-tab! (hooks/deref *root) e))
                        (.stopPropagation e)))}
      (typed-header {:input-ref *input
                     :typed typed
@@ -576,13 +648,31 @@
      (when datetime?
        (time-row {:value time-value
                   :on-change set-time-value!
-                  ;; Without a stored value the time applies to today, as before.
                   :on-commit (fn [v]
-                               (when (and (parse-hh-mm v)
-                                          (if selected (not= v (->hh-mm selected)) (not= v "00:00")))
-                                 (on-select (with-time (or selected today) v))))}))
+                               (some-> (time-commit-value v selected today) on-select))}))
      (when footer
        [:div.ls-date-picker-footer footer])]))
+
+;; ---------------------------------------------------------------------------
+;; Repeat settings support
+
+(defn use-recur-frequency-default!
+  "The UI db has the repeat frequency's default-value reference but not its
+  value block, so an unset frequency rendered empty instead of the default 1.
+  Loads that block once and re-renders the caller."
+  []
+  (let [[_ set-loaded!] (hooks/use-state false)]
+    (hooks/use-effect!
+     (fn []
+       (let [db (db/get-db)
+             pid (:db/id (db/entity :logseq.property.repeat/recur-frequency))
+             default-id (when pid
+                          (some-> (first (d/datoms db :eavt pid :logseq.property/default-value)) :v))]
+         (when (and default-id (empty? (d/datoms db :eavt default-id)))
+           (p/let [_ (db-async/<get-block (state/get-current-repo) default-id {:children? false})]
+             (set-loaded! true))))
+       nil)
+     [])))
 
 ;; ---------------------------------------------------------------------------
 ;; Editor `/Date picker` command

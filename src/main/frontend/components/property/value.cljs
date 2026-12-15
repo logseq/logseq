@@ -464,10 +464,14 @@
   "Repeat settings shown in the date picker footer. The settings stay
   collapsed until the repeat checkbox is ticked."
   [block property]
-  (let [opts {:exit-edit? false}
+  (let [;; Escape in the unit / next-date lists closes only that list, not
+        ;; the picker or the /Deadline dialog around it.
+        opts {:exit-edit? false
+              :popup-content-props {:onEscapeKeyDown datepicker/stop-escape!}}
         block (db/sub-block (:db/id block))
         repeated? (true? (:logseq.property.repeat/repeated? block))
-        *toggle (hooks/use-ref nil)]
+        *toggle (hooks/use-ref nil)
+        _ (datepicker/use-recur-frequency-default!)]
     [:div.ls-date-picker-repeat {:data-open (str repeated?)}
      [:div.ls-date-picker-repeat-toggle {:ref *toggle}
       [:div.w-4
@@ -597,6 +601,7 @@
        :selected selected
        :datetime? datetime?
        :on-select select-handler!
+       :outside-enter? true
        :on-clear (when del-btn? on-delete)
        :footer (repeat-setting block property)})]))
 
@@ -1608,7 +1613,9 @@
                                           :auto-focus? (not (false? popup-auto-focus-trigger?))
                                           :trigger-id trigger-id}
                                           (some? popup-focus-trigger?)
-                                          (assoc :focus-trigger? popup-focus-trigger?))))]
+                                          (assoc :focus-trigger? popup-focus-trigger?)
+                                          (:popup-content-props opts)
+                                          (assoc :content-props (:popup-content-props opts)))))]
     (if editing?
       (popup-content nil)
       (let [show! (fn [e]
