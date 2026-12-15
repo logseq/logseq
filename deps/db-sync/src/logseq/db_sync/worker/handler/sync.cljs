@@ -661,7 +661,8 @@
              (reset! conn db-before))
            (catch :default reload-error
              (set! (.-conn self) nil)
-             (log/error :db-sync/reload-after-rollback-failed reload-error)))
+             (log/error :db-sync/reload-after-rollback-failed reload-error)
+             (throw reload-error)))
          ;; Rebase/fix txs are inferred from history and can become stale after remote deletes.
          (if (and (contains? #{:rebase :fix} outliner-op)
                   (= :entity-id/missing (:error (ex-data e))))

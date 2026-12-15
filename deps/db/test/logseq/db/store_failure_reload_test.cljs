@@ -70,30 +70,35 @@
   (reset! *fault fault)
   (try (f) nil (catch :default e (ex-message e))))
 
-(deftest transact-store-failure-then-write-reopens-with-what-memory-shows
-  (doseq [fault [:throw-before :throw-after]]
+(deftest store-failure-then-write-reopens-with-only-committed-data
+  (doseq [mode [:pipeline :skip-pipeline :batch]
+          fault [:throw-before :throw-after]
+          reload-fails? [false true]]
     (let [*fault (atom nil)
           {:keys [path conn ^js sqlite]} (open-graph! *fault)
           page (add-page! conn "p1")
-          error (write-with-fault! *fault fault #(ldb/transact! conn (blocks-tx page "a" 5)))
-          _ (ldb/transact! conn (blocks-tx page "b" 5))
-          _ (ldb/transact! conn (blocks-tx page "c" 1))
-          in-memory (block-titles @conn)]
-      (.close sqlite)
-      (is (some? error) (str fault ": the faulty write throws"))
-      (is (= in-memory (reopened-block-titles path))
-          (str fault ": the reopened graph has the blocks the session shows")))))
-
-(deftest batch-store-failure-then-write-reopens-with-what-memory-shows
-  (doseq [fault [:throw-before :throw-after]]
-    (let [*fault (atom nil)
-          {:keys [path conn ^js sqlite]} (open-graph! *fault)
-          page (add-page! conn "p1")
-          error (write-with-fault! *fault fault
-                                   #(ldb/batch-transact! conn {} (fn [conn] (ldb/transact! conn (blocks-tx page "a" 5)))))
-          _ (ldb/transact! conn (blocks-tx page "b" 5))
-          in-memory (block-titles @conn)]
-      (.close sqlite)
-      (is (some? error) (str fault ": the faulty batch throws"))
-      (is (= in-memory (reopened-block-titles path))
-          (str fault ": the reopened graph has the blocks the session shows")))))
+          initial (block-titles @conn)
+          write! (fn [prefix]
+                   (let [tx (blocks-tx page prefix 5)]
+                     (case mode
+                       :pipeline (ldb/transact! conn tx)
+                       :skip-pipeline (ldb/transact! conn tx {:skip-validate-db? true})
+                       :batch (ldb/batch-transact! conn {} #(ldb/transact! % tx)))))
+          attempt! #(write-with-fault! *fault fault (fn [] (write! "first")))
+          error (if reload-fails?
+                  (with-redefs [ldb/restore-storage-conn (fn [_] (throw (js/Error. "Read failed")))]
+                    (let [failure (attempt!)]
+                      (is (thrown-with-msg? js/Error #"Read failed" (write! "blocked")))
+                      failure))
+                  (attempt!))
+          titles (fn [prefix] (map #(str prefix %) (range 5)))
+          expected (cond-> (into (conj initial "last0") (titles "next"))
+                     (= :throw-after fault) (into (titles "first")))
+          scenario (str mode " " fault " reload failure: " reload-fails?)]
+      (try
+        (is (some? error) scenario)
+        (write! "next")
+        (ldb/transact! conn (blocks-tx page "last" 1))
+        (is (= expected (block-titles @conn)) scenario)
+        (finally (.close sqlite)))
+      (is (= expected (reopened-block-titles path)) scenario))))

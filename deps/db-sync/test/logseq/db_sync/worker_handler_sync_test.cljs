@@ -16,6 +16,7 @@
             [logseq.db-sync.worker.handler.semantic :as semantic-handler]
             [logseq.db-sync.worker.asset-link :as asset-link]
             [logseq.db-sync.worker.ws :as ws]
+            [logseq.db :as ldb]
             [logseq.db.frontend.schema :as db-schema]
             [logseq.db.sqlite.export :as sqlite-export]
             [logseq.outliner.core :as outliner-core]
@@ -3139,6 +3140,24 @@
       (is (= 1 (count txs)))
       (is (= :save-block (:outliner-op (first txs))))
       (is (= [{:type "changed" :t (inc t-before)}] @changed-messages)))))
+
+(deftest failed-reload-aborts-stale-rebase-and-rest-of-batch
+  (with-memory-sql
+    (fn [sql]
+      (let [self #js {:sql sql :conn (storage/open-conn sql) :schema-ready true}
+            stale {:tx-id (random-uuid)
+                   :outliner-op :rebase
+                   :tx (protocol/tx->transit [[:db/add [:block/uuid (random-uuid)] :block/title "stale"]])}
+            later {:tx-id (random-uuid)
+                   :outliner-op :save-block
+                   :tx (protocol/tx->transit [{:block/uuid (random-uuid) :block/title "later"}])}
+            response (with-redefs [ldb/reload-conn-from-storage! (fn [_] (throw (js/Error. "Reload failed")))
+                                   ws/broadcast! (fn [& _] nil)]
+                       (sync-handler/handle-tx-batch! self nil [stale later] 0))]
+        (is (= "tx/reject" (:type response)))
+        (is (= (:tx-id stale) (:failed-tx-id response)))
+        (is (zero? (storage/get-t sql)))
+        (is (empty? (storage/fetch-tx-since sql 0)))))))
 
 (deftest tx-batch-ignores-stale-rebase-with-missing-lookup-entity-test
   (testing "stale rebase lookup refs to missing entities are treated as no-op"

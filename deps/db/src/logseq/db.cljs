@@ -8,6 +8,7 @@
             [datascript.storage :as storage]
             [datascript.impl.entity :as de]
             [logseq.common.config :as common-config]
+            [logseq.common.defkeywords :refer [defkeyword]]
             [logseq.common.plural :as common-plural]
             [logseq.common.util :as common-util]
             [logseq.common.uuid :as common-uuid]
@@ -184,6 +185,8 @@
         (swap! conn assoc :max-tx max-tx))
       conn)))
 
+(defkeyword ::reload-required? "A failed store could not be read back. Reload before the next write.")
+
 (defn reload-conn-from-storage!
   "Reloads a stored connection in place, preserving listeners. Call after any
   enclosing storage transaction has rolled back. Returns nil for an in-memory conn."
@@ -191,7 +194,15 @@
   (when-some [storage (storage/storage @conn)]
     (let [restored (or (restore-storage-conn storage)
                        (throw (ex-info "Stored connection has no root to restore" {})))]
-      (swap! (:atom conn) merge (select-keys @(:atom restored) [:db :tx-tail :db-last-stored])))))
+      (swap! (:atom conn)
+             (fn [state]
+               (merge (dissoc state ::reload-required?)
+                      (select-keys @(:atom restored) [:db :tx-tail :db-last-stored])))))))
+
+(defn- ensure-storage-ready!
+  [conn]
+  (when (::reload-required? @(:atom conn))
+    (reload-conn-from-storage! conn)))
 
 (defn- recover-from-store-failure!
   "A store that throws, in any storage and at any point, leaves the in-memory
@@ -199,10 +210,13 @@
   marked as stored without their rows on disk, so the next store would write
   a root that points at missing rows, and its tail bookkeeping no longer
   matches the stored root. Continue from what the storage holds."
-  [conn]
+  [conn db-before]
   (try
     (reload-conn-from-storage! conn)
     (catch :default e
+      ;; Keep the last known snapshot for reads. Only storage can tell us
+      ;; whether the failed write actually committed.
+      (swap! (:atom conn) assoc :db db-before ::reload-required? true)
       (log/error :reload-conn-from-storage-failed {:error (str e)}))))
 
 (defn- transact-sync
@@ -237,7 +251,7 @@
               (try
                 (dc/store-after-transact! conn tx-report)
                 (catch :default e
-                  (recover-from-store-failure! conn)
+                  (recover-from-store-failure! conn db)
                   (throw e)))
               (dc/run-callbacks conn tx-report)
               tx-report)
@@ -257,6 +271,8 @@
   ([repo-or-conn tx-data]
    (transact! repo-or-conn tx-data nil))
   ([repo-or-conn tx-data tx-meta]
+   (when-not (string? repo-or-conn)
+     (ensure-storage-ready! repo-or-conn))
    (let [expand-tx? (and (not (string? repo-or-conn))
                          (not (:replay-datoms? tx-meta)))
          tx-data (->> tx-data
@@ -358,6 +374,7 @@
   - Do not rely on returned tx-report shape for undo/redo behavior."
   [conn tx-meta batch-tx-fn & {:keys [listen-db before-commit transform-tx-meta]
                              :or {transform-tx-meta identity}}]
+  (ensure-storage-ready! conn)
   (let [temp-conn (temp-conn-from-db @conn)
         *batch-tx-data (volatile! [])
         *complete? (volatile! false)]
@@ -403,12 +420,12 @@
   "Run batched tx work on `conn` and persist once at the end.
   Not nestable; throws when called inside another `:batch-tx?`."
   [conn tx-meta batch-tx-fn & {:keys [listen-db]}]
+  (ensure-storage-ready! conn)
   (let [db-before @conn
         *tx-data (atom [])
-        ;; Once the batch is stored, or the conn reloaded after its store
-        ;; failed, the conn matches the storage, so a later error (e.g. from a
-        ;; listener) must not roll the in-memory db back
-        *stored? (volatile! false)]
+        ;; Once storage takes over, recovery or a successful store determines
+        ;; the connection state, even if a listener then throws.
+        *store-attempted? (volatile! false)]
     (try
       (when (:batch-tx? @conn)
         (throw (ex-info "batch-transact! can't be nested called" {:tx-meta tx-meta})))
@@ -418,15 +435,12 @@
         (batch-tx-fn conn))
       (batch-transact-cleanup! conn)
       (when-some [_storage (storage/storage @conn)]
+        (vreset! *store-attempted? true)
         (try
           (d/store @conn)
           (catch :default e
-            ;; Continue from the storage, not from db-before: the failed store
-            ;; can have marked nodes db-before shares as stored
-            (recover-from-store-failure! conn)
-            (vreset! *stored? true)
+            (recover-from-store-failure! conn db-before)
             (throw e)))
-        (vreset! *stored? true)
         ;; batch-transact! bypasses conn/store-after-transact!, so keep tail bookkeeping in sync
         ;; with the just-persisted root snapshot.
         (swap! (:atom conn) assoc
@@ -442,7 +456,7 @@
         tx-report)
       (catch :default e
         (log/error e)
-        (when-not @*stored?
+        (when-not @*store-attempted?
           (reset! conn db-before))
         (throw e))
       (finally
