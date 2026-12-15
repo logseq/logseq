@@ -1714,12 +1714,6 @@ let on_buffer_change ?before t ~deleted uuid =
             then open_for_change Tag_search
             else ()
 
-(* the event funnel in editor_keys calls through the live layer *)
-let on_model_input ?before ?(typing = true) ~deleted uuid =
-  match !active with
-  | Some t -> if typing then on_buffer_change ?before t ~deleted uuid else close_ac t
-  | None -> ()
-
 type page_ref_range = { start_off : int; end_off : int }
 
 let page_reference_at (m : Edit_model.t) pos : page_ref_range option =
@@ -1737,22 +1731,36 @@ let page_reference_at (m : Edit_model.t) pos : page_ref_range option =
   in
   find m.runs
 
+(* When editing an existing reference, use its actual opening brackets
+   and leave the closing brackets in place. *)
+let on_model_input ?before ?(typing = true) ~deleted uuid =
+  match !active with
+  | None -> ()
+  | Some t when not typing -> close_ac t
+  | Some t ->
+      let edited_reference =
+        match (get t).ac, Editor_actions.edit_model uuid with
+        | None, Some m when not deleted && not (Edit_model.has_selection m) ->
+            Option.map (fun range -> m, range) (page_reference_at m m.caret)
+        | _ -> None
+      in
+      match edited_reference with
+      | None -> on_buffer_change ?before t ~deleted uuid
+      | Some (m, range) ->
+          open_ac ~tpos:range.start_off ~autopair:false t Page_ref;
+          Option.iter (fun ac ->
+            let start = range.start_off + 2 in
+            ac_update t ac (S.sub m.source start (m.caret - start))) (get t).ac
+
+(* Navigation invalidates the query prefix. Only a buffer change may
+   start a search, even when the new caret is inside another reference. *)
 let on_caret_move uuid =
-  match !active, Editor_actions.edit_model uuid with
-  | Some t, Some m when not (Edit_model.has_selection m) ->
-      (match page_reference_at m m.caret with
-       | Some range ->
-           (match (get t).ac with
-            | Some ac when ac.auuid = uuid && ac.kind = Page_ref && ac.tpos = range.start_off -> ()
-            | _ -> open_ac ~tpos:range.start_off ~autopair:false t Page_ref);
-           (match (get t).ac with
-            | Some ac -> ac_update t ac (S.sub m.source (range.start_off + 2) (m.caret - range.start_off - 2))
-            | None -> ())
-       | None ->
-           (match (get t).ac with
-            | Some { kind = Page_ref; _ } -> close_ac t
-            | _ -> ()))
-  | _ -> ()
+  match !active with
+  | Some t ->
+      (match (get t).ac with
+       | Some { kind = Page_ref; auuid; _ } when auuid = uuid -> close_ac t
+       | _ -> ())
+  | None -> ()
 
 let () = Editor_state.caret_changed := on_caret_move
 

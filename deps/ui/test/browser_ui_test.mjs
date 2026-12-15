@@ -686,11 +686,20 @@ for (const command of ['deadline', 'scheduled']) {
   });
 }
 
-test('moving the caret back into an existing page reference opens completion', () => {
+test('editing a page reference searches, moving the caret does not', () => {
   open();
   appendBlock('Reference [[foo]] suffix');
-  for (let move = 0; move < 9; move++) browser('press', 'ArrowLeft');
-  assert.equal(evaluate("document.querySelectorAll('#ui__ac').length"), 1);
+  const popupOpen = () => evaluate("document.querySelector('#ui__ac') !== null");
+  for (let move = 0; move < 11; move++) browser('press', 'ArrowLeft');
+  assert.equal(popupOpen(), false);
+  browser('press', 'ArrowRight');
+  assert.equal(popupOpen(), false);
+  browser('keyboard', 'type', 'x');
+  assert.equal(popupOpen(), true);
+  browser('press', 'ArrowLeft');
+  assert.equal(popupOpen(), false);
+  browser('press', 'ArrowRight');
+  assert.equal(popupOpen(), false);
   browser('press', 'Escape');
   assertExited();
 });

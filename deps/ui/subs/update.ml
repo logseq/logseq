@@ -60,6 +60,8 @@ let effects (action : Action.t) : unit =
   | Action.Journals_spliced js ->
       Subs_state.app_hooks.nav_load_done ();
       Subs_state.push_journals_items js
+  | Action.Page_route_canonicalized uuid ->
+      Subs_state.current_route := Some (Model.Page uuid)
   | Action.Navigate_to r ->
       Page_delta.reset ();
       Subs_state.clear_page_items ();
@@ -182,6 +184,7 @@ let update (model : t) (action : Action.t) : t =
           (if b = model.unlinked_exists then model.data_gen
            else model.data_gen + 1)
       }
+  | Page_route_canonicalized uuid -> { model with route = Model.Page uuid }
   | Navigate_to route ->
       { model with
         route

@@ -71,24 +71,7 @@ let set_public uuid value =
   if repo () = graph then reload ();
   Js.Promise.resolve ()
 
-let refresh_renamed_title uuid ~after_refresh =
-  let graph = repo () and hash = Ui_services.nav_hash () in
-  let uuid_route = Model.Page uuid in
-  if Runtime.route () <> uuid_route && Router.parse_hash () = uuid_route then begin
-    (* Commit the equivalent UUID route before selecting the title. A
-       navigation commit clears the previous page's selection. *)
-    let* () = Router.navigate uuid_route in
-    if repo () = graph && Runtime.route () = uuid_route
-       && Ui_services.nav_hash () = hash then after_refresh ();
-    Js.Promise.resolve ()
-  end else begin
-    reload ();
-    after_refresh ();
-    Js.Promise.resolve ()
-  end
-
-let rename ?(finish_title_edit = fun _ -> None) ?(after_refresh = fun () -> ())
-    ?on_rejected uuid new_title =
+let rename uuid new_title =
   if String.trim new_title = "" then Js.Promise.resolve ()
   else
     let graph = repo () and route = Runtime.route ()
@@ -104,36 +87,22 @@ let rename ?(finish_title_edit = fun _ -> None) ?(after_refresh = fun () -> ())
       repo () = graph && Runtime.route () = route
       && (live_hash = hash || live_hash = renamed_hash)
     in
-    let rec write title =
-      let completed =
-        let* _ =
-          Sdk_util.apply_ops_for_repo ~origin:User_edit ~refresh:false graph
-            [ Wire.Array [ Wire.Keyword "rename-page"
-                         ; Wire.Array [ Wire.Uuid uuid; Wire.String title ] ] ]
-            (Wire.Map [])
-        in
-        (* Keep the current history entry resolvable after any accepted
-           write. Defer the route refresh until the draft editor closes. *)
-        if current () && Ui_services.nav_hash () <> renamed_hash then
-          Ui_services.nav_replace_hash renamed_hash;
-        Js.Promise.resolve true
-      in
-      let* accepted =
-        match on_rejected with
-        | None -> completed
-        | Some notify -> Worker_client.recover_validation_error (fun () ->
-            notify title;
-            Js.Promise.resolve false) completed
-      in
-      if not accepted then Js.Promise.resolve false
-      else
-        match finish_title_edit title with
-        | Some newer_title -> write newer_title
-        | None -> Js.Promise.resolve true
+    let* _ =
+      Sdk_util.apply_ops_for_repo ~origin:User_edit ~refresh:false graph
+        [ Wire.Array [ Wire.Keyword "rename-page"
+                     ; Wire.Array [ Wire.Uuid uuid; Wire.String new_title ] ] ]
+        (Wire.Map [])
     in
-    let* accepted = write new_title in
-    if accepted && current () then refresh_renamed_title uuid ~after_refresh
-    else Js.Promise.resolve ()
+    if not (current ()) then Js.Promise.resolve ()
+    else begin
+      (* Keep the current history entry resolvable after a rename. *)
+      if Ui_services.nav_hash () <> renamed_hash then
+        Ui_services.nav_replace_hash renamed_hash;
+      if route <> Model.Page uuid && Router.parse_hash () = Model.Page uuid then
+        Router.canonicalize_page uuid;
+      reload ();
+      Js.Promise.resolve ()
+    end
 
 let delete uuid =
   let context = Runtime.model () in

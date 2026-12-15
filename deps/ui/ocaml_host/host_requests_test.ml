@@ -8876,7 +8876,7 @@ let () = with_test_entry (fun () ->
       Logseq_el.register_all registry;Logseq_katex.register registry;Logseq_codemirror.register registry;Logseq_editor.register registry;
       let app=Lui_app.create_with_extensions backend registry model
         (fun model action -> match action with
-          | Action.Title_edit_done -> Update.update model action
+          | Action.Title_edit_done | Action.Title_edit_start -> Update.update model action
           | _ -> model)
         (fun context ms _ -> let open Lui_elements in
           Editor_state.ensure context;
@@ -8909,13 +8909,21 @@ let () = with_test_entry (fun () ->
         if draft="Task" then replace "Temporary draft";
         replace draft;
         if exit="blur" then emit "blur" String_map.empty else key exit;
-        for _=1 to 12 do Host.drain ();ignore (Lui_app.flush app) done;
         let changed=String.trim draft<>"Task" in
+        let displayed title = List.exists (fun id ->
+          Lui_store.string_prop store id "text" = Some title) (Lui_store.preorder store) in
+        if changed then
+          expect (exit ^ " displays the submitted title in the exit frame, before any worker reply")
+            (not (Lui_app.model app).Model.editing_title && displayed (String.trim draft)
+             && not (displayed "Task"));
+        for _=1 to 12 do Host.drain ();ignore (Lui_app.flush app) done;
         expect "Unchanged title exits must not invoke a worker rename"
           (List.length !writes=(if changed then 1 else 0));
         if changed then begin
-          expect "Changed titles remain editable until their rename completes"
-            (Lui_app.model app).Model.editing_title;
+          expect "Title exits stay closed while saving"
+            (not (Lui_app.model app).Model.editing_title);
+          expect "Only keyboard exits select the title"
+            (Editor_state.String_set.mem "title-edit-owner" (Editor_state.selected ()) = (exit <> "blur"));
           expect "Changed title commits preserve Unicode and their target"
             (match !writes with
              | [[_;Wire.Array [Wire.Array [Wire.Keyword "rename-page";
@@ -8924,9 +8932,13 @@ let () = with_test_entry (fun () ->
         end;
         (!complete) ();
         for _=1 to 24 do Host.drain ();ignore (Lui_app.flush app) done;
-        expect "Accepted or unchanged titles leave editing; rejected changes keep their editor"
-          ((Lui_app.model app).Model.editing_title=(changed && rejected));
-        if not (changed && rejected) then begin
+        let reopen = changed && rejected && exit <> "blur" in
+        expect "Only rejected keyboard edits recover focus"
+          ((Lui_app.model app).Model.editing_title = reopen);
+        if rejected && exit = "blur" then
+          expect "Rejected blur restores the original title without taking focus"
+            (displayed "Task" && not (displayed draft));
+        if not reopen then begin
           expect "Completing a title exit removes its input surface"
             (not (List.exists (fun id -> Lui_store.string_prop store id "accessibility-identifier"
               =Some "edit-block-title-edit-owner") (Lui_store.preorder store)));
@@ -8950,13 +8962,18 @@ let () = with_test_entry (fun () ->
           end
         end
         else begin
+          expect "A failed rename reopens the rejected draft"
+            (match Edit_view.standalone_for_block "title-edit-owner" with
+             | Some editor -> (editor.read_model ()).Edit_model.source = draft
+             | None -> false);
           replace "Task";key "Escape";
           for _=1 to 12 do Host.drain ();ignore (Lui_app.flush app) done;
           expect "Reverting a rejected rename exits without retrying the invalid mutation"
             (not (Lui_app.model app).Model.editing_title && List.length !writes=1)
         end))
       ["Escape","Task",false;"Enter","Task",false;"blur","Task",false;
-       "Escape","  Task  ",false;"Enter","café 中文 😀",false;"Escape","Rejected title",true]);
+       "Escape","  Task  ",false;"Enter","café 中文 😀",false;"Escape","  Renamed  ",false;
+       "blur","On blur",false;"blur","Rejected blur",true;"Escape","Rejected title",true]);
   List.iter prerr_endline (List.rev !failures);
   check "Title editor commits only changed titles and completes unchanged exits" (!failures=[]);
   print_endline "title editor commits only changed titles and completes unchanged exits: OK")
