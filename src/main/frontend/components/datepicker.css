@@ -1,9 +1,351 @@
-#time-repeater {
-    input.form-input, select.form-select {
-        @apply h-8 mt-0;
-    }
+/* Date picker — combobox popover in the icon picker's shell.
+   The header (`.search-section` / `.search-input`, the leading glyph, the
+   borderless input and the clear `×`) reuses the icon picker rules in
+   icon.css, which match `.ls-date-picker` too. Colors follow the same
+   `--lx-*` → `--ls-*` (OG themes) → `--rx-*` chains, so light, dark and
+   accent themes resolve without per-theme overrides. */
 
-    select.form-select {
-        @apply leading-none;
-    }
+.ls-date-picker {
+  --ls-date-tile: 36px;
+  --ls-date-border: var(--lx-gray-06, var(--ls-border-color, var(--rx-gray-06)));
+  --ls-date-rule: var(--lx-gray-05, var(--ls-border-color, var(--rx-gray-05)));
+  --ls-date-hover: var(--lx-gray-04, var(--ls-quaternary-background-color, var(--rx-gray-04)));
+  --ls-date-text: var(--lx-gray-12, var(--ls-secondary-text-color, var(--rx-gray-12)));
+  --ls-date-muted: var(--lx-gray-11, var(--ls-primary-text-color, var(--rx-gray-11)));
+  --ls-date-accent: var(--lx-accent-09, hsl(var(--primary)));
+  --ls-date-accent-text: var(--lx-accent-11, hsl(var(--primary)));
+
+  @apply relative flex flex-col overflow-hidden bg-gray-02;
+  width: 300px;
+  max-width: 100%;
+  color: var(--ls-date-text);
+
+  /* Focus ring shared by every control (icon picker vocabulary). */
+  :is(.ls-date-picker-chip, .ls-date-picker-icon-btn, .ls-date-picker-now,
+      .ls-date-picker-time-input, .ls-date-picker-day-btn):focus-visible {
+    outline: 2px solid var(--ls-date-accent);
+    outline-offset: 2px;
+    box-shadow: none;
+  }
+}
+
+/* The hosting popover's own padding would double the shell's insets. */
+:is(.ui__dropdown-menu-content, .ui__popover-content):has(> :is(.ls-date-picker, .ls-property-date-picker, .ls-editor-date-picker)),
+.ui__dropdown-menu-content:has(> .ls-property-dialog .ls-property-date-picker) {
+  padding: 0;
+}
+
+/* ── Header: typed date + live echo ─────────────────────────────────────── */
+
+/* Extends the shared icon picker header (icon.css): the echo and the clear
+   button sit in the row instead of floating over the input. */
+.ls-date-picker .search-section .search-input {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+
+  .ls-date-picker-input {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  > .x {
+    position: static;
+    transform: none;
+    flex-shrink: 0;
+  }
+}
+
+.ls-date-picker-echo {
+  @apply inline-flex items-center gap-1 flex-shrink-0 whitespace-nowrap text-xs font-medium;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+
+  &[data-state="idle"] {
+    display: none;
+  }
+
+  &[data-state="ok"] {
+    color: var(--ls-date-accent-text);
+    background-color: color-mix(in srgb, var(--ls-date-accent) 14%, transparent);
+  }
+
+  &[data-state="error"] {
+    color: var(--rx-red-11);
+    background-color: color-mix(in srgb, var(--rx-red-09) 12%, transparent);
+  }
+}
+
+/* ── Toolbar: month / year chips, prev / next, clear ────────────────────── */
+
+.ls-date-picker-toolbar {
+  @apply flex items-center gap-1.5 px-3 pt-3 pb-1;
+}
+
+.ls-date-picker .ls-date-picker-chip {
+  @apply text-[13px] font-medium;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--ls-date-border);
+  border-radius: 6px;
+  background-color: transparent;
+  color: var(--ls-date-text);
+  box-shadow: none;
+
+  &:hover,
+  &[data-state="open"] {
+    background-color: var(--ls-date-hover);
+  }
+}
+
+.ls-date-picker .ls-date-picker-year {
+  width: 60px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  cursor: text;
+
+  &:focus {
+    background-color: var(--ls-date-hover);
+  }
+}
+
+.ls-date-picker-nav {
+  @apply flex items-center gap-1 ml-auto;
+}
+
+.ls-date-picker .ls-date-picker-icon-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--ls-date-border);
+  border-radius: 6px;
+  background-color: transparent;
+  color: var(--ls-date-muted);
+
+  &:hover:not(:disabled) {
+    background-color: var(--ls-date-hover);
+    color: var(--ls-date-text);
+  }
+
+  &[data-action="clear"]:hover {
+    color: var(--rx-red-11);
+  }
+}
+
+.ls-date-picker-months {
+  max-height: min(320px, var(--radix-dropdown-menu-content-available-height, 320px));
+  overflow-y: auto;
+}
+
+/* ── Day grid ───────────────────────────────────────────────────────────── */
+
+.ls-date-picker-grid {
+  @apply px-3 pb-3 pt-1;
+}
+
+.ls-date-picker-weekdays {
+  @apply flex w-full justify-between;
+}
+
+.ls-date-picker-weekday {
+  @apply text-[11px] font-medium text-center select-none;
+  width: var(--ls-date-tile);
+  height: 22px;
+  color: var(--ls-date-muted);
+  opacity: 0.75;
+}
+
+.ls-date-picker-week {
+  @apply flex w-full justify-between;
+  margin-top: 2px;
+}
+
+.ls-date-picker-day {
+  @apply relative p-0;
+  width: var(--ls-date-tile);
+  height: var(--ls-date-tile);
+}
+
+.ls-date-picker-day-btn {
+  @apply relative flex items-center justify-center text-sm select-none;
+  width: var(--ls-date-tile);
+  height: var(--ls-date-tile);
+  border-radius: 8px;
+  color: var(--ls-date-text);
+  font-variant-numeric: tabular-nums;
+  transition: background-color 120ms ease, color 120ms ease;
+
+  &:hover {
+    background-color: var(--ls-date-hover);
+  }
+
+  &:focus-visible {
+    z-index: 1;
+  }
+}
+
+.ls-date-picker-day[data-outside] > .ls-date-picker-day-btn {
+  color: var(--ls-date-muted);
+  opacity: 0.45;
+}
+
+/* Today: accent underline under the number. */
+.ls-date-picker-day[data-today] > .ls-date-picker-day-btn {
+  font-weight: 600;
+
+  &::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: 5px;
+    width: 14px;
+    height: 2px;
+    border-radius: 1px;
+    transform: translateX(-50%);
+    background-color: var(--ls-date-accent);
+  }
+}
+
+/* Typed-date preview: accent-tinted tile with an inset accent outline. */
+.ls-date-picker-day.is-preview > .ls-date-picker-day-btn {
+  color: var(--ls-date-accent-text);
+  font-weight: 600;
+  background-color: color-mix(in srgb, var(--ls-date-accent) 14%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--ls-date-accent);
+}
+
+/* Selected: filled accent tile (primary/primary-foreground keep contrast
+   on every accent, e.g. dark text on yellow). */
+.ls-date-picker-day[data-selected] > .ls-date-picker-day-btn {
+  font-weight: 600;
+  color: hsl(var(--primary-foreground));
+  background-color: hsl(var(--primary));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, hsl(var(--primary-foreground)) 22%, transparent);
+
+  &::after {
+    background-color: currentColor;
+  }
+}
+
+/* ── Time row (datetime) ────────────────────────────────────────────────── */
+
+.ls-date-picker-time {
+  @apply flex items-center gap-2 px-3 py-2;
+  border-top: 1px solid var(--ls-date-rule);
+}
+
+.ls-date-picker .ls-date-picker-time-input {
+  @apply text-[13px] w-auto;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--ls-date-border);
+  border-radius: 6px;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+/* Native time field glyphs follow the app theme, not the OS. */
+html.dark .ls-date-picker .ls-date-picker-time-input {
+  color-scheme: dark;
+}
+
+.ls-date-picker .ls-date-picker-now {
+  @apply ml-auto text-xs;
+  height: 28px;
+  color: var(--ls-date-muted);
+}
+
+/* ── Footer: repeat settings ────────────────────────────────────────────── */
+
+.ls-date-picker-footer {
+  @apply px-3 py-2;
+  border-top: 1px solid var(--ls-date-rule);
+}
+
+.ls-date-picker-repeat-toggle {
+  @apply flex items-center gap-2;
+  min-height: 28px;
+}
+
+.ls-date-picker-repeat-label {
+  @apply text-[13px] cursor-pointer select-none;
+  color: var(--ls-date-text);
+}
+
+.ls-date-picker-repeat-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 180ms ease;
+}
+
+.ls-date-picker-repeat[data-open="true"] .ls-date-picker-repeat-body {
+  grid-template-rows: 1fr;
+}
+
+.ls-date-picker-repeat-inner {
+  @apply flex flex-col gap-2;
+  min-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 150ms ease;
+
+  > :first-child {
+    margin-top: 6px;
+  }
+}
+
+.ls-date-picker-repeat[data-open="true"] .ls-date-picker-repeat-inner {
+  opacity: 1;
+  overflow: visible;
+}
+
+.ls-date-picker-repeat-row {
+  @apply flex items-center gap-2 text-[13px] min-w-0;
+}
+
+.ls-date-picker-repeat-key {
+  @apply flex-shrink-0;
+  width: 72px;
+  color: var(--ls-date-muted);
+}
+
+.ls-date-picker-repeat-is {
+  @apply flex flex-shrink-0 gap-1;
+}
+
+/* Repeat controls render as property values; give them one control height. */
+.ls-date-picker-repeat-row :is(.property-value-inner, .ls-date-picker-repeat-select) {
+  @apply text-[13px] w-full;
+  min-height: 28px;
+  border: 1px solid var(--ls-date-border);
+  border-radius: 6px;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+.ls-date-picker-repeat-row .property-value-inner {
+  @apply flex items-center px-2 py-0.5 min-w-0;
+
+  .jtrigger,
+  .select-item {
+    @apply max-w-full min-w-0;
+  }
+
+  .select-item {
+    @apply !whitespace-normal break-words leading-snug;
+  }
+}
+
+.ls-date-picker .ls-date-picker-repeat-select {
+  @apply px-2 py-0;
+  height: 28px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ls-date-picker-day-btn,
+  .ls-date-picker-repeat-body,
+  .ls-date-picker-repeat-inner {
+    transition: none;
+  }
 }

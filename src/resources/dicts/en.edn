@@ -485,6 +485,13 @@
  :date.nlp/tomorrow "Tomorrow"
  :date.nlp/yesterday "Yesterday"
 
+ :date.picker/clear-label "Clear date"
+ :date.picker/month-label "Month"
+ :date.picker/next-month-label "Next month"
+ :date.picker/previous-month-label "Previous month"
+ :date.picker/unreadable-warning "Can't read that date"
+ :date.picker/year-label "Year"
+
  :deeplink/open-block-error "Open link failed. Block-id `{1}` doesn't exist in the graph."
  :deeplink/open-graph-error "Open graph failed. Graph `{1}` doesn't exist."
  :deeplink/open-page-error "Open link failed. Page `{1}` doesn't exist in the graph."
@@ -1997,7 +2004,7 @@
  :ui/copy-all "Copy all"
  :ui/copy-to-clipboard "Copy to clipboard"
  :ui/create "Create"
- :ui/date-natural-language-placeholder "e.g. Next week"
+ :ui/date-natural-language-placeholder "Type a date (e.g. Next week)"
  :ui/delete "Delete"
  :ui/deleted "Deleted"
  :ui/dont-remind-me-again "Don't remind me again"

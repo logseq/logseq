@@ -19,7 +19,10 @@
   fixtures/validate-graph)
 
 (def ^:private date-picker-day-selector
-  ".ui__calendar [role='gridcell'] button, .ui__calendar button[role='gridcell']")
+  ".ls-date-picker [role='gridcell'] button")
+
+(def ^:private date-picker-input-selector
+  ".ls-date-picker .ls-date-picker-input")
 
 (defn- focused-date-picker-day
   []
@@ -31,43 +34,49 @@
        const dayButton = active?.closest?.(%s);
        return JSON.stringify({
          focused: !!dayButton,
-         text: dayButton?.textContent ?? null,
-         label: dayButton?.getAttribute('aria-label') ?? dayButton?.textContent ?? null
+         inputFocused: !!active?.matches?.(%s),
+         day: dayButton?.closest('td')?.getAttribute('data-day') ?? null
        });
      })()"
-     (json/write-value-as-string date-picker-day-selector)))
+     (json/write-value-as-string date-picker-day-selector)
+     (json/write-value-as-string date-picker-input-selector)))
    json/keyword-keys-object-mapper))
 
 (defn- assert-date-picker-keyboard-navigation
+  "The header input has focus on open; arrow keys from the empty input move
+  the grid's keyboard focus, then the grid's own arrow keys take over."
   [command]
   (b/new-block (str command " keyboard test"))
   (util/input-command command)
   (w/wait-for date-picker-day-selector)
-  (let [initial (focused-date-picker-day)]
-    (is (:focused initial)
-        (str command " should focus a calendar day when opened."))
+  (is (:inputFocused (focused-date-picker-day))
+      (str command " should focus the typed-date input when opened."))
+  (k/arrow-right)
+  (let [right (focused-date-picker-day)]
+    (is (:focused right)
+        (str command " should move focus into the grid with ArrowRight."))
+    (k/arrow-left)
+    (let [left (focused-date-picker-day)]
+      (is (:focused left))
+      (is (not= (:day right) (:day left))
+          (str command " should move focused date with ArrowLeft.")))
     (k/arrow-right)
-    (let [right (focused-date-picker-day)]
-      (is (:focused right)
-          (str command " should keep calendar focus after ArrowRight."))
-      (is (not= (:label initial) (:label right))
-          (str command " should move focused date with ArrowRight."))
-      (k/arrow-left)
-      (is (= (:label initial) (:label (focused-date-picker-day)))
-          (str command " should move focused date back with ArrowLeft.")))
+    (is (= (:day right) (:day (focused-date-picker-day)))
+        (str command " should move focused date back with ArrowRight.")))
+  (let [initial (focused-date-picker-day)]
     (k/arrow-down)
     (let [down (focused-date-picker-day)]
       (is (:focused down)
           (str command " should keep calendar focus after ArrowDown."))
-      (is (not= (:label initial) (:label down))
+      (is (not= (:day initial) (:day down))
           (str command " should move focused date with ArrowDown."))
       (k/arrow-up)
-      (is (= (:label initial) (:label (focused-date-picker-day)))
-          (str command " should move focused date back with ArrowUp.")))
-    (k/enter)
-    (if (= command "date picker")
-      (w/wait-for-not-visible ".ui__calendar")
-      (assert/assert-is-visible ".ui__calendar"))))
+      (is (= (:day initial) (:day (focused-date-picker-day)))
+          (str command " should move focused date back with ArrowUp."))))
+  (k/enter)
+  (if (= command "date picker")
+    (w/wait-for-not-visible ".ls-date-picker")
+    (assert/assert-is-visible ".ls-date-picker")))
 
 (deftest command-trigger-test
   (testing "/command trigger popup"

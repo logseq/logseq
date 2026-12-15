@@ -43,7 +43,8 @@
     @apply flex-shrink-0;
   }
 
-  .search-section {
+  /* Header rules below are shared with the date picker (datepicker.css). */
+  :is(&, .ls-date-picker) .search-section {
     @apply flex items-center gap-2 py-1 pr-3;
     @apply flex-shrink-0;
     /* `bg-gray-03` (Tailwind utility) resolves through the full chain
@@ -117,7 +118,7 @@
     }
   }
 
-  .search-input {
+  :is(&, .ls-date-picker) .search-input {
     @apply relative flex-1 px-2;
 
     .ls-icon-search {

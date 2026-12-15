@@ -4,6 +4,7 @@
             [clojure.set :as set]
             [clojure.string :as string]
             [dommy.core :as d]
+            [frontend.components.datepicker :as datepicker]
             [frontend.components.icon :as icon-component]
             [frontend.components.select :as select]
             [frontend.config :as config]
@@ -460,73 +461,83 @@
 
 (declare property-value)
 (hsx/defc repeat-setting
+  "Repeat settings shown in the date picker footer. The settings stay
+  collapsed until the repeat checkbox is ticked."
   [block property]
   (let [opts {:exit-edit? false}
-        block (db/sub-block (:db/id block))]
-    [:div.p-4.hidden.sm:flex.flex-col.gap-4.w-64
-     [:div.mb-4
-      [:div.flex.flex-row.items-center.gap-1
-       [:div.w-4
-        (property-value block (db/entity :logseq.property.repeat/repeated?)
-                        (assoc opts
-                               :on-checked-change (fn [value]
-                                                    (if value
-                                                      (db-property-handler/set-block-property! (:db/id block)
-                                                                                               :logseq.property.repeat/temporal-property
-                                                                                               (:db/id property))
-                                                      (db-property-handler/remove-block-property! (:db/id block)
-                                                                                                  :logseq.property.repeat/temporal-property)))))]
+        block (db/sub-block (:db/id block))
+        repeated? (true? (:logseq.property.repeat/repeated? block))
+        *toggle (hooks/use-ref nil)]
+    [:div.ls-date-picker-repeat {:data-open (str repeated?)}
+     [:div.ls-date-picker-repeat-toggle {:ref *toggle}
+      [:div.w-4
+       (property-value block (db/entity :logseq.property.repeat/repeated?)
+                       (assoc opts
+                              :on-checked-change (fn [value]
+                                                   (if value
+                                                     (db-property-handler/set-block-property! (:db/id block)
+                                                                                              :logseq.property.repeat/temporal-property
+                                                                                              (:db/id property))
+                                                     (db-property-handler/remove-block-property! (:db/id block)
+                                                                                                 :logseq.property.repeat/temporal-property)))))]
+      ;; The checkbox renders its own <label>; clicking the text toggles it too.
+      [:div.ls-date-picker-repeat-label
+       {:on-click (fn [_]
+                    (some-> (hooks/deref *toggle)
+                            (.querySelector "button[role='checkbox']")
+                            (.click)))}
        (if (#{:logseq.property/deadline :logseq.property/scheduled} (:db/ident property))
-         [:div (t :property.repeat/task)]
-         [:div (t (if (= :date (:logseq.property/type property))
-                    :property.repeat/date
-                    :property.repeat/datetime))])]]
-     [:div.flex.flex-row.gap-2.ls-repeat-task-frequency
-      [:div.flex.text-muted-foreground
-       (t :property.repeat/every)]
-      [:div.w-10.mr-2
-       (property-value block (db/entity :logseq.property.repeat/recur-frequency) opts)]
-      [:div.w-20
-       (property-value block (db/entity :logseq.property.repeat/recur-unit) (assoc opts :property property))]]
-     [:div.flex.flex-col.gap-1.min-w-0.ls-repeat-type-setting
-      [:div.text-muted-foreground
-       (t :property.repeat/next-date)]
-      (property-value block (db/entity :logseq.property.repeat/repeat-type) opts)]
-     (let [properties (->>
-                       (outliner-property/get-block-full-properties (db/get-db) (:db/id block))
-                       (filter (fn [property]
-                                 (and (not (ldb/built-in? property))
-                                      (>= (count (:property/closed-values property)) 2))))
-                       (concat [(db/entity :logseq.property/status)])
-                       (util/distinct-by :db/id))
-           status-property (or (:logseq.property.repeat/checked-property block)
-                               (db/entity :logseq.property/status))
-           property-id (:db/id status-property)
-           done-choice (or
-                        (some (fn [choice] (when (true? (:logseq.property/choice-checkbox-state choice)) choice)) (:property/closed-values status-property))
-                        (db/entity :logseq.property/status.done))]
-       [:div.flex.flex-col.gap-2
-        [:div.text-muted-foreground
-         (t :property.repeat/when)]
-        (shui/select
-         (cond->
-          {:on-value-change (fn [v]
-                              (db-property-handler/set-block-property! (:db/id block)
-                                                                       :logseq.property.repeat/checked-property
-                                                                       v))}
-           property-id
-           (assoc :default-value property-id))
-         (shui/select-trigger
-          (shui/select-value {:placeholder (t :property/select-property-placeholder)}))
-         (shui/select-content
-          (map (fn [choice]
-                 (shui/select-item {:key (str (:db/id choice))
-                                    :value (:db/id choice)} (db-property/built-in-display-title choice t))) properties)))
-        [:div.flex.flex-row.gap-1
-         [:div.text-muted-foreground
-          (t :property.repeat/is-label)]
-         (when done-choice
-           (db-property/built-in-display-title done-choice t))]])]))
+         (t :property.repeat/task)
+         (t (if (= :date (:logseq.property/type property))
+              :property.repeat/date
+              :property.repeat/datetime)))]]
+     [:div.ls-date-picker-repeat-body
+      [:div.ls-date-picker-repeat-inner {:inert (not repeated?)}
+       [:div.ls-date-picker-repeat-row
+        [:div.ls-date-picker-repeat-key (t :property.repeat/every)]
+        [:div.w-12
+         (property-value block (db/entity :logseq.property.repeat/recur-frequency) opts)]
+        [:div.min-w-0.flex-1
+         (property-value block (db/entity :logseq.property.repeat/recur-unit) (assoc opts :property property))]]
+       [:div.ls-date-picker-repeat-row
+        [:div.ls-date-picker-repeat-key (t :property.repeat/next-date)]
+        [:div.min-w-0.flex-1
+         (property-value block (db/entity :logseq.property.repeat/repeat-type) opts)]]
+       (let [properties (->>
+                         (outliner-property/get-block-full-properties (db/get-db) (:db/id block))
+                         (filter (fn [property]
+                                   (and (not (ldb/built-in? property))
+                                        (>= (count (:property/closed-values property)) 2))))
+                         (concat [(db/entity :logseq.property/status)])
+                         (util/distinct-by :db/id))
+             status-property (or (:logseq.property.repeat/checked-property block)
+                                 (db/entity :logseq.property/status))
+             property-id (:db/id status-property)
+             done-choice (or
+                          (some (fn [choice] (when (true? (:logseq.property/choice-checkbox-state choice)) choice)) (:property/closed-values status-property))
+                          (db/entity :logseq.property/status.done))]
+         [:div.ls-date-picker-repeat-row
+          [:div.ls-date-picker-repeat-key (t :property.repeat/when)]
+          [:div.min-w-0.flex-1
+           (shui/select
+            (cond->
+             {:on-value-change (fn [v]
+                                 (db-property-handler/set-block-property! (:db/id block)
+                                                                          :logseq.property.repeat/checked-property
+                                                                          v))}
+              property-id
+              (assoc :default-value property-id))
+            (shui/select-trigger
+             {:class "ls-date-picker-repeat-select"}
+             (shui/select-value {:placeholder (t :property/select-property-placeholder)}))
+            (shui/select-content
+             (map (fn [choice]
+                    (shui/select-item {:key (str (:db/id choice))
+                                       :value (:db/id choice)} (db-property/built-in-display-title choice t))) properties)))]
+          [:div.ls-date-picker-repeat-is
+           [:span.text-muted-foreground (t :property.repeat/is-label)]
+           (when done-choice
+             [:span (db-property/built-in-display-title done-choice t)])]])]]]))
 
 (defn- <resolve-journal-page-for-date
   ([^js d]
@@ -544,42 +555,21 @@
        journal-page
        (create-page-f journal {:redirect? false})))))
 
-(def ^:private selected-day-selector
-  "[role='gridcell'][aria-selected='true'] button, [role='gridcell'] button[tabindex='0']")
-
-(defn- calendar-default-month
-  [^js d]
-  (js/Date. (.getFullYear d) (.getMonth d) 1))
-
-(defn- focus-selected-day!
-  [id remaining]
-  (when (pos? remaining)
-    (if-let [selected-day (some-> id
-                                  (js/document.getElementById)
-                                  (.querySelector selected-day-selector))]
-      (.focus selected-day)
-      (js/setTimeout #(focus-selected-day! id (dec remaining)) 16))))
+(defn- journal-day->local-date
+  [day]
+  (js/Date. (quot day 10000) (dec (mod (quot day 100) 100)) (mod day 100)))
 
 (hsx/defc calendar-inner
   [id {:keys [block property datetime? on-change del-btn? on-delete]}]
   (let [block (db/sub-block (:db/id block))
         value (get block (:db/ident property))
-        value (cond
-                (map? value)
-                (when-let [day (:block/journal-day value)]
-                  (let [t (date/journal-day->utc-ms day)]
-                    (js/Date. t)))
+        selected (cond
+                   (map? value)
+                   (some-> (:block/journal-day value) journal-day->local-date)
 
-                (number? value)
-                (js/Date. value)
-
-                :else
-                (let [d (js/Date.)]
-                  (.setHours d 0 0 0)
-                  d))
+                   (number? value)
+                   (js/Date. value))
         *ident (hooks/use-memo #(atom (str "calendar-inner-" (js/Date.now))) [])
-        initial-day value
-        initial-month (when value (calendar-default-month value))
         select-handler! (hooks/use-callback
                          (fn [^js d]
                            (when d
@@ -592,38 +582,21 @@
                                   (shui/popup-hide! id)
                                   (ui/hide-popups-until-preview-popup!))))))
                          [id datetime? on-change])]
-    (hooks/use-window-keydown
-     (fn [^js e]
-       (when (and (= "Enter" (util/ekey e))
-                  (not (some-> (.-target e)
-                               (.closest ".ls-nlp-calendar input"))))
-         (select-handler! initial-day)
-         (util/stop e)))
-     [initial-day select-handler!])
     (hooks/use-effect!
      (fn []
        (state/set-editor-action! :property-set-date)
-       (js/setTimeout #(focus-selected-day! @*ident 10) 16)
        #(do
           (shui/popup-hide!)
           (state/set-editor-action! nil)))
      [])
-    [:div.ls-property-date-picker.flex.flex-row.gap-2
-     [:div.flex.flex-1.items-center
-      (ui/nlp-calendar
-       (cond->
-        {:initial-focus true
-         :datetime? datetime?
-         :selected initial-day
-         :id @*ident
-         :del-btn? del-btn?
-         :on-delete on-delete
-         :on-day-click select-handler!}
-         initial-month
-         (assoc :default-month initial-month)))]
-     [:div.hidden.sm:initial
-      (shui/separator {:orientation "vertical"})]
-     (repeat-setting block property)]))
+    [:div.ls-property-date-picker
+     (datepicker/date-combobox
+      {:id @*ident
+       :selected selected
+       :datetime? datetime?
+       :on-select select-handler!
+       :on-clear (when del-btn? on-delete)
+       :footer (repeat-setting block property)})]))
 
 (hsx/defc overdue
   [date content]

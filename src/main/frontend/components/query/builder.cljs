@@ -1,6 +1,7 @@
 (ns frontend.components.query.builder
   "DSL query builder."
   (:require [clojure.string :as string]
+            [frontend.components.datepicker :as datepicker]
             [frontend.components.select :as component-select]
             [frontend.date :as date]
             [frontend.db :as db]
@@ -96,9 +97,8 @@
                                                              (swap! *between-dates assoc id journal-date))
                                                            (some-> on-select (apply []))
                                                            (shui/popup-hide!))]
-                                      (ui/single-calendar
-                                       {:initial-focus false
-                                        :selected (some-> @*input-value (second))
+                                      (datepicker/date-combobox
+                                       {:selected (some-> @*input-value (second))
                                         :on-select select-handle!}))
                                     {:id :query-datepicker
                                      :content-props {:class "p-0"}

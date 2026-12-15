@@ -485,6 +485,13 @@
  :date.nlp/tomorrow "明天"
  :date.nlp/yesterday "昨天"
 
+ :date.picker/clear-label "清除日期"
+ :date.picker/month-label "月份"
+ :date.picker/next-month-label "下个月"
+ :date.picker/previous-month-label "上个月"
+ :date.picker/unreadable-warning "无法识别该日期"
+ :date.picker/year-label "年份"
+
  :deeplink/open-block-error "打开链接失败。块 ID `{1}` 不存在于当前图谱中。"
  :deeplink/open-graph-error "打开图谱失败。图谱 `{1}` 不存在。"
  :deeplink/open-page-error "打开链接失败。页面 `{1}` 不存在于当前图谱中。"
@@ -1997,7 +2004,7 @@
  :ui/copy-all "全部复制"
  :ui/copy-to-clipboard "复制到剪贴板"
  :ui/create "创建"
- :ui/date-natural-language-placeholder "例如：下周"
+ :ui/date-natural-language-placeholder "输入日期（例如：下周）"
  :ui/delete "删除"
  :ui/deleted "已删除"
  :ui/dont-remind-me-again "不再提醒"

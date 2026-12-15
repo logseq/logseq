@@ -10,6 +10,7 @@
             [datascript.impl.entity :as de]
             [dommy.core :as dom]
             [frontend.common.missionary :as c.m]
+            [frontend.components.datepicker :as datepicker]
             [frontend.components.dnd :as dnd]
             [frontend.components.icon :as icon-component]
             [frontend.components.property.config :as property-config]
@@ -1504,12 +1505,10 @@
                                           (if (= value :custom-date)
                                             (shui/popup-show!
                                              (.-target e)
-                                             (ui/nlp-calendar
-                                              {:initial-focus true
-                                               :datetime? false
-                                               :on-day-click (fn [value]
-                                                               (set-filter-fn value)
-                                                               (shui/popup-hide!))})
+                                             (datepicker/date-combobox
+                                              {:on-select (fn [value]
+                                                            (set-filter-fn value)
+                                                            (shui/popup-hide!))})
                                              {})
                                             (set-filter-fn value))))})
                    property
@@ -1750,12 +1749,10 @@
                                                        (if (= value :custom-date)
                                                          (shui/popup-show!
                                                           (.-target e)
-                                                          (ui/nlp-calendar
-                                                           {:initial-focus true
-                                                            :datetime? false
-                                                            :on-day-click (fn [value]
-                                                                            (set-filters-fn value)
-                                                                            (shui/popup-hide!))})
+                                                          (datepicker/date-combobox
+                                                           {:on-select (fn [value]
+                                                                         (set-filters-fn value)
+                                                                         (shui/popup-hide!))})
                                                           {})
                                                          (set-filters-fn value'))))}
                                         many?

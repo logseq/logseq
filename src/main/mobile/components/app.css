@@ -403,8 +403,8 @@ div[data-radix-menu-content] {
   padding-bottom: 80px;
 }
 
-.ls-nlp-calendar {
-    @apply flex-1;
+.ls-date-picker {
+    @apply flex-1 w-full;
 }
 
 .mobile-setting-item {
