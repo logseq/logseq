@@ -188,67 +188,22 @@
     (util/exit-edit)
     (is (= "block test" (util/get-text "a.page-ref")))))
 
-(defn- command-input-state
-  []
-  (json/read-value
-   (w/eval-js
-    "(() => {
-       const active = document.activeElement;
-       const popup = document.querySelector('[data-editor-popup-ref=\"input\"]');
-       const editor = document.querySelector('.editor-wrapper textarea');
-       return JSON.stringify({
-         popupOpen: !!popup,
-         tag: active && active.tagName,
-         placeholder: active && active.getAttribute('placeholder'),
-         value: active && ('value' in active ? active.value : null),
-         start: active && typeof active.selectionStart === 'number' ? active.selectionStart : null,
-         editorValue: editor ? editor.value : null
-       });
-     })()")
-   json/keyword-keys-object-mapper))
-
 (defn- assert-command-input-arrow-navigation
   [command url expected-edit-content]
   (b/new-block "")
   (util/input-command command)
   (w/wait-for "[data-editor-popup-ref='input'] input")
   (util/press-seq url)
-  (let [after-type (command-input-state)]
-    (is (true? (:popupOpen after-type))
-        (str command " modal should open on the Link input"))
-    (is (= "INPUT" (:tag after-type)))
-    (is (= "Link" (:placeholder after-type)))
-    (is (= url (:value after-type)))
-    (is (= (count url) (:start after-type))))
   (k/arrow-left)
-  (let [after-left (command-input-state)]
-    (is (true? (:popupOpen after-left))
-        (str command " modal should stay open after ArrowLeft"))
-    (is (= "INPUT" (:tag after-left)))
-    (is (= "Link" (:placeholder after-left)))
-    (is (= url (:value after-left)))
-    (is (= (dec (count url)) (:start after-left))
-        (str command " ArrowLeft should move the caret inside the Link input"))
-    (is (string/includes? (or (:editorValue after-left) "") "/link")
-        (str command " should not apply ArrowLeft to the block editor")))
+  (util/press-seq "$")
   (k/arrow-right)
-  (let [after-right (command-input-state)]
-    (is (true? (:popupOpen after-right))
-        (str command " modal should stay open after ArrowRight"))
-    (is (= (count url) (:start after-right))
-        (str command " ArrowRight should move the caret inside the Link input")))
+  (util/press-seq "1")
   (k/tab)
-  (util/press-seq "Logseq")
+  (util/press-seq "Price 5")
   (k/arrow-left)
-  (let [after-label-left (command-input-state)]
-    (is (true? (:popupOpen after-label-left))
-        (str command " modal should stay open after ArrowLeft in Label"))
-    (is (= "Label" (:placeholder after-label-left)))
-    (is (= "Logseq" (:value after-label-left)))
-    (is (= (dec (count "Logseq")) (:start after-label-left))
-        (str command " ArrowLeft should move the caret inside the Label input")))
+  (util/press-seq "$")
   (k/arrow-right)
-  (k/tab)
+  (util/press-seq "0")
   (k/enter)
   (is (= expected-edit-content (util/get-edit-content))))
 
@@ -275,8 +230,8 @@
   (testing "/link ArrowLeft/ArrowRight stay in the command inputs"
     (assert-command-input-arrow-navigation
      "link"
-     "https://logseq.com"
-     "[Logseq](https://logseq.com)")))
+     "https://logseq.com/a"
+     "[Price $50](https://logseq.com/$a1)")))
 
 (deftest link-image-test
   (testing "/image link"
@@ -293,8 +248,8 @@
   (testing "/image link ArrowLeft/ArrowRight stay in the command inputs"
     (assert-command-input-arrow-navigation
      "image link"
-     "https://logseq.com/test.png"
-     "![Logseq](https://logseq.com/test.png)")))
+     "https://logseq.com/test.png?v=a"
+     "![Price $50](https://logseq.com/test.png?v=$a1)")))
 
 (deftest underline-test
   (testing "/underline"
