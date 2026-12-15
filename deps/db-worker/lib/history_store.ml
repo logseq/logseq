@@ -129,7 +129,7 @@ let page_versions repo ~source ~page_uuid ~before ~limit : version_info list =
     ^ "from history_page join history_tx on history_tx.source = history_page.source "
     ^ "and history_tx.version = history_page.version "
     ^ "where history_page.source = ? and history_page.page_uuid = ? and history_page.version <= ? "
-    ^ "and history_page.version >= coalesce((select min(version) from history_entity_version where source = ?), 0) "
+    ^ "and history_page.version >= coalesce((select min(version) from history_entity_version where source = ?), 9223372036854775807) "
     ^ "order by history_page.version desc limit ?" )
     [ Sqlite.Text source
     ; Sqlite.Text page_uuid

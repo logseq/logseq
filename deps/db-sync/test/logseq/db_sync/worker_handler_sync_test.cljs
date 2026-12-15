@@ -145,6 +145,7 @@
         ;; Simulate enabling the temporal projection after the graph already
         ;; exists: the first later change must carry the pre-change baseline.
         (common/sql-exec sql "delete from history_entity_version")
+        (is (empty? (storage/fetch-page-history-versions sql (str page-uuid) 4 0 10)))
         (d/transact! conn [[:db/add block-ref :block/title "v2"]] {:username "alice"})
         (d/transact! conn [[:db/add block-ref :block/page page2-ref]
                            [:db/add block-ref :block/parent page2-ref]])

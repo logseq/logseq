@@ -480,7 +480,7 @@
                           (str "select tx_log.t, tx_log.created_at, tx_log.outliner_op, tx_log.tx_id, tx_log.username"
                                " from tx_page join tx_log on tx_log.t = tx_page.t"
                                " where tx_page.page_uuid = ? and tx_page.t <= ? and tx_log.created_at >= ?"
-                               " and tx_page.t >= coalesce((select min(version) from history_entity_version), 0)"
+                               " and tx_page.t >= coalesce((select min(version) from history_entity_version), 9223372036854775807)"
                                " order by tx_page.t desc limit ?")
                           page-uuid before-t min-created-at limit))))
 
