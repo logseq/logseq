@@ -1,0 +1,238 @@
+# ADR 0027: Page Time Machine with a Temporal Entity Projection
+
+Date: 2026-12-15
+Status: Accepted
+Supersedes: ADR 0026 for the Time Machine read path
+
+## Context
+
+ADR 0026 implemented read-only page history by reconstructing a whole
+DataScript database value through reverse transaction replay. That preserved
+canonical whole-DB semantics, but random access cost grows with the distance
+from head. A one-year synthetic history required seconds of CPU for a single
+cold reconstruction, so it cannot sustain a Time Machine interaction in which
+the user drags immediately from the newest version to the oldest one.
+
+The Time Machine requirements are stricter than the original history UI:
+
+- dragging must update the visible page continuously;
+- random access must not depend on replaying the whole database journal;
+- server and client implementations must remain simple enough to reason about;
+- storage and transaction-time overhead must stay proportional to the changed
+  entities rather than the whole graph;
+- history remains read-only and must never mutate or reset the live graph.
+
+Research into event-sourced outliners such as Thymer suggests the same broad
+shape: persist mutation-derived version data at write time, use snapshots or
+other compressed representations to avoid log replay, and hydrate history in a
+background worker before scrubbing. A direct whole-DB snapshot design is still
+too heavy for Logseq because page history normally needs only one outline.
+
+## Decision
+
+Use a **transaction-time temporal entity projection** as the Time Machine data
+model. Do not reconstruct or replay a historical DataScript database for page
+history reads.
+
+### 1. Capture changed entity states when each transaction commits
+
+For every transaction, record one row for each changed entity that has a stable
+`block/uuid`:
+
+```text
+(version, eid, uuid, page/parent identity, title, order, payload,
+ baseline page/parent identity, baseline title/order/payload)
+```
+
+The payload is the entity's wildcard pull representation at that transaction
+boundary. Title and order are also duplicated into narrow columns because they
+are the only content fields needed by scrubbing previews. Page and parent
+identity are stored both as local entity ids for diagnostics and as UUIDs for
+cross-replica identity. UUIDs are authoritative because server integer entity
+ids are not stable client-local identities.
+
+Every change to a pre-existing entity also stores its pre-change baseline. The
+first recorded change therefore acts as a lazy baseline and avoids an upfront
+whole-graph backfill when the feature is enabled for an existing graph. Keeping
+the baseline on every row also makes time-based retention pruning safe without
+a compaction pass: after older rows expire, the first remaining later row still
+describes the entity state immediately before that row.
+
+The server writes this projection beside the sync journal in its per-graph
+SQLite storage. Local-only graphs write the same projection in the client-ops
+SQLite store. Historical data is never written into the canonical graph as
+blocks or entities.
+
+### 2. Resolve page versions with indexed as-of queries
+
+A page version read performs these steps:
+
+1. collect UUIDs currently in the page plus UUIDs whose projection rows were
+   ever associated with the page, including descendants reachable through
+   historical parent links;
+2. choose each UUID's latest row at or before the target version;
+3. if no such row exists, inspect the first later row:
+   - its baseline represents the unchanged pre-projection state;
+   - absence of a baseline means the entity did not exist yet;
+4. use the current immutable DB value only for entities with no projection
+   rows, because those entities have not changed since projection activation;
+5. assemble the parent/child outline directly from the resolved rows, using
+   parent-chain reachability rather than the denormalized `block/page` attribute
+   (matching production `_parent` traversal).
+
+This is an indexed SQL as-of query plus tree assembly. It is not log replay,
+does not construct a historical DataScript DB value, and does not touch the
+live connection.
+
+Exact reconstruction is defined from projection activation forward. Versions
+before activation are hidden from the timeline. This boundary is deliberate:
+without either a baseline or an initial backfill, pre-activation deletion and
+movement cannot always be reconstructed exactly.
+
+### 3. Hydrate remote projections once, then read locally
+
+The server exposes a page-projection endpoint returning projection rows after
+a watermark. The worker caches those rows in client-ops SQLite and records a
+per-page watermark. Opening Time Machine starts hydration in the background.
+Subsequent scrubbing uses local indexed reads rather than one network request
+per version.
+
+Projection rows are immutable and keyed by transaction version/entity identity,
+so rows for multiple pages can coexist. Incremental hydration appends rows
+after the stored watermark instead of downloading the page projection again.
+The response also carries the server retention watermark so the client can
+drop expired hydrated rows without needing a local copy of every journal row.
+
+For E2EE graphs the server only sees encrypted `block/title` and `block/name`
+values. Hydration decrypts those two fields in the worker with the graph key
+before storing rows in client-ops SQLite. Structural identity, ordering, page,
+and parent data remain unencrypted synchronization metadata, as they are in
+the forward sync journal.
+
+### 4. Keep the UI interaction cheap
+
+The Time Machine control snaps to recorded versions. Pointer input updates UI
+state synchronously. Preview requests are serialized latest-request-wins,
+throttled to a short trailing interval, and coalesced by snapped version, so a
+fast drag cannot create unbounded worker traffic while the page still refreshes
+continuously. Completed preview rows are cached per version; the expensive
+sidebar selection fanout is deferred to release or explicit selection.
+
+Dragging uses a lightweight preview endpoint. The worker resolves the same
+temporal page projection but returns only flat `(uuid,title,level,db/id)` rows;
+the UI renders those rows immediately. Preview assembly uses the narrow title,
+order, and parent columns and leaves wildcard payload transit strings undecoded.
+Only the final rich-tree read decodes wildcard payloads. Releasing the pointer
+fetches that full tree once. This matches the interaction contract: content
+itself keeps updating during the drag, while expensive payload decoding and
+inline rendering are deferred until the target settles.
+
+The detail outline is a flattened virtualized list. Only the visible window
+plus overscan is mounted, which is necessary for long pages: mounting and
+reconciling every row was the dominant main-thread cost even after worker
+latency became small. The UI canonicalizes unchanged row objects across
+versions so virtual-row reconciliation can retain DOM rows and update only rows
+whose content, depth, or membership changed. High-frequency slider, header,
+and status updates use stable mounted elements with reactive leaf properties
+rather than dynamic subtree remounts.
+
+The version sidebar remains paginated to avoid a large DOM. Timeline metadata
+can use larger chunks because it is small compared with page content.
+
+### 5. Remove reverse replay from the Time Machine path
+
+Reverse transaction replay is no longer used by page history. The history
+journal retains transaction metadata needed for timelines, attribution, and
+retention, but Time Machine correctness does not depend on reverse payloads or
+whole-DB replay. Undo/redo continues to use its existing client-op inverse
+data independently.
+
+## Performance consequences
+
+Browser validation on a 230-block page with 122 versions, using production
+bundles and screen recording, reached approximately 51.9 fps during rapid
+scrubbing versus a 55.7 fps idle baseline in the same instrumented environment.
+Preview endpoint round trips had a median of approximately 9.7 ms; 24 of 25
+measured calls were below 100 ms and the cold maximum was approximately 237 ms.
+The test environment itself could not sustain a literal 60 fps while recording,
+so scrubbing close to idle is the meaningful comparison. Before detail-row
+virtualization, the same fixture reached only approximately 28-35 fps even
+when preview round trips were already fast, confirming that row mounting rather
+than the temporal read path was the remaining bottleneck.
+
+The temporal SQL shape matters at graph scale. Candidate collection uses
+separate equality-seeded recursive branches with frontier-first `cross join`
+so SQLite performs indexed seeks instead of scanning the projection table.
+Boundary selection likewise groups candidate UUIDs once and then uses
+`cross join` into the `(source,uuid,version)` index. A naive correlated
+as-of query or ORed recursive CTE degenerates into repeated large index scans
+as history grows.
+
+Cost is proportional to the number of entities in the page and the number of
+entities changed by a transaction, not to the distance from head or the size
+of the whole graph. Bulk imports and large batch edits intentionally write
+more projection rows because they change more entities. Cold preview reads
+still pay indexed SQL and row-assembly costs; wildcard payload decoding is
+limited to rich reads and migration rows. The first remote read pays projection
+hydration.
+
+## Consequences
+
+Positive:
+
+- random access latency is independent of distance from head;
+- no historical DB reset or live-graph mutation is possible;
+- reads are local after remote projection hydration;
+- server and client share one simple row format;
+- storage growth is proportional to changed entities and bounded by retention
+  without a separate compaction pipeline;
+- UUID-keyed assembly avoids cross-replica integer-eid identity bugs.
+
+Negative and accepted:
+
+- wildcard entity payloads duplicate more data than a minimal operation log;
+- exact history starts at projection activation rather than graph creation for
+  existing graphs;
+- rendering fidelity depends on wildcard pull payloads and may not reproduce
+  every production expansion exactly for exotic references;
+- large batch transactions pay additional write-time projection cost;
+- the first remote hydration can be large for a very long-lived page.
+
+## Alternatives considered
+
+### Whole-DB reverse replay
+
+Preserves canonical whole-DB semantics but cold random access is proportional
+to journal distance. Rejected for Time Machine because it cannot meet the
+interaction requirement without persistent checkpoints and multi-root GC.
+
+### Persistent whole-DB checkpoints
+
+Bounds replay distance and retains exact whole-DB semantics, but requires
+multi-root-aware storage GC and operational migration of index roots. Rejected
+as excessive complexity for a page-scoped UX.
+
+### Page snapshots
+
+Simple reads but duplicate unchanged content per version and handle moves,
+deletions, and shared references poorly. Rejected because storage amplification
+and membership semantics are worse than entity-granular versions.
+
+### Mutation-log replay scoped to a page
+
+Lower storage than state rows, but correctness depends on replaying operations
+in order and reconstructing complex membership effects. Rejected because it
+reintroduces replay logic and makes random-access latency depend on operation
+count.
+
+## Validation requirements
+
+- server tests covering baseline capture, moves out of and back into a page,
+  projection rows, attribution, and activation filtering;
+- native worker integration covering baseline, edit, move-out, move-back,
+  head, read-only behavior, live-database immutability, and remote projection
+  hydration/watermark deduplication;
+- browser validation on a long page measuring continuous scrubbing,
+  post-hydration endpoint latency, correct preview/rich rendering transitions,
+  and retained DOM rows for unchanged blocks;
+- production UI compilation and i18n validation for all new user-facing text.

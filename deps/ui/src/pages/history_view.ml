@@ -1,5 +1,5 @@
-(* Read-only page-history dialog. The worker reconstructs historical DB
-   values in memory; this view only lists versions and renders their trees. *)
+(* Read-only page-history dialog. The worker resolves page versions through
+   its temporal projection; this view only lists versions and renders trees. *)
 
 open Promise_ext
 open Lui_elements
@@ -27,13 +27,16 @@ type more_state =
   | More_loading
   | More_error
 
+type detail_request_kind = Preview_request | Full_request
+
 type detail_state =
   | Detail_empty
   | Detail_loading of version
   | Detail_error
-  | Detail_ready of version * Model.block list
+  | Detail_ready of version * Model.block list * bool
 
 let page_size = 100
+let timeline_page_size = 4096
 
 let current_target : target option ref = ref None
 
@@ -83,7 +86,7 @@ let versions_of_wire w =
 let wire_args repo uuid extra =
   [ Wire.String repo; Wire.Uuid uuid ] @ extra
 
-let fetch_versions ?before target =
+let fetch_versions ?before ?(limit = page_size) target =
   let before_wire = match before with
     | Some version -> Wire.Int version
     | None -> Wire.Nil
@@ -91,9 +94,122 @@ let fetch_versions ?before target =
   let* w =
     Runtime.invoke "thread-api/list-page-history"
       (wire_args (Runtime.repo ()) target.page_uuid
-         [ before_wire; Wire.Int page_size ])
+         [ before_wire; Wire.Int limit ])
   in
   Js.Promise.resolve (versions_of_wire w)
+
+let rec last_version = function
+  | [] -> None
+  | [ v ] -> Some v
+  | _ :: rest -> last_version rest
+
+let next_before_of_rows ?(expected_size = page_size) rows =
+  if List.length rows < expected_size then None
+  else
+    match last_version rows with
+    | Some v -> Some (v.version_t - 1)
+    | None -> None
+
+let fetch_all_versions target =
+  let rec loop before acc_reversed =
+    let* rows = fetch_versions ?before ~limit:timeline_page_size target in
+    let acc_reversed = List.rev_append rows acc_reversed in
+    match next_before_of_rows ~expected_size:timeline_page_size rows with
+    | Some next_before -> loop (Some next_before) acc_reversed
+    | None -> Js.Promise.resolve (List.rev acc_reversed)
+  in
+  loop None []
+
+type history_row_data =
+  | Preview_row of string
+  | Rich_row of Model.block
+
+type history_flat_row =
+  { history_depth : int
+  ; history_key : string
+  ; history_data : history_row_data
+  }
+
+let strip_history_block (b : Model.block) =
+  { b with Model.block_children = []; block_embed_children = [] }
+
+let history_block_key (b : Model.block) =
+  match b.Model.block_uuid with
+  | Some uuid -> uuid
+  | None -> "db-" ^ string_of_int (Option.value b.Model.block_db_id ~default:(-1))
+
+let same_history_data a b =
+  match a, b with
+  | Preview_row a, Preview_row b -> a = b
+  | Rich_row a, Rich_row b -> a = b
+  | _ -> false
+
+let canonical_history_row cache depth key data =
+  let candidate = { history_depth = depth; history_key = key; history_data = data } in
+  match Hashtbl.find_opt cache key with
+  | Some previous
+    when previous.history_depth = depth && same_history_data previous.history_data data ->
+      previous
+  | _ ->
+      Hashtbl.replace cache key candidate;
+      candidate
+
+let flatten_history_rows cache blocks =
+  let rows = ref [] in
+  let rec walk depth items =
+    List.iter
+      (fun item ->
+        let stripped = strip_history_block item in
+        let key = history_block_key stripped in
+        rows := canonical_history_row cache depth key (Rich_row stripped) :: !rows;
+        walk (depth + 1) item.Model.block_children)
+      items
+  in
+  walk 0 blocks;
+  List.rev !rows
+
+let preview_rows_of_blocks cache blocks =
+  let rows = ref [] in
+  let rec walk depth items =
+    List.iter
+      (fun item ->
+        let key = history_block_key item in
+        rows := canonical_history_row cache depth key (Preview_row item.Model.block_title) :: !rows;
+        walk (depth + 1) item.Model.block_children)
+      items
+  in
+  walk 0 blocks;
+  List.rev !rows
+
+let preview_rows_of_wire cache w =
+  match Wire.get w "rows" with
+  | Some (Wire.Array rows) ->
+      List.filter_map
+        (fun row ->
+          let uuid =
+            Option.value (Wire.get row "uuid") ~default:Wire.Nil
+            |> function
+            | Wire.String value when value <> "" -> value
+            | _ ->
+                "db-" ^ string_of_int
+                  (Option.value
+                     (int_of_wire (Option.value (Wire.get row "db/id") ~default:Wire.Nil))
+                     ~default:(-1))
+          in
+          let title =
+            match Option.value (Wire.get row "title") ~default:Wire.Nil with
+            | Wire.String value -> value
+            | _ -> ""
+          in
+          match int_of_wire (Option.value (Wire.get row "level") ~default:Wire.Nil) with
+          | Some level -> Some (canonical_history_row cache (max 0 (level - 1)) uuid (Preview_row title))
+          | None -> None)
+        rows
+  | _ -> []
+
+let fetch_preview target version =
+  Runtime.invoke "thread-api/get-page-history-preview"
+    (wire_args (Runtime.repo ()) target.page_uuid [ Wire.Int version ])
 
 let fetch_version target version =
   let* w =
@@ -103,18 +219,6 @@ let fetch_version target version =
   match Wire.get w "tree" with
   | Some tree -> Js.Promise.resolve (Decode.blocks_of_wire tree)
   | None -> Js.Promise.reject (Invalid_argument "missing history tree")
-
-let rec last_version = function
-  | [] -> None
-  | [ v ] -> Some v
-  | _ :: rest -> last_version rest
-
-let next_before_of_rows rows =
-  if List.length rows < page_size then None
-  else
-    match last_version rows with
-    | Some v -> Some (v.version_t - 1)
-    | None -> None
 
 let pad2 n = if n < 10 then "0" ^ string_of_int n else string_of_int n
 
@@ -194,38 +298,41 @@ let centered_state ~key ~icon_name ~label ?(destructive = false) () =
         ~value:label [] ]
 
 let version_button ~selected_signal ~on_select ~is_current v =
-  reactive
-    (fun selected_version ->
-      let selected = selected_version = Some v.version_t in
-      Ui_components.button ~key:("phv-" ^ string_of_int v.version_t)
-        ~accessibility_identifier:("page-history-version-" ^ string_of_int v.version_t)
-        ~size:`sm ~height:(if v.username = None then 36 else 48) ~width:250
-        ~main:`start ~cross:`center ~gap:8
-        ~padding_horizontal:10 ~padding_vertical:4
-        ~variant:(if selected then `secondary else `ghost)
-        ~text:"" ~label:(version_label v) ~tooltip:(version_tooltip v)
-        ~on_press:(fun _ -> on_select v)
-        [ row ~key:"content" ~cross:`center ~gap:8 ~min_width:0 ~grow:1.
-            [ text ~key:"dot" ~font_size:"8px"
-                ~foreground:(if selected then "hsl(var(--primary))" else "hsl(var(--muted-foreground))")
-                ~value:{js|●|js} []
-            ; column ~key:"meta" ~gap:1 ~grow:1. ~min_width:0
-                [ row ~key:"time-row" ~cross:`center ~gap:6 ~min_width:0
-                    [ text ~key:"time" ~font_size:"0.8125rem" ~font_weight:(if selected then 600 else 500)
-                        ~value:(version_label v) []
-                    ; (if is_current then
-                         pill ~key:"current" ~icon_name:"check" ~label:(U.t "page.history/current")
-                       else Logseq_el.nothing) ]
-                ; (match v.username with
-                   | Some username ->
-                       row ~key:"author" ~cross:`center ~gap:4 ~min_width:0
-                         [ Icons.icon ~key:"author-icon" ~size:11. "user"
-                         ; text ~key:"author-name" ~font_size:"0.6875rem"
-                             ~foreground:"hsl(var(--muted-foreground))" ~grow:1. ~min_width:0
-                             ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
-                             ~value:username [] ]
-                   | None -> Logseq_el.nothing) ] ] ])
-    (Signal.value selected_signal)
+  Ui_components.button ~key:("phv-" ^ string_of_int v.version_t)
+    ~accessibility_identifier:("page-history-version-" ^ string_of_int v.version_t)
+    ~size:`sm ~height:(if v.username = None then 36 else 48) ~width:250
+    ~main:`start ~cross:`center ~gap:8
+    ~padding_horizontal:10 ~padding_vertical:4
+    ~variant:`ghost
+    ~background:(reactive
+      (fun selected_version ->
+        if selected_version = Some v.version_t then "hsl(var(--secondary) / 0.7)" else "transparent")
+      (Signal.value selected_signal))
+    ~text:"" ~label:(version_label v) ~tooltip:(version_tooltip v)
+    ~on_press:(fun _ -> on_select v)
+    [ row ~key:"content" ~cross:`center ~gap:8 ~min_width:0 ~grow:1.
+        [ text ~key:"dot" ~font_size:"8px"
+            ~foreground:(reactive
+              (fun selected_version ->
+                if selected_version = Some v.version_t then "hsl(var(--primary))" else "hsl(var(--muted-foreground))")
+              (Signal.value selected_signal))
+            ~value:{js|●|js} []
+        ; column ~key:"meta" ~gap:1 ~grow:1. ~min_width:0
+            [ row ~key:"time-row" ~cross:`center ~gap:6 ~min_width:0
+                [ text ~key:"time" ~font_size:"0.8125rem" ~font_weight:500
+                    ~value:(version_label v) []
+                ; (if is_current then
+                     pill ~key:"current" ~icon_name:"check" ~label:(U.t "page.history/current")
+                   else Logseq_el.nothing) ]
+            ; (match v.username with
+               | Some username ->
+                   row ~key:"author" ~cross:`center ~gap:4 ~min_width:0
+                     [ Icons.icon ~key:"author-icon" ~size:11. "user"
+                     ; text ~key:"author-name" ~font_size:"0.6875rem"
+                         ~foreground:"hsl(var(--muted-foreground))" ~grow:1. ~min_width:0
+                         ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
+                         ~value:username [] ]
+               | None -> Logseq_el.nothing) ] ] ]
 
 let versions_list ~selected_signal ~on_select rows =
   column ~key:"ph-vlist" ~gap:10 ~padding_vertical:4
@@ -246,62 +353,254 @@ let versions_list ~selected_signal ~on_select rows =
             ])
           (group_versions rows)))
 
-let rec history_block depth index (b : Model.block) : t =
-  let uuid = Option.value b.Model.block_uuid ~default:("row-" ^ string_of_int depth ^ "-" ^ string_of_int index) in
-  column ~key:("hb-" ^ uuid ^ "-" ^ string_of_int index) ~min_width:0
-    [ row ~key:("hbr-" ^ uuid) ~cross:`start ~gap:8 ~min_width:0
-        [ text ~key:("hbb-" ^ uuid) ~foreground:"hsl(var(--muted-foreground))" ~font_size:"8px" ~value:{js|●|js} []
-        ; column ~key:("hbc-" ^ uuid) ~grow:1. ~min_width:0
-            (Render.title_block ~self:uuid ~editable:false ~resolved:b.Model.block_title b) ]
-    ; (match b.Model.block_children with
-       | [] -> Logseq_el.nothing
-       | children ->
-           column ~key:("hbs-" ^ uuid) ~margin_left:18 ~min_width:0
-             (List.mapi (history_block (depth + 1)) children)) ]
+let history_flat_row (item : history_flat_row) : t =
+  let uuid = item.history_key in
+  let title, rich_block =
+    match item.history_data with
+    | Preview_row title -> title, None
+    | Rich_row block -> block.Model.block_title, Some block
+  in
+  row ~key:("hfr-" ^ uuid) ~cross:`start ~gap:8 ~min_width:0
+    ~margin_left:(item.history_depth * 18)
+    ([ text ~key:("hfb-" ^ uuid) ~foreground:"hsl(var(--muted-foreground))" ~font_size:"8px" ~value:{js|●|js} [] ]
+     @
+     match rich_block with
+     | Some block ->
+         [ column ~key:("hfc-" ^ uuid) ~grow:1. ~min_width:0
+             (Render.title_block ~self:uuid ~editable:false ~resolved:block.Model.block_title block) ]
+     | _ ->
+         [ text ~key:("hft-" ^ uuid) ~grow:1. ~min_width:0 ~font_size:"0.875rem"
+             ~value:title [] ])
 
-let detail_header v =
+let clamp_ratio value = max 0. (min 1. value)
+
+type timeline_index =
+  { timeline_array : version array
+  ; timeline_positions : (int, int) Hashtbl.t
+  }
+
+let timeline_index rows =
+  let arr = Array.of_list rows in
+  let positions = Hashtbl.create (max 16 (Array.length arr * 2)) in
+  Array.iteri (fun index v -> Hashtbl.replace positions v.version_t index) arr;
+  { timeline_array = arr; timeline_positions = positions }
+
+let ratio_of_version index target =
+  let count = Array.length index.timeline_array in
+  if count <= 1 then 1.
+  else
+    match target with
+    | None -> 1.
+    | Some target ->
+        (match Hashtbl.find_opt index.timeline_positions target with
+         | None -> 1.
+         | Some row_index ->
+             float_of_int (count - 1 - row_index) /. float_of_int (count - 1))
+
+let version_at_ratio index ratio =
+  let count = Array.length index.timeline_array in
+  if count = 0 then None
+  else
+    let oldest_index = count - 1 in
+    let position =
+      int_of_float ((clamp_ratio ratio *. float_of_int oldest_index) +. 0.5)
+    in
+    let position = max 0 (min oldest_index position) in
+    let row_index = oldest_index - position in
+    if row_index >= 0 && row_index < count then Some index.timeline_array.(row_index) else None
+
+let find_version index target =
+  match target with
+  | None -> None
+  | Some target ->
+      Option.bind (Hashtbl.find_opt index.timeline_positions target)
+        (fun row_index ->
+          if row_index >= 0 && row_index < Array.length index.timeline_array then
+            Some index.timeline_array.(row_index)
+          else None)
+
+let time_machine_metadata index scrubbed_signal =
+  let version_of value = find_version index value in
+  row ~key:"ph-tm-current" ~cross:`center ~gap:6 ~min_width:0
+    [ text ~key:"time" ~font_size:"0.8125rem" ~font_weight:600
+        ~value:(reactive
+                  (fun value ->
+                    match version_of value with
+                    | Some v -> version_detail_title v
+                    | None -> "")
+                  scrubbed_signal)
+        []
+    ; text ~key:"version" ~font_size:"0.75rem"
+        ~foreground:"hsl(var(--muted-foreground))"
+        ~value:(reactive
+                  (fun value ->
+                    match version_of value with
+                    | Some v -> version_tooltip v
+                    | None -> "")
+                  scrubbed_signal)
+        []
+    ; row ~key:"author" ~cross:`center ~gap:4 ~min_width:0
+        ~opacity:(reactive
+                    (fun value ->
+                      match Option.bind (version_of value) (fun v -> v.username) with
+                      | Some _ -> 1.
+                      | None -> 0.)
+                    scrubbed_signal)
+        [ Icons.icon ~key:"author-icon" ~size:11. "user"
+        ; text ~key:"author-name" ~font_size:"0.6875rem"
+            ~foreground:"hsl(var(--muted-foreground))" ~min_width:0
+            ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
+            ~value:(reactive
+                      (fun value ->
+                        match Option.bind (version_of value) (fun v -> v.username) with
+                        | Some username -> username
+                        | None -> "")
+                      scrubbed_signal)
+            [] ] ]
+
+let time_machine_panel rows ~scope ~scrubbed_signal ~on_scrub =
+  let index = timeline_index rows in
+  let track_rect = ref None in
+  let dragging = ref false in
+  let scrub detail ~final =
+    match !track_rect with
+    | Some (x, _, width, _) when width > 0. ->
+        let ratio = clamp_ratio ((detail.Lui_protocol.x -. x) /. width) in
+        (match version_at_ratio index ratio with
+         | Some v -> on_scrub v ~final
+         | None -> ())
+    | _ -> ()
+  in
+  let measure_track f =
+    Ui_effect.task ~scope
+      (Ui_services.dom_measure_rect "page-history-time-machine-track")
+      ~ok:(fun rect ->
+        track_rect := Some rect;
+        f ())
+      ~error:(fun _ -> ())
+  in
+  let ratio_signal = Signal.map (fun value -> ratio_of_version index value) (Signal.value scrubbed_signal) in
+  let track_visual =
+    row ~key:"ph-tm-track-visual" ~cross:`center ~grow:1. ~min_width:0
+      [ box ~key:"elapsed" ~height:3
+          ~data_attrs:(reactive
+            (fun ratio -> [ "style", "flex-grow:" ^ Printf.sprintf "%.6f" (max 0.001 ratio) ])
+            ratio_signal)
+          ~background:"hsl(var(--primary))" ~corner_radius:2 []
+      ; box ~key:"knob" ~width:14 ~height:14 ~corner_radius:999
+          ~background:"hsl(var(--primary))" ~border_width:2
+          ~border_color:"hsl(var(--background))" []
+      ; box ~key:"remaining" ~height:3
+          ~data_attrs:(reactive
+            (fun ratio -> [ "style", "flex-grow:" ^ Printf.sprintf "%.6f" (max 0.001 (1. -. ratio)) ])
+            ratio_signal)
+          ~background:"hsl(var(--border))" ~corner_radius:2 [] ]
+
+  in
+  column ~key:"ph-time-machine" ~gap:6 ~padding_horizontal:12 ~padding_vertical:10
+    ~border_width:1 ~border_color:"hsl(var(--border))" ~corner_radius:8
+    ~background:"hsl(var(--background))"
+    [ row ~key:"ph-tm-head" ~main:`space_between ~cross:`center ~gap:10 ~min_width:0
+        [ row ~key:"ph-tm-label" ~cross:`center ~gap:6
+            [ Icons.icon ~key:"icon" ~size:14. "history"
+            ; text ~key:"label" ~font_size:"0.75rem" ~font_weight:600
+                ~foreground:"hsl(var(--muted-foreground))"
+                ~value:(U.t "page.history/time-machine") [] ]
+        ; time_machine_metadata index (Signal.value scrubbed_signal) ]
+    ; Ui_components.with_props
+        [ Ui_components.Prop.cursor `pointer; Ui_components.Prop.user_select `none ]
+        (row ~key:"ph-tm-track" ~accessibility_identifier:"page-history-time-machine-track"
+           ~cross:`center ~height:28 ~min_width:0
+           ~data_attrs:[ "style", "touch-action:none" ]
+           ~pointer_capture:true
+           ~on_pointer_down:(fun detail ->
+             if detail.Lui_protocol.button = 0 then begin
+               dragging := true;
+               measure_track (fun () -> scrub detail ~final:false)
+             end)
+           ~on_pointer_move:(fun detail ->
+             if !dragging then scrub detail ~final:false)
+           ~on_pointer_up:(fun detail ->
+             if detail.Lui_protocol.button = 0 then begin
+               dragging := false;
+               scrub detail ~final:true
+             end)
+           ~on_pointer_cancel:(fun _ ->
+             dragging := false;
+             match find_version index (Runtime.signal_get scrubbed_signal) with
+             | Some v -> on_scrub v ~final:true
+             | None -> ())
+           [ track_visual ])
+    ; row ~key:"ph-tm-ends" ~main:`space_between ~cross:`center
+        [ text ~key:"oldest" ~font_size:"0.6875rem"
+            ~foreground:"hsl(var(--muted-foreground))" ~value:(U.t "page.history/oldest") []
+        ; text ~key:"latest" ~font_size:"0.6875rem"
+            ~foreground:"hsl(var(--muted-foreground))" ~value:(U.t "page.history/latest") [] ] ]
+
+let detail_state_version = function
+  | Detail_loading v | Detail_ready (v, _, _) -> Some v
+  | Detail_empty | Detail_error -> None
+
+let detail_header detail_signal =
   row ~key:"ph-detail-head" ~main:`space_between ~cross:`center ~gap:12
     ~padding_horizontal:16 ~padding_vertical:12 ~border_width:1
     ~border_color:"hsl(var(--border))" ~background:"hsl(var(--background))" ~corner_radius:8
     [ row ~key:"ph-detail-title" ~cross:`center ~gap:8 ~min_width:0
         [ Icons.icon ~key:"clock" ~size:16. "clock"
         ; column ~key:"titles" ~gap:1 ~min_width:0
-            [ text ~key:"title" ~font_size:"0.875rem" ~font_weight:600 ~value:(version_detail_title v) []
+            [ text ~key:"title" ~font_size:"0.875rem" ~font_weight:600
+                ~value:(reactive
+                          (fun detail ->
+                            match detail_state_version detail with
+                            | Some v -> version_detail_title v
+                            | None -> "")
+                          detail_signal)
+                []
             ; text ~key:"version" ~font_size:"0.75rem" ~foreground:"hsl(var(--muted-foreground))"
-                ~value:(version_tooltip v) []
-            ; (match v.username with
-               | Some username ->
-                   row ~key:"author" ~cross:`center ~gap:4 ~min_width:0
-                     [ Icons.icon ~key:"author-icon" ~size:12. "user"
-                     ; text ~key:"author-name" ~font_size:"0.75rem"
-                         ~foreground:"hsl(var(--muted-foreground))" ~min_width:0
-                         ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
-                         ~value:username [] ]
-               | None -> Logseq_el.nothing) ] ]
+                ~value:(reactive
+                          (fun detail ->
+                            match detail_state_version detail with
+                            | Some v -> version_tooltip v
+                            | None -> "")
+                          detail_signal)
+                []
+            ; row ~key:"author" ~cross:`center ~gap:4 ~min_width:0
+                ~opacity:(reactive
+                            (fun detail ->
+                              match Option.bind (detail_state_version detail) (fun v -> v.username) with
+                              | Some _ -> 1.
+                              | None -> 0.)
+                            detail_signal)
+                [ Icons.icon ~key:"author-icon" ~size:12. "user"
+                ; text ~key:"author-name" ~font_size:"0.75rem"
+                    ~foreground:"hsl(var(--muted-foreground))" ~min_width:0
+                    ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
+                    ~value:(reactive
+                              (fun detail ->
+                                match Option.bind (detail_state_version detail) (fun v -> v.username) with
+                                | Some username -> username
+                                | None -> "")
+                              detail_signal)
+                    [] ] ] ]
     ; pill ~key:"readonly" ~icon_name:"lock" ~label:(U.t "page.history/read-only") ]
 
-let detail_view detail =
-  match detail with
-  | Detail_empty ->
-      centered_state ~key:"ph-detail-empty" ~icon_name:"history"
-        ~label:(U.t "page.history/select-version") ()
-  | Detail_loading v ->
-      column ~key:"ph-detail-loading" ~gap:12 ~padding:12
-        [ detail_header v
-        ; centered_state ~key:"ph-detail-loading-state" ~icon_name:"history" ~label:(U.t "ui/loading") () ]
-  | Detail_error ->
-      centered_state ~key:"ph-detail-error" ~icon_name:"alert-triangle"
-        ~label:(U.t "page.history/load-error") ~destructive:true ()
-  | Detail_ready (v, blocks) ->
-      column ~key:"ph-detail-ready" ~gap:8 ~padding:12
-        ([ detail_header v ]
-         @ (match blocks with
-            | [] ->
-                [ centered_state ~key:"ph-version-empty" ~icon_name:"file-off"
-                    ~label:(U.t "page.history/empty-version") () ]
-            | _ ->
-                [ column ~key:"ph-blocks" ~gap:0 ~padding_vertical:8 ~padding_horizontal:8
-                    (List.mapi (history_block 0) blocks) ]))
+let detail_status detail_signal =
+  let status_of = function
+    | Detail_empty -> U.t "page.history/select-version", false
+    | Detail_loading _ -> U.t "ui/loading", false
+    | Detail_error -> U.t "page.history/load-error", true
+    | Detail_ready (_, [], true) -> U.t "page.history/empty-version", false
+    | Detail_ready _ -> "", false
+  in
+  text ~key:"ph-detail-status" ~font_size:"0.875rem" ~padding_horizontal:16
+    ~foreground:(reactive (fun detail -> if snd (status_of detail) then "hsl(var(--destructive))" else "hsl(var(--muted-foreground))") detail_signal)
+    ~data_attrs:(reactive
+      (fun detail ->
+        let label, _ = status_of detail in
+        [ "style", if label = "" then "display:none" else "display:block" ])
+      detail_signal)
+    ~value:(reactive (fun detail -> fst (status_of detail)) detail_signal)
+    []
 
 let body (_ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
@@ -312,21 +611,147 @@ let body (_ms : Model.t Signal.signal) : t =
       let next_before = Signal.state ctx.Lui_ui.ui_scheduler None in
       let more_state = Signal.state ctx.Lui_ui.ui_scheduler More_ready in
       let selected = Signal.state ctx.Lui_ui.ui_scheduler None in
+      let scrubbed = Signal.state ctx.Lui_ui.ui_scheduler None in
+      let timeline_versions = Signal.state ctx.Lui_ui.ui_scheduler [] in
       let detail = Signal.state ctx.Lui_ui.ui_scheduler Detail_empty in
+      let detail_rows = Signal.state ctx.Lui_ui.ui_scheduler [] in
+      let row_cache : (string, history_flat_row) Hashtbl.t = Hashtbl.create 256 in
       let alive = ref true in
-      Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> alive := false);
-      let select_version v =
-        Runtime.signal_set selected (Some v.version_t);
-        Runtime.signal_set detail (Detail_loading v);
-        ignore
-          ((let* blocks = fetch_version target v.version_t in
-            if !alive && Runtime.signal_get selected = Some v.version_t then
-              Runtime.signal_set detail (Detail_ready (v, blocks));
-            Js.Promise.resolve ())
-           |> Js.Promise.catch (fun _ ->
-                  if !alive then Runtime.signal_set detail Detail_error;
-                  Js.Promise.resolve ()))
+      let request_inflight = ref false in
+      let queued_version = ref None in
+      let request_serial = ref 0 in
+      let last_requested = ref None in
+      let request_target = ref None in
+      let blocks_cache : (int, Model.block list) Hashtbl.t = Hashtbl.create 16 in
+      let preview_cache : (int, history_flat_row list) Hashtbl.t = Hashtbl.create 64 in
+      let remember_blocks version blocks =
+        if Hashtbl.length blocks_cache >= 16 then Hashtbl.reset blocks_cache;
+        Hashtbl.replace blocks_cache version blocks
       in
+      let remember_preview version rows =
+        if Hashtbl.length preview_cache >= 64 then Hashtbl.reset preview_cache;
+        Hashtbl.replace preview_cache version rows
+      in
+      let publish_ready v blocks =
+        remember_blocks v.version_t blocks;
+        Runtime.signal_set detail_rows (flatten_history_rows row_cache blocks);
+        Runtime.signal_set detail (Detail_ready (v, blocks, true))
+      in
+      Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> alive := false);
+      let rec start_request request_id kind v =
+        request_inflight := true;
+        (match Runtime.signal_get detail with
+         | Detail_empty | Detail_error -> Runtime.signal_set detail (Detail_loading v)
+         | Detail_loading _ | Detail_ready _ -> ());
+        (match kind with
+         | Preview_request ->
+             ignore
+               ((let* w = fetch_preview target v.version_t in
+                 if !alive then begin
+                   let rows = preview_rows_of_wire row_cache w in
+                   remember_preview v.version_t rows;
+                   if request_id = !request_serial
+                      && !request_target = Some v.version_t then begin
+                     Runtime.signal_set detail_rows rows;
+                     Runtime.signal_set detail (Detail_ready (v, [], false))
+                   end
+                 end;
+                 finish_request request_id;
+                 Js.Promise.resolve ())
+                |> Js.Promise.catch (fun _ ->
+                       if !last_requested = Some (kind, v.version_t) then last_requested := None;
+                       if !alive && request_id = !request_serial
+                          && !request_target = Some v.version_t then
+                         Runtime.signal_set detail Detail_error;
+                       finish_request request_id;
+                       Js.Promise.resolve ()))
+         | Full_request ->
+             ignore
+               ((let* blocks = fetch_version target v.version_t in
+                 if !alive && request_id = !request_serial
+                    && !request_target = Some v.version_t then
+                   publish_ready v blocks;
+                 finish_request request_id;
+                 Js.Promise.resolve ())
+                |> Js.Promise.catch (fun _ ->
+                       if !last_requested = Some (kind, v.version_t) then last_requested := None;
+                       if !alive && request_id = !request_serial
+                          && !request_target = Some v.version_t then
+                         Runtime.signal_set detail Detail_error;
+                       finish_request request_id;
+                       Js.Promise.resolve ())))
+      and finish_request request_id =
+        request_inflight := false;
+        match !queued_version with
+        | Some (next_kind, next, next_id) when next_id > request_id && !alive ->
+            queued_version := None;
+            start_request next_id next_kind next
+        | _ -> queued_version := None
+      in
+      let issue_request kind v =
+        request_target := Some v.version_t;
+        (match kind with
+         | Full_request -> Runtime.signal_set selected (Some v.version_t)
+         | Preview_request -> ());
+        if !last_requested <> Some (kind, v.version_t) then begin
+          last_requested := Some (kind, v.version_t);
+          incr request_serial;
+          let request_id = !request_serial in
+          (match kind, Hashtbl.find_opt blocks_cache v.version_t, Hashtbl.find_opt preview_cache v.version_t with
+           | _, Some blocks, _ when !alive ->
+               queued_version := None;
+               (match kind with
+                | Full_request -> publish_ready v blocks
+                | Preview_request ->
+                    Runtime.signal_set detail_rows (preview_rows_of_blocks row_cache blocks);
+                    Runtime.signal_set detail (Detail_ready (v, [], false)))
+           | Preview_request, None, Some rows when !alive ->
+               queued_version := None;
+               Runtime.signal_set detail_rows rows;
+               Runtime.signal_set detail (Detail_ready (v, [], false))
+           | _ ->
+               if !request_inflight then queued_version := Some (kind, v, request_id)
+               else if !alive then start_request request_id kind v)
+        end
+      in
+      let preview_interval_ms = 32. in
+      let preview_not_before = ref 0. in
+      let preview_timer_pending = ref false in
+      let pending_preview = ref None in
+      let dispatch_preview v =
+        let now = Js.Date.now () in
+        if now >= !preview_not_before then begin
+          preview_not_before := now +. preview_interval_ms;
+          issue_request Preview_request v
+        end else begin
+          pending_preview := Some v;
+          if not !preview_timer_pending then begin
+            preview_timer_pending := true;
+            let delay = max 1 (int_of_float (!preview_not_before -. now)) in
+            Web_dom.set_timeout
+              (fun () ->
+                preview_timer_pending := false;
+                if !alive then
+                  match !pending_preview with
+                  | Some pending ->
+                      pending_preview := None;
+                      preview_not_before := Js.Date.now () +. preview_interval_ms;
+                      issue_request Preview_request pending
+                  | None -> ())
+              delay
+          end
+        end
+      in
+      let request_version kind v =
+        Runtime.signal_set scrubbed (Some v.version_t);
+        (match kind with
+         | Full_request ->
+             pending_preview := None;
+             issue_request Full_request v
+         | Preview_request -> dispatch_preview v)
+      in
+      let scrub_version v ~final = request_version (if final then Full_request else Preview_request) v in
+      let select_version v = request_version Full_request v in
       let load_more before =
         Runtime.signal_set more_state More_loading;
         ignore
@@ -359,6 +784,11 @@ let body (_ms : Model.t Signal.signal) : t =
          |> Js.Promise.catch (fun _ ->
                 if !alive then Runtime.signal_set versions Versions_error;
                 Js.Promise.resolve ()));
+      ignore
+        ((let* rows = fetch_all_versions target in
+          if !alive then Runtime.signal_set timeline_versions rows;
+          Js.Promise.resolve ())
+         |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()));
       let load_more_button before =
         reactive
           (fun state ->
@@ -389,6 +819,11 @@ let body (_ms : Model.t Signal.signal) : t =
                         ~foreground:"hsl(var(--muted-foreground))"
                         ~value:(U.t "page/history") [] ] ]
             ; pill ~key:"ph-readonly" ~icon_name:"lock" ~label:(U.t "page.history/read-only") ]
+        ; reactive
+            (fun timeline_rows ->
+              if List.length timeline_rows < 2 then Logseq_el.nothing
+              else time_machine_panel timeline_rows ~scope:ctx.Lui_ui.ui_scope ~scrubbed_signal:scrubbed ~on_scrub:scrub_version)
+            (Signal.value timeline_versions)
         ; row ~key:"ph-main" ~gap:14 ~cross:`start ~min_width:0
             [ column ~key:"ph-side" ~gap:6 ~width:284 ~padding_horizontal:6
                 ~border_width:1 ~border_color:"hsl(var(--border))" ~corner_radius:8
@@ -417,5 +852,19 @@ let body (_ms : Model.t Signal.signal) : t =
                                       | None -> Logseq_el.nothing)
                                     (Signal.value next_before) ])
                         (Signal.value versions) ] ]
-            ; scroll ~key:"ph-detail-scroll" ~orientation:`vertical ~grow:1. ~min_width:0 ~height:528
-                [ reactive detail_view (Signal.value detail) ] ] ])
+            ; scroll ~key:"ph-detail-scroll" ~accessibility_identifier:"page-history-detail-scroll"
+                ~orientation:`vertical ~grow:1. ~min_width:0 ~height:528
+                [ column ~key:"ph-detail-content" ~gap:8 ~padding:12 ~min_width:0
+                    [ detail_header (Signal.value detail)
+                    ; detail_status (Signal.value detail)
+                    ; column ~key:"ph-blocks" ~gap:0 ~padding_vertical:8 ~padding_horizontal:8 ~min_width:0
+                        [ Virt_list.list ~key_of:(fun row -> row.history_key)
+                            ~scroll_parent_id:"page-history-detail-scroll" ~overscan:8
+                            ~estimate_size:(fun _ -> 28.)
+                            ~data_sig:(fun dctx ->
+                              Some
+                                (Signal.map Array.of_list (Signal.value detail_rows)
+                                 |> Signal.own_signal dctx.Lui_ui.ui_scope))
+                            ~same_item:(fun a b -> a == b)
+                            ~render:history_flat_row
+                            (Array.of_list (Signal.get_state detail_rows)) ] ] ] ] ])

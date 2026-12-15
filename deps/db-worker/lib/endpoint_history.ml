@@ -1,8 +1,8 @@
 (* Read-only page-history endpoints.
 
-   Versions identify the state after a journal transaction. Rendering version
-   v starts at the confirmed head DB value and applies reverse payloads for
-   rows (v, head] backwards in memory only. *)
+   Time Machine reads use the transaction-time temporal projection in
+   History_temporal. They never reconstruct a historical DataScript database
+   and never replay transaction logs. *)
 
 open Datascript
 open Db_worker_effect.Infix
@@ -93,19 +93,23 @@ let context repo : history_context option =
           ; remote = false
           }
 
-let page_uuid (db : db) page_ref : string option =
-  match Ldb.get_page db (Ds_wire.value_of_transit page_ref) with
-  | Some page -> (
-      match Ldb.value page "block/uuid" with
-      | Some (Uuid uuid) -> Some uuid
-      | Some (String uuid) -> Some uuid
-      | _ -> None)
+let page_entity (db : db) page_ref =
+  Ldb.get_page db (Ds_wire.value_of_transit page_ref)
+
+let page_uuid_of_entity page =
+  match Ldb.value page "block/uuid" with
+  | Some (Uuid uuid) | Some (String uuid) -> Some uuid
+  | _ -> None
+
+let page_uuid (db : db) page_ref =
+  match page_entity db page_ref with
+  | Some page -> page_uuid_of_entity page
   | None -> None
 
 let list_page_history args =
   let repo = repo_arg args in
   let before = arg_int args 2 ~default:Int.max_int in
-  let limit = min 200 (max 1 (arg_int args 3 ~default:50)) in
+  let limit = min 4096 (max 1 (arg_int args 3 ~default:50)) in
   match context repo with
   | None -> Db_worker_effect.pure (Wire.Array [])
   | Some ctx -> (
@@ -132,38 +136,29 @@ let list_page_history args =
                     (History_store.page_versions repo ~source:ctx.source ~page_uuid:uuid
                        ~before ~limit))))
 
-type version_cache_entry =
+type tree_cache_entry =
   { cache_repo : string
   ; cache_source : string
   ; cache_head_version : int
   ; cache_target : int
-  ; cache_head_db : db
-  ; cache_db : db
+  ; cache_page_uuid : string
+  ; cache_tree : Wire.t
   }
 
-let version_cache : version_cache_entry list ref = ref []
-let version_cache_size = 4
+let tree_cache : tree_cache_entry list ref = ref []
+let tree_cache_size = 64
 
-let cached_version repo (ctx : history_context) target =
+let cached_tree repo (ctx : history_context) ~page_uuid target =
   List.find_opt
     (fun entry ->
       entry.cache_repo = repo
       && entry.cache_source = ctx.source
       && entry.cache_head_version = ctx.head_version
       && entry.cache_target = target
-      && entry.cache_head_db == ctx.db)
-    !version_cache
+      && entry.cache_page_uuid = page_uuid)
+    !tree_cache
 
-let remember_version repo (ctx : history_context) target historical_db =
-  let entry =
-    { cache_repo = repo
-    ; cache_source = ctx.source
-    ; cache_head_version = ctx.head_version
-    ; cache_target = target
-    ; cache_head_db = ctx.db
-    ; cache_db = historical_db
-    }
-  in
+let remember_tree repo (ctx : history_context) ~page_uuid target tree =
   let entries =
     List.filter
       (fun existing ->
@@ -172,82 +167,108 @@ let remember_version repo (ctx : history_context) target historical_db =
            && existing.cache_source = ctx.source
            && existing.cache_head_version = ctx.head_version
            && existing.cache_target = target
-           && existing.cache_head_db == ctx.db))
-      !version_cache
+           && existing.cache_page_uuid = page_uuid))
+      !tree_cache
   in
-  version_cache :=
-    entry :: List.filteri (fun index _ -> index < version_cache_size - 1) entries
+  tree_cache :=
+    { cache_repo = repo
+    ; cache_source = ctx.source
+    ; cache_head_version = ctx.head_version
+    ; cache_target = target
+    ; cache_page_uuid = page_uuid
+    ; cache_tree = tree
+    }
+    :: List.filteri (fun index _ -> index < tree_cache_size - 1) entries
 
-let replay_context_db repo (ctx : history_context) target : db Db_worker_effect.t =
-  if target >= ctx.head_version then Db_worker_effect.pure ctx.db
-  else
-    match cached_version repo ctx target with
-    | Some entry -> Db_worker_effect.pure entry.cache_db
-    | None ->
-        let ensure =
-          if ctx.remote then History_sync.ensure_reverse_rows repo ~head:ctx.head_version ~target
-          else
-            match History_store.recorded_local_start_version repo with
-            | Some start_version when target < start_version ->
-                Db_worker_effect.error (Failure "History is not available before history recording started")
-            | _ -> Db_worker_effect.pure ()
+let temporal_tree repo (ctx : history_context) page_ref page target =
+  let page_uuid = Option.value (page_uuid_of_entity page) ~default:"" in
+  match cached_tree repo ctx ~page_uuid target with
+  | Some entry -> Db_worker_effect.pure entry.cache_tree
+  | None ->
+      if target = ctx.head_version then begin
+        (* At head the production renderer can use its fully expanded tree. *)
+        let tree =
+          Endpoint_read.page_blocks_tree_wire ctx.db (Some page_ref) (Wire.Map [])
         in
-        ensure >>= fun () ->
-        let rec replay db cursor =
-          if cursor <= target then Ok db
-          else
-            let fetched_rows =
-              History_store.reverse_rows_newest repo ~source:ctx.source
-                ~before:cursor ~limit:History.default_replay_chunk_size
-            in
-            match fetched_rows with
-            | [] -> Error "History journal does not cover the requested version"
-            | _ ->
-                let rows =
-                  List.filter (fun (row : History_store.row) -> row.version > target) fetched_rows
-                in
-                if rows = [] then Ok db
-                else
-                  let oldest =
-                    List.fold_left
-                      (fun oldest (row : History_store.row) -> min oldest row.version)
-                      cursor fetched_rows
-                  in
-                  let db' =
-                    History.replay_reverse_rows db
-                      (List.map (fun (row : History_store.row) -> row.reverse_tx) rows)
-                  in
-                  replay db' (oldest - 1)
+        remember_tree repo ctx ~page_uuid target tree;
+        Db_worker_effect.pure tree
+      end
+      else
+        let tree =
+          History_temporal.page_tree_wire repo ~db:ctx.db ~source:ctx.source
+            ~page_eid:page.id
+            ~page_uuid ~cache_epoch:ctx.head_version ~version:target
         in
-        (match replay ctx.db ctx.head_version with
-         | Ok historical_db ->
-             remember_version repo ctx target historical_db;
-             Db_worker_effect.pure historical_db
-         | Error message -> Db_worker_effect.error (Failure message))
+        remember_tree repo ctx ~page_uuid target tree;
+        Db_worker_effect.pure tree
+
+let resolved_history_page repo page_ref target =
+  match context repo with
+  | None -> Db_worker_effect.pure None
+  | Some ctx -> (
+      History_store.prune_if_due repo;
+      if target < 0 || target > ctx.head_version then
+        Db_worker_effect.error (Failure "Invalid history version")
+      else
+        match page_entity ctx.db page_ref with
+        | None -> Db_worker_effect.pure None
+        | Some page ->
+            let uuid = Option.value (page_uuid_of_entity page) ~default:"" in
+            (if ctx.remote && target < ctx.head_version then
+               History_sync.ensure_page_projection repo ~page_uuid:uuid
+                 ~head:ctx.head_version
+             else Db_worker_effect.pure ())
+            >>= fun () -> Db_worker_effect.pure (Some (ctx, page, uuid)))
+
+let resolved_history_tree repo page_ref target =
+  resolved_history_page repo page_ref target
+  >>= function
+  | None -> Db_worker_effect.pure None
+  | Some (ctx, page, uuid) ->
+      temporal_tree repo ctx page_ref page target
+      >>= fun tree -> Db_worker_effect.pure (Some (tree, ctx.head_version, uuid))
+
+let temporal_preview repo (ctx : history_context) page target =
+  let page_uuid = Option.value (page_uuid_of_entity page) ~default:"" in
+  Db_worker_effect.pure
+    (History_temporal.page_preview_wire repo ~db:ctx.db ~source:ctx.source
+       ~page_eid:page.id ~page_uuid ~cache_epoch:ctx.head_version ~version:target)
+
+let get_page_history_preview args =
+  let repo = repo_arg args in
+  let page_ref = arg args 1 in
+  let target = arg_int args 2 ~default:(-1) in
+  resolved_history_page repo page_ref target
+  >>= function
+  | None -> Db_worker_effect.pure Wire.nil
+  | Some (ctx, page, uuid) ->
+      temporal_preview repo ctx page target
+      >>= fun rows ->
+      Db_worker_effect.pure
+        (Wire.Map
+           [ keyword_field "rows" rows
+           ; keyword_field "version" (Wire.Int target)
+           ; keyword_field "head-version" (Wire.Int ctx.head_version)
+           ; keyword_field "page-uuid"
+               (if uuid = "" then Wire.nil else Wire.String uuid) ])
 
 let get_page_history_version args =
   let repo = repo_arg args in
   let page_ref = arg args 1 in
   let target = arg_int args 2 ~default:(-1) in
-  match context repo with
+  resolved_history_tree repo page_ref target
+  >>= function
   | None -> Db_worker_effect.pure Wire.nil
-  | Some ctx ->
-      History_store.prune_if_due repo;
-      if target < 0 || target > ctx.head_version then
-        Db_worker_effect.error (Failure "Invalid history version")
-      else
-        replay_context_db repo ctx target >>= fun historical_db ->
-        let tree = Endpoint_read.page_blocks_tree_wire historical_db (Some page_ref) (Wire.Map []) in
-        Db_worker_effect.pure
-          (Wire.Map
-             [ keyword_field "tree" tree
-             ; keyword_field "version" (Wire.Int target)
-             ; keyword_field "head-version" (Wire.Int ctx.head_version)
-             ; keyword_field "page-uuid"
-                 (match page_uuid historical_db page_ref with
-                  | Some uuid -> Wire.String uuid
-                  | None -> Wire.nil) ])
+  | Some (tree, head_version, uuid) ->
+      Db_worker_effect.pure
+        (Wire.Map
+           [ keyword_field "tree" tree
+           ; keyword_field "version" (Wire.Int target)
+           ; keyword_field "head-version" (Wire.Int head_version)
+           ; keyword_field "page-uuid"
+               (if uuid = "" then Wire.nil else Wire.String uuid) ])
 
 let () =
   Dispatcher.register "thread-api/list-page-history" list_page_history;
-  Dispatcher.register "thread-api/get-page-history-version" get_page_history_version
+  Dispatcher.register "thread-api/get-page-history-version" get_page_history_version;
+  Dispatcher.register "thread-api/get-page-history-preview" get_page_history_preview

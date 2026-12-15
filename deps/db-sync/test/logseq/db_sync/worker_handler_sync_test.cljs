@@ -121,34 +121,59 @@
               (is (= "retryable user content"
                      (:block/title (d/entity @(storage/open-conn sql) [:block/uuid failed-uuid])))))))))))
 
-(deftest history-journal-stores-reverse-and-page-index-test
+(deftest history-journal-stores-page-index-and-temporal-projection-test
   (with-memory-sql
     (fn [sql]
       (let [conn (storage/open-conn sql)
             page-uuid (random-uuid)
+            page2-uuid (random-uuid)
             block-uuid (random-uuid)
             page-ref [:block/uuid page-uuid]
+            page2-ref [:block/uuid page2-uuid]
             block-ref [:block/uuid block-uuid]]
         (d/transact! conn [{:block/uuid page-uuid
                             :block/name "history-page"
                             :block/title "history page"}
+                           {:block/uuid page2-uuid
+                            :block/name "history-page-2"
+                            :block/title "history page 2"}
                            {:block/uuid block-uuid
                             :block/title "v1"
                             :block/page page-ref
                             :block/parent page-ref
                             :block/order "a1"}])
+        ;; Simulate enabling the temporal projection after the graph already
+        ;; exists: the first later change must carry the pre-change baseline.
+        (common/sql-exec sql "delete from history_entity_version")
         (d/transact! conn [[:db/add block-ref :block/title "v2"]] {:username "alice"})
-        (let [entries (storage/fetch-history-page sql 2 0 10)
-              versions (storage/fetch-page-history-versions sql (str page-uuid) 2 0 10)]
-          (is (= [2 1] (mapv :t entries)))
-          (is (= "alice" (:username (first entries))))
-          (is (every? (fn [entry]
-                        (and (string? (:reverse-tx entry))
-                             (seq (common/read-transit (:reverse-tx entry)))
-                             (contains? (set (:page-uuids entry)) (str page-uuid))))
-                      entries))
-          (is (= [2 1] (mapv :t versions)))
-          (is (= "alice" (:username (first versions)))))))))
+        (d/transact! conn [[:db/add block-ref :block/page page2-ref]
+                           [:db/add block-ref :block/parent page2-ref]])
+        (d/transact! conn [[:db/add block-ref :block/page page-ref]
+                           [:db/add block-ref :block/parent page-ref]])
+        (let [versions (storage/fetch-page-history-versions sql (str page-uuid) 4 0 10)
+              page-eid (:db/id (d/entity @conn page-ref))
+              page2-eid (:db/id (d/entity @conn page2-ref))
+              block-eid (:db/id (d/entity @conn block-ref))]
+          (is (= [4 3 2] (mapv :t versions)))
+          (is (= "alice" (:username (nth versions 2))))
+          (let [projection-rows (storage/fetch-page-projection-rows sql (str page-uuid) 0)
+                rows-by-version (into {} (map (juxt :version identity)) projection-rows)
+                edit-row (get rows-by-version 2)
+                moved-out-row (get rows-by-version 3)
+                moved-back-row (get rows-by-version 4)]
+            (is (seq projection-rows))
+            (is (every? #(and (number? (:version %)) (number? (:eid %))) projection-rows))
+            (is (= block-eid (:eid edit-row)))
+            (is (= page-eid (:baseline-page-eid edit-row)))
+            (is (= (str page-uuid) (:baseline-page-uuid edit-row)))
+            (is (= "v1" (:block/title (common/read-transit (:baseline-payload edit-row)))))
+            (is (= "v2" (:block/title (common/read-transit (:payload edit-row)))))
+            (is (= "v1" (:baseline-title edit-row)))
+            (is (= "v2" (:title edit-row)))
+            (is (= "a1" (:baseline-block-order edit-row)))
+            (is (= "a1" (:block-order edit-row)))
+            (is (= page2-eid (:page-eid moved-out-row)))
+            (is (= page-eid (:page-eid moved-back-row)))))))))
 
 (deftest missing-entity-and-invalid-data-rejections-are-not-retryable-test
   (with-memory-sql

@@ -11945,8 +11945,116 @@ let test_reverse_tx_data_delete_recreate_same_uuid_reversible () =
             (Option.map ent_block_uuid (Ldb.ref_ent restored "block/parent")
              = Some page_uuid))
 
-(* Production local page-history integration: transaction-time reverse rows
-   are persisted, indexed by page, and replayed without touching live conn. *)
+let test_history_projection_payload_decryption () =
+  preserve_state (fun () ->
+      Sync_deps.decrypt_text_value :=
+        Some (fun _ value -> Db_worker_effect.pure ("plain:" ^ value));
+      let payload =
+        Transit_codec.to_string
+          (Wire.Map
+             [ Wire.keyword "block/title", Wire.String "cipher-title"
+             ; Wire.keyword "block/name", Wire.String "cipher-name"
+             ; Wire.keyword "block/order", Wire.String "a1" ])
+      in
+      let decrypted =
+        await_task
+          (History_sync.decrypt_payload_text (Wire.String "key") payload)
+        |> Transit_codec.of_string
+      in
+      check "title decrypted"
+        (Wire.get "block/title" decrypted = Some (Wire.String "plain:cipher-title"));
+      check "name decrypted"
+        (Wire.get "block/name" decrypted = Some (Wire.String "plain:cipher-name"));
+      check "unencrypted field unchanged"
+        (Wire.get "block/order" decrypted = Some (Wire.String "a1"));
+      let row =
+        await_task
+          (History_sync.decrypt_projection_row (Wire.String "key")
+             (Wire.Map
+                [ Wire.String "payload", Wire.String payload
+                ; Wire.String "baseline-payload", Wire.String payload
+                ; Wire.String "title", Wire.String "cipher-title"
+                ; Wire.String "baseline-title", Wire.String "cipher-title" ]))
+      in
+      let row_payload =
+        Option.value (Wire.get "payload" row) ~default:Wire.Nil
+        |> function
+        | Wire.String value -> Transit_codec.of_string value
+        | _ -> Wire.Nil
+      in
+      check "string-keyed row payload replaced"
+        (Wire.get "block/title" row_payload = Some (Wire.String "plain:cipher-title"));
+      check "lightweight title decrypted"
+        (Wire.get "title" row = Some (Wire.String "plain:cipher-title")))
+
+let test_history_projection_hydration_round_trip () =
+  preserve_state (fun () ->
+      let ops = new_client_ops_db () in
+      with_client_ops_db ops (fun () ->
+          Worker_state.set_db_sync_config
+            (wire_map [ "http-base", Wire.String "https://sync.example.test" ]);
+          Sync_client_op.update_graph_uuid test_repo (Some "graph-1");
+          let page_uuid = fresh_uuid () in
+          let block_uuid = fresh_uuid () in
+          let payload =
+            Transit_codec.to_string
+              (wire_map
+                 [ "block/title", Wire.String "remote title"
+                 ; "block/order", Wire.String "a1" ])
+          in
+          let row =
+            Wire.Map
+              [ Wire.String "version", Wire.Int 7
+              ; Wire.String "eid", Wire.Int 42
+              ; Wire.String "uuid", Wire.String block_uuid
+              ; Wire.String "page-eid", Wire.Int 1
+              ; Wire.String "parent-eid", Wire.Int 1
+              ; Wire.String "page-uuid", Wire.String page_uuid
+              ; Wire.String "parent-uuid", Wire.String page_uuid
+              ; Wire.String "payload", Wire.String payload
+              ; Wire.String "title", Wire.String "remote title"
+              ; Wire.String "block-order", Wire.String "a1" ]
+          in
+          let calls = ref [] in
+          Sync_deps.fetch_json :=
+            Some
+              (fun url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+                calls := url :: !calls;
+                Db_worker_effect.pure
+                  (wire_map
+                     [ "rows", Wire.Array [ row ]
+                     ; "head-version", Wire.Int 7
+                     ; "retention-before", Wire.Int 0 ]));
+          await_unit
+            (History_sync.ensure_page_projection test_repo ~page_uuid ~head:7);
+          let expected_url =
+            "https://sync.example.test/sync/graph-1/history/page-projection?page="
+            ^ page_uuid ^ "&after=0"
+          in
+          check "projection endpoint" (!calls = [ expected_url ]);
+          let rows =
+            Sync_client_op.rows (History_store.db test_repo)
+              "select version, eid, uuid, page_uuid, parent_uuid, title, block_order, payload                from history_entity_version where source = ?"
+              [ Sqlite.Text History_store.source_server ]
+          in
+          check "one hydrated row" (List.length rows = 1);
+          (match rows with
+           | [ stored ] ->
+               check "hydrated version" (Sync_client_op.col_int stored 0 = 7);
+               check "hydrated uuid" (Sync_client_op.col_text_opt stored 2 = Some block_uuid);
+               check "hydrated page" (Sync_client_op.col_text_opt stored 3 = Some page_uuid);
+               check "hydrated parent" (Sync_client_op.col_text_opt stored 4 = Some page_uuid);
+               check "hydrated title" (Sync_client_op.col_text_opt stored 5 = Some "remote title");
+               check "hydrated order" (Sync_client_op.col_text_opt stored 6 = Some "a1");
+               check "payload copied without decode"
+                 (Sync_client_op.col_text_opt stored 7 = Some payload)
+           | _ -> ());
+          await_unit
+            (History_sync.ensure_page_projection test_repo ~page_uuid ~head:7);
+          check "watermark deduplicates hydration" (!calls = [ expected_url ])))
+
+(* Production local Time Machine integration: transaction-time temporal rows
+   preserve page membership intervals without replaying or mutating live conn. *)
 let test_page_history_local_replay_endpoint () =
   preserve_state (fun () ->
       wire_no_e2ee ();
@@ -11956,7 +12064,10 @@ let test_page_history_local_replay_endpoint () =
             [ { Db_test_util.page =
                   { Db_test_util.default_page with pg_title = Some "page 1" }
               ; blocks =
-                  [ { Db_test_util.default_block with b_title = Some "v0" } ] } ]
+                  [ { Db_test_util.default_block with b_title = Some "v0" } ] }
+            ; { Db_test_util.page =
+                  { Db_test_util.default_page with pg_title = Some "page 2" }
+              ; blocks = [] } ]
           ()
       in
       let ops = new_client_ops_db () in
@@ -11968,19 +12079,48 @@ let test_page_history_local_replay_endpoint () =
       let page_uuid =
         ent_block_uuid (Option.get (Ldb.ref_ent block "block/page"))
       in
+      let page2_uuid =
+        ent_block_uuid
+          (Option.get (Db_test_util.find_page_by_title (Datascript.db conn) "page 2"))
+      in
       with_datascript_conns conn (Some ops) (fun () ->
+          let block_ref = block_uuid_lookup (Wire.Uuid block_uuid) in
           let edit title =
             Option.get
               (Db_transact.transact conn
-                 [ db_add
-                     (block_uuid_lookup (Wire.Uuid block_uuid))
-                     "block/title" (Wire.String title) ]
+                 [ db_add block_ref "block/title" (Wire.String title) ]
                  [ "outliner-op", Keyword "save-block" ])
           in
+          let move_to page_uuid' =
+            let page_ref = block_uuid_lookup (Wire.Uuid page_uuid') in
+            Option.get
+              (Db_transact.transact conn
+                 [ db_add block_ref "block/page" page_ref
+                 ; db_add block_ref "block/parent" page_ref ]
+                 [ "outliner-op", Keyword "move-blocks" ])
+          in
           let report1 = edit "v1" in
-          let report2 = edit "v2" in
+          ignore (edit "v2");
+          let report3 = move_to page2_uuid in
+          let report4 = move_to page_uuid in
+          let recreate_report =
+            Option.get
+              (Db_transact.transact conn
+                 [ db_retract_entity block_ref
+                 ; db_add (Wire.Int (-2)) "block/uuid" (Wire.Uuid block_uuid)
+                 ; db_add (Wire.Int (-2)) "block/title" (Wire.String "recreated")
+                 ; db_add (Wire.Int (-2)) "block/page" (block_uuid_lookup (Wire.Uuid page_uuid))
+                 ; db_add (Wire.Int (-2)) "block/parent" (block_uuid_lookup (Wire.Uuid page_uuid))
+                 ; db_add (Wire.Int (-2)) "block/order" (Wire.String "a1")
+                 ; db_add (Wire.Int (-2)) "block/created-at" (Wire.Int 1700000000000)
+                 ; db_add (Wire.Int (-2)) "block/updated-at" (Wire.Int 1700000000000) ]
+                 [ "outliner-op", Keyword "save-block"; "skip-validate-db?", Bool true ])
+          in
+          let baseline_target = report1.db_before.max_tx in
           let target = report1.db_after.max_tx in
-          let head = report2.db_after.max_tx in
+          let moved_out_target = report3.db_after.max_tx in
+          let recreate_target = recreate_report.db_after.max_tx in
+          let head = report4.db_after.max_tx in
           let versions =
             await_wire
               (Endpoint_history.list_page_history
@@ -11991,12 +12131,6 @@ let test_page_history_local_replay_endpoint () =
           in
           check "versions include edits"
             (List.mem target version_numbers && List.mem head version_numbers);
-          let result =
-            await_wire
-              (Endpoint_history.get_page_history_version
-                 [ Wire.String test_repo; Wire.Uuid page_uuid; Wire.Int target ])
-          in
-          let tree = Option.value (Wire.get "tree" result) ~default:Wire.Nil in
           let rec contains_text needle w =
             match w with
             | Wire.String s -> s = needle
@@ -12008,13 +12142,43 @@ let test_page_history_local_replay_endpoint () =
                   kvs
             | _ -> false
           in
-          check "historical title" (contains_text "v1" tree);
-          check "later title absent" (not (contains_text "v2" tree));
+          let tree_at version =
+            let result =
+              await_wire
+                (Endpoint_history.get_page_history_version
+                   [ Wire.String test_repo; Wire.Uuid page_uuid; Wire.Int version ])
+            in
+            Option.value (Wire.get "tree" result) ~default:Wire.Nil
+          in
+          let preview_at version =
+            let result =
+              await_wire
+                (Endpoint_history.get_page_history_preview
+                   [ Wire.String test_repo; Wire.Uuid page_uuid; Wire.Int version ])
+            in
+            Option.value (Wire.get "rows" result) ~default:Wire.Nil
+          in
+          let baseline_tree = tree_at baseline_target in
+          let historical_tree = tree_at target in
+          let moved_out_tree = tree_at moved_out_target in
+          let head_tree = tree_at head in
+          check "baseline title" (contains_text "v0" baseline_tree);
+          check "baseline later title absent" (not (contains_text "v1" baseline_tree));
+          check "historical title" (contains_text "v1" historical_tree);
+          check "later title absent" (not (contains_text "v2" historical_tree));
+          check "moved-out page empty" (not (contains_text "v2" moved_out_tree));
+          check "moved-back head title" (contains_text "v2" head_tree);
+          check "preview baseline title" (contains_text "v0" (preview_at baseline_target));
+          check "preview historical title" (contains_text "v1" (preview_at target));
+          check "preview later title absent" (not (contains_text "v2" (preview_at target)));
+          check "preview moved-out page empty" (not (contains_text "v2" (preview_at moved_out_target)));
+          check "delete-recreate target tree" (contains_text "recreated" (tree_at recreate_target));
+          check "delete-recreate target preview" (contains_text "recreated" (preview_at recreate_target));
           check "live title unchanged"
             (Ldb.value
                (Option.get (ent_by_block_uuid (Datascript.db conn) block_uuid))
                "block/title"
-             = Some (String "v2"))))
+             = Some (String "recreated"))))
 
 (* SCRATCH history probe retained by user request. *)
 let test_scratch_history_reverse_random_access () =
@@ -20680,8 +20844,14 @@ let () =
             "reverse-tx-data-delete-recreate-same-uuid-reversible" `Quick
             test_reverse_tx_data_delete_recreate_same_uuid_reversible
         ; Alcotest.test_case
+            "history-projection-payload-decryption" `Quick
+            test_history_projection_payload_decryption
+        ; Alcotest.test_case
             "page-history-local-replay-endpoint" `Quick
             test_page_history_local_replay_endpoint
+        ; Alcotest.test_case
+            "history-projection-hydration-round-trip" `Quick
+            test_history_projection_hydration_round_trip
         ; Alcotest.test_case
             "scratch-history-reverse-random-access" `Quick
             test_scratch_history_reverse_random_access

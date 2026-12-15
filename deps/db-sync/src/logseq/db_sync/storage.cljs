@@ -25,6 +25,15 @@
       (when-not (duplicate-column-error? error column-name)
         (throw error)))))
 
+(defn- ensure-history-entity-column!
+  [sql column-definition]
+  (let [column-name (first (string/split column-definition #" "))]
+    (try
+      (common/sql-exec sql (str "alter table history_entity_version add column " column-definition))
+      (catch :default error
+        (when-not (duplicate-column-error? error column-name)
+          (throw error))))))
+
 (defn init-schema! [sql]
   (common/sql-exec sql "create table if not exists kvs (addr INTEGER primary key, content TEXT, addresses JSON)")
   (common/sql-exec sql
@@ -35,7 +44,6 @@
                         ");"))
   (ensure-tx-log-column! sql "outliner_op")
   (ensure-tx-log-column! sql "tx_id")
-  (ensure-tx-log-column! sql "reverse_tx")
   (ensure-tx-log-column! sql "username")
   (common/sql-exec sql
                    (str "create table if not exists tx_page ("
@@ -45,6 +53,45 @@
                         ");"))
   (common/sql-exec sql "create index if not exists tx_page_page_t on tx_page(page_uuid, t desc)")
   (common/sql-exec sql "create index if not exists tx_log_created_at on tx_log(created_at)")
+  (common/sql-exec sql
+                   (str "create table if not exists history_entity_version ("
+                        "version INTEGER not null,"
+                        "eid INTEGER not null,"
+                        "uuid TEXT,"
+                        "page_eid INTEGER,"
+                        "parent_eid INTEGER,"
+                        "page_uuid TEXT,"
+                        "parent_uuid TEXT,"
+                        "payload TEXT,"
+                        "baseline_page_eid INTEGER,"
+                        "baseline_parent_eid INTEGER,"
+                        "baseline_page_uuid TEXT,"
+                        "baseline_parent_uuid TEXT,"
+                        "baseline_payload TEXT,"
+                        "title TEXT,"
+                        "block_order TEXT,"
+                        "baseline_title TEXT,"
+                        "baseline_block_order TEXT,"
+                        "primary key (version, eid)"
+                        ");"))
+  (ensure-history-entity-column! sql "uuid TEXT")
+  (ensure-history-entity-column! sql "page_uuid TEXT")
+  (ensure-history-entity-column! sql "parent_uuid TEXT")
+  (ensure-history-entity-column! sql "baseline_page_eid INTEGER")
+  (ensure-history-entity-column! sql "baseline_parent_eid INTEGER")
+  (ensure-history-entity-column! sql "baseline_page_uuid TEXT")
+  (ensure-history-entity-column! sql "baseline_parent_uuid TEXT")
+  (ensure-history-entity-column! sql "baseline_payload TEXT")
+  (ensure-history-entity-column! sql "title TEXT")
+  (ensure-history-entity-column! sql "block_order TEXT")
+  (ensure-history-entity-column! sql "baseline_title TEXT")
+  (ensure-history-entity-column! sql "baseline_block_order TEXT")
+  (common/sql-exec sql "delete from history_entity_version where uuid is null")
+  (common/sql-exec sql "create index if not exists history_entity_asof on history_entity_version(uuid, version desc)")
+  (common/sql-exec sql "create index if not exists history_entity_page on history_entity_version(page_uuid, version)")
+  (common/sql-exec sql "create index if not exists history_entity_baseline_page on history_entity_version(baseline_page_uuid, version)")
+  (common/sql-exec sql "create index if not exists history_entity_parent on history_entity_version(parent_uuid, version)")
+  (common/sql-exec sql "create index if not exists history_entity_baseline_parent on history_entity_version(baseline_parent_uuid, version)")
   (common/sql-exec sql
                    (str "create table if not exists sync_meta ("
                         "key TEXT primary key,"
@@ -227,16 +274,15 @@
 
 (defn append-tx!
   ([sql t tx-str created-at outliner-op tx-id]
-   (append-tx! sql t tx-str created-at outliner-op tx-id nil [] nil))
-  ([sql t tx-str created-at outliner-op tx-id reverse-tx-str page-uuids]
-   (append-tx! sql t tx-str created-at outliner-op tx-id reverse-tx-str page-uuids nil))
-  ([sql t tx-str created-at outliner-op tx-id reverse-tx-str page-uuids username]
+   (append-tx! sql t tx-str created-at outliner-op tx-id [] nil))
+  ([sql t tx-str created-at outliner-op tx-id page-uuids]
+   (append-tx! sql t tx-str created-at outliner-op tx-id page-uuids nil))
+  ([sql t tx-str created-at outliner-op tx-id page-uuids username]
    (common/sql-exec sql
-                    (str "insert into tx_log (t, tx, reverse_tx, created_at, outliner_op, tx_id, username) values (?, ?, ?, ?, ?, ?, ?)"
-                         " on conflict(t) do update set tx = excluded.tx, reverse_tx = excluded.reverse_tx, created_at = excluded.created_at, outliner_op = excluded.outliner_op, tx_id = excluded.tx_id, username = excluded.username")
+                    (str "insert into tx_log (t, tx, created_at, outliner_op, tx_id, username) values (?, ?, ?, ?, ?, ?)"
+                         " on conflict(t) do update set tx = excluded.tx, created_at = excluded.created_at, outliner_op = excluded.outliner_op, tx_id = excluded.tx_id, username = excluded.username")
                     t
                     tx-str
-                    reverse-tx-str
                     created-at
                     (outliner-op->sql outliner-op)
                     (when tx-id (str tx-id))
@@ -254,6 +300,9 @@
     (integer? value) value
     (and (map? value) (integer? (:db/id value))) (:db/id value)
     :else nil))
+
+(defn- ref-entity-uuid [value]
+  (some-> value :block/uuid str))
 
 (defn- has-tag? [entity tag-ident]
   (some (fn [tag]
@@ -289,7 +338,7 @@
 (defn- tx-page-uuids
   "User-page ownership touched by a raw tx report, in either direction.
 
-  The index is derived at write time because reverse replay needs page
+  The index is derived at write time because Time Machine reads need page
   membership as it changed across moves, creation, and deletion."
   [db-before db-after tx-data]
   (let [touched (reduce
@@ -318,6 +367,69 @@
                     (when page-uuid (str page-uuid)))))
           page-ids)))
 
+(defn- entity-version-rows
+  "Changed entity states at one transaction boundary.
+
+  This is the write-time temporal projection consumed by Time Machine. Every
+  change to a pre-existing entity also stores its pre-change baseline, avoiding
+  an upfront whole-graph backfill and keeping retention pruning safe."
+  [version db-before db-after tx-data]
+  (into []
+        (keep (fn [eid]
+                (let [after-entity (d/entity db-after eid)
+                      before-entity (d/entity db-before eid)
+                      indexed-entity (or after-entity before-entity)
+                      uuid (some-> indexed-entity :block/uuid str)]
+                  (when uuid
+                    ;; Every row carries its pre-change state. Besides being
+                    ;; the lazy baseline for first observed entities, this makes
+                    ;; time-based pruning safe without a compaction pass.
+                    (let [baseline-entity before-entity]
+                      {:version version
+                       :eid eid
+                       :uuid uuid
+                       :page-eid (some-> indexed-entity :block/page ref-entity-id)
+                       :parent-eid (some-> indexed-entity :block/parent ref-entity-id)
+                       :page-uuid (some-> indexed-entity :block/page ref-entity-uuid)
+                       :parent-uuid (some-> indexed-entity :block/parent ref-entity-uuid)
+                       :payload (when after-entity
+                                  (common/write-transit (d/pull db-after '[*] eid)))
+                       :baseline-page-eid (some-> baseline-entity :block/page ref-entity-id)
+                       :baseline-parent-eid (some-> baseline-entity :block/parent ref-entity-id)
+                       :baseline-page-uuid (some-> baseline-entity :block/page ref-entity-uuid)
+                       :baseline-parent-uuid (some-> baseline-entity :block/parent ref-entity-uuid)
+                       :baseline-payload (when baseline-entity
+                                           (common/write-transit (d/pull db-before '[*] eid)))
+                       :title (some-> after-entity :block/title)
+                       :block-order (some-> after-entity :block/order)
+                       :baseline-title (some-> baseline-entity :block/title)
+                       :baseline-block-order (some-> baseline-entity :block/order)})))))
+        (distinct (map :e tx-data))))
+
+(defn- insert-history-entity-versions! [sql rows]
+  (doseq [{:keys [version eid uuid page-eid parent-eid page-uuid parent-uuid payload
+                  baseline-page-eid baseline-parent-eid baseline-page-uuid baseline-parent-uuid
+                  baseline-payload title block-order baseline-title baseline-block-order]} rows]
+    (common/sql-exec sql
+                     (str "insert into history_entity_version "
+                          "(version, eid, uuid, page_eid, parent_eid, page_uuid, parent_uuid, payload, "
+                          "baseline_page_eid, baseline_parent_eid, baseline_page_uuid, baseline_parent_uuid, baseline_payload, "
+                          "title, block_order, baseline_title, baseline_block_order) "
+                          "values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                          "on conflict(version, eid) do update set uuid = excluded.uuid, "
+                          "page_eid = excluded.page_eid, parent_eid = excluded.parent_eid, "
+                          "page_uuid = excluded.page_uuid, parent_uuid = excluded.parent_uuid, payload = excluded.payload, "
+                          "baseline_page_eid = excluded.baseline_page_eid, "
+                          "baseline_parent_eid = excluded.baseline_parent_eid, "
+                          "baseline_page_uuid = excluded.baseline_page_uuid, "
+                          "baseline_parent_uuid = excluded.baseline_parent_uuid, "
+                          "baseline_payload = excluded.baseline_payload, title = excluded.title, "
+                          "block_order = excluded.block_order, baseline_title = excluded.baseline_title, "
+                          "baseline_block_order = excluded.baseline_block_order")
+                     version eid uuid page-eid parent-eid page-uuid parent-uuid payload
+                     baseline-page-eid baseline-parent-eid baseline-page-uuid baseline-parent-uuid
+                     baseline-payload title block-order baseline-title baseline-block-order)))
+
 (defn- tx-log-entry [row]
   (cond-> {:t (aget row "t")
            :tx (aget row "tx")
@@ -331,31 +443,8 @@
                           "select t, tx, outliner_op, tx_id from tx_log where t > ? order by t asc"
                           since-t))))
 
-(defn- history-entry [row]
-  (cond-> {:t (aget row "t")
-           :reverse-tx (aget row "reverse_tx")
-           :created-at (aget row "created_at")
-           :outliner-op (sql->outliner-op (aget row "outliner_op"))
-           :page-uuids (if-let [pages (aget row "page_uuids")]
-                         (into [] (filter some?) (js->clj (js/JSON.parse pages)))
-                         [])}
-    (some? (aget row "tx_id")) (assoc :tx-id (uuid (aget row "tx_id")))
-    (some? (aget row "username")) (assoc :username (aget row "username"))))
-
-(defn fetch-history-page [sql before-t min-created-at limit]
-  (mapv history-entry
-        (common/get-sql-rows
-         (common/sql-exec sql
-                          (str "select tx_log.t, tx_log.reverse_tx, tx_log.created_at, tx_log.outliner_op, tx_log.tx_id, tx_log.username,"
-                               " json_group_array(tx_page.page_uuid) as page_uuids"
-                               " from tx_log left join tx_page on tx_page.t = tx_log.t"
-                               " where tx_log.t <= ? and tx_log.created_at >= ?"
-                               " group by tx_log.t"
-                               " order by tx_log.t desc limit ?")
-                          before-t min-created-at limit))))
-
 (defn prune-history-before!
-  "Expire reverse replay data without deleting the forward sync journal."
+  "Expire Time Machine data without deleting the forward sync journal."
   [sql created-before]
   (with-sql-transaction!
    sql
@@ -364,8 +453,9 @@
                       "delete from tx_page where t in (select t from tx_log where created_at < ?)"
                       created-before)
      (common/sql-exec sql
-                      "update tx_log set reverse_tx = null where created_at < ? and reverse_tx is not null"
-                      created-before))))
+                      "delete from history_entity_version where version in (select t from tx_log where created_at < ?)"
+                      created-before)
+)))
 
 (def history-retention-ms (* 365 24 60 60 1000))
 (def ^:private history-prune-interval-ms (* 24 60 60 1000))
@@ -390,8 +480,64 @@
                           (str "select tx_log.t, tx_log.created_at, tx_log.outliner_op, tx_log.tx_id, tx_log.username"
                                " from tx_page join tx_log on tx_log.t = tx_page.t"
                                " where tx_page.page_uuid = ? and tx_page.t <= ? and tx_log.created_at >= ?"
+                               " and tx_page.t >= coalesce((select min(version) from history_entity_version), 0)"
                                " order by tx_page.t desc limit ?")
                           page-uuid before-t min-created-at limit))))
+
+(defn history-retention-before [sql created-before]
+  (or (some-> (common/sql-exec sql "select max(t) as version from tx_log where created_at < ?" created-before)
+              (common/get-sql-rows)
+              (first)
+              (aget "version"))
+      0))
+
+(defn fetch-page-projection-rows [sql page-uuid after-version]
+  (mapv (fn [row]
+          {:version (aget row "version")
+           :eid (aget row "eid")
+           :uuid (aget row "uuid")
+           :page-eid (aget row "page_eid")
+           :parent-eid (aget row "parent_eid")
+           :page-uuid (aget row "page_uuid")
+           :parent-uuid (aget row "parent_uuid")
+           :payload (aget row "payload")
+           :baseline-page-eid (aget row "baseline_page_eid")
+           :baseline-parent-eid (aget row "baseline_parent_eid")
+           :baseline-page-uuid (aget row "baseline_page_uuid")
+           :baseline-parent-uuid (aget row "baseline_parent_uuid")
+           :baseline-payload (aget row "baseline_payload")
+           :title (aget row "title")
+           :block-order (aget row "block_order")
+           :baseline-title (aget row "baseline_title")
+           :baseline-block-order (aget row "baseline_block_order")})
+        (common/get-sql-rows
+         (common/sql-exec sql
+                          (str "select version, eid, uuid, page_eid, parent_eid, page_uuid, parent_uuid, payload, "
+                               "baseline_page_eid, baseline_parent_eid, baseline_page_uuid, baseline_parent_uuid, baseline_payload, "
+                               "title, block_order, baseline_title, baseline_block_order "
+                               "from history_entity_version "
+                               "where version > ? and uuid in ("
+                               "with recursive frontier(uuid) as ("
+                               "select uuid from history_entity_version "
+                               "where page_uuid = ? "
+                               "union "
+                               "select uuid from history_entity_version "
+                               "where baseline_page_uuid = ? "
+                               "union "
+                               "select uuid from history_entity_version "
+                               "where parent_uuid = ? "
+                               "union "
+                               "select uuid from history_entity_version "
+                               "where baseline_parent_uuid = ? "
+                               "union "
+                               "select h.uuid from frontier f cross join history_entity_version h "
+                               "where h.parent_uuid = f.uuid and h.uuid is not null "
+                               "union "
+                               "select h.uuid from frontier f cross join history_entity_version h "
+                               "where h.baseline_parent_uuid = f.uuid and h.uuid is not null) "
+                               "select uuid from frontier) "
+                               "order by version asc, eid asc")
+                          after-version page-uuid page-uuid page-uuid page-uuid))))
 
 (defn fetch-tx-receipts [sql through tx-ids]
   (if (zero? through)
@@ -487,17 +633,14 @@
           normalized-data (->> tx-data
                                (db-normalize/normalize-tx-data db-after db-before)
                                vec)
-          reverse-data (->> tx-data
-                            (db-normalize/reverse-tx-data db-before db-after)
-                            vec)
           tx-str (common/write-transit normalized-data)
-          reverse-tx-str (common/write-transit reverse-data)
           page-uuids (tx-page-uuids db-before db-after tx-data)]
       (with-sql-transaction!
         sql
         (fn []
           (let [new-t (inc (get-t sql))]
-            (append-tx! sql new-t tx-str created-at (:outliner-op tx-meta) (:tx-id tx-meta) reverse-tx-str page-uuids (:username tx-meta))
+            (append-tx! sql new-t tx-str created-at (:outliner-op tx-meta) (:tx-id tx-meta) page-uuids (:username tx-meta))
+            (insert-history-entity-versions! sql (entity-version-rows new-t db-before db-after tx-data))
             (set-t! sql new-t)
             ;; The report describes the graph mutation, including datoms
             ;; omitted or rewritten for transport.

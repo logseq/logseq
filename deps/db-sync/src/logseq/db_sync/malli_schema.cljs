@@ -82,20 +82,33 @@
    [:checksum {:optional true} :string]
    [:txs [:sequential tx-log-entry-schema]]])
 
-(def history-entry-schema
+(def history-entity-version-row-schema
   [:map
-   [:tx-id {:optional true} :uuid]
-   [:t :int]
-   [:reverse-tx [:maybe :string]]
-   [:page-uuids [:sequential :string]]
-   [:created-at [:maybe :int]]
-   [:outliner-op {:optional true} [:maybe :keyword]]
-   [:username {:optional true} [:maybe :string]]])
+   [:version :int]
+   [:eid :int]
+   [:uuid :string]
+   [:page-eid [:maybe :int]]
+   [:parent-eid [:maybe :int]]
+   [:page-uuid [:maybe :string]]
+   [:parent-uuid [:maybe :string]]
+   [:payload [:maybe :string]]
+   [:baseline-page-eid [:maybe :int]]
+   [:baseline-parent-eid [:maybe :int]]
+   [:baseline-page-uuid [:maybe :string]]
+   [:baseline-parent-uuid [:maybe :string]]
+   [:baseline-payload [:maybe :string]]
+   [:title {:optional true} [:maybe :string]]
+   [:block-order {:optional true} [:maybe :string]]
+   [:baseline-title {:optional true} [:maybe :string]]
+   [:baseline-block-order {:optional true} [:maybe :string]]])
 
-(def history-pull-ok-schema
+(def page-history-projection-ok-schema
   [:map
-   [:type [:= "history/pull/ok"]]
-   [:txs [:sequential history-entry-schema]]])
+   [:type [:= "history/page-projection/ok"]]
+   [:rows [:sequential history-entity-version-row-schema]]
+   [:retention-before :int]
+   [:head-version :int]
+   [:page-uuid :string]])
 
 (def history-version-schema
   [:map
@@ -307,8 +320,8 @@
    :worker/health http-ok-response-schema
    :sync/health http-ok-response-schema
    :sync/pull pull-ok-schema
-   :sync/history-pull history-pull-ok-schema
    :sync/page-history page-history-ok-schema
+   :sync/page-history-projection page-history-projection-ok-schema
    :sync/tx-batch [:or tx-batch-ok-schema tx-reject-schema http-error-response-schema]
    :sync/tx-receipts [:map
                       [:through :int]
