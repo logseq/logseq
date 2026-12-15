@@ -864,12 +864,14 @@ let editing_occurrence ctx ~scope uuid =
   observe_occurrence ctx uuid (fun () ->
     Option.exists (fun e -> e.uuid = uuid && e.scope = scope) (editing ()))
 
+let live_title ?scope uuid =
+  match editing (), !standalone_editor with
+  | Some e, _ when e.uuid = uuid && scope <> Some e.scope -> Some e.buffer
+  | _, Some (id, title) when id = uuid -> Some title
+  | _ -> None
+
 let mirror_occurrence ctx ?scope uuid =
-  observe_occurrence ctx uuid (fun () ->
-    match editing (), !standalone_editor with
-    | Some e, _ when e.uuid = uuid && scope <> Some e.scope -> Some e.buffer
-    | _, Some (id, title) when id = uuid -> Some title
-    | _ -> None)
+  observe_occurrence ctx uuid (fun () -> live_title ?scope uuid)
 
 (* committed edit buffers, applied to rendered titles immediately — the
    page model only catches up once the worker transact+refresh lands, and
@@ -916,7 +918,8 @@ let override_title ?revision uuid title =
 let retire_title_override uuid title =
   match Hashtbl.find_opt display_overrides uuid with
   | Some { displayed; revision = None; _ } when displayed = title ->
-      Hashtbl.remove display_overrides uuid
+      Hashtbl.remove display_overrides uuid;
+      List.iter (fun r -> notify_occurrences r.listeners uuid) !occurrence_registries
   | _ -> ()
 
 let settle_title_override uuid ~revision ~displayed ~stored =
@@ -940,10 +943,10 @@ let title_signal (ctx : Lui_ui.ui_context) uuid title =
   match uuid with
   | None -> Signal.constant ctx.ui_scheduler title
   | Some id ->
-      Signal.own_signal ctx.ui_scope
-        (Signal.map (function
-           | Some live -> live
-           | None -> title_for id title) (mirror_occurrence ctx id))
+      observe_occurrence ctx id (fun () ->
+        match live_title id with
+        | Some live -> live
+        | None -> title_for id title)
 
 let clear_overrides ?through () =
   match through with

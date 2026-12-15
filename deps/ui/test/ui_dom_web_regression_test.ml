@@ -209,7 +209,15 @@ let page_rename_route ~finish =
     Runtime.hooks.refresh_property_areas <- old_properties;
     Router.loaded_route := old_loaded; Runtime.load_gen := old_gen in
   let task =
+    model := {!model with editing_title = true};
+    let editing = !model in
     let* () = Page_ops.rename uuid "New title" in
+    let refreshed = {!model with route_page = Some {page with page_title = "New title"}} in
+    let section_key m =
+      (List.hd (Outline_viewport_state.sections m)).Outliner_projection.section_key in
+    check "Resolving a renamed page by UUID keeps the next edit mounted"
+      ((!model).editing_title && (!model).route_page = Some page
+       && Page.top_eq editing refreshed && section_key editing = section_key refreshed);
     check "Renaming a title-routed page commits its UUID route, not just the URL"
       ((!model).Model.route = Model.Page uuid);
     Router.reload ();

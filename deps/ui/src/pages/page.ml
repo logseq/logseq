@@ -184,15 +184,14 @@ let title_editor (page : Model.page) : t =
  Lui_elements.scoped (fun ctx ->
   let scope = ctx.Lui_ui.ui_scope in
   let uuid = Option.value page.page_uuid ~default:"" in
+  let initial_title = S.title_for uuid page.page_title in
   (* the title's own model — block editing state lives in
      Editor_state.editing, the title editor keeps a per-mount model on
      the same Edit_model/Edit_input stack *)
   let model_st =
     Signal.state ctx.Lui_ui.ui_scheduler
-      (let m =
-         Edit_model.create ~units:S.edit_units page.Model.page_title
-       in
-       let n = String.length page.Model.page_title in
+      (let m = Edit_model.create ~units:S.edit_units initial_title in
+       let n = String.length initial_title in
        Edit_model.select m ~anchor:n ~focus:n)
   in
   let frame =
@@ -204,7 +203,7 @@ let title_editor (page : Model.page) : t =
   in
   let click = (Runtime.model ()).Model.title_edit_click in
   let placing_click = ref (Option.is_some click) in
-  S.set_standalone_editor (Some (uuid, page.Model.page_title));
+  S.set_standalone_editor (Some (uuid, initial_title));
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
     placing_click := false;
     S.set_standalone_editor None);
@@ -228,60 +227,49 @@ let title_editor (page : Model.page) : t =
      | _ -> ());
     Runtime.flush ()
   in
-  let saving = ref None and select_on_save = ref false in
-  let saved_title = ref page.page_title in
-  let select_after_refresh = ref false in
-  let draft () = String.trim (Runtime.signal_get model_st).Edit_model.source in
-  let finish_title_edit saved =
-    saved_title := saved;
-    if not (Ui_effect.alive scope) then None
-    else
-      let value = draft () in
-      if value <> "" && value <> saved then Some value
-      else begin
-        select_after_refresh := !select_on_save;
-        discard ();
-        None
-      end
-  in
+  (* Blur, the document click and navigation can all exit the same mount.
+     Publish its draft once, before unmounting, and share the write result. *)
+  let submitted = ref None in
   let commit ?(select = false) () =
-    match !saving with
-    | Some write ->
-        select_on_save := !select_on_save || select;
-        write
+    match !submitted with
+    | Some write -> write
     | None ->
-        let value = draft () in
-        match page.page_uuid with
-        | Some u when not page.page_built_in && value <> "" && value <> !saved_title ->
-            select_on_save := select;
-            let after_refresh () =
-              if !select_after_refresh then Editor_actions.select_single u
-            in
-            let write =
-              let rejected = ref None in
-              let* () = Page_ops.rename ~finish_title_edit ~after_refresh
-                  ~on_rejected:(fun title -> rejected := Some title) u value in
-              Js.Promise.resolve !rejected
-            in
-            saving := Some write;
-            ignore
-              (write
-               |> Js.Promise.then_ (fun _ ->
-                 saving := None;
-                 Js.Promise.resolve ())
-               |> Js.Promise.catch (fun _ ->
-                 (* Keep the draft open when a write fails. *)
-                 saving := None;
-                 Js.Promise.resolve ()));
-            write
-        | Some u when !saved_title <> page.page_title ->
-            discard ();
-            let* () = Page_ops.refresh_renamed_title u ~after_refresh:(fun () ->
-              if select then Editor_actions.select_single u) in
-            Js.Promise.resolve None
-        | _ ->
-            discard ~select ();
-            Js.Promise.resolve None
+        let value = String.trim (read_model ()).Edit_model.source in
+        let saved =
+          match (Runtime.model ()).Model.route_page with
+          | Some latest when latest.page_uuid = page.page_uuid -> latest.page_title
+          | _ -> page.page_title
+        in
+        let write =
+          match page.page_uuid with
+          | Some u when not page.page_built_in && value <> ""
+                        && value <> S.title_for u saved ->
+              let graph = Runtime.repo () and route = Runtime.route () in
+              S.override_title u value;
+              let rollback result =
+                if Runtime.repo () = graph && S.title_for u "" = value then begin
+                  (* Only a title that still owns the selection can take focus
+                     back. A click elsewhere belongs to its new target. *)
+                  if select && Runtime.route () = route
+                     && S.String_set.mem u (S.selected ())
+                     && S.editing () = None && not (Runtime.model ()).editing_title then begin
+                    Editor_actions.clear_selection ();
+                    Runtime.send Action.Title_edit_start;
+                    Runtime.flush ()
+                  end;
+                  S.retire_title_override u value
+                end;
+                Js.Promise.resolve result
+              in
+              Page_ops.rename u value
+              |> Js.Promise.then_ (fun () -> Js.Promise.resolve `Saved)
+              |> Worker_client.recover_validation_error (fun () -> rollback `Rejected)
+              |> Js.Promise.catch (fun _ -> rollback `Failed)
+          | _ -> Js.Promise.resolve `Saved
+        in
+        submitted := Some write;
+        discard ~select ();
+        write
   in
   Ui_services.dom_subscribe_document_event ~scope ~capture:true
     "ls:exit-editing" (fun _ -> ignore (commit ()));
@@ -330,8 +318,8 @@ let title_editor (page : Model.page) : t =
         when leaves_title key ->
         let caret = (read_model ()).caret in
         let origin = Runtime.repo (), Runtime.route () in
-        ignore (let* rejected = commit () in
-          if rejected = None && origin = (Runtime.repo (), Runtime.route ()) then
+        ignore (let* result = commit () in
+          if result = `Saved && origin = (Runtime.repo (), Runtime.route ()) then
             ignore (Editor_actions.move_boundary ~horizontal:(key = "ArrowRight")
                       ~up:false ~caret (`Page owner));
           Js.Promise.resolve ())
@@ -347,17 +335,10 @@ let title_editor (page : Model.page) : t =
   in
   let id = "editor-edit-block-" ^ uuid in
   if Lui_ui.host ctx = Lui_protocol.GenericHost then begin
-    let rec commit_on_leave () =
-      commit ()
-      |> Js.Promise.then_ (function
-        | None -> Js.Promise.resolve true
-        | Some title when Ui_effect.alive scope ->
-            (* Leave on deliberate navigation, but save any draft typed
-               while the rejected request was in flight first. *)
-            if draft () = title then Js.Promise.resolve true
-            else commit_on_leave ()
-        | Some _ -> Js.Promise.resolve false)
-      |> Js.Promise.catch (fun _ -> Js.Promise.resolve false)
+    let commit_on_leave () =
+      let* result = commit () in
+      (* Deliberate navigation can leave a rejected rename behind. *)
+      Js.Promise.resolve (result <> `Failed)
     in
     Page_ops.register_title_commit ~scope ~editor_id:id commit_on_leave
   end;
@@ -1361,28 +1342,16 @@ let top_view (m : Model.t) : t =
                 if page.page_is_library then library_add_pages page
                 else []))
 
-let top_key (p : Model.page option) =
+let top_key ~editing (p : Model.page option) =
   match p with
   | Some p ->
       Some
-        ( p.page_uuid, p.page_title, p.page_icon, Model.page_node_icon p, p.page_is_tag
+        ( p.page_uuid, (if editing then None else Some p.page_title)
+        , p.page_icon, Model.page_node_icon p, p.page_is_tag
         , p.page_is_property
         , p.page_is_library, p.page_db_collapsable, p.page_parents
         , p.page_journal_day, p.page_internal, p.page_built_in, p.page_add_object
         , p.page_tags, p.page_tag_idents, p.page_tag_uuids, p.page_tag_db_ids )
-  | None -> None
-
-let top_eq (a : Model.t) (b : Model.t) =
-  a.route = b.route
-  && a.editing_title = b.editing_title
-  && top_key a.route_page = top_key b.route_page
-
-let ref_flags (p : Model.page option) =
-  match p with
-  | Some p ->
-      Some
-        ( p.page_journal_day, p.page_is_tag, p.page_is_property
-        , p.page_uuid )
   | None -> None
 
 let same_page_route (a : Model.t) (b : Model.t) =
@@ -1392,6 +1361,20 @@ let same_page_route (a : Model.t) (b : Model.t) =
        when old_title <> "Recycle" && new_title <> "Recycle" ->
          old_page.page_uuid <> None && old_page.page_uuid = new_page.page_uuid
      | _ -> false
+
+let top_eq (a : Model.t) (b : Model.t) =
+  same_page_route a b
+  && a.editing_title = b.editing_title
+  (* A title acknowledgement must not remount an editor holding a newer draft. *)
+  && top_key ~editing:a.editing_title a.route_page = top_key ~editing:b.editing_title b.route_page
+
+let ref_flags (p : Model.page option) =
+  match p with
+  | Some p ->
+      Some
+        ( p.page_journal_day, p.page_is_tag, p.page_is_property
+        , p.page_uuid )
+  | None -> None
 
 (* Linked refs mount as soon as the page uuid exists. page_ref_count
    is a full index walk and must not gate the section or remount it

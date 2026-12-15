@@ -15,6 +15,7 @@ type t =
                                 linked-references section *)
   | Unlinked_exists of bool
   | Navigate_to of Model.route
+  | Page_route_canonicalized of string
   | Worker_event of string * Wire.t
   | Refresh_page
   | Toggle_left_sidebar
@@ -70,6 +71,7 @@ let tag (a : t) : string =
   | Ref_count_loaded _ -> "ref-count-loaded"
   | Unlinked_exists _ -> "unlinked-exists"
   | Navigate_to _ -> "navigate-to"
+  | Page_route_canonicalized _ -> "page-route-canonicalized"
   | Worker_event (n, _) -> "worker-event:" ^ n
   | Refresh_page -> "refresh-page"
   | Toggle_left_sidebar -> "toggle-left-sidebar"

@@ -4604,13 +4604,13 @@ let () =
     | "input" | "textarea" | "search-field" -> true
     | _ -> false
   in
-  let overlay_editor_escape key mods =
+  let focused_editor_escape key mods =
     let overlay = Ui.overlay_top ui in
     let focused = Ui.focused ui in
-    key = Input.Escape && overlay <> 0 && Ui.open_menu ui = 0
+    key = Input.Escape && Ui.open_menu ui = 0
     && not (mods.Input.ctrl || mods.meta || mods.alt || mods.shift)
     && Lui_store.kind store focused = "extension:logseq-editor"
-    && Lui_query.is_desc store focused overlay
+    && (overlay = 0 || Lui_query.is_desc store focused overlay)
   in
   let sidebar_search_keydown key mods =
     Ui.overlay_top ui = 0 && Ui.open_menu ui = 0
@@ -4664,7 +4664,7 @@ let () =
        panel targets own staged Escape in their shared handlers before the
        native input or overlay default. *)
     else if cmdk_activation key || sidebar_search_keydown key mods
-            || overlay_editor_escape key mods || keymap_search_escape key
+            || focused_editor_escape key mods || keymap_search_escape key
             || handbook_escape key || move_block_key key mods then true
     else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
        || block_context_menu_editable_focus ()
@@ -4824,9 +4824,9 @@ let () =
     begin
       let prevented = if down && not recording && block_editor && not windows_shift_delete
       then begin
-        (* The focused inline editor gets Escape before its dialog can
-           dismiss. Keep repeats of the same physical key with the editor. *)
-        if before_default && overlay_editor_escape key mods then
+        (* Dispatch Escape before the native default clears focus or
+           dismisses a dialog. Keep repeats with the original editor. *)
+        if before_default && focused_editor_escape key mods then
           Hashtbl.replace overlay_key_releases key ();
         dbg "editor key %s" key_name;
         (* The Windows text-editing default for Alt+Backspace is Undo.

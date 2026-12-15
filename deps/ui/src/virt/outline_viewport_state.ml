@@ -64,8 +64,8 @@ let scope_of_route = function
   | Model.Block_zoom uuid -> "zoom-" ^ uuid
   | _ -> "main"
 
-let route_section_key = function
-  | Model.Page name -> "page:" ^ name
+let route_section_key (page : Model.page) = function
+  | Model.Page name -> "page:" ^ Option.value page.page_uuid ~default:name
   | Model.Block_zoom uuid -> "zoom:" ^ uuid
   | Model.Library -> "library"
   | _ -> invalid_arg "Non-page route has an outliner page"
@@ -87,7 +87,7 @@ let sections (model : Model.t) =
   | (Model.Page _ | Model.Block_zoom _ | Model.Library) as route ->
       (match model.route_page with
        | Some page ->
-           [{Outliner_projection.section_key = route_section_key route;
+           [{Outliner_projection.section_key = route_section_key page route;
              repository = model.repo; scope = scope_of_route route; page; is_last = true}]
        | None -> [])
   | _ -> []

@@ -940,6 +940,16 @@ let leave_recycled_page () =
   Ui_services.nav_replace_hash target;
   resolve ~record_history:false ()
 
+(* Switching the current page from its name to its UUID changes its
+   address only. Navigation would dispose the active editor and selection. *)
+let canonicalize_page uuid =
+  let route = Model.Page uuid in
+  resolved_hash := None;
+  loaded_route := Some route;
+  loading_route := None;
+  arm_route route;
+  Runtime.send (Action.Page_route_canonicalized uuid)
+
 let resolve_initial ~config ~on_ready () =
   initial_route_ready := on_ready;
   resolve ~boot_config:config ()
