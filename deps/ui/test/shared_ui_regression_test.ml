@@ -673,7 +673,7 @@ let configured_continuations finish =
         Editor_state.set (fun state -> {state with editing = Some editor});
         let popup = Popups_state.make (Signal.scheduler ()) in
         let ac : Popups_state.ac =
-          {kind = Slash; x = 0.; y = 0.; cy = 0.; pos_pending = false;
+          {kind = Slash; anchor = None; previous_results = None;
            flip = None; flipx = None; query = ""; tpos = 0; tlen = 0;
            items = []; chosen = 0; auuid = uuid; editor = Some editor; replaced_source = None} in
         let release = ref (fun () -> ()) in
@@ -1935,7 +1935,7 @@ let run_views ~registry ~profile ~finish =
           let st = Option.get !popup_state in
           Popups_state.set_ac st (Some
             { Popups_state.kind = Popups_state.Slash
-            ; x = 100.; y = 900.; cy = 890.; pos_pending = false
+            ; anchor = Some { left = 100.; top = 900.; line_top = 890. }; previous_results = None
             ; flip = None; flipx = None; query = "/"; tpos = 0; tlen = 1
             ; items = [ Popups_state.mk_item ~key:"upload" ~label:"Upload"
                           (Popups_state.Noop) ]
@@ -2498,7 +2498,7 @@ let run_views ~registry ~profile ~finish =
     graph_config=Wire.Map [Wire.kw "start-of-week",Wire.Int 0]});
   let popup : Editor_commands.popup =
     {kind=Cal_insert "";configured=None;uuid="calendar-keyboard-owner";from=0;cy=2024;cm=1;cd=31;
-     hour=0;tmin=0;x=0.;y=0.;menu=None;rpt=None} in
+     hour=0;tmin=0;session=ref ();anchor=Some {left=0.;top=0.;line_top=0.};menu=None;rpt=None} in
   Editor_commands.active:=Some popup;Editor_commands.popup_vs:=None;
   Editor_commands.nav_month 1;
   check "Editor month controls clamp the focused day to the target month"
@@ -7391,7 +7391,7 @@ let popup_press (ev : Ui_services.ev) =
          ~scope:"main" ~base:"text" ()) });
   let popup : Editor_commands.popup =
     { kind = Editor_commands.Link_form { image = false; url = ""; label = "" }; configured = None; uuid = "b1"; from = 0
-    ; cy = 2026; cm = 10; cd = 9; hour = 0; tmin = 0; x = 0.; y = 0.
+    ; cy = 2026; cm = 10; cd = 9; hour = 0; tmin = 0; session = ref (); anchor = None
     ; menu = None; rpt = None } in
   Editor_commands.active := Some popup;
   Editor_keys.on_mousedown ev;

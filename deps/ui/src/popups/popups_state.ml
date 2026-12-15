@@ -101,14 +101,7 @@ let empty_item = mk_item ~key:empty_key ~label:"" Noop
 
 type ac =
   { kind : ac_kind
-  ; x : float
-  ; y : float
-  ; cy : float (* caret line top — flip-above anchor *)
-  ; pos_pending : bool
-    (* the caret anchor hasn't been measured yet (hosts with async
-       measurement answer popup_pos with None first); x/y/cy hold the
-       (0,0,0) fallback only while this is set — a measured anchor that
-       genuinely resolves to zeros must not keep re-reading *)
+  ; anchor : Editor_sink.popup_anchor option
   ; flip : (float * float) option
     (* Some (top, avail-h) once the popup measured too tall for the
        space below the caret — base-ui avoidCollisions flips it above *)
@@ -120,12 +113,20 @@ type ac =
   ; tpos : int (* query-trigger offset (the "/" "[[" "((" "#" start) *)
   ; tlen : int
   ; items : ac_item list
+  (* While searching, render the last complete rows and their highlights
+     together. Only the live query's items may be committed. *)
+  ; previous_results : (string * ac_item list) option
   ; chosen : int
   ; auuid : string (* editing uuid the popup was opened on — a remount
      swaps editing_uuid before the position check can run *)
   ; editor : Editor_state.editing option
   ; replaced_source : string option
   }
+
+let displayed_results ac =
+  match ac.previous_results with
+  | Some results -> results
+  | None -> ac.query, ac.items
 
 let draft_editing () = Option.fold ~none:false ~some:Editor_state.is_draft (Editor_state.editing ())
 let draft_ac_kind = function Page_ref | Block_ref -> true | _ -> false
@@ -1143,10 +1144,15 @@ let run_block_search t ac =
    Results replace the sync title matches; a "New page" row is kept first
    (or second, when the first match starts with the query). *)
 let run_node_search t ac =
-  incr t.gen;
   let gen = !(t.gen) and graph = repo () and session = !(t.session) in
   let query = String.trim ac.query in
-  if ac.kind = Page_ref && query = "" then () else
+  let current () =
+    match (get t).ac with
+    | Some a when gen = !(t.gen) && session = !(t.session) && graph = repo ()
+                  && a.kind = ac.kind && a.auuid = ac.auuid && a.query = ac.query
+                  && ac_current a && Option.is_some a.editor -> Some a
+    | _ -> None
+  in
   ignore
     ((let* w =
        Runtime.invoke3 "thread-api/search-blocks"
@@ -1173,15 +1179,8 @@ let run_node_search t ac =
        | Wire.Array xs | Wire.List xs -> xs
        | _ -> []
      in
-     (match (get t).ac with
-      | Some a
-        when gen = !(t.gen) && session = !(t.session) && graph = repo ()
-             && (a.kind = Page_ref || a.kind = Embed_ref) && a.kind = ac.kind
-             && a.auuid = ac.auuid && ac_current a && a.query = ac.query
-             && (match ac.editor, Editor_state.editing () with
-                 | Some origin, Some editor ->
-                     editor.uuid = ac.auuid && origin.epoch == editor.epoch
-                 | _ -> false) ->
+     (match current () with
+      | Some a ->
           let rows = List.filter (fun row ->
                 Wire.map_get_uuid row "block/uuid" <> Some a.auuid
                 && Cmdk_state.str_field row "block/uuid" <> Some a.auuid) rows
@@ -1209,29 +1208,27 @@ let run_node_search t ac =
                 else new_items @ matched
             end
           in
-          set_ac t (Some { a with items = renumber items; chosen = 0 })
-      | _ -> ());
+          set_ac t (Some { a with items = renumber items; chosen = 0; previous_results = None })
+      | None -> ());
      Js.Promise.resolve ())
      |> Js.Promise.catch (fun e ->
+            Option.iter (fun a -> set_ac t (Some { a with previous_results = None })) (current ());
             Ui_services.log_error ("popups node search failed", e);
             Js.Promise.resolve ()))
 ;;
 
-let load_titles t =
+let load_titles t kind =
   let session = !(t.session) and graph = repo () in
   ignore
-    ((let* w =
-       Runtime.invoke1 "thread-api/get-all-page-titles"
-         (Wire.String graph)
-     in
-     let rows = Wire.elems w in
-     let titles =
-       List.filter_map
-         (fun row ->
-           match row with
-           | Wire.String s -> Some s
-           | _ -> Cmdk_state.str_field row "block/title")
-         rows
+    ((let* titles =
+       if kind = Page_ref then Js.Promise.resolve []
+       else
+         let* w = Runtime.invoke1 "thread-api/get-all-page-titles" (Wire.String graph) in
+         Js.Promise.resolve (List.filter_map
+           (function
+             | Wire.String s -> Some s
+             | row -> Cmdk_state.str_field row "block/title")
+           (Wire.elems w))
      in
      (* get-all-page-titles intentionally returns strings, so resolve the
         suppression set separately: ordinary names need an internal page
@@ -1254,7 +1251,12 @@ let load_titles t =
          (Wire.elems exact);
      (match (get t).ac with
       | Some ({ kind = Page_ref; query; _ } as ac) when String.trim query <> "" ->
-          run_node_search t ac
+          (* The title index only affects whether creation is offered.
+             Its arrival must not restart or replace the node search. *)
+          let normalized = S.lowercase_ascii (String.trim query) in
+          if List.exists (fun title -> S.lowercase_ascii title = normalized) !(t.page_exact_titles) then
+            let items = List.filter (fun item -> not (Str_util.starts_with_ci item.ai_key "new:")) ac.items in
+            set_ac t (Some { ac with items = renumber items; chosen = 0 })
       | Some ({ kind = Page_ref | Page_embed | Tag_search; _ } as ac) ->
           set_ac t (Some (refresh_items t ac))
       | _ -> ()));
@@ -1425,25 +1427,7 @@ let measure_ac ?(retries = 120) t kind =
      its clipped viewport; layout constraints stay in typed view props. *)
   let rec measure tries =
     match (get t).ac with
-    | Some a when session = !(t.session) && a.kind = kind -> (
-        (* cljs pins the popup at the caret position captured when it
-           opened — typing further must not re-anchor it. While the
-           anchor is still pending (async-measurement hosts answer
-           popup_pos with None first) retries keep re-reading and
-           upgrade it once — then the anchor freezes for the popup's
-           session *)
-        let a =
-          if a.pos_pending then
-            match Editor_sink.popup_pos a.auuid with
-            | Some (x', y', cy') ->
-                let a' =
-                  { a with x = x'; y = y'; cy = cy'; pos_pending = false }
-                in
-                set_ac t (Some a');
-                a'
-            | None -> a
-          else a
-        in
+    | Some ({ anchor = Some anchor; _ } as a) when session = !(t.session) && a.kind = kind -> (
         match Ui_services.dom_query "#ui__ac-inner" with
         | Some inner -> (
             match inner.Ui_services.closest ".ui__popover-content",
@@ -1463,15 +1447,15 @@ let measure_ac ?(retries = 120) t kind =
                       (ac_height_limit a.kind ~flipped available)
                   in
                   let fx =
-                    if a.x +. w > Ui_services.dom_viewport_width () -. 5.
-                    then Some (Float.max 8. (a.x -. w))
+                    if anchor.left +. w > Ui_services.dom_viewport_width () -. 5.
+                    then Some (Float.max 8. (anchor.left -. w))
                     else None
                   in
                   let below =
                     Float.max 0.
-                      (Ui_services.dom_viewport_height () -. a.y -. 5.)
+                      (Ui_services.dom_viewport_height () -. anchor.top -. 5.)
                   in
-                  let above = Float.max 0. (a.cy -. 5.) in
+                  let above = Float.max 0. (anchor.line_top -. 5.) in
                   (* Compare the natural bottom-side height, not the
                      current clipped height, so flipping cannot feed
                      back into its own overflow decision. *)
@@ -1480,7 +1464,7 @@ let measure_ac ?(retries = 120) t kind =
                        && above > below then
                       let avail = above in
                       let h_eff = height ~flipped:true avail in
-                      Some (Float.max 5.0 (a.cy -. 5. -. h_eff), avail)
+                      Some (Float.max 5.0 (anchor.line_top -. 5. -. h_eff), avail)
                     else None
                   in
                   if flip' <> a.flip || fx <> a.flipx then
@@ -1488,7 +1472,6 @@ let measure_ac ?(retries = 120) t kind =
                   retry tries)
             | _ -> retry tries)
         | None -> retry tries)
-    | None when session = !(t.session) -> retry tries
     | _ -> ()
   and retry tries =
     if tries > 0 then
@@ -1497,7 +1480,54 @@ let measure_ac ?(retries = 120) t kind =
   measure retries
 ;;
 
-let open_ac ?tpos ?(autopair = true) ?replaced_source t kind =
+let position_ac t ac =
+  let session = !(t.session) in
+  let current_session () =
+    session = !(t.session) && ac_current ac &&
+    match (get t).ac with Some { anchor = None; _ } -> true | _ -> false
+  in
+  Editor_sink.position_popup ac.auuid ~offset:(ac.tpos + ac.tlen) ~current_session
+    ~cancel:(fun () -> close_ac t)
+    ~place:(fun anchor ->
+      match (get t).ac with
+      | Some live ->
+          set_ac t (Some { live with anchor = Some anchor });
+          measure_ac t live.kind
+      | None -> ())
+;;
+
+let ac_update t ac q =
+  incr t.gen;
+  if ac.kind = Slash then
+    match
+      filter_slash_result q
+        (slash_items ~statuses:[] ~priorities:[]
+           ~has_heading:(editing_has_heading ()))
+    with
+    | Slash_close -> close_ac t
+    | Slash_items items ->
+        set_ac t (Some { ac with query = q; chosen = 0; items });
+        (* async refresh with status/priority closed values *)
+        ignore (refresh_items t { ac with query = q; chosen = 0; items })
+  else if (ac.kind = Page_ref || ac.kind = Embed_ref) && String.trim q <> "" then begin
+    let previous_results = Some (displayed_results ac) in
+    let next = refresh_items t { ac with query = q; chosen = 0; previous_results } in
+    set_ac t (Some next);
+    (* Coalesce continued typing, as in page-search-aux. Invalidate old
+       responses immediately, including during the debounce interval. *)
+    let gen = !(t.gen) in
+    let search () =
+      if gen = !(t.gen) && ac_current next then run_node_search t next
+    in
+    if ac.items = [] && ac.previous_results = None then search ()
+    else ignore (Ui_services.timers_timeout search 150)
+  end else (
+    let ac = { ac with query = q; chosen = 0; previous_results = None } in
+    set_ac t (Some (refresh_items t ac));
+    if ac.kind = Block_ref then run_block_search t ac)
+;;
+
+let open_ac ?tpos ?(autopair = true) ?(query = "") ?replaced_source t kind =
   if not (draft_editing ()) || draft_ac_kind kind then begin
   invalidate_ac t;
   if kind = Slash then latest_matched_slash_q := "";
@@ -1511,15 +1541,13 @@ let open_ac ?tpos ?(autopair = true) ?replaced_source t kind =
     t.tag_exact_titles := [];
     t.templates := []);
   let auuid = Option.value (Editor_state.editing_uuid ()) ~default:"" in
-  let pos = Editor_sink.popup_pos auuid in
-  let x, y, cy = Option.value pos ~default:(0., 0., 0.) in
   let tlen = trigger_len_of_kind kind in
   let tpos = Option.value tpos ~default:(fst (Editor_actions.sel_span auuid) - tlen) in
   let ac =
-    { kind; x; y; cy; pos_pending = Option.is_none pos
+    { kind; anchor = None
     ; flip = None; flipx = None; query = ""
     ; tpos; tlen
-    ; items = []; chosen = 0; auuid; editor = Editor_state.editing (); replaced_source }
+    ; items = []; previous_results = None; chosen = 0; auuid; editor = Editor_state.editing (); replaced_source }
   in
   (* cljs autopair: typing [[ inputs ]] immediately with the caret kept
      inside the brackets; insert_text consumes the ghost pair on choice *)
@@ -1544,35 +1572,15 @@ let open_ac ?tpos ?(autopair = true) ?replaced_source t kind =
         | None -> ())
    | _ -> ());
   (match kind with
-   | Page_ref | Page_embed -> load_titles t
+   | Page_ref | Page_embed -> load_titles t kind
    | Tag_search -> load_tag_titles t
-   | Template_search -> load_templates t   | Block_ref | Embed_ref -> ()
-   | Slash -> ());
+   | Template_search -> load_templates t
+   | Block_ref | Embed_ref | Slash -> ());
   set_cm t None;
-  set_ac t (Some (refresh_items t ac));
-  measure_ac t kind
+  if query = "" then set_ac t (Some (refresh_items t ac))
+  else ac_update t ac query;
+  position_ac t ac
   end
-;;
-
-let ac_update t ac q =
-  incr t.gen;
-  if ac.kind = Slash then
-    match
-      filter_slash_result q
-        (slash_items ~statuses:[] ~priorities:[]
-           ~has_heading:(editing_has_heading ()))
-    with
-    | Slash_close -> close_ac t
-    | Slash_items items ->
-        set_ac t (Some { ac with query = q; chosen = 0; items });
-        (* async refresh with status/priority closed values *)
-        ignore (refresh_items t { ac with query = q; chosen = 0; items })
-  else (
-    let ac = { ac with query = q; chosen = 0 } in
-    set_ac t (Some (refresh_items t ac));
-    if ac.kind = Block_ref then run_block_search t ac
-    else if (ac.kind = Page_ref || ac.kind = Embed_ref) && String.trim q <> ""
-    then run_node_search t ac)
 ;;
 
 let query_closed_kind kind q =
@@ -1747,10 +1755,9 @@ let on_model_input ?before ?(typing = true) ~deleted uuid =
       match edited_reference with
       | None -> on_buffer_change ?before t ~deleted uuid
       | Some (m, range) ->
-          open_ac ~tpos:range.start_off ~autopair:false t Page_ref;
-          Option.iter (fun ac ->
-            let start = range.start_off + 2 in
-            ac_update t ac (S.sub m.source start (m.caret - start))) (get t).ac
+          let start = range.start_off + 2 in
+          let query = S.sub m.source start (m.caret - start) in
+          open_ac ~tpos:range.start_off ~autopair:false ~query t Page_ref
 
 (* Navigation invalidates the query prefix. Only a buffer change may
    start a search, even when the new caret is inside another reference. *)
@@ -2557,10 +2564,8 @@ let open_configured_search t checkpoint kind =
       let query = S.sub prefix (start + length) (caret - start - length) in
       if query_closed_kind kind query
       then false else begin
-        open_ac ~tpos:start ~autopair:false t kind;
-        match (get t).ac with
-        | Some ac -> ac_update t ac query; true
-        | None -> false
+        open_ac ~tpos:start ~autopair:false ~query t kind;
+        Option.is_some (get t).ac
       end
 
 let prepare_configured ?(lease = fun () -> true) t ac =
@@ -2763,18 +2768,7 @@ let apply_item t ac ~meta it =
        | Page_ref -> insert_text ac "[[]]" 2
        | Embed_ref -> insert_text ac "" 0
        | _ -> erase_trigger_text ac);
-      invalidate_ac t;
-      (match kind with
-       | Page_ref | Page_embed | Tag_search -> load_titles t
-       | Template_search -> load_templates t
-       | _ -> ());
-      set_ac t
-        (Some
-           (refresh_items t
-              { ac with kind; flip = None; flipx = None; query = "";
-                tlen = (match kind with Template_search -> 1 | Page_ref -> 2 | _ -> 0)
-              ; items = []; chosen = 0 }));
-      measure_ac t kind
+      open_ac ~tpos:ac.tpos ~autopair:false ?replaced_source:ac.replaced_source t kind
   | Embed_target target_id ->
       erase_trigger_text ac;
       close_ac t;
@@ -2840,8 +2834,14 @@ let chosen_scroll t chosen =
        0)
 ;;
 
-let move_chosen t dir =
+(* Visible rows from an earlier query have no indices in the new one. *)
+let selectable_ac t =
   match (get t).ac with
+  | Some { previous_results = Some _; _ } -> None
+  | ac -> ac
+
+let move_chosen t dir =
+  match selectable_ac t with
   | Some ac ->
       let n = List.length ac.items in
       if n > 0 then (
@@ -2852,13 +2852,13 @@ let move_chosen t dir =
 ;;
 
 let set_chosen t i =
-  match (get t).ac with
+  match selectable_ac t with
   | Some ac -> set_ac t (Some { ac with chosen = i })
   | None -> ()
 ;;
 
 let apply_index t i =
-  match (get t).ac with
+  match selectable_ac t with
   | Some ac ->
       Option.iter (fun it -> apply_item t ac ~meta:false it)
         (List.nth_opt ac.items i)

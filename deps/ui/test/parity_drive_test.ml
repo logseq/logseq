@@ -2267,6 +2267,34 @@ let run ~finish =
       Editor_actions.focus_pending ());
   Runtime.schedule_flush := (fun cb -> cb ());
   (* A. autocomplete popups *)
+  let previous_sink = !Editor_sink.current in
+  let measured = ref None and requested_offset = ref None in
+  Editor_sink.register { previous_sink with caret_geometry = (fun _ offset ->
+    requested_offset := Some offset;
+    !measured) };
+  let mounted () =
+    find_where s (fun n -> M.string_prop n "accessibility-identifier" = Some "ui__ac") <> [] in
+  List.iter (fun (trigger, query) ->
+    let prefix = "note " in
+    stage_main_session [ block "b1" prefix ];
+    set_editing ~caret:(String.length prefix) "b1" prefix;
+    measured := None;
+    String.iter (fun c -> type_char "b1" (String.make 1 c)) trigger;
+    S.flush s;
+    check (trigger ^ " waits for its anchor before mounting")
+      (P.ac_open () && not (mounted ()));
+    type_char "b1" query;
+    measured := Some (100., 96., 26.);
+    P.position_ac st (Option.get (ac_of st));
+    S.flush s;
+    check (trigger ^ " anchors at the trigger end after delayed layout")
+      (mounted () && !requested_offset = Some (String.length (prefix ^ trigger))
+       && match ac_of st with
+          | Some ac -> ac.anchor = Some {left = 80.; top = 120.; line_top = 96.}
+          | None -> false);
+    P.close_ac st;
+    clear_editing ())
+    ["[[", "foo"; "#", "tag"; "/", "da"];
   test_ac_slash st s;
   test_ac_slash_switch st s;
   test_ac_slash_embed st s;
@@ -2277,6 +2305,7 @@ let run ~finish =
   test_ac_template st s;
   test_ac_tag st s;
   test_ac_paren_warn st s;
+  Editor_sink.register previous_sink;
   (* C. block context menu *)
   test_cm_entries st;
   test_cm_dismissal st;

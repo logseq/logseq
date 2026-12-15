@@ -131,7 +131,8 @@ type popup_menu =
 
 type popup =
   { kind : popup_kind
-  ; configured : (Popups_state.configured_checkpoint * unit ref) option
+  ; configured : Popups_state.configured_checkpoint option
+  ; session : unit ref
   ; uuid : string
   ; from : int (* start of the range the popup replaces *)
   ; cy : int
@@ -139,8 +140,7 @@ type popup =
   ; cd : int
   ; hour : int (* time-of-day for datetime commits, local time *)
   ; tmin : int
-  ; x : float (* viewport position of the popover's top-left *)
-  ; y : float
+  ; anchor : Editor_sink.popup_anchor option
   ; menu : popup_menu option
   ; rpt : repeat option
   }
@@ -167,17 +167,14 @@ let publish () =
   | None -> ()
 
 let owns_popup p =
-  match p.configured with
-  | None -> (match !active with Some {configured=None; _} -> true | _ -> false)
-  | Some (_, token) ->
-      match !active with
-      | Some {configured=Some (_, live); _} -> token == live
-      | _ -> false
+  match !active with
+  | Some live -> live.session == p.session
+  | None -> false
 
 let popup_current p =
   owns_popup p && match p.configured with
   | None -> true
-  | Some (checkpoint, _) -> Popups_state.configured_checkpoint_current checkpoint
+  | Some checkpoint -> Popups_state.configured_checkpoint_current checkpoint
 
 let retire_popup () =
   active := None;
@@ -377,20 +374,22 @@ let nlp_commit p =
     | None ->
         Toast.warning (I18n.tf "date/invalid-date-warning" [ v ])
 
-(* cljs open-editor-popup! anchors at the caret mirror span; a popup
-   opened on a selected (non-editing) block — the `p d` chord — anchors
-   under the block row instead. The popover's own viewport clamp and
-   anchor flip replace the old cal_clamp_in_view *)
-let cal_pos uuid =
-  match Editor_sink.popup_pos uuid with
-  | Some (x, y, _) -> (x, y)
-  | None -> (
-      match Ui_services.dom_query (".ls-block[blockid='" ^ uuid ^ "']")
-      with
+let show_popup p =
+  active := Some p;
+  Runtime.editor_popup_open := true;
+  publish ();
+  let place anchor = update_p (fun live -> { live with anchor = Some anchor }) in
+  match A.edit_model p.uuid with
+  | Some model ->
+      Editor_sink.position_popup p.uuid ~offset:model.caret
+        ~current_session:(fun () -> popup_current p) ~place ~cancel:(fun () -> close_popup p)
+  | None ->
+      (* The p d chord can open the picker on a selected, non-editing block. *)
+      match Ui_services.dom_query (".ls-block[blockid='" ^ p.uuid ^ "']") with
       | Some blk ->
-          let rx, ry, _rw, rh = blk.Ui_services.rect () in
-          (rx +. 24., ry +. rh +. 4.)
-      | None -> (240., 96.))
+          let x, y, _, height = blk.Ui_services.rect () in
+          place { left = x +. 24.; top = y +. height +. 4.; line_top = y }
+      | None -> close_popup p
 
 (* cljs base-ui avoidCollisions for the horizontal axis too: the
    two-column picker can overflow the right edge — shift it left
@@ -402,7 +401,8 @@ let clamp_x () =
       let vw = Ui_services.dom_viewport_width () in
       if rx +. rw > vw -. 8. then
         update_p (fun q ->
-            { q with x = Float.max 8. (vw -. 8. -. rw) }))
+            { q with anchor = Option.map (fun (a : Editor_sink.popup_anchor) ->
+                { a with left = Float.max 8. (vw -. 8. -. rw) }) q.anchor }))
   | None -> ()
 
 (* ---------- repeat panel (cljs property/value.cljs repeat-setting) -- *)
@@ -1022,7 +1022,9 @@ let popup_body ps (p : popup) : t =
 let popup_popover ps : t =
   popover ~transition:Ui_components.popover_transition ~key:"editor-popup"
     ~target:(reactive
-      (fun po -> match po with Some p -> At (p.x, p.y) | None -> At (0., 0.)) ps)
+      (function
+        | Some { anchor = Some a; _ } -> At (a.left, a.top)
+        | _ -> At (0., 0.)) ps)
     ~on_dismiss:(fun _ -> with_p (fun p -> close_popup p))
     [ reactive ~equal:kind_eq
         (fun po ->
@@ -1037,7 +1039,7 @@ let popup_view = Lui_elements.scoped (fun context ->
   let vs = popup_vs_of context in
   let ps = (Signal.value (vs)) in
   let open_s =
-    Logseq_el.own context (Signal.map (fun po -> po <> None) ps)
+    Logseq_el.own context (Signal.map (function Some { anchor = Some _; _ } -> true | _ -> false) ps)
   in
   (if_ ~test:open_s (popup_popover ps)))
 
@@ -1260,17 +1262,13 @@ let load_repeat p ident =
 (* ---------- popup entries ---------- *)
 
 let open_cal ?configured kind uuid from =
-  let configured = Option.map (fun checkpoint -> checkpoint, ref ()) configured in
   let today = Dates.fields (Dates.date_now ()) in
-  let x, y = cal_pos uuid in
   let p =
-    { kind; configured; uuid; from
+    { kind; configured; session = ref (); uuid; from
     ; cy = today.Dates.year; cm = today.Dates.month; cd = today.Dates.day
-    ; hour = 0; tmin = 0; x; y; menu = None; rpt = None }
+    ; hour = 0; tmin = 0; anchor = None; menu = None; rpt = None }
   in
-  active := Some p;
-  Runtime.editor_popup_open := true;
-  publish ();
+  show_popup p;
   (match kind with
    | Cal_prop (ident, _) -> load_repeat p ident
    | _ -> ())
@@ -1278,15 +1276,10 @@ let open_cal ?configured kind uuid from =
 (* ---------- link / image-link form ---------- *)
 
 let open_link_form ?configured image uuid from =
-  let configured = Option.map (fun checkpoint -> checkpoint, ref ()) configured in
-  let x, y = cal_pos uuid in
-  let p =
-    { kind = Link_form { image; url = ""; label = "" }; configured; uuid; from; cy = 0; cm = 0; cd = 0
-    ; hour = 0; tmin = 0; x; y; menu = None; rpt = None }
-  in
-  active := Some p;
-  Runtime.editor_popup_open := true;
-  publish ()
+  show_popup
+    { kind = Link_form { image; url = ""; label = "" }; configured; session = ref ()
+    ; uuid; from; cy = 0; cm = 0; cd = 0; hour = 0; tmin = 0
+    ; anchor = None; menu = None; rpt = None }
 
 (* ---------- popup key router (runs before editor_keys) ---------- *)
 
