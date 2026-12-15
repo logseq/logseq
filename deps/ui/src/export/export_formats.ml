@@ -925,6 +925,11 @@ let strip_outline_prefix line =
     String.sub line 2 (String.length line - 2)
   else line
 
+let embedded_heading_text line =
+  let stripped = strip_outline_prefix line in
+  let text = strip_heading_marker stripped in
+  if text <> stripped then Some text else None
+
 let split_html_line_segments lines =
   let rec collect_content marker acc lines =
     match lines with
@@ -957,6 +962,7 @@ let split_html_line_segments lines =
     || raw_html_block_suffix line <> None
     || table_row line
     || horizontal_rule line
+    || embedded_heading_text line <> None
   in
   let rec scan text segments lines =
     match lines with
@@ -1046,7 +1052,14 @@ let split_html_line_segments lines =
                         let segments = flush_text text segments in
                         scan [] (Html_hr_segment :: segments) rest
                       end
-                      else scan (line :: text) segments rest)
+                      else begin
+                        let line =
+                          match embedded_heading_text line with
+                          | Some heading -> heading
+                          | None -> line
+                        in
+                        scan (line :: text) segments rest
+                      end)
             end)
   in
   scan [] [] lines
@@ -2717,9 +2730,11 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
               Buffer.add_char b '>')
             cells;
           Buffer.add_string b "</tr>";
-          header_done := true
+          header_done := true;
+          emitted_row := true
         end)
       rows;
+    if not !emitted_row then Buffer.add_string b "<tr/>";
     Buffer.add_string b "</table>"
   in
   let add_html_segments depth segments trailing_boundary =

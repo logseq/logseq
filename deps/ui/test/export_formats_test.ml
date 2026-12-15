@@ -69,6 +69,19 @@ let test_structured_block_parity () =
     (opml_body lazy_quote_content);
   eqs "lazy quote continuation remains quoted in HTML"
     "<ul>\n  <li>\n    <blockquote>\n      <p>first<br/>continuation<br/></p>\n    </blockquote>\n  </li>\n</ul>"
-    (html_body lazy_quote_content)
+    (html_body lazy_quote_content);
+
+  let single_column_separator_content = "- | a\n  |---\n  | 1" in
+  eqs "single-column table separator is omitted in OPML"
+    (opml_wrapper "    <outline text=\"| a  | 1\"/>\n")
+    (opml_body single_column_separator_content);
+  eqs "single-column table separator forms an empty table in HTML"
+    "<ul>\n  <li>| a<table style=\"width:100%\"><tr/></table><p>  | 1</p></li>\n</ul>"
+    (html_body single_column_separator_content);
+
+  let quote_heading_content = "- > quote\n  # Heading\n  after" in
+  eqs "quote ends before a following Markdown heading in HTML"
+    "<ul>\n  <li>\n    <blockquote>\n      <p>quote<br/></p>\n    </blockquote>\n    <p>Heading<br/>  after</p>\n  </li>\n</ul>"
+    (html_body quote_heading_content)
 
 let run () = test_structured_block_parity ()
