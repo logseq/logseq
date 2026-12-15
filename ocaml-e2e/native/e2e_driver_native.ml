@@ -447,6 +447,38 @@ let of_fixture fixture =
     let* () = search title in
     click_search_result title
   in
+  let search_open title =
+    let landed () =
+      let* snapshot = state () in
+      Js.Promise.resolve
+        (match optional snapshot "page" with
+         | Some page -> string page "title" = title
+         | None -> false)
+    in
+    let rec wait_landed remaining =
+      let* landed = landed () in
+      if landed then Js.Promise.resolve true
+      else if remaining <= 0 then Js.Promise.resolve false
+      else
+        let* () = Native_fixture.delay 100. in
+        wait_landed (remaining - 1)
+    in
+    (* Mirror the web driver's goto_page contract: a dropped result click
+       must not turn later page writes into writes on the wrong page. *)
+    let rec attempt remaining =
+      if remaining <= 0 then
+        Js.Exn.raiseError ("Timed out waiting for page " ^ title)
+      else
+        let* () = search title in
+        let* () = click_search_result ~nodes_only:true title in
+        let* landed = wait_landed 40 in
+        if landed then Js.Promise.resolve ()
+        else
+          let* () = press_key "Escape" in
+          attempt (remaining - 1)
+    in
+    attempt 3
+  in
   let wait_for_text text =
     until text (fun () ->
       let* nodes = tree ["kind", Json.string "text"; "text", Json.string text] in
@@ -630,11 +662,7 @@ let of_fixture fixture =
   ; paste = (fun () -> press_key "ControlOrMeta+V")
   ; undo = (fun () -> press_key "ControlOrMeta+Z")
   ; redo = (fun () -> press_key "ControlOrMeta+Y")
-  ; search_open = (fun title ->
-      let* () = search title in
-      let* () = click_search_result ~nodes_only:true title in
-      let* _ = await_page title in
-      Js.Promise.resolve ())
+  ; search_open
   ; toggle_right_sidebar =
       (fun () -> click "identifier" (Json.string "rs-toggle"))
   ; search_open_in_right_sidebar
