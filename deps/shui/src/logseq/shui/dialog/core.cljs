@@ -122,17 +122,61 @@
   (doseq [{:keys [id]} @*modals]
     (close! id)))
 
+(defn- snapshot-content
+  "Static copy of a modal's content as currently rendered, for the crossfade's
+   exit layer. Rendering the old content element again would mount a fresh
+   instance of it, which reloads its data and takes focus while fading out."
+  [id]
+  (when-let [^js el (js/document.querySelector
+                     (str "[data-modal-content=\"" id "\"]"))]
+    (let [node (.cloneNode el true)
+          ;; the copy keeps form values but not scroll offsets
+          scrolled (into []
+                         (keep-indexed (fn [i ^js n]
+                                         (let [top (.-scrollTop n)
+                                               left (.-scrollLeft n)]
+                                           (when-not (and (zero? top) (zero? left))
+                                             [i top left]))))
+                         (array-seq (.querySelectorAll el "*")))]
+      (.removeAttribute node "data-modal-content")
+      (.remove (.-classList node) "dialog-phase-enter")
+      (.setAttribute node "inert" "")
+      ;; While it fades, the copy must not answer id lookups meant for the
+      ;; live content, nor load or play embedded media again.
+      (doseq [^js n (array-seq (.querySelectorAll node "[id]"))]
+        (.removeAttribute n "id"))
+      (doseq [^js n (array-seq (.querySelectorAll node "iframe"))]
+        (.removeAttribute n "srcdoc")
+        (.setAttribute n "src" "about:blank"))
+      (doseq [^js n (array-seq (.querySelectorAll node "video, audio"))]
+        (.removeAttribute n "autoplay")
+        (.setAttribute n "preload" "none"))
+      {:node node :scrolled scrolled})))
+
+(defn- attach-snapshot!
+  [{:keys [^js node scrolled]} ^js layer]
+  (when (and layer (not (.contains layer node)))
+    (.appendChild layer node)
+    (let [nodes (.querySelectorAll node "*")]
+      (doseq [[i top left] scrolled
+              :let [^js n (.item nodes i)]]
+        (set! (.-scrollTop n) top)
+        (set! (.-scrollLeft n) left)))))
+
 (defn transition-to!
   "Replace a modal's content in-place with a crossfade animation.
    Keeps the dialog container, overlay, and position stable.
    Optionally merges new-opts into the modal config (e.g. :close-btn?, :content-props)."
   [id new-content & [new-opts]]
   (when-let [[index config] (get-modal id)]
-    (let [content (if (fn? new-content) (new-content config) new-content)
+    (let [snapshot (snapshot-content id)
+          content (if (fn? new-content) (new-content config) new-content)
           new-config (merge config
                             (dissoc new-opts :id)
                             {:content content
-                             :prev-content (:content config)
+                             :prev-snapshot snapshot
+                             ;; keys the layers, so a new transition restarts both fades
+                             :transition-n (inc (:transition-n config 0))
                              :transitioning? true})]
       (swap! *modals assoc index new-config))))
 
@@ -140,18 +184,18 @@
   "Remove transition state from a modal after crossfade completes."
   [id]
   (when-let [[index config] (get-modal id)]
-    (swap! *modals assoc index (dissoc config :prev-content :transitioning?))))
+    (swap! *modals assoc index (dissoc config :prev-snapshot :transitioning?))))
 
 ;; components
 (hsx/defc modal-inner
   [config]
   (let [{:keys [id title description content footer on-open-change align open?
                 auto-width? close-btn? root-props content-props
-                prev-content transitioning?]} config
+                prev-snapshot transition-n transitioning?]} config
         props (dissoc config
                       :id :title :description :content :footer :auto-width? :close-btn?
                       :close :align :on-open-change :open? :root-props :content-props
-                      :prev-content :transitioning?)
+                      :prev-snapshot :transition-n :transitioning?)
         props (assoc-in props [:overlay-props :data-align] (name (or align :center)))]
 
     (hooks/use-effect!
@@ -187,23 +231,30 @@
        (dialog-content
         (cond-> (merge props content-props)
           auto-width? (assoc :data-auto-width true)
-          (false? close-btn?) (assoc :data-close-btn false))
+          (false? close-btn?) (assoc :data-close-btn false)
+          transitioning? (assoc :data-transitioning true))
 
         ;; nested title component is required for radix dialog content
         (dialog-title {:class (when (nil? title) "hidden")} title)
         (when description (dialog-description description))
 
-        (when (or content prev-content)
+        (when content
           [:div.ui__dialog-main-content
            {:class (when transitioning? "relative overflow-hidden")}
-           (when (and transitioning? prev-content)
-             [:div {:class "absolute inset-0 z-10 dialog-phase-exit pointer-events-none"
-                    :on-animation-end (fn [] (clear-transition! id))}
-              prev-content])
-           (when content
-             [:div {:class (cond-> "h-full"
-                             transitioning? (str " dialog-phase-enter"))}
-              content])])
+           (when (and transitioning? prev-snapshot)
+             [:div {:key (str "exit-" transition-n)
+                    :class "absolute inset-0 z-10 dialog-phase-exit pointer-events-none"
+                    :ref #(attach-snapshot! prev-snapshot %)}])
+           [:div {:key (str "content-" transition-n)
+                  :data-modal-content (str id)
+                  :class (cond-> "h-full"
+                           transitioning? (str " dialog-phase-enter"))
+                  ;; the enter fade outlasts the exit fade; ignore
+                  ;; animationend bubbling up from the content
+                  :on-animation-end (fn [^js e]
+                                      (when (= (.-target e) (.-currentTarget e))
+                                        (clear-transition! id)))}
+            content]])
 
         (when footer
           (dialog-footer footer)))))))

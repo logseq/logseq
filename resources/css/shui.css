@@ -717,14 +717,32 @@ kbd.shui-shortcut-key-pressed,
   from { opacity: 1; }
   to { opacity: 0; }
 }
+/* No `to`: fades in to the element's own opacity (the close button's is 70%). */
 @keyframes dialogContentFadeIn {
   from { opacity: 0; }
-  to { opacity: 1; }
 }
 .dialog-phase-exit {
   animation: dialogContentFadeOut 200ms ease-out forwards;
+
+  /* The exit layer is a copy of the old content. Inserting it restarts the
+     content's own animations and transitions, so show them finished. */
+  & *, & *::before, & *::after {
+    animation-delay: -60s !important;
+    transition: none !important;
+  }
 }
-.dialog-phase-enter {
-  opacity: 0;
-  animation: dialogContentFadeIn 200ms ease-in 100ms forwards;
+/* The close button comes with the new content. The transition ends on the
+   enter layer's animationend. */
+.dialog-phase-enter,
+.ui__dialog-content[data-transitioning] > .ui__dialog-close {
+  animation: dialogContentFadeIn 200ms ease-in 100ms both;
+}
+@media (prefers-reduced-motion: reduce) {
+  /* 1ms rather than none, so animationend still ends the transition. */
+  .dialog-phase-exit,
+  .dialog-phase-enter,
+  .ui__dialog-content[data-transitioning] > .ui__dialog-close {
+    animation-duration: 1ms;
+    animation-delay: 0s;
+  }
 }
