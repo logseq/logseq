@@ -44,6 +44,7 @@
 
 (declare coerce-http-response)
 (declare <sync-auth-state-to-db-worker!)
+(declare <get-remote-graphs)
 
 (defn fetch-json
   [url opts {:keys [response-schema error-schema] :or {error-schema :error}}]
@@ -229,7 +230,16 @@
 
 (defn <rtc-start!
   [repo & {:keys [_stop-before-start?] :as _opts}]
-  (p/let [_ (<wait-for-db-worker-ready!)]
+  (p/let [_ (<wait-for-db-worker-ready!)
+          ;; Was this graph synced before? Persisted in the graph's own DB,
+          ;; independent of the remote list being loaded.
+          known-synced-uuid (<get-rtc-graph-uuid repo)
+          _ (when (and known-synced-uuid
+                       (not (remote-graph repo))
+                       (not (:rtc/loading-graphs? (state/get-state))))
+              ;; Previously synced but remote list not loaded yet — fetch it
+              ;; before deciding, instead of skipping and stopping RTC.
+              (<get-remote-graphs))]
     (if (should-start-rtc? repo)
       (do
         (log/info :db-sync/start {:repo repo})
