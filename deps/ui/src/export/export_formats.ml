@@ -874,13 +874,26 @@ let single_line_latex line =
   end
   else None
 
+let table_separator_line line =
+  let line = Str_util.trim line in
+  let len = String.length line in
+  let rec scan i seen_dash =
+    if i = len then seen_dash
+    else
+      match line.[i] with
+      | '-' -> scan (i + 1) true
+      | ':' | ' ' | '|' -> scan (i + 1) seen_dash
+      | _ -> false
+  in
+  len >= 2 && line.[0] = '|' && scan 1 false
+
 let table_row line =
   let line = Str_util.trim line in
   let len = String.length line in
   let rec has_second_pipe i =
     i < len && (line.[i] = '|' || has_second_pipe (i + 1))
   in
-  len >= 2 && line.[0] = '|' && has_second_pipe 1
+  len >= 2 && line.[0] = '|' && (has_second_pipe 1 || table_separator_line line)
 
 let markdown_quote_line line =
   let len = String.length line in
@@ -2686,6 +2699,7 @@ let html ~indent_unit ?(removals = no_removals) ?(level = None) content =
   let add_table rows =
     Buffer.add_string b "<table style=\"width:100%\">";
     let header_done = ref false in
+    let emitted_row = ref false in
     List.iter
       (fun row ->
         let cells = table_cells row in
