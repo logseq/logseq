@@ -9,6 +9,8 @@ open Datascript
 
 type handler = string -> tx_report -> unit
 
+exception Pending_tx_rolled_back of exn
+
 (* deferred handlers keyed by cljs listen-key name ("markdown-mirror",
    "search", ...); :db-sync is hoisted out below like cljs does. *)
 let deferred_handlers : (string, handler) Hashtbl.t = Hashtbl.create 8
@@ -19,8 +21,8 @@ let register key f = Hashtbl.replace deferred_handlers key f
 let update_checksum : (string -> tx_report -> unit) ref =
   ref (fun _ _ -> ())
 
-let persist_local_tx : (string -> tx_report -> unit) ref =
-  ref (fun _ _ -> ())
+let persist_local_tx : (after_commit:((unit -> unit) -> unit) -> handler) ref =
+  ref (fun ~after_commit:_ _ _ -> ())
 
 
 (* perf-time-ms — float ms *)
@@ -395,15 +397,39 @@ let process_committed_tx ~persist_enabled ~checksum_enabled
   in
   let handler_timings = ref [] in
   let checksum_at = ref (perf_time_ms ()) in
-  with_client_ops_tx (fun () ->
-      if checksum_enabled && not !Sync_state.pending_replay then
-        run_post_commit repo r.tx_meta "update-checksum" (fun () ->
-            !update_checksum repo r);
-      checksum_at := perf_time_ms ();
-      if persist_enabled then
-        run_post_commit repo r.tx_meta "persist-local-tx" (fun () ->
-            invoke_listener_handler handler_timings "db-sync"
-              !persist_local_tx repo r));
+  (* A split graph's display is an in-memory projection. Its pending row
+     is the only recoverable copy of a local edit until upload. *)
+  let display_edit =
+    persist_enabled && not !Sync_state.pending_replay
+    && Option.exists (fun server -> server != conn) (Sync_state.server_conn repo)
+    && Option.exists (fun display -> display == conn) (Worker_state.datascript_conn repo)
+    && Option.is_none (Datascript.storage r.db_after)
+  in
+  let notifications = ref [] in
+  let after_commit notify = notifications := notify :: !notifications in
+  let save () =
+    invoke_listener_handler handler_timings "db-sync"
+      (!persist_local_tx ~after_commit) repo r
+  in
+  let persist () =
+    if checksum_enabled && not !Sync_state.pending_replay then
+      run_post_commit repo r.tx_meta "update-checksum" (fun () ->
+          !update_checksum repo r);
+    checksum_at := perf_time_ms ();
+    if display_edit then save ()
+    else if persist_enabled then run_post_commit repo r.tx_meta "persist-local-tx" save
+  in
+  (try with_client_ops_tx persist with
+   | error when display_edit ->
+       (* Restore only this tentative revision, before broadcasting it.
+          A later revision must never be overwritten by the rollback. *)
+       Conn.update_db conn (fun current ->
+           if current == r.db_after then r.db_before else current);
+       let rolled_back = Conn.db conn == r.db_before in
+       report_post_commit_error repo r.tx_meta "persist-local-tx" error;
+       if rolled_back then raise (Pending_tx_rolled_back error);
+       raise error);
+  List.iter (run_post_commit repo r.tx_meta "notify-local-tx") (List.rev !notifications);
   let checksum_at = !checksum_at in
   let persist_at = perf_time_ms () in
   let sync_result =

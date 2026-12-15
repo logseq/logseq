@@ -1158,6 +1158,7 @@ let apply_history_action repo tx_id undo (policy : tx_meta) =
     | Some entry -> commit_history repo conn tx_id ~undo policy entry
   with
   | History_conflict -> refuse "history-conflict"
+  | Db_listener.Pending_tx_rolled_back _ as error -> raise error
   | e ->
       Worker_log.error "undo-redo-failed" [ "repo", repo; "error", Printexc.to_string e ];
       refuse "error"

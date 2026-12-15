@@ -2417,7 +2417,10 @@ let rec enqueue_local_tx_aux ~after_commit repo (tx_report : tx_report) : string
 
 and persist_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report : tx_report) normalized reversed
     : string option =
-  if not (Sync_state.has_client_ops_conn repo) then None
+  if not (Sync_state.has_client_ops_conn repo) then (
+    if Option.is_some (Sync_state.server_conn repo) then
+      failwith "Cannot save a synced edit without the pending transaction store";
+    None)
   else begin
     let tx_meta = tx_report.tx_meta in
     let tx_id =
