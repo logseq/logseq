@@ -1547,7 +1547,11 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
   | "scroll-by" ->
     (match target with
      | Some id ->
-       let dx = jfloat "dx" parsed and dy = jfloat "dy" parsed in
+       (* Element coordinates cross the host boundary in logical pixels;
+          LUI scroll offsets are device pixels. *)
+       let scale = e.scale () in
+       let dx = jfloat "dx" parsed *. scale
+       and dy = jfloat "dy" parsed *. scale in
        if dx <> 0. then
          e.apply_actions (Ui.scroll_by ~axis:Ui.X e.ui e.store id dx);
        if dy <> 0. then
