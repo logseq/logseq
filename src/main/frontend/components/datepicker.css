@@ -292,7 +292,8 @@ html.dark .ls-date-picker .ls-date-picker-time-input {
 /* Long translations ("Utiliser l'heure actuelle", "Использовать текущее
    время") wrap to two lines instead of running past the picker's edge. */
 .ls-date-picker .ls-date-picker-now {
-  @apply ml-auto text-xs min-w-0 flex-shrink whitespace-normal text-right py-1;
+  @apply ml-auto text-xs min-w-0 flex-shrink whitespace-normal text-right;
+  padding-block: 4px;
   height: auto;
   min-height: 28px;
   line-height: 1.2;
