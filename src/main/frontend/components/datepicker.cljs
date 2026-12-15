@@ -29,6 +29,10 @@
   [^js d]
   (js/Date. (.getFullYear d) (.getMonth d) (.getDate d)))
 
+(defn- in-range?
+  [^js d]
+  (<= min-year (.getFullYear d) max-year))
+
 (defn- clamp-day
   [^js d]
   (let [y (.getFullYear d)]
@@ -247,9 +251,21 @@
   while typing and back to the earlier month when the text is cleared."
   [month set-month*]
   (let [*month-before-typing (hooks/use-ref nil)
+        *last-parse (hooks/use-ref nil)
+        ;; Only a parse that covers the whole input counts: a partial match
+        ;; ("2 weeks from today" -> "today") would preview the wrong day.
+        read-date (fn [v]
+                    (let [[last-v last-r] (hooks/deref *last-parse)]
+                      (if (= v last-v)
+                        last-r
+                        (let [r (when-not (string/blank? v)
+                                  (let [r (nlp/parse v)]
+                                    (when (and (:full? r) (in-range? (:date r))) r)))]
+                          (hooks/set-ref! *last-parse [v r])
+                          r))))
         [text set-text!] (hooks/use-state "")
         [error? set-error!] (hooks/use-state false)
-        parsed (hooks/use-memo #(when-not (string/blank? text) (nlp/parse text)) [text])]
+        parsed (read-date text)]
     ;; Show "can't read that" after a short pause instead of on every keystroke.
     (hooks/use-effect!
      (fn []
@@ -263,7 +279,7 @@
      :fail! #(set-error! true)
      :reset! (fn [] (set-text! "") (set-error! false))
      :update! (fn [v]
-                (let [r (when-not (string/blank? v) (nlp/parse v))]
+                (let [r (read-date v)]
                   (when (and (string/blank? text) (not (string/blank? v)))
                     (hooks/set-ref! *month-before-typing month))
                   (set-text! v)
@@ -335,6 +351,14 @@
   readable echo of the parse (or the can't-read state)."
   [{:keys [input-ref typed echo-id datetime? on-key-down]}]
   (let [{:keys [text parsed show-error? update!]} typed]
+    ;; Read by the input's min-width in datepicker.css (HSX style maps don't
+    ;; take custom properties).
+    (hooks/use-layout-effect!
+     (fn []
+       (some-> ^js (hooks/deref input-ref) .-style
+               (.setProperty "--ls-date-typed-chars" (str (count text))))
+       nil)
+     [text])
     [:div.search-section
      [:div.search-input
       (shui/tabler-icon "calendar" {:size 16 :class "ls-icon-search"})
@@ -352,14 +376,18 @@
         :aria-describedby echo-id
         :on-change #(update! (util/evalue %))
         :on-key-down on-key-down})
-      [:span.ls-date-picker-echo
-       (cond-> {:id echo-id
-                :aria-live "polite"
-                :data-state (cond show-error? "error" parsed "ok" :else "idle")}
-         show-error? (assoc :title (t :date/invalid-date-warning (pr-str (string/trim text)))))
-       (cond
-         parsed (format-preview (:date parsed) (and datetime? (:time? parsed)))
-         show-error? [:<> (shui/tabler-icon "alert-circle" {:size 14}) (t :date.picker/unreadable-warning)])]
+      (let [echo (when parsed (format-preview (:date parsed) (and datetime? (:time? parsed))))]
+        [:span.ls-date-picker-echo
+         (cond-> {:id echo-id
+                  :aria-live "polite"
+                  :data-state (cond show-error? "error" parsed "ok" :else "idle")}
+           echo (assoc :title echo)
+           show-error? (assoc :title (t :date/invalid-date-warning (pr-str (string/trim text)))))
+         (cond
+           echo [:span.ls-date-picker-echo-text echo]
+           show-error? [:<>
+                        (shui/tabler-icon "alert-circle" {:size 14})
+                        [:span.ls-date-picker-echo-text (t :date.picker/unreadable-warning)]])])
       (when-not (string/blank? text)
         [:a.x {:on-click (fn [e]
                            (util/stop e)
@@ -407,6 +435,8 @@
      :fixed-weeks true
      :show-outside-days true
      :week-starts-on wso
+     ;; Outside days of Jan 1000 / Dec 3000 fall out of the range.
+     :disabled (fn [^js d] (not (in-range? d)))
      :modifiers {:preview (when (and preview (not (same-day? preview selected-day))) preview)}
      :modifiers-class-names {:preview "is-preview"}
      :class "p-0"
@@ -506,7 +536,13 @@
       :ref *root
       ;; Keep the editor's window mousedown "outside" handler from treating
       ;; clicks in the picker as outside clicks.
-      :on-mouse-down util/stop-propagation}
+      :on-mouse-down util/stop-propagation
+      ;; Keys stay in the picker: the block editor (still editing under the
+      ;; /Date picker popup) handles arrows, Delete and "$" on window. Escape
+      ;; and Tab still reach the popup and the hosting dialog.
+      :on-key-down (fn [^js e]
+                     (when-not (contains? #{"Escape" "Tab"} (.-key e))
+                       (.stopPropagation e)))}
      (typed-header {:input-ref *input
                     :typed typed
                     :echo-id (str (or id "ls-date-picker") "-echo")
@@ -525,9 +561,11 @@
      (when datetime?
        (time-row {:value time-value
                   :on-change set-time-value!
+                  ;; Without a stored value the time applies to today, as before.
                   :on-commit (fn [v]
-                               (when (and selected (parse-hh-mm v) (not= v (->hh-mm selected)))
-                                 (on-select (with-time selected v))))}))
+                               (when (and (parse-hh-mm v)
+                                          (if selected (not= v (->hh-mm selected)) (not= v "00:00")))
+                                 (on-select (with-time (or selected today) v))))}))
      (when footer
        [:div.ls-date-picker-footer footer])]))
 

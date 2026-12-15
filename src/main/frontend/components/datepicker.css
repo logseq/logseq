@@ -13,7 +13,8 @@
   --ls-date-text: var(--lx-gray-12, var(--ls-secondary-text-color, var(--rx-gray-12)));
   --ls-date-muted: var(--lx-gray-11, var(--ls-primary-text-color, var(--rx-gray-11)));
   --ls-date-accent: var(--lx-accent-09, hsl(var(--primary)));
-  --ls-date-accent-text: var(--lx-accent-11, hsl(var(--primary)));
+  /* Step 12 keeps AA contrast on the accent-tinted echo and preview tile. */
+  --ls-date-accent-text: var(--lx-accent-12, hsl(var(--primary)));
 
   @apply relative flex flex-col overflow-hidden bg-gray-02;
   width: 300px;
@@ -31,7 +32,9 @@
 
 /* The hosting popover's own padding would double the shell's insets. */
 :is(.ui__dropdown-menu-content, .ui__popover-content):has(> :is(.ls-date-picker, .ls-property-date-picker, .ls-editor-date-picker)),
-.ui__dropdown-menu-content:has(> .ls-property-dialog .ls-property-date-picker) {
+.ui__dropdown-menu-content:has(> .ls-property-dialog .ls-property-date-picker),
+/* Beats the editor popup's own `[data-editor-popup-ref]` padding (editor.css). */
+.ui__popover-content[data-editor-popup-ref=datepicker]:has(> .ls-editor-date-picker) {
   padding: 0;
 }
 
@@ -43,10 +46,17 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  /* A flex item of .search-section: without this the row grows to fit a
+     long echo instead of letting it truncate. */
+  min-width: 0;
 
+  /* The echo keeps its width and the input takes the rest. The input never
+     gets narrower than its text (32px glyph inset + padding), up to 7.5rem,
+     so a long echo truncates before the typed text does. */
   .ls-date-picker-input {
-    flex: 1 1 auto;
-    min-width: 0;
+    flex: 1 1 0%;
+    min-width: min(calc(var(--ls-date-typed-chars, 0) * 0.85ch + 36px), 7.5rem);
+    padding-right: 4px;
   }
 
   > .x {
@@ -57,7 +67,10 @@
 }
 
 .ls-date-picker-echo {
-  @apply inline-flex items-center gap-1 flex-shrink-0 whitespace-nowrap text-xs font-medium;
+  @apply inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   height: 22px;
   padding: 0 8px;
   border-radius: 6px;
@@ -66,13 +79,23 @@
     display: none;
   }
 
+  > svg {
+    flex-shrink: 0;
+  }
+
+  .ls-date-picker-echo-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   &[data-state="ok"] {
     color: var(--ls-date-accent-text);
     background-color: color-mix(in srgb, var(--ls-date-accent) 14%, transparent);
   }
 
   &[data-state="error"] {
-    color: var(--rx-red-11);
+    color: var(--rx-red-12);
     background-color: color-mix(in srgb, var(--rx-red-09) 12%, transparent);
   }
 }
@@ -153,7 +176,6 @@
   width: var(--ls-date-tile);
   height: 22px;
   color: var(--ls-date-muted);
-  opacity: 0.75;
 }
 
 .ls-date-picker-week {
@@ -188,6 +210,16 @@
 .ls-date-picker-day[data-outside] > .ls-date-picker-day-btn {
   color: var(--ls-date-muted);
   opacity: 0.45;
+}
+
+/* Days before 1000 or after 3000 (outside days at the range ends). */
+.ls-date-picker-day[data-disabled] > .ls-date-picker-day-btn {
+  opacity: 0.2;
+  cursor: default;
+
+  &:hover {
+    background-color: transparent;
+  }
 }
 
 /* Today: accent underline under the number. */
@@ -347,5 +379,13 @@ html.dark .ls-date-picker .ls-date-picker-time-input {
   .ls-date-picker-repeat-body,
   .ls-date-picker-repeat-inner {
     transition: none;
+  }
+
+  /* The month menu and the popovers hosting the picker open without the
+     zoom / slide entry animation. */
+  .ls-date-picker-months,
+  :is(.ui__dropdown-menu-content, .ui__popover-content):has(> :is(.ls-date-picker, .ls-property-date-picker, .ls-editor-date-picker)),
+  .ui__dropdown-menu-content:has(> .ls-property-dialog .ls-property-date-picker) {
+    animation: none;
   }
 }
