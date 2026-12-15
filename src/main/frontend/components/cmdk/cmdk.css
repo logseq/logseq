@@ -241,11 +241,12 @@
   min-height: 0;
 }
 
+/* The width snaps when the preview opens: animating flex-basis re-wraps every
+   result on every frame. The preview content's own fade carries the motion. */
 .cmdk-results-list {
   flex: 1 1 100%;
   min-width: 0;
   overflow-y: auto;
-  transition: flex-basis 100ms ease-out;
 }
 
 .cmdk-has-preview .cmdk-results-list {
@@ -400,7 +401,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cmdk-results-list { transition: none; }
   .cmdk-preview-highlight::before { animation: none; background: var(--lx-accent-03-alpha, rgba(59, 130, 246, 0.12)); }
   .cmdk-preview-content { animation: none; }
 }

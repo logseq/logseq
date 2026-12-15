@@ -170,10 +170,11 @@
                     :else (t :cmdk.create/page))
             :icon (cond class "settings" class? "new-class" :else "new-page")
             :icon-theme :gray
+            ;; Trim only the quoted label; creation still receives the raw input.
             :info (cond
-                    class (t :cmdk.info/configure-tag class-name)
-                    class? (t :cmdk.info/create-tag class-name)
-                    :else (t :cmdk.info/create-page q))
+                    class (t :cmdk.info/configure-tag (string/trim class-name))
+                    class? (t :cmdk.info/create-tag (string/trim class-name))
+                    :else (t :cmdk.info/create-page (string/trim q)))
             :source-create :page
             :class class}])))))
 
@@ -1519,8 +1520,10 @@
                            (< (count visible-items) (count items)))
         show-less #(swap! (::results state) assoc-in [group :show] :less)
         show-more #(show-more-results! state group)]
+    ;; The header-less create group gets a gutter on both sides so its highlighted
+    ;; row doesn't sit flush on the dividers and read as part of the next header.
     [:div {:class         (if (= group :create)
-                            "border-b border-gray-06 last:border-b-0"
+                            "border-b border-gray-06 py-1 last:border-b-0"
                             "border-b border-gray-06 pb-1 last:border-b-0")}
      (when-not (= group :create)
        [:div {:class "text-xs py-1.5 px-3 flex justify-between items-center gap-2 text-gray-11 bg-gray-02 h-8"}
@@ -1812,6 +1815,8 @@
        :auto-focus true
        :autoComplete "off"
        :autoCapitalize "off"
+       :autoCorrect "off"
+       :spellCheck false
        :placeholder (input-placeholder)
        :ref #(when-not @input-ref (reset! input-ref %))
        :on-change (fn [e]
