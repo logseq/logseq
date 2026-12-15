@@ -1551,7 +1551,11 @@
           (let [datoms (d/datoms db :avet (:db/ident from-property) (:db/id start-block))
                 tx-data (map (fn [d] {:db/id (:e d)
                                       (:db/ident from-property) :logseq.property/empty-placeholder}) datoms)]
-            (when (seq tx-data) (swap! txs-state concat tx-data)))
+            (when (seq tx-data) (swap! txs-state concat tx-data))
+            ;; Unlinking is not enough: the old value still has
+            ;; :logseq.property/created-from-property, so it would stay
+            ;; invisible in the outline.
+            (otree/-del start-block txs-state db))
 
           :else
           (doseq [id block-ids]
@@ -1606,7 +1610,9 @@
         target-from-property (when sibling?
                                (:logseq.property/created-from-property target-block))
         explicit-restore-from-property (resolve-created-from-property db created-from-property)
-        restore-from-property (or target-from-property explicit-restore-from-property)
+        restore-from-property (or (when (= :db.cardinality/many (:db/cardinality target-from-property))
+                                    target-from-property)
+                                  explicit-restore-from-property)
         new-parent (if sibling? (:block/parent target-block) target-block)
         ;; The Library page only holds normal pages; blocks, classes,
         ;; properties and other page types can't be moved into it.
@@ -1652,6 +1658,15 @@
                                    (distinct [(container-page-eid block) target-page]))]
         (common-util/concat-without-nil tx-data children-page-tx property-tx page-updated-txs)))))
 
+(defn- move-destination
+  "A drop below a single value belongs at the start of the owner's outline."
+  [target sibling? {:keys [created-from-property]}]
+  (let [property (when sibling? (:logseq.property/created-from-property target))]
+    (if (and property (not= :db.cardinality/many (:db/cardinality property))
+             (not created-from-property))
+      [(:block/parent target) false]
+      [target sibling?])))
+
 (defn- transact-move-blocks!
   [conn blocks target-block sibling? opts outliner-op top-level-blocks]
   (ldb/batch-transact-with-temp-conn!
@@ -1663,9 +1678,9 @@
    (fn [conn]
      (doseq [[idx block] (map vector (range (count blocks)) blocks)]
        (let [first-block? (zero? idx)
-             sibling? (if first-block? sibling? true)
-             target-block (if first-block? target-block
-                              (d/entity @conn (:db/id (nth blocks (dec idx)))))
+             [target-block sibling?] (if first-block?
+                                       (move-destination target-block sibling? opts)
+                                       [(d/entity @conn (:db/id (nth blocks (dec idx)))) true])
              block (d/entity @conn (:db/id block))]
          (when-not (move-to-original-position? [block] target-block sibling? false)
            (let [tx-data (move-block @conn block target-block sibling? opts)]
