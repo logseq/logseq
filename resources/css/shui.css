@@ -246,14 +246,15 @@ div[data-radix-popper-content-wrapper] {
 /* Popups, and areas that opt in with data-overlay-scrollbars, draw an
    overlay thumb instead of the native bar (logseq.shui.popup.scrollbar): no
    track, no reserved gutter. An opted-in area holds the thumbs, so it must
-   not scroll itself. */
+   not scroll itself. Block content shown in a popup (a page preview) keeps
+   its native bars: tables and code blocks rely on them. */
 div[data-radix-popper-content-wrapper],
 [data-overlay-scrollbars] {
-  &, & * {
+  &, & *:not(.ls-block, .ls-block *) {
     scrollbar-width: none;
   }
 
-  & ::-webkit-scrollbar {
+  & :not(.ls-block, .ls-block *)::-webkit-scrollbar {
     display: none;
   }
 }
@@ -266,7 +267,8 @@ div[data-radix-popper-content-wrapper],
   position: absolute;
   top: 0;
   left: 0;
-  z-index: 1;
+  /* Above the popup content, whatever its own z-index (Select sets 999). */
+  z-index: 2147483647;
   border-radius: 9999px;
   background-color: var(--lx-gray-08-alpha, var(--rx-gray-08-alpha));
   opacity: 0;

@@ -19,6 +19,7 @@
   (atom {:scroller nil
          :host nil
          :hovered? false
+         :shown? false
          :drag nil
          :hide-timer nil
          :frame nil
@@ -33,11 +34,16 @@
      :size-style "width" :overflow "overflowX" :pointer "clientX"}))
 
 (defn- scrollable?
+  "Whether `el` scrolls along `axis` with its native bar hidden. Scrollers that
+  keep a native bar (block content such as tables and code blocks in a page
+  preview, see shui.css) are left to it."
   [^js el axis]
   (let [{:keys [client scroll-size overflow]} (axis-props axis)
         style (js/getComputedStyle el)
-        overflow-value (aget style overflow)]
+        overflow-value (aget style overflow)
+        bar-width (.-scrollbarWidth style)]
     (and (contains? #{"auto" "scroll"} overflow-value)
+         (or (nil? bar-width) (= "none" bar-width))
          (> (aget el scroll-size) (inc (aget el client))))))
 
 (defn- scroller-for
@@ -90,7 +96,9 @@
      :offset (* (- track size) (min 1 (max 0 progress)))}))
 
 (defn- place-thumb!
-  [^js thumb ^js scroller ^js host axis]
+  "Positions the thumb; shows it only while `shown?` (hovered, scrolled or
+  dragged), so a list that merely changes size doesn't bring it back."
+  [^js thumb ^js scroller ^js host axis shown?]
   (let [visible? (scrollable? scroller axis)]
     (if-not visible?
       (set-visible! thumb false)
@@ -112,7 +120,7 @@
             style (.-style thumb)]
         (aset style (:size-style (axis-props axis)) (str size "px"))
         (set! (.-transform style) (str "translate(" x "px," y "px)"))
-        (set-visible! thumb true)))))
+        (set-visible! thumb shown?)))))
 
 (defn- disconnect-observers!
   []
@@ -133,11 +141,14 @@
     (if-not (some-> ^js scroller .-isConnected)
       ;; The list was replaced or its popup closed: drop its thumb with it.
       (do (hide-thumbs! host)
+          (doseq [^js thumb (some-> host (.querySelectorAll "[data-dragging]") array-seq)]
+            (.removeAttribute thumb "data-dragging"))
           (disconnect-observers!)
-          (swap! *state assoc :scroller nil :host nil :hovered? false :drag nil))
-      (let [{:keys [host x y]} (host-thumbs scroller)]
-        (place-thumb! y scroller host :y)
-        (place-thumb! x scroller host :x)))))
+          (swap! *state assoc :scroller nil :host nil :hovered? false :shown? false :drag nil))
+      (let [{:keys [host x y]} (host-thumbs scroller)
+            shown? (:shown? @*state)]
+        (place-thumb! y scroller host :y shown?)
+        (place-thumb! x scroller host :x shown?)))))
 
 (defn- schedule-update!
   []
@@ -157,6 +168,7 @@
           (fn []
             (let [{:keys [host hovered? drag]} @*state]
               (when-not (or hovered? drag)
+                (swap! *state assoc :shown? false)
                 (hide-thumbs! host))))
           idle-ms)))
 
@@ -180,6 +192,7 @@
       (disconnect-observers!)
       (swap! *state assoc :scroller scroller :host host)
       (observe! scroller host))
+    (swap! *state assoc :shown? true)
     (schedule-update!)))
 
 (defn- thumb-axis
@@ -190,8 +203,13 @@
 (defn- on-scroll
   [^js e]
   (let [target (.-target e)]
-    (when (and (instance? js/Element target)
-               (.closest target host-selector))
+    (when (and (.-isTrusted e)
+               (instance? js/Element target)
+               (.closest target host-selector)
+               ;; not e.g. a search field scrolling its long query
+               (or (identical? target (:scroller @*state))
+                   (scrollable? target :y)
+                   (scrollable? target :x)))
       (activate! target)
       (when-not (:hovered? @*state)
         (schedule-hide!)))))
@@ -220,7 +238,7 @@
 
 (defn- on-pointer-down
   [^js e]
-  (when-let [axis (thumb-axis (.-target e))]
+  (when-let [axis (and (zero? (.-button e)) (thumb-axis (.-target e)))]
     (when-let [^js scroller (:scroller @*state)]
       ;; Keep focus in the combobox input and keep Radix from treating the
       ;; press as outside the popup.
