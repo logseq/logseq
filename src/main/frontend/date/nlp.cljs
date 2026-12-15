@@ -2,12 +2,12 @@
   "Locale-aware natural-language date parsing for the date picker.
 
   `parse` combines three sources and keeps the candidate that covers the most
-  of the input:
-  1. An exact, case-insensitive match against the UI locale's translated
+  of the input; on a tie the earlier source wins:
+  1. The chrono-node parser for the UI locale, when one is registered in
+     `locales`.
+  2. An exact, case-insensitive match against the UI locale's translated
      `:date.nlp/*` suggestion labels; the English original of the label is
      parsed with the English parser.
-  2. The chrono-node parser for the UI locale, when one is registered in
-     `locales`.
   3. The English parser. It is always tried, so English works in every UI
      language.
 
@@ -35,6 +35,10 @@
        today\", \"a year ago\" and \"next month\"; see `en-offsets`.
      - `:weekdays` + `:weeks` (English) read \"friday next week\" in the
        user's week.
+     - `:week-weekdays` reads week-relative weekdays in languages written
+       without spaces (上周一, 先週の月曜日): {:weeks {word offset}
+       :week-suffix regex :weekdays {word js-weekday} :weekday-suffix regex
+       :week-starts-on js-weekday}; see `zh-week-weekdays`.
      - `:weekday-modifiers` lists the words that make a weekday relative
        (this/next/last); `:weekday-modifier-chars` does the same for
        languages written without spaces (e.g. \"上下这本\"). A weekday
@@ -247,6 +251,23 @@
                        "este" "esta" "último" "ultimo" "última" "ultima" "que vem"]
    :day-offsets {"depois de amanhã" 2 "depois de amanha" 2 "anteontem" -2}})
 
+(def ^:private zh-week-weekdays
+  ;; Chinese weekday names count from Monday (星期一 \"day one\" ... 星期日),
+  ;; so 上周日 is the Sunday ending last week.
+  {:weeks {"上上" -2 "上" -1 "这" 0 "這" 0 "本" 0 "下" 1 "下下" 2}
+   :week-suffix "(?:个|個)?(?:周|週|星期|礼拜|禮拜)"
+   :weekdays {"一" 1 "二" 2 "三" 3 "四" 4 "五" 5 "六" 6 "日" 0 "天" 0}
+   :weekday-suffix ""
+   :week-starts-on 1})
+
+(def ^:private ja-week-weekdays
+  ;; 今週の日曜日 is the coming Sunday, 来週の日曜日 the one after: Monday weeks.
+  {:weeks {"先々週" -2 "先週" -1 "今週" 0 "来週" 1 "再来週" 2}
+   :week-suffix "の?"
+   :weekdays {"月" 1 "火" 2 "水" 3 "木" 4 "金" 5 "土" 6 "日" 0}
+   :weekday-suffix "(?:曜日|曜)"
+   :week-starts-on 1})
+
 (def ^:private locales
   "UI locale (a `frontend.dicts/dicts` key) -> parser config. See the ns
   docstring for the keys. UI locales without an entry still get the label
@@ -311,11 +332,14 @@
                   "цей тиждень" [:start :week 0]}}
    :ja {:chrono-path ["ja" "casual"]
         :weekday-modifier-chars "来先今次前"
+        :week-weekdays ja-week-weekdays
         :day-offsets {"明後日" 2 "あさって" 2 "一昨日" -2 "おととい" -2}}
    :zh-CN {:chrono-path ["zh" "hans" "casual"]
-           :weekday-modifier-chars "上下这這本今来來"}
+           :weekday-modifier-chars "上下这這本今来來"
+           :week-weekdays zh-week-weekdays}
    :zh-Hant {:chrono-path ["zh" "hant" "casual"]
-             :weekday-modifier-chars "上下这這本今来來"}})
+             :weekday-modifier-chars "上下这這本今来來"
+             :week-weekdays zh-week-weekdays}})
 
 ;; Custom chrono parsers
 
@@ -444,6 +468,23 @@
                            week-start (period-boundary (ctx-ref-day ctx) week-starts-on [:start :week offset])]
                        (add-days week-start (mod (- weekday week-starts-on) 7)))))))
 
+(defn- week-weekday-parser
+  "chrono parser for week-relative weekdays in languages written without
+  spaces: 上周一 is the Monday of last week, 先週の月曜日 too. chrono (and the
+  English reading of the translated \"Last Monday\" label) give the closest
+  past Monday instead, which is this week's from Tuesday on."
+  [{{:keys [weeks week-suffix weekdays weekday-suffix week-starts-on]} :week-weekdays}]
+  ;; No word boundaries in these languages: the header group is empty.
+  (let [re (js/RegExp. (str "()(" (alternation (keys weeks)) ")" week-suffix
+                            "(" (alternation (keys weekdays)) ")" weekday-suffix))]
+    (custom-parser re
+                   (fn [ctx ^js match]
+                     (let [offset (get weeks (aget match 2))
+                           weekday (get weekdays (aget match 3))
+                           week-start (period-boundary (ctx-ref-day ctx) week-starts-on
+                                                       [:start :week offset])]
+                       (add-days week-start (mod (- weekday week-starts-on) 7)))))))
+
 (defn- relative-offset-parser
   "chrono parser for \"in 3 months\", \"2 weeks from today\", \"a year ago\"
   and \"next month\", counted in calendar days and months (Jan 31 + 1 month
@@ -518,15 +559,16 @@
 
 (defn- build-chrono-parser
   "The locale's chrono parser with the extras its config enables."
-  [{:keys [holidays periods day-offsets offsets weekdays weeks weekday-modifiers
-           weekday-modifier-chars refiners] :as config}]
+  [{:keys [holidays periods day-offsets offsets weekdays weeks week-weekdays
+           weekday-modifiers weekday-modifier-chars refiners] :as config}]
   (let [^js parser (base-chrono-parser config)
         parsers (cond-> []
                   holidays (conj (holiday-parser config))
                   periods (conj (period-parser config))
                   day-offsets (conj (day-offset-parser config))
                   offsets (conj (relative-offset-parser config))
-                  (and weekdays weeks) (conj (weekday-in-week-parser config)))]
+                  (and weekdays weeks) (conj (weekday-in-week-parser config))
+                  week-weekdays (conj (week-weekday-parser config)))]
     (doseq [custom parsers]
       (.unshift (.-parsers parser) custom))
     (when (or weekday-modifiers weekday-modifier-chars)
@@ -670,10 +712,14 @@
        (let [ref-date (or ref-date (js/Date.))
              locale (or locale (i18n/preferred-locale))
              week-starts-on (or week-starts-on (mod (inc (state/get-start-of-week)) 7))
+             ;; On a tie the earlier candidate wins: the UI locale's own
+             ;; reading beats the English reading of a translated label
+             ;; (上周一 is last week's Monday, English "last Monday" is
+             ;; the closest past one).
              candidates (concat
-                         (label-candidates locale text ref-date week-starts-on)
                          (when (and (not= locale :en) (contains? locales locale))
                            (chrono-candidates locale text ref-date week-starts-on))
+                         (label-candidates locale text ref-date week-starts-on)
                          (chrono-candidates :en text ref-date week-starts-on))]
          (when-let [{:keys [time?] :as best} (first (sort-by (fn [{:keys [full?] :as candidate}]
                                                                [(if full? 0 1) (- (count (:text candidate)))])

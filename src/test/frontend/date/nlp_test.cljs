@@ -402,6 +402,59 @@
       ["christmas" [2026 12 25]]]
      {:locale :ko})))
 
+(deftest cjk-week-weekday-test
+  ;; Wed 16 Dec 2026. 上周一 / 先週の月曜日 are the Monday of last week, not
+  ;; the closest past Monday (this week's). Weeks start on Monday in these
+  ;; phrases whatever the user's week start.
+  (let [wed (js/Date. 2026 11 16 12 0 0)]
+    (doseq [week-starts-on [0 1]]
+      (check-table
+       [["上周一" [2026 12 7]]
+        ["上周三" [2026 12 9]]
+        ["上周日" [2026 12 13]]
+        ["上个星期一" [2026 12 7]]
+        ["上礼拜五" [2026 12 11]]
+        ["上上周一" [2026 11 30]]
+        ["本周一" [2026 12 14]]
+        ["这周日" [2026 12 20]]
+        ["下周一" [2026 12 21]]
+        ["下个星期三" [2026 12 23]]
+        ["下周日" [2026 12 27]]
+        ["下下周五" [2027 1 1]]
+        ["周一" [2026 12 21]]]
+       {:locale :zh-CN :ref-date wed :week-starts-on week-starts-on})
+      (check-table
+       [["上週一" [2026 12 7]]
+        ["上禮拜一" [2026 12 7]]
+        ["這週一" [2026 12 14]]
+        ["下週日" [2026 12 27]]]
+       {:locale :zh-Hant :ref-date wed :week-starts-on week-starts-on})
+      (check-table
+       [["先週の月曜日" [2026 12 7]]
+        ["先週月曜日" [2026 12 7]]
+        ["先週の金曜" [2026 12 11]]
+        ["先週の日曜日" [2026 12 13]]
+        ["先々週の月曜日" [2026 11 30]]
+        ["今週の月曜日" [2026 12 14]]
+        ["今週の日曜日" [2026 12 20]]
+        ["来週の月曜日" [2026 12 21]]
+        ["来週の日曜日" [2026 12 27]]
+        ["再来週の水曜日" [2026 12 30]]
+        ["月曜日" [2026 12 21]]]
+       {:locale :ja :ref-date wed :week-starts-on week-starts-on}))
+    (testing "on a Monday and a Sunday"
+      (check-table [["上周一" [2026 12 7]] ["本周一" [2026 12 14]] ["下周一" [2026 12 21]]]
+                   {:locale :zh-CN :ref-date (js/Date. 2026 11 14 12 0 0)})
+      (check-table [["上周一" [2026 12 7]] ["本周日" [2026 12 20]] ["下周一" [2026 12 21]]]
+                   {:locale :zh-CN :ref-date (js/Date. 2026 11 20 12 0 0)})
+      (check-table [["先週の月曜日" [2026 12 7]] ["来週の月曜日" [2026 12 21]]]
+                   {:locale :ja :ref-date (js/Date. 2026 11 20 12 0 0)}))
+    (testing "the whole phrase is read, in the UI locale"
+      (is (= {:text "上周一" :full? true :locale :zh-CN}
+             (select-keys (parse "上周一" {:locale :zh-CN :ref-date wed}) [:text :full? :locale])))
+      (is (= {:text "先週の月曜日" :full? true :locale :ja}
+             (select-keys (parse "先週の月曜日" {:locale :ja :ref-date wed}) [:text :full? :locale]))))))
+
 (deftest default-options-test
   (state/set-state! :preferred-language "de")
   (let [result (nlp/parse "morgen")]
