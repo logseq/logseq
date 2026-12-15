@@ -21,8 +21,8 @@ synchronous read query. The caller and the author of the query do not affect
 this policy. Nested queries and pulls share the earliest deadline, including
 any shorter explicit DataScript `:timeout`.
 
-Apply the same policy to each query and view-data resource in a render
-snapshot. A timeout belongs to that resource so the page and sibling
+Register query-bearing render resources, including built-in reads, with
+the same policy. A timeout belongs to that resource so the page and sibling
 results can still render. A request for several independent resources
 can take longer than five seconds.
 
@@ -30,6 +30,10 @@ Shared database helpers have no default deadline. Keep writes, post-commit
 listeners, sync, migrations and maintenance outside the timed scope. For
 an asynchronous handler, enter the scope where the synchronous read runs.
 Never carry a read deadline across a write or an asynchronous wait.
+
+Capture slow operations and their graph destination while the connection
+is open. Defer formatting, appending and daily retention until the outer
+read has exited so filesystem latency cannot consume the query budget.
 
 ## Consequences
 

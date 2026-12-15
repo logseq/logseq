@@ -2860,41 +2860,49 @@ type render_result =
   ; slots : (Wire.t * Wire.t) list
   }
 
+type read_policy = Direct | Built_in | Query_resource | View_data
+
 type renderer =
   { shape : int option (* total resource-key vector size; None = unchecked *)
+  ; policy : read_policy
   ; render : db -> Wire.t list -> runtime -> render_result
   }
 
-let rr shape f = { shape; render = f }
+let rr ?(policy = Direct) shape render = { shape; policy; render }
 
 let no_slots watch value = { watch; value; slots = [] }
 
+let simple ?policy shape render =
+  rr ?policy shape (fun db key runtime ->
+      let watch, value = render db key runtime in
+      no_slots watch value)
+
 let resource_renderers : (string * renderer) list =
-  [ ("favorites", rr (Some 1) (fun db k r -> let w, v = render_favorites db k r in no_slots w v))
-  ; ( "favorite-status", rr (Some 2) (fun db k r -> let w, v = render_favorite_status db k r in no_slots w v) )
-  ; ( "recent-pages", rr (Some 2) (fun db k r -> let w, v = render_recent_pages db k r in no_slots w v) )
-  ; ( "page-identity", rr (Some 2) (fun db k r -> let w, v = render_page_identity db k r in no_slots w v) )
-  ; ( "entity-title", rr (Some 2) (fun db k r -> let w, v = render_entity_title db k r in no_slots w v) )
-  ; ( "page-preview-source", rr (Some 2) (fun db k r -> let w, v = render_page_preview_source db k r in no_slots w v) )
-  ; ( "block-breadcrumb", rr (Some 3) (fun db k r -> let w, v = render_block_breadcrumb db k r in no_slots w v) )
-  ; ( "journals", rr (Some 1) (fun db k r -> let w, v = render_journals db k r in no_slots w v) )
-  ; ( "recycle-roots", rr (Some 1) (fun db k r -> let w, v = render_recycle_roots db k r in no_slots w v) )
-  ; ( "property-choices", rr (Some 2) (fun db k r -> let w, v = render_property_choices db k r in no_slots w v) )
-  ; ( "block-reactions", rr (Some 3) (fun db k r -> let w, v = render_block_reactions db k r in no_slots w v) )
-  ; ( "block-ref-count", rr (Some 2) (fun db k r -> let w, v = render_block_ref_count db k r in no_slots w v) )
-  ; ( "block-ref-counts", rr (Some 2) (fun db k r -> let w, v = render_block_ref_counts db k r in no_slots w v) )
-  ; ( "linked-ref-pages-count", rr (Some 2) (fun db k r -> let w, v = render_linked_ref_pages_count db k r in no_slots w v) )
-  ; ( "block-unlinked-ref-exists", rr (Some 2) (fun db k r -> let w, v = render_block_unlinked_ref_exists db k r in no_slots w v) )
-  ; ( "block-comment-threads", rr (Some 2) (fun db k r -> let w, v = render_block_comment_threads db k r in no_slots w v) )
-  ; ( "block-comment-summary", rr (Some 2) (fun db k r -> let w, v = render_block_comment_summary db k r in no_slots w v) )
-  ; ( "block-task-time", rr (Some 2) (fun db k r -> let w, v = render_block_task_time db k r in no_slots w v) )
-  ; ( "route-block", rr (Some 3) (fun db k r -> let w, v = render_route_block db k r in no_slots w v) )
-  ; ( "page-membership", rr None (fun db k r -> let w, v = render_page_membership db k r in no_slots w v) )
-  ; ( "block-display-properties", rr (Some 3) (fun db k r -> let w, v = render_block_display_properties db k r in no_slots w v) )
-  ; ( "block-bidirectional-properties", rr (Some 2) (fun db k r -> let w, v = render_block_bidirectional_properties db k r in no_slots w v) )
-  ; ( "views", rr (Some 3) (fun db k r -> let w, v = render_views db k r in no_slots w v) )
-  ; ( "view-data", rr (Some 3) (fun db k r -> let w, v = render_view_data db k r in no_slots w v) )
-  ; ( "query", rr (Some 2) (fun db k r -> let w, v = render_query db k r in no_slots w v) )
+  [ ("favorites", simple ~policy:Built_in (Some 1) render_favorites)
+  ; ( "favorite-status", simple ~policy:Built_in (Some 2) render_favorite_status )
+  ; ( "recent-pages", simple (Some 2) render_recent_pages )
+  ; ( "page-identity", simple (Some 2) render_page_identity )
+  ; ( "entity-title", simple (Some 2) render_entity_title )
+  ; ( "page-preview-source", simple (Some 2) render_page_preview_source )
+  ; ( "block-breadcrumb", simple (Some 3) render_block_breadcrumb )
+  ; ( "journals", simple (Some 1) render_journals )
+  ; ( "recycle-roots", simple ~policy:Built_in (Some 1) render_recycle_roots )
+  ; ( "property-choices", simple (Some 2) render_property_choices )
+  ; ( "block-reactions", simple (Some 3) render_block_reactions )
+  ; ( "block-ref-count", simple (Some 2) render_block_ref_count )
+  ; ( "block-ref-counts", simple (Some 2) render_block_ref_counts )
+  ; ( "linked-ref-pages-count", simple (Some 2) render_linked_ref_pages_count )
+  ; ( "block-unlinked-ref-exists", simple ~policy:Built_in (Some 2) render_block_unlinked_ref_exists )
+  ; ( "block-comment-threads", simple ~policy:Built_in (Some 2) render_block_comment_threads )
+  ; ( "block-comment-summary", simple (Some 2) render_block_comment_summary )
+  ; ( "block-task-time", simple ~policy:Built_in (Some 2) render_block_task_time )
+  ; ( "route-block", simple (Some 3) render_route_block )
+  ; ( "page-membership", simple None render_page_membership )
+  ; ( "block-display-properties", simple (Some 3) render_block_display_properties )
+  ; ( "block-bidirectional-properties", simple ~policy:Built_in (Some 2) render_block_bidirectional_properties )
+  ; ( "views", simple ~policy:Built_in (Some 3) render_views )
+  ; ( "view-data", simple ~policy:View_data (Some 3) render_view_data )
+  ; ( "query", simple ~policy:Query_resource (Some 2) render_query )
   ; ( "block-sync-conflicts"
     , rr None
         (fun _db key _runtime ->
@@ -2902,6 +2910,21 @@ let resource_renderers : (string * renderer) list =
             [ (Wire.keyword "provider", Wire.keyword "sync-state")
             ; (Wire.keyword "resource-key", Wire.Array key) ]) )
   ]
+
+let render_failure policy kind error =
+  let message, data = query_exn_message_data error in
+  Worker_log.error ("renderer-" ^ kind ^ "-failed") [ "error", message ];
+  let payload = query_error_payload ?data message in
+  let value =
+    match policy with
+    | Query_resource -> query_error_value ?data message
+    | View_data ->
+        Wire.kw_map [ "partition", Wire.Keyword "flat"; "count", Wire.Int 0
+                    ; "rows", Wire.Array []; "error", payload ]
+    | Built_in -> Wire.kw_map [ "error", payload ]
+    | Direct -> raise error
+  in
+  no_slots Watch_all value
 
 let resource_value db (resource_key : Wire.t list) (runtime : runtime) : render_result =
   (match resource_key with
@@ -2917,33 +2940,26 @@ let resource_value db (resource_key : Wire.t list) (runtime : runtime) : render_
       fail "Renderer resource keys cannot contain functions"
         [ (Wire.keyword "resource-key", Wire.Array resource_key) ]
   | None ->
-      let render () = match resource_key with
-      | Wire.Keyword kind :: _ -> (
-          match List.assoc_opt kind resource_renderers with
-          | Some renderer ->
-              (match renderer.shape with
-               | Some size -> require_shape ~shape:kind ~size resource_key
-               | None -> ());
-              renderer.render db resource_key runtime
-          | None ->
-              fail "Unknown renderer resource key"
-                [ (Wire.keyword "resource-key", Wire.Array resource_key) ])
-      | _ ->
-          fail "Unknown renderer resource key"
-            [ (Wire.keyword "resource-key", Wire.Array resource_key) ] in
-      match resource_key with
-      | Wire.Keyword (("query" | "view-data") as kind) :: _ ->
-          (try Read_query.run ~repo:runtime.repo ~name:kind render with error ->
-             let message, data = query_exn_message_data error in
-             Worker_log.error ("renderer-" ^ kind ^ "-failed") ["error", message];
-             let value = if kind = "query" then query_error_value ?data message
-               else Wire.Map
-                 [Wire.keyword "partition", Wire.keyword "flat";
-                  Wire.keyword "count", Wire.Int 0;
-                  Wire.keyword "rows", Wire.Array [];
-                  Wire.keyword "error", query_error_payload ?data message] in
-             no_slots Watch_all value)
-      | _ -> render ()
+      let unknown () =
+        fail "Unknown renderer resource key"
+          [ (Wire.keyword "resource-key", Wire.Array resource_key) ]
+      in
+      let kind = match resource_key with Wire.Keyword kind :: _ -> kind | _ -> unknown () in
+      let renderer =
+        match List.assoc_opt kind resource_renderers with
+        | Some renderer -> renderer
+        | None -> unknown ()
+      in
+      let render () =
+        Option.iter (fun size -> require_shape ~shape:kind ~size resource_key) renderer.shape;
+        renderer.render db resource_key runtime
+      in
+      match renderer.policy with
+      | Direct -> render ()
+      | (Built_in | Query_resource | View_data) as policy ->
+          (try Read_query.run ~repo:runtime.repo ~name:kind render with
+           | Datascript.Query_timeout _ as error -> render_failure policy kind error
+           | error when policy <> Built_in -> render_failure policy kind error)
 
 type resource_entry =
   { watch_keys : Wire.t list
