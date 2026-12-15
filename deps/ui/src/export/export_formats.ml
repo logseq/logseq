@@ -876,7 +876,11 @@ let single_line_latex line =
 
 let table_row line =
   let line = Str_util.trim line in
-  String.length line >= 2 && line.[0] = '|'
+  let len = String.length line in
+  let rec has_second_pipe i =
+    i < len && (line.[i] = '|' || has_second_pipe (i + 1))
+  in
+  len >= 2 && line.[0] = '|' && has_second_pipe 1
 
 let markdown_quote_line line =
   let len = String.length line in
