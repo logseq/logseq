@@ -429,6 +429,11 @@
         existing-page (or (some->> existing-page-id (d/entity db))
                           existing-page-by-journal-uuid)]
     (if (and existing-page
+             ;; A recycled journal is stale date-addressed content, not
+             ;; something to restore — fall through to fresh creation and
+             ;; permanently delete the old entity below.
+             (not (and (ldb/recycled? existing-page)
+                       (:block/journal-day existing-page)))
              (or (:block/journal-day existing-page)
                  (not (:block/parent existing-page))
                  (ldb/recycled? existing-page)))
@@ -498,6 +503,9 @@
                                          :tags resolved-tags
                                          :class-ident-namespace class-ident-namespace})
                 txs (concat
+                     ;; purge the recycled journal this fresh page replaces
+                     (when (and existing-page (ldb/recycled? existing-page))
+                       (outliner-recycle/permanently-delete-tx-data db existing-page))
                      ;; transact doesn't support entities
                      (remove de/entity? parents')
                      page-txs)

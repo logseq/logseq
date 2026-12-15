@@ -599,7 +599,9 @@
   (when (and db journal-day)
     (when-let [eid (some-> (first (d/datoms db :avet :block/journal-day journal-day))
                            :e)]
-      (d/entity db eid))))
+      (let [entity (d/entity db eid)]
+        (when-not (entity-util/recycled? entity)
+          entity)))))
 
 (def get-built-in-page db-db/get-built-in-page)
 
