@@ -940,7 +940,8 @@ let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
                         ~text_alignment:`start ~style_class:"pv-scalar"
                         ~main:`start ~min_height:24 ~min_width:0 ~padding:0
                         ~foreground:"var(--ls-primary-text-color)" ~data_attrs:(value_attrs data_attrs)
-                        ~on_press:(fun _ -> activate ()) [content])
+                        ~on_press:(fun _ -> activate ())
+                        [ column ~grow:1.0 ~min_width:0 [ content ] ])
                else if ident = D.description_ident && ctx.class_schema then
                    value_button ~data_attrs ~text:(I18n.t "property/add-description")
                      ~on_press:(fun _ -> activate ()) ()

@@ -2077,6 +2077,8 @@ archive has no package-manager dependency field. See the
 
 - Known remaining export-fidelity gap: an ATX heading embedded in multi-line block content is now outside a preceding quote and renders its title text, but it is still not promoted into the nested outline/list structure produced by hosted master's mldoc AST walker. Exact emulation requires reconstructing mldoc heading hierarchy rather than line segmentation and is deferred as a rare edge case.
 
+- Page-properties/tag UI follow-up on Linux native: Add-property search and selection, custom URL auto-edit, the Tags class picker, new-tag creation and the right-aligned page tag chip, and the property-key configuration menu were compared against hosted master without additional confirmed defects. One scalar layout defect was confirmed: text/url values were measured at their natural shrink-to-fit width inside a full-width value control, so native device-pixel snapping could reshape even `https://example.com` into two lines despite a wide value cell. The fix gives scalar cell content a full-width flex column, matching master's `w-full min-w-0` layout chain; long values still wrap inside the cell. Real Linux client evidence: `/tmp/ux-review-20261215/evidence/pageprops-before-after-comparison.png`, `/tmp/ux-review-20261215/evidence/pageprops-before-native-client.mp4`, and `/tmp/ux-review-20261215/evidence/pageprops-after-native-client.mp4`. The exact post-selection editing affordance for built-in string properties remains uncertain rather than a confirmed defect because hosted master's own custom-string selection flow also uses an intermediate card-like state.
+
 ## Evidence inventory
 
 Runtime evidence is under `/tmp` because these are test artifacts rather than repository files:
