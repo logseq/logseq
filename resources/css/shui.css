@@ -299,7 +299,7 @@ div[data-radix-popper-content-wrapper],
 
 /* A scrolling list fades out at an edge while more rows lie past it, and
    is crisp at either end and when it doesn't scroll (the scroll timeline is
-   then inactive). */
+   then inactive). Browsers without scroll timelines get no fade. */
 @property --ui-scroll-fade-top {
   syntax: '<length>';
   inherits: false;
@@ -322,13 +322,16 @@ div[data-radix-popper-content-wrapper],
   to { --ui-scroll-fade-bottom: 0px; }
 }
 
-.ui__scroll-fade {
-  mask-image: linear-gradient(to bottom,
-    transparent, #000 var(--ui-scroll-fade-top),
-    #000 calc(100% - var(--ui-scroll-fade-bottom)), transparent);
-  animation: ui-scroll-fade-top linear both, ui-scroll-fade-bottom linear both;
-  animation-timeline: scroll(self), scroll(self);
-  animation-range: 0 2rem, calc(100% - 2rem) 100%;
+@supports (animation-timeline: scroll()) {
+  /* Fades never take more than a quarter of a short list each. */
+  .ui__scroll-fade {
+    mask-image: linear-gradient(to bottom,
+      transparent, #000 min(var(--ui-scroll-fade-top), 25%),
+      #000 calc(100% - min(var(--ui-scroll-fade-bottom), 25%)), transparent);
+    animation: ui-scroll-fade-top linear both, ui-scroll-fade-bottom linear both;
+    animation-timeline: scroll(self), scroll(self);
+    animation-range: 0 2rem, calc(100% - 2rem) 100%;
+  }
 }
 
 .ui__dialog-overlay {
