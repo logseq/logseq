@@ -64,6 +64,7 @@ let page_items (p : Model.page) =
                     (if permanent then (I18n.t "page.delete/permanent-confirm-title")
                      else (I18n.t "page.delete/confirm-title"))
                   ~desc:("- " ^ p.page_title)
+                  ~details:(if permanent then "" else I18n.t "page.delete/incoming-links-warning")
                   ~destructive:true
                   ~on_confirm:(fun () ->
                     if Runtime.repo () = repo then
@@ -374,20 +375,22 @@ let view (ax, atop, abot, with_app_items) (p : Model.page option) =
      | Some p, false -> page_items p
      | None, _ -> global_items ()))
 
-(* cljs right-sidebar/get-current-page falls back to today's journal on
-   every route that isn't :page/:file — the toolbar dots menu always
-   offers the page section *)
+(* Context menus have an explicit target. Only journal views can use
+   today's journal as an implicit toolbar target. *)
 let resolve_menu_page (m : Model.t) uuid =
   let by_uuid u (p : Model.page) = p.page_uuid = Some u in
   match uuid, m.route_page with
   | Some u, Some p when by_uuid u p -> m.route_page
   | Some u, _ -> List.find_opt (by_uuid u) m.journals
-  | None, Some _ -> m.route_page
-  | None, None ->
+  | None, _ ->
+    match m.route with
+    | Model.Page _ | Model.Block_zoom _ | Model.Library -> m.route_page
+    | Model.Home | Model.Journals ->
       List.find_opt
         (fun (p : Model.page) ->
           p.page_journal_day = Some (Dates.today_journal_day ()))
         m.journals
+    | _ -> None
 
 (* stop overlay clicks from leaking to the dialog handler *)
 let dialog_view (m : Model.t) =
