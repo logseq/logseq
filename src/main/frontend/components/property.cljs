@@ -623,11 +623,9 @@
              :tab-index (or tab-index 0)
              :data-bottom-row-nav (when bottom-row-nav? true)
              :aria-label (t :property/add-new)
-             :on-click add-new-property!
-             :on-key-press (fn [e]
-                             (when (contains? #{"Enter" " "} (util/ekey e))
-                               (.preventDefault e)
-                               (add-new-property! e)))}
+             ;; Enter and Space reach this as the button's own click: handling
+             ;; their key events too opened Space's combobox twice.
+             :on-click add-new-property!}
             (ui/icon "plus" {:size 16 :class "bottom-property-action-icon"})
             (when-not icon-only?
               (t :property/add-new)))]
