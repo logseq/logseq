@@ -688,6 +688,10 @@
           ;; top-left corner lands on the row's.
           :sideOffset (- (.-height trigger-rect))
           :avoidCollisions false
+          ;; Reposition every frame, not only on scroll and resize events: the
+          ;; row moves its anchor while a dialog re-centres or a page scrolls,
+          ;; and nothing else would tell floating-ui.
+          :updatePositionStrategy "always"
           :withoutAnimation true
           ;; Esc closes only the combobox, not a dialog the row lives in.
           :onEscapeKeyDown (fn [^js e] (.stopPropagation e))
@@ -770,10 +774,11 @@
    that a glyph on a half device pixel rounds the way the label's does.
 
    Measures the popover less the shift it set before, so it can run again when
-   the row moves."
+   the row moves. Returns a function that stops it."
   [^js trigger on-placed]
   (let [^js label (.querySelector trigger ".ls-new-property-label")
         deadline (+ (js/performance.now) 1000)
+        *frame (atom nil)
         step (fn step []
                (let [^js content (add-property-morph-content)
                      ^js input (some-> content (.querySelector "input.cp__select-input"))
@@ -816,8 +821,9 @@
                      (set-px! "--apm-shift-y" shift-y')
                      (on-placed))
                    (when (< (js/performance.now) deadline)
-                     (js/requestAnimationFrame step)))))]
-    (js/requestAnimationFrame step)))
+                     (reset! *frame (js/requestAnimationFrame step))))))]
+    (reset! *frame (js/requestAnimationFrame step))
+    #(some-> @*frame js/cancelAnimationFrame)))
 
 (def ^:private add-property-morph-settle-ms
   "How long a closed combobox waits for its property to land in the list before
@@ -870,6 +876,7 @@
    picking leaves a still copy, and only while its row is there to take over."
   [*session ^js root e]
   (let [[k at] (:last-key @*session)]
+    (some-> (:cancel-pin @*session) (apply []))
     (swap! *session assoc :open? false)
     (if (or (some? e)
             (and (contains? #{"Escape" "Backspace"} k)
@@ -880,39 +887,79 @@
                     (not (some-> root .-isConnected)))
         (swap! *session assoc :ghost (leave-add-property-morph-ghost!))))))
 
+(defn- add-property-morph-anchor
+  "The element the open combobox is anchored to: the stand-in that shui's popup
+   puts at the position it is given."
+  []
+  (some->> (some-> (add-property-morph-content) (.getAttribute "aria-labelledby"))
+           (.getElementById js/document)))
+
 (defn- follow-add-property-morph-row!
-  "Moves the open combobox `popup-id` onto its row's button, if that moved."
-  [*session popup-id ^js root]
-  (let [{:keys [open? ^js trigger anchor]} @*session]
+  "Keeps the open combobox `popup-id` on its row's button. Called every frame
+   (`frame?`), and on scroll and resize, which come before the frame's
+   callbacks: floating-ui reads the anchor in one of those, and may read it
+   before this one.
+
+   While the button moves, this moves the combobox's anchor element, and the
+   combobox follows it within the frame (`:updatePositionStrategy`). Nothing
+   else runs then: the popup's own state and the text placing wait until the
+   button has stayed put for two frames, and run once."
+  [*session popup-id ^js root frame?]
+  (let [{:keys [open? ^js trigger anchor ^js anchor-el still on-placed]} @*session]
     (when (and open? (.-isConnected trigger))
       (let [rect (.getBoundingClientRect trigger)
             anchor' [(.-left rect) (.-top rect)]]
-        (when (not= anchor anchor')
-          (swap! *session assoc
-                 :anchor anchor'
-                 :top (.-top (.getBoundingClientRect root)))
-          ;; Same position `popup-show!` takes from an element
-          (shui-popup/update-popup! popup-id :position
-                                    [(.-left rect) (.-top rect)
-                                     (.-width rect) (.-height rect)])
-          (pin-add-property-morph-text! trigger (fn [])))))))
+        (cond
+          (not= anchor anchor')
+          (let [^js el (if (some-> anchor-el .-isConnected)
+                         anchor-el
+                         (add-property-morph-anchor))]
+            (some-> (:cancel-pin @*session) (apply []))
+            (when el
+              (set! (.. el -style -left) (str (.-left rect) "px"))
+              (set! (.. el -style -top) (str (.-top rect) "px")))
+            (swap! *session assoc
+                   :anchor anchor'
+                   :anchor-el el
+                   :top (.-top (.getBoundingClientRect root))
+                   :still 0))
+
+          (not (and frame? still))
+          nil
+
+          (< still 2)
+          (swap! *session update :still inc)
+
+          :else
+          (do
+            (swap! *session dissoc :still)
+            ;; Same position `popup-show!` takes from an element
+            (shui-popup/update-popup! popup-id :position
+                                      [(.-left rect) (.-top rect)
+                                       (.-width rect) (.-height rect)])
+            (swap! *session assoc :cancel-pin
+                   (pin-add-property-morph-text! trigger on-placed))))))))
 
 (defn- watch-add-property-morph!
   "While the combobox is open: notes the keys pressed, for
-   `add-property-morph-before-hide!`, and calls `follow!` every frame, as
-   floating-ui's `animationFrame` mode does: a scroll or resize moves the row,
-   and so can the layout settling a frame after them, with no event to say so.
-   Returns the cleanup."
+   `add-property-morph-before-hide!`, and calls `(follow! frame?)` on scroll
+   and resize, and every frame: the layout can also settle a frame after them,
+   with no event to say so. Returns the cleanup."
   [*session follow!]
   (let [on-key-down (fn [^js e]
                       (swap! *session assoc :last-key [(.-key e) (js/performance.now)]))
+        on-move (fn [_] (follow! false))
         *frame (atom nil)
         step (fn step []
-               (follow!)
+               (follow! true)
                (reset! *frame (js/requestAnimationFrame step)))]
     (.addEventListener js/window "keydown" on-key-down true)
+    (.addEventListener js/window "resize" on-move)
+    (.addEventListener js/document "scroll" on-move #js {:capture true :passive true})
     (reset! *frame (js/requestAnimationFrame step))
     #(do (.removeEventListener js/window "keydown" on-key-down true)
+         (.removeEventListener js/window "resize" on-move)
+         (.removeEventListener js/document "scroll" on-move #js {:capture true :passive true})
          (some-> @*frame js/cancelAnimationFrame))))
 
 (defn- await-add-property-morph-row!
@@ -951,6 +998,10 @@
         ;; {:open?      the combobox is showing
         ;;  :trigger    the row's button
         ;;  :anchor     [left top] of the button where the combobox was put
+        ;;  :anchor-el  the combobox's anchor element, once the row has moved
+        ;;  :still      frames the row has stayed put since it moved
+        ;;  :on-placed  called when the text is placed over the label
+        ;;  :cancel-pin stops `pin-add-property-morph-text!`
         ;;  :top        the row's top, to tell when it has moved after closing
         ;;  :last-key   [key time] of the last key pressed while open
         ;;  :dismissed? closed by Esc, Backspace or a click outside
@@ -975,15 +1026,15 @@
                                         :on-before-hide on-before-hide
                                         :on-after-hide on-after-hide})]
                   (clear-add-property-morph-ghost! (:ghost @*session))
-                  (let [rect (.getBoundingClientRect trigger)]
+                  (let [rect (.getBoundingClientRect trigger)
+                        on-placed #(set-morph! (fn [m] (if (= m :open) :covered m)))]
                     (reset! *session {:open? true
                                       :trigger trigger
                                       :anchor [(.-left rect) (.-top rect)]
-                                      :top (.-top (.getBoundingClientRect (hooks/deref *root)))}))
+                                      :top (.-top (.getBoundingClientRect (hooks/deref *root)))
+                                      :on-placed on-placed
+                                      :cancel-pin (pin-add-property-morph-text! trigger on-placed)}))
                   (set-morph! :open)
-                  (pin-add-property-morph-text!
-                   trigger
-                   #(set-morph! (fn [m] (if (= m :open) :covered m))))
                   popup-opts))]
     (hooks/use-effect!
      (fn []
@@ -991,7 +1042,7 @@
          (:open :covered)
          (watch-add-property-morph!
           *session
-          #(follow-add-property-morph-row! *session popup-id (hooks/deref *root)))
+          #(follow-add-property-morph-row! *session popup-id (hooks/deref *root) %))
 
          :settling
          (await-add-property-morph-row! (hooks/deref *root) (:top @*session) hand-back!)
