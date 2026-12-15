@@ -705,6 +705,18 @@
       (-> (p/let [_ (<begin!)] (<f))
           (p/finally #(.close db))))))
 
+(defn- <replace-kv-file!
+  [kv-path contents]
+  (let [tmp-path (node-path/join (node-path/dirname kv-path) (str ".kv-store.json.tmp-" (random-uuid)))]
+    (p/let [^js file (fs/open tmp-path "wx" 8r600)]
+      (-> (p/do (p/finally (.writeFile file contents "utf8") #(.close file))
+                (fs/rename tmp-path kv-path))
+          (p/catch (fn [error]
+                     (-> (fs/rm tmp-path #js {:force true})
+                         (p/catch (fn [cleanup-error]
+                                    (log/warn :db-worker-node-kv-cleanup-failed {:error cleanup-error})))
+                         (p/then (fn [_] (throw error))))))))))
+
 (defn- kv-store
   [data-dir]
   ;; The worker of every open graph has its own kv-store on this file, so each
@@ -722,14 +734,11 @@
                                        {}
                                        (p/rejected error))))))
         <write-key! (fn [k value]
-                      (let [tmp-path (node-path/join data-dir (str ".kv-store.json.tmp-" (random-uuid)))]
-                        (<with-kv-write-lock
-                         lock-path
-                         (fn []
-                           (p/let [state (<read-state)
-                                   _ (fs/writeFile tmp-path (serialize-kv-state (assoc state k value))
-                                                   #js {:encoding "utf8" :flag "wx" :mode 8r600})]
-                             (fs/rename tmp-path kv-path))))))]
+                      (<with-kv-write-lock
+                       lock-path
+                       (fn []
+                         (p/let [state (<read-state)]
+                           (<replace-kv-file! kv-path (serialize-kv-state (assoc state k value)))))))]
     {:get (fn [k]
             (-> (p/let [state (<read-state)]
                   (get state k))

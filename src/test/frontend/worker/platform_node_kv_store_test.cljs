@@ -66,6 +66,31 @@
                      (is false (str "unexpected error: " e))))
           (p/finally done)))))
 
+(deftest failed-rename-cleans-up-the-temporary-kv-file
+  (async done
+    (let [root-dir (node-helper/create-tmp-dir "platform-node-kv-store-rename")
+          destination (node-path/resolve root-dir "kv-store.json")
+          rename (.-rename fs-promises)
+          failure (js/Error. "Injected rename failure")]
+      (-> (p/let [kv (<kv root-dir)
+                  _ ((:set! kv) "key" "before")
+                  _ (set! (.-rename fs-promises)
+                          (fn [from to]
+                            (if (= destination to) (p/rejected failure) (rename from to))))
+                  rejected (-> ((:set! kv) "key" "failed")
+                               (p/catch (fn [error] {:error error}))
+                               (p/finally #(set! (.-rename fs-promises) rename)))
+                  previous ((:get kv) "key")
+                  _ (is (identical? failure (:error rejected)))
+                  _ (is (= "before" previous))
+                  _ (is (not-any? #(re-find #"^\.kv-store\.json\.tmp-" %) (fs/readdirSync root-dir)))
+                  _ ((:set! kv) "key" "retry")
+                  reopened (<kv root-dir)
+                  value ((:get reopened) "key")]
+            (is (= "retry" value)))
+          (p/catch (fn [e] (is false (str e))))
+          (p/finally done)))))
+
 (deftest kv-store-keeps-both-writes-when-a-writer-pauses-before-rename
   (async done
     (let [root-dir (node-helper/create-tmp-dir "platform-node-kv-store-paused")

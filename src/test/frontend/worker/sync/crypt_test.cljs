@@ -24,14 +24,20 @@
   (async done
     (let [cloud-key-pair (atom {:public-key "public-key"
                                :encrypted-private-key "old-encrypted-key"})
-          <reject-write (fn [_ _] (p/rejected (js/Error. "Local KV write failed")))
+          writes (atom [])
+          <reject-write (fn [k _]
+                          (swap! writes conj k)
+                          (p/rejected (js/Error. "Local KV write failed")))
+          stale (ldb/write-transit-str (assoc @cloud-key-pair :encrypted-private-key "stale"))
           node-platform {:env {:runtime :node :owner-source :cli}
                          :storage {:read-text! (constantly (p/resolved "{\"refresh-token\":\"test-token\"}"))}
-                         :kv {:set! <reject-write}
+                         :kv {:get (constantly (p/resolved stale)) :set! <reject-write}
                          :crypto {:save-secret-text! <reject-write}}]
       (-> (p/with-redefs [sync-crypt/e2ee-base (constantly "https://sync.example.test")
                           sync-crypt/<resolve-user-uuid (constantly (p/resolved "user-1"))
-                          sync-crypt/<re-encrypt-private-key (constantly (p/resolved "new-encrypted-key"))
+                          sync-crypt/<re-encrypt-private-key (fn [encrypted-key _ _]
+                                                               (is (= "old-encrypted-key" encrypted-key))
+                                                               (p/resolved "new-encrypted-key"))
                           crypt/<encrypt-text-by-text-password (constantly {:cipher "password-cache"})
                           sync-util/fetch-json (fn [_ {:keys [method body]} _]
                                                  (when (= "POST" method)
@@ -42,6 +48,8 @@
             (sync-crypt/<change-e2ee-password! nil "user-1" "old-password" "new-password"))
           (p/then (fn [result]
                     (is (nil? result))
+                    (is (= ["rtc-user-rsa-key-pair###https://sync.example.test###user-1"
+                            "logseq-encrypted-password"] @writes))
                     (is (= "new-encrypted-key" (:encrypted-private-key @cloud-key-pair)))))
           (p/catch (fn [error]
                      (is (= "new-encrypted-key" (:encrypted-private-key @cloud-key-pair)))
