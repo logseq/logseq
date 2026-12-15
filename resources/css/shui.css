@@ -243,6 +243,16 @@ div[data-radix-popper-content-wrapper] {
   }
 }
 
+/* Room a `:make-room?` popup adds at the end of its [data-popup-boundary] so
+   the boundary can scroll far enough to show the popup whole
+   (logseq.shui.popup.core/make-room!). */
+[data-popup-boundary][data-popup-room]::after {
+  content: "";
+  display: block;
+  flex-shrink: 0;
+  height: var(--popup-room);
+}
+
 /* Popups, and areas that opt in with data-overlay-scrollbars, draw an
    overlay thumb instead of the native bar (logseq.shui.popup.scrollbar): no
    track, no reserved gutter. An opted-in area holds the thumbs, so it must

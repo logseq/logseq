@@ -71,6 +71,51 @@
     (testing "a cramped boundary is dropped so the popup uses the window"
       (is (nil? (roomy-boundary boundary 220 40))))))
 
+(deftest make-room-plan-test
+  ;; A 1280x760 dialog body spans 126-649 on screen; the window is 760 tall.
+  (let [plan (fn [opts]
+               (shui-popup/make-room-plan
+                (merge {:reserves {"bottom" 22 "top" 32}
+                        :area :boundary
+                        :boundary [126 649]
+                        :window [0 760]
+                        :scroll-top 0}
+                       opts)))]
+    (testing "a popup that fits where it is leaves the boundary alone"
+      (is (nil? (plan {:height 300 :side "bottom" :anchor [200 224]}))))
+    (testing "scrolls down just enough to fit below the anchor in the boundary"
+      ;; 398 + 22 needed, 649 - 368 = 281 there
+      (is (= {:side "bottom" :area :boundary :delta 139}
+             (plan {:height 398 :side "bottom" :anchor [344 368]})))
+      (is (= {:side "bottom" :area :boundary :delta 140}
+             (plan {:height 398.5 :side "bottom" :anchor [344 368]}))
+          "rounds up, so no sub-pixel inner scroll is left"))
+    (testing "scrolls up to fit above the anchor"
+      (is (= {:side "top" :area :boundary :delta -56}
+             (plan {:height 398 :side "top" :anchor [500 524] :scroll-top 300}))))
+    (testing "can't scroll above the top: takes the other side instead"
+      (is (= {:side "bottom" :area :boundary :delta 37}
+             (plan {:height 398 :side "top" :anchor [242 266] :scroll-top 40}))))
+    (testing "too tall for the boundary: fits within the window, past the footer"
+      ;; Repeat expanded after the first scroll: the anchor sits at 205
+      (is (= {:side "bottom" :area :window :delta 9}
+             (plan {:height 518 :side "bottom" :anchor [205 229] :scroll-top 139})))
+      ;; 1024x640: the body (126-559) opened it above its anchor
+      (is (= {:side "bottom" :area :window :delta 148}
+             (plan {:height 398 :side "top" :anchor [344 368]
+                    :boundary [126 559] :window [0 640]}))))
+    (testing "keeps the place it made room in while it fits there"
+      (is (nil? (plan {:height 518 :side "bottom" :area :window :anchor [196 220]}))))
+    (testing "nowhere to fit it (a 480px window): nil, so it scrolls inside"
+      (is (nil? (plan {:height 398 :side "bottom" :area :window :anchor [270 294]
+                       :boundary [126 439] :window [0 480]})))
+      (is (nil? (plan {:height 518 :side "bottom" :anchor [344 368]
+                       :boundary [126 559] :window [0 640]}))))
+    (testing "popovers keep more room free than dropdowns"
+      (is (= {:side "bottom" :area :boundary :delta 149}
+             (plan {:height 398 :side "bottom" :anchor [344 368]
+                    :reserves {"bottom" 32 "top" 52}}))))))
+
 (defn- with-globals
   "Runs `f` with the JS globals in `m` (name -> value) set, then restores them."
   [m f]

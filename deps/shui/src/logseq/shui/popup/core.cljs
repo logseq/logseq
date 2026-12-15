@@ -76,7 +76,13 @@
 (defn show!
   "`:target` names the element a popup belongs to when `event` is a position
   vector rather than an element or a mouse event (e.g. the editing input for
-  caret popups); it decides the popup's `[data-popup-boundary]`."
+  caret popups); it decides the popup's `[data-popup-boundary]`.
+
+  `:make-room?` lets a popup inside a `[data-popup-boundary]` scroll that
+  boundary (smoothly, or at once under reduced motion) just far enough to show
+  the popup whole when it opens and whenever it grows, instead of scrolling
+  inside itself; see `make-room-plan`. When no scroll can fit it, the popup
+  scrolls inside as usual."
   [^js event content & {:keys [id as-mask? as-dropdown? as-content?
                                focus-trigger? align root-props content-props
                                on-before-hide on-after-hide trigger-id target] :as opts}]
@@ -200,6 +206,204 @@
                 min-popup-room)
         boundary))))
 
+;; ---------------------------------------------------------------------------
+;; Making room: a `:make-room?` popup scrolls its boundary to fit whole.
+
+(def ^:private side-reserve
+  "Room a popup takes beyond its own height on the side it opens on: the 4px
+  side offset, the 8px collision padding, and what shui.css keeps free under
+  the available height (`.ui__dropdown-menu-content` 10px below and 20px
+  above, `.ui__popover-content` 20px and 40px)."
+  {:dropdown {"bottom" 22 "top" 32}
+   :popover {"bottom" 32 "top" 52}})
+
+(defn- room-delta
+  "How far (px, positive = down) a scroll container has to scroll so a popup
+  needing `need` px fits within `area` ([top bottom]) on `side` of its anchor
+  (`anchor` [top bottom], which moves with the scroll), with the anchor kept
+  inside the container's visible box `view` ([top bottom]). 0 when it fits
+  already, nil when no scroll fits it. Scrolling up stops at `scroll-top` 0;
+  scrolling down never runs out, as the caller adds room at the end."
+  [{:keys [side need area view anchor scroll-top]}]
+  (let [[area-top area-bottom] area
+        [view-top view-bottom] view
+        [anchor-top anchor-bottom] anchor]
+    (if (= side "top")
+      (let [d (js/Math.floor (min 0 (- anchor-top area-top need)))]
+        (cond
+          (zero? d) 0
+          (and (<= (- anchor-bottom d) view-bottom)
+               (>= (+ scroll-top d) 0)) d))
+      (let [d (js/Math.ceil (max 0 (- need (- area-bottom anchor-bottom))))]
+        (cond
+          (zero? d) 0
+          (>= (- anchor-top d) view-top) d)))))
+
+(defn make-room-plan
+  "Where a `:make-room?` popup of natural `height` goes when it doesn't fit on
+  `side` (\"top\" or \"bottom\") within `area` (:boundary or :window), the
+  places it is bounded by now. Tries its side, then the other side, first
+  within the boundary (`boundary`, the visible box [top bottom]) and then
+  within the window (`window` [top bottom], so it may overlap a dialog
+  footer), and returns the first a scroll of the boundary fits it in as
+  `{:side :area :delta}`, `:delta` being the scroll in px (positive = down).
+  nil when it fits where it is or nowhere, so it keeps scrolling inside.
+  `reserves` maps a side to the room the popup takes beyond its height."
+  [{:keys [height side area reserves boundary window anchor scroll-top]}]
+  (let [delta (fn [area side]
+                (room-delta {:side side
+                             :need (+ height (get reserves side))
+                             :area (if (= area :window) window boundary)
+                             :view boundary
+                             :anchor anchor
+                             :scroll-top scroll-top}))
+        other-side (if (= side "top") "bottom" "top")]
+    (when-not (= 0 (delta area side))
+      (some (fn [[area side]]
+              (when-let [d (delta area side)]
+                {:side side :area area :delta d}))
+            [[:boundary side] [:boundary other-side]
+             [:window side] [:window other-side]]))))
+
+(defn- boundary-room
+  "Room (px) a `:make-room?` popup added at the end of `boundary`."
+  [^js boundary]
+  (let [room (js/parseFloat (.getPropertyValue (.-style boundary) "--popup-room"))]
+    (if (js/isNaN room) 0 room)))
+
+(defonce ^:private *trimmed-boundaries (js/WeakSet.))
+
+(declare trim-room!)
+
+(defn- set-boundary-room!
+  "Adds `px` of room at the end of `boundary` (see shui.css), so it can scroll
+  past its content."
+  [^js boundary px]
+  (if (pos? px)
+    (do
+      (.setProperty (.-style boundary) "--popup-room" (str px "px"))
+      (.setAttribute boundary "data-popup-room" "")
+      (when-not (.has *trimmed-boundaries boundary)
+        (.add *trimmed-boundaries boundary)
+        (.addEventListener boundary "scroll" trim-room! #js {:passive true})))
+    (do
+      (.removeProperty (.-style boundary) "--popup-room")
+      (.removeAttribute boundary "data-popup-room")
+      (.delete *trimmed-boundaries boundary)
+      (.removeEventListener boundary "scroll" trim-room! #js {:passive true}))))
+
+(defn- trim-room!
+  "Once no open popup holds the room at the end of a boundary, drops the part
+  below its view, so nothing moves; scrolling back up drops the rest. Takes
+  the boundary or its scroll event."
+  [^js boundary-or-event]
+  (let [^js boundary (if (instance? js/Event boundary-or-event)
+                       (.-currentTarget boundary-or-event)
+                       boundary-or-event)
+        room (boundary-room boundary)]
+    (when (and (pos? room)
+               (not-any? #(identical? boundary (get-in % [:room :boundary])) @*popups))
+      (let [content-height (- (.-scrollHeight boundary) room)
+            needed (max 0 (js/Math.ceil (- (+ (.-scrollTop boundary) (.-clientHeight boundary))
+                                           content-height)))]
+        (when (< needed room)
+          (set-boundary-room! boundary needed))))))
+
+(defn- scroll-behavior
+  []
+  (if (.-matches (js/window.matchMedia "(prefers-reduced-motion: reduce)"))
+    "instant"
+    "smooth"))
+
+(defn- popup-content-el
+  [id]
+  (js/document.querySelector (str "[data-popup-id=\"" (js/CSS.escape (str id)) "\"]")))
+
+(defn- make-room!
+  "Scrolls `boundary` so the popup `id` (rendered as `content`) fits whole,
+  when `make-room-plan` finds a place for it, and records that place in the
+  popup's `:room`."
+  [id ^js content ^js boundary *target]
+  (when-let [[_ {:keys [position force-popover? room]}] (get-popup id)]
+    (let [[_ y _ height] position
+          anchor [y (+ y (or height 0))]
+          rect (.getBoundingClientRect boundary)
+          view-top (+ (.-top rect) (.-clientTop boundary))
+          scroll-top (.-scrollTop boundary)
+          plan (make-room-plan
+                {:height (+ (.-scrollHeight content)
+                            (- (.-offsetHeight content) (.-clientHeight content)))
+                 :side (or (.getAttribute content "data-side") "bottom")
+                 :area (cond
+                         room (:area room)
+                         (roomy-boundary boundary y height) :boundary
+                         :else :window)
+                 :reserves (side-reserve (if force-popover? :popover :dropdown))
+                 :boundary [view-top (+ view-top (.-clientHeight boundary))]
+                 :window [0 js/window.innerHeight]
+                 :anchor anchor
+                 :scroll-top scroll-top})]
+      (when plan
+        (let [target (+ scroll-top (:delta plan))
+              room-px (boundary-room boundary)
+              needed (js/Math.ceil (- (+ target (.-clientHeight boundary))
+                                      (- (.-scrollHeight boundary) room-px)))]
+          (update-popup! id :room (assoc (select-keys plan [:side :area]) :boundary boundary))
+          (when (> needed room-px)
+            (set-boundary-room! boundary needed))
+          ;; A smooth scroll already on its way there isn't restarted.
+          (when-not (= target @*target)
+            (vreset! *target target)
+            (.scrollTo boundary #js {:top target :behavior (scroll-behavior)})))))))
+
+(defn- watch-room!
+  "While the `:make-room?` popup `id` is open: makes room when it opens and
+  whenever its content grows, and moves it with its anchor as the boundary
+  scrolls. Returns the cleanup."
+  [id]
+  (when-let [^js boundary (some-> (get-popup id) second :target popup-boundary)]
+    (let [*last-top (volatile! (.-scrollTop boundary))
+          *target (volatile! nil)
+          *frame (volatile! nil)
+          *observer (volatile! nil)
+          ;; The anchor scrolls with the boundary; the popup's position
+          ;; follows it.
+          follow! (fn []
+                    (let [top (.-scrollTop boundary)
+                          dy (- top @*last-top)]
+                      (vreset! *last-top top)
+                      (when-not (zero? dy)
+                        (when-let [[_ config] (get-popup id)]
+                          (update-popup! id :position (update (:position config) 1 - dy))))))
+          check! (fn [^js content]
+                   (follow!)
+                   (make-room! id content boundary *target))
+          ;; The content's children keep their natural size while the
+          ;; content itself is capped by its max-height.
+          observe! (fn observe! [tries]
+                     (vreset! *frame nil)
+                     (if-let [^js content (popup-content-el id)]
+                       (let [observer (js/ResizeObserver.
+                                       (fn [_]
+                                         (when-not @*frame
+                                           (vreset! *frame
+                                                    (js/requestAnimationFrame
+                                                     (fn []
+                                                       (vreset! *frame nil)
+                                                       (check! content)))))))]
+                         (vreset! *observer observer)
+                         (doseq [child (array-seq (.-children content))]
+                           (.observe observer child)))
+                       (when (pos? tries)
+                         (vreset! *frame (js/requestAnimationFrame #(observe! (dec tries)))))))]
+      (.addEventListener boundary "scroll" follow! #js {:passive true})
+      (observe! 30)
+      (fn []
+        (some-> @*frame js/cancelAnimationFrame)
+        (some-> ^js @*observer .disconnect)
+        (.removeEventListener boundary "scroll" follow! #js {:passive true})
+        (trim-room! boundary)))))
+
 (defonce ^:private *escape-events (js/WeakSet.))
 
 (defn escape-handled?
@@ -228,16 +432,24 @@
 (hsx/defc x-popup
   [{:keys [id open? content position as-dropdown? as-content? force-popover?
            auto-side? as-mask? _auto-focus? target root-props content-props
-           _on-before-hide _on-after-hide]
+           make-room? room _on-before-hide _on-after-hide]
     :as _props}]
+  (hooks/use-effect!
+   (fn [] (when (and make-room? open?) (watch-room! id)))
+   [id make-room? open?])
   (when-let [[x y _ height] position]
     (let [popup-root (if (not force-popover?) dropdown-menu popover)
           popup-trigger (if (not force-popover?) dropdown-menu-trigger popover-trigger)
           popup-content (if (not force-popover?) dropdown-menu-content popover-content)
           ;; A container can mark itself as the area its popups must stay in
           ;; (e.g. a dialog body above its footer). The popup then sizes,
-          ;; flips and shifts against it instead of the window.
-          ^js boundary (roomy-boundary (popup-boundary target) y height)
+          ;; flips and shifts against it instead of the window. A popup that
+          ;; made room (`:make-room?`) keeps the side and area it made room
+          ;; in.
+          ^js boundary (case (:area room)
+                         :boundary (popup-boundary target)
+                         :window nil
+                         (roomy-boundary (popup-boundary target) y height))
           auto-side-fn (fn []
                          (if boundary
                            (let [rect (.getBoundingClientRect boundary)]
@@ -246,9 +458,15 @@
           auto-side? (if (boolean? auto-side?) auto-side? true)
           content-props (cond-> (assoc content-props :data-popup-id (str id))
                           (and (not as-mask?) auto-side?) (assoc :side (auto-side-fn))
+                          (:side room) (assoc :side (:side room))
                           (and boundary (not (contains? content-props :collision-boundary)))
                           (assoc :collision-boundary boundary
-                                 :collision-padding 8))
+                                 :collision-padding 8)
+                          (= :window (:area room)) (assoc :collision-padding 8)
+                          ;; Its anchor moves while the boundary scrolls to make
+                          ;; room; place it every frame so it keeps up.
+                          (and make-room? (popup-boundary target))
+                          (assoc :update-position-strategy "always"))
           handle-key-escape! (fn [^js e]
                                (.add *escape-events e)
                                (when-not (false? (some-> content-props (:onEscapeKeyDown) (apply [e])))
