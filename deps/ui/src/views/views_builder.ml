@@ -381,7 +381,7 @@ let value_picker inst ~tree ~loc ~anchor ~head ident =
 
 (* property picker: list of props + "Show built-in properties" toggle *)
 let rec property_picker inst ~tree ~loc ~anchor ~include_builtin =
-  Db.get_all_properties (fun props -> if inst.active () then
+  Db.get_all_properties ~remove_non_queryable:true (fun props -> if inst.active () then
       let items =
         List.filter_map
           (fun p ->

@@ -55,7 +55,7 @@ let block_el uuid (b : Model.block) : Lui_elements.t =
       end
     end
   in
-  Views_db.get_all_properties (fun properties ->
+  Views_db.get_all_properties ~remove_non_queryable:true (fun properties ->
       let titles = Hashtbl.create (List.length properties) in
       List.iter (fun p ->
           match W.get p "db/ident", W.map_get_string p "block/title" with
