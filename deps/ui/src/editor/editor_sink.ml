@@ -24,6 +24,11 @@ let identifier = "logseq-editor"
 
 let key_passthrough : (string -> string -> bool) ref = ref (fun _ _ -> false)
 
+(* Web keydown default prevention is owned by the concrete input element.
+   Shared key handling reports physical strokes it consumed so clipboard
+   chords reassigned to global commands cannot also paste/copy by default. *)
+let key_prevent_default : (Edit_model.key_event -> bool) ref = ref (fun _ -> false)
+
 type impl =
   { conduit : string -> Edit_input.conduit option
   ; focus_input : string -> unit

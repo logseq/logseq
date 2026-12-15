@@ -1316,6 +1316,26 @@ let test_enter_split (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_new_block_command_ignores_quick_add_binding (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "abcd" ];
+  set_editing ~uuid:"b1" ~buffer:"abcd" ~caret:4 ~base:"abcd";
+  install_worker ~repo:h.repo h;
+  let previous_shortcuts = Ui_services.storage_get "ls-shortcuts" in
+  Ui_services.storage_set "ls-shortcuts" "{:editor/quick-add [\"enter\"]}";
+  Keymap_data.reload_shortcuts ();
+  Editor_keys.dispatch_command "editor/new-block";
+  check "Create new block command is not treated as a physical Quick Add key"
+    ((editing_now ()).S.uuid <> "b1" && current_titles () = [ "abcd"; "" ]
+     && not (Dialogs_state.is_open "quick-add"));
+  (match previous_shortcuts with
+   | Some value -> Ui_services.storage_set "ls-shortcuts" value
+   | None -> Ui_services.storage_remove "ls-shortcuts");
+  Keymap_data.reload_shortcuts ();
+  let* () = settle h 40 in
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_exit_during_input (h : host) =
   let* () = settle h 40 in
   stage_page h [ Test_check.block "b1" "A" ];
@@ -4608,6 +4628,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_quick_add_resync_preserves_saved_draft h in
   let* () = test_undo_redo_resync h in
   let* () = test_enter_split h in
+  let* () = test_new_block_command_ignores_quick_add_binding h in
   let* () = test_exit_during_input h in
   let* () = test_fast_numbered_enter h in
   let* () = test_fast_enter_backspace_empty_new_block h in
