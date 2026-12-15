@@ -371,6 +371,10 @@ let state (model : Model.t) ~route ~frame =
     "text", `String e.buffer; "caret", `Int e.model.caret;
     "anchor", json_option json_int e.model.anchor]) (Editor_state.editing ()) in
   let phase = match model.phase with Booting -> "booting" | Ready -> "ready" | Failed _ -> "failed" in
+  let journals_status = match model.Model.journals_status with
+    | Model.Journal_pending -> "pending"
+    | Model.Journal_loaded -> "loaded"
+    | Model.Journal_failed -> "failed" in
   let rtc = json_option (fun (r : Model.rtc) -> `Assoc [
     "localTx", json_option json_int r.rtc_local_tx;
     "remoteTx", json_option json_int r.rtc_remote_tx;
@@ -383,6 +387,7 @@ let state (model : Model.t) ~route ~frame =
     "rtc", rtc;
     "page", json_option page model.route_page;
     "journals", `List (List.map page model.journals);
+    "journalsStatus", `String journals_status;
     "rightSidebarOpen", `Bool model.right_sidebar_open;
     "selected", `List (List.map json_string (Editor_state.String_set.elements (Editor_state.selected ())));
     "editing", editing]
