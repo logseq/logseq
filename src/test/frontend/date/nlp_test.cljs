@@ -1,0 +1,297 @@
+(ns frontend.date.nlp-test
+  (:require [cljs.test :refer [deftest is testing use-fixtures]]
+            [frontend.date.nlp :as nlp]
+            [frontend.state :as state]))
+
+(use-fixtures :each
+  (fn [f]
+    (state/set-state! :preferred-language nil)
+    (f)
+    (state/set-state! :preferred-language nil)))
+
+;; Tue 15 Dec 2026, local time
+(def ^:private ref-date (js/Date. 2026 11 15 12 0 0))
+
+(defn- parse
+  ([text] (parse text {}))
+  ([text opts]
+   (nlp/parse text (merge {:ref-date ref-date :locale :en :week-starts-on 0} opts))))
+
+(defn- ymd
+  [^js date]
+  [(.getFullYear date) (inc (.getMonth date)) (.getDate date)])
+
+(defn- parse-ymd
+  [text opts]
+  (some-> (parse text opts) :date ymd))
+
+(defn- check-table
+  ([cases] (check-table cases {}))
+  ([cases opts]
+   (doseq [[text expected] cases]
+     (testing (pr-str text opts)
+       (is (= expected (parse-ymd text opts)))))))
+
+(deftest relative-phrases-test
+  (check-table
+   [["today" [2026 12 15]]
+    ["tomorrow" [2026 12 16]]
+    ["yesterday" [2026 12 14]]
+    ["next week" [2026 12 22]]
+    ["Next Week" [2026 12 22]]
+    ["  next week  " [2026 12 22]]
+    ["in 3 days" [2026 12 18]]
+    ["in 2 weeks" [2026 12 29]]
+    ["in 3 months" [2027 3 15]]
+    ["in a week" [2026 12 22]]
+    ["in two weeks" [2026 12 29]]
+    ["3 days ago" [2026 12 12]]
+    ["next month" [2027 1 15]]
+    ["next year" [2027 12 15]]
+    ["next Friday" [2026 12 25]]
+    ["this friday" [2026 12 18]]
+    ["last monday" [2026 12 14]]
+    ["last tuesday" [2026 12 8]]
+    ["dec 25" [2026 12 25]]
+    ["25 dec" [2026 12 25]]
+    ["december 25th" [2026 12 25]]
+    ["2027-01-03" [2027 1 3]]
+    ["day after tomorrow" [2026 12 17]]
+    ["the day after tomorrow" [2026 12 17]]
+    ["Day After Tomorrow" [2026 12 17]]
+    ["day before yesterday" [2026 12 13]]
+    ["the day before yesterday" [2026 12 13]]]))
+
+(deftest bare-weekday-moves-forward-test
+  (check-table
+   [["friday" [2026 12 18]]
+    ["on friday" [2026 12 18]]
+    ["fri" [2026 12 18]]
+    ["monday" [2026 12 21]]
+    ["mon" [2026 12 21]]
+    ["on Monday" [2026 12 21]]
+    ["sunday" [2026 12 20]]
+    ["saturday" [2026 12 19]]
+    ["tuesday" [2026 12 15]]
+    ["weekend" [2026 12 19]]
+    ;; modifiers keep chrono semantics
+    ["last monday" [2026 12 14]]
+    ["past monday" [2026 12 14]]
+    ["this monday" [2026 12 21]]
+    ["next monday" [2026 12 21]]
+    ["friday next week" [2026 12 25]]])
+  (let [{:keys [date time?]} (parse "monday 5pm")]
+    (is (= [2026 12 21] (ymd date)))
+    (is (true? time?))
+    (is (= 17 (.getHours date)))))
+
+(deftest period-boundaries-test
+  (testing "month and year"
+    (check-table
+     [["end of month" [2026 12 31]]
+      ["end of the month" [2026 12 31]]
+      ["the end of the month" [2026 12 31]]
+      ["end of this month" [2026 12 31]]
+      ["End Of Next Month" [2027 1 31]]
+      ["end of last month" [2026 11 30]]
+      ["start of the month" [2026 12 1]]
+      ["beginning of next month" [2027 1 1]]
+      ["end of year" [2026 12 31]]
+      ["end of next year" [2027 12 31]]
+      ["start of the year" [2026 1 1]]
+      ["beginning of next year" [2027 1 1]]]))
+  (testing "week starting on Sunday"
+    (check-table
+     [["end of week" [2026 12 19]]
+      ["end of the week" [2026 12 19]]
+      ["end of next week" [2026 12 26]]
+      ["start of week" [2026 12 13]]
+      ["beginning of this week" [2026 12 13]]
+      ["start of next week" [2026 12 20]]
+      ["end of last week" [2026 12 12]]
+      ["this week" [2026 12 13]]]
+     {:week-starts-on 0}))
+  (testing "week starting on Monday"
+    (check-table
+     [["end of week" [2026 12 20]]
+      ["end of next week" [2026 12 27]]
+      ["start of week" [2026 12 14]]
+      ["start of next week" [2026 12 21]]
+      ["this week" [2026 12 14]]
+      ["friday this week" [2026 12 18]]]
+     {:week-starts-on 1}))
+  (testing "reference day is the last day of the week"
+    (check-table
+     [["end of week" [2026 12 20]]
+      ["start of week" [2026 12 14]]]
+     {:week-starts-on 1 :ref-date (js/Date. 2026 11 20 9 0 0)})
+    (check-table
+     [["end of week" [2026 12 26]]
+      ["start of week" [2026 12 20]]]
+     {:week-starts-on 0 :ref-date (js/Date. 2026 11 20 9 0 0)}))
+  (testing "February"
+    (check-table [["end of month" [2028 2 29]]] {:ref-date (js/Date. 2028 1 10)})
+    (check-table [["end of month" [2027 2 28]]] {:ref-date (js/Date. 2027 1 10)})
+    (check-table [["end of next month" [2028 2 29]]] {:ref-date (js/Date. 2028 0 31)})))
+
+(deftest holidays-test
+  (check-table
+   [["christmas" [2026 12 25]]
+    ["Christmas" [2026 12 25]]
+    ["on Christmas" [2026 12 25]]
+    ["christmas day" [2026 12 25]]
+    ["xmas" [2026 12 25]]
+    ["christmas eve" [2026 12 24]]
+    ["on Christmas Eve" [2026 12 24]]
+    ["boxing day" [2026 12 26]]
+    ["new year's eve" [2026 12 31]]
+    ["new years eve" [2026 12 31]]
+    ["New Year’s Eve" [2026 12 31]]
+    ["nye" [2026 12 31]]
+    ["new year" [2027 1 1]]
+    ["new year's" [2027 1 1]]
+    ["new years" [2027 1 1]]
+    ["new year's day" [2027 1 1]]
+    ["valentine's day" [2027 2 14]]
+    ["valentines" [2027 2 14]]
+    ["st patrick's day" [2027 3 17]]
+    ["st. patrick's day" [2027 3 17]]
+    ["saint patricks day" [2027 3 17]]
+    ["halloween" [2027 10 31]]
+    ["thanksgiving" [2027 11 25]]
+    ["easter" [2027 3 28]]
+    ["easter sunday" [2027 3 28]]
+    ["good friday" [2027 3 26]]
+    ["easter monday" [2027 3 29]]
+    ["ascension day" [2027 5 6]]
+    ["pentecost" [2027 5 16]]
+    ["whitsun" [2027 5 16]]
+    ["whit monday" [2027 5 17]]
+    ["ash wednesday" [2027 2 10]]]))
+
+(deftest holiday-year-and-direction-test
+  (testing "explicit year"
+    (check-table
+     [["christmas 2028" [2028 12 25]]
+      ["christmas in 2028" [2028 12 25]]
+      ["christmas, 2028" [2028 12 25]]
+      ["easter 2026" [2026 4 5]]
+      ["halloween 2026" [2026 10 31]]
+      ["thanksgiving 2026" [2026 11 26]]
+      ["thanksgiving 2027" [2027 11 25]]
+      ["thanksgiving 2024" [2024 11 28]]]))
+  (testing "next / last"
+    (check-table
+     [["next christmas" [2026 12 25]]
+      ["last christmas" [2025 12 25]]
+      ["next easter" [2027 3 28]]
+      ["last easter" [2026 4 5]]
+      ["last halloween" [2026 10 31]]]))
+  (testing "after the holiday it rolls over to next year"
+    (check-table
+     [["christmas" [2027 12 25]]
+      ["christmas eve" [2027 12 24]]
+      ["last christmas" [2026 12 25]]
+      ["new year's eve" [2026 12 31]]]
+     {:ref-date (js/Date. 2026 11 26 12 0 0)}))
+  (testing "on the holiday itself, today counts unless next/last"
+    (check-table
+     [["christmas" [2026 12 25]]
+      ["next christmas" [2027 12 25]]
+      ["last christmas" [2025 12 25]]]
+     {:ref-date (js/Date. 2026 11 25 18 0 0)})))
+
+(deftest easter-years-test
+  ;; Checked in node against the Gauss and Oudin algorithms (1583-4099).
+  (check-table
+   [["easter 2024" [2024 3 31]]
+    ["easter 2025" [2025 4 20]]
+    ["easter 2026" [2026 4 5]]
+    ["easter 2027" [2027 3 28]]
+    ["easter 2038" [2038 4 25]]
+    ["easter 2100" [2100 3 28]]
+    ["easter 2285" [2285 3 22]]
+    ["good friday 2025" [2025 4 18]]
+    ["easter monday 2025" [2025 4 21]]
+    ["ascension day 2025" [2025 5 29]]
+    ["pentecost 2025" [2025 6 8]]
+    ["ash wednesday 2025" [2025 3 5]]]))
+
+(deftest time-flag-test
+  (testing "explicit times are kept"
+    (doseq [[text expected-ymd] [["tomorrow at 5pm" [2026 12 16]]
+                                 ["in 2 days at 5pm" [2026 12 17]]
+                                 ["christmas 5pm" [2026 12 25]]
+                                 ["day after tomorrow at 5pm" [2026 12 17]]
+                                 ["end of the month at 5pm" [2026 12 31]]]]
+      (testing text
+        (let [{:keys [date time?]} (parse text)]
+          (is (true? time?))
+          (is (= expected-ymd (ymd date)))
+          (is (= [17 0] [(.getHours date) (.getMinutes date)]))))))
+  (testing "dates without a time are local midnight"
+    (doseq [text ["tomorrow" "next friday" "dec 25" "christmas" "end of month" "in 3 days"]]
+      (testing text
+        (let [{:keys [^js date time?]} (parse text)]
+          (is (false? time?))
+          (is (= [0 0 0 0] [(.getHours date) (.getMinutes date) (.getSeconds date) (.getMilliseconds date)])))))))
+
+(deftest coverage-test
+  (is (= {:text "next friday" :full? false :locale :en}
+         (select-keys (parse "meeting next friday") [:text :full? :locale])))
+  (is (= [2026 12 25] (parse-ymd "meeting next friday" {})))
+  (is (= {:text "on Christmas" :full? true}
+         (select-keys (parse "on Christmas") [:text :full?])))
+  (is (= {:text "friday" :full? true}
+         (select-keys (parse "by friday") [:text :full?])))
+  (is (= {:text "Next Week" :full? true}
+         (select-keys (parse "  Next Week  ") [:text :full?])))
+  (testing "the holiday parser wins over chrono's shorter matches"
+    (is (= "new year's eve" (:text (parse "new year's eve"))))
+    (is (= "good friday" (:text (parse "good friday"))))
+    (is (= "day after tomorrow" (:text (parse "day after tomorrow"))))))
+
+(deftest invalid-input-test
+  (doseq [text [nil "" "   " "asdf" "xyz 123" "1" "12" "n" "ne" "nex" "next" "next f"]]
+    (testing (pr-str text)
+      (is (nil? (parse text))))))
+
+(deftest locale-test
+  (testing "German UI"
+    (check-table
+     [["morgen" [2026 12 16]]
+      ["übermorgen" [2026 12 17]]
+      ["nächsten freitag" [2026 12 25]]
+      ["next friday" [2026 12 25]]
+      ["christmas" [2026 12 25]]]
+     {:locale :de})
+    (is (= :de (:locale (parse "übermorgen" {:locale :de}))))
+    (is (= :en (:locale (parse "next friday" {:locale :de})))))
+  (testing "Chinese UI"
+    (check-table
+     [["明天" [2026 12 16]]
+      ["后天" [2026 12 17]]
+      ["tomorrow" [2026 12 16]]]
+     {:locale :zh-CN}))
+  (testing "exact translated suggestion labels"
+    ;; chrono's de and zh parsers don't read these labels
+    (check-table [["下周" [2026 12 22]]] {:locale :zh-CN})
+    (check-table [["diese woche" [2026 12 13]]
+                  ["DIESE WOCHE" [2026 12 13]]]
+                 {:locale :de})
+    (is (= {:text "下周" :full? true :locale :zh-CN}
+           (select-keys (parse "下周" {:locale :zh-CN}) [:text :full? :locale]))))
+  (testing "UI locale without a chrono parser"
+    (check-table
+     [["next friday" [2026 12 25]]
+      ["다음 주" [2026 12 22]]
+      ["christmas" [2026 12 25]]]
+     {:locale :ko})))
+
+(deftest default-options-test
+  (state/set-state! :preferred-language "de")
+  (let [result (nlp/parse "morgen")]
+    (is (= :de (:locale result)))
+    (is (false? (:time? result)))
+    (is (instance? js/Date (:date result))))
+  (is (some? (nlp/parse "next friday"))))
