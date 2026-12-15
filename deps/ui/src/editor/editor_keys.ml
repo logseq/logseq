@@ -836,6 +836,12 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
             (* cljs editor/paste-text-in-one-block-at-point *)
             paste_text_at_caret uuid;
             m
+        | _ when Keymap_data.matches_key "editor/quick-add"
+                  ~key:(shortcut_key_str key) ~meta ~ctrl ~shift ~alt:kev.alt ->
+            (* The document chord layer yields while autocomplete is open;
+               quick-add is global-prevent-default and remains available. *)
+            A.quick_add ();
+            m
         | _ -> defer ())
 
 (* -- global shortcut chords (cljs modules/shortcut/config.cljs) --
@@ -1427,6 +1433,11 @@ let on_normal_key ev =
       | "x" when ev.Ui_services.meta && not shift ->
           ev.Ui_services.prevent_default ();
           run_cid "editor/cut"
+      | _ when Keymap_data.matches_key "editor/quick-add"
+                ~key:(shortcut_key ev) ~meta ~ctrl:ev.Ui_services.ctrl
+                ~shift ~alt ->
+          ev.Ui_services.prevent_default ();
+          A.quick_add ()
       | _ -> ())
 
 (* a key whose target is this block's conduit input — the sink's own
