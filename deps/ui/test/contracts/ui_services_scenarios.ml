@@ -244,6 +244,7 @@ let run () =
            ; click = (fun () -> ())
            ; scroll_into_view = (fun () -> ())
            ; scroll_into_view_nearest = (fun () -> ())
+           ; scroll_by = (fun _ _ -> ())
            ; scroll_top = (fun () -> 0.)
            ; set_scroll_top = (fun _ -> ())
            ; scroll_height = (fun () -> 0.)

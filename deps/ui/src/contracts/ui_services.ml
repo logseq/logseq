@@ -306,6 +306,7 @@ type el = {
   click : unit -> unit;
   scroll_into_view : unit -> unit;
   scroll_into_view_nearest : unit -> unit;
+  scroll_by : float -> float -> unit;
   scroll_top : unit -> float;
   set_scroll_top : float -> unit;
   scroll_height : unit -> float;

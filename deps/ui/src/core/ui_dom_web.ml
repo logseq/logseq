@@ -72,6 +72,9 @@ external click_js : Js.Json.t -> unit = "click" [@@mel.send]
 external scroll_into_view_js : Js.Json.t -> unit = "scrollIntoView"
   [@@mel.send]
 
+external scroll_by_js : Js.Json.t -> float -> float -> unit = "scrollBy"
+  [@@mel.send]
+
 external scroll_top_js : Js.Json.t -> float = "scrollTop" [@@mel.get]
 
 external set_scroll_top_js : Js.Json.t -> float -> unit = "scrollTop"
@@ -339,6 +342,7 @@ let rec el_of (e : Js.Json.t) : Ui_services.el =
         let o = Js.Dict.empty () in
         Js.Dict.set o "block" (Js.Json.string "nearest");
         Web_dom.el_scroll_into_view_opts e (Js.Json.object_ o))
+  ; scroll_by = (fun dx dy -> scroll_by_js e dx dy)
   ; scroll_top = (fun () -> scroll_top_js e)
   ; set_scroll_top = (fun v -> set_scroll_top_js e v)
   ; scroll_height = (fun () -> scroll_height_js e)
