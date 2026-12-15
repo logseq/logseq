@@ -1539,6 +1539,12 @@ type vertical_retry =
 
 let pending_vertical : vertical_retry option ref = ref None
 
+let quick_add_key_event (key : Edit_model.key_event) =
+  not key.Edit_model.synthetic
+  && Keymap_data.matches_key "editor/quick-add"
+    ~key:(shortcut_key_str key.Edit_model.key) ~meta:key.Edit_model.meta
+    ~ctrl:key.Edit_model.ctrl ~shift:key.Edit_model.shift ~alt:key.Edit_model.alt
+
 let same_vertical_session p e =
   e.S.uuid = p.vr_uuid && e.S.scope = p.vr_scope && e.S.epoch == p.vr_epoch
 
@@ -1718,10 +1724,7 @@ and cancel_pending_vertical () =
 and apply_input ?frame ?(vertical_retry = false) uuid ev =
   let quick_add_key =
     match ev with
-    | Edit_input.Key (key, _) ->
-        Keymap_data.matches_key "editor/quick-add"
-          ~key:(shortcut_key_str key.Edit_model.key) ~meta:key.Edit_model.meta
-          ~ctrl:key.Edit_model.ctrl ~shift:key.Edit_model.shift ~alt:key.Edit_model.alt
+    | Edit_input.Key (key, _) -> quick_add_key_event key
     | _ -> false
   in
   if quick_add_key then
@@ -2066,7 +2069,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
       (match ev, S.editing () with
        | Edit_input.Key
            ({ Edit_model.key = "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
-            ; meta = false; ctrl = false; alt = false; shift = false }, _), Some current
+            ; meta = false; ctrl = false; alt = false; shift = false; _ }, _), Some current
          when current.S.epoch == e.S.epoch ->
            S.note_editor_start_pos_from_arrow current.S.model.Edit_model.caret;
            S.record_history_start ~force:true current
@@ -2177,7 +2180,7 @@ let dispatch_command cid =
   in
   let input key = Option.iter (fun editing ->
       apply_input ?frame:!S.active_frame editing.S.uuid
-        (Edit_input.Key (Edit_model.key_ev key, false))) (S.editing ())
+        (Edit_input.Key (Edit_model.key_ev ~synthetic:true key, false))) (S.editing ())
   in
   match S.editing (), cid with
   | _, "editor/copy-page-url" ->
@@ -2296,6 +2299,7 @@ let pending_event ev : Edit_input.event option =
     ; alt = ev.Ui_services.alt
     ; meta = ev.Ui_services.meta
     ; ctrl = ev.Ui_services.ctrl
+    ; synthetic = false
     }
   in
   match kev.key with
