@@ -218,8 +218,8 @@
      (plugin/perf-tip-content (.-id o) (.-name opts) (.-url opts))
      :warning false (.-id o))))
 
-(defn- editor-new-property [block target {:keys [selected-blocks popup-id editing-block editing-pos editing-target] :as opts}]
-  (let [opts (dissoc opts :editing-block :editing-pos :editing-target)
+(defn- editor-new-property [block target {:keys [selected-blocks popup-id popup-opts editing-block editing-pos editing-target] :as opts}]
+  (let [opts (dissoc opts :editing-block :editing-pos :editing-target :popup-opts)
         editing-block (or editing-block
                           (some-> (state/get-edit-block)
                                   :block/uuid
@@ -276,7 +276,7 @@
         (if target'
           (shui/popup-show! target'
                             #(property-dialog/dialog blocks opts')
-                            (cond-> {:align "start"}
+                            (cond-> (merge {:align "start"} popup-opts)
                               popup-id
                               (assoc :id popup-id)))
           (shui/dialog-open! #(property-dialog/dialog blocks opts')
