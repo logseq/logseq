@@ -31,6 +31,8 @@
 (rule
  (copy ../src/pages/page_menu.ml page_menu.ml))
 (rule
+ (copy ../src/pages/history_view.ml history_view.ml))
+(rule
  (copy ../subs/decode.ml decode.ml))
 (rule
  (copy ../src/app/graph.ml graph.ml))
