@@ -130,7 +130,7 @@ let ac_node_label_el (v : S.view) (it : S.ac_item) : t =
   in
   let query =
     match v.S.ac with
-    | Some a -> a.S.query
+    | Some a -> fst (S.displayed_results a)
     | None -> ""
   in
   column ~key:"node" ~style_class:"ls-ac-node" ~min_width:0
@@ -243,7 +243,7 @@ let ac_item_el ~key (st : S.t) (item_sig : S.ac_item Signal.signal) : t =
                   && ai.S.ai_breadcrumb = bi.S.ai_breadcrumb
                   && (match av.S.ac, bv.S.ac with
                       | Some x, Some y ->
-                          x.S.kind = y.S.kind && x.S.query = y.S.query
+                          x.S.kind = y.S.kind && fst (S.displayed_results x) = fst (S.displayed_results y)
                       | None, None -> true
                       | _ -> false))
                 (fun (it, v) -> ac_label_el ~chosen v it)
@@ -334,7 +334,7 @@ let ac_inner (st : S.t) : t =
          (fun (v : S.view) ->
            match v.S.ac with
            | Some a -> (
-               match a.S.items with
+               match snd (S.displayed_results a) with
                | [] -> [ AItem S.empty_item ]
                | xs ->
                    List.concat_map
@@ -362,17 +362,17 @@ let ac_inner (st : S.t) : t =
       (Signal.map
          (fun (v : S.view) ->
            match v.S.ac with
-           | Some a ->
+           | Some ({ anchor = Some anchor; _ } as a) ->
                let avail =
                  match a.S.flip with
                  | Some (_, avail') -> avail'
                  | None ->
-                     Ui_services.dom_viewport_height () -. a.S.y -. 5.
+                     Ui_services.dom_viewport_height () -. anchor.top -. 5.
                in
                int_of_float
                  (S.ac_height_limit a.S.kind
                     ~flipped:(Option.is_some a.S.flip) avail)
-           | None -> 0)
+           | _ -> 0)
          (Signal.value st.S.vs))
   in
   let node =
@@ -402,10 +402,6 @@ let ac_inner (st : S.t) : t =
   Lui_ui.int_property_signal context node P.MaxHeight max_height_sig;
   node)
 ;;
-
-(* cljs base-ui anchors the popup at a 1x1 rect at the caret point, so
-   side=bottom lands its top edge at anchor.bottom = y+1 *)
-let popup_anchor_dy = 1.
 
 (* Popover available-height is a validated nonnegative layout contract.
    Anchors can transiently sit outside the viewport before collision
@@ -447,12 +443,12 @@ let ac_popover (st : S.t) : t =
      ~target:(reactive
              (fun (v : S.view) ->
                match v.S.ac with
-               | Some a ->
-                   let x = Option.value a.S.flipx ~default:a.S.x in
+               | Some ({ anchor = Some anchor; _ } as a) ->
+                   let x = Option.value a.S.flipx ~default:anchor.left in
                    let y =
                      match a.S.flip with
                      | Some (top', _) -> top'
-                     | None -> a.S.y +. popup_anchor_dy
+                     | None -> anchor.top
                    in
                    (match a.S.editor with
                     | Some { Editor_state.scope = "quick-add"; _ } ->
@@ -460,14 +456,14 @@ let ac_popover (st : S.t) : t =
                     | Some editor ->
                         At_target { x; y; owner = "editor-edit-block-" ^ editor.Editor_state.uuid }
                     | None -> At (x, y))
-               | None -> At (0., 0.))
+               | _ -> At (0., 0.))
              vs)
      ~available_height:(reactive
        (fun (v : S.view) height ->
          match v.S.ac with
          | Some {S.flip=Some (_, available); _} -> Float.max 0. available
-         | Some a -> Float.max 0. (height -. a.S.y -. 5.)
-         | None -> 0.)
+         | Some { anchor = Some anchor; _ } -> Float.max 0. (height -. anchor.top -. 5.)
+         | _ -> 0.)
        vs (Signal.value viewport_height))
      ~on_dismiss:(fun _ -> S.close_ac st)
      [ Ui_parts.class_signal vs
@@ -2033,7 +2029,10 @@ let render (_ms : Model.t Signal.signal) : t =
   install_listeners context st;
   let ac_open =
     Logseq_el.own context
-      (Signal.map (fun (v : S.view) -> v.S.ac <> None)
+      (Signal.map (fun (v : S.view) ->
+          match v.S.ac with
+          | Some {anchor=None; _} | Some {previous_results=Some (_, []); _} | None -> false
+          | Some _ -> true)
          (Signal.value (st.S.vs)))
   in
   let body =

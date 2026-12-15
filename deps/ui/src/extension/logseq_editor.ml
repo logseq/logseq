@@ -1079,19 +1079,15 @@ let can_focus block_id =
   | None -> false
 
 
-(* caret anchor for popups, in viewport coords — mirrors the old
-   caret_popup_pos contract: (x, popup top, caret line top).
-   cljs: pos = (rect.left - 20, rect.top + lineHeight) where the
-   computed lineHeight sits ~3px above the caret bottom, so the popup
-   overlaps the line's descender space *)
-let popup_pos block_id : (float * float * float) option =
+let caret_geometry block_id off : (float * float * float) option =
   match input_el block_id with
   | None -> None
   | Some el ->
       let st = state_of el in
+      let upstream = off = st.caret_off && st.caret_upstream in
       Option.map
-        (fun r -> (r.fx -. 20., r.fy +. r.fh -. 3., r.fy))
-        (caret_rect_el ~upstream:st.caret_upstream el st.caret_off)
+        (fun r -> (r.fx, r.fy, r.fh))
+        (caret_rect_el ~upstream el off)
 
 (* bounding rect of the block-editor container — popup clamp anchor.
    Returns (left, top, right, bottom) viewport px *)
@@ -1118,7 +1114,7 @@ let () =
     ; focus_input
     ; is_focused
     ; can_focus
-    ; popup_pos
+    ; caret_geometry
     ; container_rect
     ; (* the DOM answers synchronously — a reply can never arrive after
          its text changed *)

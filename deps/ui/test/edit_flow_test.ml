@@ -713,6 +713,7 @@ let test_node_reference_suggestions (h : host) =
   let previous_popup = !Popups_state.active in
   let popup = Popups_state.make (Signal.scheduler ()) in
   let failed = ref false and searches = ref 0 in
+  let finish_old = ref None in
   let target = "00000000-0000-0000-0000-000000000006" in
   let row uuid title page extra = W.Map
     ([W.kw "block/uuid",W.Uuid uuid;W.kw "block/title",W.String title;
@@ -730,19 +731,22 @@ let test_node_reference_suggestions (h : host) =
     | "thread-api/q" -> Js.Promise.resolve (W.List [])
     | "thread-api/search-blocks" ->
         incr searches;
-        check "node search trims its query without changing the insertion range"
-          (match args with [_;W.String query;_] -> query = "Tar" | _ -> false);
-        if !failed then h.reject_promise "node search transport"
-        else Js.Promise.resolve (W.List results)
+        (match args with
+         | [_; W.String "Targ"; _] ->
+             Js.Promise.make (fun ~resolve ~reject:_ ->
+               finish_old := Some (fun () -> resolve (W.List []) [@u]))
+         | [_; W.String "Target"; _] -> Js.Promise.resolve (W.List results)
+         | _ ->
+             check "node search trims its query without changing the insertion range"
+               (match args with [_;W.String query;_] -> query = "Tar" | _ -> false);
+             if !failed then h.reject_promise "node search transport"
+             else Js.Promise.resolve (W.List results))
     | _ -> Js.Promise.resolve (h.base_handler name args));
     on_message = (fun _ _ -> ());
     dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
   let open_query buffer caret query =
     set_editing ~uuid:"b1" ~buffer ~caret ~base:"";
-    Popups_state.open_ac ~tpos:0 ~autopair:false popup Popups_state.Page_ref;
-    match (Popups_state.get popup).Popups_state.ac with
-    | Some ac -> Popups_state.ac_update popup ac query
-    | None -> check "node-reference autocomplete opens" false in
+    Popups_state.open_ac ~tpos:0 ~autopair:false ~query popup Popups_state.Page_ref in
   open_query "[[ Tar ]]" 7 " Tar ";
   let* () = h.wait_ms 25 in
   (match (Popups_state.get popup).Popups_state.ac with
@@ -769,6 +773,28 @@ let test_node_reference_suggestions (h : host) =
    | None -> check "node search keeps its owning autocomplete" false);
   Ops.cancel_pending_save ();
   Popups_state.close_ac popup;
+  let before = !searches in
+  open_query "[[Tar]]" 5 "Tar";
+  let* () = h.wait_ms 25 in
+  let current () = Option.get (Popups_state.get popup).Popups_state.ac in
+  let displayed () = Popups_state.displayed_results (current ()) in
+  let first = displayed () in
+  Editor_keys.apply_input "b1" (EI.Insert "g");
+  let* () = h.wait_ms 180 in
+  check "A pending search retains the complete result list and its highlights"
+    (Option.is_some !finish_old && displayed () = first);
+  Editor_keys.apply_input "b1" (EI.Insert "e");
+  Editor_keys.apply_input "b1" (EI.Insert "t");
+  check "Repeated edits never publish the local-only list" (displayed () = first);
+  let* () = h.wait_ms 180 in
+  let latest = displayed () in
+  check "Rapid edits issue only the last search and publish its results together"
+    (!searches = before + 3 && fst latest = "Target" && (current ()).previous_results = None);
+  Option.iter (fun finish -> finish ()) !finish_old;
+  let* () = h.wait_ms 25 in
+  check "An older response cannot clear newer node matches" (displayed () = latest);
+  Popups_state.close_ac popup;
+  Ops.cancel_pending_save ();
   let open_slash prefix =
     let source = prefix ^ "/Node reference" in
     set_editing ~uuid:"b1" ~buffer:source ~caret:(String.length source) ~base:prefix;
@@ -788,7 +814,7 @@ let test_node_reference_suggestions (h : host) =
                   && List.length ac.items=10
               | None -> false);
         Editor_keys.apply_input "b1" (EI.Insert "Tar");
-        let* () = h.wait_ms 25 in
+        let* () = h.wait_ms 180 in
         (match (Popups_state.get popup).Popups_state.ac with
          | Some ac ->
              check "Node reference searches only the post-command term on a nonempty host"
@@ -4380,7 +4406,7 @@ let test_template_does_not_save_search_title (h : host) =
   install_worker ~repo:h.repo h;
   set_editing ~uuid:"b1" ~buffer:"Audit Template" ~caret:14 ~base:"";
   let ac : Popups_state.ac =
-    { kind = Template_search; x = 0.; y = 0.; cy = 0.; pos_pending = false
+    { kind = Template_search; anchor = None; previous_results = None
     ; flip = None; flipx = None; query = "Audit Template"; tpos = 0; tlen = 14
     ; items = []; chosen = 0; auuid = "b1"; editor = None; replaced_source = None } in
   Popups_state.apply_template (Option.get !Popups_state.active) ac "template";
@@ -4451,7 +4477,7 @@ let test_slash_cancellation_titles (h : host) =
         set_editing ~uuid:"b1" ~buffer:typed ~caret:(String.length typed) ~base:prefix;
         let popup = Option.get !Popups_state.active in
         let ac : Popups_state.ac =
-          { kind = Slash; x = 0.; y = 0.; cy = 0.; pos_pending = false;
+          { kind = Slash; anchor = None; previous_results = None;
             flip = None; flipx = None; query; tpos = String.length prefix;
             tlen = 1; items = []; chosen = 0; auuid = "b1"; editor = None; replaced_source = None } in
         Popups_state.set_ac popup (Some ac);

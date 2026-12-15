@@ -695,9 +695,24 @@ test('editing a page reference searches, moving the caret does not', () => {
   browser('press', 'ArrowRight');
   assert.equal(popupOpen(), false);
   browser('keyboard', 'type', 'x');
-  assert.equal(popupOpen(), true);
+  browser('wait', '--fn', "document.querySelector('#ui__ac') !== null");
+  const position = () => evaluate(`(() => {
+    const popup = document.querySelector('#ui__ac');
+    const ref = document.querySelector('.editor-wrapper .ed-page-ref');
+    const range = document.createRange();
+    range.setStart(ref.firstChild, 2);
+    range.collapse(true);
+    return [popup.getBoundingClientRect().left, range.getBoundingClientRect().left];
+  })()`);
+  evaluate("window.referencePopup = document.querySelector('#ui__ac'); true");
+  const [left, trigger] = position();
+  assert.ok(Math.abs(left - trigger) <= 21, 'search opens beside the reference trigger');
+  browser('keyboard', 'type', 'bar');
+  browser('wait', '--fn', "document.querySelector('#ui__ac')?.textContent.includes('foxbar')");
+  assert.equal(evaluate("window.referencePopup === document.querySelector('#ui__ac')"), true);
+  assert.ok(Math.abs(position()[0] - left) <= 1, 'continued typing keeps the anchor');
   browser('press', 'ArrowLeft');
-  assert.equal(popupOpen(), false);
+  browser('wait', '--fn', "document.querySelector('#ui__ac') === null");
   browser('press', 'ArrowRight');
   assert.equal(popupOpen(), false);
   browser('press', 'Escape');
