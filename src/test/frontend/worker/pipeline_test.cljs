@@ -10,7 +10,6 @@
             [frontend.worker.state :as worker-state]
             [frontend.worker.input-test-helper :as input-helper]
             [logseq.common.util :as common-util]
-            [logseq.common.util.block-ref :as block-ref]
             [logseq.common.util.date-time :as date-time-util]
             [logseq.common.util.page-ref :as page-ref]
             [logseq.db :as ldb]
@@ -257,11 +256,11 @@
                 :blocks [{:block/title "A [[LabTarget]]"
                           :block/uuid a-uuid
                           :build/keep-uuid? true}
-                         {:block/title (str "B ref " (block-ref/->block-ref a-uuid))
+                         {:block/title (str "B ref " (page-ref/->page-ref a-uuid))
                           :block/uuid b-uuid
                           :build/keep-uuid? true
                           :block/refs [{:block/uuid a-uuid}]}
-                         {:block/title (str "C ref " (block-ref/->block-ref b-uuid))
+                         {:block/title (str "C ref " (page-ref/->page-ref b-uuid))
                           :block/refs [{:block/uuid b-uuid}]}]}
                {:page {:block/title "LabTarget"}}])
         a (d/entity @conn [:block/uuid a-uuid])
@@ -281,6 +280,30 @@
       (is (contains? (set (map :db/id (:block/refs c))) (:db/id b)))
       (is (contains? linked (:db/id b)))
       (is (not (contains? unlinked (:db/id b)))))))
+
+(deftest delete-block-does-not-index-owner-alias-test
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Source"}
+                :blocks [{:block/title "A [[LabAlias]] [[Other]]"} {:block/title "owner"}]}
+               {:page {:block/title "LabAlias"}}
+               {:page {:block/title "Other"}}])
+        target (db-test/find-block-by-content @conn #"^A ")
+        owner (db-test/find-block-by-content @conn "owner")
+        alias (db-test/find-page-by-title @conn "LabAlias")
+        other (db-test/find-page-by-title @conn "Other")]
+    (d/transact! conn [{:db/id (:db/id owner)
+                        :block/title (page-ref/->page-ref (:block/uuid target))
+                        :block/refs (:db/id target)}])
+    (with-transact-pipeline
+      (fn []
+        (outliner-property/set-block-property! conn (:db/id owner) :block/alias (:db/id alias))
+        (outliner-core/delete-blocks! conn [target] {})))
+    (let [updated (d/entity @conn (:db/id owner))
+          refs (set (map :db/id (:block/refs updated)))]
+      (is (= (set (outliner-core/rebuild-block-refs @conn updated)) refs))
+      (is (not (contains? refs (:db/id alias))))
+      (is (contains? refs (:db/id other)))
+      (is (= "A LabAlias [[Other]]" (:block/title updated))))))
 
 (deftest delete-mutual-block-ref-does-not-index-self-test
   (let [a-uuid (random-uuid)
@@ -323,7 +346,7 @@
                               :block/order (db-order/gen-key)
                               :block/refs (:db/id class-page)}
                              {:db/id [:block/uuid outside-uuid]
-                              :block/title (str "ref " (block-ref/->block-ref child-uuid))
+                              :block/title (str "ref " (page-ref/->page-ref child-uuid))
                               :block/refs [:block/uuid child-uuid]}])]
     (with-transact-pipeline
       #(outliner-page/delete! conn (:block/uuid class-page) {}))

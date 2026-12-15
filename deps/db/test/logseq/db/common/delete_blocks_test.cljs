@@ -3,7 +3,6 @@
             [clojure.string :as string]
             [datascript.core :as d]
             [logseq.common.util :as common-util]
-            [logseq.common.util.block-ref :as block-ref]
             [logseq.common.util.page-ref :as page-ref]
             [logseq.db :as ldb]
             [logseq.db.common.delete-blocks :as delete-blocks]
@@ -330,54 +329,68 @@
 
 (deftest delete-block-keeps-page-ref-index
   (testing "deleting a block whose title is a page ref reindexes that page on remaining references"
-    (doseq [[label ->ref] [["block-ref" block-ref/->block-ref]
-                           ["page-ref" page-ref/->page-ref]]]
-      (testing label
-        (let [a-uuid (random-uuid)
-              b-uuid (random-uuid)
-              conn (db-test/create-conn-with-blocks
-                    {:pages-and-blocks
-                     [{:page {:block/title "Journal"}
-                       :blocks [{:block/title "A [[LabTarget]]"
-                                 :block/uuid a-uuid
-                                 :build/keep-uuid? true}
-                                {:block/title (str "B ref " (->ref a-uuid))
-                                 :block/uuid b-uuid
-                                 :build/keep-uuid? true
-                                 :block/refs [{:block/uuid a-uuid}]}
-                                {:block/title (str "C ref " (block-ref/->block-ref b-uuid))
-                                 :block/refs [{:block/uuid b-uuid}]}]}
-                      {:page {:block/title "LabTarget"}}]})
-              a (d/entity @conn [:block/uuid a-uuid])
-              b (d/entity @conn [:block/uuid b-uuid])
-              c (db-test/find-block-by-content @conn #"^C ref")
-              lab (db-test/find-page-by-title @conn "LabTarget")
-              retracts [[:db/retractEntity (:db/id a)]]
-              extra (delete-blocks/update-refs-history @conn retracts {})]
-          (is (contains? (ref-ids a) (:db/id lab)))
-          (is (contains? (linked-ref-ids @conn lab) (:db/id a)))
-          (is (some (fn [tx]
-                      (and (= :db/add (first tx))
-                           (= (:db/id b) (second tx))
-                           (= :block/title (nth tx 2))
-                           (string/includes? (nth tx 3) (str (:block/uuid lab)))
-                           (not (string/includes? (nth tx 3) "LabTarget"))))
-                    extra)
-              "Rewritten title keeps the page as an id ref")
-          (is (some #{[:db/add (:db/id b) :block/refs (:db/id lab)]} extra)
-              "Rewritten title adds :block/refs to the page")
-          (ldb/transact! conn retracts)
-          (let [b' (d/entity @conn (:db/id b))
-                c' (d/entity @conn (:db/id c))
-                stored (stored-title @conn (:db/id b'))]
-            (is (nil? (d/entity @conn [:block/uuid a-uuid])))
-            (is (string/includes? stored (str (:block/uuid lab))))
-            (is (not (string/includes? stored "LabTarget")))
-            (is (contains? (ref-ids b') (:db/id lab)))
-            (is (not (contains? (ref-ids b') (:db/id a))))
-            (is (contains? (ref-ids c') (:db/id b)))
-            (is (contains? (linked-ref-ids @conn lab) (:db/id b')))
-            (is (not (contains? (unlinked-ref-ids @conn lab) (:db/id b'))))))))))
+    (let [a-uuid (random-uuid)
+          b-uuid (random-uuid)
+          conn (db-test/create-conn-with-blocks
+                {:pages-and-blocks
+                 [{:page {:block/title "Journal"}
+                   :blocks [{:block/title "A [[LabTarget]]"
+                             :block/uuid a-uuid
+                             :build/keep-uuid? true}
+                            {:block/title (str "B ref " (page-ref/->page-ref a-uuid))
+                             :block/uuid b-uuid
+                             :build/keep-uuid? true
+                             :block/refs [{:block/uuid a-uuid}]}
+                            {:block/title (str "C ref " (page-ref/->page-ref b-uuid))
+                             :block/refs [{:block/uuid b-uuid}]}]}
+                  {:page {:block/title "LabTarget"}}]})
+          a (d/entity @conn [:block/uuid a-uuid])
+          b (d/entity @conn [:block/uuid b-uuid])
+          c (db-test/find-block-by-content @conn #"^C ref")
+          lab (db-test/find-page-by-title @conn "LabTarget")
+          retracts [[:db/retractEntity (:db/id a)]]
+          extra (delete-blocks/update-refs-history @conn retracts {})]
+      (is (contains? (ref-ids a) (:db/id lab)))
+      (is (contains? (linked-ref-ids @conn lab) (:db/id a)))
+      (is (some (fn [tx]
+                  (and (= :db/add (first tx))
+                       (= (:db/id b) (second tx))
+                       (= :block/title (nth tx 2))
+                       (string/includes? (nth tx 3) (str (:block/uuid lab)))
+                       (not (string/includes? (nth tx 3) "LabTarget"))))
+                extra)
+          "Rewritten title keeps the page as an id ref")
+      (is (some #{[:db/add (:db/id b) :block/refs (:db/id lab)]} extra)
+          "Rewritten title adds :block/refs to the page")
+      (ldb/transact! conn retracts)
+      (let [b' (d/entity @conn (:db/id b))
+            c' (d/entity @conn (:db/id c))
+            stored (stored-title @conn (:db/id b'))]
+        (is (nil? (d/entity @conn [:block/uuid a-uuid])))
+        (is (string/includes? stored (str (:block/uuid lab))))
+        (is (not (string/includes? stored "LabTarget")))
+        (is (contains? (ref-ids b') (:db/id lab)))
+        (is (not (contains? (ref-ids b') (:db/id a))))
+        (is (contains? (ref-ids c') (:db/id b)))
+        (is (contains? (linked-ref-ids @conn lab) (:db/id b')))
+        (is (not (contains? (unlinked-ref-ids @conn lab) (:db/id b'))))))))
+
+(deftest delete-block-leaves-file-graph-examples-alone
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Source"}
+                :blocks [{:block/title "target"} {:block/title "owner"}]}
+               {:page {:block/title "Example"}}])
+        target (db-test/find-block-by-content @conn "target")
+        owner (db-test/find-block-by-content @conn "owner")
+        example (db-test/find-page-by-title @conn "Example")
+        literals (str " `((" (:block/uuid target) "))` and `((" (:block/uuid example) "))`")]
+    (d/transact! conn [{:db/id (:db/id owner)
+                        :block/title (str (page-ref/->page-ref (:block/uuid target)) literals)
+                        :block/refs (:db/id target)}])
+    (ldb/transact! conn [[:db/retractEntity (:db/id target)]])
+    (let [updated (d/entity @conn (:db/id owner))]
+      (is (= (str "target" literals) (stored-title @conn (:db/id owner))))
+      (is (empty? (ref-ids updated))))))
 
 (deftest delete-block-does-not-index-self-ref
   (testing "mutual block refs do not become a self :block/refs after one side is deleted"
@@ -424,7 +437,7 @@
           outside (d/entity @conn [:block/uuid outside-uuid])
           topics (d/entity @conn [:block/uuid topics-uuid])
           _ (d/transact! conn [{:db/id (:db/id outside)
-                                :block/title (str "ref " (block-ref/->block-ref child-uuid))
+                                :block/title (str "ref " (page-ref/->page-ref child-uuid))
                                 :block/refs (:db/id child)}])
           retracts [[:db/retractEntity (:db/id child)]
                     [:db/retractEntity (:db/id topics)]]
