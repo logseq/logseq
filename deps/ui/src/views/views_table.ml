@@ -1192,8 +1192,8 @@ let delete_selected inst s current () =
         List.mapi (fun index name -> Printf.sprintf "%d. %s" (index + 1) name) names
         |> String.concat "\n" in
       Dialogs_state.ask ~title:(I.t "page.delete/batch-confirm-title")
-        ~desc:(I.total (List.length pages) ^ "\n" ^ I.t "page.delete/incoming-links-warning")
-        ~details ~destructive:true
+        ~warning:(I.t "page.delete/incoming-links-warning")
+        ~desc:(I.total (List.length pages)) ~details ~destructive:true
         ~on_confirm:do_delete ()
     else do_delete ()
   end in

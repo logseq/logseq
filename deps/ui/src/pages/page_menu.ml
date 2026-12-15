@@ -64,7 +64,7 @@ let page_items (p : Model.page) =
                     (if permanent then (I18n.t "page.delete/permanent-confirm-title")
                      else (I18n.t "page.delete/confirm-title"))
                   ~desc:("- " ^ p.page_title)
-                  ~details:(if permanent then "" else I18n.t "page.delete/incoming-links-warning")
+                  ?warning:(if permanent then None else Some (I18n.t "page.delete/incoming-links-warning"))
                   ~destructive:true
                   ~on_confirm:(fun () ->
                     if Runtime.repo () = repo then
