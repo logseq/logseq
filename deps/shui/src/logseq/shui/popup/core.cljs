@@ -74,9 +74,12 @@
             (.focus target)))))))
 
 (defn show!
+  "`:target` names the element a popup belongs to when `event` is a position
+  vector rather than an element or a mouse event (e.g. the editing input for
+  caret popups); it decides the popup's `[data-popup-boundary]`."
   [^js event content & {:keys [id as-mask? as-dropdown? as-content?
                                focus-trigger? align root-props content-props
-                               on-before-hide on-after-hide trigger-id] :as opts}]
+                               on-before-hide on-after-hide trigger-id target] :as opts}]
   (let [id (or id (gen-id))
         *target (volatile! nil)
         browser-event (or (some-> event .-nativeEvent) event)
@@ -116,7 +119,7 @@
                            (some-> on-before-hide (apply [e])))]
       (upsert-popup!
        (merge opts
-              {:id id :target (deref *target)
+              {:id id :target (or (deref *target) target)
                :trigger-id trigger-id
                :open? true :content content :position position
                :as-dropdown? as-dropdown?
@@ -150,25 +153,48 @@
   (doseq [{:keys [id]} @*popups]
     (hide! id 0 {:all? true})))
 
+(defn- popup-boundary
+  "The `[data-popup-boundary]` a popup anchored at `el` has to stay in. A popup
+  opened from inside another popup inherits that popup's boundary."
+  [^js el]
+  (when el
+    (or (.closest el "[data-popup-boundary]")
+        (when-let [owner-id (some-> (.closest el "[data-popup-id]")
+                                    (.getAttribute "data-popup-id"))]
+          (some->> @*popups
+                   (some #(when (= owner-id (str (:id %))) %))
+                   :target
+                   (popup-boundary))))))
+
 (hsx/defc x-popup
   [{:keys [id open? content position as-dropdown? as-content? force-popover?
-           auto-side? as-mask? _auto-focus? _target root-props content-props
+           auto-side? as-mask? _auto-focus? target root-props content-props
            _on-before-hide _on-after-hide]
     :as _props}]
   (when-let [[x y _ height] position]
     (let [popup-root (if (not force-popover?) dropdown-menu popover)
           popup-trigger (if (not force-popover?) dropdown-menu-trigger popover-trigger)
           popup-content (if (not force-popover?) dropdown-menu-content popover-content)
+          ;; A container can mark itself as the area its popups must stay in
+          ;; (e.g. a dialog body above its footer). The popup then sizes,
+          ;; flips and shifts against it instead of the window.
+          ^js boundary (popup-boundary target)
           auto-side-fn (fn []
-                         (let [vh js/window.innerHeight
-                               [th bh] [y (- vh (+ y height))]]
+                         (let [[top bottom] (if boundary
+                                              (let [rect (.getBoundingClientRect boundary)]
+                                                [(.-top rect) (.-bottom rect)])
+                                              [0 js/window.innerHeight])
+                               [th bh] [(- y top) (- bottom (+ y height))]]
                            (if (> bh 280)
                              "bottom"
                              (if (> (- th bh) 100)
                                "top" "bottom"))))
           auto-side? (if (boolean? auto-side?) auto-side? true)
-          content-props (cond-> content-props
-                          (and (not as-mask?) auto-side?) (assoc :side (auto-side-fn)))
+          content-props (cond-> (assoc content-props :data-popup-id (str id))
+                          (and (not as-mask?) auto-side?) (assoc :side (auto-side-fn))
+                          (and boundary (not (contains? content-props :collision-boundary)))
+                          (assoc :collision-boundary boundary
+                                 :collision-padding 8))
           handle-key-escape! (fn [^js e]
                                (when-not (false? (some-> content-props (:onEscapeKeyDown) (apply [e])))
                                  (hide! id 1 {:event e})))

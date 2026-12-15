@@ -1106,7 +1106,9 @@
         class (when create-class? (get-class-from-input @!input))
         page-dialog-content (fn [block opts]
                               [:div.w-full.h-full.flex.flex-col.bg-gray-02
+                               ;; Popups opened in the body stay above the footer.
                                [:div.px-16.py-8.flex-1.min-h-0.overflow-y-auto
+                                {:data-popup-boundary true}
                                 (component-page/page-container block {:tag-dialog? true})]
                                (page-dialog-footer block opts)])]
     (cond
@@ -2435,8 +2437,9 @@
      {:data-keep-selection true}
      ;; Toolbar: "Add to:" + target page picker
      (capture-toolbar target-page set-target-page!)
-     ;; Block editor area
+     ;; Block editor area; popups opened here stay above the action bar
      [:div.flex-1.min-h-0.overflow-y-auto
+      {:data-popup-boundary true}
       (when add-page
         (capture-page-blocks add-page))]
      ;; Action bar

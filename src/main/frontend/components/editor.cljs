@@ -609,6 +609,7 @@
      (merge
       {:id (keyword :editor.commands id)
        :align :start
+       :target input
        :root-props (merge {:onOpenChange #(when-not % (state/clear-editor-action!))} root-props)
        :content-props (merge {:onOpenAutoFocus #(.preventDefault %)
                               :onCloseAutoFocus #(.preventDefault %)
