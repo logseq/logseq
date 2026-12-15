@@ -380,10 +380,13 @@ let body (_ms : Model.t Signal.signal) : t =
                                 ~label:(U.t "page.history/no-versions") ()
                           | Versions_ready rows ->
                               column ~key:"ph-vrows" ~gap:0 ~padding_horizontal:6
-                                ([ versions_list ~selected_signal:selected ~on_select:select_version rows ]
-                                 @ (match Runtime.signal_get next_before with
-                                    | Some before -> [ load_more_button before ]
-                                    | None -> [])))
+                                [ versions_list ~selected_signal:selected ~on_select:select_version rows
+                                ; reactive
+                                    (fun next_before_value ->
+                                      match next_before_value with
+                                      | Some before -> load_more_button before
+                                      | None -> Logseq_el.nothing)
+                                    (Signal.value next_before) ])
                         (Signal.value versions) ] ]
             ; scroll ~key:"ph-detail-scroll" ~orientation:`vertical ~grow:1. ~min_width:0 ~height:528
                 [ reactive detail_view (Signal.value detail) ] ] ])
