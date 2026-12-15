@@ -163,7 +163,7 @@ let with_listener_hooks ~update_checksum ~persist f =
       Db_listener.persist_local_tx := prev_p)
     (fun () ->
       Db_listener.update_checksum := update_checksum;
-      Db_listener.persist_local_tx := persist;
+      Db_listener.persist_local_tx := (fun ~after_commit:_ -> persist);
       f ())
 
 (* ---------- tests ---------- *)
