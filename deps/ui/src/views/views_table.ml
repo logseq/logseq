@@ -1702,6 +1702,23 @@ let move_column_to_target ~source ~target columns =
       List.take onto without @ [ source ] @ List.drop onto without
   | _ -> columns
 
+let merge_column_order ~previous ~group ~in_group =
+  let remaining = ref group in
+  let rec loop seen acc = function
+    | [] -> List.rev acc, seen
+    | id :: rest ->
+        if in_group id && List.mem id group then
+          match !remaining with
+          | next :: tail ->
+              remaining := tail;
+              loop (next :: seen) (next :: acc) rest
+          | [] -> loop seen acc rest
+        else if List.mem id seen then loop seen acc rest
+        else loop (id :: seen) (id :: acc) rest
+  in
+  let merged, seen = loop [] [] previous in
+  merged @ List.filter (fun id -> not (List.mem id seen)) !remaining
+
 let nearest_column x rects =
   Array.fold_left
     (fun best ((left, _top, width, _height), id) ->
@@ -1768,12 +1785,23 @@ let table_header ?rows ?group_key inst cols : t =
           ~drop:(fun event ->
             match hit event.x with
             | Some target when target <> source ->
-                let ordered = move_column_to_target ~source ~target ids in
-                if ordered <> ids then
+                let visible_order = move_column_to_target ~source ~target ids in
+                if visible_order <> ids then begin
+                  let state = V.get inst in
+                  let source_pinned = is_pinned state c in
+                  let in_group id =
+                    (id = "select" || id = "id" || V.Sset.mem id state.V.pinned)
+                    = source_pinned
+                  in
+                  let ordered =
+                    merge_column_order ~previous:state.V.ordered ~group:visible_order
+                      ~in_group
+                  in
                   (V.ops ()).V.o_reconfigure inst
                     (fun s -> { s with V.ordered })
                     (fun ~current ~previous:_ next after ->
                       V.write_ordered ~current next after)
+                end
             | _ -> ())
           ~on_cancel:(fun () -> ())
       end
