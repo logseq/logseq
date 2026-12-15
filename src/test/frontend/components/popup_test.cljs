@@ -35,7 +35,39 @@
         (is (identical? dialog-body (popup-boundary nested-target)))
         (shui-popup/hide! id)
         (is (nil? (popup-boundary nested-target))
-            "no boundary once the owner popup is gone")))))
+            "no boundary once the owner popup is gone")))
+    (testing "popups opened from each other don't loop"
+      (let [content-a (fake-el {} :attrs {"data-popup-id" (str :popup-cycle-a)})
+            content-b (fake-el {} :attrs {"data-popup-id" (str :popup-cycle-b)})
+            target-a (fake-el {"[data-popup-id]" content-b})
+            target-b (fake-el {"[data-popup-id]" content-a})]
+        (shui-popup/show! [10 10] (fn [] [:div "A"]) {:id :popup-cycle-a :target target-a})
+        (shui-popup/show! [10 10] (fn [] [:div "B"]) {:id :popup-cycle-b :target target-b})
+        (is (nil? (popup-boundary target-a)))
+        (shui-popup/hide! :popup-cycle-a)
+        (shui-popup/hide! :popup-cycle-b)))))
+
+(deftest popup-side-test
+  (let [popup-side #'shui-popup/popup-side]
+    (testing "opens below when there is plenty of room there"
+      (is (= "bottom" (popup-side [0 760] 400 20 100))))
+    (testing "a dialog body flips to the roomier side with a smaller margin than the window"
+      ;; 290px above, 208px below
+      (is (= "top" (popup-side [126 649] 416 25 40)))
+      (is (= "bottom" (popup-side [126 649] 416 25 100))))
+    (testing "flips when the room below is too small to use"
+      (is (= "top" (popup-side [0 400] 200 60 100))))
+    (testing "stays below when above isn't roomier"
+      (is (= "bottom" (popup-side [0 400] 150 20 40))))))
+
+(deftest roomy-boundary-test
+  (let [roomy-boundary #'shui-popup/roomy-boundary
+        boundary #js {:getBoundingClientRect (fn [] #js {:top 100 :bottom 400})}]
+    (is (nil? (roomy-boundary nil 200 20)))
+    (testing "a boundary with usable room on one side bounds the popup"
+      (is (identical? boundary (roomy-boundary boundary 300 20))))
+    (testing "a cramped boundary is dropped so the popup uses the window"
+      (is (nil? (roomy-boundary boundary 220 40))))))
 
 (deftest escape-handled-test
   (let [e #js {:defaultPrevented false}]

@@ -157,14 +157,48 @@
   "The `[data-popup-boundary]` a popup anchored at `el` has to stay in. A popup
   opened from inside another popup inherits that popup's boundary."
   [^js el]
-  (when el
-    (or (.closest el "[data-popup-boundary]")
-        (when-let [owner-id (some-> (.closest el "[data-popup-id]")
-                                    (.getAttribute "data-popup-id"))]
-          (some->> @*popups
-                   (some #(when (= owner-id (str (:id %))) %))
-                   :target
-                   (popup-boundary))))))
+  (loop [^js el el
+         seen #{}]
+    (when el
+      (or (.closest el "[data-popup-boundary]")
+          (let [owner-id (some-> (.closest el "[data-popup-id]")
+                                 (.getAttribute "data-popup-id"))]
+            (when (and owner-id (not (contains? seen owner-id)))
+              (recur (some->> @*popups
+                              (some #(when (= owner-id (str (:id %))) %))
+                              :target)
+                     (conj seen owner-id))))))))
+
+(def ^:private min-popup-room
+  "Below this much room on its better side a popup is too cramped to use."
+  160)
+
+(defn- popup-side
+  "Which side of its anchor (`y`, `height`) a popup opens on, given the room
+  between `top` and `bottom`: below when there is plenty of room there, above
+  when there is more room above by `flip-margin` or too little below to be
+  usable. A dialog body is short, so it flips with a smaller margin than the
+  window does."
+  [[top bottom] y height flip-margin]
+  (let [above (- y top)
+        below (- bottom (+ y height))]
+    (cond
+      (> below 280) "bottom"
+      (> (- above below) flip-margin) "top"
+      (and (< below min-popup-room) (> above below)) "top"
+      :else "bottom")))
+
+(defn- roomy-boundary
+  "`boundary` when a popup anchored at `y`/`height` has usable room inside it
+  on at least one side; otherwise nil, so a popup in a cramped window may
+  overlap the footer rather than shrink to a sliver."
+  [^js boundary y height]
+  (when boundary
+    (let [rect (.getBoundingClientRect boundary)]
+      (when (>= (max (- y (.-top rect))
+                     (- (.-bottom rect) (+ y height)))
+                min-popup-room)
+        boundary))))
 
 (defonce ^:private *escape-events (js/WeakSet.))
 
@@ -191,17 +225,12 @@
           ;; A container can mark itself as the area its popups must stay in
           ;; (e.g. a dialog body above its footer). The popup then sizes,
           ;; flips and shifts against it instead of the window.
-          ^js boundary (popup-boundary target)
+          ^js boundary (roomy-boundary (popup-boundary target) y height)
           auto-side-fn (fn []
-                         (let [[top bottom] (if boundary
-                                              (let [rect (.getBoundingClientRect boundary)]
-                                                [(.-top rect) (.-bottom rect)])
-                                              [0 js/window.innerHeight])
-                               [th bh] [(- y top) (- bottom (+ y height))]]
-                           (if (> bh 280)
-                             "bottom"
-                             (if (> (- th bh) 100)
-                               "top" "bottom"))))
+                         (if boundary
+                           (let [rect (.getBoundingClientRect boundary)]
+                             (popup-side [(.-top rect) (.-bottom rect)] y height 40))
+                           (popup-side [0 js/window.innerHeight] y height 100)))
           auto-side? (if (boolean? auto-side?) auto-side? true)
           content-props (cond-> (assoc content-props :data-popup-id (str id))
                           (and (not as-mask?) auto-side?) (assoc :side (auto-side-fn))
