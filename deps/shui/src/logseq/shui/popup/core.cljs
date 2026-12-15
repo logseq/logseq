@@ -166,6 +166,19 @@
                    :target
                    (popup-boundary))))))
 
+(defonce ^:private *escape-events (js/WeakSet.))
+
+(defn escape-handled?
+  "Whether a popup consumed this Escape keydown, so the dialog it was opened
+  from must leave it alone: a popup closed on it (caret popups keep focus in
+  the editor), or it was pressed inside one (e.g. a Radix select menu)."
+  [^js e]
+  (or (.has *escape-events e)
+      (and (.-defaultPrevented e)
+           (let [target (.-target e)]
+             (and (instance? js/Element target)
+                  (some? (.closest target "[data-radix-popper-content-wrapper]")))))))
+
 (hsx/defc x-popup
   [{:keys [id open? content position as-dropdown? as-content? force-popover?
            auto-side? as-mask? _auto-focus? target root-props content-props
@@ -196,6 +209,7 @@
                           (assoc :collision-boundary boundary
                                  :collision-padding 8))
           handle-key-escape! (fn [^js e]
+                               (.add *escape-events e)
                                (when-not (false? (some-> content-props (:onEscapeKeyDown) (apply [e])))
                                  (hide! id 1 {:event e})))
           handle-pointer-outside! (fn [^js e]

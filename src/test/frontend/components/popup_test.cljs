@@ -37,6 +37,13 @@
         (is (nil? (popup-boundary nested-target))
             "no boundary once the owner popup is gone")))))
 
+(deftest escape-handled-test
+  (let [e #js {:defaultPrevented false}]
+    (is (false? (shui-popup/escape-handled? e)))
+    (testing "an Escape a popup closed on is handled"
+      (.add @#'shui-popup/*escape-events e)
+      (is (true? (shui-popup/escape-handled? e))))))
+
 (deftest overlay-scrollbar-thumb-geometry-test
   (let [thumb-geometry #'scrollbar/thumb-geometry
         scroller (fn [scroll-top]

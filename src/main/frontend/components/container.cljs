@@ -433,13 +433,9 @@
      (fn []
        (let [keydown-handler (fn [e]
                                (cond
-                                 ;; An Esc a popup already handled closes only that popup,
-                                 ;; not the dialog it was opened from.
-                                 (and (= 27 (.-keyCode e))
-                                      (.-defaultPrevented e)
-                                      (let [target (.-target e)]
-                                        (and (instance? js/Element target)
-                                             (.closest target "[data-radix-popper-content-wrapper]"))))
+                                 ;; An Esc a popup consumed closes only that popup, not
+                                 ;; the dialog it was opened from.
+                                 (and (= 27 (.-keyCode e)) (shui/popup-escape-handled? e))
                                  nil
 
                                  (= 27 (.-keyCode e))

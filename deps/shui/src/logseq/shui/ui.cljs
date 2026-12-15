@@ -145,6 +145,7 @@
 (def popup-show! popup-core/show!)
 (def popup-hide! popup-core/hide!)
 (def popup-hide-all! popup-core/hide-all!)
+(def popup-escape-handled? popup-core/escape-handled?)
 
 (def multi-select-content select-multi/x-select-content)
 

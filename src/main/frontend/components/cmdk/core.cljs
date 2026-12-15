@@ -1075,8 +1075,8 @@
                                (state/sidebar-add-block! (state/get-current-repo) (:db/id block) :page)
                                (shui/dialog-close!))
 
-                           ;; An Esc a popup already handled only closes that popup.
-                           (and (= key "Escape") (not (.-defaultPrevented e)))
+                           ;; An Esc a popup consumed closes only that popup.
+                           (and (= key "Escape") (not (shui/popup-escape-handled? e)))
                            (do (.preventDefault e)
                                (shui/dialog-close! :ls-dialog-cmdk)))))]
          (.addEventListener js/document "keydown" handler)
