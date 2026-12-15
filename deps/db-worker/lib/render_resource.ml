@@ -1839,19 +1839,24 @@ let normalize_query_row db (cells : Wire.t list) : Wire.t =
 (* cljs query-error-value: {:rows [] :error {:message msg :data ex-data}}.
    Exn_info payloads are already Wire.t (transit-safe by construction), so
    the cljs transit-safe-value pass is a no-op here. *)
-let query_error_value ?data (msg : string) : Wire.t =
+let query_error_payload ?data (msg : string) : Wire.t =
   let error_kvs =
     match data with
     | Some d ->
         [ (Wire.keyword "message", Wire.String msg); (Wire.keyword "data", d) ]
     | None -> [ (Wire.keyword "message", Wire.String msg) ]
   in
+  Wire.Map error_kvs
+
+let query_error_value ?data msg =
   Wire.Map
     [ (Wire.keyword "rows", Wire.Array [])
-    ; (Wire.keyword "error", Wire.Map error_kvs) ]
+    ; (Wire.keyword "error", query_error_payload ?data msg) ]
 
 (* cljs (or (ex-message error) (str error)) and (ex-data error) *)
 let query_exn_message_data = function
+  | Datascript.Query_timeout msg ->
+      (msg, Some (Wire.Map [ Wire.keyword "error", Wire.keyword "query/timeout" ]))
   | Dispatcher.Exn_info (msg, kvs) -> (msg, Some (Wire.Map kvs))
   | Invalid_argument msg | Failure msg -> (msg, None)
   | Edn_eval.Eval_error msg -> (msg, None)
@@ -2946,7 +2951,7 @@ let resource_value db (resource_key : Wire.t list) (runtime : runtime) : render_
                  [Wire.keyword "partition", Wire.keyword "flat";
                   Wire.keyword "count", Wire.Int 0;
                   Wire.keyword "rows", Wire.Array [];
-                  Wire.keyword "error", Wire.Map [Wire.keyword "message", Wire.String message]] in
+                  Wire.keyword "error", query_error_payload ?data message] in
              no_slots Watch_all value)
       | _ -> render ()
 

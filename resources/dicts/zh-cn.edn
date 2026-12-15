@@ -1741,6 +1741,7 @@
  :query/examples-desc "在 {{查询文档}} 查看更多示例。"
  :query/examples-title "查询示例："
  :query/results-for "{1} 的结果"
+ :query/timeout "查询超时。请添加筛选条件，缩小查询范围后重试。"
 
  :query.builder/add-filter-or-operator-placeholder "添加过滤器/运算符"
  :query.builder/all-values-label "全部"
