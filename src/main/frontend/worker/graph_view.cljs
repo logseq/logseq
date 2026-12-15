@@ -61,7 +61,8 @@
     :logseq.class/Page
     :logseq.class/Whiteboard
     :logseq.class/Comments
-    :logseq.class/Asset})
+    :logseq.class/Asset
+    :logseq.class/Pdf-annotation})
 
 (defn- dark-theme?
   [theme]

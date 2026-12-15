@@ -266,6 +266,24 @@
       (is (not (contains? labels "Asset")))
       (is (not (contains? labels "asset object"))))))
 
+(deftest tags-and-objects-graph-hides-pdf-annotation-highlights
+  (let [conn (db-test/create-conn-with-blocks
+              {:pages-and-blocks
+               [{:page {:block/title "Research Notes"}
+                 :blocks [{:block/title "task object"
+                           :build/tags [:logseq.class/Task]}
+                          {:block/title "highlighted passage"
+                           :build/tags [:logseq.class/Pdf-annotation]}]}]})
+        result (graph-view/build-graph @conn {:type :global
+                                              :view-mode :tags-and-objects})
+        labels (node-labels result)]
+    (testing "Non-core built-in tags still render"
+      (is (contains? labels "Task"))
+      (is (contains? labels "task object")))
+    (testing "PDF annotation highlights stay out of the graph"
+      (is (not (contains? labels "PDF Annotation")))
+      (is (not (contains? labels "highlighted passage"))))))
+
 (deftest tags-and-objects-graph-links-tag-extends
   (let [conn (db-test/create-conn-with-blocks
               {:pages-and-blocks
