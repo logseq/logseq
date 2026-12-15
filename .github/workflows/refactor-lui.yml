@@ -12,6 +12,10 @@ env:
   OCAML_VERSION: '5.5.2'
 
 jobs:
+  rtc:
+    name: RTC verification
+    uses: ./.github/workflows/rtc-verification.yml
+
   ubuntu:
     name: Build & test (ubuntu)
     concurrency:
@@ -25,10 +29,10 @@ jobs:
       - name: Resolve APT package revisions
         id: apt-packages
         run: |
-          packages="pkg-config patchelf libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev fontconfig fonts-noto-cjk libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libgdk-pixbuf-2.0-0 libheif1 libheif-plugin-libde265 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev xvfb xauth xclip libwayland-dev wayland-protocols libasound2-dev libpulse-dev libudev-dev"
-          printf '%s\n' $packages > "$RUNNER_TEMP/apt-packages"
+          packages=(pkg-config patchelf libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev fontconfig fonts-noto-cjk libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libgdk-pixbuf-2.0-0 libheif1 libheif-plugin-libde265 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev xvfb xauth xclip libwayland-dev wayland-protocols libasound2-dev libpulse-dev libudev-dev)
+          printf '%s\n' "${packages[@]}" > "$RUNNER_TEMP/apt-packages"
           sudo apt-get update
-          fingerprint=$(sudo apt-get --print-uris -y install $packages | sort | shasum -a 256 | awk '{print $1}')
+          fingerprint=$(sudo apt-get --print-uris -y install "${packages[@]}" | sort | shasum -a 256 | awk '{print $1}')
           test -n "$fingerprint"
           echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
 
@@ -60,11 +64,13 @@ jobs:
           path: ~/apt-package-cache
           key: ${{ steps.apt-cache.outputs.cache-primary-key }}
 
-      - uses: pnpm/action-setup@v4
+      - &setup-pnpm
+        uses: pnpm/action-setup@v4
         with:
           version: 10.33.0
 
-      - uses: actions/setup-node@v4
+      - &setup-node
+        uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'pnpm'
@@ -101,9 +107,11 @@ jobs:
 
       - name: Configure SDL3 environment
         run: |
-          echo "SDL3_LIBRARY=${{ runner.temp }}/sdl3/lib/libSDL3.so.0" >> "$GITHUB_ENV"
-          echo "PKG_CONFIG_PATH=${{ runner.temp }}/sdl3/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" >> "$GITHUB_ENV"
-          echo "LD_LIBRARY_PATH=${{ runner.temp }}/sdl3/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          {
+            echo "SDL3_LIBRARY=${{ runner.temp }}/sdl3/lib/libSDL3.so.0"
+            echo "PKG_CONFIG_PATH=${{ runner.temp }}/sdl3/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+            echo "LD_LIBRARY_PATH=${{ runner.temp }}/sdl3/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          } >> "$GITHUB_ENV"
 
       - name: Install pinned SDL3
         if: steps.sdl3-cache.outputs.cache-hit != 'true'
@@ -119,7 +127,8 @@ jobs:
           path: ${{ runner.temp }}/sdl3
           key: ${{ steps.sdl3-cache.outputs.cache-primary-key }}
 
-      - name: Resolve floating opam pin revisions
+      - &resolve-pins
+        name: Resolve floating opam pin revisions
         id: opam-pins
         run: |
           pin_revisions="$RUNNER_TEMP/opam-pin-revisions"
@@ -160,7 +169,8 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-opam-rlui-${{ env.OCAML_VERSION }}-
 
-      - name: Root pnpm deps
+      - &root-deps
+        name: Root pnpm deps
         run: pnpm install --frozen-lockfile
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: true
@@ -173,11 +183,13 @@ jobs:
           opam install -y uri
           opam list --pinned
 
-      - name: Prune opam cache artifacts
+      - &prune-opam
+        name: Prune opam cache artifacts
         if: steps.opam-cache.outputs.cache-hit != 'true'
         run: opam clean --all-switches --download-cache --logs --repo-cache --untracked --unused-repositories
 
-      - name: Save opam switch cache
+      - &save-opam
+        name: Save opam switch cache
         uses: actions/cache/save@v4
         if: steps.opam-cache.outputs.cache-hit != 'true'
         with:
@@ -186,14 +198,16 @@ jobs:
             _opam
           key: ${{ steps.opam-cache.outputs.cache-primary-key }}
 
-      - name: JS deps (db-worker, ui, SDK)
+      - &js-deps
+        name: JS deps (db-worker, ui, SDK)
         # package-lock.json is out of sync with package.json; pnpm lock works
         run: |
           pnpm --dir deps/db-worker install --ignore-workspace --frozen-lockfile
           pnpm --dir deps/ui install --ignore-workspace --frozen-lockfile
           pnpm --dir libs install --ignore-workspace --frozen-lockfile
 
-      - name: Restore incremental build cache
+      - &restore-build
+        name: Restore incremental build cache
         id: build-cache
         uses: actions/cache/restore@v4
         with:
@@ -207,7 +221,7 @@ jobs:
 
       - name: Build deps/db-worker
         working-directory: deps/db-worker
-        run: opam exec -- dune build
+        run: opam exec -- dune build @default test/native/test_db_native.exe test/native/test_db_sync_sim_native.exe
 
       - name: Configure Linux OCaml shared-object linking
         run: |
@@ -219,7 +233,8 @@ jobs:
         working-directory: deps/ui
         run: opam exec -- dune build
 
-      - name: QuickJS SDK contract
+      - &quickjs
+        name: QuickJS SDK contract
         run: |
           (cd libs && pnpm exec tsc --ignoreConfig --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --lib ES2022 src/LSPlugin.quickjs.ts src/LSPlugin.quickjs-entry.ts)
           sh deps/ui/scripts/check-quickjs-sdk.sh
@@ -227,7 +242,8 @@ jobs:
       - name: Prune non-incremental native artifacts
         run: rm -rf deps/ui/_build/native-experimental
 
-      - name: Save incremental build cache
+      - &save-build
+        name: Save incremental build cache
         uses: actions/cache/save@v4
         # A compatible PR restore already provides an incremental baseline.
         # Avoid storing another large archive that competes with opam switches.
@@ -280,16 +296,13 @@ jobs:
       - name: Serve app build for shared E2E
         run: |
           nohup node scripts/serve-static.mjs 3002 > "$RUNNER_TEMP/static-server.log" 2>&1 &
-          for i in $(seq 1 30); do
-            curl -sf -o /dev/null http://localhost:3002/ && exit 0 || sleep 1
+          for _ in {1..30}; do
+            if curl -sf -o /dev/null http://localhost:3002/; then exit 0; fi
+            sleep 1
           done
           echo "app server failed to start" >&2
           cat "$RUNNER_TEMP/static-server.log" >&2
           exit 1
-
-      - name: Run shared web editor lane
-        working-directory: ocaml-e2e
-        run: node --test _build/default/test/test_node/test/test_shared_editor_basic.js
 
       - name: Run browser undo and redo regressions
         working-directory: ocaml-e2e
@@ -332,6 +345,26 @@ jobs:
           pnpm install --ignore-workspace --frozen-lockfile
           pnpm build:node-adapter
 
+      - name: Run web and native editor regressions
+        timeout-minutes: 12
+        shell: bash
+        run: |
+          # The web editor uses port 3002. Keep both RTC suites on 8787 sequential.
+          (cd ocaml-e2e && node --test _build/default/test/test_node/test/test_shared_editor_basic.js) &
+          web_pid=$!
+          (
+            xvfb-run -a -s '-screen 0 1440x1000x24' node --test ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
+            xvfb-run -a -s '-screen 0 1440x1000x24' node ocaml-e2e/native/run-rtc-linux.cjs
+            cd deps/db-worker
+            _build/default/test/native/test_db_native.exe test '^undo-redo$'
+            _build/default/test/native/test_db_sync_sim_native.exe test 'history-'
+          ) &
+          native_pid=$!
+          status=0
+          wait "$web_pid" || status=1
+          wait "$native_pid" || status=1
+          exit "$status"
+
       - name: Run shared Web RTC lane
         working-directory: ocaml-e2e
         run: |
@@ -351,12 +384,6 @@ jobs:
           name: web-rtc-logs
           path: ${{ runner.temp }}/web-rtc
           if-no-files-found: ignore
-
-      - name: Run shared Linux native editor lane
-        run: xvfb-run -a -s '-screen 0 1440x1000x24' node --test ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
-
-      - name: Run native RTC lane
-        run: xvfb-run -a -s '-screen 0 1440x1000x24' node ocaml-e2e/native/run-rtc-linux.cjs
 
       - name: Check bundled image runtimes
         run: |
@@ -397,19 +424,9 @@ jobs:
           brew install pkg-config sqlite3 gmp libffi dylibbundler sdl3 webp
           echo "SDL3_LIBRARY=$(brew --prefix sdl3)/lib/libSDL3.dylib" >> "$GITHUB_ENV"
 
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10.33.0
+      - *setup-pnpm
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: 'pnpm'
-          cache-dependency-path: |
-            pnpm-lock.yaml
-            deps/db-worker/pnpm-lock.yaml
-            deps/ui/pnpm-lock.yaml
-            libs/pnpm-lock.yaml
+      - *setup-node
 
       - name: Checkout lui at pinned revision
         id: lui
@@ -422,35 +439,7 @@ jobs:
           test "$(git -C "$RUNNER_TEMP/lui" rev-parse HEAD)" = "$lui_ref"
           echo "commit=$(git -C "$RUNNER_TEMP/lui" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Resolve floating opam pin revisions
-        id: opam-pins
-        run: |
-          pin_revisions="$RUNNER_TEMP/opam-pin-revisions"
-          : > "$pin_revisions"
-          grep -hEo 'git\+https://github\.com/[^"[:space:]]+#[^"[:space:]]+' \
-            deps/db-worker/scripts/install-opam-deps.sh \
-            deps/ui/scripts/install-opam-deps.sh | sort -u | while IFS= read -r pin; do
-            repo_ref="${pin#git+https://github.com/}"
-            repo="${repo_ref%%#*}"
-            ref="${repo_ref##*#}"
-            if [[ ! "$ref" =~ ^[A-Za-z0-9._/-]+$ ]]; then
-              continue
-            fi
-            if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
-              echo "$repo $ref $ref" >> "$pin_revisions"
-              continue
-            fi
-            sha=$(git ls-remote "https://github.com/$repo" "refs/heads/$ref" | awk 'NR == 1 {print $1}')
-            if [ -z "$sha" ]; then
-              sha=$(git ls-remote "https://github.com/$repo" "refs/tags/$ref" | awk 'NR == 1 {print $1}')
-            fi
-            test -n "$sha"
-            echo "$repo $ref $sha" >> "$pin_revisions"
-          done
-          sort -o "$pin_revisions" "$pin_revisions"
-          cat "$pin_revisions"
-          echo "fingerprint=$(shasum -a 256 "$pin_revisions" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
-          echo "OPAM_PIN_LOCK=$pin_revisions" >> "$GITHUB_ENV"
+      - *resolve-pins
 
       - name: Fingerprint macOS opam cache compatibility
         id: opam-compat
@@ -488,10 +477,7 @@ jobs:
           ocaml-compiler: ${{ env.OCAML_VERSION }}
           cache: ${{ steps.opam-cache.outputs.cache-matched-key == '' }}
 
-      - name: Root pnpm deps
-        run: pnpm install --frozen-lockfile
-        env:
-          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: true
+      - *root-deps
 
       - name: opam deps (db-worker + ui)
         if: steps.opam-cache.outputs.cache-hit != 'true'
@@ -503,41 +489,15 @@ jobs:
           opam install -y uri
           opam list --pinned
 
-      - name: Prune opam cache artifacts
-        if: steps.opam-cache.outputs.cache-hit != 'true'
-        run: opam clean --all-switches --download-cache --logs --repo-cache --untracked --unused-repositories
+      - *prune-opam
 
-      - name: Save opam switch cache
-        uses: actions/cache/save@v4
-        if: steps.opam-cache.outputs.cache-hit != 'true'
-        with:
-          path: |
-            ~/.opam
-            _opam
-          key: ${{ steps.opam-cache.outputs.cache-primary-key }}
+      - *save-opam
 
-      - name: JS deps (db-worker, ui, SDK)
-        run: |
-          pnpm --dir deps/db-worker install --ignore-workspace --frozen-lockfile
-          pnpm --dir deps/ui install --ignore-workspace --frozen-lockfile
-          pnpm --dir libs install --ignore-workspace --frozen-lockfile
+      - *js-deps
 
-      - name: Restore incremental build cache
-        id: build-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            deps/db-worker/_build
-            deps/ui/_build
-          key: ${{ runner.os }}-${{ runner.arch }}-rlui-build-${{ env.OCAML_VERSION }}-${{ steps.lui.outputs.commit }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-rlui-build-${{ env.OCAML_VERSION }}-${{ steps.lui.outputs.commit }}-${{ steps.opam-pins.outputs.fingerprint }}-
-            ${{ runner.os }}-${{ runner.arch }}-rlui-build-${{ env.OCAML_VERSION }}-
+      - *restore-build
 
-      - name: QuickJS SDK contract
-        run: |
-          (cd libs && pnpm exec tsc --ignoreConfig --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --lib ES2022 src/LSPlugin.quickjs.ts src/LSPlugin.quickjs-entry.ts)
-          sh deps/ui/scripts/check-quickjs-sdk.sh
+      - *quickjs
 
       - name: Test experimental native host
         run: opam exec -- dune runtest --root deps/ui ocaml_host -j 1
@@ -580,17 +540,4 @@ jobs:
         if: ${{ always() }}
         run: rm -rf deps/ui/_build/native-experimental
 
-      - name: Save incremental build cache
-        uses: actions/cache/save@v4
-        # Keep branch writes and seed a PR cache for a new dependency set.
-        if: >-
-          steps.build-cache.outputs.cache-hit != 'true' &&
-          (github.event_name != 'pull_request' ||
-           !startsWith(steps.build-cache.outputs.cache-matched-key,
-             format('{0}-{1}-rlui-build-{2}-{3}-{4}-', runner.os, runner.arch, env.OCAML_VERSION,
-               steps.lui.outputs.commit, steps.opam-pins.outputs.fingerprint)))
-        with:
-          path: |
-            deps/db-worker/_build
-            deps/ui/_build
-          key: ${{ steps.build-cache.outputs.cache-primary-key }}
+      - *save-build
