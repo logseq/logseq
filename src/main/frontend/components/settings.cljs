@@ -40,8 +40,9 @@
             [reitit.frontend.easy :as rfe]
             [io.factorhouse.hsx.core :as hsx]))
 
-(defn toggle
-  [label-for name state on-toggle & [detail-text]]
+(defn- control-row
+  "A settings row with a label, then a control and its detail text side by side."
+  [label-for name control detail-text]
   (let [label (cond-> [:label.block.text-sm.font-medium.leading-5.opacity-70
                        {:for label-for}]
                 (sequential? name) (into name)
@@ -50,8 +51,12 @@
      label
      [:div.rounded-md.sm:max-w-tss.sm:col-span-2
       [:div.rounded-md {:style {:display "flex" :gap "1rem" :align-items "center"}}
-       (ui/toggle state on-toggle true)
+       control
        detail-text]]]))
+
+(defn toggle
+  [label-for name state on-toggle & [detail-text]]
+  (control-row label-for name (ui/toggle state on-toggle true) detail-text))
 
 (hsx/defc app-updater
   [version]
@@ -1710,35 +1715,51 @@
                                          :refresh-token refresh-token
                                          :user-uuid user-uuid})])))]]))
 
+(defn- mcp-access
+  "The access the API server state gives MCP clients: \"read-write\",
+  \"read-only\" or \"off\"."
+  [{:keys [mcp-enabled? mcp-read-only?]}]
+  (cond
+    (not mcp-enabled?) "off"
+    mcp-read-only? "read-only"
+    :else "read-write"))
+
+(defn- mcp-access->server-config
+  [access]
+  {:mcp-enabled? (not= "off" access)
+   :mcp-read-only? (= "read-only" access)})
+
 (hsx/defc mcp-server-row
   [t]
   (let [server-state (rfx/use-sub [:electron/server])
-        [checked set-checked!] (hooks/use-state false)]
-
-    (hooks/use-effect!
-     (fn []
-       (let [initial (:mcp-enabled? server-state)]
-         (set-checked! initial)))
-     [server-state])
-
-    (let [on-toggle (fn []
-                      (let [new-val (not checked)]
-                        (set-checked! new-val)
-                        ;; Enable HTTP server to simplify starting MCP
-                        (when (and new-val (not (storage/get ::storage-spec/http-server-enabled)))
-                          (storage/set ::storage-spec/http-server-enabled true))
-                        (-> (ipc/ipc :server/set-config {:mcp-enabled? new-val})
-                            ;; Don't start server if it's not running
-                            (p/then #(when (= "running" (state/get-state [:electron/server :status]))
-                                       (p/let [_ (p/delay 1000)]
-                                         (ipc/ipc :server/do :restart))))
-                            (p/catch #(notification/show! (str %) :error)))))]
-      (toggle "mcp-server"
-              (t :settings.ai/enable-mcp-server)
-              checked
-              on-toggle
-              [:span.text-sm.opacity-50
-               (t :settings.ai/enable-mcp-server-desc)]))))
+        items [{:value "read-write" :label (t :settings.ai/mcp-server-read-write)}
+               {:value "read-only" :label (t :settings.ai/mcp-server-read-only)}
+               {:value "off" :label (t :settings.ai/mcp-server-off)}]
+        on-value-change (fn [access]
+                          (let [config (mcp-access->server-config access)]
+                            (-> (ipc/ipc :server/set-config config)
+                                (p/then #(when (and (:mcp-enabled? config)
+                                                    (not (storage/get ::storage-spec/http-server-enabled)))
+                                           (storage/set ::storage-spec/http-server-enabled true)))
+                                (p/catch #(notification/show! (str %) :error)))))]
+    (control-row
+     "mcp-server"
+     (t :settings.ai/enable-mcp-server)
+     (shui/select
+      {:value (mcp-access server-state)
+       :on-value-change on-value-change}
+      (shui/select-trigger
+       {:id "mcp-server" :class "w-36 h-8 shrink-0"}
+       (shui/select-value {}))
+      (shui/select-content
+       {:container (.-body js/document)
+        :align-item-with-trigger false
+        :align "start"}
+       (shui/select-group
+        (for [{:keys [value label]} items]
+          (shui/select-item {:key value :value value} label)))))
+     [:span.text-sm.opacity-50
+      (t :settings.ai/enable-mcp-server-desc)])))
 
 (hsx/defc settings-ai
   []

@@ -32,13 +32,15 @@
 
 (defn- reset-state!
   []
-  (reset! *state {:status    nil                            ;; :running :starting :closing :closed :error
-                  :error     nil
-                  :host      (get-host)
-                  :port      (get-port)
-                  :tokens    (normalize-tokens (cfgs/get-item :server/tokens))
-                  :autostart (cfgs/get-item :server/autostart)
-                  :mcp-enabled? (cfgs/get-item :server/mcp-enabled?)}))
+  (let [cfg (cfgs/get-config)]
+    (reset! *state {:status    nil                            ;; :running :starting :closing :closed :error
+                    :error     nil
+                    :host      (get-host)
+                    :port      (get-port)
+                    :tokens    (normalize-tokens (:server/tokens cfg))
+                    :autostart (:server/autostart cfg)
+                    :mcp-enabled? (:server/mcp-enabled? cfg)
+                    :mcp-read-only? (:server/mcp-read-only? cfg)})))
 
 (defn- set-status!
   ([status] (set-status! status nil))
@@ -53,18 +55,23 @@
 
 (defn set-config!
   [config]
-  (when-let [config (and (map? config) (dissoc config :status))]
-    (let [config (cond-> config
-                   (contains? config :tokens)
-                   (update :tokens normalize-tokens))]
-      (reset! *state (merge @*state config))
-      (doseq [[k v] config]
-        (cfgs/set-item! (keyword (str "server/" (name k))) v))
-      (load-state-to-renderer!))))
+  (when (map? config)
+    (let [updates (cond-> (dissoc config :status)
+                    (contains? config :tokens)
+                    (update :tokens normalize-tokens))]
+      (cfgs/set-items! (update-keys updates #(keyword "server" (name %))))
+      ;; Publish only once the entire configuration has been saved.
+      (swap! *state merge updates)
+      nil)))
 
 (defn- setup-state-watch!
   []
-  (add-watch *state ::ws #(load-state-to-renderer! %4))
+  (add-watch *state ::ws
+             (fn [_ _ before after]
+               (when (or (not= (:mcp-enabled? before) (:mcp-enabled? after))
+                         (not= (:mcp-read-only? before) (:mcp-read-only? after)))
+                 (desktop-mcp-server/close-all-sessions!))
+               (load-state-to-renderer! after)))
   #(remove-watch *state ::ws))
 
 (defn type-proxy-api? [s]
@@ -130,6 +137,7 @@
   (when (and @*server (contains? #{:running :error nil} (:status @*state)))
     (logger/debug "[server] closing ...")
     (set-status! :closing)
+    (desktop-mcp-server/close-all-sessions!)
     (-> (.close @*server)
         (p/then (fn []
                   (reset! *server nil)
@@ -141,13 +149,16 @@
   (let [api-fn (fn api-fn [meth args]
                  (if-let [meth' (resolve-real-api-method meth)]
                    (invoke-logseq-api! meth' args)
-                   #js {:error (str "No method found for " (pr-str meth))}))]
-    (logger/debug "[server] MCP routes initialized")
-    (.post server "/mcp"
-           #(desktop-mcp-server/handle-post-request api-fn {:port (get-port)
-                                                            :host (get-host)} %1 %2))
-    (.get server "/mcp" desktop-mcp-server/handle-get-request)
-    (.delete server "/mcp" desktop-mcp-server/handle-delete-request)))
+                   #js {:error (str "No method found for " (pr-str meth))}))
+        ;; Gate requests at dispatch so changing MCP access never restarts the HTTP API.
+        when-enabled (fn [handler]
+                       (fn [req ^js res]
+                         (if (:mcp-enabled? @*state)
+                           (handler req res)
+                           (.callNotFound res))))]
+    (.post server "/mcp" (when-enabled #(desktop-mcp-server/handle-post-request api-fn @*state %1 %2)))
+    (.get server "/mcp" (when-enabled desktop-mcp-server/handle-get-request))
+    (.delete server "/mcp" (when-enabled desktop-mcp-server/handle-delete-request))))
 
 (defn start!
   []
@@ -175,8 +186,7 @@
                                                  (string/replace-first "${PORT}" PORT))]
                                     (doto rep (.type "text/html")
                                           (.send html))))))
-              _ (when (:mcp-enabled? @*state)
-                  (initialize-mcp-routes s))
+              _     (initialize-mcp-routes s)
               ;; listen port
               _     (.listen s (bean/->js (select-keys @*state [:host :port])))]
         (reset! *server s)
