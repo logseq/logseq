@@ -267,8 +267,7 @@ div[data-radix-popper-content-wrapper],
   position: absolute;
   top: 0;
   left: 0;
-  /* Above the popup content, whatever its own z-index (Select sets 999). */
-  z-index: 2147483647;
+  z-index: 1;
   border-radius: 9999px;
   background-color: var(--lx-gray-08-alpha, var(--rx-gray-08-alpha));
   opacity: 0;
@@ -295,6 +294,12 @@ div[data-radix-popper-content-wrapper],
   @media (prefers-reduced-motion: reduce) {
     transition: none;
   }
+}
+
+/* In a popup the thumb stays above the content, whatever its own z-index
+   (Select sets 999); the wrapper is its own stacking context. */
+div[data-radix-popper-content-wrapper] > .ui__overlay-scrollbar {
+  z-index: 2147483647;
 }
 
 /* A scrolling list fades out at an edge while more rows lie past it, and
