@@ -173,49 +173,30 @@ let marker ?(left = 0.) ~source placement =
   [line Before; line After]
 
 module Pointer = struct
-  type session =
-    { mutable cancel : unit -> unit
-    ; mutable dragged : bool
-    ; mutable serial : int
-    }
+  type session = { mutable cancel : unit -> unit; mutable dragged : bool }
 
-  let create () = { cancel = (fun () -> ()); dragged = false; serial = 0 }
+  let create () = { cancel = (fun () -> ()); dragged = false }
   let cancel session = session.cancel ()
   let dragged session = session.dragged
+  let reset session = session.dragged <- false
 
   let start session ~distance ~x ~y ~label ~move ~drop ~on_cancel =
     cancel session;
-    session.serial <- session.serial + 1;
-    session.dragged <- false;
-    let serial = session.serial in
+    reset session;
     let last_event = ref None in
     let listeners = ref [] in
     let frame = ref None in
-    let release_dragged_later () =
-      ignore
-        (Ui_services.timers_timeout
-           (fun () ->
-             if session.serial = serial then session.dragged <- false)
-           0)
-    in
     let stop () =
       Option.iter Ui_services.timers_clear_timeout !frame;
       frame := None;
       last_event := None;
       session.cancel <- (fun () -> ());
       List.iter (fun remove -> remove ()) !listeners;
-      if session.dragged then begin
-        Preview.hide ();
-        (* Click/press dispatch follows pointer-up in the same interaction.
-           Keep the suppression for that dispatch, then clear it so a later
-           plain click cannot inherit the previous drag state. *)
-        release_dragged_later ()
-      end
+      if session.dragged then Preview.hide ()
     in
     let abort () =
       stop ();
       session.dragged <- true;
-      release_dragged_later ();
       on_cancel ()
     in
     let preview (event : Ui_services.ev) =
