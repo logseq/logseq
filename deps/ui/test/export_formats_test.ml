@@ -7,6 +7,9 @@ let indent_unit = "\t"
 let opml_body content =
   Export_formats.opml ~title:"untitled" ~indent_unit content
 
+let opml_body_with_removals removals content =
+  Export_formats.opml ~title:"untitled" ~indent_unit ~removals content
+
 let html_body content = Export_formats.html ~indent_unit content
 
 let opml_wrapper body =
@@ -78,6 +81,13 @@ let test_structured_block_parity () =
   eqs "single-column table separator forms an empty table in HTML"
     "<ul>\n  <li>| a<table style=\"width:100%\"><tr/></table><p>  | 1</p></li>\n</ul>"
     (html_body single_column_separator_content);
+
+  let tag_removals =
+    { Export_formats.no_removals with Export_formats.remove_tags = true }
+  in
+  eqs "tag removal preserves trailing text space in OPML"
+    (opml_wrapper "    <outline text=\"A \"/>\n")
+    (opml_body_with_removals tag_removals "- A #tag");
 
   let quote_heading_content = "- > quote\n  # Heading\n  after" in
   eqs "quote ends before a following Markdown heading in HTML"
