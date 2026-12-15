@@ -182,8 +182,10 @@ let column_of_ident (s : V.vstate) (ident : string) : V.column option =
        | Some p -> column_of_property p
        | None -> Some (builtin_column ident (I.t "property.built-in/type") "default" ()))
   | _ when
-      String.length ident > 7
-      && String.sub ident 0 7 = "logseq." -> None
+      List.mem ident
+        [ "logseq.property/hide?"; "logseq.property/built-in?"
+        ; "logseq.property.class/properties"; "logseq.property.asset/checksum"
+        ; "logseq.property/created-from-property" ] -> None
   | _ -> (
       match Hashtbl.find_opt s.V.all_props ident with
       | Some p -> column_of_property p
@@ -194,11 +196,14 @@ let column_of_ident (s : V.vstate) (ident : string) : V.column option =
                (I.built_in_display_title ~ident ~fallback ())
                "default" ()))
 
-let sort_query_columns cols =
+let sort_query_columns (s : V.vstate) cols =
   let order (c : V.column) =
     match c.V.c_prop with
     | Some p -> W.get p "block/order"
-    | None -> None
+    | None -> (
+        match Hashtbl.find_opt s.V.all_props c.V.c_id with
+        | Some p -> W.get p "block/order"
+        | None -> None)
   in
   List.stable_sort
     (fun a b ->
@@ -246,7 +251,7 @@ let build_columns ?state (inst : V.inst) (properties : W.t list) : V.column list
   | V.KQuery _ ->
       (* cljs get-query-columns: build-columns over view-data :properties
          (idents); created/updated only when pulled for advanced queries *)
-      let qcols = sort_query_columns (List.filter_map (column_of_ident s) s.V.query_idents) in
+      let qcols = sort_query_columns s (List.filter_map (column_of_ident s) s.V.query_idents) in
       let tail =
         if s.V.is_advanced then []
         else [ (created_column ()); (updated_column ()) ]
