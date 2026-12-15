@@ -160,15 +160,14 @@
                    (for [prop-id selected-properties
                          :let [{:keys [logseq values]} (get all-properties prop-id)
                                {:keys [ident title type]} logseq
-                               ;; Use first value for now (TODO: handle multiple values)
+                               ;; Limitation: only the first value of each property is imported here; extra values are dropped.
                                value (first values)]
                          :when value]
                      (p/let [;; Ensure property exists
                              _ (get-or-create-property! ident title type)
                              ;; Import the value
                              _ (<import-property-value! page-uuid ident value type)]
-                       (js/console.log "[wikidata-import] Imported property:" title))))]
-    (js/console.log "[wikidata-import] Imported" (count results) "properties")
+                       nil)))]
     results))
 
 ;; =============================================================================

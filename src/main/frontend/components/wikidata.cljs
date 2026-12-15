@@ -469,10 +469,6 @@
                     final-url (if (and use-thumb? thumb-url)
                                 thumb-url
                                 original-url)]
-                (when use-thumb?
-                  (js/console.log "[wikidata] Using thumbnail for SVG:" filename
-                                  "\n  Original:" original-url
-                                  "\n  Thumbnail:" thumb-url))
                 {:url final-url
                  :original-url original-url
                  :thumb-url thumb-url
@@ -762,7 +758,6 @@
    Returns a promise that resolves when all fetches complete (or are cancelled).
    Call cancel-image-fetches! when search input changes."
   [results on-result]
-  (js/console.log "[wikidata-debug] Starting image enrichment for" (count results) "results")
   ;; Cancel any previous fetch operations
   (cancel-image-fetches!)
   (let [cancel-token (atom false)]
