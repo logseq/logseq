@@ -1894,7 +1894,9 @@
 
 (hsx/defc contextual-tip
   "Context-aware footer tip: normally a jump-to-property hint; for ~3s after an edit
-   ends it flips to 'Changes saved automatically'."
+   ends it flips to 'Changes saved automatically'. Both states stay mounted in one
+   grid cell and crossfade (.tip-swap in cmdk.css), so the swap never paints a bare
+   'Tip:' frame; the saved status is not a tip, so it has no 'Tip:' label."
   []
   (let [[editing] (hooks/use-atom (:editor/editing? @state/state))
         is-editing? (boolean (seq editing))
@@ -1913,15 +1915,16 @@
                  (fn [] (js/clearTimeout t))))
            js/undefined)))
      [is-editing?])
-    [:div.text-sm.leading-6
-     [:div.flex.flex-row.gap-1.items-center
+    [:div.tip-swap.text-sm.leading-6
+     [:div.tip-swap-layer.flex.flex-row.gap-1.items-center
+      {:aria-hidden (when show-saved? true)}
       [:span.font-medium.text-gray-12 (t :cmdk.tip/label)]
-      [:div.tip-rotate {:key (if show-saved? :saved :shortcut)}
-       (if show-saved?
-         (hint-tip (icon-component/icon "circle-check" {:size 14})
-                   [:span.hints-tip-tail (t :cmdk.tip/saved)])
-         (tip-with-shortcut (t :cmdk.tip/jump-to-property) ["cmd" "j"]
-                            {:style :combo :aria-hidden? true}))]]]))
+      (tip-with-shortcut (t :cmdk.tip/jump-to-property) ["cmd" "j"]
+                         {:style :combo :aria-hidden? true})]
+     [:div.tip-swap-layer.flex.flex-row.gap-1.items-center
+      {:aria-hidden (when-not show-saved? true)}
+      (hint-tip (icon-component/icon "circle-check" {:size 14})
+                [:span.hints-tip-tail (t :cmdk.tip/saved)])]]))
 
 (hsx/defc hint-button
   [text shortcut opts]

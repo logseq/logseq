@@ -54,19 +54,26 @@
   flex-shrink: 1;
 }
 
-/* Rotating / contextual tip fade-in */
-@keyframes tipFadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
+/* Contextual tip: both states share one grid cell and crossfade, so the
+   swap never paints an empty frame and the cell width stays stable. */
+.tip-swap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 
-.tip-rotate {
-  animation: tipFadeIn 300ms ease-in;
+.tip-swap-layer {
+  grid-area: 1 / 1;
+  transition: opacity 150ms ease, visibility 150ms;
+}
+
+.tip-swap-layer[aria-hidden="true"] {
+  opacity: 0;
+  visibility: hidden;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tip-rotate {
-    animation: none;
+  .tip-swap-layer {
+    transition: none;
   }
 }
 
