@@ -17,6 +17,7 @@
   melange-fetch
   melange-edn-melange
   rrbvec
+  stm_spec_melange
   logseq_cli_platform_spec)
  (modules
   (:standard \ Cli_effect Cli_platform Cli_unix))
@@ -40,6 +41,8 @@
   Transport
   Server_runtime
   Auth_state
+  Bot_session
+  Bot_session_manager
   ; formatting
   Profile_types
   Log_types
@@ -71,7 +74,7 @@
   Server_command
   Sync
   Auth_command
-  Agent
+  Bot
   Doctor
   Debug
   Skill

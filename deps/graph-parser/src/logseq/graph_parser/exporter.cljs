@@ -1368,12 +1368,35 @@
          (string? (path/filename path))
          (= "pdf" (path/file-ext path)))))
 
-(defn- file-url->path
+(defn- decode-file-url-pathname
+  [pathname]
+  ;; Decode one UTF-8 character at a time to preserve literal percent escapes in legacy paths.
+  (string/replace pathname
+                  #"(?i)%[0-7][\da-f]|%[cd][\da-f]%[89ab][\da-f]|%e[\da-f](?:%[89ab][\da-f]){2}|%f[0-4](?:%[89ab][\da-f]){3}"
+                  (fn [encoded]
+                    (try
+                      (js/decodeURIComponent encoded)
+                      (catch :default _ encoded)))))
+
+(defn- resolve-file-url
   [file-url]
   (try
-    (js/decodeURI (path/url-to-path file-url))
-    (catch :default _
-      (path/url-to-path file-url))))
+    (let [url (js/URL. file-url)
+          host (.-host url)
+          pathname (-> (.-pathname url)
+                       decode-file-url-pathname
+                       (string/replace-first #"^//(?=/)" ""))
+          path (cond
+                 (seq host) (str "//" host pathname)
+                 (re-find #"^/[a-zA-Z]:" pathname) (subs pathname 1)
+                 :else pathname)
+          ;; Use the checked path to generate a URL the desktop file handler can open.
+          encoded-path (-> (js/encodeURI pathname)
+                           (string/replace "?" "%3F")
+                           (string/replace "#" "%23"))]
+      {:path path
+       :link (str "file://" host encoded-path (.-search url) (.-hash url))})
+    (catch :default _ nil)))
 
 (defn- walk-ast-blocks
   "Walks each ast block in order to its full depth. Saves multiple ast types for
@@ -1588,21 +1611,15 @@
         (when (pdf-file? path)
           path))))
 
-(defn- update-asset-links-in-block-title [block-title asset-name-to-uuids ignored-assets]
-  (reduce (fn [acc [asset-name asset-uuid]]
-            (let [new-title (string/replace acc
-                                            (re-pattern (str "!?\\[[^\\]]*?\\]\\([^\\)]*?"
-                                                             (common-util/escape-regex-chars asset-name)
-                                                             "\\)(\\{[^}]*\\})?"))
-                                            (page-ref/->page-ref asset-uuid))]
-              (when (string/includes? new-title asset-name)
-                (swap! ignored-assets conj
-                       {:reason "Some asset links were not updated to block references"
-                        :path asset-name
-                        :location {:block new-title}}))
-              new-title))
-          block-title
-          asset-name-to-uuids))
+(defn- update-asset-links-in-block-title [block-title link-text->uuid]
+  (reduce-kv (fn [title link-text asset-uuid]
+               ;; Autolinks expose a bare URL as full_text, which can match part of another link.
+               (if (or (string/starts-with? link-text "[")
+                       (string/starts-with? link-text "!["))
+                 (string/replace title link-text (page-ref/->page-ref asset-uuid))
+                 title))
+             block-title
+             link-text->uuid))
 
 (defn find-annotation-children-blocks
   "Given a list of blocks and a set of parent uuids, return all blocks that are
@@ -1791,9 +1808,7 @@
                                    remote-url? {:path link-url
                                                 :link link-url
                                                 :base (path/filename (pdf-target-path link-url))}
-                                   file-url {:path (file-url->path file-url)
-                                             :link file-url
-                                             :base (path/filename file-url)}
+                                   file-url (resolve-file-url file-url)
                                    (windows-drive-path? path*) {:path path*
                                                                 :link (str "file://" path*)
                                                                 :base (path/filename path*)}
@@ -1817,12 +1832,6 @@
      :path path
      :zotero-asset? zotero-asset?}))
 
-(defn- external-linked-pdf?
-  [asset-link-or-name path]
-  (or (external-pdf-url? asset-link-or-name)
-      (external-pdf-url? path)
-      (windows-drive-path? path)))
-
 (defn- put-linked-pdf-asset!
   [assets asset-link-or-name path asset-path stat]
   (swap! assets assoc asset-link-or-name
@@ -1836,28 +1845,20 @@
           :external-file-name asset-path}))
 
 (defn- <ensure-asset-data!
-  [assets asset-link-or-name path asset-path <get-file-stat]
+  [assets asset-link-or-name path asset-path <get-linked-file-stat]
   (when (and asset-link-or-name
              (not (get @assets asset-link-or-name))
              (pdf-file? path))
-    (let [external? (external-linked-pdf? asset-link-or-name path)
-          remote? (or (remote-http-url? asset-link-or-name)
-                      (remote-http-url? path))]
-      (cond
-        remote?
-        (do (put-linked-pdf-asset! assets asset-link-or-name path asset-path nil)
-            (p/resolved nil))
-
-        (fn? <get-file-stat)
-        (-> (p/let [stat (<get-file-stat path)]
-              (put-linked-pdf-asset! assets asset-link-or-name path asset-path stat))
-            (p/catch (fn [_]
-                       (when external?
-                         (put-linked-pdf-asset! assets asset-link-or-name path asset-path nil)))))
-
-        external?
-        (do (put-linked-pdf-asset! assets asset-link-or-name path asset-path nil)
-            (p/resolved nil))))))
+    (if (or (remote-http-url? asset-link-or-name) (remote-http-url? path))
+      (put-linked-pdf-asset! assets asset-link-or-name path asset-path nil)
+      ;; Relative links must have been found and copied with the source graph's assets.
+      (p/let [stat (when (and (fn? <get-linked-file-stat)
+                             (or (node-path/isAbsolute path) (windows-drive-path? path)))
+                     (-> (p/do! (<get-linked-file-stat path))
+                         (p/catch (constantly nil))))]
+        ;; Zotero links resolve through Zotero's storage settings on each device.
+        (when (or stat asset-path)
+          (put-linked-pdf-asset! assets asset-link-or-name path asset-path stat))))))
 
 (defn- build-asset-tx
   [asset-data asset-name asset-link-or-name asset-link pdf-annotation-pages opts assets zotero-asset?]
@@ -1885,12 +1886,13 @@
     ;; (cljs.pprint/pprint asset-link)
     ;; (prn :debug :asset-tx asset-tx)
     (swap! assets assoc-in [asset-link-or-name :asset-created?] true)
-    {:asset-name-uuid [asset-link-or-name (:block/uuid new-asset)]
+    {:asset-uuid (:block/uuid new-asset)
+     :link-text (:full_text (second asset-link))
      :asset-tx asset-tx}))
 
 (defn- <handle-assets-in-block
   "If a block contains assets, creates them as #Asset nodes in the Asset page and references them in the block."
-  [block {:keys [asset-links zotero-imported-files zotero-linked-files]} {:keys [assets ignored-assets pdf-annotation-pages]} {:keys [notify-user <get-file-stat user-config] :as opts}]
+  [block {:keys [asset-links zotero-imported-files zotero-linked-files]} {:keys [assets ignored-assets pdf-annotation-pages]} {:keys [notify-user <get-file-stat <get-linked-file-stat user-config] :as opts}]
   (let [linked-files (when (seq zotero-linked-files) (atom zotero-linked-files))
         linked-base-dir (when linked-files
                           (get-in user-config [:zotero/settings-v2 "default" :zotero-linked-attachment-base-directory]))]
@@ -1899,7 +1901,8 @@
                                   (fn [asset-link]
                                     (p/let [{:keys [asset-link-or-name asset-name asset-path path zotero-asset?]}
                                             (resolve-asset-data asset-link user-config linked-files linked-base-dir zotero-imported-files)
-                                            _ (<ensure-asset-data! assets asset-link-or-name path asset-path <get-file-stat)
+                                            _ (<ensure-asset-data! assets asset-link-or-name path asset-path
+                                                                   (or <get-linked-file-stat <get-file-stat))
                                             asset-data (when asset-link-or-name (get @assets asset-link-or-name))]
                                       (if asset-data
                                         (cond
@@ -1909,7 +1912,8 @@
 
                                           ;; If asset tx is already built, no need to do it again
                                           (:asset-created? asset-data)
-                                          {:asset-name-uuid [asset-link-or-name (:asset-id asset-data)]}
+                                          {:link-text (:full_text (second asset-link))
+                                           :asset-uuid (:asset-id asset-data)}
 
                                           :else
                                           (build-asset-tx asset-data asset-name asset-link-or-name asset-link pdf-annotation-pages opts assets zotero-asset?))
@@ -1922,10 +1926,11 @@
                                   asset-links))
               asset-maps (remove nil? asset-maps*)
               asset-blocks (mapcat :asset-tx asset-maps)
-              asset-names-to-uuids
-              (into {} (map :asset-name-uuid asset-maps))]
+              link-text->uuid (into {} (keep (fn [{:keys [link-text asset-uuid]}]
+                                               (when-not (string/blank? link-text)
+                                                 [link-text asset-uuid]))) asset-maps)]
         (cond-> {:block
-                 (update block :block/title update-asset-links-in-block-title asset-names-to-uuids ignored-assets)}
+                 (update block :block/title update-asset-links-in-block-title link-text->uuid)}
           (seq asset-blocks)
           (assoc :asset-blocks-tx asset-blocks)))
       (p/resolved {:block block}))))
@@ -1942,7 +1947,7 @@
 
 (defn- asset-handle-opts
   [options]
-  (-> (select-keys options [:log-fn :notify-user :<get-file-stat])
+  (-> (select-keys options [:log-fn :notify-user :<get-file-stat :<get-linked-file-stat])
       (assoc :user-config (import-user-config options)
              :format (options-file-format options))))
 
@@ -3841,7 +3846,7 @@
        :user-options (merge {:remove-inline-tags? true :convert-all-tags? true} (:user-options options))
        :import-state (new-import-state)
        :macros (or (:macros options) (:macros config))}
-      (merge (select-keys options [:set-ui-state :<export-file :notify-user :<get-file-stat :on-tx-report
+      (merge (select-keys options [:set-ui-state :<export-file :notify-user :<get-file-stat :<get-linked-file-stat :on-tx-report
                                    :import-watchdog :log-fn :import-timeout-ms :import-heartbeat-ms
                                    :fail-fast? :rpath-key]))))
 
@@ -3930,7 +3935,7 @@
 (defn export-file-graph
   "Exports a file graph into a DB graph. Files is a seq of maps with :path.
   Options include :set-ui-state, :notify-user, :log-fn, :rpath-key, :<read-file,
-  :<get-file-stat, :default-config, :user-options, :<save-config-file,
+  :<get-file-stat, :<get-linked-file-stat, :default-config, :user-options, :<save-config-file,
   :<save-logseq-file, :<read-and-copy-asset, :import-timeout-ms,
   :import-heartbeat-ms, and :fail-fast? (default true). See export-doc-files
   for additional options."

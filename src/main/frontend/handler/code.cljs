@@ -71,7 +71,10 @@
                     new-content (if (string/blank? value)
                                   (str prefix surfix)
                                   (str prefix value "\n" surfix))]
-                (state/set-edit-content! (state/get-edit-input-id) new-content)
+                ;; The block is fetched asynchronously: by now a click on another block
+                ;; may have opened that block's editor, whose text must stay its own.
+                (when (= (:block/uuid (state/get-edit-block)) (:block/uuid block))
+                  (state/set-edit-content! (state/get-edit-input-id) new-content))
                 (editor-handler/save-block-if-changed! block new-content)))
 
             (not-empty (:file-path config))

@@ -74,7 +74,7 @@
 (defn ^:api build-page-retract-tx
   "Build cleanup tx-data for deleting a schema page.
    This is pure and can be reused by sync repair."
-  [db page & [{:keys [include-page-retract? today-page?]
+  [db page & [{:keys [include-page-retract? today-page? skip-ref-title-rewrite?]
                :or {include-page-retract? true}}]]
   (let [page-id (:db/id page)
         page-blocks-tx-data (->> (:block/_page page)
@@ -97,8 +97,14 @@
       (concat page-blocks-tx-data
               property-pair-tx-data
               restore-class-parent-tx
-              (db-refs->page page)
+              (when-not skip-ref-title-rewrite? (db-refs->page page))
               page-tx))))
+
+(defn ^:api today-journal-page?
+  "Whether deleting the page only clears its blocks."
+  [page]
+  (when-let [day (:block/journal-day page)]
+    (= (date-time-util/ms->journal-day (js/Date.)) day)))
 
 (defn delete!
   "Deletes a page. Returns true if able to delete page. If unable to delete,
@@ -107,22 +113,22 @@
   1. today page content is truncated but the page itself can't be deleted
   2. properties and tags will be hard retracted
   3. other pages will be moved to Recycle"
-  [conn page-uuid & {:keys [persist-op? rename? error-handler deleted-by-uuid now-ms]
+  [conn page-uuid & {:keys [persist-op? rename? error-handler deleted-by-uuid now-ms skip-ref-title-rewrite?]
                      :or {persist-op? true
                           error-handler (fn [{:keys [msg]}] (js/console.error msg))}}]
   (assert (uuid? page-uuid) (str ::delete! " wrong page-uuid: " (if page-uuid page-uuid "nil")))
   (when page-uuid
     (when-let [page (d/entity @conn [:block/uuid page-uuid])]
-      (let [today-page? (when-let [day (:block/journal-day page)]
-                          (= (date-time-util/ms->journal-day (js/Date.)) day))
-            tx-meta (cond-> (outliner-tx-meta/ensure-outliner-ops
+      (let [tx-meta (cond-> (outliner-tx-meta/ensure-outliner-ops
                              {:outliner-op :delete-page
                               :deleted-page (:block/title page)
                               :persist-op? persist-op?}
                              [:delete-page [page-uuid {:deleted-by-uuid deleted-by-uuid
                                                        :now-ms now-ms}]])
                       rename?
-                      (assoc :source-outliner-op :rename-page))]
+                      (assoc :source-outliner-op :rename-page)
+                      skip-ref-title-rewrite?
+                      (assoc :skip-ref-title-rewrite? true))]
         ;; TODO: maybe we should add $$$favorites to built-in pages?
         (cond
           (or (ldb/built-in? page) (ldb/hidden? page))
@@ -130,20 +136,20 @@
             (error-handler {:msg "Built-in page cannot be deleted"})
             false)
 
-          today-page?
+          (today-journal-page? page)
           (let [tx-data (build-page-retract-tx @conn page {:today-page? true})]
             (when (seq tx-data)
               (ldb/transact! conn tx-data tx-meta))
             {:truncated? true})
 
           (or (ldb/class? page) (ldb/property? page))
-          (let [tx-data (build-page-retract-tx @conn page {})]
+          (let [tx-data (build-page-retract-tx @conn page {:skip-ref-title-rewrite? skip-ref-title-rewrite?})]
             (ldb/transact! conn tx-data tx-meta)
             true)
 
           :else
-          (let [ref-rewrite-tx-data (db-refs->page page)
-                ref-rewrite-save-ops (db-refs->page-save-ops page)
+          (let [ref-rewrite-tx-data (when-not skip-ref-title-rewrite? (db-refs->page page))
+                ref-rewrite-save-ops (when-not skip-ref-title-rewrite? (db-refs->page-save-ops page))
                 tx-data (concat ref-rewrite-tx-data
                                 (outliner-recycle/recycle-page-tx-data @conn page {:deleted-by-uuid deleted-by-uuid
                                                                                    :now-ms now-ms}))

@@ -11,6 +11,8 @@
             [logseq.db :as ldb]
             [logseq.db.common.order :as db-order]
             [logseq.db.frontend.class :as db-class]
+            [logseq.db.frontend.property :as db-property]
+            [logseq.db.frontend.property.build :as db-property-build]
             [logseq.db.frontend.schema :as db-schema]
             [logseq.db.sqlite.create-graph :as sqlite-create-graph]
             [logseq.outliner.datascript :as ds]
@@ -534,11 +536,14 @@
     (let [data (if (de/entity? this)
                  (assoc (.-kv ^js this) :db/id (:db/id this))
                  this)
-          data' (remove-disallowed-inline-classes db data)
-          {:keys [block page-txs]} (resolve-page-refs db
-                                                       (dissoc data' :block/children :block/meta :block/unordered
-                                                               :block.temp/ast-title :block.temp/ast-body :block/level
-                                                               :block.temp/load-status :block.temp/has-children?))
+          data' (cond->> data
+                  (not encrypted-title?) (remove-disallowed-inline-classes db))
+          data' (dissoc data' :block/children :block/meta :block/unordered
+                        :block.temp/ast-title :block.temp/ast-body :block/level
+                        :block.temp/load-status :block.temp/has-children?)
+          {:keys [block page-txs]} (if encrypted-title?
+                                    {:block data'}
+                                    (resolve-page-refs db data'))
           collapse-or-expand? (= outliner-op :collapse-expand-blocks)
           m* (cond->
               (fix-tag-ids block db)
@@ -549,7 +554,8 @@
           eid (or db-id (when block-uuid [:block/uuid block-uuid]))
           block-entity (d/entity db eid)
           page? (ldb/page? block-entity)
-          m* (if (and (:block/title m*)
+          m* (if (and (not encrypted-title?)
+                      (:block/title m*)
                       (not (:logseq.property.node/display-type block-entity)))
                (update m* :block/title common-util/clear-markdown-heading)
                m*)
@@ -567,7 +573,8 @@
                                 (common-util/page-name-sanity-lc (:block/title m*)))]
                 (assoc m* :block/name page-name))
               m*)
-          _ (when (and ;; page or object changed?
+          _ (when (and (not encrypted-title?)
+                   ;; page or object changed?
                    (or (ldb/page? block-entity) (ldb/object? block-entity))
                    (:block/title m)
                    (not= (:block/title m) (:block/title block-entity)))
@@ -601,7 +608,8 @@
         (when-not collapse-or-expand?
           (update-page-when-save-block db *txs-state block-entity))
         ;; Remove orphaned refs from block
-        (when (and (:block/title m) (not= (:block/title m) (:block/title block-entity)))
+        (when (and (not encrypted-title?)
+                   (:block/title m) (not= (:block/title m) (:block/title block-entity)))
           (remove-orphaned-refs-when-save db *txs-state block-entity m)))
 
       ;; handle others txs
@@ -610,9 +618,16 @@
           (swap! *txs-state (fn [txs]
                               (vec (concat txs other-tx)))))
         (swap! *txs-state conj
-               (dissoc m :db/other-tx)))
+               (cond-> (dissoc m :db/other-tx)
+                 ;; A cached ref may contain attributes from before the target was edited.
+                 (seq (:block/refs m))
+                 (update :block/refs (fn [refs]
+                                       (mapv (fn [ref]
+                                               (let [id (:db/id ref)]
+                                                 (if (pos-int? id) id ref)))
+                                             refs))))))
 
-      (when (and (:block/tags block-entity) block-entity)
+      (when (and (not encrypted-title?) (:block/tags block-entity) block-entity)
         (let [;; delete tags when title changed
               tx-data (remove-tags-when-title-changed block-entity (:block/title m))]
           (when (seq tx-data)
@@ -752,20 +767,42 @@
 
 (defn- blocks-with-ordered-list-props
   [blocks target-block sibling?]
-  (let [target-block (if sibling? target-block (when target-block (ldb/get-down target-block)))
-        list-type-fn (fn [block]
-                       (:db/id (:logseq.property/order-list-type block)))]
-    (if-let [list-type (and target-block (list-type-fn target-block))]
+  (let [neighbor (if sibling? target-block (ldb/get-down target-block))]
+    (if-let [list-type (get-in neighbor [:logseq.property/order-list-type :db/id])]
       (mapv
        (fn [block]
-         (let [list?' (and (some? (:block/uuid block))
-                           (nil? (list-type-fn block)))]
-           (cond-> block
-             list?'
-             ((fn [b]
-                (assoc b :logseq.property/order-list-type list-type))))))
+         (cond-> block
+           (and (= 1 (:block/level block))
+                (some? (:block/uuid block))
+                (not (contains? block :logseq.property/order-list-type)))
+           (assoc :logseq.property/order-list-type list-type)))
        blocks)
       blocks)))
+
+(defn- resolve-insert-list-types
+  [db blocks]
+  (let [attr :logseq.property/order-list-type
+        list-types (into #{} (comp (map attr) (filter string?)) blocks)]
+    (if (seq list-types)
+      (let [property (d/entity db attr)
+            existing-refs (into {}
+                                (keep (fn [value]
+                                        (let [list-type (db-property/property-value-content value)]
+                                          (when (list-types list-type)
+                                            [list-type (:db/id value)]))))
+                                (:logseq.property/_created-from-property property))
+            new-types (remove existing-refs list-types)
+            value-tx (mapv #(db-property-build/build-property-value-block property property %)
+                           new-types)
+            refs (into existing-refs (map (fn [list-type value] [list-type [:block/uuid (:block/uuid value)]])
+                                         new-types value-tx))]
+        [value-tx
+         (mapv (fn [block]
+                 (if-let [ref (refs (get block attr))]
+                   (assoc block attr ref)
+                   block))
+               blocks)])
+      [nil blocks])))
 
 ;;; ### insert-blocks, delete-blocks, move-blocks
 
@@ -1106,7 +1143,8 @@
     (when (contains? parent-ids (:db/id asset))
       (throw (ex-info "Cannot embed an asset inside itself" {:block/uuid (:block/uuid block)})))
     (assoc (select-keys block [:db/id :block/uuid :block/title
-                              :block/parent :block/order])
+                              :block/parent :block/order
+                              :logseq.property/order-list-type])
            :block/link (:db/id asset))))
 
 (defn- prepare-pasted-assets
@@ -1147,6 +1185,15 @@
                  :logseq.property/created-by-ref :logseq.property/updated-by-ref}
                (keys block))))
 
+(defn- validate-insert-tree-uuids!
+  [db blocks]
+  (reduce (fn [seen id]
+            (when (or (contains? seen id) (d/entity db [:block/uuid id]))
+              (throw (ex-info (str "Block UUID already in use: " id) {:block/uuid id})))
+            (conj seen id))
+          #{}
+          (keep :block/uuid blocks)))
+
 (defn ^:api ^:large-vars/cleanup-todo insert-blocks
   "Insert blocks as children (or siblings) of target-node.
   Args:
@@ -1166,6 +1213,7 @@
       `keep-block-order?`: whether to replace `:block/order` from the parameter `blocks`.
                            A top-level block keeps its order only while that
                            order falls at `target-block`.
+      `ordered-list?`: pass false to disable inheriting the neighboring list type.
       `outliner-op`: what's the current outliner operation.
       `created-from-property`: property ident/ref used to restore a deleted property
                                value as a property value instead of a child block.
@@ -1173,14 +1221,17 @@
                                to replace it, it defaults to be `false`.
       `update-timestamps?`: whether to update `blocks` timestamps.
     ``"
-  [db blocks target-block {:keys [_sibling? keep-uuid? keep-block-order?
+  [db blocks target-block {:keys [_sibling? keep-uuid? keep-block-order? ordered-list?
                                   outliner-op outliner-real-op replace-empty-target? update-timestamps?
                                   insert-template? created-from-property]
                            :as opts
                            :or {update-timestamps? true}}]
   {:pre [(seq blocks)]}
   (when (m/validate block-map-or-entity target-block)
-    (let [blocks (cond->>
+    (when (= :insert-block-tree outliner-real-op)
+      (validate-insert-tree-uuids! db blocks))
+    (let [clipboard-copy? (and (= :paste outliner-op) (false? ordered-list?) (not keep-uuid?))
+          blocks (cond->>
                  (keep (fn [b]
                          (if-let [eid (or (:db/id b)
                                           (when-let [id (:block/uuid b)]
@@ -1189,14 +1240,17 @@
                                                 b
                                                 (d/entity db eid))]
                                       (merge
-                                       (into {} e)
+                                       (cond-> (into {} e)
+                                         ;; A clipboard snapshot without a list type represents a bullet.
+                                         (and clipboard-copy? (not (de/entity? b)))
+                                         (dissoc :logseq.property/order-list-type))
                                        {:db/id (:db/id e)
                                         :block/title (or (:block/raw-title e) (:block/title e))}
                                        b)
                                       b)
                                  dissoc-keys (concat [:block/tx-id]
                                                      (when (and (contains? #{:insert-template-blocks :paste} outliner-op)
-                                                                (not (contains? #{:paste-text} outliner-real-op)))
+                                                                (not (contains? #{:paste-text :insert-block-tree} outliner-real-op)))
                                                        [:block/refs]))]
                              (apply dissoc b' dissoc-keys))
                            b))
@@ -1228,7 +1282,9 @@
                                             from-property
                                             (= :db.cardinality/many (:db/cardinality from-property)))
              blocks' (let [blocks' (blocks-with-level blocks)]
-                       (cond->> (blocks-with-ordered-list-props blocks' target-block sibling?)
+                       (cond->> blocks'
+                         (not (false? ordered-list?))
+                         (#(blocks-with-ordered-list-props % target-block sibling?))
                          update-timestamps?
                          (mapv #(dissoc % :block/created-at :block/updated-at))
                          true
@@ -1253,6 +1309,7 @@
                             :blocks (vec blocks)
                             :target-block target-block}))
            (let [tx (assign-temp-id blocks-tx target-block replace-empty-target?)
+                 [list-type-tx block-tx] (resolve-insert-list-types db tx)
                  old-db-id-blocks (->> (filter :block.temp/use-old-db-id? tx)
                                        (map :block/uuid)
                                        (set))
@@ -1288,7 +1345,8 @@
                                                                     (not= (:block/uuid (first blocks-tx)) (:block/uuid target-block)))
                                                            [[:db/retractEntity (:db/id target-block)]])
                                                          (if (and keep-uuid? replace-empty-target?) (rest uuids-tx) uuids-tx)
-                                                         tx
+                                                         list-type-tx
+                                                         block-tx
                                                          property-values-tx
                                                          page-updated-txs)
                 ;; Replace entities with eid because Datascript doesn't support entity transaction
@@ -1305,10 +1363,13 @@
                                f))
                            full-tx)]
              {:tx-data full-tx'
-              :blocks tx
+              :blocks block-tx
+              ;; Replay the captured list types, including copies whose
+              ;; property value entity may have been removed in the meantime.
               :tx-meta {:outliner-ops [[:insert-blocks [(insert-history-blocks tx page-txs id->new-uuid)
                                                        (:block/uuid target-block)
-                                                       (assoc insert-opts :keep-uuid? true)]]]}})))))))
+                                                       (assoc insert-opts :keep-uuid? true
+                                                                          :ordered-list? false)]]]}})))))))
 
 (defn- outline-order-path
   "The :block/order keys from a root ancestor down to `block`, root-first.
@@ -1449,7 +1510,7 @@
   | Option | Description |
   |--------|-------------|
   | `:cut?` | Recycle selections containing assets so existing references survive the move. |"
-  [db blocks {:keys [cut?] :as opts}]
+  [db blocks {:keys [cut? skip-ref-title-rewrite?] :as opts}]
   (let [top-level-blocks (filter-top-level-blocks db blocks delete-covers-selected-ancestor?)
         non-consecutive? (and (> (count top-level-blocks) 1) (seq (ldb/get-non-consecutive-blocks db top-level-blocks)))
         top-level-blocks* (get-top-level-blocks top-level-blocks non-consecutive?)
@@ -1490,7 +1551,11 @@
           (let [datoms (d/datoms db :avet (:db/ident from-property) (:db/id start-block))
                 tx-data (map (fn [d] {:db/id (:e d)
                                       (:db/ident from-property) :logseq.property/empty-placeholder}) datoms)]
-            (when (seq tx-data) (swap! txs-state concat tx-data)))
+            (when (seq tx-data) (swap! txs-state concat tx-data))
+            ;; Unlinking is not enough: the old value still has
+            ;; :logseq.property/created-from-property, so it would stay
+            ;; invisible in the outline.
+            (otree/-del start-block txs-state db))
 
           :else
           (doseq [id block-ids]
@@ -1505,16 +1570,24 @@
                               (distinct)
                               (keep #(page-updated-at-tx db %)))
                      top-level-blocks)))))
-    {:tx-data @txs-state}))
+    (cond-> {:tx-data @txs-state}
+      skip-ref-title-rewrite? (assoc :tx-meta {:skip-ref-title-rewrite? true}))))
 
 (defn- move-to-original-position?
+  "True when `blocks` already sit, in order, right after `target-block` (or at
+  its top when not `sibling?`). Each block must follow the one before it as a
+  sibling: blocks that are consecutive in document order but under different
+  parents still need moving."
   [blocks target-block sibling? non-consecutive-blocks?]
   (let [block (first blocks)
         db (.-db target-block)]
     (and (not non-consecutive-blocks?)
          (if sibling?
            (= (:db/id (ldb/get-left-sibling block)) (:db/id target-block))
-           (= (:db/id (ldb/get-first-child db (:db/id target-block))) (:db/id block))))))
+           (= (:db/id (ldb/get-first-child db (:db/id target-block))) (:db/id block)))
+         (every? (fn [[prev block]]
+                   (= (:db/id (ldb/get-left-sibling block)) (:db/id prev)))
+                 (partition 2 1 blocks)))))
 
 (defn- move-block-property-tx
   [block target-block sibling? block-from-property restore-from-property]
@@ -1537,7 +1610,9 @@
         target-from-property (when sibling?
                                (:logseq.property/created-from-property target-block))
         explicit-restore-from-property (resolve-created-from-property db created-from-property)
-        restore-from-property (or target-from-property explicit-restore-from-property)
+        restore-from-property (or (when (= :db.cardinality/many (:db/cardinality target-from-property))
+                                    target-from-property)
+                                  explicit-restore-from-property)
         new-parent (if sibling? (:block/parent target-block) target-block)
         ;; The Library page only holds normal pages; blocks, classes,
         ;; properties and other page types can't be moved into it.
@@ -1583,6 +1658,15 @@
                                    (distinct [(container-page-eid block) target-page]))]
         (common-util/concat-without-nil tx-data children-page-tx property-tx page-updated-txs)))))
 
+(defn- move-destination
+  "A drop below a single value belongs at the start of the owner's outline."
+  [target sibling? {:keys [created-from-property]}]
+  (let [property (when sibling? (:logseq.property/created-from-property target))]
+    (if (and property (not= :db.cardinality/many (:db/cardinality property))
+             (not created-from-property))
+      [(:block/parent target) false]
+      [target sibling?])))
+
 (defn- transact-move-blocks!
   [conn blocks target-block sibling? opts outliner-op top-level-blocks]
   (ldb/batch-transact-with-temp-conn!
@@ -1594,9 +1678,9 @@
    (fn [conn]
      (doseq [[idx block] (map vector (range (count blocks)) blocks)]
        (let [first-block? (zero? idx)
-             sibling? (if first-block? sibling? true)
-             target-block (if first-block? target-block
-                              (d/entity @conn (:db/id (nth blocks (dec idx)))))
+             [target-block sibling?] (if first-block?
+                                       (move-destination target-block sibling? opts)
+                                       [(d/entity @conn (:db/id (nth blocks (dec idx)))) true])
              block (d/entity @conn (:db/id block))]
          (when-not (move-to-original-position? [block] target-block sibling? false)
            (let [tx-data (move-block @conn block target-block sibling? opts)]
@@ -1826,6 +1910,41 @@
                 (if (:outliner-op opts)
                   opts
                   (assoc opts :outliner-op :move-blocks))))
+
+(defn resolve-position
+  "Resolves `position` relative to `target-block` into the `[target-block opts]`
+  that `move-blocks!` and `insert-blocks!` take. `position` is one of
+  \"before\", \"after\", \"first-child\" or \"last-child\". Returns nil when it
+  doesn't apply: \"before\" or \"after\" a page or a property value. A block
+  placed next to a property value would become a value of that property.
+
+  `moving-ids` are the :db/ids of blocks being moved. \"before\" and
+  \"last-child\" skip them when looking for the block to place the moved blocks
+  next to, since they leave their place."
+  ([db target-block position]
+   (resolve-position db target-block position #{}))
+  ([db target-block position moving-ids]
+   (let [target (d/entity db (:db/id target-block))
+         parent (:block/parent target)
+         sibling-target? (and parent
+                              (not (ldb/page? target))
+                              (not (:logseq.property/created-from-property target))
+                              (not (:block/closed-value-property target)))
+         after-last-staying (fn [destination children]
+                              (if-let [anchor (last (remove #(contains? moving-ids (:db/id %)) children))]
+                                [anchor {:sibling? true}]
+                                [destination {:sibling? false :top? true}]))]
+     (case position
+       "before" (when sibling-target?
+                  ;; Repeated left-sibling lookups scan the entire group for each moved block.
+                  (after-last-staying parent (take-while #(not= (:db/id %) (:db/id target))
+                                                         (ldb/get-children parent))))
+       "after" (when sibling-target?
+                 [target {:sibling? true}])
+       "first-child" [target {:sibling? false :top? true}]
+       "last-child" (if-let [children (seq (ldb/get-children target))]
+                      (after-last-staying target children)
+                      [target {:sibling? false :bottom? true}])))))
 
 (defn move-blocks-up-down!
   [conn blocks up?]

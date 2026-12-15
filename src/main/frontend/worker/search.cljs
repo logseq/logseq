@@ -12,6 +12,7 @@
             [logseq.db :as ldb]
             [logseq.db.frontend.block-title :as db-block-title]
             [logseq.db.frontend.content :as db-content]
+            [logseq.db.frontend.entity-util :as entity-util]
             [logseq.graph-parser.text :as text]))
 
 (def ^:private max-vector-search-results 10)
@@ -934,6 +935,7 @@ ALTER TABLE blocks_fts_next RENAME TO blocks_fts;"))
                             {:title display-title
                              :alias (:block/title alias)
                              :truncate? false})
+              page? (ldb/page? block)
               breadcrumb-ancestors (when (:include-breadcrumb? option)
                                    (block-breadcrumb/block-breadcrumb @conn block))]
           (cond-> {:db/id (:db/id block)
@@ -941,7 +943,12 @@ ALTER TABLE blocks_fts_next RENAME TO blocks_fts;"))
                    :block/title display-title
                    :block.temp/original-title (:block/title block)
                    :block.temp/unique-title unique-title
-                   :page? (ldb/page? block)}
+                   :page? page?}
+            (:page-ref? option)
+            (assoc :page-ref (if (and page? (not (next (entity-util/get-pages-by-name @conn (:block/title block)))))
+                               (:block/title block)
+                               (:block/uuid block)))
+
             (:include-breadcrumb? option)
             (assoc :block.temp/breadcrumb breadcrumb-ancestors
                    :block.temp/breadcrumb-ref-titles

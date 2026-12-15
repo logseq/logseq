@@ -44,7 +44,8 @@
   [db block]
   (let [content (or (:block/raw-title block)
                     (:block/title block))]
-    (when (string? content)
+    (when (and (string? content)
+               (not (contains? #{:code :math} (:logseq.property.node/display-type block))))
       (->> (db-content/get-matched-ids content)
            (map (fn [id]
                   (when-let [e (d/entity db [:block/uuid id])]

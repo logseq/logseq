@@ -239,6 +239,7 @@
                        (state/clear-edit!))))))
              (editor-handler/paste-blocks blocks {:revert-cut-txs revert-cut-txs
                                                   :cut? keep-uuid?
+                                                  :ordered-list? false
                                                   :keep-uuid? keep-uuid?})))
          ;; Reopening the same block can reuse the input ID after the clipboard read starts.
          (when (and input (identical? input (state/get-input)))

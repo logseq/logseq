@@ -479,7 +479,7 @@
                         (conj (block-line-info db block marker))
                         (into (block-line-infos db (outline-children block))))]
         (recur more
-               (cond-> number ordered? inc)
+               (if ordered? (inc number) 1)
                result')))))
 
 (defn- rendered-block-line-infos
@@ -701,7 +701,7 @@
         (let [ordered? (order-list-number? child)
               number (:number frame)
               rest-frame (assoc frame :nodes (next (:nodes frame))
-                                :number (if ordered? (inc number) number))]
+                                :number (if ordered? (inc number) 1))]
           [(conj pending {:op :append :siblings rest-frame}
                  {:op :block :block child :level level :seen seen
                   :marker (if ordered? (str number ".") "-")}) value])
