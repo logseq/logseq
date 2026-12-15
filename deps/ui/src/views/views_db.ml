@@ -151,12 +151,13 @@ let get_all_classes f =
   |> catch_quiet
   |> ignore
 
-let get_all_properties ?(on_error = fun () -> ()) f =
+let get_all_properties ?(on_error = fun () -> ())
+    ?(remove_non_queryable = false) f =
   (let* w =
     Runtime.invoke2 "thread-api/get-all-properties" (W.String (repo ()))
       (W.Map
          [ (W.kw "remove-built-in-property?", W.Bool false)
-         ; (W.kw "remove-non-queryable-built-in-property?", W.Bool true)
+         ; (W.kw "remove-non-queryable-built-in-property?", W.Bool remove_non_queryable)
          ])
   in
   Outliner_ops.check_loader_result w;

@@ -182,8 +182,10 @@ let column_of_ident (s : V.vstate) (ident : string) : V.column option =
        | Some p -> column_of_property p
        | None -> Some (builtin_column ident (I.t "property.built-in/type") "default" ()))
   | _ when
-      String.length ident > 7
-      && String.sub ident 0 7 = "logseq." -> None
+      List.mem ident
+        [ "logseq.property/hide?"; "logseq.property/built-in?"
+        ; "logseq.property.class/properties"; "logseq.property.asset/checksum"
+        ; "logseq.property/created-from-property" ] -> None
   | _ -> (
       match Hashtbl.find_opt s.V.all_props ident with
       | Some p -> column_of_property p
