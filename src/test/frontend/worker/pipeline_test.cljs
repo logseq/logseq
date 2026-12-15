@@ -138,6 +138,21 @@
   [db entity]
   (:block/tx-id (d/entity db (:db/id entity))))
 
+(deftest insert-remaps-entity-refs-within-copied-blocks-test
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Source"}
+                :blocks [{:block/title "target"} {:block/title "owner"}]}])
+        target-id (:db/id (db-test/find-block-by-content @conn "target"))
+        owner-id (:db/id (db-test/find-block-by-content @conn "owner"))
+        db (d/db-with @conn [[:db/add owner-id :block/refs target-id]])
+        target (d/entity db target-id)
+        owner (d/entity db owner-id)
+        {:keys [blocks tx-data]} (outliner-core/insert-blocks db [target owner] owner {:sibling? true})
+        after (d/db-with db tx-data)
+        [target-copy owner-copy] (map #(d/entity after [:block/uuid (:block/uuid %)]) blocks)]
+    (is (not= target-id (:db/id target-copy)))
+    (is (= [(:db/id target-copy)] (map :db/id (:block/refs owner-copy))))))
+
 (deftest nested-insert-keeps-parent-revision-test
   (let [conn (db-test/create-conn-with-blocks
               [{:page {:block/title "page1"}

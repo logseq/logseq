@@ -529,15 +529,16 @@
 (defn- block-with-ref-ids
   "DataScript transacts nested maps. A resolved ref can carry a display title
   or stale attributes that must never be written back to its target."
-  [block]
-  (if (seq (:block/refs block))
-    (update block :block/refs
-            (fn [refs]
-              (mapv (fn [ref]
-                      (if (and (map? ref) (pos-int? (:db/id ref)))
-                        (:db/id ref)
-                        ref))
-                    refs)))
+  [block id->new-uuid]
+  (if-let [refs (seq (:block/refs block))]
+    (let [tx-ref (fn [ref]
+                   (let [id (:db/id ref)]
+                     (cond
+                       ;; The insert transaction remaps copied entities to their new UUIDs.
+                       (and (de/entity? ref) (contains? id->new-uuid id)) ref
+                       (pos-int? id) id
+                       :else ref)))]
+      (assoc block :block/refs (mapv tx-ref refs)))
     block))
 
 (extend-type Entity
@@ -631,7 +632,7 @@
         (when (seq other-tx)
           (swap! *txs-state (fn [txs]
                               (vec (concat txs other-tx)))))
-        (swap! *txs-state conj (block-with-ref-ids (dissoc m :db/other-tx))))
+        (swap! *txs-state conj (block-with-ref-ids (dissoc m :db/other-tx) nil)))
 
       (when (and (not encrypted-title?) (:block/tags block-entity) block-entity)
         (let [;; delete tags when title changed
@@ -1352,7 +1353,7 @@
                                                            [[:db/retractEntity (:db/id target-block)]])
                                                          (if (and keep-uuid? replace-empty-target?) (rest uuids-tx) uuids-tx)
                                                          list-type-tx
-                                                         (map block-with-ref-ids block-tx)
+                                                         (map #(block-with-ref-ids % id->new-uuid) block-tx)
                                                          property-values-tx
                                                          page-updated-txs)
                 ;; Replace entities with eid because Datascript doesn't support entity transaction
