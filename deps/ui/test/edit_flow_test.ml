@@ -2307,6 +2307,31 @@ let test_navigation_retires_dirty_editor (h : host) =
   in
   switch [ false; true ]
 
+let test_property_history (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  let saved = h.snapshot () and worker = !Runtime.worker in
+  stage_page h [Test_check.block "b1" "first"; Test_check.block "b2" "second"];
+  let writes = ref [] in
+  Runtime.worker := Some {(Option.get worker) with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/apply-outliner-ops", [_; W.Array [op]; opts] ->
+        writes := (op_name op, W.get opts "gen-undo-ops?") :: !writes;
+        Js.Promise.resolve (W.Map [W.kw "result", W.Bool true])
+    | _ -> Js.Promise.resolve (worker_handler h name args))};
+  let ident = "user.property/status" and value = W.String "ready" in
+  let* _ = Properties_data.set_block_property ~block_uuid:"b1" ~ident ~value in
+  let* _ = Properties_data.batch_set_property ~block_uuids:["b1";"b2"] ~ident ~value in
+  let* () = Ops.apply_maintenance [Ops.set_block_property "b1" ident value] in
+  let* _ = Sdk_write.apply_op "set-block-property" [W.Uuid "b1"; W.kw ident; value] in
+  check "Only interactive property writes record history, with one entry for a batch"
+    (List.rev !writes =
+      ["set-block-property", Some (W.Bool true); "batch-set-property", Some (W.Bool true);
+       "set-block-property", None; "set-block-property", None]);
+  Runtime.worker := worker;
+  h.restore saved;
+  Js.Promise.resolve ()
+
 let test_page_delete_history (h : host) =
   let* () = settle h 40 in
   reset_editor ();
@@ -4580,6 +4605,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_navigation_retires_dirty_editor h in
   let* () = test_history_after_navigation h in
   let* () = test_navigation_history h in
+  let* () = test_property_history h in
   let* () = test_page_delete_history h in
   let* () = test_queued_history_origin h in
   let* () = test_delete_selection_history h in

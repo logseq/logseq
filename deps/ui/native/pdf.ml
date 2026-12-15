@@ -611,9 +611,9 @@ let persist_page ?(scroll = false) n =
       if not scroll || v.page <> n then
         Option.iter (fun uuid ->
           ignore
-            (Properties_data.set_block_property ~block_uuid:uuid
-               ~ident:"logseq.property.asset/last-visit-page"
-               ~value:(W.Int n))) v.asset.Model.pdf_block_uuid
+            (Outliner_ops.apply_maintenance
+                [ Outliner_ops.set_block_property uuid "logseq.property.asset/last-visit-page"
+                    (W.Int n) ])) v.asset.Model.pdf_block_uuid
 
 let page_entry ~page_count input =
   let input = String.trim input in

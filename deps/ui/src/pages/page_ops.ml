@@ -107,7 +107,7 @@ let rename ?(finish_title_edit = fun _ -> None) ?(after_refresh = fun () -> ())
     let rec write title =
       let completed =
         let* _ =
-          Sdk_util.apply_ops_for_repo ~refresh:false graph
+          Sdk_util.apply_ops_for_repo ~origin:User_edit ~refresh:false graph
             [ Wire.Array [ Wire.Keyword "rename-page"
                          ; Wire.Array [ Wire.Uuid uuid; Wire.String title ] ] ]
             (Wire.Map [])

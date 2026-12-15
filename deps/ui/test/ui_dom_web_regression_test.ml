@@ -189,6 +189,10 @@ let page_rename_route ~finish =
   Runtime.worker := Some {Worker_client.invoke_fn = (fun name args ->
     if name = "thread-api/apply-outliner-ops" then (
       incr writes;
+      check "Title edits are undoable even when the route refresh is deferred"
+        (match args with
+         | [_; _; opts] -> W.get opts "gen-undo-ops?" = Some (W.Bool true)
+         | _ -> false);
       if !reject_write then Js.Promise.reject (Failure "Rename rejected") else Js.Promise.resolve W.Nil)
     else if name = "thread-api/get-block-property-areas" then
       Js.Promise.resolve Fake_worker.empty_property_areas

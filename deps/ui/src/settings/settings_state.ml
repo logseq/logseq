@@ -477,7 +477,7 @@ let set_date_format fmt =
   match (value ()).journal_uuid with
   | Some uuid ->
       set (fun s -> { s with date_format_saving = true });
-      (let* _ = Sdk_util.apply_op_for_repo (repo ()) "set-block-property"
+      (let* _ = Sdk_util.apply_op_for_repo ~origin:User_edit (repo ()) "set-block-property"
            [ Wire.Uuid uuid
            ; Wire.Keyword "logseq.property.journal/title-format"
            ; Wire.String fmt

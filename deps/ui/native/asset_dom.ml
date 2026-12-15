@@ -480,7 +480,7 @@ let measure_asset_image measurement =
   let height = Dom_ext.natural_size_fetch ~url:measurement.measure_url el "height" in
   if width > 0. && height > 0. then begin
     ignore
-      (Outliner_ops.apply
+      (Outliner_ops.apply_maintenance
          [ Outliner_ops.set_block_property measurement.measure_uuid
              "logseq.property.asset/width" (W.Int (int_of_float width))
          ; Outliner_ops.set_block_property measurement.measure_uuid

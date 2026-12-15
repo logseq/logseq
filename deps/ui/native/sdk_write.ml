@@ -4,6 +4,9 @@
 open Promise_ext
 open Sdk_util
 
+let apply_op = Sdk_util.apply_op ~origin:Sdk
+let apply_ops ops opts = apply_ops_for_repo ~origin:Sdk (repo ()) ops opts
+
 let opt_bool name (opts : Wire.t) =
   match Wire.get opts name with
   | Some (Wire.Bool b) -> b

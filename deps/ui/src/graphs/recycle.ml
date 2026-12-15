@@ -53,11 +53,11 @@ let deleted_at w =
   | _ -> 0.
 
 let outliner_op op uuid =
-  Runtime.invoke3 "thread-api/apply-outliner-ops"
+  Outliner_request.submit ~origin:User_edit Runtime.invoke3
     (Wire.String (repo ()))
     (Wire.Array
        [ Wire.Array [ Wire.Keyword op; Wire.Array [ Wire.Uuid uuid ] ] ])
-    (Wire.Map [ Wire.Keyword "gen-undo-ops?", Wire.Bool true ])
+    (Wire.Map [])
 
 (* cljs groups roots under the deleted page's title — page roots group
    under their own title, blocks under their original page's *)

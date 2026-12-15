@@ -96,9 +96,9 @@ let set_hls_extra (asset : Model.pdf_asset) (extra : Js.Json.t) =
        debounce page_timer (fun () ->
            if Runtime.repo () = repo then
              ignore
-               (Properties_data.set_block_property ~block_uuid:uuid
-                  ~ident:"logseq.property.asset/last-visit-page"
-                  ~value:(Wire.Int (int_of_float p))))
+               (Outliner_ops.apply_maintenance
+                   [ Outliner_ops.set_block_property uuid "logseq.property.asset/last-visit-page"
+                       (Wire.Int (int_of_float p)) ]))
    | _ -> ());
   let scale =
     match U.json_s extra "scale" with

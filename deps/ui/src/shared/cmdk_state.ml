@@ -1432,8 +1432,9 @@ let apply_create st op label on_ok =
       st.svs.Svs.exit_edit ();
       ignore
         ((let* w =
-           st.svs.Svs.invoke "thread-api/apply-outliner-ops"
-             [ Wire.String repo; Wire.Array [ op ]; Wire.Map [ Wire.Keyword "gen-undo-ops?", Wire.Bool true ] ]
+           Outliner_request.submit ~origin:User_edit
+             (fun name graph ops opts -> st.svs.Svs.invoke name [graph; ops; opts])
+             (Wire.String repo) (Wire.Array [op]) (Wire.Map [])
          in
          match created_uuid w with
          | Some uuid -> on_ok repo uuid

@@ -1229,14 +1229,12 @@ let submit_result ?(invoke3 = Runtime.invoke3) ?current ?(capture_history = true
       let opts =
         match opts with
         | Wire.Map kvs ->
-            let kvs = if List.mem_assoc (Wire.Keyword "gen-undo-ops?") kvs then kvs
-              else kw "gen-undo-ops?" (Wire.Bool true) :: kvs in
             let opts = Wire.Map (kvs @ [ kw "ui/perf-id" (perf_id ()) ]) in
             if capture_history then current_history_opts opts else opts
         | _ -> opts
       in
       let p =
-        let* r = invoke3 "thread-api/apply-outliner-ops"
+        let* r = Outliner_request.submit ~origin:User_edit invoke3
             (Wire.String repo) (Wire.Array ops) opts in
         check_loader_result r;
         (* Autosave has no immediate refresh. Only its current context
@@ -1428,6 +1426,16 @@ let apply_result ?current ?flush_save ?opts ops =
   let current = Option.value current
       ~default:(fun () -> refresh_current ?owner context) in
   apply_result_for ~current context ?flush_save ?opts ops
+
+(* Derived metadata must not consume the editor cursor or flush a draft. *)
+let apply_maintenance ops =
+  match (Runtime.model ()).Model.repo with
+  | None -> Js.Promise.resolve ()
+  | Some repo ->
+      let* result = Outliner_request.submit ~origin:Maintenance Runtime.invoke3
+          (Wire.String repo) (Wire.Array ops) (Wire.Map []) in
+      check_loader_result result;
+      Js.Promise.resolve ()
 
 let apply ?opts ops =
   let* _ = apply_result ?opts ops in

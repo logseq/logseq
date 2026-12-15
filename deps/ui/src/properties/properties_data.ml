@@ -588,7 +588,7 @@ let block_render_data ~show_hidden uuid =
 
 (* ---------- ops ---------- *)
 
-let apply = Sdk_util.apply_op
+let apply = Sdk_util.apply_op ~origin:User_edit
 
 let set_block_property ~block_uuid ~ident ~value =
   apply "set-block-property"
@@ -735,7 +735,7 @@ let resolve_journal_day day =
     | W.Nil ->
         let title = Dates.journal_title_ymd
           ~y:(day / 10000) ~m:(day mod 10000 / 100) ~d:(day mod 100) in
-        let* _ = Sdk_util.apply_op_for_repo origin_repo "create-page"
+        let* _ = Sdk_util.apply_op_for_repo ~origin:Maintenance origin_repo "create-page"
           [ W.String title; W.Map [] ] in
         read ()
     | _ -> Js.Promise.resolve page

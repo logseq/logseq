@@ -490,7 +490,7 @@ let insert_view_block ~current ?(on_error = fun () -> ())
           @ refs_props)
       in
       (let* result =
-        Runtime.invoke3 "thread-api/apply-outliner-ops" (W.String repo)
+        Outliner_request.submit ~origin:Maintenance Runtime.invoke3 (W.String repo)
           (W.Array
              [ Outliner_ops.op "insert-blocks"
                  [ W.List [ block_map ]
@@ -532,7 +532,7 @@ let insert_object_block ~uuid ~page_uuid ~title ~tags ~props f =
       @ tags_w @ props)
   in
   (let* w =
-    Runtime.invoke3 "thread-api/apply-outliner-ops" (W.String (repo ()))
+    Outliner_request.submit ~origin:User_edit Runtime.invoke3 (W.String (repo ()))
       (W.Array
          [ Outliner_ops.op "insert-blocks"
              [ W.List [ block_map ]
@@ -544,7 +544,7 @@ let insert_object_block ~uuid ~page_uuid ~title ~tags ~props f =
                  ]
              ]
          ])
-      (W.Map [ W.Keyword "gen-undo-ops?", W.Bool true ])
+      (W.Map [])
   in
   f w; Js.Promise.resolve ())
   |> catch_write
