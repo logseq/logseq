@@ -615,7 +615,23 @@ let test_left_sidebar () =
     (not (subtree_contains favorite (fun n -> has_tok n "bd"))
      && find_where (fun n -> has_tok n "recent-item") <> []);
   ignore (collapse_group "favorites");
-  at_least "text:\"Fav Page\"" 1
+  at_least "text:\"Fav Page\"" 1;
+  let favorites = Runtime.signal_get st.favorites and recents = Runtime.signal_get st.recents in
+  let raw = "Issue [[676180f4-046e-4772-89a6-74b000000000]]" in
+  let pages = Sidebar_state.pages_of_wire (W.Array [
+    W.Map [ W.kw "block/uuid", W.Uuid "fav-u"; W.kw "block/raw-title", W.String raw;
+            W.kw "block/title", W.String "Issue [[Notes]]" ] ]) in
+  Runtime.signal_set st.favorites pages;
+  Runtime.signal_set st.recents pages;
+  at_least "text:\"Issue [[Notes]]\"" 2;
+  let route = Option.get (Decode.page_of_route_info (W.Map [
+    W.kw "page-uuid", W.Uuid "fav-u"; W.kw "page-title", W.String raw;
+    W.kw "navigation-title", W.String "Issue [[Renamed]]" ])) in
+  Sidebar_state.publish_navigation_page st route;
+  check "Page references keep their canonical title for editing" (route.page_title = raw);
+  at_least "text:\"Issue [[Renamed]]\"" 2;
+  Runtime.signal_set st.favorites favorites;
+  Runtime.signal_set st.recents recents
 
 (* ---------------- right sidebar ---------------- *)
 

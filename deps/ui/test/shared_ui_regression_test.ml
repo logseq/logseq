@@ -4097,7 +4097,7 @@ let run_views ~registry ~profile ~finish =
           let owner = ref ctx.owner_key in
           let picker = mount (fun _ -> Lui_elements.scoped (fun context ->
             let cell = if not table_view then
-              Properties_value.node_view ~jump_target:false ctx row
+              Properties_value.node_view ~positioned:false ~jump_target:false ctx row
             else
               let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler
                 ~kind:Views_state.KAllPages ~feature:"node-lifetime-fixture" ~owner:Wire.Nil in
@@ -4725,6 +4725,20 @@ let run_views ~registry ~profile ~finish =
         M.string_prop n "foreground" = Some "var(--lx-property-overdue-fg)") (nodes date));
     ignore (Lui_app.dispose date.S.app);
     ignore (Fake_worker.install (fun _ _ -> Wire.Nil));
+    let check_icon_hover session =
+      let button = List.find (fun n -> n.M.kind = "button") (nodes session) in
+      let dimension name v = Hashtbl.find_opt button.M.props name = Some (P.IntValue v) in
+      check "Positioned property icons share a centered 24-point hover target"
+        (M.string_prop button "hover-background" = Some "var(--lx-gray-03)"
+         && dimension "min-width" 24 && dimension "min-height" 24 && dimension "corner-radius" 4)
+    in
+    let node = mount (fun _ -> Properties_value.view ~positioned:true ~hover:None ctx
+        (Wire.Map [Wire.kw "property-id",Wire.kw "fixture/owner";
+          Wire.kw "property",Wire.Map [Wire.kw "db/ident",Wire.kw "fixture/owner";
+            Wire.kw "logseq.property/type",Wire.kw "node"];
+          Wire.kw "value",Wire.Nil])) in
+    check_icon_hover node;
+    ignore (Lui_app.dispose node.S.app);
     List.iter (fun (positioned,many,icon) ->
       let value=Wire.Map ([Wire.kw "db/id",Wire.Int 80;Wire.kw "block/title",Wire.String "High"]
         @ if icon then [Wire.kw "logseq.property/icon",Wire.Map
@@ -4736,6 +4750,7 @@ let run_views ~registry ~profile ~finish =
       let priority=mount (fun _ -> Properties_value.view ~positioned ~hover:None ctx
         (Wire.Map [Wire.kw "property-id",Wire.kw "logseq.property/priority";
           Wire.kw "property",prop;Wire.kw "value",if many then Wire.Set [value] else value])) in
+      if positioned && icon && not many then check_icon_hover priority;
       check "Positioned priority icons suppress visible labels, not accessible names"
         ((List.exists (fun n -> M.string_prop n "text"=Some "High") (nodes priority))
            =not (positioned && icon)

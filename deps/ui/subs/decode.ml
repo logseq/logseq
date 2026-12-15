@@ -608,17 +608,22 @@ let decode_page ~route (w : Wire.t) : Model.page option =
             page_tag_ident tag <> Some "logseq.class/Page" &&
             Option.is_some (page_tag_title tag)) all_tags
           else all_tags in
+        let page_journal_day =
+          match Wire.map_get_int w "journal-day" with
+          | Some d -> Some d
+          | None -> Wire.map_get_int w "block/journal-day" in
         Some
           { Model.page_title = title
+        ; page_navigation_title =
+            (match str ["navigation-title"; "block/title"] with
+             | Some label when label <> title && page_journal_day = None -> Some label
+             | _ -> None)
         ; page_uuid
         ; page_db_id
         ; page_is_tag = is_tag_page w
         ; page_is_property = is_property_page w
         ; page_icon = Node_icon.own w
-        ; page_journal_day =
-            (match Wire.map_get_int w "journal-day" with
-             | Some d -> Some d
-             | None -> Wire.map_get_int w "block/journal-day")
+        ; page_journal_day
         ; page_is_library =
             (* cljs entity-util/library? = :logseq.property/built-in?
                && title = "Library". get-case-page exposes the raw attr

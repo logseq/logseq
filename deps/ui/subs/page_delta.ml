@@ -700,7 +700,7 @@ let materialize_page ?(incoming = SMap.empty) ~strict ~epoch (h : helpers) (page
                    journals are never renamed, so only non-journal pages
                    adopt the canon title *)
                 if page'.Model.page_journal_day = None then
-                  { page' with Model.page_title = n.Model.block_title }
+                  { page' with Model.page_title = n.Model.block_title; page_navigation_title = None }
                 else page'
             | _ -> page')
         | None -> page'

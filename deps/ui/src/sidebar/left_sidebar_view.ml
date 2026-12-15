@@ -716,7 +716,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
         let publish next =
           if Runtime.signal_get st.Sidebar_state.favorite_drop <> next then
             Runtime.signal_set st.Sidebar_state.favorite_drop next in
-        Drag_drop.Pointer.start pointer ~distance:5. ~x:detail.x ~y:detail.y ~label:p.Model.page_title
+        Drag_drop.Pointer.start pointer ~distance:5. ~x:detail.x ~y:detail.y ~label:(Model.navigation_title p)
           ~move:(fun event -> publish (candidate event))
           ~drop:(fun event ->
             let destination = candidate event in
@@ -840,7 +840,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                [ Icon_picker.page_icon_el ~size:16. p ]
            ; Ui_components.with_props
                [ Ui_components.Prop.overflow `hidden ]
-               (text ~style_class:"page-title" ~value:p.Model.page_title
+               (text ~style_class:"page-title" ~value:(Model.navigation_title p)
                   ~foreground:"hsl(var(--foreground))"
                   ~font_size:sidebar_link_font_size ~line_height:"1.25rem"
                   ~white_space:`nowrap ~text_overflow:`ellipsis ~grow:1.
@@ -874,7 +874,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
    the row, while the stable uuid preserves node identity during reorder. *)
 let sidebar_page_key (p : Model.page) =
   ( Option.value p.Model.page_uuid ~default:p.Model.page_title
-  , p.Model.page_title
+  , Model.navigation_title p
   , Model.page_node_icon p )
 
 let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class

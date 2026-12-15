@@ -426,6 +426,21 @@ let favorites_page_name = "$$$favorites"
 
 let favorite_page db = Ldb.get_page db (String favorites_page_name)
 
+(* Plain entity titles already resolve page references. Navigation also
+   needs readable block references, while routes and SDK users retain
+   the source title and its UUIDs. *)
+let with_navigation_title page key wire =
+  match Wire.get key wire with
+  | Some (Wire.String title) when Db_content.title_has_id_ref (Some title) ->
+      (match Db_content.recur_replace_uuid_in_block_title page with
+       | Some label when label <> title ->
+           Cljs_map.assoc wire "navigation-title" (Wire.String label)
+       | _ -> wire)
+  | _ -> wire
+
+let navigation_page db page =
+  with_navigation_title page "block/title" (plain_map_wire db page)
+
 (* :thread-api/get-favorite-pages [repo] *)
 let get_favorite_pages args =
   with_conn args (fun db ->
@@ -437,7 +452,7 @@ let get_favorite_pages args =
              |> List.filter_map (fun block -> Ldb.ref_ent block "block/link")
              |> Delete_blocks.distinct_entities
              |> List.filter (fun e -> not (Ldb.recycled e))
-             |> fun es -> Wire.Array (List.map (plain_map_wire db) es)))
+             |> fun es -> Wire.Array (List.map (navigation_page db) es)))
 
 let () = Read_query.register "thread-api/get-favorite-pages" get_favorite_pages
 
@@ -498,7 +513,7 @@ let get_recent_pages args =
                       match Ldb.raw_title db e with
                       | Some (String s) -> Unicode.trim s = ""
                       | _ -> true))
-            |> List.map (plain_map_wire db))))
+            |> List.map (navigation_page db))))
 
 let () = Read_query.register "thread-api/get-recent-pages" get_recent_pages
 
@@ -708,7 +723,7 @@ let get_page_route_info args =
                           ]
                     | None -> base
                   in
-                  Wire.Map base)
+                  with_navigation_title page "page-title" (Wire.Map base))
          | None -> Wire.nil))
 
 let () = Read_query.register "thread-api/get-page-route-info" get_page_route_info

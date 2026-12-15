@@ -568,10 +568,10 @@ let inline_container_kind kind =
 
 let rec contains_shaped_inline store id =
   let kind = Lui_store.kind store id in
-  (kind = "link" && Lui_store.string_prop store id "style-class" = Some "external-link")
+  kind = "link"
   || match math_image_source store id with
      | Some (_, false) -> true
-     | _ when inline_container_kind kind || kind = "link" || kind = "row" ->
+     | _ when inline_container_kind kind || kind = "row" ->
          List.exists (contains_shaped_inline store) (Lui_store.child_ids store id)
      | _ -> false
 
@@ -715,6 +715,11 @@ let flow_body t id =
     Hashtbl.replace t.flow_bodies id (revision, !Theme_vars.generation,body);
     body
 
+(* Layout snaps both edges independently, so the paint rectangle can be
+   up to one device pixel narrower than the width used for measurement. *)
+let text_fit_width width =
+  if width > 0. then width +. 1. else width
+
 let shaped_flow t id offered =
   match flow_body t id with
   | None -> None
@@ -725,7 +730,8 @@ let shaped_flow t id offered =
       if inherited_str store id "white-space" = Some "nowrap"
          && num_prop store id "line-clamp" = None then 0.
       else if Float.is_finite offered && offered>0. then
-        (offered +. (if title then 1. else 0.)) /. t.scale ()
+        (if title || Lui_store.string_prop store id "style-class" = Some "property-value-title"
+         then text_fit_width offered else offered) /. t.scale ()
       else 0.
     in
     let line_height = cached_line_height t store id in
@@ -790,11 +796,6 @@ let text_flow t id offered =
         {Lui_scene.x=x*.scale;y=y*.scale;w=(right-.x)*.scale;h=(bottom-.y)*.scale})) body.flow_ranges in
     Some {Lui_paint.flow_width=layout.lay_width*.scale;flow_height=layout.lay_height*.scale;
       flow_rects=rects}
-
-(* Layout snaps both edges independently, so the paint rectangle can be
-   up to one device pixel narrower than the width used for measurement. *)
-let text_fit_width width =
-  if width > 0. then width +. 1. else width
 
 let shaped_flow_in_rect t id rect =
   Option.bind (flow_body t id) (fun _ ->
