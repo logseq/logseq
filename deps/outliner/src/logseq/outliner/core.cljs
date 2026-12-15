@@ -1589,36 +1589,6 @@
                    (= (:db/id (ldb/get-left-sibling block)) (:db/id prev)))
                  (partition 2 1 blocks)))))
 
-(defn- sibling-property-value-restore
-  "Sibling drops next to a many-cardinality property value inherit that
-  property identity. Single-value targets would replace the original value
-  without converting it back into an ordinary block, leaving it invisible."
-  [target-from-property]
-  (when (and target-from-property
-             (= :db.cardinality/many (:db/cardinality target-from-property)))
-    target-from-property))
-
-(defn- first-ordinary-child-order
-  "First outline child's :block/order under `parent`, skipping `skip-id`."
-  [parent skip-id]
-  (some (fn [child]
-          (when (not= (:db/id child) skip-id)
-            (:block/order child)))
-        (ldb/sort-by-order (:block/_parent parent))))
-
-(defn- sibling-move-order
-  "Ordinary sibling drops next to a property value belong in the owner's
-  outline, so they are ordered before the first ordinary child. Property-value
-  identity restores still sit among that property's values."
-  [block target-block restore-from-property]
-  (if (and (nil? restore-from-property)
-           (:logseq.property/created-from-property target-block))
-    (db-order/gen-key nil
-                      (first-ordinary-child-order (:block/parent target-block)
-                                                  (:db/id block)))
-    (db-order/gen-key (:block/order target-block)
-                      (:block/order (ldb/get-right-sibling target-block)))))
-
 (defn- move-block-property-tx
   [block target-block sibling? block-from-property restore-from-property]
   (let [retract-property-tx (when block-from-property
@@ -1640,7 +1610,8 @@
         target-from-property (when sibling?
                                (:logseq.property/created-from-property target-block))
         explicit-restore-from-property (resolve-created-from-property db created-from-property)
-        restore-from-property (or (sibling-property-value-restore target-from-property)
+        restore-from-property (or (when (= :db.cardinality/many (:db/cardinality target-from-property))
+                                    target-from-property)
                                   explicit-restore-from-property)
         new-parent (if sibling? (:block/parent target-block) target-block)
         ;; The Library page only holds normal pages; blocks, classes,
@@ -1660,7 +1631,8 @@
             not-same-page? (not= first-block-page target-page)
             page-after-move? (ldb/page? block)
             block-order (if sibling?
-                          (sibling-move-order block target-block restore-from-property)
+                          (db-order/gen-key (:block/order target-block)
+                                            (:block/order (ldb/get-right-sibling target-block)))
                           (db-order/gen-key nil
                                             (:block/order (ldb/get-down target-block))))
 
@@ -1686,6 +1658,15 @@
                                    (distinct [(container-page-eid block) target-page]))]
         (common-util/concat-without-nil tx-data children-page-tx property-tx page-updated-txs)))))
 
+(defn- move-destination
+  "A drop below a single value belongs at the start of the owner's outline."
+  [target sibling? {:keys [created-from-property]}]
+  (let [property (when sibling? (:logseq.property/created-from-property target))]
+    (if (and property (not= :db.cardinality/many (:db/cardinality property))
+             (not created-from-property))
+      [(:block/parent target) false]
+      [target sibling?])))
+
 (defn- transact-move-blocks!
   [conn blocks target-block sibling? opts outliner-op top-level-blocks]
   (ldb/batch-transact-with-temp-conn!
@@ -1697,9 +1678,9 @@
    (fn [conn]
      (doseq [[idx block] (map vector (range (count blocks)) blocks)]
        (let [first-block? (zero? idx)
-             sibling? (if first-block? sibling? true)
-             target-block (if first-block? target-block
-                              (d/entity @conn (:db/id (nth blocks (dec idx)))))
+             [target-block sibling?] (if first-block?
+                                       (move-destination target-block sibling? opts)
+                                       [(d/entity @conn (:db/id (nth blocks (dec idx)))) true])
              block (d/entity @conn (:db/id block))]
          (when-not (move-to-original-position? [block] target-block sibling? false)
            (let [tx-data (move-block @conn block target-block sibling? opts)]

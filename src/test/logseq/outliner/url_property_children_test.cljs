@@ -250,6 +250,11 @@
           value (get parent :user.property/tpro)
           first-block (db-test/find-block-by-content @conn "First")
           second-block (db-test/find-block-by-content @conn "Second")]
+      (let [existing (db-test/find-block-by-content @conn "Existing")
+            before @conn]
+        (outliner-core/move-blocks! conn [existing] value {:sibling? true})
+        (is (identical? before @conn)
+            "Dropping the first child back at the same position is a no-op"))
       (outliner-core/move-blocks! conn [first-block] value {:sibling? true})
       (outliner-core/move-blocks! conn [second-block] value {:sibling? true})
       (let [parent' (d/entity @conn (:db/id parent))
