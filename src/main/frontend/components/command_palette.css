@@ -85,6 +85,34 @@
       white-space: nowrap;
     }
   }
+
+  /* The results list spans the whole select, so every row highlight has
+     the same width and lines up with the search field. */
+  .ui__combobox.cp__select-main {
+    width: auto;
+  }
+
+  /* The search field fills the select but doesn't size it: its default
+     20-character width made small choosers wider than their rows. */
+  .input-wrap .cp__select-input {
+    width: 0;
+    min-width: 100%;
+  }
+}
+
+div[data-radix-popper-content-wrapper] {
+  /* In a popup the list is the only scroller: cap it to the room Radix
+     measured for the popup, less the search row and paddings. */
+  .cp__select-main .item-results-wrap {
+    max-height: min(calc(var(--palettle-container-height) - var(--palettle-input-height) - 150px),
+                    calc(var(--radix-popper-available-height) - 4.5rem));
+  }
+
+  /* Same search-field size in every popup chooser (the tag chooser's
+     was 16px, so its query read like a heading). */
+  .cp__select-input {
+    @apply text-sm;
+  }
 }
 
 html.is-ios {

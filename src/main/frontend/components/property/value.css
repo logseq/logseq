@@ -15,14 +15,23 @@
 
 .ls-property-dialog {
   .ls-property-key {
-    @apply overflow-y-hidden h-[286px];
+    @apply overflow-y-hidden;
+    /* Room Radix measured for the popup, less its border and padding. */
+    --ls-property-key-room: calc(var(--radix-popper-available-height, 100vh) - 1.5rem);
+    max-height: min(286px, var(--ls-property-key-room));
 
     .cp__select-main {
       .item-results-wrap {
-        @apply max-h-[250px];
+        max-height: min(246px, calc(var(--ls-property-key-room) - 40px));
       }
     }
   }
+}
+
+/* Opening upward, the popup hangs from its bottom edge: keep its height
+   while the list filters so the search field doesn't jump. */
+[data-side=top] .ls-property-dialog .ls-property-key {
+  height: min(286px, var(--ls-property-key-room));
 }
 
 .overdue {
