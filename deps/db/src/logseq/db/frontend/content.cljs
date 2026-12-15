@@ -116,10 +116,10 @@
 (defn- replace-page-ref
   [content page-name id]
   (let [[page wrapped-id] (map page-ref/->page-ref [page-name id])]
-    (string/replace content
-                    ;; Don't replace #[[]] as that is a tag and is handled separately in replace-tag-ref
-                    (re-pattern (str "(?i)" "(^|[^#])"
-                                     (common-util/escape-regex-chars page))) (str "$1" wrapped-id))))
+    ;; Inspect the prefix without consuming it so adjacent refs match independently.
+    (.replace ^js content (js/RegExp. (common-util/escape-regex-chars page) "gi")
+              (fn [match offset]
+                (if (= "#" (.charAt ^js content (dec offset))) match wrapped-id)))))
 
 (defn- replace-page-ref-with-id
   [content page-name id replace-tag?]

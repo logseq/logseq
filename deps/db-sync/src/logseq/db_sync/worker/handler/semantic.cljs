@@ -733,25 +733,26 @@
       (http/not-found))
 
     :semantic/blocks-move
-    (p/let [body (body-clj request)
-            block-ids (:block-ids body)
-            blocks (mapv #(find-entity db %) block-ids)
-            target (find-entity db (:target-id body))]
-      (if (or (not (seq block-ids))
-              (some nil? blocks) (nil? target)
-              (not= (count blocks) (count (distinct (map :db/id blocks))))
-              (some #(= (:db/id target) (:db/id %)) blocks)
-              (not (contains? #{"before" "after" "first-child" "last-child"} (:position body))))
-        (http/bad-request "invalid blocks, target, or position")
-        (let [position (:position body)
-              opts (case position
-                     "before" {:sibling? true :top? true}
-                     "after" {:sibling? true :bottom? true}
-                     "first-child" {:sibling? false :top? true}
-                     "last-child" {:sibling? false :bottom? true})]
-          (outliner-core/move-blocks! conn blocks target opts)
-          (broadcast-change! self)
-          (http/json-response nil {:uuids (mapv #(str (:block/uuid %)) blocks) :moved true}))))
+    (p/let [body (body-clj request)]
+      ;; Resolve anchors and move synchronously against the graph after the body read.
+      (let [current-db @conn
+            blocks (mapv #(find-entity current-db %) (:block-ids body))
+            target (find-entity current-db (:target-id body))
+            moving-ids (set (map :db/id blocks))
+            position (:position body)]
+        (if-let [[anchor opts]
+                 (when (and (seq blocks) target
+                            (not (contains? moving-ids nil))
+                            (= (count blocks) (count moving-ids))
+                            (not (contains? moving-ids (:db/id target)))
+                            (not (entity-util/some-parent target #(contains? moving-ids (:db/id %))))
+                            (contains? #{"before" "after" "first-child" "last-child"} position))
+                   (outliner-core/resolve-position current-db target position moving-ids))]
+          (do
+            (outliner-core/move-blocks! conn blocks anchor opts)
+            (broadcast-change! self)
+            (http/json-response nil {:uuids (mapv #(str (:block/uuid %)) blocks) :moved true}))
+          (http/bad-request "invalid blocks, target, or position"))))
 
     :semantic/blocks-insert-children
     (p/let [body (body-clj request)

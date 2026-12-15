@@ -962,7 +962,11 @@
 (deftest enter-delete-keeps-text-and-cursor-on-the-previous-block
   (b/new-block "rapid delete start")
   (k/enter)
+  ;; Backspace before the insert lands is a no-op on an empty pending block
+  ;; and later keys are buffered onto that block instead of the source.
+  (util/wait-edit-content "")
   (k/backspace)
+  (util/wait-edit-content "rapid delete start")
   (util/press-seq " tail")
   (util/wait-timeout 800)
   (let [{:keys [value focused selectionStart selectionEnd]}
