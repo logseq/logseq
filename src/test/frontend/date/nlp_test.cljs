@@ -314,6 +314,14 @@
   (is (true? (:full? (parse "tomorrow."))))
   (is (false? (:full? (parse "christmas party"))))
   (is (false? (:full? (parse "2 weeks from tomorrow"))))
+  (testing "a weekday that contradicts the date is not a full read"
+    (is (false? (:full? (parse "monday next month"))))
+    (is (false? (:full? (parse "friday in 2 weeks"))))
+    (is (true? (:full? (parse "friday dec 25")))))
+  (testing "a unit abbreviation after a number is complete"
+    (is (= [2026 12 15 14] (some-> (parse "in 2 h") :date ((juxt #(.getFullYear %) #(inc (.getMonth %)) #(.getDate %) #(.getHours %))))))
+    (is (= [2026 12 18] (parse-ymd "in 3 d" {})))
+    (is (= [2026 12 15 14] (some-> (parse "dans 2 h" {:locale :fr}) :date ((juxt #(.getFullYear %) #(inc (.getMonth %)) #(.getDate %) #(.getHours %)))))))
   (testing "the holiday parser wins over chrono's shorter matches"
     (is (= "new year's eve" (:text (parse "new year's eve"))))
     (is (= "good friday" (:text (parse "good friday"))))
@@ -322,8 +330,9 @@
 (deftest invalid-input-test
   (doseq [text [nil "" "   " "asdf" "xyz 123" "1" "12" "n" "ne" "nex" "next" "next f"
                 ;; a lone letter is a word still being typed, not a unit
-                "next s" "next m" "in 3 m" "next w" "this w"
-                "2026-13-01"
+                "next s" "next m" "next w" "this w"
+                ;; a month above 12 is not swapped with the day
+                "2026-13-01" "on 2026-13-01" "2026-13-01." "2026/13/01"
                 (apply str (repeat 25 "tomorrow "))
                 (apply str (repeat 201 "x"))]]
     (testing (pr-str text)
@@ -349,6 +358,7 @@
      {:locale :de}))
   (testing "German \"morgen <time>\" is the morning"
     (doseq [[text hour] [["morgen 9 uhr" 9] ["morgen um 9" 9] ["übermorgen 9 uhr" 9]
+                         ["morgen, 9 uhr" 9] ["gestern um 9" 9] ["vorgestern 9 uhr" 9]
                          ["morgen um 21 uhr" 21] ["morgen abend 9 uhr" 21]]]
       (testing text
         (is (= hour (some-> (parse text {:locale :de}) :date .getHours))))))

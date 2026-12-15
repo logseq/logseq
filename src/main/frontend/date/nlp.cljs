@@ -217,11 +217,12 @@
 ;; Locale-specific refiners
 
 (defn- de-morgen-refiner
-  "chrono's German parser reads \"morgen 9 uhr\" (tomorrow at 9) as 21:00.
+  "chrono's German parser reads \"morgen 9 uhr\" (tomorrow at 9) as 21:00, and
+  the same for (über)morgen and (vor)gestern followed by an hour.
   Moves such an hour back to the morning unless the text names the
   afternoon or evening, or the hour was written in 24-hour form."
   []
-  (let [lead-re #"(?i)^(?:über|ueber)?morgen\s"
+  (let [lead-re #"(?i)^(?:(?:über|ueber)?morgen|(?:vor)?gestern)[\s,]"
         pm-re #"(?i)abend|nachmittag|nacht|\bpm\b|p\.m\."]
     #js {:refine (fn [_ctx ^js results]
                    (doseq [^js result results
@@ -544,9 +545,24 @@
 ;; Candidates
 
 (def ^:private unfinished-word-re
-  "A lone trailing letter, e.g. \"next s\" or \"in 3 m\": chrono reads it as a
-  unit (second, minute) while the user is still typing the word."
-  (js/RegExp. "\\s\\p{L}$" "u"))
+  "A lone trailing letter after a word, e.g. \"next s\": chrono reads it as a
+  unit (second) while the user is still typing \"next saturday\". After a
+  number it is a unit abbreviation (\"in 2 h\", \"dans 2 h\") and counts."
+  (js/RegExp. "\\p{L}\\s+\\p{L}$" "u"))
+
+(defn- invalid-numeric-date?
+  "\"2026-13-01\": chrono swaps a month above 12 with the day."
+  [text]
+  (boolean
+   (some (fn [[_ month]] (> (parse-long month) 12))
+         (re-seq #"\d{4}[-/.](\d{1,2})[-/.]\d{1,2}" text))))
+
+(defn- weekday-conflict?
+  "chrono merges a weekday into the next result (\"monday next month\") and
+  keeps that result's date even when it is another weekday."
+  [^js start]
+  (and (.isCertain start "weekday")
+       (not= (.get start "weekday") (.getDay (.date start)))))
 
 (defn- timed?
   "True when the result names a time: an explicit hour, or a part of the day
@@ -573,7 +589,8 @@
      :time? time?
      :text matched
      :full? (and (some? (re-matches #"[\s.,;:!?]*" after))
-                 (or (string/blank? before) (contains? prefixes before)))
+                 (or (string/blank? before) (contains? prefixes before))
+                 (not (weekday-conflict? start)))
      :locale locale}))
 
 (defn- chrono-candidates
@@ -587,7 +604,9 @@
           ;; whole days across a DST change land on the right day.
           (remove certain-hour? (.parse parser text (local-noon ref-date) opts))
           (filter certain-hour? (.parse parser text ref-date opts)))
-         (remove (fn [^js result] (.test unfinished-word-re (.-text result))))
+         (remove (fn [^js result]
+                   (or (.test unfinished-word-re (.-text result))
+                       (invalid-numeric-date? (.-text result)))))
          (mapv #(result->candidate locale text prefixes %)))))
 
 (def ^:private label-keys
@@ -626,12 +645,6 @@
   typing)."
   200)
 
-(defn- invalid-iso-date?
-  "\"2026-13-01\": chrono would swap month and day."
-  [text]
-  (when-let [[_ month] (re-matches #"\d{4}-(\d{1,2})-\d{1,2}" text)]
-    (> (parse-long month) 12)))
-
 (defn parse
   "Parses natural-language `text` into a local date. Returns nil when nothing
   can be read, else a map:
@@ -651,8 +664,7 @@
   ([text {:keys [ref-date locale week-starts-on]}]
    (let [text (some-> text string/trim)]
      (when-not (or (string/blank? text)
-                   (> (count text) max-length)
-                   (invalid-iso-date? text))
+                   (> (count text) max-length))
        (let [ref-date (or ref-date (js/Date.))
              locale (or locale (i18n/preferred-locale))
              week-starts-on (or week-starts-on (mod (inc (state/get-start-of-week)) 7))
