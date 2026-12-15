@@ -2260,7 +2260,7 @@ let run_views ~registry ~profile ~finish =
     ignore (Lui_app.dispose browser_link.S.app);
     restore_browser ()) [false;true];
   List.iter (fun code ->
-    let results = mount (fun _ -> Render.calc_results_for code) in
+    let results = mount (fun _ -> Render.code_block "calc" code) in
     let lines = List.filter (fun node ->
       class_has node "extensions__code-calc-output-line") (nodes results) in
     check "Calculator output uses one imperative-owned container without retained rows"

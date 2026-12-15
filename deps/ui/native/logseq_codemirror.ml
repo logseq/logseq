@@ -145,7 +145,7 @@ let mount_editor context node ~uuid ~lang ~value ~read_only ~publish ~mirror_sou
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
     mounts := List.filter (fun current -> current != mount) !mounts)
 
-(* [cm ~source_role ...] — source_role is "block" or "query". on_event
+(* [cm ~source_role ...] — "block" and "query-code" use code editors. "query" edits DSL. on_event
    receives the decoded cm-event fields: ~name, ~value, ~key.
 
    The SDL host connects mounted block textareas to CodeMirror. Calc output
@@ -234,7 +234,7 @@ let cm ?key ?(uuid = "") ?(instance_key = "") ?(lang = "") ?(value = "")
     : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
   ignore instance_key;
-  if source_role <> "block" then
+  if source_role <> "block" && source_role <> "query-code" then
     Lui_elements.mount context ?parent (extension_cm ?key ~uuid ~lang ~value ~read_only ~source_role ~id
       ~style_class ?on_event ())
   else
@@ -256,6 +256,7 @@ let cm ?key ?(uuid = "") ?(instance_key = "") ?(lang = "") ?(value = "")
     in
     let editor =
       Lui_elements.textarea ?key ~grow:1.0 ~text:value ~read_only
+        ~autofocus:(source_role = "query-code")
         ?accessibility_identifier ?style_class
         ~data_attrs ~on_input:publish
         ~on_navigation_key:(fun nav ->

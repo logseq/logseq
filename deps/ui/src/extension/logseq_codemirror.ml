@@ -68,7 +68,7 @@ let file_editor ?key ?(uuid = "") ?(lang = "") ?(value = "")
     ~data_attrs:(if lang = "" then [] else [ ("data-lang", lang) ])
     ?on_input []
 
-(* [cm ~source_role ...] — source_role is "block" or "query". on_event
+(* [cm ~source_role ...] — "block" and "query-code" use code editors. "query" edits DSL. on_event
    receives the decoded cm-event fields: ~name, ~value, ~key. source-role
    follows the mount identity and interior build props so the web adapter can
    materialize the correct editor surface when it arrives. *)

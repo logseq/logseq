@@ -377,15 +377,18 @@ let update_calc c =
       | None -> ())
   | None -> ()
 
-let on_change instance_key uuid c =
+let on_change ?on_input instance_key uuid c =
   match current_instance instance_key c with
   | Some st when not st.synchronizing && st.composition = None ->
       let v = get_value c in
       if v <> st.committed then begin
         st.committed <- v;
-        A.sync_buffer uuid v;
-        Ops.schedule_save uuid v;
-        update_calc c
+        match on_input with
+        | Some publish -> publish v
+        | None ->
+            A.sync_buffer uuid v;
+            Ops.schedule_save uuid v;
+            update_calc c
       end
   | _ -> ()
 
@@ -498,7 +501,7 @@ let composition_end current st =
         st.composition <- None
     | None -> ()
 
-let mount ?(read_only = false) ~instance_key uuid textarea =
+let mount ?(read_only = false) ?query ~instance_key uuid textarea =
   let lang =
     normalize_lang
       (Option.value (D.el_get_attr textarea "data-lang") ~default:"")
@@ -521,15 +524,20 @@ let mount ?(read_only = false) ~instance_key uuid textarea =
   let id = Option.value (D.el_get_attr textarea "id") ~default:("edit-block-" ^ uuid) in
   (* The callbacks receive the live editor handle from the JS adapter, so no
      partially initialized OCaml instance is exposed during construction. *)
+  let in_outline f c =
+    if current_instance instance_key c <> None then f instance_key uuid
+  in
+  let escape, shift_enter, input, focus =
+    match query with
+    | None -> in_outline on_escape, Some (in_outline on_shift_enter), None,
+              Some (on_cm_focus instance_key uuid)
+    | Some (publish, flush) ->
+        (fun c -> if current_instance instance_key c <> None then flush ()),
+        None, Some publish, None
+  in
   let spec =
-    make_spec ~id ~lang ~options
-      ~on_escape:(fun c ->
-        if current_instance instance_key c <> None then
-          on_escape instance_key uuid)
-      ~on_shift_enter:(fun c ->
-        if current_instance instance_key c <> None then
-          on_shift_enter instance_key uuid)
-      ~on_change:(fun c -> on_change instance_key uuid c)
+    make_spec ~id ~lang ~options ~on_escape:escape ?on_shift_enter:shift_enter
+      ~on_change:(on_change ?on_input:input instance_key uuid)
       ~on_composition_start:(fun c ->
         match current_instance instance_key c with
         | Some st ->
@@ -544,7 +552,7 @@ let mount ?(read_only = false) ~instance_key uuid textarea =
               (fun () -> current_instance instance_key c <> None)
               st
         | None -> ())
-      ~on_focus:(fun c -> on_cm_focus instance_key uuid c)
+      ?on_focus:focus
       ~on_blur:(fun c -> on_cm_blur instance_key uuid c)
       ()
   in
@@ -565,8 +573,9 @@ let mount ?(read_only = false) ~instance_key uuid textarea =
     }
   in
   Hashtbl.replace instances instance_key st;
-  listen st (get_wrapper c) "keydown" true
-    (wrapper_keydown_capture instance_key uuid c);
+  if Option.is_none query then
+    listen st (get_wrapper c) "keydown" true
+      (wrapper_keydown_capture instance_key uuid c);
   listen st (get_wrapper c) "keydown" false
     (wrapper_keydown_bubble instance_key c);
   listen st (get_wrapper c) "pointerdown" false (fun ev ->
@@ -653,7 +662,7 @@ let ensure_watch () =
 (* Lazy mounts are deduplicated until the core chunk arrives. *)
 let pending_mounts : (string, string * D.el) Hashtbl.t = Hashtbl.create 4
 
-let mount_async ~instance_key uuid el =
+let mount_async ?query ~instance_key uuid el =
   ensure_watch ();
   if block_instance instance_key = None
      && not (Hashtbl.mem pending_mounts instance_key)
@@ -667,7 +676,7 @@ let mount_async ~instance_key uuid el =
                    Hashtbl.remove pending_mounts instance_key;
                    if block_instance instance_key = None && D.el_is_connected el
                    then
-                     mount ~instance_key
+                     mount ?query ~instance_key
                        ~read_only:(D.el_get_attr el "readonly" <> None)
                        pending_uuid el
                | _ -> ());
