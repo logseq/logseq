@@ -167,13 +167,10 @@ let column_of_ident (s : V.vstate) (ident : string) : V.column option =
   | "block/properties-text-values" | "block/pre-block?" | "block/order"
   | "block/collapsed?" | "block/created-at" | "block/updated-at"
   | "block/page" -> None
-  | "block/tags" -> (
-      match Hashtbl.find_opt s.V.all_props ident with
-      | Some p -> column_of_property p
-      | None ->
-          Some
-            { (builtin_column "block/tags" (I.t "property.built-in/tags") "node" ()) with
-              V.c_many = true })
+  | "block/tags" ->
+      Some
+        { (builtin_column "block/tags" (I.t "property.built-in/tags") "node" ()) with
+          V.c_many = true }
   | "block/journal-day" ->
       let fallback = titleize_ident ident in
       Some
@@ -199,11 +196,14 @@ let column_of_ident (s : V.vstate) (ident : string) : V.column option =
                (I.built_in_display_title ~ident ~fallback ())
                "default" ()))
 
-let sort_query_columns cols =
+let sort_query_columns (s : V.vstate) cols =
   let order (c : V.column) =
     match c.V.c_prop with
     | Some p -> W.get p "block/order"
-    | None -> None
+    | None -> (
+        match Hashtbl.find_opt s.V.all_props c.V.c_id with
+        | Some p -> W.get p "block/order"
+        | None -> None)
   in
   List.stable_sort
     (fun a b ->
@@ -251,7 +251,7 @@ let build_columns ?state (inst : V.inst) (properties : W.t list) : V.column list
   | V.KQuery _ ->
       (* cljs get-query-columns: build-columns over view-data :properties
          (idents); created/updated only when pulled for advanced queries *)
-      let qcols = sort_query_columns (List.filter_map (column_of_ident s) s.V.query_idents) in
+      let qcols = sort_query_columns s (List.filter_map (column_of_ident s) s.V.query_idents) in
       let tail =
         if s.V.is_advanced then []
         else [ (created_column ()); (updated_column ()) ]
