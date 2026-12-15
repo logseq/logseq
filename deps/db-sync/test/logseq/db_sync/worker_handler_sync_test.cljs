@@ -16,6 +16,7 @@
             [logseq.db-sync.worker.handler.semantic :as semantic-handler]
             [logseq.db-sync.worker.asset-link :as asset-link]
             [logseq.db-sync.worker.ws :as ws]
+            [logseq.db :as ldb]
             [logseq.db.frontend.schema :as db-schema]
             [logseq.db.sqlite.export :as sqlite-export]
             [logseq.outliner.core :as outliner-core]
@@ -116,6 +117,37 @@
               (is (= "tx/batch/ok" (:type retry)))
               (is (= "retryable user content"
                      (:block/title (d/entity @(storage/open-conn sql) [:block/uuid failed-uuid])))))))))))
+
+(deftest rejected-write-does-not-reappear-after-an-unrelated-write-and-reopen
+  (with-memory-sql
+    (fn [sql]
+      (let [conn (storage/open-conn sql)
+            self #js {:sql sql :conn conn :schema-ready true}
+            rejected-uuid (random-uuid)
+            accepted-uuid (random-uuid)
+            apply-entry! (fn [uuid title current-t]
+                           (with-redefs [ws/broadcast! (fn [& _] nil)]
+                             (sync-handler/handle-tx-batch!
+                              self nil [{:tx-id (random-uuid)
+                                         :outliner-op :save-block
+                                         :tx (protocol/tx->transit [{:block/uuid uuid :block/title title}])}]
+                              current-t)))
+            seeded (apply-entry! accepted-uuid "before" 0)
+            append-tx! storage/append-tx!
+            rejected (with-redefs [storage/append-tx!
+                                   (fn [& args]
+                                     (apply append-tx! args)
+                                     (throw (js/Error. "Injected failure after graph and journal writes")))]
+                       (apply-entry! rejected-uuid "rejected" 1))]
+        (is (= "tx/batch/ok" (:type seeded)))
+        (is (= "tx/reject" (:type rejected)))
+        (is (= 1 (storage/get-t sql)))
+        (is (= "tx/batch/ok" (:type (apply-entry! accepted-uuid "accepted" 1))))
+        (is (= 2 (count (storage/fetch-tx-since sql 0))))
+        (let [reopened @(storage/open-conn sql)]
+          (is (= "accepted" (:block/title (d/entity reopened [:block/uuid accepted-uuid]))))
+          (is (nil? (d/entity reopened [:block/uuid rejected-uuid])))
+          (is (= (storage/get-checksum sql) (sync-checksum/recompute-checksum reopened))))))))
 
 (deftest missing-entity-and-invalid-data-rejections-are-not-retryable-test
   (with-memory-sql
@@ -3108,6 +3140,24 @@
       (is (= 1 (count txs)))
       (is (= :save-block (:outliner-op (first txs))))
       (is (= [{:type "changed" :t (inc t-before)}] @changed-messages)))))
+
+(deftest failed-reload-aborts-stale-rebase-and-rest-of-batch
+  (with-memory-sql
+    (fn [sql]
+      (let [self #js {:sql sql :conn (storage/open-conn sql) :schema-ready true}
+            stale {:tx-id (random-uuid)
+                   :outliner-op :rebase
+                   :tx (protocol/tx->transit [[:db/add [:block/uuid (random-uuid)] :block/title "stale"]])}
+            later {:tx-id (random-uuid)
+                   :outliner-op :save-block
+                   :tx (protocol/tx->transit [{:block/uuid (random-uuid) :block/title "later"}])}
+            response (with-redefs [ldb/reload-conn-from-storage! (fn [_] (throw (js/Error. "Reload failed")))
+                                   ws/broadcast! (fn [& _] nil)]
+                       (sync-handler/handle-tx-batch! self nil [stale later] 0))]
+        (is (= "tx/reject" (:type response)))
+        (is (= (:tx-id stale) (:failed-tx-id response)))
+        (is (zero? (storage/get-t sql)))
+        (is (empty? (storage/fetch-tx-since sql 0)))))))
 
 (deftest tx-batch-ignores-stale-rebase-with-missing-lookup-entity-test
   (testing "stale rebase lookup refs to missing entities are treated as no-op"
