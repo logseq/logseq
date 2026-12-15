@@ -458,7 +458,7 @@
    (fn []
      (when (tx-log-column? sql "reverse_tx")
        (common/sql-exec sql
-                        "update tx_log set reverse_tx = null where created_at < ?"
+                        "update tx_log set reverse_tx = null where created_at < ? and reverse_tx is not null"
                         created-before))
      (common/sql-exec sql
                       "delete from tx_page where t in (select t from tx_log where created_at < ?)"
