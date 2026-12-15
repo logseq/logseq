@@ -266,11 +266,12 @@ let build_columns ?state (inst : V.inst) (properties : W.t list) : V.column list
          else [])
 
 let visible_columns (s : V.vstate) =
+  let hidden = V.effective_hidden s in
   let cols =
     List.filter
       (fun c ->
         c.V.c_id <> "id" && (not (Ui_services.env_publishing ()) || c.V.c_id <> "select")
-        && (c.V.c_disable_hide || not (V.Sset.mem c.V.c_id s.V.hidden)))
+        && not (V.Sset.mem c.V.c_id hidden))
       s.V.columns
   in
   match s.V.ordered with
@@ -1776,10 +1777,10 @@ let table_header ?rows ?group_key inst cols : t =
                     (fun column ->
                       if column.V.c_id = "select" then None
                       else Some column.V.c_id)
-                    state.V.columns
+                    (visible_columns state)
                 in
                 let previous =
-                  state.V.ordered
+                  List.filter (fun id -> List.mem id canonical) state.V.ordered
                   @ List.filter
                       (fun id -> not (List.mem id state.V.ordered))
                       canonical

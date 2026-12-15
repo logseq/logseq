@@ -72,6 +72,7 @@ type vstate =
     (* Group key, row UUID, column ID. A row can appear in multiple groups. *)
   ; table_resize : table_resize option
   ; hidden : Sset.t
+  ; hidden_explicit : bool
   ; ordered : string list
   ; pinned : Sset.t
   ; sized : int Smap.t
@@ -174,6 +175,7 @@ let empty_vstate () : vstate =
   ; table_cell_focus = None
   ; table_resize = None
   ; hidden = Sset.empty
+  ; hidden_explicit = false
   ; ordered = []
   ; pinned = Sset.empty
   ; sized = Smap.empty
@@ -535,6 +537,7 @@ let apply_view_entity s (v : Views_wire.view_ent) : vstate =
   ; filters_or = or_
   ; hidden =
       List.fold_left (fun s x -> Sset.add x s) Sset.empty v.vhidden
+  ; hidden_explicit = v.vhidden_explicit
   ; ordered = v.vordered
   ; sized =
       List.fold_left (fun sizes (id, width) -> Smap.add id width sizes)
@@ -547,6 +550,26 @@ let apply_view_entity s (v : Views_wire.view_ent) : vstate =
 
 let display_title (v : Views_wire.view_ent) =
   if String.trim v.vtitle = "" then (I18n.t "view/new-view") else v.vtitle
+
+(* Imported query tables used ordered-columns for their selected result
+   properties. Until a visibility toggle materializes hidden-columns,
+   columns outside that ordered set are hidden, except the selection and
+   timestamp columns. *)
+let effective_hidden (s : vstate) =
+  if s.hidden_explicit || s.ordered = [] then s.hidden
+  else
+    let ordered =
+      List.fold_left (fun acc id -> Sset.add id acc) Sset.empty s.ordered
+    in
+    List.fold_left
+      (fun hidden c ->
+        if c.c_id <> "select"
+           && c.c_id <> "block/created-at"
+           && c.c_id <> "block/updated-at"
+           && not (Sset.mem c.c_id ordered)
+        then Sset.add c.c_id hidden
+        else hidden)
+      s.hidden s.columns
 
 (* persisted write helpers *)
 let write_sorting ?current s after =

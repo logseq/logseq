@@ -600,13 +600,15 @@ let column_visibility_items inst =
   |> List.map (fun c ->
          P.MCheck
            ( c.V.c_name
-           , not (V.Sset.mem c.V.c_id s.V.hidden)
+           , not (V.Sset.mem c.V.c_id (V.effective_hidden s))
            , fun checked ->
                V.update inst (fun s ->
+                   let hidden = V.effective_hidden s in
                    { s with
-                     V.hidden =
-                       (if checked then V.Sset.remove c.V.c_id s.V.hidden
-                        else V.Sset.add c.V.c_id s.V.hidden)
+                     V.hidden_explicit = true
+                   ; V.hidden =
+                       (if checked then V.Sset.remove c.V.c_id hidden
+                        else V.Sset.add c.V.c_id hidden)
                    });
                V.persist_hidden inst;
                refresh inst ))

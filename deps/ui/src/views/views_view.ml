@@ -146,6 +146,7 @@ let body_equal ~live_rows (a : V.vstate) (b : V.vstate) =
   && a.V.display_type = b.V.display_type
   && a.V.columns = b.V.columns
   && a.V.hidden = b.V.hidden
+  && a.V.hidden_explicit = b.V.hidden_explicit
   && a.V.ordered = b.V.ordered
   && a.V.pinned = b.V.pinned
   && a.V.group_by = b.V.group_by
