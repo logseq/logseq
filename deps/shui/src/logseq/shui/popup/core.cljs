@@ -204,7 +204,7 @@
 
 (defn escape-handled?
   "Whether a popup consumed this Escape keydown, so the dialog it was opened
-  from must leave it alone: a popup closed on it (caret popups keep focus in
+  from must leave it alone: a popup handled it (caret popups keep focus in
   the editor), or it was pressed inside one (e.g. a Radix select menu)."
   [^js e]
   (or (.has *escape-events e)
