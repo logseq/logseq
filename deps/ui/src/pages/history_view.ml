@@ -728,17 +728,17 @@ let body (_ms : Model.t Signal.signal) : t =
           if not !preview_timer_pending then begin
             preview_timer_pending := true;
             let delay = max 1 (int_of_float (!preview_not_before -. now)) in
-            Web_dom.set_timeout
-              (fun () ->
-                preview_timer_pending := false;
-                if !alive then
-                  match !pending_preview with
-                  | Some pending ->
-                      pending_preview := None;
-                      preview_not_before := Js.Date.now () +. preview_interval_ms;
-                      issue_request Preview_request pending
-                  | None -> ())
-              delay
+            ignore
+              (Ui_effect.timeout ~scope:ctx.Lui_ui.ui_scope delay
+                 (fun () ->
+                   preview_timer_pending := false;
+                   if !alive then
+                     match !pending_preview with
+                     | Some pending ->
+                         pending_preview := None;
+                         preview_not_before := Js.Date.now () +. preview_interval_ms;
+                         issue_request Preview_request pending
+                     | None -> ()))
           end
         end
       in
