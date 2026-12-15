@@ -151,6 +151,33 @@ let () =
 (* ---------- thread-api/get-render-snapshots ---------- *)
 
 let () =
+  let tx = Printf.sprintf {|[{:block/uuid #uuid "%s" :logseq.property/deleted-at 1000}]|} uuid_b1 in
+  let db = db_with_string tx (db conn) in
+  let delayed = ref false in
+  let slow_db =
+    filter db (fun _ (d : datom) ->
+        if d.a = "logseq.property/deleted-at" && not !delayed then (
+          delayed := true;
+          Unix.sleepf 5.1);
+        true)
+  in
+  let key name = Wire.Array [ kw name ] in
+  let request =
+    Wire.kw_map [ "blocks", Wire.Array []; "children", Wire.Array []
+                ; "resources", Wire.Array [ key "recycle-roots"; key "journals" ] ]
+  in
+  let snapshot = Render_resource.render_snapshots slow_db request { repo = Some repo } in
+  let slot name =
+    match wire_get "slots" snapshot with
+    | Some (Wire.Map entries) ->
+        List.assoc (Wire.Array [ kw "resource"; key name ]) entries
+    | _ -> failwith "missing snapshot slots"
+  in
+  check "recycle query times out independently of sibling resources"
+    (!delayed && string_contains (Transit_codec.to_string (slot "recycle-roots")) "query/timeout"
+     && not (string_contains (Transit_codec.to_string (slot "journals")) "query/timeout"))
+
+let () =
   let res =
     invoke "thread-api/get-render-snapshots"
       [ Wire.String repo
