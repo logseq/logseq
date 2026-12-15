@@ -103,6 +103,12 @@
 }
 
 div[data-radix-popper-content-wrapper] {
+  /* Choosers grow with their rows up to a readable width, and never past
+     the room Radix measured beside the trigger; long names wrap. */
+  .cp__select {
+    max-width: min(24rem, calc(var(--radix-popper-available-width, 100vw) - 1rem));
+  }
+
   /* In a popup the list is the only scroller: cap it to the room Radix
      measured for the popup, less the search row and paddings. */
   .cp__select-main .item-results-wrap {
