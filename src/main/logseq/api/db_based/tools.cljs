@@ -491,6 +491,9 @@
                                                                   :split-namespace? true})
                             (catch :default e
                               (invalid-input! (str "[[" title "]] can't be created: " (ex-message e)))))]
+        (when (and namespaced?
+                   (not= page-uuid (:block/uuid (existing-namespace-page @preview title))))
+          (invalid-input! (str "[[" title "]] resolved outside the requested namespace")))
         (when-not (identical? db @preview)
           (vswap! *new-pages conj {:title title :uuid page-uuid}))
         page-uuid))))
