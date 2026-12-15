@@ -2075,6 +2075,8 @@ archive has no package-manager dependency field. See the
 
 - Known remaining export-fidelity gap: nested Markdown quote blocks are still flattened too aggressively in OPML (the nested `>` marker can leak as text) and are not rendered as nested `<blockquote>` structures in HTML. Hosted master preserves the nesting structure, although its continuation placement is itself nonstandard. This is deferred because correct bug-compatible nesting requires a recursive quote parser and the case is rare; ordinary single-level quote export now matches hosted master exactly.
 
+- Known remaining export-fidelity gap: an ATX heading embedded in multi-line block content is now outside a preceding quote and renders its title text, but it is still not promoted into the nested outline/list structure produced by hosted master's mldoc AST walker. Exact emulation requires reconstructing mldoc heading hierarchy rather than line segmentation and is deferred as a rare edge case.
+
 ## Evidence inventory
 
 Runtime evidence is under `/tmp` because these are test artifacts rather than repository files:
