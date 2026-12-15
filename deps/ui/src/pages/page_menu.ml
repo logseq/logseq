@@ -175,7 +175,7 @@ let page_items (p : Model.page) =
   let history =
     match p.page_uuid with
     | Some uuid ->
-        [ item "history" (I18n.t "page/history") (fun () ->
+        [ icon_item "history" (I18n.t "page/history") "history" (fun () ->
               Runtime.send (Action.Page_menu_set None);
               History_view.open_dialog ~page_uuid:uuid ~page_title:p.page_title) ]
     | None -> []
