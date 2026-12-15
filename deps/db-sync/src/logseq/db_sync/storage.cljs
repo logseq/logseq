@@ -34,6 +34,13 @@
         (when-not (duplicate-column-error? error column-name)
           (throw error))))))
 
+(defn- tx-log-column? [sql column-name]
+  (boolean
+   (seq (common/get-sql-rows
+         (common/sql-exec sql
+                          "select name from pragma_table_info('tx_log') where name = ?"
+                          column-name)))))
+
 (defn init-schema! [sql]
   (common/sql-exec sql "create table if not exists kvs (addr INTEGER primary key, content TEXT, addresses JSON)")
   (common/sql-exec sql
@@ -449,6 +456,10 @@
   (with-sql-transaction!
    sql
    (fn []
+     (when (tx-log-column? sql "reverse_tx")
+       (common/sql-exec sql
+                        "update tx_log set reverse_tx = null where created_at < ?"
+                        created-before))
      (common/sql-exec sql
                       "delete from tx_page where t in (select t from tx_log where created_at < ?)"
                       created-before)

@@ -176,6 +176,22 @@
             (is (= page2-eid (:page-eid moved-out-row)))
             (is (= page-eid (:page-eid moved-back-row)))))))))
 
+(deftest history-prune-expires-legacy-reverse-payloads-test
+  (with-memory-sql
+    (fn [sql]
+      (let [conn (storage/open-conn sql)
+            page-uuid (random-uuid)]
+        (d/transact! conn [{:block/uuid page-uuid
+                            :block/name "history-page"
+                            :block/title "history page"}])
+        (common/sql-exec sql "alter table tx_log add column reverse_tx TEXT")
+        (common/sql-exec sql "update tx_log set reverse_tx = ?, created_at = ?" "legacy-reverse" 1000)
+        (storage/prune-history-before! sql 2000)
+        (is (seq (common/get-sql-rows (common/sql-exec sql "select t from tx_log"))))
+        (is (every? nil?
+                    (map #(aget % "reverse_tx")
+                         (common/get-sql-rows (common/sql-exec sql "select reverse_tx from tx_log")))))))))
+
 (deftest missing-entity-and-invalid-data-rejections-are-not-retryable-test
   (with-memory-sql
     (fn [sql]
