@@ -1769,9 +1769,21 @@ let table_header ?rows ?group_key inst cols : t =
                   (id = "select" || id = "id" || V.Sset.mem id state.V.pinned)
                   = source_pinned
                 in
+                let canonical =
+                  List.filter_map
+                    (fun column ->
+                      if column.V.c_id = "select" then None
+                      else Some column.V.c_id)
+                    state.V.columns
+                in
+                let previous =
+                  state.V.ordered
+                  @ List.filter
+                      (fun id -> not (List.mem id state.V.ordered))
+                      canonical
+                in
                 let ordered =
-                  merge_column_order ~previous:state.V.ordered ~group:visible_order
-                    ~in_group
+                  merge_column_order ~previous ~group:visible_order ~in_group
                 in
                 (V.ops ()).V.o_reconfigure inst
                   (fun s -> { s with V.ordered })
