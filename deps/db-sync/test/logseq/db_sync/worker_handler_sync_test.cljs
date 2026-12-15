@@ -629,7 +629,7 @@
                    _ (d/transact! conn [{:block/uuid child-id
                                          :block/title "Child"
                                          :block/page [:block/uuid page-id]
-                                         :block/parent [:block/uuid id-0]
+                                         :block/parent [:block/uuid id-1]
                                          :block/order "a0"}])
                    self #js {:sql sql :conn conn :schema-ready true}
                    calls (atom [])
@@ -647,7 +647,14 @@
                              before-first (sync-handler/handle-http self (move-request id-2 id-0 "before"))
                              after (sync-handler/handle-http self (move-request id-0 id-1 "after"))
                              before-page (sync-handler/handle-http self (move-request id-0 page-id "before"))
-                             before-child (sync-handler/handle-http self (move-request id-0 child-id "before"))
+                             ;; The target becomes a descendant while the request body is pending.
+                             before-child (let [request (move-request id-0 child-id "before")
+                                                response (semantic-handler/handle
+                                                          {:self self :request request :url (js/URL. (.-url request))
+                                                           :route {:handler :semantic/blocks-move}})]
+                                            (d/transact! conn [[:db/add [:block/uuid child-id]
+                                                                :block/parent [:block/uuid id-0]]])
+                                            response)
                              after-page (sync-handler/handle-http self (move-request id-0 page-id "after"))]
                        (is (= [200 200 200 400 400 400]
                               (mapv #(.-status %) [before-middle before-first after before-page after-page before-child])))
