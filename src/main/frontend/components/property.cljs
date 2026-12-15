@@ -33,6 +33,7 @@
             [logseq.outliner.core :as outliner-core]
             [logseq.outliner.property :as outliner-property]
             [logseq.shui.hooks :as hooks]
+            [logseq.shui.popup.core :as shui-popup]
             [logseq.shui.ui :as shui]
             [promesa.core :as p]
             [io.factorhouse.hsx.core :as hsx]))
@@ -647,7 +648,7 @@
 (defn- add-property-morph-popup-opts
   "Popup options that lay the combobox over `trigger`, the row's button. Nil
    when the row has no label to hand over or no room below it."
-  [^js trigger {:keys [on-before-hide on-after-hide]}]
+  [^js trigger {:keys [id on-before-hide on-after-hide]}]
   (when-let [^js label (.querySelector trigger ".ls-new-property-label")]
     (make-room-for-add-property-morph! trigger)
     (when (>= (add-property-morph-room trigger) add-property-morph-min-room)
@@ -655,7 +656,8 @@
             label-rect (.getBoundingClientRect label)
             label-style (js/getComputedStyle label)
             px #(str % "px")]
-        {:align "start"
+        {:id id
+         :align "start"
          :auto-side? false
          :on-before-hide on-before-hide
          :on-after-hide on-after-hide
@@ -697,56 +699,107 @@
       (.remove probe)
       y)))
 
+(defn- composited-ancestor
+  "The nearest ancestor of `el` that is painted on a layer of its own
+   (`will-change: transform`, as blocks are)."
+  [^js el]
+  (loop [^js node (.-parentElement el)]
+    (when (and node (not= node js/document.body))
+      (if (string/includes? (.-willChange (js/getComputedStyle node)) "transform")
+        node
+        (recur (.-parentElement node))))))
+
+(defn- style-px
+  [^js style k]
+  (let [v (js/parseFloat (.getPropertyValue style k))]
+    (if (js/isNaN v) 0 v)))
+
+(defn- layout-px
+  "`x` on layout's 1/64px grid: rid of the float noise left by taking back a
+   transform the popover was given (its 0.01px reads back as 0.0100021)."
+  [x]
+  (/ (js/Math.round (* x 64)) 64))
+
 (defn- pin-add-property-morph-text!
-  "Once the popover is placed, measure it against the row label and set the
-   input's text box onto the label's.
+  "Once the popover is over `trigger`, measure it against the row label and set
+   the input's text box onto where the label is painted. Calls `on-placed` then.
 
    Layout alone is not enough when the row sits at a fraction of a pixel (it
-   does in a centred dialog). Text baselines are painted on whole CSS pixels of
-   their transform root: the label's on its rounded baseline, the input's on
-   the popover's, whose origin Radix leaves on half pixels at 2x. So the popover
-   moves by the sub-pixel amount that puts its origin on a whole pixel, and the
-   input's padding puts its baseline on the label's rounded one. Across, text
-   is not snapped: the padding takes the whole pixels of the difference and
-   the popover moves by the rest, plus a hair so that a glyph on a half device
-   pixel rounds the way the label's does.
+   does in a centred dialog), because text is painted on whole CSS pixels of
+   its layer. The label's layer is its block's (`will-change`), and that layer
+   itself lands on a whole pixel, so the label is painted at its rounded
+   offset across, and on its rounded baseline below that. The popover's text
+   is painted on whole pixels of the popover, whose origin Radix leaves on
+   half pixels at 2x. So the popover moves by the sub-pixel amount that puts
+   its origin on a whole pixel, and the input's padding puts its baseline on
+   the label's. Across, glyphs are not snapped: the padding takes the whole
+   pixels of the difference and the popover moves by the rest, plus a hair so
+   that a glyph on a half device pixel rounds the way the label's does.
 
-   Calls `on-placed` once the popover is over the row."
-  [^js label on-placed]
-  (let [deadline (+ (js/performance.now) 1000)
+   Measures the popover less the shift it set before, so it can run again when
+   the row moves."
+  [^js trigger on-placed]
+  (let [^js label (.querySelector trigger ".ls-new-property-label")
+        deadline (+ (js/performance.now) 1000)
         step (fn step []
                (let [^js content (add-property-morph-content)
                      ^js input (some-> content (.querySelector "input.cp__select-input"))
-                     placed? (some-> content
-                                     (.closest "[data-radix-popper-content-wrapper]")
-                                     (.-style)
-                                     (.-transform)
-                                     (string/includes? "-200%")
-                                     not)]
-                 (if (and input placed?)
+                     ^js style (some-> content (.-style))
+                     shift-x (some-> style (style-px "--apm-shift-x"))
+                     shift-y (some-> style (style-px "--apm-shift-y"))
+                     content-rect (some-> content (.getBoundingClientRect))
+                     trigger-rect (.getBoundingClientRect trigger)
+                     ;; Its top-left corner on the row's: placed, and not in
+                     ;; Radix's measuring frame or still where the row was.
+                     placed? (and input
+                                  (< (js/Math.abs (- (.-left content-rect) shift-x (.-left trigger-rect))) 1)
+                                  (< (js/Math.abs (- (.-top content-rect) shift-y (.-top trigger-rect))) 1))]
+                 (if placed?
                    (let [input-style (js/getComputedStyle input)
-                         content-rect (.getBoundingClientRect content)
                          input-rect (.getBoundingClientRect input)
                          label-rect (.getBoundingClientRect label)
                          baseline (text-baseline label)
-                         dx (- (.-left label-rect) (.-left input-rect)
-                               (js/parseFloat (.-borderLeftWidth input-style)))
-                         shift-y (- (js/Math.ceil (.-top content-rect)) (.-top content-rect))
-                         text-top (- (js/Math.round baseline)
+                         [layer-x layer-y] (if-let [^js layer (composited-ancestor label)]
+                                             (let [r (.getBoundingClientRect layer)]
+                                               [(.-left r) (.-top r)])
+                                             [0 0])
+                         ;; The label as painted
+                         label-x (+ (.-left label-rect) (- (js/Math.round layer-x) layer-x))
+                         label-baseline (+ (js/Math.round layer-y)
+                                           (js/Math.round (- baseline layer-y)))
+                         content-top (layout-px (- (.-top content-rect) shift-y))
+                         shift-y' (- (js/Math.ceil content-top) content-top)
+                         dx (layout-px (- label-x (- (.-left input-rect) shift-x)
+                                          (js/parseFloat (.-borderLeftWidth input-style))))
+                         text-top (- label-baseline
                                      (js/Math.round (- baseline (.-top label-rect))))
-                         input-top (+ (.-top input-rect) shift-y
+                         input-top (+ (layout-px (- (.-top input-rect) shift-y)) shift-y'
                                       (js/parseFloat (.-borderTopWidth input-style)))
-                         style (.-style content)
                          set-px! #(.setProperty style %1 (str %2 "px"))]
                      (set-px! "--apm-text-x" (js/Math.floor dx))
                      ;; + a hair: at a tie the label's glyphs round right
                      (set-px! "--apm-shift-x" (+ (- dx (js/Math.floor dx)) 0.01))
                      (set-px! "--apm-text-y" (js/Math.round (- text-top input-top)))
-                     (set-px! "--apm-shift-y" shift-y)
+                     (set-px! "--apm-shift-y" shift-y')
                      (on-placed))
                    (when (< (js/performance.now) deadline)
                      (js/requestAnimationFrame step)))))]
     (js/requestAnimationFrame step)))
+
+(def ^:private add-property-morph-settle-ms
+  "How long a closed combobox waits for its property to land in the list before
+   handing the row back anyway."
+  600)
+
+(def ^:private add-property-morph-fade-ms
+  "The still copy's fade (add_property_morph.css), and a little."
+  200)
+
+(defn- clear-add-property-morph-ghost!
+  [^js ghost]
+  (when ghost
+    (.add (.-classList ghost) "is-leaving")
+    (js/setTimeout #(.remove ghost) add-property-morph-fade-ms)))
 
 (defn- leave-add-property-morph-ghost!
   "Leaves a still copy of the closing combobox where it was. The combobox closes
@@ -772,30 +825,99 @@
         (.setProperty "width" (str (.-width rect) "px"))
         (.setProperty "height" (str (.-height rect) "px")))
       (.appendChild js/document.body ghost)
+      ;; Its row hands it back within the settle time; should the row go first
+      ;; (a route change), it goes by itself.
+      (js/setTimeout #(clear-add-property-morph-ghost! ghost)
+                     (+ add-property-morph-settle-ms add-property-morph-fade-ms))
       ghost)))
 
-(defn- clear-add-property-morph-ghost!
-  [^js ghost]
-  (when ghost
-    (.add (.-classList ghost) "is-leaving")
-    (js/setTimeout #(.remove ghost) 200)))
+(defn- add-property-morph-before-hide!
+  "The combobox is closing: by `e` (Esc, a click outside), by a key just
+   pressed (Esc or Backspace on an empty input), or by picking a property. Only
+   picking leaves a still copy, and only while its row is there to take over."
+  [*session ^js root e]
+  (let [[k at] (:last-key @*session)]
+    (swap! *session assoc :open? false)
+    (if (or (some? e)
+            (and (contains? #{"Escape" "Backspace"} k)
+                 (< (- (js/performance.now) at) 100)))
+      (swap! *session assoc :dismissed? true)
+      (when-not (or (:dismissed? @*session)
+                    (:ghost @*session)
+                    (not (some-> root .-isConnected)))
+        (swap! *session assoc :ghost (leave-add-property-morph-ghost!))))))
 
-(def ^:private add-property-morph-settle-ms
-  "How long a closed combobox waits for its property to land in the list before
-   handing the row back anyway."
-  600)
+(defn- follow-add-property-morph-row!
+  "Moves the open combobox `popup-id` onto its row's button, if that moved."
+  [*session popup-id ^js root]
+  (let [{:keys [open? ^js trigger anchor]} @*session]
+    (when (and open? (.-isConnected trigger))
+      (let [rect (.getBoundingClientRect trigger)
+            anchor' [(.-left rect) (.-top rect)]]
+        (when (not= anchor anchor')
+          (swap! *session assoc
+                 :anchor anchor'
+                 :top (.-top (.getBoundingClientRect root)))
+          ;; Same position `popup-show!` takes from an element
+          (shui-popup/update-popup! popup-id :position
+                                    [(.-left rect) (.-top rect)
+                                     (.-width rect) (.-height rect)])
+          (pin-add-property-morph-text! trigger (fn [])))))))
+
+(defn- watch-add-property-morph!
+  "While the combobox is open: notes the keys pressed, for
+   `add-property-morph-before-hide!`, and calls `follow!` every frame, as
+   floating-ui's `animationFrame` mode does: a scroll or resize moves the row,
+   and so can the layout settling a frame after them, with no event to say so.
+   Returns the cleanup."
+  [*session follow!]
+  (let [on-key-down (fn [^js e]
+                      (swap! *session assoc :last-key [(.-key e) (js/performance.now)]))
+        *frame (atom nil)
+        step (fn step []
+               (follow!)
+               (reset! *frame (js/requestAnimationFrame step)))]
+    (.addEventListener js/window "keydown" on-key-down true)
+    (reset! *frame (js/requestAnimationFrame step))
+    #(do (.removeEventListener js/window "keydown" on-key-down true)
+         (some-> @*frame js/cancelAnimationFrame))))
+
+(defn- await-add-property-morph-row!
+  "Calls `hand-back!` once the row `root` has moved from `top`, or after the
+   settle time. Returns the cleanup."
+  [^js root top hand-back!]
+  (let [deadline (+ (js/performance.now) add-property-morph-settle-ms)
+        *frame (atom nil)
+        step (fn step []
+               (if (or (not= top (.-top (.getBoundingClientRect root)))
+                       (> (js/performance.now) deadline))
+                 (hand-back!)
+                 (reset! *frame (js/requestAnimationFrame step))))]
+    (step)
+    #(some-> @*frame js/cancelAnimationFrame)))
 
 (defn- use-add-property-morph
-  "The row's side of the morph. Returns `[morph open!]`: `morph` is nil while
-   the row shows, :open from the click until the combobox is over the row (the
-   row still shows: the combobox can take a few frames to place), :covered
-   while it is, and :settling from the combobox closing until the row has
-   moved below the property it added, so the row never flashes in its old
-   place. `(open! trigger)` returns popup
-   options that open the combobox over `trigger`, or nil for the ordinary way."
+  "The row's side of the morph. Returns `[morph open!]`.
+
+   `morph` is nil while the row shows, :open from the click until the combobox
+   is over the row (the row still shows: the combobox can take a few frames to
+   place), :covered while it is, and :settling from the combobox closing until
+   the row has moved below the property it added, so the row never flashes in
+   its old place.
+
+   `(open! trigger)` returns popup options that open the combobox over
+   `trigger`, or nil for the ordinary way.
+
+   While open, the combobox moves with the row (a scroll, a resized window
+   re-centring a dialog): it stands in for the row, and what was typed stays.
+   If the row goes (a route change), the combobox closes with it."
   [*root]
   (let [[morph set-morph!] (hooks/use-state nil)
-        ;; {:top        the row's top when it opened
+        popup-id (hooks/use-memo #(keyword "ls-add-property-morph" (str (random-uuid))) [])
+        ;; {:open?      the combobox is showing
+        ;;  :trigger    the row's button
+        ;;  :anchor     [left top] of the button where the combobox was put
+        ;;  :top        the row's top, to tell when it has moved after closing
         ;;  :last-key   [key time] of the last key pressed while open
         ;;  :dismissed? closed by Esc, Backspace or a click outside
         ;;  :ghost      see `leave-add-property-morph-ghost!`}
@@ -805,13 +927,7 @@
                      (swap! *session dissoc :ghost)
                      (set-morph! nil))
         on-before-hide (fn [e]
-                         (let [[k at] (:last-key @*session)]
-                           (if (or (some? e) ; Esc, click outside
-                                   (and (contains? #{"Escape" "Backspace"} k)
-                                        (< (- (js/performance.now) at) 100)))
-                             (swap! *session assoc :dismissed? true)
-                             (when-not (or (:dismissed? @*session) (:ghost @*session))
-                               (swap! *session assoc :ghost (leave-add-property-morph-ghost!)))))
+                         (add-property-morph-before-hide! *session (hooks/deref *root) e)
                          nil)
         on-after-hide (fn []
                         (if (:dismissed? @*session)
@@ -820,42 +936,45 @@
         open! (fn [^js trigger]
                 (when-let [popup-opts (add-property-morph-popup-opts
                                        trigger
-                                       {:on-before-hide on-before-hide
+                                       {:id popup-id
+                                        :on-before-hide on-before-hide
                                         :on-after-hide on-after-hide})]
                   (clear-add-property-morph-ghost! (:ghost @*session))
-                  (reset! *session {:top (.-top (.getBoundingClientRect (hooks/deref *root)))})
+                  (let [rect (.getBoundingClientRect trigger)]
+                    (reset! *session {:open? true
+                                      :trigger trigger
+                                      :anchor [(.-left rect) (.-top rect)]
+                                      :top (.-top (.getBoundingClientRect (hooks/deref *root)))}))
                   (set-morph! :open)
                   (pin-add-property-morph-text!
-                   (.querySelector trigger ".ls-new-property-label")
+                   trigger
                    #(set-morph! (fn [m] (if (= m :open) :covered m))))
                   popup-opts))]
     (hooks/use-effect!
      (fn []
        (case morph
          (:open :covered)
-         (let [on-key-down (fn [^js e]
-                             (swap! *session assoc :last-key [(.-key e) (js/performance.now)]))]
-           (.addEventListener js/window "keydown" on-key-down true)
-           #(.removeEventListener js/window "keydown" on-key-down true))
+         (watch-add-property-morph!
+          *session
+          #(follow-add-property-morph-row! *session popup-id (hooks/deref *root)))
 
          :settling
-         (let [^js root (hooks/deref *root)
-               top (:top @*session)
-               deadline (+ (js/performance.now) add-property-morph-settle-ms)
-               *frame (atom nil)
-               step (fn step []
-                      (if (or (not= top (.-top (.getBoundingClientRect root)))
-                              (> (js/performance.now) deadline))
-                        (hand-back!)
-                        (reset! *frame (js/requestAnimationFrame step))))]
-           (step)
-           #(some-> @*frame js/cancelAnimationFrame))
+         (await-add-property-morph-row! (hooks/deref *root) (:top @*session) hand-back!)
 
          nil))
      [morph])
-    (hooks/use-effect!
+    ;; A layout effect: what it removes is gone before the next page paints.
+    (hooks/use-layout-effect!
      (fn []
-       #(clear-add-property-morph-ghost! (:ghost @*session)))
+       (fn []
+         ;; Gone while open: close the combobox too, as dismissed (no still
+         ;; copy). A no-op once it has closed.
+         (when (:open? @*session)
+           (swap! *session assoc :dismissed? true)
+           (shui/popup-hide! popup-id))
+         ;; A route change closes popups before it unmounts the row, which
+         ;; reads as picking a property. No fade: the page under it is gone.
+         (some-> ^js (:ghost @*session) .remove)))
      [])
     [morph open!]))
 
