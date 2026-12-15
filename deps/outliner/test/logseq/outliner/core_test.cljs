@@ -590,6 +590,12 @@
                        [:db/add (:db/id comments-area) :block/tags :logseq.class/Comments]
                        [:db/add (:db/id tagged-comment) :block/tags :logseq.class/Comment]])
 
+    (testing "move-allowed? tells which moves are skipped"
+      (is (false? (outliner-core/move-allowed? @conn [tagged-comment] target {:sibling? false})))
+      (is (false? (outliner-core/move-allowed? @conn [ordinary] (d/entity @conn (:db/id comments-area))
+                                               {:sibling? false :top? true})))
+      (is (true? (outliner-core/move-allowed? @conn [ordinary] target {:sibling? false}))))
+
     (testing "#Comment blocks cannot be moved after creation"
       (outliner-core/move-blocks! conn [tagged-comment] target {:sibling? false})
       (is (= original-comment-parent-id

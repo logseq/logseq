@@ -1689,6 +1689,12 @@
              (ldb/transact! conn tx-data {:sibling? sibling?
                                           :outliner-op (or outliner-op :move-blocks)}))))))))
 
+(defn- move-allowed-at?
+  [blocks target-block sibling?]
+  (and (every? #(move-source-allowed-for-comments? % sibling?) blocks)
+       (move-target-allowed-for-comments? target-block sibling?)
+       (not (leaf-property-value-forbidden-target? target-block sibling?))))
+
 (defn- move-blocks
   "Move `blocks` to `target-block` as siblings or children."
   [conn blocks target-block {:keys [_sibling? _top? _bottom? _up? outliner-op _indent?]
@@ -1720,9 +1726,7 @@
                                    block
                                    (d/entity db (:db/id block))))))
               original-position? (move-to-original-position? blocks target-block sibling? non-consecutive?)]
-          (when (and (every? #(move-source-allowed-for-comments? % sibling?) blocks)
-                     (move-target-allowed-for-comments? target-block sibling?)
-                     (not (leaf-property-value-forbidden-target? target-block sibling?))
+          (when (and (move-allowed-at? blocks target-block sibling?)
                      (not (contains? (set (map :db/id blocks)) (:db/id target-block)))
                      (not original-position?))
             (let [parents' (->> (ldb/get-block-parents db (:block/uuid target-block) {})
@@ -1910,6 +1914,28 @@
                 (if (:outliner-op opts)
                   opts
                   (assoc opts :outliner-op :move-blocks))))
+
+(defn ^:api move-allowed?
+  "False when `move-blocks!` would leave `blocks` where they are because of what
+  they or the target are: comments, or property values that can't have children."
+  [db blocks target-block opts]
+  (let [blocks' (mapv #(d/entity db (:db/id %)) blocks)
+        [target-block' sibling?] (get-target-block db blocks' target-block
+                                                   (assoc opts :outliner-op :move-blocks))]
+    (and (move-allowed-at? blocks' target-block' sibling?)
+         ;; Nonconsecutive moves sort by outline path, omitting property subtrees.
+         (let [roots (filter-top-level-blocks db blocks')]
+           (or (<= (count roots) 1)
+               (empty? (ldb/get-non-consecutive-blocks db roots))
+               (every? outline-order-path roots))))))
+
+(defn ^:api insert-allowed?
+  "False when `insert-blocks!` would insert nothing because the target is a
+  property value that can't have children."
+  [db target-block opts]
+  (let [[target-block' sibling?] (get-target-block db nil target-block
+                                                   (assoc opts :outliner-op :insert-blocks))]
+    (not (leaf-property-value-forbidden-target? target-block' sibling?))))
 
 (defn resolve-position
   "Resolves `position` relative to `target-block` into the `[target-block opts]`
