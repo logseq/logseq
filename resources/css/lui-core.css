@@ -1036,6 +1036,11 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
 
   /* cljs keeps the mb-16 trailing space inside .page */
 
+  /* Only the item list scrolls when an outline grows or reorders. */
+  .cp__right-sidebar-scrollable.lui-scroll[data-orientation='vertical'] {
+    overflow: visible;
+  }
+
   .sidebar-item-list {
     margin-left: 0.25rem;
     padding-bottom: 150px;

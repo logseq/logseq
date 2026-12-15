@@ -157,6 +157,8 @@ let pointerdown ev =
   suppress_click := false;
   if
     ev.Ui_services.buttons = 1
+    (* Title Shift-click is navigation. Do not consume its click as a range. *)
+    && not (ev.shift && closest "[data-testid='page title']" ev.target <> None)
     (* a press inside the editing surface is a text-selection gesture,
        not a block-range one *)
     && closest

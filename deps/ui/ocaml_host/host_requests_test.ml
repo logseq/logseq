@@ -11862,11 +11862,15 @@ let () = with_test_entry (fun () ->
   let expect message condition =
     if not condition then failures:=message::!failures
   in
+  let previous_menus = Sys.getenv_opt "LOGSEQ_NATIVE_MENUS" in
   let previous_flush = !Runtime.app_flush
   and previous_popups = !Views_popup.open_popups
   and previous_stack = !Views_popup.stack_cells
   and previous_open = !Views_popup.open_cells in
   Fun.protect ~finally:(fun () ->
+    (match previous_menus with
+     | None -> Unix.unsetenv "LOGSEQ_NATIVE_MENUS"
+     | Some value -> Unix.putenv "LOGSEQ_NATIVE_MENUS" value);
     Runtime.app_flush:=previous_flush;
     Views_popup.open_popups:=previous_popups;
     Views_popup.stack_cells:=previous_stack;
@@ -11895,8 +11899,11 @@ let () = with_test_entry (fun () ->
         let anchor = Ui_dom_native.el_of
           (Js.Json.JObject ["id",Js.Json.JString "popup-edge-trigger"]) in
         let open_popup kind align_end = match kind with
-          | "menu" -> Views_popup.show_menu ~anchor ~align_end
-              [Views_popup.MItem ("Action",ignore)]
+          | "menu" | "native" ->
+              Unix.putenv "LOGSEQ_NATIVE_MENUS" (if kind = "native" then "1" else "0");
+              Views_popup.show_menu ~anchor ~align_end
+                [Views_popup.MSub ("Group by", [Views_popup.MItem ("Action",ignore)]);
+                 Views_popup.MItem ("Export",ignore)]
           | "select" -> Views_popup.show_select ~anchor ~align_end
               ~items:(Views_popup.fixed_items []) ~placeholder:"Filter"
               ~on_chosen:(fun _ _ _ -> ()) ()
@@ -11912,6 +11919,23 @@ let () = with_test_entry (fun () ->
           let rect id = Option.get (Lui_host.layout_rect host id) in
           let near a b = abs_float (a-.b)<0.1*.scale in
           let label = Printf.sprintf "%s align-end=%b scale=%g: " kind align_end scale in
+          if kind = "native" && Host_platform.is_macos then begin
+            expect (label ^ "AppKit menu lost its submenu or actions")
+              (Option.is_some (Host_interaction.native_menu_spec store popup ~x:0. ~y:0.));
+            let position rect_of =
+              Host_interaction.native_menu_position store popup ~rect_of ~window_scale:1. in
+            expect (label ^ "must wait for the first trigger layout")
+              (position (fun _ -> None) = `Awaiting_anchor);
+            expect (label ^ "must anchor to the trigger on first open")
+              (match position (fun id -> if id = trigger then Some (rect id) else None) with
+               | `At_anchor (`Assoc props) ->
+                   let r = rect trigger in
+                   List.assoc "x" props = `Float r.x && List.assoc "y" props = `Float r.y
+                   && List.assoc "width" props = `Float r.w && List.assoc "height" props = `Float r.h
+                   && List.assoc "side" props = `String "below"
+                   && List.assoc "align" props = `String (if align_end then "end" else "start")
+               | _ -> false)
+          end;
           if kind="select" then begin
             let input = find (fun id -> Lui_store.kind store id="input") in
             expect (label ^ "search text differs from the reference sixteen-point font")
@@ -11934,7 +11958,7 @@ let () = with_test_entry (fun () ->
             ~height:(int_of_float (600.*.scale)) ~scale;
           ignore (Lui_host.repaint host);
           below ();
-          Views_popup.close_all ()) [false;true]) ["menu";"select";"custom"]))
+          Views_popup.close_all ()) [false;true]) ["menu";"select";"custom";"native"]))
       [1.;2.]);
   List.iter prerr_endline (List.rev !failures);
   check "Native view popup trigger-edge placement" (!failures=[]);
@@ -13989,7 +14013,8 @@ let () = with_test_entry (fun () ->
               Edit_view.view ~block_id:label ~cls:"" ~on_input:(fun _ -> ())
                 ~model:(Signal.constant context.Lui_ui.ui_scheduler (Edit_model.create source))
                 ~frame:(Signal.constant context.Lui_ui.ui_scheduler Edit_input.empty_frame)
-            else Tree.content_el ~scope:"main" ~editable:true label
+            else Tree.content_el ~scope:"main" ~editable:true ~live:`Stored
+              ~mirror:(Signal.constant context.Lui_ui.ui_scheduler None) label
               (Model.empty_block ~uuid:label ~title:source ~is_page:false) in
           Lui_elements.row ~accessibility_identifier:label [view] in
         Ui_components.with_props [Ui_components.Prop.font_size "16px"; Ui_components.Prop.line_height "24px"]

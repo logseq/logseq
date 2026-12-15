@@ -1203,9 +1203,6 @@
  :plugin.themes/group "Temi ({1})"
  :plugin.themes/light-and-dark "temi chiari & scuri"
 
- :profiler/input-fn-placeholder "inserisci il nome della funzione qui"
- :profiler/unregister "Annulla registrazione"
-
  :property/add-choice "Aggiungi opzione"
  :property/add-choices "Aggiungi opzioni"
  :property/add-description "Aggiungi descrizione"

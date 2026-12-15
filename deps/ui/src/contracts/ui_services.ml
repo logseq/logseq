@@ -411,7 +411,6 @@ type dom = {
   ensure_fixups : unit -> unit;
   (* Register DOM content fixups (hidden delimiters, internal attrs) —
      a no-op on hosts that render source directly. *)
-  selected_block_uuids : unit -> string list;
   (* Block selection as uuid list — empty where the host has no block
      selection concept. *)
 }
@@ -597,7 +596,6 @@ let dom_scroll_row_into_view ~scroller ~row =
 let dom_scroll_table_cell_into_view cell =
   (get ()).dom.scroll_table_cell_into_view cell
 let dom_ensure_fixups () = (get ()).dom.ensure_fixups ()
-let dom_selected_block_uuids () = (get ()).dom.selected_block_uuids ()
 
 let timers_timeout f ms = (get ()).timers.timeout f ms
 let timers_clear_timeout id = (get ()).timers.clear_timeout id

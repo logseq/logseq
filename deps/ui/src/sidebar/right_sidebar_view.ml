@@ -44,19 +44,6 @@ let topbar_btn key label on_click =
     ~on_press:(fun _ -> on_click ()) [])
 
 let topbar st =
-  (* cljs right_sidebar.cljs topbar: Contents / Help, then
-     dev-sidebar-items (rtc, undo-redo, profiler) in developer-mode *)
-  let dev_items =
-    if Settings_state.developer_mode () then
-      [ topbar_btn "rtc" "(Dev) RTC" (fun () ->
-            Sidebar_state.open_sticky_item st "rtc")
-      ; topbar_btn "undo-redo" "(Dev) Undo/Redo" (fun () ->
-            Sidebar_state.open_sticky_item st "undo-redo")
-      ; topbar_btn "profiler" "(Dev) Profiler" (fun () ->
-            Sidebar_state.open_sticky_item st "profiler")
-      ]
-    else []
-  in
   Lui_elements.scoped (fun ctx ->
     (Ui_components.with_props
     [ Ui_components.Prop.inset_top 0.
@@ -78,12 +65,11 @@ let topbar st =
        [ row ~key:"rs-settings" ~gap:4
            ~style_class:"cp__right-sidebar-settings hide-scrollbar"
            ~data_attrs:[ ("style", "margin:0;overflow:auto") ]
-           ([ topbar_btn "contents" (t "page/contents") (fun () ->
-                  Sidebar_state.open_sticky_item st "contents")
-            ; topbar_btn "help" (t "nav/help") (fun () ->
-                  Sidebar_state.open_sticky_item st "help")
-            ]
-           @ dev_items)
+           [ topbar_btn "contents" (t "page/contents") (fun () ->
+                 Sidebar_state.open_sticky_item st "contents")
+           ; topbar_btn "help" (t "nav/help") (fun () ->
+                 Sidebar_state.open_sticky_item st "help")
+           ]
        ])))
 
 (* ---------- item menus ---------- *)
@@ -222,17 +208,13 @@ let item_title ?search (it : Sidebar_state.item) =
       in
       row ~key:"pt" ~style_class:"page-title" ~cross:`center ~gap:4
         (icon_els
-        @ [ text ~text_overflow:`ellipsis ~value:it.title []
+        @ [ Lui_elements.scoped (fun ctx ->
+              text ~text_overflow:`ellipsis
+                ~value:(reactive Fun.id (Editor_state.title_signal ctx it.uuid it.title)) [])
           ])
   | [], "help" ->
       row ~key:"pt-help" ~cross:`center ~gap:8
         [ icon_ "help"; text ~value:it.title [] ]
-  | [], kind
-    when kind = "rtc" || kind = "undo-redo" || kind = "profiler" ->
-      (* cljs build-sidebar-item: icon + title in .flex.items-center *)
-      let ic = match kind with "undo-redo" -> "rotate-clockwise" | _ -> "cloud" in
-      row ~key:("pt-" ^ kind) ~cross:`center ~gap:8
-        [ icon_ ic; text ~value:it.title [] ]
   | [], "shortcut-settings" ->
       (* cljs: (icon "command") + (t :help.shortcuts/label) *)
       row ~key:"pt-shortcuts" ~cross:`center ~gap:8
@@ -718,25 +700,13 @@ let object_tabs_host (it : Sidebar_state.item) =
       [ Page.object_tabs_el ~key_prefix:("tabs-" ^ it.key) page ]
   | _ -> []
 
-let item_body ?search st idx (it : Sidebar_state.item) =
+let item_body ?search ~blocks st idx (it : Sidebar_state.item) =
   let n = string_of_int idx in
   let scope = Sidebar_state.item_scope it in
-  (* add-button indent/children flags — same rule the imperative
-     doc-scan read off the DOM: the owner row is the item's own block
-     (a block-kind item, blocks = [owner]) -> indented + children
-     counted inside .block-children; otherwise the top-level rows
-     count *)
-  let indented =
-    match it.Sidebar_state.uuid, it.Sidebar_state.blocks with
-    | Some u, [ b ] -> b.Model.block_uuid = Some u
-    | _ -> false
-  in
-  let has_children =
-    if indented then
-      match it.Sidebar_state.blocks with
-      | [ b ] -> b.Model.block_children <> []
-      | _ -> false
-    else it.Sidebar_state.blocks <> []
+  let flags (rows : Model.block list) =
+    match it.uuid, rows with
+    | Some u, [b] when b.block_uuid = Some u -> b.block_children <> [], true
+    | _ -> rows <> [], false
   in
   (* cljs right_sidebar page items render the full page-inner body:
      .cp__page-inner-wrap > .page-inner > (props + tabs + blocks + refs).
@@ -805,23 +775,16 @@ let item_body ?search st idx (it : Sidebar_state.item) =
                      (box ~key:("pbin-" ^ it.key)
                         ~style_class:"page-blocks-inner"
                      ~data_attrs:[ ("data-cid", scope) ]
-                     (List.map
-                        (Tree.block_row ~scope)
-                        it.blocks
-                      @ [ (Lui_elements.scoped (fun mount_ctx ->
-                            Editor_state.ensure mount_ctx;
-                            let add = Add_button.el ?puuid:it.Sidebar_state.uuid ~scope
-                            ~previous_blank:(reactive
-                              (Add_button.previous_blank ~scope it.blocks)
-                              (Editor_state.collapse_sig ()))
-                            ~library:(match it.Sidebar_state.page with
-                              | Some page -> page.Model.page_is_library
-                              | None -> false)
-                            ~flags:(fun ctx ->
-                              Signal.constant ctx.Lui_ui.ui_scheduler
-                                (has_children, indented)) () in
-                            add))
-                        ]))
+                     [ keyed ~source:blocks ~key:Tree.block_key ~cmp:String.compare
+                         ~mount:(Tree.block_row_sig ~scope)
+                     ; Lui_elements.scoped (fun ctx ->
+                         Editor_state.ensure ctx;
+                         Add_button.el ?puuid:it.uuid ~scope
+                           ~previous_blank:(reactive (Add_button.previous_blank ~scope)
+                             blocks (Editor_state.collapse_sig ()))
+                           ~library:(Option.exists (fun page -> page.Model.page_is_library) it.page)
+                           ~flags:(fun ctx -> Logseq_el.own ctx (Signal.map flags blocks)) ())
+                     ])
                  ]
              ]
             (* linked references sit inside .page-inner in cljs *)
@@ -836,7 +799,16 @@ let item_body ?search st idx (it : Sidebar_state.item) =
     ])
 
 
-let sidebar_item ?search st idx (it : Sidebar_state.item) =
+(* Keep the panel mounted for outline edits. Its keyed rows receive the
+   new block list independently of changes to the header or properties. *)
+let same_panel (i, (a : Sidebar_state.item)) (j, (b : Sidebar_state.item)) =
+  let chrome item =
+    { item with Sidebar_state.blocks = []
+    ; page = Option.map (fun page -> { page with Model.page_blocks = [] }) item.Sidebar_state.page }
+  in
+  i = j && (a == b || chrome a = chrome b)
+
+let sidebar_item ?search ~blocks st idx (it : Sidebar_state.item) =
   Ui_components.with_props
     [ Ui_components.Prop.position `relative
     ; Ui_components.Prop.shadow
@@ -855,7 +827,7 @@ let sidebar_item ?search st idx (it : Sidebar_state.item) =
         [ item_header ?search st idx it
         ; Ui_components.with_props
             (if it.collapsed then [Ui_components.Prop.display `none] else [])
-            (item_body ?search st idx it)
+            (item_body ?search ~blocks st idx it)
         ; item_menu_host st it ])
     ])
 
@@ -1147,7 +1119,10 @@ let inner st ms ~cap_dock_width =
                       ~query:(Logseq_el.own ctx (Signal.map
                         (fun (_, (item : Sidebar_state.item)) -> item.title) entry)) ctx)
                     else None in
-                  (reactive (fun (idx, it) -> sidebar_item ?search st idx it) entry)))
+                  let blocks = Logseq_el.own ctx (Signal.map
+                    (fun (_, (item : Sidebar_state.item)) -> item.blocks) entry) in
+                  reactive ~equal:same_panel
+                    (fun (idx, it) -> sidebar_item ?search ~blocks st idx it) entry))
             ; Lui_elements.scoped (fun ctx -> plugin_surfaces ctx) ]) ]
     ])
 

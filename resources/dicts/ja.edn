@@ -1364,11 +1364,6 @@
  :plugin.themes/group "{1}テーマ"
  :plugin.themes/light-and-dark "ライト・ダークテーマ"
 
- :profiler/fn-not-found-error "関数が見つかりません: {1}"
- :profiler/fn-unqualified-error "cljs.core/mapのような修飾された関数名を使ってください"
- :profiler/input-fn-placeholder "関数名を入力"
- :profiler/unregister "登録解除"
-
  :property/add-choice "選択肢を追加"
  :property/add-choices "選択肢を追加"
  :property/add-description "説明を追加"

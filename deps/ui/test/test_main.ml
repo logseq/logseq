@@ -6063,6 +6063,7 @@ let () =
   test_props_value ();
   test_props_value2 ();
   test_scan_gate ();
+  Structure_sync_test.run ();
   (* Drive view tests run their worker-fed assertions on a promise tick;
      the summary + exit must wait for that stage. The parity suite runs
      first: it mounts its own app session and cleans up on its own drain

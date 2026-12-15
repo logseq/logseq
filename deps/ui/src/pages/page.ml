@@ -134,33 +134,35 @@ let title_ctx_row ~key (page : Model.page) (children : t list) : t =
     children
 
 (* generic: works for any entity uuid (page or block) *)
-let set_icon (u : string) (c : Icon_picker.choice) =
-  let op =
-        match c with
-        | Icon_picker.Remove ->
-            Outliner_ops.op "remove-block-property"
-              [ Wire.Uuid u; Wire.Keyword "logseq.property/icon" ]
-        | Icon_picker.Emoji id ->
-            Outliner_ops.op "set-block-property"
-              [ Wire.Uuid u; Wire.Keyword "logseq.property/icon"
-              ; Wire.Map
-                  [ Wire.Keyword "type", Wire.Keyword "emoji"
-                  ; Wire.Keyword "id", Wire.String id ]
-              ]
-        | Icon_picker.Tabler (id, color) ->
-            Outliner_ops.op "set-block-property"
-              [ Wire.Uuid u; Wire.Keyword "logseq.property/icon"
-              ; Wire.Map
-                  ([ Wire.Keyword "type", Wire.Keyword "tabler-icon"
-                   ; Wire.Keyword "id", Wire.String id ]
-                  @ (match color with
-                     | Some c -> [ Wire.Keyword "color", Wire.String c ]
-                     | None -> []))
-              ]
+let set_icons uuids (c : Icon_picker.choice) =
+  let op u =
+    match c with
+    | Icon_picker.Remove ->
+        Outliner_ops.op "remove-block-property"
+          [ Wire.Uuid u; Wire.Keyword "logseq.property/icon" ]
+    | Icon_picker.Emoji id ->
+        Outliner_ops.op "set-block-property"
+          [ Wire.Uuid u; Wire.Keyword "logseq.property/icon"
+          ; Wire.Map
+              [ Wire.Keyword "type", Wire.Keyword "emoji"
+              ; Wire.Keyword "id", Wire.String id ]
+          ]
+    | Icon_picker.Tabler (id, color) ->
+        Outliner_ops.op "set-block-property"
+          [ Wire.Uuid u; Wire.Keyword "logseq.property/icon"
+          ; Wire.Map
+              ([ Wire.Keyword "type", Wire.Keyword "tabler-icon"
+               ; Wire.Keyword "id", Wire.String id ]
+              @ (match color with
+                 | Some c -> [ Wire.Keyword "color", Wire.String c ]
+                 | None -> []))
+          ]
   in
   ignore
-    (let* _ = Outliner_ops.apply [ op ] in
+    (let* _ = Outliner_ops.apply (List.map op uuids) in
     !Runtime.reload_current_view ())
+
+let set_icon uuid = set_icons [uuid]
 
 let set_page_icon (page : Model.page) (c : Icon_picker.choice) =
   match page.page_uuid with
@@ -493,8 +495,9 @@ let title_content (page : Model.page) : t =
                [ box ~key:"pt-w"
                    ?accessibility_identifier:
                      (if uuid = "" then None else Some ("page-menu-title-" ^ uuid))
-                   [ Render.wrap ~cls:"block-title-wrap"
-                       ~self:uuid page.page_title ]
+                   [ Lui_elements.scoped (fun ctx ->
+                       reactive (Render.wrap ~cls:"block-title-wrap" ~self:uuid)
+                         (S.title_signal ctx page.page_uuid page.page_title)) ]
                ])
         ]
     ]
@@ -846,6 +849,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
     ~style_class:"ls-page-title content title"
     ~data_attrs:
       [ ("data-testid", "page title")
+      ; ("data-page-uuid", Option.value page.page_uuid ~default:"")
       ; ("style", "border-radius:calc(var(--radius) - 4px)") ]
     body)
     ))

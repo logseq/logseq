@@ -463,12 +463,15 @@ let block_title_cell inst item (c : V.column) : t =
                        if title <> "" then title
                        else (Decode.block_of_wire blk).Model.block_title})
                  (row ~grow:1. ~min_width:0 ~height:32 ~cross:`center
-                   [ if (V.get inst).V.asset_class then
-                       text ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
-                         ~value:(reactive caption item) []
-                     else reactive (fun ((row_uuid, _) as current) ->
-                       paragraph ~as_:`Span ~truncate:true ~grow:1.
-                         (Render_inline.parse ~self:row_uuid ~table:true (caption current))) item ])
+                   [ reactive (fun ((row_uuid, _) as current) ->
+                       Lui_elements.scoped (fun ctx ->
+                         let title = Editor_state.title_signal ctx (Some row_uuid) (caption current) in
+                         if (V.get inst).V.asset_class then
+                           text ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
+                             ~value:(reactive Fun.id title) []
+                         else reactive (fun value ->
+                           paragraph ~as_:`Span ~truncate:true ~grow:1.
+                             (Render_inline.parse ~self:row_uuid ~table:true value)) title)) item ])
              ; Ui_parts.float_prop L.Opacity
                  ~value:(reactive (fun on -> if on then 1. else 0.) (Signal.value hovered))
                  (Ui_components.with_props
@@ -497,13 +500,15 @@ let title_cell inst ~row_uuid ~blk (c : V.column) : t =
         else title
       in
       page_title_cell
-        (link ~min_width:0 ~style_class:"page-ref" ~text:title
+        (Lui_elements.scoped (fun ctx ->
+          link ~min_width:0 ~style_class:"page-ref"
+          ~text:(reactive Fun.id (Editor_state.title_signal ctx (Some row_uuid) title))
           ~data_attrs:
             ([ ("data-ref", String.lowercase_ascii page_name)
              ; ("tabindex", "0"); ("draggable", "true") ]
              @ if row_uuid <> "" then [ ("data-uuid", row_uuid) ]
                else [])
-          [])
+          []))
   | _ ->
       Lui_elements.scoped (fun ctx ->
         block_title_cell inst (Signal.constant ctx.ui_scheduler (row_uuid, blk)) c)
@@ -720,13 +725,7 @@ let item_cell ?shown ~reuse ~group_key inst item (c : V.column) : t =
     else match c.V.c_id with
       | "select" -> select_row_control inst item
       | "block/title" when inst.V.kind = V.KAllPages ->
-          page_title_cell
-            (link ~min_width:0 ~style_class:"page-ref"
-               ~text:(reactive (fun (_, blk) ->
-                 Wr.prop_text (cell_value blk c)) item)
-               ~data_attrs:(reactive (fun (uuid, _) ->
-                 [ "data-ref", String.lowercase_ascii uuid; "data-uuid", uuid
-                 ; "tabindex", "0"; "draggable", "true" ]) item) [])
+          reactive (fun (row_uuid, blk) -> title_cell inst ~row_uuid ~blk c) item
       | "block/title" -> block_title_cell inst item c
       | ("block.temp/refs-count" | "block/created-at" | "block/updated-at")
         when c.V.c_prop = None ->
@@ -2462,8 +2461,9 @@ let gallery_asset_cover inst ~width ~height ~captioned value : t =
 
 let gallery_card ?rows inst ~width ~height ~config (row_uuid, blk) : t =
  Lui_elements.scoped (fun context ->
-  let title = Wr.prop_text (cell_value blk (title_column ())) |> String.trim
-    |> String.split_on_char '\n' |> List.hd in
+  let first_line value = String.trim value |> String.split_on_char '\n' |> List.hd in
+  let caption = Wr.prop_text (cell_value blk (title_column ())) in
+  let title = first_line caption in
   let open_node () =
     Runtime.mark_nav ();
     Platform.set_location_hash ("#/page/" ^ Ui_services.uri_encode_component row_uuid)
@@ -2489,7 +2489,8 @@ let gallery_card ?rows inst ~width ~height ~config (row_uuid, blk) : t =
                 Some (Lui_elements.text ~on_press:(fun _ -> open_node ())
                   ~font_size:"14px" ~font_weight:500 ~line_height:"20px"
                   ~white_space:`nowrap ~style_class:"ls-gallery-card-title"
-                  ~overflow:`hidden ~text_overflow:`ellipsis ~value:title [])
+                  ~overflow:`hidden ~text_overflow:`ellipsis
+                  ~value:(reactive first_line (Editor_state.title_signal context (Some row_uuid) caption)) [])
               else match List.find_opt (fun c -> c.V.c_id = ident) s.V.columns with
                 | Some ({ V.c_prop = Some property; _ } as column) ->
                     let value = cell_value blk column in

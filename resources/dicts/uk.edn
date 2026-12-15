@@ -1308,9 +1308,6 @@
  :plugin.themes/group "{1} тем"
  :plugin.themes/light-and-dark "світлі і темні теми"
 
- :profiler/input-fn-placeholder "введіть назву функції тут"
- :profiler/unregister "Скасувати реєстрацію"
-
  :property/add-choice "Додати варіант"
  :property/add-choices "Додати варіанти"
  :property/add-description "Додати опис"

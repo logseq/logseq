@@ -403,23 +403,26 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
 let menu_level ~pid ~cls ~register items =
   menu_level_scoped ~scope:(Printf.sprintf "vp%d" pid) ~cls ~register ~on_back:None items
 
-let rec native_menu_items ~open_form path items =
+let rec native_menu_items : 'kind.
+    open_form:(t -> unit) -> string -> menu_item list ->
+    ([< `general | `dropdown_menu_item ] as 'kind) el list =
+  fun ~open_form path items ->
   List.mapi (fun index item ->
     let key = path ^ "-" ^ string_of_int index in
     let run f () = close_all (); f () in
     match item with
-    | MSep -> dropdown_menu_divider ~key []
+    | MSep -> divider ~key []
     | MItem (text, on) ->
-        Ui_components.dropdown_menu_item ~key ~text ~on_press:(run on) []
+        menu_item ~key ~text ~on_press:(run on) []
     | MCheck (text, checked, on) ->
-        Ui_components.dropdown_menu_item ~key ~text ~checked
+        menu_item ~key ~text ~checked
           ~on_press:(run (fun () -> on (not checked))) []
     | MCheckGroup (_, text, checked, on) ->
-        Ui_components.dropdown_menu_item ~key ~text ~checked
+        menu_item ~key ~text ~checked
           ~on_press:(run (fun () -> if not checked then on true)) []
     | MSub (text, [MCustom (_, content)])
     | MCustom (text, content) ->
-        Ui_components.dropdown_menu_item ~key ~text
+        menu_item ~key ~text
           ~on_press:(run (fun () -> open_form content)) []
     | MSub (text, items) ->
         Ui_components.submenu ~key ~text (native_menu_items ~open_form key items)
@@ -446,11 +449,12 @@ let show_menu ~(anchor : U.el) ?(align_end = false) ?(cls_prefix = "")
                      ~cls:cls_prefix ~card:true ~on_dismiss:(fun _ -> close_entry form_id)
                      [content])) in
                let entries = native_menu_items ~open_form key items in
-               let x, y, width, height = anchor.U.rect () in
-               let x = if align_end then x +. width else x in
-               dropdown_menu_view (Ui_components.dropdown_menu ~key
-                 ~target:(Menu_at (x, y +. height))
-                 ~on_dismiss:(fun _ -> close_entry id) entries)
+               let align = if align_end then `end_ else `start in
+               Ui_components.menu_surface
+                 (popover ~key ~role:`menu ~data_attrs:["data-app-menu", "true"]
+                    ~target:(Anchor {side = `below; source = Target anchor_target;
+                      align; offset = 0.; align_offset = 0.})
+                    ~on_dismiss:(fun _ -> close_entry id) entries)
            else
                anchored_popover ~key ~role:`menu
                  ~id:key ~anchor:(Target anchor_target) ~align_end ~card:true

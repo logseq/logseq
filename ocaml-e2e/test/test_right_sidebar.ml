@@ -42,6 +42,7 @@ let () =
         ".cp__right-sidebar.open .cp__right-sidebar-topbar"
     in
     let* _ = E2e_assert.is_visible env ".cp__right-sidebar .sidebar-item" in
+    let* () = E2e_assert.have_count env ".cp__right-sidebar-settings button" 2 in
     let* (bgs : string) = right_sidebar_backgrounds env in
     (match String.split_on_char '|' bgs with
      | [ topbar_bg; inner_bg; theme; color ] ->
@@ -92,7 +93,7 @@ let () =
     in
     let block_uuid = Option.get (Api.get_uuid block ()) in
     let main_block =
-      Printf.sprintf ".ls-page-blocks #ls-block-%s" block_uuid
+      Printf.sprintf "#left-container #ls-block-%s" block_uuid
     in
     let sidebar_block =
       Printf.sprintf ".cp__right-sidebar #ls-block-%s" block_uuid
@@ -137,7 +138,7 @@ let () =
           in
           let* () =
             Pw.wait_for env
-              (Printf.sprintf "%s .property-k:text('%s')" block_selector
+              (Printf.sprintf "%s .property-k:has-text('%s')" block_selector
                  property_name)
           in
           let* () =
@@ -168,7 +169,7 @@ let () =
     let* () =
       Pw.click env
         ".cp__right-sidebar .item-type-contents \
-         [data-testid='sidebar-item-more']"
+         .sidebar-item-more"
     in
     let* _ =
       E2e_assert.is_visible_l
@@ -187,4 +188,76 @@ let () =
     let* name = Ls_page.get_page_name env in
     Fest.equal name "Contents" Fest.expect;
     Fest.equal (name <> source_page) true Fest.expect;
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "journal-and-sidebar-share-live-outline-edits" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* _ = Pw.eval_js env "location.hash = '#/journals'" in
+    let title = Playwright.locator_first (Pw.q env "#journals .ls-page-title .ls-block") in
+    let* uuid = Pw.attr_l title "data-blockid" in
+    let* _ = Api.ls_api_call env "editor.insertBlock"
+      [| Api.str (Option.get uuid); Api.str "Journal root";
+         Api.obj ["sibling", Api.bool false] |] in
+    let main = "#left-container" and side = ".cp__right-sidebar.open" in
+    let row panel text =
+      Printf.sprintf "%s .block-title-wrap:text-is('%s')" panel text in
+    let* () = Pw.wait_for env (row main "Journal root") in
+    let route = Pw.url env in
+    let* () = Pw.click_l ~modifiers:[| "Shift" |] (Pw.sub title ".block-title-wrap") in
+    let* _ = E2e_assert.is_visible env (row side "Journal root") in
+    Fest.equal (Pw.url env) route Fest.expect;
+    let* () = Pw.click env (row main "Journal root") in
+    let* () = Pw.press env "End" in
+    let* () = Keyboard.type_in_editor env " edited" in
+    (* Check before a worker refresh could mask a stale mounted copy. *)
+    let live_title panel text =
+      E2e_assert.have_count ~timeout:250. env (row panel text) 1 in
+    let* () = live_title side "Journal root edited" in
+    let* () = Keyboard.enter env in
+    let* () = Keyboard.type_in_editor env "Journal sibling" in
+    let* () = live_title side "Journal sibling" in
+    let* () = Keyboard.tab env in
+    let* _ = E2e_assert.is_visible env
+      (row (side ^ " .block-children") "Journal sibling") in
+    let* () = Keyboard.esc env in
+    let* () = Pw.click env (row side "Journal sibling") in
+    let* () = Pw.press env "End" in
+    let* () = Keyboard.type_in_editor env " updated" in
+    let* () = live_title main "Journal sibling updated" in
+    let* () = E2e_assert.have_count env "[data-testid='block editor']" 1 in
+    let* () = Keyboard.esc env in
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "linked-reference-edits-reach-page-and-sidebar" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* source_page = Api.ls_api_call env "editor.getCurrentPage" [||] in
+    let target = "shared-references-" ^ Util.random_uuid () in
+    let* target_page = Api.ls_api_call env "editor.createPage"
+      [| Api.str target; Api.obj []; Api.obj ["redirect", Api.bool false] |] in
+    let* parent = Api.ls_api_call env "editor.appendBlockInPage"
+      [| Api.str ("[[" ^ target ^ "]]") |] in
+    let* _ = Api.ls_api_call env "editor.insertBlock"
+      [| Api.get_raw parent "uuid"; Api.str "Shared child";
+         Api.obj ["sibling", Api.bool false] |] in
+    let open_page page = Api.ls_api_call env "editor.openInRightSidebar"
+      [| Api.get_raw page "uuid" |] in
+    let* _ = open_page source_page in
+    let* _ = open_page target_page in
+    let title text = Printf.sprintf ".block-title-wrap:text-is('%s')" text in
+    let* () = E2e_assert.have_count env (title "Shared child") 3 in
+    let view = ".cp__right-sidebar [data-cid^='views-list-'] " in
+    let* () = Pw.click env (view ^ title "Shared child") in
+    let* () = Pw.press env "End" in
+    let* () = Keyboard.type_in_editor env " edited" in
+    let* () = E2e_assert.have_count ~timeout:250. env (title "Shared child edited") 2 in
+    let* () = Keyboard.enter env in
+    let* () = Keyboard.type_in_editor env "Shared sibling" in
+    let* () = E2e_assert.have_count env (title "Shared sibling") 2 in
+    let* () = E2e_assert.have_count env (view ^ "[data-testid='block editor']:focus") 1 in
+    let* () = Keyboard.esc env in
+    let* () = E2e_assert.have_count env (title "Shared sibling") 3 in
     Fixtures.validate_graph env)

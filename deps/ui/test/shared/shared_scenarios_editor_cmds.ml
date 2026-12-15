@@ -79,12 +79,10 @@ let run (h : host) =
   h.set_editing None;
   c "no block and no editing reports no-target"
     (h.run ~command:"delete" ~block:None ~value:None = "no-target");
-  (* recognized-but-unbuilt and unrecognized commands report honestly *)
-  c "cycle-todo reports unimplemented"
-    (h.run ~command:"cycle-todo" ~block:(Some "c1") ~value:None
-     = "unimplemented:cycle-todo");
-  c "cycle-todo reports the error channel"
-    (has ("editor command not implemented", "cycle-todo") (h.reports ()));
+  c "cycle-todo handles the menu command"
+    (h.run ~command:"cycle-todo" ~block:(Some "c1") ~value:None = "handled");
+  c "cycle-todo fetches the latest task state"
+    (has "thread-api/get-blocks" (h.invokes ()));
   c "unknown command reports unknown"
     (h.run ~command:"bogus-cmd" ~block:(Some "c1") ~value:None
      = "unknown:bogus-cmd");

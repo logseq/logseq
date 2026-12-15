@@ -2586,8 +2586,8 @@ let test_task_cycle (h : host) =
              | W.Array [W.Keyword "batch-set-property";
                         W.Array [_; W.Keyword "logseq.property/status"; W.Int id; _]] ->
                  status := Some id; writes := !writes @ [!status]
-             | W.Array [W.Keyword "remove-block-property";
-                        W.Array [_; W.Keyword "logseq.property/status"]] ->
+             | W.Array [W.Keyword "batch-remove-property";
+                        W.Array [W.List [W.Uuid "b1"]; W.Keyword "logseq.property/status"]] ->
                  status := None; writes := !writes @ [None]
              | _ -> ()) mutations
          | _ -> ());

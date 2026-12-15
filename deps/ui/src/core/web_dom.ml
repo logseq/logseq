@@ -594,12 +594,6 @@ let for_each_selector sel f =
     match nl_item nl i with Some el -> f el | None -> ()
   done
 
-(* uuid list of .ls-block.selected blocks, in DOM order *)
-let selected_block_uuids () =
-  query_selector_all_arr ".ls-block.selected"
-  |> Array.to_list
-  |> List.filter_map (fun el -> el_get_attr el "data-blockid")
-
 (* first match in a node_list, descending into each element's subtree *)
 let nl_find els sel =
   let rec go i n =

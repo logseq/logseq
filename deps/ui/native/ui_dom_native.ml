@@ -386,7 +386,6 @@ let ops : Ui_services.dom =
           (Js.Json.stringify (Js.Json.JObject [("ref", token_el cell)])))
   ; ensure_fixups = (fun () -> ())
       (* the host renders source nodes directly — nothing to strip *)
-  ; selected_block_uuids = Platform.selected_block_uuids
   }
 
 let timers : Ui_services.timers =

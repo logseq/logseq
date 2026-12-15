@@ -1144,6 +1144,32 @@ let optimistic_edit ?owner ?(before_publish = fun () -> ())
       in
       loop [] !Runtime.current_journals)
 
+(* Apply the same splice to each mounted copy, staging the new editor
+   exactly once before the first changed outline is published. *)
+let optimistic_structure_edit ?owner ?(before_publish = fun () -> ()) transform =
+  let staged = ref false in
+  let stage () =
+    if not !staged then (staged := true; before_publish ())
+  in
+  let splice root blocks =
+    match transform blocks with
+    | None -> None
+    | Some next ->
+        let projected = S.project_outline root next in
+        match blocks, projected with
+        | [old], [fresh] when old == fresh -> None
+        | _ -> Some projected
+  in
+  Runtime.publish_together (fun () ->
+    let root = focused_outliner_root "main" in
+    optimistic_edit ?owner ~before_publish:stage (fun page ->
+      Option.map (fun blocks -> { page with Model.page_blocks = blocks })
+        (splice root page.Model.page_blocks));
+    S.iter_writable_outlines (fun root blocks publish ->
+      match splice root blocks with
+      | None -> ()
+      | Some next -> stage (); publish next))
+
 (* The worker knows the graph hierarchy, not the UI's focused root. *)
 let within_focused_root ~outdent uuid =
   match Runtime.route () with
@@ -1167,9 +1193,9 @@ let apply_indent_outdent ?parent_original uuids indent =
     | Some _ -> failwith "Logical outdenting configuration must be boolean"
   in
   if parent_original = None then
-    optimistic_edit (fun p ->
-        if indent then Model.indent_blocks p uuids
-        else Model.outdent_blocks ~logical p uuids);
+    optimistic_structure_edit (fun blocks ->
+        if indent then Model.indent_in_blocks blocks uuids
+        else Model.outdent_in_blocks ~logical blocks uuids);
   Ops.apply_and_refresh ~opts
     [ Ops.indent_outdent ?parent_original ~logical uuids indent ]
 
@@ -1441,18 +1467,9 @@ let split_at_cursor uuid =
         let display_before = if insert_target = uuid then before else
             (Option.get (S.find insert_target)).Model.block_title in
         let new_block = Model.empty_block ~uuid:new_uuid ~title:after ~is_page:library in
-        (match S.block_source insert_scope with
-         | Some { S.publish_blocks = Some publish; source_blocks; _ } ->
-             Option.iter (fun blocks ->
-               before_publish ();
-               publish blocks;
-               Runtime.flush ())
-               (Model.split_insert_blocks ~above ~inherit_order_list:true (source_blocks ())
-                  ~uuid:insert_target ~before:display_before ~new_block ~sibling)
-         | _ ->
-             optimistic_edit ~owner:batch.owner ~before_publish (fun page ->
-               Model.split_insert ~above ~inherit_order_list:true page
-                 ~uuid:insert_target ~before:display_before ~new_block ~sibling));
+        optimistic_structure_edit ~owner:batch.owner ~before_publish (fun blocks ->
+          Model.split_insert_blocks ~above ~inherit_order_list:true blocks
+            ~uuid:insert_target ~before:display_before ~new_block ~sibling);
         mark "splice";
         if split_current batch then begin
           if not !staged then set_editor S.set;
@@ -1506,8 +1523,8 @@ let insert_sibling_after ?(after_insert = fun _ -> Js.Promise.resolve ())
         in
         after_insert new_uuid
       in
-      optimistic_edit (fun p ->
-          Model.split_insert p ~uuid ~before:buf
+      optimistic_structure_edit (fun blocks ->
+          Model.split_insert_blocks blocks ~uuid ~before:buf
             ~new_block:
               (Model.empty_block ~uuid:new_uuid ~title:"" ~is_page:library)
             ~sibling);
@@ -1603,7 +1620,7 @@ let with_empty_previous editing (previous : Model.block) previous_uuid f =
 
 let empty_previous_splice editing previous previous_uuid =
   with_empty_previous editing previous previous_uuid (fun page ~before uuid ->
-    Option.map (fun updated -> page, updated) (Model.delete_block ~before page uuid))
+    Option.map ignore (Model.block_followed_by page ~before uuid))
 
 let can_backspace_optimistically uuid =
   match S.editing () with
@@ -1642,14 +1659,14 @@ let merge_prev uuid =
           else if ordered_block b then remove_number e buf
           else if not (boundary_merge_allowed b prev) then ()
           else match empty_previous_splice e prev prev_uuid with
-          | Some (page, updated) ->
+          | Some () ->
             let context = Runtime.model () in
             let batch = split_batch_for () in
             let save = Ops.take_pending_save () in
             let opts = Ops.history_opts ~opts:(Ops.op_opts "delete-blocks")
               ~before:(S.consume_history_before_editing e) ~after:(S.history_cursor ()) () in
-            optimistic_edit ~owner:batch.owner (fun candidate ->
-              if candidate == page then Some updated else None);
+            optimistic_structure_edit ~owner:batch.owner (fun blocks ->
+              Model.delete_in_blocks ~before:uuid blocks prev_uuid);
             (* Reconcile a confirmed blank deletion before the next slower repeat. *)
             enqueue_split batch ~context ~save ~restore:e ~reconcile_delay_ms:16
               (fun ~context ~current ->
@@ -1663,7 +1680,7 @@ let merge_prev uuid =
             let delete = Ops.delete_blocks [prev_uuid] in
             let ops =
               if same_parent uuid prev_uuid then (
-                optimistic_edit (fun p -> Model.delete_block p prev_uuid);
+                optimistic_structure_edit (fun blocks -> Model.delete_in_blocks blocks prev_uuid);
                 [delete])
               else [Ops.move_blocks [uuid] prev_uuid ~sibling:true; delete] in
             if buf <> e.S.model.Edit_model.source then
@@ -1695,9 +1712,9 @@ let merge_prev uuid =
                     ~scope:e.scope ~base:title () in
                 let opts = Ops.history_opts ~opts:(Ops.op_opts "delete-blocks")
                     ~before ~after:(S.history_editing target) () in
-                optimistic_edit ~before_publish:(fun () ->
+                optimistic_structure_edit ~before_publish:(fun () ->
                   S.set_silent (fun st -> {st with S.editing = Some target}))
-                  (fun page -> Model.delete_block page uuid);
+                  (fun blocks -> Model.delete_in_blocks blocks uuid);
                 request_focus prev_uuid caret;
                 Ops.apply_and_refresh ~opts [Ops.delete_blocks [uuid]] in
               run_structure ~restore:(Some e) operation (fun () -> ())
@@ -2334,9 +2351,9 @@ let move_blocks_up_down ?uuid up =
       match uuids with
       | [] -> Js.Promise.resolve ()
       | uuids ->
-          optimistic_edit (fun p ->
-              let p' = Model.move_selected_top_blocks p uuids up in
-              if p' == p then None else Some p');
+          optimistic_structure_edit (fun blocks ->
+              let blocks' = Model.move_selected_top_in_blocks blocks uuids up in
+              if blocks' == blocks then None else Some blocks');
           let* saves =
             match uuid with
             | Some uuid ->

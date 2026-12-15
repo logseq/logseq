@@ -1203,9 +1203,6 @@
  :plugin.themes/group "Thema's ({1})"
  :plugin.themes/light-and-dark "lichte & donkere thema's"
 
- :profiler/input-fn-placeholder "voer hier functienaam in"
- :profiler/unregister "Uitschrijven"
-
  :property/add-choice "Keuze toevoegen"
  :property/add-choices "Keuzes toevoegen"
  :property/add-description "Beschrijving toevoegen"

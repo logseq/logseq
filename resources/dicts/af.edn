@@ -1203,9 +1203,6 @@
  :plugin.themes/group "Temas ({1})"
  :plugin.themes/light-and-dark "ligte & donker temas"
 
- :profiler/input-fn-placeholder "voer funksienaam hier in"
- :profiler/unregister "Onregistreer"
-
  :property/add-choice "Voeg keuse by"
  :property/add-choices "Voeg keuses by"
  :property/add-description "Voeg beskrywing by"
