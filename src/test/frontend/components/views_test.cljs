@@ -11,6 +11,7 @@
             [frontend.db.async :as db-async]
             [frontend.db.hooks :as db-hooks]
             [frontend.db.subs :as subs]
+            [frontend.handler.property :as property-handler]
             [frontend.modules.outliner.op :as outliner-op]
             [frontend.state :as state]
             [frontend.util :as util]
@@ -468,6 +469,53 @@
                    :logseq.property.view/gallery-asset-property-ident :user.property/website)
             (test-gallery-columns [website-property title-property])))
         "A configured URL property is used as the cover source.")))
+
+(deftest gallery-cover-property-selection-awaits-property-id-test
+  "Cover property selection must await <property-ident->id before writing
+   (db-test#1609). Asset and URL covers both resolve to a property entity id."
+  (async done
+    (let [view-entity {:db/id 77}
+          ident->id {:user.property/cover 101
+                     :user.property/lien 202}
+          writes (atom [])
+          original-repo state/get-current-repo
+          original-invoke state/<invoke-db-worker
+          original-set-block-property! property-handler/set-block-property!]
+      (set! state/get-current-repo (fn [] "gallery-cover-test"))
+      (set! state/<invoke-db-worker
+            (fn [api repo attrs ident]
+              (is (= :thread-api/pull api))
+              (is (= "gallery-cover-test" repo))
+              (is (= [:db/id] attrs))
+              (p/then (p/delay 0)
+                      (fn [_] {:db/id (get ident->id ident)}))))
+      (set! property-handler/set-block-property!
+            (fn [block-id property-ident value]
+              (swap! writes conj {:block-id block-id
+                                  :property-ident property-ident
+                                  :value value})))
+      (is (true? (p/promise? (#'views/<property-ident->id :user.property/cover)))
+          "<property-ident->id returns a promise that must be awaited")
+      (-> (p/let [_ (#'views/set-gallery-asset-property! view-entity :user.property/cover)
+                  _ (#'views/set-gallery-asset-property! view-entity :user.property/lien)]
+            (is (= [{:block-id 77
+                     :property-ident :logseq.property.view/gallery-asset-property
+                     :value 101}
+                    {:block-id 77
+                     :property-ident :logseq.property.view/gallery-asset-property
+                     :value 202}]
+                   @writes)
+                "Asset and URL cover selections persist the resolved property entity id.")
+            (doseq [{:keys [value]} @writes]
+              (is (integer? value))
+              (is (false? (p/promise? value)))))
+          (p/catch (fn [error]
+                     (is false (str error))))
+          (p/finally (fn []
+                       (set! state/get-current-repo original-repo)
+                       (set! state/<invoke-db-worker original-invoke)
+                       (set! property-handler/set-block-property! original-set-block-property!)
+                       (done)))))))
 
 (deftest gallery-card-cover-url-extracts-remote-image-urls-test
   (let [image-url "https://picsum.photos/400/300.jpg"]

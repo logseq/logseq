@@ -145,6 +145,35 @@
         (finally
           (reset! ldb/*transact-pipeline-fn pipeline-before))))))
 
+(deftest block-reference-preserves-target-page-ref-test
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Source"}
+                :blocks [{:block/title "first"} {:block/title "second"}]}
+               {:page {:block/title "LabTarget"}}])
+        target (db-test/find-block-by-content @conn "first")
+        second-block (db-test/find-block-by-content @conn "second")
+        page (ldb/get-page @conn "LabTarget")
+        parse (fn [id title]
+                (db-editor-handler/wrap-parse-block {:block/uuid id :block/title title}))
+        refs (fn [id] (map :db/id (:block/refs (d/entity @conn [:block/uuid id]))))
+        pipeline-before @ldb/*transact-pipeline-fn]
+    (ldb/register-transact-pipeline-fn! worker-pipeline/transact-pipeline)
+    (try
+      (outliner-core/save-block! conn (parse (:block/uuid target) "[[LabTarget]]"))
+      (is (= [(:db/id page)] (refs (:block/uuid target))))
+      (doseq [insert? [false true]]
+        (let [id (if insert? (random-uuid) (:block/uuid second-block))
+              block (parse id (str "[[" (:block/uuid target) "]]"))]
+          (if insert?
+            (outliner-core/insert-blocks! conn [block] target {:sibling? true :keep-uuid? true})
+            (outliner-core/save-block! conn block))
+          (is (= [(:db/id target)] (refs id)))
+          (is (= (str "[[" (:block/uuid page) "]]")
+                 (:block/raw-title (d/entity @conn (:db/id target)))))
+          (is (= [(:db/id page)] (refs (:block/uuid target))))))
+      (finally
+        (reset! ldb/*transact-pipeline-fn pipeline-before)))))
+
 (deftest wrap-parse-block-preserves-multiple-block-refs-test
   (testing "multiple block refs are preserved without renderer DB validation"
     (let [block-uuid #uuid "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
