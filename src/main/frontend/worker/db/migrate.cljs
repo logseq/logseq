@@ -184,7 +184,8 @@
    ["65.36" {:fix db-journal/title-format-tx}]
    ["65.37" {:fix db-journal/title-format-tx}]
    ["65.38" {:fix db-journal/title-format-tx}]
-   ["65.39" {:fix backfill-journal-created-at}]])
+   ["65.39" {:fix backfill-journal-created-at}]
+   ["65.40" {:fix db-journal/title-format-tx}]])
 
 (let [[major minor] (last (sort (map (comp (juxt :major :minor) db-schema/parse-schema-version first)
                                      schema-version->updates)))]
