@@ -623,7 +623,7 @@ let test_redownload_preserves_existing_graph failure () =
       let enqueue_edit tx_id tx_data =
         ignore (Sync_client_op.upsert_local_tx_entry repo ~tx_id
           ~outliner_op:None ~undo_redo:None ~forward_outliner_ops:[]
-          ~inverse_outliner_ops:[] ~inferred_outliner_ops:false
+          ~inferred_outliner_ops:false
           ~normalized_tx_data:tx_data
           ~reversed_tx_data:(Wire.Array []) ())
       in
@@ -850,7 +850,7 @@ let test_repair_preserves_unsent_edits ?(trigger = `Manual) ?(snapshot_position 
       in
       let enqueue id items =
         ignore (Sync_client_op.upsert_local_tx_entry repo ~tx_id:id ~outliner_op:None ~undo_redo:None
-          ~forward_outliner_ops:[] ~inverse_outliner_ops:[] ~inferred_outliner_ops:false
+          ~forward_outliner_ops:[] ~inferred_outliner_ops:false
           ~normalized_tx_data:(Wire.Array items) ~reversed_tx_data:(Wire.Array []) ())
       in
       let fragment = edit tail_page "block/title" "Committed fragment" in

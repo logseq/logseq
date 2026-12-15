@@ -1,7 +1,8 @@
 # ADR 0024: Separate undo history from upload rebase
 
 Date: 2026-12-14
-Status: Accepted
+Status: Accepted. [ADR 0025](0025-transaction-undo-redo.md) supersedes the
+semantic replay and inverse persistence rules in decisions 1, 3 and 4.
 
 ## Context
 

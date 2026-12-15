@@ -73,7 +73,7 @@ let record_transaction repo tx_id (meta : tx_meta) =
   let after = Option.to_list (cursor "undo-redo/editor-info-after") in
   let policy = List.filter_map (fun key ->
       Option.map (fun v -> key, v) (List.assoc_opt key meta))
-      ["db-sync/history-op"; "db-sync/history-datoms?"; "db-sync/unsupported-history?"] in
+      ["db-sync/history-op"; "db-sync/unsupported-history?"] in
   Hashtbl.remove redo_ops repo;
   push undo_ops repo { action = Db_transact { tx_id; policy }; before; after }
 

@@ -42,8 +42,8 @@ let undo_redo_aux repo ~undo =
       | Db_transact tx ->
           match Sync_replay.apply_history_action repo tx.tx_id undo tx.policy with
           | Error reason -> refused ~undo reason
-          | Ok { opposite_tx_id; delta; _ } ->
-              push opposite repo { op with action = Db_transact { tx with tx_id = opposite_tx_id } };
+          | Ok { history_tx_id; delta; _ } ->
+              push opposite repo { op with action = Db_transact { tx with tx_id = history_tx_id } };
               editor_result repo ~undo op delta
 
 let undo repo = undo_redo_aux repo ~undo:true

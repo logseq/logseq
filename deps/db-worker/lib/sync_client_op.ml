@@ -225,6 +225,21 @@ let record_history repo ~tx_id ~source dependencies =
       run db "insert or ignore into history_dependencies(history_id,dependency) values (?,?)"
         [text root; text key]) dependencies
 
+(* Session replay never decodes the upload intent. *)
+let history_transaction repo id ~undo =
+  let direction = Sqlite.Integer (if undo then 1L else 0L) in
+  match row (store repo)
+      {|select outliner_op, normalized_tx_data, reversed_tx_data
+        from client_ops where kind = 'tx' and tx_id = ?
+        and failed = 0 and history_blocked = 0
+        and case when ? then undo_redo in ('none', 'redo') else undo_redo = 'undo' end|}
+      [text id; direction] with
+  | Some r ->
+      (match col_text_opt r 1, col_text_opt r 2 with
+       | Some tx, Some reverse -> Some (col_text_opt r 0, read_transit tx, read_transit reverse)
+       | _ -> None)
+  | None -> None
+
 let history_blocked repo id =
   Sync_state.has_client_ops_conn repo &&
   Option.is_some (row (store repo)
@@ -282,10 +297,10 @@ let invalidate_history repo ~confirmed ~overwrites keys =
             Sync_state.SSet.iter (fun root ->
                 (* Existing semantic rebase can move a fresh copy away from a
                    missing anchor. Never rebase a compensation this way. *)
-                let stop_upload = overwrites root ||
-                  Option.is_some (row db
+                let compensation_pending = Option.is_some (row db
                     "select 1 from client_ops where history_id = ? and tx_id <> ? and pending = 1"
                     [text root; text root]) in
+                let stop_upload = compensation_pending || overwrites root in
                 block_history db ~stop_upload root) roots));
     Worker_state.drop_pending_local_tx_count repo
   end
@@ -697,7 +712,6 @@ type local_tx_entry =
   { tx_id : string
   ; outliner_op : string option
   ; forward_outliner_ops : Wire.t list
-  ; inverse_outliner_ops : Wire.t list
   ; inferred_outliner_ops : bool
   ; undo_redo : string option
   ; tx : Wire.t
@@ -720,16 +734,15 @@ let row_to_pending_local_tx (r : Sqlite.row) : local_tx_entry =
       ; outliner_op = col_text_opt r 1
       ; undo_redo = col_text_opt r 2
       ; forward_outliner_ops = ops 3
-      ; inverse_outliner_ops = ops 4
-      ; inferred_outliner_ops = int_to_bool (col_int r 5)
-      ; tx = (match col_text_opt r 6 with Some s -> read_transit s | None -> Wire.Array [])
+      ; inferred_outliner_ops = int_to_bool (col_int r 4)
+      ; tx = (match col_text_opt r 5 with Some s -> read_transit s | None -> Wire.Array [])
       ; reversed_tx =
-          (match col_text_opt r 7 with Some s -> read_transit s | None -> Wire.Array [])
+          (match col_text_opt r 6 with Some s -> read_transit s | None -> Wire.Array [])
       }
   | None -> invalid_arg "client_ops tx row missing tx_id"
 
 let pending_tx_select =
-  "select tx_id, outliner_op, undo_redo, forward_outliner_ops, inverse_outliner_ops, inferred_outliner_ops, normalized_tx_data, reversed_tx_data from client_ops where kind = 'tx'"
+  "select tx_id, outliner_op, undo_redo, forward_outliner_ops, inferred_outliner_ops, normalized_tx_data, reversed_tx_data from client_ops where kind = 'tx'"
 
 type upsert_result =
   { created_at : Time.epoch_ms; should_inc_pending : bool }
@@ -737,7 +750,7 @@ type upsert_result =
 let upsert_local_tx_entry repo ~(tx_id : string)
     ?(created_at : Time.epoch_ms option) ?(pending = true)
     ?(failed = false) ~outliner_op ~undo_redo ~forward_outliner_ops
-    ~inverse_outliner_ops ~inferred_outliner_ops ~normalized_tx_data
+    ~inferred_outliner_ops ~normalized_tx_data
     ~reversed_tx_data () : upsert_result =
   let st = store repo in
   let existing =
@@ -761,12 +774,12 @@ let upsert_local_tx_entry repo ~(tx_id : string)
   let b i = Sqlite.Integer (Int64.of_int (if i then 1 else 0)) in
   run st
     ("insert into client_ops (kind, created_at, tx_id, pending, failed, outliner_op, undo_redo, "
-     ^ "forward_outliner_ops, inverse_outliner_ops, inferred_outliner_ops, "
+     ^ "forward_outliner_ops, inferred_outliner_ops, "
      ^ "normalized_tx_data, reversed_tx_data) "
-     ^ "values ('tx', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+     ^ "values ('tx', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
      ^ "on conflict(tx_id) do update set created_at = excluded.created_at, pending = excluded.pending, "
      ^ "failed = excluded.failed, outliner_op = excluded.outliner_op, undo_redo = excluded.undo_redo, "
-     ^ "forward_outliner_ops = excluded.forward_outliner_ops, inverse_outliner_ops = excluded.inverse_outliner_ops, "
+     ^ "forward_outliner_ops = excluded.forward_outliner_ops, "
      ^ "rebase_outliner_ops = null, "
      ^ "inferred_outliner_ops = excluded.inferred_outliner_ops, normalized_tx_data = excluded.normalized_tx_data, "
      ^ "reversed_tx_data = excluded.reversed_tx_data")
@@ -777,7 +790,6 @@ let upsert_local_tx_entry repo ~(tx_id : string)
     ; text_opt (kw_to_str outliner_op)
     ; text_opt (kw_to_str undo_redo)
     ; text (write_transit (Wire.Array forward_outliner_ops))
-    ; text (write_transit (Wire.Array inverse_outliner_ops))
     ; b inferred_outliner_ops
     ; text (write_transit normalized_tx_data)
     ; text (write_transit reversed_tx_data)
@@ -810,7 +822,7 @@ let update_local_tx_resolved ?(failed_saves = ([], [])) ?rebase_ops repo (tx_id 
           Sqlite.transaction db (fun () ->
               ignore (upsert_local_tx_entry repo ~tx_id:(Uuid_gen.uuid ())
                 ~pending:false ~failed:true ~outliner_op:(Some "save-block") ~undo_redo:None
-                ~forward_outliner_ops:ops ~inverse_outliner_ops:[] ~inferred_outliner_ops:false
+                ~forward_outliner_ops:ops ~inferred_outliner_ops:false
                 ~normalized_tx_data:(Wire.Array items) ~reversed_tx_data:(Wire.Array []) ());
               replace ()))
 
@@ -833,7 +845,7 @@ let install_bootstrap_outbox repo ops
           if row ops "select 1 from client_ops where tx_id = ?" [ text tx_id ] = None then
             ignore (upsert_local_tx_entry repo ~tx_id
                       ~outliner_op:None ~undo_redo:(Some "none")
-                      ~forward_outliner_ops:[] ~inverse_outliner_ops:[]
+                      ~forward_outliner_ops:[]
                       ~inferred_outliner_ops:true ~normalized_tx_data:tx_data
                       ~reversed_tx_data ());
           mark_pending_unapply_done repo));

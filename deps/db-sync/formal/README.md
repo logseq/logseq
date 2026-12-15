@@ -77,13 +77,17 @@ prototype passed 38. The current tests use the production worker directly.
   command includes the saved buffer and all generated blocks in one entry.
   Redo uses the saved copy even if the template text subsequently changes.
 * [Operation policy](../../db-worker/lib/outliner_op.ml) distinguishes
-  semantic commands, data changes and disabled actions. New unclassified
+  upload commands, data changes and disabled actions. New unclassified
   steps block the whole action. Property names are data. They do not need
   registration. A mixed property batch uses the complete transaction.
 * [Replay](../../db-worker/lib/sync_replay.ml) checks every title in a plain
   edit against one live snapshot before committing. It ignores old timestamps.
-  Rich edits retain the worker's semantic operations and temporary connection.
-  The session stack stores a transaction ID, policy and cursor positions.
+  Structural edits stage reverse facts on a temporary connection. A standalone
+  page creation goes to the recycle bin. If recycling would omit another
+  subject, the entire undo is refused. Each opposite step uses the actual
+  compensation ID. The session stack stores a transaction ID, policy and
+  cursor positions. [ADR 0025](../../../docs/adr/0025-transaction-undo-redo.md)
+  describes the boundary between history and upload rebase.
   Missing durable records, partial block selections and missing placement
   targets stop the command before commit.
   An action above the upload datom cap on a split graph is refused.
@@ -173,6 +177,8 @@ the live replicas and reopens the client store after cleanup.
 
 * [Lean](UndoRedo.lean) proves scalar round trips, isolation, stale history
   rejection over peer traces and batch preflight for independent fields.
+  Repeated batch inversion restores the committed images after any number
+  of complete undo/redo pairs.
   The tree lemma proves preservation of every edge on a covered ancestor
   path for arbitrary path lengths and deletion sequences. It assumes all
   path nodes are protected. The witness may come from the confirmed graph
@@ -183,8 +189,10 @@ the live replicas and reopens the client store after cleanup.
   conflict predicate on the remaining items.
 * [Veil](veil/UndoRedo.lean) explores a queued compensation (54 states),
   structural dependencies (21), identity and schema (48), fragmented
-  receipt recovery (42), and undo of separately inserted parent and child
-  blocks (12). These finite instances assume ordered delivery
+  receipt recovery (42), undo of separately inserted parent and child
+  blocks (12), and repeated template compensation (12). The last model
+  includes counterexamples for rereading a changed source and checking
+  only the current value. These finite instances assume ordered delivery
   of a complete prefix and atomic individual checkpoints.
 * The joint model abstracts the journal to one outstanding window. It
   models an accepted prefix and a remaining tail, without enumerating

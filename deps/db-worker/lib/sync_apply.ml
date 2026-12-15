@@ -2382,16 +2382,24 @@ let history_keys ?confirmed db scope items =
   List.iter visit items;
   Hashtbl.fold (fun key () acc -> key :: acc) keys []
 
-(* A sibling used as a move target need not appear in any datom.
-   It must still occupy the placement observed by the command. *)
-let history_anchors db entries =
-  List.fold_left (fun keys entry ->
-      match Outliner_op.op_of_entry entry with
-      | Some (("move-blocks" | "insert-blocks" | "apply-template"), [_; target; _]) ->
-          (match tx_item_block_uuid db target with
-           | Some id -> ("alive:" ^ id) :: ("field:" ^ id ^ ":placement") :: keys
-           | None -> keys)
-      | _ -> keys) [] entries
+(* A move records position, not the sibling that defined that position.
+   Protect its neighbors from the actual before and after graphs. *)
+let history_anchors (report : tx_report) =
+  let moved = List.fold_left (fun ids (d : datom) ->
+      match d.a with
+      | "block/parent" | "block/order" -> Int_set.add d.e ids
+      | _ -> ids) Int_set.empty report.tx_data in
+  let at db eid keys =
+    match Ldb.ent_of_id db eid with
+    | None -> keys
+    | Some block ->
+        let anchor = match Ldb.get_left_sibling block with
+          | Some left -> Some left
+          | None -> Ldb.ref_ent block "block/parent" in
+        match Option.bind anchor (fun e -> Ldb.uuid_value e "block/uuid") with
+        | None -> keys
+        | Some id -> ("alive:" ^ id) :: ("field:" ^ id ^ ":placement") :: keys in
+  Int_set.fold (fun eid keys -> at report.db_before eid (at report.db_after eid keys)) moved []
 
 let rec enqueue_local_tx_aux ~after_commit repo (tx_report : tx_report) : string option =
   let normalized, reversed_datoms = normalized_local_tx_data tx_report in
@@ -2423,15 +2431,13 @@ and persist_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report :
       | _ -> None in
     let user_action = Option.is_none source && History_stack.user_action tx_meta in
     let tracked = user_action || Option.is_some source in
-    let forward_ops, inverse_ops =
-      Outliner_op_construct.derive_history_outliner_ops
-        tx_report.db_before tx_report.db_after
-        (Db_normalize.wire_of_datoms tx_report.tx_data) tx_meta
-    in
     let forward_ops =
-      List.map
-        (remember_placement ~before:tx_report.db_before ~after:tx_report.db_after)
-        forward_ops
+      if Option.is_some source then []
+      else
+        Outliner_op_construct.derive_upload_ops
+          tx_report.db_before tx_report.db_after
+          (Db_normalize.wire_of_datoms tx_report.tx_data) tx_meta
+        |> List.map (remember_placement ~before:tx_report.db_before ~after:tx_report.db_after)
     in
     let result =
       Sync_client_op.upsert_local_tx_entry repo ~tx_id
@@ -2450,14 +2456,13 @@ and persist_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report :
            | _, Some (Bool true) -> Some "redo"
            | _ -> Some "none")
         ~forward_outliner_ops:forward_ops
-        ~inverse_outliner_ops:inverse_ops
         ~inferred_outliner_ops:(inferred_outliner_ops tx_meta)
         ~normalized_tx_data:(Wire.Array normalized)
         ~reversed_tx_data:(Wire.Array reversed) ()
     in
     if tracked then
       Sync_client_op.record_history repo ~tx_id ~source
-        (List.rev_append (history_anchors tx_report.db_before (List.rev_append forward_ops inverse_ops))
+        (List.rev_append (history_anchors tx_report)
            (history_keys tx_report.db_before Watch (List.rev_append normalized reversed)))
     else
       Sync_client_op.invalidate_local_history repo (history_keys tx_report.db_before Incoming normalized);
