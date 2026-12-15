@@ -664,7 +664,9 @@ let has_query_body (b : Model.block) =
   List.mem "logseq.class/Query" b.block_tag_idents
   || List.mem "logseq.class/Cards" b.block_tag_idents
 
-let can_fold_block b = children_of b <> [] || has_query_body b
+(* cljs collapsable?: children, db properties or a query/cards body. *)
+let can_fold_block b =
+  children_of b <> [] || b.Model.block_db_collapsable || has_query_body b
 
 let rendered_block ~scope (b : Model.block) =
   match b.block_link, b.block_embed_children with
