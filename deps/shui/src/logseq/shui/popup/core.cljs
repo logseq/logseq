@@ -428,12 +428,20 @@
 
 (defonce ^:private *escape-events (js/WeakSet.))
 
+(defn mark-escape-handled!
+  "Marks an Escape keydown as consumed by a layer inside a dialog, so the
+  dialog leaves it alone (`escape-handled?`). Popups mark theirs; anything
+  else that Esc closes inside a dialog (e.g. a property's value editor) can
+  too. Takes a DOM event or React's wrapper of one."
+  [^js e]
+  (.add *escape-events (or (.-nativeEvent e) e)))
+
 (defn escape-handled?
   "Whether a popup consumed this Escape keydown, so the dialog it was opened
   from must leave it alone: a popup handled it (caret popups keep focus in
   the editor), or it was pressed inside one (e.g. a Radix select menu)."
   [^js e]
-  (or (.has *escape-events e)
+  (or (.has *escape-events (or (.-nativeEvent e) e))
       (and (.-defaultPrevented e)
            (let [target (.-target e)]
              (and (some? target)
@@ -490,7 +498,7 @@
                           (and make-room? (popup-boundary target))
                           (assoc :update-position-strategy "always"))
           handle-key-escape! (fn [^js e]
-                               (.add *escape-events e)
+                               (mark-escape-handled! e)
                                (when-not (false? (some-> content-props (:onEscapeKeyDown) (apply [e])))
                                  (hide! id 1 {:event e})))
           handle-pointer-outside! (fn [^js e]

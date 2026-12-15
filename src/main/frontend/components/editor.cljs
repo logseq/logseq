@@ -701,6 +701,12 @@
       ;; exit editing mode
       :else
       (let [select? (= type :esc)]
+        ;; Leaving a property's value in a dialog (Create page, a tag's): this
+        ;; Esc is the editor's, so the dialog stays (shui's Esc layering).
+        ;; Checked first: leaving takes the editor out of the page.
+        (when (and select? e
+                   (some-> (.-target e) (.closest "[role=dialog] .ls-properties-area")))
+          (shui/popup-mark-escape-handled! e))
         (p/do!
          (editor-handler/escape-editing {:select? select?
                                          :editing-another-block? editing-another-block?})

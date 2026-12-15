@@ -237,6 +237,16 @@
       (let [e (esc)]
         (.add @#'shui-popup/*escape-events e)
         (is (false? (shui-dialog/escape-for? e :escape-page-dialog)))))
+    (testing "Esc another layer marked (a property's value editor) leaves it too"
+      (let [e (esc)]
+        (shui-popup/mark-escape-handled! e)
+        (is (false? (shui-dialog/escape-for? e :escape-page-dialog)))))
+    (testing "marked through React's wrapper, seen on the DOM event"
+      (let [e (esc)]
+        (shui-popup/mark-escape-handled! #js {:nativeEvent e})
+        (is (true? (shui-popup/escape-handled? e)))
+        (is (true? (shui-popup/escape-handled? #js {:nativeEvent e})))
+        (is (false? (shui-dialog/escape-for? e :escape-page-dialog)))))
     (testing "other keys don't close it"
       (is (false? (shui-dialog/escape-for? #js {:key "Enter"} :escape-page-dialog))))
     (testing "Esc for a dialog opened on top (a confirm) leaves the one below"
