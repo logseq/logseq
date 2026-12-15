@@ -1780,7 +1780,7 @@ let table_header ?rows ?group_key inst cols : t =
                     (visible_columns state)
                 in
                 let previous =
-                  List.filter (fun id -> List.mem id canonical) state.V.ordered
+                  state.V.ordered
                   @ List.filter
                       (fun id -> not (List.mem id state.V.ordered))
                       canonical
