@@ -2073,6 +2073,8 @@ archive has no package-manager dependency field. See the
 
 - Resolved advanced-query parity: on Linux native, sort/filter popovers of an embedded advanced query could open clipped at the viewport top-left when their anchor was inside virtualized journal rows. The retained tree showed the target button with valid geometry while the popup subtree had no laid-out rect. Root cause: LUI native anchor resolution searched only the persistent layout mirror, while virtual-list row descendants lived in the row side forest. Fixed upstream by [lui#528](https://github.com/logseq/lui/pull/528), [lui#529](https://github.com/logseq/lui/pull/529), and [lui#530](https://github.com/logseq/lui/pull/530), then pinned by [#15079](https://github.com/logseq/logseq/pull/15079). Real Linux native validation against hosted master passed for embedded-query sort/filter popover placement.
 
+- Known remaining export-fidelity gap: nested Markdown quote blocks are still flattened too aggressively in OPML (the nested `>` marker can leak as text) and are not rendered as nested `<blockquote>` structures in HTML. Hosted master preserves the nesting structure, although its continuation placement is itself nonstandard. This is deferred because correct bug-compatible nesting requires a recursive quote parser and the case is rare; ordinary single-level quote export now matches hosted master exactly.
+
 ## Evidence inventory
 
 Runtime evidence is under `/tmp` because these are test artifacts rather than repository files:
