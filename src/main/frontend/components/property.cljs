@@ -695,6 +695,16 @@
           :withoutAnimation true
           ;; Esc closes only the combobox, not a dialog the row lives in.
           :onEscapeKeyDown (fn [^js e] (.stopPropagation e))
+          ;; shui hands focus back to the row 16ms after closing. Should the
+          ;; combobox still be there then (a dialog busy opening), its focus
+          ;; trap takes focus back, and it drops to the page when the combobox
+          ;; goes. This runs once it has gone: focus the row if nothing is.
+          :onCloseAutoFocus (fn [^js e]
+                              (let [^js active js/document.activeElement]
+                                (when (and (or (nil? active) (= active js/document.body))
+                                           (.-isConnected trigger))
+                                  (.preventDefault e)
+                                  (.focus trigger))))
           ;; shui's popup closes unless this returns false.
           :onPointerDownOutside (fn [^js e]
                                   (if (gesture-tail? (.. e -detail -originalEvent))
