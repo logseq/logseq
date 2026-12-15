@@ -275,7 +275,7 @@
 }
 
 .ls-date-picker .ls-date-picker-time-input {
-  @apply text-[13px] w-auto;
+  @apply text-[13px] w-auto flex-shrink-0;
   height: 28px;
   padding: 0 8px;
   border: 1px solid var(--ls-date-border);
@@ -289,9 +289,13 @@ html.dark .ls-date-picker .ls-date-picker-time-input {
   color-scheme: dark;
 }
 
+/* Long translations ("Utiliser l'heure actuelle", "Использовать текущее
+   время") wrap to two lines instead of running past the picker's edge. */
 .ls-date-picker .ls-date-picker-now {
-  @apply ml-auto text-xs;
-  height: 28px;
+  @apply ml-auto text-xs min-w-0 flex-shrink whitespace-normal text-right py-1;
+  height: auto;
+  min-height: 28px;
+  line-height: 1.2;
   color: var(--ls-date-muted);
 }
 
@@ -391,6 +395,13 @@ html.dark .ls-date-picker .ls-date-picker-time-input {
 
 .ls-date-picker-repeat-row .jtrigger:focus-visible {
   outline: none;
+}
+
+/* Editing "Every" keeps the resting value's size, so the rows don't move. */
+.ls-date-picker-repeat-row .ls-number-input {
+  height: 20px;
+  font-size: inherit;
+  line-height: inherit;
 }
 
 @media (prefers-reduced-motion: reduce) {

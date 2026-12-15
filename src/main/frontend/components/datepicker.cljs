@@ -689,15 +689,11 @@
 ;; ---------------------------------------------------------------------------
 ;; Repeat settings support
 
-(defonce ^:private *recur-frequency-default-requests
-  ;; [repo block-id] pairs already requested, so a value block that never
-  ;; arrives isn't requested again on every footer mount.
-  (atom #{}))
-
 (defn use-recur-frequency-default!
   "The UI db has the repeat frequency's default-value reference but not its
   value block, so an unset frequency rendered empty instead of the default 1.
-  Loads that block once per graph and re-renders the caller."
+  Loads that block when the footer mounts without it (once loaded, the
+  datoms check skips the request) and re-renders the caller."
   []
   (let [[_ set-loaded!] (hooks/use-state false)]
     (hooks/use-effect!
@@ -706,12 +702,8 @@
              db (db/get-db)
              pid (:db/id (db/entity :logseq.property.repeat/recur-frequency))
              default-id (when pid
-                          (some-> (first (d/datoms db :eavt pid :logseq.property/default-value)) :v))
-             request [repo default-id]]
-         (when (and default-id
-                    (empty? (d/datoms db :eavt default-id))
-                    (not (contains? @*recur-frequency-default-requests request)))
-           (swap! *recur-frequency-default-requests conj request)
+                          (some-> (first (d/datoms db :eavt pid :logseq.property/default-value)) :v))]
+         (when (and default-id (empty? (d/datoms db :eavt default-id)))
            (-> (p/let [_ (db-async/<get-block repo default-id {:children? false})]
                  (set-loaded! true))
                (p/catch (fn [error]
