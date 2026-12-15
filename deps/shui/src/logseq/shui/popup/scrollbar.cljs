@@ -1,14 +1,15 @@
 (ns logseq.shui.popup.scrollbar
-  "Overlay scrollbars for popups.
+  "Overlay scrollbars for popups and opted-in areas.
 
-  Scrollers inside a Radix popper (popover, dropdown, combobox) hide the
-  native bar (see `div[data-radix-popper-content-wrapper]` in shui.css), so
-  nothing reserves a gutter and rows keep the same inset on both sides. This
-  draws a thin thumb over the scroller's edge while it is hovered, scrolled
-  or dragged. The thumb lives in the popper wrapper, which is positioned and
-  never scrolls, so it neither scrolls with the list nor adds to its overflow.")
+  Scrollers inside a host (a Radix popper wrapper, or any element marked
+  `data-overlay-scrollbars`) hide the native bar (see shui.css), so nothing
+  reserves a gutter and rows keep the same inset on both sides. This draws a
+  thin thumb over the scroller's edge while it is hovered, scrolled or
+  dragged. The thumb lives in the host, which is positioned and never
+  scrolls, so it neither scrolls with the list nor adds to its overflow.")
 
-(def ^:private popper-selector "[data-radix-popper-content-wrapper]")
+(def ^:private host-selector
+  "[data-radix-popper-content-wrapper], [data-overlay-scrollbars]")
 (def ^:private thumb-class "ui__overlay-scrollbar")
 (def ^:private edge-inset 2)
 (def ^:private min-thumb-size 24)
@@ -39,32 +40,32 @@
          (> (aget el scroll-size) (inc (aget el client))))))
 
 (defn- scroller-for
-  "Nearest scrollable ancestor of `el` inside its popper wrapper."
+  "Nearest scrollable ancestor of `el` inside its host."
   [^js el]
-  (when-let [wrapper (some-> el (.closest popper-selector))]
+  (when-let [host (some-> el (.closest host-selector))]
     (loop [^js node el]
       (cond
-        (or (nil? node) (identical? node wrapper)) nil
+        (or (nil? node) (identical? node host)) nil
         (or (scrollable? node :y) (scrollable? node :x)) node
         :else (recur (.-parentElement node))))))
 
 (defn- ensure-thumb!
-  [^js wrapper axis]
+  [^js host axis]
   (let [selector (str ":scope > ." thumb-class "[data-axis=\"" (name axis) "\"]")]
-    (or (.querySelector wrapper selector)
+    (or (.querySelector host selector)
         (let [thumb (js/document.createElement "div")]
           (set! (.-className thumb) thumb-class)
           (.setAttribute thumb "data-axis" (name axis))
           (.setAttribute thumb "aria-hidden" "true")
-          (.appendChild wrapper thumb)
+          (.appendChild host thumb)
           thumb))))
 
-(defn- wrapper-thumbs
+(defn- host-thumbs
   [^js scroller]
-  (when-let [wrapper (some-> scroller (.closest popper-selector))]
-    {:wrapper wrapper
-     :y (ensure-thumb! wrapper :y)
-     :x (ensure-thumb! wrapper :x)}))
+  (when-let [host (some-> scroller (.closest host-selector))]
+    {:host host
+     :y (ensure-thumb! host :y)
+     :x (ensure-thumb! host :x)}))
 
 (defn- set-visible!
   [^js thumb visible?]
@@ -88,16 +89,19 @@
      :offset (* (- track size) (min 1 (max 0 progress)))}))
 
 (defn- place-thumb!
-  [^js thumb ^js scroller ^js wrapper axis]
+  [^js thumb ^js scroller ^js host axis]
   (let [visible? (scrollable? scroller axis)]
     (if-not visible?
       (set-visible! thumb false)
       (let [rect (.getBoundingClientRect scroller)
-            origin (.getBoundingClientRect wrapper)
+            origin (.getBoundingClientRect host)
             {:keys [size offset]} (thumb-geometry scroller axis)
-            ;; Padding-box edges of the scroller, relative to the wrapper.
-            left (- (+ (.-left rect) (.-clientLeft scroller)) (.-left origin))
-            top (- (+ (.-top rect) (.-clientTop scroller)) (.-top origin))
+            ;; Padding-box edges of the scroller, relative to the host's
+            ;; padding box (the thumb's containing block).
+            left (- (+ (.-left rect) (.-clientLeft scroller))
+                    (+ (.-left origin) (.-clientLeft host)))
+            top (- (+ (.-top rect) (.-clientTop scroller))
+                   (+ (.-top origin) (.-clientTop host)))
             thickness (.-offsetWidth thumb)
             [x y] (if (= axis :y)
                     [(- (+ left (.-clientWidth scroller)) edge-inset thickness)
@@ -122,9 +126,9 @@
     (if-not (some-> ^js scroller .-isConnected)
       (do (disconnect-observers!)
           (swap! *state assoc :scroller nil :hovered? false :drag nil))
-      (let [{:keys [wrapper x y]} (wrapper-thumbs scroller)]
-        (place-thumb! y scroller wrapper :y)
-        (place-thumb! x scroller wrapper :x)))))
+      (let [{:keys [host x y]} (host-thumbs scroller)]
+        (place-thumb! y scroller host :y)
+        (place-thumb! x scroller host :x)))))
 
 (defn- schedule-update!
   []
@@ -133,8 +137,8 @@
 
 (defn- hide-thumbs!
   [^js scroller]
-  (when-let [wrapper (some-> scroller (.closest popper-selector))]
-    (doseq [^js thumb (.querySelectorAll wrapper (str ":scope > ." thumb-class))]
+  (when-let [host (some-> scroller (.closest host-selector))]
+    (doseq [^js thumb (.querySelectorAll host (str ":scope > ." thumb-class))]
       (set-visible! thumb false))))
 
 (defn- clear-hide-timer!
@@ -182,7 +186,7 @@
   [^js e]
   (let [target (.-target e)]
     (when (and (instance? js/Element target)
-               (.closest target popper-selector))
+               (.closest target host-selector))
       (activate! target)
       (when-not (:hovered? @*state)
         (schedule-hide!)))))
@@ -197,7 +201,7 @@
         (do (swap! *state assoc :hovered? true)
             (clear-hide-timer!))
 
-        (some-> target (.closest popper-selector))
+        (some-> target (.closest host-selector))
         (if-let [scroller' (scroller-for target)]
           (do (swap! *state assoc :hovered? true)
               (clear-hide-timer!)

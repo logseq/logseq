@@ -74,7 +74,7 @@
          (when (and (not= show-separator? false)
                     has-items?)  ; Only show separator if there are items
            (shui/select-separator))
-         [:div.item-results-wrap
+         [:div.item-results-wrap.ui__scroll-fade
           (ui/auto-complete
            items
            (merge {:on-chosen on-chosen

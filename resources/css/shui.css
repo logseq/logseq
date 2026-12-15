@@ -241,9 +241,14 @@ div[data-radix-popper-content-wrapper] {
   &:has(> .repos-list) {
     @apply !z-[var(--ls-z-index-level-5)];
   }
+}
 
-  /* Popups draw an overlay thumb instead of the native bar
-     (logseq.shui.popup.scrollbar): no track, no reserved gutter. */
+/* Popups, and areas that opt in with data-overlay-scrollbars, draw an
+   overlay thumb instead of the native bar (logseq.shui.popup.scrollbar): no
+   track, no reserved gutter. An opted-in area holds the thumbs, so it must
+   not scroll itself. */
+div[data-radix-popper-content-wrapper],
+[data-overlay-scrollbars] {
   &, & * {
     scrollbar-width: none;
   }
@@ -251,6 +256,10 @@ div[data-radix-popper-content-wrapper] {
   & ::-webkit-scrollbar {
     display: none;
   }
+}
+
+[data-overlay-scrollbars] {
+  position: relative;
 }
 
 .ui__overlay-scrollbar {
@@ -284,6 +293,40 @@ div[data-radix-popper-content-wrapper] {
   @media (prefers-reduced-motion: reduce) {
     transition: none;
   }
+}
+
+/* A scrolling list fades out at an edge while more rows lie past it, and
+   is crisp at either end and when it doesn't scroll (the scroll timeline is
+   then inactive). */
+@property --ui-scroll-fade-top {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --ui-scroll-fade-bottom {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes ui-scroll-fade-top {
+  from { --ui-scroll-fade-top: 0px; }
+  to { --ui-scroll-fade-top: 1.5rem; }
+}
+
+@keyframes ui-scroll-fade-bottom {
+  from { --ui-scroll-fade-bottom: 1.5rem; }
+  to { --ui-scroll-fade-bottom: 0px; }
+}
+
+.ui__scroll-fade {
+  mask-image: linear-gradient(to bottom,
+    transparent, #000 var(--ui-scroll-fade-top),
+    #000 calc(100% - var(--ui-scroll-fade-bottom)), transparent);
+  animation: ui-scroll-fade-top linear both, ui-scroll-fade-bottom linear both;
+  animation-timeline: scroll(self), scroll(self);
+  animation-range: 0 2rem, calc(100% - 2rem) 100%;
 }
 
 .ui__dialog-overlay {

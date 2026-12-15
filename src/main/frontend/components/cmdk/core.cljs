@@ -2737,8 +2737,9 @@
                              show-preview? (str " cmdk-has-preview"))}
      (input-row state all-items opts)
      (preview-debounce-tracker state)
-     [:div.cmdk-body
-      [:div.cmdk-results-list {:class (when-not sidebar? "pb-14")
+     ;; Results and preview scroll with overlay thumbs, no reserved gutter.
+     [:div.cmdk-body {:data-overlay-scrollbars true}
+      [:div.cmdk-results-list.ui__scroll-fade {:class (when-not sidebar? "pb-14")
             :ref #(let [*ref (::scroll-container-ref state)]
                     (when-not @*ref (reset! *ref %)))
             :style {:background "var(--lx-gray-02)"
