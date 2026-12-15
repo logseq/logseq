@@ -1055,6 +1055,33 @@ let () =
         let* () = assert_no_stack_overflow env errs in
         Assert.is_visible env "div[data-testid='page title']");
 
+    t "selection-menu-formats-all-and-only-selected-blocks" (fun env ->
+        let* () = B.new_blocks env [ "first"; "second"; "outside" ] in
+        let* () = Util.exit_edit env in
+        let apply action =
+          let* () = Pw.click env ".block-title-wrap:text-is('first')" in
+          let* () = K.esc env in
+          let* () = K.shift_arrow_down env in
+          let* () = Assert.have_count env ".ls-block.selected" 2 in
+          let* () = Pw.click env ".selection-action-bar [aria-label='Show more']" in
+          Pw.click env (".ls-context-menu-content " ^ action)
+        in
+        let* () = apply "[aria-label='Heading 1']" in
+        let* () = Assert.have_count env
+          ".ls-block:has([data-heading='1'])" 2 in
+        let* () = K.esc env in
+        let* () = apply ":text-is('Toggle number list')" in
+        let* () = Assert.have_count env
+          ".ls-block.is-order-list" 2 in
+        let* () = apply "[aria-label='Yellow']" in
+        let* () = Assert.have_count env
+          ".ls-block .block-content-or-editor-wrap[style*='highlight-color-yellow']" 2 in
+        let* () = K.esc env in
+        let* () = apply ":text-is('Rotate the TODO state')" in
+        let* () = Assert.have_count env ".ls-block .ls-icon-todo" 2 in
+        Assert.have_count env
+          ".ls-block[data-block-title='outside']:is(.is-order-list, :has([data-heading], .ls-icon-todo, [style*='highlight-color-yellow']))" 0);
+
     t "block-context-menu-tab-does-not-overflow-test" (fun env ->
         let errs = Queue.create () in
         collect_page_errors env errs;

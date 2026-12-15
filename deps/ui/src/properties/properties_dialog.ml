@@ -1074,10 +1074,7 @@ let current_target () : target option =
       Some { uuid = u; uuids = []; db_id = None; is_tag = false
            ; title = "" }
   | None -> (
-      let selected = match Ui_services.dom_selected_block_uuids () with
-        | [] -> Editor_state.String_set.elements (Editor_state.selected ())
-        | uuids -> uuids in
-      match selected with
+      match Editor_actions.selected_uuids () with
       | u :: _ as us ->
           Some { uuid = u; uuids = us; db_id = None; is_tag = false
                ; title = "" }

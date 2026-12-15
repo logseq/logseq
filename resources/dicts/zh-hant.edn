@@ -1304,9 +1304,6 @@
  :plugin.themes/group "{1} 主題"
  :plugin.themes/light-and-dark "亮色與深色主題"
 
- :profiler/input-fn-placeholder "在此輸入函式名稱"
- :profiler/unregister "取消註冊"
-
  :property/add-choice "新增選項"
  :property/add-choices "新增選項"
  :property/add-description "新增描述"

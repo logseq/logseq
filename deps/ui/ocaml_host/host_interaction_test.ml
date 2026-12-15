@@ -1095,6 +1095,42 @@ let () =
 
 
 let () =
+  let store=Lui_store.create () and rects=Lui_window.Rects.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (1,Column); CreateNode (2,Link); CreateNode (3,Text);
+      CreateNode (4,Box); CreateNode (5,Box); CreateNode (6,Box);
+      CreateNode (7,Link); CreateNode (8,Box); CreateNode (9,Box);
+      CreateNode (10,Link); CreateNode (11,Box);
+      SetProp (2,StyleClass,StringValue "page-ref");
+      SetProp (4,StyleClass,StringValue "bullet-container cursor");
+      SetProp (5,StyleClass,StringValue "bullet-container");
+      SetProp (6,StyleClass,StringValue "ls-page-title content title");
+      SetProp (7,StyleClass,StringValue "tag");
+      SetProp (8,StyleClass,StringValue "page-title");
+      SetProp (9,StyleClass,StringValue "journal-title");
+      SetProp (10,StyleClass,StringValue "block-ref");
+      InsertChild (1,2,0); InsertChild (2,3,0); InsertChild (1,4,1);
+      InsertChild (1,5,2); InsertChild (1,6,3); InsertChild (1,7,4);
+      InsertChild (1,8,5); InsertChild (1,9,6); InsertChild (1,10,7);
+      InsertChild (1,11,8) ];
+  let ui=Lui_window.Ui.create () in
+  let cursor ?(shift=false) id=Host_interaction.pointer_cursor ~shift ui store rects id in
+  let failures=ref [] in
+  let expect message value=if not value then failures:=message::!failures in
+  List.iter (fun (id,name) ->
+    expect (name ^ " lost its Shift sidebar cursor") (cursor ~shift:true id="e-resize");
+    expect (name ^ " keeps its Shift cursor after release") (cursor id<>"e-resize"))
+    [2,"page-ref";4,"bullet";6,"main page title";7,"tag";8,"page title";
+     9,"journal title";10,"block ref"];
+  expect "A link child does not inherit the Shift cursor target" (cursor ~shift:true 3="e-resize");
+  expect "A bullet without its interactive cursor class became a Shift target" (cursor ~shift:true 5<>"e-resize");
+  expect "An unrelated node became a Shift cursor target" (cursor ~shift:true 11<>"e-resize");
+  List.iter prerr_endline (List.rev !failures);
+  check "Native Shift sidebar cursor regression" (!failures=[]);
+  print_endline "native Shift sidebar cursor: OK"
+
+
+let () =
   let host=Lui_host.create ~layout:(module Lui_layout) ~hooks:Lui_paint.default_hooks
     ~renderer:{name="nested-resize-test";render=(fun _ -> Bytes.empty)}
     ~width:1000 ~height:600 ~scale:1. () in

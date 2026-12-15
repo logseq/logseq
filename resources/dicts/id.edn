@@ -1235,9 +1235,6 @@
  :plugin.themes/group "tema {1}"
  :plugin.themes/light-and-dark "tema terang & gelap"
 
- :profiler/input-fn-placeholder "masukkan nama fungsi di sini"
- :profiler/unregister "Batalkan pendaftaran"
-
  :property/add-choice "Tambah pilihan"
  :property/add-choices "Tambah pilihan"
  :property/add-description "Tambah deskripsi"

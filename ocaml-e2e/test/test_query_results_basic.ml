@@ -5,15 +5,13 @@ open Fest.Promise
 let env = Fixtures.shared_open_page ()
 
 let edit_query env query =
-  let* has_cm = Pw.visible env "pre.CodeMirror-line" in
+  let editor = ".ui-fenced-code-editor .cm-content" in
+  let* has_cm = Pw.visible env editor in
   let* () =
     if not has_cm then Pw.click env ".ls-query-setting"
     else Js.Promise.resolve ()
   in
-  let* () =
-    Pw.click_l
-      (Playwright.locator_first (Pw.q env "pre.CodeMirror-line"))
-  in
+  let* () = Pw.click_l (Playwright.locator_first (Pw.q env editor)) in
   let* () = Keyboard.press env "ControlOrMeta+a" in
   let* () = Util.input env query in
   Keyboard.esc env

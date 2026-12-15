@@ -606,7 +606,6 @@ let ops : Ui_services.dom =
         let o = Js.Dict.empty () in
         Js.Dict.set o "name" (Js.Json.string name);
         Web_dom.dispatch_custom "ls:open-dialog" (Js.Json.object_ o))
-  ; selected_block_uuids = Platform.selected_block_uuids
   }
 
 let timers : Ui_services.timers =

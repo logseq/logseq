@@ -315,6 +315,13 @@ let window_rows ~preview_row ~mount ~estimate_height ~estimate_block_height ~act
       (Option.to_list active @ Option.to_list target @ bounds.pinned) in
     let reversed = ref [] and index = ref 0 in
     let offsets = {offset=0.; gap=0.} in
+    (* Keep already-mounted rows close to the viewport during a reversal,
+       without loading any more rows or expanding the preview window. *)
+    let keep_margin = match bounds.motion with
+      | Steady -> 0.
+      | Fling | Settling -> (bounds.visible_stop -. bounds.visible_start) *. 0.5 in
+    let keep_start = bounds.start -. keep_margin and keep_stop = bounds.stop +. keep_margin in
+    let today = Dates.today_journal_day () in
     let flush_gap () =
       if offsets.gap > 0. then begin
         reversed := Window_gap (!index, offsets.gap) :: !reversed;
@@ -328,10 +335,16 @@ let window_rows ~preview_row ~mount ~estimate_height ~estimate_block_height ~act
       offsets.offset <- last;
       let pinned = List.mem id needed in
       let nearby = first < bounds.stop && last > bounds.start in
-      let retained = nearby && match Hashtbl.find_opt mounted id with
+      (* Today's queries load asynchronously. Remounting that one footer
+         briefly removes the results and moves every subsequent date. *)
+      let keep = match row with
+        | Outliner_projection.Footer section when not section.page.page_outline_pending
+            && section.page.page_journal_day = Some today -> true
+        | _ -> first < keep_stop && last > keep_start in
+      let retained = keep && match Hashtbl.find_opt mounted id with
         | Some row_state -> row_state.pending_body = pending_body row
         | None -> false in
-      let in_window = nearby && (Option.is_none !pending_end || retained) in
+      let in_window = retained || (nearby && Option.is_none !pending_end) in
       (* Publish new days in reading order. A pending body can grow by
          several screens, so the following date has no position yet.
          Scrolling past it, explicit reveals and export never wait. *)
@@ -378,7 +391,7 @@ let window_rows ~preview_row ~mount ~estimate_height ~estimate_block_height ~act
       let height = estimated +. correction in
       let first = offsets.offset in
       let last = first +. height in
-      if (first >= bounds.stop || last <= bounds.start)
+      if (first >= keep_stop || last <= keep_start)
          && not (Hashtbl.mem required_chunks chunk.id) then begin
         offsets.offset <- last;
         offsets.gap <- offsets.gap +. height

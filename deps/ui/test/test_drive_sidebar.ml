@@ -143,7 +143,7 @@ let block_instance_ownership () =
       Sidebar_state.set_items state [page_panel];
       check "sidebar page refreshes for a changed descendant"
         (Sidebar_state.item_hits
-          [Subs_state.watch_key_uuid "entity" "instance-target"] state);
+          [Subs_state.watch_key_uuid "entity" "instance-target"] page_panel);
       Sidebar_state.set_items state [page_panel; block_panel];
       let page_scope = panel_scope 0 and root_scope = panel_scope 1 in
       check "sidebar repeated instances have distinct rendered owners" (page_scope <> root_scope);

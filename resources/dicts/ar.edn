@@ -1203,9 +1203,6 @@
  :plugin.themes/group "سمات {1}"
  :plugin.themes/light-and-dark "سمات فاتحة وداكنة"
 
- :profiler/input-fn-placeholder "أدخل اسم الدالة هنا"
- :profiler/unregister "إلغاء التسجيل"
-
  :property/add-choice "إضافة خيار"
  :property/add-choices "إضافة خيارات"
  :property/add-description "إضافة وصف"

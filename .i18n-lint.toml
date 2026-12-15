@@ -162,7 +162,6 @@ allow_strings = [
 # Regex patterns to allow.
 allow_patterns = [
   # Developer-only English labels intentionally outside i18n scope.
-  # e.g., "(Dev) RTC", "(Dev) Profiler"
   "^\\(Dev\\)\\s",
 
   # Logseq macro syntax.
@@ -299,8 +298,6 @@ ignore_context_functions = [
 [check-keys]
 
 # Glob patterns for files to skip during check-keys.
-# NOTE: **/profiler.cljs is intentionally NOT excluded here so that translation
-# key references inside profiler.cljs are detected and not reported as unused.
 exclude_patterns = [
   "**/test/**",
   "**/tests/**",

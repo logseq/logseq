@@ -1571,7 +1571,7 @@ let query_settings_on_page ~page_title ~block_uuid : t =
       let advanced = state.V.is_advanced || match Views_query.parse_src_result state.V.qsrc with
         | Ok (Views_query.QDatalog _) -> true
         | _ -> false in
-      if advanced then Views_query.cm_host inst
+      if advanced then Views_query.cm_host ~advanced:true inst
       else
         let source = Signal.state editor_ctx.Lui_ui.ui_scheduler false in
         let builder _ =

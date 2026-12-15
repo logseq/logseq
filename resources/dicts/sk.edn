@@ -1203,9 +1203,6 @@
  :plugin.themes/group "{1} motívy"
  :plugin.themes/light-and-dark "svetlé & tmavé motívy"
 
- :profiler/input-fn-placeholder "zadajte názov funkcie"
- :profiler/unregister "Odregistrovať"
-
  :property/add-choice "Pridať volbu"
  :property/add-choices "Pridať volby"
  :property/add-description "Pridať popis"

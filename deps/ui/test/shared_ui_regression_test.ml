@@ -2260,7 +2260,7 @@ let run_views ~registry ~profile ~finish =
     ignore (Lui_app.dispose browser_link.S.app);
     restore_browser ()) [false;true];
   List.iter (fun code ->
-    let results = mount (fun _ -> Render.calc_results_for code) in
+    let results = mount (fun _ -> Render.code_block "calc" code) in
     let lines = List.filter (fun node ->
       class_has node "extensions__code-calc-output-line") (nodes results) in
     check "Calculator output uses one imperative-owned container without retained rows"
@@ -5154,9 +5154,9 @@ let run_views ~registry ~profile ~finish =
   let panel_editor = !Editor_state.st and panel_fields = !Editor_state.field_sigs_opt
   and panel_settings = !Settings_state.st in
   Editor_state.st := None; Editor_state.field_sigs_opt := None; Settings_state.st := None;
-  let reference_panel = mount (fun _ -> Lui_elements.column
+  let reference_panel = mount (fun ms -> Lui_elements.column
     [Right_sidebar_view.item_title reference_item;
-     Right_sidebar_view.item_body st 0 reference_item]) in
+     Right_sidebar_view.item_body ~blocks:(Signal.constant (Signal.signal_owner ms) reference_item.blocks) st 0 reference_item]) in
   check "Block-reference sidebar panels use Master's Block references heading"
     (List.exists (fun node -> M.string_prop node "text" = Some (I18n.t "reference/blocks"))
       (nodes reference_panel));

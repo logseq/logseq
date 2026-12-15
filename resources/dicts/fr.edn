@@ -1203,9 +1203,6 @@
  :plugin.themes/group "Thèmes ({1})"
  :plugin.themes/light-and-dark "thèmes clairs & sombres"
 
- :profiler/input-fn-placeholder "saisir le nom de la fonction ici"
- :profiler/unregister "Désenregistrer"
-
  :property/add-choice "Ajouter un choix"
  :property/add-choices "Ajouter des choix"
  :property/add-description "Ajouter une description"

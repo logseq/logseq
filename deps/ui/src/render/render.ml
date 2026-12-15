@@ -317,23 +317,8 @@ let src_block s =
    render the outer .custom-query-results + .ls-query-setting shell;
    the query source lives on the hidden logseq.property/query value
    block and the queries area fills in real results later. *)
-(* calc result lines for display-type=code + code/lang=calc — cljs
-   extensions/calc.cljc results (.extensions__code-calc > per-line
-   .extensions__code-calc-output-line), mounted inside .code-editor *)
-(* Web CodeMirror owns the output rows imperatively, so the retained tree
-   provides only the stable empty container. Native block editors include
-   the same output in the textarea-backed code surface, so render no
-   separate copy for them. *)
-let calc_results_for _code = Render_calc.container_el ()
-
 let line_wrap_override_slot : bool option Signal.state_slot =
   Signal.state_slot "code-line-wrap-override"
-
-let code_instance_counter = ref 0
-
-let fresh_code_instance_key () =
-  incr code_instance_counter;
-  "code-editor-" ^ string_of_int !code_instance_counter
 
 (* cljs components/block.cljs src-cp actions bar — .code-block-actions
    with a language picker button + copy button. Handlers live in
@@ -427,42 +412,13 @@ let code_block ?(self = "") ?(extra = []) ?(editable = true)
     | "edn" | "clj" | "cljc" | "cljs" | "clojurescript" -> "clojure"
     | l -> l
   in
-  let calc = lang = "calc" in
   let native = Lui_ui.host context = Lui_protocol.GenericHost in
-  let instance_key = fresh_code_instance_key () in
-  (row ~key:("fcb-" ^ self) ~grow:1.0
-    ~style_class:"ui-fenced-code-editor"
-    [ box ~key:"wrap" ~grow:1.0 ~style_class:"ls-code-editor-wrap"
-        [ code_block_actions ~self ~instance_key ~calc ~native lang
-        ; row ~key:"ec" ~grow:1.0 ~style_class:"extensions__code"
-            ([ (if (not native) && lang <> "" && not calc then
-                 text ~key:"lang"
-                   ~style_class:"extensions__code-lang"
-                   ~value:(String.lowercase_ascii lang) []
-               else Logseq_el.fragment [])
-             ; row ~key:"ce" ~grow:1.0 ~cross:`start
-                 ~style_class:
-                   (if calc then "code-editor code-editor--calc" else "code-editor")
-                 [ (* logseq-codemirror block role: the adapter emits the
-                      textarea#edit-block-<uuid>[data-lang] surface and
-                      mounts CM on it (editor/code_mirror.ml owns the
-                      instance) *)
-                   Logseq_codemirror.cm ~key:"ta" ~uuid:self ~instance_key ~lang
-                     ~value:code
-                     ~read_only:(not editable || self = "" || Ui_services.env_publishing ())
-                     ~source_role:"block"
-                     ~on_event:(fun ~name ~value ~key ->
-                       Code_mirror.on_native_event self ~name
-                         ~value:(Option.map save_source value) ~key)
-                     ()
-                 ; (if not calc || Code_mirror.calc_results_in_tree () then
-                      Logseq_el.fragment []
-                    else calc_results_for code)
-                 ]
-             ]
-            @ extra)
-        ]
-    ]))
+  Render_code.block ~self ~lang ~native ~editable ~extra ~source_role:"block"
+    ~actions:(fun ~instance_key ~calc ->
+      code_block_actions ~self ~instance_key ~calc ~native lang)
+    ~on_event:(fun ~name ~value ~key ->
+      Code_mirror.on_native_event self ~name ~value:(Option.map save_source value) ~key)
+    code)
 
 let has_sub hay needle =
   let n = String.length hay and m = String.length needle in

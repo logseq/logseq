@@ -390,91 +390,6 @@ let hidden_tag_ident (ident : string) : bool =
        ; "logseq.class/Code-block"; "logseq.class/Quote-block"
        ; "logseq.class/Math-block"; "logseq.class/Pdf-annotation" ]
 
-(* Editing focus changes affect at most two row occurrences (the old and new
-   editor). A per-row map over the global editing target still dirties every
-   mounted row just to recompute the same false value, so occurrences share
-   row-local boolean states and one bridge republishes only the transition
-   endpoints. *)
-type editing_occurrence_entry =
-  { occurrence_state : bool Signal.state
-  ; mutable occurrence_users : int
-  }
-
-type editing_occurrence_registry =
-  { occurrence_scheduler : Signal.scheduler
-  ; occurrence_target : (string * string) option Signal.signal
-  ; occurrence_entries : (string * string, editing_occurrence_entry) Hashtbl.t
-  ; mutable occurrence_previous : (string * string) option
-  ; occurrence_subscription : Signal.subscription option ref
-  }
-
-let editing_occurrence_registries : editing_occurrence_registry list ref = ref []
-
-let editing_occurrence_registry scheduler target =
-  match List.find_opt (fun registry ->
-      registry.occurrence_scheduler == scheduler && registry.occurrence_target == target)
-      !editing_occurrence_registries with
-  | Some registry -> registry
-  | None ->
-      let registry =
-        { occurrence_scheduler = scheduler
-        ; occurrence_target = target
-        ; occurrence_entries = Hashtbl.create 64
-        ; occurrence_previous = Signal.get target
-        ; occurrence_subscription = ref None
-        }
-      in
-      let publish key value =
-        match Hashtbl.find_opt registry.occurrence_entries key with
-        | Some entry -> Signal.set entry.occurrence_state value
-        | None -> ()
-      in
-      registry.occurrence_subscription :=
-        Some
-          (Signal.subscribe ~emit_initial:false target (fun next ->
-            let previous = registry.occurrence_previous in
-            if previous <> next then begin
-              Option.iter (fun key -> publish key false) previous;
-              Option.iter (fun key -> publish key true) next;
-              registry.occurrence_previous <- next
-            end));
-      editing_occurrence_registries := registry :: !editing_occurrence_registries;
-      registry
-
-let editing_occurrence ctx ~scope uuid =
-  let scheduler = ctx.Lui_ui.ui_scheduler in
-  let target = S.editing_target_sig () in
-  let registry = editing_occurrence_registry scheduler target in
-  let key = (uuid, scope) in
-  let entry =
-    match Hashtbl.find_opt registry.occurrence_entries key with
-    | Some entry ->
-        entry.occurrence_users <- entry.occurrence_users + 1;
-        entry
-    | None ->
-        let entry =
-          { occurrence_state =
-              Signal.state scheduler (registry.occurrence_previous = Some (uuid, scope))
-          ; occurrence_users = 1
-          }
-        in
-        Hashtbl.replace registry.occurrence_entries key entry;
-        entry
-  in
-  Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
-    entry.occurrence_users <- entry.occurrence_users - 1;
-    if entry.occurrence_users = 0 then begin
-      Hashtbl.remove registry.occurrence_entries key;
-      Signal.dispose_signal (Signal.value entry.occurrence_state);
-      if Hashtbl.length registry.occurrence_entries = 0 then begin
-        Option.iter Signal.dispose_subscription !(registry.occurrence_subscription);
-        registry.occurrence_subscription := None;
-        editing_occurrence_registries :=
-          List.filter (fun current -> current != registry) !editing_occurrence_registries
-      end
-    end);
-  Signal.value entry.occurrence_state
-
 (* cljs block-control-icon-size: heading chrome sizes differ, collapsed
    bullets shrink *)
 let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
@@ -522,7 +437,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
   in
   let editing = match editing with
     | Some signal -> signal
-    | None -> editing_occurrence ctx ~scope uuid in
+    | None -> S.editing_occurrence ctx ~scope uuid in
   (* one derived signal for all collapse-driven classes in this row —
      a fresh map per class_signal triples the subscriptions on every
      S.set publish. Owned into the row's scope so the collapse_sig
@@ -894,7 +809,11 @@ let block_bg_css = function
 let query_owner (b : Model.block) =
   if Render.is_query_block b || Render.is_cards_block b then b.block_uuid else None
 
-let content_el ?page_title ?query_function ?highlight ~scope ~editable uuid (b : Model.block) : t =
+let content_el ?page_title ?query_function ?highlight ~mirror ~live ~scope ~editable uuid (b : Model.block) : t =
+  let b = match live with
+    | `Rich title -> { b with Model.block_title = title }
+    | `Plain | `Stored -> b
+  in
   (* style width:100% — cljs parity (block.cljs): gives the inline element a
      nonzero box so empty blocks stay clickable. cursor:text in the style
      string is ignored by the native host; the cursor prop is what it
@@ -915,11 +834,16 @@ let content_el ?page_title ?query_function ?highlight ~scope ~editable uuid (b :
        match b.Model.block_hl_color with
        | Some c -> [ ("data-hl-color", c) ]
        | None -> [])
-    (match b.Model.block_asset_type with
-     | Some ext when not (Asset_dom.is_media ext) ->
+    (match live, b.Model.block_asset_type with
+     | `Plain, _ ->
+         [ text ~key:"btw-t-span" ~style_class:"block-title-wrap"
+             ~value:(reactive (Option.value ~default:b.block_title) mirror) [] ]
+     | _, Some ext when not (Asset_dom.is_media ext) ->
          [ Asset_dom.content_view uuid b ]
      | _ ->
-     let resolved_title = S.title_for uuid b.block_title in
+     let resolved_title = match live with
+       | `Rich title -> title
+       | _ -> S.title_for uuid b.block_title in
      let title () =
        Render.title_block ~self:uuid ~annot:true ?query_function ?highlight
          ~editable ~resolved:resolved_title b
@@ -959,16 +883,33 @@ let content_el ?page_title ?query_function ?highlight ~scope ~editable uuid (b :
 let editor_el ?(cls = "") ?typography uuid scope : t =
   Editor_surface.mount ~cls ?typography uuid scope
 
-let content_wrapper ?page_title ?query_function ?highlight ~scope ~editable uuid (b : Model.block) : t =
+let content_wrapper ?page_title ?query_function ?highlight ~mirror ~scope ~editable uuid (b : Model.block) : t =
   (* cljs puts .block-content-wrapper only around display content;
      the editor replaces it directly under .block-row. Native hit testing
      reads data-blockid/data-edit-scope from block-content itself, so the
      web-only wrapper row is not needed there. *)
+  (* A plain draft keeps its text node for the entire typing run. Rich
+     formatting still uses the normal renderer as its structure changes. *)
+  let layout = function
+    | None -> `Stored
+    | Some title when highlight = None && b.block_heading = None
+        && b.block_asset_type = None && b.block_display_type = None
+        && b.block_ls_type <> Some "annotation" && not b.block_is_query
+        && not (Render.is_cards_block b)
+        && Render.heading_level title = None
+        && Render.title_outer_kind {b with Model.block_title = title} = Some `inline
+        && Render_inline.plain_text title <> None -> `Plain
+    | Some title -> `Rich title
+  in
   let target =
     Jump_state.target ~enabled:editable ~key:"content"
       ~owner:(Jump_state.owner ~scope ~container:uuid)
       ~activate:(fun () -> Editor_actions.enter_edit ~scope uuid (-1))
-      (content_el ?page_title ?query_function ?highlight ~scope ~editable uuid b)
+      (Lui_elements.scoped (fun ctx ->
+         let shape = Logseq_el.own ctx (Signal.map layout mirror) in
+         reactive ~equal:(=) (fun live ->
+           content_el ?page_title ?query_function ?highlight ~mirror ~live ~scope ~editable uuid b)
+           shape))
   in
   if Ui_services.env_paints_caret () then target
   else
@@ -1007,7 +948,7 @@ let asset_transfer uuid =
                  | None -> spinner ~size:`sm []) ])
       current_progress)
 
-let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing uuid scope (b : Model.block) : t =
+let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing ~mirror uuid scope (b : Model.block) : t =
   (* cljs unmounts .block-content while editing and removes the editor
      entirely in normal mode — .block-title-wrap must be absent for the
      edited block or e2e counts a stale title *)
@@ -1033,7 +974,7 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
               if editing && editable && Editor_state.is_raw_code uuid then
                 editor_el uuid scope
               else
-                content_wrapper ?page_title ?query_function ?highlight ~scope ~editable uuid b
+                content_wrapper ?page_title ?query_function ?highlight ~mirror ~scope ~editable uuid b
           | _ ->
               if editing && editable then
                 (match block_heading_tag b with
@@ -1045,7 +986,7 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
                      if b.block_display_type <> Some "quote" && Render.quote_body b.block_title <> None
                      then Render.quote_surface ~key:("quote-editor-" ^ uuid) [editor]
                      else editor)
-              else content_wrapper ?page_title ?query_function ?highlight ~scope ~editable uuid b))
+              else content_wrapper ?page_title ?query_function ?highlight ~mirror ~scope ~editable uuid b))
     editing
 
 (* -- tags chips (components/block.cljs tags-cp): sibling of the content
@@ -1323,7 +1264,8 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
     ?(flat = false) ?(depth = 0) ~editable ~library ?threading ?active_chain scope (b : Model.block) : t =
  Lui_elements.scoped (fun ctx ->
   let uuid = Option.value b.block_uuid ~default:"" in
-  let editing = editing_occurrence ctx ~scope uuid in
+  let editing = S.editing_occurrence ctx ~scope uuid in
+  let mirror = S.mirror_occurrence ctx ~scope uuid in
   let key = block_key b in
   let row_hover =
     if Ui_services.env_native_block_controls () then
@@ -1355,7 +1297,7 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
             let query_function = Option.map (fun owner context expression ->
               Views_view.watch_function ?page_title context ~owner expression) owner in
             content_or_editor ?page_title ?query_function
-              ~editable ~editing uuid
+              ~editable ~editing ~mirror uuid
               scope b)
   in
   let content_cell =
@@ -1700,13 +1642,24 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = [])
      refresh mounts ref rows before any editable row) — the state must
      exist before the per-row signals below *)
   S.ensure ctx;
+  let render = block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
+    ?highlight ~collapse_scope ~persist_collapse in
+  if depth <> 0 || Ui_services.env_publishing () || b.block_uuid = None then render b
+  else
+    let blocks = Signal.state ctx.Lui_ui.ui_scheduler [b] in
+    let remove = S.register_block_source ~scope:collapse_scope ~kind:S.Outliner
+      ?focused_root:b.block_uuid ~publish_blocks:(Runtime.signal_set blocks)
+      (fun () -> Runtime.signal_get blocks) in
+    Signal.on_dispose ctx.Lui_ui.ui_scope remove;
+    keyed ~source:(Signal.value blocks) ~key:block_key ~cmp:String.compare
+      ~mount:(fun root -> reactive ~equal:(==) render root))
+
+and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
+    ?highlight ~collapse_scope ~persist_collapse (b : Model.block) : t =
+ Lui_elements.scoped (fun ctx ->
   (let uuid = Option.value b.block_uuid ~default:"" in
-  let editing = editing_occurrence ctx ~scope:collapse_scope uuid in
+  let editing = S.editing_occurrence ctx ~scope:collapse_scope uuid in
   let editable = not (Ui_services.env_publishing ()) in
-  if depth = 0 && editable then begin
-    let remove = S.register_block_source ~scope:collapse_scope ~kind:S.Outliner (fun () -> [b]) in
-    Signal.on_dispose ctx.Lui_ui.ui_scope remove
-  end;
   let on_toggle () =
     Editor_actions.exit_edit ~select:false;
     Editor_actions.toggle_collapse_block ~scope:collapse_scope
@@ -1773,7 +1726,8 @@ and block_row_static ?(depth = 0) ?(library = false) ?(siblings = [])
                                     [ row ~gap:4 ~grow:1. ~min_width:0 ~cross:`start
                                         [ Properties_area.block_left_chips ~scope:"reference" ~uuid ~page_title:false
                                             ~first_line:(Some (line_height, line_offset))
-                                        ; content_or_editor ?highlight ~editable ~editing uuid collapse_scope b ]
+                                        ; content_or_editor ?highlight ~editable ~editing
+                                            ~mirror:(S.mirror_occurrence ctx ~scope:collapse_scope uuid) uuid collapse_scope b ]
                                     ; Ui_parts.int_prop Lui_protocol.MinHeight
                                         ~value:(reactive (fun narrow -> if narrow then 24 else line_height) narrow)
                                       (Ui_parts.int_prop Lui_protocol.MarginTop

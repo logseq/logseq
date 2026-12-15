@@ -317,7 +317,6 @@ type dom = {
   scroll_row_into_view : scroller:el -> row:el -> unit;
   scroll_table_cell_into_view : el -> unit;
   ensure_fixups : unit -> unit;
-  selected_block_uuids : unit -> string list;
 }
 
 type t = {
@@ -453,7 +452,6 @@ val dom_confirm : string -> bool
 val dom_scroll_row_into_view : scroller:el -> row:el -> unit
 val dom_scroll_table_cell_into_view : el -> unit
 val dom_ensure_fixups : unit -> unit
-val dom_selected_block_uuids : unit -> string list
 
 val timers_timeout : (unit -> unit) -> int -> int
 val timers_clear_timeout : int -> unit

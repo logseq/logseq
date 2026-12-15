@@ -1203,9 +1203,6 @@
  :plugin.themes/group "Temaer ({1})"
  :plugin.themes/light-and-dark "lyse & mørke temaer"
 
- :profiler/input-fn-placeholder "skriv inn funksjonsnavn her"
- :profiler/unregister "Avregistrer"
-
  :property/add-choice "Legg til valg"
  :property/add-choices "Legg til valg"
  :property/add-description "Legg til beskrivelse"

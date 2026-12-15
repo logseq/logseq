@@ -42,7 +42,6 @@ let run () =
   let publishing_ref = ref true and online_ref = ref true in
   let uuid_seq = ref 0 and opened_urls : string list ref = ref [] in
   let prevented = ref 0 in
-  let uuids = ref [ "u1"; "u2" ] in
   let emitted : (string * string) list ref = ref [] in
   let set_hash s =
     if s <> !hash_ref then begin
@@ -352,7 +351,6 @@ let run () =
          ; scroll_row_into_view = (fun ~scroller:_ ~row:_ -> ())
          ; scroll_table_cell_into_view = (fun _ -> ())
          ; ensure_fixups = (fun () -> ())
-         ; selected_block_uuids = (fun () -> !uuids)
          })
     ; timers =
         { Ui_services.timeout = (fun f _ -> schedule pending_timers f)
@@ -523,6 +521,4 @@ let run () =
   check "dom metrics"
     (Ui_services.dom_viewport_width () = 1024.
      && Ui_services.dom_query "body" = None);
-  check "selected uuids"
-    (Ui_services.dom_selected_block_uuids () = [ "u1"; "u2" ]);
   print_endline "PASS services: installation, storage, theme, navigation, document, ops"

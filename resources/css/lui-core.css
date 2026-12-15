@@ -1036,6 +1036,11 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
 
   /* cljs keeps the mb-16 trailing space inside .page */
 
+  /* Only the item list scrolls when an outline grows or reorders. */
+  .cp__right-sidebar-scrollable.lui-scroll[data-orientation='vertical'] {
+    overflow: visible;
+  }
+
   .sidebar-item-list {
     margin-left: 0.25rem;
     padding-bottom: 150px;
@@ -1196,6 +1201,13 @@ a.page-title {
   margin-left: -8px;
   display: block;
   color: inherit;
+}
+
+/* The web host sets an inline pointer on interactive title and link nodes. */
+[data-sidebar-shift="true"] :is(.journal-title, .page-title,
+    .ls-page-title .block-title-wrap, .block-ref, .page-ref, a.tag,
+    .bullet-container.cursor) {
+  cursor: e-resize !important;
 }
 
 /* ==================== Page properties panel ============================= */

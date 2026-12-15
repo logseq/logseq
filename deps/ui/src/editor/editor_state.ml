@@ -173,7 +173,6 @@ let focused_block : string option ref = ref None
    outliner editing record. Track its live source separately so plugin
    editing reads keep the same contract while that editor is mounted. *)
 let standalone_editor : (string * string) option ref = ref None
-let set_standalone_editor v = standalone_editor := v
 let get_standalone_buffer () = Option.map snd !standalone_editor
 let get_standalone_uuid () = Option.map fst !standalone_editor
 
@@ -745,6 +744,19 @@ let outliner_blocks_in_scope scope =
       | Some { source_kind = Outliner; source_blocks; _ } -> Some (source_blocks ())
       | Some { source_kind = Field_editor; _ } | None -> None
 
+(* A focused view owns just its root. A sibling inserted from another
+   view belongs to the containing page, outside this projection. *)
+let project_outline root blocks =
+  match root with
+  | None -> blocks
+  | Some uuid -> Option.to_list (find_in blocks uuid)
+
+let iter_writable_outlines f =
+  List.iter (function
+    | {source_kind = Outliner; publish_blocks = Some publish; source_blocks;
+       focused_root; _} -> f focused_root (source_blocks ()) publish
+    | _ -> ()) !extra_sources
+
 let original_owner_in_scope ~scope uuid =
   let found = match journals_in_scope scope with
     | Some journals ->
@@ -779,6 +791,83 @@ let find uuid =
                   tree *)
                find_in (Quick_add_state.value ()).Quick_add_state.blocks
                  uuid)
+
+(* One subscription per editor. A keystroke only visits mounted copies of
+   the edited UUID. The editor itself receives a stable focus flag, while
+   other occurrences receive the new title. *)
+type occurrence_registry =
+  { source : editing option Signal.signal
+  ; listeners : (string, (unit -> unit) list) Hashtbl.t
+  ; subscription : Signal.subscription
+  }
+
+let occurrence_registries : occurrence_registry list ref = ref []
+
+let notify_occurrences listeners uuid =
+  Option.iter (List.iter (fun update -> update ())) (Hashtbl.find_opt listeners uuid)
+
+let occurrence_registry () =
+  let source = editing_sig () in
+  match List.find_opt (fun r -> r.source == source) !occurrence_registries with
+  | Some registry -> registry
+  | None ->
+      let listeners = Hashtbl.create 64 in
+      let previous = ref (Signal.get source) in
+      let subscription = Signal.subscribe ~emit_initial:false source (fun next ->
+        let last = !previous in
+        previous := next;
+        match last, next with
+        | Some old, Some current when old.uuid = current.uuid ->
+            if old.scope <> current.scope || old.buffer <> current.buffer then
+              notify_occurrences listeners current.uuid
+        | _ ->
+            Option.iter (fun e -> notify_occurrences listeners e.uuid) last;
+            Option.iter (fun e -> notify_occurrences listeners e.uuid) next) in
+      let registry = {source; listeners; subscription} in
+      occurrence_registries := registry :: !occurrence_registries;
+      registry
+
+let set_standalone_editor next =
+  let previous = !standalone_editor in
+  standalone_editor := next;
+  let notify (uuid, _) =
+    List.iter (fun r -> notify_occurrences r.listeners uuid) !occurrence_registries
+  in
+  if Option.map fst previous <> Option.map fst next then Option.iter notify previous;
+  if previous <> next then Option.iter notify next
+
+let observe_occurrence (ctx : Lui_ui.ui_context) uuid read =
+  ensure ctx;
+  let registry = occurrence_registry () in
+  let listeners = registry.listeners in
+  let value = Signal.state ctx.ui_scheduler (read ()) in
+  let update () =
+    let next = read () in
+    if Runtime.signal_get value <> next then Signal.set value next
+  in
+  let callbacks () = Option.value (Hashtbl.find_opt listeners uuid) ~default:[] in
+  Hashtbl.replace listeners uuid (update :: callbacks ());
+  Signal.on_dispose ctx.ui_scope (fun () ->
+    (match List.filter (fun f -> f != update) (callbacks ()) with
+     | [] -> Hashtbl.remove listeners uuid
+     | rest -> Hashtbl.replace listeners uuid rest);
+    Signal.dispose_signal (Signal.value value);
+    if Hashtbl.length listeners = 0 then begin
+      Signal.dispose_subscription registry.subscription;
+      occurrence_registries := List.filter (fun r -> r != registry) !occurrence_registries
+    end);
+  Signal.value value
+
+let editing_occurrence ctx ~scope uuid =
+  observe_occurrence ctx uuid (fun () ->
+    Option.exists (fun e -> e.uuid = uuid && e.scope = scope) (editing ()))
+
+let mirror_occurrence ctx ?scope uuid =
+  observe_occurrence ctx uuid (fun () ->
+    match editing (), !standalone_editor with
+    | Some e, _ when e.uuid = uuid && scope <> Some e.scope -> Some e.buffer
+    | _, Some (id, title) when id = uuid -> Some title
+    | _ -> None)
 
 (* committed edit buffers, applied to rendered titles immediately — the
    page model only catches up once the worker transact+refresh lands, and
@@ -836,6 +925,15 @@ let unsaved_title_override uuid title =
 let title_for uuid fallback =
   Option.fold ~none:fallback ~some:(fun value -> value.displayed)
     (Hashtbl.find_opt display_overrides uuid)
+
+let title_signal (ctx : Lui_ui.ui_context) uuid title =
+  match uuid with
+  | None -> Signal.constant ctx.ui_scheduler title
+  | Some id ->
+      Signal.own_signal ctx.ui_scope
+        (Signal.map (function
+           | Some live -> live
+           | None -> title_for id title) (mirror_occurrence ctx id))
 
 let clear_overrides ?through () =
   match through with
