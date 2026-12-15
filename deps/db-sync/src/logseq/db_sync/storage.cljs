@@ -36,6 +36,7 @@
   (ensure-tx-log-column! sql "outliner_op")
   (ensure-tx-log-column! sql "tx_id")
   (ensure-tx-log-column! sql "reverse_tx")
+  (ensure-tx-log-column! sql "username")
   (common/sql-exec sql
                    (str "create table if not exists tx_page ("
                         "t INTEGER not null,"
@@ -226,17 +227,20 @@
 
 (defn append-tx!
   ([sql t tx-str created-at outliner-op tx-id]
-   (append-tx! sql t tx-str created-at outliner-op tx-id nil []))
+   (append-tx! sql t tx-str created-at outliner-op tx-id nil [] nil))
   ([sql t tx-str created-at outliner-op tx-id reverse-tx-str page-uuids]
+   (append-tx! sql t tx-str created-at outliner-op tx-id reverse-tx-str page-uuids nil))
+  ([sql t tx-str created-at outliner-op tx-id reverse-tx-str page-uuids username]
    (common/sql-exec sql
-                    (str "insert into tx_log (t, tx, reverse_tx, created_at, outliner_op, tx_id) values (?, ?, ?, ?, ?, ?)"
-                         " on conflict(t) do update set tx = excluded.tx, reverse_tx = excluded.reverse_tx, created_at = excluded.created_at, outliner_op = excluded.outliner_op, tx_id = excluded.tx_id")
+                    (str "insert into tx_log (t, tx, reverse_tx, created_at, outliner_op, tx_id, username) values (?, ?, ?, ?, ?, ?, ?)"
+                         " on conflict(t) do update set tx = excluded.tx, reverse_tx = excluded.reverse_tx, created_at = excluded.created_at, outliner_op = excluded.outliner_op, tx_id = excluded.tx_id, username = excluded.username")
                     t
                     tx-str
                     reverse-tx-str
                     created-at
                     (outliner-op->sql outliner-op)
-                    (when tx-id (str tx-id)))
+                    (when tx-id (str tx-id))
+                    (when (string? username) username))
    (common/sql-exec sql "delete from tx_page where t = ?" t)
    (doseq [page-uuid (distinct page-uuids)]
      (common/sql-exec sql "insert or ignore into tx_page (t, page_uuid) values (?, ?)" t page-uuid))))
@@ -335,13 +339,14 @@
            :page-uuids (if-let [pages (aget row "page_uuids")]
                          (into [] (filter some?) (js->clj (js/JSON.parse pages)))
                          [])}
-    (some? (aget row "tx_id")) (assoc :tx-id (uuid (aget row "tx_id")))))
+    (some? (aget row "tx_id")) (assoc :tx-id (uuid (aget row "tx_id")))
+    (some? (aget row "username")) (assoc :username (aget row "username"))))
 
 (defn fetch-history-page [sql before-t min-created-at limit]
   (mapv history-entry
         (common/get-sql-rows
          (common/sql-exec sql
-                          (str "select tx_log.t, tx_log.reverse_tx, tx_log.created_at, tx_log.outliner_op, tx_log.tx_id,"
+                          (str "select tx_log.t, tx_log.reverse_tx, tx_log.created_at, tx_log.outliner_op, tx_log.tx_id, tx_log.username,"
                                " json_group_array(tx_page.page_uuid) as page_uuids"
                                " from tx_log left join tx_page on tx_page.t = tx_log.t"
                                " where tx_log.t <= ? and tx_log.created_at >= ?"
@@ -378,10 +383,11 @@
           (cond-> {:t (aget row "t")
                    :created-at (aget row "created_at")
                    :outliner-op (sql->outliner-op (aget row "outliner_op"))}
-            (some? (aget row "tx_id")) (assoc :tx-id (uuid (aget row "tx_id")))))
+            (some? (aget row "tx_id")) (assoc :tx-id (uuid (aget row "tx_id")))
+            (some? (aget row "username")) (assoc :username (aget row "username"))))
         (common/get-sql-rows
          (common/sql-exec sql
-                          (str "select tx_log.t, tx_log.created_at, tx_log.outliner_op, tx_log.tx_id"
+                          (str "select tx_log.t, tx_log.created_at, tx_log.outliner_op, tx_log.tx_id, tx_log.username"
                                " from tx_page join tx_log on tx_log.t = tx_page.t"
                                " where tx_page.page_uuid = ? and tx_page.t <= ? and tx_log.created_at >= ?"
                                " order by tx_page.t desc limit ?")
@@ -491,7 +497,7 @@
         sql
         (fn []
           (let [new-t (inc (get-t sql))]
-            (append-tx! sql new-t tx-str created-at (:outliner-op tx-meta) (:tx-id tx-meta) reverse-tx-str page-uuids)
+            (append-tx! sql new-t tx-str created-at (:outliner-op tx-meta) (:tx-id tx-meta) reverse-tx-str page-uuids (:username tx-meta))
             (set-t! sql new-t)
             ;; The report describes the graph mutation, including datoms
             ;; omitted or rewritten for transport.

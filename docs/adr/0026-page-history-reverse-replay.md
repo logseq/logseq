@@ -71,9 +71,15 @@ tx_log (
   reverse_tx text,
   created_at integer,
   outliner_op text,
-  tx_id text
+  tx_id text,
+  username text
 )
 ```
+
+The optional `username` is attribution metadata captured from the authenticated
+sync request context. It is display metadata only: it must not affect replay,
+ordering, checksums, or retention. Rows written before attribution was added
+may have no username.
 
 Local-only graphs should use the same logical journal shape in dedicated local
 history storage. History rows must not be written into the canonical graph as

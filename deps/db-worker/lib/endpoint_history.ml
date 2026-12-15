@@ -36,7 +36,8 @@ let version_info_wire (v : History_store.version_info) : Wire.t =
     ([ keyword_field "t" (Wire.Int v.version)
      ; keyword_field "created-at" (Wire.Int64 v.version_created_at) ]
     @ optional_string_field "outliner-op" v.version_outliner_op
-    @ optional_string_field "tx-id" v.version_tx_id)
+    @ optional_string_field "tx-id" v.version_tx_id
+    @ optional_string_field "username" v.version_username)
 
 let server_version_wire w : Wire.t =
   let copy_string key =
@@ -56,7 +57,8 @@ let server_version_wire w : Wire.t =
        | Some (Wire.Float t) -> [ keyword_field "created-at" (Wire.Int64 (Int64.of_float t)) ]
        | _ -> [])
     @ copy_string "outliner-op"
-    @ copy_string "tx-id")
+    @ copy_string "tx-id"
+    @ copy_string "username")
 
 type history_context =
   { db : db

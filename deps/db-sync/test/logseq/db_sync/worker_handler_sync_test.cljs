@@ -137,16 +137,18 @@
                             :block/page page-ref
                             :block/parent page-ref
                             :block/order "a1"}])
-        (d/transact! conn [[:db/add block-ref :block/title "v2"]])
+        (d/transact! conn [[:db/add block-ref :block/title "v2"]] {:username "alice"})
         (let [entries (storage/fetch-history-page sql 2 0 10)
               versions (storage/fetch-page-history-versions sql (str page-uuid) 2 0 10)]
           (is (= [2 1] (mapv :t entries)))
+          (is (= "alice" (:username (first entries))))
           (is (every? (fn [entry]
                         (and (string? (:reverse-tx entry))
                              (seq (common/read-transit (:reverse-tx entry)))
                              (contains? (set (:page-uuids entry)) (str page-uuid))))
                       entries))
-          (is (= [2 1] (mapv :t versions))))))))
+          (is (= [2 1] (mapv :t versions)))
+          (is (= "alice" (:username (first versions)))))))))
 
 (deftest missing-entity-and-invalid-data-rejections-are-not-retryable-test
   (with-memory-sql

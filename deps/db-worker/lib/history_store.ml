@@ -11,6 +11,7 @@ type row =
   ; created_at : int64
   ; outliner_op : string option
   ; tx_id : string option
+  ; username : string option
   ; reverse_tx : Wire.t list
   ; page_uuids : string list
   }
@@ -20,6 +21,7 @@ type version_info =
   ; version_created_at : int64
   ; version_outliner_op : string option
   ; version_tx_id : string option
+  ; version_username : string option
   }
 
 let write_payload items = Transit_codec.to_string (Wire.Array items)
@@ -40,15 +42,16 @@ let insert_row_txn db (row : row) =
     <> None
   in
   Sync_client_op.run db
-    ( "insert into history_tx (source, version, created_at, outliner_op, tx_id, reverse_tx) "
-    ^ "values (?, ?, ?, ?, ?, ?) on conflict(source, version) do update set "
+    ( "insert into history_tx (source, version, created_at, outliner_op, tx_id, username, reverse_tx) "
+    ^ "values (?, ?, ?, ?, ?, ?, ?) on conflict(source, version) do update set "
     ^ "created_at = excluded.created_at, outliner_op = excluded.outliner_op, "
-    ^ "tx_id = excluded.tx_id, reverse_tx = excluded.reverse_tx" )
+    ^ "tx_id = excluded.tx_id, username = excluded.username, reverse_tx = excluded.reverse_tx" )
     [ Sqlite.Text row.source
     ; Sqlite.Integer (Int64.of_int row.version)
     ; Sqlite.Integer row.created_at
     ; Sync_client_op.text_opt row.outliner_op
     ; Sync_client_op.text_opt row.tx_id
+    ; Sync_client_op.text_opt row.username
     ; Sqlite.Text (write_payload row.reverse_tx) ];
   if replacing then
     Sync_client_op.run db "delete from history_page where source = ? and version = ?"
@@ -94,12 +97,21 @@ let record_local_tx ?(index_pages = true) repo (tx_report : tx_report) (reversed
     | Some (Keyword s) -> Some s
     | _ -> None
   in
+  let username =
+    match List.assoc_opt "username" tx_meta with
+    | Some (String s) when String.trim s <> "" -> Some s
+    | _ -> (
+        match Option.bind (Worker_util.get_id_token ()) Worker_util.parse_jwt with
+        | Some claims -> claims.username
+        | None -> None)
+  in
   insert_row repo
     { source = source_local
     ; version = tx_report.db_after.max_tx
     ; created_at = Time.epoch_ms_to_int64 (Time.now ())
     ; outliner_op
     ; tx_id
+    ; username
     ; reverse_tx = reversed
     ; page_uuids =
         (if index_pages then
@@ -138,6 +150,10 @@ let row_of_wire w : row option =
              | Some (Wire.String s) -> Some s
              | Some (Wire.Uuid s) -> Some s
              | _ -> None)
+        ; username =
+            (match Wire.get "username" w with
+             | Some (Wire.String s) when String.trim s <> "" -> Some s
+             | _ -> None)
         ; reverse_tx = read_payload reverse_payload
         ; page_uuids =
             (match Wire.get "page-uuids" w with
@@ -162,14 +178,15 @@ let row_of_sqlite source (r : Sqlite.row) : row =
   ; created_at = Sync_client_op.col_int64 r 1
   ; outliner_op = Sync_client_op.col_text_opt r 2
   ; tx_id = Sync_client_op.col_text_opt r 3
-  ; reverse_tx = read_payload (Sync_client_op.col_text r 4)
+  ; username = Sync_client_op.col_text_opt r 4
+  ; reverse_tx = read_payload (Sync_client_op.col_text r 5)
   ; page_uuids = []
   }
 
 let reverse_rows_newest repo ~source ~before ~limit : row list =
   let db = db repo in
   Sync_client_op.rows db
-    ( "select version, created_at, outliner_op, tx_id, reverse_tx from history_tx "
+    ( "select version, created_at, outliner_op, tx_id, username, reverse_tx from history_tx "
     ^ "where source = ? and version <= ? order by version desc limit ?" )
     [ Sqlite.Text source; Sqlite.Integer (Int64.of_int before); Sqlite.Integer (Int64.of_int limit) ]
   |> List.map (row_of_sqlite source)
@@ -190,7 +207,7 @@ let has_version repo ~source version : bool =
 let page_versions repo ~source ~page_uuid ~before ~limit : version_info list =
   let db = db repo in
   Sync_client_op.rows db
-    ( "select history_page.version, history_tx.created_at, history_tx.outliner_op, history_tx.tx_id "
+    ( "select history_page.version, history_tx.created_at, history_tx.outliner_op, history_tx.tx_id, history_tx.username "
     ^ "from history_page join history_tx on history_tx.source = history_page.source "
     ^ "and history_tx.version = history_page.version "
     ^ "where history_page.source = ? and history_page.page_uuid = ? and history_page.version <= ? "
@@ -204,6 +221,7 @@ let page_versions repo ~source ~page_uuid ~before ~limit : version_info list =
          ; version_created_at = Sync_client_op.col_int64 r 1
          ; version_outliner_op = Sync_client_op.col_text_opt r 2
          ; version_tx_id = Sync_client_op.col_text_opt r 3
+         ; version_username = Sync_client_op.col_text_opt r 4
          })
 
 let prune_before repo ~created_before =

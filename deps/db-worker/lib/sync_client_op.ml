@@ -75,6 +75,7 @@ let history_tx_sql =
   ^ "created_at integer not null,"
   ^ "outliner_op text,"
   ^ "tx_id text,"
+  ^ "username text,"
   ^ "reverse_tx text not null,"
   ^ "primary key (source, version)"
   ^ ")"
@@ -142,6 +143,10 @@ let ensure_schema (db : Sqlite.db) =
               where pending = 1 and history_id is null and undo_redo in ('undo', 'redo')|};
         Sqlite.exec db ~sql:sync_conflicts_sql ~bind:[||];
         Sqlite.exec db ~sql:history_tx_sql ~bind:[||];
+        if Sqlite.query db
+             ~sql:"select 1 from pragma_table_info('history_tx') where name = 'username'"
+             ~bind:[||] = [] then
+          Sqlite.exec db ~sql:"alter table history_tx add column username text" ~bind:[||];
         Sqlite.exec db ~sql:history_page_sql ~bind:[||];
         Sqlite.exec db ~sql:history_created_at_index_sql ~bind:[||];
         Sqlite.exec db ~sql:pending_index_sql ~bind:[||];

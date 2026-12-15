@@ -89,7 +89,8 @@
    [:reverse-tx [:maybe :string]]
    [:page-uuids [:sequential :string]]
    [:created-at [:maybe :int]]
-   [:outliner-op {:optional true} [:maybe :keyword]]])
+   [:outliner-op {:optional true} [:maybe :keyword]]
+   [:username {:optional true} [:maybe :string]]])
 
 (def history-pull-ok-schema
   [:map
@@ -101,7 +102,8 @@
    [:tx-id {:optional true} :uuid]
    [:t :int]
    [:created-at [:maybe :int]]
-   [:outliner-op {:optional true} [:maybe :keyword]]])
+   [:outliner-op {:optional true} [:maybe :keyword]]
+   [:username {:optional true} [:maybe :string]]])
 
 (def page-history-ok-schema
   [:map

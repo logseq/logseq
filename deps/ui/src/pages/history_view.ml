@@ -14,6 +14,7 @@ type target =
 type version =
   { version_t : int
   ; created_at : float
+  ; username : string option
   }
 
 type versions_state =
@@ -54,6 +55,10 @@ let float_of_wire = function
   | Wire.Float n -> Some n
   | _ -> None
 
+let string_of_wire = function
+  | Wire.String s when String.trim s <> "" -> Some s
+  | _ -> None
+
 let versions_of_wire w =
   match w with
   | Wire.Array rows ->
@@ -67,6 +72,9 @@ let versions_of_wire w =
                     Option.value
                       (float_of_wire (Option.value (Wire.get row "created-at") ~default:Wire.Nil))
                       ~default:0.
+                ; username =
+                    Option.value (Wire.get row "username") ~default:Wire.Nil
+                    |> string_of_wire
                 }
           | None -> None)
         rows
@@ -191,20 +199,32 @@ let version_button ~selected_signal ~on_select ~is_current v =
       let selected = selected_version = Some v.version_t in
       Ui_components.button ~key:("phv-" ^ string_of_int v.version_t)
         ~accessibility_identifier:("page-history-version-" ^ string_of_int v.version_t)
-        ~size:`sm ~height:36 ~width:250 ~main:`start ~cross:`center ~gap:8
+        ~size:`sm ~height:(if v.username = None then 36 else 48) ~width:250
+        ~main:`start ~cross:`center ~gap:8
         ~padding_horizontal:10 ~padding_vertical:4
         ~variant:(if selected then `secondary else `ghost)
         ~text:"" ~label:(version_label v) ~tooltip:(version_tooltip v)
         ~on_press:(fun _ -> on_select v)
-        [ row ~key:"content" ~cross:`center ~gap:8 ~min_width:0
+        [ row ~key:"content" ~cross:`center ~gap:8 ~min_width:0 ~grow:1.
             [ text ~key:"dot" ~font_size:"8px"
                 ~foreground:(if selected then "hsl(var(--primary))" else "hsl(var(--muted-foreground))")
                 ~value:{js|●|js} []
-            ; text ~key:"time" ~font_size:"0.8125rem" ~font_weight:(if selected then 600 else 500)
-                ~value:(version_label v) []
-            ; (if is_current then
-                 pill ~key:"current" ~icon_name:"check" ~label:(U.t "page.history/current")
-               else Logseq_el.nothing) ] ])
+            ; column ~key:"meta" ~gap:1 ~grow:1. ~min_width:0
+                [ row ~key:"time-row" ~cross:`center ~gap:6 ~min_width:0
+                    [ text ~key:"time" ~font_size:"0.8125rem" ~font_weight:(if selected then 600 else 500)
+                        ~value:(version_label v) []
+                    ; (if is_current then
+                         pill ~key:"current" ~icon_name:"check" ~label:(U.t "page.history/current")
+                       else Logseq_el.nothing) ]
+                ; (match v.username with
+                   | Some username ->
+                       row ~key:"author" ~cross:`center ~gap:4 ~min_width:0
+                         [ Icons.icon ~key:"author-icon" ~size:11. "user"
+                         ; text ~key:"author-name" ~font_size:"0.6875rem"
+                             ~foreground:"hsl(var(--muted-foreground))" ~grow:1. ~min_width:0
+                             ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
+                             ~value:username [] ]
+                   | None -> Logseq_el.nothing) ] ] ])
     (Signal.value selected_signal)
 
 let versions_list ~selected_signal ~on_select rows =
@@ -248,7 +268,16 @@ let detail_header v =
         ; column ~key:"titles" ~gap:1 ~min_width:0
             [ text ~key:"title" ~font_size:"0.875rem" ~font_weight:600 ~value:(version_detail_title v) []
             ; text ~key:"version" ~font_size:"0.75rem" ~foreground:"hsl(var(--muted-foreground))"
-                ~value:(version_tooltip v) [] ] ]
+                ~value:(version_tooltip v) []
+            ; (match v.username with
+               | Some username ->
+                   row ~key:"author" ~cross:`center ~gap:4 ~min_width:0
+                     [ Icons.icon ~key:"author-icon" ~size:12. "user"
+                     ; text ~key:"author-name" ~font_size:"0.75rem"
+                         ~foreground:"hsl(var(--muted-foreground))" ~min_width:0
+                         ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
+                         ~value:username [] ]
+               | None -> Logseq_el.nothing) ] ]
     ; pill ~key:"readonly" ~icon_name:"lock" ~label:(U.t "page.history/read-only") ]
 
 let detail_view detail =
