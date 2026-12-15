@@ -1741,6 +1741,7 @@ let table_header ?rows ?group_key inst cols : t =
   Signal.on_unmount scope (fun () -> Drag_drop.Pointer.cancel drag_pointer);
   let is_select c = c.V.c_id = "select" in
   let start_column_drag group c (detail : pointer_detail) =
+    if detail.button = 0 then Drag_drop.Pointer.reset drag_pointer;
     if detail.button = 0 && not (is_select c) then begin
       let drag_columns = List.filter (fun c -> not (is_select c)) group in
       let ids = List.map (fun c -> c.V.c_id) drag_columns in
