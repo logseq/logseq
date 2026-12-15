@@ -1910,30 +1910,26 @@
    (resolve-position db target-block position #{}))
   ([db target-block position moving-ids]
    (let [target (d/entity db (:db/id target-block))
-         no-siblings? (or (ldb/page? target)
-                          (:logseq.property/created-from-property target)
-                          (:block/closed-value-property target))]
+         parent (:block/parent target)
+         sibling-target? (and parent
+                              (not (ldb/page? target))
+                              (not (:logseq.property/created-from-property target))
+                              (not (:block/closed-value-property target)))
+         after-last-staying (fn [destination children]
+                              (if-let [anchor (last (remove #(contains? moving-ids (:db/id %)) children))]
+                                [anchor {:sibling? true}]
+                                [destination {:sibling? false :top? true}]))]
      (case position
-       "before" (when-not no-siblings?
-                  (if-let [left (->> (iterate ldb/get-left-sibling (ldb/get-left-sibling target))
-                                     (take-while some?)
-                                     (remove #(contains? moving-ids (:db/id %)))
-                                     first)]
-                    [left {:sibling? true}]
-                    [(:block/parent target) {:sibling? false :top? true}]))
-       "after" (when-not no-siblings?
+       "before" (when sibling-target?
+                  ;; Repeated left-sibling lookups scan the entire group for each moved block.
+                  (after-last-staying parent (take-while #(not= (:db/id %) (:db/id target))
+                                                         (ldb/get-children parent))))
+       "after" (when sibling-target?
                  [target {:sibling? true}])
        "first-child" [target {:sibling? false :top? true}]
-       "last-child" (let [children (ldb/sort-by-order (:block/_parent target))]
-                      (if (contains? moving-ids (:db/id (last children)))
-                        ;; The current last child is moved too: place the
-                        ;; blocks after the last child that stays.
-                        (if-let [anchor (->> (reverse children)
-                                             (remove #(contains? moving-ids (:db/id %)))
-                                             first)]
-                          [anchor {:sibling? true}]
-                          [target {:sibling? false :top? true}])
-                        [target {:sibling? false :bottom? true}]))))))
+       "last-child" (if-let [children (seq (ldb/get-children target))]
+                      (after-last-staying target children)
+                      [target {:sibling? false :bottom? true}])))))
 
 (defn move-blocks-up-down!
   [conn blocks up?]

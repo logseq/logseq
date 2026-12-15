@@ -736,20 +736,22 @@
     (p/let [body (body-clj request)
             block-ids (:block-ids body)
             blocks (mapv #(find-entity db %) block-ids)
-            target (find-entity db (:target-id body))]
-      (if (or (not (seq block-ids))
-              (some nil? blocks) (nil? target)
-              (not= (count blocks) (count (distinct (map :db/id blocks))))
-              (some #(= (:db/id target) (:db/id %)) blocks)
-              (not (contains? #{"before" "after" "first-child" "last-child"} (:position body))))
-        (http/bad-request "invalid blocks, target, or position")
-        (if-let [[target' opts] (outliner-core/resolve-position db target (:position body)
-                                                                (set (map :db/id blocks)))]
-          (do
-            (outliner-core/move-blocks! conn blocks target' opts)
-            (broadcast-change! self)
-            (http/json-response nil {:uuids (mapv #(str (:block/uuid %)) blocks) :moved true}))
-          (http/bad-request "invalid blocks, target, or position"))))
+            target (find-entity db (:target-id body))
+            moving-ids (set (map :db/id blocks))
+            position (:position body)]
+      (if-let [[anchor opts]
+               (when (and (seq blocks) target
+                          (not (contains? moving-ids nil))
+                          (= (count blocks) (count moving-ids))
+                          (not (contains? moving-ids (:db/id target)))
+                          (not (entity-util/some-parent target #(contains? moving-ids (:db/id %))))
+                          (contains? #{"before" "after" "first-child" "last-child"} position))
+                 (outliner-core/resolve-position db target position moving-ids))]
+        (do
+          (outliner-core/move-blocks! conn blocks anchor opts)
+          (broadcast-change! self)
+          (http/json-response nil {:uuids (mapv #(str (:block/uuid %)) blocks) :moved true}))
+        (http/bad-request "invalid blocks, target, or position")))
 
     :semantic/blocks-insert-children
     (p/let [body (body-clj request)
