@@ -1,0 +1,53 @@
+name: RTC verification
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: ${{ matrix.check }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [Lean, Veil]
+    concurrency:
+      group: rtc-${{ github.workflow }}-${{ matrix.check }}-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Elan
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz -o elan.tar.gz
+          echo '797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4  elan.tar.gz' | sha256sum -c -
+          tar xzf elan.tar.gz
+          ./elan-init -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Prepare Veil
+        if: matrix.check == 'Veil'
+        id: veil
+        run: |
+          git clone --branch v4.35.0 --depth 1 https://github.com/verse-lab/veil.git "$RUNNER_TEMP/veil"
+          revision=$(git -C "$RUNNER_TEMP/veil" rev-parse HEAD)
+          test "$revision" = 00a1f980bd46bf3f039d355db141183d05797e9f
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld libc++-dev libc++abi-dev
+
+      - name: Cache Veil dependencies and build
+        if: matrix.check == 'Veil'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/veil/.lake
+          key: veil-${{ runner.os }}-${{ runner.arch }}-${{ steps.veil.outputs.revision }}
+
+      - name: Run ${{ matrix.check }} checks
+        run: bash deps/db-sync/formal/check.sh "${{ matrix.check }}" "$RUNNER_TEMP/veil"

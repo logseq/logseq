@@ -1,27 +1,19 @@
 # RTC verification
 
-Run these commands from the Logseq repository root. Use the Lean 4.19.0 executable for the standalone proofs.
+The [refactor/lui CI workflow](../../../.github/workflows/refactor-lui.yml) runs the [Lean and Veil jobs](../../../.github/workflows/rtc-verification.yml) in parallel with the app builds. Each job checks every file in its directory. To run the same checks locally, install Elan and run the following commands from the Logseq repository root.
+
+The standalone proofs use Lean 4.19.0.
 
 ```sh
-formal_dir="$PWD/deps/db-sync/formal"
-lean_419=/path/to/lean-4.19.0/bin/lean
-for proof in "$formal_dir"/*.lean; do
-  "$lean_419" "$proof" || exit 1
-done
+bash deps/db-sync/formal/check.sh Lean
 ```
 
-The Veil models use Lean 4.35.0. Install the [Veil build prerequisites](https://github.com/verse-lab/veil/blob/00a1f980bd46bf3f039d355db141183d05797e9f/README.md#build), then build the pinned revision in a separate checkout. Elan selects the toolchain from Veil's `lean-toolchain` file.
+For the models, install the [Veil build prerequisites](https://github.com/verse-lab/veil/blob/00a1f980bd46bf3f039d355db141183d05797e9f/README.md#build). Elan selects Lean 4.35.0 from the pinned Veil checkout.
 
 ```sh
 veil_dir=/absolute/path/to/veil
-git clone https://github.com/verse-lab/veil.git "$veil_dir"
-git -C "$veil_dir" checkout --detach 00a1f980bd46bf3f039d355db141183d05797e9f
-(
-  cd "$veil_dir" && lake build Veil || exit 1
-  for model in "$formal_dir"/veil/*.lean; do
-    lake env lean "$model" || exit 1
-  done
-)
+git clone --depth 1 --branch v4.35.0 https://github.com/verse-lab/veil.git "$veil_dir"
+bash deps/db-sync/formal/check.sh Veil "$veil_dir"
 ```
 
 Model checks with `veil.violationIsError false` reproduce failures in earlier protocol variants. The other checks require the reachable states in each specified instance to satisfy its invariants.
