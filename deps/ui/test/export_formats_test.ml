@@ -53,6 +53,22 @@ let test_structured_block_parity () =
   in
   eqs "fenced code OPML preserves blank source-line whitespace"
     (opml_wrapper "    <outline text=\"  (println &quot;hi&quot;)          (+ 1 2)  \"/>\n")
-    (opml_body blank_code_content)
+    (opml_body blank_code_content);
+
+  let pipe_text_content = "- |alpha" in
+  eqs "single leading pipe remains plain text in OPML"
+    (opml_wrapper "    <outline text=\"|alpha\"/>\n")
+    (opml_body pipe_text_content);
+  eqs "single leading pipe remains plain text in HTML"
+    "<ul>\n  <li>|alpha</li>\n</ul>"
+    (html_body pipe_text_content);
+
+  let lazy_quote_content = "- > first\n  continuation" in
+  eqs "lazy quote continuation remains quoted in OPML"
+    (opml_wrapper "    <outline text=\" first continuation \"/>\n")
+    (opml_body lazy_quote_content);
+  eqs "lazy quote continuation remains quoted in HTML"
+    "<ul>\n  <li>\n    <blockquote>\n      <p>first<br/>continuation<br/></p>\n    </blockquote>\n  </li>\n</ul>"
+    (html_body lazy_quote_content)
 
 let run () = test_structured_block_parity ()

@@ -907,6 +907,11 @@ let horizontal_rule line =
   | "---" | "***" | "___" -> true
   | _ -> false
 
+let strip_outline_prefix line =
+  if String.length line >= 2 && String.sub line 0 2 = "  " then
+    String.sub line 2 (String.length line - 2)
+  else line
+
 let split_html_line_segments lines =
   let rec collect_content marker acc lines =
     match lines with
@@ -931,6 +936,14 @@ let split_html_line_segments lines =
     match text with
     | [] -> segments
     | text -> Html_text_segment (List.rev text) :: segments
+  in
+  let starts_nonquote_block line =
+    fence_open line <> None
+    || quote_begin line
+    || latex_begin line
+    || raw_html_block_suffix line <> None
+    || table_row line
+    || horizontal_rule line
   in
   let rec scan text segments lines =
     match lines with
@@ -991,7 +1004,15 @@ let split_html_line_segments lines =
                         | quote_line :: quote_rest -> (
                             match markdown_quote_line quote_line with
                             | Some content -> take_quote (content :: acc) quote_rest
-                            | None -> (List.rev acc, lines))
+                            | None ->
+                                if
+                                  Str_util.trim quote_line = ""
+                                  || starts_nonquote_block quote_line
+                                then (List.rev acc, lines)
+                                else
+                                  take_quote
+                                    (strip_outline_prefix quote_line :: acc)
+                                    quote_rest)
                         | [] -> (List.rev acc, [])
                       in
                       let quote_lines, after_quote = take_quote [ first ] rest in
@@ -1970,11 +1991,6 @@ let opml_paragraph lines =
     lines;
   if !pending_space then Buffer.add_char b ' ';
   Buffer.contents b
-
-let strip_outline_prefix line =
-  if String.length line >= 2 && String.sub line 0 2 = "  " then
-    String.sub line 2 (String.length line - 2)
-  else line
 
 let opml_content_paragraph lines =
   opml_paragraph (List.map (fun line -> rtrim (strip_outline_prefix line)) lines)
