@@ -1,21 +1,27 @@
-(* One budget per worker read, shared by nested queries and all entities in
-   a pull-many. An explicit shorter :timeout still takes precedence. *)
-let run f = Datascript.with_timeout_ms 5_000L f
+(* Observe all DataScript calls, including internal reads. Only Read_query
+   sets a deadline. *)
+let measure db = Slow_query.measure ~source:(Slow_query.Snapshot db)
 
-let q_string ?inputs db query =
-  run (fun () -> Datascript.q_string ?inputs db query)
+let q_string ~caller ?inputs db query =
+  measure db ~operation:"q" ~caller ~expression:query (fun () ->
+      Datascript.q_string ?inputs db query)
 
-let q_return_map_string ?inputs db query =
-  run (fun () -> Datascript.q_return_map_string ?inputs db query)
+let q_return_map_string ~caller ?inputs db query =
+  measure db ~operation:"q" ~caller ~expression:query (fun () ->
+      Datascript.q_return_map_string ?inputs db query)
 
-let q_sources ?inputs db sources query =
-  run (fun () -> Datascript.q_sources ?inputs db sources query)
+let q_sources ~caller ~expression ?inputs db sources query =
+  measure db ~operation:"q" ~caller ~expression (fun () ->
+      Datascript.q_sources ?inputs db sources query)
 
-let pull db selector id =
-  run (fun () -> Datascript.pull db selector id)
+let pull ~caller db selector id =
+  measure db ~operation:"pull" ~caller (fun () ->
+      Datascript.pull db selector id)
 
-let pull_string db selector id =
-  run (fun () -> Datascript.pull_string db selector id)
+let pull_string ~caller db selector id =
+  measure db ~operation:"pull" ~caller ~expression:selector (fun () ->
+      Datascript.pull_string db selector id)
 
-let pull_many_string db selector ids =
-  run (fun () -> Datascript.pull_many_string db selector ids)
+let pull_many_string ~caller db selector ids =
+  measure db ~operation:"pull-many" ~caller ~expression:selector (fun () ->
+      Datascript.pull_many_string db selector ids)

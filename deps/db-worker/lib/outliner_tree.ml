@@ -46,7 +46,7 @@ let block_reactions db (block_id : entity_id) : Wire.t =
        (reverse_ref "logseq.property.reaction/target")
     |> List.filter_map (function Ref id -> Some id | _ -> None)
     |> List.map (fun id ->
-           match Ds_timed.pull_string db reaction_selector (Entity_id id) with
+           match Ds_timed.pull_string ~caller:__FUNCTION__ db reaction_selector (Entity_id id) with
            | Some p -> Ds_wire.transit_of_pulled p
            | None -> Wire.Nil))
 
@@ -77,7 +77,7 @@ let vec_tree_data ~(include_root : bool) ?(keep_block_tx_id = false) ?ref_summar
     match Hashtbl.find_opt authors id with
     | Some author -> author
     | None ->
-        let author = Option.map Ds_wire.transit_of_pulled (Ds_timed.pull_string db
+        let author = Option.map Ds_wire.transit_of_pulled (Ds_timed.pull_string ~caller:__FUNCTION__ db
             "[:db/id :block/uuid :block/title :logseq.property.user/avatar]" (Entity_id id)) in
         Hashtbl.add authors id author;
         author

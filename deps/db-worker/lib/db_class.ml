@@ -198,7 +198,7 @@ let class_extends_rules_edn =
 (* db-class/get-structured-children — the recursive (class-extends)
    rule query plus cljs (remove #{eid}). *)
 let get_structured_children db (eid : entity_id) : entity_id list =
-  Ds_timed.q_string db
+  Ds_timed.q_string ~caller:__FUNCTION__ db
     "[:find [?c ...] :in $ ?p % :where (class-extends ?p ?c)]"
     ~inputs:
       [ Arg_scalar (Result_entity eid);
@@ -396,7 +396,7 @@ let property_object_eids db (prop_ident : string) : entity_id list =
       (or [?b ?prop _] \
           (object-has-class-property? ?b ?prop))]]"
   in
-  Ds_timed.q_string db
+  Ds_timed.q_string ~caller:__FUNCTION__ db
     "[:find [?b ...] :in $ % ?prop :where \
      (has-property-or-object-property? ?b ?prop)]"
     ~inputs:

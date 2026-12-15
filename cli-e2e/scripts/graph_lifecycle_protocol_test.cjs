@@ -654,7 +654,7 @@ for (const [owner, explicit, expected] of [
       script: path.resolve(__dirname, '../../static/db-worker-node.js'),
       extraArgs: explicit ? ['--embedding-endpoint', 'http://127.0.0.1:9/explicit'] : [] });
     t.after(() => { if (lifecycle.pidExists(worker.pid)) process.kill(worker.pid, 'SIGKILL'); });
-    const directory = path.join(root, 'graphs', 'demo');
+    const directory = path.join(root, 'graphs', 'demo', 'log');
     const log = fs.readdirSync(directory).filter(name => /^db-worker-node-.*\.log$/.test(name))
       .map(name => fs.readFileSync(path.join(directory, name), 'utf8')).join('\n');
     await lifecycle.deleteGraph(storage(root), 'demo');

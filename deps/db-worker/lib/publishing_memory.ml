@@ -76,7 +76,7 @@ let () =
   ignore Endpoint_query.query_dsl_query;
   ignore Render_resource.get_render_snapshots;
   ignore Edn_eval.apply_edn;
-  Dispatcher.register "thread-api/search-blocks" search_blocks;
+  Read_query.register "thread-api/search-blocks" search_blocks;
   Render_deps.search_blocks_fn := Some (fun ~repo:_ ~db query limit ->
     take limit (matches (Datascript.conn_from_db db) query Search_index.default_opts))
 

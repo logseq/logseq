@@ -184,7 +184,7 @@ let get_first_url_property_value args =
               | None -> Wire.nil)))
 
 let () =
-  Dispatcher.register "thread-api/get-first-url-property-value"
+  Read_query.register "thread-api/get-first-url-property-value"
     get_first_url_property_value
 
 (* :thread-api/get-all-classes [repo opts] *)
@@ -200,7 +200,7 @@ let get_all_classes args =
               ~except_extends_hidden_tags:
                 (opt_bool opts "except-extends-hidden-tags?" ~default:false))))
 
-let () = Dispatcher.register "thread-api/get-all-classes" get_all_classes
+let () = Read_query.register "thread-api/get-all-classes" get_all_classes
 
 (* :thread-api/get-structured-children [repo class-id] *)
 let get_structured_children args =
@@ -214,7 +214,7 @@ let get_structured_children args =
          | None -> Wire.nil))
 
 let () =
-  Dispatcher.register "thread-api/get-structured-children"
+  Read_query.register "thread-api/get-structured-children"
     get_structured_children
 
 (* :thread-api/get-class-extends-children-tree [repo class-id] *)
@@ -227,7 +227,7 @@ let get_class_extends_children_tree args =
          | None -> Wire.nil))
 
 let () =
-  Dispatcher.register "thread-api/get-class-extends-children-tree"
+  Read_query.register "thread-api/get-class-extends-children-tree"
     get_class_extends_children_tree
 
 (* :thread-api/get-block-class-default-properties [repo block-id] *)
@@ -261,7 +261,7 @@ let get_block_class_default_properties args =
                   r.classes_properties))))
 
 let () =
-  Dispatcher.register "thread-api/get-block-class-default-properties"
+  Read_query.register "thread-api/get-block-class-default-properties"
     get_block_class_default_properties
 
 (* :thread-api/get-class-properties [repo class-id] *)
@@ -276,7 +276,7 @@ let get_class_properties args =
          | None -> Wire.nil))
 
 let () =
-  Dispatcher.register "thread-api/get-class-properties" get_class_properties
+  Read_query.register "thread-api/get-class-properties" get_class_properties
 
 (* :thread-api/get-property-closed-values [repo property-ident] *)
 let get_property_closed_values args =
@@ -287,7 +287,7 @@ let get_property_closed_values args =
          | None -> Wire.nil))
 
 let () =
-  Dispatcher.register "thread-api/get-property-closed-values"
+  Read_query.register "thread-api/get-property-closed-values"
     get_property_closed_values
 
 (* Reorder among a property's choices, without moving the value block or
@@ -637,7 +637,7 @@ let get_property_node_selector_data args =
          | None -> Wire.nil))
 
 let () =
-  Dispatcher.register "thread-api/get-property-node-selector-data"
+  Read_query.register "thread-api/get-property-node-selector-data"
     get_property_node_selector_data
 
 (* :thread-api/get-class-objects [repo class-id] *)
@@ -653,7 +653,7 @@ let get_class_objects args =
                     (Wire.Array xs))
          | None -> Wire.nil))
 
-let () = Dispatcher.register "thread-api/get-class-objects" get_class_objects
+let () = Read_query.register "thread-api/get-class-objects" get_class_objects
 
 (* :thread-api/validate-block-tag [repo block-id tag-id] *)
 let validate_block_tag args =
@@ -701,7 +701,7 @@ let get_property_values args =
          | None -> Wire.nil))
 
 let () =
-  Dispatcher.register "thread-api/get-property-values" get_property_values
+  Read_query.register "thread-api/get-property-values" get_property_values
 
 (* entity-util/get-entity-types — tag idents mapped to type keywords *)
 let entity_type_idents (e : entity) : string list =
@@ -828,7 +828,7 @@ let get_all_properties_endpoint args =
       pure (get_all_properties db opts))
 
 let () =
-  Dispatcher.register "thread-api/get-all-properties" get_all_properties_endpoint
+  Read_query.register "thread-api/get-all-properties" get_all_properties_endpoint
 
 (* :thread-api/validate-property-value [repo option] *)
 let validate_property_value args =
@@ -1049,7 +1049,7 @@ let group_by_page (blocks : Wire.t list) : Wire.t =
 let get_date_scheduled_or_deadlines db (start_time : int64) (end_time : int64)
     : Wire.t =
   let rows =
-    Ds_timed.q_string db
+    Ds_timed.q_string ~caller:__FUNCTION__ db
       "[:find [(pull ?block [:* {:block/page [:db/id :block/title :block/uuid]}]) ...] \
        :in $ ?start-time ?end-time \
        :where \
@@ -1093,7 +1093,7 @@ let get_date_scheduled_or_deadlines_endpoint args =
            (epoch_ms_arg 2)))
 
 let () =
-  Dispatcher.register "thread-api/get-date-scheduled-or-deadlines"
+  Read_query.register "thread-api/get-date-scheduled-or-deadlines"
     get_date_scheduled_or_deadlines_endpoint
 
 (* :thread-api/get-display-properties [repo {:keys [block opts
@@ -1125,7 +1125,7 @@ let get_display_properties_endpoint args =
                   | None -> false)))
 
 let () =
-  Dispatcher.register "thread-api/get-display-properties"
+  Read_query.register "thread-api/get-display-properties"
     get_display_properties_endpoint
 
 (* :thread-api/reorder-display-property [repo {:keys [block-id active-ident

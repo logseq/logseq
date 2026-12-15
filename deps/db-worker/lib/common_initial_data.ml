@@ -237,7 +237,7 @@ let with_parent (db : db) (block : Wire.t) : Wire.t =
               (fun r ->
                  match Cljs_map.get r "db/id" with
                  | Some (Wire.Int eid) -> (
-                     match Ds_timed.pull_string db "[*]" (Entity_id eid) with
+                     match Ds_timed.pull_string ~caller:__FUNCTION__ db "[*]" (Entity_id eid) with
                      | Some pulled -> Ds_wire.transit_of_pulled pulled
                      | None -> Wire.Nil)
                  | _ -> Wire.Nil)

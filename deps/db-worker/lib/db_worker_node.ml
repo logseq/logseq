@@ -431,11 +431,12 @@ let invoke_error_message (error : exn) (kvs : (Wire.t * Wire.t) list) : string =
   | Some m -> m
   | None ->
       (match error with
-       | Dispatcher.Exn_info (msg, _) -> msg
+       | Dispatcher.Exn_info (msg, _) | Datascript.Query_timeout msg -> msg
        | _ -> Printexc.to_string error)
 
 let exn_data (e : exn) : (Wire.t * Wire.t) list =
   match e with
+  | Datascript.Query_timeout _ -> [ Wire.Keyword "code", Wire.Keyword "query/timeout" ]
   | Dispatcher.Exn_info (_, kvs) -> kvs
   | Outliner_validate.Notification (Wire.Map kvs) -> kvs
   | _ -> []
@@ -727,7 +728,7 @@ let show_help () : unit =
   !log_fn
     ("  " ^ Cli_style.bold "--version" ^ "            (print build metadata and exit)");
   !log_fn
-    "  logs: <root-dir>/graphs/<graph-dir>/db-worker-node-YYYYMMDD.log (retains 7)"
+    "  logs: <root-dir>/graphs/<graph-dir>/log/{db-worker-node,slow-queries}-YYYYMMDD.log (retains 7 each)"
 
 let startup_db_opts ~(create_empty_db : bool) : Wire.t =
   if create_empty_db then
@@ -945,9 +946,13 @@ let start_daemon (opts : daemon_opts) : daemon E.t =
              let proxy_cell : proxy option ref = ref None in
              let setup_and_serve () : daemon E.t =
                E.bind
-                 (Db_worker_log.install ~root_dir ~storage:(Some storage)
-                    ~repo ~log_level:opts.opt_log_level)
-                 (fun _file_path ->
+                 (E.catch
+                    (E.map ignore (Db_worker_log.install ~root_dir ~storage:(Some storage)
+                                     ~repo ~log_level:opts.opt_log_level))
+                    (fun _ ->
+                       Worker_log.warn "db-worker-log-unavailable" [];
+                       E.pure ()))
+                 (fun () ->
                     mark "log install";
                     Worker_log.info "db-worker-node-version"
                       [ "build-time", Common_version.build_time ()

@@ -60,6 +60,10 @@ let repos () =
        if kind = Db && not (List.mem repo acc) then repo :: acc else acc)
     sqlite_conns []
 
+let () =
+  Slow_query.sqlite_conn := sqlite_conn;
+  Slow_query.register_connections datascript_conns
+
 (* cljs close-other-dbs! -> close-db-aux!: the per-repo teardown is
    registered by the lifecycle module (it needs sync/import/search state
    that can't be depended on from here); the default drops just the
