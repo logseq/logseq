@@ -241,10 +241,12 @@ async function withHost(run) {
     await stop(host, { group: true });
     rmSync(fixture.socketPath, { force: true });
     await start();
+    // phase=ready precedes the initial home-route load; interacting before
+    // Journal_loaded can race the first navigation commit.
     await waitFor('native app boot after restart', 15_000, async () => {
-      const { phase, repo } = await request(fixture, 'state', {});
+      const { phase, repo, page, journalsStatus } = await request(fixture, 'state', {});
       if (phase === 'failed') throw new Error('Native app boot failed after restart');
-      return phase === 'ready' && repo;
+      return phase === 'ready' && repo && (page || journalsStatus === 'loaded');
     });
   };
   try {
