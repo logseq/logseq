@@ -127,6 +127,80 @@
            (doseq [[k v] saved]
              (if (undefined? v) (js-delete g k) (aset g k v)))))))
 
+;; A 523px dialog body at y 126 holding `content-height` px of content. Its
+;; scroll height stops at its own height when the content is shorter, it
+;; draws the room popups add (shui.css) only while marked, and `scrollTo`
+;; clamps like a browser.
+(defn- fake-boundary
+  [content-height]
+  (let [props (atom {})
+        attrs (atom #{})
+        ^js b #js {:clientHeight 523 :clientTop 0 :scrollTop 0}
+        room #(if (contains? @attrs "data-popup-room")
+                (js/parseFloat (get @props "--popup-room"))
+                0)]
+    (js/Object.defineProperty b "scrollHeight"
+                              #js {:get #(max 523 (+ content-height (room)))})
+    (set! (.-style b) #js {:getPropertyValue (fn [k] (get @props k ""))
+                           :setProperty (fn [k v] (swap! props assoc k v))
+                           :removeProperty (fn [k] (swap! props dissoc k))})
+    (set! (.-setAttribute b) (fn [k _] (swap! attrs conj k)))
+    (set! (.-removeAttribute b) (fn [k] (swap! attrs disj k)))
+    (set! (.-addEventListener b) (fn [& _]))
+    (set! (.-removeEventListener b) (fn [& _]))
+    (set! (.-getBoundingClientRect b) (fn [] #js {:top 126 :bottom 649}))
+    (set! (.-scrollTo b) (fn [^js opts]
+                           (set! (.-scrollTop b)
+                                 (max 0 (min (.-top opts) (- (.-scrollHeight b) 523))))))
+    b))
+
+(deftest make-room-scrolls-boundary-test
+  (let [make-room! #'shui-popup/make-room!
+        trim-room! #'shui-popup/trim-room!
+        boundary-room #'shui-popup/boundary-room
+        id :make-room-test
+        ;; A 400px picker (398 + borders) capped at 259px below its anchor.
+        content #js {:scrollHeight 398 :offsetHeight 259 :clientHeight 257
+                     :getAttribute (fn [_] "bottom")}
+        open! (fn [boundary]
+                (shui-popup/show! [323 344 560 24] (fn [] [:div "Picker"])
+                                  {:id id :make-room? true
+                                   :target (fake-el {"[data-popup-boundary]" boundary})})
+                (with-globals {"window" #js {:innerHeight 760
+                                             :matchMedia (fn [_] #js {:matches false})}}
+                  #(make-room! id content boundary (volatile! nil))))]
+    (testing "content shorter than the body: the room also covers the gap below it"
+      (let [boundary (fake-boundary 300)]
+        (open! boundary)
+        ;; 400 + 22 needed below the anchor, 281 there
+        (is (= 141 (.-scrollTop boundary)))
+        (is (= 364 (boundary-room boundary)))
+        (is (= {:side "bottom" :area :boundary}
+               (select-keys (:room (second (shui-popup/get-popup id))) [:side :area])))
+        (testing "after close the room in view stays, so nothing jumps"
+          (shui-popup/hide! id)
+          (trim-room! boundary)
+          (is (= 364 (boundary-room boundary))))
+        (testing "scrolling back up drops it"
+          (set! (.-scrollTop boundary) 40)
+          (trim-room! boundary)
+          (is (= 263 (boundary-room boundary)))
+          (set! (.-scrollTop boundary) 0)
+          (trim-room! boundary)
+          (is (zero? (boundary-room boundary))))))
+    (testing "content taller than the body: room only for the part past its end"
+      (let [boundary (fake-boundary 570)]
+        (open! boundary)
+        (is (= 141 (.-scrollTop boundary)))
+        (is (= 94 (boundary-room boundary)))
+        (shui-popup/hide! id)))
+    (testing "content long enough to scroll that far: no room"
+      (let [boundary (fake-boundary 900)]
+        (open! boundary)
+        (is (= 141 (.-scrollTop boundary)))
+        (is (zero? (boundary-room boundary)))
+        (shui-popup/hide! id)))))
+
 (def ^:private in-popper (fake-el {"[data-radix-popper-content-wrapper]" #js {}}))
 
 (deftest escape-handled-test

@@ -271,31 +271,57 @@
   (let [room (js/parseFloat (.getPropertyValue (.-style boundary) "--popup-room"))]
     (if (js/isNaN room) 0 room)))
 
+(defn- set-room-style!
+  [^js boundary px]
+  (if (pos? px)
+    (do (.setProperty (.-style boundary) "--popup-room" (str px "px"))
+        (.setAttribute boundary "data-popup-room" ""))
+    (do (.removeProperty (.-style boundary) "--popup-room")
+        (.removeAttribute boundary "data-popup-room"))))
+
+(defn- content-height
+  "Scroll height of `boundary` without the room popups added, also when its
+  content is shorter than the boundary, where scrollHeight stops at
+  clientHeight. Read with more room than the boundary is tall, so the
+  content plus room always overflows; growing the room never moves the
+  scroll position, and the room is back before anything paints."
+  [^js boundary]
+  (let [room (boundary-room boundary)
+        probe (+ room (.-clientHeight boundary))]
+    (set-room-style! boundary probe)
+    (let [height (- (.-scrollHeight boundary) probe)]
+      (set-room-style! boundary room)
+      height)))
+
+(defn- room-needed
+  "Room `boundary` needs at its end to scroll to `scroll-top`."
+  [^js boundary scroll-top]
+  (if (pos? scroll-top)
+    (max 0 (js/Math.ceil (- (+ scroll-top (.-clientHeight boundary))
+                            (content-height boundary))))
+    0))
+
 (defonce ^:private *trimmed-boundaries (js/WeakSet.))
 
 (declare trim-room!)
 
 (defn- set-boundary-room!
   "Adds `px` of room at the end of `boundary` (see shui.css), so it can scroll
-  past its content."
+  past its content, and trims it as the boundary scrolls back."
   [^js boundary px]
+  (set-room-style! boundary px)
   (if (pos? px)
+    (when-not (.has *trimmed-boundaries boundary)
+      (.add *trimmed-boundaries boundary)
+      (.addEventListener boundary "scroll" trim-room! #js {:passive true}))
     (do
-      (.setProperty (.-style boundary) "--popup-room" (str px "px"))
-      (.setAttribute boundary "data-popup-room" "")
-      (when-not (.has *trimmed-boundaries boundary)
-        (.add *trimmed-boundaries boundary)
-        (.addEventListener boundary "scroll" trim-room! #js {:passive true})))
-    (do
-      (.removeProperty (.-style boundary) "--popup-room")
-      (.removeAttribute boundary "data-popup-room")
       (.delete *trimmed-boundaries boundary)
       (.removeEventListener boundary "scroll" trim-room! #js {:passive true}))))
 
 (defn- trim-room!
-  "Once no open popup holds the room at the end of a boundary, drops the part
-  below its view, so nothing moves; scrolling back up drops the rest. Takes
-  the boundary or its scroll event."
+  "Once no open popup holds the room at the end of a boundary, drops all of it
+  that is out of view below, so the content never moves; scrolling back up
+  drops the rest. Takes the boundary or its scroll event."
   [^js boundary-or-event]
   (let [^js boundary (if (instance? js/Event boundary-or-event)
                        (.-currentTarget boundary-or-event)
@@ -303,9 +329,7 @@
         room (boundary-room boundary)]
     (when (and (pos? room)
                (not-any? #(identical? boundary (get-in % [:room :boundary])) @*popups))
-      (let [content-height (- (.-scrollHeight boundary) room)
-            needed (max 0 (js/Math.ceil (- (+ (.-scrollTop boundary) (.-clientHeight boundary))
-                                           content-height)))]
+      (let [needed (room-needed boundary (.-scrollTop boundary))]
         (when (< needed room)
           (set-boundary-room! boundary needed))))))
 
@@ -345,11 +369,9 @@
                  :scroll-top scroll-top})]
       (when plan
         (let [target (+ scroll-top (:delta plan))
-              room-px (boundary-room boundary)
-              needed (js/Math.ceil (- (+ target (.-clientHeight boundary))
-                                      (- (.-scrollHeight boundary) room-px)))]
+              needed (room-needed boundary target)]
           (update-popup! id :room (assoc (select-keys plan [:side :area]) :boundary boundary))
-          (when (> needed room-px)
+          (when (> needed (boundary-room boundary))
             (set-boundary-room! boundary needed))
           ;; A smooth scroll already on its way there isn't restarted.
           (when-not (= target @*target)
