@@ -2161,7 +2161,8 @@ let () =
   A.drain_navigation_input := cancel_pending_vertical;
   S.surface_input := (fun frame uuid input -> apply_input ~frame uuid input);
   Editor_sink.key_passthrough := (fun uuid key ->
-    key = "Tab" && S.editing_uuid () = Some uuid && ac_popup_open ())
+    key = "Tab" && S.editing_uuid () = Some uuid && ac_popup_open ());
+  Editor_sink.key_prevent_default := quick_add_key_event
 
 (* translate a DOM keydown into the Edit_input event the conduit would
    have emitted for it *)

@@ -779,6 +779,41 @@ let test_editor_ac_tab st s =
       set_editing "b1" "Plain";
       check "Ordinary editor Tab stays owned by the conduit" (tab ()))
 
+let test_editor_quick_add_clipboard_override () =
+  stage_main_session [ block "b1" "Plain" ];
+  set_editing "b1" "Plain" ~caret:5;
+  let document = Stub_dom.get_field Stub_dom.global "document" in
+  let sink = Logseq_editor.create 0 document (fun name fields ->
+    Option.iter (Editor_keys.apply_input "b1") (Edit_input.decode name fields)) in
+  Stub_dom.set_field (Logseq_editor.el_json sink) "ownerDocument" document;
+  Logseq_editor.set_property sink "block-id" (Wv.StringValue "b1");
+  let previous_shortcuts = Ui_services.storage_get "ls-shortcuts" in
+  let restore_shortcuts () =
+    (match previous_shortcuts with
+     | Some value -> Ui_services.storage_set "ls-shortcuts" value
+     | None -> Ui_services.storage_remove "ls-shortcuts");
+    Keymap_data.reload_shortcuts ()
+  in
+  let press_v () =
+    let event = Stub_dom.make_event ~target:(Logseq_editor.el_json sink)
+      ~fields:["key", Js.Json.string "v";
+               "ctrlKey", Js.Json.boolean true;
+               "shiftKey", Js.Json.boolean true]
+      "keydown" in
+    Logseq_editor.on_keydown sink event;
+    Stub_dom.ev_flag event "defaultPrevented" in
+  check "Clipboard paste keys keep their paste default by default"
+    (not (press_v ()));
+  Ui_services.storage_set "ls-shortcuts"
+    "{:editor/quick-add [\"ctrl+shift+v\"]}";
+  Keymap_data.reload_shortcuts ();
+  check "A clipboard chord consumed by Quick Add cancels the paste default"
+    (press_v ());
+  restore_shortcuts ();
+  Logseq_editor.cleanup sink;
+  if Dialogs_state.ready () then Dialogs_state.close_named "quick-add";
+  clear_editing ()
+
 let test_editor_unbound_enter () =
   stage_main_session [ block "b1" "Plain second block" ];
   set_editing "b1" "Plain second block" ~caret:6;
@@ -2325,6 +2360,7 @@ let run ~finish =
   test_select_theme_color ();
   test_toggle_contents_and_clear ();
   test_editor_ac_tab st s;
+  test_editor_quick_add_clipboard_override ();
   test_editor_unbound_enter ();
   test_code_editor_enter ();
   test_outline_serialization_text ();
