@@ -79,7 +79,7 @@
     display: none;
   }
 
-  > svg {
+  > .ui__icon {
     flex-shrink: 0;
   }
 
@@ -94,9 +94,16 @@
     background-color: color-mix(in srgb, var(--ls-date-accent) 14%, transparent);
   }
 
+  /* Text in step 12 for AA contrast; the icon (3:1 is enough) and a faint
+     ring carry the red in dark themes, where a red tint barely shows. */
   &[data-state="error"] {
     color: var(--rx-red-12);
-    background-color: color-mix(in srgb, var(--rx-red-09) 12%, transparent);
+    background-color: color-mix(in srgb, var(--rx-red-09) 16%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rx-red-09) 40%, transparent);
+
+    > .ui__icon {
+      color: var(--rx-red-11);
+    }
   }
 }
 
