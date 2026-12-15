@@ -722,7 +722,7 @@ let remote_asset_download_candidates_q =
    [?e :logseq.property.asset/remote-metadata]]"
 
 let remote_asset_download_candidates db : (string * string) list =
-  q_string db remote_asset_download_candidates_q
+  Ds_timed.q_string db remote_asset_download_candidates_q
   |> List.filter_map (fun row ->
          let eid =
            match List.hd row with

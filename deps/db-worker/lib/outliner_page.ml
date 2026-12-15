@@ -153,7 +153,7 @@ let page_exists_ids db (page_name : string) (tag_idents : string list)
       if only_class_tags then page_name else page_name_sanity_lc page_name
     in
     let attr = if only_class_tags then "block/title" else "block/name" in
-    q_string db
+    Ds_timed.q_string db
       ~inputs:
         [ Arg_scalar (Result_value (String name_v))
         ; Arg_collection
@@ -451,7 +451,7 @@ let get_page_by_parent_name db (parent_title : string) (child_title : string)
   let attr =
     if class_ then "logseq.property.class/extends" else "block/parent"
   in
-  q_string db
+  Ds_timed.q_string db
     ~inputs:
       [ Arg_scalar (Result_value (Keyword attr))
       ; Arg_scalar (Result_value (String (page_name_sanity_lc parent_title)))

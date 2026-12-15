@@ -116,7 +116,7 @@ let tag_comment_blocks (db : db) : Wire.t list =
   | None -> []
   | Some _ ->
       q_result_ids
-        (q_string db
+        (Ds_timed.q_string db
            "[:find [?comment ...]
              :where
                [?comments-area :block/tags :logseq.class/Comments]
@@ -129,7 +129,7 @@ let add_single_block_comment_targets (db : db) : Wire.t list =
   match Ldb.ent_of_ref db (Ident "logseq.class/Comments") with
   | None -> []
   | Some _ ->
-      q_string db
+      Ds_timed.q_string db
         "[:find ?comments-area-id ?parent-id
           :where
             [?comments-area-id :block/tags :logseq.class/Comments]

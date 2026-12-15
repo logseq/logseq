@@ -10,7 +10,7 @@ let ensure_unique_db_ident db (db_ident : string) : string =
   | Some _ ->
       let prefix = db_ident ^ "-" in
       let rows =
-        q_string db "[:find [?ident ...] :where [?b :db/ident ?ident]]"
+        Ds_timed.q_string db "[:find [?ident ...] :where [?b :db/ident ?ident]]"
       in
       let idents =
         List.filter_map

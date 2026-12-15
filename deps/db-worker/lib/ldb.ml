@@ -804,7 +804,7 @@ let get_all_pages db : entity list =
 let get_page_blocks db (page_id : entity_id) : pulled_entity list =
   List.of_seq (datoms db Avet ~a:"block/page" ~v:(Ref page_id) ())
   |> List.map (fun (d : datom) -> Entity_id d.e)
-  |> pull_many_string db "[*]"
+  |> Ds_timed.pull_many_string db "[*]"
   |> List.filter_map (fun x -> x)
 
 (* ldb/collapsed-and-has-children? *)
@@ -926,7 +926,7 @@ let get_bidirectional_properties db (target_id : entity_id)
   if created_from_property then []
   else begin
     let attrs =
-      q_string db
+      Ds_timed.q_string db
         "[:find [?a ...] :where
           [?property :db/ident ?a]
           [?property :db/valueType :db.type/ref]

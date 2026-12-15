@@ -54,6 +54,8 @@ let q args =
                        ( List.rev_append inputs
                            (List.map Ds_wire.query_arg_of_transit rest_args)
                        , List.rev sources )
+                   | Input_timeout_ms _ :: ds, _ ->
+                       bind first ds args sources inputs
                    | Input_source_decl name :: ds, _ when first ->
                        bind false ds args ((name, Db_source db) :: sources) inputs
                    | Input_source_decl name :: ds, arg :: rest ->
@@ -83,7 +85,7 @@ let q args =
                  in
                  let output =
                    match extra_sources with
-                   | [] -> Datascript.q_return_map_string ~inputs:inputs' db query_edn
+                   | [] -> Ds_timed.q_return_map_string ~inputs:inputs' db query_edn
                    | _ ->
                        (* multi-source query: q_sources returns raw rows, so
                           apply the return/find-spec shaping q_return_map
@@ -95,7 +97,7 @@ let q args =
                                 Query.source_db db sources name)
                            query_edn
                        in
-                       let rows = Datascript.q_sources ~inputs:inputs' db sources query' in
+                       let rows = Ds_timed.q_sources ~inputs:inputs' db sources query' in
                        (match return_map with
                         | Some rm ->
                             let labels =
@@ -217,7 +219,7 @@ let pull args =
        in
        let id_t = match List.nth_opt args 2 with Some t -> t | None -> invalid_arg "pull requires an id" in
        let pull_by eref =
-         match Datascript.pull_string (Datascript.db conn) selector_edn eref with
+         match Ds_timed.pull_string (Datascript.db conn) selector_edn eref with
          | Some pulled ->
              Db_worker_effect.pure
                (Common_initial_data.with_parent (Datascript.db conn)
@@ -244,7 +246,7 @@ let pull_many args =
    | Some conn ->
        let selector_edn = Ds_wire.edn_text_of_arg (List.nth args 1) in
        let ids = List.map Ds_wire.entity_ref_of_transit (Wire.as_seq (List.nth args 2)) in
-       let pulled = Datascript.pull_many_string (Datascript.db conn) selector_edn ids in
+       let pulled = Ds_timed.pull_many_string (Datascript.db conn) selector_edn ids in
        Db_worker_effect.pure
          (Wire.Array
             (List.map (function Some p -> Ds_wire.transit_of_pulled p | None -> Wire.nil) pulled)))

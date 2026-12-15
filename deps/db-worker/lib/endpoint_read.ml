@@ -951,7 +951,7 @@ let page_parent_subtree db (page : entity) (have : entity_id list) :
       acc (Ldb.get_children e)
   in
   let extras = List.rev (walk [] page) in
-  Datascript.pull_many_string db "[*]"
+  Ds_timed.pull_many_string db "[*]"
     (List.map (fun (e : entity) -> Entity_id e.id) extras)
   |> List.filter_map (fun x -> x)
 
@@ -962,7 +962,7 @@ let pull_page_subtree db (root_id : entity_id) =
   let rec loop acc = function
     | [] -> acc
     | id :: rest ->
-        match Datascript.pull db selector (Entity_id id) with
+        match Ds_timed.pull db selector (Entity_id id) with
         | None -> loop acc rest
         | Some block ->
             let excluded = id <> root_id &&

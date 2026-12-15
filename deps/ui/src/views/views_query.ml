@@ -185,9 +185,14 @@ let set_query_error inst message =
   publish_functions inst None;
   V.update inst (query_error message)
 
+let error_message error =
+  match Option.bind (W.get error "data") (fun data -> W.get data "error") with
+  | Some (W.Keyword "query/timeout") -> Some (I.t "query/timeout")
+  | _ -> W.map_get_string error "message"
+
 let decode_state (v : W.t) (s : V.vstate) =
   match W.get v "error" with
-  | Some e -> query_error (Option.get (W.map_get_string e "message")) s
+  | Some e -> query_error (Option.get (error_message e)) s
   | None -> (
       let items =
         match W.get v "rows" with

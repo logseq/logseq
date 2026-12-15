@@ -599,7 +599,7 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
     | Some v when row_offset > 0 && W.get v "error" <> None -> on_error ()
     | Some v when W.get v "error" <> None ->
         let error = Option.get (W.get v "error") in
-        let message = Option.get (W.map_get_string error "message") in
+        let message = Option.get (Views_query.error_message error) in
         finish (fun s ->
             { s with V.data = Wr.VEmpty; view_error = Some message; loading = false })
           no_collapse
@@ -1473,7 +1473,7 @@ let ensure_full_action_rows inst on_done =
               (match W.get wire "error" with
                | Some error ->
                    finish (Error (Option.value
-                     (W.map_get_string error "message")
+                     (Views_query.error_message error)
                      ~default:"Full view data is unavailable"))
                | None ->
                    (try

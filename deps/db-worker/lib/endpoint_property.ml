@@ -1049,7 +1049,7 @@ let group_by_page (blocks : Wire.t list) : Wire.t =
 let get_date_scheduled_or_deadlines db (start_time : int64) (end_time : int64)
     : Wire.t =
   let rows =
-    Datascript.q_string db
+    Ds_timed.q_string db
       "[:find [(pull ?block [:* {:block/page [:db/id :block/title :block/uuid]}]) ...] \
        :in $ ?start-time ?end-time \
        :where \

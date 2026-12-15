@@ -354,11 +354,11 @@ let render_journals db _key _runtime =
 let render_recycle_roots db _key _runtime =
   let rows =
     if Ldb.get_key_value db "logseq.kv/graph-remote?" = Some (Bool true) then
-      q_string db
+      Ds_timed.q_string db
         ~inputs:[ Arg_scalar (Result_value (Int64 (Ldb.recycle_retention_cutoff (Time.now ())))) ]
         "[:find [?e ...] :in $ ?cutoff :where
           [?e :logseq.property/deleted-at ?deleted-at] [(> ?deleted-at ?cutoff)]]"
-    else q_string db "[:find [?e ...] :where [?e :logseq.property/deleted-at]]"
+    else Ds_timed.q_string db "[:find [?e ...] :where [?e :logseq.property/deleted-at]]"
   in
   let roots =
     rows
@@ -668,7 +668,7 @@ let render_block_unlinked_ref_exists db key runtime =
    find live Comments-class children of the block's comments area(s). *)
 let get_comment_threads_for_block db (block_uuid : string) : Wire.t list =
   let rows =
-    q_string db
+    Ds_timed.q_string db
       ~inputs:[ Arg_scalar (Result_value (Uuid block_uuid)) ]
       "[:find [?comments-area ...] \
         :in $ ?block-uuid \
@@ -1373,7 +1373,7 @@ let execute_custom_query_typed (db : db) (query_forms : query_form list)
     @ (if rules_required then [ Db_query_dsl.parse_rules_input rules_input ] else [])
   in
   let query_edn = Ds_wire.edn_of_query_form (QueryFormVector resolved_query) in
-  Datascript.q_string db query_edn ~inputs:query_args
+  Ds_timed.q_string db query_edn ~inputs:query_args
 
 (* query-form tree-seq over [query; rules] — all nested coll forms *)
 let rec tree_seq_forms (f : query_form) : query_form list =
@@ -1839,19 +1839,24 @@ let normalize_query_row db (cells : Wire.t list) : Wire.t =
 (* cljs query-error-value: {:rows [] :error {:message msg :data ex-data}}.
    Exn_info payloads are already Wire.t (transit-safe by construction), so
    the cljs transit-safe-value pass is a no-op here. *)
-let query_error_value ?data (msg : string) : Wire.t =
+let query_error_payload ?data (msg : string) : Wire.t =
   let error_kvs =
     match data with
     | Some d ->
         [ (Wire.keyword "message", Wire.String msg); (Wire.keyword "data", d) ]
     | None -> [ (Wire.keyword "message", Wire.String msg) ]
   in
+  Wire.Map error_kvs
+
+let query_error_value ?data msg =
   Wire.Map
     [ (Wire.keyword "rows", Wire.Array [])
-    ; (Wire.keyword "error", Wire.Map error_kvs) ]
+    ; (Wire.keyword "error", query_error_payload ?data msg) ]
 
 (* cljs (or (ex-message error) (str error)) and (ex-data error) *)
 let query_exn_message_data = function
+  | Datascript.Query_timeout msg ->
+      (msg, Some (Wire.Map [ Wire.keyword "error", Wire.keyword "query/timeout" ]))
   | Dispatcher.Exn_info (msg, kvs) -> (msg, Some (Wire.Map kvs))
   | Invalid_argument msg | Failure msg -> (msg, None)
   | Edn_eval.Eval_error msg -> (msg, None)
@@ -2161,7 +2166,7 @@ let render_views db key _runtime =
     | v -> fail "Invalid view feature type" [ (Wire.keyword "feature-type", v) ]
   in
   let views_eids =
-    q_string db
+    Ds_timed.q_string db
       ~inputs:
         [ Arg_scalar (Result_value (Int64 (Int64.of_int owner.id)))
         ; Arg_scalar (Result_value (Keyword feature_type)) ]
@@ -2946,7 +2951,7 @@ let resource_value db (resource_key : Wire.t list) (runtime : runtime) : render_
                  [Wire.keyword "partition", Wire.keyword "flat";
                   Wire.keyword "count", Wire.Int 0;
                   Wire.keyword "rows", Wire.Array [];
-                  Wire.keyword "error", Wire.Map [Wire.keyword "message", Wire.String message]] in
+                  Wire.keyword "error", query_error_payload ?data message] in
              no_slots Watch_all value)
       | _ -> render ()
 

@@ -696,7 +696,7 @@ let property_ident_by_title db (property_name : Wire.t) : Wire.t option =
   match property_name with
   | Wire.String title ->
       (match
-         q_string db
+         Ds_timed.q_string db
            ~inputs:[ Arg_scalar (Result_value (String title)) ]
            "[:find ?ident . :in $ ?title :where [?e :block/title ?title] \
             [?e :block/tags :logseq.class/Property] [?e :db/ident ?ident]]"

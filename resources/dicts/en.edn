@@ -1748,6 +1748,7 @@
  :query/examples-desc "Check more examples at {{Queries documentation}}."
  :query/examples-title "Query examples:"
  :query/results-for "Results for {1}"
+ :query/timeout "This query timed out. Try adding a filter to narrow the results."
 
  :query.builder/add-filter-or-operator-placeholder "Add filter/operator"
  :query.builder/all-values-label "ALL"

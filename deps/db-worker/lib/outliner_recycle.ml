@@ -475,7 +475,7 @@ let gc_tx_data db ?(now_ms : Time.epoch_ms option) () : tx_op list =
      (cljs passes a plain number into the query) *)
   let cutoff = Int64 (Ldb.recycle_retention_cutoff now_ms) in
   let ids =
-    Datascript.q_string
+    Ds_timed.q_string
       ~inputs:[ Arg_scalar (Result_value cutoff) ]
       db
       "[:find [?e ...] :in $ ?cutoff :where [?e :logseq.property/deleted-at ?d] [(<= ?d ?cutoff)]]"
