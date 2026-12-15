@@ -716,7 +716,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
         let publish next =
           if Runtime.signal_get st.Sidebar_state.favorite_drop <> next then
             Runtime.signal_set st.Sidebar_state.favorite_drop next in
-        Drag_drop.Pointer.start pointer ~x:detail.x ~y:detail.y ~label:p.Model.page_title
+        Drag_drop.Pointer.start pointer ~distance:5. ~x:detail.x ~y:detail.y ~label:p.Model.page_title
           ~move:(fun event -> publish (candidate event))
           ~drop:(fun event ->
             let destination = candidate event in

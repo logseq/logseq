@@ -822,7 +822,7 @@ let choices_pane_view m hover : t =
                 Ui_services.log_error_message "[properties] choice reorder failed";
                 settled ()))
       in
-      Drag_drop.Pointer.start pointer ~x:detail.x ~y:detail.y ~label:(D.ref_title choice)
+      Drag_drop.Pointer.start pointer ~distance:5. ~x:detail.x ~y:detail.y ~label:(D.ref_title choice)
         ~move:(fun event ->
           hover.set_child (Some (fun () -> Drag_drop.Pointer.cancel pointer));
           publish (Option.map (fun (target, _, side) -> target, side) (candidate event)))
