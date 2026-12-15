@@ -188,6 +188,25 @@
     (util/exit-edit)
     (is (= "block test" (util/get-text "a.page-ref")))))
 
+(defn- assert-command-input-arrow-navigation
+  [command url expected-edit-content]
+  (b/new-block "")
+  (util/input-command command)
+  (w/wait-for "[data-editor-popup-ref='input'] input")
+  (util/press-seq url)
+  (k/arrow-left)
+  (util/press-seq "$")
+  (k/arrow-right)
+  (util/press-seq "1")
+  (k/tab)
+  (util/press-seq "Price 5")
+  (k/arrow-left)
+  (util/press-seq "$")
+  (k/arrow-right)
+  (util/press-seq "0")
+  (k/enter)
+  (is (= expected-edit-content (util/get-edit-content))))
+
 (deftest link-test
   (testing "/link"
     (let [add-logseq-link (fn []
@@ -207,6 +226,13 @@
                   " some content "
                   "[Logseq](https://logseq.com)") (util/get-edit-content))))))
 
+(deftest link-arrow-navigation-test
+  (testing "/link ArrowLeft/ArrowRight stay in the command inputs"
+    (assert-command-input-arrow-navigation
+     "link"
+     "https://logseq.com/a"
+     "[Price $50](https://logseq.com/$a1)")))
+
 (deftest link-image-test
   (testing "/image link"
     (b/new-block "")
@@ -217,6 +243,13 @@
     (k/tab)
     (k/enter)
     (is (= "![Logseq](https://logseq.com/test.png)" (util/get-edit-content)))))
+
+(deftest image-link-arrow-navigation-test
+  (testing "/image link ArrowLeft/ArrowRight stay in the command inputs"
+    (assert-command-input-arrow-navigation
+     "image link"
+     "https://logseq.com/test.png?v=a"
+     "![Price $50](https://logseq.com/test.png?v=$a1)")))
 
 (deftest underline-test
   (testing "/underline"
