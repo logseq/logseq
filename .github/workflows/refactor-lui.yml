@@ -307,11 +307,24 @@ jobs:
         with:
           distribution: zulu
           java-version: '21'
+          cache: maven
+          cache-dependency-path: 'deps/**/deps.edn'
 
       - name: Set up Clojure for db-sync
         uses: DeLaGuardo/setup-clojure@13.5
         with:
           cli: '1.12.4.1618'
+
+      - name: Resolve db-sync dependencies
+        working-directory: deps/db-sync
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/db-sync-deps.log"
+          if ! clojure -P -M:cljs 2>&1 | tee "$log"; then
+            grep -q 'status code: 429' "$log" || exit 1
+            sleep 30
+            clojure -P -M:cljs
+          fi
 
       - name: Build the local db-sync server
         working-directory: deps/db-sync
