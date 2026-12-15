@@ -167,10 +167,13 @@ let column_of_ident (s : V.vstate) (ident : string) : V.column option =
   | "block/properties-text-values" | "block/pre-block?" | "block/order"
   | "block/collapsed?" | "block/created-at" | "block/updated-at"
   | "block/page" -> None
-  | "block/tags" ->
-      Some
-        { (builtin_column "block/tags" (I.t "property.built-in/tags") "node" ()) with
-          V.c_many = true }
+  | "block/tags" -> (
+      match Hashtbl.find_opt s.V.all_props ident with
+      | Some p -> column_of_property p
+      | None ->
+          Some
+            { (builtin_column "block/tags" (I.t "property.built-in/tags") "node" ()) with
+              V.c_many = true })
   | "block/journal-day" ->
       let fallback = titleize_ident ident in
       Some
