@@ -1286,7 +1286,7 @@ let rename_editor_box inst (v : Wr.view_ent) : Lui_elements.t =
            ~on_submit:(fun _ -> commit ()) []) ]))
 
 let export_rows_wire (data : Wr.view_data) : W.t =
-  W.Array (List.map (fun uuid -> W.Uuid uuid) (row_uuids_of data))
+  W.Array (List.map (fun uuid -> W.Uuid uuid) (dedupe_uuids (row_uuids_of data)))
 
 let copy_view_nodes_export (data : Wr.view_data) =
   let open Promise_ext in
