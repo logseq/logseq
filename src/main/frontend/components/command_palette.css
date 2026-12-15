@@ -31,10 +31,12 @@
         color: var(--ls-search-icon-hover-color);
       }
 
+      /* The highlighted row keeps full-contrast text; the accent themes'
+         secondary text (gray-11) made it read as disabled. */
       &.chosen,
       &.chosen p {
         background-color: var(--lx-gray-03, var(--ls-a-chosen-bg, var(--rx-gray-03)));
-        color: var(--ls-secondary-text-color);
+        color: var(--lx-gray-12, var(--ls-secondary-text-color));
       }
 
       .dark &.chosen,

@@ -6,7 +6,10 @@
     -webkit-overflow-scrolling: touch;
 
     .menu-link {
-      @apply break-all rounded;
+      @apply rounded;
+      /* Wrap at word boundaries; only unbreakable tokens (URLs, long
+         names) break anywhere. break-all split ordinary words mid-word. */
+      overflow-wrap: anywhere;
 
       .has-help {
         display: flex;
