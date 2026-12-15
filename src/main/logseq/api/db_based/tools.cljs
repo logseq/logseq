@@ -459,7 +459,7 @@
   `#tag`, stays text."
   [title]
   (->> (re-seq #"(?<!#)\[\[(.*?)\]\]" title)
-       (map (comp string/trim second))
+       (map second)
        (remove string/blank?)
        distinct))
 
@@ -512,28 +512,29 @@
   "Resolves the inner text of a `[[ref]]` like the editor does: a uuid must be
   an existing node, a name links an existing page, or a page created before the
   insert. Returns {:ref for :block/refs, :replacement for title-ref->id-ref}."
-  [preview *new-pages value]
-  (if (common-util/uuid-string? value)
-    (let [entity (d/entity @preview [:block/uuid (uuid value)])]
-      (when (or (nil? entity) (ldb/recycled? entity))
-        (invalid-input! (str "[[" value "]] doesn't refer to an existing node")))
-      {:ref [:block/uuid (:block/uuid entity)]})
-    (let [journal-day (date-time-util/journal-title->int
-                       value
-                       (date-time-util/safe-journal-title-formatters
-                        (:logseq.property.journal/title-format (d/entity @preview :logseq.class/Journal))))
-          page-uuid (if (and (nil? journal-day) (ns-util/namespace-page? value))
-                      (ensure-namespace-page! preview *new-pages value)
-                      (ensure-page! preview *new-pages value false))]
-      {:ref [:block/uuid page-uuid]
-       :replacement {:block/uuid page-uuid :block/title value}})))
+  [preview *new-pages raw-value]
+  (let [value (string/trim raw-value)
+        ref-uuid (if (common-util/uuid-string? value)
+                   (let [entity (d/entity @preview [:block/uuid (uuid value)])]
+                     (when (or (nil? entity) (ldb/recycled? entity))
+                       (invalid-input! (str "[[" value "]] doesn't refer to an existing node")))
+                     (:block/uuid entity))
+                   (let [journal-day (date-time-util/journal-title->int
+                                      value
+                                      (date-time-util/safe-journal-title-formatters
+                                       (:logseq.property.journal/title-format (d/entity @preview :logseq.class/Journal))))]
+                     (if (and (nil? journal-day) (ns-util/namespace-page? value))
+                       (ensure-namespace-page! preview *new-pages value)
+                       (ensure-page! preview *new-pages value false))))]
+    {:ref [:block/uuid ref-uuid]
+     :replacement {:block/uuid ref-uuid :block/title raw-value}}))
 
 (defn- node->block
   [preview *new-pages {node-uuid :uuid title :title}]
   (let [resolved (mapv #(resolve-title-ref preview *new-pages %) (title-ref-values title))
-        refs (mapv :ref resolved)]
+        refs (into [] (comp (map :ref) (distinct)) resolved)]
     (cond-> {:block/uuid node-uuid
-             :block/title (db-content/title-ref->id-ref title (keep :replacement resolved)
+             :block/title (db-content/title-ref->id-ref title (map :replacement resolved)
                                                         {:replace-tag? false})
              :block/level 1}
       (seq refs) (assoc :block/refs refs))))
@@ -586,7 +587,8 @@
         ;; Isolated copy where the pages that refs need are created
         preview (ldb/temp-conn-from-db db)]
     (try
-      (let [inserts (insert-ops preview *new-pages nodes (:block/uuid target') (merge opts insert-opts))]
+      (let [inserts (insert-ops preview *new-pages nodes (:block/uuid target)
+                                (assoc insert-opts :relative-position position'))]
         {:pages @*new-pages
          :inserts inserts
          :blocks (->result-tree nodes)})
@@ -620,5 +622,5 @@
       (when-not (outliner-core/move-allowed? db blocks target' opts)
         (invalid-input! "Blocks can't be moved here: comments can't be moved or be a target, and some property values can't have children"))
       {:block-ids (mapv :block/uuid blocks)
-       :target-id (:block/uuid target')
-       :opts opts})))
+       :target-id (:block/uuid target)
+       :opts {:relative-position position}})))

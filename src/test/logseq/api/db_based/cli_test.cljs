@@ -229,7 +229,7 @@
                     _ (cli-api/insert-block-tree
                        (clj->js {:targetId (uuid-str page)
                                  :blocks [{:title "see [[Existing Ref Page]] and [[Brand New Page]] #plain"
-                                           :children [{:title "again [[Brand New Page]]"}]}]})
+                                           :children [{:title "again [[ Brand New Page ]][[Brand New Page]][[Brand New Page]] #[[Brand New Page]]"}]}]})
                        nil)
                     db (conn/get-db)
                     block (test-helper/find-block-by-content #"^see \[\[")
@@ -239,11 +239,33 @@
               (is (= 1 (count new-pages)) "a page named twice in one call is created once")
               (is (= #{(:db/id existing) (:db/id new-page)} (set (map :db/id (:block/refs block)))))
               (is (= #{(:db/id new-page)} (set (map :db/id (:block/refs child)))))
+              (is (= (str "again " (apply str (repeat 3 (str "[[" (:block/uuid new-page) "]]"))) " #[[Brand New Page]]")
+                     (:block/raw-title child)))
               (is (= (str "see [[" (:block/uuid existing) "]] and [[" (:block/uuid new-page) "]] #plain")
                      (:block/raw-title block)))
               (is (nil? (ldb/get-page db "plain")) "#tags stay text, as in upsertNodes"))))
         (p/catch (fn [error]
                    (is false (str error))))
+        (p/finally done))))
+
+(deftest concurrent-appends-stay-on-the-requested-page
+  (async done
+    (load-block-tools-page!)
+    (-> (api-test/with-plugin-api
+          (fn []
+            (let [page (test-helper/find-page-by-title "Tree Page")
+                  a (test-helper/find-block-by-content "a")
+                  move (fn [title target]
+                         (cli-api/move-blocks
+                          (clj->js {:blockIds [(uuid-str (test-helper/find-block-by-content title))]
+                                    :targetId (uuid-str target) :position "last-child"}) nil))]
+              (p/let [_ (p/all [(move "b" a)
+                                (move "a1" page)
+                                (cli-api/insert-block-tree
+                                 (clj->js {:targetId (uuid-str page) :blocks [{:title "added"}]}) nil)])]
+                (is (= ["a" "a1" "added"] (child-titles page)))
+                (is (= ["b"] (child-titles a)))))))
+        (p/catch (fn [error] (is false (str error))))
         (p/finally done))))
 
 (deftest insert-block-tree-dry-run-writes-nothing

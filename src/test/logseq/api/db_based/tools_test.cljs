@@ -188,10 +188,10 @@
     (is (thrown-with-msg? js/Error #"can't be used with a page or property value target"
           (build {:blockIds [(uuid-str a)] :targetId (uuid-str page) :position "after"})))
     (is (= {:block-ids [(:block/uuid b)]
-            :target-id (:block/uuid page)
-            :opts {:sibling? false :top? true}}
+            :target-id (:block/uuid a)
+            :opts {:relative-position "before"}}
            (build {:blockIds [(uuid-str b)] :targetId (uuid-str a) :position "before"}))
-        "before the first block goes to the top of its parent")))
+        "keep the requested target until the write transaction")))
 
 (deftest build-insert-block-tree-rejects-pages-that-cannot-be-created
   (load-block-tools-page!)

@@ -457,6 +457,31 @@
                 (assoc ::sqlite-export/imported-data? true))]
     options))
 
+(defn- resolve-relative-position
+  "Resolve against the transaction snapshot and record the concrete op for replay."
+  [db [op args :as entry]]
+  (if-let [position (when (#{:insert-blocks :move-blocks} op)
+                      (:relative-position (nth args 2)))]
+    (let [[items target-id opts] args
+          live-node (fn [id]
+                      (let [node (d/entity db [:block/uuid id])]
+                        (when (or (nil? node) (ldb/recycled? node))
+                          (throw (ex-info "Block no longer exists" {:block/uuid id})))
+                        node))
+          target (live-node target-id)
+          moving (when (= op :move-blocks) (mapv live-node items))
+          moving-ids (set (map :db/id moving))
+          [anchor placement] (outliner-core/resolve-position db target position moving-ids)]
+      (when-not (and anchor
+                     (if moving
+                       (and (not-any? #(contains? moving-ids (:db/id %))
+                                      (ldb/get-block-parents db target-id {}))
+                            (outliner-core/move-allowed? db moving anchor placement))
+                       (outliner-core/insert-allowed? db anchor placement)))
+        (throw (ex-info "Invalid block position" {:target target-id :position position})))
+      [op [items (:block/uuid anchor) (merge (dissoc opts :relative-position) placement)]])
+    entry))
+
 (defn apply-ops!
   [conn ops opts]
   (validate-ops! ops)
@@ -467,8 +492,9 @@
     (ldb/batch-transact-with-temp-conn!
      conn (dissoc opts' :additional-tx :transact-opts :current-block)
      (fn [temp-conn _tx-data]
-       (doseq [[op args :as op-entry] ops]
-         (let [result (apply-op! temp-conn opts' *result op-entry)
+       (doseq [entry ops]
+         (let [[op args :as op-entry] (resolve-relative-position @temp-conn entry)
+               result (apply-op! temp-conn opts' *result op-entry)
                [_ [blocks target-id insert-opts]] (first (get-in result [:tx-meta :outliner-ops]))
                op-entry (case op
                           :upsert-property (let [[_ schema property-opts] args]
