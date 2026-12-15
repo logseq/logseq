@@ -17,6 +17,7 @@
 
 (defonce ^:private *state
   (atom {:scroller nil
+         :host nil
          :hovered? false
          :drag nil
          :hide-timer nil
@@ -119,13 +120,21 @@
     (.disconnect o))
   (swap! *state assoc :observers nil))
 
+(defn- hide-thumbs!
+  [^js host]
+  (when host
+    (doseq [^js thumb (.querySelectorAll host (str ":scope > ." thumb-class))]
+      (set-visible! thumb false))))
+
 (defn- update!
   []
   (swap! *state assoc :frame nil)
-  (let [{:keys [scroller]} @*state]
+  (let [{:keys [scroller host]} @*state]
     (if-not (some-> ^js scroller .-isConnected)
-      (do (disconnect-observers!)
-          (swap! *state assoc :scroller nil :hovered? false :drag nil))
+      ;; The list was replaced or its popup closed: drop its thumb with it.
+      (do (hide-thumbs! host)
+          (disconnect-observers!)
+          (swap! *state assoc :scroller nil :host nil :hovered? false :drag nil))
       (let [{:keys [host x y]} (host-thumbs scroller)]
         (place-thumb! y scroller host :y)
         (place-thumb! x scroller host :x)))))
@@ -134,12 +143,6 @@
   []
   (when-not (:frame @*state)
     (swap! *state assoc :frame (js/requestAnimationFrame update!))))
-
-(defn- hide-thumbs!
-  [^js scroller]
-  (when-let [host (some-> scroller (.closest host-selector))]
-    (doseq [^js thumb (.querySelectorAll host (str ":scope > ." thumb-class))]
-      (set-visible! thumb false))))
 
 (defn- clear-hide-timer!
   []
@@ -152,29 +155,31 @@
   (swap! *state assoc :hide-timer
          (js/setTimeout
           (fn []
-            (let [{:keys [scroller hovered? drag]} @*state]
+            (let [{:keys [host hovered? drag]} @*state]
               (when-not (or hovered? drag)
-                (hide-thumbs! scroller))))
+                (hide-thumbs! host))))
           idle-ms)))
 
 (defn- observe!
-  "Keep the thumb in step while the list filters or the popup resizes."
-  [^js scroller]
+  "Keep the thumb in step while the list filters, the popup resizes or the
+  list is replaced."
+  [^js scroller ^js host]
   (let [resize (js/ResizeObserver. schedule-update!)
         mutation (js/MutationObserver. schedule-update!)]
     (.observe resize scroller)
     (some->> (.-firstElementChild scroller) (.observe resize))
-    (.observe mutation scroller #js {:childList true :subtree true})
+    (.observe mutation host #js {:childList true :subtree true})
     (swap! *state assoc :observers [resize mutation])))
 
 (defn- activate!
   [^js scroller]
-  (let [current (:scroller @*state)]
+  (let [current (:scroller @*state)
+        host (.closest scroller host-selector)]
     (when-not (identical? current scroller)
-      (when current (hide-thumbs! current))
+      (hide-thumbs! (:host @*state))
       (disconnect-observers!)
-      (swap! *state assoc :scroller scroller)
-      (observe! scroller))
+      (swap! *state assoc :scroller scroller :host host)
+      (observe! scroller host))
     (schedule-update!)))
 
 (defn- thumb-axis
