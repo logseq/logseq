@@ -1795,9 +1795,13 @@ let table_header ?rows ?group_key inst cols : t =
           | _ -> ()
         in
         let measurement_started = ref false in
-        let measure_columns () =
-          if not !measurement_started then begin
+        let measurement_generation = ref 0 in
+        let measurements_dirty = ref false in
+        let measure_columns ?(force = false) () =
+          if force || not !measurement_started then begin
             measurement_started := true;
+            incr measurement_generation;
+            let generation = !measurement_generation in
             let columns_array = Array.of_list drag_columns in
             let measurements =
               Array.of_list
@@ -1807,7 +1811,7 @@ let table_header ?rows ?group_key inst cols : t =
             in
             Ui_effect.task ~scope (Ui_task.all measurements)
               ~ok:(fun rects ->
-                if live () then begin
+                if live () && generation = !measurement_generation then begin
                   bounds :=
                     Some
                       (Array.map2
@@ -1820,15 +1824,97 @@ let table_header ?rows ?group_key inst cols : t =
               ~error:(fun _ -> ())
           end
         in
+        (* Mirror dnd-kit's default horizontal auto-scroll: pointer movement
+           latches scroll intent, then a short interval keeps scrolling while
+           the pointer remains within 20% of either scrollport edge. *)
+        let scroller = ref None in
+        let scroller_rect = ref None in
+        let scroll_timer = ref None in
+        let latest_x = ref detail.x in
+        let previous_x = ref detail.x in
+        let scroll_backward = ref false in
+        let scroll_forward = ref false in
+        let scroll_container () =
+          match !scroller with
+          | Some el when el.Ui_services.connected () -> Some el
+          | _ -> (
+              match Ui_services.dom_by_id (header_cell_id ?group_key inst c) with
+              | Some cell -> (
+                  match cell.Ui_services.closest ".ls-table-rows" with
+                  | Some el ->
+                      scroller := Some el;
+                      Some el
+                  | None -> None)
+              | None -> None)
+        in
+        let stop_auto_scroll () =
+          Option.iter Ui_services.timers_clear_interval !scroll_timer;
+          scroll_timer := None
+        in
+        let auto_scroll_step () =
+          if live () then
+            match scroll_container () with
+            | Some el ->
+                let rect =
+                  match !scroller_rect with
+                  | Some rect -> Some rect
+                  | None ->
+                      let left, _top, width, _height = el.Ui_services.rect () in
+                      if width > 0. then begin
+                        scroller_rect := Some (left, width);
+                        Some (left, width)
+                      end
+                      else None
+                in
+                (match rect with
+                 | Some (left, width) ->
+                     let right = left +. width in
+                     let threshold = width *. 0.2 in
+                     let x = !latest_x in
+                     let acceleration = 10. in
+                     let dx =
+                       if !scroll_forward && x >= right -. threshold then
+                         acceleration *. ((x -. (right -. threshold)) /. threshold)
+                       else if !scroll_backward && x <= left +. threshold then
+                         -. acceleration *. ((left +. threshold -. x) /. threshold)
+                       else 0.
+                     in
+                     if dx <> 0. then begin
+                       measurements_dirty := true;
+                       el.Ui_services.scroll_by dx 0.
+                     end
+                 | None -> ())
+            | None -> ()
+        in
+        let ensure_auto_scroll () =
+          if !scroll_timer = None then
+            scroll_timer := Some (Ui_services.timers_interval auto_scroll_step 5)
+        in
+        let note_move (event : Ui_services.ev) =
+          latest_x := event.x;
+          if event.x > !previous_x then scroll_forward := true
+          else if event.x < !previous_x then scroll_backward := true;
+          previous_x := event.x;
+          ensure_auto_scroll ();
+          measure_columns ()
+        in
         Drag_drop.Pointer.start drag_pointer ~distance:8. ~x:detail.x ~y:detail.y
           ~label:c.V.c_name
-          ~move:(fun _ -> measure_columns ())
+          ~move:note_move
           ~drop:(fun event ->
+            stop_auto_scroll ();
+            if !measurements_dirty then begin
+              measurements_dirty := false;
+              bounds := None;
+              measure_columns ~force:true ()
+            end;
             match !bounds with
             | Some _ -> apply_drop event
             | None when live () -> pending_drop := Some event
             | None -> ())
-          ~on_cancel:(fun () -> pending_drop := None)
+          ~on_cancel:(fun () ->
+            stop_auto_scroll ();
+            pending_drop := None)
       end
     end
   in

@@ -989,6 +989,12 @@ let el_scroll_into_view (el : element) : unit =
   Host.dom_op "scroll-into-view"
     (Js.Json.stringify (Js.Json.JObject [ ("ref", el) ]))
 
+let el_scroll_by (el : element) (dx : float) (dy : float) : unit =
+  Host.dom_op "scroll-by"
+    (Js.Json.stringify
+       (Js.Json.JObject
+          [ ("ref", el); ("dx", Js.Json.JNumber dx); ("dy", Js.Json.JNumber dy) ]))
+
 let el_set_scroll_top (el : element) (v : float) : unit =
   Host.dom_op "set-scroll-top"
     (Js.Json.stringify

@@ -1544,6 +1544,19 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
               e.apply_actions (Ui.scroll_by ~axis:Ui.X e.ui e.store scroller dx)
           end
       | _ -> ()) target
+  | "scroll-by" ->
+    (match target with
+     | Some id ->
+       (* Element coordinates cross the host boundary in logical pixels;
+          LUI scroll offsets are device pixels. *)
+       let scale = e.scale () in
+       let dx = jfloat "dx" parsed *. scale
+       and dy = jfloat "dy" parsed *. scale in
+       if dx <> 0. then
+         e.apply_actions (Ui.scroll_by ~axis:Ui.X e.ui e.store id dx);
+       if dy <> 0. then
+         e.apply_actions (Ui.scroll_by e.ui e.store id dy)
+     | None -> ())
   | "set-scroll-top" ->
     (match target with
      | Some id ->
