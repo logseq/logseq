@@ -62,6 +62,64 @@
     ["day before yesterday" [2026 12 13]]
     ["the day before yesterday" [2026 12 13]]]))
 
+(deftest relative-offsets-test
+  (check-table
+   [["2 weeks from today" [2026 12 29]]
+    ["10 days from today" [2026 12 25]]
+    ["a month from now" [2027 1 15]]
+    ["3 months later" [2027 3 15]]
+    ["a year ago" [2025 12 15]]
+    ["in 2 years" [2028 12 15]]
+    ["first day of next month" [2027 1 1]]
+    ["the last day of the month" [2026 12 31]]
+    ["last day of next month" [2027 1 31]]])
+  (testing "calendar month steps clamp to the target month's length"
+    (check-table [["next month" [2027 2 28]]
+                  ["in 1 month" [2027 2 28]]
+                  ["in a month" [2027 2 28]]
+                  ["in 13 months" [2028 2 29]]]
+                 {:ref-date (js/Date. 2027 0 31 9 0 0)})
+    (check-table [["last month" [2027 2 28]]
+                  ["next month" [2027 4 30]]]
+                 {:ref-date (js/Date. 2027 2 31 9 0 0)})
+    (check-table [["next year" [2029 2 28]]
+                  ["last year" [2027 2 28]]]
+                 {:ref-date (js/Date. 2028 1 29 9 0 0)})))
+
+(deftest weekday-in-week-test
+  (testing "weeks start on Monday"
+    (check-table [["monday this week" [2026 12 14]]
+                  ["monday last week" [2026 12 7]]
+                  ["sunday this week" [2026 12 20]]
+                  ["next week friday" [2026 12 25]]
+                  ["next week's monday" [2026 12 21]]]
+                 {:week-starts-on 1}))
+  (testing "weeks start on Sunday"
+    (check-table [["sunday this week" [2026 12 13]]
+                  ["monday this week" [2026 12 14]]
+                  ["sunday next week" [2026 12 20]]
+                  ["friday of next week" [2026 12 25]]]
+                 {:week-starts-on 0})))
+
+(deftest dst-test
+  ;; Late evening or just after midnight around a DST change (US Mar 8 and
+  ;; Nov 1 2026, EU Mar 29 and Oct 25 2026): whole-day steps stay on the
+  ;; calendar day. Holds in every time zone.
+  (check-table [["in 2 weeks" [2026 3 15]]
+                ["in 1 day" [2026 3 2]]
+                ["next week" [2026 3 8]]]
+               {:ref-date (js/Date. 2026 2 1 23 30 0)})
+  (check-table [["in 1 day" [2026 3 8]]
+                ["tomorrow" [2026 3 8]]]
+               {:ref-date (js/Date. 2026 2 7 23 30 0)})
+  (check-table [["next week" [2026 4 4]]
+                ["next month" [2026 4 28]]]
+               {:ref-date (js/Date. 2026 2 28 23 30 0)})
+  (check-table [["in 1 day" [2026 10 26]]]
+               {:ref-date (js/Date. 2026 9 25 0 30 0)})
+  (check-table [["next week" [2026 11 8]]]
+               {:ref-date (js/Date. 2026 10 1 0 30 0)}))
+
 (deftest bare-weekday-moves-forward-test
   (check-table
    [["friday" [2026 12 18]]
@@ -229,6 +287,13 @@
           (is (true? time?))
           (is (= expected-ymd (ymd date)))
           (is (= [17 0] [(.getHours date) (.getMinutes date)]))))))
+  (testing "a part of the day counts as a time"
+    (doseq [[text hour] [["tonight" 22] ["tomorrow evening" 20]
+                         ["tomorrow morning" 6] ["this afternoon" 15]]]
+      (testing text
+        (let [{:keys [date time?]} (parse text)]
+          (is (true? time?))
+          (is (= hour (.getHours date)))))))
   (testing "dates without a time are local midnight"
     (doseq [text ["tomorrow" "next friday" "dec 25" "christmas" "end of month" "in 3 days"]]
       (testing text
@@ -246,13 +311,21 @@
          (select-keys (parse "by friday") [:text :full?])))
   (is (= {:text "Next Week" :full? true}
          (select-keys (parse "  Next Week  ") [:text :full?])))
+  (is (true? (:full? (parse "tomorrow."))))
+  (is (false? (:full? (parse "christmas party"))))
+  (is (false? (:full? (parse "2 weeks from tomorrow"))))
   (testing "the holiday parser wins over chrono's shorter matches"
     (is (= "new year's eve" (:text (parse "new year's eve"))))
     (is (= "good friday" (:text (parse "good friday"))))
     (is (= "day after tomorrow" (:text (parse "day after tomorrow"))))))
 
 (deftest invalid-input-test
-  (doseq [text [nil "" "   " "asdf" "xyz 123" "1" "12" "n" "ne" "nex" "next" "next f"]]
+  (doseq [text [nil "" "   " "asdf" "xyz 123" "1" "12" "n" "ne" "nex" "next" "next f"
+                ;; a lone letter is a word still being typed, not a unit
+                "next s" "next m" "in 3 m" "next w" "this w"
+                "2026-13-01"
+                (apply str (repeat 25 "tomorrow "))
+                (apply str (repeat 201 "x"))]]
     (testing (pr-str text)
       (is (nil? (parse text))))))
 
@@ -267,6 +340,36 @@
      {:locale :de})
     (is (= :de (:locale (parse "übermorgen" {:locale :de}))))
     (is (= :en (:locale (parse "next friday" {:locale :de})))))
+  (testing "German bare weekdays move forward, modifiers keep their meaning"
+    (check-table
+     [["sonntag" [2026 12 20]]
+      ["montag" [2026 12 21]]
+      ["letzten sonntag" [2026 12 13]]
+      ["nächsten montag" [2026 12 21]]]
+     {:locale :de}))
+  (testing "German \"morgen <time>\" is the morning"
+    (doseq [[text hour] [["morgen 9 uhr" 9] ["morgen um 9" 9] ["übermorgen 9 uhr" 9]
+                         ["morgen um 21 uhr" 21] ["morgen abend 9 uhr" 21]]]
+      (testing text
+        (is (= hour (some-> (parse text {:locale :de}) :date .getHours))))))
+  (testing "day after tomorrow and other locale phrases"
+    (check-table [["après-demain" [2026 12 17]]
+                  ["avant-hier" [2026 12 13]]
+                  ["lundi" [2026 12 21]]
+                  ["lundi dernier" [2026 12 14]]]
+                 {:locale :fr})
+    (check-table [["pasado mañana" [2026 12 17]]
+                  ["lunes" [2026 12 21]]]
+                 {:locale :es})
+    (check-table [["depois de amanhã" [2026 12 17]]] {:locale :pt-BR})
+    (check-table [["dopodomani" [2026 12 17]]
+                  ["3/4" [2027 4 3]]]
+                 {:locale :it})
+    (check-table [["overmorgen" [2026 12 17]]] {:locale :nl})
+    (check-table [["明後日" [2026 12 17]]] {:locale :ja})
+    (check-table [["周一" [2026 12 21]]] {:locale :zh-CN})
+    (check-table [["на этой неделе" [2026 12 14]]] {:locale :ru :week-starts-on 1})
+    (check-table [["Minggu depan" [2026 12 22]]] {:locale :id}))
   (testing "Chinese UI"
     (check-table
      [["明天" [2026 12 16]]

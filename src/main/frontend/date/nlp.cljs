@@ -12,11 +12,14 @@
      language.
 
   English adds holidays, \"end/start of week|month|year\", \"day after
-  tomorrow\" and upcoming bare weekdays on top of chrono's casual parser.
+  tomorrow\", \"2 weeks from today\", \"friday next week\" and calendar month
+  steps (Jan 31 + 1 month = Feb 28) on top of chrono's casual parser. In
+  every language with a config, bare weekdays resolve to the upcoming one.
 
   Adding a language means adding an entry to `locales`, keyed by its
   `frontend.dicts/dicts` keyword:
    - `:chrono-path` is the path to a chrono-node parser, e.g. [\"fr\" \"casual\"].
+     `:little-endian? true` builds it day-first instead (e.g. Italian 3/4).
    - `:prefixes` lists the words that may come before a match that still
      counts as covering the whole input, e.g. [\"le\" \"pour\"].
    - Optional extras, each enabling one extra parser:
@@ -28,9 +31,15 @@
        e.g. {\"fin du mois\" [:end :month 0]}.
      - `:day-offsets` maps phrases to a day offset from today, e.g.
        {\"après-demain\" 2}.
+     - `:offsets` (English) configures \"in 3 months\", \"2 weeks from
+       today\", \"a year ago\" and \"next month\"; see `en-offsets`.
+     - `:weekdays` + `:weeks` (English) read \"friday next week\" in the
+       user's week.
      - `:weekday-modifiers` lists the words that make a weekday relative
-       (this/next/last). A weekday without one of them moves to its upcoming
-       occurrence.
+       (this/next/last); `:weekday-modifier-chars` does the same for
+       languages written without spaces (e.g. \"上下这本\"). A weekday
+       without a modifier moves to its upcoming occurrence.
+     - `:refiners` adds chrono refiners, e.g. to correct a chrono quirk.
      - `:on-words` lists the optional words before a custom phrase that are
        included in the match, e.g. [\"on\"].
   In phrases, a space matches any whitespace and an apostrophe is optional
@@ -59,6 +68,19 @@
 (defn- add-days
   [^js date days]
   (local-date (.getFullYear date) (inc (.getMonth date)) (+ (.getDate date) days)))
+
+(defn- add-months
+  "Moves `months` calendar months, clamping the day to the target month's
+  length (Jan 31 + 1 month = Feb 28)."
+  [^js date months]
+  (let [year (.getFullYear date)
+        month (+ (inc (.getMonth date)) months)
+        last-day (.getDate (local-date year (inc month) 0))]
+    (local-date year month (min (.getDate date) last-day))))
+
+(defn- local-noon
+  [^js date]
+  (js/Date. (.getFullYear date) (.getMonth date) (.getDate date) 12 0 0))
 
 (defn- easter-sunday
   "Gregorian Easter Sunday of `year` as a local date, computed with the
@@ -160,7 +182,8 @@
   ;; chrono reads "this week" as the start of a Sunday-based week; resolve it
   ;; with the user's week start instead.
   (into {"this week" [:start :week 0]}
-        (for [[boundary-word boundary] {"end" :end "start" :start "beginning" :start}
+        (for [[boundary-word boundary] {"end" :end "start" :start "beginning" :start
+                                        "first day" :start "last day" :end}
               [modifier-word offset] {"" 0 "the " 0 "this " 0 "next " 1 "last " -1}
               [unit-word unit] {"week" :week "month" :month "year" :year}
               article ["" "the "]]
@@ -173,7 +196,55 @@
    "day before yesterday" -2
    "the day before yesterday" -2})
 
+(def ^:private en-weekdays
+  {"sunday" 0 "sun" 0 "monday" 1 "mon" 1 "tuesday" 2 "tue" 2 "tues" 2
+   "wednesday" 3 "wed" 3 "thursday" 4 "thu" 4 "thur" 4 "thurs" 4
+   "friday" 5 "fri" 5 "saturday" 6 "sat" 6})
+
+(def ^:private en-weeks
+  {"this week" 0 "next week" 1 "last week" -1 "past week" -1 "previous week" -1})
+
+(def ^:private en-offsets
+  {:units {"day" :day "days" :day "week" :week "weeks" :week
+           "month" :month "months" :month "year" :year "years" :year}
+   :numbers {"a" 1 "an" 1 "one" 1 "two" 2 "three" 3 "four" 4 "five" 5 "six" 6
+             "seven" 7 "eight" 8 "nine" 9 "ten" 10 "eleven" 11 "twelve" 12}
+   :in-words ["in" "after"]
+   :later-words ["from now" "from today" "later" "hence"]
+   :ago-words ["ago"]
+   :modifiers {"next" 1 "last" -1 "past" -1 "previous" -1}})
+
+;; Locale-specific refiners
+
+(defn- de-morgen-refiner
+  "chrono's German parser reads \"morgen 9 uhr\" (tomorrow at 9) as 21:00.
+  Moves such an hour back to the morning unless the text names the
+  afternoon or evening, or the hour was written in 24-hour form."
+  []
+  (let [lead-re #"(?i)^(?:über|ueber)?morgen\s"
+        pm-re #"(?i)abend|nachmittag|nacht|\bpm\b|p\.m\."]
+    #js {:refine (fn [_ctx ^js results]
+                   (doseq [^js result results
+                           :let [^js start (.-start result)
+                                 text (.-text result)
+                                 hour (.get start "hour")]
+                           :when (and (re-find lead-re text)
+                                      (not (re-find pm-re text))
+                                      (.isCertain start "hour")
+                                      (not (.isCertain start "meridiem"))
+                                      (> hour 12))]
+                     (.assign start "hour" (- hour 12))
+                     (.assign start "meridiem" 0))
+                   results)}))
+
 ;; Locale registry
+
+(def ^:private pt-config
+  {:chrono-path ["pt" "casual"]
+   :prefixes ["em" "no" "na" "para" "até"]
+   :weekday-modifiers ["próximo" "proximo" "próxima" "proxima" "passado" "passada"
+                       "este" "esta" "último" "ultimo" "última" "ultima" "que vem"]
+   :day-offsets {"depois de amanhã" 2 "depois de amanha" 2 "anteontem" -2}})
 
 (def ^:private locales
   "UI locale (a `frontend.dicts/dicts` key) -> parser config. See the ns
@@ -188,19 +259,62 @@
         :holiday-year-words ["in" "of"]
         :periods en-periods
         :day-offsets en-day-offsets
-        :weekday-modifiers ["this" "next" "last" "past"]}
-   :de {:chrono-path ["de" "casual"] :prefixes ["am" "an" "bis" "für" "zum"]}
-   :fr {:chrono-path ["fr" "casual"] :prefixes ["le" "pour"]}
-   :nl {:chrono-path ["nl" "casual"] :prefixes ["op" "tegen" "voor"]}
-   :es {:chrono-path ["es" "casual"] :prefixes ["el" "para" "hasta"]}
-   :it {:chrono-path ["it" "casual"] :prefixes ["il" "per" "entro"]}
-   :pt-BR {:chrono-path ["pt" "casual"] :prefixes ["em" "no" "na" "para" "até"]}
-   :pt-PT {:chrono-path ["pt" "casual"] :prefixes ["em" "no" "na" "para" "até"]}
-   :ru {:chrono-path ["ru" "casual"] :prefixes ["на" "в" "во" "к" "до"]}
-   :uk {:chrono-path ["uk" "casual"] :prefixes ["на" "в" "у" "до"]}
-   :ja {:chrono-path ["ja" "casual"]}
-   :zh-CN {:chrono-path ["zh" "hans" "casual"]}
-   :zh-Hant {:chrono-path ["zh" "hant" "casual"]}})
+        :offsets en-offsets
+        :weekdays en-weekdays
+        :weeks en-weeks
+        :weekday-modifiers ["this" "next" "last" "past" "previous" "coming"]}
+   :de {:chrono-path ["de" "casual"]
+        :prefixes ["am" "an" "bis" "für" "zum"]
+        :weekday-modifiers ["nächste" "nächsten" "nächster" "nächstes" "naechste" "naechsten"
+                            "kommende" "kommenden" "kommender" "letzte" "letzten" "letzter"
+                            "vergangene" "vergangenen" "vergangener" "vorige" "vorigen" "voriger"
+                            "diese" "diesen" "dieser" "dieses"]
+        :refiners [(de-morgen-refiner)]}
+   :fr {:chrono-path ["fr" "casual"]
+        :prefixes ["le" "pour"]
+        :weekday-modifiers ["prochain" "prochaine" "dernier" "dernière" "derniere"
+                            "passé" "passée" "passe" "ce" "cet" "cette"]
+        :day-offsets {"après-demain" 2 "apres-demain" 2 "après demain" 2 "apres demain" 2
+                      "avant-hier" -2 "avant hier" -2}}
+   :nl {:chrono-path ["nl" "casual"]
+        :prefixes ["op" "tegen" "voor"]
+        :weekday-modifiers ["volgende" "vorige" "afgelopen" "deze" "komende" "aanstaande"]
+        :day-offsets {"overmorgen" 2 "eergisteren" -2}}
+   :es {:chrono-path ["es" "casual"]
+        :prefixes ["el" "para" "hasta"]
+        :weekday-modifiers ["próximo" "proximo" "próxima" "proxima" "pasado" "pasada"
+                            "este" "esta" "último" "ultimo" "última" "ultima" "que viene"]
+        :day-offsets {"pasado mañana" 2 "pasado manana" 2 "anteayer" -2 "antier" -2}}
+   :it {:chrono-path ["it" "casual"]
+        ;; chrono's Italian casual parser reads 3/4 month-first.
+        :little-endian? true
+        :prefixes ["il" "per" "entro"]
+        :weekday-modifiers ["prossimo" "prossima" "scorso" "scorsa" "questo" "questa"
+                            "ultimo" "ultima"]
+        :day-offsets {"dopodomani" 2 "dopo domani" 2 "altroieri" -2 "l'altro ieri" -2
+                      "ieri l'altro" -2}}
+   :pt-BR pt-config
+   :pt-PT pt-config
+   :ru {:chrono-path ["ru" "casual"]
+        :prefixes ["на" "в" "во" "к" "до"]
+        :weekday-modifiers ["следующий" "следующую" "следующее" "следующей" "прошлый"
+                            "прошлую" "прошлое" "прошлой" "этот" "эту" "это" "этой"
+                            "будущий" "будущую" "ближайший" "ближайшую"]
+        ;; chrono reads "this week" as a Sunday-based week.
+        :periods {"на этой неделе" [:start :week 0] "эта неделя" [:start :week 0]}}
+   :uk {:chrono-path ["uk" "casual"]
+        :prefixes ["на" "в" "у" "до"]
+        :weekday-modifiers ["наступний" "наступну" "наступне" "наступного" "минулий"
+                            "минулу" "минуле" "минулого" "цей" "цю" "це" "цього"]
+        :periods {"на цьому тижні" [:start :week 0] "цього тижня" [:start :week 0]
+                  "цей тиждень" [:start :week 0]}}
+   :ja {:chrono-path ["ja" "casual"]
+        :weekday-modifier-chars "来先今次前"
+        :day-offsets {"明後日" 2 "あさって" 2 "一昨日" -2 "おととい" -2}}
+   :zh-CN {:chrono-path ["zh" "hans" "casual"]
+           :weekday-modifier-chars "上下这這本今来來"}
+   :zh-Hant {:chrono-path ["zh" "hant" "casual"]
+             :weekday-modifier-chars "上下这這本今来來"}})
 
 ;; Custom chrono parsers
 
@@ -308,19 +422,84 @@
   (phrase-parser on-words day-offsets
                  (fn [ctx days] (add-days (ctx-ref-day ctx) days))))
 
+(defn- weekday-in-week-parser
+  "chrono parser for \"friday next week\" / \"next week's friday\": the
+  weekday inside the week `offset` weeks away, with weeks starting on the
+  user's week start. chrono's own reading ignores the week start."
+  [{:keys [on-words weekdays weeks]}]
+  (let [weekday-lookup (update-keys weekdays normalize-phrase)
+        week-lookup (update-keys weeks normalize-phrase)
+        wd (alternation (keys weekdays))
+        wk (alternation (keys weeks))
+        re (js/RegExp. (str "(\\W|^)" (optional-words on-words)
+                            "(?:(" wd ")(?:\\s+of)?\\s+(" wk ")|(" wk ")(?:['’]?s)?\\s+(" wd "))"
+                            "(?=\\W|$)")
+                       "i")]
+    (custom-parser re
+                   (fn [^js ctx ^js match]
+                     (let [weekday (get weekday-lookup (normalize-phrase (or (aget match 2) (aget match 5))))
+                           offset (get week-lookup (normalize-phrase (or (aget match 3) (aget match 4))))
+                           week-starts-on (gobj/get (.-option ctx) "weekStartsOn")
+                           week-start (period-boundary (ctx-ref-day ctx) week-starts-on [:start :week offset])]
+                       (add-days week-start (mod (- weekday week-starts-on) 7)))))))
+
+(defn- relative-offset-parser
+  "chrono parser for \"in 3 months\", \"2 weeks from today\", \"a year ago\"
+  and \"next month\", counted in calendar days and months (Jan 31 + 1 month
+  = Feb 28) instead of chrono's fixed-length steps."
+  [{:keys [offsets]}]
+  (let [{:keys [units numbers in-words later-words ago-words modifiers]} offsets
+        unit-lookup (update-keys units normalize-phrase)
+        number-lookup (update-keys numbers normalize-phrase)
+        modifier-lookup (update-keys modifiers normalize-phrase)
+        n (str "\\d{1,3}|" (alternation (keys numbers)))
+        u (alternation (keys units))
+        re (js/RegExp. (str "(\\W|^)(?:"
+                            "(?:" (alternation in-words) ")\\s+(" n ")\\s+(" u ")"
+                            "|(" n ")\\s+(" u ")\\s+(?:" (alternation later-words) ")"
+                            "|(" n ")\\s+(" u ")\\s+(?:" (alternation ago-words) ")"
+                            "|(" (alternation (keys modifiers)) ")\\s+(" u "))"
+                            "(?=\\W|$)")
+                       "i")
+        ->number (fn [s] (or (parse-long s) (get number-lookup (normalize-phrase s))))]
+    (custom-parser re
+                   (fn [ctx ^js match]
+                     (let [[amount unit-text] (cond
+                                                (aget match 2) [(->number (aget match 2)) (aget match 3)]
+                                                (aget match 4) [(->number (aget match 4)) (aget match 5)]
+                                                (aget match 6) [(- (->number (aget match 6))) (aget match 7)]
+                                                :else [(get modifier-lookup (normalize-phrase (aget match 8)))
+                                                       (aget match 9)])
+                           ref-day (ctx-ref-day ctx)]
+                       (case (get unit-lookup (normalize-phrase unit-text))
+                         :day (add-days ref-day amount)
+                         :week (add-days ref-day (* 7 amount))
+                         :month (add-months ref-day amount)
+                         :year (add-months ref-day (* 12 amount))))))))
+
+(defn- modifier-regex
+  "Regex finding a weekday modifier in a matched text: one of `words` as a
+  whole word, or one of `modifier-chars` (for languages written without
+  spaces)."
+  [words modifier-chars]
+  (let [parts (cond-> []
+                (seq words) (conj (str "(?:^|[^\\p{L}\\p{N}])(?:" (alternation words) ")(?=[^\\p{L}\\p{N}]|$)"))
+                (seq modifier-chars) (conj (str "[" modifier-chars "]")))]
+    (js/RegExp. (string/join "|" parts) "iu")))
+
 (defn- upcoming-weekday-refiner
   "chrono refiner that moves a weekday without a this/next/last modifier
   forward to its upcoming occurrence (today counts). chrono resolves a bare
   weekday to the closest one, which may be in the past."
-  [{:keys [weekday-modifiers]}]
-  (let [modifier-re (js/RegExp. (str "(?:^|\\W)(?:" (alternation weekday-modifiers) ")(?:\\W|$)") "i")]
+  [{:keys [weekday-modifiers weekday-modifier-chars]}]
+  (let [modifier-re (modifier-regex weekday-modifiers weekday-modifier-chars)]
     #js {:refine (fn [^js ctx ^js results]
                    (let [today (.getTime (ctx-ref-day ctx))]
                      (doseq [^js result results
                              :let [^js start (.-start result)]
                              :when (and (.isOnlyWeekdayComponent start)
                                         (not (.test modifier-re (.-text result)))
-                                        (< (.getTime (.date start)) today))]
+                                        (< (.getTime (start-of-day (.date start))) today))]
                        (let [^js date (add-days (start-of-day (.date start)) 7)]
                          (doto start
                            (.imply "day" (.getDate date))
@@ -328,18 +507,29 @@
                            (.imply "year" (.getFullYear date))))))
                    results)}))
 
+(defn- base-chrono-parser
+  [{:keys [chrono-path little-endian?]}]
+  (if little-endian?
+    (chrono/Chrono. (.createCasualConfiguration (apply gobj/getValueByKeys chrono (butlast chrono-path)) true))
+    (.clone (apply gobj/getValueByKeys chrono chrono-path))))
+
 (defn- build-chrono-parser
-  "Clone of the locale's chrono parser with the extras its config enables."
-  [{:keys [chrono-path holidays periods day-offsets weekday-modifiers] :as config}]
-  (let [^js parser (.clone (apply gobj/getValueByKeys chrono chrono-path))
+  "The locale's chrono parser with the extras its config enables."
+  [{:keys [holidays periods day-offsets offsets weekdays weeks weekday-modifiers
+           weekday-modifier-chars refiners] :as config}]
+  (let [^js parser (base-chrono-parser config)
         parsers (cond-> []
                   holidays (conj (holiday-parser config))
                   periods (conj (period-parser config))
-                  day-offsets (conj (day-offset-parser config)))]
+                  day-offsets (conj (day-offset-parser config))
+                  offsets (conj (relative-offset-parser config))
+                  (and weekdays weeks) (conj (weekday-in-week-parser config)))]
     (doseq [custom parsers]
       (.unshift (.-parsers parser) custom))
-    (when weekday-modifiers
+    (when (or weekday-modifiers weekday-modifier-chars)
       (.push (.-refiners parser) (upcoming-weekday-refiner config)))
+    (doseq [refiner refiners]
+      (.push (.-refiners parser) refiner))
     parser))
 
 (def ^:private locale-parsers
@@ -353,26 +543,63 @@
 
 ;; Candidates
 
+(def ^:private unfinished-word-re
+  "A lone trailing letter, e.g. \"next s\" or \"in 3 m\": chrono reads it as a
+  unit (second, minute) while the user is still typing the word."
+  (js/RegExp. "\\s\\p{L}$" "u"))
+
+(defn- timed?
+  "True when the result names a time: an explicit hour, or a part of the day
+  (\"tonight\", \"tomorrow morning\"), which chrono only implies. Date-only
+  results are parsed from local noon, so their implied hour is 12."
+  [^js start]
+  (or (.isCertain start "hour")
+      (and (some? (.get start "meridiem"))
+           (not= 12 (.get start "hour")))))
+
+(defn- result->candidate
+  [locale text prefixes ^js result]
+  (let [^js start (.-start result)
+        index (.-index result)
+        matched (.-text result)
+        time? (timed? start)
+        before (normalize-phrase (subs text 0 index))
+        after (subs text (+ index (count matched)))]
+    {:date (if time?
+             (.date start)
+             ;; Calendar fields rather than the instant, so that a zone named
+             ;; in the text can't move a date-only result to another day.
+             (local-date (.get start "year") (.get start "month") (.get start "day")))
+     :time? time?
+     :text matched
+     :full? (and (some? (re-matches #"[\s.,;:!?]*" after))
+                 (or (string/blank? before) (contains? prefixes before)))
+     :locale locale}))
+
 (defn- chrono-candidates
-  "Every chrono result for `text`, as candidate maps."
+  "Every usable chrono result for `text`, as candidate maps."
   [locale text ref-date week-starts-on]
-  (let [{:keys [parser prefixes]} (get @locale-parsers locale)]
-    (mapv (fn [^js result]
-            (let [^js start (.-start result)
-                  index (.-index result)
-                  matched (.-text result)
-                  before (normalize-phrase (subs text 0 index))]
-              {:date (.date start)
-               :time? (.isCertain start "hour")
-               :text matched
-               :full? (and (= (count text) (+ index (count matched)))
-                           (or (string/blank? before) (contains? prefixes before)))
-               :locale locale}))
-          (.parse ^js parser text ref-date #js {:weekStartsOn week-starts-on}))))
+  (let [{:keys [^js parser prefixes]} (get @locale-parsers locale)
+        opts #js {:weekStartsOn week-starts-on}
+        certain-hour? (fn [^js result] (.isCertain (.-start result) "hour"))]
+    (->> (concat
+          ;; Date-only results are counted from local noon so that steps of
+          ;; whole days across a DST change land on the right day.
+          (remove certain-hour? (.parse parser text (local-noon ref-date) opts))
+          (filter certain-hour? (.parse parser text ref-date opts)))
+         (remove (fn [^js result] (.test unfinished-word-re (.-text result))))
+         (mapv #(result->candidate locale text prefixes %)))))
 
 (def ^:private label-keys
-  "The `:date.nlp/*` suggestion label keys."
-  (filterv #(= "date.nlp" (namespace %)) (keys (:en dicts/dicts))))
+  "The `:date.nlp/*` suggestion label keys. When a language uses one label
+  for two keys (Indonesian \"Minggu depan\" is both next week and next
+  Sunday), the week keys win over the weekday keys."
+  (->> (keys (:en dicts/dicts))
+       (filter #(= "date.nlp" (namespace %)))
+       (sort-by (fn [k]
+                  [(if (re-find #"(?:mon|tues|wednes|thurs|fri|satur|sun)day$" (name k)) 1 0)
+                   (name k)]))
+       vec))
 
 (defn- label->english
   "English original of the `locale` suggestion label equal to `text`, ignoring
@@ -394,13 +621,25 @@
             (assoc :text text :full? true :locale locale)
             vector)))
 
+(def ^:private max-length
+  "Longer input is not a date; it is not parsed (pasted text would stall
+  typing)."
+  200)
+
+(defn- invalid-iso-date?
+  "\"2026-13-01\": chrono would swap month and day."
+  [text]
+  (when-let [[_ month] (re-matches #"\d{4}-(\d{1,2})-\d{1,2}" text)]
+    (> (parse-long month) 12)))
+
 (defn parse
   "Parses natural-language `text` into a local date. Returns nil when nothing
   can be read, else a map:
    {:date   js/Date   ; local date (and time if :time?)
-    :time?  boolean   ; true when the text explicitly named a time (chrono isCertain hour)
+    :time?  boolean   ; true when the text named a time or a part of the day (\"tonight\")
     :text   string    ; the matched substring
-    :full?  boolean   ; true when the match covers the whole trimmed input (allowing a leading on/at/by etc.)
+    :full?  boolean   ; true when the match covers the whole trimmed input (allowing a leading on/at/by etc.
+                      ; and trailing punctuation); callers that commit the date should require it
     :locale keyword}  ; which locale parser produced it (:en for English fallback)
   When :time? is false, :date is local midnight. A translated suggestion label
   match reports the UI locale.
@@ -410,18 +649,20 @@
   ([text]
    (parse text {}))
   ([text {:keys [ref-date locale week-starts-on]}]
-   (when-not (string/blank? text)
-     (let [text (string/trim text)
-           ref-date (or ref-date (js/Date.))
-           locale (or locale (i18n/preferred-locale))
-           week-starts-on (or week-starts-on (mod (inc (state/get-start-of-week)) 7))
-           candidates (concat
-                       (label-candidates locale text ref-date week-starts-on)
-                       (when (and (not= locale :en) (contains? locales locale))
-                         (chrono-candidates locale text ref-date week-starts-on))
-                       (chrono-candidates :en text ref-date week-starts-on))]
-       (when-let [{:keys [time?] :as best} (first (sort-by (fn [{:keys [full?] :as candidate}]
-                                                             [(if full? 0 1) (- (count (:text candidate)))])
-                                                           candidates))]
-         (cond-> best
-           (not time?) (update :date start-of-day)))))))
+   (let [text (some-> text string/trim)]
+     (when-not (or (string/blank? text)
+                   (> (count text) max-length)
+                   (invalid-iso-date? text))
+       (let [ref-date (or ref-date (js/Date.))
+             locale (or locale (i18n/preferred-locale))
+             week-starts-on (or week-starts-on (mod (inc (state/get-start-of-week)) 7))
+             candidates (concat
+                         (label-candidates locale text ref-date week-starts-on)
+                         (when (and (not= locale :en) (contains? locales locale))
+                           (chrono-candidates locale text ref-date week-starts-on))
+                         (chrono-candidates :en text ref-date week-starts-on))]
+         (when-let [{:keys [time?] :as best} (first (sort-by (fn [{:keys [full?] :as candidate}]
+                                                               [(if full? 0 1) (- (count (:text candidate)))])
+                                                             candidates))]
+           (cond-> best
+             (not time?) (update :date start-of-day))))))))
