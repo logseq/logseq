@@ -2419,8 +2419,9 @@
                                (capture-commit-blocks!
                                 (capture-destination (.-current *target-page))))
 
-                           ;; Esc = close without committing (draft preserved)
-                           (= key "Escape")
+                           ;; Esc = close without committing (draft preserved); an
+                           ;; open popup (e.g. `[[`) takes this Esc first
+                           (and (= key "Escape") (not (shui/popup-escape-pending? e)))
                            (do (.preventDefault e)
                                (.stopPropagation e)
                                (shui/dialog-close! :ls-dialog-cmdk))

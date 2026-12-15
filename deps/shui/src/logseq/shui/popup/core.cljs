@@ -210,8 +210,20 @@
   (or (.has *escape-events e)
       (and (.-defaultPrevented e)
            (let [target (.-target e)]
-             (and (instance? js/Element target)
+             (and (some? target)
+                  (fn? (.-closest target))
                   (some? (.closest target "[data-radix-popper-content-wrapper]")))))))
+
+(defn escape-pending?
+  "For Escape handlers that run before popups see the key (document capture
+  phase): whether an open popup is about to take it, so the handler should
+  leave it to the popup."
+  [^js e]
+  (or (boolean (some #(not (false? (:open? %))) @*popups))
+      (let [target (.-target e)]
+        (and (some? target)
+             (fn? (.-closest target))
+             (some? (.closest target "[data-radix-popper-content-wrapper]"))))))
 
 (hsx/defc x-popup
   [{:keys [id open? content position as-dropdown? as-content? force-popover?
