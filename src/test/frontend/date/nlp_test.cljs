@@ -104,7 +104,8 @@
 (deftest dst-test
   ;; Late evening or just after midnight around a DST change (US Mar 8 and
   ;; Nov 1 2026, EU Mar 29 and Oct 25 2026): whole-day steps stay on the
-  ;; calendar day. Holds in every time zone.
+  ;; calendar day. Holds in every time zone (22:30 on Mar 28 exists even
+  ;; where the clocks jump at 23:00, e.g. Greenland).
   (check-table [["in 2 weeks" [2026 3 15]]
                 ["in 1 day" [2026 3 2]]
                 ["next week" [2026 3 8]]]
@@ -114,7 +115,7 @@
                {:ref-date (js/Date. 2026 2 7 23 30 0)})
   (check-table [["next week" [2026 4 4]]
                 ["next month" [2026 4 28]]]
-               {:ref-date (js/Date. 2026 2 28 23 30 0)})
+               {:ref-date (js/Date. 2026 2 28 22 30 0)})
   (check-table [["in 1 day" [2026 10 26]]]
                {:ref-date (js/Date. 2026 9 25 0 30 0)})
   (check-table [["next week" [2026 11 8]]]

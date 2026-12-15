@@ -171,7 +171,9 @@
       (shui/button {:variant :ghost
                     :size :sm
                     :class "ls-date-picker-chip"
-                    :aria-label (t :date.picker/month-label)}
+                    ;; The visible month is the accessible name; "Month" is
+                    ;; its description.
+                    :title (t :date.picker/month-label)}
                    (month-label idx)))
      (shui/dropdown-menu-content
       {:align "start" :class "ls-date-picker-months" :onEscapeKeyDown stop-escape!}
@@ -201,6 +203,7 @@
       :auto-complete "off"
       :aria-label (t :date.picker/year-label)
       :on-focus (fn [^js e] (.select (.-target e)))
+      :on-click (fn [^js e] (.select (.-target e)))
       :on-change (fn [e]
                    (let [v (string/replace (util/evalue e) #"\D" "")]
                      (set-draft! v)
@@ -465,8 +468,11 @@
                    :disabled ""
                    :hidden "invisible"}
      :formatters {:formatWeekdayName (fn [d _] (i18n/locale-format-date d {:weekday "short"}))}
-     :labels {:labelDayButton (fn [d _ _ _]
-                                (i18n/locale-format-date d {:weekday "long" :year "numeric" :month "long" :day "numeric"}))
+     :labels {:labelDayButton (fn [d ^js modifiers _ _]
+                                (cond->> (i18n/locale-format-date d {:weekday "long" :year "numeric" :month "long" :day "numeric"})
+                                  (.-today modifiers) (str (t :date.nlp/today) ", ")))
+              :labelWeekday (fn [d _ _]
+                              (i18n/locale-format-date d {:weekday "long"}))
               :labelGrid (fn [d _ _]
                            (i18n/locale-format-date d {:year "numeric" :month "long"}))}
      :on-day-click (fn [^js d _ _] (on-pick d))
@@ -597,6 +603,17 @@
                                (reset! commands/*current-command nil)
                                (state/set-state! :date-picker/date d))))
                          [dom-id format selected-date])]
+    ;; With focus still in the block editor (mobile doesn't focus the picker
+    ;; input), Enter inserts the remembered date, as before.
+    (hooks/use-event-listener
+     js/window "keydown"
+     (fn [^js e]
+       (when (and (= "Enter" (.-key e))
+                  (not (.-isComposing e))
+                  (some-> (state/get-input) (= (.-target e))))
+         (util/stop e)
+         (select-handler! (or selected-date (js/Date.)))))
+     [select-handler! selected-date])
     [:div#date-time-picker.ls-editor-date-picker
      (date-combobox {:selected selected-date
                      :on-select select-handler!})]))
