@@ -6,6 +6,7 @@
             [logseq.common.util :as common-util]
             [logseq.common.util.date-time :as date-time-util]
             [logseq.common.util.namespace :as ns-util]
+            [logseq.common.util.page-ref :as page-ref]
             [logseq.db :as ldb]
             [logseq.db.frontend.class :as db-class]
             [logseq.db.frontend.content :as db-content]
@@ -454,14 +455,12 @@
             (seq children) (update :children assign-uuids)))
         nodes))
 
-(defn- title-ref-values
-  "Inner texts of the `[[ref]]`s in `title`. `#[[tag]]` is a tag and, like
-  `#tag`, stays text."
-  [title]
-  (->> (re-seq #"(?<!#)\[\[(.*?)\]\]" title)
-       (map second)
-       (remove string/blank?)
-       distinct))
+(def ^:private code-or-ref-re
+  "Matches code and `[[ref]]`s from left to right, with the code rules of mldoc:
+  an escaped backtick, a fenced block, a run of four backticks (plain text), or
+  an inline code span on one line. Only a ref has groups: an optional `#` and
+  its inner text."
+  #"(?m)\\`|^[ \t]*(?:```|~~~).*\n(?:[\s\S]*?\n)??[ \t]*(?:```|~~~)|````|``(?:(?!``).)+``|`[^`\n]+`|(#?)\[\[(.*?)\]\]")
 
 (defn- existing-namespace-page
   "The page that namespaced `title` such as `Projects/Alpha` names: the
@@ -512,33 +511,40 @@
                 (reductions #(str %1 ns-util/parent-char %2) parts)))))
 
 (defn- resolve-title-ref
-  "Resolves the inner text of a `[[ref]]` like the editor does: a uuid must be
-  an existing node, a name links an existing page, or a page created before the
-  insert. Returns {:ref for :block/refs, :replacement for title-ref->id-ref}."
+  "Returns the uuid of the node that the inner text of a `[[ref]]` refers to,
+  like the editor does: a uuid must be an existing node, a name links an
+  existing page, or a page created before the insert."
   [preview *new-pages raw-value]
-  (let [value (string/trim raw-value)
-        ref-uuid (if (common-util/uuid-string? value)
-                   (let [entity (d/entity @preview [:block/uuid (uuid value)])]
-                     (when (or (nil? entity) (ldb/recycled? entity))
-                       (invalid-input! (str "[[" value "]] doesn't refer to an existing node")))
-                     (:block/uuid entity))
-                   (let [journal-day (date-time-util/journal-title->int
-                                      value
-                                      (date-time-util/safe-journal-title-formatters
-                                       (:logseq.property.journal/title-format (d/entity @preview :logseq.class/Journal))))]
-                     (if (and (nil? journal-day) (ns-util/namespace-page? value))
-                       (ensure-namespace-page! preview *new-pages value)
-                       (ensure-page! preview *new-pages value false))))]
-    {:ref [:block/uuid ref-uuid]
-     :replacement {:block/uuid ref-uuid :block/title raw-value}}))
+  (let [value (string/trim raw-value)]
+    (if (common-util/uuid-string? value)
+      (let [entity (d/entity @preview [:block/uuid (uuid value)])]
+        (when (or (nil? entity) (ldb/recycled? entity))
+          (invalid-input! (str "[[" value "]] doesn't refer to an existing node")))
+        (:block/uuid entity))
+      (let [journal-day (date-time-util/journal-title->int
+                         value
+                         (date-time-util/safe-journal-title-formatters
+                          (:logseq.property.journal/title-format (d/entity @preview :logseq.class/Journal))))]
+        (if (and (nil? journal-day) (ns-util/namespace-page? value))
+          (ensure-namespace-page! preview *new-pages value)
+          (ensure-page! preview *new-pages value false))))))
 
 (defn- node->block
+  "Replaces the `[[ref]]`s in the title of a node with id refs. Code and
+  `#[[tag]]`s stay text."
   [preview *new-pages {node-uuid :uuid title :title}]
-  (let [resolved (mapv #(resolve-title-ref preview *new-pages %) (title-ref-values title))
-        refs (into [] (comp (map :ref) (distinct)) resolved)]
+  (let [*refs (volatile! [])
+        title' (string/replace
+                title code-or-ref-re
+                (fn [[matched hash-prefix value]]
+                  (if (or (= "#" hash-prefix) (string/blank? value))
+                    matched
+                    (let [ref-uuid (resolve-title-ref preview *new-pages value)]
+                      (vswap! *refs conj [:block/uuid ref-uuid])
+                      (page-ref/->page-ref ref-uuid)))))
+        refs (into [] (distinct) @*refs)]
     (cond-> {:block/uuid node-uuid
-             :block/title (db-content/title-ref->id-ref title (map :replacement resolved)
-                                                        {:replace-tag? false})
+             :block/title title'
              :block/level 1}
       (seq refs) (assoc :block/refs refs))))
 

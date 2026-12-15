@@ -256,3 +256,34 @@
     (is (string/includes? (:block/title block) "#[[Tagged Thing]]"))
     (is (= {:keep-uuid? true :replace-empty-target? false :outliner-real-op :insert-block-tree}
            (select-keys (:opts (first inserts)) [:keep-uuid? :replace-empty-target? :outliner-real-op])))))
+
+(deftest build-insert-block-tree-keeps-code-as-text
+  (load-block-tools-page!)
+  (let [db (conn/get-db)
+        page (test-helper/find-page-by-title "Block Tools Page")
+        build (fn [title]
+                (let [{:keys [pages inserts]} (api-tools/build-insert-block-tree
+                                               db {:targetId (uuid-str page) :blocks [{:title title}]})
+                      block (first (:blocks (first inserts)))]
+                  {:pages (mapv :title pages)
+                   :title (reduce (fn [s {:keys [title] page-uuid :uuid}]
+                                    (string/replace s (str page-uuid) (str "id of " title)))
+                                  (:block/title block)
+                                  pages)
+                   :refs (count (:block/refs block))}))]
+    (doseq [title ["Type `[[Example]]` to link a page"
+                   "``a ` [[Example]]``"
+                   "```clojure\n[[Example]] `x`\n```"
+                   "~~~\n[[Example]]\n~~~"
+                   "`[[Block Tools Page]]` and `[[00000000-0000-0000-0000-000000000000]]`"]]
+      (is (= {:pages [] :title title :refs 0} (build title)) title))
+    (is (= {:pages ["Example"] :title "`[[Example]]` is [[id of Example]], not `[[Example]]`" :refs 1}
+           (build "`[[Example]]` is [[Example]], not `[[Example]]`"))
+        "the same name is linked outside code only")
+    (doseq [[title expected] [["`open [[Example]]" "`open [[id of Example]]"]
+                              ["\\`[[Example]]\\`" "\\`[[id of Example]]\\`"]
+                              ["`a\n[[Example]]`" "`a\n[[id of Example]]`"]
+                              ["`a` [[Example]] `b`" "`a` [[id of Example]] `b`"]
+                              ["```\na\n```\n[[Example]]" "```\na\n```\n[[id of Example]]"]]]
+      (is (= {:pages ["Example"] :title expected :refs 1} (build title))
+          "text that isn't code is linked"))))
