@@ -1286,38 +1286,16 @@ let rename_editor_box inst (v : Wr.view_ent) : Lui_elements.t =
            ~on_submit:(fun _ -> commit ()) []) ]))
 
 let export_rows_wire (data : Wr.view_data) : W.t =
-  let uuid_rows rows = W.Array (List.map (fun uuid -> W.Uuid uuid) rows) in
-  match data with
-  | Wr.VFlat f -> uuid_rows f.rows
-  | Wr.VGrouped groups ->
-      W.Array
-        (List.map
-           (fun (g : Wr.vrow_group) -> W.Array [ g.Wr.gv; uuid_rows g.Wr.grows ])
-           groups)
-  | Wr.VGroupedList groups ->
-      W.Array
-        (List.map
-           (fun (g : Wr.vrow_group_list) ->
-              W.Array
-                [ g.Wr.glv
-                ; W.Array
-                    (List.map
-                       (fun (breadcrumb, rows) ->
-                          W.Array [ W.Uuid breadcrumb; uuid_rows rows ])
-                       g.Wr.glparts) ])
-           groups)
-  | Wr.VEmpty -> W.Array []
+  W.Array (List.map (fun uuid -> W.Uuid uuid) (row_uuids_of data))
 
-let copy_view_nodes_export inst (data : Wr.view_data) =
-  let group_by = V.effective_group_by (V.get inst) <> None in
+let copy_view_nodes_export (data : Wr.view_data) =
   let open Promise_ext in
   ignore
     ((let* result =
         Runtime.invoke2 "thread-api/export-edn" (W.String (Db.repo ()))
           (W.Map
              [ (W.kw "export-type", W.Keyword "view-nodes")
-             ; (W.kw "rows", export_rows_wire data)
-             ; (W.kw "group-by?", W.Bool group_by) ])
+             ; (W.kw "rows", export_rows_wire data) ])
       in
       match W.get result "export-edn-error" with
       | Some error ->
@@ -1482,7 +1460,7 @@ let ensure_full_action_rows inst on_done =
 
 let export_edn inst =
   ensure_full_action_rows inst (function
-    | Ok data -> copy_view_nodes_export inst data
+    | Ok data -> copy_view_nodes_export data
     | Error message ->
         Ui_services.log_error_message ("[views] full export rows unavailable: " ^ message);
         Toast.error (I.t "view/error"))
