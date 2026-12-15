@@ -18,6 +18,7 @@
             [frontend.state :as state]
             [frontend.util :as util]
             [io.factorhouse.hsx.core :as hsx]
+            [lambdaisland.glogi :as log]
             [logseq.common.util.page-ref :as page-ref]
             [logseq.shui.hooks :as hooks]
             [logseq.shui.ui :as shui]
@@ -345,20 +346,50 @@
                     r (set-month* (:date r))
                     (string/blank? v) (some-> (hooks/deref *month-before-typing) set-month*))))}))
 
+(defn- use-latest
+  "Ref to `v` as of the latest render. Window listeners read their callbacks
+  through it, so they aren't registered again on every render."
+  [v]
+  (let [*v (hooks/use-ref v)]
+    (hooks/use-layout-effect! (fn [] (hooks/set-ref! *v v) nil))
+    *v))
+
 (defn- use-escape-clears-text!
   "Esc clears the typed text first. It must run before the popup's own Escape
   listener (Radix, document capture), so it listens on window capture."
-  [input-ref {:keys [text update!]} month]
+  [input-ref typed]
+  (let [*typed (use-latest typed)]
+    (hooks/use-event-listener
+     js/window "keydown"
+     (fn [^js e]
+       (let [{:keys [text update!]} (hooks/deref *typed)]
+         (when (and (= "Escape" (.-key e))
+                    (not (string/blank? text))
+                    (some-> (hooks/deref input-ref) (= js/document.activeElement)))
+           (.stopPropagation e)
+           (.preventDefault e)
+           (update! ""))))
+     []
+     capture-opts)))
+
+(defn- use-escape-ends-footer-edit!
+  "Esc in an input of the footer (the repeat frequency) ends that edit and
+  returns focus to its field, as Esc in the footer's lists closes only the
+  list; the field commits on blur. Window capture, to run before the popup's
+  Escape listener."
+  [*root]
   (hooks/use-event-listener
    js/window "keydown"
    (fn [^js e]
-     (when (and (= "Escape" (.-key e))
-                (not (string/blank? text))
-                (some-> (hooks/deref input-ref) (= js/document.activeElement)))
-       (.stopPropagation e)
-       (.preventDefault e)
-       (update! "")))
-   [text month]
+     (let [^js target (.-target e)
+           ^js footer (some-> (hooks/deref *root) (.querySelector ".ls-date-picker-footer"))
+           ^js field (when (and footer (instance? js/HTMLInputElement target) (.contains footer target))
+                       (some-> (.-parentElement target) (.closest ".jtrigger")))]
+       (when (and field (= "Escape" (.-key e)) (not (.-isComposing e)))
+         (.stopPropagation e)
+         (.preventDefault e)
+         (.focus field))))
+   []
    capture-opts))
 
 (defn- use-outside-enter-commits!
@@ -367,21 +398,23 @@
   property picker did. Enter inside the picker, or in another popup, menu or
   list (e.g. the repeat unit list), is left alone."
   [enabled? *root commit-active!]
-  (hooks/use-event-listener
-   js/window "keydown"
-   (fn [^js e]
-     (let [^js root (hooks/deref *root)
-           ^js target (.-target e)
-           ^js popup (when (instance? js/Element target)
-                       (.closest target "[data-radix-popper-content-wrapper], [role='menu'], [role='listbox'], [role='dialog']"))]
-       (when (and enabled? root
-                  (= "Enter" (.-key e))
-                  (not (.-isComposing e))
-                  (not (.contains root target))
-                  (or (nil? popup) (.contains popup root)))
-         (util/stop e)
-         (commit-active!))))
-   [enabled? commit-active!]))
+  ;; `commit-active!` is a new fn on every render.
+  (let [*commit-active (use-latest commit-active!)]
+    (hooks/use-event-listener
+     js/window "keydown"
+     (fn [^js e]
+       (let [^js root (hooks/deref *root)
+             ^js target (.-target e)
+             ^js popup (when (instance? js/Element target)
+                         (.closest target "[data-radix-popper-content-wrapper], [role='menu'], [role='listbox'], [role='dialog']"))]
+         (when (and enabled? root
+                    (= "Enter" (.-key e))
+                    (not (.-isComposing e))
+                    (not (.contains root target))
+                    (or (nil? popup) (.contains popup root)))
+           (util/stop e)
+           ((hooks/deref *commit-active)))))
+     [enabled?])))
 
 (defn- input-key-handler
   "Header input keys: Enter commits the typed date (or the active day when
@@ -610,9 +643,9 @@
        nil)
      [(some-> selected .getTime)])
 
-    (use-escape-clears-text! *input typed month)
-    (use-outside-enter-commits! (and outside-enter? (not auto-focus?)) *root
-                                #(commit! active false))
+    (use-escape-clears-text! *input typed)
+    (use-escape-ends-footer-edit! *root)
+    (use-outside-enter-commits! (and outside-enter? (not auto-focus?)) *root #(commit! active false))
 
     [:div.ls-date-picker
      {:id id
@@ -656,21 +689,34 @@
 ;; ---------------------------------------------------------------------------
 ;; Repeat settings support
 
+(defonce ^:private *recur-frequency-default-requests
+  ;; [repo block-id] pairs already requested, so a value block that never
+  ;; arrives isn't requested again on every footer mount.
+  (atom #{}))
+
 (defn use-recur-frequency-default!
   "The UI db has the repeat frequency's default-value reference but not its
   value block, so an unset frequency rendered empty instead of the default 1.
-  Loads that block once and re-renders the caller."
+  Loads that block once per graph and re-renders the caller."
   []
   (let [[_ set-loaded!] (hooks/use-state false)]
     (hooks/use-effect!
      (fn []
-       (let [db (db/get-db)
+       (let [repo (state/get-current-repo)
+             db (db/get-db)
              pid (:db/id (db/entity :logseq.property.repeat/recur-frequency))
              default-id (when pid
-                          (some-> (first (d/datoms db :eavt pid :logseq.property/default-value)) :v))]
-         (when (and default-id (empty? (d/datoms db :eavt default-id)))
-           (p/let [_ (db-async/<get-block (state/get-current-repo) default-id {:children? false})]
-             (set-loaded! true))))
+                          (some-> (first (d/datoms db :eavt pid :logseq.property/default-value)) :v))
+             request [repo default-id]]
+         (when (and default-id
+                    (empty? (d/datoms db :eavt default-id))
+                    (not (contains? @*recur-frequency-default-requests request)))
+           (swap! *recur-frequency-default-requests conj request)
+           (-> (p/let [_ (db-async/<get-block repo default-id {:children? false})]
+                 (set-loaded! true))
+               (p/catch (fn [error]
+                          (log/warn :date-picker/recur-frequency-default-load-failed
+                                    {:block-id default-id :error error}))))))
        nil)
      [])))
 

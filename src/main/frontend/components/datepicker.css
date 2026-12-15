@@ -381,6 +381,18 @@ html.dark .ls-date-picker .ls-date-picker-time-input {
   height: 28px;
 }
 
+/* A repeat field reached with Tab (Every, Unit, Next date) or being edited
+   (Every) gets the shared focus ring on its box rather than the browser
+   outline inside it. */
+.ls-date-picker-repeat-row .property-value-inner:has(:focus-visible) {
+  outline: 2px solid var(--ls-date-accent);
+  outline-offset: 2px;
+}
+
+.ls-date-picker-repeat-row .jtrigger:focus-visible {
+  outline: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ls-date-picker-day-btn,
   .ls-date-picker-repeat-body,

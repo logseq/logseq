@@ -500,7 +500,8 @@
        [:div.ls-date-picker-repeat-row
         [:div.ls-date-picker-repeat-key (t :property.repeat/every)]
         [:div.w-12
-         (property-value block (db/entity :logseq.property.repeat/recur-frequency) opts)]
+         (property-value block (db/entity :logseq.property.repeat/recur-frequency)
+                         (assoc opts :tab-stop-label (t :property.repeat/every)))]
         [:div.min-w-0.flex-1
          (property-value block (db/entity :logseq.property.repeat/recur-unit) (assoc opts :property property))]]
        [:div.ls-date-picker-repeat-row
@@ -1705,7 +1706,10 @@
            content)))]))
 
 (hsx/defc single-number-input
-  [block property value-block table-view?]
+  "With `tab-stop-label`, the value is reachable with Tab, editable with Enter
+  or Space and named by the label for screen readers, for number fields
+  outside the block editor (the date picker's repeat frequency)."
+  [block property value-block table-view? tab-stop-label]
   (let [[editing? set-editing!] (hooks/use-state false)
         *ref (hooks/use-ref nil)
         *input-ref (hooks/use-ref nil)
@@ -1742,14 +1746,25 @@
      [number-value-str])
 
     [:div.ls-number.flex.flex-1.jtrigger
-     {:ref *ref
-      :on-click #(do
-                   (state/clear-selection!)
-                   (set-editing! true))}
+     (cond->
+      {:ref *ref
+       :on-click #(do
+                    (state/clear-selection!)
+                    (set-editing! true))}
+       tab-stop-label
+       (assoc :tabIndex (if editing? -1 0)
+              :role "button"
+              :aria-label (string/trim (str tab-stop-label " " value))
+              :on-key-down (fn [e]
+                             (when (and (= (.-target e) (.-currentTarget e))
+                                        (contains? #{"Enter" " "} (util/ekey e)))
+                               (util/stop e)
+                               (set-editing! true)))))
      (if editing?
        (shui/input
         {:ref *input-ref
          :auto-focus true
+         :aria-label tab-stop-label
          :class (str "ls-number-input h-6 px-0 py-0 border-none bg-transparent focus-visible:ring-0 focus-visible:ring-offset-0 text-base"
                      (when table-view? " text-sm"))
          :value value
@@ -1767,7 +1782,8 @@
                           (when-not (util/input-text-selected? input)
                             (case k
                               ("ArrowUp" "ArrowDown")
-                              (do
+                              ;; A tab stop steps the number instead.
+                              (when-not tab-stop-label
                                 (util/stop-propagation e)
                                 (set-editing! false)
                                 (editor-handler/move-cross-boundary-up-down (if (= "ArrowUp" (util/ekey e)) :up :down) {})
@@ -2151,7 +2167,7 @@
       (default-icon-row block editing?)
 
       (and (= type :number) (not editing?) (not closed-values?))
-      (single-number-input block property value (:table-view? opts))
+      (single-number-input block property value (:table-view? opts) (:tab-stop-label opts))
 
       (= type :string)
       (single-string-input block property value (:table-view? opts))
