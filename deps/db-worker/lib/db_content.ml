@@ -140,7 +140,7 @@ let heading_route_name (block : entity) : string option =
 
 (* heading-route-candidates — heading blocks of the page. *)
 let heading_route_candidates db (page_id : entity_id) : entity list =
-  Ds_timed.q_string db
+  Ds_timed.q_string ~caller:__FUNCTION__ db
     ~inputs:[ Arg_scalar (Result_entity page_id) ]
     "[:find [?block ...]
       :in $ ?page-id

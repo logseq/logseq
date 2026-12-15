@@ -66,7 +66,7 @@ let find_other_ids db ~case_sensitive ~is_property ~has_parent ~eid ~title ~tag_
        [?b %s ?title] [?b :block/tags ?tag-id] [(not= ?b ?eid)] %s]"
       title_attr cond
   in
-  Ds_timed.q_string db q
+  Ds_timed.q_string ~caller:__FUNCTION__ db q
     ~inputs:
       [ Arg_scalar
           (match eid with

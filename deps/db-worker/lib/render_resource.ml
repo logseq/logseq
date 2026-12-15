@@ -354,11 +354,11 @@ let render_journals db _key _runtime =
 let render_recycle_roots db _key _runtime =
   let rows =
     if Ldb.get_key_value db "logseq.kv/graph-remote?" = Some (Bool true) then
-      Ds_timed.q_string db
+      Ds_timed.q_string ~caller:__FUNCTION__ db
         ~inputs:[ Arg_scalar (Result_value (Int64 (Ldb.recycle_retention_cutoff (Time.now ())))) ]
         "[:find [?e ...] :in $ ?cutoff :where
           [?e :logseq.property/deleted-at ?deleted-at] [(> ?deleted-at ?cutoff)]]"
-    else Ds_timed.q_string db "[:find [?e ...] :where [?e :logseq.property/deleted-at]]"
+    else Ds_timed.q_string ~caller:__FUNCTION__ db "[:find [?e ...] :where [?e :logseq.property/deleted-at]]"
   in
   let roots =
     rows
@@ -668,7 +668,7 @@ let render_block_unlinked_ref_exists db key runtime =
    find live Comments-class children of the block's comments area(s). *)
 let get_comment_threads_for_block db (block_uuid : string) : Wire.t list =
   let rows =
-    Ds_timed.q_string db
+    Ds_timed.q_string ~caller:__FUNCTION__ db
       ~inputs:[ Arg_scalar (Result_value (Uuid block_uuid)) ]
       "[:find [?comments-area ...] \
         :in $ ?block-uuid \
@@ -1373,7 +1373,7 @@ let execute_custom_query_typed (db : db) (query_forms : query_form list)
     @ (if rules_required then [ Db_query_dsl.parse_rules_input rules_input ] else [])
   in
   let query_edn = Ds_wire.edn_of_query_form (QueryFormVector resolved_query) in
-  Ds_timed.q_string db query_edn ~inputs:query_args
+  Ds_timed.q_string ~caller:__FUNCTION__ db query_edn ~inputs:query_args
 
 (* query-form tree-seq over [query; rules] — all nested coll forms *)
 let rec tree_seq_forms (f : query_form) : query_form list =
@@ -2075,7 +2075,6 @@ let query_result_rows db ~kind (rows : query_result list list)
   (normalized_rows, view_fields, functions)
 
 let render_query db key runtime =
-  try
   let spec_wire = List.nth key 1 in
   let kind_str, spec_kvs = require_query_spec spec_wire in
   let query_forms =
@@ -2123,15 +2122,6 @@ let render_query db key runtime =
         ([ (Wire.keyword "rows", Wire.Array rows_wire) ]
          @ functions
          @ view_fields) )
-  with e -> (
-    (* A user-supplied query can fail in many ways: reader errors on
-       incomplete syntax while editing, invalid regex, malformed datalog,
-       a bad result-transform. Isolating the failure keeps sibling snapshot
-       resources alive; watch-all re-evaluates once the query is fixed. *)
-    let msg, data = query_exn_message_data e in
-    Worker_log.error "renderer-query-failed"
-      [ ("error", msg) ];
-    (Watch_all, query_error_value ?data msg))
 
 (* ==================== view.cljs ==================== *)
 
@@ -2166,7 +2156,7 @@ let render_views db key _runtime =
     | v -> fail "Invalid view feature type" [ (Wire.keyword "feature-type", v) ]
   in
   let views_eids =
-    Ds_timed.q_string db
+    Ds_timed.q_string ~caller:__FUNCTION__ db
       ~inputs:
         [ Arg_scalar (Result_value (Int64 (Int64.of_int owner.id)))
         ; Arg_scalar (Result_value (Keyword feature_type)) ]
@@ -2943,7 +2933,7 @@ let resource_value db (resource_key : Wire.t list) (runtime : runtime) : render_
             [ (Wire.keyword "resource-key", Wire.Array resource_key) ] in
       match resource_key with
       | Wire.Keyword (("query" | "view-data") as kind) :: _ ->
-          (try render () with error ->
+          (try Read_query.run ~repo:runtime.repo ~name:kind render with error ->
              let message, data = query_exn_message_data error in
              Worker_log.error ("renderer-" ^ kind ^ "-failed") ["error", message];
              let value = if kind = "query" then query_error_value ?data message

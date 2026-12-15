@@ -12,6 +12,9 @@ let create handler = create_server (fun [@u] req res -> handler req res)
 external set_index_int : server -> string -> int -> unit = "" [@@mel.set_index]
 
 let disable_timeouts server =
+  (* Node can expire a reused socket before processing its queued edit
+     when a synchronous query occupies the event loop for five seconds. *)
+  set_index_int server "keepAliveTimeout" 30_000;
   set_index_int server "requestTimeout" 0;
   set_index_int server "headersTimeout" 0;
   set_index_int server "timeout" 0

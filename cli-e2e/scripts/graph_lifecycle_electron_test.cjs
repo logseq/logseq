@@ -142,7 +142,7 @@ async function runtimeRegressions() {
   pids.add(first.pid);
   assert.equal(first.storage.graphsDir, graphs);
   assert.ok(fs.existsSync(path.join(graphs, 'demo', 'db.sqlite')));
-  assert.ok(fs.readdirSync(path.join(graphs, 'demo')).some(name => name.startsWith('db-worker-node-')));
+  assert.ok(fs.readdirSync(path.join(graphs, 'demo', 'log')).some(name => name.startsWith('db-worker-node-')));
   const alias = path.join(root, 'alias');
   fs.symlinkSync(graphs, alias, 'dir');
   process.env.LOGSEQ_GRAPHS_DIR = alias;

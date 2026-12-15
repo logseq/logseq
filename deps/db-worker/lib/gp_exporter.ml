@@ -5232,7 +5232,7 @@ let build_upstream_properties_tx_for_default (db : db) (prop : string)
     (property_ident : string) (from_prop_type : string option)
     (block_properties_text_values : (string, BM.t) Hashtbl.t) : tx_op list =
   let rows =
-    Ds_timed.q_string db
+    Ds_timed.q_string ~caller:__FUNCTION__ db
       "[:find (pull ?b [*]) :in $ ?p % :where (has-property ?b ?p)]"
       ~inputs:
         [ Arg_scalar (Result_attr property_ident)
