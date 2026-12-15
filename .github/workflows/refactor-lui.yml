@@ -29,7 +29,7 @@ jobs:
       - name: Resolve APT package revisions
         id: apt-packages
         run: |
-          packages=(pkg-config patchelf libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev fontconfig fonts-noto-cjk libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libgdk-pixbuf-2.0-0 libheif1 libheif-plugin-libde265 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev xvfb xauth xclip libwayland-dev wayland-protocols libasound2-dev libpulse-dev libudev-dev)
+          packages=(pkg-config patchelf libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev fontconfig fonts-noto-cjk libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libgdk-pixbuf-2.0-0 libheif1 libheif-plugin-libde265 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev xvfb xauth xclip xdotool x11-utils libwayland-dev wayland-protocols libasound2-dev libpulse-dev libudev-dev)
           printf '%s\n' "${packages[@]}" > "$RUNNER_TEMP/apt-packages"
           sudo apt-get update
           fingerprint=$(sudo apt-get --print-uris -y install "${packages[@]}" | sort | shasum -a 256 | awk '{print $1}')
@@ -79,11 +79,6 @@ jobs:
             deps/db-worker/pnpm-lock.yaml
             deps/ui/pnpm-lock.yaml
             libs/pnpm-lock.yaml
-
-      - name: Set up OCaml
-        uses: ocaml/setup-ocaml@v3
-        with:
-          ocaml-compiler: ${{ env.OCAML_VERSION }}
 
       - name: Checkout lui at pinned revision
         id: lui
@@ -168,6 +163,37 @@ jobs:
           key: ${{ runner.os }}-opam-rlui-${{ env.OCAML_VERSION }}-${{ steps.lui.outputs.commit }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
           restore-keys: |
             ${{ runner.os }}-opam-rlui-${{ env.OCAML_VERSION }}-
+
+      - &setup-ocaml
+        name: Set up OCaml
+        if: steps.opam-cache.outputs.cache-hit != 'true'
+        uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: ${{ env.OCAML_VERSION }}
+          cache: ${{ steps.opam-cache.outputs.cache-matched-key == '' }}
+
+      - &use-switch
+        name: Use cached OCaml switch
+        if: steps.opam-cache.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          # A complete switch needs only the opam executable. Skip repository updates.
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64)
+              platform=x86_64-linux
+              sha=b533d393a6967150d6ef41cb3d71e147e93ecbabeb59e921aa412c0ae79ebe3d ;;
+            macOS-ARM64)
+              platform=arm64-macos
+              sha=3e7f67bda3ba0bf72f597917b17dc337ed5a1bd48224df8b747bb35ce05c569e ;;
+            *) exit 1 ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/opam-bin"
+          cd "$RUNNER_TEMP/opam-bin"
+          curl -fsSL --retry 3 "https://github.com/ocaml/opam/releases/download/2.6.1/opam-2.6.1-$platform" -o opam
+          echo "$sha  opam" | shasum -a 256 -c -
+          chmod +x opam
+          test "$(./opam exec --switch="$GITHUB_WORKSPACE" -- ocamlc -version)" = "$OCAML_VERSION"
+          echo "$PWD" >> "$GITHUB_PATH"
 
       - &root-deps
         name: Root pnpm deps
@@ -259,24 +285,6 @@ jobs:
             deps/ui/_build
           key: ${{ steps.build-cache.outputs.cache-primary-key }}
 
-      - name: UI tests (test_main.js)
-        working-directory: deps/ui
-        run: node _build/default/test/ui_test/test/test_main.js
-
-      - name: Run Linux X11 input smoke
-        run: |
-          sudo apt-get install -y --no-install-recommends xdotool x11-utils
-          xvfb-run -a -s '-screen 0 1600x1000x24' node --test ocaml-e2e/smoke/linux-x11.cjs
-
-      - name: dune runtest (deps/ui)
-        working-directory: deps/ui
-        env:
-          SDL_VIDEO_DRIVER: x11
-          OCAMLRUNPARAM: b
-        run: |
-          fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
-          xvfb-run -a opam exec -- dune runtest
-
       - name: CSS build
         run: pnpm gulp:build
 
@@ -304,17 +312,6 @@ jobs:
           cat "$RUNNER_TEMP/static-server.log" >&2
           exit 1
 
-      - name: Run browser undo and redo regressions
-        working-directory: ocaml-e2e
-        timeout-minutes: 5
-        run: node --test _build/default/test/test_node/test/test_undo_redo.js
-
-      - name: Run numbered-list browser regression
-        working-directory: ocaml-e2e
-        run: >-
-          node --test --test-name-pattern fast-enter-creates-and-continues-numbered-lists
-          _build/default/test/test_node/test/test_editor_basic.js
-
       - name: Set up Java for db-sync
         uses: actions/setup-java@v4
         with:
@@ -339,50 +336,36 @@ jobs:
             clojure -Sforce -P -Sdeps '{:mvn/repos {"central" {:url "https://maven-central.storage-download.googleapis.com/maven2/"}}}' -M:cljs
           fi
 
-      - name: Build the local db-sync server
-        working-directory: deps/db-sync
-        run: |
-          pnpm install --ignore-workspace --frozen-lockfile
-          pnpm build:node-adapter
-
-      - name: Run web and native editor regressions
-        timeout-minutes: 12
+      - name: Build db-sync and test the UI
         shell: bash
         run: |
-          # The web editor uses port 3002. Keep both RTC suites on 8787 sequential.
-          (cd ocaml-e2e && node --test _build/default/test/test_node/test/test_shared_editor_basic.js) &
-          web_pid=$!
           (
-            xvfb-run -a -s '-screen 0 1440x1000x24' node --test ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
-            xvfb-run -a -s '-screen 0 1440x1000x24' node ocaml-e2e/native/run-rtc-linux.cjs
-            cd deps/db-worker
-            _build/default/test/native/test_db_native.exe test '^undo-redo$'
-            _build/default/test/native/test_db_sync_sim_native.exe test 'history-'
+            cd deps/db-sync
+            pnpm install --ignore-workspace --frozen-lockfile
+            pnpm build:node-adapter
           ) &
-          native_pid=$!
-          status=0
-          wait "$web_pid" || status=1
-          wait "$native_pid" || status=1
-          exit "$status"
+          server_pid=$!
+          (cd deps/ui && node _build/default/test/ui_test/test/test_main.js)
+          xvfb-run -a -s '-screen 0 1600x1000x24' node --test ocaml-e2e/smoke/linux-x11.cjs
+          fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
+          (cd deps/ui && SDL_VIDEO_DRIVER=x11 OCAMLRUNPARAM=b xvfb-run -a opam exec -- dune runtest)
+          wait "$server_pid"
 
-      - name: Run shared Web RTC lane
-        working-directory: ocaml-e2e
-        run: |
-          node parallel-runner.mjs test_rtc_shared_basic --rtc-retries 0 --timeout 180 \
-            --log-dir "$RUNNER_TEMP/web-shared-rtc"
+      - name: Run browser, native, RTC and worker regressions
+        timeout-minutes: 12
+        run: bash .github/scripts/linux-regressions.sh
 
-      - name: Run Web RTC large-paste shard
-        working-directory: ocaml-e2e
-        run: |
-          node parallel-runner.mjs --rtc-retries 0 --timeout 120 \
-            --only-shard 'test_rtc_extra_part2.js#1/4' --log-dir "$RUNNER_TEMP/web-rtc"
-
-      - name: Upload Web RTC logs on failure
+      - name: Upload Linux regression logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: web-rtc-logs
-          path: ${{ runner.temp }}/web-rtc
+          name: linux-regression-logs
+          path: |
+            ${{ runner.temp }}/browser.log
+            ${{ runner.temp }}/native.log
+            ${{ runner.temp }}/worker.log
+            ${{ runner.temp }}/web-shared-rtc
+            ${{ runner.temp }}/web-rtc
           if-no-files-found: ignore
 
       - name: Check bundled image runtimes
@@ -471,11 +454,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-opam-rlui-v2-${{ env.OCAML_VERSION }}-${{ steps.opam-compat.outputs.fingerprint }}-
 
-      - name: Set up OCaml
-        uses: ocaml/setup-ocaml@v3
-        with:
-          ocaml-compiler: ${{ env.OCAML_VERSION }}
-          cache: ${{ steps.opam-cache.outputs.cache-matched-key == '' }}
+      - *setup-ocaml
+
+      - *use-switch
 
       - *root-deps
 
