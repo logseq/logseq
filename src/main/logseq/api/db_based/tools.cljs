@@ -623,7 +623,7 @@
     (let [[target' opts] (or (outliner-core/resolve-position db target position moving-ids)
                              (invalid-input! (str "position " position " can't be used with a page or property value target")))]
       (when-not (outliner-core/move-allowed? db blocks target' opts)
-        (invalid-input! "Blocks can't be moved here: comments can't be moved or be a target, and some property values can't have children"))
+        (invalid-input! "Blocks can't be moved here: check comments, property targets and nonconsecutive property selections"))
       {:block-ids (mapv :block/uuid blocks)
        :target-id (:block/uuid target)
        :opts {:relative-position position}})))

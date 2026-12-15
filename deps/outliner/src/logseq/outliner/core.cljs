@@ -1922,7 +1922,12 @@
   (let [blocks' (mapv #(d/entity db (:db/id %)) blocks)
         [target-block' sibling?] (get-target-block db blocks' target-block
                                                    (assoc opts :outliner-op :move-blocks))]
-    (move-allowed-at? blocks' target-block' sibling?)))
+    (and (move-allowed-at? blocks' target-block' sibling?)
+         ;; Nonconsecutive moves sort by outline path, omitting property subtrees.
+         (let [roots (filter-top-level-blocks db blocks')]
+           (or (<= (count roots) 1)
+               (empty? (ldb/get-non-consecutive-blocks db roots))
+               (every? outline-order-path roots))))))
 
 (defn ^:api insert-allowed?
   "False when `insert-blocks!` would insert nothing because the target is a
