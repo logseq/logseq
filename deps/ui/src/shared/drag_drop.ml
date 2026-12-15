@@ -173,29 +173,64 @@ let marker ?(left = 0.) ~source placement =
   [line Before; line After]
 
 module Pointer = struct
-  type session = { mutable cancel : unit -> unit; mutable dragged : bool }
+  type session =
+    { mutable cancel : unit -> unit
+    ; mutable dragged : bool
+    ; mutable serial : int
+    }
 
-  let create () = { cancel = (fun () -> ()); dragged = false }
+  let create () = { cancel = (fun () -> ()); dragged = false; serial = 0 }
   let cancel session = session.cancel ()
   let dragged session = session.dragged
 
-  let start session ~x ~y ~label ~move ~drop ~on_cancel =
+  let reset session =
+    session.serial <- session.serial + 1;
+    session.dragged <- false
+
+  let start session ~distance ~x ~y ~label ~move ~drop ~on_cancel =
     cancel session;
-    session.dragged <- false;
+    reset session;
+    let serial = session.serial in
+    let subscribe = (Ui_services.get ()).dom.subscribe_window_event in
     let last_event = ref None in
     let listeners = ref [] in
     let frame = ref None in
+    let release_listener = ref None in
+    let cancel_release_listener () =
+      Option.iter (fun remove -> remove ()) !release_listener;
+      release_listener := None
+    in
+    let clear_after_click () =
+      ignore
+        (Ui_services.timers_timeout
+           (fun () ->
+             if session.serial = serial then session.dragged <- false)
+           0)
+    in
     let stop () =
       Option.iter Ui_services.timers_clear_timeout !frame;
       frame := None;
       last_event := None;
       session.cancel <- (fun () -> ());
       List.iter (fun remove -> remove ()) !listeners;
+      listeners := [];
+      cancel_release_listener ();
       if session.dragged then Preview.hide ()
     in
-    let abort () =
+    let abort ?(wait_for_release = false) () =
       stop ();
       session.dragged <- true;
+      if wait_for_release then begin
+        let on_release (event : Ui_services.ev) =
+          if event.Ui_services.button = 0 then begin
+            cancel_release_listener ();
+            clear_after_click ()
+          end
+        in
+        release_listener := Some (subscribe "pointerup" on_release);
+        session.cancel <- cancel_release_listener
+      end
+      else clear_after_click ();
       on_cancel ()
     in
     let preview (event : Ui_services.ev) =
@@ -209,28 +244,36 @@ module Pointer = struct
       Option.iter preview event
     in
     let on_move (event : Ui_services.ev) =
-      if event.buttons land 1 = 0 then abort ()
-      else if session.dragged then begin
-        last_event := Some event;
-        if !frame = None then frame := Some (Ui_services.timers_timeout next_frame 16)
-      end else if crossed ~distance:5. ~x0:x ~y0:y ~x:event.x ~y:event.y then begin
+      if session.dragged then begin
+        if event.buttons land 1 = 0 then abort ~wait_for_release:true ()
+        else begin
+          last_event := Some event;
+          if !frame = None then frame := Some (Ui_services.timers_timeout next_frame 16)
+        end
+      end
+      else if event.buttons land 1 <> 0
+              && crossed ~distance ~x0:x ~y0:y ~x:event.x ~y:event.y then begin
         session.dragged <- true;
         preview event
       end
     in
     let on_up (event : Ui_services.ev) =
       if event.button = 0 then begin
+        let was_dragged = session.dragged in
         stop ();
-        if session.dragged then drop event
+        if was_dragged then begin
+          drop event;
+          clear_after_click ()
+        end
       end
     in
-    let subscribe = (Ui_services.get ()).dom.subscribe_window_event in
-    session.cancel <- abort;
+    session.cancel <- (fun () -> abort ());
     listeners :=
       [ subscribe "pointermove" on_move
       ; subscribe "pointerup" on_up
       ; subscribe "pointercancel" (fun _ -> abort ())
       ; subscribe "blur" (fun _ -> abort ())
-      ; subscribe "keydown" (fun ev -> if ev.Ui_services.key = Some "Escape" then abort ())
+      ; subscribe "keydown" (fun ev ->
+          if ev.Ui_services.key = Some "Escape" then abort ~wait_for_release:true ())
       ]
 end

@@ -276,6 +276,7 @@ let visible_columns (s : V.vstate) =
   match s.V.ordered with
   | [] -> cols
   | ord ->
+      let ord = "select" :: List.filter (fun id -> id <> "select") ord in
       let firsts =
         List.filter_map
           (fun id -> List.find_opt (fun c -> c.V.c_id = id) cols)
@@ -283,7 +284,7 @@ let visible_columns (s : V.vstate) =
       in
       firsts
       @ List.filter
-          (fun c -> c.V.c_id = "select" || not (List.mem c.V.c_id ord))
+          (fun c -> not (List.mem c.V.c_id ord))
           cols
 
 (* The rendered row puts the checkbox and pinned property cells first. *)
@@ -954,8 +955,9 @@ let open_property_menu inst ~anchor (c : V.column) (p : W.t) =
 
 (* open the column menu with the header cell as anchor — the cell carries
    an id so the click handler can resolve the live element *)
-let header_cell_id inst (c : V.column) =
-  "vhc-" ^ string_of_int inst.V.id ^ "-" ^ c.V.c_id
+let header_cell_id ?group_key inst (c : V.column) =
+  let group = match group_key with Some key -> key ^ "-" | None -> "" in
+  "vhc-" ^ string_of_int inst.V.id ^ "-" ^ group ^ c.V.c_id
 
 let resize_handle inst (c : V.column) : t =
  Lui_elements.custom (fun context parent ->
@@ -1004,7 +1006,7 @@ let resize_handle inst (c : V.column) : t =
     | _ -> ());
   node)
 
-let header_cell ?rows inst (c : V.column) : t =
+let header_cell ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) : t =
   with_column_width inst c
   (if Ui_services.env_publishing () then
     box [ text ~value:c.V.c_name [] ]
@@ -1025,12 +1027,12 @@ let header_cell ?rows inst (c : V.column) : t =
       let menu () =
         match c.V.c_prop with
         | Some p -> (
-            match Ui_services.dom_by_id (header_cell_id inst c) with
+            match Ui_services.dom_by_id (header_cell_id ?group_key inst c) with
             | Some anchor -> open_property_menu inst ~anchor c p
             | None -> ())
         | None ->
             if sortable c then
-              match Ui_services.dom_by_id (header_cell_id inst c) with
+              match Ui_services.dom_by_id (header_cell_id ?group_key inst c) with
               | Some anchor ->
                   ignore
                     (P.show_menu ~anchor
@@ -1038,23 +1040,32 @@ let header_cell ?rows inst (c : V.column) : t =
                        (sort_menu_items inst c))
               | None -> ()
       in
-      Ui_parts.pressable ~on_press:(fun _ -> menu ())
-        (Ui_components.with_props
-           [ Ui_components.Prop.font_size "0.875rem"
-           ; Ui_components.Prop.line_height "1.25rem"
-           ; Ui_components.Prop.font_weight 500
-           ; Ui_components.Prop.cursor `pointer
-           ; Ui_components.Prop.position `relative
-           ; Ui_components.Prop.padding_right 1
-           ; Ui_components.Prop.shadow "inset -1px 0 0 hsl(var(--border))"
-           ; Ui_components.Prop.hover_background "hsl(var(--muted) / 0.5)" ]
-           (row ~cross:`center ~style_class:"ls-table-header-cell"
-              ~accessibility_identifier:(header_cell_id inst c)
-              ~foreground:fg
-              [ Ui_components.with_props
-                  [ Ui_components.Prop.overflow `hidden ]
-                  (header_button inst c)
-              ; resize_handle inst c ])))
+      let dragged () =
+        match drag_pointer with
+        | Some pointer -> Drag_drop.Pointer.dragged pointer
+        | None -> false
+      in
+      let cell =
+        Ui_parts.pressable ~on_press:(fun _ -> if not (dragged ()) then menu ())
+          (Ui_components.with_props
+             [ Ui_components.Prop.font_size "0.875rem"
+             ; Ui_components.Prop.line_height "1.25rem"
+             ; Ui_components.Prop.font_weight 500
+             ; Ui_components.Prop.cursor `pointer
+             ; Ui_components.Prop.position `relative
+             ; Ui_components.Prop.padding_right 1
+             ; Ui_components.Prop.shadow "inset -1px 0 0 hsl(var(--border))"
+             ; Ui_components.Prop.hover_background "hsl(var(--muted) / 0.5)" ]
+             (row ~cross:`center ~style_class:"ls-table-header-cell"
+                ~accessibility_identifier:(header_cell_id ?group_key inst c)
+                ~foreground:fg
+                ?on_pointer_down:start_drag
+                [ Ui_components.with_props
+                    [ Ui_components.Prop.overflow `hidden ]
+                    (header_button inst c)
+                ; resize_handle inst c ]))
+      in
+      cell)
 
 (* ---------- action bar ---------- *)
 
@@ -1682,12 +1693,153 @@ let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false) ?gro
       ~mount:(fun item_sig ->
         render_row (Signal.get item_sig))))
 
+let move_column_to_target ~source ~target columns =
+  match
+    List.find_index (fun id -> id = source) columns,
+    List.find_index (fun id -> id = target) columns
+  with
+  | Some from, Some onto when from <> onto ->
+      let without = List.filter (fun id -> id <> source) columns in
+      List.take onto without @ [ source ] @ List.drop onto without
+  | _ -> columns
+
+let merge_column_order ~previous ~group ~in_group =
+  let remaining = ref group in
+  let rec loop seen acc = function
+    | [] -> List.rev acc, seen
+    | id :: rest ->
+        if in_group id && List.mem id group then
+          match !remaining with
+          | next :: tail ->
+              remaining := tail;
+              loop (next :: seen) (next :: acc) rest
+          | [] -> loop seen acc rest
+        else if List.mem id seen then loop seen acc rest
+        else loop (id :: seen) (id :: acc) rest
+  in
+  let merged, seen = loop [] [] previous in
+  merged @ List.filter (fun id -> not (List.mem id seen)) !remaining
+
+let nearest_column x rects =
+  Array.fold_left
+    (fun best ((left, _top, width, _height), id) ->
+      if width <= 0. then best
+      else
+        let distance = Float.abs (x -. left -. width /. 2.) in
+        match best with
+        | Some (previous, _) when previous <= distance -> best
+        | _ -> Some (distance, id))
+    None rects
+  |> Option.map snd
+
 (* the header — one static mount per body snapshot; sort arrow is a
    reactive prop off the inst signal *)
-let table_header ?rows inst cols : t =
+let table_header ?rows ?group_key inst cols : t =
+ Lui_elements.scoped (fun ctx ->
+  let scope = ctx.Lui_ui.ui_scope in
+  let drag_pointer = Drag_drop.Pointer.create () in
+  Signal.on_unmount scope (fun () -> Drag_drop.Pointer.cancel drag_pointer);
   let is_select c = c.V.c_id = "select" in
-  let cell_item c =
-    let cell = header_cell ?rows inst c in
+  let start_column_drag group c (detail : pointer_detail) =
+    if detail.button = 0 then Drag_drop.Pointer.reset drag_pointer;
+    if detail.button = 0 && not (is_select c) then begin
+      let drag_columns = List.filter (fun c -> not (is_select c)) group in
+      let ids = List.map (fun c -> c.V.c_id) drag_columns in
+      if List.length ids > 1 && List.mem c.V.c_id ids then begin
+        let source = c.V.c_id in
+        let same_view = V.current_view inst in
+        let reload = Runtime.capture_reload_origin () in
+        let bounds = ref None in
+        let live () =
+          Ui_effect.alive scope && same_view ()
+          && Option.fold ~none:false ~some:Runtime.reload_origin_current reload
+        in
+        let hit x =
+          match !bounds with
+          | Some rects when live () -> nearest_column x rects
+          | _ -> None
+        in
+        let pending_drop = ref None in
+        let apply_drop (event : Ui_services.ev) =
+          match hit event.x with
+          | Some target when target <> source ->
+              let visible_order = move_column_to_target ~source ~target ids in
+              if visible_order <> ids then begin
+                let state = V.get inst in
+                let source_pinned = is_pinned state c in
+                let in_group id =
+                  (id = "select" || id = "id" || V.Sset.mem id state.V.pinned)
+                  = source_pinned
+                in
+                let canonical =
+                  List.filter_map
+                    (fun column ->
+                      if column.V.c_id = "select" then None
+                      else Some column.V.c_id)
+                    state.V.columns
+                in
+                let previous =
+                  state.V.ordered
+                  @ List.filter
+                      (fun id -> not (List.mem id state.V.ordered))
+                      canonical
+                in
+                let ordered =
+                  merge_column_order ~previous ~group:visible_order ~in_group
+                in
+                (V.ops ()).V.o_reconfigure inst
+                  (fun s -> { s with V.ordered })
+                  (fun ~current ~previous:_ next after ->
+                    V.write_ordered ~current next after)
+              end
+          | _ -> ()
+        in
+        let measurement_started = ref false in
+        let measure_columns () =
+          if not !measurement_started then begin
+            measurement_started := true;
+            let columns_array = Array.of_list drag_columns in
+            let measurements =
+              Array.of_list
+                (List.map
+                   (fun c -> Ui_services.dom_measure_rect (header_cell_id ?group_key inst c))
+                   drag_columns)
+            in
+            Ui_effect.task ~scope (Ui_task.all measurements)
+              ~ok:(fun rects ->
+                if live () then begin
+                  bounds :=
+                    Some
+                      (Array.map2
+                         (fun rect c -> (rect, c.V.c_id))
+                         rects columns_array);
+                  let event = !pending_drop in
+                  pending_drop := None;
+                  Option.iter apply_drop event
+                end)
+              ~error:(fun _ -> ())
+          end
+        in
+        Drag_drop.Pointer.start drag_pointer ~distance:8. ~x:detail.x ~y:detail.y
+          ~label:c.V.c_name
+          ~move:(fun _ -> measure_columns ())
+          ~drop:(fun event ->
+            match !bounds with
+            | Some _ -> apply_drop event
+            | None when live () -> pending_drop := Some event
+            | None -> ())
+          ~on_cancel:(fun () -> pending_drop := None)
+      end
+    end
+  in
+  let cell_item group c =
+    let cell =
+      if is_select c then header_cell ?rows ?group_key inst c
+      else
+        header_cell ?rows ?group_key inst c
+          ~start_drag:(start_column_drag group c)
+          ~drag_pointer
+    in
     if is_select c then
       box ~accessibility_identifier:"Select" [ cell ]
     else box [ cell ]
@@ -1714,7 +1866,7 @@ let table_header ?rows inst cols : t =
   in
   let free_row =
     let items =
-      List.map cell_item free
+      List.map (cell_item free) free
       @ (match add_property with
          | Some p ->
              let add_property_button =
@@ -1759,13 +1911,13 @@ let table_header ?rows inst cols : t =
       "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
     ((match selection with
       | [] -> []
-      | _ -> [ sticky_group ~left:0. ~layer:10 (List.map cell_item selection) ])
+      | _ -> [ sticky_group ~left:0. ~layer:10 (List.map (cell_item selection) selection) ])
      @ [ sticky_group ~left:selection_width ~layer:8
-           (List.map cell_item pinned @ [ dnd_described "0"; dnd_live "0" ])
+           (List.map (cell_item pinned) pinned @ [ dnd_described "0"; dnd_live "0" ])
        ; free_row
        (* Keep actions ahead of the body in focus order. They scroll with
           the header so narrow panes can reach its trailing actions. *)
-       ; action_bar ~header_inset:selection_width inst ]))
+       ; action_bar ~header_inset:selection_width inst ])))
 
 (* footer add-new-row (cljs: property-objects always; class-objects for
    non-private classes; all-pages/query never) *)
@@ -1852,7 +2004,7 @@ let grouped_table ?(paginate = false) ~group_key inst ~rows : t =
             [ Ui_components.Prop.position `relative
             ; Ui_components.Prop.padding_bottom 38 ]
             (column ~min_width:0
-            [ overlay [ table_header ~rows inst cols ]
+            [ overlay [ table_header ~rows ~group_key inst cols ]
             ; box ~accessibility_identifier:"virtuoso-item-list"
                 ~data_attrs:[ ("data-testid", "virtuoso-item-list") ]
                 [ row_stream ~paginate ~clip_rows:false ~group_key inst cols rows ]

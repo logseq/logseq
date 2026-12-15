@@ -29,7 +29,7 @@ type impl =
   ; focus_input : string -> unit
   ; is_focused : string -> bool
   ; can_focus : string -> bool
-  ; popup_pos : string -> (float * float * float) option
+  ; caret_geometry : string -> int -> (float * float * float) option
   ; container_rect : string -> (float * float * float * float) option
   ; invalidate : string -> unit
   ; select_range : string -> int -> int -> unit
@@ -40,7 +40,7 @@ let no_impl =
   ; focus_input = (fun _ -> ())
   ; is_focused = (fun _ -> false)
   ; can_focus = (fun _ -> true)
-  ; popup_pos = (fun _ -> None)
+  ; caret_geometry = (fun _ _ -> None)
   ; container_rect = (fun _ -> None)
   ; invalidate = (fun _ -> ())
   ; select_range = (fun _ _ _ -> ())
@@ -61,7 +61,23 @@ let is_focused block_id = (!current).is_focused block_id
    late mounts themselves so they always answer true *)
 let can_focus block_id = (!current).can_focus block_id
 
-let popup_pos block_id = (!current).popup_pos block_id
+(* All editor popups pin the opening offset. Hosts return the caret's
+   viewport left, top and height, possibly after an asynchronous layout.
+   Master offsets the caret by 20px and places a 1px anchor just above
+   its bottom. Never publish provisional coordinates. *)
+type popup_anchor = { left : float; top : float; line_top : float }
+
+let position_popup block_id ~offset ~current_session ~place ~cancel =
+  let rec measure remaining =
+    if current_session () then
+      match (!current).caret_geometry block_id offset with
+      | Some (left, line_top, height) ->
+          place { left = left -. 20.; top = line_top +. height -. 2.; line_top }
+      | None when remaining > 0 ->
+          ignore (Ui_services.timers_timeout (fun () -> measure (remaining - 1)) 16)
+      | None -> cancel ()
+  in
+  measure 120
 
 let container_rect block_id = (!current).container_rect block_id
 

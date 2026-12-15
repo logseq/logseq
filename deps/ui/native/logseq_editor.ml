@@ -416,42 +416,15 @@ let scroll_height block_id : int option =
   | Some (h, ep) when ep = epoch_of block_id -> Some h
   | _ -> None
 
-(* caret anchor for popups — same (x-20, line bottom, line top)
-   contract as the web twin. The live caret goes through the
-   caret-rect measurement op (first calls answer after the host
-   replies); before that, the element snapshot's caretRect/bounding
-   rect anchors the popup at the input's corner instead of (0,0). *)
-let popup_pos block_id : (float * float * float) option =
-  let live =
-    match Editor_state.editing () with
-    | Some e when e.Editor_state.uuid = block_id ->
-        let model = Edit_model.display_model e.Editor_state.model in
-        (* reply coords are container-relative — re-anchor into viewport
-           space (x-20, line bottom - 3, line top), matching the web
-           twin's popup_pos *)
-        Option.map (fun r ->
-            let vx = Float.of_int (r.cx + r.ox)
-            and vy = Float.of_int (r.cy + r.oy) in
-            (vx -. 20., vy +. Float.of_int r.ch -. 3., vy))
-          (query_caret_rect block_id ~upstream:model.Edit_model.caret_upstream model.caret)
-    | _ -> None
-  in
-  match live with
-  | Some _ -> live
-  | None -> (
-      match Dom_ext.by_id ("edit-block-" ^ block_id) with
-      | Some el ->
-          (* by_id fabricates a {#ref} handle when the id is absent from
-             the snapshot — on hosts with no edit-block-<bid> element its
-             bounding rect stays empty and caret_popup_pos would report a
-             bogus (-20,4,0) anchor that freezes the open-time sentinel
-             retry. Only a measured element may answer. *)
-          let r = Dom_ext.bounding_rect el in
-          if
-            Dom_ext.rect_width r > 0. || Dom_ext.rect_height r > 0.
-          then Some (Dom_ext.caret_popup_pos el)
-          else None
-      | None -> None)
+let caret_geometry block_id off =
+  match Editor_state.editing () with
+  | Some e when e.Editor_state.uuid = block_id ->
+      let model = Edit_model.display_model e.Editor_state.model in
+      let upstream = off = model.caret && model.caret_upstream in
+      Option.map (fun r ->
+        (float_of_int (r.cx + r.ox), float_of_int (r.cy + r.oy), float_of_int r.ch))
+        (query_caret_rect block_id ~upstream off)
+  | _ -> None
 
 (* bounding rect of the .block-editor container — popup clamp anchor.
    Same (left, top, right, bottom) contract as the web twin; the
@@ -489,7 +462,7 @@ let () =
     ; (* the native host queues set-input-focus for a sink that mounts
          late — an emit never lands in the void *)
       can_focus = (fun _ -> true)
-    ; popup_pos
+    ; caret_geometry
     ; container_rect
     ; invalidate
     ; (* the native surface mirrors the model selection itself — there is

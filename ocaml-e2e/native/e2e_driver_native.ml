@@ -159,6 +159,7 @@ let click_node fixture description resolve =
   loop ()
 
 let of_fixture fixture =
+  let booted = ref false in
   let request op fields = Native_fixture.request fixture op (obj fields) in
   let state () = request "state" [] in
   let wait () =
@@ -181,7 +182,7 @@ let of_fixture fixture =
   let click_target target_fields = click_target fixture target_fields in
   let click field value = click_target [field, value] in
   let click_node description resolve = click_node fixture description resolve in
-  let search_result_node title () =
+  let search_result_node ?(nodes_only=false) title () =
       let* nodes = tree ~visible:false [] in
       let by_id = Hashtbl.create (List.length nodes) in
       let children = Hashtbl.create 32 in
@@ -199,6 +200,21 @@ let of_fixture fixture =
         | Some parent when string parent "kind" = kind -> Some parent
         | Some parent -> within kind parent
       in
+      let data_attrs node = Option.bind (optional node "dataAttrs") Json.decodeString in
+      (* Recently updated rows can match before the worker finishes the
+         current query. Page navigation waits for the Nodes row so the click
+         targets a result produced for the text just typed. *)
+      let rec in_nodes_result node =
+        (not nodes_only)
+        || match data_attrs node with
+           | Some attrs
+             when string_contains attrs "data-item-key" && string_contains attrs "node-" ->
+               true
+           | _ -> (
+               match parent node with
+               | Some parent -> in_nodes_result parent
+               | None -> false)
+      in
       let visible node = optional node "rect" <> None in
       let text node =
         Option.bind (optional node "text") Json.decodeString
@@ -207,7 +223,7 @@ let of_fixture fixture =
       (* Search highlights split a title into siblings. Match their combined
          text inside the result scroller, then click a visible fragment. *)
       Js.Promise.resolve (List.find_map (fun node ->
-        if string node "kind" <> "text" then None
+        if string node "kind" <> "text" || not (in_nodes_result node) then None
         else
           match within "scroll" node with
           | Some scroller when within "dialog" scroller <> None ->
@@ -226,11 +242,11 @@ let of_fixture fixture =
                    then Some node else None)
           | _ -> None) nodes)
   in
-  let find_search_result title =
-    until ("search result " ^ title) (search_result_node title)
+  let find_search_result ?nodes_only title =
+    until ("search result " ^ title) (search_result_node ?nodes_only title)
   in
-  let click_search_result title =
-    click_node ("search result " ^ title) (search_result_node title)
+  let click_search_result ?nodes_only title =
+    click_node ("search result " ^ title) (search_result_node ?nodes_only title)
   in
   let await_editor ?uuid ?after () =
     until "the focused block editor" (fun () ->
@@ -431,6 +447,38 @@ let of_fixture fixture =
     let* () = search title in
     click_search_result title
   in
+  let search_open title =
+    let landed () =
+      let* snapshot = state () in
+      Js.Promise.resolve
+        (match optional snapshot "page" with
+         | Some page -> string page "title" = title
+         | None -> false)
+    in
+    let rec wait_landed remaining =
+      let* landed = landed () in
+      if landed then Js.Promise.resolve true
+      else if remaining <= 0 then Js.Promise.resolve false
+      else
+        let* () = Native_fixture.delay 100. in
+        wait_landed (remaining - 1)
+    in
+    (* Mirror the web driver's goto_page contract: a dropped result click
+       must not turn later page writes into writes on the wrong page. *)
+    let rec attempt remaining =
+      if remaining <= 0 then
+        Js.Exn.raiseError ("Timed out waiting for page " ^ title)
+      else
+        let* () = search title in
+        let* () = click_search_result ~nodes_only:true title in
+        let* landed = wait_landed 40 in
+        if landed then Js.Promise.resolve ()
+        else
+          let* () = press_key "Escape" in
+          attempt (remaining - 1)
+    in
+    attempt 3
+  in
   let wait_for_text text =
     until text (fun () ->
       let* nodes = tree ["kind", Json.string "text"; "text", Json.string text] in
@@ -451,7 +499,7 @@ let of_fixture fixture =
   in
   let search_open_in_right_sidebar title =
     let* () = search title in
-    let* _ = find_search_result title in
+    let* _ = find_search_result ~nodes_only:true title in
     press_key "Shift+Enter"
   in
   let wait_for_right_sidebar_block ~block_text =
@@ -460,12 +508,18 @@ let of_fixture fixture =
     Js.Promise.resolve ()
   in
   let new_page () =
-    let* () = until "native app boot" (fun () ->
-      let* snapshot = state () in
-      match string snapshot "phase", optional snapshot "repo" with
-      | "ready", Some _ -> Js.Promise.resolve (Some ())
-      | "failed", _ -> Js.Exn.raiseError "Native app boot failed"
-      | _ -> Js.Promise.resolve None)
+    let* () =
+      if !booted then Js.Promise.resolve ()
+      else
+        let* () = until "native app boot" (fun () ->
+          let* snapshot = state () in
+          match string snapshot "phase", optional snapshot "repo", string snapshot "journalsStatus" with
+          | "ready", Some _, "loaded" -> Js.Promise.resolve (Some ())
+          | "failed", _, _ -> Js.Exn.raiseError "Native app boot failed"
+          | _ -> Js.Promise.resolve None)
+        in
+        booted := true;
+        Js.Promise.resolve ()
     in
     let title = "page " ^ Native_fixture.random_uuid () in
     let* () = search title in
@@ -608,11 +662,7 @@ let of_fixture fixture =
   ; paste = (fun () -> press_key "ControlOrMeta+V")
   ; undo = (fun () -> press_key "ControlOrMeta+Z")
   ; redo = (fun () -> press_key "ControlOrMeta+Y")
-  ; search_open = (fun title ->
-      let* () = search title in
-      let* () = click_search_result title in
-      let* _ = await_page title in
-      Js.Promise.resolve ())
+  ; search_open
   ; toggle_right_sidebar =
       (fun () -> click "identifier" (Json.string "rs-toggle"))
   ; search_open_in_right_sidebar

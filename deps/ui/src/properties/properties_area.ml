@@ -168,7 +168,7 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
         in
         let publish next =
           if Runtime.signal_get state <> next then Runtime.signal_set state next in
-        Drag_drop.Pointer.start pointer ~x:detail.x ~y:detail.y ~label:(D.row_title row)
+        Drag_drop.Pointer.start pointer ~distance:5. ~x:detail.x ~y:detail.y ~label:(D.row_title row)
           ~move:(fun event ->
             publish (Option.map (fun (target, _, side) -> Inserting (target, side))
               (candidate event)))
