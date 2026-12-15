@@ -45,7 +45,7 @@ COMMANDS:
     uninstall           Removes Logseq installation (keeps user data)
 
 ARGUMENTS:
-    VERSION    Version to install (e.g., "0.10.14"). Default: latest
+    VERSION    Version to install (latest, nightly, or a tag such as 0.10.14). Default: latest
 
 OPTIONS:
     --help, -h          Show this help message
@@ -195,29 +195,49 @@ if [[ "$USER_INSTALL" == false && $EUID -ne 0 ]]; then
     exit 1
 fi
 
-# Create temporary directory
+# Release names changed from x64 to x86_64 after 0.x.
+ARCH=$(uname -m)
+case "$ARCH" in
+    x86_64|x64)
+        ARCH_PATTERN='(x86_64|x64)'
+        ARCH=x86_64
+        if [[ "$VERSION" == 0.* ]]; then ARCH=x64; fi
+        ;;
+    aarch64|arm64)
+        ARCH_PATTERN=arm64
+        ARCH=arm64
+        ;;
+    *)
+        log_error "Unsupported architecture: $ARCH"
+        exit 1
+        ;;
+esac
+
+if [[ "$VERSION" == latest || "$VERSION" == nightly ]]; then
+    API_URL="https://api.github.com/repos/logseq/logseq/releases/latest"
+    if [[ "$VERSION" == nightly ]]; then
+        API_URL="https://api.github.com/repos/logseq/logseq/releases/tags/nightly"
+    fi
+    log_info "Fetching $VERSION release information..."
+    if ! RELEASE_INFO=$(curl -fsSL "$API_URL"); then
+        log_error "Failed to fetch $VERSION release information"
+        exit 1
+    fi
+    DOWNLOAD_URL=$(grep -Eo '"browser_download_url":[[:space:]]*"[^"]*/Logseq-linux-'"$ARCH_PATTERN"'-[^"]+\.zip"' <<< "$RELEASE_INFO" | head -1 | cut -d'"' -f4)
+    if [[ -z "$DOWNLOAD_URL" ]]; then
+        log_error "Could not find a Linux ZIP for $VERSION ($ARCH)"
+        exit 1
+    fi
+else
+    DOWNLOAD_URL="https://github.com/logseq/logseq/releases/download/${VERSION}/Logseq-linux-${ARCH}-${VERSION}.zip"
+fi
+
 TEMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TEMP_DIR"' EXIT
 if [[ "$VERBOSE" == true ]]; then
     log_info "Using temporary directory: $TEMP_DIR"
 fi
-
 cd "$TEMP_DIR"
-
-# Determine download URL
-if [[ "$VERSION" == "latest" ]]; then
-    log_info "Fetching latest release information..."
-    LATEST_RELEASE=$(curl -s https://api.github.com/repos/logseq/logseq/releases/latest)
-    DOWNLOAD_URL=$(echo "$LATEST_RELEASE" | grep -o '"browser_download_url": "[^"]*Logseq-linux-x86_64-[^"]*\.zip"' | cut -d'"' -f4)
-
-    if [[ -z "$DOWNLOAD_URL" ]]; then
-        log_error "Could not find download URL for latest version"
-        exit 1
-    fi
-elif [[ "$VERSION" =~ ^0.* ]]; then
-    DOWNLOAD_URL="https://github.com/logseq/logseq/releases/download/${VERSION}/Logseq-linux-x64-${VERSION}.zip"
-else
-    DOWNLOAD_URL="https://github.com/logseq/logseq/releases/download/${VERSION}/Logseq-linux-x86_64-${VERSION}.zip"
-fi
 
 log_info "Download URL: $DOWNLOAD_URL"
 
@@ -226,43 +246,34 @@ log_info "Downloading Logseq..."
 if ! wget -q --show-progress -O logseq.zip "$DOWNLOAD_URL"; then
     log_error "Failed to download Logseq $VERSION"
     log_error "Please check if version $VERSION exists on GitHub releases"
-    rm -rf "$TEMP_DIR"
     exit 1
 fi
 
 # Extract archive
 log_info "Extracting archive..."
-EXTRACTED_DIR="Logseq"
-LOGSEQ_BIN="logseq"
-if [[ "$VERSION" =~ ^0.* ]]; then
-  unzip -q logseq.zip
-  EXTRACTED_DIR=$(find . -maxdepth 2 -type d -name "Logseq-linux-x64*" | head -1)
-  LOGSEQ_BIN="Logseq"
-else
-  EXTRACTED_DIR="Logseq"
-  LOGSEQ_BIN="logseq"
-  unzip -q logseq.zip -d "$EXTRACTED_DIR"
-fi
+unzip -q logseq.zip -d extracted
+EXTRACTED_DIR=extracted
+for dir in extracted/Logseq-linux-*; do
+    if [[ -d "$dir" ]]; then
+        EXTRACTED_DIR="$dir"
+        break
+    fi
+done
 
-if [[ -z "$EXTRACTED_DIR" ]]; then
-    log_error "Could not find extracted Logseq directory"
-    rm -rf "$TEMP_DIR"
+if [[ -f "$EXTRACTED_DIR/logseq" ]]; then
+    LOGSEQ_BIN=logseq
+elif [[ -f "$EXTRACTED_DIR/Logseq" ]]; then
+    LOGSEQ_BIN=Logseq
+else
+    log_error "Could not find the Logseq executable in the archive"
     exit 1
 fi
 
-# Install files
 log_info "Installing files..."
-if [[ "$USER_INSTALL" == false ]]; then
-    mkdir -p "$INSTALL_DIR"
-    cp -r "$EXTRACTED_DIR"/* "$INSTALL_DIR/"
-    chmod +x "$INSTALL_DIR/$LOGSEQ_BIN"
-    ln -sf "$INSTALL_DIR/$LOGSEQ_BIN" "$BIN_DIR/logseq"
-else
-    mkdir -p "$INSTALL_DIR"
-    cp -r "$EXTRACTED_DIR"/* "$INSTALL_DIR/"
-    chmod +x "$INSTALL_DIR/$LOGSEQ_BIN"
-    ln -sf "$INSTALL_DIR/$LOGSEQ_BIN" "$BIN_DIR/logseq"
-fi
+mkdir -p "$INSTALL_DIR"
+cp -R "$EXTRACTED_DIR/." "$INSTALL_DIR/"
+chmod +x "$INSTALL_DIR/$LOGSEQ_BIN"
+ln -sf "$INSTALL_DIR/$LOGSEQ_BIN" "$BIN_DIR/logseq"
 
 # Fix sandbox permissions
 if [[ "$USER_INSTALL" == false && -f "$INSTALL_DIR/chrome-sandbox" ]]; then
@@ -316,6 +327,8 @@ DESKTOP_EOF
         cp "$INSTALL_DIR/resources/app.asar.unpacked/dist/icon.png" "$ICON_DIR/logseq.png"
     elif [[ -f "$INSTALL_DIR/resources/app/icon.png" ]]; then
         cp "$INSTALL_DIR/resources/app/icon.png" "$ICON_DIR/logseq.png"
+    elif [[ -f "$INSTALL_DIR/logseq.png" ]]; then
+        cp "$INSTALL_DIR/logseq.png" "$ICON_DIR/logseq.png"
     fi
 
     # 2. Update desktop file to use purely the icon name for system-wide installs
@@ -331,18 +344,11 @@ DESKTOP_EOF
     fi
 fi
 
-# Clean up
-rm -rf "$TEMP_DIR"
-
-# Verify installation
+# Report the version from the downloaded asset without launching Electron.
 if command -v logseq >/dev/null 2>&1; then
-    # Safely extract the version number from `package.json` as a priority, preventing the script from hanging during the launch of the Electron process.
-    if [[ -f "$INSTALL_DIR/resources/app/package.json" ]]; then
-        INSTALLED_VERSION=$(grep -m 1 '"version"' "$INSTALL_DIR/resources/app/package.json" | cut -d'"' -f4 || echo "unknown")
-    else
-        # Fallback Plan: Add a 2-second timeout to forcibly terminate the process, preventing the application from hanging.
-        INSTALLED_VERSION=$(timeout 2 logseq --version 2>/dev/null | head -1 || echo "unknown")
-    fi
+    INSTALLED_VERSION=${DOWNLOAD_URL#*/Logseq-linux-*-}
+    INSTALLED_VERSION=${INSTALLED_VERSION%.zip}
+    INSTALLED_VERSION=${INSTALLED_VERSION//%2B/+}
 
     log_info "Logseq installed successfully!"
     log_info "Version: $INSTALLED_VERSION"
