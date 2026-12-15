@@ -1241,19 +1241,18 @@ let sub_card_shadow =
   ( Prop.shadow "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / \
         0.1)" )
 
-(* Floating dialog close — the .ui__dialog-close spec (absolute
-   top-right, 16px ghost icon, hover/focus opacity) as props. Mounts
-   inside .lui-dialog-body; the fixed-positioned .lui-dialog section is
-   the containing block. *)
+(* Keep the icon center 24px from each edge with a padded 32px target. *)
 let dialog_close ~key ~label ~on_press : t =
   with_props
     [ Prop.position `absolute
-    ; Prop.inset_top 16.
-    ; Prop.inset_right 16.
+    ; Prop.inset_top 8.
+    ; Prop.inset_right 8.
     ; Prop.opacity 0.7
     ; Prop.hover_opacity 1. ]
-    (icon_button ~key ~variant:`ghost ~size:`icon ~width:16 ~height:16
-       ~corner_radius:4 ~icon:(`app "x") ~label ~on_press [])
+    (button ~key ~variant:`ghost ~width:32 ~height:32 ~padding:8 ~corner_radius:4
+       ~text:"" ~label ~main:`center ~cross:`center ~on_press
+       [with_props [Prop.pointer_enabled false]
+          (icon ~name:(`app "x") ~point_size:16 [])])
 
 (* -- editor chrome (task 5) -------------------------------------------- *)
 

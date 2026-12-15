@@ -2211,7 +2211,10 @@ let rec view ?panel_active ?(jump_target = true) ?(positioned = false) ?(table_v
   let ty = D.row_type row' in
   let ident = D.row_ident row' |> Option.value ~default:"" in
   let jump_target = jump_target && not positioned && not table_view in
-  if Ui_services.env_publishing () then
+  (* Internal properties remain queryable, but their values are owned by
+     the worker. Do not mount an editor for these cells in tables or galleries. *)
+  let read_only = table_view && W.get (D.row_prop row') "logseq.property/public?" = Some (W.Bool false) in
+  if Ui_services.env_publishing () || read_only then
     let rec display value =
       match value with
       | W.Set values | W.List values | W.Array values ->

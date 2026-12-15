@@ -12926,10 +12926,12 @@ let () = with_test_entry (fun () ->
                  action,"var(--lx-accent-11)";description,"var(--ls-primary-text-color)"];
               let card=Option.get (Lui_layout.rect layout dialog)
               and control=Option.get (Lui_layout.rect layout close) in
-              expect ("Dialog close must use its card top edge: "^context)
-                (abs_float (control.y-.card.y-.17.*.scale)<0.6*.scale);
-              expect ("Dialog close must use its card right edge: "^context)
-                (abs_float (card.x+.card.w-.control.x-.control.w-.17.*.scale)<0.6*.scale))
+              expect ("Dialog close has a padded 32px target: "^context)
+                (control.w = 32. *. scale && control.h = 32. *. scale);
+              expect ("Dialog close keeps its vertical center: "^context)
+                (abs_float (control.y +. control.h /. 2. -. card.y -. 25. *. scale)<0.6*.scale);
+              expect ("Dialog close keeps its horizontal center: "^context)
+                (abs_float (card.x +. card.w -. control.x -. control.w /. 2. -. 25. *. scale)<0.6*.scale))
               [1280.,720.;480.,400.]) [1.;2.]) [36.;42.]) ["logseq";"blue"])
       [Ui_theme.Light,"light";Ui_theme.Dark,"dark"];
     List.iter prerr_endline (List.rev !failures);
@@ -17379,3 +17381,77 @@ let () = with_test_entry (fun () ->
                      && e.model.Edit_model.caret = String.length previous.block_title
                      && S.String_set.is_empty (S.selected ())
          | None -> false)))
+
+let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let previous = !Cards_state.st_ref in
+  Cards_state.st_ref := None;
+  let app = Lui_app.create backend Model.initial (fun m () -> m)
+    (fun _ model _ -> Cards_view.cards_body (Cards_state.init model)) in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app); Cards_state.st_ref := previous) (fun () ->
+    ignore (Lui_app.start app);
+    let cards = Option.get !Cards_state.st_ref in
+    let layout = Lui_layout.create () in
+    let find () =
+      ignore (Lui_app.flush app);
+      List.find_opt (fun id -> Lui_store.string_prop store id "accessibility-identifier"
+        = Some "card-practice-again") (Lui_store.preorder store) in
+    check "Empty decks have no retry action" (find () = None);
+    Signal.set cards.all_cards [1];
+    List.iter (fun finished ->
+      if finished then begin Signal.set cards.cards [1]; Signal.set cards.pos 1 end;
+      let again = Option.get (find ()) in
+      check "Practice again uses neutral outline styling"
+        (Lui_store.string_prop store again "variant" = Some "outline"
+         && Lui_store.string_prop store again "hover-background" = Some "var(--lx-gray-02, var(--rx-gray-02))");
+      List.iter (fun width ->
+        Lui_layout.sync ~width ~height:800.
+          ~measure:(fun _ value _ _ -> Some (float (String.length value) *. 7.,20.)) layout store;
+        let button = Option.get (Lui_layout.rect layout again) in
+        check "Practice again stays left-aligned and content-sized in both review states"
+          (button.x = 8. && button.h = 28. && button.w > 40. && button.w < 240.))
+        [480.;980.]) [false;true];
+    print_endline "native practice again layout: OK"))
+
+let () = with_test_entry (fun () ->
+  let module W = Wire in
+  let check_cell ~ident ~ty ~value ~public ~editable =
+    let store = Lui_store.create () in
+    let backend = {backend_profile=profile MacOS GenericHost;
+      apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+    let property = W.Map ([W.Keyword "db/ident", W.Keyword ident;
+                           W.Keyword "logseq.property/type", W.Keyword ty]
+      @ match public with
+        | None -> []
+        | Some flag -> [W.Keyword "logseq.property/built-in?", W.Bool true;
+                        W.Keyword "logseq.property/public?", W.Bool flag]) in
+    let column = Option.get (Views_table.column_of_property property) in
+    let registry = Lui_extension.registry () in
+    Logseq_el.register_all registry;
+    Logseq_katex.register registry; Logseq_codemirror.register registry; Logseq_editor.register registry;
+    let app = Lui_app.create_with_extensions backend registry () (fun () () -> ())
+      (fun ctx _ _ ->
+        let inst = Views_state.make ~sched:ctx.Lui_ui.ui_scheduler
+          ~kind:Views_state.KAllPages ~feature:"asset-table" ~owner:W.Nil in
+        Views_table.cell_content inst ~row_uuid:"asset-row" ~blk:(W.Map [W.Keyword ident,value]) column) in
+    Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+      ignore (Lui_app.start app); ignore (Lui_app.flush app);
+      let nodes = Lui_store.preorder store in
+      let interactive = List.exists (fun id ->
+        Lui_store.bool_prop store id "press-enabled" || Lui_store.kind store id = "input") nodes in
+      check ("Cell editability for " ^ ident) (interactive = editable);
+      check ("Table cell keeps the value of " ^ ident)
+        (List.exists (fun id -> Lui_store.string_prop store id "text" = Some (Views_wire.prop_text value)) nodes))
+  in
+  check_cell ~ident:"logseq.property.asset/type" ~ty:"string" ~value:(W.String "png")
+    ~public:(Some false) ~editable:false;
+  check_cell ~ident:"logseq.property.asset/width" ~ty:"raw-number" ~value:(W.Int 720)
+    ~public:(Some false) ~editable:false;
+  check_cell ~ident:"logseq.property.asset/external-url" ~ty:"string" ~value:(W.String "example")
+    ~public:(Some true) ~editable:true;
+  check_cell ~ident:"user.property/Type" ~ty:"string" ~value:(W.String "png")
+    ~public:None ~editable:true;
+  print_endline "native table property editability: OK")
