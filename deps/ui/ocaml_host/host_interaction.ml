@@ -650,11 +650,24 @@ let overlay_cached cache ~key (scene : Lui_scene.t) draw =
     cache.overlay <- Some (key,base,ops,glyphs);
     ops
 
-let pointer_cursor ui store rects node =
+let pointer_cursor ?(shift=false) ui store rects node =
+  let shift_target id kind =
+    match Lui_store.string_prop store id "style-class" with
+    | Some classes ->
+      let tokens = String.split_on_char ' ' classes in
+      let class_is cls = List.mem cls tokens in
+      class_is "journal-title" || class_is "page-title" || class_is "ls-page-title"
+      || class_is "block-ref" || class_is "page-ref"
+      || (kind = "link" && class_is "tag")
+      || (class_is "bullet-container" && class_is "cursor")
+    | None -> false
+  in
   let rec up id depth =
     if id <= 0 || depth > 64 then "default"
     else
       let kind = Lui_store.kind store id in
+      if shift && shift_target id kind then "e-resize"
+      else
       match Lui_query.data_attr store id "data-plugin-cursor" with
       | Some c when c <> "" -> c
       | _ -> (

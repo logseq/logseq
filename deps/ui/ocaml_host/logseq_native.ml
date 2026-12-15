@@ -4324,6 +4324,7 @@ let () =
         | "not-allowed" -> Sdl.System_cursor.no
         | "wait" | "progress" -> Sdl.System_cursor.waitarrow
         | "col-resize" | "ew-resize" -> Sdl.System_cursor.sizewe
+        | "e-resize" -> Sdl3.T.SYSTEM_CURSOR_E_RESIZE
         | "row-resize" | "ns-resize" -> Sdl.System_cursor.sizens
         | "move" | "grab" | "grabbing" -> Sdl.System_cursor.sizeall
         | _ -> Sdl.System_cursor.arrow
@@ -4332,7 +4333,10 @@ let () =
        | Ok c -> Hashtbl.replace cursor_cache name c; Some c
        | Error _ -> None)
   in
-  let cursor_for = Host_interaction.pointer_cursor ui store rects in
+  let cursor_shift () = (Native_window.current_modifiers input_state).Input.shift in
+  let cursor_for node =
+    Host_interaction.pointer_cursor ~shift:(cursor_shift ()) ui store rects node
+  in
   let update_cursor node =
     let name = cursor_for node in
     if name <> !current_cursor then begin
@@ -4352,7 +4356,7 @@ let () =
     match !last_ptr with
     | Some (x, y) ->
       let query = x, y, !scale_cell, !hit_epoch, Lui_store.revision store,
-        Ui.resizing_split ui in
+        Ui.resizing_split ui, cursor_shift () in
       if !previous_cursor_query <> Some query then begin
         previous_cursor_query := Some query;
         let spatial = Host_interaction.point_hit_index ~store ~rects
@@ -6126,7 +6130,10 @@ let () =
             let width, height = Sdl.get_window_size !win in
             Some (Input.Resize (width, height))
           else
-            match Native_window.input_of_event input_state e, event.kind with
+            let was_shift = cursor_shift () in
+            let converted = Native_window.input_of_event input_state e in
+            if was_shift <> cursor_shift () then refresh_cursor ();
+            match converted, event.kind with
             | Some (Input.Move (x, y)), _ ->
                 Some (Input.Move (window_to_layout x, window_to_layout y))
             | Some (Input.Button_down (x, y, button, clicks, mods)), _ ->

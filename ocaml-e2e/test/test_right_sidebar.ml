@@ -205,7 +205,18 @@ let () =
       Printf.sprintf "%s .block-title-wrap:text-is('%s')" panel text in
     let* () = Pw.wait_for env (row main "Journal root") in
     let route = Pw.url env in
-    let* () = Pw.click_l ~modifiers:[| "Shift" |] (Pw.sub title ".block-title-wrap") in
+    let heading = Pw.sub title ".block-title-wrap" in
+    let keyboard = Playwright.page_keyboard (Pw.page env) in
+    let cursor () = Pw.eval_on_element env "#journals .ls-page-title .block-title-wrap"
+        "el => getComputedStyle(el).cursor" in
+    let* before = cursor () in
+    let* () = Playwright.keyboard_down keyboard "Shift" in
+    let* held = cursor () in
+    let* () = Playwright.keyboard_up keyboard "Shift" in
+    let* after = cursor () in
+    Fest.equal held "e-resize" Fest.expect;
+    Fest.equal after before Fest.expect;
+    let* () = Pw.click_l ~modifiers:[| "Shift" |] heading in
     let* _ = E2e_assert.is_visible env (row side "Journal root") in
     Fest.equal (Pw.url env) route Fest.expect;
     let* () = Pw.click env (row main "Journal root") in

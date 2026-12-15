@@ -1203,6 +1203,13 @@ a.page-title {
   color: inherit;
 }
 
+/* The web host sets an inline pointer on interactive title and link nodes. */
+[data-sidebar-shift="true"] :is(.journal-title, .page-title,
+    .ls-page-title .block-title-wrap, .block-ref, .page-ref, a.tag,
+    .bullet-container.cursor) {
+  cursor: e-resize !important;
+}
+
 /* ==================== Page properties panel ============================= */
 /* Panel rows use LUI's flex layout. Both columns start at zero width
    and share the available space through their grow weights. */
