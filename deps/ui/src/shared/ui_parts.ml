@@ -251,6 +251,7 @@ module Prop : sig
   val inset_top : float -> t
   val s_inset_top : float Signal.signal -> s
   val inset_right : float -> t
+  val s_inset_right : float Signal.signal -> s
   val inset_bottom : float -> t
   val collision_padding : float -> t
   val inset_left : float -> t
@@ -376,6 +377,7 @@ end = struct
   let inset_top v = flt InsetTop v
   let s_inset_top v = Sbind (InsetTop, v, fun f -> FloatValue f)
   let inset_right v = flt InsetRight v
+  let s_inset_right v = Sbind (InsetRight, v, fun f -> FloatValue f)
   let inset_bottom v = flt InsetBottom v
   let collision_padding v = flt CollisionPadding v
   let inset_left v = flt InsetLeft v

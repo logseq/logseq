@@ -117,11 +117,7 @@ let column_size (c : V.column) =
 
 let column_width (s : V.vstate) (c : V.column) =
   if c.V.c_id = "id" then 48
-  else
-    match s.V.table_resize with
-    | Some resize when resize.V.resize_view = s.V.view_uuid &&
-        resize.V.resize_column = c.V.c_id -> resize.V.resize_preview
-    | _ -> Option.value (V.Smap.find_opt c.V.c_id s.V.sized) ~default:(column_size c)
+  else Option.value (V.Smap.find_opt c.V.c_id s.V.sized) ~default:(column_size c)
 
 let with_column_width inst c elem =
   Ui_parts.int_prop L.WidthValue
@@ -971,10 +967,23 @@ let resize_handle inst (c : V.column) : t =
         if commit then V.persist_sized inst
     | _ -> ()
   in
+  let inset_right =
+    D.own context
+      (Signal.map
+         (fun s ->
+            match s.V.table_resize with
+            | Some resize when resize.V.resize_view = s.V.view_uuid
+                && resize.V.resize_column = c.V.c_id ->
+                -1. -. float_of_int (resize.V.resize_preview - resize.V.resize_width)
+            | _ -> -1.)
+         (sig_of inst))
+  in
   let node =
-    Lui_elements.mount context ?parent (Ui_components.with_props
+    Lui_elements.mount context ?parent (Ui_components.with_signal_props
+      [Ui_components.Prop.s_inset_right inset_right]
+      (Ui_components.with_props
       [Ui_components.Prop.position `absolute
-      ;Ui_components.Prop.inset_right (-1.); Ui_components.Prop.inset_top 0.
+      ;Ui_components.Prop.inset_top 0.
       ;Ui_components.Prop.cursor `pointer
       ;Ui_components.Prop.hover_opacity 0.7
       ;Ui_components.Prop.pressed_opacity 1.]
@@ -995,7 +1004,7 @@ let resize_handle inst (c : V.column) : t =
               let owner = Option.get !mounted_node in
               V.update inst (fun s -> V.move_table_resize s ~owner ~x:detail.L.x);
               finish owner true)
-        ~on_pointer_cancel:(fun _ -> finish (Option.get !mounted_node) false) []))
+        ~on_pointer_cancel:(fun _ -> finish (Option.get !mounted_node) false) [])))
   in
   mounted_node := Some node;
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->

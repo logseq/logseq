@@ -2153,6 +2153,36 @@ let test_set_block_property_with_non_ref_values () =
          (pv.id = property_value.id)
    | _ -> check "set-block-property! :default value sets" false)
 
+let test_set_block_property_map_values_stay_scalar () =
+  let conn =
+    Db_test_util.create_conn_with_blocks
+      ~properties:
+        [ "logseq.property.table/sized-columns",
+          Db_test_util.{ default_property with p_type = "map" } ]
+      ~pages_and_blocks:
+        [ { Db_test_util.page =
+              Db_test_util.{ default_page with pg_title = Some "page1" };
+            Db_test_util.blocks =
+              [ Db_test_util.{ default_block with b_title = Some "b1" } ] } ]
+      ()
+  in
+  let block_uuid =
+    match Db_test_util.find_block_by_content (db_of conn) "b1" with
+    | Some b -> uuid_of b
+    | None -> failwith "b1 missing"
+  in
+  Outliner_property.set_block_property conn
+    (block_uuid_ref block_uuid) "logseq.property.table/sized-columns"
+    (Wire.Map [ (Wire.Keyword "block/tags", Wire.Int 210) ]);
+  let b1' =
+    match Db_test_util.find_block_by_content (db_of conn) "b1" with
+    | Some b -> b
+    | None -> failwith "b1 missing after"
+  in
+  check "set-block-property! keeps opaque map numbers scalar"
+    (Ldb.value b1' "logseq.property.table/sized-columns"
+     = Some (Map [ (Keyword "block/tags", Int64 210L) ]))
+
 (* set-block-property "Setting :checkbox with same property value reuses
    existing entity" *)
 let test_set_block_property_with_non_ref_values_2 () =
@@ -3966,6 +3996,7 @@ let endpoint_cases : unit Alcotest.test_case list =
     Alcotest.test_case "set-block-property-basic-cases" `Quick test_set_block_property_basic_cases;
     Alcotest.test_case "set-block-property-basic-cases-2" `Quick test_set_block_property_basic_cases_2;
     Alcotest.test_case "set-block-property-with-non-ref-values" `Quick test_set_block_property_with_non_ref_values;
+    Alcotest.test_case "set-block-property-map-values-stay-scalar" `Quick test_set_block_property_map_values_stay_scalar;
     Alcotest.test_case "set-block-property-with-non-ref-values-2" `Quick test_set_block_property_with_non_ref_values_2;
     Alcotest.test_case "remove-block-property" `Quick test_remove_block_property;
     Alcotest.test_case "batch-set-property" `Quick test_batch_set_property;
