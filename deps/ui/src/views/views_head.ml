@@ -485,7 +485,8 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
         | Some (W.Keyword "property-values") ->
             List.mapi
               (fun index it ->
-                { P.si_label = (match W.map_get_string it "label" with Some label -> label
+                { P.si_label = (match W.get it "label" with
+                    | Some label -> Wr.prop_text label
                     | None -> invalid_arg "view filter value lacks a label")
                 ; si_value = string_of_int index
                 ; si_extra = Some (match W.get it "value" with Some value -> value
