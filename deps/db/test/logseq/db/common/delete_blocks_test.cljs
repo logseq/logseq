@@ -379,6 +379,72 @@
             (is (contains? (linked-ref-ids @conn lab) (:db/id b')))
             (is (not (contains? (unlinked-ref-ids @conn lab) (:db/id b'))))))))))
 
+(deftest delete-block-does-not-index-self-ref
+  (testing "mutual block refs do not become a self :block/refs after one side is deleted"
+    (let [a-uuid (random-uuid)
+          b-uuid (random-uuid)
+          conn (db-test/create-conn-with-blocks
+                {:pages-and-blocks
+                 [{:page {:block/title "Journal"}
+                   :blocks [{:block/title (str "A " (page-ref/->page-ref b-uuid))
+                             :block/uuid a-uuid
+                             :build/keep-uuid? true
+                             :block/refs [{:block/uuid b-uuid}]}
+                            {:block/title (str "B " (page-ref/->page-ref a-uuid))
+                             :block/uuid b-uuid
+                             :build/keep-uuid? true
+                             :block/refs [{:block/uuid a-uuid}]}]}]})
+          a (d/entity @conn [:block/uuid a-uuid])
+          b (d/entity @conn [:block/uuid b-uuid])
+          retracts [[:db/retractEntity (:db/id a)]]
+          extra (delete-blocks/update-refs-history @conn retracts {})]
+      (is (not-any? #{[:db/add (:db/id b) :block/refs (:db/id b)]} extra))
+      (ldb/transact! conn retracts)
+      (is (not (contains? (ref-ids (d/entity @conn (:db/id b))) (:db/id b)))))))
+
+(deftest delete-page-unwraps-copied-page-refs
+  (testing "copied titles do not keep id refs to a page retracted in the same tx"
+    (let [child-uuid (random-uuid)
+          outside-uuid (random-uuid)
+          topics-uuid (random-uuid)
+          conn (db-test/create-conn-with-blocks
+                {:pages-and-blocks
+                 [{:page {:block/title "Journal"}
+                   :blocks [{:block/title "outside"
+                             :block/uuid outside-uuid
+                             :build/keep-uuid? true}]}
+                  {:page {:block/title "Topics"
+                          :block/uuid topics-uuid
+                          :build/keep-uuid? true}
+                   :blocks [{:block/title (str "See " (page-ref/->page-ref topics-uuid))
+                             :block/uuid child-uuid
+                             :build/keep-uuid? true
+                             :block/refs [{:block/uuid topics-uuid}]}]}]})
+          child (d/entity @conn [:block/uuid child-uuid])
+          outside (d/entity @conn [:block/uuid outside-uuid])
+          topics (d/entity @conn [:block/uuid topics-uuid])
+          _ (d/transact! conn [{:db/id (:db/id outside)
+                                :block/title (str "ref " (block-ref/->block-ref child-uuid))
+                                :block/refs (:db/id child)}])
+          retracts [[:db/retractEntity (:db/id child)]
+                    [:db/retractEntity (:db/id topics)]]
+          extra (delete-blocks/update-refs-history @conn retracts {})]
+      (is (some (fn [tx]
+                  (and (= :db/add (first tx))
+                       (= (:db/id outside) (second tx))
+                       (= :block/title (nth tx 2))
+                       (string/includes? (nth tx 3) "Topics")
+                       (not (string/includes? (nth tx 3) (str (:block/uuid topics))))))
+                extra))
+      (is (not-any? #{[:db/add (:db/id outside) :block/refs (:db/id topics)]} extra))
+      (ldb/transact! conn retracts)
+      (let [outside' (d/entity @conn (:db/id outside))
+            stored (stored-title @conn (:db/id outside'))]
+        (is (nil? (d/entity @conn (:db/id topics))))
+        (is (string/includes? stored "Topics"))
+        (is (not (string/includes? stored (str (:block/uuid topics)))))
+        (is (not (contains? (ref-ids outside') (:db/id topics))))))))
+
 (deftest delete-blocks-does-not-rewrite-title-for-deleted-history
   (testing "reference title rewrite should skip history entities deleted by the same cleanup"
     (let [conn (db-test/create-conn-with-blocks

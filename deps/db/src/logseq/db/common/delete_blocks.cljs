@@ -45,6 +45,18 @@
                           (re-seq block-ref/block-ref-re title))]
       (distinct (concat page-ids block-ids)))))
 
+(defn- unwrap-retracted-page-refs
+  "Pages retracted in this tx cannot stay as id refs in copied titles."
+  [db title retract-ids]
+  (reduce
+   (fn [title eid]
+     (let [entity (d/entity db eid)]
+       (if (and (entity-util/page? entity) (:block/uuid entity))
+         (db-content/content-id-ref->page title [entity])
+         title)))
+   title
+   retract-ids))
+
 (defn- build-retracted-tx
   [db retracted-blocks extra-retract-ids skip-ref-title-rewrite?]
   (let [refs (->> (mapcat (fn [block] (:block/_refs block)) retracted-blocks)
@@ -55,11 +67,14 @@
        (let [id (:db/id ref)
              replaced-title (when-not (or skip-ref-title-rewrite? (contains? retract-ids id))
                               (when-let [raw-title (stored-title ref)]
-                                (reduce
-                                 (fn [raw-title block]
-                                   (replace-ref-with-deleted-block-title block raw-title))
-                                 raw-title
-                                 retracted-blocks)))
+                                (unwrap-retracted-page-refs
+                                 db
+                                 (reduce
+                                  (fn [raw-title block]
+                                    (replace-ref-with-deleted-block-title block raw-title))
+                                  raw-title
+                                  retracted-blocks)
+                                 retract-ids)))
              retract-ref-tx (mapcat
                              (fn [block]
                                [[:db/retract (:db/id ref) :block/refs (:db/id block)]])
@@ -67,7 +82,7 @@
              title-tx (when replaced-title
                         (into [[:db/add id :block/title replaced-title]]
                               (keep (fn [eid]
-                                      (when-not (contains? retract-ids eid)
+                                      (when-not (or (= id eid) (contains? retract-ids eid))
                                         [:db/add id :block/refs eid]))
                                     (content-ref-eids db replaced-title))))]
          (concat retract-ref-tx title-tx)))
@@ -267,10 +282,11 @@
                               (common-util/distinct-by :db/id))
         retract-history-tx (map (fn [history] [:db/retractEntity (:db/id history)])
                                 history-entities)
-        cleanup-retract-ids (->> (concat retracted-history-self-entities
-                                          reaction-entities
-                                          view-entities
-                                          history-entities)
+        cleanup-retract-ids (->> (concat entities
+                                         retracted-history-self-entities
+                                         reaction-entities
+                                         view-entities
+                                         history-entities)
                                  (keep :db/id)
                                  set)
         retracted-tx (build-retracted-tx db retracted-blocks cleanup-retract-ids skip-ref-title-rewrite?)

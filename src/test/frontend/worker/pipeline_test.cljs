@@ -282,6 +282,59 @@
       (is (contains? linked (:db/id b)))
       (is (not (contains? unlinked (:db/id b)))))))
 
+(deftest delete-mutual-block-ref-does-not-index-self-test
+  (let [a-uuid (random-uuid)
+        b-uuid (random-uuid)
+        conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "Journal"}
+                :blocks [{:block/title (str "A " (page-ref/->page-ref b-uuid))
+                          :block/uuid a-uuid
+                          :build/keep-uuid? true
+                          :block/refs [{:block/uuid b-uuid}]}
+                         {:block/title (str "B " (page-ref/->page-ref a-uuid))
+                          :block/uuid b-uuid
+                          :build/keep-uuid? true
+                          :block/refs [{:block/uuid a-uuid}]}]}])
+        a (d/entity @conn [:block/uuid a-uuid])]
+    (with-transact-pipeline
+      #(outliner-core/delete-blocks! conn [a] {}))
+    (let [b (d/entity @conn [:block/uuid b-uuid])]
+      (is (some? b))
+      (is (not (contains? (set (map :db/id (:block/refs b))) (:db/id b)))))))
+
+(deftest delete-class-page-unwraps-copied-page-refs-test
+  (let [child-uuid (random-uuid)
+        outside-uuid (random-uuid)
+        now (common-util/time-ms)
+        conn (db-test/create-conn-with-blocks
+              {:classes {:Topics {}}
+               :pages-and-blocks
+               [{:page {:block/title "Journal"}
+                 :blocks [{:block/title "outside"
+                           :block/uuid outside-uuid
+                           :build/keep-uuid? true}]}]})
+        class-page (d/entity @conn :user.class/Topics)
+        _ (d/transact! conn [{:block/uuid child-uuid
+                              :block/title (str "See " (page-ref/->page-ref (:block/uuid class-page)))
+                              :block/created-at now
+                              :block/updated-at now
+                              :block/page (:db/id class-page)
+                              :block/parent (:db/id class-page)
+                              :block/order (db-order/gen-key)
+                              :block/refs (:db/id class-page)}
+                             {:db/id [:block/uuid outside-uuid]
+                              :block/title (str "ref " (block-ref/->block-ref child-uuid))
+                              :block/refs [:block/uuid child-uuid]}])]
+    (with-transact-pipeline
+      #(outliner-page/delete! conn (:block/uuid class-page) {}))
+    (let [outside (d/entity @conn [:block/uuid outside-uuid])
+          stored (:v (first (d/datoms @conn :eavt (:db/id outside) :block/title)))
+          class-uuid (:block/uuid class-page)]
+      (is (nil? (d/entity @conn (:db/id class-page))))
+      (is (string/includes? stored "Topics"))
+      (is (not (string/includes? stored (str class-uuid))))
+      (is (not (contains? (set (map :db/id (:block/refs outside))) (:db/id class-page)))))))
+
 (deftest direct-child-visibility-keeps-its-membership-owner-revision-test
   (doseq [[label attr value-for]
           [["recycled child"
