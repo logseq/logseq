@@ -455,6 +455,25 @@
       (is (= {:text "先週の月曜日" :full? true :locale :ja}
              (select-keys (parse "先週の月曜日" {:locale :ja :ref-date wed}) [:text :full? :locale]))))))
 
+(deftest translated-labels-beat-locale-parser-test
+  ;; A translated suggestion label keeps the English reading of its key:
+  ;; chrono's own reading is the closest weekday or a Sunday-start week.
+  ;; Only the zh/ja week-relative weekdays above rank before the labels.
+  (let [mon (js/Date. 2026 11 14 12 0 0)
+        tue (js/Date. 2026 11 15 12 0 0)]
+    (doseq [week-starts-on [0 1]]
+      (check-table [["Ce vendredi" [2026 12 18]]] {:locale :fr :ref-date mon :week-starts-on week-starts-on})
+      (check-table [["Ce lundi" [2026 12 21]]
+                    ["Ce vendredi" [2026 12 18]]] {:locale :fr :ref-date tue :week-starts-on week-starts-on})
+      (check-table [["Questa domenica" [2026 12 20]]] {:locale :it :ref-date tue :week-starts-on week-starts-on})
+      (doseq [locale [:pt-BR :pt-PT]]
+        (check-table [["Esta sexta-feira" [2026 12 18]]] {:locale locale :ref-date tue :week-starts-on week-starts-on})))
+    (check-table [["Questa settimana" [2026 12 14]]] {:locale :it :ref-date tue :week-starts-on 1})
+    (check-table [["Deze week" [2026 12 14]]] {:locale :nl :ref-date tue :week-starts-on 1})
+    (check-table [["Deze week" [2026 12 13]]] {:locale :nl :ref-date tue :week-starts-on 0})
+    (testing "the label reports the UI locale"
+      (is (= :fr (:locale (parse "Ce lundi" {:locale :fr :ref-date tue})))))))
+
 (deftest default-options-test
   (state/set-state! :preferred-language "de")
   (let [result (nlp/parse "morgen")]

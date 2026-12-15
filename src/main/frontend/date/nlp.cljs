@@ -3,11 +3,13 @@
 
   `parse` combines three sources and keeps the candidate that covers the most
   of the input; on a tie the earlier source wins:
-  1. The chrono-node parser for the UI locale, when one is registered in
-     `locales`.
-  2. An exact, case-insensitive match against the UI locale's translated
+  1. An exact, case-insensitive match against the UI locale's translated
      `:date.nlp/*` suggestion labels; the English original of the label is
      parsed with the English parser.
+  2. The chrono-node parser for the UI locale, when one is registered in
+     `locales`. Its `:week-weekdays` readings (上周一, 先週の月曜日) come
+     before the labels instead: the English reading of \"Last Monday\" is
+     the closest past Monday, not last week's.
   3. The English parser. It is always tried, so English works in every UI
      language.
 
@@ -377,21 +379,30 @@
     (str "(?:(?:" (alternation words) ")\\s+)?")
     ""))
 
+(def ^:private week-weekday-tag
+  "chrono tag on the results of `week-weekday-parser`."
+  "logseq/weekWeekday")
+
 (defn- custom-parser
   "chrono parser object for `re`, whose first group must be the `(\\W|^)`
   header used by chrono's built-in parsers. `extract` receives the parsing
-  context and the regex match, and returns a local date or nil."
-  [re extract]
-  #js {:pattern (fn [_ctx] re)
-       :extract (fn [^js ctx ^js match]
-                  (when-let [^js date (extract ctx match)]
-                    (let [header (aget match 1)]
-                      (.createParsingResult ctx
-                                            (+ (.-index match) (count header))
-                                            (subs (aget match 0) (count header))
-                                            #js {:year (.getFullYear date)
-                                                 :month (inc (.getMonth date))
-                                                 :day (.getDate date)}))))})
+  context and the regex match, and returns a local date or nil. Results
+  carry `tag` when one is given."
+  ([re extract]
+   (custom-parser re extract nil))
+  ([re extract tag]
+   #js {:pattern (fn [_ctx] re)
+        :extract (fn [^js ctx ^js match]
+                   (when-let [^js date (extract ctx match)]
+                     (let [header (aget match 1)
+                           ^js result (.createParsingResult ctx
+                                                            (+ (.-index match) (count header))
+                                                            (subs (aget match 0) (count header))
+                                                            #js {:year (.getFullYear date)
+                                                                 :month (inc (.getMonth date))
+                                                                 :day (.getDate date)})]
+                       (when tag (.addTag result tag))
+                       result)))}))
 
 (defn- ctx-ref-day
   "Local midnight of the reference date of chrono parsing context `ctx`."
@@ -472,7 +483,8 @@
   "chrono parser for week-relative weekdays in languages written without
   spaces: 上周一 is the Monday of last week, 先週の月曜日 too. chrono (and the
   English reading of the translated \"Last Monday\" label) give the closest
-  past Monday instead, which is this week's from Tuesday on."
+  past Monday instead, which is this week's from Tuesday on. Its results
+  are tagged so that `parse` can rank them above the labels."
   [{{:keys [weeks week-suffix weekdays weekday-suffix week-starts-on]} :week-weekdays}]
   ;; No word boundaries in these languages: the header group is empty.
   (let [re (js/RegExp. (str "()(" (alternation (keys weeks)) ")" week-suffix
@@ -483,7 +495,8 @@
                            weekday (get weekdays (aget match 3))
                            week-start (period-boundary (ctx-ref-day ctx) week-starts-on
                                                        [:start :week offset])]
-                       (add-days week-start (mod (- weekday week-starts-on) 7)))))))
+                       (add-days week-start (mod (- weekday week-starts-on) 7))))
+                   week-weekday-tag)))
 
 (defn- relative-offset-parser
   "chrono parser for \"in 3 months\", \"2 weeks from today\", \"a year ago\"
@@ -635,7 +648,8 @@
      :full? (and (some? (re-matches #"[\s.,;:!?]*" after))
                  (or (string/blank? before) (contains? prefixes before))
                  (not (weekday-conflict? start)))
-     :locale locale}))
+     :locale locale
+     :week-weekday? (.has (.tags result) week-weekday-tag)}))
 
 (defn- chrono-candidates
   "Every usable chrono result for `text`, as candidate maps."
@@ -712,17 +726,20 @@
        (let [ref-date (or ref-date (js/Date.))
              locale (or locale (i18n/preferred-locale))
              week-starts-on (or week-starts-on (mod (inc (state/get-start-of-week)) 7))
-             ;; On a tie the earlier candidate wins: the UI locale's own
-             ;; reading beats the English reading of a translated label
-             ;; (上周一 is last week's Monday, English "last Monday" is
-             ;; the closest past one).
+             locale-candidates (when (and (not= locale :en) (contains? locales locale))
+                                 (chrono-candidates locale text ref-date week-starts-on))
+             ;; On a tie the earlier candidate wins. A translated label
+             ;; beats chrono's reading in the UI locale (French "Ce lundi"
+             ;; is the upcoming Monday, chrono's the closest one), except
+             ;; for week-relative weekdays (上周一 is last week's Monday,
+             ;; English "last Monday" the closest past one).
              candidates (concat
-                         (when (and (not= locale :en) (contains? locales locale))
-                           (chrono-candidates locale text ref-date week-starts-on))
+                         (filter :week-weekday? locale-candidates)
                          (label-candidates locale text ref-date week-starts-on)
+                         (remove :week-weekday? locale-candidates)
                          (chrono-candidates :en text ref-date week-starts-on))]
          (when-let [{:keys [time?] :as best} (first (sort-by (fn [{:keys [full?] :as candidate}]
                                                                [(if full? 0 1) (- (count (:text candidate)))])
                                                              candidates))]
-           (cond-> best
+           (cond-> (dissoc best :week-weekday?)
              (not time?) (update :date start-of-day))))))))
