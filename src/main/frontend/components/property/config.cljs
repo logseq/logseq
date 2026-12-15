@@ -153,6 +153,9 @@
                          :extract-fn :label
                          :extract-chosen-fn :value
                          :show-new-when-not-exact-match? true
+                         ;; A single choice ends the chooser; clearing the query
+                         ;; would re-list every tag until it is replaced.
+                         :clear-input-on-chosen? multiple-choices?
                          :input-opts {:on-key-down
                                       (fn [e]
                                         (case (util/ekey e)

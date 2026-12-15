@@ -577,7 +577,12 @@
 
              (and property show-class-select?)
              (property-config/class-select property (assoc opts
-                                                           :on-hide #(reset! *show-class-select? false)
+                                                           ;; A tag property has no value to pick after its
+                                                           ;; tag (`:else` renders nothing), so close the popup
+                                                           ;; rather than leave it open and empty.
+                                                           :on-hide (if class-schema?
+                                                                      #(shui/popup-hide!)
+                                                                      #(reset! *show-class-select? false))
                                                            :multiple-choices? false
                                                            :default-open? true
                                                            :no-class? true))
