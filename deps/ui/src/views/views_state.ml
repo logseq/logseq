@@ -616,7 +616,10 @@ let persist_hidden inst =
 let write_ordered ?current s after =
   Views_db.set_view_property ?current s.view_uuid
     "logseq.property.table/ordered-columns"
-    (W.Array (List.map (fun column -> W.Keyword column) s.ordered))
+    (W.Array
+       (List.map
+          (fun column -> W.Keyword column)
+          (List.filter (fun column -> column <> "select") s.ordered)))
     after
 
 let persist_sized inst =
