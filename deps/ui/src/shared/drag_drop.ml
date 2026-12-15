@@ -179,7 +179,7 @@ module Pointer = struct
   let cancel session = session.cancel ()
   let dragged session = session.dragged
 
-  let start session ~x ~y ~label ~move ~drop ~on_cancel =
+  let start session ~distance ~x ~y ~label ~move ~drop ~on_cancel =
     cancel session;
     session.dragged <- false;
     let last_event = ref None in
@@ -209,11 +209,15 @@ module Pointer = struct
       Option.iter preview event
     in
     let on_move (event : Ui_services.ev) =
-      if event.buttons land 1 = 0 then abort ()
-      else if session.dragged then begin
-        last_event := Some event;
-        if !frame = None then frame := Some (Ui_services.timers_timeout next_frame 16)
-      end else if crossed ~distance:5. ~x0:x ~y0:y ~x:event.x ~y:event.y then begin
+      if session.dragged then begin
+        if event.buttons land 1 = 0 then abort ()
+        else begin
+          last_event := Some event;
+          if !frame = None then frame := Some (Ui_services.timers_timeout next_frame 16)
+        end
+      end
+      else if event.buttons land 1 <> 0
+              && crossed ~distance ~x0:x ~y0:y ~x:event.x ~y:event.y then begin
         session.dragged <- true;
         preview event
       end
