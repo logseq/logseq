@@ -1739,9 +1739,31 @@ let table_header ?rows inst cols : t =
           | Some rects when live () -> nearest_column x rects
           | _ -> None
         in
+        let measurement_started = ref false in
+        let measure_columns () =
+          if not !measurement_started then begin
+            measurement_started := true;
+            let columns_array = Array.of_list drag_columns in
+            let measurements =
+              Array.of_list
+                (List.map
+                   (fun c -> Ui_services.dom_measure_rect (header_cell_id inst c))
+                   drag_columns)
+            in
+            Ui_effect.task ~scope (Ui_task.all measurements)
+              ~ok:(fun rects ->
+                if live () then
+                  bounds :=
+                    Some
+                      (Array.map2
+                         (fun rect c -> (rect, c.V.c_id))
+                         rects columns_array))
+              ~error:(fun _ -> ())
+          end
+        in
         Drag_drop.Pointer.start drag_pointer ~distance:8. ~x:detail.x ~y:detail.y
           ~label:c.V.c_name
-          ~move:(fun _ -> ())
+          ~move:(fun _ -> measure_columns ())
           ~drop:(fun event ->
             match hit event.x with
             | Some target when target <> source ->
@@ -1752,23 +1774,7 @@ let table_header ?rows inst cols : t =
                     (fun ~current ~previous:_ next after ->
                       V.write_ordered ~current next after)
             | _ -> ())
-          ~on_cancel:(fun () -> ());
-        let columns_array = Array.of_list drag_columns in
-        let measurements =
-          Array.of_list
-            (List.map
-               (fun c -> Ui_services.dom_measure_rect (header_cell_id inst c))
-               drag_columns)
-        in
-        Ui_effect.task ~scope (Ui_task.all measurements)
-          ~ok:(fun rects ->
-            if live () then
-              bounds :=
-                Some
-                  (Array.map2
-                     (fun rect c -> (rect, c.V.c_id))
-                     rects columns_array))
-          ~error:(fun _ -> ())
+          ~on_cancel:(fun () -> ())
       end
     end
   in
