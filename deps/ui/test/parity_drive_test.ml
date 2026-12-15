@@ -400,6 +400,27 @@ let test_ac_page_ref st (s : ('m, 'a) S.t) =
     (ac_of st = None && Editor_state.editing_uuid () = Some "b1");
   clear_editing ()
 
+let test_ac_navigate_page_ref st =
+  let source = "[[Nov 7th, 2026]] is nice" in
+  stage_main_session [ block "b1" source ];
+  set_editing "b1" source ~caret:10;
+  let arrow key =
+    Editor_keys.apply_input "b1" (Edit_input.Key (Edit_model.key_ev key, false)) in
+  let generation = !(st.P.gen) in
+  arrow "ArrowLeft";
+  check "Moving left in a node reference does not start a search"
+    (Editor_actions.caret_of "b1" = 9 && ac_of st = None && !(st.P.gen) = generation);
+  arrow "ArrowRight";
+  check "Moving right in a node reference does not start a search"
+    (Editor_actions.caret_of "b1" = 10 && ac_of st = None && !(st.P.gen) = generation);
+  type_char "b1" "x";
+  check "Typing in a reference searches its prefix and preserves the suffix"
+    (Option.exists (fun ac -> ac.P.kind = P.Page_ref && ac.query = "Nov 7th,x") (ac_of st)
+     && Editor_actions.live_buffer "b1" = "[[Nov 7th,x 2026]] is nice");
+  arrow "ArrowLeft";
+  check "Moving away from the typed prefix dismisses its results" (ac_of st = None);
+  clear_editing ()
+
 let test_ac_delete_in_page_ref st =
   let source = "[[AuditTarget]] z" in
   stage_main_session [ block "b1" source ];
@@ -2250,6 +2271,7 @@ let run ~finish =
   test_ac_slash_switch st s;
   test_ac_slash_embed st s;
   test_ac_page_ref st s;
+  test_ac_navigate_page_ref st;
   test_ac_delete_in_page_ref st;
   test_ac_block_ref st s;
   test_ac_template st s;
