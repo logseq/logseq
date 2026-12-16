@@ -21,7 +21,7 @@
   (b/new-blocks ["setup"])
   (w/click (util/get-by-text "setup" true))
   (k/press "Control+e")
-  (util/input-command "Add new property")
+  (util/input-command "Add property")
   (w/click "input[placeholder]")
   (util/input property-name)
   (w/click (w/get-by-text "New option:"))
@@ -43,10 +43,13 @@
   (w/click (loc/filter "div[role='menuitem']" :has-text "Available choices")))
 
 (defn- add-choice
-  [property-name choice]
+  "`scope-to-tag?` scopes a choice added from a tag's properties to that tag."
+  [property-name choice & {:keys [scope-to-tag?]}]
   (open-choices-pane property-name)
   (w/click (loc/filter "div[role='menuitem']" :has-text "Add choice"))
   (w/fill "input[placeholder='title']" choice)
+  (when scope-to-tag?
+    (.check (w/-query "#scope-choice-to-tag")))
   (w/click "button:has-text('Save')")
   (k/esc))
 
@@ -61,7 +64,8 @@
 
 (defn- open-property-value-select
   [property-name]
-  (w/click "div.jtrigger span:has-text('Empty')")
+  (w/click (format ".bottom-property-pill:has(.property-k:has-text('%s')) .property-value-container .jtrigger"
+                   property-name))
   (assert/assert-is-visible (format "input[placeholder='Set %s']" property-name))
   (w/click (format "input[placeholder='Set %s']" property-name))
   (assert/assert-is-visible ".cp__select-results"))
@@ -75,7 +79,7 @@
     (page/new-page tag)
     (page/convert-to-tag tag)
     (add-tag-property property-name)
-    (add-choice property-name scoped-choice)
+    (add-choice property-name scoped-choice :scope-to-tag? true)
     (util/wait-timeout 100)
     (k/esc)
     (page/goto-page property-name)
@@ -105,13 +109,13 @@
     (page/new-page tag-a)
     (page/convert-to-tag tag-a)
     (add-tag-property property-name)
-    (add-choice property-name choice-a)
+    (add-choice property-name choice-a :scope-to-tag? true)
     (util/wait-timeout 100)
     (k/esc)
     (page/new-page tag-b)
     (page/convert-to-tag tag-b)
     (add-tag-property property-name)
-    (add-choice property-name choice-b)
+    (add-choice property-name choice-b :scope-to-tag? true)
     (util/wait-timeout 100)
     (k/esc)
     (page/new-page "scoped-choices-device2")
