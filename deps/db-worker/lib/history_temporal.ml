@@ -958,19 +958,11 @@ let rewrite_title_id_refs content refs =
       (fun current summary ->
         match summary_title_and_uuid summary with
         | Some (uuid, title) ->
-            let keep_tag =
-              String.contains title '[' || String.contains title ']'
-            in
-            let current =
-              if not keep_tag && not (String.contains title ' ') then
-                Db_content.replace_all current
-                  ~pattern:("#" ^ Db_content.page_ref uuid)
-                  ~replacement:("#" ^ title)
-              else current
-            in
-            (* Keep the historical title as display text while preserving the
-               target UUID for navigation after a later rename. *)
-            Db_content.replace_all ~skip_tagged:keep_tag current
+            (* Keep tags in UUID form. Rewriting them to #title requires a
+               live name lookup, which leaks current titles into historical
+               rendering after a rename or deletion. Plain page refs still
+               get the historical title as an alias around their stable UUID. *)
+            Db_content.replace_all ~skip_tagged:true current
               ~pattern:(Db_content.page_ref uuid)
               ~replacement:("[" ^ title ^ "](" ^ Db_content.page_ref uuid ^ ")")
         | None -> current)

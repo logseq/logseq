@@ -12376,6 +12376,7 @@ let test_page_history_reference_snapshot_isolation () =
               ; db_add (Wire.Int (-10)) "block/name" (Wire.String "refbefore")
               ; db_add (Wire.Int (-11)) "block/uuid" (Wire.Uuid tag_uuid)
               ; db_add (Wire.Int (-11)) "block/title" (Wire.String "TagBefore")
+              ; db_add (Wire.Int (-11)) "block/name" (Wire.String "tagbefore")
               ; db_add (Wire.Int (-12)) "block/uuid" (Wire.Uuid value_uuid)
               ; db_add (Wire.Int (-12)) "block/title" (Wire.String "ValueBefore")
               ; db_add (Wire.Int (-13)) "block/uuid" (Wire.Uuid many_value_uuid)
@@ -12393,7 +12394,9 @@ let test_page_history_reference_snapshot_isolation () =
               ; db_add (Wire.Int (-17)) "logseq.property/created-from-property"
                   (Wire.Keyword "user.property/time-machine-uuid-text")
               ; db_add root_ref "block/title"
-                  (Wire.String ("see [[" ^ ref_page_uuid ^ "]]"))
+                  (Wire.String
+                     ("see [[" ^ ref_page_uuid ^ "]] #[["
+                      ^ tag_uuid ^ "]]"))
               ; db_add root_ref "block/refs" (Wire.Int (-10))
               ; db_add root_ref "block/tags" (Wire.Int (-11))
               ; db_add root_ref "user.property/time-machine" (Wire.Int (-12))
@@ -12407,6 +12410,7 @@ let test_page_history_reference_snapshot_isolation () =
               [ db_add page_ref "block/title" (Wire.String "Renamed Page")
               ; db_add ref_page_ref "block/title" (Wire.String "RefAfter")
               ; db_add tag_ref "block/title" (Wire.String "TagAfter")
+              ; db_add tag_ref "block/name" (Wire.String "tagafter")
               ; db_add value_ref "block/title" (Wire.String "ValueAfter")
               ; db_add many_value_ref "block/title" (Wire.String "ManyAfter")
               ; db_add node_target_ref "block/title" (Wire.String "NodeAfter")
@@ -12475,6 +12479,10 @@ let test_page_history_reference_snapshot_isolation () =
             (not (contains_text "[[RefBefore]]" setup_tree));
           check "deleted tag keeps historical title"
             (contains_text "TagBefore" setup_tree);
+          check "historical tag reference keeps uuid form"
+            (contains_text ("#[[" ^ tag_uuid ^ "]]") setup_tree);
+          check "historical tag reference does not become a live name lookup"
+            (not (contains_text "#tagbefore" setup_tree));
           check "deleted property value keeps historical title"
             (contains_text "ValueBefore" setup_tree);
           check "deleted cardinality-many property value keeps historical title"
@@ -12489,6 +12497,10 @@ let test_page_history_reference_snapshot_isolation () =
             (contains_text ("[RefAfter]([[" ^ ref_page_uuid ^ "]])") rename_tree);
           check "tag rename resolves without touching the referencing block"
             (contains_text "TagAfter" rename_tree);
+          check "renamed historical tag reference keeps uuid form"
+            (contains_text ("#[[" ^ tag_uuid ^ "]]") rename_tree);
+          check "renamed historical tag reference does not become a name lookup"
+            (not (contains_text "#tagafter" rename_tree));
           check "property value rename resolves without touching the referencing block"
             (contains_text "ValueAfter" rename_tree);
           check "cardinality-many property rename resolves without touching the referencing block"
