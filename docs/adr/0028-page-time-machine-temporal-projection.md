@@ -1,12 +1,12 @@
-# ADR 0027: Page Time Machine with a Temporal Entity Projection
+# ADR 0028: Page Time Machine with a Temporal Entity Projection
 
 Date: 2026-12-15
 Status: Accepted
-Supersedes: ADR 0026 for the Time Machine read path
+Supersedes: ADR 0027 for the Time Machine read path
 
 ## Context
 
-ADR 0026 implemented read-only page history by reconstructing a whole
+ADR 0027 implemented read-only page history by reconstructing a whole
 DataScript database value through reverse transaction replay. That preserved
 canonical whole-DB semantics, but random access cost grows with the distance
 from head. A one-year synthetic history required seconds of CPU for a single
