@@ -584,7 +584,9 @@
      (fn []
        (if show?
          (let [show! (fn []
-                       (when-let [r (token-rect ctx start)]
+                       (when-let [r (and @(:open?* ctx)
+                                         (not @(:composing?* ctx))
+                                         (token-rect ctx start))]
                          (shui/popup-show!
                           [(- (.-left r) 6) (.-top r) 1 (.-height r)]
                           (fn [_] (picker-content ctx))
@@ -604,9 +606,10 @@
                                            :onPointerDownOutside
                                            (fn [^js e]
                                              (if (= (.-target e) (input-el ctx)) false true))}})))]
-           ;; after the layer has drawn the token
-           (js/requestAnimationFrame show!)
-           js/undefined)
+           ;; After the layer has drawn the token. A close before then (Esc
+           ;; right after #) cancels it, or the popover would open orphaned.
+           (let [frame (js/requestAnimationFrame show!)]
+             #(js/cancelAnimationFrame frame)))
          (do (shui/popup-hide! popup-id) js/undefined)))
      [show? start])
     (hooks/use-effect!
