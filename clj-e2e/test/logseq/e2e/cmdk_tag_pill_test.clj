@@ -193,3 +193,56 @@
         (is (some #(= page-uuid (get % "uuid")) (ls-api-call! :editor.getTagObjects "Lecture")))
         (k/esc)
         (w/wait-for-not-visible create-dialog)))))
+
+(deftest enter-right-after-retyping-creates-the-new-title
+  (testing "↵ hard on replacing the text creates what is typed, not the title before"
+    (open-omnibox!)
+    (w/fill input "Alpha Zed")
+    (assert/assert-is-visible (loc/filter highlighted-row :has-text "Create page called 'Alpha Zed'"))
+    ;; replace the text and press ↵ in the same task, before the rows render
+    ;; again: the highlighted row still says Alpha Zed
+    (w/eval-js
+     "(() => {
+        const el = document.querySelector('.cp__cmdk-search-input');
+        el.focus();
+        el.select();
+        document.execCommand('insertText', false, 'Beta Qux');
+        el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true}));
+      })()")
+    (w/wait-for (create-dialog-title "Beta Qux"))
+    (is (some? (ls-api-call! :editor.getPage "Beta Qux")))
+    (is (nil? (ls-api-call! :editor.getPage "Alpha Zed")))
+    (k/esc)
+    (w/wait-for-not-visible create-dialog)))
+
+(deftest a-page-becomes-a-tag-only-through-its-convert-row
+  (testing "pasting `New meeting #Research` + ↵, Research a page, leaves Research a page"
+    (when-not (ls-api-call! :editor.getPage "Research")
+      (ls-api-call! :editor.createPage "Research"))
+    (open-omnibox!)
+    ;; pasted, and ↵ straight after
+    (w/fill input "New meeting #Research")
+    (k/enter)
+
+    (testing "the row says why it can't be done, and nothing changed"
+      (assert/assert-is-visible
+       (loc/filter highlighted-row :has-text "\"Research\" is a page, not a tag"))
+      (assert/assert-is-visible (cmdk-item "Convert \"Research\" to tag"))
+      (is (nil? (ls-api-call! :editor.getTag "Research")) "Research is still a page")
+      (is (empty? (ls-api-call! :editor.getTagsByName "Research")) "and no tag of that name was made")
+      (is (nil? (ls-api-call! :editor.getPage "New meeting"))))
+
+    (testing "↓ ↵ on Convert \"Research\" to tag converts it, and the create row takes the tag"
+      (k/arrow-down)
+      (assert/assert-is-visible (loc/filter highlighted-row :has-text "Convert \"Research\" to tag"))
+      (k/enter)
+      (assert/assert-is-visible (loc/filter highlighted-row :has-text "Create page called 'New meeting'"))
+      (is (some? (ls-api-call! :editor.getTag "Research")))
+      (is (= 1 (count (ls-api-call! :editor.getTagsByName "Research")))))
+
+    (testing "↵ then creates New meeting tagged #Research"
+      (k/enter)
+      (w/wait-for (create-dialog-title "New meeting"))
+      (is (contains? (tag-object-titles "Research") "New meeting"))
+      (k/esc)
+      (w/wait-for-not-visible create-dialog))))
