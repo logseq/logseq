@@ -905,9 +905,11 @@ let rewrite_title_id_refs content refs =
                   ~replacement:("#" ^ title)
               else current
             in
+            (* Keep the historical title as display text while preserving the
+               target UUID for navigation after a later rename. *)
             Db_content.replace_all ~skip_tagged:keep_tag current
               ~pattern:(Db_content.page_ref uuid)
-              ~replacement:(Db_content.page_ref title)
+              ~replacement:("[" ^ title ^ "](" ^ Db_content.page_ref uuid ^ ")")
         | None -> current)
       content sorted
 

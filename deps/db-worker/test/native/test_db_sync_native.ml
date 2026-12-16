@@ -12399,10 +12399,10 @@ let test_page_history_reference_snapshot_isolation () =
           let setup_tree = tree_at setup_version in
           let rename_tree = tree_at rename_version in
           let delete_tree = tree_at delete_version in
-          check "deleted page ref keeps historical title"
-            (contains_text "[[RefBefore]]" setup_tree);
-          check "historical page ref does not stay a raw uuid"
-            (not (contains_text ("[[" ^ ref_page_uuid ^ "]]") setup_tree));
+          check "deleted page ref keeps historical title and target identity"
+            (contains_text ("[RefBefore]([[" ^ ref_page_uuid ^ "]])") setup_tree);
+          check "historical page ref does not become a live name lookup"
+            (not (contains_text "[[RefBefore]]" setup_tree));
           check "deleted tag keeps historical title"
             (contains_text "TagBefore" setup_tree);
           check "deleted property value keeps historical title"
@@ -12416,7 +12416,7 @@ let test_page_history_reference_snapshot_isolation () =
           check "non-node uuid text target title does not leak into historical value"
             (not (contains_text "DefaultTargetBefore" setup_tree));
           check "page ref rename resolves without touching the referencing block"
-            (contains_text "[[RefAfter]]" rename_tree);
+            (contains_text ("[RefAfter]([[" ^ ref_page_uuid ^ "]])") rename_tree);
           check "tag rename resolves without touching the referencing block"
             (contains_text "TagAfter" rename_tree);
           check "property value rename resolves without touching the referencing block"
@@ -12430,7 +12430,7 @@ let test_page_history_reference_snapshot_isolation () =
           check "non-node uuid text target rename does not leak into historical value"
             (not (contains_text "DefaultTargetAfter" rename_tree));
           check "delete version no longer shows prior page title"
-            (not (contains_text "[[RefAfter]]" delete_tree));
+            (not (contains_text ("[RefAfter]([[" ^ ref_page_uuid ^ "]])") delete_tree));
           check "delete version no longer shows prior tag title"
             (not (contains_text "TagAfter" delete_tree));
           check "delete version no longer shows prior property title"
