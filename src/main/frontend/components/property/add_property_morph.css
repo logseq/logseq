@@ -23,7 +23,10 @@
 
 /* While the row is the combobox, and then the new property's toolbar, its
    line is a band across the list. It stays until the row has handed its
-   place to the property it added, then fades. */
+   place to the property it added, then fades.
+
+   As in the design, the band starts 1.5rem before the row's box: 56px before
+   the label, about 15px before the icons of the rows above. */
 .ls-new-property {
   position: relative;
 }
@@ -32,7 +35,7 @@
   @apply bg-gray-03;
   content: "";
   position: absolute;
-  inset: 0 0 0 -0.75rem;
+  inset: 0 0 0 -1.5rem;
   border-radius: 6px;
   opacity: 0;
   pointer-events: none;
