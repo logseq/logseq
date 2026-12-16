@@ -2241,6 +2241,9 @@ let many_number_values_view ~jump_target ctx row : t =
       [if values = [] then empty_value_button row ~on_press:(fun _ -> activate ()) ()
        else value_button ~text:(String.concat ", " values) ~on_press:(fun _ -> activate ()) ()])
 
+let read_only_in_table property =
+  Ui_services.env_publishing () || W.get property "logseq.property/public?" = Some (W.Bool false)
+
 (* Panel and pill controls have different hover boundaries. *)
 let rec view ?panel_active ?(jump_target = true) ?(positioned = false) ?(table_view = false)
     ?(bottom_pill = false) ?(bottom_expanded = false) ?(positioned_icon_size = 18.)
@@ -2252,8 +2255,9 @@ let rec view ?panel_active ?(jump_target = true) ?(positioned = false) ?(table_v
   let jump_target = jump_target && not positioned && not table_view in
   (* Internal properties remain queryable, but their values are owned by
      the worker. Do not mount an editor for these cells in tables or galleries. *)
-  let read_only = table_view && W.get (D.row_prop row') "logseq.property/public?" = Some (W.Bool false) in
-  if Ui_services.env_publishing () || read_only then
+  let read_only =
+    if table_view then read_only_in_table (D.row_prop row') else Ui_services.env_publishing () in
+  if read_only then
     let rec display value =
       match value with
       | W.Set values | W.List values | W.Array values ->

@@ -1651,12 +1651,6 @@ select.form-select {
   max-height: 32px;
 }
 
-.ls-table-cell > div {
-  height: 100%;
-  min-width: 0;
-  overflow: hidden;
-}
-
 /* cljs table row selection is bg-muted via :has(.ui__checkbox
    [data-checked]) — not the outliner's blue .ls-block.selected
    block-highlight */

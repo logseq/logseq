@@ -6307,6 +6307,8 @@ let run_views ~registry ~profile ~finish =
          Page.fold_arrow ~on_click:(fun () -> incr fold_presses) "page-fold-fixture";
          Views_table.with_column_width inst (Views_table.created_column ())
            (Lui_elements.column ~accessibility_identifier:"table-width-fixture" []);
+         Views_table.row_stream inst
+           [Views_table.created_column (); Views_table.updated_column ()] ["width-a"; "width-b"];
          Views_table.table_el inst initial;
          Views_table.grouped_table ~group_key:"g0" inst ~rows:[];
          (Lui_elements.scoped (fun context ->
@@ -6369,6 +6371,23 @@ let run_views ~registry ~profile ~finish =
   check "The final table column retains both its own width and minimum"
     (Hashtbl.find_opt cell.M.props "min-width"=Some (P.IntValue 160)
      && Hashtbl.find_opt cell.M.props "width"=Some (P.IntValue 160));
+  let width_cell row column =
+    let id = Views_table.cell_id inst ~group_key:None row column in
+    List.find (fun n -> M.string_prop n "accessibility-identifier" = Some id) (nodes sorting) in
+  let created_cells = List.map (fun row -> row, width_cell row "block/created-at") ["width-a"; "width-b"] in
+  let has_width node width =
+    List.for_all (fun key -> Hashtbl.find_opt node.M.props key = Some (P.IntValue width))
+      ["width"; "min-width"] in
+  let resize width =
+    Views_state.update inst (fun s ->
+      {s with sized=Views_state.Smap.add "block/created-at" width s.sized});
+    S.flush sorting;
+    List.for_all (fun (row, original) ->
+      let current = width_cell row "block/created-at" in
+      current.M.id = original.M.id && has_width current width
+      && has_width (width_cell row "block/updated-at") 160) created_cells in
+  check "Resizing a column updates all its rows in place and leaves the adjacent column alone"
+    (resize 224 && resize 160);
   let header = List.find (fun n -> class_has n "ls-table-header") (nodes sorting) in
   let parent node = List.find (fun n -> Some n.M.id=node.M.parent) (nodes sorting) in
   check "The real empty-table header overlay fills a column parent instead of shrink-to-fit"

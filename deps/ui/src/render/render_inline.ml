@@ -46,11 +46,20 @@ let substring_finder s =
         Hashtbl.replace searches pat (i, found);
         found
 
-let bracket s =
-  text ~style_class:"bracket" ~foreground:"muted-foreground"
-    ?data_attrs:(if Platform.desktop then None
-                 else Some [ "style", "opacity:0.3;display:inline-flex" ])
-    ~value:s []
+(* Keep the bracket marker for web themes and for editable native blocks,
+   where accessibility uses it to recognize a single link. Native table
+   captions have no block editor and need only the text and its ink. *)
+let reference_brackets =
+  let pair style_class =
+    let make value =
+      text ?style_class ~foreground:"muted-foreground"
+        ?data_attrs:(if Platform.desktop then None
+                     else Some [ "style", "opacity:0.3;display:inline-flex" ])
+        ~value [] in
+    make "[[", make "]]" in
+  let marked = pair (Some "bracket") and plain = pair None in
+  fun context ~table ->
+    if table && Lui_ui.host context = Lui_protocol.GenericHost then plain else marked
 
 let show_brackets model =
   match Wire.get model.Model.graph_config "ui/show-brackets?" with
@@ -58,11 +67,11 @@ let show_brackets model =
   | Some (Wire.Bool show) -> show
   | Some _ -> invalid_arg "Expected boolean graph config: ui/show-brackets?"
 
-let bracket_if_shown model_source s =
+let bracket_if_shown model_source bracket =
   if_ ~test:(reactive
     (fun model -> show_brackets model)
     model_source)
-    (bracket s)
+    bracket
 
 let native_inline_parent context = function
   | Some parent ->
@@ -2540,10 +2549,11 @@ and page_ref ?(tag = false) ?label ~refs ~self ?(table = false) name =
       Lui_elements.mount context ?parent (page_link ~tag:true ~uuid_sig ~preview:true name)
     else
       let model_source = Runtime.model_signal () in
+      let left, right = reference_brackets context ~table in
       let children =
-        [ bracket_if_shown model_source "[["
+        [ bracket_if_shown model_source left
         ; page_link ~tag:false ?label ~uuid_sig ~preview:true name
-        ; bracket_if_shown model_source "]]" ]
+        ; bracket_if_shown model_source right ]
       in
       Lui_elements.mount context ?parent
         (if native_inline_parent context parent then D.fragment children
@@ -2629,10 +2639,11 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
                            (if is_math then [ katex_el ~block:false ~display:false (first_line title) ]
                             else parse ~refs:child_refs ~self:uuid ~table (first_line title)) ]))
         in
+        let left, right = reference_brackets context ~table in
         let children =
-          [ bracket_if_shown model_source "[["
+          [ bracket_if_shown model_source left
           ; reference_link
-          ; bracket_if_shown model_source "]]" ]
+          ; bracket_if_shown model_source right ]
         in
         Lui_elements.custom (fun context parent ->
           Lui_elements.mount context ?parent
