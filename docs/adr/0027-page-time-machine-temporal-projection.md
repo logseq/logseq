@@ -40,13 +40,15 @@ For every transaction, record one row for each changed entity that has a stable
 `block/uuid`:
 
 ```text
-(version, eid, uuid, page/parent identity, title, order, payload,
- baseline page/parent identity, baseline title/order/payload)
+(version, eid, uuid, page/parent identity, title, order, outline exclusion,
+ payload, baseline page/parent identity, baseline title/order/exclusion/payload)
 ```
 
 The payload is the entity's wildcard pull representation at that transaction
-boundary. Title and order are also duplicated into narrow columns because they
-are the only content fields needed by scrubbing previews. Page and parent
+boundary. Title, order, and outline-exclusion flags are also duplicated into
+narrow columns because they are the only content fields needed by scrubbing
+previews. The exclusion flags mirror production outline filtering for generated
+property values. Page and parent
 identity are stored both as local entity ids for diagnostics and as UUIDs for
 cross-replica identity. UUIDs are authoritative because server integer entity
 ids are not stable client-local identities.
@@ -109,14 +111,21 @@ before storing rows in client-ops SQLite. Structural identity, ordering, page,
 and parent data remain unencrypted synchronization metadata, as they are in
 the forward sync journal.
 
+Large titles use the same object indirection as live sync. When a hydrated row
+contains the empty title placeholder plus `logseq.property.sync/large-title-object`,
+hydration downloads and decrypts that object, verifies the plaintext checksum
+when present, and stores the real title in both the lightweight title column
+and wildcard payload before the row is cached. Duplicate object downloads are
+shared within one hydration batch.
+
 ### 4. Keep the UI interaction cheap
 
-The Time Machine control snaps to recorded versions. Pointer input updates UI
+The Time Machine control is inline at the bottom of the current page rather
+than a separate dialog. It snaps to recorded versions. Pointer input updates UI
 state synchronously. Preview requests are serialized latest-request-wins,
 throttled to a short trailing interval, and coalesced by snapped version, so a
 fast drag cannot create unbounded worker traffic while the page still refreshes
-continuously. Completed preview rows are cached per version; the expensive
-sidebar selection fanout is deferred to release or explicit selection.
+continuously. Completed preview rows are cached per version.
 
 Dragging uses a lightweight preview endpoint. The worker resolves the same
 temporal page projection but returns only flat `(uuid,title,level,db/id)` rows;
@@ -136,8 +145,8 @@ whose content, depth, or membership changed. High-frequency slider, header,
 and status updates use stable mounted elements with reactive leaf properties
 rather than dynamic subtree remounts.
 
-The version sidebar remains paginated to avoid a large DOM. Timeline metadata
-can use larger chunks because it is small compared with page content.
+Timeline metadata is fetched in bounded chunks because it is small compared
+with page content; the inline control does not mount a per-version sidebar DOM.
 
 ### 5. Remove reverse replay from the Time Machine path
 
@@ -149,16 +158,14 @@ data independently.
 
 ## Performance consequences
 
-Browser validation on a 230-block page with 122 versions, using production
-bundles and screen recording, reached approximately 51.9 fps during rapid
-scrubbing versus a 55.7 fps idle baseline in the same instrumented environment.
-Preview endpoint round trips had a median of approximately 9.7 ms; 24 of 25
-measured calls were below 100 ms and the cold maximum was approximately 237 ms.
-The test environment itself could not sustain a literal 60 fps while recording,
-so scrubbing close to idle is the meaningful comparison. Before detail-row
-virtualization, the same fixture reached only approximately 28-35 fps even
-when preview round trips were already fast, confirming that row mounting rather
-than the temporal read path was the remaining bottleneck.
+Browser validation on a recreated 230-block long-page fixture, using
+production bundles and screen recording, reached 59.7 fps during rapid inline
+scrubbing versus a 59.7 fps idle baseline in the same instrumented environment.
+Preview endpoint round trips had a median of 3.94 ms and a cold maximum of
+27.40 ms, with zero of 41 measured calls above 100 ms. Before detail-row
+virtualization, the earlier dialog implementation reached only approximately
+28-35 fps even when preview round trips were already fast, confirming that row
+mounting rather than the temporal read path was the remaining bottleneck.
 
 The temporal SQL shape matters at graph scale. Candidate collection uses
 separate equality-seeded recursive branches with frontier-first `cross join`
@@ -196,7 +203,13 @@ Negative and accepted:
 - rendering fidelity depends on wildcard pull payloads and may not reproduce
   every production expansion exactly for exotic references;
 - large batch transactions pay additional write-time projection cost;
-- the first remote hydration can be large for a very long-lived page.
+- the first remote hydration can be large for a very long-lived page;
+- nested pages whose descendants have no projection rows remain a membership
+  boundary. Those unchanged descendants are supplied from the current DB, so an
+  embedding change can make a nested-page subtree reflect current rather than
+  exact historical content. Connector rows or an additional projection index
+  could close this gap, but are intentionally deferred because they add write
+  and storage complexity for a legacy nesting edge case.
 
 ## Alternatives considered
 

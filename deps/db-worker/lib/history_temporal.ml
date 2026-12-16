@@ -33,6 +33,8 @@ type state_row =
   ; state_order : string option
   ; state_baseline_title : string option
   ; state_baseline_order : string option
+  ; state_outline_excluded : bool
+  ; state_baseline_outline_excluded : bool
   }
 
 let write_payload payload = Transit_codec.to_string payload
@@ -76,12 +78,15 @@ let sql_payload = function
   | Encoded_payload payload -> Sqlite.Text payload
   | Decoded_payload payload -> Sqlite.Text (write_payload payload)
 
+let sql_bool value = Sqlite.Integer (if value then 1L else 0L)
+
 let insert_state_sql =
   "insert into history_entity_version "
   ^ "(source, version, eid, uuid, page_eid, parent_eid, page_uuid, parent_uuid, payload, "
   ^ "baseline_page_eid, baseline_parent_eid, baseline_page_uuid, baseline_parent_uuid, baseline_payload, "
-  ^ "title, block_order, baseline_title, baseline_block_order) "
-  ^ "values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+  ^ "title, block_order, baseline_title, baseline_block_order, "
+  ^ "outline_excluded, baseline_outline_excluded) "
+  ^ "values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
   ^ "on conflict(source, version, eid) do update set "
   ^ "uuid = excluded.uuid, page_eid = excluded.page_eid, "
   ^ "parent_eid = excluded.parent_eid, page_uuid = excluded.page_uuid, "
@@ -92,7 +97,9 @@ let insert_state_sql =
   ^ "baseline_parent_uuid = excluded.baseline_parent_uuid, "
   ^ "baseline_payload = excluded.baseline_payload, title = excluded.title, "
   ^ "block_order = excluded.block_order, baseline_title = excluded.baseline_title, "
-  ^ "baseline_block_order = excluded.baseline_block_order"
+  ^ "baseline_block_order = excluded.baseline_block_order, "
+  ^ "outline_excluded = excluded.outline_excluded, "
+  ^ "baseline_outline_excluded = excluded.baseline_outline_excluded"
 
 let insert_state_row db ~source (row : state_row) =
   Sync_client_op.run db insert_state_sql
@@ -113,7 +120,9 @@ let insert_state_row db ~source (row : state_row) =
     ; Sync_client_op.text_opt row.state_title
     ; Sync_client_op.text_opt row.state_order
     ; Sync_client_op.text_opt row.state_baseline_title
-    ; Sync_client_op.text_opt row.state_baseline_order ]
+    ; Sync_client_op.text_opt row.state_baseline_order
+    ; sql_bool row.state_outline_excluded
+    ; sql_bool row.state_baseline_outline_excluded ]
 
 let entity_uuid (ent : entity) =
   match Ldb.value ent "block/uuid" with
@@ -134,6 +143,10 @@ let string_value (ent : entity) attr =
   match Ldb.value ent attr with
   | Some (String value) -> Some value
   | _ -> None
+
+let outline_excluded_entity (ent : entity) =
+  Ldb.value ent "logseq.property/created-from-property" <> None
+  || Ldb.value ent "block/closed-value-property" <> None
 
 let pulled_payload (db : db) eid =
   match pull_string db "[*]" (Entity_id eid) with
@@ -216,6 +229,14 @@ let capture_row (tx_report : tx_report) eid : state_row option =
                 (match baseline_ent with
                  | Some ent -> string_value ent "block/order"
                  | None -> None)
+            ; state_outline_excluded =
+                (match after with
+                 | Some ent -> outline_excluded_entity ent
+                 | None -> false)
+            ; state_baseline_outline_excluded =
+                (match baseline_ent with
+                 | Some ent -> outline_excluded_entity ent
+                 | None -> false)
             })
 
 let record_tx_report ?(source = History_store.source_local) repo (tx_report : tx_report) =
@@ -253,6 +274,8 @@ let row_of_sqlite (r : Sqlite.row) : state_row =
   ; state_order = Sync_client_op.col_text_opt r 14
   ; state_baseline_title = Sync_client_op.col_text_opt r 15
   ; state_baseline_order = Sync_client_op.col_text_opt r 16
+  ; state_outline_excluded = Sync_client_op.col_int r 17 <> 0
+  ; state_baseline_outline_excluded = Sync_client_op.col_int r 18 <> 0
   }
 
 let wire_int_opt key w =
@@ -266,6 +289,14 @@ let wire_string_opt key w =
   match Wire.get key w with
   | Some (Wire.String value) -> Some value
   | _ -> None
+
+let wire_bool key w =
+  match Wire.get key w with
+  | Some (Wire.Bool value) -> value
+  | Some (Wire.Int n) -> n <> 0
+  | Some (Wire.Int64 n) -> n <> 0L
+  | Some (Wire.Float n) -> n <> 0.
+  | _ -> false
 
 let sql_text_opt = function
   | Some value -> Sqlite.Text value
@@ -295,7 +326,9 @@ let insert_server_row db w =
         ; sql_text_opt (wire_string_opt "title" w)
         ; sql_text_opt (wire_string_opt "block-order" w)
         ; sql_text_opt (wire_string_opt "baseline-title" w)
-        ; sql_text_opt (wire_string_opt "baseline-block-order" w) ]
+        ; sql_text_opt (wire_string_opt "baseline-block-order" w)
+        ; sql_bool (wire_bool "outline-excluded" w)
+        ; sql_bool (wire_bool "baseline-outline-excluded" w) ]
   | _ -> invalid_arg "Invalid page history projection row"
 
 let insert_server_rows repo rows =
@@ -359,6 +392,8 @@ let current_state_rows_uncached (db : db) ~page_eid : state_row list =
                    ; state_order = string_value ent "block/order"
                    ; state_baseline_title = None
                    ; state_baseline_order = None
+                   ; state_outline_excluded = outline_excluded_entity ent
+                   ; state_baseline_outline_excluded = false
                    })
 
 type current_rows_cache_entry =
@@ -482,7 +517,8 @@ let candidate_uuids repo ~source ~page_uuid ~cache_epoch current_rows =
 let boundary_columns =
   "s.version, s.eid, s.uuid, s.page_eid, s.parent_eid, s.page_uuid, s.parent_uuid, s.payload, "
   ^ "s.baseline_page_eid, s.baseline_parent_eid, s.baseline_page_uuid, s.baseline_parent_uuid, s.baseline_payload, "
-  ^ "s.title, s.block_order, s.baseline_title, s.baseline_block_order"
+  ^ "s.title, s.block_order, s.baseline_title, s.baseline_block_order, "
+  ^ "s.outline_excluded, s.baseline_outline_excluded"
 
 (* Preview rows need only structure, title, and order. Keep wildcard payloads
    unloaded when those narrow columns are present, but retain payload text as a
@@ -493,6 +529,7 @@ let boundary_preview_columns =
   ^ "s.baseline_page_eid, s.baseline_parent_eid, s.baseline_page_uuid, s.baseline_parent_uuid, "
   ^ "case when coalesce(s.baseline_title, s.baseline_block_order) is null then s.baseline_payload end, "
   ^ "s.title, s.block_order, s.baseline_title, s.baseline_block_order, "
+  ^ "s.outline_excluded, s.baseline_outline_excluded, "
   ^ "s.payload is not null, s.baseline_payload is not null"
 
 let preview_payload_of_sql text exists =
@@ -503,8 +540,8 @@ let preview_payload_of_sql text exists =
 let preview_row_of_sqlite (r : Sqlite.row) : state_row =
   let row = row_of_sqlite r in
   { row with
-    state_payload = preview_payload_of_sql (Sync_client_op.col_text_opt r 7) (Sync_client_op.col_int r 17 <> 0)
-  ; state_baseline_payload = preview_payload_of_sql (Sync_client_op.col_text_opt r 12) (Sync_client_op.col_int r 18 <> 0)
+    state_payload = preview_payload_of_sql (Sync_client_op.col_text_opt r 7) (Sync_client_op.col_int r 19 <> 0)
+  ; state_baseline_payload = preview_payload_of_sql (Sync_client_op.col_text_opt r 12) (Sync_client_op.col_int r 20 <> 0)
   }
 
 let boundary_state_rows_with columns row_of_row repo ~source candidate_uuids ~version : state_row list =
@@ -560,6 +597,7 @@ let effective_row (row : state_row) target : state_row option =
         ; state_payload = row.state_baseline_payload
         ; state_title = row.state_baseline_title
         ; state_order = row.state_baseline_order
+        ; state_outline_excluded = row.state_baseline_outline_excluded
         }
     else None
 
@@ -656,7 +694,10 @@ type outline_node =
 let outline_tree_of_rows ~page_uuid rows : outline_node list =
   let nodes =
     List.filter
-      (fun row -> payload_exists row.state_payload && row.state_uuid <> Some page_uuid)
+      (fun row ->
+        payload_exists row.state_payload
+        && row.state_uuid <> Some page_uuid
+        && not row.state_outline_excluded)
       rows
   in
   let by_uuid = Hashtbl.create 64 in

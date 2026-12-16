@@ -128,9 +128,11 @@
             page-uuid (random-uuid)
             page2-uuid (random-uuid)
             block-uuid (random-uuid)
+            property-value-uuid (random-uuid)
             page-ref [:block/uuid page-uuid]
             page2-ref [:block/uuid page2-uuid]
-            block-ref [:block/uuid block-uuid]]
+            block-ref [:block/uuid block-uuid]
+            property-value-ref [:block/uuid property-value-uuid]]
         (d/transact! conn [{:block/uuid page-uuid
                             :block/name "history-page"
                             :block/title "history page"}
@@ -151,6 +153,12 @@
                            [:db/add block-ref :block/parent page2-ref]])
         (d/transact! conn [[:db/add block-ref :block/page page-ref]
                            [:db/add block-ref :block/parent page-ref]])
+        (d/transact! conn [{:block/uuid property-value-uuid
+                            :block/title "generated property value"
+                            :block/page page-ref
+                            :block/parent block-ref
+                            :block/order "a0"
+                            :logseq.property/created-from-property page-ref}])
         (let [versions (storage/fetch-page-history-versions sql (str page-uuid) 4 0 10)
               page-eid (:db/id (d/entity @conn page-ref))
               page2-eid (:db/id (d/entity @conn page2-ref))
@@ -173,8 +181,14 @@
             (is (= "v2" (:title edit-row)))
             (is (= "a1" (:baseline-block-order edit-row)))
             (is (= "a1" (:block-order edit-row)))
+            (is (zero? (:outline-excluded edit-row)))
+            (is (zero? (:baseline-outline-excluded edit-row)))
             (is (= page2-eid (:page-eid moved-out-row)))
-            (is (= page-eid (:page-eid moved-back-row)))))))))
+            (is (= page-eid (:page-eid moved-back-row)))
+            (let [property-row (some #(when (= (str property-value-uuid) (:uuid %)) %) projection-rows)]
+              (is (some? property-row))
+              (is (= 1 (:outline-excluded property-row)))
+              (is (zero? (:baseline-outline-excluded property-row))))))))))
 
 (deftest history-prune-expires-legacy-reverse-payloads-test
   (with-memory-sql

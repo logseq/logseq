@@ -107,6 +107,8 @@ let history_entity_version_sql =
   ^ "block_order text,"
   ^ "baseline_title text,"
   ^ "baseline_block_order text,"
+  ^ "outline_excluded integer not null default 0,"
+  ^ "baseline_outline_excluded integer not null default 0,"
   ^ "primary key (source, version, eid)"
   ^ ")"
 
@@ -210,7 +212,9 @@ let ensure_schema (db : Sqlite.db) =
           ; "title", "title text"
           ; "block_order", "block_order text"
           ; "baseline_title", "baseline_title text"
-          ; "baseline_block_order", "baseline_block_order text" ];
+          ; "baseline_block_order", "baseline_block_order text"
+          ; "outline_excluded", "outline_excluded integer not null default 0"
+          ; "baseline_outline_excluded", "baseline_outline_excluded integer not null default 0" ];
         Sqlite.exec db ~sql:"delete from history_entity_version where uuid is null" ~bind:[||];
         Sqlite.exec db ~sql:history_entity_asof_index_sql ~bind:[||];
         Sqlite.exec db ~sql:history_entity_page_index_sql ~bind:[||];

@@ -12015,6 +12015,38 @@ let test_history_projection_hydration_round_trip () =
               ; Wire.String "title", Wire.String "remote title"
               ; Wire.String "block-order", Wire.String "a1" ]
           in
+          let large_block_uuid = fresh_uuid () in
+          let asset_uuid = fresh_uuid () in
+          let large_title = String.make 5000 'x' in
+          let object_ref =
+            match Sync_large_title.large_title_object_wire asset_uuid "txt" with
+            | Wire.Map entries ->
+                Wire.Map
+                  (( Wire.Keyword "title-checksum"
+                   , Wire.String (Db_sync_checksum.title_checksum large_title) )
+                   :: entries)
+            | obj -> obj
+          in
+          let large_payload =
+            Transit_codec.to_string
+              (wire_map
+                 [ "block/title", Wire.String ""
+                 ; "block/order", Wire.String "a2"
+                 ; Db_sync_checksum.large_title_object_attr, object_ref ])
+          in
+          let large_row =
+            Wire.Map
+              [ Wire.String "version", Wire.Int 8
+              ; Wire.String "eid", Wire.Int 43
+              ; Wire.String "uuid", Wire.String large_block_uuid
+              ; Wire.String "page-eid", Wire.Int 1
+              ; Wire.String "parent-eid", Wire.Int 1
+              ; Wire.String "page-uuid", Wire.String page_uuid
+              ; Wire.String "parent-uuid", Wire.String page_uuid
+              ; Wire.String "payload", Wire.String large_payload
+              ; Wire.String "title", Wire.String ""
+              ; Wire.String "block-order", Wire.String "a2" ]
+          in
           let calls = ref [] in
           Sync_deps.fetch_json :=
             Some
@@ -12022,11 +12054,24 @@ let test_history_projection_hydration_round_trip () =
                 calls := url :: !calls;
                 Db_worker_effect.pure
                   (wire_map
-                     [ "rows", Wire.Array [ row ]
-                     ; "head-version", Wire.Int 7
+                     [ "rows", Wire.Array [ row; large_row ]
+                     ; "head-version", Wire.Int 8
                      ; "retention-before", Wire.Int 0 ]));
-          await_unit
-            (History_sync.ensure_page_projection test_repo ~page_uuid ~head:7);
+          Native_test_hooks.install_http
+            ~send:(fun request ->
+              check "large title asset url"
+                (request.method_ = "GET"
+                 && request.url = Sync_large_title.asset_url
+                      "https://sync.example.test" "graph-1" asset_uuid "txt");
+              Db_worker_effect.pure
+                { Native_test_hooks.status = 200; headers = []; body = large_title })
+            ~send_binary:(fun _ ->
+              Db_worker_effect.error (Failure "unexpected binary large-title download"));
+          Fun.protect
+            ~finally:Native_test_hooks.restore_http
+            (fun () ->
+              await_unit
+                (History_sync.ensure_page_projection test_repo ~page_uuid ~head:7));
           let expected_url =
             "https://sync.example.test/sync/graph-1/history/page-projection?page="
             ^ page_uuid ^ "&after=0"
@@ -12034,12 +12079,12 @@ let test_history_projection_hydration_round_trip () =
           check "projection endpoint" (!calls = [ expected_url ]);
           let rows =
             Sync_client_op.rows (History_store.db test_repo)
-              "select version, eid, uuid, page_uuid, parent_uuid, title, block_order, payload                from history_entity_version where source = ?"
+              "select version, eid, uuid, page_uuid, parent_uuid, title, block_order, payload from history_entity_version where source = ? order by eid asc"
               [ Sqlite.Text History_store.source_server ]
           in
-          check "one hydrated row" (List.length rows = 1);
+          check "two hydrated rows" (List.length rows = 2);
           (match rows with
-           | [ stored ] ->
+           | [ stored; stored_large ] ->
                check "hydrated version" (Sync_client_op.col_int stored 0 = 7);
                check "hydrated uuid" (Sync_client_op.col_text_opt stored 2 = Some block_uuid);
                check "hydrated page" (Sync_client_op.col_text_opt stored 3 = Some page_uuid);
@@ -12047,7 +12092,16 @@ let test_history_projection_hydration_round_trip () =
                check "hydrated title" (Sync_client_op.col_text_opt stored 5 = Some "remote title");
                check "hydrated order" (Sync_client_op.col_text_opt stored 6 = Some "a1");
                check "payload copied without decode"
-                 (Sync_client_op.col_text_opt stored 7 = Some payload)
+                 (Sync_client_op.col_text_opt stored 7 = Some payload);
+               check "large title column rehydrated"
+                 (Sync_client_op.col_text_opt stored_large 5 = Some large_title);
+               let large_payload_wire =
+                 match Sync_client_op.col_text_opt stored_large 7 with
+                 | Some value -> Transit_codec.of_string value
+                 | None -> Wire.Nil
+               in
+               check "large title payload rehydrated"
+                 (Wire.get "block/title" large_payload_wire = Some (Wire.String large_title))
            | _ -> ());
           await_unit
             (History_sync.ensure_page_projection test_repo ~page_uuid ~head:7);
@@ -12060,6 +12114,9 @@ let test_page_history_local_replay_endpoint () =
       wire_no_e2ee ();
       let conn =
         Db_test_util.create_conn_with_blocks
+          ~properties:
+            [ ( "user.property/time-machine"
+              , { Db_test_util.default_property with p_type = "default" } ) ]
           ~pages_and_blocks:
             [ { Db_test_util.page =
                   { Db_test_util.default_page with pg_title = Some "page 1" }
@@ -12103,6 +12160,25 @@ let test_page_history_local_replay_endpoint () =
           ignore (edit "v2");
           let report3 = move_to page2_uuid in
           let report4 = move_to page_uuid in
+          let property_value_uuid = fresh_uuid () in
+          let property_ent =
+            Option.get
+              (Datascript.entity (Datascript.db conn)
+                 (Ident "user.property/time-machine"))
+          in
+          let property_report =
+            Option.get
+              (Db_transact.transact conn
+                 [ db_add (Wire.Int (-3)) "block/uuid" (Wire.Uuid property_value_uuid)
+                 ; db_add (Wire.Int (-3)) "block/title" (Wire.String "history property value")
+                 ; db_add (Wire.Int (-3)) "block/page" (block_uuid_lookup (Wire.Uuid page_uuid))
+                 ; db_add (Wire.Int (-3)) "block/parent" block_ref
+                 ; db_add (Wire.Int (-3)) "block/order" (Wire.String "a0")
+                 ; db_add (Wire.Int (-3)) "logseq.property/created-from-property" (Wire.Int property_ent.id)
+                 ; db_add (Wire.Int (-3)) "block/created-at" (Wire.Int 1700000000000)
+                 ; db_add (Wire.Int (-3)) "block/updated-at" (Wire.Int 1700000000000) ]
+                 [ "outliner-op", Keyword "save-block"; "skip-validate-db?", Bool true ])
+          in
           let recreate_report =
             Option.get
               (Db_transact.transact conn
@@ -12120,6 +12196,7 @@ let test_page_history_local_replay_endpoint () =
           let target = report1.db_after.max_tx in
           let moved_out_target = report3.db_after.max_tx in
           let recreate_target = recreate_report.db_after.max_tx in
+          let property_target = property_report.db_after.max_tx in
           let head = report4.db_after.max_tx in
           let versions =
             await_wire
@@ -12174,6 +12251,10 @@ let test_page_history_local_replay_endpoint () =
           check "preview moved-out page empty" (not (contains_text "v2" (preview_at moved_out_target)));
           check "delete-recreate target tree" (contains_text "recreated" (tree_at recreate_target));
           check "delete-recreate target preview" (contains_text "recreated" (preview_at recreate_target));
+          check "property value excluded from tree"
+            (not (contains_text "history property value" (tree_at property_target)));
+          check "property value excluded from preview"
+            (not (contains_text "history property value" (preview_at property_target)));
           check "live title unchanged"
             (Ldb.value
                (Option.get (ent_by_block_uuid (Datascript.db conn) block_uuid))

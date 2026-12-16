@@ -79,6 +79,8 @@
                         "block_order TEXT,"
                         "baseline_title TEXT,"
                         "baseline_block_order TEXT,"
+                        "outline_excluded INTEGER not null default 0,"
+                        "baseline_outline_excluded INTEGER not null default 0,"
                         "primary key (version, eid)"
                         ");"))
   (ensure-history-entity-column! sql "uuid TEXT")
@@ -93,6 +95,8 @@
   (ensure-history-entity-column! sql "block_order TEXT")
   (ensure-history-entity-column! sql "baseline_title TEXT")
   (ensure-history-entity-column! sql "baseline_block_order TEXT")
+  (ensure-history-entity-column! sql "outline_excluded INTEGER not null default 0")
+  (ensure-history-entity-column! sql "baseline_outline_excluded INTEGER not null default 0")
   (common/sql-exec sql "delete from history_entity_version where uuid is null")
   (common/sql-exec sql "create index if not exists history_entity_asof on history_entity_version(uuid, version desc)")
   (common/sql-exec sql "create index if not exists history_entity_page on history_entity_version(page_uuid, version)")
@@ -374,6 +378,12 @@
                     (when page-uuid (str page-uuid)))))
           page-ids)))
 
+(defn- outline-excluded-entity? [entity]
+  (boolean
+   (and entity
+        (or (some? (:logseq.property/created-from-property entity))
+            (some? (:block/closed-value-property entity))))))
+
 (defn- entity-version-rows
   "Changed entity states at one transaction boundary.
 
@@ -410,19 +420,23 @@
                        :title (some-> after-entity :block/title)
                        :block-order (some-> after-entity :block/order)
                        :baseline-title (some-> baseline-entity :block/title)
-                       :baseline-block-order (some-> baseline-entity :block/order)})))))
+                       :baseline-block-order (some-> baseline-entity :block/order)
+                       :outline-excluded (outline-excluded-entity? after-entity)
+                       :baseline-outline-excluded (outline-excluded-entity? baseline-entity)})))))
         (distinct (map :e tx-data))))
 
 (defn- insert-history-entity-versions! [sql rows]
   (doseq [{:keys [version eid uuid page-eid parent-eid page-uuid parent-uuid payload
                   baseline-page-eid baseline-parent-eid baseline-page-uuid baseline-parent-uuid
-                  baseline-payload title block-order baseline-title baseline-block-order]} rows]
+                  baseline-payload title block-order baseline-title baseline-block-order
+                  outline-excluded baseline-outline-excluded]} rows]
     (common/sql-exec sql
                      (str "insert into history_entity_version "
                           "(version, eid, uuid, page_eid, parent_eid, page_uuid, parent_uuid, payload, "
                           "baseline_page_eid, baseline_parent_eid, baseline_page_uuid, baseline_parent_uuid, baseline_payload, "
-                          "title, block_order, baseline_title, baseline_block_order) "
-                          "values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                          "title, block_order, baseline_title, baseline_block_order, "
+                          "outline_excluded, baseline_outline_excluded) "
+                          "values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                           "on conflict(version, eid) do update set uuid = excluded.uuid, "
                           "page_eid = excluded.page_eid, parent_eid = excluded.parent_eid, "
                           "page_uuid = excluded.page_uuid, parent_uuid = excluded.parent_uuid, payload = excluded.payload, "
@@ -432,10 +446,13 @@
                           "baseline_parent_uuid = excluded.baseline_parent_uuid, "
                           "baseline_payload = excluded.baseline_payload, title = excluded.title, "
                           "block_order = excluded.block_order, baseline_title = excluded.baseline_title, "
-                          "baseline_block_order = excluded.baseline_block_order")
+                          "baseline_block_order = excluded.baseline_block_order, "
+                          "outline_excluded = excluded.outline_excluded, "
+                          "baseline_outline_excluded = excluded.baseline_outline_excluded")
                      version eid uuid page-eid parent-eid page-uuid parent-uuid payload
                      baseline-page-eid baseline-parent-eid baseline-page-uuid baseline-parent-uuid
-                     baseline-payload title block-order baseline-title baseline-block-order)))
+                     baseline-payload title block-order baseline-title baseline-block-order
+                     (if outline-excluded 1 0) (if baseline-outline-excluded 1 0))))
 
 (defn- tx-log-entry [row]
   (cond-> {:t (aget row "t")
@@ -520,12 +537,15 @@
            :title (aget row "title")
            :block-order (aget row "block_order")
            :baseline-title (aget row "baseline_title")
-           :baseline-block-order (aget row "baseline_block_order")})
+           :baseline-block-order (aget row "baseline_block_order")
+           :outline-excluded (aget row "outline_excluded")
+           :baseline-outline-excluded (aget row "baseline_outline_excluded")})
         (common/get-sql-rows
          (common/sql-exec sql
                           (str "select version, eid, uuid, page_eid, parent_eid, page_uuid, parent_uuid, payload, "
                                "baseline_page_eid, baseline_parent_eid, baseline_page_uuid, baseline_parent_uuid, baseline_payload, "
-                               "title, block_order, baseline_title, baseline_block_order "
+                               "title, block_order, baseline_title, baseline_block_order, "
+                               "outline_excluded, baseline_outline_excluded "
                                "from history_entity_version "
                                "where version > ? and uuid in ("
                                "with recursive frontier(uuid) as ("

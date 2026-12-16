@@ -175,9 +175,9 @@ let page_items (p : Model.page) =
   let history =
     match p.page_uuid with
     | Some uuid ->
-        [ icon_item "history" (I18n.t "page/history") "history" (fun () ->
+        [ icon_item "history" (I18n.t "page.history/time-machine") "history" (fun () ->
               Runtime.send (Action.Page_menu_set None);
-              History_view.open_dialog ~page_uuid:uuid ~page_title:p.page_title) ]
+              History_view.toggle_inline ~page_uuid:uuid ~page_title:p.page_title) ]
     | None -> []
   in
   let public = if Platform.desktop then Option.to_list (Option.map public_item p.page_uuid) else [] in
