@@ -177,6 +177,16 @@ let page_items (p : Model.page) =
     | Some uuid ->
         [ icon_item "history" (I18n.t "page.history/time-machine") "history" (fun () ->
               Runtime.send (Action.Page_menu_set None);
+              let current_uuid =
+                match (Runtime.model ()).Model.route_page with
+                | Some page -> page.Model.page_uuid
+                | None -> None
+              in
+              if current_uuid <> Some uuid then begin
+                Runtime.mark_nav ();
+                Ui_services.nav_set_hash
+                  (Runtime.nav_hash ("#/page/" ^ uuid))
+              end;
               History_view.toggle_inline ~page_uuid:uuid ~page_title:p.page_title) ]
     | None -> []
   in

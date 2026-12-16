@@ -426,6 +426,16 @@ let close_inline () =
   | Some session -> close_session session
   | None -> ()
 
+let hash_targets_page uuid =
+  let hash = Ui_services.nav_hash () in
+  let prefix = "#/page/" ^ uuid in
+  let prefix_length = String.length prefix in
+  String.length hash >= prefix_length
+  && String.sub hash 0 prefix_length = prefix
+  && (String.length hash = prefix_length
+      || hash.[prefix_length] = '?'
+      || hash.[prefix_length] = '&')
+
 let create_session owner =
   { target = Signal.state owner None
   ; versions_state = Signal.state owner Versions_loading
@@ -465,7 +475,9 @@ let ensure (ms : Model.t Signal.signal) =
                    | Some page -> page.Model.page_uuid
                    | None -> None
                  in
-                 if target.repo <> Runtime.repo () || route_uuid <> Some target.page_uuid then
+                 if target.repo <> Runtime.repo ()
+                    || (route_uuid <> Some target.page_uuid
+                        && not (hash_targets_page target.page_uuid)) then
                    close_session session));
       session
 
