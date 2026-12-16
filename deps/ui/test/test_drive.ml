@@ -2866,6 +2866,9 @@ let test_missing_name_refs () =
     ignore (Lui_app.flush session.S.app);
     check "a previously missing name resolves after creation or rename"
       (!pulls = 2 && Signal.get (Signal.value state) = sdk_page_u);
+    let cached = resolve "missing" in
+    check "a cached name supplies its UUID immediately on remount"
+      (Signal.get_state cached = sdk_page_u && !pulls = 2);
     result := W.Nil;
     ignore (resolve "Late");
     Render_inline.invalidate_pull_uuids [];

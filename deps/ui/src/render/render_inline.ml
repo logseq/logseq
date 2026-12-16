@@ -415,14 +415,15 @@ let uuid_meta_state context uuid ~fallback ?(miss = None) () =
 (* name-based ref -> resolved entity uuid via thread-api/pull (empty string
    until the pull returns; cljs resolves through a react subscription) *)
 let name_uuid_state context name =
-  let st = Signal.state context.Lui_ui.ui_scheduler "" in
-  let sync = ref true in
+  let initial = ref "" and state = ref None in
+  let resolve u =
+    match !state with Some st -> Runtime.signal_set st u | None -> initial := u
+  in
   Render_state.with_repo (fun repo ->
       let cache = repo_cache repo in
       let key = String.lowercase_ascii name in
       match Hashtbl.find_opt cache.c_name_uuid key with
-      | Some u ->
-          if !sync then Signal.set st u else Runtime.signal_set st u
+      | Some u -> resolve u
       | None ->
           (* The route page is already in hand. [[Hub]] on a Hub
              backlink must not each pay a thread-api/pull before the
@@ -437,7 +438,7 @@ let name_uuid_state context name =
                    Hashtbl.replace cache.c_name_uuid key u;
                    Hashtbl.replace cache.c_uuid_meta u
                      (plain_ref_meta p.Model.page_title true false);
-                   if !sync then Signal.set st u else Runtime.signal_set st u
+                   resolve u
                | None -> ())
            | _ -> ());
           if not !seeded then
@@ -452,10 +453,11 @@ let name_uuid_state context name =
                 (match Wire.map_get_uuid w "block/uuid" with
                  | Some u ->
                      Hashtbl.replace cache.c_name_uuid key u;
-                     Runtime.signal_set st u
+                     resolve u
                  | None -> if w = Wire.Nil then remember_missing cache generation key);
                 Js.Promise.resolve ())));
-  sync := false;
+  let st = Signal.state context.Lui_ui.ui_scheduler !initial in
+  state := Some st;
   st
 
 let link_hover_serial = ref 0
