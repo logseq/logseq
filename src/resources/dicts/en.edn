@@ -213,7 +213,7 @@
  :cmdk.action/capture-to "Capture to {1}"
  :cmdk.action/copy-ref "Copy ref"
  :cmdk.action/create "Create"
- :cmdk.action/create-as-new-tag "Create as new tag {1}"
+ :cmdk.action/create-as-new-tag (fn [n _tags] (if (= 1 n) "Create as new tag {2}" "Create as new tags {2}"))
  :cmdk.action/done "Done"
  :cmdk.action/filter "Filter"
  :cmdk.action/more "More"
@@ -226,9 +226,11 @@
  :cmdk.action/use-new-tag "Use new tag"
  :cmdk.action/use-tag "Use {1}"
 
+ :cmdk.create/add-tags "Add {1} to this page"
  :cmdk.create/as-tags "Create as {1}"
  :cmdk.create/configure-tag "Configure tag"
  :cmdk.create/did-you-mean "Did you mean {1}?"
+ :cmdk.create/open-page "Open '{1}'"
  :cmdk.create/page "Create page"
  :cmdk.create/tag "Create tag"
 
@@ -255,11 +257,13 @@
  :cmdk.group/recently-updated "Recently updated"
  :cmdk.group/themes "Themes"
 
+ :cmdk.info/add-title "Type a title to create a page tagged {1}"
  :cmdk.info/configure-tag "Configure #{1}"
  :cmdk.info/create-page "Create page called '{1}'"
  :cmdk.info/create-tag "Create tag called '{1}'"
- :cmdk.info/new-tag-create-page "New tag · Create page called '{1}'"
- :cmdk.info/add-title "Type a title to create a page tagged {1}"
+ :cmdk.info/new-tag-create-page (fn [n _title] (if (= 1 n) "New tag · Create page called '{2}'" "New tags · Create page called '{2}'"))
+ :cmdk.info/page-count (fn [n] (if (= 1 n) "{1} page" "{1} pages"))
+ :cmdk.info/self-tag "A page can't be tagged with itself"
 
  :cmdk.input/default-placeholder "What are you looking for?"
  :cmdk.input/move-blocks-placeholder "Move blocks to"
@@ -274,14 +278,15 @@
  :cmdk.preview/query "Query"
  :cmdk.preview/show "Show preview"
 
- :cmdk.tag-picker/new-tag "New tag:"
+ :cmdk.tag-picker/label "Tags"
+ :cmdk.tag-picker/option-label (fn [_title n _i _total] (if (= 1 n) "{1}, tag, {2} page, {3} of {4}" "{1}, tag, {2} pages, {3} of {4}"))
 
- :cmdk.tip/choose-tag "{1} choose a tag · Esc keeps the text"
- :cmdk.tip/choose-tag-complete "{1} choose a tag · {2} completes · Esc keeps the text"
+ :cmdk.tip/choose-tag "{1} choose a tag · {2} keeps the text"
+ :cmdk.tip/choose-tag-complete "{1} choose a tag · {2} completes · {3} keeps the text"
  :cmdk.tip/clear-filter "Press {1} to clear search filter"
  :cmdk.tip/filter-results "Press {1} to filter search results"
  :cmdk.tip/jump-to-property "Press {1} to jump to a property"
- :cmdk.tip/keep-text "Esc keeps the text"
+ :cmdk.tip/keep-text "{1} keeps the text"
  :cmdk.tip/label "Tip:"
  :cmdk.tip/open-sidebar "Press {1} to open search in the sidebar"
  :cmdk.tip/saved "Changes saved automatically"

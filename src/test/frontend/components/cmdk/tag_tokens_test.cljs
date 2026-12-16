@@ -96,20 +96,76 @@
     (is (nil? (tag-tokens/token-at-caret tokens 3)) "before the # is outside")
     (is (= "lec" (:name (tag-tokens/token-at-caret tokens 4))))
     (is (= "lec" (:name (tag-tokens/token-at-caret tokens 7))) "right at the end is inside")
-    (is (nil? (tag-tokens/token-at-caret tokens 8)))))
+    (is (nil? (tag-tokens/token-at-caret tokens 8))))
+  (testing "given the text, a caret past `.`s a tag can't end with is still in it"
+    (let [s "ab #Node. cd"
+          tokens (tag-tokens/parse s)]
+      (is (= {:name "Node" :reach 9} (select-keys (tag-tokens/token-at-caret tokens 9 s) [:name :reach])))
+      (is (nil? (tag-tokens/token-at-caret tokens 9)) "not without it")
+      (is (nil? (tag-tokens/token-at-caret tokens 10 s)) "a space ends it"))))
+
+(deftest sole-tag
+  (is (= "Lecture" (tag-tokens/sole-tag "#Lecture")))
+  (is (= "Fall 2026" (tag-tokens/sole-tag " #[[Fall 2026]] ")))
+  (is (nil? (tag-tokens/sole-tag "Notes #Lecture")))
+  (is (nil? (tag-tokens/sole-tag "#a #b")))
+  (is (nil? (tag-tokens/sole-tag "#")) "a lone # names no tag")
+  (is (nil? (tag-tokens/sole-tag "#C#")) "C# isn't a tag")
+  (is (= "Lecture" (tag-tokens/sole-tag "#Lecture #")) "a lone # just typed doesn't count"))
+
+(deftest tag-text-round-trips
+  (testing "a name is written plain only when it reads back as itself"
+    (is (= "#Lecture" (tag-tokens/->text "Lecture")))
+    (is (= "#v1.2" (tag-tokens/->text "v1.2")))
+    (is (= "#C++" (tag-tokens/->text "C++"))))
+  (testing "otherwise in brackets"
+    (doseq [n ["Fall 2026" "a,b" "Children's" "What?" "Wow!" "C++:notes" "say \"hi\"" "v1." "end;"]]
+      (is (= (str "#[[" n "]]") (tag-tokens/->text n)) n)))
+  (testing "whatever the name, the text names that tag again"
+    (doseq [n ["Lecture" "Fall 2026" "Children's" "What?" "v1." "a.b" "x;y" "Books [to read]" "a b]"]]
+      (let [[token & more] (tag-tokens/parse (str "Notes " (tag-tokens/->text n)))]
+        (is (= n (:name token)) n)
+        (is (empty? more) n))))
+  (testing "a name neither form reads back as can't be written"
+    (is (nil? (tag-tokens/->text "a b]]c")))
+    (is (nil? (tag-tokens/->text "C#")))))
 
 (deftest replace-token
   (let [s "ab #lec cd"
         token (first (tag-tokens/parse s))]
     (is (= ["ab #Lecture cd" 11] (tag-tokens/replace-token s token "Lecture")))
-    (is (= ["ab #[[Fall 2026]] cd" 17] (tag-tokens/replace-token s token "Fall 2026")))))
+    (is (= ["ab #[[Fall 2026]] cd" 17] (tag-tokens/replace-token s token "Fall 2026"))))
+  (testing "picking adds a space after the tag, so typing goes on outside it"
+    (let [s "Notes #lec"
+          token (first (tag-tokens/parse s))]
+      (is (= ["Notes #Lecture " 15] (tag-tokens/replace-token s token "Lecture" :space? true))))
+    (testing "and steps over one that's already there"
+      (let [s "Notes #lec more"
+            token (first (tag-tokens/parse s))]
+        (is (= ["Notes #Lecture more" 15] (tag-tokens/replace-token s token "Lecture" :space? true)))))
+    (testing "an unclosed #[[ is closed"
+      (let [s "Notes #[[Fall 20"
+            token (first (tag-tokens/parse s))]
+        (is (= ["Notes #[[Fall 2026]] " 21] (tag-tokens/replace-token s token "Fall 2026" :space? true)))))
+    (testing "but not before punctuation that ends the tag"
+      (let [s "Notes #lec, more"
+            token (first (tag-tokens/parse s))]
+        (is (= ["Notes #Lecture, more" 14] (tag-tokens/replace-token s token "Lecture" :space? true))))
+      (let [s "Notes #lec."
+            token (first (tag-tokens/parse s))]
+        (is (= ["Notes #Lecture." 14] (tag-tokens/replace-token s token "Lecture" :space? true))))))
+  (testing "a tag that would run into the text after it is bracketed"
+    (let [s "Notes #[[Lectrue]]s"
+          token (first (tag-tokens/parse s))]
+      (is (= ["Notes #[[Lecture]]s" 18] (tag-tokens/replace-token s token "Lecture"))))))
 
 (def ^:private tags
-  [{:block/title "lecture-notes" :page-count 3}
-   {:block/title "Lectures" :page-count 1}
-   {:block/title "Lecture" :page-count 40}
-   {:block/title "Electures" :page-count 99}
-   {:block/title "Book" :page-count 7}])
+  (tag-tokens/index-tags
+   [{:block/title "lecture-notes" :page-count 3}
+    {:block/title "Lectures" :page-count 1}
+    {:block/title "Lecture" :page-count 40}
+    {:block/title "Electures" :page-count 99}
+    {:block/title "Book" :page-count 7}]))
 
 (deftest rank-tiers
   (testing "exact, then prefix, then contains; shorter titles first within a tier"
@@ -118,15 +174,23 @@
     (is (= ["Lecture" "Lectures" "lecture-notes" "Electures"]
            (map :block/title (tag-tokens/rank "LEC" tags))))
     (is (= [0 1 1 2] (map :match (tag-tokens/rank "lecture" tags)))))
-  (testing "a blank query lists every tag, most used first"
-    (is (= ["Electures" "Lecture" "Book" "lecture-notes" "Lectures"]
-           (map :block/title (tag-tokens/rank "" tags))))))
+  (testing "ties go to the tag on more pages"
+    (is (= ["Lecturf" "Lecturg"]
+           (map :block/title (tag-tokens/rank "lec" (tag-tokens/index-tags
+                                                     [{:block/title "Lecturg" :page-count 1}
+                                                      {:block/title "Lecturf" :page-count 5}]))))))
+  (testing "a blank query ranks nothing (the picker asks for a tag)"
+    (is (empty? (tag-tokens/rank "" tags)))))
 
 (deftest ghost-suffix
-  (is (= "ture" (tag-tokens/ghost-suffix "lec" {:block/title "Lecture"})))
-  (is (nil? (tag-tokens/ghost-suffix "Lecture" {:block/title "Lecture"})))
-  (is (nil? (tag-tokens/ghost-suffix "ect" {:block/title "Lecture"})))
-  (is (nil? (tag-tokens/ghost-suffix "" {:block/title "Lecture"}))))
+  (is (= "ture" (tag-tokens/ghost-suffix "lec" "Lecture")))
+  (is (nil? (tag-tokens/ghost-suffix "Lecture" "Lecture")))
+  (is (nil? (tag-tokens/ghost-suffix "ect" "Lecture")))
+  (is (nil? (tag-tokens/ghost-suffix "" "Lecture")))
+  (testing "it shows what ⇥ writes: a name that needs brackets completes only inside them"
+    (is (nil? (tag-tokens/ghost-suffix "fall" "Fall 2026")))
+    (is (= " 2026]]" (tag-tokens/ghost-suffix "[[fall" "Fall 2026")))
+    (is (= "]]" (tag-tokens/ghost-suffix "[[Fall 2026" "Fall 2026")))))
 
 (deftest did-you-mean
   (testing "a swapped or extra letter suggests the tag"
@@ -136,4 +200,8 @@
     (is (nil? (tag-tokens/did-you-mean "Lect" tags))))
   (testing "nothing for unrelated or very short names"
     (is (nil? (tag-tokens/did-you-mean "Groceries" tags)))
-    (is (nil? (tag-tokens/did-you-mean "Bo" tags)))))
+    (is (nil? (tag-tokens/did-you-mean "Bo" tags))))
+  (testing "of two as close, the tag on more pages"
+    (is (= "Bark" (:block/title (tag-tokens/did-you-mean "Bak" (tag-tokens/index-tags
+                                                                [{:block/title "Bank" :page-count 1}
+                                                                 {:block/title "Bark" :page-count 9}])))))))

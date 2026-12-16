@@ -415,11 +415,12 @@
 
 /* `#tag` pills in the Omnibox input. The input stays a native input; the
    layer behind it redraws its text (same font metrics, padding and scroll,
-   copied in tag_pill.cljs) with tag tokens styled. Only paint properties
-   change on tokens — no padding, margin or border — so every glyph keeps
-   the advance it has in the input. OG dark defines no --lx-gray-NN past 01
-   and its secondary text is brighter than its primary, so greys fall back
-   to the text colour, dimmed. */
+   copied in tag_pill.cljs) with tag tokens styled. Nothing on a token
+   moves text: no horizontal padding, margin or border, so every glyph
+   keeps the advance it has in the input (vertical padding on an inline box
+   only grows its paint). OG dark defines no --lx-gray-NN past 01 and its
+   secondary text is brighter than its primary, so greys fall back to the
+   text colour, dimmed. */
 .cp__cmdk-input-wrap {
   position: relative;
   flex: 1 1 auto;
@@ -448,54 +449,64 @@
   pointer-events: none;
   user-select: none;
   white-space: pre;
-  box-sizing: border-box;
-  margin: 0;
-  border: 0;
-  padding-right: 0;
   text-align: start;
   text-shadow: none;
+  visibility: hidden;
+}
+
+.cp__cmdk-tag-layer.is-active {
+  visibility: visible;
 }
 
 .cp__cmdk-tag-layer-text {
   display: inline-block;
-  white-space: pre;
+}
+
+.cp__cmdk-tag-layer.is-active > .cp__cmdk-tag-layer-text {
   will-change: transform;
 }
 
 .cp__cmdk-tag {
-  border-radius: 4px;
+  @apply rounded;
 }
 
-/* An existing tag: a.tag's colour on the tags-row hover fill. The fill
-   reaches 3px past the text with offset shadows, not padding. */
+/* In the input a pill covers the line (28px) and 2px around it. */
+.cp__cmdk-tag-layer .cp__cmdk-tag {
+  padding-block: 2px;
+}
+
+.cp__cmdk-tag-hash {
+  opacity: 0.7;
+}
+
+.cp__cmdk-tag-bracket {
+  opacity: 0.4;
+}
+
+/* An existing tag: a.tag's colour on the tags-row hover fill. */
 .cp__cmdk-tag.is-tag {
   --cmdk-tag-fill: var(--lx-gray-03, var(--ls-tertiary-background-color, var(--rx-gray-03)));
   color: var(--lx-accent-11, var(--ls-tag-text-color, hsl(var(--primary))));
   background-color: var(--cmdk-tag-fill);
-  box-shadow: -3px 0 0 var(--cmdk-tag-fill), 3px 0 0 var(--cmdk-tag-fill);
+  box-shadow: 0 0 0 2px var(--cmdk-tag-fill);
 }
 
 /* Being typed, or a tag that doesn't exist yet: a dashed outline. */
 .cp__cmdk-tag.is-typing,
 .cp__cmdk-tag.is-new {
   outline: 1px dashed var(--lx-gray-08, color-mix(in srgb, currentColor 40%, transparent));
-  outline-offset: 2px;
+  outline-offset: 1px;
 }
 
 .cp__cmdk-tag.is-new {
-  color: var(--lx-gray-10, color-mix(in srgb, currentColor 65%, transparent));
-}
-
-.cp__cmdk-tag-bracket {
-  opacity: 0.5;
+  color: var(--lx-gray-11, color-mix(in srgb, currentColor 70%, transparent));
 }
 
 .cp__cmdk-tag-ghost {
-  color: var(--lx-gray-09, color-mix(in srgb, currentColor 50%, transparent));
-  opacity: 0.8;
+  color: var(--lx-gray-08, color-mix(in srgb, currentColor 40%, transparent));
 }
 
-/* Tags named in create rows. */
+/* Tags named in create rows: the tag colour, no fill. */
 .cp__cmdk-item-main-text .cp__cmdk-tag {
   white-space: nowrap;
 }
@@ -505,12 +516,73 @@
   box-shadow: none;
 }
 
-.cp__cmdk-item-main-text .cp__cmdk-tag.is-new {
-  outline-offset: 1px;
+@media (forced-colors: active) {
+  /* Laid out but unseen: clicks on a pill and the picker's place still
+     measure it. */
+  .cp__cmdk-tag-layer,
+  .cp__cmdk-tag-layer.is-active {
+    visibility: hidden;
+  }
+
+  .cp__cmdk-search-input.has-tag-layer {
+    -webkit-text-fill-color: initial;
+  }
 }
 
-/* The editor's # popover, at the Omnibox's narrower width. */
-.ui__popover-content[data-editor-popup-ref=cmdk-tag-search] {
-  @apply p-1.5;
-  width: min(20rem, calc(100vw - 2rem));
+/* The tag picker: the shared combobox under the input. */
+.ui__popover-content[data-cmdk-tag-picker] {
+  width: 280px;
+  padding: 4px;
+}
+
+.ui__popover-content[data-cmdk-tag-picker]:has(.cp__cmdk-tag-picker-empty) {
+  width: 320px;
+}
+
+.ui__popover-content[data-cmdk-tag-picker] .menu-link {
+  color: var(--lx-gray-12, var(--ls-primary-text-color, currentColor));
+}
+
+.cp__cmdk-tag-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.cp__cmdk-tag-picker-count {
+  flex-shrink: 0;
+  font-size: 12px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  color: var(--lx-gray-11, color-mix(in srgb, currentColor 70%, transparent));
+}
+
+.cp__cmdk-tag-picker-empty {
+  padding: 8px 16px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--lx-gray-11, color-mix(in srgb, currentColor 70%, transparent));
+}
+
+/* A narrow Omnibox keeps create rows on one line and the footer to its
+   button. */
+@media (max-width: 480px) {
+  .cp__cmdk-create-group [data-cmdk-item] div:has(> .cp__cmdk-item-main-text) {
+    min-width: 0;
+  }
+
+  .cp__cmdk-create-group [data-cmdk-item] .cp__cmdk-item-main-text {
+    display: block;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .cp__cmdk .hints-tip {
+    display: none;
+  }
+
+  .cp__cmdk .hints-actions {
+    margin-left: auto;
+  }
 }

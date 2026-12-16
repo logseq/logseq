@@ -56,6 +56,17 @@
   []
   (:action (:search/args @state/state)))
 
+(defn- tags-on?
+  "Whether `#tag`s tag the page being created. Moving blocks only searches,
+   so its text is searched as typed."
+  []
+  (not= :move-blocks (get-action)))
+
+(defn- search-text
+  "The input as it is searched (see `tag-tokens/search-text`)."
+  [input]
+  (if (tags-on?) (tag-tokens/search-text input) input))
+
 (defn translate
   [t-fn {:keys [id desc]}]
   (when id
@@ -139,124 +150,194 @@
   (string/replace input #"^#+" ""))
 
 (defn- tag-chip
-  "A tag as create rows show it: the tag colour, or the dashed outline of a
-   tag that doesn't exist yet."
+  "A tag as create rows name it: in the tag colour, or dashed when it
+   doesn't exist yet."
   [tag-name new?]
-  [:span.cp__cmdk-tag {:class (if new? "is-new" "is-tag")} (tag-pill/tag-text tag-name)])
+  [:span.cp__cmdk-tag {:class (if new? "is-new" "is-tag")}
+   (tag-pill/tag-chip (tag-tokens/tag-text tag-name) {})])
 
-(defn- tag-chips
-  [tag-names new?]
-  (locale-join-rich-text-node (map #(tag-chip % (new? %)) tag-names)))
+(defn- tags-text
+  [tag-names]
+  (apply str (locale-join-rich-text (map tag-tokens/tag-text tag-names))))
 
-(defn- private-tag?
-  "Tags like Page or Journal that nothing can be tagged with by hand."
-  [tag-name]
-  (contains? ldb/private-tags (:db/ident (db/get-page tag-name))))
+(defn- tags-node
+  "The tags a row names, as pills; plain `#name`s while the picker is up,
+   since they aren't settled yet."
+  [tag-names {:keys [plain? new?]}]
+  (if plain?
+    (tags-text tag-names)
+    (locale-join-rich-text-node (map #(tag-chip % (new? %)) tag-names))))
 
 (defn- invalid-title-message
-  "Why the page for `title` tagged `tag-names` can't be created as shown, or
+  "Why the page for `title` tagged `tag-names` can't be made as shown, or
    nil. A page name can't hold a `#` (the DB refuses `C# notes`, and creating
-   reads `Meeting # 3` as Meeting tagged 3), so the row says so up front."
+   reads `Meeting # 3` as Meeting tagged 3), and built-in tags like Journal
+   can't be set by hand, so the row says so up front."
   [title tag-names]
-  (let [built-in (filter private-tag? tag-names)]
+  (let [reserved (keep tag-pill/reserved-tag tag-names)]
     (cond
       (string/includes? title "#")
       (t :page.validation/name-no-hash)
 
-      (seq built-in)
+      (seq reserved)
       (interpolate-rich-text-node (t :page.validation/cant-set-built-in-tags)
-                                  [(locale-join-rich-text-node (map pr-str built-in))]))))
+                                  [(locale-join-rich-text-node (map (comp pr-str :block/title) reserved))]))))
+
+(defn- typo-item
+  "\"Did you mean #Lecture?\" for a tag typed with a typo, or nil."
+  [tag-ctx]
+  (when-let [{:keys [tag]} (:typo (tag-pill/model tag-ctx))]
+    {:text (interpolate-rich-text-node (t :cmdk.create/did-you-mean)
+                                       [(tag-chip (:block/title tag) false)])
+     :icon "arrows-exchange"
+     :icon-theme :gray
+     :info (t :cmdk.info/page-count (or (:page-count tag) 0))
+     :shortcut "⇥"
+     :tag-suggestion? true}))
+
+(defn- taggable?
+  "Whether tags can be added to `page` by hand (not to a tag, a property or
+   a built-in page)."
+  [page]
+  (and (not (ldb/class? page)) (not (ldb/property? page)) (not (ldb/built-in? page))))
+
+(defn- existing-page-items
+  "A title that names a page already: open it, or add the tags to it. No
+   second page of the same name."
+  [page tags {:keys [picking? invalid]}]
+  (let [on-page (set (map :db/id (:block/tags page)))
+        missing (remove #(contains? on-page (:db/id (:tag %))) tags)
+        names (map (if picking? :typed :name) missing)]
+    (cond-> [{:text (t :cmdk.create/open-page (:block/title page))
+              :icon "file"
+              :icon-theme :gray
+              :source-block {:block/uuid (:block/uuid page)
+                             :block/title (:block/title page)
+                             :page? true}}]
+      (and (taggable? page) (seq missing))
+      (conj {:text (interpolate-rich-text-node (t :cmdk.create/add-tags)
+                                               [(tags-node names {:plain? picking?
+                                                                  :new? (set (map :name (remove :tag missing)))})])
+             :action-label (t :cmdk.create/add-tags (tags-text names))
+             :icon "hash"
+             :icon-theme :gray
+             :info invalid
+             :invalid invalid
+             :source-create :page
+             :add-tags? true
+             :page-uuid (:block/uuid page)
+             :tag-names (mapv :typed missing)}))))
+
+(defn- tagged-page-items
+  "Rows for a title with tags (`Notes #Lecture`): make the page with the
+   tags, or open the page of that title / add the tags to it."
+  [tag-ctx title tag-names]
+  (let [picking? (tag-pill/picking? tag-ctx)
+        ;; an existing tag in its own spelling, however it was typed
+        tags (map (fn [typed]
+                    (let [tag (tag-pill/find-tag typed)]
+                      {:typed typed :tag tag :name (or (:block/title tag) typed)}))
+                  tag-names)
+        names (map (if picking? :typed :name) tags)
+        new-names (map :name (remove :tag tags))
+        tags-only? (string/blank? title)
+        ;; the page create would land on (a title can't name one with a #)
+        page (when-not (or tags-only? (string/includes? title "#"))
+               (let [page (db/get-page title)]
+                 (when (and page (not (ldb/recycled? page))) page)))
+        ;; `Book #Book`, `Lec #Lecture` (Lec an alias of it): the tag would be
+        ;; the page itself
+        self-tag? (some (fn [{:keys [typed tag]}]
+                          (if tag
+                            (tag-pill/same-page? page tag)
+                            (or (= (util/page-name-sanity-lc title) (util/page-name-sanity-lc typed))
+                                (tag-pill/same-page? page (tag-pill/find-plain-page typed)))))
+                        tags)
+        invalid (or (invalid-title-message title tag-names)
+                    (when tags-only? (t :cmdk.info/add-title (tags-text names)))
+                    (when self-tag? (t :cmdk.info/self-tag)))]
+    (if page
+      (existing-page-items page tags {:picking? picking? :invalid invalid})
+      [{:text (interpolate-rich-text-node (t :cmdk.create/as-tags)
+                                          [(tags-node names {:plain? picking? :new? (set new-names)})])
+        :action-label (if (= (count new-names) (count names))
+                        (t :cmdk.action/create-as-new-tag (count new-names) (tags-text names))
+                        (t :cmdk.create/as-tags (tags-text names)))
+        :icon "new-object"
+        :icon-extension? true
+        :icon-theme :gray
+        :info (cond
+                invalid invalid
+                (and (seq new-names) (not picking?)) (t :cmdk.info/new-tag-create-page (count new-names) title)
+                :else (t :cmdk.info/create-page title))
+        :invalid invalid
+        :source-create :page
+        :create-object? true
+        :page-name title
+        :tag-names (vec tag-names)}])))
+
+(defn- page-or-tag-items
+  "Today's Create page / Create tag / Configure tag row, for text without
+   tags or with nothing but one (`#Lecture`)."
+  [q tokens title]
+  (let [sole-tag (tag-tokens/sole-tag q)
+        class? (string/starts-with? (string/triml q) "#")
+        class-name (string/trim (or sole-tag (get-class-from-input (string/triml q))))
+        ;; any case, or the tag it's an alias of
+        class (tag-pill/find-tag class-name)
+        page-to-tag (when (and class? (not class)) (tag-pill/find-plain-page class-name))
+        ;; "Notes #" (just typed #): the # isn't kept
+        page-name (if (seq tokens) title q)
+        ;; …so Notes may exist already
+        existing (when (and (seq tokens) (not class?))
+                   (let [page (db/get-page page-name)]
+                     (when (and page (not (ldb/recycled? page))) page)))
+        invalid (if class?
+                  ;; a tag's name can't hold a "#" either ("#C#")
+                  (when (string/includes? class-name "#") (t :page.validation/name-no-hash))
+                  (invalid-title-message page-name []))]
+    (cond
+      existing
+      (existing-page-items existing [] {})
+
+      (and (or class? class (nil? (db/get-page q)))
+           (not (and class? (string/blank? class-name))))
+      [{:text (cond
+                class (t :cmdk.create/configure-tag)
+                class? (t :cmdk.create/tag)
+                :else (t :cmdk.create/page))
+        :icon (cond class "settings" class? "new-class" :else "new-page")
+        :icon-theme :gray
+        :info (cond
+                class (t :cmdk.info/configure-tag (:block/title class))
+                invalid invalid
+                page-to-tag (t :page.convert/page-to-tag-action (:block/title page-to-tag))
+                class? (t :cmdk.info/create-tag class-name)
+                :else (t :cmdk.info/create-page (string/trim page-name)))
+        :invalid (when-not class invalid)
+        :source-create :page
+        :class class
+        :create-class? (and class? (not class))
+        :class-name class-name
+        :page-name page-name}])))
 
 (defn create-items [q tag-ctx]
   (when (and (not (string/blank? q))
              (not (#{"config.edn" "custom.js" "custom.css"} q))
              (not config/publishing?))
-    (let [tokens (tag-tokens/parse q)
-          tag-names (tag-tokens/tag-names q)
-          title (tag-tokens/strip-tags q)
-          ;; A bare "#Lecture" (or "#[[Fall 2026]]") keeps today's Create tag /
-          ;; Configure tag.
-          single-tag (let [token (first tokens)]
-                       (when (and (= 1 (count tokens))
-                                  (string/blank? (subs q 0 (:start token)))
-                                  (= (:end token) (count (string/trimr q)))
-                                  (tag-tokens/tag-token? token))
-                         (string/trim (:name token))))
-          ;; "#A #B" names no single tag, and no page yet: its row asks for a
-          ;; title (and ↵ on it does nothing, rather than run a web result)
-          tags-only? (and (seq tag-names) (string/blank? title) (not single-tag))
-          create-object? (and (seq tag-names) (or tags-only? (not (string/blank? title))))
-          invalid (invalid-title-message title tag-names)
-          class? (string/starts-with? (string/triml q) "#")
-          class-name (or single-tag (get-class-from-input (string/triml q)))
-          ;; a tag's name can't hold a "#" either ("#C#")
-          class-invalid (when (and class? (string/includes? class-name "#"))
-                          (t :page.validation/name-no-hash))
-          class (let [class (db/get-page class-name)]
-                  (when (ldb/class? class)
-                    class))]
-      (if create-object?
-        (let [new? (fn [n] (nil? (tag-pill/existing-tag tag-ctx n)))
-              ;; an existing tag in its own spelling, however it was typed
-              tag-names (map #(or (:block/title (tag-pill/existing-tag tag-ctx %)) %) tag-names)
-              tags-str (apply str (locale-join-rich-text (map tag-pill/tag-text tag-names)))
-              new-tags (filter new? tag-names)
-              invalid (or invalid (when tags-only? (t :cmdk.info/add-title tags-str)))
-              {:keys [typo]} (tag-pill/model tag-ctx)]
-          (cond->
-           []
-            typo
-            (conj (let [tag (:tag typo)
-                        n (or (:page-count tag) 0)]
-                    {:text (interpolate-rich-text-node (t :cmdk.create/did-you-mean)
-                                                       [(tag-chip (:block/title tag) false)])
-                     :icon "arrows-exchange"
-                     :icon-theme :gray
-                     ;; every node with the tag, blocks too
-                     :info (if (= 1 n)
-                             (t :cmdk.preview/object-count-one n)
-                             (t :cmdk.preview/object-count-many n))
-                     :shortcut "tab"
-                     :tag-suggestion? true}))
-            true
-            (conj {:text (interpolate-rich-text-node (t :cmdk.create/as-tags)
-                                                     [(tag-chips tag-names new?)])
-                   :action-label (if (seq new-tags)
-                                   (t :cmdk.action/create-as-new-tag tags-str)
-                                   (t :cmdk.create/as-tags tags-str))
-                   :icon "new-object"
-                   :icon-extension? true
-                   :icon-theme :gray
-                   :info (cond
-                           invalid invalid
-                           (seq new-tags) (t :cmdk.info/new-tag-create-page title)
-                           :else (t :cmdk.info/create-page title))
-                   :invalid invalid
-                   :source-create :page
-                   :create-object? true
-                   :page-name title
-                   :tag-names (vec tag-names)})))
-        (when (and (or class? class (nil? (db/get-page q)))
-                   (not tags-only?)
-                   (not (and class? (string/blank? class-name))))
-          [{:text (cond
-                    class (t :cmdk.create/configure-tag)
-                    class? (t :cmdk.create/tag)
-                    :else (t :cmdk.create/page))
-            :icon (cond class "settings" class? "new-class" :else "new-page")
-            :icon-theme :gray
-            ;; Trim only the quoted label; creation still receives the raw input.
-            :info (cond
-                    class (t :cmdk.info/configure-tag (string/trim class-name))
-                    class-invalid class-invalid
-                    class? (t :cmdk.info/create-tag (string/trim class-name))
-                    invalid invalid
-                    ;; "Notes #" (just typed #): the # isn't kept
-                    :else (t :cmdk.info/create-page (if (seq tokens) title (string/trim q))))
-            :invalid (cond class nil class? class-invalid :else invalid)
-            :source-create :page
-            :class class
-            :class-name class-name}])))))
+    (let [tags? (tags-on?)
+          tokens (when tags? (tag-tokens/parse q))
+          tag-names (when tags? (tag-tokens/tag-names q))]
+      (cond
+        (and (seq tag-names) (not (tag-tokens/sole-tag q)))
+        (into (if-let [typo (typo-item tag-ctx)] [typo] [])
+              (tagged-page-items tag-ctx (tag-tokens/strip-tags q) tag-names))
+
+        tags?
+        (page-or-tag-items q tokens (tag-tokens/strip-tags q))
+
+        :else
+        (page-or-tag-items q [] q)))))
 
 (defn default-item
   "The row ↵ runs when nothing is highlighted: the first row, skipping a
@@ -326,7 +407,7 @@
                        ;; query (blocks don't count); otherwise graph results come first and
                        ;; web results after. (ported from design-improvements)
                        ;; Judged on the text that was searched (no #tags).
-                       search-input (tag-tokens/search-text input)
+                       search-input (search-text input)
                        has-local-matches?
                        (if (< (count (string/trim search-input)) 3)
                          true
@@ -1009,7 +1090,7 @@
   [state]
   (let [!input (::input state)]
     (assoc state ::input (reify IDeref
-                           (-deref [_] (tag-tokens/search-text @!input))))))
+                           (-deref [_] (search-text @!input))))))
 
 ;; The default load-results function triggers all the other load-results function
 (defmethod load-results :default [_ state*]
@@ -1199,62 +1280,127 @@
                                (state/sidebar-add-block! (state/get-current-repo) (:db/id block) :page)
                                (shui/dialog-close!))}]})))
 
+(defn- <tag-for-name!
+  "The tag a typed `#name` stands for, made if need be: a tag of that name
+   in any case (or the tag it's an alias of), else a page of that name
+   turned into a tag, else a new tag. Nil when it can't be used (a built-in
+   like Journal, or a page that can't become a tag; a notification says
+   why)."
+  [tag-name]
+  (if-let [tag (tag-pill/find-tag tag-name)]
+    (p/resolved (when-not (tag-pill/reserved-tag tag-name) tag))
+    (if-let [page (tag-pill/find-plain-page tag-name)]
+      (p/do!
+       (db-page-handler/convert-page-to-tag! page)
+       (let [page (db/entity (:db/id page))]
+         (when (ldb/class? page) page)))
+      (<ensure-class-exists! (string/trim tag-name)))))
+
+(defn- <tags-for-names!
+  "The tags for typed names, made as needed; nil when one can't be used.
+   The names' pages are loaded first, so an alias or a page to turn into a
+   tag is found though the rows were worked out before it loaded."
+  [tag-ctx tag-names]
+  (p/let [_ (tag-pill/<load-names! tag-ctx tag-names)
+          tags (p/all (map <tag-for-name! tag-names))]
+    (when (every? some? tags)
+      (distinct tags))))
+
+(defn- <add-tags!
+  [page-uuid tags]
+  (let [repo (state/get-current-repo)]
+    (reduce (fn [acc tag]
+              (p/then acc (fn [_] (db-page-handler/add-tag repo page-uuid tag))))
+            (p/resolved nil)
+            tags)))
+
 (defmethod handle-action :create [_ state _event]
   (let [item (state->highlighted-item state)
-        !input (::input state)
-        create-class? (string/starts-with? @!input "#")
-        create-object? (:create-object? item)
-        create-page? (and (= :page (:source-create item)) (not create-object?) (not create-class?))
-        class (when create-class? (or (:class-name item) (get-class-from-input @!input)))
+        tag-ctx (::tag-ctx state)
         page-dialog-content (fn [block opts]
                               [:div.w-full.h-full.flex.flex-col.bg-gray-02
                                ;; Popups opened in the body stay above the footer.
                                [:div.px-16.py-8.flex-1.min-h-0.overflow-y-auto
                                 {:data-popup-boundary true}
                                 (component-page/page-container block {:tag-dialog? true})]
-                               (page-dialog-footer block opts)])]
+                               (page-dialog-footer block opts)])
+        show-page! (fn [page opts]
+                     (shui/dialog-transition-to! :ls-dialog-cmdk
+                                                 (page-dialog-content page opts)
+                                                 {:close-btn? true}))
+        page-opts {:open-label (t :cmdk.action/open-page)}]
     (cond
-      ;; The row already says why this can't be created as typed.
+      ;; The row already says why this can't be done as typed.
       (:invalid item)
       (notification/show! (:invalid item) :warning)
 
       ;; Configure an existing tag — synchronous morph
       (:class item)
-      (shui/dialog-transition-to! :ls-dialog-cmdk
-                                  (page-dialog-content (:class item) {})
-                                  {:close-btn? true})
+      (show-page! (:class item) {})
+
+      ;; "Notes #Lecture" when Notes exists: tag it, then morph
+      (:add-tags? item)
+      (p/let [tags (<tags-for-names! tag-ctx (:tag-names item))]
+        (when tags
+          (p/do!
+           (<add-tags! (:page-uuid item) tags)
+           (show-page! (db/entity [:block/uuid (:page-uuid item)]) page-opts))))
 
       ;; Create an object page ("Name #Tag") — async create + tag, then morph
-      create-object?
-      (let [page-name (:page-name item)
-            tag-names (:tag-names item)]
-        (p/let [tag-entities (p/all (mapv <ensure-class-exists! tag-names))
-                page (page-handler/<create! page-name
+      (:create-object? item)
+      (p/let [_ (tag-pill/<load-names! tag-ctx [(:page-name item)])
+              ;; the rows may predate loading it: it can exist after all
+              existing (let [page (db/get-page (:page-name item))]
+                         (when (and page (not (ldb/recycled? page))) page))
+              ;; no tags made for a page that can't take them
+              tags (when (or (nil? existing) (taggable? existing))
+                     (<tags-for-names! tag-ctx (:tag-names item)))
+              page (cond
+                     (and existing (not (taggable? existing)))
+                     existing
+
+                     (nil? tags)
+                     nil
+
+                     ;; as its "Add" row would have
+                     existing
+                     (p/do! (<add-tags! (:block/uuid existing) tags)
+                            (db/entity (:db/id existing)))
+
+                     :else
+                     (page-handler/<create! (:page-name item)
                                             {:redirect? false
-                                             :tags (vec (keep :block/uuid tag-entities))})]
-          ;; <create! answers a notification id when it refuses
-          (when (:db/id page)
-            (shui/dialog-transition-to! :ls-dialog-cmdk
-                                        (page-dialog-content page {:open-label (t :cmdk.action/open-page)})
-                                        {:close-btn? true}))))
+                                             :tags (mapv :block/uuid tags)}))]
+        ;; <create! answers a notification id when it refuses
+        (when (:db/id page)
+          (show-page! page page-opts)))
 
       ;; Create a new tag or page — async
       :else
-      (p/let [result (cond
-                       create-class? (db-page-handler/<create-class! class {:redirect? false})
-                       create-page? (page-handler/<create! @!input {:redirect? false}))]
-        (cond
-          (:db/id result)
-          (shui/dialog-transition-to! :ls-dialog-cmdk
-                                      (page-dialog-content result (when create-page? {:open-label (t :cmdk.action/open-page)}))
-                                      {:close-btn? true})
+      (let [create-class? (:create-class? item)
+            class-name (:class-name item)]
+        (p/let [_ (when create-class? (tag-pill/<load-names! tag-ctx [class-name]))
+                result (if create-class?
+                         (if-let [tag (tag-pill/find-tag class-name)]
+                           ;; once loaded, an alias of a tag: that tag
+                           tag
+                           ;; a page of that name becomes the tag
+                           (if-let [page (tag-pill/find-plain-page class-name)]
+                             (p/let [converted (db-page-handler/convert-page-to-tag! page)
+                                     page (db/entity (:db/id page))]
+                               (if (ldb/class? page) page converted))
+                             (db-page-handler/<create-class! class-name {:redirect? false})))
+                         (page-handler/<create! (:page-name item) {:redirect? false}))]
+          (cond
+            (:db/id result)
+            (show-page! result (when-not create-class? page-opts))
 
-          ;; refused with a notification: stay, so the text can be fixed
-          (some? result)
-          nil
+            ;; refused with a notification: stay, so the text can be fixed
+            (some? result)
+            nil
 
-          :else
-          (shui/dialog-close! :ls-dialog-cmdk))))))
+            :else
+            (shui/dialog-close! :ls-dialog-cmdk)))))))
 
 (defn- get-filter-user-input
   [input]
@@ -1470,7 +1616,7 @@
       (swap! !filter assoc :group group)
       (reset! (::focus-source state) :keyboard)
       (persist-cmdk-query-state! state)
-      (load-results group state)
+      (load-results group (searching-state state))
       (.focus input-ref))))
 
 (defmethod handle-action :swap-tag [_ state _event]
@@ -1581,7 +1727,7 @@
         item (list-item/root
               (assoc item
                      :group group
-                     :query (when-not (= group :create) input)
+                     :query (when-not (= group :create) (search-text input))
                      :text (if hls-page? (pdf-utils/fix-local-asset-pagename text) text)
                      :hls-page? hls-page?
                      :compact true
@@ -1638,7 +1784,7 @@
     ;; The header-less create group gets a gutter on both sides so its highlighted
     ;; row doesn't sit flush on the dividers and read as part of the next header.
     [:div {:class         (if (= group :create)
-                            "border-b border-gray-06 py-1 last:border-b-0"
+                            "cp__cmdk-create-group border-b border-gray-06 py-1 last:border-b-0"
                             "border-b border-gray-06 pb-1 last:border-b-0")}
      (when-not (= group :create)
        [:div {:class "text-xs py-1.5 px-3 flex justify-between items-center gap-2 text-gray-11 bg-gray-02 h-8"}
@@ -1830,6 +1976,13 @@
       (and esc? (shui/popup-escape-handled? e))
       (tag-pill/close! tag-ctx)
 
+      ;; ⇥ on a highlighted "Did you mean" row takes the suggestion, as its
+      ;; badge says.
+      (and (= keyname "Tab") (not shift?)
+           (:tag-suggestion? @(::highlighted-item state)))
+      (do (util/stop e)
+          (tag-pill/swap-typo! tag-ctx))
+
       (cmdk-state/consume-open-search-sidebar-keydown!
        e
        (fn []
@@ -1940,43 +2093,49 @@
                                (.select el)))
                            0))]
          (load-results :default state)
-         (tag-pill/load-catalog! tag-ctx)
+         ;; a reopened search may hold a #tag already
+         (tag-pill/sync-catalog! tag-ctx input)
          (fn []
            (when timeout-id
              (js/clearTimeout timeout-id)))))
      [])
     [:div.cp__cmdk-input-row {:class "bg-gray-02 border-b border-1 border-gray-07 flex items-center"}
      [:div.cp__cmdk-input-wrap
-     (tag-pill/tag-layer tag-ctx)
-     (tag-pill/tag-picker tag-ctx)
-     [:input.cp__cmdk-search-input
-      {:class "text-xl bg-transparent !border-none w-full !outline-none !shadow-none px-3 py-3 focus:!border-none focus:!outline-none focus:!shadow-none focus-visible:!outline-none focus-visible:!shadow-none focus:ring-0 focus:ring-offset-0 focus-visible:ring-0 focus-visible:ring-offset-0"
-       :auto-focus true
-       :autoComplete "off"
-       :autoCapitalize "off"
-       :autoCorrect "off"
-       :spellCheck false
-       :placeholder (input-placeholder)
-       :ref #(when-not @input-ref (reset! input-ref %))
-       :on-change (fn [e]
-                    (let [new-value (.-value (.-target e))
-                          composing? (util/native-event-is-composing? e)]
-                      (handle-input-change state e new-value false)
-                      (when-not composing?
-                        (tag-pill/on-input! tag-ctx e)
-                        (debounced-refresh-results))
-                      (when-let [on-change (:on-input-change opts)]
-                        (on-change new-value))))
-       :on-blur (fn [_e]
-                  (when-let [on-blur (:on-input-blur opts)]
-                    (on-blur input)))
-       :on-click (fn [e] (tag-pill/on-click! tag-ctx e))
-       :on-composition-start (fn [_e] (tag-pill/on-composition-start! tag-ctx))
-       :on-composition-end (fn [e]
-                             (handle-input-change state e (.. e -target -value) false)
-                             (tag-pill/on-composition-end! tag-ctx (.-data e))
-                             (debounced-refresh-results))
-       :default-value input}]]
+      (tag-pill/tag-layer tag-ctx)
+      (tag-pill/tag-picker tag-ctx)
+      [:input.cp__cmdk-search-input
+       {:class "text-xl bg-transparent !border-none w-full !outline-none !shadow-none px-3 py-3 focus:!border-none focus:!outline-none focus:!shadow-none focus-visible:!outline-none focus-visible:!shadow-none focus:ring-0 focus:ring-offset-0 focus-visible:ring-0 focus-visible:ring-offset-0"
+        :auto-focus true
+        :autoComplete "off"
+        :autoCapitalize "off"
+        :autoCorrect "off"
+        :spellCheck false
+        :placeholder (input-placeholder)
+        ;; the tag picker's combobox (tag-pill sets its expanded state)
+        :role "combobox"
+        :aria-autocomplete "list"
+        :aria-label (input-placeholder)
+        :ref #(when-not @input-ref (reset! input-ref %))
+        :on-change (fn [e]
+                     (let [new-value (.-value (.-target e))
+                           composing? (util/native-event-is-composing? e)]
+                       (handle-input-change state e new-value false)
+                       (when-not composing?
+                         (tag-pill/on-input! tag-ctx e)
+                         (debounced-refresh-results))
+                       (when-let [on-change (:on-input-change opts)]
+                         (on-change new-value))))
+        :on-blur (fn [e]
+                   (tag-pill/on-blur! tag-ctx e)
+                   (when-let [on-blur (:on-input-blur opts)]
+                     (on-blur input)))
+        :on-click (fn [e] (tag-pill/on-click! tag-ctx e))
+        :on-composition-start (fn [_e] (tag-pill/on-composition-start! tag-ctx))
+        :on-composition-end (fn [e]
+                              (handle-input-change state e (.. e -target -value) false)
+                              (tag-pill/on-composition-end! tag-ctx (.-data e))
+                              (debounced-refresh-results))
+        :default-value input}]]
      (when-not (:sidebar? opts)
        (shui/button
         {:variant (if preview-enabled? :secondary :ghost)
@@ -2000,23 +2159,10 @@
   (into [:div.flex.flex-row.gap-1.items-center.opacity-50.hover:opacity-100]
         children))
 
-(defn- tip-with-shortcut
-  "Render an i18n tip template ('… {1} …') as a truncatable hint line: the pre text
-   and the shortcut badge stay fixed, only the trailing text ellipsizes."
-  [template shortcut & [shortcut-opts]]
-  (let [parts (interpolate-rich-text template [(shui/shortcut shortcut shortcut-opts)])
-        n (count parts)]
-    (apply hint-tip
-           (map-indexed
-            (fn [i part]
-              (if (string? part)
-                (if (= i (dec n)) [:span.hints-tip-tail part] [:span part])
-                part))
-            parts))))
-
 (defn- tip-line
-  "Like `tip-with-shortcut`, for a template with any number of rich
-   placeholders."
+  "Render an i18n tip template ('… {1} … {2} …') with rich placeholders as a
+   truncatable hint line: the text before the last placeholder and the
+   placeholders stay fixed, only the trailing text ellipsizes."
   [template args]
   (let [parts (interpolate-rich-text template args)
         n (count parts)]
@@ -2027,6 +2173,11 @@
                 (if (= i (dec n)) [:span.hints-tip-tail part] [:span part])
                 part))
             parts))))
+
+(defn- tip-with-shortcut
+  "A tip line whose one placeholder is a shortcut badge."
+  [template shortcut & [shortcut-opts]]
+  (tip-line template [(shui/shortcut shortcut shortcut-opts)]))
 
 (defn rand-tip
   []
@@ -2175,8 +2326,13 @@
                        (hint-button (:text b) (:shortcut b)
                                     {:key (or (:id b) (:text b)) :on-click (:on-click b)}))
                      secondary))))
-      (hint-button (:text primary) (:shortcut primary)
-                   {:primary? true :on-click (:on-click primary)})]]))
+      (when primary
+        (hint-button (:text primary) (:shortcut primary)
+                     (cond-> {:primary? true :on-click (:on-click primary)}
+                       ;; the tag picker's "Use #Tag": the input keeps focus
+                       ;; (Safari and Firefox don't focus a clicked button)
+                       (:keep-focus? primary)
+                       (assoc :on-mouse-down #(.preventDefault ^js %)))))]]))
 
 ;; ============================================================
 ;; Quick-capture mode (Cmd+E): staging page + target picker
@@ -2616,10 +2772,11 @@
   [state fallback-item]
   (let [[_highlighted] (hooks/use-atom (::highlighted-item state))
         tag-ctx (::tag-ctx state)
-        [_tag-open?] (hooks/use-atom (:open?* tag-ctx))
-        [_tag-idx] (hooks/use-atom (:idx* tag-ctx))
-        [_tag-caret] (hooks/use-atom (:caret* tag-ctx))
-        [_tag-catalog] (hooks/use-atom (:catalog* tag-ctx))
+        [_tag-open?] (hooks/use-atom (:*open? tag-ctx))
+        [_tag-idx] (hooks/use-atom (:*idx tag-ctx))
+        [_tag-caret] (hooks/use-atom (:*caret tag-ctx))
+        [_tag-catalog] (hooks/use-atom (:*catalog tag-ctx))
+        [_tag-pages] (hooks/use-atom (:*loaded tag-ctx))
         tag-footer (tag-pill/footer tag-ctx)
         item (state->highlighted-item state fallback-item)
         action (state->action state fallback-item)
@@ -2655,8 +2812,11 @@
                         (conj (make-button (t :cmdk.action/copy-ref) ["cmd" "c"])))}
           :search {:primary (make-button (t :cmdk.action/search) ["return"]) :secondary []}
           :trigger {:primary (make-button (t :cmdk.action/trigger) ["return"]) :secondary []}
-          :create {:primary (make-button (or (:action-label item) (:text item) (t :cmdk.action/create)) ["return"]) :secondary []}
-          :swap-tag {:primary (make-button (t :cmdk.action/use-tag (tag-pill/tag-text (:block/title (:tag (:typo (tag-pill/model tag-ctx)))))) ["tab"]) :secondary []}
+          ;; a row that can't be done as typed says why and offers no button
+          :create {:primary (when-not (:invalid item)
+                              (make-button (or (:action-label item) (:text item) (t :cmdk.action/create)) ["return"]))
+                   :secondary []}
+          :swap-tag {:primary (make-button (t :cmdk.action/use-tag (tag-tokens/tag-text (:block/title (:tag (:typo (tag-pill/model tag-ctx)))))) ["⇥"]) :secondary []}
           :filter {:primary (make-button (t :cmdk.action/filter) ["return"]) :secondary []}
           :theme {:primary (make-button (t :cmdk.action/apply-theme) ["return"]) :secondary []}
           :create-from-wikidata {:primary (make-button (or (:text item) (t :cmdk.action/create)) ["return"]) :secondary []}
@@ -2670,7 +2830,7 @@
         :secondary []
         :cache-key (str "tag|" (:text (:primary tag-footer)))})
 
-      (and action primary)
+      (and action (or primary (:invalid item)))
       (action-bar
        {:tip (if-let [[template args] (:tip tag-footer)]
                (tip-line template args)
@@ -2679,8 +2839,9 @@
                 (tip state)])
         :primary primary
         :secondary secondary
-        ;; label is part of the key: the cached expanded width is measured per
-        ;; action, but the capture button's width tracks the page title
+        ;; labels are part of the key: the cached expanded width is measured
+        ;; per action, but the capture button's width tracks the page title
+        ;; and a create row's tracks the input
         :cache-key (str action "|" capture-label "|" (:text primary))}))))
 
 (hsx/defc search-only
@@ -2855,10 +3016,11 @@
    as typing does."
   [state]
   (assoc state ::tag-ctx
-         (tag-pill/init-ctx {:input* (::input state)
+         (tag-pill/init-ctx {:*input (::input state)
                              :input-ref (::input-ref state)
                              :set-input! (fn [value]
-                                           (handle-input-change state nil value))})))
+                                           (handle-input-change state nil value))
+                             :enabled? tags-on?})))
 
 (defn- cmdk-will-unmount
   "Clean up cmdk component: persist state, clear search mode."
@@ -2879,10 +3041,12 @@
         [filter'] (hooks/use-atom (::filter state))
         [_results] (hooks/use-atom (::results state))
         [_highlighted-item] (hooks/use-atom (::highlighted-item state))
-        ;; the create rows read the tag picker: a "Did you mean" row shows
-        ;; once the picker closes, and new-tag chips follow the tag list
-        [_tag-open?] (hooks/use-atom (:open?* (::tag-ctx state)))
-        [_tag-catalog] (hooks/use-atom (:catalog* (::tag-ctx state)))
+        ;; the create rows read the tag picker: they show the typed text
+        ;; while it is up, a "Did you mean" row once it closes, and the tag
+        ;; list's counts
+        [_tag-open?] (hooks/use-atom (:*open? (::tag-ctx state)))
+        [_tag-catalog] (hooks/use-atom (:*catalog (::tag-ctx state)))
+        [_tag-pages] (hooks/use-atom (:*loaded (::tag-ctx state)))
         [_focus-source] (hooks/use-atom (::focus-source state))
         [preview-enabled?] (hooks/use-atom (::preview-enabled? state))
         [debounced-item] (hooks/use-atom (::preview-debounced-item state))
@@ -2892,6 +3056,8 @@
         results-ordered (state->results-ordered state)
         all-items (mapcat last results-ordered)
         first-item (default-item all-items)
+        ;; while the tag picker owns the keys, no result is highlighted
+        highlight-item (when-not (tag-pill/picking? (::tag-ctx state)) first-item)
         show-preview? (and preview-enabled? (previewable-item? debounced-item) (not sidebar?))]
     (hooks/use-effect!
      (fn []
@@ -2960,7 +3126,7 @@
         (if (seq items)
           (for [[group-name group-key _group-count group-items] items]
             (let [title (string/capitalize group-name)]
-              (result-group state title group-key group-items first-item sidebar?)))
+              (result-group state title group-key group-items highlight-item sidebar?)))
           [:div.flex.flex-col.p-4.opacity-50
            (when-not (string/blank? @*input)
              (t :search/no-result))]))]

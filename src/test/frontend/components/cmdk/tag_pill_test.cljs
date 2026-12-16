@@ -1,0 +1,70 @@
+(ns frontend.components.cmdk.tag-pill-test
+  (:require [cljs.test :refer [deftest is testing use-fixtures]]
+            [datascript.core :as d]
+            [frontend.components.cmdk.tag-pill :as tag-pill]
+            [frontend.components.cmdk.tag-tokens :as tag-tokens]
+            [frontend.db :as db]
+            [frontend.test.helper :as test-helper]))
+
+(use-fixtures :each test-helper/start-and-destroy-db)
+
+(defn- load-graph!
+  []
+  (test-helper/load-test-files
+   {:classes {:Reading {} :Book {}}
+    :pages-and-blocks [{:page {:block/title "Essay"}}
+                       {:page {:block/title "Bk"}}
+                       {:page {:block/title "Ns/Child"}}]})
+  ;; Bk is an alias of the tag Book
+  (let [conn (db/get-db test-helper/test-db false)]
+    (d/transact! conn [[:db/add (:db/id (db/get-case-page "Book")) :block/alias
+                        (:db/id (db/get-case-page "Bk"))]])))
+
+(deftest find-tag-ignores-case
+  (load-graph!)
+  (testing "#reading, #READING and #Reading are the tag Reading"
+    (doseq [typed ["Reading" "reading" "READING" " Reading "]]
+      (is (= "Reading" (:block/title (tag-pill/find-tag typed))) typed)))
+  (testing "an alias stands for its tag"
+    (is (= "Book" (:block/title (tag-pill/find-tag "bk")))))
+  (testing "a plain page isn't a tag"
+    (is (nil? (tag-pill/find-tag "Essay")))
+    (is (nil? (tag-pill/find-tag "Nothing here"))))
+  (testing "built-in tags are found too"
+    (is (= :logseq.class/Task (:db/ident (tag-pill/find-tag "task"))))
+    (is (= :logseq.class/Journal (:db/ident (tag-pill/find-tag "JOURNAL"))))))
+
+(deftest find-plain-page-for-convert
+  (load-graph!)
+  (is (= "Essay" (:block/title (tag-pill/find-plain-page "essay"))))
+  (is (nil? (tag-pill/find-plain-page "Reading")) "already a tag")
+  (is (nil? (tag-pill/find-plain-page "Journal")) "built-in"))
+
+(deftest reserved-tags
+  (load-graph!)
+  (testing "nothing is tagged with these by hand, in any case"
+    (doseq [typed ["Journal" "journal" "Page" "page" "Tag" "Property" "Whiteboard" "Asset"]]
+      (is (some? (tag-pill/reserved-tag typed)) typed)))
+  (testing "built-ins a page can have, and user tags, are fine"
+    (doseq [typed ["Task" "task" "Card" "Query" "Reading" "Fresh"]]
+      (is (nil? (tag-pill/reserved-tag typed)) typed))))
+
+(deftest alias-row-keeps-its-count
+  (load-graph!)
+  (let [book (db/get-case-page "Book")
+        catalog (tag-tokens/index-tags [{:db/id (:db/id book) :block/uuid (:block/uuid book)
+                                         :block/title "Book" :page-count 5}])
+        rows (#'tag-pill/picker-rows catalog "bk")]
+    (is (= ["Book"] (map :block/title rows)) "the tag Bk is an alias of, and no New tag: bk")
+    (is (= 5 (:page-count (first rows))) "with the tag's count")))
+
+(deftest same-page-through-aliases
+  (load-graph!)
+  (let [book (db/get-case-page "Book")
+        bk (db/get-case-page "Bk")
+        essay (db/get-case-page "Essay")]
+    (is (tag-pill/same-page? book book))
+    (is (tag-pill/same-page? book bk) "Bk is an alias of Book")
+    (is (tag-pill/same-page? bk book) "either way round")
+    (is (not (tag-pill/same-page? book essay)))
+    (is (not (tag-pill/same-page? nil book)))))

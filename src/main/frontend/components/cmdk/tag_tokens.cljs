@@ -42,7 +42,10 @@
     (when (or (zero? i) (whitespace? (nth s (dec i))))
       (if (string/starts-with? (subs s (inc i)) "[[")
         (let [name-start (+ i 3)
-              close (string/index-of s "]]" name-start)]
+              ;; `#[[Books [to read]]]` closes at the last `]]` of the run
+              close (when-let [close (string/index-of s "]]" name-start)]
+                      (loop [close close]
+                        (if (= "]" (get s (+ close 2))) (recur (inc close)) close)))]
           (if close
             {:start i :end (+ close 2) :name (subs s name-start close)
              :bracket? true :closed? true}
@@ -88,12 +91,24 @@
   (->> (parse s)
        (filter tag-token?)
        (map (comp string/trim :name))
-       (remove string/blank?)
        (reduce (fn [[seen acc] tag-name]
                  (let [k (string/lower-case tag-name)]
                    (if (contains? seen k) [seen acc] [(conj seen k) (conj acc tag-name)])))
                [#{} []])
        second))
+
+(defn sole-tag
+  "The tag name when `s` is nothing but one tag (`#Lecture`,
+   `#[[Fall 2026]]`), or nil."
+  [s]
+  (let [s (or s "")
+        ;; a lone `#` just typed after it doesn't count (`#Lecture #`)
+        [token & more] (filter tag-token? (parse s))]
+    (when (and token
+               (empty? more)
+               (string/blank? (subs s 0 (:start token)))
+               (string/blank? (string/replace (subs s (:end token)) #"#$" "")))
+      (string/trim (:name token)))))
 
 (defn- remove-tokens
   "`s` without `tokens`, whitespace collapsed. Separators left between tags
@@ -140,27 +155,71 @@
 
 (defn token-at-caret
   "The token the caret is in or right at the end of. `caret` is a string
-   index; a caret just before the `#` is outside the token."
-  [tokens caret]
-  (some (fn [{:keys [start end] :as token}]
-          (when (and (< start caret) (<= caret end)) token))
-        tokens))
+   index; a caret just before the `#` is outside the token. Given the text
+   `s`, a caret past `.`s or `;`s right after a plain tag is in it too (a
+   tag can hold them but not end with them: `#Node.` on the way to
+   `#Node.js`), and the token's `:reach` is the caret."
+  ([tokens caret] (token-at-caret tokens caret nil))
+  ([tokens caret s]
+   (some (fn [{:keys [start end bracket?] :as token}]
+           (cond
+             (and (< start caret) (<= caret end))
+             token
+
+             (and s (not bracket?) (< end caret (inc (count s)))
+                  (re-matches #"[.;]+" (subs s end caret)))
+             (assoc token :reach caret)))
+         tokens)))
+
+(defn- reads-back?
+  "Whether `text` reads back as just the tag `tag-name`."
+  [text tag-name]
+  (let [[token & more] (parse text)]
+    (and token
+         (empty? more)
+         (zero? (:start token))
+         (= (:end token) (count text))
+         (= tag-name (:name token)))))
 
 (defn ->text
   "How a tag name is written in the input: `#Name`, or `#[[Name]]` when the
-   name has whitespace or a comma."
+   plain form would read back as another tag (a space, a comma, an
+   apostrophe, a trailing `.` …). Nil when neither form reads back (a name
+   with `]]` inside), so the tag can't be typed."
   [tag-name]
-  (if (re-find #"[\s,]" tag-name)
-    (str "#[[" tag-name "]]")
-    (str "#" tag-name)))
+  (let [plain (str "#" tag-name)
+        bracket (str "#[[" tag-name "]]")]
+    (cond
+      (reads-back? plain tag-name) plain
+      (reads-back? bracket tag-name) bracket)))
+
+(defn tag-text
+  "A tag as rows and buttons name it: `#Name`, spaces and all."
+  [tag-name]
+  (str "#" tag-name))
 
 (defn replace-token
-  "Replace `token` in `s` with `tag-name`; returns [new-s caret-after]."
-  [s token tag-name]
-  (let [text (->text tag-name)
-        before (subs s 0 (:start token))
-        after (subs s (:end token))]
-    [(str before text after) (+ (count before) (count text))]))
+  "Replace `token` in `s` with the tag `tag-name`. With `:space? true` the
+   caret goes past one space after the tag (added unless one is already
+   there, or punctuation that ends the tag follows), so typing goes on
+   outside it, as after picking a tag in the editor. A plain `#Name` that
+   would run into the text after it is written `#[[Name]]`. Returns
+   [new-s caret-after]."
+  [s token tag-name & {:keys [space?]}]
+  (let [before (subs s 0 (:start token))
+        after (subs s (:end token))
+        text (let [text (or (->text tag-name) (str "#[[" tag-name "]]"))
+                   [token] (parse (str text (re-find #"^\S*" after)))]
+               (if (and (= (:end token) (count text)) (= tag-name (:name token)))
+                 text
+                 (str "#[[" tag-name "]]")))
+        space-after? (some? (re-find #"^\s" after))
+        ;; `#lec, more` → `#Lecture, more`
+        ends-tag? (some? (re-find #"^[,!?:\"'.;]" after))
+        text (if (and space? (not space-after?) (not ends-tag?)) (str text " ") text)]
+    [(str before text after)
+     (cond-> (+ (count before) (count text))
+       (and space? space-after?) inc)]))
 
 ;; Ranking --------------------------------------------------------------------
 
@@ -178,10 +237,6 @@
                  ::title-norm (normalize (:block/title tag))))
         tags))
 
-(defn- title-lc [tag] (or (::title-lc tag) (string/lower-case (:block/title tag))))
-
-(defn- title-norm [tag] (or (::title-norm tag) (normalize (:block/title tag))))
-
 (defn- match-tier
   [q-lc t-lc]
   (cond
@@ -191,37 +246,34 @@
     :else nil))
 
 (defn rank
-  "Tags for the token text `q`: exact match, then prefix, then contains. In a
-   tier, shorter titles come first (Lecture before Lectures before
-   lecture-notes), then tags used on more pages. `tags` are maps with
-   `:block/title` and an optional `:page-count`. A blank `q` lists every tag,
-   most used first."
+  "Tags (from `index-tags`) for the token text `q`: exact match, then
+   prefix, then contains, each with `:match` 0/1/2. In a tier, shorter
+   titles come first (Lecture before Lectures before lecture-notes), then
+   tags used on more pages (`:page-count`)."
   [q tags]
-  (let [q-lc (string/lower-case (string/trim (or q "")))
-        sort-key (fn [tier tag]
-                   [tier (count (:block/title tag)) (- (or (:page-count tag) 0))
-                    (title-lc tag)])]
-    (if (string/blank? q-lc)
-      (sort-by (fn [tag] [(- (or (:page-count tag) 0)) (title-lc tag)]) tags)
+  (let [q-lc (string/lower-case (string/trim (or q "")))]
+    (when-not (string/blank? q-lc)
       (->> tags
            (keep (fn [tag]
-                   (when-let [tier (match-tier q-lc (title-lc tag))]
-                     [(sort-key tier tag) (assoc tag :match tier)])))
+                   (when-let [tier (match-tier q-lc (::title-lc tag))]
+                     [[tier (count (:block/title tag)) (- (or (:page-count tag) 0)) (::title-lc tag)]
+                      (assoc tag :match tier)])))
            (sort-by first)
            (map second)))))
 
 (defn ghost-suffix
-  "What the ghost completion adds after the typed `q` when the top match
-   starts with it, e.g. \"ture\" for `lec` → Lecture. Nil when there's nothing
-   to add."
-  [q top]
-  (let [title (:block/title top)
-        q (or q "")]
-    (when (and title
-               (not (string/blank? q))
-               (> (count title) (count q))
-               (string/starts-with? (string/lower-case title) (string/lower-case q)))
-      (subs title (count q)))))
+  "What ⇥ would add after `typed` (the token's text after its `#`, e.g.
+   `lec`) to write the tag `title` (`Lecture` → \"ture\"). Nil unless what
+   ⇥ writes starts with what was typed: `#fall` doesn't complete to
+   `#[[Fall 2026]]`, but `#[[fall` does."
+  [typed title]
+  (let [typed (or typed "")
+        written (some-> (->text title) (subs 1))]
+    (when (and written
+               (not (string/blank? typed))
+               (> (count written) (count typed))
+               (string/starts-with? (string/lower-case written) (string/lower-case typed)))
+      (subs written (count typed)))))
 
 ;; Did you mean ---------------------------------------------------------------
 
@@ -258,10 +310,10 @@
         max-distance (if (<= (count q') 4) 1 2)]
     (when (and (>= (count q') 3)
                (let [q-lc (string/lower-case (string/trim q))]
-                 (not-any? #(string/starts-with? (title-lc %) q-lc) tags)))
+                 (not-any? #(string/starts-with? (::title-lc %) q-lc) tags)))
       (->> tags
            (keep (fn [tag]
-                   (let [title' (title-norm tag)]
+                   (let [title' (::title-norm tag)]
                      (when (<= (js/Math.abs (- (count title') (count q'))) max-distance)
                        (let [distance (osa-distance q' title')]
                          (when (<= distance max-distance)
