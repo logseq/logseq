@@ -365,6 +365,11 @@
 
 ;; Rendering: colour layer -----------------------------------------------------
 
+(def ^:private layer-bleed
+  "How far (px) the layer reaches past the input's text box, so a pill's fill
+   isn't cut where no text is clipped."
+  4)
+
 (def ^:private copied-styles
   ["fontFamily" "fontSize" "fontWeight" "fontStyle" "fontStretch" "fontVariant"
    "fontFeatureSettings" "fontVariationSettings" "fontKerning" "fontOpticalSizing"
@@ -434,8 +439,16 @@
         sync! (fn []
                 (when-let [^js el (input-el ctx)]
                   (when-let [^js text (hooks/deref *text)]
-                    (set! (.. text -style -transform)
-                          (str "translateX(" (- (.-scrollLeft el)) "px)")))))]
+                    (let [scroll-left (.-scrollLeft el)
+                          max-scroll (- (.-scrollWidth el) (.-clientWidth el))]
+                      (set! (.. text -style -transform)
+                            (str "translateX(" (- scroll-left) "px)"))
+                      ;; Clip where the input clips (its content box) on a side
+                      ;; text runs past; elsewhere let a pill's fill bleed.
+                      (when-let [^js layer (hooks/deref *layer)]
+                        (set! (.. layer -style -clipPath)
+                              (str "inset(0 " (if (< scroll-left (dec max-scroll)) layer-bleed 0) "px 0 "
+                                   (if (pos? scroll-left) layer-bleed 0) "px)")))))))]
     ;; Copy the input's font metrics and padding onto the layer, and flip the
     ;; input's own text to transparent only while the layer draws it.
     (hooks/use-layout-effect!
@@ -447,7 +460,7 @@
                  pad-right (js/parseFloat (.-paddingRight cs))
                  border-left (js/parseFloat (.-borderLeftWidth cs))
                  border-right (js/parseFloat (.-borderRightWidth cs))
-                 bleed 4]
+                 bleed layer-bleed]
              (doseq [k copied-styles]
                (aset (.-style layer) k (aget cs k)))
              (set! (.. layer -style -left) (str (- (+ pad-left border-left) bleed) "px"))
