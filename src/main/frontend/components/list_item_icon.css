@@ -2,9 +2,12 @@
   flex-shrink: 0;
 }
 
-/* Default variant - Gray background that adapts to light/dark mode */
+/* Default variant - Gray background that adapts to light/dark mode.
+   Themes without a gray scale of their own (the teal dark theme) get the
+   translucent step, which takes on the surface's tint instead of laying
+   neutral gray over it. */
 .list-item-icon--default {
-  background-color: var(--lx-gray-05, var(--rx-gray-05));
+  background-color: var(--lx-gray-05, var(--rx-gray-05-alpha));
   padding: 4px;
   border-radius: 4px;
 }
@@ -12,6 +15,12 @@
 /* Ensure icon color has good contrast in default variant */
 .list-item-icon--default .ui__icon {
   color: var(--lx-gray-12, var(--rx-gray-12));
+}
+
+/* On a chosen row (gray-04) the tile keeps the three steps it has over
+   the list (gray-02), instead of nearly vanishing into the highlight. */
+.chosen .list-item-icon--default {
+  background-color: var(--lx-gray-07, var(--rx-gray-07-alpha));
 }
 
 /* Create variant - Blue background with border */
