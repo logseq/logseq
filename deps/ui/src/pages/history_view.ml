@@ -41,11 +41,13 @@ type session =
   ; scrubbed : int option Signal.state
   ; detail : detail_state Signal.state
   ; detail_blocks : Model.block list Signal.state
+  ; mutable detail_area_data : (string, Properties_state.area_data) Hashtbl.t
   ; historical : bool Signal.state
   ; generation : int ref
   ; load_generation : int ref
   ; blocks_cache : (int, Model.block list) Hashtbl.t
   ; preview_cache : (int, Model.block list) Hashtbl.t
+  ; areas_cache : (int, (string, Properties_state.area_data) Hashtbl.t) Hashtbl.t
   ; request_inflight : bool ref
   ; queued_version : (int * detail_request_kind * version * int) option ref
   ; request_serial : int ref
@@ -208,13 +210,32 @@ let fetch_preview target version =
   Runtime.invoke "thread-api/get-page-history-preview"
     (wire_args target.repo target.page_uuid [ Wire.Int version ])
 
+let rec collect_area_data table wire =
+  let uuid =
+    match Wire.get wire "block/uuid" with
+    | Some (Wire.Uuid uuid) | Some (Wire.String uuid) -> uuid
+    | _ -> ""
+  in
+  if uuid <> "" then begin
+    let data = Properties_state.area_data_of_block_wire wire in
+    if data <> Properties_state.empty_area_data then Hashtbl.replace table uuid data
+  end;
+  (match Wire.get wire "block/children" with
+   | Some children -> List.iter (collect_area_data table) (Wire.elems children)
+   | None -> ())
+
+let area_data_of_tree tree =
+  let table = Hashtbl.create 64 in
+  List.iter (collect_area_data table) (Wire.elems tree);
+  table
+
 let fetch_version target version =
   let* w =
     Runtime.invoke "thread-api/get-page-history-version"
       (wire_args target.repo target.page_uuid [ Wire.Int version ])
   in
   match Wire.get w "tree" with
-  | Some tree -> Js.Promise.resolve (Decode.blocks_of_wire tree)
+  | Some tree -> Js.Promise.resolve (Decode.blocks_of_wire tree, area_data_of_tree tree)
   | None -> Js.Promise.reject (Invalid_argument "missing history tree")
 
 let pad2 n = if n < 10 then "0" ^ string_of_int n else string_of_int n
@@ -411,8 +432,10 @@ let create_session owner =
   ; historical = Signal.state owner false
   ; generation = ref 0
   ; load_generation = ref (-1)
+  ; detail_area_data = Hashtbl.create 1
   ; blocks_cache = Hashtbl.create 16
   ; preview_cache = Hashtbl.create 64
+  ; areas_cache = Hashtbl.create 16
   ; request_inflight = ref false
   ; queued_version = ref None
   ; request_serial = ref 0
@@ -602,17 +625,22 @@ let panel session : t =
       remember_preview session v.version_t blocks;
       if request_id = !(session.request_serial)
          && !(session.request_target) = Some v.version_t then begin
+        (* Preview rows do not carry property snapshots. Keep the previous
+           version's areas mounted while scrubbing; the trailing rich request
+           replaces them with exact temporal data instead of flickering empty. *)
         Runtime.signal_set session.detail_blocks blocks;
         Runtime.signal_set session.detail (Detail_ready (v, false))
       end
     end
   in
-  let publish_ready target generation request_id v raw_blocks =
+  let publish_ready target generation request_id v raw_blocks area_data =
     if valid target generation then begin
       let blocks = sanitize_history_tree raw_blocks in
       remember_blocks session v.version_t blocks;
+      Hashtbl.replace session.areas_cache v.version_t area_data;
       if request_id = !(session.request_serial)
          && !(session.request_target) = Some v.version_t then begin
+        session.detail_area_data <- area_data;
         Runtime.signal_set session.detail_blocks blocks;
         Runtime.signal_set session.detail (Detail_ready (v, true))
       end
@@ -645,8 +673,8 @@ let panel session : t =
                    Js.Promise.resolve ()))
      | Full_request ->
          ignore
-           ((let* blocks = fetch_version target v.version_t in
-             publish_ready target generation request_id v blocks;
+           ((let* blocks, area_data = fetch_version target v.version_t in
+             publish_ready target generation request_id v blocks area_data;
              finish_request target generation request_id;
              Js.Promise.resolve ())
             |> Js.Promise.catch (fun _ ->
@@ -684,6 +712,10 @@ let panel session : t =
            (match kind with
             | Full_request ->
                 if valid target generation then begin
+                  session.detail_area_data <-
+                    Option.value
+                      (Hashtbl.find_opt session.areas_cache v.version_t)
+                      ~default:session.detail_area_data;
                   Runtime.signal_set session.detail_blocks blocks;
                   Runtime.signal_set session.detail (Detail_ready (v, true))
                 end

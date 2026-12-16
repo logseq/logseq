@@ -47,6 +47,24 @@ let fetch_page_projection repo ~page_uuid ~after : (Wire.t list * int * int) Db_
       let retention_before = Option.value (wire_int "retention-before" response) ~default:0 in
       Db_worker_effect.pure (wire_list (Wire.get "rows" response), head, retention_before)
 
+let fetch_entity_projection repo ~uuids ~after : (Wire.t list * int * int) Db_worker_effect.t =
+  match graph_url repo "/history/entity-projection" with
+  | None ->
+      Db_worker_effect.error
+        (Failure "Entity history projection is unavailable for this graph")
+  | Some endpoint ->
+      let uuid_params =
+        String.concat ""
+          (List.map
+             (fun uuid -> "&uuid=" ^ Sync_transport.uri_encode uuid)
+             uuids)
+      in
+      let url = endpoint ^ "?after=" ^ string_of_int after ^ uuid_params in
+      Sync_util.fetch_json url () >>= fun response ->
+      let head = Option.value (wire_int "head-version" response) ~default:0 in
+      let retention_before = Option.value (wire_int "retention-before" response) ~default:0 in
+      Db_worker_effect.pure (wire_list (Wire.get "rows" response), head, retention_before)
+
 let encrypted_text_attr = function
   | Wire.Keyword key | Wire.String key -> key = "block/title" || key = "block/name"
   | _ -> false
@@ -235,6 +253,225 @@ let rehydrate_large_titles_in_projection_rows repo rows aes_key : Wire.t list Db
 
 let projection_meta_key page_uuid = "history-page-projection/" ^ page_uuid
 
+let projection_refs_meta_key page_uuid = "history-page-projection-refs/" ^ page_uuid
+
+let entity_projection_meta_key uuid = "history-entity-projection/" ^ uuid
+
+let rec collect_wire_uuid_refs acc wire =
+  let acc =
+    match Wire.get "block/uuid" wire with
+    | Some (Wire.Uuid uuid) | Some (Wire.String uuid) when uuid <> "" -> uuid :: acc
+    | _ -> acc
+  in
+  match wire with
+  | Wire.Map entries ->
+      List.fold_left
+        (fun acc (key, value) ->
+          match key with
+          | Wire.Keyword ("block/page" | "block/parent")
+          | Wire.String ("block/page" | "block/parent") -> acc
+          | Wire.Keyword "block/title" -> (
+              match value with
+              | Wire.String title when Ldb.is_uuid_string title -> title :: acc
+              | _ -> collect_wire_uuid_refs acc value)
+          | _ -> collect_wire_uuid_refs acc value)
+        acc entries
+  | Wire.List xs | Wire.Array xs | Wire.Set xs ->
+      List.fold_left collect_wire_uuid_refs acc xs
+  | _ -> acc
+
+let unique_strings values =
+  let seen = Hashtbl.create 32 in
+  List.filter
+    (fun value ->
+      if Hashtbl.mem seen value then false
+      else begin
+        Hashtbl.replace seen value ();
+        true
+      end)
+    values
+
+let payload_ref_uuids payload =
+  let wire = Transit_codec.of_string payload in
+  let wire =
+    match wire with
+    | Wire.Map entries ->
+        Wire.Map
+          (List.filter
+             (fun (key, _) ->
+               match key with
+               | Wire.Keyword "block/uuid" | Wire.String "block/uuid" -> false
+               | _ -> true)
+             entries)
+    | _ -> wire
+  in
+  collect_wire_uuid_refs [] wire
+  |> unique_strings
+
+let row_ref_uuids row =
+  let payload_refs field acc =
+    match Wire.get field row with
+    | Some (Wire.String payload) -> payload_ref_uuids payload @ acc
+    | _ -> acc
+  in
+  [] |> payload_refs "payload" |> payload_refs "baseline-payload" |> unique_strings
+
+let rows_ref_uuids rows =
+  List.fold_left (fun acc row -> List.rev_append (row_ref_uuids row) acc) [] rows
+  |> unique_strings
+
+(* Rows already inside the page only need their direct references hydrated:
+   rendering a reference summary does not recursively render that target's own
+   references. Follow only the small closure that changes how those direct
+   references themselves are interpreted: node-property wrapper targets,
+   property definitions, class inheritance, and property descriptions. Following
+   every nested reference would hydrate large unrelated portions of the graph. *)
+let recursive_reference_keys =
+  [ "logseq.temporal/property-refs"
+  ; "logseq.property.class/properties"
+  ; "logseq.property.class/extends"
+  ; "logseq.property/description" ]
+
+let collect_closure_uuid_refs acc wire =
+  match wire with
+  | Wire.Map entries ->
+      List.fold_left
+        (fun acc (key, value) ->
+          match key with
+          | Wire.Keyword name when List.mem name recursive_reference_keys ->
+              collect_wire_uuid_refs acc value
+          | Wire.Keyword "block/title" -> (
+              match value with
+              | Wire.String title when Ldb.is_uuid_string title -> title :: acc
+              | _ -> acc)
+          | _ -> acc)
+        acc entries
+  | _ -> acc
+
+let closure_payload_ref_uuids payload =
+  collect_closure_uuid_refs [] (Transit_codec.of_string payload) |> unique_strings
+
+let row_closure_ref_uuids row =
+  let payload_refs field acc =
+    match Wire.get field row with
+    | Some (Wire.String payload) -> closure_payload_ref_uuids payload @ acc
+    | _ -> acc
+  in
+  [] |> payload_refs "payload" |> payload_refs "baseline-payload" |> unique_strings
+
+let rows_closure_ref_uuids rows =
+  List.fold_left (fun acc row -> List.rev_append (row_closure_ref_uuids row) acc) [] rows
+  |> unique_strings
+
+let projection_ref_meta_key refs_key uuid = refs_key ^ "/" ^ uuid
+
+let read_uuid_set db refs_key =
+  let prefix = refs_key ^ "/" in
+  Sync_client_op.rows db "select key from sync_meta where key like ?" [ Sqlite.Text (prefix ^ "%") ]
+  |> List.filter_map (fun row -> Sync_client_op.col_text_opt row 0)
+  |> List.filter_map (fun key ->
+         if String.length key > String.length prefix
+         then Some (String.sub key (String.length prefix) (String.length key - String.length prefix))
+         else None)
+  |> unique_strings
+
+let write_uuid_set db refs_key values =
+  List.iter
+    (fun uuid -> Sync_client_op.set_meta db (projection_ref_meta_key refs_key uuid) "1")
+    (unique_strings values)
+
+let int_meta db key =
+  match Sync_client_op.get_meta db key with
+  | Some value -> (try int_of_string value with _ -> 0)
+  | None -> 0
+
+let effect_fold_left f initial items =
+  let rec loop acc remaining =
+    match remaining with
+    | [] -> Db_worker_effect.pure acc
+    | item :: rest ->
+        f acc item >>= fun acc -> loop acc rest
+  in
+  loop initial items
+
+let chunks_of size values =
+  let items = Array.of_list values in
+  let length = Array.length items in
+  let rec loop start acc =
+    if start >= length then acc
+    else
+      let stop = min length (start + size) in
+      let chunk = Array.sub items start (stop - start) |> Array.to_list in
+      loop stop (chunk :: acc)
+  in
+  List.rev (loop 0 [])
+
+let hydrate_entity_projection_rows repo rows aes_key retention_before =
+  decrypt_projection_rows rows aes_key
+  >>= fun rows ->
+  rehydrate_large_titles_in_projection_rows repo rows aes_key
+  >>= fun rows ->
+  ignore (History_temporal.insert_server_rows repo rows);
+  History_store.prune_entity_versions_through repo ~source:History_store.source_server
+    ~version:retention_before;
+  Db_worker_effect.pure rows
+
+let hydrate_entity_references repo ~page_uuid ~seed_rows ~head : unit Db_worker_effect.t =
+  let db = History_store.db repo in
+  let refs_key = projection_refs_meta_key page_uuid in
+  let merge_refs refs =
+    let merged = unique_strings (read_uuid_set db refs_key @ refs) in
+    write_uuid_set db refs_key merged;
+    merged
+  in
+  ignore (merge_refs (rows_ref_uuids seed_rows));
+  let pending_groups () =
+    let groups = Hashtbl.create 16 in
+    read_uuid_set db refs_key
+    |> List.iter
+         (fun uuid ->
+           let through = int_meta db (entity_projection_meta_key uuid) in
+           if through < head then
+             Hashtbl.replace groups through
+               (uuid :: Option.value (Hashtbl.find_opt groups through) ~default:[]));
+    Hashtbl.fold (fun through uuids acc -> (through, List.rev uuids) :: acc) groups []
+  in
+  let hydrate_group (through, uuids) =
+    effect_fold_left
+      (fun rows_acc chunk ->
+        fetch_entity_projection repo ~uuids:chunk ~after:through
+        >>= fun (rows, server_head, retention_before) ->
+        if server_head < head then
+          Db_worker_effect.error
+            (Failure "Entity history projection is behind the synced graph")
+        else
+          projection_aes_key_if_needed repo rows
+          >>= fun aes_key ->
+          hydrate_entity_projection_rows repo rows aes_key retention_before
+          >>= fun rows ->
+          List.iter
+            (fun uuid ->
+              Sync_client_op.set_meta db (entity_projection_meta_key uuid)
+                (string_of_int server_head))
+            chunk;
+          Db_worker_effect.pure (List.rev_append rows rows_acc))
+      [] (chunks_of 128 uuids)
+  in
+  let rec loop () =
+    let groups = pending_groups () in
+    effect_fold_left
+      (fun rows_acc group ->
+        hydrate_group group >>= fun rows ->
+        Db_worker_effect.pure (List.rev_append rows rows_acc))
+      [] groups
+    >>= fun hydrated_rows ->
+    let new_refs = rows_closure_ref_uuids hydrated_rows in
+    let before = read_uuid_set db refs_key in
+    let merged = merge_refs new_refs in
+    if List.length merged = List.length before then Db_worker_effect.pure () else loop ()
+  in
+  loop ()
+
 let projection_inflight : (string, unit Db_worker_effect.t) Hashtbl.t = Hashtbl.create 8
 
 let rec ensure_page_projection repo ~page_uuid ~head : unit Db_worker_effect.t =
@@ -247,7 +484,8 @@ let rec ensure_page_projection repo ~page_uuid ~head : unit Db_worker_effect.t =
         | Some value -> (try int_of_string value with _ -> 0)
         | None -> 0
       in
-      if hydrated_through >= head then Db_worker_effect.pure ()
+      if hydrated_through >= head then
+        hydrate_entity_references repo ~page_uuid ~seed_rows:[] ~head
       else
         let inflight_key = repo ^ "/" ^ page_uuid in
         match Hashtbl.find_opt projection_inflight inflight_key with
@@ -271,7 +509,7 @@ let rec ensure_page_projection repo ~page_uuid ~head : unit Db_worker_effect.t =
                 History_store.prune_entity_versions_through repo ~source:History_store.source_server
                   ~version:retention_before;
                 Sync_client_op.set_meta (History_store.db repo) key (string_of_int server_head);
-                Db_worker_effect.pure ()
+                hydrate_entity_references repo ~page_uuid ~seed_rows:rows ~head:server_head
               end
             in
             let task =

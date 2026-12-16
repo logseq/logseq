@@ -2416,6 +2416,7 @@ let props_mount_cell ~block_uuid ~row =
           match !s_ref with Some s -> S.poll s | None -> ())
     ; is_page = false
     ; class_schema = false
+    ; read_only = false
     }
   in
   let registry = Lui_extension.registry () in
@@ -2456,6 +2457,7 @@ let props_host () : (Model.t, Action.t) Shared_scenarios_props.host =
           ; refresh = (fun () -> ())
           ; is_page = false
           ; class_schema = false
+          ; read_only = false
           }
           ident ~is_datetime text)
   ; ops_log = (fun () -> List.map props_op_str !props_ops_log)

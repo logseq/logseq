@@ -11996,11 +11996,18 @@ let test_history_projection_hydration_round_trip () =
           Sync_client_op.update_graph_uuid test_repo (Some "graph-1");
           let page_uuid = fresh_uuid () in
           let block_uuid = fresh_uuid () in
+          let target_uuid = fresh_uuid () in
+          let wrapper_uuid = fresh_uuid () in
           let payload =
             Transit_codec.to_string
               (wire_map
                  [ "block/title", Wire.String "remote title"
-                 ; "block/order", Wire.String "a1" ])
+                 ; "block/order", Wire.String "a1"
+                 ; ( "block/refs"
+                   , Wire.Array
+                       [ Wire.Map
+                           [ Wire.Keyword "db/id", Wire.Int 99
+                           ; Wire.Keyword "block/uuid", Wire.Uuid wrapper_uuid ] ] ) ])
           in
           let row =
             Wire.Map
@@ -12047,14 +12054,47 @@ let test_history_projection_hydration_round_trip () =
               ; Wire.String "title", Wire.String ""
               ; Wire.String "block-order", Wire.String "a2" ]
           in
+          let wrapper_payload =
+            Transit_codec.to_string
+              (wire_map
+                 [ "block/title", Wire.String target_uuid
+                 ; "block/order", Wire.String "y1" ])
+          in
+          let wrapper_row =
+            Wire.Map
+              [ Wire.String "version", Wire.Int 8
+              ; Wire.String "eid", Wire.Int 44
+              ; Wire.String "uuid", Wire.String wrapper_uuid
+              ; Wire.String "payload", Wire.String wrapper_payload
+              ; Wire.String "title", Wire.String target_uuid ]
+          in
+          let target_payload =
+            Transit_codec.to_string
+              (wire_map
+                 [ "block/title", Wire.String "referenced target"
+                 ; "block/order", Wire.String "z1" ])
+          in
+          let target_row =
+            Wire.Map
+              [ Wire.String "version", Wire.Int 8
+              ; Wire.String "eid", Wire.Int 45
+              ; Wire.String "uuid", Wire.String target_uuid
+              ; Wire.String "payload", Wire.String target_payload
+              ; Wire.String "title", Wire.String "referenced target" ]
+          in
           let calls = ref [] in
           Sync_deps.fetch_json :=
             Some
               (fun url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
                 calls := url :: !calls;
+                let rows =
+                  if contains_sub url "/history/entity-projection" then
+                    if contains_sub url wrapper_uuid then [ wrapper_row ] else [ target_row ]
+                  else [ row; large_row ]
+                in
                 Db_worker_effect.pure
                   (wire_map
-                     [ "rows", Wire.Array [ row; large_row ]
+                     [ "rows", Wire.Array rows
                      ; "head-version", Wire.Int 8
                      ; "retention-before", Wire.Int 0 ]));
           Native_test_hooks.install_http
@@ -12076,15 +12116,20 @@ let test_history_projection_hydration_round_trip () =
             "https://sync.example.test/sync/graph-1/history/page-projection?page="
             ^ page_uuid ^ "&after=0"
           in
-          check "projection endpoint" (!calls = [ expected_url ]);
+          let entity_url uuid =
+            "https://sync.example.test/sync/graph-1/history/entity-projection?after=0&uuid="
+            ^ uuid
+          in
+          let expected_calls = [ entity_url target_uuid; entity_url wrapper_uuid; expected_url ] in
+          check "projection and recursive reference endpoints" (!calls = expected_calls);
           let rows =
             Sync_client_op.rows (History_store.db test_repo)
               "select version, eid, uuid, page_uuid, parent_uuid, title, block_order, payload from history_entity_version where source = ? order by eid asc"
               [ Sqlite.Text History_store.source_server ]
           in
-          check "two hydrated rows" (List.length rows = 2);
+          check "page and recursive reference rows hydrated" (List.length rows = 4);
           (match rows with
-           | [ stored; stored_large ] ->
+           | [ stored; stored_large; stored_wrapper; stored_target ] ->
                check "hydrated version" (Sync_client_op.col_int stored 0 = 7);
                check "hydrated uuid" (Sync_client_op.col_text_opt stored 2 = Some block_uuid);
                check "hydrated page" (Sync_client_op.col_text_opt stored 3 = Some page_uuid);
@@ -12101,11 +12146,17 @@ let test_history_projection_hydration_round_trip () =
                  | None -> Wire.Nil
                in
                check "large title payload rehydrated"
-                 (Wire.get "block/title" large_payload_wire = Some (Wire.String large_title))
+                 (Wire.get "block/title" large_payload_wire = Some (Wire.String large_title));
+               check "node value wrapper row hydrated"
+                 (Sync_client_op.col_text_opt stored_wrapper 2 = Some wrapper_uuid);
+               check "referenced target row hydrated"
+                 (Sync_client_op.col_text_opt stored_target 2 = Some target_uuid);
+               check "referenced target title hydrated"
+                 (Sync_client_op.col_text_opt stored_target 5 = Some "referenced target")
            | _ -> ());
           await_unit
             (History_sync.ensure_page_projection test_repo ~page_uuid ~head:7);
-          check "watermark deduplicates hydration" (!calls = [ expected_url ])))
+          check "watermark deduplicates hydration" (!calls = expected_calls)))
 
 (* Production local Time Machine integration: transaction-time temporal rows
    preserve page membership intervals without replaying or mutating live conn. *)
@@ -12365,7 +12416,8 @@ let test_page_history_reference_snapshot_isolation () =
               ; db_retract_entity value_ref
               ; db_retract_entity many_value_ref
               ; db_retract_entity node_target_ref
-              ; db_retract_entity default_target_ref ]
+              ; db_retract_entity default_target_ref
+              ; db_retract_entity (Wire.Keyword "user.property/time-machine") ]
           in
           ignore (transact [ db_retract_entity root_ref ]);
           let setup_version = setup_report.db_after.max_tx in
@@ -12440,7 +12492,32 @@ let test_page_history_reference_snapshot_isolation () =
           check "delete version no longer shows prior node target title"
             (not (contains_text "NodeAfter" delete_tree));
           check "historical root block is absent from the live db"
-            (ent_by_block_uuid (Datascript.db conn) root_uuid = None)))
+            (ent_by_block_uuid (Datascript.db conn) root_uuid = None);
+          let root_wire =
+            match setup_tree with
+            | Wire.Array (root :: _) -> root
+            | _ -> Wire.Nil
+          in
+          let display_rows =
+            match Wire.get "block.temp/display-properties" root_wire with
+            | Some display -> (
+                match Wire.get "full-properties" display with
+                | Some rows -> List.length (Wire.as_seq rows)
+                | None -> -1)
+            | None -> -1
+          in
+          let below_properties =
+            match Wire.get "block.temp/positioned-properties" root_wire with
+            | Some positioned -> (
+                match Wire.get "block-below" positioned with
+                | Some rows -> List.length (Wire.as_seq rows)
+                | None -> -1)
+            | None -> -1
+          in
+          check "temporal panel includes direct scalar properties after property deletion" (display_rows = 3);
+          check "property definition is absent from the live db"
+            (Datascript.entity (Datascript.db conn) (Ident "user.property/time-machine") = None);
+          check "temporal node property is positioned below the block" (below_properties = 1)))
 
 (* SCRATCH history probe retained by user request. *)
 let test_scratch_history_reverse_random_access () =

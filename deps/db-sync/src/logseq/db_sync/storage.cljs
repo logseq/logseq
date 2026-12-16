@@ -404,6 +404,38 @@
        x))
    pulled))
 
+(defn- temporal-property-key? [k]
+  (and (keyword? k)
+       (let [s (str k)]
+         (or (string/starts-with? s ":logseq.property/")
+             (string/starts-with? s ":user.property/")
+             (string/starts-with? s ":user.property.")
+             (string/starts-with? s ":plugin.property/")
+             (string/starts-with? s ":plugin.property.")))))
+
+(defn- add-property-ref-metadata
+  "Attach stable property-definition identities for property attribute keys.
+
+  Property attributes are map keys rather than reference values, so the normal
+  ref-stub enrichment cannot carry their identity. The UUID lets a temporal
+  reader find the definition after the property was deleted from the live db."
+  [db pulled]
+  (if (map? pulled)
+    (let [refs (into []
+                     (keep (fn [[k _]]
+                             (when (temporal-property-key? k)
+                               (when-let [uuid (:block/uuid (d/entity db [:db/ident k]))]
+                                 {:db/ident k :block/uuid uuid}))))
+                     pulled)]
+      (cond-> pulled
+        (seq refs) (assoc :logseq.temporal/property-refs refs)))
+    pulled))
+
+(defn- temporal-payload
+  [db eid]
+  (add-property-ref-metadata db
+                             (enrich-ref-identities db (d/pull db '[*] eid))))
+
 (defn- entity-version-rows
   "Changed entity states at one transaction boundary.
 
@@ -431,14 +463,14 @@
                        :parent-uuid (some-> indexed-entity :block/parent ref-entity-uuid)
                        :payload (when after-entity
                                   (common/write-transit
-                                   (enrich-ref-identities db-after (d/pull db-after '[*] eid))))
+                                   (temporal-payload db-after eid)))
                        :baseline-page-eid (some-> baseline-entity :block/page ref-entity-id)
                        :baseline-parent-eid (some-> baseline-entity :block/parent ref-entity-id)
                        :baseline-page-uuid (some-> baseline-entity :block/page ref-entity-uuid)
                        :baseline-parent-uuid (some-> baseline-entity :block/parent ref-entity-uuid)
                        :baseline-payload (when baseline-entity
                                            (common/write-transit
-                                            (enrich-ref-identities db-before (d/pull db-before '[*] eid))))
+                                            (temporal-payload db-before eid)))
                        :title (some-> after-entity :block/title)
                        :block-order (some-> after-entity :block/order)
                        :baseline-title (some-> baseline-entity :block/title)
@@ -541,27 +573,35 @@
               (aget "version"))
       0))
 
+(defn- projection-row-wire [row]
+  {:version (aget row "version")
+   :eid (aget row "eid")
+   :uuid (aget row "uuid")
+   :page-eid (aget row "page_eid")
+   :parent-eid (aget row "parent_eid")
+   :page-uuid (aget row "page_uuid")
+   :parent-uuid (aget row "parent_uuid")
+   :payload (aget row "payload")
+   :baseline-page-eid (aget row "baseline_page_eid")
+   :baseline-parent-eid (aget row "baseline_parent_eid")
+   :baseline-page-uuid (aget row "baseline_page_uuid")
+   :baseline-parent-uuid (aget row "baseline_parent_uuid")
+   :baseline-payload (aget row "baseline_payload")
+   :title (aget row "title")
+   :block-order (aget row "block_order")
+   :baseline-title (aget row "baseline_title")
+   :baseline-block-order (aget row "baseline_block_order")
+   :outline-excluded (aget row "outline_excluded")
+   :baseline-outline-excluded (aget row "baseline_outline_excluded")})
+
+(def ^:private projection-columns
+  (str "version, eid, uuid, page_eid, parent_eid, page_uuid, parent_uuid, payload, "
+       "baseline_page_eid, baseline_parent_eid, baseline_page_uuid, baseline_parent_uuid, baseline_payload, "
+       "title, block_order, baseline_title, baseline_block_order, "
+       "outline_excluded, baseline_outline_excluded"))
+
 (defn fetch-page-projection-rows [sql page-uuid after-version]
-  (mapv (fn [row]
-          {:version (aget row "version")
-           :eid (aget row "eid")
-           :uuid (aget row "uuid")
-           :page-eid (aget row "page_eid")
-           :parent-eid (aget row "parent_eid")
-           :page-uuid (aget row "page_uuid")
-           :parent-uuid (aget row "parent_uuid")
-           :payload (aget row "payload")
-           :baseline-page-eid (aget row "baseline_page_eid")
-           :baseline-parent-eid (aget row "baseline_parent_eid")
-           :baseline-page-uuid (aget row "baseline_page_uuid")
-           :baseline-parent-uuid (aget row "baseline_parent_uuid")
-           :baseline-payload (aget row "baseline_payload")
-           :title (aget row "title")
-           :block-order (aget row "block_order")
-           :baseline-title (aget row "baseline_title")
-           :baseline-block-order (aget row "baseline_block_order")
-           :outline-excluded (aget row "outline_excluded")
-           :baseline-outline-excluded (aget row "baseline_outline_excluded")})
+  (mapv projection-row-wire
         (common/get-sql-rows
          (common/sql-exec sql
                           (str "select version, eid, uuid, page_eid, parent_eid, page_uuid, parent_uuid, payload, "
@@ -591,6 +631,15 @@
                                "select uuid from frontier) "
                                "order by version asc, eid asc")
                           after-version page-uuid page-uuid page-uuid page-uuid))))
+
+(defn fetch-entity-projection-rows [sql uuids after-version]
+  (mapv projection-row-wire
+        (common/get-sql-rows
+         (common/sql-exec sql
+                          (str "select " projection-columns " from history_entity_version "
+                               "where version > ? and uuid in (select value from json_each(?)) "
+                               "order by version asc, eid asc")
+                          after-version (js/JSON.stringify (clj->js uuids))))))
 
 (defn fetch-tx-receipts [sql through tx-ids]
   (if (zero? through)

@@ -47,7 +47,11 @@ For every transaction, record one row for each changed entity that has a stable
 The payload is the entity's wildcard pull representation at that transaction
 boundary, with one deliberate annotation: bare reference stubs produced by the
 wildcard pull (`{:db/id n}`) also carry the referenced entity's stable
-`block/uuid` and/or `db/ident` when available. Integer entity ids are local
+`block/uuid` and/or `db/ident` when available. Property-valued entities also
+carry a small `logseq.temporal/property-refs` annotation mapping property
+idents to property-definition UUIDs; unlike reference values, property names
+are map keys and otherwise cannot be resolved after the property entity is
+renamed or deleted. Integer entity ids are local
 physical identifiers, so those stable identities are required to resolve
 references consistently after remote hydration. Title, order, and
 outline-exclusion flags are also duplicated into narrow columns because they
@@ -96,6 +100,13 @@ A page version read performs these steps:
    deletion it is absent, while versions before deletion use the deletion row's
    baseline. References with no projection rows can safely use live state for
    the same unchanged-since-activation reason as outline entities.
+7. derive production-shaped read-only property rows from the same temporal
+   payload boundary. Own properties and class-inherited property declarations
+   use the temporal property definition (through the property-reference
+   annotation or class property ref UUID), mirror production ordering and
+   positioned-property placement, and resolve reference values temporally. The
+   UI renders these rows through the normal property key/value components with
+   mutation controls disabled; it does not query the live property worker.
 
 This is an indexed SQL as-of query plus tree assembly. It is not log replay,
 does not construct a historical DataScript DB value, and does not touch the
@@ -133,6 +144,17 @@ when present, and stores the real title in both the lightweight title column
 and wildcard payload before the row is cached. Duplicate object downloads are
 shared within one hydration batch.
 
+Page hydration also scans direct reference identities in the page rows and
+uses a bounded entity-projection endpoint to fetch rows for referenced
+entities after their individual watermarks. The recursive closure is limited
+to references that affect interpretation of those direct references:
+node-property wrapper targets, property definitions, class inheritance, and
+property descriptions. It deliberately does not hydrate arbitrary nested links
+of referenced pages, which would make one page history read fan out across a
+highly connected graph. Structural `block/page` and `block/parent` references
+are also excluded from this reference closure; they describe outline ownership
+rather than display targets.
+
 ### 4. Keep the UI interaction cheap
 
 The Time Machine control is inline at the bottom of the current page rather
@@ -146,10 +168,14 @@ Dragging uses a lightweight preview endpoint. The worker resolves the same
 temporal page projection but returns only flat `(uuid,title,level,db/id)` rows;
 the UI renders those rows immediately. Preview assembly uses the narrow title,
 order, and parent columns and leaves wildcard payload transit strings undecoded.
-Only the final rich-tree read decodes wildcard payloads. Releasing the pointer
-fetches that full tree once. This matches the interaction contract: content
-itself keeps updating during the drag, while expensive payload decoding and
-inline rendering are deferred until the target settles.
+Only the final rich-tree read decodes wildcard payloads. Releasing or pausing
+the pointer fetches that full tree once. This matches the interaction contract:
+content itself keeps updating during the drag, while expensive payload decoding
+and exact temporal property resolution are deferred until the target settles.
+Preview responses do not carry property rows; to avoid visual flicker the UI
+transiently retains the previous version's mounted property areas while
+scrubbing and replaces them with exact temporal data when the rich response
+arrives.
 
 The detail outline is a flattened virtualized list. Only the visible window
 plus overscan is mounted, which is necessary for long pages: mounting and
@@ -218,10 +244,11 @@ Negative and accepted:
 - rendering fidelity depends on wildcard pull payloads and may not reproduce
   every production expansion exactly for exotic nested reference titles or
   class-inheritance metadata;
-- positioned and panel property chrome is still suppressed in Time Machine
-  because the production property area is live-worker-driven and interactive.
-  Reference-valued property payloads are resolved temporally in the wire, but a
-  read-only temporal property-area renderer remains future work;
+- temporal property derivation is intentionally read-only. Closed-value picker
+  choice lists and other edit-time metadata are not reconstructed exactly,
+  although historical closed values themselves are resolved as reference
+  targets. Some class-inheritance and production policy edge cases remain
+  approximations of the live property pipeline;
 - large batch transactions pay additional write-time projection cost;
 - the first remote hydration can be large for a very long-lived page;
 - nested pages whose descendants have no projection rows remain a membership

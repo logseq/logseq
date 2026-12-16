@@ -1036,6 +1036,31 @@
                                      :head-version head
                                      :page-uuid page-uuid})))))))))
 
+(defn- handle-entity-history-projection
+  [^js self request ^js url]
+  (let [graph-id (graph-id-from-request request)
+        params (.-searchParams url)
+        raw-after (.get params "after")
+        after (if (some? raw-after) (parse-int raw-after) 0)
+        uuids (mapv string/lower-case (array-seq (.getAll params "uuid")))]
+    (if-not (and (number? after)
+                 (not (neg? after))
+                 (<= 1 (count uuids) 128)
+                 (every? common-util/uuid-string? uuids))
+      (http/bad-request "invalid entity history projection query")
+      (p/let [ready-for-sync? (<ready-for-sync? self graph-id)]
+        (if-not (and ready-for-sync? (snapshot-upload-finished? self))
+          (http/error-response "graph not ready" 409)
+          (do
+            (storage/prune-history-if-due! (.-sql self) storage/history-retention-ms (common/now-ms))
+            (http/json-response :sync/entity-history-projection
+                                {:type "history/entity-projection/ok"
+                                 :rows (storage/fetch-entity-projection-rows
+                                        (.-sql self) (distinct uuids) (min after (t-now self)))
+                                 :retention-before (storage/history-retention-before
+                                                    (.-sql self) (- (common/now-ms) storage/history-retention-ms))
+                                 :head-version (t-now self)})))))))
+
 (defn- handle-sync-tx-receipts [^js self request ^js url]
   (let [params (.-searchParams url)
         bound (.get params "through")
@@ -1412,6 +1437,9 @@
 
     :sync/page-history-projection
     (handle-page-history-projection self request url)
+
+    :sync/entity-history-projection
+    (handle-entity-history-projection self request url)
 
     :sync/checksum-diagnostics
     (handle-sync-checksum-diagnostics self request)

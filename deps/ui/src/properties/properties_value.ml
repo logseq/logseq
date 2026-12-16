@@ -41,6 +41,7 @@ type ctx =
   ; refresh : unit -> unit
   ; is_page : bool
   ; class_schema : bool
+  ; read_only : bool
   }
 
 let property_control_id ctx ident =
@@ -2213,7 +2214,10 @@ let rec view ?panel_active ?(jump_target = true) ?(positioned = false) ?(table_v
   let jump_target = jump_target && not positioned && not table_view in
   (* Internal properties remain queryable, but their values are owned by
      the worker. Do not mount an editor for these cells in tables or galleries. *)
-  let read_only = table_view && W.get (D.row_prop row') "logseq.property/public?" = Some (W.Bool false) in
+  let read_only =
+    ctx.read_only
+    || (table_view && W.get (D.row_prop row') "logseq.property/public?" = Some (W.Bool false))
+  in
   if Ui_services.env_publishing () || read_only then
     let rec display value =
       match value with

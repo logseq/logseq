@@ -877,7 +877,7 @@ let tag_hover ~registry ~profile =
   let exercise ident dbid removable =
     let session = S.mount ~registry ~profile ~initial:Model.initial
       ~reducer:(fun model () -> model)
-      ~view:(fun _ _ _ -> Tree.tag_chip ~key:"chip" ~owner_uuid:"owner"
+      ~view:(fun _ _ _ -> Tree.tag_chip ~key:"chip" ~editable:true ~owner_uuid:"owner"
         ~tag:"Project" ~tuuid:"tag-id" ~ident ~dbid) () in
     Fun.protect ~finally:(fun () ->
       Runtime.app_flush := previous_flush;
@@ -1762,7 +1762,7 @@ let many_text_property_rendering ~registry ~profile =
       let ctx : Properties_value.ctx =
         { owner_key="issue-url"; block_uuid; block_id=None
         ; jump_owner=Jump_state.owner ~scope:"main" ~container:block_uuid
-        ; refresh=ignore; is_page=false; class_schema=false } in
+        ; refresh=ignore; is_page=false; class_schema=false; read_only=false } in
       Properties_value.view ~panel_indent:true ~hover:None ctx row) () in
   let rendered = nodes session in
   check "Many-valued URL properties render actual links"
@@ -1798,7 +1798,7 @@ let property_panel_navigation ~registry ~profile =
   let ctx : Properties_value.ctx = {
     owner_key="panel-test"; block_uuid; block_id=None;
     jump_owner=Jump_state.owner ~scope:"main" ~container:block_uuid;
-    refresh=ignore; is_page=false; class_schema=false } in
+    refresh=ignore; is_page=false; class_schema=false; read_only=false } in
   let session = S.mount ~registry ~profile ~initial:Model.initial ~reducer:(fun model () -> model)
     ~view:(fun _ _ _ ->
       Properties_area.panel_view ctx ~owner_is_tag:false ~owner_title:"" ~can_toggle:false
@@ -2584,7 +2584,7 @@ let run_views ~registry ~profile ~finish =
     {owner_key=Printf.sprintf "inline-property-%d" index;
      block_uuid="inline-property-owner";block_id=Some 123;refresh=(fun () -> ());
      jump_owner=Jump_state.owner ~scope:"main" ~container:"inline-property-owner";
-     is_page=true;class_schema=false} in
+     is_page=true;class_schema=false;read_only=false} in
   let window : Js.Json.t = Stub_dom.get_field Stub_dom.global "window" in
   let previous_timeout : Js.Json.t = Stub_dom.get_field window "setTimeout" in
   let pending_timers = ref [] in
@@ -4089,7 +4089,7 @@ let run_views ~registry ~profile ~finish =
             | _ -> Wire.Nil));
           let ctx : Properties_value.ctx = {owner_key="node-lifetime";block_uuid="node-owner";
             jump_owner=Jump_state.owner ~scope:"main" ~container:"node-owner";
-            block_id=Some 196;refresh=ignore;is_page=false;class_schema=false} in
+            block_id=Some 196;refresh=ignore;is_page=false;class_schema=false;read_only=false} in
           let values = Wire.Array (List.filter (fun entity ->
             List.mem (Option.get (Properties_data.entity_id_of entity)) initial) [page;audit;card]) in
           let row = Wire.Map [Wire.kw "property-id",Wire.kw ident;
@@ -4455,7 +4455,7 @@ let run_views ~registry ~profile ~finish =
             if not in_panel then Lui_elements.mount context ?parent (Properties_dialog.value_edit_view d prop) else
             let ctx : Properties_value.ctx = {owner_key="property-picker";block_uuid="property-owner";
               jump_owner=Jump_state.owner ~scope:"main" ~container:"property-owner";
-              block_id=Some 79;refresh=(fun () -> ());is_page=false;class_schema=false} in
+              block_id=Some 79;refresh=(fun () -> ());is_page=false;class_schema=false;read_only=false} in
             let row = Wire.Map [Wire.kw "property-id",Wire.kw ident;Wire.kw "property",prop;
               Wire.kw "value",Wire.Set [first]] in
             let view = column [Properties_value.view ~hover:None ctx row;Properties_view.overlays] in
@@ -4543,7 +4543,7 @@ let run_views ~registry ~profile ~finish =
     let ctx : Properties_value.ctx =
       {owner_key="property-text-fixture";block_uuid="33333333-3333-4333-8333-333333333333";
        jump_owner=Jump_state.owner ~scope:"main" ~container:"33333333-3333-4333-8333-333333333333";
-       block_id=Some 79;refresh=(fun () -> ());is_page=false;class_schema=false} in
+       block_id=Some 79;refresh=(fun () -> ());is_page=false;class_schema=false;read_only=false} in
     let editor = mount (fun _ -> Properties_value.view ~hover:None ctx row) in
     let beta_entry session =
       let owner_key = ctx.owner_key ^ "-22222222-2222-4222-8222-222222222222" in
@@ -4630,7 +4630,7 @@ let run_views ~registry ~profile ~finish =
               Wire.Map [Wire.kw "result",Wire.Nil]) else Wire.Nil));
           let ctx : Properties_value.ctx = {owner_key="property-completion";block_uuid="owner";
             jump_owner=Jump_state.owner ~scope:"main" ~container:"owner";
-            block_id=None;refresh=(fun () -> ());is_page=false;class_schema=false} in
+            block_id=None;refresh=(fun () -> ());is_page=false;class_schema=false;read_only=false} in
           let row = Wire.Map [Wire.kw "property-id",Wire.kw "fixture/escape";
             Wire.kw "value",(if ty="string" then Wire.String "seed" else Wire.Float 7.);
             Wire.kw "property",Wire.Map [Wire.kw "logseq.property/type",Wire.kw ty]] in
@@ -4707,7 +4707,7 @@ let run_views ~registry ~profile ~finish =
     let ctx : Properties_value.ctx =
       {owner_key="property-date-fixture";block_uuid="date-owner";block_id=Some 79;
        jump_owner=Jump_state.owner ~scope:"main" ~container:"date-owner";
-       refresh=(fun () -> ());is_page=false;class_schema=false} in
+       refresh=(fun () -> ());is_page=false;class_schema=false;read_only=false} in
     let reads = ref 0 in
     ignore (Fake_worker.install (fun name _ ->
       if name = "thread-api/entity" then incr reads;

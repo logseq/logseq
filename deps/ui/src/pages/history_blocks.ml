@@ -11,6 +11,7 @@ type flat_row =
   { row_depth : int
   ; row_key : string
   ; row_block : Model.block
+  ; row_area_data : Properties_state.area_data option
   }
 
 let history_block_key (block : Model.block) =
@@ -33,11 +34,15 @@ let shallow_render_block (block : Model.block) children =
   | _ :: _, None -> { base with Model.block_children = [ child_marker ] }
   | _ :: _, Some _ -> { base with Model.block_embed_children = [ child_marker ] }
 
-let canonical_flat_row cache depth key block =
-  let candidate = { row_depth = depth; row_key = key; row_block = block } in
+let canonical_flat_row cache depth key block area_data =
+  let candidate =
+    { row_depth = depth; row_key = key; row_block = block; row_area_data = area_data }
+  in
   match Hashtbl.find_opt cache key with
   | Some previous
-    when previous.row_depth = depth && previous.row_block = block -> previous
+    when previous.row_depth = depth
+         && previous.row_block = block
+         && previous.row_area_data = area_data -> previous
   | _ ->
       Hashtbl.replace cache key candidate;
       candidate
@@ -49,7 +54,7 @@ let collapsed_in_history (block : Model.block) collapse =
         block.Model.block_default_collapsed collapse
   | None -> block.Model.block_default_collapsed
 
-let flatten_history_rows cache blocks collapse =
+let flatten_history_rows cache area_data blocks collapse =
   let rows = ref [] in
   let rec walk depth items =
     List.iter
@@ -57,7 +62,12 @@ let flatten_history_rows cache blocks collapse =
         let children = S.children_of item in
         let rendered = shallow_render_block item children in
         let key = history_block_key item in
-        rows := canonical_flat_row cache depth key rendered :: !rows;
+        let row_area_data =
+          match item.Model.block_uuid with
+          | Some uuid -> Hashtbl.find_opt area_data uuid
+          | None -> None
+        in
+        rows := canonical_flat_row cache depth key rendered row_area_data :: !rows;
         if children <> [] && not (collapsed_in_history item collapse) then
           walk (depth + 1) children)
       items
@@ -79,6 +89,7 @@ let history_flat_row (item : flat_row) : t =
     let block_source = Signal.constant scheduler item.row_block in
     let depth_signal = Signal.constant scheduler item.row_depth in
     let on_toggle = toggle_history_collapse item.row_block in
+    let static_area_data = item.row_area_data in
     Ui_components.with_props
       [ Ui_components.Prop.position `relative
       ; Ui_components.Prop.padding_left (item.row_depth * Tree.children_indent) ]
@@ -86,7 +97,7 @@ let history_flat_row (item : flat_row) : t =
          ~style_class:"page-blocks-inner"
          [ Tree.block_row_sig ~scope:"history" ~editable:false ~virtualize:true
              ~depth:item.row_depth ~depth_signal ~flat:true ~on_toggle
-             ~include_live_data:false block_source ]))
+             ?static_area_data ~include_live_data:false block_source ]))
 
 let inline_status (session : History_view.session) =
   let status_of blocks detail =
@@ -120,7 +131,7 @@ let inline_content (session : History_view.session) =
         (Signal.map2
            (fun blocks collapse ->
              if blocks = [] then Hashtbl.reset row_cache;
-             flatten_history_rows row_cache blocks collapse)
+             flatten_history_rows row_cache session.History_view.detail_area_data blocks collapse)
            (Signal.value session.History_view.detail_blocks)
            (S.collapse_sig ()))
     in

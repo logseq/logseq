@@ -110,6 +110,13 @@
    [:head-version :int]
    [:page-uuid :string]])
 
+(def entity-history-projection-ok-schema
+  [:map
+   [:type [:= "history/entity-projection/ok"]]
+   [:rows [:sequential history-entity-version-row-schema]]
+   [:retention-before :int]
+   [:head-version :int]])
+
 (def history-version-schema
   [:map
    [:tx-id {:optional true} :uuid]
@@ -322,6 +329,7 @@
    :sync/pull pull-ok-schema
    :sync/page-history page-history-ok-schema
    :sync/page-history-projection page-history-projection-ok-schema
+   :sync/entity-history-projection entity-history-projection-ok-schema
    :sync/tx-batch [:or tx-batch-ok-schema tx-reject-schema http-error-response-schema]
    :sync/tx-receipts [:map
                       [:through :int]
