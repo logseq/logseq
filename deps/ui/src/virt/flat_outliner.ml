@@ -253,7 +253,7 @@ let journal_preview ~library item height =
         let line =
           if uuid = "" || not (Properties_state.block_needs_area b) then content
           else Lui_elements.scoped (fun ctx ->
-            Tree.positioned_line ctx ~scope:item.scope ~uuid ~key:item.row_key ~extras:[] b content)
+            Tree.positioned_line ctx ~scope:item.scope ~editable:false ~uuid ~key:item.row_key ~extras:[] b content)
         in
         [row ~margin_left:(Tree.children_indent * item.depth - 20)
            ~gap:4 ~cross:`start ~margin_top:2 ~min_width:0

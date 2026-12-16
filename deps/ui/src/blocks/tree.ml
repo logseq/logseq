@@ -995,10 +995,10 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
 
 (* Reserve the same leading space for the right-aligned hash and the
    13px remove icon with 2px on each side. The link stays mounted. *)
-let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
+let tag_chip ~key ~editable ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
   let priv = private_tag_ident ident in
   let publishing = Ui_services.env_publishing () in
-  let removable = not (priv || publishing) && owner_uuid <> "" && dbid > 0 in
+  let removable = editable && not (priv || publishing) && owner_uuid <> "" && dbid > 0 in
   let hash =
     Ui_components.with_props
       [ Ui_components.Prop.font_size "0.875rem"
@@ -1061,7 +1061,7 @@ let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
       chip ~padding_left:0 ~on_pointer_enter:(set_hover true)
         ~on_pointer_leave:(set_hover false) prefix)
 
-let tags_el uuid (b : Model.block) : t =
+let tags_el ~editable uuid (b : Model.block) : t =
   let quads =
     try List.map2
           (fun (tag, (tuuid, ident)) dbid -> (tag, tuuid, ident, dbid))
@@ -1096,7 +1096,7 @@ let tags_el uuid (b : Model.block) : t =
       row ~key:("tags-" ^ uuid) ~gap:4 ~cross:`center ~flex_wrap:`wrap
         ~min_height:24 ~max_width:256 ~style_class:"block-tags"
         (List.mapi (fun i (tag, tuuid, ident, dbid) ->
-           tag_chip ~key:(uuid ^ "-" ^ string_of_int i)
+           tag_chip ~key:(uuid ^ "-" ^ string_of_int i) ~editable
              ~owner_uuid:uuid ~tag ~tuuid ~ident ~dbid) tags)
 
 let content_wrap key (b : Model.block) children =
@@ -1206,12 +1206,12 @@ let row_drop_indicators ~scope uuid =
               (box ~height:2 ~corner_radius:1 ~background:"var(--ls-link-text-color)" [])))
        (S.drag_sig ()) ]
 
-let positioned_line ?(include_live_data = true) ctx ~scope ~uuid ~key ~extras b title =
+let positioned_line ?(include_live_data = true) ctx ~scope ~editable ~uuid ~key ~extras b title =
   let right_items =
     if Comments.is_comments_area b then
       [ spacer ~key:("tags-" ^ uuid) [] ]
     else if b.Model.block_tags <> [] then
-      [ tags_el uuid b ]
+      [ tags_el ~editable uuid b ]
     else []
   in
   let right_data =
@@ -1294,7 +1294,7 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
   let block_line =
     let extras = match extras with None -> []
       | Some extras -> Option.to_list (extras.right_of_block b) in
-    positioned_line ~include_live_data ctx ~scope ~uuid ~key ~extras b
+    positioned_line ~include_live_data ctx ~scope ~editable ~uuid ~key ~extras b
       (if Comments.is_comments_area b then
             Comments.area_view uuid b
           else
@@ -1774,7 +1774,7 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
                                              :block-right then tag chips *)
                                           Properties_area.block_right_chips ~scope:"reference"
                                             ~uuid
-                                        ; tags_el uuid b
+                                        ; tags_el ~editable uuid b
                                         ]))
                                     ]
                                 ])

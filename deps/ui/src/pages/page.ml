@@ -391,6 +391,7 @@ let title_tag_chips ~hover ~focused (page : Model.page) : t list =
                       (fun (i, tag) ->
                         Tree.tag_chip
                           ~key:("p" ^ string_of_int i)
+                          ~editable:true
                           ~owner_uuid:
                             (Option.value page.Model.page_uuid ~default:"")
                           ~tag
