@@ -68,8 +68,9 @@ let bracket_if_shown model_source s =
 let native_inline_parent context = function
   | Some parent ->
       Lui_ui.host context = Lui_protocol.GenericHost
-      && Lui_runtime.extension_identifier context.Lui_ui.ui_application parent
-         = Some "logseq-span"
+      && (match Lui_runtime.extension_identifier context.Lui_ui.ui_application parent with
+          | Some identifier -> identifier = "logseq-span"
+          | None -> Lui_ui.node_kind context parent = Lui_protocol.Paragraph)
   | None -> false
 
 let title_span ?key ?(attrs = []) ~style_class children =

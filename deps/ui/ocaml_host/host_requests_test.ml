@@ -1344,6 +1344,88 @@ let () =
   Logseq_katex.register registry;
   Logseq_codemirror.register registry;
   Logseq_editor.register registry;
+  let uuid = "22222222-2222-4222-8222-222222222222" in
+  let target = "Bracket Target" in
+  let source = "before [[" ^ target ^ "]] after" in
+  let model = { Model.initial with Model.repo = Some "native-reference-brackets-fixture" } in
+  let previous_read_model = !Runtime.read_model
+  and previous_model_source = !Runtime.model_source in
+  Runtime.read_model := (fun () -> model);
+  Render_inline.prime_ref_metas [ target, uuid ];
+  let app =
+    Lui_app.create_with_extensions backend registry model
+      (fun _ next -> next)
+      (fun _ ms _ ->
+        Runtime.model_source := Some ms;
+        Lui_elements.column
+          [ Render.wrap source
+          ; Lui_elements.paragraph ~as_:`Span ~truncate:true
+              (Render_inline.parse ~table:true source) ])
+  in
+  Fun.protect
+    ~finally:(fun () ->
+      ignore (Lui_app.dispose app);
+      Runtime.read_model := previous_read_model;
+      Runtime.model_source := previous_model_source;
+      Render_inline.invalidate_pull_caches ())
+    (fun () ->
+      ignore (Lui_app.start app);
+      ignore (Lui_app.flush app);
+      let rec text_of id =
+        match Lui_store.string_prop store id "text" with
+        | Some value -> value
+        | None -> String.concat "" (List.map text_of (Lui_store.child_ids store id))
+      in
+      let snapshot () =
+        Lui_store.preorder store
+        |> List.filter (fun id ->
+             Lui_store.string_prop store id "style-class" = Some "block-title-wrap"
+             || Lui_store.kind store id = "paragraph")
+        |> List.map (fun title ->
+             let children = Lui_store.child_ids store title in
+             ( List.filter_map (fun id ->
+                 if Lui_store.kind store id = "link" then
+                   Some (id, Lui_query.data_attr store id "data-uuid")
+                 else None) children
+             , List.filter (fun id ->
+                 match Lui_store.string_prop store id "text" with
+                 | Some value -> List.mem (String.trim value) [ "before"; "after" ]
+                 | None -> false) children
+             , String.concat "" (List.map text_of children) ))
+      in
+      let publish enabled =
+        ignore (Lui_app.send app
+          { model with graph_config =
+              Wire.Map [ Wire.kw "ui/show-brackets?", Wire.Bool enabled ] });
+        ignore (Lui_app.flush app)
+      in
+      let shown = snapshot () in
+      check "Native title and paragraph keep the named reference link inline with its text"
+        (List.length shown = 2
+         && List.for_all (fun (links, texts, content) ->
+              (match links with [ _, data_uuid ] -> data_uuid = Some uuid | _ -> false)
+              && List.length texts = 2
+              && content = source) shown);
+      publish false;
+      check "Hiding brackets keeps the reference link and its surrounding text nodes"
+        (snapshot ()
+         = List.map (fun (links, texts, _) ->
+             links, texts, "before " ^ target ^ " after") shown);
+      publish true;
+      check "Showing brackets restores the delimiters around the same reference link"
+        (snapshot () = shown))
+
+let () =
+  let store = Lui_store.create () in
+  let backend =
+    { backend_profile = profile MacOS GenericHost
+    ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) }
+  in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_katex.register registry;
+  Logseq_codemirror.register registry;
+  Logseq_editor.register registry;
   let previous_model_source = !Runtime.model_source in
   let app =
     Lui_app.create_with_extensions backend registry Model.initial
