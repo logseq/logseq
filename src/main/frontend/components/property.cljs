@@ -705,7 +705,8 @@
          ;; once, before opening, and measures it to the boundary's box,
          ;; which the room shui adds at a boundary's end never changes.
          ;; shui's own making room would scroll the dialog body a second
-         ;; time, so it stays out of it.
+         ;; time, so it stays out of it until a date picker takes over the
+         ;; popover (`hand-over-add-property-morph-room!`).
          :make-room? false
          :on-before-hide on-before-hide
          :on-after-hide on-after-hide
@@ -978,6 +979,22 @@
             (swap! *session assoc :cancel-pin
                    (pin-add-property-morph-text! trigger on-placed))))))))
 
+(defn- hand-over-add-property-morph-room!
+  "Once the combobox `popup-id` has moved on to a date or datetime property's
+   picker, hands making room over to shui (`:make-room?`), as the picker opened
+   from a value has it: the dialog body or the page scrolls so the picker shows
+   whole, and again as it grows (its Repeat settings), instead of the popover
+   scrolling inside. The morph made room for the combobox only, before it
+   opened; shui measures from where the row is now, laid over by the popover
+   (its negative side offset), on the side it opened on. So only one of them
+   scrolls at a time, and neither counts the other's room."
+  [*session popup-id]
+  (when (and (not (:room-handed-over? @*session))
+             (some-> (add-property-morph-content)
+                     (.querySelector ".ls-property-date-picker")))
+    (swap! *session assoc :room-handed-over? true)
+    (shui-popup/update-popup! popup-id :make-room? true)))
+
 (defn- watch-add-property-morph!
   "While the combobox is open: notes the keys pressed, for
    `add-property-morph-before-hide!`, and calls `(follow! frame?)` on scroll
@@ -1043,7 +1060,8 @@
         ;;  :top        the row's top, to tell when it has moved after closing
         ;;  :last-key   [key time] of the last key pressed while open
         ;;  :dismissed? closed by Esc, Backspace or a click outside
-        ;;  :ghost      see `leave-add-property-morph-ghost!`}
+        ;;  :ghost      see `leave-add-property-morph-ghost!`
+        ;;  :room-handed-over? see `hand-over-add-property-morph-room!`}
         *session (hooks/use-memo #(atom nil) [])
         hand-back! (fn []
                      (clear-add-property-morph-ghost! (:ghost @*session))
@@ -1080,7 +1098,10 @@
          (:open :covered)
          (watch-add-property-morph!
           *session
-          #(follow-add-property-morph-row! *session popup-id (hooks/deref *root) %))
+          (fn [frame?]
+            (follow-add-property-morph-row! *session popup-id (hooks/deref *root) frame?)
+            (when frame?
+              (hand-over-add-property-morph-room! *session popup-id))))
 
          :settling
          (await-add-property-morph-row! (hooks/deref *root) (:top @*session) hand-back!)
