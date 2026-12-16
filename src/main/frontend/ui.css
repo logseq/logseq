@@ -82,6 +82,13 @@
   }
 }
 
+/* The chosen type's description sits on the chosen fill, which
+   text-muted-foreground doesn't clear 4.5:1 against; it takes the row's
+   own text, a little softer than its name. */
+.ls-property-type-options [role="option"][data-highlighted] .ls-property-type-option-desc {
+  color: color-mix(in srgb, currentColor 85%, transparent);
+}
+
 /* The scroll fade's mask would hide the surface from those rows; the list
    repeats it behind them (see `ui/paint-fade-surface!`). */
 .item-results-wrap.ui__scroll-fade {
