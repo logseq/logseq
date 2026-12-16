@@ -5,6 +5,7 @@
             [logseq.e2e.fixtures :as fixtures]
             [logseq.e2e.keyboard :as k]
             [logseq.e2e.locator :as loc]
+            [logseq.e2e.page :as page]
             [logseq.e2e.util :as util]
             [wally.main :as w]))
 
@@ -14,7 +15,7 @@
   fixtures/new-logseq-page
   fixtures/validate-graph)
 
-(def ^:private property-types ["Text" "Number" "Date" "DateTime" "Checkbox" "URL" "Node"])
+(def ^:private property-types ["Text" "Number" "Date" "Date time" "Checkbox" "URL" "Node"])
 
 (defn add-new-properties
   [title-prefix]
@@ -36,7 +37,7 @@
         "Number" (do (assert/assert-is-visible (format "input[placeholder='%s']" (str "Set " property-name)))
                      (util/input "111")
                      (w/click (w/get-by-text "New option:")))
-        ("DateTime" "Date") (do
+        ("Date time" "Date") (do
                               (assert/assert-is-visible ".ls-property-dialog")
                               (k/enter)
                               (k/esc))
@@ -50,3 +51,49 @@
 (deftest new-property-test
   (let [title-prefix "new-property-test"]
     (add-new-properties title-prefix)))
+
+(defn- open-tag-add-property
+  [tag]
+  (page/new-page tag)
+  (page/convert-to-tag tag)
+  (util/exit-edit)
+  ;; open the tag's properties
+  (util/repeat-until-visible 5 ".ls-new-property .jtrigger"
+                             #(w/click (.first (w/-query ".ls-page-title a.block-control"))))
+  (w/click ".ls-new-property .jtrigger")
+  (assert/assert-is-visible "input[placeholder='Add property']"))
+
+(deftest tag-property-toolbar-test
+  (testing "a tag's new node property gets its type and its tag on the toolbar"
+    (let [tag "Meeting-toolbar"
+          property-name "attendees-toolbar"
+          node-tag "Person-toolbar"]
+      (open-tag-add-property tag)
+      (util/input property-name)
+      (w/click (w/get-by-text "New option:"))
+      (assert/assert-is-visible (format ".ls-property-add.is-toolbar:has-text('%s')" property-name))
+      (assert/assert-is-visible (w/get-by-text "Select a property type"))
+      (w/click (loc/and "span" (util/get-by-text "Node" true)))
+      (assert/assert-is-visible (w/get-by-text "Filter nodes by tag"))
+      (assert/assert-is-visible ".ls-property-tag-filter")
+      (assert/assert-is-visible (w/get-by-text "Skip choosing tag"))
+      ;; not on the tag before its tag filter is chosen
+      (assert/assert-have-count (format ".property-k:text('%s')" property-name) 0)
+      (util/input node-tag)
+      (w/click (w/get-by-text "New option:"))
+      (assert/assert-is-visible (format ".property-k:text('%s')" property-name))
+      (assert/assert-have-count ".ls-property-add.is-toolbar" 0)
+      (page/goto-page node-tag)
+      (assert/assert-is-visible ".ls-page-icon")))
+
+  (testing "Esc while choosing the tag closes the toolbar and keeps the property"
+    (let [tag "Meeting-toolbar-esc"
+          property-name "organizer-toolbar"]
+      (open-tag-add-property tag)
+      (util/input property-name)
+      (w/click (w/get-by-text "New option:"))
+      (w/click (loc/and "span" (util/get-by-text "Node" true)))
+      (assert/assert-is-visible ".ls-property-tag-filter")
+      (k/esc)
+      (assert/assert-have-count ".ls-property-add" 0)
+      (assert/assert-is-visible (format ".property-k:text('%s')" property-name)))))
