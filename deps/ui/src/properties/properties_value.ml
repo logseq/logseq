@@ -2135,16 +2135,14 @@ let node_view ~positioned ?(jump_target = true) ?(table_view = false) ?(bottom_p
                  ~foreground:(if icon_only then "inherit" else "var(--lx-gray-09)") []]
             else []))
     else if table_many then
-      Ui_components.with_props
-        [ Ui_components.Prop.cursor `pointer
-        ; Ui_components.Prop.hover_background "transparent" ]
-        (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0
-           ~accessibility_identifier:(anchor_id ^ "-picker")
-           ~label:(I18n.t "property/select-property-placeholder")
-           ~height:table_value_height ~min_height:table_value_height ~min_width:0
-           ~padding_horizontal:0 ~padding_vertical:0 ~main:`start
-           ~style_class:"empty-text-btn pdf-export-exclude"
-           ~on_press:(fun _ -> activate ()) [])
+      Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0
+        ~accessibility_identifier:(anchor_id ^ "-picker")
+        ~label:(I18n.t "property/select-property-placeholder")
+        ~height:table_value_height ~min_height:table_value_height ~min_width:0
+        ~padding_horizontal:0 ~padding_vertical:0 ~main:`start
+        ~style:(Slot_style.make ~hover_background:"transparent" ())
+        ~style_class:"empty-text-btn pdf-export-exclude"
+        ~on_press:(fun _ -> activate ()) []
     else
       Ui_components.button ~text:"" ~variant:`ghost
         ~accessibility_identifier:anchor_id
@@ -2484,7 +2482,7 @@ and block_value_wrap ?(panel_indent = false) (inner : t) : t =
                        ~width:22 ~height:24 ~opacity:0.4
                        []) ])
                 @ [
-                  Lui_elements.row ~height:24 ~cross:`center ~style_class:"bullet-link-wrap"
+                  Ui_components.bullet_link_wrap ~height:24
                     [ Ui_components.with_props
                         [ Ui_components.Prop.hover_background Ui_components.block_bullet_ring ]
                         (Lui_elements.row ~width:15 ~min_width:15 ~height:15 ~corner_radius:8

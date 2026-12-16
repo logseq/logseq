@@ -1997,11 +1997,6 @@ a.page-title {
 }
 
 .bullet-link-wrap {
-  display: inline-flex;
-  align-items: center;
-  line-height: 1;
-  vertical-align: middle;
-  color: var(--ls-primary-text-color);
 
   .ui__icon {
     opacity: 0.8;

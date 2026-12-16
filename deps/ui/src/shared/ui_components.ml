@@ -66,6 +66,12 @@ let block_bullet_color =
 let block_bullet_ring =
   "var(--lx-gray-04-alpha, var(--ls-block-bullet-border-color, var(--rx-gray-04-alpha)))"
 
+let bullet_link_wrap ?key ?height ?margin_left children =
+  with_props [Prop.line_height "1"]
+    (row ?key ?height ?margin_left ~style_class:"bullet-link-wrap"
+       ~display:`inline_flex ~cross:`center
+       ~foreground:"var(--ls-primary-text-color)" children)
+
 let block_bullet ?key ?(font_size = 16.) ?(opacity = 0.8) ?opacity_signal
     ?data_attrs () : t =
   (* The 0.4em dot sits inside the separate 1em hover/collapse target. *)

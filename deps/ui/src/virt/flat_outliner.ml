@@ -397,7 +397,7 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
   (Ui_parts.int_prop Lui_protocol.PaddingLeft ~value:(reactive indent source)
   (Ui_components.with_props [Ui_components.Prop.position `relative]
     (column ~key:(P.key (P.Block initial)) ~min_width:0 ~margin_left:(-20)
-      ~style_class:"page-blocks-inner"
+      ?style_class:(if native_controls then None else Some "page-blocks-inner")
       ~data_attrs:(reactive (fun row inset ->
         let attrs = block_attrs (block_of_row row) in
         if Option.is_some inset then ("data-selected-ancestor", "") :: attrs else attrs)
@@ -467,8 +467,7 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
       ; (* parent-child connector: child rows paint their ancestor guides only
            within their own row height — without this segment the line breaks
            between the parent bullet bottom and the first child row top *)
-        (let depth = List.length initial.ancestors in
-         let own_uuid = initial.block.Model.block_uuid in
+        (let own_uuid = initial.block.Model.block_uuid in
          if_ ~test:(reactive (fun row collapse ->
              let row = block_of_row row in
              S.children_of row.block <> []
@@ -492,8 +491,9 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
                  let width = if config.threading_enabled then
                      max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
                    else 1 in
-                 float_of_int (Tree.children_indent * (depth + 1) + Tree.guide_offset ~library (block_of_row row).block - 2)
-                 +. 2. -. float_of_int width /. 2.) threading source)
+                 let center = indent row + Tree.children_indent
+                   + Tree.guide_offset ~library (block_of_row row).block in
+                 float_of_int center -. float_of_int width /. 2.) threading source)
                (Ui_parts.int_prop Lui_protocol.WidthValue
                  ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
                    if config.threading_enabled then

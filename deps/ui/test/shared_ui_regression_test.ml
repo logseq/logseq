@@ -1842,7 +1842,43 @@ let property_panel_navigation ~registry ~profile =
     (Property_navigation.stops ctx.jump_owner = [] &&
      List.for_all (function Field f -> field_owner f.scope = None | _ -> true) stops)
 
+let jump_hint_lifetime ~registry ~profile =
+  let previous = !Jump_state.st in
+  Jump_state.st := None;
+  let owner = Jump_state.owner ~scope:"main" ~container:"jump-hint-test" in
+  let session = S.mount ~registry ~profile ~initial:Model.initial
+      ~reducer:(fun model () -> model)
+      ~view:(fun _ _ _ ->
+        Jump_state.target ~key:"field" ~owner ~activate:ignore
+          (Lui_elements.button ~text:"Field" [])) () in
+  Fun.protect ~finally:(fun () ->
+    Jump_state.exit ();
+    ignore (Lui_app.dispose session.S.app);
+    Jump_state.st := previous)
+    (fun () ->
+      let children () =
+        let overlay = List.find (fun n -> n.M.kind = "overlay") (nodes session) in
+        M.children session.S.tree overlay.M.id in
+      let button = List.find (fun n -> n.M.kind = "button") (children ()) in
+      let inactive () =
+        check "inactive jump target contains only the original button"
+          (List.map (fun n -> n.M.id) (children ()) = [button.M.id]) in
+      inactive ();
+      for _ = 1 to 2 do
+        Jump_state.start ~owner:(Some owner) ~rank:(fun _ -> 0) ~clear_selection:ignore ();
+        S.flush session;
+        check "jump mode places the first shortcut after its stable target"
+          (match children () with
+           | [target; hint] -> target.M.id = button.M.id && class_has hint "jtrigger-id"
+               && M.string_prop hint "text" = Some "a"
+           | _ -> false);
+        Jump_state.exit ();
+        S.flush session;
+        inactive ()
+      done)
+
 let run_views ~registry ~profile ~finish =
+  jump_hint_lifetime ~registry ~profile;
   hidden_property_scope ();
   let finish () = bottom_pills_commit ~profile ~finish in
   bottom_pills ~profile;

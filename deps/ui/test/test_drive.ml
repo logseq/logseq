@@ -2065,6 +2065,29 @@ let test_journal_reorder_move_collapse () =
        check
          ("outline reading order r1,r3,r2,r2c,r4 (got " ^ String.concat "," got ^ ")")
          false);
+  let connector_left () =
+    let block = List.find (fun n -> has_tok n "ls-block" && attr_val n "data-blockid" = Some "r2")
+        (M.all_nodes (tree ())) in
+    let row = Option.get block.M.parent in
+    List.find_map (fun n ->
+      let prop = Hashtbl.find_opt n.M.props in
+      match prop "inset-top", prop "inset-bottom", prop "inset-left" with
+      | Some (Wv.FloatValue 13.), Some (Wv.FloatValue 0.), Some (Wv.FloatValue left) -> Some left
+      | _ -> None) (M.children (tree ()) row)
+  in
+  let original = connector_left () in
+  let parent_ids = block_row_ids ["r2"; "r2c"] in
+  let nested = { b3 with Model.block_children = [b2] } in
+  send (Action.Journals_loaded [journal_day [b1; nested; b4]]);
+  flush ();
+  check "expanded parent connector moves with indentation"
+    (Option.is_some original &&
+     connector_left () = Option.map (fun left -> left +. float_of_int Tree.children_indent) original);
+  eq "indent preserves the parent and child rows" parent_ids (block_row_ids ["r2"; "r2c"]) show_ids;
+  send (Action.Journals_loaded [journal_day [b1; b3; b2; b4]]);
+  flush ();
+  check "outdent restores the parent connector" (connector_left () = original);
+  eq "outdent preserves the parent and child rows" parent_ids (block_row_ids ["r2"; "r2c"]) show_ids;
   (* indent/outdent: r2's child moves under r3 — a cross-parent keyed
      move, remove from one list + insert into another *)
   let ops1 = ops_now () in

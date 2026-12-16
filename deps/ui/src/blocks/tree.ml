@@ -319,9 +319,7 @@ let children_container ?on_toggle ~library uuid
       ; content ])))
 
 let heading_attrs (b : Model.block) =
-  match block_heading_lvl b with
-  | Some n -> [ ("data-has-heading", string_of_int n) ]
-  | _ -> []
+  Option.map (fun n -> [ "data-has-heading", string_of_int n ]) (block_heading_lvl b)
 
 (* -- control wrap: collapse arrow + bullet -- *)
 
@@ -752,16 +750,10 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
   (row ~key:("ctrlw-" ^ uuid) ~height:24 ~cross:`center
     ?margin_top:native_heading_offset ?margin_bottom:(Option.map Int.neg native_heading_offset)
     ~style_class:"block-control-wrap"
-    ~data_attrs:
-      (heading_attrs
-      @ [ ( "style"
-          , "position:relative"
-            ^
-            match heading with
-            | Some 1 -> ";top:1rem"
-            | Some 2 -> ";top:0.625rem"
-            | _ -> "" )
-        ])
+    ~data_attrs:(match heading, native_heading_offset with
+      | Some 1, None -> ("style", "top:1rem") :: heading_attrs
+      | Some 2, None -> ("style", "top:0.625rem") :: heading_attrs
+      | _ -> heading_attrs)
     [ threading_elbow
     ; (if b.Model.block_is_page then Logseq_el.fragment []
        else
@@ -779,15 +771,8 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
     ; (if Ui_services.env_native_block_controls () && not order_list then
          visible_bullet
        else
-         row ~key:("blw-" ^ uuid) ~style_class:"bullet-link-wrap" ~cross:`center
-           ~margin_left:(if order_list then -3 else 0)
-           ~foreground:"var(--ls-primary-text-color)"
-           ~data_attrs:
-             [ ( "style"
-               , "display:inline-flex;align-items:center;line-height:1;\
-                  vertical-align:middle" )
-             ]
-           [ visible_bullet ])
+         Ui_components.bullet_link_wrap ~key:("blw-" ^ uuid)
+           ~margin_left:(if order_list then -3 else 0) [ visible_bullet ])
     ]))
 
 (* -- content vs editor -- *)
@@ -1145,9 +1130,7 @@ let content_wrap key (b : Model.block) children =
     (row ~key:("cew-" ^ key) ~grow:1. ~min_width:0 ~gap:4 ~flex_wrap:`wrap
        ~margin_vertical:(if quote then 8 else 0)
        ~style_class:"block-content-or-editor-wrap"
-       ~data_attrs:(match b.block_display_type with
-         | Some dt -> [ ("data-node-type", dt) ]
-         | None -> [])
+       ?data_attrs:(Option.map (fun dt -> [ "data-node-type", dt ]) b.block_display_type)
        ((if quote then
            [ Ui_components.with_props
                [ Ui_components.Prop.position `absolute
@@ -1369,10 +1352,7 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
         ?on_pointer_leave:(Option.map (fun hover -> fun _ ->
           Signal.set hover false;
           Runtime.flush ()) row_hover)
-        ~data_attrs:
-          ((match block_heading_lvl b with
-            | Some lvl -> [ ("data-has-heading", string_of_int lvl) ]
-            | None -> []))
+        ?data_attrs:(heading_attrs b)
         [ control_wrap ?hover:row_hover ~editing ?threading ?active_chain ~wide_order_gutter
             ~flat ~depth ~scope ~collapse_scope:scope ~library uuid b
         ; column ~key:("col-" ^ key) ~grow:1. ~min_width:0
@@ -1742,7 +1722,7 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
         ?on_pointer_leave:(Option.map (fun hover -> fun _ ->
           Signal.set hover false;
           Runtime.flush ()) row_hover)
-        ~data_attrs:(heading_attrs b)
+        ?data_attrs:(heading_attrs b)
         [ control_wrap ?hover:row_hover ~editing ~on_toggle ~siblings ~wide_order_gutter
             ~depth ~scope:collapse_scope ~collapse_scope ~library uuid b
         ; column ~key:("col-" ^ key) ~grow:1. ~min_width:0
