@@ -139,6 +139,7 @@ let decode name fields : event option =
             ; alt = bool_field fields "alt"
             ; meta = bool_field fields "meta"
             ; ctrl = bool_field fields "ctrl"
+            ; synthetic = false
             }
           in
           Some (Key (kev, bool_field fields "repeat"))

@@ -2368,6 +2368,11 @@ let filter_property_idents (filters : Wire.t) : string list =
       | _ -> [])
   | _ -> []
 
+let watch_config_attr ident =
+  (* Refs-count is derived from incoming block/refs datoms; no datom is
+     ever written to the synthetic attribute itself. *)
+  watch_attr (if ident = "block.temp/refs-count" then "block/refs" else ident)
+
 let view_value_watch_keys (config : view_config) (view_partition : string)
     : Wire.t list =
   let keys =
@@ -2378,7 +2383,7 @@ let view_value_watch_keys (config : view_config) (view_partition : string)
             match item with
             | Wire.Map kvs -> (
                 match Plain_value.map_get "id" kvs with
-                | Some (Wire.Keyword id) -> Some (watch_attr id)
+                | Some (Wire.Keyword id) -> Some (watch_config_attr id)
                 | _ -> None)
             | _ -> None)
           items
@@ -2386,7 +2391,7 @@ let view_value_watch_keys (config : view_config) (view_partition : string)
   in
   let keys =
     match config.vc_filters with
-    | Some f -> keys @ List.map watch_attr (filter_property_idents f)
+    | Some f -> keys @ List.map watch_config_attr (filter_property_idents f)
     | None -> keys
   in
   let keys =
@@ -2397,23 +2402,38 @@ let view_value_watch_keys (config : view_config) (view_partition : string)
   let keys =
     match config.vc_group_by, config.vc_group_sort with
     | Some g, Some gs ->
-        keys @ [ watch_attr g; watch_attr gs; watch_attr "block/title" ]
-    | Some g, None -> keys @ [ watch_attr g; watch_attr "block/title" ]
+        keys @ [ watch_config_attr g; watch_config_attr gs; watch_attr "block/title" ]
+    | Some g, None -> keys @ [ watch_config_attr g; watch_attr "block/title" ]
     | _ -> keys
   in
   if view_partition = "grouped-list" then
     keys @ [ watch_attr "block/parent"; watch_attr "block/order" ]
   else keys
 
+let property_class_membership_keys db (property : entity) : Wire.t list =
+  let direct_classes =
+    Db_view.property_declaring_class_ids db property.id |> Db_reference.IdSet.elements
+  in
+  let relevant_classes =
+    List.concat_map
+      (fun class_id -> class_id :: Db_class.get_structured_children db class_id)
+      direct_classes
+  in
+  List.map
+    (fun class_uuid -> wk1 "class-membership" (Wire.Uuid class_uuid))
+    (scope_uuids db relevant_classes)
+
 let view_watch_keys db (view_uuid : string) (owner : entity option)
     (feature_type : string) (config : view_config) (view_partition : string) : watch =
   if feature_type = "unlinked-references" then Watch_keys []
+  else if feature_type = "linked-references" then
+    (* Linked-reference membership depends on descendant reference chains,
+       hidden ancestors, aliases and page membership. Treat that dependency
+       graph as opaque rather than accidentally freezing filtered branches. *)
+    Watch_all
   else
     let owner_uuid = Option.map uuid_of owner in
-    let value_keys =
-      if feature_type = "linked-references" then []
-      else view_value_watch_keys config view_partition
-    in
+    let value_keys = view_value_watch_keys config view_partition in
     let base =
       value_keys @ [ watch_entity view_uuid ]
       @ (match owner_uuid with Some u -> [ watch_entity u ] | None -> [])
@@ -2432,25 +2452,18 @@ let view_watch_keys db (view_uuid : string) (owner : entity option)
                @ List.map (fun cu -> wk1 "class-membership" (Wire.Uuid cu)) classes)
         | None -> Watch_keys base)
     | "property-objects" -> (
-        match Option.bind owner Ldb.ident_of with
-        | Some ident ->
-            Watch_keys (base @ [ wk1 "property-membership" (Wire.keyword ident) ])
-        | None ->
-            fail "View property owner has no ident"
-              [ ( Wire.keyword "owner-uuid"
-                , match owner_uuid with Some u -> Wire.Uuid u | None -> Wire.Nil ) ])
-    | "linked-references" -> (
         match owner with
-        | Some o ->
-            let class_children =
-              if Ldb.is_class o then Db_class.get_structured_children db o.id else []
-            in
-            let refs_scope =
-              scope_uuids db (o.id :: Db_view.get_block_alias db o.id @ class_children)
-            in
-            Watch_keys
-              (base @ [ wkey [ Wire.keyword "ref-scope" ] ]
-               @ List.map (fun tu -> wk1 "refs" (Wire.Uuid tu)) refs_scope)
+        | Some o -> (
+            match Ldb.ident_of o with
+            | Some ident ->
+                Watch_keys
+                  (base @ [ wk1 "property-membership" (Wire.keyword ident)
+                          ; wkey [ Wire.keyword "class-tree" ] ]
+                   @ property_class_membership_keys db o)
+            | None ->
+                fail "View property owner has no ident"
+                  [ ( Wire.keyword "owner-uuid"
+                    , match owner_uuid with Some u -> Wire.Uuid u | None -> Wire.Nil ) ])
         | None -> Watch_keys base)
     | _ -> Watch_keys base
 

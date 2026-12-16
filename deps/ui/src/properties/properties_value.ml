@@ -844,6 +844,21 @@ let navigation_stops ctx row =
         Field {scope = text_editor_scope owner ident; uuid}) values
   else control (ty = "number" && not many)
 
+let editable_press ~scope detail =
+  match Ui_services.dom_element_at detail.Lui_protocol.x detail.Lui_protocol.y with
+  | Some target ->
+      let inside_cell =
+        match target.Ui_services.closest "[data-field-editor-scope]" with
+        | Some owner -> owner.Ui_services.attr "data-field-editor-scope" = Some scope
+        | None -> false
+      in
+      if not inside_cell then true
+      else
+        (match target.Ui_services.closest Editor_selectors.block_edit_exclusions with
+         | Some control -> control.Ui_services.attr "data-field-editor-scope" <> None
+         | None -> true)
+  | None -> true
+
 let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
  Lui_elements.scoped (fun context ->
   Editor_state.ensure context;
@@ -871,6 +886,17 @@ let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
        latest_block) uuid
   in
   let creating = ref false in
+  (* Mouse activation emits PressDetail before its paired Press. Keep only
+     interactive hits until that Press; the timer clears orphaned details when
+     no primary press follows. *)
+  let interactive_mouse_press = ref false in
+  let note_mouse_press detail =
+    interactive_mouse_press := not (editable_press ~scope detail);
+    if !interactive_mouse_press then
+      ignore
+        (Ui_services.timers_timeout
+           (fun () -> interactive_mouse_press := false) 0)
+  in
   let activate () =
     match uuid with
     | Some uuid ->
@@ -891,6 +917,10 @@ let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
             Ui_services.log_error ("Property editor activation failed", error);
             Js.Promise.resolve ()))
     | None -> ()
+  in
+  let press () =
+    if !interactive_mouse_press then interactive_mouse_press := false
+    else activate ()
   in
   let activate_pending () =
     if alive () && take_pending_edit ~owner_key:ctx.owner_key
@@ -940,7 +970,9 @@ let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
                         ~text_alignment:`start ~style_class:"pv-scalar"
                         ~main:`start ~min_height:24 ~min_width:0 ~padding:0
                         ~foreground:"var(--ls-primary-text-color)" ~data_attrs:(value_attrs data_attrs)
-                        ~on_press:(fun _ -> activate ()) [content])
+                        ~on_press_detail:note_mouse_press
+                        ~on_press:(fun _ -> press ())
+                        [ column ~grow:1.0 ~min_width:0 [ content ] ])
                else if ident = D.description_ident && ctx.class_schema then
                    value_button ~data_attrs ~text:(I18n.t "property/add-description")
                      ~on_press:(fun _ -> activate ()) ()

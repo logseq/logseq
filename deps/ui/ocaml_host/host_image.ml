@@ -438,17 +438,62 @@ let decode_svg encoded =
         Some (Ok (Lui_svg.to_scene_image ~w:width ~h:height
           (Lui_svg.rasterize doc ~w:width ~h:height))))
 
+let resize_image ~max_edge (image : Lui_scene.image) =
+  let longest = max image.iw image.ih in
+  if max_edge <= 0 || longest <= max_edge then image
+  else
+    let scale = float max_edge /. float longest in
+    let width = max 1 (int_of_float (float image.iw *. scale +. 0.5)) in
+    let height = max 1 (int_of_float (float image.ih *. scale +. 0.5)) in
+    let pixels = Bytes.make (width * height * 4) '\000' in
+    let x_ratio = float image.iw /. float width in
+    let y_ratio = float image.ih /. float height in
+    let channel x y c = float (Bytes.get_uint8 image.ipix ((y * image.iw + x) * 4 + c)) in
+    for y = 0 to height - 1 do
+      let v = (float y +. 0.5) *. y_ratio -. 0.5 in
+      let y_floor = int_of_float (Float.floor v) in
+      let ty = v -. float y_floor in
+      let top = max 0 (min y_floor (image.ih - 1)) in
+      let bottom = max 0 (min (y_floor + 1) (image.ih - 1)) in
+      for x = 0 to width - 1 do
+        let u = (float x +. 0.5) *. x_ratio -. 0.5 in
+        let x_floor = int_of_float (Float.floor u) in
+        let tx = u -. float x_floor in
+        let left = max 0 (min x_floor (image.iw - 1)) in
+        let right = max 0 (min (x_floor + 1) (image.iw - 1)) in
+        let output = (y * width + x) * 4 in
+        for c = 0 to 3 do
+          let top_value =
+            channel left top c *. (1. -. tx) +. channel right top c *. tx
+          in
+          let bottom_value =
+            channel left bottom c *. (1. -. tx) +. channel right bottom c *. tx
+          in
+          let value = top_value *. (1. -. ty) +. bottom_value *. ty in
+          Bytes.set_uint8 pixels (output + c) (max 0 (min 255 (int_of_float (value +. 0.5))))
+        done
+      done
+    done;
+    Lui_scene.new_image ~w:width ~h:height pixels
+
+let limit_bitmap ~max_edge (image, natural_size) =
+  resize_image ~max_edge image, natural_size
+
 let decode_sized ~max_edge encoded =
   let full = Result.map (fun (image : Lui_scene.image) -> image, (image.iw, image.ih)) in
   match decode_svg encoded with
-  | Some result -> full result
+  | Some result -> Result.map (limit_bitmap ~max_edge) (full result)
   | None ->
       match Lui_image.sniff encoded with
-      | Some Lui_image.Jpeg -> platform_bitmap ~max_edge encoded
-      | Some Lui_image.Png when Host_platform.is_macos -> platform_bitmap ~max_edge encoded
+      | Some Lui_image.Jpeg ->
+          Result.map (limit_bitmap ~max_edge) (platform_bitmap ~max_edge encoded)
+      | Some Lui_image.Png when Host_platform.is_macos ->
+          Result.map (limit_bitmap ~max_edge) (platform_bitmap ~max_edge encoded)
       | None when Host_platform.is_macos || sniff_webp encoded || sniff_heif encoded ->
-          platform_bitmap ~max_edge:0 encoded
-      | _ -> full (Result.map Lui_image.to_scene_image (Lui_image.decode encoded))
+          Result.map (limit_bitmap ~max_edge) (platform_bitmap ~max_edge encoded)
+      | _ ->
+          Result.map (limit_bitmap ~max_edge)
+            (full (Result.map Lui_image.to_scene_image (Lui_image.decode encoded)))
 
 let decode encoded = Result.map fst (decode_sized ~max_edge:0 encoded)
 

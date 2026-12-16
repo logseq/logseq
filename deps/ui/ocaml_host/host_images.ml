@@ -187,7 +187,7 @@ let sync_node t retired store id =
   let lazy_image = url <> None && Lui_store.string_prop store id "loading" = Some "lazy" in
   let max_edge =
     match t.pixel_scale with
-    | Some scale when lazy_image && Host_platform.is_macos ->
+    | Some scale when lazy_image ->
         (match Lui_store.int_prop store id "width", Lui_store.int_prop store id "height" with
          | Some w, Some h when w > 0 && h > 0 && Lui_store.prop store id "source-width" = None ->
              int_of_float (ceil (float (max w h) *. scale ()))

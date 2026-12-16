@@ -171,12 +171,22 @@ let str_ends (s : string) (suf : string) : bool =
   n >= m && String.sub s (n - m) m = suf
 
 let split_lines (s : string) : string list =
-  let parts = String.split_on_char '\n' s in
-  List.map
-    (fun l ->
-      let n = String.length l in
-      if n > 0 && l.[n - 1] = '\r' then String.sub l 0 (n - 1) else l)
-    parts
+  let parts =
+    List.map
+      (fun l ->
+        let n = String.length l in
+        if n > 0 && l.[n - 1] = '\r' then String.sub l 0 (n - 1) else l)
+      (String.split_on_char '\n' s)
+  in
+  (* clojure.string/split-lines uses Java String.split semantics: trailing
+     empty fields are discarded, while interior blank lines are kept. *)
+  let rec drop_trailing_empty_rev = function
+    | "" :: rest -> drop_trailing_empty_rev rest
+    | xs -> xs
+  in
+  match parts with
+  | [ "" ] -> parts
+  | _ -> List.rev (drop_trailing_empty_rev (List.rev parts))
 
 (* cljs string/join over mixed values used by raw-text — all args are
    strings in this pipeline. *)

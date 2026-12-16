@@ -1286,32 +1286,53 @@ let test_enter_split (h : host) =
    | _ -> check "enter re-targets focus" false);
   Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Enter", false));
   Editor_keys.apply_input e.S.uuid (EI.Key (EM.key_ev "Enter", false));
-  check "rapid Enter input is swallowed while the first insert is pending"
-    (current_titles () = ["ab"; "cd"]
-     && (editing_now ()).S.uuid = e.S.uuid
-     && (editing_now ()).S.buffer = "cd");
+  check "rapid Enter input splits once per key while inserts are pending"
+    (current_titles () = ["ab"; ""; ""; "cd"]
+     && (editing_now ()).S.uuid <> e.S.uuid
+     && (editing_now ()).S.buffer = ""
+     && (editing_now ()).S.model.EM.caret = 0);
   Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Backspace", false));
   check "Backspace in the old sink preserves an untouched pending insertion"
-    (current_titles () = ["ab"; "cd"]);
+    (current_titles () = ["ab"; ""; ""; "cd"]);
   Editor_keys.apply_input "b1" (EI.Insert "x");
   Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Backspace", false));
   check "Backspace in the old sink can still erase text typed during an insertion"
-    ((editing_now ()).S.buffer = "cd" && (editing_now ()).S.model.EM.caret = 0);
+    ((editing_now ()).S.buffer = "" && (editing_now ()).S.model.EM.caret = 0);
   let* () = settle h 40 in
   check "each rapid Enter emitted one insert"
-    (List.length (List.filter ((=) "insert-blocks") (op_names ())) = 1);
+    (List.length (List.filter ((=) "insert-blocks") (op_names ())) = 3);
   h.sync_page ();
   check "rapid enter ordering survives refresh"
-    (current_titles () = [ "ab"; "cd" ]);
-  check "editing stays on the pending new block" ((editing_now ()).S.buffer = "cd");
+    (current_titles () = [ "ab"; ""; ""; "cd" ]);
+  check "editing stays on the pending new block" ((editing_now ()).S.buffer = "");
   (* Enter still splits normally after the ordered insertion batch settles. *)
   let settled = editing_now () in
   Editor_keys.apply_input settled.S.uuid (EI.Key (EM.key_ev "Enter", false));
   let e2 = editing_now () in
   check "settled enter makes empty sibling" (e2.S.buffer = "");
-  check "settled enter ordering" (current_titles () = [ "ab"; ""; "cd" ]);
+  check "settled enter ordering" (current_titles () = [ "ab"; ""; ""; ""; "cd" ]);
   let* () = settle h 40 in
   h.sync_page ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_new_block_command_ignores_quick_add_binding (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "abcd" ];
+  set_editing ~uuid:"b1" ~buffer:"abcd" ~caret:4 ~base:"abcd";
+  install_worker ~repo:h.repo h;
+  let previous_shortcuts = Ui_services.storage_get "ls-shortcuts" in
+  Ui_services.storage_set "ls-shortcuts" "{:editor/quick-add [\"enter\"]}";
+  Keymap_data.reload_shortcuts ();
+  Editor_keys.dispatch_command "editor/new-block";
+  check "Create new block command is not treated as a physical Quick Add key"
+    ((editing_now ()).S.uuid <> "b1" && current_titles () = [ "abcd"; "" ]
+     && not (Dialogs_state.is_open "quick-add"));
+  (match previous_shortcuts with
+   | Some value -> Ui_services.storage_set "ls-shortcuts" value
+   | None -> Ui_services.storage_remove "ls-shortcuts");
+  Keymap_data.reload_shortcuts ();
+  let* () = settle h 40 in
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -4607,6 +4628,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_quick_add_resync_preserves_saved_draft h in
   let* () = test_undo_redo_resync h in
   let* () = test_enter_split h in
+  let* () = test_new_block_command_ignores_quick_add_binding h in
   let* () = test_exit_during_input h in
   let* () = test_fast_numbered_enter h in
   let* () = test_fast_enter_backspace_empty_new_block h in

@@ -9541,7 +9541,8 @@ let () = with_test_entry (fun () ->
       List.iter (fun value ->
         expect ("Page deletion confirmation must paint " ^ value)
           (List.exists (fun (id,text) -> in_confirmation id && text=value) !drawn_text))
-        [(I18n.t "page.delete/batch-confirm-title");"1. row-a";I18n.total 1];
+        [I18n.t "page.delete/batch-confirm-title"; "1. row-a"; I18n.total 1;
+         I18n.t "page.delete/incoming-links-warning"];
       let cancel = List.find (fun id -> Lui_store.kind store id="button"
         && Lui_store.string_prop store id "text"=Some (I18n.t "ui/cancel") && in_confirmation id)
         (Lui_store.preorder store) in
