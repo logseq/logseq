@@ -5,7 +5,8 @@
             [logseq.e2e.locator :as loc]
             [logseq.e2e.util :as util]
             [wally.main :as w])
-  (:import (com.microsoft.playwright TimeoutError)))
+  (:import (com.microsoft.playwright Locator$GetByRoleOptions Locator$GetByTextOptions TimeoutError)
+           (com.microsoft.playwright.options AriaRole)))
 
 (defn goto-page
   [page-name]
@@ -21,25 +22,53 @@
   []
   (util/get-text "div[data-testid='page title'] .block-title-wrap"))
 
-(defn new-page
+(def ^:private create-page-dialog
+  "Choosing \"Create page\" in search morphs the search dialog in place into an
+  inline dialog showing the new page."
+  "div[role='dialog'].ls-dialog-cmdk")
+
+(defn- page-title
+  "Locator for the page title reading exactly `title` within `container-q`."
+  [container-q title]
+  (.getByText (w/-query (str container-q " div[data-testid='page title']"))
+              title
+              (.setExact (Locator$GetByTextOptions.) true)))
+
+(defn- click-create-page-item
   [title]
-  ;; Question: what's the best way to close all the popups?
-  ;; close popup, exit editing
-  ;; (repl/pause)
+  (util/search title)
+  (let [create-page-item (loc/filter ".search-results > div"
+                                     :has-text (str "Create page called '" title "'"))]
+    (w/wait-for create-page-item)
+    (w/click (.first create-page-item))))
+
+(defn- open-page-from-create-dialog
+  [title]
+  (let [dialog (w/-query create-page-dialog)]
+    (w/wait-for (page-title create-page-dialog title))
+    (w/click (.getByRole dialog AriaRole/BUTTON
+                         (-> (Locator$GetByRoleOptions.)
+                             (.setName "Open page")
+                             (.setExact true))))
+    (w/wait-for-not-visible create-page-dialog)))
+
+(defn- edit-new-page
+  "Start editing the page's first block, as creating a page from search used to."
+  [title]
+  (w/wait-for (page-title "#main-content-container" title))
+  (w/click "#main-content-container .ls-page-blocks .block-add-button")
+  (util/wait-editor-visible))
+
+(defn new-page
+  "Create page `title` from search, open it and start editing its first block."
+  [title]
   (try
-    (util/search title)
-    (let [create-page-item (loc/filter ".search-results > div"
-                                       :has-text (str "Create page called '" title "'"))]
-      (w/wait-for create-page-item)
-      (w/click (.first create-page-item)))
+    (click-create-page-item title)
     (catch TimeoutError _e
       (k/esc)
-      (util/search title)
-      (let [create-page-item (loc/filter ".search-results > div"
-                                         :has-text (str "Create page called '" title "'"))]
-        (w/wait-for create-page-item)
-        (w/click (.first create-page-item)))))
-  (util/wait-editor-visible))
+      (click-create-page-item title)))
+  (open-page-from-create-dialog title)
+  (edit-new-page title))
 
 (defn delete-page
   [page-name]
