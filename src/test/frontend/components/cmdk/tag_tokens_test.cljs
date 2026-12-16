@@ -18,7 +18,9 @@
     (is (= ["tag"] (names "https://example.com/#a #tag"))))
   (testing "## and names with # in them aren't tags"
     (is (= [] (names "## Heading")))
-    (is (= [] (names "#C#")))))
+    (is (= [] (names "#C#")))
+    (is (= [] (names "#[[x #y]]")))
+    (is (= ["z"] (names "#[[x #y]] #z")))))
 
 (deftest parse-positions
   (is (= [{:start 6 :end 14 :name "Lecture" :bracket? false :closed? true}]
@@ -63,6 +65,8 @@
   (is (= "Badabing Badaboom" (tag-tokens/strip-tags "Badabing Badaboom #Lecture")))
   (is (= "Badabing Badaboom" (tag-tokens/strip-tags "Badabing #Lecture Badaboom")))
   (is (= ["Fall 2026" "Lecture"] (tag-tokens/tag-names "Notes #[[Fall 2026]] #Lecture #Lecture")))
+  (testing "duplicates differing only in case count once, first spelling wins"
+    (is (= ["zork"] (tag-tokens/tag-names "DupZ #zork #Zork"))))
   (is (= "Notes" (tag-tokens/strip-tags "Notes #[[Fall 2026]] #Lecture")))
   (testing "a lone # isn't a tag, so it stays in the title"
     (is (= [] (tag-tokens/tag-names "Title #")))

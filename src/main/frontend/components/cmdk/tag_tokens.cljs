@@ -68,7 +68,11 @@
     (loop [i 0 tokens []]
       (if-let [hash-idx (when (< i n) (string/index-of s "#" i))]
         (if-let [token (token-at s hash-idx)]
-          (recur (:end token) (conj tokens token))
+          (if (and (:bracket? token) (string/includes? (:name token) "#"))
+            ;; `#[[x #y]]`: no tag can be named with a #, and the # inside
+            ;; doesn't start one either
+            (recur (:end token) tokens)
+            (recur (:end token) (conj tokens token)))
           (recur (inc hash-idx) tokens))
         tokens))))
 
@@ -78,14 +82,18 @@
   (not (string/blank? (:name token))))
 
 (defn tag-names
-  "Tag names in `s`, trimmed, in typed order, without duplicates."
+  "Tag names in `s`, trimmed, in typed order, without duplicates (ignoring
+   case, as tags are looked up: the first spelling wins)."
   [s]
   (->> (parse s)
        (filter tag-token?)
        (map (comp string/trim :name))
        (remove string/blank?)
-       distinct
-       vec))
+       (reduce (fn [[seen acc] tag-name]
+                 (let [k (string/lower-case tag-name)]
+                   (if (contains? seen k) [seen acc] [(conj seen k) (conj acc tag-name)])))
+               [#{} []])
+       second))
 
 (defn- remove-tokens
   "`s` without `tokens`, whitespace collapsed. Separators left between tags
