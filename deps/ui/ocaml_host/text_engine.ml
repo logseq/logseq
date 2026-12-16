@@ -626,11 +626,14 @@ let is_title_flow store id =
   && inline_span_kind (Lui_store.kind store id)
 
 let is_flow_root store id =
-  Lui_store.string_prop store id "style-class" = Some "ed-line"
-  || Lui_store.string_prop store id "style-class" = Some "markdown-table-cell-text"
-  || Lui_store.string_prop store id "style-class" = Some "property-value-title"
+  let style_class = Lui_store.string_prop store id "style-class" in
+  style_class = Some "ed-line"
+  || style_class = Some "markdown-table-cell-text"
+  || style_class = Some "property-value-title"
   || num_prop store id "line-clamp" <> None
-  || (is_title_flow store id && contains_shaped_inline store id)
+  || (style_class = Some "block-title-wrap"
+      && inline_span_kind (Lui_store.kind store id)
+      && contains_shaped_inline store id)
 
 let inline_object_ascent height (metrics : Lui_text.metrics) =
   Float.max 0. (Float.min height ((height +. metrics.ascent -. metrics.descent) /. 2.))
