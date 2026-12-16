@@ -259,8 +259,6 @@
  :cmdk.info/create-page "创建名为“{1}”的页面"
  :cmdk.info/create-tag "创建名为“{1}”的标签"
  :cmdk.info/new-tag-create-page "新标签 · 创建名为“{1}”的页面"
- :cmdk.info/tag-page-count-many "{1} 个页面"
- :cmdk.info/tag-page-count-one "{1} 个页面"
 
  :cmdk.input/default-placeholder "你在找什么？"
  :cmdk.input/move-blocks-placeholder "移动块到"
@@ -274,6 +272,8 @@
  :cmdk.preview/object-count-one "{1} 个对象"
  :cmdk.preview/query "查询"
  :cmdk.preview/show "显示预览"
+
+ :cmdk.tag-picker/new-tag "新建标签："
 
  :cmdk.tip/choose-tag "{1} 选择标签 · Esc 保留文本"
  :cmdk.tip/choose-tag-complete "{1} 选择标签 · {2} 补全 · Esc 保留文本"

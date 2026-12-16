@@ -21,7 +21,7 @@
             [frontend.storage :as storage]
             [logseq.common.config :as common-config]
             [logseq.common.path :as path]
-            [frontend.context.i18n :refer [interpolate-rich-text interpolate-rich-text-node t t-en t-locale]]
+            [frontend.context.i18n :refer [interpolate-rich-text interpolate-rich-text-node locale-join-rich-text locale-join-rich-text-node t t-en t-locale]]
             [frontend.db :as db]
             [frontend.db.async :as db-async]
             [frontend.db.model :as model]
@@ -146,8 +146,26 @@
 
 (defn- tag-chips
   [tag-names new?]
-  (into [:span]
-        (interpose ", " (map #(tag-chip % (new? %)) tag-names))))
+  (locale-join-rich-text-node (map #(tag-chip % (new? %)) tag-names)))
+
+(defn- private-tag?
+  "Tags like Page or Journal that nothing can be tagged with by hand."
+  [tag-name]
+  (contains? ldb/private-tags (:db/ident (db/get-page tag-name))))
+
+(defn- invalid-title-message
+  "Why the page for `title` tagged `tag-names` can't be created as shown, or
+   nil. A page name can't hold a `#` (the DB refuses `C# notes`, and creating
+   reads `Meeting # 3` as Meeting tagged 3), so the row says so up front."
+  [title tag-names]
+  (let [built-in (filter private-tag? tag-names)]
+    (cond
+      (string/includes? title "#")
+      (t :page.validation/name-no-hash)
+
+      (seq built-in)
+      (interpolate-rich-text-node (t :page.validation/cant-set-built-in-tags)
+                                  [(locale-join-rich-text-node (map pr-str built-in))]))))
 
 (defn create-items [q tag-ctx]
   (when (and (not (string/blank? q))
@@ -157,6 +175,7 @@
           tag-names (tag-tokens/tag-names q)
           title (tag-tokens/strip-tags q)
           create-object? (and (seq tag-names) (not (string/blank? title)))
+          invalid (invalid-title-message title tag-names)
           ;; A bare "#Lecture" (or "#[[Fall 2026]]") keeps today's Create tag /
           ;; Configure tag.
           single-tag (let [token (first tokens)]
@@ -166,13 +185,17 @@
                                   (tag-tokens/tag-token? token))
                          (string/trim (:name token))))
           class? (string/starts-with? q "#")
+          ;; "#A #B" names no single tag to create
+          tags-only? (and class? (not single-tag) (seq tag-names))
           class-name (or single-tag (get-class-from-input q))
           class (let [class (db/get-page class-name)]
                   (when (ldb/class? class)
                     class))]
       (if create-object?
         (let [new? (fn [n] (nil? (tag-pill/existing-tag tag-ctx n)))
-              tags-str (string/join ", " (map tag-pill/tag-text tag-names))
+              ;; an existing tag in its own spelling, however it was typed
+              tag-names (map #(or (:block/title (tag-pill/existing-tag tag-ctx %)) %) tag-names)
+              tags-str (apply str (locale-join-rich-text (map tag-pill/tag-text tag-names)))
               new-tags (filter new? tag-names)
               {:keys [typo]} (tag-pill/model tag-ctx)]
           (cond->
@@ -184,9 +207,10 @@
                                                        [(tag-chip (:block/title tag) false)])
                      :icon "arrows-exchange"
                      :icon-theme :gray
+                     ;; every node with the tag, blocks too
                      :info (if (= 1 n)
-                             (t :cmdk.info/tag-page-count-one n)
-                             (t :cmdk.info/tag-page-count-many n))
+                             (t :cmdk.preview/object-count-one n)
+                             (t :cmdk.preview/object-count-many n))
                      :shortcut "tab"
                      :tag-suggestion? true}))
             true
@@ -198,14 +222,18 @@
                    :icon "new-object"
                    :icon-extension? true
                    :icon-theme :gray
-                   :info (if (seq new-tags)
-                           (t :cmdk.info/new-tag-create-page title)
-                           (t :cmdk.info/create-page title))
+                   :info (cond
+                           invalid invalid
+                           (seq new-tags) (t :cmdk.info/new-tag-create-page title)
+                           :else (t :cmdk.info/create-page title))
+                   :invalid invalid
                    :source-create :page
                    :create-object? true
                    :page-name title
-                   :tag-names tag-names})))
-        (when (or class? class (nil? (db/get-page q)))
+                   :tag-names (vec tag-names)})))
+        (when (and (or class? class (nil? (db/get-page q)))
+                   (not tags-only?)
+                   (not (and class? (string/blank? class-name))))
           [{:text (cond
                     class (t :cmdk.create/configure-tag)
                     class? (t :cmdk.create/tag)
@@ -216,7 +244,10 @@
             :info (cond
                     class (t :cmdk.info/configure-tag (string/trim class-name))
                     class? (t :cmdk.info/create-tag (string/trim class-name))
-                    :else (t :cmdk.info/create-page (string/trim q)))
+                    invalid invalid
+                    ;; "Notes #" (just typed #): the # isn't kept
+                    :else (t :cmdk.info/create-page (if (seq tokens) title (string/trim q))))
+            :invalid (when-not class? invalid)
             :source-create :page
             :class class
             :class-name class-name}])))))
@@ -1177,6 +1208,10 @@
                                 (component-page/page-container block {:tag-dialog? true})]
                                (page-dialog-footer block opts)])]
     (cond
+      ;; The row already says why this can't be created as typed.
+      (:invalid item)
+      (notification/show! (:invalid item) :warning)
+
       ;; Configure an existing tag — synchronous morph
       (:class item)
       (shui/dialog-transition-to! :ls-dialog-cmdk
@@ -1191,7 +1226,8 @@
                 page (page-handler/<create! page-name
                                             {:redirect? false
                                              :tags (vec (keep :block/uuid tag-entities))})]
-          (when page
+          ;; <create! answers a notification id when it refuses
+          (when (:db/id page)
             (shui/dialog-transition-to! :ls-dialog-cmdk
                                         (page-dialog-content page {:open-label (t :cmdk.action/open-page)})
                                         {:close-btn? true}))))
@@ -1201,10 +1237,17 @@
       (p/let [result (cond
                        create-class? (db-page-handler/<create-class! class {:redirect? false})
                        create-page? (page-handler/<create! @!input {:redirect? false}))]
-        (if result
+        (cond
+          (:db/id result)
           (shui/dialog-transition-to! :ls-dialog-cmdk
                                       (page-dialog-content result (when create-page? {:open-label (t :cmdk.action/open-page)}))
                                       {:close-btn? true})
+
+          ;; refused with a notification: stay, so the text can be fixed
+          (some? result)
+          nil
+
+          :else
           (shui/dialog-close! :ls-dialog-cmdk))))))
 
 (defn- get-filter-user-input
@@ -1772,9 +1815,10 @@
       nil
 
       ;; While an IME composes, ↵ Esc and the arrows are its own: ↵ commits
-      ;; the composition, Esc cancels it, arrows pick a candidate.
+      ;; the composition, Esc cancels it, arrows pick a candidate. Esc stops
+      ;; here, before the window's handler closes the dialog.
       composing?
-      nil
+      (when esc? (.stopPropagation e))
 
       ;; The tag popover took this Esc (it closes first, keeping the text).
       (and esc? (shui/popup-escape-handled? e))
@@ -1924,7 +1968,7 @@
        :on-composition-start (fn [_e] (tag-pill/on-composition-start! tag-ctx))
        :on-composition-end (fn [e]
                              (handle-input-change state e (.. e -target -value) false)
-                             (tag-pill/on-composition-end! tag-ctx)
+                             (tag-pill/on-composition-end! tag-ctx (.-data e))
                              (debounced-refresh-results))
        :default-value input}]]
      (when-not (:sidebar? opts)

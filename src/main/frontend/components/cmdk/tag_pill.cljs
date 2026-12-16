@@ -20,6 +20,7 @@
             [frontend.util :as util]
             [logseq.db :as ldb]
             [logseq.shui.hooks :as hooks]
+            [logseq.shui.popup.core :as shui-popup]
             [logseq.shui.ui :as shui]
             [promesa.core :as p]
             [io.factorhouse.hsx.core :as hsx]))
@@ -49,13 +50,15 @@
    right away; the counts arrive from the worker."
   [{:keys [catalog*]}]
   (when-let [repo (state/get-current-repo)]
-    (let [tags (->> (db-model/get-all-classes repo {:except-root-class? true})
+    (let [known-counts (into {} (map (juxt :db/id :page-count)) @catalog*)
+          tags (->> (db-model/get-all-classes repo {:except-root-class? true})
                     (map (fn [e] {:db/id (:db/id e)
                                   :block/uuid (:block/uuid e)
                                   :block/title (:block/title e)}))
                     (remove (comp string/blank? :block/title))
-                    vec)]
-      (reset! catalog* tags)
+                    tag-tokens/index-tags)]
+      ;; on a reload, keep the counts we had until the new ones arrive
+      (reset! catalog* (mapv #(if-let [n (known-counts (:db/id %))] (assoc % :page-count n) %) tags))
       (p/let [counts (db-async/<q repo {:transact-db? false}
                                   '[:find ?t (count ?b)
                                     :where
@@ -64,10 +67,19 @@
         (let [by-id (into {} counts)]
           (reset! catalog* (mapv #(assoc % :page-count (get by-id (:db/id %) 0)) tags)))))))
 
+(defonce ^:private *by-name (atom nil))
+
 (defn- tag-by-name
+  "The catalog's tag called `tag-name`, ignoring case."
   [catalog tag-name]
-  (let [n (string/lower-case (string/trim (or tag-name "")))]
-    (some #(when (= n (string/lower-case (:block/title %))) %) catalog)))
+  (let [[catalog' by-name] @*by-name
+        by-name (if (identical? catalog catalog')
+                  by-name
+                  (let [m (into {} (map (juxt #(string/lower-case (:block/title %)) identity))
+                                (reverse catalog))]
+                    (reset! *by-name [catalog m])
+                    m))]
+    (get by-name (string/lower-case (string/trim (or tag-name ""))))))
 
 (defn existing-tag
   [ctx tag-name]
@@ -81,16 +93,18 @@
   (let [page (db/get-page q)]
     (when (and page
                (not (ldb/class? page))
+               ;; an alias of a tag already is that tag (as in the editor)
+               (not (some ldb/class? (:block/_alias page)))
                (ldb/internal-page? page)
                (= (string/lower-case (:block/title page)) (string/lower-case q))
                (not (ldb/built-in? page)))
       page)))
 
 (defn- new-tag-prefix
-  "\"New tag:\", the combobox create row's lead (shared with the Omnibox's
-   capture target picker). The renderer finds create rows by this prefix."
+  "\"New tag:\", the combobox create row's lead. The renderer finds create
+   rows by this prefix."
   []
-  (t :editor.quick-add/new-tag))
+  (t :cmdk.tag-picker/new-tag))
 
 (defn- picker-rows
   "Popover rows for the token text `q`: matching tags, then \"Convert … to
@@ -113,6 +127,25 @@
                  :new-tag? true
                  :tag-name q}))))))
 
+(defonce ^:private *typo (atom nil))
+
+(defn- typo-in
+  "The first #tag in `value` that names no tag but looks like a typo of one:
+   {:token :tag}. Depends on the text and catalog only (not the caret), so
+   it is kept until either changes: the scan touches every tag."
+  [value tokens catalog]
+  (let [[value' catalog' typo] @*typo]
+    (if (and (= value value') (identical? catalog catalog'))
+      typo
+      (let [typo (some (fn [token]
+                         (when (and (tag-tokens/tag-token? token)
+                                    (not (tag-by-name catalog (:name token))))
+                           (when-let [tag (tag-tokens/did-you-mean (:name token) catalog)]
+                             {:token token :tag tag})))
+                       tokens)]
+        (reset! *typo [value catalog typo])
+        typo))))
+
 (defn- compute-model
   [value caret open? composing? idx catalog]
   (let [tokens (tag-tokens/parse value)
@@ -130,13 +163,7 @@
                   (if (and (:bracket? active) (not (:closed? active)))
                     (str suffix "]]")
                     suffix)))
-        typo (when-not active
-               (some (fn [token]
-                       (when (and (tag-tokens/tag-token? token)
-                                  (not (tag-by-name catalog (:name token))))
-                         (when-let [tag (tag-tokens/did-you-mean (:name token) catalog)]
-                           {:token token :tag tag})))
-                     tokens))]
+        typo (when-not active (typo-in value tokens catalog))]
     {:value value
      :caret caret
      :composing? composing?
@@ -180,14 +207,24 @@
 
 (defn- open!
   [ctx]
+  ;; Tags made elsewhere since the Omnibox mounted (a sidebar search stays
+  ;; mounted) show up from here on.
+  (load-catalog! ctx)
   (reset! (:idx* ctx) 0)
   (reset! (:open?* ctx) true))
 
 (defn- write-tag!
-  "Replace `token` with `tag-name` and put the caret after it."
+  "Replace `token` with `tag-name` and put the caret after it. Typed into the
+   input as an edit, so ⌘Z undoes it like any other."
   [ctx token tag-name]
-  (let [[value caret] (tag-tokens/replace-token @(:input* ctx) token tag-name)]
-    ((:set-input! ctx) value)
+  (let [^js el (input-el ctx)
+        [value caret] (tag-tokens/replace-token @(:input* ctx) token tag-name)]
+    (when-not (and el
+                   (do (.focus el)
+                       (.setSelectionRange el (:start token) (:end token))
+                       (js/document.execCommand "insertText" false (tag-tokens/->text tag-name)))
+                   (= value (.-value el)))
+      ((:set-input! ctx) value))
     (set-caret! ctx caret)))
 
 (defn choose!
@@ -249,13 +286,26 @@
   (reset! (:composing?* ctx) true))
 
 (defn on-composition-end!
-  [ctx]
+  "An IME committed `data`. Some (Rime, some Pinyin layouts) send `#` this
+   way, alone or with what follows, so a commit that typed the token's `#`
+   opens the popover as typing it would."
+  [ctx data]
   (reset! (:composing?* ctx) false)
   (when-let [el (input-el ctx)]
-    (let [caret (.-selectionStart el)]
+    (let [caret (.-selectionStart el)
+          token (tag-tokens/token-at-caret (tag-tokens/parse (.-value el)) caret)]
       (reset! (:caret* ctx) caret)
-      (when-not (tag-tokens/token-at-caret (tag-tokens/parse (.-value el)) caret)
-        (close! ctx)))))
+      (cond
+        (nil? token)
+        (close! ctx)
+
+        @(:open?* ctx)
+        nil
+
+        (and (string? data)
+             (string/includes? data "#")
+             (>= (:start token) (- caret (count data))))
+        (open! ctx)))))
 
 (defn on-selection-change!
   "The caret moved (arrows, Home/End, clicks): follow it, and close the
@@ -330,9 +380,11 @@
       (or composing? (util/native-event-is-composing? e))
       false
 
+      ;; ⌘↑↓ stay the Omnibox's show more / show less
       (and active (seq rows)
-           (or (= k "ArrowDown") (and ctrl? (= k "n"))
-               (= k "ArrowUp") (and ctrl? (= k "p"))))
+           (or (and (or (= k "ArrowDown") (= k "ArrowUp"))
+                    (not (util/meta-key? e)) (not (.-shiftKey e)) (not (.-altKey e)))
+               (and ctrl? (or (= k "n") (= k "p")))))
       (let [n (count rows)
             next-idx (mod (+ idx (if (or (= k "ArrowDown") (= k "n")) 1 -1)) n)]
         (util/stop e)
@@ -365,6 +417,10 @@
 
       (and (= k "Tab") (not (.-shiftKey e)) (not active) typo)
       (do (util/stop e) (swap-typo! ctx))
+
+      ;; Nothing to complete: keep focus (and the picker) in the input.
+      (and (= k "Tab") active)
+      (do (util/stop e) true)
 
       ;; The popover normally takes Esc itself (Radix, before this runs);
       ;; this covers an Esc that reaches us while it is still opening.
@@ -431,6 +487,31 @@
       (cond-> acc
         (< pos (count value)) (conj [:span {:key (str "p" pos)} (subs value pos)])))))
 
+(defn- token-rect
+  [ctx start]
+  (some-> (input-el ctx) .-parentNode
+          (.querySelector (str ".cp__cmdk-tag-layer [data-token-start='" start "']"))
+          .getBoundingClientRect))
+
+(defn- popover-anchor
+  "Where the popover hangs: under the token's `#`, kept within the input when
+   the token runs past its edge."
+  [ctx ^js r]
+  (let [^js ir (.getBoundingClientRect (input-el ctx))
+        x (-> (- (.-left r) 6) (max (.-left ir)) (min (- (.-right ir) 6)))]
+    [x (.-top r) 1 (.-height r)]))
+
+(defn- reposition-popover!
+  "The input scrolled or the window resized: move an open popover with its
+   token."
+  [ctx]
+  (when (and @(:open?* ctx) (input-el ctx))
+    (when-let [[_ config] (shui-popup/get-popup popup-id)]
+      (when-let [r (some->> (model ctx) :active :start (token-rect ctx))]
+        (let [anchor (popover-anchor ctx r)]
+          (when (not= anchor (:position config))
+            (shui-popup/update-popup! popup-id :position anchor)))))))
+
 (defn layer-active?
   "Whether the layer draws the text (so the input's own text is hidden)."
   [{:keys [composing? tokens active]}]
@@ -464,40 +545,56 @@
                       (when-let [^js layer (hooks/deref *layer)]
                         (set! (.. layer -style -clipPath)
                               (str "inset(0 " (if (< scroll-left (dec max-scroll)) layer-bleed 0) "px 0 "
-                                   (if (pos? scroll-left) layer-bleed 0) "px)")))))))]
-    ;; Copy the input's font metrics and padding onto the layer, and flip the
-    ;; input's own text to transparent only while the layer draws it.
+                                   (if (pos? scroll-left) layer-bleed 0) "px)")))
+                      (reposition-popover! ctx)))))
+        copy-metrics! (fn []
+                        (when-let [^js el (input-el ctx)]
+                          (when-let [^js layer (hooks/deref *layer)]
+                            (let [cs (js/getComputedStyle el)
+                                  pad-left (js/parseFloat (.-paddingLeft cs))
+                                  pad-right (js/parseFloat (.-paddingRight cs))
+                                  border-left (js/parseFloat (.-borderLeftWidth cs))
+                                  border-right (js/parseFloat (.-borderRightWidth cs))]
+                              (doseq [k copied-styles]
+                                (aset (.-style layer) k (aget cs k)))
+                              (set! (.. layer -style -left) (str (- (+ pad-left border-left) layer-bleed) "px"))
+                              (set! (.. layer -style -right) (str (- (+ pad-right border-right) layer-bleed) "px"))
+                              (set! (.. layer -style -paddingLeft) (str layer-bleed "px"))
+                              (set! (.. layer -style -paddingTop) (str (+ (js/parseFloat (.-paddingTop cs))
+                                                                          (js/parseFloat (.-borderTopWidth cs))) "px"))))))
+        turn-on! (fn []
+                   (when-let [^js el (input-el ctx)]
+                     (when active? (copy-metrics!))
+                     (.toggle (.-classList el) "has-tag-layer" (boolean active?))))]
+    ;; Copy the input's font metrics and padding onto the layer when it turns
+    ;; on (and on resize, below), and hide the input's own glyphs only while
+    ;; the layer draws them (its caret keeps the text colour).
     (hooks/use-layout-effect!
-     (fn []
-       (when-let [^js el (input-el ctx)]
-         (when-let [^js layer (hooks/deref *layer)]
-           (let [cs (js/getComputedStyle el)
-                 pad-left (js/parseFloat (.-paddingLeft cs))
-                 pad-right (js/parseFloat (.-paddingRight cs))
-                 border-left (js/parseFloat (.-borderLeftWidth cs))
-                 border-right (js/parseFloat (.-borderRightWidth cs))
-                 bleed layer-bleed]
-             (doseq [k copied-styles]
-               (aset (.-style layer) k (aget cs k)))
-             (set! (.. layer -style -left) (str (- (+ pad-left border-left) bleed) "px"))
-             (set! (.. layer -style -right) (str (- (+ pad-right border-right) bleed) "px"))
-             (set! (.. layer -style -paddingLeft) (str bleed "px"))
-             (set! (.. layer -style -paddingTop) (str (+ (js/parseFloat (.-paddingTop cs))
-                                                         (js/parseFloat (.-borderTopWidth cs))) "px"))
-             (.toggle (.-classList el) "has-tag-layer" (boolean active?))
-             (when active?
-               (set! (.. el -style -caretColor) (.-color (js/getComputedStyle layer))))
-             (sync!))))
-       js/undefined))
+     (fn [] (turn-on!) js/undefined)
+     [active?])
+    ;; Every render: the text changed, so may the input's scroll.
+    (hooks/use-layout-effect!
+     (fn [] (when active? (sync!)) js/undefined))
     (hooks/use-effect!
      (fn []
+       ;; On mount the layer's layout effect runs before the input (its later
+       ;; sibling) has its ref, so a reopened Omnibox with a #tag query
+       ;; turns the layer on here.
+       (turn-on!)
+       (when active? (sync!))
        (when-let [^js el (input-el ctx)]
          (let [on-scroll (fn [] (sync!))
-               on-sel (fn [] (on-selection-change! ctx) (js/requestAnimationFrame sync!))]
+               on-sel (fn []
+                        (when (= el (.-activeElement js/document))
+                          (on-selection-change! ctx)
+                          (js/requestAnimationFrame sync!)))
+               on-resize (fn [] (copy-metrics!) (sync!))]
            (.addEventListener el "scroll" on-scroll)
            (.addEventListener js/document "selectionchange" on-sel)
+           (.addEventListener js/window "resize" on-resize)
            #(do (.removeEventListener el "scroll" on-scroll)
-                (.removeEventListener js/document "selectionchange" on-sel)))))
+                (.removeEventListener js/document "selectionchange" on-sel)
+                (.removeEventListener js/window "resize" on-resize)))))
      [])
     [:div.cp__cmdk-tag-layer {:ref *layer
                               :aria-hidden true
@@ -564,12 +661,6 @@
       :item-render (fn [row chosen?] (row-render config row chosen?))
       :empty-placeholder [:div.text-gray-11.text-sm.px-3.py-2 (t :editor/search-for-tag)]})))
 
-(defn- token-rect
-  [ctx start]
-  (some-> (input-el ctx) .-parentNode
-          (.querySelector (str ".cp__cmdk-tag-layer [data-token-start='" start "']"))
-          .getBoundingClientRect))
-
 (hsx/defc tag-picker
   "Opens the editor's # popover under the token being edited."
   [ctx]
@@ -588,7 +679,7 @@
                                          (not @(:composing?* ctx))
                                          (token-rect ctx start))]
                          (shui/popup-show!
-                          [(- (.-left r) 6) (.-top r) 1 (.-height r)]
+                          (popover-anchor ctx r)
                           (fn [_] (picker-content ctx))
                           {:id popup-id
                            :align :start
@@ -605,11 +696,11 @@
                                            ;; (a click inside a token keeps it open).
                                            :onPointerDownOutside
                                            (fn [^js e]
-                                             (if (= (.-target e) (input-el ctx)) false true))}})))]
-           ;; After the layer has drawn the token. A close before then (Esc
-           ;; right after #) cancels it, or the popover would open orphaned.
-           (let [frame (js/requestAnimationFrame show!)]
-             #(js/cancelAnimationFrame frame)))
+                                             (if (= (.-target e) (input-el ctx)) false true))}})))
+               ;; After the layer has drawn the token. A close before then (Esc
+               ;; right after #) cancels it, or the popover would open orphaned.
+               frame (js/requestAnimationFrame show!)]
+           #(js/cancelAnimationFrame frame))
          (do (shui/popup-hide! popup-id) js/undefined)))
      [show? start])
     (hooks/use-effect!
@@ -643,7 +734,12 @@
 
               :else
               [(t :cmdk.tip/choose-tag) [arrows]])
-       :primary (when chosen
+       ;; When the token already is the chosen tag, ↵ runs the Omnibox's
+       ;; own row (see keydown!), so its button stays.
+       :primary (when (and chosen
+                           (not (and (not (:new-tag? chosen))
+                                     (not (:convert-page-to-tag? chosen))
+                                     (= (:block/title chosen) (:q (model ctx))))))
                   {:text (cond
                            (:new-tag? chosen) (t :cmdk.action/use-new-tag)
                            (:convert-page-to-tag? chosen) (:friendly-title chosen)

@@ -430,8 +430,14 @@
   position: relative;
 }
 
+/* The layer draws the text. Only the glyphs go: the caret keeps the text
+   colour (in any theme), and selected text still shows. */
 .cp__cmdk-search-input.has-tag-layer {
-  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+.cp__cmdk-search-input.has-tag-layer::selection {
+  -webkit-text-fill-color: var(--lx-gray-12, var(--ls-primary-text-color, currentColor));
 }
 
 .cp__cmdk-tag-layer {

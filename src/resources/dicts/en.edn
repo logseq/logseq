@@ -259,8 +259,6 @@
  :cmdk.info/create-page "Create page called '{1}'"
  :cmdk.info/create-tag "Create tag called '{1}'"
  :cmdk.info/new-tag-create-page "New tag · Create page called '{1}'"
- :cmdk.info/tag-page-count-many "{1} pages"
- :cmdk.info/tag-page-count-one "{1} page"
 
  :cmdk.input/default-placeholder "What are you looking for?"
  :cmdk.input/move-blocks-placeholder "Move blocks to"
@@ -274,6 +272,8 @@
  :cmdk.preview/object-count-one "{1} object"
  :cmdk.preview/query "Query"
  :cmdk.preview/show "Show preview"
+
+ :cmdk.tag-picker/new-tag "New tag:"
 
  :cmdk.tip/choose-tag "{1} choose a tag · Esc keeps the text"
  :cmdk.tip/choose-tag-complete "{1} choose a tag · {2} completes · Esc keeps the text"

@@ -119,10 +119,11 @@
         (string/replace #"^[,;:]\s*|\s*[,;:]$" ""))))
 
 (defn strip-tags
-  "`s` without its tag tokens: the title of the page the tags go on."
+  "`s` without its tag tokens: the title of the page the tags go on. A lone
+   `#` just typed goes too (creating a page drops it as well)."
   [s]
   (let [s (or s "")]
-    (remove-tokens s (filter tag-token? (parse s)))))
+    (remove-tokens s (parse s))))
 
 (defn search-text
   "What the Omnibox searches for: `s` without its `#` tokens (a lone `#`
@@ -163,12 +164,30 @@
 
 ;; Ranking --------------------------------------------------------------------
 
+(defn- normalize
+  [s]
+  (string/replace (string/lower-case s) #"[\s\-_]+" ""))
+
+(defn index-tags
+  "`tags` with their titles lower-cased and normalized once, so ranking and
+   typo checks don't redo it for every tag on every keystroke."
+  [tags]
+  (mapv (fn [tag]
+          (assoc tag
+                 ::title-lc (string/lower-case (:block/title tag))
+                 ::title-norm (normalize (:block/title tag))))
+        tags))
+
+(defn- title-lc [tag] (or (::title-lc tag) (string/lower-case (:block/title tag))))
+
+(defn- title-norm [tag] (or (::title-norm tag) (normalize (:block/title tag))))
+
 (defn- match-tier
-  [q-lc title-lc]
+  [q-lc t-lc]
   (cond
-    (= q-lc title-lc) 0
-    (string/starts-with? title-lc q-lc) 1
-    (string/includes? title-lc q-lc) 2
+    (= q-lc t-lc) 0
+    (string/starts-with? t-lc q-lc) 1
+    (string/includes? t-lc q-lc) 2
     :else nil))
 
 (defn rank
@@ -181,12 +200,12 @@
   (let [q-lc (string/lower-case (string/trim (or q "")))
         sort-key (fn [tier tag]
                    [tier (count (:block/title tag)) (- (or (:page-count tag) 0))
-                    (string/lower-case (:block/title tag))])]
+                    (title-lc tag)])]
     (if (string/blank? q-lc)
-      (sort-by (fn [tag] [(- (or (:page-count tag) 0)) (string/lower-case (:block/title tag))]) tags)
+      (sort-by (fn [tag] [(- (or (:page-count tag) 0)) (title-lc tag)]) tags)
       (->> tags
            (keep (fn [tag]
-                   (when-let [tier (match-tier q-lc (string/lower-case (:block/title tag)))]
+                   (when-let [tier (match-tier q-lc (title-lc tag))]
                      [(sort-key tier tag) (assoc tag :match tier)])))
            (sort-by first)
            (map second)))))
@@ -205,10 +224,6 @@
       (subs title (count q)))))
 
 ;; Did you mean ---------------------------------------------------------------
-
-(defn- normalize
-  [s]
-  (string/replace (string/lower-case s) #"[\s\-_]+" ""))
 
 (defn- osa-distance
   "Edit distance counting a swap of two neighbouring characters as one edit."
@@ -242,13 +257,11 @@
   (let [q' (normalize (string/trim (or q "")))
         max-distance (if (<= (count q') 4) 1 2)]
     (when (and (>= (count q') 3)
-               (not-any? (fn [tag]
-                           (string/starts-with? (string/lower-case (:block/title tag))
-                                                (string/lower-case (string/trim q))))
-                         tags))
+               (let [q-lc (string/lower-case (string/trim q))]
+                 (not-any? #(string/starts-with? (title-lc %) q-lc) tags)))
       (->> tags
            (keep (fn [tag]
-                   (let [title' (normalize (:block/title tag))]
+                   (let [title' (title-norm tag)]
                      (when (<= (js/Math.abs (- (count title') (count q'))) max-distance)
                        (let [distance (osa-distance q' title')]
                          (when (<= distance max-distance)

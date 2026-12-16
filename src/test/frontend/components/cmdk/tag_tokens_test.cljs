@@ -68,9 +68,12 @@
   (testing "duplicates differing only in case count once, first spelling wins"
     (is (= ["zork"] (tag-tokens/tag-names "DupZ #zork #Zork"))))
   (is (= "Notes" (tag-tokens/strip-tags "Notes #[[Fall 2026]] #Lecture")))
-  (testing "a lone # isn't a tag, so it stays in the title"
+  (testing "a lone # isn't a tag, and isn't kept in the title either"
     (is (= [] (tag-tokens/tag-names "Title #")))
-    (is (= "Title #" (tag-tokens/strip-tags "Title #"))))
+    (is (= "Title" (tag-tokens/strip-tags "Title #"))))
+  (testing "a # that isn't a tag token stays in the title"
+    (is (= "Meeting # 3" (tag-tokens/strip-tags "Meeting # 3")))
+    (is (= "Notes #a#b" (tag-tokens/strip-tags "Notes #a#b #Book"))))
   (testing "C# stays in the title"
     (is (= "C# tips" (tag-tokens/strip-tags "C# tips #Lecture"))))
   (testing "punctuation after a tag closes up; separators between tags go"
