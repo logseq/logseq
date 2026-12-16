@@ -5,6 +5,7 @@
             [clojure.string :as string]
             [datascript.core :as d]
             [frontend.components.property.value :as property-value]
+            [frontend.components.select :as select]
             [frontend.db.async :as db-async]
             [frontend.db.hooks :as db-hooks]
             [frontend.handler.block :as block-handler]
@@ -29,6 +30,14 @@
         (if (some? previous-react)
           (gobj/set js/globalThis "React" previous-react)
           (js-delete js/globalThis "React"))))))
+
+(deftest expanding-node-suggestions-preserves-keyboard-selection
+  (let [initial (mapv #(hash-map :value %) (range 80 100))
+        expanded (mapv #(hash-map :value %) (range 100))
+        rows (#'select/append-results initial expanded 100)]
+    (is (= initial (take 20 rows)))
+    (is (= (nth initial 8) (nth rows 8)))
+    (is (= (range 80) (map :value (drop 20 rows))))))
 
 (deftest alias-node-selection-preserves-entity-id-semantics-test
   (async done

@@ -1067,10 +1067,15 @@ ALTER TABLE blocks_fts_next RENAME TO blocks_fts;"))
                          (str select pg-sql " (title match ? or title match ?) limit ?")
                          (str select pg-sql " title match ? limit ?"))
              non-match-sql (str select pg-sql " title like ? limit ?")
+             ;; Full-text terms can match out of order. Rank the full picker
+             ;; window before taking the first page of a multiword search.
+             match-limit (if (and (:node-picker? option) (multi-term-query? q))
+                           (max 100 limit-p)
+                           limit-p)
              matched-result (when (and (not page-only?)
                                        (not tag-title?)
                                        (not enough-exact-title-results?))
-                              (search-blocks-aux search-db match-sql q match-input page limit-p (ns-util/namespace-page? q)))
+                              (search-blocks-aux search-db match-sql q match-input page match-limit (ns-util/namespace-page? q)))
              non-match-result (when (and (not page-only?) (not tag-title?) non-match-input)
                                 (->> (search-blocks-aux search-db non-match-sql q non-match-input page limit-p)
                                      (map (fn [result]

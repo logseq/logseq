@@ -1569,7 +1569,7 @@
   (let [[initial-choices set-initial-choices!] (hooks/use-state nil)
         [matches set-matches!] (hooks/use-state nil)
         [query set-query!] (hooks/use-state "")
-        [expanded? set-expanded!] (hooks/use-state false)
+        [first-page set-first-page!] (hooks/use-state nil)
         repo (state/get-current-repo)
         [class-data set-class-data!] (hooks/use-state nil)
         all-classes (:all-classes class-data)
@@ -1600,8 +1600,8 @@
                        (not= :block/tags (:db/ident property)))
         ;; Render enough for the viewport first. Scrolling, including via the
         ;; arrow keys, expands to the select component's full result limit.
-        limit (when unscoped? (if expanded? 100 20))
-        initial-limit (when unscoped? (if (and expanded? (string/blank? query)) 100 20))
+        limit (when unscoped? (if first-page 100 20))
+        initial-limit (when unscoped? (if (and first-page (string/blank? query)) 100 20))
         result (if (string/blank? query) initial-choices matches)
         opts' (cond-> (assoc opts
                              :block block
@@ -1610,15 +1610,13 @@
                              :input-opts input-opts
                              :input-debounce-ms (if unscoped? 25 150)
                              :on-input (fn [v]
-                                         (set-expanded! false)
+                                         (set-first-page! nil)
                                          (set-query! v))
                              :add-new-choice! (fn [choice]
                                                 (set-initial-choices! add-initial-node-choice choice)))
-                (and unscoped? (not expanded?))
-                (assoc-in [:host-opts :on-scroll-capture]
-                          (fn [e]
-                            (when (pos? (.. e -target -scrollTop))
-                              (set-expanded! true)))))]
+                unscoped?
+                (assoc :first-page first-page
+                       :on-load-more (when-not first-page set-first-page!)))]
 
     (hooks/use-effect!
      (fn []
