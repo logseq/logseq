@@ -2356,6 +2356,10 @@ let sorting_title_asc =
   Wire.Array
     [ Wire.Map [ kw "id", kw "block/title"; kw "asc?", Wire.Bool true ] ]
 
+let sorting_refs_count_asc =
+  Wire.Array
+    [ Wire.Map [ kw "id", kw "block.temp/refs-count"; kw "asc?", Wire.Bool true ] ]
+
 (* view-data-resource-supports-every-feature-with-flat-uuid-rows-test *)
 let test_view_data_resource_supports_every_feature_flat_rows () =
   let conn, u = render_resource_fixture () in
@@ -2398,16 +2402,14 @@ let test_view_data_resource_supports_every_feature_flat_rows () =
       , [ wkey [ kw "entity"; wu property_view ]
         ; wkey [ kw "entity"; wu (u "property-page") ]
         ; wkey [ kw "property-membership"; kw "user.property/page-mode" ]
+        ; wkey [ kw "class-tree" ]
         ; wkey [ kw "attr"; kw "block/title" ] ]
       , u "property-filtered-child" )
     ; ( wkey [ kw "view-data"; wu (u "other-view")
              ; Wire.Map
                  [ kw "feature-type", kw "linked-references"
                  ; kw "sorting", sorting_title_asc ] ]
-      , [ wkey [ kw "entity"; wu (u "other-view") ]
-        ; wkey [ kw "entity"; wu (u "view-owner") ]
-        ; wkey [ kw "refs"; wu (u "view-owner") ]
-        ; wkey [ kw "ref-scope" ] ]
+      , [ wkey [ kw "graph" ] ]
       , u "reference-block" )
     ; ( wkey [ kw "view-data"; wu unlinked_view
              ; Wire.Map
@@ -2440,10 +2442,44 @@ let test_view_data_resource_supports_every_feature_flat_rows () =
        | None -> check ("case rows uuid " ^ string_of_int i) false))
     cases
 
-(* Bug 25 — a save-block title edit emits :block/refs datoms whose
-   [:refs page-uuid] affected key intersects the linked-references view
-   watch; the unlinked-references view keeps no keys (cljs parity). Both
-   view values flip on refetch. *)
+let test_property_objects_watch_class_declared_membership () =
+  let conn, u = render_resource_fixture () in
+  let db = db_of conn in
+  let class_id = entity_id db (u "class-page") in
+  let property_id = entity_id db (u "property-page") in
+  tx conn
+    (Printf.sprintf "[[:db/add %d :logseq.property.class/properties %d]]"
+       class_id property_id);
+  let view_uuid = add_view ~owner:(u "property-page") conn "property-objects" in
+  let db = db_of conn in
+  let resource_key =
+    wkey [ kw "view-data"; wu view_uuid
+         ; Wire.Map [ kw "feature-type", kw "property-objects" ] ]
+  in
+  let r = call_resource db resource_key in
+  check "property watch class membership"
+    (wkey_has r.watch_keys (wkey [ kw "class-membership"; wu (u "class-page") ]));
+  check "property watch class tree"
+    (wkey_has r.watch_keys (wkey [ kw "class-tree" ]))
+
+let test_refs_count_sort_watches_reference_edits () =
+  let conn, _ = render_resource_fixture () in
+  let view_uuid = add_view conn "all-pages" in
+  let db = db_of conn in
+  let resource_key =
+    wkey [ kw "view-data"; wu view_uuid
+         ; Wire.Map
+             [ kw "feature-type", kw "all-pages"
+             ; kw "sorting", sorting_refs_count_asc ] ]
+  in
+  let r = call_resource db resource_key in
+  check "refs-count sort watches reference edits"
+    (wkey_has r.watch_keys (wkey [ kw "attr"; kw "block/refs" ]))
+
+(* Bug 25 — a save-block title edit emits :block/refs datoms. Linked
+   references use the conservative watch-all dependency because descendant
+   and hidden-branch membership is opaque; unlinked references keep no keys
+   (cljs parity). Both view values flip on refetch. *)
 let test_view_ref_watch_keys_cover_block_ref_edits () =
   let conn, u = render_resource_fixture () in
   let linked_view = add_view ~owner:(u "page") conn "linked-references" in
@@ -2472,10 +2508,8 @@ let test_view_ref_watch_keys_cover_block_ref_edits () =
     | _ -> false
   in
   let lr = call_resource db linked_key in
-  check "linked watch [:refs page]"
-    (wkey_has lr.watch_keys (wkey [ kw "refs"; wu (u "page") ]));
-  check "linked watch [:entity page]"
-    (wkey_has lr.watch_keys (wkey [ kw "entity"; wu (u "page") ]));
+  check "linked watch all" lr.watch_all;
+  check "linked watch keys empty" (lr.watch_keys = []);
   let ur = call_resource db unlinked_key in
   check "unlinked watch empty (cljs parity)" (ur.watch_keys = []);
   check "baseline unlinked rows contain block" (row_has ur.value block_uuid);
@@ -3860,6 +3894,10 @@ let cases : unit Alcotest.test_case list =
       test_views_resource_returns_only_ordered_definition_uuids
   ; Alcotest.test_case "view-data-resource-supports-every-feature-with-flat-uuid-rows-test" `Quick
       test_view_data_resource_supports_every_feature_flat_rows
+  ; Alcotest.test_case "property-objects-watch-class-declared-membership-test" `Quick
+      test_property_objects_watch_class_declared_membership
+  ; Alcotest.test_case "refs-count-sort-watches-reference-edits-test" `Quick
+      test_refs_count_sort_watches_reference_edits
   ; Alcotest.test_case "view-ref-watch-keys-cover-block-ref-edits-test" `Quick
       test_view_ref_watch_keys_cover_block_ref_edits
   ; Alcotest.test_case "query-view-data-resource-returns-property-maps-for-columns-test" `Quick
