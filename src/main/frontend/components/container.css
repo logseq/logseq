@@ -68,6 +68,17 @@
   width: 100%;
 }
 
+/* Room a `:make-room?` popup adds at the end of the page so it can scroll far
+   enough to show the popup whole (logseq.shui.popup.core/make-room!). The
+   container lays its content out in a row, so the room goes at the end of
+   the route's own box, inside it: after the box, its bottom margin, which
+   doesn't scroll, would come between the content and the room. */
+#main-content-container[data-popup-room] > .cp__sidebar-main-content > :last-child::after {
+  content: "";
+  display: block;
+  height: var(--popup-room);
+}
+
 .left-sidebar-inner {
   &.as-container {
     @apply relative h-full pt-3 overflow-y-auto overflow-x-hidden transition-transform;

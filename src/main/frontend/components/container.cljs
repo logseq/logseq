@@ -90,7 +90,10 @@
      [:div#main-content-container.scrollbar-spacing.w-full.flex.justify-center.flex-row.outline-none.relative
 
       {:tabIndex "-1"
-       :data-is-margin-less-pages margin-less-pages?}
+       :data-is-margin-less-pages margin-less-pages?
+       ;; A popup that makes room (e.g. a date property's picker) may scroll
+       ;; the page to show whole.
+       :data-popup-scroller true}
 
       [:div.cp__sidebar-main-content
        {:data-is-margin-less-pages margin-less-pages?

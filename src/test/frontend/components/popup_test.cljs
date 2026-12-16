@@ -120,7 +120,17 @@
              (plan {:height 398 :side "bottom" :anchor [344 368] :fixed-side? true})))
       (is (nil? (plan {:height 398 :side "top" :anchor [242 266] :scroll-top 40
                        :fixed-side? true}))
-          "where it can't, it scrolls inside rather than take the other side"))))
+          "where it can't, it scrolls inside rather than take the other side"))
+    (testing "on a page, with no boundary, it fits within the window"
+      ;; A 1280x600 page scrolls in 48-600 under the header.
+      (is (= {:side "bottom" :area :window :delta 41}
+             (plan {:height 443 :side "bottom" :area :window :fixed-side? true
+                    :reserves {"bottom" -18} :anchor [188 216]
+                    :boundary nil :view [48 600] :window [0 600]})))
+      (is (nil? (plan {:height 443 :side "bottom" :area :window :fixed-side? true
+                       :reserves {"bottom" -18} :anchor [188 216]
+                       :boundary nil :view [48 480] :window [0 480]}))
+          "the anchor would leave the page's view: it scrolls inside"))))
 
 (defn- with-globals
   "Runs `f` with the JS globals in `m` (name -> value) set, then restores them."
@@ -133,20 +143,21 @@
            (doseq [[k v] saved]
              (if (undefined? v) (js-delete g k) (aset g k v)))))))
 
-;; A 523px dialog body at y 126 holding `content-height` px of content. Its
+;; A 523px dialog body at y 126 (or a `client-height` scroller at `top`)
+;; holding `content-height` px of content. Its
 ;; scroll height stops at its own height when the content is shorter, it
 ;; draws the room popups add (shui.css) only while marked, and `scrollTo`
 ;; clamps like a browser.
 (defn- fake-boundary
-  [content-height]
+  [content-height & {:keys [top client-height] :or {top 126 client-height 523}}]
   (let [props (atom {})
         attrs (atom #{})
-        ^js b #js {:clientHeight 523 :clientTop 0 :scrollTop 0}
+        ^js b #js {:clientHeight client-height :clientTop 0 :scrollTop 0}
         room #(if (contains? @attrs "data-popup-room")
                 (js/parseFloat (get @props "--popup-room"))
                 0)]
     (js/Object.defineProperty b "scrollHeight"
-                              #js {:get #(max 523 (+ content-height (room)))})
+                              #js {:get #(max client-height (+ content-height (room)))})
     (set! (.-style b) #js {:getPropertyValue (fn [k] (get @props k ""))
                            :setProperty (fn [k v] (swap! props assoc k v))
                            :removeProperty (fn [k] (swap! props dissoc k))})
@@ -154,10 +165,10 @@
     (set! (.-removeAttribute b) (fn [k] (swap! attrs disj k)))
     (set! (.-addEventListener b) (fn [& _]))
     (set! (.-removeEventListener b) (fn [& _]))
-    (set! (.-getBoundingClientRect b) (fn [] #js {:top 126 :bottom 649}))
+    (set! (.-getBoundingClientRect b) (fn [] #js {:top top :bottom (+ top client-height)}))
     (set! (.-scrollTo b) (fn [^js opts]
                            (set! (.-scrollTop b)
-                                 (max 0 (min (.-top opts) (- (.-scrollHeight b) 523))))))
+                                 (max 0 (min (.-top opts) (- (.-scrollHeight b) client-height))))))
     b))
 
 (deftest make-room-scrolls-boundary-test
@@ -230,7 +241,27 @@
         (is (= 26 (.-scrollTop boundary)))
         (is (= {:side "bottom" :area :boundary}
                (select-keys (:room (second (shui-popup/get-popup id))) [:side :area])))
-        (shui-popup/hide! id)))))
+        (shui-popup/hide! id)))
+    (testing "on a short 1280x600 page: the page scrolls, past its content"
+      ;; No padding at the window's edges: 443 - 28 + 10 needed below the
+      ;; row's bottom (216), 384 there
+      (let [page (fake-boundary 470 :top 48 :client-height 552)]
+        (open! (fake-el {"[data-popup-scroller]" page}) page 188 600)
+        (is (= 41 (.-scrollTop page)))
+        (is (= 123 (#'shui-popup/boundary-room page)))
+        (is (= {:side "bottom" :area :window}
+               (select-keys (:room (second (shui-popup/get-popup id))) [:side :area])))
+        (shui-popup/hide! id)))
+    (testing "a popup opened from inside another popup on the page has nothing to scroll"
+      (let [room-scroller #'shui-popup/room-scroller
+            owner-id :make-room-owner
+            page (fake-el {})
+            on-page (fake-el {"[data-popup-scroller]" page})
+            owner-content (fake-el {} :attrs {"data-popup-id" (str owner-id)})]
+        (shui-popup/show! [10 10] (fn [] [:div "Owner"]) {:id owner-id :target on-page})
+        (is (identical? page (room-scroller on-page)))
+        (is (nil? (room-scroller (fake-el {"[data-popup-id]" owner-content}))))
+        (shui-popup/hide! owner-id)))))
 
 (def ^:private in-popper (fake-el {"[data-radix-popper-content-wrapper]" #js {}}))
 
