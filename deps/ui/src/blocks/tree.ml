@@ -847,9 +847,9 @@ let content_el ?page_title ?query_function ?highlight ~mirror ~live ~scope ~edit
        Render.title_block ~self:uuid ~annot:true ?query_function ?highlight
          ~editable ~resolved:resolved_title b
      in
-     let head content =
+     let head ?(inline = false) content =
        [ Lui_elements.scoped (fun ctx ->
-           let native = Lui_ui.host ctx = Lui_protocol.GenericHost in
+           let native = inline && Lui_ui.host ctx = Lui_protocol.GenericHost in
            let head_wrap =
              Ui_components.with_props [ Ui_components.Prop.flex_wrap `wrap ]
                (row ~key:("bh-" ^ uuid) ~style_class:"block-head-wrap"
@@ -867,15 +867,20 @@ let content_el ?page_title ?query_function ?highlight ~mirror ~live ~scope ~edit
                    [ Render.practice_el ~eid:b.Model.block_db_id ] else []))
      else
        match Render.title_outer_kind b with
-       | Some `inline when not b.Model.block_is_query && not (Render.is_cards_block b)
-                           && b.Model.block_ls_type <> Some "annotation"
-                           && Option.is_none highlight
-                           && Option.is_some (Render_inline.plain_text ~allow_newlines:true resolved_title) ->
-           title ()
        | Some `inline ->
-           head [ row ~key:("bt-" ^ uuid)
-                    ?cross:(if Render.is_cards_block b then Some `center else None)
-                    ~grow:(if block_heading_lvl b <> None then 1. else 0.) (title ()) ]
+           let cards = Render.is_cards_block b in
+           let simple =
+             not b.Model.block_is_query && not cards
+             && b.Model.block_ls_type <> Some "annotation"
+             && Option.is_none highlight
+           in
+           if simple && Option.is_some (Render_inline.plain_text ~allow_newlines:true resolved_title)
+           then title ()
+           else
+             head ~inline:simple
+               [ row ~key:("bt-" ^ uuid)
+                   ?cross:(if cards then Some `center else None)
+                   ~grow:(if block_heading_lvl b <> None then 1. else 0.) (title ()) ]
        | Some `block ->
            head [ column ~key:("bt-" ^ uuid) ~grow:1. ~min_width:0 ~cross:`stretch (title ()) ]
        | Some `flex ->
