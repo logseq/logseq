@@ -45,10 +45,14 @@ For every transaction, record one row for each changed entity that has a stable
 ```
 
 The payload is the entity's wildcard pull representation at that transaction
-boundary. Title, order, and outline-exclusion flags are also duplicated into
-narrow columns because they are the only content fields needed by scrubbing
-previews. The exclusion flags mirror production outline filtering for generated
-property values. Page and parent
+boundary, with one deliberate annotation: bare reference stubs produced by the
+wildcard pull (`{:db/id n}`) also carry the referenced entity's stable
+`block/uuid` and/or `db/ident` when available. Integer entity ids are local
+physical identifiers, so those stable identities are required to resolve
+references consistently after remote hydration. Title, order, and
+outline-exclusion flags are also duplicated into narrow columns because they
+are the only content fields needed by scrubbing previews. The exclusion flags
+mirror production outline filtering for generated property values. Page and parent
 identity are stored both as local entity ids for diagnostics and as UUIDs for
 cross-replica identity. UUIDs are authoritative because server integer entity
 ids are not stable client-local identities.
@@ -80,7 +84,18 @@ A page version read performs these steps:
    rows, because those entities have not changed since projection activation;
 5. assemble the parent/child outline directly from the resolved rows, using
    parent-chain reachability rather than the denormalized `block/page` attribute
-   (matching production `_parent` traversal).
+   (matching production `_parent` traversal);
+6. resolve reference values through the same temporal boundary. Tags,
+   `block/refs`, page references embedded as `[[uuid]]` in titles,
+   `logseq.property/created-by-ref`, and reference-valued user/logseq/plugin properties
+   are expanded to summaries using the referenced entity's state as of the
+   requested version. Node property value wrappers created by that property are
+   resolved through to their target when the wrapper title is the target UUID,
+   matching production node-property semantics. A referenced entity that is renamed or deleted later
+   therefore does not rewrite or blank the earlier version; at versions after
+   deletion it is absent, while versions before deletion use the deletion row's
+   baseline. References with no projection rows can safely use live state for
+   the same unchanged-since-activation reason as outline entities.
 
 This is an indexed SQL as-of query plus tree assembly. It is not log replay,
 does not construct a historical DataScript DB value, and does not touch the
@@ -201,7 +216,12 @@ Negative and accepted:
 - exact history starts at projection activation rather than graph creation for
   existing graphs;
 - rendering fidelity depends on wildcard pull payloads and may not reproduce
-  every production expansion exactly for exotic references;
+  every production expansion exactly for exotic nested reference titles or
+  class-inheritance metadata;
+- positioned and panel property chrome is still suppressed in Time Machine
+  because the production property area is live-worker-driven and interactive.
+  Reference-valued property payloads are resolved temporally in the wire, but a
+  read-only temporal property-area renderer remains future work;
 - large batch transactions pay additional write-time projection cost;
 - the first remote hydration can be large for a very long-lived page;
 - nested pages whose descendants have no projection rows remain a membership
@@ -243,8 +263,10 @@ count.
 - server tests covering baseline capture, moves out of and back into a page,
   projection rows, attribution, and activation filtering;
 - native worker integration covering baseline, edit, move-out, move-back,
-  head, read-only behavior, live-database immutability, and remote projection
-  hydration/watermark deduplication;
+  head, read-only behavior, live-database immutability, remote projection
+  hydration/watermark deduplication, and temporal isolation of renamed/deleted
+  page references, tags, and single/cardinality-many property values whose
+  entities no longer exist in the live database;
 - browser validation on a long page measuring continuous scrubbing,
   post-hydration endpoint latency, correct preview/rich rendering transitions,
   and retained DOM rows for unchanged blocks;

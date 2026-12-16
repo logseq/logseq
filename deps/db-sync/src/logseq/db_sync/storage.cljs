@@ -2,6 +2,7 @@
   (:require
    [cljs-bean.core :as bean]
    [clojure.string :as string]
+   [clojure.walk :as walk]
    [datascript.core :as d]
    [datascript.storage :refer [IStorage]]
    [logseq.db-sync.checksum :as sync-checksum]
@@ -384,6 +385,25 @@
         (or (some? (:logseq.property/created-from-property entity))
             (some? (:block/closed-value-property entity))))))
 
+(defn- enrich-ref-identities
+  "Add stable UUID/ident identity to bare pull ref stubs.
+
+  Wildcard pulls encode references as only {:db/id n}. Server eids are not
+  stable client-side identity after hydration, while UUIDs and idents are.
+  The read-side temporal resolver uses these fields to resolve the referenced
+  entity as of the requested version instead of accidentally reading live
+  state."
+  [db pulled]
+  (walk/postwalk
+   (fn [x]
+     (if (and (map? x) (= 1 (count x)) (some? (:db/id x)))
+       (let [entity (d/entity db (:db/id x))]
+         (cond-> x
+           (:block/uuid entity) (assoc :block/uuid (:block/uuid entity))
+           (:db/ident entity) (assoc :db/ident (:db/ident entity))))
+       x))
+   pulled))
+
 (defn- entity-version-rows
   "Changed entity states at one transaction boundary.
 
@@ -410,13 +430,15 @@
                        :page-uuid (some-> indexed-entity :block/page ref-entity-uuid)
                        :parent-uuid (some-> indexed-entity :block/parent ref-entity-uuid)
                        :payload (when after-entity
-                                  (common/write-transit (d/pull db-after '[*] eid)))
+                                  (common/write-transit
+                                   (enrich-ref-identities db-after (d/pull db-after '[*] eid))))
                        :baseline-page-eid (some-> baseline-entity :block/page ref-entity-id)
                        :baseline-parent-eid (some-> baseline-entity :block/parent ref-entity-id)
                        :baseline-page-uuid (some-> baseline-entity :block/page ref-entity-uuid)
                        :baseline-parent-uuid (some-> baseline-entity :block/parent ref-entity-uuid)
                        :baseline-payload (when baseline-entity
-                                           (common/write-transit (d/pull db-before '[*] eid)))
+                                           (common/write-transit
+                                            (enrich-ref-identities db-before (d/pull db-before '[*] eid))))
                        :title (some-> after-entity :block/title)
                        :block-order (some-> after-entity :block/order)
                        :baseline-title (some-> baseline-entity :block/title)

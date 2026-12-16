@@ -148,9 +148,45 @@ let outline_excluded_entity (ent : entity) =
   Ldb.value ent "logseq.property/created-from-property" <> None
   || Ldb.value ent "block/closed-value-property" <> None
 
+let rec enrich_ref_identities db wire =
+  let db_id pairs =
+    List.find_map
+      (fun (key, value) ->
+        match key, value with
+        | Wire.Keyword "db/id", Wire.Int id -> Some id
+        | Wire.Keyword "db/id", Wire.Int64 id -> Some (Int64.to_int id)
+        | _ -> None)
+      pairs
+  in
+  let identity_pairs id =
+    fold_datoms
+      (fun acc (d : datom) ->
+        match d.a with
+        | "block/uuid" ->
+            (Wire.keyword "block/uuid", Ds_wire.transit_of_value d.v) :: acc
+        | "db/ident" -> (
+            match d.v with
+            | Keyword ident -> (Wire.keyword "db/ident", Wire.keyword ident) :: acc
+            | _ -> acc)
+        | _ -> acc)
+      [] db Eavt ~e:id ()
+  in
+  match wire with
+  | Wire.Map pairs -> (
+      match db_id pairs with
+      | Some id when List.length pairs = 1 ->
+          Wire.Map (pairs @ identity_pairs id)
+      | _ ->
+          Wire.Map
+            (List.map (fun (key, value) -> key, enrich_ref_identities db value) pairs))
+  | Wire.List xs -> Wire.List (List.map (enrich_ref_identities db) xs)
+  | Wire.Array xs -> Wire.Array (List.map (enrich_ref_identities db) xs)
+  | Wire.Set xs -> Wire.Set (List.map (enrich_ref_identities db) xs)
+  | _ -> wire
+
 let pulled_payload (db : db) eid =
   match pull_string db "[*]" (Entity_id eid) with
-  | Some pulled -> Some (Ds_wire.transit_of_pulled pulled)
+  | Some pulled -> Some (enrich_ref_identities db (Ds_wire.transit_of_pulled pulled))
   | None -> None
 
 let changed_eids (tx_data : datom list) =
@@ -643,6 +679,328 @@ let resolve_rows boundary_rows current_rows ~target : state_row list =
       | None -> acc)
     resolved []
 
+type ref_resolver =
+  { resolver_repo : string
+  ; resolver_source : string
+  ; resolver_version : int
+  ; resolver_db : db
+  ; resolver_cache : (string, Wire.t option) Hashtbl.t
+  }
+
+let make_ref_resolver repo ~source ~version ~db =
+  { resolver_repo = repo
+  ; resolver_source = source
+  ; resolver_version = version
+  ; resolver_db = db
+  ; resolver_cache = Hashtbl.create 64
+  }
+
+let wire_uuid_text = function
+  | Wire.Uuid value | Wire.String value when value <> "" -> Some value
+  | _ -> None
+
+let wire_ident_text = function
+  | Wire.Keyword value | Wire.String value when value <> "" -> Some value
+  | _ -> None
+
+let wire_int_value = function
+  | Wire.Int value -> Some value
+  | Wire.Int64 value -> Some (Int64.to_int value)
+  | _ -> None
+
+let collection_items = function
+  | Wire.List xs | Wire.Array xs | Wire.Set xs -> xs
+  | _ -> []
+
+let live_payload_by_uuid db uuid =
+  match entity db (Lookup_ref ("block/uuid", Uuid uuid)) with
+  | Some entity -> pulled_payload db entity.id
+  | None -> None
+
+let live_payload_by_ident db ident =
+  let eid =
+    match Seq.uncons (datoms db Avet ~a:"db/ident" ~v:(Keyword ident) ()) with
+    | Some ((d : datom), _) -> Some d.e
+    | None -> None
+  in
+  match eid with
+  | Some eid -> pulled_payload db eid
+  | None -> None
+
+let resolve_single_row rows target =
+  List.fold_left
+    (fun acc row -> merge_effective_rows acc (effective_row row target))
+    None rows
+
+let temporal_payload_by_uuid resolver uuid =
+  let key = "uuid:" ^ uuid in
+  match Hashtbl.find_opt resolver.resolver_cache key with
+  | Some value -> value
+  | None ->
+      let rows =
+        boundary_state_rows resolver.resolver_repo ~source:resolver.resolver_source
+          [ uuid ] ~version:resolver.resolver_version
+      in
+      let value =
+        match rows with
+        | [] -> live_payload_by_uuid resolver.resolver_db uuid
+        | _ -> (
+            match resolve_single_row rows resolver.resolver_version with
+            | Some row -> payload_wire row.state_payload
+            | None -> None)
+      in
+      Hashtbl.replace resolver.resolver_cache key value;
+      value
+
+let temporal_payload_by_ident resolver ident =
+  let key = "ident:" ^ ident in
+  match Hashtbl.find_opt resolver.resolver_cache key with
+  | Some value -> value
+  | None ->
+      (* Built-in idents are schema-stable and user idents are immutable. When
+         the ident entity has a UUID its own temporal row is still preferred:
+         user tags/properties can be deleted even though their ident cannot be
+         repurposed safely. *)
+      let value =
+        match live_payload_by_ident resolver.resolver_db ident with
+        | Some payload -> (
+            match Wire.get "block/uuid" payload with
+            | Some uuid_wire -> (
+                match wire_uuid_text uuid_wire with
+                | Some uuid -> temporal_payload_by_uuid resolver uuid
+                | None -> Some payload)
+            | None -> Some payload)
+        | None -> None
+      in
+      Hashtbl.replace resolver.resolver_cache key value;
+      value
+
+let resolve_ref_payload resolver ref_wire =
+  match ref_wire with
+  | Wire.Keyword ident -> temporal_payload_by_ident resolver ident
+  | Wire.Map _ -> (
+      match Option.bind (Wire.get "block/uuid" ref_wire) wire_uuid_text with
+      | Some uuid -> temporal_payload_by_uuid resolver uuid
+      | None -> (
+          match Option.bind (Wire.get "db/ident" ref_wire) wire_ident_text with
+          | Some ident -> temporal_payload_by_ident resolver ident
+          | None -> (
+              (* Rows written before ref identities were enriched only carry a
+                 db/id. That fallback is exact for locally captured rows and is
+                 intentionally only a legacy path; newly captured rows use
+                 stable UUID/ident identity. *)
+              match Option.bind (Wire.get "db/id" ref_wire) wire_int_value with
+              | Some eid -> pulled_payload resolver.resolver_db eid
+              | None -> None)))
+  | _ -> None
+
+let summary_copy_fields =
+  [ "block/uuid"; "block/name"; "block/journal-day"; "db/ident"
+  ; "logseq.property/value"; "logseq.property/icon"
+  ; "logseq.property/choice-checkbox-state"; "logseq.property.asset/type"
+  ; "logseq.property.asset/width"; "logseq.property.asset/height"
+  ; "logseq.property.asset/resize-metadata"; "logseq.property.asset/external-url"
+  ; "logseq.property.class/hide-from-node" ]
+
+let upsert_pair key value pairs =
+  (Wire.keyword key, value)
+  :: List.filter (fun (existing, _) -> existing <> Wire.keyword key) pairs
+
+let tag_idents_of_payload payload =
+  match Wire.get "block/tags" payload with
+  | None -> []
+  | Some tags ->
+      List.filter_map
+        (fun tag ->
+          match tag with
+          | Wire.Keyword ident -> Some (Wire.keyword ident)
+          | Wire.Map _ -> (
+              match Wire.get "db/ident" tag with
+              | Some (Wire.Keyword ident) -> Some (Wire.keyword ident)
+              | Some (Wire.String ident) -> Some (Wire.keyword ident)
+              | _ -> None)
+          | _ -> None)
+        (collection_items tags)
+
+let summary_of_payload fallback payload =
+  match payload with
+  | Wire.Map _ -> (
+      let copied =
+        List.fold_left
+          (fun acc key ->
+            match Wire.get key payload with
+            | Some value -> (Wire.keyword key, value) :: acc
+            | None -> acc)
+          [] summary_copy_fields
+      in
+      let copied =
+        match Wire.get "db/id" payload, Wire.get "db/id" fallback with
+        | Some value, _ -> upsert_pair "db/id" value copied
+        | None, Some value -> upsert_pair "db/id" value copied
+        | None, None -> copied
+      in
+      let copied =
+        match Wire.get "block/title" payload with
+        | Some ((Wire.String _) as title) ->
+            upsert_pair "block/raw-title" title (upsert_pair "block/title" title copied)
+        | _ -> copied
+      in
+      match tag_idents_of_payload payload with
+      | [] -> Wire.Map copied
+      | idents -> Wire.Map (upsert_pair "block/tags" (Wire.Array idents) copied))
+  | _ -> fallback
+
+let resolve_ref_summary resolver ref_wire =
+  match ref_wire with
+  | Wire.Map _ -> (
+      match resolve_ref_payload resolver ref_wire with
+      | Some payload -> summary_of_payload ref_wire payload
+      | None -> ref_wire)
+  | Wire.Keyword _ as keyword_ref -> (
+      match resolve_ref_payload resolver keyword_ref with
+      | Some payload -> summary_of_payload ref_wire payload
+      | None -> ref_wire)
+  | _ -> ref_wire
+
+let summary_title_and_uuid summary =
+  match Wire.get "block/uuid" summary, Wire.get "block/title" summary with
+  | Some uuid_wire, Some (Wire.String title) -> (
+      match wire_uuid_text uuid_wire with
+      | Some uuid -> Some (uuid, title)
+      | None -> None)
+  | _ -> None
+
+let rewrite_title_id_refs content refs =
+  if not (Regexp.test Db_content.id_ref_re content) then content
+  else
+    let page_refs =
+      List.filter
+        (fun summary -> Wire.get "block/name" summary <> None)
+        refs
+    in
+    let sort_key summary =
+      match Wire.get "block/title" summary with
+      | Some (Wire.String title) ->
+          ((if Regexp.test Db_content.page_ref_without_nested_re title then 1 else 0), title)
+      | _ -> (0, "")
+    in
+    let sorted =
+      List.sort
+        (fun a b ->
+          let n1, t1 = sort_key a and n2, t2 = sort_key b in
+          if n1 <> n2 then compare n2 n1 else compare t2 t1)
+        page_refs
+    in
+    List.fold_left
+      (fun current summary ->
+        match summary_title_and_uuid summary with
+        | Some (uuid, title) ->
+            let keep_tag =
+              String.contains title '[' || String.contains title ']'
+            in
+            let current =
+              if not keep_tag && not (String.contains title ' ') then
+                Db_content.replace_all current
+                  ~pattern:("#" ^ Db_content.page_ref uuid)
+                  ~replacement:("#" ^ title)
+              else current
+            in
+            Db_content.replace_all ~skip_tagged:keep_tag current
+              ~pattern:(Db_content.page_ref uuid)
+              ~replacement:(Db_content.page_ref title)
+        | None -> current)
+      content sorted
+
+let has_prefix prefix s =
+  let n = String.length prefix in
+  String.length s >= n && String.sub s 0 n = prefix
+
+let is_temporal_property_key = function
+  | Wire.Keyword key ->
+      has_prefix "logseq.property/" key
+      || has_prefix "user.property/" key
+      || has_prefix "user.property." key
+      || has_prefix "plugin.property/" key
+      || has_prefix "plugin.property." key
+  | _ -> false
+
+let map_wire_collection f = function
+  | Wire.List xs -> Wire.List (List.map f xs)
+  | Wire.Array xs -> Wire.Array (List.map f xs)
+  | Wire.Set xs -> Wire.Set (List.map f xs)
+  | value -> value
+
+let ref_ident_text = function
+  | Wire.Keyword ident -> Some ident
+  | Wire.Map _ as ref_wire -> Option.bind (Wire.get "db/ident" ref_wire) wire_ident_text
+  | _ -> None
+
+(* Node/reference properties often store a hidden value entity whose title is
+   the target UUID. Production resolves through that wrapper only when it was
+   created by the same property; mirror that rule temporally. *)
+let property_target_payload resolver ~property_ident payload =
+  match Wire.get "block/title" payload with
+  | Some (Wire.String target_uuid) when Ldb.is_uuid_string target_uuid -> (
+      match Option.bind (Wire.get "logseq.property/created-from-property" payload) ref_ident_text with
+      | Some creator_ident when creator_ident = property_ident ->
+          temporal_payload_by_uuid resolver target_uuid
+      | _ -> None)
+  | _ -> None
+
+let resolve_property_ref_summary resolver ~property_ident ref_wire =
+  match resolve_ref_payload resolver ref_wire with
+  | Some payload ->
+      let payload =
+        Option.value
+          (property_target_payload resolver ~property_ident payload)
+          ~default:payload
+      in
+      summary_of_payload ref_wire payload
+  | None -> ref_wire
+
+let rec expand_temporal_refs resolver wire =
+  match wire with
+  | Wire.Map pairs ->
+      let pairs =
+        List.map
+          (fun (key, value) ->
+            match key, value with
+            | Wire.Keyword ("block/tags" | "block/refs"), collection ->
+                key, map_wire_collection (resolve_ref_summary resolver) collection
+            | Wire.Keyword "logseq.property/created-by-ref", (Wire.Map _ as ref_wire) ->
+                key, resolve_ref_summary resolver ref_wire
+            | Wire.Keyword property_ident, value when is_temporal_property_key key ->
+                key, expand_temporal_property_value resolver ~property_ident value
+            | _ -> key, expand_temporal_refs resolver value)
+          pairs
+      in
+      let refs =
+        match List.assoc_opt (Wire.keyword "block/refs") pairs with
+        | Some refs -> collection_items refs
+        | None -> []
+      in
+      Wire.Map
+        (List.map
+           (fun (key, value) ->
+             match key, value with
+             | Wire.Keyword "block/title", Wire.String title when refs <> [] ->
+                 key, Wire.String (rewrite_title_id_refs title refs)
+             | _ -> key, value)
+           pairs)
+  | Wire.List xs -> Wire.List (List.map (expand_temporal_refs resolver) xs)
+  | Wire.Array xs -> Wire.Array (List.map (expand_temporal_refs resolver) xs)
+  | Wire.Set xs -> Wire.Set (List.map (expand_temporal_refs resolver) xs)
+  | _ -> wire
+
+and expand_temporal_property_value resolver ~property_ident value =
+  match value with
+  | Wire.Map _ when Wire.get "db/id" value <> None ->
+      resolve_property_ref_summary resolver ~property_ident value
+  | Wire.List xs -> Wire.List (List.map (expand_temporal_property_value resolver ~property_ident) xs)
+  | Wire.Array xs -> Wire.Array (List.map (expand_temporal_property_value resolver ~property_ident) xs)
+  | Wire.Set xs -> Wire.Set (List.map (expand_temporal_property_value resolver ~property_ident) xs)
+  | _ -> expand_temporal_refs resolver value
+
 let wire_string key payload =
   match Wire.get key payload with
   | Some (Wire.String value) -> Some value
@@ -770,13 +1128,14 @@ let outline_tree_of_rows ~page_uuid rows : outline_node list =
   |> List.stable_sort compare_rows
   |> List.map (fun row -> outline_of row 1)
 
-let page_tree_wire_of_outline ~page_uuid outline : Wire.t =
+let page_tree_wire_of_outline ~resolver ~page_uuid outline : Wire.t =
   let rec wire_of node =
     let row = node.outline_row in
     let child_wires = List.map wire_of node.outline_children in
     match payload_wire row.state_payload with
     | Some payload ->
         ensure_db_id payload row.state_eid
+        |> expand_temporal_refs resolver
         |> fun payload ->
         with_wire_fields payload
           [ "block/level", Wire.Int node.outline_level
@@ -797,9 +1156,10 @@ let rows_for_version ?(slim = false) repo ~(db : db) ~source ~page_eid ~page_uui
   resolve_rows boundary_rows current_rows ~target:version
 
 let page_tree_wire repo ~(db : db) ~source ~page_eid ~page_uuid ~cache_epoch ~version : Wire.t =
+  let resolver = make_ref_resolver repo ~source ~version ~db in
   rows_for_version repo ~db ~source ~page_eid ~page_uuid ~cache_epoch ~version
   |> outline_tree_of_rows ~page_uuid
-  |> page_tree_wire_of_outline ~page_uuid
+  |> page_tree_wire_of_outline ~resolver ~page_uuid
 
 let preview_row_wire node =
   let row = node.outline_row in

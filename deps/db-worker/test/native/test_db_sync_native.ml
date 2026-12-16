@@ -12261,6 +12261,165 @@ let test_page_history_local_replay_endpoint () =
                "block/title"
              = Some (String "recreated"))))
 
+(* Time Machine reference values are temporal snapshots, not live lookups.
+   Renames and deletions of tags, property values, and referenced pages after
+   the captured version must not rewrite or blank that earlier version. *)
+let test_page_history_reference_snapshot_isolation () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let conn =
+        Db_test_util.create_conn_with_blocks
+          ~properties:
+            [ ( "user.property/time-machine"
+              , { Db_test_util.default_property with p_type = "default" } )
+            ; ( "user.property/time-machine-many"
+              , { Db_test_util.default_property with
+                  p_type = "default"
+                ; p_cardinality_many = true } )
+            ; ( "plugin.property._test/time-machine-node"
+              , { Db_test_util.default_property with p_type = "node" } ) ]
+          ~pages_and_blocks:
+            [ { Db_test_util.page =
+                  { Db_test_util.default_page with pg_title = Some "page 1" }
+              ; blocks =
+                  [ { Db_test_util.default_block with b_title = Some "root" } ] } ]
+          ()
+      in
+      let ops = new_client_ops_db () in
+      let root =
+        Option.get
+          (Db_test_util.find_block_by_content (Datascript.db conn) "root")
+      in
+      let root_uuid = ent_block_uuid root in
+      let root_ref = block_uuid_lookup (Wire.Uuid root_uuid) in
+      let page_uuid =
+        ent_block_uuid (Option.get (Ldb.ref_ent root "block/page"))
+      in
+      let ref_page_uuid = fresh_uuid () in
+      let tag_uuid = fresh_uuid () in
+      let value_uuid = fresh_uuid () in
+      let many_value_uuid = fresh_uuid () in
+      let node_target_uuid = fresh_uuid () in
+      let node_wrapper_uuid = fresh_uuid () in
+      let ref_page_ref = block_uuid_lookup (Wire.Uuid ref_page_uuid) in
+      let tag_ref = block_uuid_lookup (Wire.Uuid tag_uuid) in
+      let value_ref = block_uuid_lookup (Wire.Uuid value_uuid) in
+      let many_value_ref = block_uuid_lookup (Wire.Uuid many_value_uuid) in
+      let node_target_ref = block_uuid_lookup (Wire.Uuid node_target_uuid) in
+      with_datascript_conns conn (Some ops) (fun () ->
+          let transact items =
+            Option.get
+              (Db_transact.transact conn items
+                 [ "outliner-op", Keyword "save-block"; "skip-validate-db?", Bool true ])
+          in
+          let setup_report =
+            transact
+              [ db_add (Wire.Int (-10)) "block/uuid" (Wire.Uuid ref_page_uuid)
+              ; db_add (Wire.Int (-10)) "block/title" (Wire.String "RefBefore")
+              ; db_add (Wire.Int (-10)) "block/name" (Wire.String "refbefore")
+              ; db_add (Wire.Int (-11)) "block/uuid" (Wire.Uuid tag_uuid)
+              ; db_add (Wire.Int (-11)) "block/title" (Wire.String "TagBefore")
+              ; db_add (Wire.Int (-12)) "block/uuid" (Wire.Uuid value_uuid)
+              ; db_add (Wire.Int (-12)) "block/title" (Wire.String "ValueBefore")
+              ; db_add (Wire.Int (-13)) "block/uuid" (Wire.Uuid many_value_uuid)
+              ; db_add (Wire.Int (-13)) "block/title" (Wire.String "ManyBefore")
+              ; db_add (Wire.Int (-14)) "block/uuid" (Wire.Uuid node_target_uuid)
+              ; db_add (Wire.Int (-14)) "block/title" (Wire.String "NodeBefore")
+              ; db_add (Wire.Int (-15)) "block/uuid" (Wire.Uuid node_wrapper_uuid)
+              ; db_add (Wire.Int (-15)) "block/title" (Wire.String node_target_uuid)
+              ; db_add (Wire.Int (-15)) "logseq.property/created-from-property"
+                  (Wire.Keyword "plugin.property._test/time-machine-node")
+              ; db_add root_ref "block/title"
+                  (Wire.String ("see [[" ^ ref_page_uuid ^ "]]"))
+              ; db_add root_ref "block/refs" (Wire.Int (-10))
+              ; db_add root_ref "block/tags" (Wire.Int (-11))
+              ; db_add root_ref "user.property/time-machine" (Wire.Int (-12))
+              ; db_add root_ref "user.property/time-machine-many" (Wire.Int (-13))
+              ; db_add root_ref "plugin.property._test/time-machine-node" (Wire.Int (-15)) ]
+          in
+          let rename_report =
+            transact
+              [ db_add ref_page_ref "block/title" (Wire.String "RefAfter")
+              ; db_add tag_ref "block/title" (Wire.String "TagAfter")
+              ; db_add value_ref "block/title" (Wire.String "ValueAfter")
+              ; db_add many_value_ref "block/title" (Wire.String "ManyAfter")
+              ; db_add node_target_ref "block/title" (Wire.String "NodeAfter") ]
+          in
+          let delete_report =
+            transact
+              [ db_retract_entity ref_page_ref
+              ; db_retract_entity tag_ref
+              ; db_retract_entity value_ref
+              ; db_retract_entity many_value_ref
+              ; db_retract_entity node_target_ref ]
+          in
+          ignore (transact [ db_retract_entity root_ref ]);
+          let setup_version = setup_report.db_after.max_tx in
+          let rename_version = rename_report.db_after.max_tx in
+          let delete_version = delete_report.db_after.max_tx in
+          let tree_at version =
+            await_wire
+              (Endpoint_history.get_page_history_version
+                 [ Wire.String test_repo; Wire.Uuid page_uuid; Wire.Int version ])
+            |> fun result -> Option.value (Wire.get "tree" result) ~default:Wire.Nil
+          in
+          let string_contains haystack needle =
+            let hn = String.length haystack and nn = String.length needle in
+            let rec loop index =
+              index + nn <= hn
+              && (String.sub haystack index nn = needle || loop (index + 1))
+            in
+            nn = 0 || loop 0
+          in
+          let rec contains_text needle w =
+            match w with
+            | Wire.String s -> string_contains s needle
+            | Wire.Array xs | Wire.List xs | Wire.Set xs ->
+                List.exists (contains_text needle) xs
+            | Wire.Map kvs ->
+                List.exists
+                  (fun (key, value) -> contains_text needle key || contains_text needle value)
+                  kvs
+            | _ -> false
+          in
+          let setup_tree = tree_at setup_version in
+          let rename_tree = tree_at rename_version in
+          let delete_tree = tree_at delete_version in
+          check "deleted page ref keeps historical title"
+            (contains_text "[[RefBefore]]" setup_tree);
+          check "historical page ref does not stay a raw uuid"
+            (not (contains_text ("[[" ^ ref_page_uuid ^ "]]") setup_tree));
+          check "deleted tag keeps historical title"
+            (contains_text "TagBefore" setup_tree);
+          check "deleted property value keeps historical title"
+            (contains_text "ValueBefore" setup_tree);
+          check "deleted cardinality-many property value keeps historical title"
+            (contains_text "ManyBefore" setup_tree);
+          check "deleted node property target keeps historical title"
+            (contains_text "NodeBefore" setup_tree);
+          check "page ref rename resolves without touching the referencing block"
+            (contains_text "[[RefAfter]]" rename_tree);
+          check "tag rename resolves without touching the referencing block"
+            (contains_text "TagAfter" rename_tree);
+          check "property value rename resolves without touching the referencing block"
+            (contains_text "ValueAfter" rename_tree);
+          check "cardinality-many property rename resolves without touching the referencing block"
+            (contains_text "ManyAfter" rename_tree);
+          check "node property target rename resolves without touching the referencing block"
+            (contains_text "NodeAfter" rename_tree);
+          check "delete version no longer shows prior page title"
+            (not (contains_text "[[RefAfter]]" delete_tree));
+          check "delete version no longer shows prior tag title"
+            (not (contains_text "TagAfter" delete_tree));
+          check "delete version no longer shows prior property title"
+            (not (contains_text "ValueAfter" delete_tree));
+          check "delete version no longer shows prior cardinality-many title"
+            (not (contains_text "ManyAfter" delete_tree));
+          check "delete version no longer shows prior node target title"
+            (not (contains_text "NodeAfter" delete_tree));
+          check "historical root block is absent from the live db"
+            (ent_by_block_uuid (Datascript.db conn) root_uuid = None)))
+
 (* SCRATCH history probe retained by user request. *)
 let test_scratch_history_reverse_random_access () =
   preserve_state (fun () ->
@@ -20930,6 +21089,9 @@ let () =
         ; Alcotest.test_case
             "page-history-local-replay-endpoint" `Quick
             test_page_history_local_replay_endpoint
+        ; Alcotest.test_case
+            "page-history-reference-snapshot-isolation" `Quick
+            test_page_history_reference_snapshot_isolation
         ; Alcotest.test_case
             "history-projection-hydration-round-trip" `Quick
             test_history_projection_hydration_round_trip

@@ -177,6 +177,9 @@
             (is (= (str page-uuid) (:baseline-page-uuid edit-row)))
             (is (= "v1" (:block/title (common/read-transit (:baseline-payload edit-row)))))
             (is (= "v2" (:block/title (common/read-transit (:payload edit-row)))))
+            (is (= page-uuid
+                   (get-in (common/read-transit (:payload edit-row))
+                           [:block/page :block/uuid])))
             (is (= "v1" (:baseline-title edit-row)))
             (is (= "v2" (:title edit-row)))
             (is (= "a1" (:baseline-block-order edit-row)))
