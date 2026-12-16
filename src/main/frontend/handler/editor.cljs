@@ -4128,6 +4128,9 @@
            (let [blocks-to-collapse
                  (->> blocks-with-level
                       (filter (fn [b] (= (:block/level b) level)))
+                      ;; Already-collapsed blocks keep their level in this list; picking
+                      ;; them again would make every press a no-op.
+                      (remove util/collapsed?)
                       (filter (fn [b] (collapsable? (:block/uuid b) {:block b}))))]
              (if (empty? blocks-to-collapse)
                (recur (dec level))
