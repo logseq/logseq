@@ -259,6 +259,7 @@
  :cmdk.info/create-page "Create page called '{1}'"
  :cmdk.info/create-tag "Create tag called '{1}'"
  :cmdk.info/new-tag-create-page "New tag · Create page called '{1}'"
+ :cmdk.info/add-title "Type a title to create a page tagged {1}"
 
  :cmdk.input/default-placeholder "What are you looking for?"
  :cmdk.input/move-blocks-placeholder "Move blocks to"

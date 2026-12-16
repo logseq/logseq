@@ -55,8 +55,9 @@
                           a b))))
 
 (defn- load-catalog-now!
-  [catalog* repo]
-  (let [old @catalog*
+  [{:keys [catalog* catalog-tx*]} repo]
+  (let [tx @catalog-tx*
+        old @catalog*
         titles (->> (db-model/get-all-classes repo {:except-root-class? true})
                     (map (fn [e] {:db/id (:db/id e)
                                   :block/uuid (:block/uuid e)
@@ -73,23 +74,27 @@
                                 '[:find ?t (count ?b)
                                   :where
                                   [?t :block/tags :logseq.class/Tag]
-                                  [?b :block/tags ?t]])]
-      (let [by-id (into {} counts)]
-        (when (and (identical? tags @catalog*)
-                   (not-every? #(= (:page-count %) (get by-id (:db/id %) 0)) tags))
-          (reset! catalog* (mapv #(assoc % :page-count (get by-id (:db/id %) 0)) tags)))))))
+                                  [?b :block/tags ?t]
+                                  (not [?b :logseq.property/deleted-at])])]
+      ;; only the latest read's counts (an older one may answer last)
+      (when (= tx @catalog-tx*)
+        (let [by-id (into {} counts)
+              current @catalog*]
+          (when (and (same-tags? current tags)
+                     (not-every? #(= (:page-count %) (get by-id (:db/id %) 0)) current))
+            (reset! catalog* (mapv #(assoc % :page-count (get by-id (:db/id %) 0)) current))))))))
 
 (defn load-catalog!
   "Every tag, with how many nodes use it. Titles come from the main thread
    right away; the counts arrive from the worker. An unchanged list keeps
    the catalogue as it is, so what's indexed and cached from it stays.
    `:if-changed?` skips the read when the db hasn't changed since the last."
-  [{:keys [catalog* catalog-tx*]} & {:keys [if-changed?]}]
+  [{:keys [catalog-tx*] :as ctx} & {:keys [if-changed?]}]
   (when-let [repo (state/get-current-repo)]
     (let [tx (:max-tx (db/get-db repo))]
       (when-not (and if-changed? (some? tx) (= tx @catalog-tx*))
         (reset! catalog-tx* tx)
-        (load-catalog-now! catalog* repo)))))
+        (load-catalog-now! ctx repo)))))
 
 (defonce ^:private *by-name (atom nil))
 
@@ -249,7 +254,10 @@
                        (js/document.execCommand "insertText" false (tag-tokens/->text tag-name)))
                    (= value (.-value el)))
       ((:set-input! ctx) value))
-    (set-caret! ctx caret)))
+    (set-caret! ctx caret)
+    ;; Chrome doesn't scroll a programmatic caret into view
+    (when (and el (= caret (count value)))
+      (set! (.-scrollLeft el) (.-scrollWidth el)))))
 
 (defn choose!
   "Pick a popover row: an existing tag is written in its real spelling; a new
@@ -296,6 +304,9 @@
           input-type (some-> native .-inputType)
           data (some-> native .-data)
           token (tag-tokens/token-at-caret (tag-tokens/parse (.-value el)) caret)]
+      ;; A pasted tag may have been made since the list was read.
+      (when (and token (= input-type "insertFromPaste"))
+        (load-catalog! ctx :if-changed? true))
       (cond
         @(:open?* ctx)
         (if token (reset! (:idx* ctx) 0) (close! ctx))
@@ -407,7 +418,7 @@
       ;; ⌘↑↓ stay the Omnibox's show more / show less
       (and active (seq rows)
            (or (and (or (= k "ArrowDown") (= k "ArrowUp"))
-                    (not (util/meta-key? e)) (not (.-shiftKey e)) (not (.-altKey e)))
+                    (not (util/meta-key? e)))
                (and ctrl? (or (= k "n") (= k "p")))))
       (let [n (count rows)
             next-idx (mod (+ idx (if (or (= k "ArrowDown") (= k "n")) 1 -1)) n)]
@@ -612,13 +623,18 @@
                         (when (= el (.-activeElement js/document))
                           (on-selection-change! ctx)
                           (js/requestAnimationFrame sync!)))
-               on-resize (fn [] (copy-metrics!) (sync!))]
+               on-resize (fn [] (copy-metrics!) (sync!))
+               ;; the input's own size (the dialog animates its width), as
+               ;; well as the window's
+               observer (js/ResizeObserver. on-resize)]
            (.addEventListener el "scroll" on-scroll)
            (.addEventListener js/document "selectionchange" on-sel)
            (.addEventListener js/window "resize" on-resize)
+           (.observe observer el)
            #(do (.removeEventListener el "scroll" on-scroll)
                 (.removeEventListener js/document "selectionchange" on-sel)
-                (.removeEventListener js/window "resize" on-resize)))))
+                (.removeEventListener js/window "resize" on-resize)
+                (.disconnect observer)))))
      [])
     [:div.cp__cmdk-tag-layer {:ref *layer
                               :aria-hidden true
@@ -714,6 +730,8 @@
                            :on-after-hide #(when-not @(:composing?* ctx)
                                              (reset! (:open?* ctx) false))
                            :content-props {:onOpenAutoFocus #(.preventDefault %)
+                                           ;; its anchor moves as the input scrolls
+                                           :update-position-strategy "always"
                                            :onCloseAutoFocus #(.preventDefault %)
                                            :data-editor-popup-ref "cmdk-tag-search"
                                            ;; Clicks in the input are its own business

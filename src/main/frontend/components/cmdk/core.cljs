@@ -174,20 +174,24 @@
     (let [tokens (tag-tokens/parse q)
           tag-names (tag-tokens/tag-names q)
           title (tag-tokens/strip-tags q)
-          create-object? (and (seq tag-names) (not (string/blank? title)))
-          invalid (invalid-title-message title tag-names)
           ;; A bare "#Lecture" (or "#[[Fall 2026]]") keeps today's Create tag /
           ;; Configure tag.
           single-tag (let [token (first tokens)]
                        (when (and (= 1 (count tokens))
-                                  (zero? (:start token))
+                                  (string/blank? (subs q 0 (:start token)))
                                   (= (:end token) (count (string/trimr q)))
                                   (tag-tokens/tag-token? token))
                          (string/trim (:name token))))
-          class? (string/starts-with? q "#")
-          ;; "#A #B" names no single tag to create
-          tags-only? (and class? (not single-tag) (seq tag-names))
-          class-name (or single-tag (get-class-from-input q))
+          ;; "#A #B" names no single tag, and no page yet: its row asks for a
+          ;; title (and ↵ on it does nothing, rather than run a web result)
+          tags-only? (and (seq tag-names) (string/blank? title) (not single-tag))
+          create-object? (and (seq tag-names) (or tags-only? (not (string/blank? title))))
+          invalid (invalid-title-message title tag-names)
+          class? (string/starts-with? (string/triml q) "#")
+          class-name (or single-tag (get-class-from-input (string/triml q)))
+          ;; a tag's name can't hold a "#" either ("#C#")
+          class-invalid (when (and class? (string/includes? class-name "#"))
+                          (t :page.validation/name-no-hash))
           class (let [class (db/get-page class-name)]
                   (when (ldb/class? class)
                     class))]
@@ -197,6 +201,7 @@
               tag-names (map #(or (:block/title (tag-pill/existing-tag tag-ctx %)) %) tag-names)
               tags-str (apply str (locale-join-rich-text (map tag-pill/tag-text tag-names)))
               new-tags (filter new? tag-names)
+              invalid (or invalid (when tags-only? (t :cmdk.info/add-title tags-str)))
               {:keys [typo]} (tag-pill/model tag-ctx)]
           (cond->
            []
@@ -243,11 +248,12 @@
             ;; Trim only the quoted label; creation still receives the raw input.
             :info (cond
                     class (t :cmdk.info/configure-tag (string/trim class-name))
+                    class-invalid class-invalid
                     class? (t :cmdk.info/create-tag (string/trim class-name))
                     invalid invalid
                     ;; "Notes #" (just typed #): the # isn't kept
                     :else (t :cmdk.info/create-page (if (seq tokens) title (string/trim q))))
-            :invalid (when-not class? invalid)
+            :invalid (cond class nil class? class-invalid :else invalid)
             :source-create :page
             :class class
             :class-name class-name}])))))
@@ -2873,6 +2879,10 @@
         [filter'] (hooks/use-atom (::filter state))
         [_results] (hooks/use-atom (::results state))
         [_highlighted-item] (hooks/use-atom (::highlighted-item state))
+        ;; the create rows read the tag picker: a "Did you mean" row shows
+        ;; once the picker closes, and new-tag chips follow the tag list
+        [_tag-open?] (hooks/use-atom (:open?* (::tag-ctx state)))
+        [_tag-catalog] (hooks/use-atom (:catalog* (::tag-ctx state)))
         [_focus-source] (hooks/use-atom (::focus-source state))
         [preview-enabled?] (hooks/use-atom (::preview-enabled? state))
         [debounced-item] (hooks/use-atom (::preview-debounced-item state))

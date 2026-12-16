@@ -259,6 +259,7 @@
  :cmdk.info/create-page "创建名为“{1}”的页面"
  :cmdk.info/create-tag "创建名为“{1}”的标签"
  :cmdk.info/new-tag-create-page "新标签 · 创建名为“{1}”的页面"
+ :cmdk.info/add-title "输入标题，创建带有 {1} 标签的页面"
 
  :cmdk.input/default-placeholder "你在找什么？"
  :cmdk.input/move-blocks-placeholder "移动块到"
