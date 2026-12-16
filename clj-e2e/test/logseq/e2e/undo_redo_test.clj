@@ -28,7 +28,8 @@
     (is (= ["b1" "b2" "b1" "b2"] (util/get-page-blocks-contents)))
     (b/undo)
     (util/exit-edit)
-    (is (= ["b1" "b2"] (util/get-page-blocks-contents)))
+    ;; Undoing the paste restores the empty block it was pasted into.
+    (is (= ["b1" "b2" ""] (util/get-page-blocks-contents)))
     (b/redo)
     (util/exit-edit)
     (is (= ["b1" "b2" "b1" "b2"] (util/get-page-blocks-contents)))))
