@@ -53,7 +53,8 @@
 ;; =============================================================================
 
 (defn- find-wikilink-regions
-  "Find all non-nested [[...]] positions in text.
+  "Find all non-nested [[...]] positions in text. Refs with a blank name
+   (`[[]]`, `[[ ]]`) are not page refs and stay plain text.
    Returns [{:start N :open-end N :close-start N :end N} ...]"
   [text]
   (let [re (js/RegExp. "\\[\\[([^\\[\\]]*?)\\]\\]" "g")]
@@ -61,29 +62,41 @@
       (if-let [m (.exec re text)]
         (let [start (.-index m)
               end (+ start (.-length (aget m 0)))]
-          (recur (conj results {:start start
-                                :open-end (+ start 2)
-                                :close-start (- end 2)
-                                :end end})))
+          (recur (cond-> results
+                   (not (string/blank? (aget m 1)))
+                   (conj {:start start
+                          :open-end (+ start 2)
+                          :close-start (- end 2)
+                          :end end}))))
         results))))
+
+(defn- text-leaves
+  "Flatten hiccup children into [text attrs] leaves. Wrapper spans and seqs,
+   e.g. page results' `[:span {...} [:span (lazy-seq ...)]]`, are spliced so
+   every leaf text is a string; a leaf without attrs inherits its wrapper's."
+  [children parent-attrs]
+  (mapcat
+   (fn [c]
+     (cond
+       (string? c) [[c parent-attrs]]
+       (nil? c) []
+       (seq? c) (text-leaves c parent-attrs)
+       (and (vector? c) (= :span (first c)))
+       (let [attrs (when (map? (second c)) (second c))
+             body (if attrs (drop 2 c) (rest c))]
+         (text-leaves body (or attrs parent-attrs)))
+       :else [["" nil]]))
+   children))
 
 (defn- extract-segments
   "Extract text segments with positions from hiccup children."
   [children]
-  (loop [cs (seq children), pos 0, result []]
-    (if-not cs
+  (loop [leaves (seq (text-leaves children nil)), pos 0, result []]
+    (if-not leaves
       result
-      (let [c (first cs)
-            [text attrs] (cond
-                           (string? c) [c nil]
-                           (and (vector? c) (= :span (first c)))
-                           (if (map? (second c))
-                             [(nth c 2 "") (second c)]
-                             [(second c) nil])
-                           :else ["" nil])
-            text (or text "")
+      (let [[text attrs] (first leaves)
             end (+ pos (count text))]
-        (recur (next cs) end (conj result {:text text :attrs attrs :start pos :end end}))))))
+        (recur (next leaves) end (conj result {:text text :attrs attrs :start pos :end end}))))))
 
 (defn- style-wikilinks
   "Post-process hiccup to style [[wikilinks]] with .page-reference, .bracket, and .page-ref classes.
@@ -91,16 +104,9 @@
   [hiccup]
   (if-not (and (vector? hiccup) (= :span (first hiccup)))
     hiccup
-    (let [;; Normalize: handle both [:span a b c] and [:span (lazy-seq)] forms
-          has-attrs? (map? (second hiccup))
+    (let [has-attrs? (map? (second hiccup))
           outer-attrs (when has-attrs? (second hiccup))
-          raw (if has-attrs? (subvec hiccup 2) (subvec hiccup 1))
-          children (if (and (= 1 (count raw))
-                            (sequential? (first raw))
-                            (not (vector? (first raw)))
-                            (not (string? (first raw))))
-                     (vec (first raw))
-                     (vec raw))
+          children (if has-attrs? (subvec hiccup 2) (subvec hiccup 1))
           segments (extract-segments children)
           full-text (apply str (map :text segments))
           regions (find-wikilink-regions full-text)]
