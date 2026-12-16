@@ -3929,7 +3929,11 @@
       (p/let [target-id (or root-block
                             (when (util/uuid-string? page) (parse-uuid page))
                             page)
-              result (db-async/<get-block-with-children repo target-id {:include-collapsed-children? true})
+              ;; :all? bypasses the worker's 100-block children limit; without it a
+              ;; root with >100 descendants returns only its direct children, so
+              ;; expand-all/collapse-all never reach deeper blocks.
+              result (db-async/<get-block-with-children repo target-id {:include-collapsed-children? true
+                                                                         :all? true})
               entity (:block result)
               child-blocks (:children result)
               page? (entity/page? entity)
