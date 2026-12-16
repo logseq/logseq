@@ -417,8 +417,9 @@
    layer behind it redraws its text (same font metrics, padding and scroll,
    copied in tag_pill.cljs) with tag tokens styled. Only paint properties
    change on tokens — no padding, margin or border — so every glyph keeps
-   the advance it has in the input. Colours use full fallback chains: OG
-   dark defines no --lx-gray-NN past 01. */
+   the advance it has in the input. OG dark defines no --lx-gray-NN past 01
+   and its secondary text is brighter than its primary, so greys fall back
+   to the text colour, dimmed. */
 .cp__cmdk-input-wrap {
   position: relative;
   flex: 1 1 auto;
@@ -471,12 +472,12 @@
 /* Being typed, or a tag that doesn't exist yet: a dashed outline. */
 .cp__cmdk-tag.is-typing,
 .cp__cmdk-tag.is-new {
-  outline: 1px dashed var(--lx-gray-08, var(--ls-border-color, var(--rx-gray-08)));
+  outline: 1px dashed var(--lx-gray-08, color-mix(in srgb, currentColor 40%, transparent));
   outline-offset: 2px;
 }
 
 .cp__cmdk-tag.is-new {
-  color: var(--lx-gray-10, var(--ls-secondary-text-color, var(--rx-gray-10)));
+  color: var(--lx-gray-10, color-mix(in srgb, currentColor 65%, transparent));
 }
 
 .cp__cmdk-tag-bracket {
@@ -484,7 +485,7 @@
 }
 
 .cp__cmdk-tag-ghost {
-  color: var(--lx-gray-09, var(--ls-secondary-text-color, var(--rx-gray-09)));
+  color: var(--lx-gray-09, color-mix(in srgb, currentColor 50%, transparent));
   opacity: 0.8;
 }
 
