@@ -3,11 +3,13 @@
             [logseq.e2e.assert :as assert]
             [logseq.e2e.keyboard :as k]
             [logseq.e2e.util :as util]
-            [clojure.test :refer [deftest testing use-fixtures]]
+            [clojure.test :refer [deftest is testing use-fixtures]]
             [wally.main :as w]))
 
 (use-fixtures :once fixtures/open-page)
 (use-fixtures :each fixtures/new-logseq-page)
+
+(def ^:private search-input ".cp__plugins-page input[placeholder*='Search']")
 
 (defn- open-plugins-dialog
   "Opens the plugins dialog via the More menu"
@@ -27,7 +29,7 @@
 (defn- search-plugin
   "Search for a plugin by name"
   [search-term]
-  (w/fill ".cp__plugins-page input[placeholder*='Search']" search-term))
+  (w/fill search-input search-term))
 
 (defn- click-install-button
   "Clicks the installation button for the first visible plugin card"
@@ -48,13 +50,20 @@
   (w/wait-for ".cp__plugins-installed"))
 
 (defn- close-plugins-dialog
-  "Closes the plugins dialog. Esc in its auto-focused search input leaves the
-  input before a second Esc closes the dialog."
+  "Closes the plugins dialog with a single Esc from its auto-focused, empty
+  search input."
   []
   (k/esc)
-  (when (w/visible? ".cp__plugins-page")
-    (k/esc))
   (assert/assert-is-hidden ".cp__plugins-page"))
+
+(deftest search-input-escape-test
+  (testing "Esc in the search input clears its text first, then closes the dialog"
+    (open-plugins-dialog)
+    (search-plugin "no-such-plugin")
+    (k/esc)
+    (assert/assert-is-visible ".cp__plugins-page")
+    (is (= "" (.inputValue (w/-query search-input))))
+    (close-plugins-dialog)))
 
 (deftest install-plugin-from-marketplace
   (testing "Install a plugin from the marketplace"
