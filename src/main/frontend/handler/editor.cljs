@@ -4016,13 +4016,7 @@
   ([block-id]
    (collapse-block! block-id nil))
   ([block-id container-id]
-   (collapse-block! block-id container-id nil))
-  ([block-id container-id block]
-   ;; `block` is worker data for callers that collapse blocks which may not be
-   ;; rendered (e.g. offscreen in a virtualized list): without it the check
-   ;; falls back to the DOM node, which doesn't exist for those blocks.
-   (when (collapsable? block-id (cond-> (collapse-block-opts)
-                                  block (assoc :block block)))
+   (when (collapsable? block-id (collapse-block-opts))
      (when-not (skip-collapsing-in-db?)
        (set-blocks-collapsed! [block-id] true))
      (state/set-collapsed-block! block-id true (or container-id (current-editor-container-id))))))
@@ -4091,10 +4085,12 @@
 
      :else
      ;; expand one level
-     (p/let [blocks-with-level (<all-blocks-with-level {})]
-       (doseq [{:block/keys [uuid]}
-               (blocks-at-shallowest-collapsed-level blocks-with-level)]
-         (expand-block! uuid))))))
+     ;; One transaction for the whole level: per-block expand-block! calls
+     ;; take minutes on pages with thousands of blocks.
+     (p/let [blocks-with-level (<all-blocks-with-level {})
+             block-ids (map :block/uuid (blocks-at-shallowest-collapsed-level blocks-with-level))]
+       (when (seq block-ids)
+         (set-blocks-collapsed! block-ids false))))))
 
 (defn collapse!
   ([e] (collapse! e false))
@@ -4134,8 +4130,11 @@
                       (filter (fn [b] (collapsable? (:block/uuid b) {:block b}))))]
              (if (empty? blocks-to-collapse)
                (recur (dec level))
-               (doseq [{:block/keys [uuid] :as block} blocks-to-collapse]
-                 (collapse-block! uuid nil block))))))))))
+               ;; One transaction for the whole level. Not collapse-block!: it
+               ;; re-checks collapsable? against the DOM, which has no node for
+               ;; offscreen blocks, and a transaction per block is very slow on
+               ;; large pages.
+               (set-blocks-collapsed! (map :block/uuid blocks-to-collapse) true)))))))))
 
 (defn toggle-collapse!
   ([e] (toggle-collapse! e false))

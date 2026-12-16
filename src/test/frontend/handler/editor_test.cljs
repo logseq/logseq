@@ -3038,8 +3038,8 @@
                         state/selection? (constantly false)
                         editor/<all-blocks-with-level (fn [_]
                                                         (p/resolved blocks))
-                        editor/expand-block! (fn [block-id & _]
-                                               (swap! expanded conj block-id))]
+                        editor/set-blocks-collapsed! (fn [block-ids _value]
+                                                       (swap! expanded into block-ids))]
           (editor/expand! nil))
         (p/then (fn [_] @expanded)))))
 
