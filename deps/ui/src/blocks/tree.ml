@@ -862,10 +862,20 @@ let content_el ?page_title ?query_function ?highlight ~mirror ~live ~scope ~edit
            if simple && Option.is_some (Render_inline.plain_text ~allow_newlines:true resolved_title)
            then title ()
            else
-             head ~inline:simple
-               [ row ~key:("bt-" ^ uuid)
-                   ?cross:(if cards then Some `center else None)
-                   ~grow:(if block_heading_lvl b <> None then 1. else 0.) (title ()) ]
+             let title_items = title () in
+             (* Native inline spans already carry their own flow layout; keep
+                the historical wrapper on other backends. *)
+             let title_cell =
+               Lui_elements.scoped (fun ctx ->
+                 match title_items with
+                 | [ only ] when simple && block_heading_lvl b = None
+                     && Lui_ui.host ctx = Lui_protocol.GenericHost -> only
+                 | _ ->
+                     row ~key:("bt-" ^ uuid)
+                       ?cross:(if cards then Some `center else None)
+                       ~grow:(if block_heading_lvl b <> None then 1. else 0.) title_items)
+             in
+             head ~inline:simple [ title_cell ]
        | Some `block ->
            head [ column ~key:("bt-" ^ uuid) ~grow:1. ~min_width:0 ~cross:`stretch (title ()) ]
        | Some `flex ->
