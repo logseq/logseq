@@ -186,6 +186,21 @@
   background: transparent !important;
 }
 
+/* The rows around the highlighted result step back (the surface's hue,
+   80%), as in the app's other lists (ui.css). The row keeps an inline
+   opacity, so its contents carry the mute. */
+.cmdk-results-list:has([data-highlighted]) [data-cmdk-item]:not([data-highlighted]) > * {
+  mix-blend-mode: luminosity;
+  opacity: 0.8;
+}
+
+@media (prefers-contrast: more), (forced-colors: active) {
+  .cmdk-results-list:has([data-highlighted]) [data-cmdk-item]:not([data-highlighted]) > * {
+    mix-blend-mode: normal;
+    opacity: 1;
+  }
+}
+
 /* De-emphasized tag suffix after a result title (DI's "de-emphasize tags in page
    titles" design): dimmer, normal weight, and slightly smaller than the bold title. */
 .page-tag-suffix {

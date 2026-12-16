@@ -418,6 +418,22 @@
   (when-let [element ^js (gdom/getElement element)]
     (.focus element)))
 
+(defn paint-fade-surface!
+  "A scroll-faded list (`.ui__scroll-fade`) is masked, and a mask isolates:
+   rows inside it that blend with what's under them (the muted rows) see
+   nothing. Records the surface the list sits on as `--ui-fade-surface`,
+   once, so the list can paint that same colour behind its rows. A
+   translucent surface isn't repeated (the copy would show), and is
+   recorded as transparent so it isn't looked up again. Usable as a ref."
+  [^js el]
+  (when (and el (string/blank? (.getPropertyValue (.-style el) "--ui-fade-surface")))
+    (let [bg (loop [^js node (.-parentElement el)]
+               (when node
+                 (let [bg (.-backgroundColor (js/getComputedStyle node))]
+                   (if (= bg "rgba(0, 0, 0, 0)") (recur (.-parentElement node)) bg))))]
+      (.setProperty (.-style el) "--ui-fade-surface"
+                    (if (and bg (not (re-find #"rgba\(| / " bg))) bg "transparent")))))
+
 (defn get-dynamic-style-node
   []
   (js/document.getElementById "dynamic-style-scope"))

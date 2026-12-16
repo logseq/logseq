@@ -55,6 +55,33 @@
   max-height: none;
 }
 
+/* A list with a chosen row mutes the rows around it, so the chosen one
+   reads first: each row keeps its lightness but takes the hue of the
+   surface under it (gray on a gray popover, teal on the teal theme) at
+   80%. Menus only once a row is highlighted, so a menu opened by mouse
+   doesn't start out looking disabled. */
+#ui__ac .menu-link:not(.chosen),
+:is([role="menu"], [role="listbox"]):has([data-highlighted])
+  :is([role^="menuitem"], [role="option"]):not([data-highlighted], [data-disabled], [data-state="open"]) {
+  mix-blend-mode: luminosity;
+  opacity: 0.8;
+}
+
+/* The scroll fade's mask would hide the surface from those rows; the list
+   repeats it behind them (see `ui/paint-fade-surface!`). */
+.item-results-wrap.ui__scroll-fade {
+  background-color: var(--ui-fade-surface);
+}
+
+@media (prefers-contrast: more), (forced-colors: active) {
+  #ui__ac .menu-link:not(.chosen),
+  :is([role="menu"], [role="listbox"]):has([data-highlighted])
+    :is([role^="menuitem"], [role="option"]):not([data-highlighted], [data-disabled], [data-state="open"]) {
+    mix-blend-mode: normal;
+    opacity: 1;
+  }
+}
+
 .ui__notifications {
   @apply fixed top-12 pointer-events-none w-full;
 

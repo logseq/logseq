@@ -3105,8 +3105,11 @@
      [:div.cmdk-body {:data-overlay-scrollbars true}
       [:div.cmdk-results-list.ui__scroll-fade {:class (when-not sidebar? "pb-14")
             :ref #(let [*ref (::scroll-container-ref state)]
+                    (ui/paint-fade-surface! %)
                     (when-not @*ref (reset! *ref %)))
-            :style {:background "var(--lx-gray-02)"
+            ;; Themes without gray-02 (the teal dark theme) repeat the
+            ;; dialog's surface, so muted rows have it to blend with.
+            :style {:background "var(--lx-gray-02, var(--ui-fade-surface))"
                     :scroll-padding-block scroll-padding}}
 
       (when group-filter

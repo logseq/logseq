@@ -196,10 +196,11 @@ html[data-theme=dark] {
     }
 
     .cp__cmdk {
+      /* Soften the dividers only: fading the whole element also faded the
+         result groups that carry these borders, highlighted row included. */
       .border-gray-06,
       .border-gray-07 {
-        border-color: var(--ls-border-color, var(--lx-gray-06));
-        opacity: .6;
+        border-color: color-mix(in srgb, var(--ls-border-color, var(--lx-gray-06)) 60%, transparent);
       }
 
       > .hints {
