@@ -6419,6 +6419,25 @@ let run_views ~registry ~profile ~finish =
   let journal = List.find (fun n -> M.string_prop n "text"=Some "group-journal-fixture") (nodes sorting) in
   let attr node key = List.assoc_opt key (P.data_attrs_decode
     (Option.value (M.string_prop node "data-attrs") ~default:"")) in
+  let row_tab_stops uuid enabled =
+    List.for_all (fun column ->
+      let cell = width_cell uuid column in
+      attr cell "tabindex" = Some (if enabled then "0" else "-1")
+      && attr cell "data-table-keyboard-nav" = (if enabled then Some "true" else None))
+      ["block/created-at"; "block/updated-at"] in
+  let select_row uuid =
+    Views_state.update inst (fun state ->
+      Views_state.table_select_row (Views_state.table_clear_selection state)
+        ~rows:["width-a";"width-b"] ~uuid ~checked:true ~shift:false);
+    S.flush sorting in
+  select_row "width-a";
+  check "Selection adds tab stops to every cell of just the selected row"
+    (row_tab_stops "width-a" true && row_tab_stops "width-b" false);
+  select_row "width-b";
+  check "Moving selection clears the previous row's tab stops"
+    (row_tab_stops "width-a" false && row_tab_stops "width-b" true);
+  Views_state.update inst Views_state.table_clear_selection;
+  S.flush sorting;
   check "Entity table group headings use the navigating page-reference target and link color"
     (class_has journal "page-ref"
      && attr journal "data-uuid"=Some "group-journal-fixture"

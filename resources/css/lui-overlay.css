@@ -1637,20 +1637,6 @@ select.form-select {
   width: auto !important;
 }
 
-/* cljs .ls-table-cell { @apply h-full max-h-[33px] overflow-hidden } —
-   caps row height and clips cell content. Inside .ls-table-rows the
-   content band is 32px (33px box minus the border-b separator). */
-.ls-table-cell {
-  height: 100%;
-  max-height: 33px;
-  overflow: hidden;
-}
-
-.ls-table-rows .ls-table-cell {
-  height: 32px;
-  max-height: 32px;
-}
-
 /* cljs table row selection is bg-muted via :has(.ui__checkbox
    [data-checked]) — not the outliner's blue .ls-block.selected
    block-highlight */

@@ -9054,7 +9054,15 @@ let () = with_test_entry (fun () ->
           let cell = List.find (fun id -> Lui_store.string_prop store id "accessibility-identifier"
             =Some (Views_table.header_cell_id inst c)) ids in
           expect "Native table header cell omits its trailing grid line"
-            (has_grid (rect cell) (-1.) 0.))
+            (has_grid (rect cell) (-1.) 0.);
+          let target = Views_table.cell_id inst ~group_key:None "table-page" c.Views_state.c_id in
+          let body = rect (List.find (fun id ->
+            Lui_store.string_prop store id "accessibility-identifier" = Some target) ids) in
+          expect "Table cells align with the header and leave a one-point row divider"
+            (abs_float (body.x -. (rect cell).x) < 0.1
+             && abs_float (body.w -. (rect cell).w) < 0.1
+             && abs_float (body.y -. row_rect.y) < 0.1
+             && abs_float (body.h -. 32. *. scale) < 0.1))
           [(Views_table.page_title_column ());(Views_table.updated_column ())])) [1.;2.]);
   List.iter prerr_endline (List.rev !failures);
   check "Native table geometry and paint parity" (!failures=[]);

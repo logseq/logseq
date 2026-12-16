@@ -694,16 +694,8 @@ let cell_content inst ~row_uuid ~blk (c : V.column) : t =
                      ; is_page = is_page_row blk
                      ; class_schema = false }
                    in
-                   let value_view =
-                     Properties_value.view ~table_view:true ~hover:None pctx value_row
-                   in
-                   Ui_components.with_props
-                     [ Ui_components.Prop.cursor `pointer
-                     ; Ui_components.Prop.hover_background
-                         "var(--lx-gray-02,var(--ls-secondary-background-color,var(--rx-gray-02)))" ]
-                     (row ~grow:1. ~min_width:0 ~height:(if values = [] then 24 else 20) ~cross:`center
-                        ~corner_radius:4 ~transition:"background-color 300ms"
-                        ~style_class:"property-value-inner" [ value_view ])
+                   Properties_value.node_view ~positioned:false ~jump_target:false
+                     ~surface:`Tag_cell pctx value_row
                | _ -> prop_cell ~blk c))
 
 (* The focus and navigation target also owns the content padding.
@@ -724,7 +716,15 @@ let cell_props =
     | _ when Option.exists Properties_value.read_only_in_table c.c_prop -> full_width
     | _ -> value
 
-let item_cell ?shown ?width ~reuse ~group_key inst item (c : V.column) : t =
+let row_selection ctx inst item =
+  Lui_ui.map2 ctx (fun (uuid, _) state -> V.table_row_selected state uuid) item (sig_of inst)
+
+let cell_attributes ctx selected =
+  Lui_ui.map ctx (function
+    | true -> ["tabindex", "0"; "data-table-keyboard-nav", "true"]
+    | false -> ["tabindex", "-1"]) selected
+
+let item_cell ?shown ?in_row ~reuse ~group_key inst item (c : V.column) : t =
  Lui_elements.scoped (fun ctx ->
   let content_of (row_uuid, blk) = cell_content inst ~row_uuid ~blk c in
   let content =
@@ -742,33 +742,34 @@ let item_cell ?shown ?width ~reuse ~group_key inst item (c : V.column) : t =
   let content = match shown with
     | None -> content
     | Some visible -> reactive (fun show -> if show then content else Logseq_el.nothing) visible in
-  let focus = Logseq_el.own ctx (Signal.map2 (fun (uuid, _) s ->
-    s.V.table_cell_focus = Some (group_key, uuid, c.V.c_id)) item (sig_of inst)) in
-  let size = match width with
-    | None -> with_column_width inst c
-    | Some width_signal -> bind_width ~width_signal in
+  (* The row supplies a 32-point content band to both pinned and free
+     cells. Standalone cells need their own height and selection scope. *)
+  let size, height, attrs = match in_row with
+    | Some (width_signal, attrs) -> bind_width ~width_signal, None, attrs
+    | None -> with_column_width inst c, Some 32, cell_attributes ctx (row_selection ctx inst item) in
   let select = c.V.c_id = "select" in
-  (size
-    (Ui_components.with_props
-       (cell_props c)
-       (Ui_parts.class_signal focus
-          (fun selected -> match select, selected with
-            | true, true -> "ls-table-cell jtrigger selected"
-            | true, false -> "ls-table-cell jtrigger"
-            | false, true -> "ls-table-cell selected"
-            | false, false -> "ls-table-cell")
-          (row ~height:32 ~cross:(if c.V.c_id = "file" then `start else `center)
-             ~accessibility_identifier:(reactive (fun (uuid, _) ->
-               cell_id inst ~group_key uuid c.V.c_id) item)
-             ~data_attrs:(reactive (fun (uuid, _) state ->
-               if select then ["tabindex", "-1"; "data-table-row-select", "true"]
-               else if V.table_row_selected state uuid then
-                 ["tabindex", "0"; "data-table-keyboard-nav", "true"]
-               else ["tabindex", "-1"]) item (sig_of inst))
-             ~on_navigation_key:(fun event ->
-               table_cell_navigation inst ~group_key ~row_uuid:(fst (Signal.get item))
-                 ~column:c.V.c_id event)
-             [ content ])))))
+  let data_attrs, data_attrs_signal =
+    if select then Some ["tabindex", "-1"; "data-table-row-select", "true"], None
+    else None, Some attrs in
+  let cell =
+    row ?height ~cross:(if c.V.c_id = "file" then `start else `center)
+      ~accessibility_identifier:(reactive (fun (uuid, _) ->
+        cell_id inst ~group_key uuid c.V.c_id) item)
+      ?data_attrs ?data_attrs_signal
+      ~on_navigation_key:(fun event ->
+        table_cell_navigation inst ~group_key ~row_uuid:(fst (Signal.get item))
+          ~column:c.V.c_id event)
+      [ content ] in
+  (* Native paints keyboard focus from the typed focus shadow. Only the
+     web cell needs the DOM class that tracks the navigation target. *)
+  let cell =
+    if Platform.desktop then cell
+    else if select then Ui_parts.string_prop L.StyleClass ~value:"ls-table-cell jtrigger" cell
+    else Ui_parts.string_prop L.StyleClass
+      ~value:(reactive (fun (uuid, _) state ->
+        if state.V.table_cell_focus = Some (group_key, uuid, c.V.c_id)
+        then "ls-table-cell selected" else "ls-table-cell") item (sig_of inst)) cell in
+  size (Ui_components.with_props (cell_props c) cell))
 
 (* ---------- header ---------- *)
 
@@ -1423,7 +1424,10 @@ let table_row_height = 33
 let row_el ?(shown = fun _ -> None) ?(reuse = false) ~group_key inst columns item : t =
  Lui_elements.scoped (fun ctx ->
   let row_uuid, _ = Signal.get item in
-  let cell (c, width) = item_cell ?shown:(shown c) ~width ~reuse ~group_key inst item c in
+  let sel_sig = row_selection ctx inst item in
+  let attrs = cell_attributes ctx sel_sig in
+  let cell (c, width) =
+    item_cell ?shown:(shown c) ~in_row:(width, attrs) ~reuse ~group_key inst item c in
   let row_background selected =
     if selected then "hsl(var(--muted))"
     else
@@ -1443,12 +1447,15 @@ let row_el ?(shown = fun _ -> None) ?(reuse = false) ~group_key inst columns ite
   let pinned, free =
     List.partition (fun (c, _) -> is_pinned (V.get inst) c) columns
   in
-  let sel_sig =
-    Logseq_el.own ctx
-      (Signal.map2
-         (fun (uuid, _) (s : V.vstate) -> V.table_row_selected s uuid)
-         item (sig_of inst))
-  in
+  (* Only pinned cells need a common positioning container. *)
+  let pinned_cells =
+    Ui_components.with_props
+      [ Ui_components.Prop.position `sticky
+      ; Ui_components.Prop.inset_left 0.
+      ; Ui_components.Prop.z_index 8 ]
+      (row ~style_class:"sticky-columns"
+         ~background:"var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
+         (List.map cell pinned)) in
   (Ui_parts.class_signal sel_sig
         (fun sel ->
           "ls-table-row ls-block" ^ if sel then " selected" else "")
@@ -1470,17 +1477,7 @@ let row_el ?(shown = fun _ -> None) ?(reuse = false) ~group_key inst columns ite
                    [ ("data-blockid", row_uuid); ("data-id", row_uuid)
                    ; ("tabindex", "0"); ("data-table-keyboard-nav", string_of_bool selected) ])
                    item sel_sig)
-                 [ (* cljs: .sticky-columns holds pinned cells, sibling
-                      row holds the unpinned ones *)
-                   Ui_components.with_props
-                     [ Ui_components.Prop.position `sticky
-                     ; Ui_components.Prop.inset_left 0.
-                     ; Ui_components.Prop.z_index 8 ]
-                     (row ~style_class:"sticky-columns"
-                        ~background:
-                          "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
-                        (List.map cell pinned))
-                 ; row ~grow:1. (List.map cell free) ])))))
+                 (pinned_cells :: List.map cell free))))))
 
 (* Lists shorter than their initial viewport already fit in the eager
    window. Paginated streams always need a viewport for the end signal. *)

@@ -1971,11 +1971,12 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
 let table_picker_style = Slot_style.make ~hover_background:"transparent" ()
 
 (* node/page/class/asset: ref chips + picker button *)
-let node_view ~positioned ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
+let node_view ~positioned ?(jump_target = true) ?(surface = `Default) ?(bottom_pill = false)
     ?(bottom_expanded = false) ctx row : t =
  Lui_elements.scoped (fun context ->
   let ident = D.row_ident row |> Option.value ~default:"" in
   let many = D.row_many row in
+  let table_view = match surface with `Default -> false | `Table | `Tag_cell -> true in
   let asset_panel = D.row_type row = "asset" && not (bottom_pill || table_view) in
   let plain = asset_panel || (not table_view && List.mem (D.row_type row) ["node";"page";"class";"property"]) in
   let table_many = table_view && many in
@@ -2169,6 +2170,16 @@ let node_view ~positioned ?(jump_target = true) ?(table_view = false) ?(bottom_p
                [Lui_elements.row ~grow:1. ~min_width:0 ~gap:4 ~cross:`center
                  ~flex_wrap:(if bottom_expanded then `wrap else `nowrap) chips]
              else chips @ [picker_button])))
+    else if surface = `Tag_cell then
+      (* The picker anchor also owns the tag cell's hover area. *)
+      Ui_components.with_props
+        [ Ui_components.Prop.cursor `pointer
+        ; Ui_components.Prop.hover_background
+            "var(--lx-gray-02,var(--ls-secondary-background-color,var(--rx-gray-02)))" ]
+        (Lui_elements.row ~grow:1. ~gap:4 ~cross:`center ~min_width:0
+           ~height:table_value_height ~accessibility_identifier:anchor_id
+           ~corner_radius:4 ~transition:"background-color 300ms"
+           ~style_class:"property-value-inner" (chips @ [picker_button]))
     else if table_many then
       Lui_elements.row ~grow:1.0 ~gap:4 ~cross:`center ~min_width:0
         ~height:table_value_height
@@ -2178,8 +2189,9 @@ let node_view ~positioned ?(jump_target = true) ?(table_view = false) ?(bottom_p
       Lui_elements.row ~gap:4 ~cross:`center ~min_width:0 ~flex_wrap:`wrap
         ((if many then chips else []) @ [picker_button])
   in
-  (value_target ctx row ~enabled:jump_target ~key:anchor_id ~owner:ctx.jump_owner ~activate
-  (column ~gap:2 ~grow:1.0 ~min_width:0 [trigger_row])))
+  if surface = `Tag_cell then trigger_row
+  else value_target ctx row ~enabled:jump_target ~key:anchor_id ~owner:ctx.jump_owner ~activate
+    (column ~gap:2 ~grow:1.0 ~min_width:0 [trigger_row]))
 
 (* ---------- dispatch ---------- *)
 
@@ -2304,7 +2316,8 @@ let rec view ?panel_active ?(jump_target = true) ?(positioned = false) ?(table_v
     | "node" | "asset" | "page" | "class" | "property" ->
         if ident = "logseq.property.class/extends" then
           extends_view ~jump_target ~table_view ctx row'
-        else node_view ~positioned ~jump_target ~table_view ~bottom_pill ~bottom_expanded ctx row'
+        else node_view ~positioned ~jump_target ~surface:(if table_view then `Table else `Default)
+          ~bottom_pill ~bottom_expanded ctx row'
     | "keyword" ->
         let value = D.row_value row' in
         let display = match value with
