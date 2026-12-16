@@ -440,9 +440,8 @@
      :auto-focus true
      :on-key-down (fn [^js e]
                     (when (= 27 (.-keyCode e))
-                      (util/stop e)
-                      (if (string/blank? search-key)
-                        (some-> (js/document.querySelector ".cp__plugins-page") (.focus))
+                      (when-not (string/blank? search-key)
+                        (util/stop e)
                         (reset! *search-key nil))))
      :on-change #(let [^js target (.-target %)]
                    (reset! *search-key (some-> (.-value target) (string/triml))))
