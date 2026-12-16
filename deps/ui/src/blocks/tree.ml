@@ -1290,7 +1290,8 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
     && not b.Model.block_is_query
     && not (Render.is_cards_block b)
     && Render.title_outer_kind b = Some `inline
-    && Render_inline.plain_text ~allow_newlines:true resolved_title <> None
+    && (Ui_services.env_native_block_controls ()
+        || Render_inline.plain_text ~allow_newlines:true resolved_title <> None)
   in
   let block_line =
     let extras = match extras with None -> []
