@@ -225,9 +225,44 @@
      :selected-nodes (when (seq classes)
                        (property-node-selector-selected-nodes db property block))}))
 
+(defn- scoped-node-data
+  [db {:keys [property block node-limit] :as option}]
+  (let [classes (:logseq.property/classes property)
+        roots (mapv :db/id classes)
+        children (into {} (map (fn [id] [id (vec (db-class/get-structured-children db id))])) roots)
+        ids (distinct (concat roots (mapcat children roots)))
+        selected (property-node-selector-selected-nodes db property block)
+        non-root (remove #(= :logseq.class/Root (:db/ident %)) classes)
+        suggestion-classes (distinct (mapcat (fn [{:db/keys [id]}] (cons id (children id))) non-root))
+        ;; Page and Root-only properties suggest previously used values.
+        choices (if (or (empty? non-root) (broad-scoped-node-property? property non-root))
+                  (let [scope (set ids)]
+                    (->> (property-node-selector-values db property option)
+                         (filter (fn [{:keys [value]}]
+                                   (some #(scope (:db/id %)) (:block/tags value))))
+                         (take node-limit)
+                         vec))
+                  (->> (db-class/class-object-ids-for-classes db suggestion-classes node-limit)
+                       (mapv #(worker-plain/worker-plain-value db (d/entity db %)))))]
+    {:initial-choices choices
+     :selected-nodes selected
+     :structured-children-by-class-id children
+     ;; Inline tag completion and creation need descendant titles and root ancestors.
+     :all-classes (->> ids
+                       (map #(d/entity db %))
+                       (remove ldb/recycled?)
+                       (mapv #(select-keys % [:db/id :block/title :db/ident])))
+     :extends-by-class-id (into {} (map (fn [id]
+                                          [id (mapv #(select-keys % [:db/ident])
+                                                    (ldb/get-class-extends (d/entity db id)))]))
+                                roots)}))
+
 (defn property-node-selector-data
   [db {:keys [property block node-limit] :as option}]
-  (if node-limit
+  (cond
+    (nil? node-limit) (class-selector-data db option)
+    (seq (:logseq.property/classes property)) (scoped-node-data db option)
+    :else
     ;; Unscoped node pickers search the graph separately as the user types.
     ;; Hydrate only the first suggestions and always keep current selections.
     (let [selected (property-node-selector-selected-nodes db property block)
@@ -237,8 +272,7 @@
                                      (= :logseq.property/empty-placeholder (:db/ident value)))))
                        (common-util/distinct-by (comp :db/id :value))
                        (take (max node-limit (count selected))))]
-      {:initial-choices (vec choices)})
-    (class-selector-data db option)))
+      {:initial-choices (vec choices)})))
 
 (def-thread-api :thread-api/get-all-classes
   [repo opts]

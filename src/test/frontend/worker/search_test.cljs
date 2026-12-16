@@ -1815,6 +1815,48 @@
           (p/catch (fn [e] (is false (str e))))
           (p/finally done)))))
 
+(deftest scoped-node-search-skips-unrelated-and-hidden-batches-before-limiting
+  (async done
+    (let [conn (db-test/create-conn-with-blocks [{:page {:block/title "Notes"}}])
+          page-id (:db/id (ldb/get-page @conn "Notes"))
+          node (fn [title tags]
+                 {:block/uuid (random-uuid) :block/title title :block/page page-id :block/tags tags})
+          target (node "Landing" [:user.class/Leaf :user.class/Other])
+          rows (concat (repeatedly 130 #(node "Landing" [:user.class/Other]))
+                       (repeatedly 100 #(assoc (node "Landing" [:user.class/Leaf]) :logseq.property/hide? true))
+                       (map #(node (str "Landing " %) [:user.class/Leaf]) (range 105))
+                       (map #(node (str "Filler " %) [:user.class/Leaf]) (range 300))
+                       [target (node "Locator Needle" [:user.class/Leaf])
+                        (node "Москва" [:user.class/Leaf :user.class/Small])
+                        (node "Landing" [:user.class/Small])])]
+      (d/transact! conn [{:db/ident :user.class/Other :block/title "Other" :block/tags :logseq.class/Tag}
+                         {:db/ident :user.class/Small :block/title "Small" :block/tags :logseq.class/Tag}
+                         {:db/ident :user.class/Leaf :block/title "Leaf" :block/tags :logseq.class/Tag}])
+      (d/transact! conn (vec rows))
+      (-> (p/let [db (<open-search-db)
+                  leaf (:db/id (d/entity @conn :user.class/Leaf))
+                  small (:db/id (d/entity @conn :user.class/Small))
+                  lookup (fn [query limit & [class-id]]
+                           (search/search-blocks conn db query
+                                                 {:node-picker? true :node-class-ids #{(or class-id leaf)}
+                                                  :limit limit :enable-snippet? false}))]
+            (search/create-tables-and-triggers! db)
+            (search/upsert-blocks! db (clj->js (mapv #(search/block->index (d/entity @conn [:block/uuid (:block/uuid %)])) rows)))
+            (doseq [limit [20 100]]
+              (let [results (lookup "landing" limit)]
+                (is (= (:block/uuid target) (:block/uuid (first results))))
+                (is (= limit (count (distinct (map :block/uuid results)))))
+                (is (every? #(some #{leaf} (map :db/id (:block/tags %))) results))))
+            (is (= ["Locator Needle"] (map :block/title (lookup "lcndle" 20))))
+            (is (= ["Landing 104"] (map :block/title (lookup "landing 104" 20))))
+            (doseq [class-id [small leaf]]
+              (is (= ["Москва"] (map :block/title (lookup "мо" 20 class-id))))
+              (is (= ["Landing"] (map :block/title (lookup "#landing" 20 class-id))))
+              (is (empty? (lookup "/" 20 class-id))))
+            (.close db))
+          (p/catch (fn [e] (is false (str e))))
+          (p/finally done)))))
+
 (deftest node-picker-ranks-multiword-blocks-before-taking-the-first-page
   (async done
     (let [titles (concat (map #(str "Blue sky note " %) (range 25))
