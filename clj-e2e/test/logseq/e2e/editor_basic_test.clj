@@ -2329,6 +2329,27 @@
        (loc/filter ".ls-page-blocks .block-title-wrap" :has-text marker))
       (is (some #(= marker %) (util/get-page-blocks-contents))))))
 
+(deftest cross-block-click-persists-page-ref-edit-with-open-popup-test
+  (testing "clicking another block while page search is open flushes the edited reference"
+    (let [target "popup click target"
+          source "Before [[Alpha]] then [[Beta]]"]
+      (b/new-block target)
+      (b/new-block "")
+      (w/fill util/editor-q source)
+      (util/exit-edit)
+      (k/enter)
+      (assert-editor-value! source)
+      (k/press "Home")
+      (util/repeat-keyboard (count "Before [[Alpha") "ArrowRight")
+      (util/press-seq "Extra")
+      (assert-editor-value! "Before [[AlphaExtra]] then [[Beta]]")
+      (assert/assert-is-visible "[data-editor-popup-ref='page-search']")
+      (b/jump-to-block target)
+      (assert-editor-value! target)
+      (-> (w/-query ".ls-page-blocks .page-reference .page-ref")
+          assert/assert-that
+          (.hasText (into-array String ["AlphaExtra" "Beta"]))))))
+
 (deftest page-ref-navigate-persists-edit-buffer-with-open-popup-test
   (testing "clicking a page-ref while the page-search popup is open still flushes the editor"
     (let [target-page (str "pageref-popup-target-" (random-uuid))

@@ -2966,7 +2966,7 @@
               ;; would otherwise flush the editor via escape-editing
               (when-let [editing-block (state/get-edit-block)]
                 (when-not (= (:block/uuid editing-block) (:block/uuid block))
-                  (editor-handler/save-current-block!)))
+                  (editor-handler/save-current-block! {:flush-input? true})))
               (cond
                 (and meta? shift?)
                 (when-not (empty? selection-blocks)
