@@ -5121,19 +5121,32 @@ let () = with_test_entry (fun () ->
   let registry = Lui_extension.registry () in
   Logseq_el.register_all registry; Logseq_katex.register registry;
   Logseq_codemirror.register registry; Logseq_editor.register registry;
-  Properties_state.prime_empty_block_areas ["short-title"; "long-title"];
+  let page = "Pasted link" in
+  let model = {Model.initial with Model.repo = Some "native-wrapping-tag-fixture"} in
+  let previous_read_model = !Runtime.read_model
+  and previous_model_source = !Runtime.model_source in
+  Runtime.read_model := (fun () -> model);
+  Properties_state.prime_empty_block_areas ["short-title"; "long-title"; "rich-title"];
+  Render_inline.prime_ref_metas [page, "33333333-3333-4333-8333-333333333333"];
   let tagged uuid title =
     let block = Model.empty_block ~uuid ~title ~is_page:false in
     {block with block_tags=["Bug"]; block_tag_uuids=["bug"]; block_tag_idents=[""];
       block_tag_db_ids=[77]} in
-  let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
-    (fun context _ _ ->
+  let long = String.concat " " (List.init 10 (fun _ -> "Navigating left in a pasted link")) in
+  let app = Lui_app.create_with_extensions backend registry model (fun model _ -> model)
+    (fun context models _ ->
       Editor_state.ensure context;
+      Runtime.model_source := Some models;
       Lui_elements.column ~cross:`stretch
         [ Tree.block_row (tagged "short-title" "Short")
-        ; Tree.block_row (tagged "long-title" ("Issue: " ^
-            String.concat " " (List.init 10 (fun _ -> "Navigating left in a pasted link")))) ]) in
-  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+        ; Tree.block_row (tagged "long-title" ("Issue: " ^ long))
+        ; Tree.block_row_sig ~flat:true (Signal.constant context.Lui_ui.ui_scheduler
+            (tagged "rich-title" ("Issue: [[" ^ page ^ "]] " ^ long))) ]) in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);
+    Runtime.read_model := previous_read_model;
+    Runtime.model_source := previous_model_source;
+    Render_inline.invalidate_pull_caches ()) (fun () ->
     ignore (Lui_app.start app); ignore (Lui_app.flush app);
     List.iter (fun scale ->
       let engine = Text_engine.create ~scene:(fun () -> failwith "Unexpected paint")
@@ -5146,10 +5159,22 @@ let () = with_test_entry (fun () ->
       let tags = Lui_store.preorder store |> List.filter_map (fun id ->
         if Lui_store.string_prop store id "text" = Some "Bug" then Lui_layout.rect layout id
         else None) in
-      check "A wrapping title leaves its tag the same width and position as a short title"
-        (match tags with
-         | [a; b] -> a.w > 0. && a.w = b.w && a.x = b.x
-         | _ -> false)) [1.; 2.]))
+      (match tags with
+       | [a; b; c] ->
+         check "A wrapping title leaves its tag the same width and position as a short title"
+           (a.w > 0. && a.w = b.w && a.x = b.x);
+         check "A flat rich title leaves its tag the same width and position as a plain title"
+           (a.w = c.w && a.x = c.x)
+       | _ -> check "Plain and flat rich titles each display their tag" false);
+      check "A flat rich title displays its wrapped named page reference"
+        (List.exists (fun id ->
+           Text_engine.is_flow_root store id
+           && (match Option.bind (Lui_layout.rect layout id) (Text_engine.flow_surface engine id) with
+               | Some flow ->
+                 Str_util.contains flow.surface_layout.lay_text page
+                 && Array.length flow.surface_layout.lay_lines > 1
+               | None -> false))
+           (Lui_store.preorder store))) [1.; 2.]))
 
 let () = with_test_entry (fun () ->
   let old_state = !Editor_state.st and old_fields = !Editor_state.field_sigs_opt in

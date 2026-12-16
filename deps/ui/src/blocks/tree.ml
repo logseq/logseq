@@ -848,11 +848,18 @@ let content_el ?page_title ?query_function ?highlight ~mirror ~live ~scope ~edit
          ~editable ~resolved:resolved_title b
      in
      let head content =
-       [ row ~key:("bci-" ^ uuid) ~main:`space_between
-           [ Ui_components.with_props [ Ui_components.Prop.flex_wrap `wrap ]
+       [ Lui_elements.scoped (fun ctx ->
+           let native = Lui_ui.host ctx = Lui_protocol.GenericHost in
+           let head_wrap =
+             Ui_components.with_props [ Ui_components.Prop.flex_wrap `wrap ]
                (row ~key:("bh-" ^ uuid) ~style_class:"block-head-wrap"
-                  ~main:`space_between ~cross:`center ~grow:1.
-                  ~data_attrs:[ ("style", "width:100%") ] content) ] ]
+                  ~main:`space_between ~cross:`center
+                  ?grow:(if native then None else Some 1.)
+                  ?data_attrs:(if native then None else Some [ ("style", "width:100%") ])
+                  content)
+           in
+           if native then head_wrap
+           else row ~key:("bci-" ^ uuid) ~main:`space_between [ head_wrap ]) ]
      in
      if b.Model.block_is_query && not (Ui_services.env_publishing ()) then
        head (Query_builder.block_el uuid b
@@ -1290,7 +1297,7 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
     && not b.Model.block_is_query
     && not (Render.is_cards_block b)
     && Render.title_outer_kind b = Some `inline
-    && (Ui_services.env_native_block_controls ()
+    && (Lui_ui.host ctx = Lui_protocol.GenericHost
         || Render_inline.plain_text ~allow_newlines:true resolved_title <> None)
   in
   let block_line =
