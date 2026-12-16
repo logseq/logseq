@@ -409,7 +409,7 @@
      (fn []
        (let [^js root (hooks/deref *root)
              on-focus-in (fn [_] (early-enter/release!))
-             untake! (early-enter/take! #((hooks/deref *commit-active)))]
+             untake! (early-enter/take! root #((hooks/deref *commit-active)))]
          (.addEventListener root "focusin" on-focus-in)
          (fn []
            (.removeEventListener root "focusin" on-focus-in)

@@ -655,11 +655,11 @@
 ;; The picker opens a moment later; an Enter pressed before then picks its
 ;; default date.
 (defmethod handle-step :editor/set-scheduled [[_]]
-  (early-enter/hold!)
+  (early-enter/hold! (state/get-input))
   (state/pub-event! [:editor/new-property {:property-key "Scheduled"}]))
 
 (defmethod handle-step :editor/set-deadline [[_]]
-  (early-enter/hold!)
+  (early-enter/hold! (state/get-input))
   (state/pub-event! [:editor/new-property {:property-key "Deadline"}]))
 
 (defmethod handle-step :editor/run-query-command [[_]]
@@ -726,7 +726,7 @@
     (do
       (state/set-timestamp-block! nil)
       ;; As for /Scheduled: an Enter before the picker opens picks its date.
-      (early-enter/hold!)
+      (early-enter/hold! (state/get-input))
       (state/set-editor-action! :datepicker))))
 
 (defmethod handle-step :editor/click-hidden-file-input [[_ _input-id]]
