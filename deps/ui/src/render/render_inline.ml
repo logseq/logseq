@@ -46,11 +46,10 @@ let substring_finder s =
         Hashtbl.replace searches pat (i, found);
         found
 
-(* .bracket's opacity:0.3 in lui-core.css is stylesheet chrome — the
-   muted-foreground token carries the same soft look to native backends *)
 let bracket s =
   text ~style_class:"bracket" ~foreground:"muted-foreground"
-    ~data_attrs:[ ("style", "opacity:0.3;display:inline-flex") ]
+    ?data_attrs:(if Platform.desktop then None
+                 else Some [ "style", "opacity:0.3;display:inline-flex" ])
     ~value:s []
 
 let show_brackets model =
