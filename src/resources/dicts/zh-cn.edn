@@ -213,6 +213,7 @@
  :cmdk.action/capture-to "添加到 {1}"
  :cmdk.action/copy-ref "复制引用"
  :cmdk.action/create "创建"
+ :cmdk.action/create-as-new-tag "创建为新标签 {1}"
  :cmdk.action/done "完成"
  :cmdk.action/filter "筛选"
  :cmdk.action/more "更多"
@@ -222,9 +223,12 @@
  :cmdk.action/open-tag-page "打开标签页面"
  :cmdk.action/search "搜索"
  :cmdk.action/trigger "触发"
+ :cmdk.action/use-new-tag "使用新标签"
+ :cmdk.action/use-tag "使用 {1}"
 
  :cmdk.create/as-tags "创建为 {1}"
  :cmdk.create/configure-tag "配置标签"
+ :cmdk.create/did-you-mean "你是想用 {1} 吗？"
  :cmdk.create/page "创建页面"
  :cmdk.create/tag "创建标签"
 
@@ -254,6 +258,9 @@
  :cmdk.info/configure-tag "配置 #{1}"
  :cmdk.info/create-page "创建名为“{1}”的页面"
  :cmdk.info/create-tag "创建名为“{1}”的标签"
+ :cmdk.info/new-tag-create-page "新标签 · 创建名为“{1}”的页面"
+ :cmdk.info/tag-page-count-many "{1} 个页面"
+ :cmdk.info/tag-page-count-one "{1} 个页面"
 
  :cmdk.input/default-placeholder "你在找什么？"
  :cmdk.input/move-blocks-placeholder "移动块到"
@@ -268,12 +275,16 @@
  :cmdk.preview/query "查询"
  :cmdk.preview/show "显示预览"
 
+ :cmdk.tip/choose-tag "{1} 选择标签 · Esc 保留文本"
+ :cmdk.tip/choose-tag-complete "{1} 选择标签 · {2} 补全 · Esc 保留文本"
  :cmdk.tip/clear-filter "按 {1} 以清除搜索筛选"
  :cmdk.tip/filter-results "按 {1} 以筛选搜索结果"
  :cmdk.tip/jump-to-property "按 {1} 跳转到属性"
+ :cmdk.tip/keep-text "Esc 保留文本"
  :cmdk.tip/label "提示："
  :cmdk.tip/open-sidebar "按 {1} 以在侧边栏中打开搜索"
  :cmdk.tip/saved "更改已自动保存"
+ :cmdk.tip/switch-tag "{1} 切换为 {2}"
 
  :collaboration/email-address "邮箱地址"
  :collaboration/invite "邀请"

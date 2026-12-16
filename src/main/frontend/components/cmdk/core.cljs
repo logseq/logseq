@@ -6,6 +6,8 @@
             [frontend.components.cmdk.list-item :as list-item]
             [frontend.components.cmdk.scroll :as scroll]
             [frontend.components.cmdk.state :as cmdk-state]
+            [frontend.components.cmdk.tag-pill :as tag-pill]
+            [frontend.components.cmdk.tag-tokens :as tag-tokens]
             [frontend.components.combobox :as combobox]
             [frontend.components.list-item-icon :as list-item-icon]
             [frontend.components.icon :as icon-component]
@@ -136,33 +138,73 @@
   [input]
   (string/replace input #"^#+" ""))
 
-(defn create-items [q]
+(defn- tag-chip
+  "A tag as create rows show it: the tag colour, or the dashed outline of a
+   tag that doesn't exist yet."
+  [tag-name new?]
+  [:span.cp__cmdk-tag {:class (if new? "is-new" "is-tag")} (tag-pill/tag-text tag-name)])
+
+(defn- tag-chips
+  [tag-names new?]
+  (into [:span]
+        (interpose ", " (map #(tag-chip % (new? %)) tag-names))))
+
+(defn create-items [q tag-ctx]
   (when (and (not (string/blank? q))
              (not (#{"config.edn" "custom.js" "custom.css"} q))
              (not config/publishing?))
-    (let [class? (string/starts-with? q "#")
-          has-inline-tag? (and (not class?) (string/includes? q " #"))
-          [object-page-name object-tag-names]
-          (when has-inline-tag?
-            (let [parts (string/split q #" #")
-                  pn (string/trim (first parts))
-                  tns (->> (rest parts) (map string/trim) (remove string/blank?) vec)]
-              (when (and (not (string/blank? pn)) (seq tns)) [pn tns])))
-          create-object? (some? object-page-name)
-          class-name (get-class-from-input q)
+    (let [tokens (tag-tokens/parse q)
+          tag-names (tag-tokens/tag-names q)
+          title (tag-tokens/strip-tags q)
+          create-object? (and (seq tag-names) (not (string/blank? title)))
+          ;; A bare "#Lecture" (or "#[[Fall 2026]]") keeps today's Create tag /
+          ;; Configure tag.
+          single-tag (let [token (first tokens)]
+                       (when (and (= 1 (count tokens))
+                                  (zero? (:start token))
+                                  (= (:end token) (count (string/trimr q)))
+                                  (tag-tokens/tag-token? token))
+                         (string/trim (:name token))))
+          class? (string/starts-with? q "#")
+          class-name (or single-tag (get-class-from-input q))
           class (let [class (db/get-page class-name)]
                   (when (ldb/class? class)
                     class))]
       (if create-object?
-        [{:text (t :cmdk.create/as-tags (str "#" (string/join ", #" object-tag-names)))
-          :icon "new-object"
-          :icon-extension? true
-          :icon-theme :gray
-          :info (t :cmdk.info/create-page object-page-name)
-          :source-create :page
-          :create-object? true
-          :page-name object-page-name
-          :tag-names object-tag-names}]
+        (let [new? (fn [n] (nil? (tag-pill/existing-tag tag-ctx n)))
+              tags-str (string/join ", " (map tag-pill/tag-text tag-names))
+              new-tags (filter new? tag-names)
+              {:keys [typo]} (tag-pill/model tag-ctx)]
+          (cond->
+           []
+            typo
+            (conj (let [tag (:tag typo)
+                        n (or (:page-count tag) 0)]
+                    {:text (interpolate-rich-text-node (t :cmdk.create/did-you-mean)
+                                                       [(tag-chip (:block/title tag) false)])
+                     :icon "arrows-exchange"
+                     :icon-theme :gray
+                     :info (if (= 1 n)
+                             (t :cmdk.info/tag-page-count-one n)
+                             (t :cmdk.info/tag-page-count-many n))
+                     :shortcut "tab"
+                     :tag-suggestion? true}))
+            true
+            (conj {:text (interpolate-rich-text-node (t :cmdk.create/as-tags)
+                                                     [(tag-chips tag-names new?)])
+                   :action-label (if (seq new-tags)
+                                   (t :cmdk.action/create-as-new-tag tags-str)
+                                   (t :cmdk.create/as-tags tags-str))
+                   :icon "new-object"
+                   :icon-extension? true
+                   :icon-theme :gray
+                   :info (if (seq new-tags)
+                           (t :cmdk.info/new-tag-create-page title)
+                           (t :cmdk.info/create-page title))
+                   :source-create :page
+                   :create-object? true
+                   :page-name title
+                   :tag-names tag-names})))
         (when (or class? class (nil? (db/get-page q)))
           [{:text (cond
                     class (t :cmdk.create/configure-tag)
@@ -176,7 +218,15 @@
                     class? (t :cmdk.info/create-tag (string/trim class-name))
                     :else (t :cmdk.info/create-page (string/trim q)))
             :source-create :page
-            :class class}])))))
+            :class class
+            :class-name class-name}])))))
+
+(defn default-item
+  "The row ↵ runs when nothing is highlighted: the first row, skipping a
+   \"Did you mean\" suggestion so ↵ never swaps a tag by surprise."
+  [items]
+  (or (first (remove :tag-suggestion? items))
+      (first items)))
 
 ;; Take the results, decide how many items to show, and order the results appropriately
 (defn state->results-ordered
@@ -214,7 +264,7 @@
 
                  include-slash?
                  [(when-not node-exists?
-                    [(group-label :create)       :create        (create-items input)])
+                    [(group-label :create)       :create        (create-items input (::tag-ctx state))])
 
                   [(group-label :current-page)   :current-page  (visible-items :current-page)]
                   [(group-label :nodes)          :nodes         (visible-items :nodes)]
@@ -228,7 +278,7 @@
                    filter-group
                    (visible-items filter-group)]
                   (when-not node-exists?
-                    [(group-label :create)         :create         (create-items input)])]
+                    [(group-label :create)         :create         (create-items input (::tag-ctx state))])]
 
                  :else
                  (let [from-web (let [items (visible-items :wikidata-entities)
@@ -253,7 +303,7 @@
                                   (visible-items :nodes)))))]
                    (->>
                     [(when-not node-exists?
-                       [(group-label :create)         :create         (create-items input)])
+                       [(group-label :create)         :create         (create-items input (::tag-ctx state))])
                      (if has-local-matches?
                        [(group-label :current-page)   :current-page   (visible-items :current-page)]
                        from-web)
@@ -284,7 +334,7 @@
   ([state fallback-item]
    (or (some-> state ::highlighted-item deref)
        fallback-item
-       (first @(::all-items-cache state)))))
+       (default-item @(::all-items-cache state)))))
 
 (defn state->action
   ([state]
@@ -292,7 +342,8 @@
   ([state fallback-item]
    (let [highlighted-item (state->highlighted-item state fallback-item)
          action (get-action)]
-     (cond (and (:source-block highlighted-item) (= action :move-blocks)) :trigger
+     (cond (:tag-suggestion? highlighted-item) :swap-tag
+           (and (:source-block highlighted-item) (= action :move-blocks)) :trigger
            (:source-block highlighted-item) :open
            (:file-path highlighted-item) :open
            (:source-search highlighted-item) :search
@@ -911,9 +962,20 @@
                                                     :has-more? (> matched-count (count items))})))
     (reset! (::filter state) nil)))
 
+(defn- searching-state
+  "`state` with the input as it is searched: `#tag` tokens only tag the page
+   being created, so results match the rest of the text."
+  [state]
+  (let [input @(::input state)
+        text (tag-tokens/search-text input)]
+    (if (= text input)
+      state
+      (assoc state ::input (atom text)))))
+
 ;; The default load-results function triggers all the other load-results function
-(defmethod load-results :default [_ state]
-  (let [filter-group (:group @(::filter state))]
+(defmethod load-results :default [_ state*]
+  (let [state (searching-state state*)
+        filter-group (:group @(::filter state))]
     ;; Every refresh supersedes the pending debounce; otherwise each keystroke
     ;; leaves its own timer running and none of them are ever cancelled.
     (clear-wikidata-debounce! state)
@@ -1104,7 +1166,7 @@
         create-class? (string/starts-with? @!input "#")
         create-object? (:create-object? item)
         create-page? (and (= :page (:source-create item)) (not create-object?) (not create-class?))
-        class (when create-class? (get-class-from-input @!input))
+        class (when create-class? (or (:class-name item) (get-class-from-input @!input)))
         page-dialog-content (fn [block opts]
                               [:div.w-full.h-full.flex.flex-col.bg-gray-02
                                ;; Popups opened in the body stay above the footer.
@@ -1360,6 +1422,9 @@
       (load-results group state)
       (.focus input-ref))))
 
+(defmethod handle-action :swap-tag [_ state _event]
+  (tag-pill/swap-typo! (::tag-ctx state)))
+
 (defmethod handle-action :theme [_ state _event]
   (when-let [item (some-> state state->highlighted-item)]
     (js/LSPluginCore.selectTheme (bean/->js (:source-theme item)))
@@ -1501,7 +1566,7 @@
   [state group]
   (swap! (::results state) assoc-in [group :show] :more)
   (when (contains? #{:nodes :current-page} group)
-    (load-results group (assoc state ::expanded? true))))
+    (load-results group (assoc (searching-state state) ::expanded? true))))
 
 (hsx/defc result-group
   [state title group visible-items first-item sidebar?]
@@ -1582,13 +1647,14 @@
         fallback-highlighted? (and (nil? highlighted-item)
                                    (= :keyboard focus-source)
                                    (seq items))
+        default-idx (max 0 (.indexOf items (default-item items)))
         cur-item-idx (cond
                        highlighted-item
                        (let [idx (:item-index highlighted-item)]
                          (if (and (some? idx) (= highlighted-item (nth items idx nil)))
                            idx
                            (.indexOf items highlighted-item)))
-                       fallback-highlighted? 0
+                       fallback-highlighted? default-idx
                        :else nil)
         items-count (count items)]
     (if (pos? items-count)
@@ -1690,11 +1756,22 @@
                       (show-more-results! state highlighted-group)))
         input @(::input state)
         as-keydown? (or (= keyname "ArrowDown") (and ctrl? (= keyname "n")))
-        as-keyup? (or (= keyname "ArrowUp") (and ctrl? (= keyname "p")))]
-    (when (or as-keydown? as-keyup?)
+        as-keyup? (or (= keyname "ArrowUp") (and ctrl? (= keyname "p")))
+        ;; The tag picker goes first: while its popover is open it owns ↑↓
+        ;; ↵ ⇥ (and Esc closes only it); ⇥ swaps a typo; ←/→ step over pills.
+        tag-ctx (::tag-ctx state)
+        tag-handled? (tag-pill/keydown! tag-ctx e)]
+    (when (and (or as-keydown? as-keyup?) (not tag-handled?))
       (util/stop e))
 
     (cond
+      tag-handled?
+      nil
+
+      ;; The tag popover took this Esc (it closes first, keeping the text).
+      (and esc? (shui/popup-escape-handled? e))
+      (tag-pill/close! tag-ctx)
+
       (cmdk-state/consume-open-search-sidebar-keydown!
        e
        (fn []
@@ -1783,7 +1860,8 @@
                                       (refresh-results! state))
                                     150)
                                    [])
-        [preview-enabled?] (hooks/use-atom (::preview-enabled? state))]
+        [preview-enabled?] (hooks/use-atom (::preview-enabled? state))
+        tag-ctx (::tag-ctx state)]
     (hooks/use-effect! (fn []
                          (reset! (::all-items-cache state) (vec all-items))
                          (when highlighted-item
@@ -1804,11 +1882,15 @@
                                (.select el)))
                            0))]
          (load-results :default state)
+         (tag-pill/load-catalog! tag-ctx)
          (fn []
            (when timeout-id
              (js/clearTimeout timeout-id)))))
      [])
     [:div.cp__cmdk-input-row {:class "bg-gray-02 border-b border-1 border-gray-07 flex items-center"}
+     [:div.cp__cmdk-input-wrap
+     (tag-pill/tag-layer tag-ctx)
+     (tag-pill/tag-picker tag-ctx)
      [:input.cp__cmdk-search-input
       {:class "text-xl bg-transparent !border-none w-full !outline-none !shadow-none px-3 py-3 focus:!border-none focus:!outline-none focus:!shadow-none focus-visible:!outline-none focus-visible:!shadow-none focus:ring-0 focus:ring-offset-0 focus-visible:ring-0 focus-visible:ring-offset-0"
        :auto-focus true
@@ -1823,16 +1905,20 @@
                           composing? (util/native-event-is-composing? e)]
                       (handle-input-change state e new-value false)
                       (when-not composing?
+                        (tag-pill/on-input! tag-ctx e)
                         (debounced-refresh-results))
                       (when-let [on-change (:on-input-change opts)]
                         (on-change new-value))))
        :on-blur (fn [_e]
                   (when-let [on-blur (:on-input-blur opts)]
                     (on-blur input)))
+       :on-click (fn [e] (tag-pill/on-click! tag-ctx e))
+       :on-composition-start (fn [_e] (tag-pill/on-composition-start! tag-ctx))
        :on-composition-end (fn [e]
                              (handle-input-change state e (.. e -target -value) false)
+                             (tag-pill/on-composition-end! tag-ctx)
                              (debounced-refresh-results))
-       :default-value input}]
+       :default-value input}]]
      (when-not (:sidebar? opts)
        (shui/button
         {:variant (if preview-enabled? :secondary :ghost)
@@ -1861,6 +1947,20 @@
    and the shortcut badge stay fixed, only the trailing text ellipsizes."
   [template shortcut & [shortcut-opts]]
   (let [parts (interpolate-rich-text template [(shui/shortcut shortcut shortcut-opts)])
+        n (count parts)]
+    (apply hint-tip
+           (map-indexed
+            (fn [i part]
+              (if (string? part)
+                (if (= i (dec n)) [:span.hints-tip-tail part] [:span part])
+                part))
+            parts))))
+
+(defn- tip-line
+  "Like `tip-with-shortcut`, for a template with any number of rich
+   placeholders."
+  [template args]
+  (let [parts (interpolate-rich-text template args)
         n (count parts)]
     (apply hint-tip
            (map-indexed
@@ -2457,6 +2557,12 @@
 (hsx/defc hints
   [state fallback-item]
   (let [[_highlighted] (hooks/use-atom (::highlighted-item state))
+        tag-ctx (::tag-ctx state)
+        [_tag-open?] (hooks/use-atom (:open?* tag-ctx))
+        [_tag-idx] (hooks/use-atom (:idx* tag-ctx))
+        [_tag-caret] (hooks/use-atom (:caret* tag-ctx))
+        [_tag-catalog] (hooks/use-atom (:catalog* tag-ctx))
+        tag-footer (tag-pill/footer tag-ctx)
         item (state->highlighted-item state fallback-item)
         action (state->action state fallback-item)
         ;; Search rows carry hiccup in :text (the FTS highlight spans), so the
@@ -2491,21 +2597,33 @@
                         (conj (make-button (t :cmdk.action/copy-ref) ["cmd" "c"])))}
           :search {:primary (make-button (t :cmdk.action/search) ["return"]) :secondary []}
           :trigger {:primary (make-button (t :cmdk.action/trigger) ["return"]) :secondary []}
-          :create {:primary (make-button (or (:text item) (t :cmdk.action/create)) ["return"]) :secondary []}
+          :create {:primary (make-button (or (:action-label item) (:text item) (t :cmdk.action/create)) ["return"]) :secondary []}
+          :swap-tag {:primary (make-button (t :cmdk.action/use-tag (tag-pill/tag-text (:block/title (:tag (:typo (tag-pill/model tag-ctx)))))) ["tab"]) :secondary []}
           :filter {:primary (make-button (t :cmdk.action/filter) ["return"]) :secondary []}
           :theme {:primary (make-button (t :cmdk.action/apply-theme) ["return"]) :secondary []}
           :create-from-wikidata {:primary (make-button (or (:text item) (t :cmdk.action/create)) ["return"]) :secondary []}
           {:primary nil :secondary []})]
-    (when (and action primary)
+    (cond
+      ;; The tag picker is open: its tip and "Use #tag" replace the row's.
+      (:primary tag-footer)
       (action-bar
-       {:tip [:div.flex.flex-row.gap-1.items-center
-              [:span.font-medium.text-gray-12 (t :cmdk.tip/label)]
-              (tip state)]
+       {:tip (apply tip-line (:tip tag-footer))
+        :primary (:primary tag-footer)
+        :secondary []
+        :cache-key (str "tag|" (:text (:primary tag-footer)))})
+
+      (and action primary)
+      (action-bar
+       {:tip (if-let [[template args] (:tip tag-footer)]
+               (tip-line template args)
+               [:div.flex.flex-row.gap-1.items-center
+                [:span.font-medium.text-gray-12 (t :cmdk.tip/label)]
+                (tip state)])
         :primary primary
         :secondary secondary
         ;; label is part of the key: the cached expanded width is measured per
         ;; action, but the capture button's width tracks the page title
-        :cache-key (str action "|" capture-label)}))))
+        :cache-key (str action "|" capture-label "|" (:text primary))}))))
 
 (hsx/defc search-only
   [state group-name]
@@ -2674,6 +2792,16 @@
      ::preview-debounced-item (atom nil)
      ::sidebar? (:sidebar? opts)}))
 
+(defn- with-tag-ctx
+  "Add the `#tag` pill state, which rewrites the input through the same path
+   as typing does."
+  [state]
+  (assoc state ::tag-ctx
+         (tag-pill/init-ctx {:input* (::input state)
+                             :input-ref (::input-ref state)
+                             :set-input! (fn [value]
+                                           (handle-input-change state nil value))})))
+
 (defn- cmdk-will-unmount
   "Clean up cmdk component: persist state, clear search mode."
   [state]
@@ -2686,7 +2814,7 @@
 
 (hsx/defc cmdk
   [{:keys [sidebar?] :as opts}]
-  (let [state (hooks/use-memo #(cmdk-init-state opts) [])
+  (let [state (hooks/use-memo #(with-tag-ctx (cmdk-init-state opts)) [])
         *input (::input state)
         search-mode (state/use-sub :search/mode)
         search-args (state/use-sub :search/args)
@@ -2701,7 +2829,7 @@
                          (:group filter'))
         results-ordered (state->results-ordered state)
         all-items (mapcat last results-ordered)
-        first-item (first all-items)
+        first-item (default-item all-items)
         show-preview? (and preview-enabled? (previewable-item? debounced-item) (not sidebar?))]
     (hooks/use-effect!
      (fn []

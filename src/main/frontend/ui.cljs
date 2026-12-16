@@ -525,9 +525,13 @@
            item-render
            class
            header
-           grouped?]
+           grouped?
+           current-idx*]
     :as opts}]
-  (let [*current-idx (hooks/use-memo #(atom 0) [])
+  ;; `current-idx*` lets a caller that owns the keys (the Omnibox tag
+  ;; picker) drive and read the chosen row.
+  (let [*own-idx (hooks/use-memo #(atom 0) [])
+        *current-idx (or current-idx* *own-idx)
         [current-idx] (hooks/use-atom *current-idx)
         shortcut-state {:matched matched
                         :opts opts

@@ -213,6 +213,7 @@
  :cmdk.action/capture-to "Capture to {1}"
  :cmdk.action/copy-ref "Copy ref"
  :cmdk.action/create "Create"
+ :cmdk.action/create-as-new-tag "Create as new tag {1}"
  :cmdk.action/done "Done"
  :cmdk.action/filter "Filter"
  :cmdk.action/more "More"
@@ -222,9 +223,12 @@
  :cmdk.action/open-tag-page "Open tag page"
  :cmdk.action/search "Search"
  :cmdk.action/trigger "Trigger"
+ :cmdk.action/use-new-tag "Use new tag"
+ :cmdk.action/use-tag "Use {1}"
 
  :cmdk.create/as-tags "Create as {1}"
  :cmdk.create/configure-tag "Configure tag"
+ :cmdk.create/did-you-mean "Did you mean {1}?"
  :cmdk.create/page "Create page"
  :cmdk.create/tag "Create tag"
 
@@ -254,6 +258,9 @@
  :cmdk.info/configure-tag "Configure #{1}"
  :cmdk.info/create-page "Create page called '{1}'"
  :cmdk.info/create-tag "Create tag called '{1}'"
+ :cmdk.info/new-tag-create-page "New tag · Create page called '{1}'"
+ :cmdk.info/tag-page-count-many "{1} pages"
+ :cmdk.info/tag-page-count-one "{1} page"
 
  :cmdk.input/default-placeholder "What are you looking for?"
  :cmdk.input/move-blocks-placeholder "Move blocks to"
@@ -268,12 +275,16 @@
  :cmdk.preview/query "Query"
  :cmdk.preview/show "Show preview"
 
+ :cmdk.tip/choose-tag "{1} choose a tag · Esc keeps the text"
+ :cmdk.tip/choose-tag-complete "{1} choose a tag · {2} completes · Esc keeps the text"
  :cmdk.tip/clear-filter "Press {1} to clear search filter"
  :cmdk.tip/filter-results "Press {1} to filter search results"
  :cmdk.tip/jump-to-property "Press {1} to jump to a property"
+ :cmdk.tip/keep-text "Esc keeps the text"
  :cmdk.tip/label "Tip:"
  :cmdk.tip/open-sidebar "Press {1} to open search in the sidebar"
  :cmdk.tip/saved "Changes saved automatically"
+ :cmdk.tip/switch-tag "{1} switches to {2}"
 
  :collaboration/email-address "Email address"
  :collaboration/invite "Invite"
