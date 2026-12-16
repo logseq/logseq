@@ -83,8 +83,9 @@
   the popup whole when it opens and whenever it grows, instead of scrolling
   inside itself; see `make-room-plan`. Outside a boundary it scrolls the
   `[data-popup-scroller]` it is in (the page), fitting it within the window.
-  When no scroll can fit it, the popup scrolls inside as usual. It can be
-  turned on while the popup is open (`update-popup!`)."
+  As the window or the container it scrolls resizes, it plans again and
+  scrolls at once. When no scroll can fit it, the popup scrolls inside as
+  usual. It can be turned on while the popup is open (`update-popup!`)."
   [^js event content & {:keys [id as-mask? as-dropdown? as-content?
                                focus-trigger? align root-props content-props
                                on-before-hide on-after-hide trigger-id target] :as opts}]
@@ -382,8 +383,14 @@
 (defn- make-room!
   "Scrolls `scroller`, the popup's boundary or the page, so the popup `id`
   (rendered as `content`) fits whole, when `make-room-plan` finds a place for
-  it, and records that place in the popup's `:room`."
-  [id ^js content ^js scroller *target]
+  it, and records that place in the popup's `:room`. It keeps that place while
+  it fits there.
+
+  After the window or `scroller` resized (`resized?`) it plans as a popup
+  opened now would, from the boundary if that has room, and scrolls at once,
+  so it keeps up while the window is dragged. Where it fits as it is, or
+  nowhere, it takes the area a popup opened now would have."
+  [id ^js content ^js scroller *target resized?]
   (when-let [[_ {:keys [position force-popover? room target auto-side? content-props]}] (get-popup id)]
     (let [[_ y _ height] position
           anchor [y (+ y (or height 0))]
@@ -392,6 +399,9 @@
           view-top (+ (.-top rect) (.-clientTop scroller))
           view [view-top (+ view-top (.-clientHeight scroller))]
           scroll-top (.-scrollTop scroller)
+          area (if (and room (not resized?))
+                 (:area room)
+                 (if (roomy-boundary boundary y height) :boundary :window))
           plan (make-room-plan
                 {:height (+ (.-scrollHeight content)
                             (- (.-offsetHeight content) (.-clientHeight content)))
@@ -399,10 +409,7 @@
                  ;; It names its own side: making room on the other would
                  ;; move it there.
                  :fixed-side? (false? auto-side?)
-                 :area (cond
-                         room (:area room)
-                         (roomy-boundary boundary y height) :boundary
-                         :else :window)
+                 :area area
                  ;; A page has no padding at the window's edges.
                  :reserves (side-reserves (if force-popover? :popover :dropdown)
                                           (side-offset content-props)
@@ -412,64 +419,135 @@
                  :window [0 js/window.innerHeight]
                  :anchor anchor
                  :scroll-top scroll-top})]
-      (when plan
+      (if plan
         (let [target (+ scroll-top (:delta plan))
               needed (room-needed scroller target)]
           (update-popup! id :room (assoc (select-keys plan [:side :area]) :scroller scroller))
           (when (> needed (boundary-room scroller))
             (set-boundary-room! scroller needed))
-          ;; A smooth scroll already on its way there isn't restarted.
-          (when-not (= target @*target)
-            (vreset! *target target)
-            (.scrollTo scroller #js {:top target :behavior (scroll-behavior)})))))))
+          (cond
+            resized?
+            (do (vreset! *target target)
+                (.scrollTo scroller #js {:top target :behavior "instant"}))
+
+            ;; A smooth scroll already on its way there isn't restarted.
+            (not= target @*target)
+            (do (vreset! *target target)
+                (.scrollTo scroller #js {:top target :behavior (scroll-behavior)}))))
+        (when (and room (not= area (:area room)))
+          (update-popup! id [:room :area] area))))))
+
+(defn- anchor-corner
+  "Where `el`, a popup's anchor, is on screen ([left top]); nil once it has
+  left the page."
+  [^js el]
+  (when (some-> el .-isConnected)
+    (let [rect (.getBoundingClientRect el)]
+      [(.-left rect) (.-top rect)])))
+
+(defn- refresh-popup-positions!
+  "Has floating-ui place the open popups again. It measures a popup's
+  collision boundary only as the popup's anchor moves, the popup resizes, or
+  the window or the visual viewport scrolls or resizes. A dialog body easing
+  to its new height after the window resized does none of those, so its
+  popups would keep the room they had then; a scroll of the visual viewport,
+  which floating-ui listens to for every popup, has them measure it again."
+  []
+  (some-> js/window .-visualViewport (.dispatchEvent (js/Event. "scroll"))))
 
 (defn- watch-room!
   "While the `:make-room?` popup `id` is open: makes room when it opens (or
   turns `:make-room?` on) and whenever its content grows, and moves it with
-  its anchor as the container it makes room in scrolls. Returns the cleanup."
+  its anchor as the container it makes room in scrolls. As the window or that
+  container resizes, which a dialog body does over a few frames, it moves the
+  popup with its anchor and plans again, once a frame: a shorter window needs
+  more room, and a taller one has the popup measure its room again. Returns
+  the cleanup."
   [id]
-  (when-let [^js scroller (some-> (get-popup id) second :target room-scroller)]
-    (let [*last-top (volatile! (.-scrollTop scroller))
-          *target (volatile! nil)
-          *frame (volatile! nil)
-          *observer (volatile! nil)
-          ;; The anchor scrolls with the container; the popup's position
-          ;; follows it.
-          follow! (fn []
-                    (let [top (.-scrollTop scroller)
-                          dy (- top @*last-top)]
-                      (vreset! *last-top top)
-                      (when-not (zero? dy)
-                        (when-let [[_ config] (get-popup id)]
-                          (update-popup! id :position (update (:position config) 1 - dy))))))
-          check! (fn [^js content]
-                   (follow!)
-                   (make-room! id content scroller *target))
-          ;; The content's children keep their natural size while the
-          ;; content itself is capped by its max-height.
-          observe! (fn observe! [tries]
+  (when-let [[_ {anchor-el :target position :position}] (get-popup id)]
+    (when-let [^js scroller (room-scroller anchor-el)]
+      (let [*last-top (volatile! (.-scrollTop scroller))
+            *size (volatile! [(.-clientWidth scroller) (.-clientHeight scroller)])
+            *target (volatile! nil)
+            *frame (volatile! nil)
+            *content (volatile! nil)
+            *resized? (volatile! false)
+            *observer (volatile! nil)
+            ;; How far the popup's position is from its anchor's corner. A
+            ;; resize can move the anchor without a scroll (a dialog
+            ;; re-centring, the page's content reflowing), and the popup
+            ;; keeps this distance.
+            offset (when-let [[left top] (anchor-corner anchor-el)]
+                     (let [[x y] position]
+                       [(- x left) (- y top)]))
+            ;; The anchor scrolls with the container; the popup's position
+            ;; follows it.
+            follow! (fn []
+                      (let [top (.-scrollTop scroller)
+                            dy (- top @*last-top)]
+                        (vreset! *last-top top)
+                        (when-not (zero? dy)
+                          (when-let [[_ config] (get-popup id)]
+                            (update-popup! id :position (update (:position config) 1 - dy))))))
+            re-anchor! (fn []
+                         (when-let [[left top] (and offset (anchor-corner anchor-el))]
+                           (when-let [[_ config] (get-popup id)]
+                             (let [[dx dy] offset
+                                   [x y] (:position config)
+                                   x' (+ left dx)
+                                   y' (+ top dy)]
+                               (when-not (and (== x x') (== y y'))
+                                 (update-popup! id :position
+                                                (assoc (:position config) 0 x' 1 y')))))))
+            check! (fn []
                      (vreset! *frame nil)
-                     (if-let [^js content (popup-content-el id)]
-                       (let [observer (js/ResizeObserver.
-                                       (fn [_]
-                                         (when-not @*frame
-                                           (vreset! *frame
-                                                    (js/requestAnimationFrame
-                                                     (fn []
-                                                       (vreset! *frame nil)
-                                                       (check! content)))))))]
-                         (vreset! *observer observer)
-                         (doseq [child (array-seq (.-children content))]
-                           (.observe observer child)))
-                       (when (pos? tries)
-                         (vreset! *frame (js/requestAnimationFrame #(observe! (dec tries)))))))]
-      (.addEventListener scroller "scroll" follow! #js {:passive true})
-      (observe! 30)
-      (fn []
-        (some-> @*frame js/cancelAnimationFrame)
-        (some-> ^js @*observer .disconnect)
-        (.removeEventListener scroller "scroll" follow! #js {:passive true})
-        (trim-room! scroller)))))
+                     (when-let [^js content @*content]
+                       (follow!)
+                       (let [resized? @*resized?]
+                         (vreset! *resized? false)
+                         (when resized? (re-anchor!))
+                         (make-room! id content scroller *target resized?)
+                         (when resized?
+                           ;; It scrolled at once: follow now, not a frame
+                           ;; later, as the window is dragged.
+                           (follow!)
+                           (refresh-popup-positions!)))))
+            schedule! (fn []
+                        (when-not @*frame
+                          (vreset! *frame (js/requestAnimationFrame check!))))
+            on-window-resize! (fn [_]
+                                (vreset! *resized? true)
+                                (schedule!))
+            ;; The content's children keep their natural size while the
+            ;; content itself is capped by its max-height. The scroller is
+            ;; observed for its size: its first report is no resize.
+            on-resize! (fn [entries]
+                         (when (some #(identical? scroller (.-target ^js %)) entries)
+                           (let [size [(.-clientWidth scroller) (.-clientHeight scroller)]]
+                             (when (not= size @*size)
+                               (vreset! *size size)
+                               (vreset! *resized? true))))
+                         (schedule!))
+            observe! (fn observe! [tries]
+                       (vreset! *frame nil)
+                       (if-let [^js content (popup-content-el id)]
+                         (let [observer (js/ResizeObserver. on-resize!)]
+                           (vreset! *content content)
+                           (vreset! *observer observer)
+                           (doseq [child (array-seq (.-children content))]
+                             (.observe observer child))
+                           (.observe observer scroller))
+                         (when (pos? tries)
+                           (vreset! *frame (js/requestAnimationFrame #(observe! (dec tries)))))))]
+        (.addEventListener scroller "scroll" follow! #js {:passive true})
+        (.addEventListener js/window "resize" on-window-resize!)
+        (observe! 30)
+        (fn []
+          (some-> @*frame js/cancelAnimationFrame)
+          (some-> ^js @*observer .disconnect)
+          (.removeEventListener scroller "scroll" follow! #js {:passive true})
+          (.removeEventListener js/window "resize" on-window-resize!)
+          (trim-room! scroller))))))
 
 (defonce ^:private *escape-events (js/WeakSet.))
 

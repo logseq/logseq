@@ -104,6 +104,17 @@
       (is (= {:side "bottom" :area :window :delta 148}
              (plan {:height 398 :side "top" :anchor [344 368]
                     :boundary [126 559] :window [0 640]}))))
+    (testing "planned again after the window shrinks: as much scroll as opening there"
+      ;; Opened at 1280x760 it scrolled 139 (above), which left its anchor at
+      ;; 205. At 1280x600 the body spans 126-529: room in it would take the
+      ;; anchor out of view, so it fits within the window, past the footer.
+      (let [shrunk {:boundary [126 529] :window [0 600]}]
+        (is (= {:side "bottom" :area :window :delta 49}
+               (plan (merge shrunk {:height 398 :side "bottom" :anchor [205 229]
+                                    :scroll-top 139}))))
+        (is (= {:side "bottom" :area :window :delta 188}
+               (plan (merge shrunk {:height 398 :side "bottom" :anchor [344 368]})))
+            "opened there: 139 + 49")))
     (testing "keeps the place it made room in while it fits there"
       (is (nil? (plan {:height 518 :side "bottom" :area :window :anchor [196 220]}))))
     (testing "nowhere to fit it (a 480px window): nil, so it scrolls inside"
@@ -147,28 +158,34 @@
 ;; holding `content-height` px of content. Its
 ;; scroll height stops at its own height when the content is shorter, it
 ;; draws the room popups add (shui.css) only while marked, and `scrollTo`
-;; clamps like a browser.
+;; clamps like a browser. Its `clientHeight` can be set, as a resize would,
+;; and it records its listeners (`listeners`, type -> fns) and the behavior
+;; of each scroll (`behaviors`).
 (defn- fake-boundary
   [content-height & {:keys [top client-height] :or {top 126 client-height 523}}]
   (let [props (atom {})
         attrs (atom #{})
-        ^js b #js {:clientHeight client-height :clientTop 0 :scrollTop 0}
+        listeners (atom {})
+        behaviors (atom [])
+        ^js b #js {:clientHeight client-height :clientWidth 896 :clientTop 0 :scrollTop 0
+                   :listeners listeners :behaviors behaviors}
         room #(if (contains? @attrs "data-popup-room")
                 (js/parseFloat (get @props "--popup-room"))
                 0)]
     (js/Object.defineProperty b "scrollHeight"
-                              #js {:get #(max client-height (+ content-height (room)))})
+                              #js {:get #(max (.-clientHeight b) (+ content-height (room)))})
     (set! (.-style b) #js {:getPropertyValue (fn [k] (get @props k ""))
                            :setProperty (fn [k v] (swap! props assoc k v))
                            :removeProperty (fn [k] (swap! props dissoc k))})
     (set! (.-setAttribute b) (fn [k _] (swap! attrs conj k)))
     (set! (.-removeAttribute b) (fn [k] (swap! attrs disj k)))
-    (set! (.-addEventListener b) (fn [& _]))
-    (set! (.-removeEventListener b) (fn [& _]))
-    (set! (.-getBoundingClientRect b) (fn [] #js {:top top :bottom (+ top client-height)}))
+    (set! (.-addEventListener b) (fn [k f & _] (swap! listeners update k (fnil conj #{}) f)))
+    (set! (.-removeEventListener b) (fn [k f & _] (swap! listeners update k disj f)))
+    (set! (.-getBoundingClientRect b) (fn [] #js {:top top :bottom (+ top (.-clientHeight b))}))
     (set! (.-scrollTo b) (fn [^js opts]
+                           (swap! behaviors conj (.-behavior opts))
                            (set! (.-scrollTop b)
-                                 (max 0 (min (.-top opts) (- (.-scrollHeight b) client-height))))))
+                                 (max 0 (min (.-top opts) (- (.-scrollHeight b) (.-clientHeight b)))))))
     b))
 
 (deftest make-room-scrolls-boundary-test
@@ -185,7 +202,7 @@
                                    :target (fake-el {"[data-popup-boundary]" boundary})})
                 (with-globals {"window" #js {:innerHeight 760
                                              :matchMedia (fn [_] #js {:matches false})}}
-                  #(make-room! id content boundary (volatile! nil))))]
+                  #(make-room! id content boundary (volatile! nil) false)))]
     (testing "content shorter than the body: the room also covers the gap below it"
       (let [boundary (fake-boundary 300)]
         (open! boundary)
@@ -233,7 +250,7 @@
                                    :target target})
                 (with-globals {"window" #js {:innerHeight window-height
                                              :matchMedia (fn [_] #js {:matches false})}}
-                  #(make-room! id content scroller (volatile! nil))))]
+                  #(make-room! id content scroller (volatile! nil) false)))]
     (testing "in a 1280x760 dialog body: the row's height counts once"
       ;; 443 - 28 + 8 + 10 needed below the row's bottom (242), 407 there
       (let [boundary (fake-boundary 900)]
@@ -262,6 +279,152 @@
         (is (identical? page (room-scroller on-page)))
         (is (nil? (room-scroller (fake-el {"[data-popup-id]" owner-content}))))
         (shui-popup/hide! owner-id)))))
+
+;; The 400px picker above, opened at 1280x760 under an anchor at 344 in a
+;; 523px dialog body holding 900px of content, then the window resized with
+;; it open. At 1280x600 the body is 403px tall (126-529).
+(defn- resized-picker
+  []
+  #js {:scrollHeight 398 :offsetHeight 259 :clientHeight 257
+       :getAttribute (fn [_] "bottom")})
+
+(defn- popup-room
+  [id]
+  (select-keys (:room (second (shui-popup/get-popup id))) [:side :area]))
+
+(defn- move-popup!
+  "Moves the popup `id`'s anchor by `dy`, as following a scroll does."
+  [id dy]
+  (shui-popup/update-popup! id :position
+                            (update (:position (second (shui-popup/get-popup id))) 1 + dy)))
+
+(deftest make-room-after-resize-test
+  (let [make-room! #'shui-popup/make-room!
+        id :make-room-resized
+        boundary (fake-boundary 900)
+        content (resized-picker)
+        room! (fn [window-height resized?]
+                (with-globals {"window" #js {:innerHeight window-height
+                                             :matchMedia (fn [_] #js {:matches false})}}
+                  #(make-room! id content boundary (volatile! nil) resized?)))]
+    (shui-popup/show! [323 344 560 24] (fn [] [:div "Picker"])
+                      {:id id :make-room? true
+                       :target (fake-el {"[data-popup-boundary]" boundary})})
+    (room! 760 false)
+    (is (= 141 (.-scrollTop boundary)))
+    (is (= ["smooth"] @(.-behaviors boundary)))
+    (move-popup! id -141)
+    (testing "a shorter window: it scrolls on at once, as far as opening there would"
+      (set! (.-clientHeight boundary) 403)
+      (room! 600 true)
+      ;; Opened at 1280x600: 422 needed below 368, 232 there in the window
+      (is (= 190 (.-scrollTop boundary)))
+      (is (= "instant" (last @(.-behaviors boundary))))
+      (is (= {:side "bottom" :area :window} (popup-room id))))
+    (move-popup! id -49)
+    (testing "the taller window again: it fits in the body, and is bounded by it again"
+      (set! (.-clientHeight boundary) 523)
+      (room! 760 true)
+      (is (= 190 (.-scrollTop boundary)) "fitting, it doesn't move")
+      (is (= {:side "bottom" :area :boundary} (popup-room id))))
+    (testing "without a resize it keeps the place it made room in"
+      (shui-popup/update-popup! id [:room :area] :window)
+      (room! 760 false)
+      (is (= {:side "bottom" :area :window} (popup-room id))))
+    (shui-popup/hide! id)))
+
+(deftest watch-room-on-resize-test
+  (let [watch-room! #'shui-popup/watch-room!
+        id :watch-room-resized
+        boundary (fake-boundary 900)
+        child #js {}
+        content (doto (resized-picker) (aset "children" #js [child]))
+        *anchor (atom {:left 323 :top 344})
+        anchor (doto (fake-el {"[data-popup-boundary]" boundary})
+                 (aset "isConnected" true)
+                 (aset "getBoundingClientRect" #(clj->js @*anchor)))
+        *frames (atom [])
+        run-frame! (fn []
+                     (let [frames @*frames]
+                       (reset! *frames [])
+                       (doseq [f frames] (f 16))))
+        *observer (atom nil)
+        report! (fn [& targets]
+                  ((:callback @*observer) (into-array (map #(js-obj "target" %) targets))))
+        *window-listeners (atom {})
+        *viewport-events (atom [])
+        window #js {:innerHeight 760
+                    :matchMedia (fn [_] #js {:matches false})
+                    :addEventListener (fn [k f] (swap! *window-listeners assoc k f))
+                    :removeEventListener (fn [k f]
+                                           (when (identical? f (get @*window-listeners k))
+                                             (swap! *window-listeners dissoc k)))
+                    :visualViewport #js {:dispatchEvent
+                                         (fn [^js e] (swap! *viewport-events conj (.-type e)))}}
+        scrolled! (fn [dy]
+                    ;; The anchor scrolls with the body, and the browser tells
+                    ;; its listeners.
+                    (swap! *anchor update :top - dy)
+                    (doseq [f (get @(.-listeners boundary) "scroll")] (f boundary)))
+        position #(vec (take 2 (:position (second (shui-popup/get-popup id)))))]
+    (shui-popup/show! [323 344 560 24] (fn [] [:div "Picker"])
+                      {:id id :make-room? true :target anchor})
+    (with-globals
+      {"window" window
+       "requestAnimationFrame" (fn [f] (swap! *frames conj f) (count @*frames))
+       "cancelAnimationFrame" (fn [_])
+       "ResizeObserver" (fn [callback]
+                          (let [observed (atom [])]
+                            (reset! *observer {:callback callback :observed observed})
+                            #js {:observe #(swap! observed conj %)
+                                 :disconnect #(swap! *observer assoc :disconnected? true)}))
+       "document" #js {:querySelector (fn [_] content)}
+       "CSS" #js {:escape identity}}
+      (fn []
+        (let [cleanup (watch-room! id)]
+          (testing "it watches the content's children, the body and the window"
+            (is (= [child boundary] @(:observed @*observer)))
+            (is (fn? (get @*window-listeners "resize"))))
+          (testing "the body's first size report is no resize: it opens smoothly"
+            (report! child boundary)
+            (run-frame!)
+            (is (= 141 (.-scrollTop boundary)))
+            (is (= ["smooth"] @(.-behaviors boundary)))
+            (is (empty? @*viewport-events))
+            (scrolled! 141)
+            (is (= [323 203] (position))))
+          (testing "the body shrinks with the window: it plans again, once a frame"
+            (set! (.-clientHeight boundary) 403)
+            (aset window "innerHeight" 600)
+            (report! boundary)
+            ((get @*window-listeners "resize") #js {})
+            (is (= 1 (count @*frames)))
+            (run-frame!)
+            (is (= 190 (.-scrollTop boundary)))
+            (is (= "instant" (last @(.-behaviors boundary))))
+            (is (= [323 154] (position)) "it follows the scroll at once")
+            (is (= ["scroll"] @*viewport-events) "popups measure their room again")
+            (scrolled! 49)
+            (is (= [323 154] (position))))
+          (testing "the anchor moves without a scroll (the dialog re-centres): the popup goes with it"
+            (swap! *anchor assoc :left 195)
+            ((get @*window-listeners "resize") #js {})
+            (run-frame!)
+            (is (= [195 154] (position)))
+            (is (= 190 (.-scrollTop boundary))))
+          (testing "the content growing still makes room smoothly"
+            ;; 442 needed below 178, 422 there in the window
+            (aset content "scrollHeight" 418)
+            (report! child)
+            (run-frame!)
+            (is (= 210 (.-scrollTop boundary)))
+            (is (= "smooth" (last @(.-behaviors boundary)))))
+          (testing "cleanup stops watching"
+            (cleanup)
+            (is (nil? (get @*window-listeners "resize")))
+            (is (:disconnected? @*observer))
+            (is (empty? (get @(.-listeners boundary) "scroll")))))))
+    (shui-popup/hide! id)))
 
 (def ^:private in-popper (fake-el {"[data-radix-popper-content-wrapper]" #js {}}))
 
