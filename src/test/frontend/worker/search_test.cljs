@@ -1815,18 +1815,22 @@
           (p/catch (fn [e] (is false (str e))))
           (p/finally done)))))
 
-(deftest node-picker-keeps-exact-multiword-block-after-many-partial-matches
+(deftest node-picker-ranks-multiword-blocks-before-taking-the-first-page
   (async done
-    (let [titles (conj (mapv #(str "Blue sky note " %) (range 25)) "Blue sky")
+    (let [titles (concat (map #(str "Blue sky note " %) (range 25))
+                         (map #(str "Plan for the project " %) (range 25))
+                         ["Blue sky" "Project plan overview"])
           conn (db-test/create-conn-with-blocks
                 [{:page {:block/title "Notes"} :blocks (mapv #(hash-map :block/title %) titles)}])]
       (-> (p/let [db (<open-search-db)
                   blocks (mapv #(db-test/find-block-by-content @conn %) titles)]
             (search/create-tables-and-triggers! db)
             (search/upsert-blocks! db (clj->js (mapv search/block->index blocks)))
-            (let [results (search/search-blocks conn db "blue sky"
-                                                {:node-picker? true :limit 20 :enable-snippet? false})]
-              (is (= "Blue sky" (:block/title (first results)))))
+            (let [first-title (fn [q]
+                                (-> (search/search-blocks conn db q {:node-picker? true :limit 20 :enable-snippet? false})
+                                    first :block/title))]
+              (is (= "Blue sky" (first-title "blue sky")))
+              (is (= "Project plan overview" (first-title "project plan"))))
             (.close db))
           (p/catch (fn [e] (is false (str e))))
           (p/finally done)))))
