@@ -242,10 +242,9 @@
             :on-mouse-move (when on-mouse-move on-mouse-move)})
      ;; header — single-line, overflow hidden so long paths don't push content off screen
      (when header
-       [:div.text-xs.pl-8.font-light.flex.items-center.gap-2.overflow-hidden.min-w-0 {:class "-mt-1"
-                                                                                      :style {:color "var(--lx-gray-11)"
-                                                                                              :white-space "nowrap"
-                                                                                              :text-overflow "ellipsis"}}
+       [:div.cp__cmdk-item-header.text-xs.pl-8.font-light.flex.items-center.gap-2.overflow-hidden.min-w-0 {:class "-mt-1"
+                                                                                                           :style {:white-space "nowrap"
+                                                                                                                   :text-overflow "ellipsis"}}
         (highlight-query header)
         header-badge])
      ;; main row

@@ -67,6 +67,21 @@
   opacity: 0.8;
 }
 
+/* Their secondary text (a count, a quoted name) moves a step toward the
+   main text, so at 80% it still reads at the 4.5:1 it has unmuted; where
+   the theme has no gray scale (teal), it takes the row's own text. (The
+   class is matched as an attribute: Tailwind copies rules naming
+   `.text-gray-11` into every `@apply text-gray-11`.) Only while they're
+   muted: high contrast keeps every row as it is (below). */
+@media not all and (prefers-contrast: more) {
+  #ui__ac .menu-link:not(.chosen) :is([class~="text-gray-11"], .cp__cmdk-tag-picker-count),
+  :is([role="menu"], [role="listbox"]):has([data-highlighted])
+    :is([role^="menuitem"], [role="option"]):not([data-highlighted], [data-disabled], [data-state="open"])
+    :is([class~="text-gray-11"], .cp__cmdk-tag-picker-count) {
+    color: color-mix(in srgb, var(--lx-gray-12, currentColor) 40%, var(--lx-gray-11, currentColor));
+  }
+}
+
 /* The scroll fade's mask would hide the surface from those rows; the list
    repeats it behind them (see `ui/paint-fade-surface!`). */
 .item-results-wrap.ui__scroll-fade {

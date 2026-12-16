@@ -194,6 +194,15 @@
   opacity: 0.8;
 }
 
+/* Their gray-11 text moves a step toward the main text, so at 80% it keeps
+   4.5:1 (see ui.css); not with high contrast, which doesn't mute. */
+@media not all and (prefers-contrast: more) {
+  .cmdk-results-list:has([data-highlighted]) [data-cmdk-item]:not([data-highlighted])
+    :is([class~="text-gray-11"], .cp__cmdk-item-header, .page-ref, .cp__cmdk-tag.is-new, .cp__cmdk-current-page-badge) {
+    color: color-mix(in srgb, var(--lx-gray-12, currentColor) 40%, var(--lx-gray-11, currentColor));
+  }
+}
+
 @media (prefers-contrast: more), (forced-colors: active) {
   .cmdk-results-list:has([data-highlighted]) [data-cmdk-item]:not([data-highlighted]) > * {
     mix-blend-mode: normal;
@@ -513,6 +522,10 @@
   outline-offset: 1px;
 }
 
+.cp__cmdk-item-header {
+  color: var(--lx-gray-11);
+}
+
 .cp__cmdk-tag.is-new {
   color: var(--lx-gray-11, color-mix(in srgb, currentColor 70%, transparent));
 }
@@ -571,6 +584,13 @@
   line-height: 20px;
   font-variant-numeric: tabular-nums;
   color: var(--lx-gray-11, color-mix(in srgb, currentColor 70%, transparent));
+}
+
+/* On the chosen row's fill gray-11 falls under 4.5:1, and so does the teal
+   theme's text at 70%; the row's own text at 85% stays secondary and
+   readable in each. */
+[data-cmdk-tag-picker] .menu-link.chosen :is(.cp__cmdk-tag-picker-count, [class~="text-gray-11"]) {
+  color: color-mix(in srgb, currentColor 85%, transparent);
 }
 
 .cp__cmdk-tag-picker-empty {
