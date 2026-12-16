@@ -32,8 +32,8 @@
               ;; An inline link to the owner's alias would recreate a recursive ref on save.
               title (db-content/content-id-ref->page expanded (:block/alias ref))]
           (into [[:db/add id :block/title title]]
-                (keep (fn [uuid]
-                        (when-let [eid (:db/id (d/entity db [:block/uuid uuid]))]
+                (keep (fn [ref-uuid]
+                        (when-let [eid (:db/id (d/entity db [:block/uuid ref-uuid]))]
                           (when-not (or (= id eid) (contains? retract-ids eid))
                             [:db/add id :block/refs eid]))))
                 (db-content/get-matched-ids title)))))))
