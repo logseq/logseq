@@ -92,6 +92,8 @@ let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
     | Lui_protocol.SwiftUIHost ->
         Runtime.nav_hash ("#/page/" ^ Ui_services.uri_encode_component target)
     | _ -> "#" in
+  let native = Lui_ui.host context = Lui_protocol.GenericHost in
+  let link_target = if native then None else Some `self_ in
   let txt =
     match label with
     | Some l when String.trim l <> "" -> l
@@ -128,15 +130,15 @@ let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
         ; Ui_components.Prop.line_height "1.42857" ] element
     else
       Ui_components.with_props
-        [ ( Ui_components.Prop.hover_foreground
-              "var(--lx-accent-11, var(--ls-link-text-hover-color))" )
-        ; Ui_components.Prop.position `relative ]
+        ([ Ui_components.Prop.hover_foreground
+             "var(--lx-accent-11, var(--ls-link-text-hover-color))" ]
+         @ if native then [] else [ Ui_components.Prop.position `relative ])
   in
   (match uuid_sig with
   | None ->
       (* cljs anchors carry the label as a bare text child *)
       hover
-        (link ~url:(url name) ~target:`self_ ~style_class:cls
+        (link ~url:(url name) ?target:link_target ~style_class:cls
            ~data_attrs:(base @ tag_style)
            ~foreground:fg ~text:txt [])
   | Some u_sig ->
@@ -144,7 +146,7 @@ let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
          attrs apply is replace-semantic so emit the whole set *)
       hover
         (link ~url:(reactive (fun uuid -> url (if uuid = "" then name else uuid)) u_sig)
-           ~target:`self_ ~style_class:cls ~text:txt
+           ?target:link_target ~style_class:cls ~text:txt
            ~foreground:fg
            ~data_attrs:
           (reactive

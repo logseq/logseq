@@ -2221,6 +2221,26 @@ let run_views ~registry ~profile ~finish =
        && M.string_prop node "alt" = Some "Fixture")
       (nodes native_inline_image));
   ignore (Lui_app.dispose native_inline_image.S.app);
+  let in_app_links host =
+    let session = S.mount ~registry ~profile:host ~initial:Model.initial
+      ~reducer:(fun model () -> model) ~view:(fun context _ _ ->
+      Lui_elements.column
+        [ Render_inline.page_link ~tag:false
+            ~uuid_sig:(Signal.constant context.Lui_ui.ui_scheduler "") "Fixture page"
+        ; Tree.tag_chip ~key:"chip" ~owner_uuid:"" ~tag:"Project" ~tuuid:"tag-id"
+            ~ident:"" ~dbid:0 ]) () in
+    let links = List.filter_map (fun node ->
+      if node.M.kind <> "link" then None
+      else Some (M.string_prop node "style-class", M.string_prop node "target",
+                 M.string_prop node "position")) (nodes session) in
+    ignore (Lui_app.dispose session.S.app);
+    links
+  in
+  check "Generic native page and tag links omit the web-only target and relative position"
+    (in_app_links (Lui_protocol.profile Lui_protocol.LinuxOS Lui_protocol.GenericHost) = [Some "page-ref", None, None; Some "tag", None, None]
+     && in_app_links Logseq_el.web_profile
+        = [Some "page-ref", Some "_self", Some "relative";
+           Some "tag", Some "_self", Some "relative"]);
   let install_file_host : (string -> unit Js.Promise.t) -> (unit -> unit) =
     [%mel.raw {|function (openPath) {
       const previous = window.apis;
