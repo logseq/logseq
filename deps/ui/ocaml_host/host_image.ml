@@ -482,7 +482,7 @@ let limit_bitmap ~max_edge (image, natural_size) =
 let decode_sized ~max_edge encoded =
   let full = Result.map (fun (image : Lui_scene.image) -> image, (image.iw, image.ih)) in
   match decode_svg encoded with
-  | Some result -> full result
+  | Some result -> Result.map (limit_bitmap ~max_edge) (full result)
   | None ->
       match Lui_image.sniff encoded with
       | Some Lui_image.Jpeg ->
@@ -490,7 +490,7 @@ let decode_sized ~max_edge encoded =
       | Some Lui_image.Png when Host_platform.is_macos ->
           Result.map (limit_bitmap ~max_edge) (platform_bitmap ~max_edge encoded)
       | None when Host_platform.is_macos || sniff_webp encoded || sniff_heif encoded ->
-          platform_bitmap ~max_edge:0 encoded
+          Result.map (limit_bitmap ~max_edge) (platform_bitmap ~max_edge encoded)
       | _ ->
           Result.map (limit_bitmap ~max_edge)
             (full (Result.map Lui_image.to_scene_image (Lui_image.decode encoded)))
