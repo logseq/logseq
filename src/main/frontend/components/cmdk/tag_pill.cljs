@@ -84,15 +84,28 @@
     (or (first (filter ldb/class? pages))
         (some #(first (filter ldb/class? (:block/_alias %))) pages))))
 
+(defn can-become-tag?
+  "Whether `page` can be turned into a tag, as the editor's \"Convert … to
+   tag\" row offers: a page of the user's own, not in a namespace."
+  [page]
+  (and (ldb/internal-page? page)
+       (not (ldb/class? page))
+       (nil? (:block/parent page))
+       (not (ldb/built-in? page))))
+
 (defn find-plain-page
-  "A page (not a tag) called `title` that can become a tag, as the editor's
-   \"Convert … to tag\" row offers."
+  "A page (not a tag) called `title` that can become a tag."
   [title]
-  (first (filter #(and (ldb/internal-page? %)
-                       (not (ldb/class? %))
-                       (nil? (:block/parent %))
-                       (not (ldb/built-in? %)))
-                 (pages-named title))))
+  (first (filter can-become-tag? (pages-named title))))
+
+(defn find-page-not-tag
+  "A page (not a tag) called `title`: one that can become a tag first, else
+   any (built-in or in a namespace). A `#title` stands for no new tag then,
+   as in the editor's # popup, so no tag doubles the page."
+  [title]
+  (or (find-plain-page title)
+      (first (filter #(and (ldb/internal-page? %) (not (ldb/class? %)))
+                     (pages-named title)))))
 
 (defn same-page?
   "Whether `a` and `b` are one page, or one is an alias of the other."
@@ -245,8 +258,8 @@
 (defn- picker-rows
   "Popover rows for the token text `q`: matching tags, then \"Convert … to
    tag\" or \"New tag: …\" last so ↵ never makes a tag by accident. A name
-   that already is a tag (any case, or an alias) or a built-in that can't
-   be used gets no \"New tag\"."
+   that already is a tag (any case, or an alias), a built-in that can't be
+   used, or a page that can't become a tag gets no \"New tag\"."
   [catalog q]
   (let [q (string/trim (or q ""))]
     (when-not (string/blank? q)
@@ -274,7 +287,7 @@
                  :convert-page-to-tag? true
                  :friendly-title (t :page.convert/page-to-tag-action (:block/title page))})
 
-          (and (not exact?) (not page))
+          (and (not exact?) (not page) (not (find-page-not-tag q)))
           (conj {:label (str (new-tag-prefix) " " q)
                  :new-tag? true
                  :tag-name q}))))))

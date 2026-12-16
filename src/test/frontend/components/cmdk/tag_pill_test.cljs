@@ -40,6 +40,18 @@
   (is (nil? (tag-pill/find-plain-page "Reading")) "already a tag")
   (is (nil? (tag-pill/find-plain-page "Journal")) "built-in"))
 
+(deftest find-page-not-tag-covers-every-page
+  (load-graph!)
+  (is (= "Essay" (:block/title (tag-pill/find-page-not-tag "essay"))) "a page of one's own")
+  (is (tag-pill/can-become-tag? (tag-pill/find-page-not-tag "Essay")))
+  (is (nil? (tag-pill/find-page-not-tag "Reading")) "a tag")
+  (is (nil? (tag-pill/find-page-not-tag "Nothing here")))
+  (testing "a built-in page can't become a tag, yet a #Contents makes no tag beside it"
+    (let [contents (tag-pill/find-page-not-tag "Contents")]
+      (is (= "Contents" (:block/title contents)))
+      (is (not (tag-pill/can-become-tag? contents)))
+      (is (nil? (tag-pill/find-plain-page "Contents"))))))
+
 (deftest reserved-tags
   (load-graph!)
   (testing "nothing is tagged with these by hand, in any case"

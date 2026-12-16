@@ -263,6 +263,7 @@
  :cmdk.info/create-tag "创建名为“{1}”的标签"
  :cmdk.info/new-tag-create-page "新标签 · 创建名为“{2}”的页面"
  :cmdk.info/page-count "{1} 个页面"
+ :cmdk.info/page-not-tag "{2} 是页面，不是标签"
  :cmdk.info/self-tag "页面不能以自身为标签"
 
  :cmdk.input/default-placeholder "你在找什么？"

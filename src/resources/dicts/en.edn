@@ -263,6 +263,7 @@
  :cmdk.info/create-tag "Create tag called '{1}'"
  :cmdk.info/new-tag-create-page (fn [n _title] (if (= 1 n) "New tag · Create page called '{2}'" "New tags · Create page called '{2}'"))
  :cmdk.info/page-count (fn [n] (if (= 1 n) "{1} page" "{1} pages"))
+ :cmdk.info/page-not-tag (fn [n _names] (if (= 1 n) "{2} is a page, not a tag" "{2} are pages, not tags"))
  :cmdk.info/self-tag "A page can't be tagged with itself"
 
  :cmdk.input/default-placeholder "What are you looking for?"

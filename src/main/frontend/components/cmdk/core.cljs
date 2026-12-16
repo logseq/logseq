@@ -228,18 +228,33 @@
              :page-uuid (:block/uuid page)
              :tag-names (mapv :typed missing)}))))
 
+(defn- convert-page-item
+  "The editor's \"Convert … to tag\" row for a `#name` that is a page. It is
+   the only way a page becomes a tag here, and only once it's chosen."
+  [page]
+  {:text (t :page.convert/page-to-tag-action (:block/title page))
+   :icon "file"
+   :icon-theme :gray
+   :source-create :page
+   :convert-page (:block/uuid page)})
+
 (defn- tagged-page-items
   "Rows for a title with tags (`Notes #Lecture`): make the page with the
-   tags, or open the page of that title / add the tags to it."
+   tags, or open the page of that title / add the tags to it. A `#name`
+   that is a page instead of a tag holds the row back and offers that
+   page's Convert row after it."
   [tag-ctx title tag-names]
   (let [picking? (tag-pill/picking? tag-ctx)
         ;; an existing tag in its own spelling, however it was typed
         tags (map (fn [typed]
                     (let [tag (tag-pill/find-tag typed)]
-                      {:typed typed :tag tag :name (or (:block/title tag) typed)}))
+                      {:typed typed :tag tag :name (or (:block/title tag) typed)
+                       ;; `#Research` with Research a page: not a new tag
+                       :page (when-not tag (tag-pill/find-page-not-tag typed))}))
                   tag-names)
         names (map (if picking? :typed :name) tags)
-        new-names (map :name (remove :tag tags))
+        new-names (map :name (remove #(or (:tag %) (:page %)) tags))
+        plain-pages (distinct (keep :page tags))
         tags-only? (string/blank? title)
         ;; the page create would land on (a title can't name one with a #)
         page (when-not (or tags-only? (string/includes? title "#"))
@@ -247,34 +262,42 @@
                  (when (and page (not (ldb/recycled? page))) page)))
         ;; `Book #Book`, `Lec #Lecture` (Lec an alias of it): the tag would be
         ;; the page itself
-        self-tag? (some (fn [{:keys [typed tag]}]
+        self-tag? (some (fn [{:keys [typed tag] tag-page :page}]
                           (if tag
                             (tag-pill/same-page? page tag)
                             (or (= (util/page-name-sanity-lc title) (util/page-name-sanity-lc typed))
-                                (tag-pill/same-page? page (tag-pill/find-plain-page typed)))))
+                                (tag-pill/same-page? page tag-page))))
                         tags)
         invalid (or (invalid-title-message title tag-names)
                     (when tags-only? (t :cmdk.info/add-title (tags-text names)))
-                    (when self-tag? (t :cmdk.info/self-tag)))]
-    (if page
-      (existing-page-items page tags {:picking? picking? :invalid invalid})
-      [{:text (interpolate-rich-text-node (t :cmdk.create/as-tags)
-                                          [(tags-node names {:plain? picking? :new? (set new-names)})])
-        :action-label (if (= (count new-names) (count names))
-                        (t :cmdk.action/create-as-new-tag (count new-names) (tags-text names))
-                        (t :cmdk.create/as-tags (tags-text names)))
-        :icon "new-object"
-        :icon-extension? true
-        :icon-theme :gray
-        :info (cond
-                invalid invalid
-                (and (seq new-names) (not picking?)) (t :cmdk.info/new-tag-create-page (count new-names) title)
-                :else (t :cmdk.info/create-page title))
-        :invalid invalid
-        :source-create :page
-        :create-object? true
-        :page-name title
-        :tag-names (vec tag-names)}])))
+                    (when self-tag? (t :cmdk.info/self-tag))
+                    (when (seq plain-pages)
+                      (t :cmdk.info/page-not-tag (count plain-pages)
+                         (apply str (locale-join-rich-text (map (comp pr-str :block/title) plain-pages))))))
+        convert-rows (when-not self-tag?
+                       (map convert-page-item (filter tag-pill/can-become-tag? plain-pages)))]
+    (into
+     (if page
+       (existing-page-items page tags {:picking? picking? :invalid invalid})
+       [{:text (interpolate-rich-text-node (t :cmdk.create/as-tags)
+                                           ;; a page's name is drawn as no tag, as in the input
+                                           [(tags-node names {:plain? picking? :new? (set (map :name (remove :tag tags)))})])
+         :action-label (if (= (count new-names) (count names))
+                         (t :cmdk.action/create-as-new-tag (count new-names) (tags-text names))
+                         (t :cmdk.create/as-tags (tags-text names)))
+         :icon "new-object"
+         :icon-extension? true
+         :icon-theme :gray
+         :info (cond
+                 invalid invalid
+                 (and (seq new-names) (not picking?)) (t :cmdk.info/new-tag-create-page (count new-names) title)
+                 :else (t :cmdk.info/create-page title))
+         :invalid invalid
+         :source-create :page
+         :create-object? true
+         :page-name title
+         :tag-names (vec tag-names)}])
+     convert-rows)))
 
 (defn- page-or-tag-items
   "Today's Create page / Create tag / Configure tag row, for text without
@@ -293,12 +316,22 @@
                    (let [page (db/get-page page-name)]
                      (when (and page (not (ldb/recycled? page))) page)))
         invalid (if class?
-                  ;; a tag's name can't hold a "#" either ("#C#")
-                  (when (string/includes? class-name "#") (t :page.validation/name-no-hash))
+                  (or
+                   ;; a tag's name can't hold a "#" either ("#C#")
+                   (when (string/includes? class-name "#") (t :page.validation/name-no-hash))
+                   ;; a page that can't become the tag (built-in, in a namespace)
+                   (when-let [page (and (not class) (not page-to-tag)
+                                        (tag-pill/find-page-not-tag class-name))]
+                     (t :cmdk.info/page-not-tag 1 (pr-str (:block/title page)))))
                   (invalid-title-message page-name []))]
     (cond
       existing
       (existing-page-items existing [] {})
+
+      ;; `#Research` with Research a page: its Convert row, which shows the
+      ;; tag once done
+      (and page-to-tag (not invalid))
+      [(assoc (convert-page-item page-to-tag) :show-tag? true)]
 
       (and (or class? class (nil? (db/get-page q)))
            (not (and class? (string/blank? class-name))))
@@ -311,7 +344,6 @@
         :info (cond
                 class (t :cmdk.info/configure-tag (:block/title class))
                 invalid invalid
-                page-to-tag (t :page.convert/page-to-tag-action (:block/title page-to-tag))
                 class? (t :cmdk.info/create-tag class-name)
                 :else (t :cmdk.info/create-page (string/trim page-name)))
         :invalid (when-not class invalid)
@@ -1282,24 +1314,21 @@
 
 (defn- <tag-for-name!
   "The tag a typed `#name` stands for, made if need be: a tag of that name
-   in any case (or the tag it's an alias of), else a page of that name
-   turned into a tag, else a new tag. Nil when it can't be used (a built-in
-   like Journal, or a page that can't become a tag; a notification says
-   why)."
+   in any case (or the tag it's an alias of), else a new tag. Nil when it
+   can't be used: a built-in like Journal, or a page of that name, which
+   stays a page unless its Convert row is chosen (and isn't doubled by a
+   tag of the same name)."
   [tag-name]
   (if-let [tag (tag-pill/find-tag tag-name)]
     (p/resolved (when-not (tag-pill/reserved-tag tag-name) tag))
-    (if-let [page (tag-pill/find-plain-page tag-name)]
-      (p/do!
-       (db-page-handler/convert-page-to-tag! page)
-       (let [page (db/entity (:db/id page))]
-         (when (ldb/class? page) page)))
+    (if (tag-pill/find-page-not-tag tag-name)
+      (p/resolved nil)
       (<ensure-class-exists! (string/trim tag-name)))))
 
 (defn- <tags-for-names!
   "The tags for typed names, made as needed; nil when one can't be used.
-   The names' pages are loaded first, so an alias or a page to turn into a
-   tag is found though the rows were worked out before it loaded."
+   The names' pages are loaded first, so an alias, or a page that isn't a
+   tag, is found though the rows were worked out before it loaded."
   [tag-ctx tag-names]
   (p/let [_ (tag-pill/<load-names! tag-ctx tag-names)
           tags (p/all (map <tag-for-name! tag-names))]
@@ -1320,6 +1349,7 @@
    new page's to its Add row once the page does; those count as the same."
   [item]
   (cond
+    (:convert-page item) [:convert-page (:convert-page item)]
     (or (:add-tags? item) (:create-object? item)) :tagged-page
     (or (:class item) (:create-class? item)) :tag
     :else :page))
@@ -1376,6 +1406,18 @@
         (:class item)
         (show-page! (:class item) {})
 
+        ;; "Convert Research to tag", chosen: the one way a page becomes a
+        ;; tag here. The rows then offer the tag; a lone `#Research` opens it.
+        (:convert-page item)
+        (when-let [page (db/entity [:block/uuid (:convert-page item)])]
+          (p/do!
+           (db-page-handler/convert-page-to-tag! page)
+           (let [tag (db/entity (:db/id page))]
+             (when (ldb/class? tag)
+               (tag-pill/load-catalog! tag-ctx)
+               (when (:show-tag? item)
+                 (show-page! tag {}))))))
+
         ;; "Notes #Lecture" when Notes exists: tag it, then morph
         (:add-tags? item)
         (p/let [tags (<tags-for-names! tag-ctx (:tag-names item))]
@@ -1399,12 +1441,7 @@
         :else
         (let [create-class? (:create-class? item)]
           (p/let [result (if create-class?
-                           ;; a page of that name becomes the tag
-                           (if-let [page (tag-pill/find-plain-page (:class-name item))]
-                             (p/let [converted (db-page-handler/convert-page-to-tag! page)
-                                     page (db/entity (:db/id page))]
-                               (if (ldb/class? page) page converted))
-                             (db-page-handler/<create-class! (:class-name item) {:redirect? false}))
+                           (db-page-handler/<create-class! (:class-name item) {:redirect? false})
                            (page-handler/<create! (:page-name item) {:redirect? false}))]
             (cond
               (:db/id result)
