@@ -327,7 +327,7 @@
         ctrl? (.-ctrlKey e)
         {:keys [composing? active rows idx chosen ghost typo q]} (model ctx)]
     (cond
-      (or composing? (util/goog-event-is-composing? e))
+      (or composing? (util/native-event-is-composing? e))
       false
 
       (and active (seq rows)
@@ -592,7 +592,10 @@
                            :align :start
                            :target (input-el ctx)
                            :force-popover? true
-                           :on-after-hide #(reset! (:open?* ctx) false)
+                           ;; Hidden for an IME composition isn't closed: it
+                           ;; comes back when the composition ends.
+                           :on-after-hide #(when-not @(:composing?* ctx)
+                                             (reset! (:open?* ctx) false))
                            :content-props {:onOpenAutoFocus #(.preventDefault %)
                                            :onCloseAutoFocus #(.preventDefault %)
                                            :data-editor-popup-ref "cmdk-tag-search"

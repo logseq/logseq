@@ -1745,7 +1745,8 @@
         keyname (.-key e)
         enter? (= keyname "Enter")
         esc? (= keyname "Escape")
-        composing? (util/goog-event-is-composing? e)
+        ;; A native listener: the goog check never sees an IME composing.
+        composing? (util/native-event-is-composing? e)
         shift? (.-shiftKey e)
         highlighted-group (some-> (state->highlighted-item state) :group)
         show-less (fn []
@@ -1761,11 +1762,16 @@
         ;; ↵ ⇥ (and Esc closes only it); ⇥ swaps a typo; ←/→ step over pills.
         tag-ctx (::tag-ctx state)
         tag-handled? (tag-pill/keydown! tag-ctx e)]
-    (when (and (or as-keydown? as-keyup?) (not tag-handled?))
+    (when (and (or as-keydown? as-keyup?) (not tag-handled?) (not composing?))
       (util/stop e))
 
     (cond
       tag-handled?
+      nil
+
+      ;; While an IME composes, ↵ Esc and the arrows are its own: ↵ commits
+      ;; the composition, Esc cancels it, arrows pick a candidate.
+      composing?
       nil
 
       ;; The tag popover took this Esc (it closes first, keeping the text).
