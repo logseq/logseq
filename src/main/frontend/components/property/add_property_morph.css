@@ -21,6 +21,29 @@
   box-shadow: none;
 }
 
+/* While the row is the combobox, and then the new property's toolbar, its
+   line is a band across the list. It stays until the row has handed its
+   place to the property it added, then fades. */
+.ls-new-property {
+  position: relative;
+}
+
+.ls-new-property::before {
+  @apply bg-gray-03;
+  content: "";
+  position: absolute;
+  inset: 0 0 0 -0.75rem;
+  border-radius: 6px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease-out;
+}
+
+.ls-new-property[data-morph]::before {
+  opacity: 1;
+  transition-duration: 60ms;
+}
+
 .ls-new-property:is([data-morph="covered"], [data-morph="settling"]) > .jtrigger > * {
   opacity: 0;
   transition-duration: 60ms;
@@ -96,6 +119,13 @@
   margin: -0.25rem -0.25rem 0;
 }
 
+/* The input row reaches into the popover's right padding without
+   overflowing the list's box, which would scroll it sideways. */
+.ls-add-property-morph .ls-property-key {
+  margin-right: -0.25rem;
+  padding-right: 0.25rem;
+}
+
 /* Picking a new name swaps the input for the name and a type select (or a
    value editor). The name stays on the box its text was typed in, its bullet
    in the gutter the "+" had, and the select's text on the name's line. The
@@ -126,8 +156,26 @@
   margin-right: 0.25rem;
 }
 
-.ls-add-property-morph .ls-property-input > .ls-property-add:not(.property-key) .ui__select-trigger {
+.ls-add-property-morph .ls-property-input > .ls-property-add:not(.property-key) .ls-property-toolbar-select {
   height: calc(var(--apm-line-height) + 2 * var(--apm-text-y, var(--apm-text-y-guess))) !important;
+}
+
+/* The toolbar's box stands a little proud of the band, above as below, with
+   the name still on the label's line. */
+.ls-add-property-morph.ui__dropdown-menu-content:has(> .ls-property-dialog .ls-property-add.is-toolbar) {
+  margin-top: -0.25rem;
+  padding-top: 0.5rem;
+}
+
+/* On the toolbar the controls start on the values' column of the list the
+   row is in, as the property's own row will have them. A longer name pushes
+   them along. */
+.ls-add-property-morph .ls-property-input > .ls-property-add.is-toolbar > .property-key {
+  min-width: calc(var(--apm-value-x, 0px) - var(--apm-text-x, var(--apm-text-x-guess)) - 0.75rem);
+}
+
+.ls-add-property-morph .ls-property-input > .ls-property-add.is-toolbar > .ls-property-add-controls {
+  min-height: calc(var(--apm-line-height) + 2 * var(--apm-text-y, var(--apm-text-y-guess)));
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -135,6 +183,7 @@
     animation: ls-add-property-morph-fade 100ms linear;
   }
 
+  .ls-new-property::before,
   .ls-new-property > .jtrigger > *,
   .ls-new-property:is([data-morph="covered"], [data-morph="settling"]) > .jtrigger > *,
   .ls-add-property-morph-ghost.ls-add-property-morph {

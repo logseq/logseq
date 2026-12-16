@@ -4,6 +4,7 @@
             [cljs.test :refer [deftest is testing]]
             [frontend.components.icon :as icon-component]
             [frontend.components.property.config :as property-config]
+            [logseq.db.frontend.property.type :as db-property-type]
             [logseq.shui.ui :as shui]))
 
 (defn- render-scope-checkbox-props
@@ -147,3 +148,14 @@
            :global-choice? false
            :scoped-choice-from-other-tags? true
            :choice {:db/id 11 :block/title ""}})))))
+
+(deftest property-type-options-test
+  (testing "every type a user can pick has an icon and a line on what it holds"
+    (doseq [type db-property-type/user-built-in-property-types]
+      (let [[icon extension?] (property-config/property-type-option-icon type)]
+        (is (and (string? icon) (seq icon)) (str type))
+        (is (boolean? extension?) (str type)))
+      (is (string? (property-config/property-type-description type)) (str type))))
+  (testing "an internal type gets a fallback icon and no description"
+    (is (string? (first (property-config/property-type-option-icon :string))))
+    (is (nil? (property-config/property-type-description :string)))))

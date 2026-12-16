@@ -1067,3 +1067,106 @@ html[data-theme="dark"][data-color="logseq"] .ls-add-property-morph {
 .ls-new-property:not([data-morph]) > .jtrigger.ls-new-property-row:hover {
   background-color: hsl(var(--secondary));
 }
+
+/* --- A new property's toolbar (`property-input`) ---
+   Its name, then a select for its type, then for a node the tag its values
+   are filtered by. The selects read as quiet filled buttons. */
+.ls-property-add.is-toolbar {
+  @apply gap-3;
+}
+
+.ls-property-add.is-toolbar > .property-key {
+  @apply whitespace-nowrap;
+}
+
+.ls-property-add-controls {
+  @apply whitespace-nowrap;
+}
+
+.ls-property-toolbar-select.ls-property-toolbar-select {
+  @apply inline-flex w-auto h-7 gap-2 px-2 py-0 rounded-md border-0 bg-gray-04 text-sm font-normal
+  text-foreground shadow-none ring-offset-0 focus:ring-0 focus-visible:ring-2 focus-visible:ring-ring;
+}
+
+.ls-property-toolbar-select.ls-property-toolbar-select:hover,
+.ls-property-toolbar-select[data-state="open"] {
+  @apply bg-gray-05;
+}
+
+.ls-property-toolbar-select > .ui__icon {
+  @apply opacity-60;
+}
+
+.ls-property-type-label {
+  @apply inline-flex items-center gap-1.5;
+}
+
+.ls-property-type-icon {
+  @apply inline-flex w-4 justify-center opacity-60;
+}
+
+.ls-property-chosen-type {
+  @apply inline-flex items-center gap-1.5 text-xs text-muted-foreground;
+
+  .ls-property-type-label {
+    @apply text-sm text-foreground;
+  }
+}
+
+/* Each type: its icon, its name and a line on what it holds. */
+.ls-property-type-options .ui__select-item {
+  @apply items-start py-1.5 pl-2 pr-3;
+
+  /* The tick for the chosen type: the toolbar moves on once one is. */
+  > span:first-child {
+    @apply hidden;
+  }
+}
+
+.ls-property-type-option {
+  @apply flex items-start gap-2.5;
+
+  .ls-property-type-icon {
+    @apply mt-0.5 shrink-0;
+  }
+}
+
+.ls-property-type-option-desc {
+  @apply text-xs text-muted-foreground;
+}
+
+/* The tag chooser: "Skip choosing tag" first, set apart while nothing is
+   typed, then the tags. */
+.ui__popover-content.ls-property-tag-filter {
+  @apply w-72 p-1;
+
+  .cp__select-main,
+  .ui__combobox {
+    @apply w-full min-w-0;
+  }
+
+  .cp__select .input-wrap {
+    @apply border-b min-w-0;
+    margin: -0.25rem -0.25rem 0;
+  }
+
+  .cp__select .input-wrap input.cp__select-input {
+    @apply text-sm border-0 bg-transparent;
+    padding: 0.5rem 0.75rem !important;
+  }
+
+  .cp__select .input-wrap input.cp__select-input:focus {
+    outline: none;
+    box-shadow: none;
+  }
+
+  .item-results-wrap {
+    @apply overflow-y-auto;
+    max-height: min(18rem, calc(var(--radix-popover-content-available-height, 100vh) - 3.5rem));
+  }
+
+  &:has(.cp__select-input:placeholder-shown) #ui__ac-inner > .menu-link-wrap:first-child {
+    @apply border-b mb-1 pb-1;
+  }
+}
+

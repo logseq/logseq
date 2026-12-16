@@ -40,11 +40,13 @@
 
 (defn- <add-property-from-dropdown
   "Adds an existing or new property from dropdown. Used from a block or page context."
-  [entity id-or-name* schema {:keys [class-schema? block-uuid]}]
+  [entity id-or-name* schema {:keys [class-schema? block-uuid defer-class-add?]}]
   (p/let [repo (state/get-current-repo)
           id-or-name (or block-uuid id-or-name*)
-          ;; Both conditions necessary so that a class can add its own page properties
-          add-class-property? (and (ldb/class? entity) class-schema?)
+          ;; Both conditions necessary so that a class can add its own page
+          ;; properties. A node property joins the class once its tag is
+          ;; chosen (`defer-class-add?`).
+          add-class-property? (and (ldb/class? entity) class-schema? (not defer-class-add?))
           property (db-async/<get-block repo id-or-name {:children? false})
           property? (ldb/property? property)
           property-title (or (:block/title property) id-or-name)]
@@ -83,87 +85,167 @@
                             (string/lower-case input)))]
       (sort-by (fn [item] (if (exact-title? item) 0 1)) results))))
 
-;; TODO: This component should be cleaned up as it's only used for new properties and used to be used for existing properties
+(defn new-property-next-step
+  "What adding a new property does once its type is chosen:
+
+   - :choose-tag   a node property picks the tag its values are filtered by
+                   first; on a tag, it joins the tag once that is done
+   - :done         a tag's property has joined the tag: nothing more to choose
+   - :none         batch editing: the values come later
+   - :add-checkbox a checkbox is added with its default value
+   - :edit-block   text or a URL gets a block to type its value in
+   - :pick-value   anything else picks its value"
+  [property-type {:keys [class-property? batch? closed-values?]}]
+  (cond
+    (= property-type :node) :choose-tag
+    class-property? :done
+    batch? :none
+    (= property-type :checkbox) :add-checkbox
+    (and (contains? #{:default :url} property-type) (not closed-values?)) :edit-block
+    :else :pick-value))
+
+(defn- property-type-option-label
+  [property-type]
+  (let [[icon extension?] (property-config/property-type-option-icon property-type)]
+    [:span.ls-property-type-label
+     (ui/icon icon {:size 16 :extension? extension? :class "ls-property-type-icon"})
+     (property-config/property-type-label property-type)]))
+
 (hsx/defc property-type-select
+  "The type select on a new property's toolbar: each type with its icon and a
+   line on what it holds. Choosing one creates the property."
   [property {:keys [*property *property-name *property-schema built-in? disabled?
                     show-type-change-hints? block *show-new-property-config?
-                    *show-class-select?
-                    default-open? class-schema?]
+                    *show-class-select? *pending-class-property
+                    default-open? class-schema? chosen-type]
              :as opts}]
   (shortcut/use-disable-all-shortcuts!)
   (let [property-name (or (and *property-name @*property-name) (db-property/built-in-display-title property t))
         property-schema (or (and *property-schema @*property-schema)
                             (select-keys property [:logseq.property/type]))
-        schema-types (->> (concat db-property-type/user-built-in-property-types
-                                  (when built-in?
-                                    db-property-type/internal-built-in-property-types))
-                          (map (fn [type]
-                                 {:label (property-config/property-type-label type)
-                                  :value type})))]
+        schema-types (concat db-property-type/user-built-in-property-types
+                             (when built-in?
+                               db-property-type/internal-built-in-property-types))]
     [:div {:class "flex items-center"}
      (shui/select
-       (cond->
-         {:default-open (boolean default-open?)
-          :disabled disabled?
-          :on-value-change
-          (fn [v]
-            (let [type (keyword (string/lower-case v))
-                  update-schema-fn #(assoc % :logseq.property/type type)]
-              (when *property-schema
-                (swap! *property-schema update-schema-fn))
-              (let [schema (or (and *property-schema @*property-schema)
-                               (update-schema-fn property-schema))]
-                (when *show-new-property-config?
-                  (reset! *show-new-property-config? :adding-property))
-                (p/let [property' (when block (<add-property-from-dropdown block property-name schema opts))
-                        property (or property' property)
-                        add-class-property? (and (ldb/class? block) class-schema?)]
-                  (when *property (reset! *property property))
-                  (p/do!
-                   (when *show-new-property-config?
-                     (reset! *show-new-property-config? false))
-                   (when (= (:logseq.property/type schema) :node) (reset! *show-class-select? true))
-                   (db-property-handler/upsert-property!
-                    (:db/ident property)
-                    schema
-                    {})
+      {:default-open (boolean default-open?)
+       :disabled disabled?
+       ;; Shows the type once chosen, while the property is created.
+       :value (or (some-> chosen-type name) "")
+       :on-value-change
+       (fn [v]
+         (let [type (keyword (string/lower-case v))
+               update-schema-fn #(assoc % :logseq.property/type type)
+               _ (when *property-schema
+                   (swap! *property-schema update-schema-fn))
+               schema (or (and *property-schema @*property-schema)
+                          (update-schema-fn property-schema))
+               class-property? (and (ldb/class? block) class-schema?)
+               step (new-property-next-step type {:class-property? class-property?
+                                                  :batch? (pv/batch-operation?)})
+               defer-class-add? (and class-property? (= step :choose-tag))]
+           (when *show-new-property-config?
+             (reset! *show-new-property-config? :adding-property))
+           (p/let [property' (when block (<add-property-from-dropdown block property-name schema
+                                                                      (assoc opts :defer-class-add? defer-class-add?)))
+                   property (or property' property)]
+             (when *property (reset! *property property))
+             (when defer-class-add? (reset! *pending-class-property property))
+             (p/do!
+              (when *show-new-property-config?
+                (reset! *show-new-property-config? false))
+              (when (= step :choose-tag) (reset! *show-class-select? true))
+              (db-property-handler/upsert-property!
+               (:db/ident property)
+               schema
+               {})
+              (case step
+                :done
+                (shui/popup-hide!)
 
-                   (cond
-                     (and *show-class-select? @*show-class-select?)
-                     nil
-                     add-class-property?
-                     (shui/popup-hide!)
-                     (pv/batch-operation?)
-                     nil
-                     (and block (= type :checkbox))
-                     (p/do!
-                      (ui/hide-popups-until-preview-popup!)
-                      (let [value (if-some [value (:logseq.property/scalar-default-value property)]
-                                    value
-                                    false)]
-                        (pv/<add-property! block (:db/ident property) value {:exit-edit? true})))
-                     (and block
-                          (contains? #{:default :url} type)
-                          (not (seq (:property/closed-values property))))
-                     (pv/<create-new-block! block property "" {:batch-op? true})))))))}
+                :add-checkbox
+                (p/do!
+                 (ui/hide-popups-until-preview-popup!)
+                 (let [value (if-some [value (:logseq.property/scalar-default-value property)]
+                               value
+                               false)]
+                   (pv/<add-property! block (:db/ident property) value {:exit-edit? true})))
 
-         ;; only set when in property configure modal
-         (and *property-name (:logseq.property/type property-schema))
-         (assoc :default-value (name (:logseq.property/type property-schema))))
-       (shui/select-trigger
-        {:class "!px-2 !py-0 !h-8"}
-        (shui/select-value
-         {:placeholder (t :property/select-type-placeholder)}))
-       (shui/select-content
-        (shui/select-group
-         (for [{:keys [label value disabled]} schema-types]
-           (shui/select-item {:key label :value value :disabled disabled
-                              :on-key-down (fn [e]
-                                             (when (= "Enter" (.-key e))
-                                               (util/stop-propagation e)))} label)))))
+                :edit-block
+                (pv/<create-new-block! block property "" {:batch-op? true})
+
+                nil)))))}
+      (shui/select-trigger
+       {:class "ls-property-toolbar-select"}
+       (shui/select-value
+        {:placeholder (t :property/select-type-placeholder)}
+        (some-> chosen-type property-type-option-label))
+       (shui/select-icon
+        (ui/icon "selector" {:size 14})))
+      (shui/select-content
+       {:class "ls-property-type-options"}
+       (shui/select-group
+        (for [type schema-types]
+          (let [label (property-config/property-type-label type)
+                [icon extension?] (property-config/property-type-option-icon type)]
+            (shui/select-item {:key (name type)
+                               :value type
+                               :text-value label
+                               :on-key-down (fn [e]
+                                              (when (= "Enter" (.-key e))
+                                                (util/stop-propagation e)))}
+                              [:span.ls-property-type-option
+                               (ui/icon icon {:size 16 :extension? extension? :class "ls-property-type-icon"})
+                               [:span.flex.flex-col
+                                [:span.ls-property-type-option-name label]
+                                [:span.ls-property-type-option-desc
+                                 (property-config/property-type-description type)]]]))))))
      (when show-type-change-hints?
        (ui/tooltip (svg/info)
                    [:span (t :property/type-change-warning)]))]))
+
+(hsx/defc node-type-step
+  "A new node property's toolbar once its type is chosen: the type, and the
+   select that filters its nodes by tag. The tag chooser opens with it."
+  [property opts on-done]
+  (let [[open? set-open!] (hooks/use-state true)
+        [boundary set-boundary!] (hooks/use-state nil)
+        ;; Like other popups, the chooser stays inside the area of a dialog
+        ;; the row is in (`shui-popup/popup-boundary`).
+        trigger-ref (hooks/use-callback
+                     (fn [^js node]
+                       (when node (set-boundary! (shui-popup/popup-boundary node))))
+                     [])]
+    [:<>
+     [:span.ls-property-chosen-type
+      (interpolate-rich-text-node (t :property/chosen-type)
+                                  [(property-type-option-label :node)])]
+     (shui/popover
+      {:open open?
+       :on-open-change set-open!}
+      (shui/popover-trigger
+       {:as-child true}
+       (shui/button
+        {:ref trigger-ref
+         :variant :secondary
+         :size :sm
+         :class "ls-property-toolbar-select"}
+        [:span (t :property/filter-nodes-by-tag)]
+        (ui/icon "selector" {:size 14})))
+      (shui/popover-content
+       (cond-> {:class "ls-property-tag-filter"
+                :align "start"
+                :side "bottom"
+                :side-offset 4}
+         boundary (assoc :collision-boundary boundary
+                         :collision-padding 8))
+       (property-config/class-select property (assoc opts
+                                                     :on-hide on-done
+                                                     :multiple-choices? false
+                                                     :default-open? true
+                                                     :no-class? true))))]))
+
+(declare property-key-bullet-icon)
 
 (hsx/defc property-select
   [select-opts]
@@ -200,13 +282,17 @@
                                           ns' (some-> ident (namespace))
                                           plugin? (some-> ident (api-block/plugin-property-key?))
                                           _plugin-name (and plugin? (second (re-find #"^plugin\.property\.([^.]+)" ns')))]
-                                      [:span.flex.gap-1.items-center
+                                      [:span.ls-property-option.flex.gap-2.items-center
                                        {:title (str ident)}
+                                       ;; The bullet its row shows once added: its
+                                       ;; icon, its type's, or the plain square.
                                        (if plugin?
-                                         [:span.pt-1 (shui/tabler-icon "puzzle" {:size 15 :class "opacity-40"})]
-                                         [:span.pt-1 (shui/tabler-icon "letter-t" {:size 15 :class "opacity-40"})])
+                                         [:span.bullet-container (ui/icon "puzzle" {:size 16 :class "opacity-50"})]
+                                         (property-key-bullet-icon x nil))
                                        [:strong.font-normal property-title
                                         (when plugin? [:span.ml-1.text-xs.opacity-40 (str "" _plugin-name)])]]))
+                           ;; The bullet is in the label (above), not a tile.
+                           :icon (when-not convert? false)
                            :value (or (:block/uuid x) (:db/ident x))
                            :db/ident (:db/ident x)
                            :block/title (or (db-property/built-in-display-title x t)
@@ -389,18 +475,22 @@
                                extension? (assoc :extension? true
                                                  :class "text-gray-10"))))))
 
-(defn property-key-bullet
-  "Property key bullet: filled square if no icon, else the property icon/emoji/image."
+(defn- property-key-bullet-icon
   [property property-type]
   (let [icon (:logseq.property/icon property)
         default-icon (property-type-icon property property-type)]
-    [:a.bullet-link-wrap
-     [:span.bullet-container
-      (if icon
-        [:span.property-icon (icon-component/icon icon {:size 16 :color? true})]
-        (if (and default-icon (not= (:logseq.property/type property) :default))
-          default-icon
-          [:span.property-bullet.property-bullet-filled-square]))]]))
+    [:span.bullet-container
+     (if icon
+       [:span.property-icon (icon-component/icon icon {:size 16 :color? true})]
+       (if (and default-icon (not= (:logseq.property/type property) :default))
+         default-icon
+         [:span.property-bullet.property-bullet-filled-square]))]))
+
+(defn property-key-bullet
+  "Property key bullet: filled square if no icon, else the property icon/emoji/image."
+  [property property-type]
+  [:a.bullet-link-wrap
+   (property-key-bullet-icon property property-type)])
 
 (defn property-value-bullet
   "Property value bullet: bordered square, or regular bullet for text."
@@ -518,6 +608,9 @@
         *show-new-property-config? (hooks/use-memo #(atom false) [])
         *show-class-select? (hooks/use-memo #(atom false) [])
         *property-schema (hooks/use-memo #(atom {}) [])
+        ;; A new node property of a tag, created but kept off the tag until
+        ;; its tag filter is chosen (see `new-property-next-step`)
+        *pending-class-property (hooks/use-memo #(atom nil) [])
         latest-args-ref (hooks/use-ref nil)
         [property] (hooks/use-atom *property)
         [property-key] (hooks/use-atom *property-key)
@@ -546,9 +639,14 @@
          (.addEventListener js/window "keydown" on-key-down)
          #(do
             (.removeEventListener js/window "keydown" on-key-down)
-            (let [[_block *property-key {:keys [original-block edit-original-block]}] (hooks/deref latest-args-ref)
+            (let [[block *property-key {:keys [original-block edit-original-block]}] (hooks/deref latest-args-ref)
                   editing-default-property? (and original-block (state/get-edit-block)
                                                  (not= (:db/id original-block) (:db/id (state/get-edit-block))))]
+              ;; A tag's new node property joins the tag once the toolbar
+              ;; closes: on choosing its tag filter or skipping it, and
+              ;; also on Esc or a click outside, unfiltered then.
+              (when-let [property @*pending-class-property]
+                (pv/<add-property! block (:db/ident property) "" {:class-schema? true :exit-edit? false}))
               (when *property-key (reset! *property-key nil))
               (when (and original-block edit-original-block)
                 (edit-original-block {:editing-default-property? editing-default-property?})))
@@ -556,41 +654,59 @@
      [])
     [:div.ls-property-input.flex.flex-1.flex-row.items-center.flex-wrap.gap-1
      (if property-key
-       [:div.ls-property-add.gap-1.flex.flex-1.flex-row.items-center
-        (when-not hide-property-key?
-          [:div.flex.flex-row.items-center.property-key.gap-1
-           (when-not (:db/id property) (property-icon property (:logseq.property/type property-schema)))
-           (if (:db/id property)                              ; property exists already
-             (property-key-cp block property opts)
-             [:div property-key])])
-        [:div.flex.flex-row {:on-pointer-down (fn [e] (util/stop-propagation e))}
-         (when (not= show-new-property-config? :adding-property)
-           (cond
-             (or (nil? property) show-new-property-config?)
-             (property-type-select property (merge opts
-                                                   {:*property *property
-                                                    :*property-name *property-key
-                                                    :*property-schema *property-schema
-                                                    :default-open? true
-                                                    :block block
-                                                    :*show-new-property-config? *show-new-property-config?
-                                                    :*show-class-select? *show-class-select?}))
+       ;; A new property is set up on a toolbar: its name, then its type,
+       ;; then for a node the tag its values are filtered by. A value to
+       ;; pick comes after that, in place of the toolbar.
+       (let [step (cond
+                    (or (nil? property) show-new-property-config?) :type
+                    show-class-select? :tag
+                    :else :value)
+             toolbar? (not= step :value)]
+         [:div.ls-property-add.gap-1.flex.flex-1.flex-row.items-center
+          {:class (when toolbar? "is-toolbar")
+           :data-step (name step)}
+          (cond
+            toolbar?
+            [:div.flex.flex-row.items-center.property-key.gap-1
+             (property-key-bullet-icon nil nil)
+             [:div property-key]]
 
-             (and property show-class-select?)
-             (property-config/class-select property (assoc opts
-                                                           ;; A tag property has no value to pick after its
-                                                           ;; tag (`:else` renders nothing), so close the popup
-                                                           ;; rather than leave it open and empty.
-                                                           :on-hide (if class-schema?
-                                                                      #(shui/popup-hide!)
-                                                                      #(reset! *show-class-select? false))
-                                                           :multiple-choices? false
-                                                           :default-open? true
-                                                           :no-class? true))
+            (not hide-property-key?)
+            [:div.flex.flex-row.items-center.property-key.gap-1
+             (when-not (:db/id property) (property-icon property (:logseq.property/type property-schema)))
+             (if (:db/id property)                              ; property exists already
+               (property-key-cp block property opts)
+               [:div property-key])])
+          [:div.ls-property-add-controls.flex.flex-row.items-center.gap-2
+           {:on-pointer-down (fn [e] (util/stop-propagation e))}
+           (case step
+             :type
+             (let [adding? (= show-new-property-config? :adding-property)]
+               (property-type-select property (merge opts
+                                                     {:*property *property
+                                                      :*property-name *property-key
+                                                      :*property-schema *property-schema
+                                                      :*pending-class-property *pending-class-property
+                                                      :default-open? true
+                                                      :disabled? adding?
+                                                      :chosen-type (when adding? (:logseq.property/type property-schema))
+                                                      :block block
+                                                      :*show-new-property-config? *show-new-property-config?
+                                                      :*show-class-select? *show-class-select?})))
 
-             :else
+             :tag
+             (node-type-step property opts
+                             ;; A tag's property has no value to pick after its
+                             ;; tag: the toolbar closes, and the property joins
+                             ;; the tag as it does (on unmount, above), so the
+                             ;; row's still copy holds the band until it lands.
+                             (if class-schema?
+                               #(shui/popup-hide!)
+                               #(reset! *show-class-select? false)))
+
+             :value
              (when (and property (not class-schema?))
-               (pv/property-value block property (assoc opts :editing? true)))))]]
+               (pv/property-value block property (assoc opts :editing? true))))]])
 
        (let [on-chosen (property-input-on-chosen block *property *property-key *show-new-property-config? opts)
              input-opts {:on-key-down
@@ -685,6 +801,15 @@
              (< (js/Math.abs (- (.-clientY e) y)) 4))))
     (constantly false)))
 
+(defn- property-value-column-x
+  "Viewport x where the values start in the property list `trigger`, the row's
+   button, is part of; nil when the list has no row with a value."
+  [^js trigger]
+  (some-> (.closest trigger ".ls-properties-area")
+          (.querySelector ".property-pair .property-value-container")
+          (.getBoundingClientRect)
+          (.-left)))
+
 (defn- add-property-morph-popup-opts
   "Popup options that lay the combobox over `trigger`, the row's button, opened
    by `opening-click`. Nil when the row has no label to hand over or the
@@ -749,7 +874,13 @@
                               (.stopPropagation e)))
           ;; A JS object: shui camel-cases the keys of nested maps, which
           ;; custom properties don't survive.
-          :style #js {"--apm-trigger-width" (px (.-width trigger-rect))
+          :style #js {;; The new property's toolbar puts its controls on the
+                      ;; values' column, measured from the inside of the
+                      ;; popover's 1px border.
+                      "--apm-value-x" (some-> (property-value-column-x trigger)
+                                              (- (.-left trigger-rect) 1)
+                                              px)
+                      "--apm-trigger-width" (px (.-width trigger-rect))
                       "--apm-trigger-height" (px (.-height trigger-rect))
                       ;; First guess at the input text offset, assuming a 1px
                       ;; popover border; `pin-add-property-morph-text!` measures it.

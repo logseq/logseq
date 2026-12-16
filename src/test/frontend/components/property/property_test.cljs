@@ -106,3 +106,23 @@
       (finally
         (set! (.-document js/globalThis) saved)
         (shui-popup/hide! popup-id)))))
+
+(deftest new-property-next-step-test
+  (testing "a node property goes on to choosing its tag, on a tag or a block"
+    (is (= :choose-tag (property-component/new-property-next-step :node {:class-property? true})))
+    (is (= :choose-tag (property-component/new-property-next-step :node {})))
+    (is (= :choose-tag (property-component/new-property-next-step :node {:batch? true}))))
+  (testing "a tag's property of any other type is done once its type is chosen"
+    (doseq [type [:default :number :date :datetime :checkbox :url :asset]]
+      (is (= :done (property-component/new-property-next-step type {:class-property? true}))
+          (str type))))
+  (testing "a property for several selected blocks picks no value here"
+    (is (= :none (property-component/new-property-next-step :default {:batch? true})))
+    (is (= :none (property-component/new-property-next-step :checkbox {:batch? true}))))
+  (testing "a block's property gets its value the way its type takes one"
+    (is (= :add-checkbox (property-component/new-property-next-step :checkbox {})))
+    (is (= :edit-block (property-component/new-property-next-step :default {})))
+    (is (= :edit-block (property-component/new-property-next-step :url {})))
+    (is (= :pick-value (property-component/new-property-next-step :default {:closed-values? true})))
+    (doseq [type [:number :date :datetime :asset]]
+      (is (= :pick-value (property-component/new-property-next-step type {})) (str type)))))

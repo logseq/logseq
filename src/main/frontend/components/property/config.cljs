@@ -137,11 +137,15 @@
                    classes (model/get-all-readable-classes (state/get-current-repo) {:except-root-class? true})
                    options (map (fn [class]
                                   {:label (:block/title class)
-                                   :value (:block/uuid class)})
+                                   :value (:block/uuid class)
+                                   :icon "hash"
+                                   :icon-variant :raw})
                                 classes)
                    options (if no-class?
                              (cons {:label (t :property/skip-choosing-tag)
-                                    :value :no-tag}
+                                    :value :no-tag
+                                    :icon "player-skip-forward"
+                                    :icon-variant :raw}
                                    options)
                              options)
                    opts {:items options
@@ -763,6 +767,35 @@
     :node (t :property/type-node)
     :asset (t :property/type-asset)
     ((comp string/capitalize name) property-type)))
+
+(defn property-type-description
+  "One line on what a user property type holds, for picking one. Internal
+   types have none."
+  [property-type]
+  (case property-type
+    :default (t :property/type-text-desc)
+    :number (t :property/type-number-desc)
+    :date (t :property/type-date-desc)
+    :datetime (t :property/type-datetime-desc)
+    :checkbox (t :property/type-checkbox-desc)
+    :url (t :property/type-url-desc)
+    :node (t :property/type-node-desc)
+    :asset (t :property/type-asset-desc)
+    nil))
+
+(defn property-type-option-icon
+  "The icon a user property type is picked by: `[name extension?]`."
+  [property-type]
+  (case property-type
+    :default ["block" true]
+    :number ["number-123" false]
+    :date ["calendar" false]
+    :datetime ["calendar-time" false]
+    :checkbox ["checkbox" false]
+    :url ["link" false]
+    :node ["node" true]
+    :asset ["paperclip" false]
+    ["point" false]))
 
 (defn- handle-delete-property!
   [block property & {:keys [class? class-schema?]}]
