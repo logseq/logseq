@@ -1793,7 +1793,7 @@
 
  :select/default-prompt "Select one"
  :select/default-select-multiple "Select one or multiple"
- :select/new-option "+ New option: {1}"
+ :select/new-option "New option: {1}"
 
  :server/error-notification "[Server] {1}"
  :server/mcp-url-copied "MCP URL copied to clipboard!"

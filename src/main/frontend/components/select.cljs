@@ -26,20 +26,27 @@
   {:multi-select? multiple-choices?
    :selected-choices *selected-choices
    :extract-value-fn extract-value-fn
+   ;; An item can bring its own icon and variant; `:icon false` for none
+   ;; (one in its label).
    :icon-fn (fn [item]
-              (or (:icon item)
+              (let [icon (:icon item)]
+                (cond
+                  (false? icon) nil
+                  (some? icon) icon
+                  :else
                   (let [label (if (string? (:label item)) (:label item) "")]
                     (cond
                       (string/starts-with? label "New option:") "plus"
                       (string/starts-with? label "New tag:") "plus"
                       (string/starts-with? label "Convert") "file"
-                      :else "property"))))
+                      :else "property")))))
    :icon-variant-fn (fn [item]
                       (let [label (if (string? (:label item)) (:label item) "")]
-                        (if (or (string/starts-with? label "New option:")
-                                (string/starts-with? label "New tag:"))
-                          :create
-                          :default)))
+                        (cond
+                          (:icon-variant item) (:icon-variant item)
+                          (or (string/starts-with? label "New option:")
+                              (string/starts-with? label "New tag:")) :create
+                          :else :default)))
    :new-item-patterns ["New option:" "New tag:" "Convert"]
    :show-breadcrumbs? true
    :breadcrumb-fn (fn [item] (:header item))
