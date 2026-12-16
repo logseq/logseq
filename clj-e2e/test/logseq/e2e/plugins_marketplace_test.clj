@@ -48,9 +48,13 @@
   (w/wait-for ".cp__plugins-installed"))
 
 (defn- close-plugins-dialog
-  "Closes the plugins dialog"
+  "Closes the plugins dialog. Esc in its auto-focused search input leaves the
+  input before a second Esc closes the dialog."
   []
-  (k/esc))
+  (k/esc)
+  (when (w/visible? ".cp__plugins-page")
+    (k/esc))
+  (assert/assert-is-hidden ".cp__plugins-page"))
 
 (deftest install-plugin-from-marketplace
   (testing "Install a plugin from the marketplace"
