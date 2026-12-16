@@ -33,6 +33,8 @@
 (rule
  (copy ../src/pages/history_view.ml history_view.ml))
 (rule
+ (copy ../src/pages/history_blocks.ml history_blocks.ml))
+(rule
  (copy ../subs/decode.ml decode.ml))
 (rule
  (copy ../src/app/graph.ml graph.ml))
