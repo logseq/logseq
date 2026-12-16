@@ -430,38 +430,39 @@ let block_title_cell inst item (c : V.column) : t =
       ~background:"var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
       ~label:title_ ~on_press:(fun _ -> on_press ()) []
   in
-  (* Actions overlay the title's trailing edge and share its hover owner.
-     Their retained nodes remain available for keyboard navigation. *)
+  let edit _ =
+    let ((row_uuid, blk) as current) = Signal.get item in
+    let block = Decode.block_of_wire blk in
+    (* Use the displayed caption for the initial caret position. *)
+    let title = caption current in
+    Table_title_editor.show ~anchor:(anchor current) ~column_width:(column_width (V.get inst) c)
+      { block with Model.block_uuid = Some row_uuid
+      ; block_title = if title <> "" then title else block.Model.block_title }
+  in
+  let content =
+    reactive (fun ((row_uuid, _) as current) ->
+      Lui_elements.scoped (fun ctx ->
+        let title = Editor_state.title_signal ctx (Some row_uuid) (caption current) in
+        if (V.get inst).V.asset_class then
+          text ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
+            ~value:(reactive Fun.id title) []
+        else reactive (fun value ->
+          paragraph ~as_:`Span ~truncate:true ~grow:1.
+            (Render_inline.parse ~self:row_uuid ~table:true value)) title)) item in
+  (* Native dispatches to the deepest press target. Web button clicks
+     bubble, so only the caption should handle editing there. *)
+  let press = Ui_parts.pressable ~on_press:edit in
+  let bind_edit, caption_view =
+    if Platform.desktop then press, content
+    else Fun.id, press (row ~grow:1. ~min_width:0 ~height:32 ~cross:`center [content]) in
   Ui_components.with_props
     [Ui_components.Prop.position `relative;Ui_components.Prop.overflow `hidden]
-    (row ~cross:`center ~grow:1. ~min_width:0 ~height:32 ~max_height:32
+    (bind_edit @@ row ~cross:`center ~grow:1. ~min_width:0 ~height:32 ~max_height:32
        ~on_pointer_enter:(fun _ -> hover true)
        ~on_pointer_leave:(fun _ -> hover false)
        ~accessibility_identifier:(reactive anchor item) ~data_attrs:["tabindex","0"]
        ~style_class:"table-block-title"
-       [ (* Keep the caption and overlay actions as sibling hit regions. *)
-         Ui_parts.pressable ~on_press:(fun _ ->
-           (* Prefer the displayed cell title so enter_edit
-              lands the caret at end (master), not at 0 when
-              the row wire's block/title is empty/stale. *)
-           let ((row_uuid, blk) as current) = Signal.get item in
-           let title = caption current in
-           Table_title_editor.show ~anchor:(anchor current) ~column_width:(column_width (V.get inst) c)
-             {(Decode.block_of_wire blk) with
-               Model.block_uuid = Some row_uuid
-             ; block_title =
-                 if title <> "" then title
-                 else (Decode.block_of_wire blk).Model.block_title})
-           (row ~grow:1. ~min_width:0 ~height:32 ~cross:`center
-             [ reactive (fun ((row_uuid, _) as current) ->
-                 Lui_elements.scoped (fun ctx ->
-                   let title = Editor_state.title_signal ctx (Some row_uuid) (caption current) in
-                   if (V.get inst).V.asset_class then
-                     text ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
-                       ~value:(reactive Fun.id title) []
-                   else reactive (fun value ->
-                     paragraph ~as_:`Span ~truncate:true ~grow:1.
-                       (Render_inline.parse ~self:row_uuid ~table:true value)) title)) item ])
+       [ caption_view
        ; Ui_parts.float_prop L.Opacity
            ~value:(reactive (fun on -> if on then 1. else 0.) (Signal.value hovered))
            (Ui_components.with_props
@@ -719,10 +720,12 @@ let cell_props =
 let row_selection ctx inst item =
   Lui_ui.map2 ctx (fun (uuid, _) state -> V.table_row_selected state uuid) item (sig_of inst)
 
-let cell_attributes ctx selected =
-  Lui_ui.map ctx (function
-    | true -> ["tabindex", "0"; "data-table-keyboard-nav", "true"]
-    | false -> ["tabindex", "-1"]) selected
+(* All value cells in a row share the same two keyboard navigation states.
+   Share the encoded signal so selection changes encode no new strings. *)
+let cell_attributes =
+  let active = L.data_attrs_encode ["tabindex", "0"; "data-table-keyboard-nav", "true"] in
+  let inactive = L.data_attrs_encode ["tabindex", "-1"] in
+  fun ctx selected -> Lui_ui.map ctx (fun on -> if on then active else inactive) selected
 
 let item_cell ?shown ?in_row ~reuse ~group_key inst item (c : V.column) : t =
  Lui_elements.scoped (fun ctx ->
@@ -748,18 +751,18 @@ let item_cell ?shown ?in_row ~reuse ~group_key inst item (c : V.column) : t =
     | Some (width_signal, attrs) -> bind_width ~width_signal, None, attrs
     | None -> with_column_width inst c, Some 32, cell_attributes ctx (row_selection ctx inst item) in
   let select = c.V.c_id = "select" in
-  let data_attrs, data_attrs_signal =
-    if select then Some ["tabindex", "-1"; "data-table-row-select", "true"], None
-    else None, Some attrs in
+  let data_attrs =
+    if select then Some ["tabindex", "-1"; "data-table-row-select", "true"] else None in
   let cell =
     row ?height ~cross:(if c.V.c_id = "file" then `start else `center)
       ~accessibility_identifier:(reactive (fun (uuid, _) ->
         cell_id inst ~group_key uuid c.V.c_id) item)
-      ?data_attrs ?data_attrs_signal
+      ?data_attrs
       ~on_navigation_key:(fun event ->
         table_cell_navigation inst ~group_key ~row_uuid:(fst (Signal.get item))
           ~column:c.V.c_id event)
       [ content ] in
+  let cell = if select then cell else Ui_parts.string_prop L.DataAttrs ~value_signal:attrs cell in
   (* Native paints keyboard focus from the typed focus shadow. Only the
      web cell needs the DOM class that tracks the navigation target. *)
   let cell =

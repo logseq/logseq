@@ -14055,6 +14055,12 @@ let () = with_test_entry (fun () ->
               (abs_float (b.w/.scale-.24.)<0.6 && abs_float (b.h/.scale-.24.)<0.6))
             (Lui_store.child_ids store ghost)) titles ghosts;
         let r=W.Rects.get rects first in
+        let press_at x y =
+          Lui_query.press_target store (Lui_query.hit_path store rects ~x ~y) in
+        let caption_target dy = press_at (r.x+.20.*.scale) (r.y+.dy*.scale) in
+        let center = caption_target 16. in
+        expect "The full title band must be editable, including above and below the text"
+          (Option.is_some center && caption_target 1.=center && caption_target 31.=center);
         input (W.Input.Move ((r.x+.20.*.scale)/.scale,(r.y+.16.*.scale)/.scale));
         expect "Hovering a title must reveal only that row's retained actions"
           (opacity first_ghost=1. && opacity (List.nth ghosts 1)=0.);
@@ -14070,6 +14076,8 @@ let () = with_test_entry (fun () ->
         let click id = let b=W.Rects.get rects id in
           let x=(b.x+.b.w/.2.)/.scale and y=(b.y+.b.h/.2.)/.scale in
           input (W.Input.Move (x,y));
+          expect "Title buttons must receive their own presses without activating the editor"
+            (press_at (x*.scale) (y*.scale) = Some id && center <> Some id);
           expect "Moving into a title action must not hide its owning row" (opacity first_ghost=1.);
           input (W.Input.Button_down (x,y,W.Input.Left,1,W.Input.mods_none));
           input (W.Input.Button_up (x,y,W.Input.Left,W.Input.mods_none)) in

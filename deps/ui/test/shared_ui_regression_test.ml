@@ -6438,6 +6438,10 @@ let run_views ~registry ~profile ~finish =
     (row_tab_stops "width-a" false && row_tab_stops "width-b" true);
   Views_state.update inst Views_state.table_clear_selection;
   S.flush sorting;
+  check "Clearing selection removes all cell tab stops without replacing the cells"
+    (List.for_all (fun (uuid, original) ->
+       row_tab_stops uuid false && (width_cell uuid "block/created-at").M.id = original.M.id)
+       created_cells);
   check "Entity table group headings use the navigating page-reference target and link color"
     (class_has journal "page-ref"
      && attr journal "data-uuid"=Some "group-journal-fixture"
