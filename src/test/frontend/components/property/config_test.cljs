@@ -1,11 +1,45 @@
 (ns frontend.components.property.config-test
-  (:require [cljs.test :refer [deftest is testing]]
-            [frontend.components.property.config :as property-config]))
+  (:require ["react" :as react]
+            ["react-dom/server" :as react-dom-server]
+            [cljs.test :refer [deftest is testing]]
+            [frontend.components.icon :as icon-component]
+            [frontend.components.property.config :as property-config]
+            [logseq.shui.ui :as shui]))
+
+(defn- render-scope-checkbox-props
+  "Renders `choice-base-edit-form` and returns the props of its
+  `#scope-choice-to-tag` checkbox, or nil when the form has none."
+  [block owner-block]
+  (let [checkbox-props* (atom nil)
+        stub (fn [& _] (.createElement react "div"))]
+    (with-redefs [icon-component/icon-picker stub
+                  shui/input stub
+                  shui/textarea stub
+                  shui/button stub
+                  shui/checkbox (fn [props]
+                                  (reset! checkbox-props* props)
+                                  (.createElement react "div"))]
+      (.renderToStaticMarkup react-dom-server
+                             (property-config/choice-base-edit-form nil block owner-block)))
+    @checkbox-props*))
+
+(deftest choice-base-edit-form-scope-checkbox-test
+  (let [owner-class {:db/id 123 :block/title "Device" :block/tags [{:db/ident :logseq.class/Tag}]}
+        owner-page {:db/id 456 :block/title "device-type" :block/tags []}]
+    (testing "Adding a choice from a tag starts with Scope choice to #tag ticked"
+      (let [props (render-scope-checkbox-props {:create? true} owner-class)]
+        (is (= "scope-choice-to-tag" (:id props)))
+        (is (true? (:checked props)))))
+
+    (testing "No scope checkbox outside a tag or when editing an existing choice"
+      (is (nil? (render-scope-checkbox-props {:create? true} owner-page)))
+      (is (nil? (render-scope-checkbox-props {:block/uuid (random-uuid) :block/title "wired"}
+                                             owner-class))))))
 
 (deftest closed-choice-scope-opts-test
   (let [owner-class {:db/id 123 :block/tags [{:db/ident :logseq.class/Tag}]}
         owner-page {:db/id 456 :block/tags []}]
-    (testing "Create defaults to global choice even in class context"
+    (testing "Closed choice scope opts stay global when the toggle is off"
       (is (= {}
              (property-config/->closed-choice-scope-opts {:owner-block owner-class
                                                           :scoped-to-owner? false}))
