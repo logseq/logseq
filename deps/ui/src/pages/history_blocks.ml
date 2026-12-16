@@ -73,7 +73,10 @@ let flatten_history_rows cache area_data blocks collapse =
       items
   in
   walk 0 blocks;
-  List.rev !rows
+  let flattened = List.rev !rows in
+  History_selection.set_rows
+    (List.filter_map (fun row -> row.row_block.Model.block_uuid) flattened);
+  flattened
 
 let toggle_history_collapse (block : Model.block) () =
   match block.Model.block_uuid with
@@ -139,6 +142,7 @@ let inline_content (session : History_view.session) =
       ~accessibility_identifier:"time-machine-page-content"
       [ inline_status session
       ; column ~key:"tm-blocks" ~gap:0 ~padding_vertical:8 ~min_width:0
+          ~data_attrs:[ "data-history-selection", "true" ]
           [ Virt_list.list ~key_of:(fun row -> row.row_key)
               ~scroll_parent_id:"main-content-container" ~overscan:8
               ~estimate_size:(fun _ -> 32.)

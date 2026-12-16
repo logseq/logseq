@@ -385,6 +385,8 @@ let ops : Ui_services.dom =
       (fun cell ->
         Host.dom_op "scroll-table-cell-into-view"
           (Js.Json.stringify (Js.Json.JObject [("ref", token_el cell)])))
+  ; select_contents = (fun _el -> ())
+  ; clear_selection = (fun () -> ())
   ; ensure_fixups = (fun () -> ())
       (* the host renders source nodes directly — nothing to strip *)
   }

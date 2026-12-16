@@ -6,6 +6,7 @@ open Promise_ext
 open Lui_elements
 
 module U = I18n
+module S = Editor_state
 
 type target =
   { repo : string
@@ -48,6 +49,7 @@ type session =
   ; load_generation : int ref
   ; blocks_cache : (int, Model.block list) Hashtbl.t
   ; preview_cache : (int, Model.block list) Hashtbl.t
+  ; raw_cache : (int, Wire.t) Hashtbl.t
   ; areas_cache : (int, (string, Properties_state.area_data) Hashtbl.t) Hashtbl.t
   ; page_title_cache : (int, string) Hashtbl.t
   ; request_inflight : bool ref
@@ -249,7 +251,10 @@ let fetch_version target version =
       let page_wire = Wire.get w "page" in
       let page_title = Option.bind page_wire page_title_of_wire in
       Js.Promise.resolve
-        (Decode.blocks_of_wire tree, area_data_of_tree ?page:page_wire tree, page_title)
+        ( Decode.blocks_of_wire tree
+        , area_data_of_tree ?page:page_wire tree
+        , page_title
+        , tree )
   | None -> Js.Promise.reject (Invalid_argument "missing history tree")
 
 let pad2 n = if n < 10 then "0" ^ string_of_int n else string_of_int n
@@ -394,8 +399,10 @@ let reset_session session next_target =
   incr session.generation;
   session.load_generation := -1;
   reset_request_state session;
+  History_selection.reset ();
   Hashtbl.reset session.blocks_cache;
   Hashtbl.reset session.preview_cache;
+  Hashtbl.reset session.raw_cache;
   Hashtbl.reset session.areas_cache;
   Hashtbl.reset session.page_title_cache;
   session.detail_area_data <- Hashtbl.create 1;
@@ -457,6 +464,7 @@ let create_session owner =
   ; detail_area_data = Hashtbl.create 1
   ; blocks_cache = Hashtbl.create 16
   ; preview_cache = Hashtbl.create 64
+  ; raw_cache = Hashtbl.create 16
   ; areas_cache = Hashtbl.create 16
   ; page_title_cache = Hashtbl.create 64
   ; request_inflight = ref false
@@ -492,7 +500,10 @@ let ensure (ms : Model.t Signal.signal) =
       session
 
 let remember_blocks session version blocks =
-  if Hashtbl.length session.blocks_cache >= 16 then Hashtbl.reset session.blocks_cache;
+  if Hashtbl.length session.blocks_cache >= 16 then begin
+    Hashtbl.reset session.blocks_cache;
+    Hashtbl.reset session.raw_cache
+  end;
   Hashtbl.replace session.blocks_cache version blocks
 
 let remember_preview session version rows =
@@ -643,6 +654,27 @@ let time_machine_track rows ~scope ~scrubbed_signal ~on_scrub =
         ; text ~key:"latest" ~font_size:"0.6875rem"
             ~foreground:"hsl(var(--muted-foreground))" ~value:(U.t "page.history/latest") [] ] ]
 
+(* Browser copy accelerators need a real document selection. This invisible
+   mirror supplies it; History_selection keeps focus on the visible Copy button
+   because an invisible focused element is not accepted as a copy target. *)
+let copy_source () : t =
+  Ui_components.with_props
+    [ Ui_components.Prop.position `fixed
+    ; Ui_components.Prop.inset_left 0.
+    ; Ui_components.Prop.inset_top 0.
+    ; Ui_components.Prop.width 1
+    ; Ui_components.Prop.height 1
+    ; Ui_components.Prop.opacity 0.
+    ; Ui_components.Prop.user_select `text
+    ; Ui_components.Prop.pointer_enabled false ]
+    (box ~key:"tm-copy-source"
+       ~data_attrs:[ "data-history-copy-source", "true"; "aria-hidden", "true"; "tabindex", "-1" ]
+       [ text ~key:"tm-copy-source-text"
+           ~value:(reactive
+             (fun (_state : S.t) -> History_selection.selected_markdown ())
+             (S.signal ()))
+           [] ])
+
 let panel session : t =
  Lui_elements.scoped (fun ctx ->
   let scope = ctx.Lui_ui.ui_scope in
@@ -677,24 +709,27 @@ let panel session : t =
            replaces them with exact temporal data instead of flickering empty. *)
         publish_page_title target v title_opt;
         Runtime.signal_set session.detail_blocks blocks;
-        Runtime.signal_set session.detail (Detail_ready (v, false))
+        Runtime.signal_set session.detail (Detail_ready (v, false));
+        History_selection.set_context ~version:v.version_t ~rich:false blocks
       end
     end
   in
-  let publish_ready target generation request_id v raw_blocks area_data title_opt =
+  let publish_ready target generation request_id v raw_blocks area_data title_opt raw_tree =
     if valid target generation then begin
       (match title_opt with
        | Some title -> Hashtbl.replace session.page_title_cache v.version_t title
        | None -> ());
       let blocks = sanitize_history_tree raw_blocks in
       remember_blocks session v.version_t blocks;
+      Hashtbl.replace session.raw_cache v.version_t raw_tree;
       Hashtbl.replace session.areas_cache v.version_t area_data;
       if request_id = !(session.request_serial)
          && !(session.request_target) = Some v.version_t then begin
         session.detail_area_data <- area_data;
         publish_page_title target v title_opt;
         Runtime.signal_set session.detail_blocks blocks;
-        Runtime.signal_set session.detail (Detail_ready (v, true))
+        Runtime.signal_set session.detail (Detail_ready (v, true));
+        History_selection.set_context ~version:v.version_t ~rich:true ~raw_blocks:(Wire.elems raw_tree) blocks
       end
     end
   in
@@ -728,8 +763,8 @@ let panel session : t =
                    Js.Promise.resolve ()))
      | Full_request ->
          ignore
-           ((let* blocks, area_data, title_opt = fetch_version target v.version_t in
-             publish_ready target generation request_id v blocks area_data title_opt;
+           ((let* blocks, area_data, title_opt, raw_tree = fetch_version target v.version_t in
+             publish_ready target generation request_id v blocks area_data title_opt raw_tree;
              finish_request target generation request_id;
              Js.Promise.resolve ())
             |> Js.Promise.catch (fun _ ->
@@ -773,19 +808,27 @@ let panel session : t =
                       ~default:session.detail_area_data;
                   publish_page_title target v None;
                   Runtime.signal_set session.detail_blocks blocks;
-                  Runtime.signal_set session.detail (Detail_ready (v, true))
+                  Runtime.signal_set session.detail (Detail_ready (v, true));
+                  (match Hashtbl.find_opt session.raw_cache v.version_t with
+                   | Some raw_tree ->
+                       History_selection.set_context ~version:v.version_t ~rich:true
+                         ~raw_blocks:(Wire.elems raw_tree) blocks
+                   | None ->
+                       History_selection.set_context ~version:v.version_t ~rich:false blocks)
                 end
             | Preview_request ->
                 if valid target generation then begin
                   publish_page_title target v None;
                   Runtime.signal_set session.detail_blocks blocks;
-                  Runtime.signal_set session.detail (Detail_ready (v, false))
+                  Runtime.signal_set session.detail (Detail_ready (v, false));
+                  History_selection.set_context ~version:v.version_t ~rich:false blocks
                 end)
        | Preview_request, None, Some rows when valid target generation ->
            session.queued_version := None;
            publish_page_title target v None;
            Runtime.signal_set session.detail_blocks rows;
-           Runtime.signal_set session.detail (Detail_ready (v, false))
+           Runtime.signal_set session.detail (Detail_ready (v, false));
+           History_selection.set_context ~version:v.version_t ~rich:false rows
        | _ ->
            if !(session.request_inflight) then
              session.queued_version := Some (generation, kind, v, request_id)
@@ -910,6 +953,19 @@ let panel session : t =
                               ~foreground:"hsl(var(--muted-foreground))"
                               ~value:(U.t "page.history/time-machine") [] ]
                       ; time_machine_metadata index (Signal.value session.scrubbed)
+                      ; if_
+                          ~test:(reactive
+                            (fun (state : S.t) ->
+                              state.S.selection_scope = "history"
+                              && not (S.String_set.is_empty state.S.selected))
+                            (S.signal ()))
+                          (Ui_components.button ~key:"tm-copy" ~variant:`ghost
+                             ~accessibility_identifier:"time-machine-copy"
+                             ~label:(U.t "ui/copy") ~text:(U.t "ui/copy")
+                             ~height:28 ~padding_horizontal:8 ~padding_vertical:0
+                             ~data_attrs:[ "data-keep-selection", "true"; "data-history-copy-button", "true" ]
+                             ~on_press:(fun _ -> ignore (History_selection.copy_selected ()))
+                             [ Icons.icon ~key:"copy-icon" ~size:13. "copy" ])
                       ; Ui_components.button ~key:"tm-close" ~text:"" ~variant:`ghost
                           ~accessibility_identifier:"time-machine-close"
                           ~label:(U.t "ui/close") ~width:28 ~height:28 ~min_width:28 ~padding:0 ~gap:0
@@ -929,5 +985,5 @@ let panel session : t =
                (column ~key:"time-machine-panel" ~accessibility_identifier:"time-machine-panel"
                   ~gap:6 ~padding_horizontal:12 ~padding_vertical:10
                   ~border_width:1 ~border_color:"hsl(var(--border))" ~corner_radius:10
-                  ~background:"hsl(var(--background))" [ content ])))
+                  ~background:"hsl(var(--background))" [ copy_source (); content ])))
     target_versions)

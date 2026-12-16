@@ -145,6 +145,8 @@
 (rule
  (copy ../src/editor/editor_state.ml editor_state.ml))
 (rule
+ (copy ../src/editor/history_selection.ml history_selection.ml))
+(rule
  (copy ../src/editor/editor_surface.ml editor_surface.ml))
 (rule
  (copy ../src/editor/outliner_ops.ml outliner_ops.ml))

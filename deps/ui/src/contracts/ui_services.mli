@@ -318,6 +318,10 @@ type dom = {
   confirm : string -> bool;
   scroll_row_into_view : scroller:el -> row:el -> unit;
   scroll_table_cell_into_view : el -> unit;
+  select_contents : el -> unit;
+  (* Select rendered text without focusing it, enabling platform copy for
+     custom non-editable selection surfaces. *)
+  clear_selection : unit -> unit;
   ensure_fixups : unit -> unit;
 }
 
@@ -456,6 +460,8 @@ val dom_open_dialog : string -> unit
 val dom_confirm : string -> bool
 val dom_scroll_row_into_view : scroller:el -> row:el -> unit
 val dom_scroll_table_cell_into_view : el -> unit
+val dom_select_contents : el -> unit
+val dom_clear_selection : unit -> unit
 val dom_ensure_fixups : unit -> unit
 
 val timers_timeout : (unit -> unit) -> int -> int

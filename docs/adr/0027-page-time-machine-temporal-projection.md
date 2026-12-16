@@ -114,6 +114,27 @@ This is an indexed SQL as-of query plus tree assembly. It is not log replay,
 does not construct a historical DataScript DB value, and does not touch the
 live connection.
 
+Inline reference rendering uses the same boundary. Tags remain in UUID form
+instead of being rewritten to live name references. The UI primes a temporary,
+owner-scoped reference metadata cache from the rich temporal tree: only blocks
+belonging to the mounted Time Machine tree may resolve through it, and it is
+cleared when Time Machine closes or changes versions. Preview rows seed
+placeholder entries for UUID and plain-name references so hot scrubbing does
+not fall through to live `thread-api/pull` lookups; exact temporal metadata
+replaces those placeholders when the rich tree arrives.
+
+Historical block selection is also temporal rather than live-outliner backed.
+Pointer, Shift, and modifier selection use the flattened temporal row order.
+Copy serializes the selected temporal tree to Markdown/HTML and, once the rich
+tree is available, writes the structured Logseq clipboard payload from temporal
+wire data. Cut and other mutations are disabled. This copy path never calls the
+live block export endpoints, which is necessary for blocks deleted from the
+current graph. Because browser copy accelerators require a real document
+selection, the panel mirrors the selected Markdown into an invisible selectable
+node; focus remains on the visible Copy button because browsers do not treat an
+invisible focused element as a valid copy target. The copy event still replaces
+that plain mirror payload with the complete temporal clipboard representation.
+
 Exact reconstruction is defined from projection activation forward. Versions
 before activation are hidden from the timeline. This boundary is deliberate:
 without either a baseline or an initial backfill, pre-activation deletion and
@@ -299,6 +320,7 @@ count.
   entities no longer exist in the live database;
 - browser validation on a long page measuring continuous scrubbing,
   post-hydration endpoint latency, correct preview/rich rendering transitions,
-  temporal page title/property rendering, and retained DOM rows for unchanged
-  blocks;
+  temporal page title/property rendering, retained DOM rows for unchanged
+  blocks, and read-only temporal block selection/copy through pointer, keyboard,
+  and clipboard-button paths;
 - production UI compilation and i18n validation for all new user-facing text.
