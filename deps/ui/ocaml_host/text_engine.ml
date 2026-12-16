@@ -282,6 +282,34 @@ let inherited_weight store id =
 (* Font family tokens use the same theme snapshot as colors and sizes. *)
 let var_fallback s = Theme_vars.resolve_value s
 
+(* Font resolution repeats the same inherited family token for many text
+   nodes in one store revision. Cache the pure theme substitution and the
+   parsed family list; theme generation changes reset the snapshot-dependent
+   entries. The cap keeps pathological distinct tokens bounded without
+   changing resolution semantics. *)
+let resolved_family_cache = Hashtbl.create 16
+let resolved_family_generation = ref (-1)
+let resolved_family_cap = 256
+
+let families_of_string s =
+  let generation = !Theme_vars.generation in
+  if !resolved_family_generation <> generation then begin
+    Hashtbl.reset resolved_family_cache;
+    resolved_family_generation := generation
+  end;
+  match Hashtbl.find_opt resolved_family_cache s with
+  | Some families -> families
+  | None ->
+    let families =
+      match var_fallback s with
+      | Some value -> String.split_on_char ',' value |> List.map String.trim
+      | None -> ["Inter"]
+    in
+    if Hashtbl.length resolved_family_cache >= resolved_family_cap then
+      Hashtbl.reset resolved_family_cache;
+    Hashtbl.add resolved_family_cache s families;
+    families
+
 let inherited_str store id name =
   let rec walk id =
     match Lui_store.prop store id name with
@@ -351,9 +379,7 @@ let font_of store id =
      for families CoreText can't match (i.e. Inter unregistered). *)
   let families =
     match inherited_str store id "font-family" with
-    | Some s -> (match var_fallback s with
-        | Some value -> String.split_on_char ',' value |> List.map String.trim
-        | None -> ["Inter"])
+    | Some s -> families_of_string s
     | None -> ["Inter"]
   in
   let italic =
