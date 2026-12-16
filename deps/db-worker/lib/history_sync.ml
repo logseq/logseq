@@ -354,19 +354,20 @@ let closure_payload_ref_uuids payload =
 (* A reference can already be hydrated globally because another page fetched
    it. Expand its per-page dependency closure from the local temporal rows in
    that case; the global entity watermark alone does not prove that this page
-   registered the reference's class/property dependencies. Scan only the
-   indexed rows for the candidate UUIDs so historic payload and baseline
-   closures remain available without another network round trip. *)
-let local_closure_ref_uuids repo uuids ~head =
+   registered the reference's class/property dependencies. First registration
+   scans all indexed rows because a row newer than the page head can carry the
+   baseline that represents the page head; later hydration scans only rows
+   after the entity's previous watermark. *)
+let local_closure_ref_uuids repo ?(after = 0) uuids =
   if uuids = [] then []
   else
     Sync_client_op.rows (History_store.db repo)
       ( "select payload, baseline_payload from history_entity_version "
         ^ "where source = ? and uuid in ("
         ^ History_temporal.sql_string_list uuids
-        ^ ") and version <= ?" )
+        ^ ") and version > ?" )
       [ Sqlite.Text History_store.source_server
-      ; Sqlite.Integer (Int64.of_int head) ]
+      ; Sqlite.Integer (Int64.of_int after) ]
     |> List.fold_left
          (fun acc row ->
            let acc =
@@ -486,13 +487,21 @@ let hydrate_entity_references repo ~page_uuid ~seed_rows ~head : unit Db_worker_
         Db_worker_effect.pure (List.rev_append rows rows_acc))
       [] groups
     >>= fun _hydrated_rows ->
-    let newly_hydrated =
+    let first_expansion_refs = local_closure_ref_uuids repo refs_to_expand in
+    let first_expansion_seen = Hashtbl.create (List.length refs_to_expand) in
+    List.iter (fun uuid -> Hashtbl.replace first_expansion_seen uuid ()) refs_to_expand;
+    let incremental_refs =
       groups
-      |> List.concat_map snd
-      |> unique_strings
+      |> List.concat_map
+           (fun (through, uuids) ->
+             let uuids =
+               List.filter
+                 (fun uuid -> not (Hashtbl.mem first_expansion_seen uuid))
+                 uuids
+             in
+             local_closure_ref_uuids repo ~after:through uuids)
     in
-    let local_candidates = unique_strings (refs_to_expand @ newly_hydrated) in
-    let new_refs = local_closure_ref_uuids repo local_candidates ~head in
+    let new_refs = unique_strings (first_expansion_refs @ incremental_refs) in
     let _, added = merge_refs new_refs in
     if added = [] then Db_worker_effect.pure () else loop added
   in

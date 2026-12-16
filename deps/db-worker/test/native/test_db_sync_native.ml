@@ -12176,13 +12176,20 @@ let test_history_projection_shared_class_dependencies_register_per_page () =
               [ Wire.Keyword "db/id", Wire.Int 990
               ; Wire.Keyword "block/uuid", Wire.Uuid uuid ]
           in
-          let entity_row eid uuid payload title =
-            Wire.Map
-              [ Wire.String "version", Wire.Int 8
+          let entity_row ?(version = 8) ?baseline_payload eid uuid payload title =
+            let fields =
+              [ Wire.String "version", Wire.Int version
               ; Wire.String "eid", Wire.Int eid
               ; Wire.String "uuid", Wire.String uuid
               ; Wire.String "payload", Wire.String payload
               ; Wire.String "title", Wire.String title ]
+            in
+            let fields =
+              match baseline_payload with
+              | Some payload -> fields @ [ Wire.String "baseline-payload", Wire.String payload ]
+              | None -> fields
+            in
+            Wire.Map fields
           in
           let page_row eid page_uuid block_uuid class_uuid =
             let payload =
@@ -12205,6 +12212,10 @@ let test_history_projection_shared_class_dependencies_register_per_page () =
           let page2_row = page_row 102 page2_uuid block2_uuid class_uuid in
           let class_payload =
             Transit_codec.to_string
+              (wire_map [ "block/title", Wire.String "SharedClass" ])
+          in
+          let class_baseline_payload =
+            Transit_codec.to_string
               (wire_map
                  [ "block/title", Wire.String "SharedClass"
                  ; "logseq.property.class/extends", Wire.Array [ ref_map parent_class_uuid ] ])
@@ -12213,13 +12224,17 @@ let test_history_projection_shared_class_dependencies_register_per_page () =
             Transit_codec.to_string
               (wire_map [ "block/title", Wire.String "ParentClass" ])
           in
-          let class_row = entity_row 103 class_uuid class_payload "SharedClass" in
-          let parent_row = entity_row 104 parent_class_uuid parent_payload "ParentClass" in
+          let class_row =
+            entity_row ~version:9 ~baseline_payload:class_baseline_payload 103
+              class_uuid class_payload "SharedClass"
+          in
+          let parent_row = entity_row ~version:9 104 parent_class_uuid parent_payload "ParentClass" in
           Sync_deps.fetch_json :=
             Some
               (fun url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+                let entity_projection = contains_sub url "/history/entity-projection" in
                 let rows =
-                  if contains_sub url "/history/entity-projection" then
+                  if entity_projection then
                     (if contains_sub url class_uuid then [ class_row ] else [])
                     @ (if contains_sub url parent_class_uuid then [ parent_row ] else [])
                   else if contains_sub url page1_uuid then [ page1_row ]
@@ -12228,7 +12243,7 @@ let test_history_projection_shared_class_dependencies_register_per_page () =
                 Db_worker_effect.pure
                   (wire_map
                      [ "rows", Wire.Array rows
-                     ; "head-version", Wire.Int 8
+                     ; "head-version", Wire.Int (if entity_projection then 9 else 8)
                      ; "retention-before", Wire.Int 0 ]));
           await_unit
             (History_sync.ensure_page_projection test_repo ~page_uuid:page1_uuid ~head:8);
