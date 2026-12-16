@@ -236,6 +236,8 @@
       (let [text (str command " test ")]
         (b/new-block text)
         (util/input-command command)
+        ;; The picker focuses its input after it opens; Enter there sets today.
+        (w/wait-for (str date-picker-input-selector ":focus"))
         (k/enter)
         (assert/assert-editor-mode)
         (util/exit-edit)
