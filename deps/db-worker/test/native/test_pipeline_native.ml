@@ -1079,6 +1079,97 @@ let test_code_block_tag_addition_preserves_explicit_code_lang_test () =
      raise e);
   Db_tx.transact_pipeline_fn := Some (fun r -> r)
 
+let test_journal_title_format () =
+  let conn = Db_test_util.create_pipeline_conn_with_blocks
+    ~pages_and_blocks:[Db_test_util.
+      {page = {default_page with pg_journal = Some 20250203}; blocks = []}] () in
+  let db = db_of conn in
+  let journal = Option.get (Db_test_util.find_journal_by_journal_day db 20250203) in
+  let format = "logseq.property.journal/title-format" in
+  let change = Add (Ident "logseq.class/Journal", format, String "dd.MM.yyyy") in
+  let run db ops = (Worker_pipeline.transact_pipeline (Db_tx.with_report ~tx_meta:[] db ops)).db_after in
+  let verify label db =
+    let page = Option.get (entity db (Entity_id journal.id)) in
+    check label (Ldb.string_value page "block/title" = Some "03.02.2025"
+                 && Ldb.string_value page "block/name" = Some "03.02.2025") in
+  verify "Changing format updates stored journal title and name" (run db [change]);
+  let deleted = "logseq.property/deleted-at" in
+  let stale = (Db_tx.with_report ~tx_meta:[] db
+    [change; add journal.id deleted (Int64 1L)]).db_after in
+  verify "Restoring a journal uses the current format"
+    (run stale [Retract (Entity_id journal.id, deleted, None)])
+
+let test_api_tree_and_move () =
+  let conn = Db_test_util.create_pipeline_conn_with_blocks
+    ~pages_and_blocks:[Db_test_util.
+      {page = {default_page with pg_title = Some "page1"};
+       blocks = [{default_block with b_title = Some "target"}]}] () in
+  let db () = db_of conn in
+  let target = Option.get (Db_test_util.find_block_by_content (db ()) "target") in
+  let page = uuid_of (Option.get (Ldb.ref_ent target "block/page")) in
+  let parent = Common_uuid.new_block_id () and child = Common_uuid.new_block_id () in
+  let lookup id = Option.get (entity (db ()) (Lookup_ref ("block/uuid", Uuid id))) in
+  let children id = List.map uuid_of (Ldb.get_children (lookup id)) in
+  let field obj key = Wire.get_exn key obj in
+  let entries obj key = match field obj key with
+    | Wire.Array xs -> xs | _ -> Alcotest.fail key in
+  let op name args = Wire.Array [Wire.Keyword name; Wire.Array args] in
+  let commit ops = with_transact_pipeline (fun () ->
+    ignore (Outliner_op.apply_ops_batch conn ops (Wire.Map []))) in
+  let block uuid title children = Wire.kw_map
+    (["uuid", Wire.String uuid; "title", Wire.String title] @ children) in
+  check "explicit malformed position is rejected"
+    (try ignore (Api_tools.build_insert_block_tree (db ()) (Wire.kw_map
+       ["targetId", Wire.String page; "position", Wire.Int 42;
+        "blocks", Wire.Array [block parent "invalid" []]])); false
+     with Dispatcher.Exn_info (message, _) -> message = "position must be a string");
+  check "explicit null UUID is rejected"
+    (try ignore (Api_tools.build_insert_block_tree (db ()) (Wire.kw_map
+       ["targetId", Wire.String page; "blocks", Wire.Array
+         [Wire.kw_map ["uuid", Wire.Nil; "title", Wire.String "invalid"]]])); false
+     with Dispatcher.Exn_info _ -> true);
+  let plan = Api_tools.build_insert_block_tree (db ()) (Wire.kw_map
+    ["targetId", Wire.String page;
+     "blocks", Wire.Array [block parent ("[[" ^ uuid_of target ^ "]] [[New/Page]]")
+       ["children", Wire.Array [block child "[[New One]] #[[Tagged Thing]] #literaltag" []]]]]) in
+  check "planning keeps the graph unchanged"
+    (children page = [uuid_of target] && Ldb.get_page (db ()) (String "New") = None);
+  let pages = List.map (fun item ->
+    op "create-page" [field item "title"; Wire.kw_map
+      ["uuid", field item "uuid"; "split-namespace?", Wire.Bool true;
+       "require-planned-uuid?", Wire.Bool true]]) (entries plan "pages") in
+  let inserts = List.map (fun item ->
+    op "insert-blocks" (List.map (field item) ["blocks"; "target-id"; "opts"]))
+    (entries plan "inserts") in
+  commit (pages @ inserts);
+  check "tree inserted at the end" (children page = [uuid_of target; parent]
+                                    && children parent = [child]);
+  check "UUID reference keeps its target" (List.mem target.id (Ldb.ref_ids (lookup parent) "block/refs")
+    && Ldb.string_value (lookup (uuid_of target)) "block/title" = Some "target");
+  check "planned refs exclude tag syntax"
+    (List.length (Ldb.ref_ids (lookup child) "block/refs") = 1
+     && Ldb.get_page (db ()) (String "Tagged Thing") = None
+     && Ldb.get_page (db ()) (String "literaltag") = None
+     && String.ends_with ~suffix:" #[[Tagged Thing]] #literaltag"
+          (Option.get (Ldb.string_value (lookup child) "block/title")));
+  check "namespace reference created" (Option.is_some (Ldb.get_page_by_ns_path (db ()) "New/Page"));
+  let move id to_id position =
+    let plan = Api_tools.build_move_blocks (db ()) (Wire.kw_map
+      ["targetId", Wire.String to_id; "blockIds", Wire.Array [Wire.String id];
+       "position", Wire.String position]) in
+    op "move-blocks" (List.map (field plan) ["block-ids"; "target-id"; "opts"]) in
+  check "moving into a descendant is rejected"
+    (try ignore (move parent child "first-child"); false with Dispatcher.Exn_info _ -> true);
+  let before = move parent (uuid_of target) "before" in
+  commit [move child (uuid_of target) "before"; before];
+  check "second move resolves its anchor against the first move"
+    (children page = [child; parent; uuid_of target])
+
+let test_adjacent_references () =
+  check "Adjacent references preserve text and leave tags alone"
+    (Db_content.replace_page_ref "é[[Page]][[page]]#[[Page]]" "Page" "id"
+     = "é[[id]][[id]]#[[Page]]")
+
 (* ---------- journal-name-title-updates-throw-in-transact-pipeline-test ---- *)
 let test_journal_name_title_updates_throw_in_transact_pipeline_test () =
   let conn =
@@ -3007,6 +3098,9 @@ let cases : unit Alcotest.test_case list =
     Alcotest.test_case "permanent-delete-recycled-page-removes-blocks-parented-by-page-test" `Quick test_permanent_delete_recycled_page_removes_blocks_parented_by_page_test;
     Alcotest.test_case "permanent-delete-recycled-block-with-transact-pipeline-test" `Quick test_permanent_delete_recycled_block_with_transact_pipeline_test;
     Alcotest.test_case "code-block-tag-addition-preserves-explicit-code-lang-test" `Quick test_code_block_tag_addition_preserves_explicit_code_lang_test;
+    Alcotest.test_case "api-tree-and-move" `Quick test_api_tree_and_move;
+    Alcotest.test_case "journal-title-format" `Quick test_journal_title_format;
+    Alcotest.test_case "adjacent-references" `Quick test_adjacent_references;
     Alcotest.test_case "journal-name-title-updates-throw-in-transact-pipeline-test" `Quick test_journal_name_title_updates_throw_in_transact_pipeline_test;
     Alcotest.test_case "legacy-journal-reference-does-not-update-protected-attributes-test" `Quick test_legacy_journal_reference_does_not_update_protected_attributes_test;
     Alcotest.test_case "save-date-alias-preserves-existing-journal" `Quick test_save_date_alias_preserves_existing_journal;

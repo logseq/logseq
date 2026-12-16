@@ -18,6 +18,7 @@
             [logseq.db-sync.worker.asset-link :as asset-link]
             [logseq.db-sync.worker.ws :as ws]
             [logseq.db.common.normalize :as db-normalize]
+            [logseq.db :as ldb]
             [logseq.db.frontend.schema :as db-schema]
             [logseq.db.sqlite.create-graph :as create-graph]
             [logseq.db.sqlite.export :as sqlite-export]
@@ -120,6 +121,37 @@
               (is (= "tx/batch/ok" (:type retry)))
               (is (= "retryable user content"
                      (:block/title (d/entity @(storage/open-conn sql) [:block/uuid failed-uuid])))))))))))
+
+(deftest rejected-write-does-not-reappear-after-an-unrelated-write-and-reopen
+  (with-memory-sql
+    (fn [sql]
+      (let [conn (storage/open-conn sql)
+            self #js {:sql sql :conn conn :schema-ready true}
+            rejected-uuid (random-uuid)
+            accepted-uuid (random-uuid)
+            apply-entry! (fn [uuid title current-t]
+                           (with-redefs [ws/broadcast! (fn [& _] nil)]
+                             (sync-handler/handle-tx-batch!
+                              self nil [{:tx-id (random-uuid)
+                                         :outliner-op :save-block
+                                         :tx (protocol/tx->transit [{:block/uuid uuid :block/title title}])}]
+                              current-t)))
+            seeded (apply-entry! accepted-uuid "before" 0)
+            append-tx! storage/append-tx!
+            rejected (with-redefs [storage/append-tx!
+                                   (fn [& args]
+                                     (apply append-tx! args)
+                                     (throw (js/Error. "Injected failure after graph and journal writes")))]
+                       (apply-entry! rejected-uuid "rejected" 1))]
+        (is (= "tx/batch/ok" (:type seeded)))
+        (is (= "tx/reject" (:type rejected)))
+        (is (= 1 (storage/get-t sql)))
+        (is (= "tx/batch/ok" (:type (apply-entry! accepted-uuid "accepted" 1))))
+        (is (= 2 (count (storage/fetch-tx-since sql 0))))
+        (let [reopened @(storage/open-conn sql)]
+          (is (= "accepted" (:block/title (d/entity reopened [:block/uuid accepted-uuid]))))
+          (is (nil? (d/entity reopened [:block/uuid rejected-uuid])))
+          (is (= (storage/get-checksum sql) (sync-checksum/recompute-checksum reopened))))))))
 
 (deftest missing-entity-and-invalid-data-rejections-are-not-retryable-test
   (with-memory-sql
@@ -854,6 +886,69 @@
                          (is (= block-ids (mapv :block/uuid blocks)))
                          (is (= target-id (:block/uuid target)))
                          (is (= {:sibling? false :bottom? true} opts)))))
+                   (p/then (fn [] (done)))
+                   (p/catch (fn [error]
+                              (is false (str error))
+                              (done)))))))))
+
+(deftest semantic-move-blocks-resolves-sibling-positions-test
+  (async done
+         (with-memory-sql-async
+           (fn [sql]
+             (storage/init-schema! sql)
+             (let [conn (storage/open-conn sql)
+                   page-id (random-uuid)
+                   child-id (random-uuid)
+                   [id-0 id-1 id-2 :as block-ids] [(random-uuid) (random-uuid) (random-uuid)]
+                   _ (d/transact! conn
+                                  (into [{:db/ident :logseq.class/Page}
+                                         {:block/uuid page-id :block/name "page" :block/title "Page"
+                                          :block/tags :logseq.class/Page}]
+                                        (map-indexed
+                                         (fn [index block-id]
+                                           {:block/uuid block-id
+                                            :block/title (str "Block " index)
+                                            :block/page [:block/uuid page-id]
+                                            :block/parent [:block/uuid page-id]
+                                            :block/order (str "a" index)})
+                                         block-ids)))
+                   _ (d/transact! conn [{:block/uuid child-id
+                                         :block/title "Child"
+                                         :block/page [:block/uuid page-id]
+                                         :block/parent [:block/uuid id-1]
+                                         :block/order "a0"}])
+                   self #js {:sql sql :conn conn :schema-ready true}
+                   calls (atom [])
+                   move-request (fn [block-id target-id position]
+                                  (semantic-json-request "/semantic/block-moves?graph-id=graph-1" "POST"
+                                                         {:block-ids [(str block-id)]
+                                                          :target-id (str target-id)
+                                                          :position position}))]
+               (-> (p/with-redefs [outliner-core/move-blocks! (fn [_ blocks target opts]
+                                                                (swap! calls conj [(mapv :block/uuid blocks)
+                                                                                   (:block/uuid target)
+                                                                                   opts]))
+                                   ws/broadcast! (fn [& _] nil)]
+                     (p/let [before-middle (sync-handler/handle-http self (move-request id-2 id-1 "before"))
+                             before-first (sync-handler/handle-http self (move-request id-2 id-0 "before"))
+                             after (sync-handler/handle-http self (move-request id-0 id-1 "after"))
+                             before-page (sync-handler/handle-http self (move-request id-0 page-id "before"))
+                             ;; The target becomes a descendant while the request body is pending.
+                             before-child (let [request (move-request id-0 child-id "before")
+                                                response (semantic-handler/handle
+                                                          {:self self :request request :url (js/URL. (.-url request))
+                                                           :route {:handler :semantic/blocks-move}})]
+                                            (d/transact! conn [[:db/add [:block/uuid child-id]
+                                                                :block/parent [:block/uuid id-0]]])
+                                            response)
+                             after-page (sync-handler/handle-http self (move-request id-0 page-id "after"))]
+                       (is (= [200 200 200 400 400 400]
+                              (mapv #(.-status %) [before-middle before-first after before-page after-page before-child])))
+                       (is (= [[[id-2] id-0 {:sibling? true}]
+                               [[id-2] page-id {:sibling? false :top? true}]
+                               [[id-0] id-1 {:sibling? true}]]
+                              @calls)
+                           "before moves after the target's left sibling, or to the top of its parent")))
                    (p/then (fn [] (done)))
                    (p/catch (fn [error]
                               (is false (str error))
@@ -4099,6 +4194,24 @@
       (is (= :save-block (:outliner-op (first txs))))
       (is (= [{:type "changed" :t (inc t-before)}] @changed-messages)))))
 
+(deftest failed-reload-aborts-stale-rebase-and-rest-of-batch
+  (with-memory-sql
+    (fn [sql]
+      (let [self #js {:sql sql :conn (storage/open-conn sql) :schema-ready true}
+            stale {:tx-id (random-uuid)
+                   :outliner-op :rebase
+                   :tx (protocol/tx->transit [[:db/add [:block/uuid (random-uuid)] :block/title "stale"]])}
+            later {:tx-id (random-uuid)
+                   :outliner-op :save-block
+                   :tx (protocol/tx->transit [{:block/uuid (random-uuid) :block/title "later"}])}
+            response (with-redefs [ldb/reload-conn-from-storage! (fn [_] (throw (js/Error. "Reload failed")))
+                                   ws/broadcast! (fn [& _] nil)]
+                       (sync-handler/handle-tx-batch! self nil [stale later] 0))]
+        (is (= "tx/reject" (:type response)))
+        (is (= (:tx-id stale) (:failed-tx-id response)))
+        (is (zero? (storage/get-t sql)))
+        (is (empty? (storage/fetch-tx-since sql 0)))))))
+
 (deftest tx-batch-ignores-stale-rebase-with-missing-lookup-entity-test
   (testing "stale rebase lookup refs to missing entities are treated as no-op"
     (let [sql (test-sql/make-sql)
@@ -4745,16 +4858,19 @@
         (let [urls ["https://mapre.pages.dev/one" "https://mapre.pages.dev/two"]
               entry (fn [values] {:block-id (str (first block-ids))
                                  :property-id (str (:block/uuid property)) :value values})
-              titles #(set (map :block/title (get (d/entity @conn [:block/uuid (first block-ids)]) (:db/ident property))))]
+              current #(get (d/entity @conn [:block/uuid (first block-ids)]) (:db/ident property))
+              titles #(set (map :block/title (current)))]
           (p/let [first-response (request "POST" {:entries [(entry [(first urls)])]} false)
                   _ (is (= 200 (.-status first-response)))
                   append-response (request "POST" {:entries [(entry [(second urls)])]} false)
                   _ (is (= 200 (.-status append-response)))
                   _ (is (= (set urls) (titles)))
+                  kept (some #(when (= (second urls) (:block/title %)) (:db/id %)) (current))
                   reset-response (request "POST" {:entries [(entry [(second urls)])]
                                                    :isResetExistingValues true} false)]
             (is (= 200 (.-status reset-response)))
-            (is (= #{(second urls)} (titles)))))))))
+            (is (= #{(second urls)} (titles)))
+            (is (= [kept] (map :db/id (current))))))))))
 
 (deftest semantic-url-property-invalid-batch-does-not-mutate-any-target-test
   (async done

@@ -132,7 +132,8 @@ let rtc_state_payload ~sync_counts (client : Sync_state.client) : Wire.t =
   in
   let ws_state = !(client.Sync_state.ws_state) in
   Wire.Map
-    [ Wire.Keyword "rtc-state"
+    [ Wire.Keyword "repo", Wire.String client.repo
+    ; Wire.Keyword "rtc-state"
     , Wire.Map [ (Wire.Keyword "ws-state", Wire.Keyword ws_state) ]
     ; Wire.Keyword "rtc-lock", Wire.Bool (ws_state = "open")
     ; Wire.Keyword "online-users", Wire.Array !(client.online_users)

@@ -102,7 +102,7 @@ let () =
                                            encrypted_private_key_str)
                                         (fun _ ->
                                           bind
-                                            (!save_e2ee_password_fn password)
+                                            (cache_password_after_upload password)
                                             (fun () -> pure Wire.Nil)))))))
           | _ ->
               fail_fast "db-sync/missing-field"
@@ -136,7 +136,7 @@ let () =
                                encrypted_private_key_str)
                             (fun _ ->
                               bind
-                                (!save_e2ee_password_fn (Option.get new_password))
+                                (cache_password_after_upload (Option.get new_password))
                                 (fun () -> pure Wire.Nil))
                       | _ ->
                           fail_fast "db-sync/missing-field"

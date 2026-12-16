@@ -206,6 +206,7 @@ type options =
   ; set_ui_state : string list -> value -> unit
   ; read_file : BM.t -> string Eff.t
   ; get_file_stat : (string -> File_sys.file_stat option Eff.t) option
+  ; get_linked_file_size : (string -> int option Eff.t) option
   ; export_file : (conn -> BM.t -> options -> unit Eff.t) option
   ; read_and_copy_asset :
       (BM.t -> (string, BM.t) Hashtbl.t
@@ -254,6 +255,7 @@ let default_options () : options =
         | Some c -> Eff.pure c
         | None -> Eff.error (Failure "Import file is missing content"))
   ; get_file_stat = None
+  ; get_linked_file_size = None
   ; export_file = None
   ; read_and_copy_asset = None
   ; save_file = None
@@ -2605,39 +2607,6 @@ and extract_block_list_item (options : options) (item : value) : string list =
 
 (* ---------- url/zotero helpers (exporter.cljs ~1281-1336) ---------- *)
 
-let decode_uri (s : string) : string =
-  (* JS decodeURI: percent-decodes like decodeURIComponent but preserves the
-     reserved characters ; / ? : @ & = + $ , # *)
-  let reserved = ";/?:@&=+$,#" in
-  let hexv c =
-    match c with
-    | '0' .. '9' -> Char.code c - Char.code '0'
-    | 'a' .. 'f' -> Char.code c - Char.code 'a' + 10
-    | 'A' .. 'F' -> Char.code c - Char.code 'A' + 10
-    | _ -> -1
-  in
-  let b = Buffer.create (String.length s) in
-  let n = String.length s in
-  let rec loop i =
-    if i < n then begin
-      if
-        s.[i] = '%' && i + 2 < n
-        && hexv s.[i + 1] >= 0 && hexv s.[i + 2] >= 0
-      then begin
-        let c = Char.chr ((hexv s.[i + 1] lsl 4) + hexv s.[i + 2]) in
-        if String.contains reserved c then
-          Buffer.add_string b (String.sub s i 3)
-        else Buffer.add_char b c;
-        loop (i + 3)
-      end else begin
-        Buffer.add_char b s.[i];
-        loop (i + 1)
-      end
-    end
-  in
-  loop 0;
-  Buffer.contents b
-
 (* get-in over a Map value using keyword-name keys *)
 let rec get_in_v (v : value) (path : string list) : value option =
   match path with
@@ -2767,9 +2736,75 @@ let pdf_file (target : string option) : bool =
     && Common_path.file_ext path = "pdf"
   | None -> false
 
-(* file-url->path *)
-let file_url_to_path (file_url : string) : string =
-  decode_uri (Common_path.url_to_path file_url)
+(* decode-file-url-pathname — decode one UTF-8 character at a time so
+   malformed legacy percent escapes remain literal. *)
+let file_url_encoded_char_re =
+  Regexp.compile ~caseless:true
+    "%[0-7][0-9a-f]|%[cd][0-9a-f]%[89ab][0-9a-f]|%e[0-9a-f](?:%[89ab][0-9a-f]){2}|%f[0-4](?:%[89ab][0-9a-f]){3}"
+
+let decode_file_url_pathname (pathname : string) : string =
+  Regexp.replace_all file_url_encoded_char_re
+    ~f:(fun ~match_:encoded ~groups:_ ~offset:_ ~input:_ ->
+      match Common_util.decode_uri_component encoded with
+      | Some decoded -> decoded
+      | None -> encoded)
+    pathname
+
+(* js/encodeURI (not encodeURIComponent): path separators and URL reserved
+   punctuation stay intact; ? and # are encoded separately below. *)
+let encode_uri (s : string) : string =
+  let unescaped c =
+    match c with
+    | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9'
+    | '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')'
+    | ';' | '/' | ':' | '@' | '&' | '=' | '+' | '$' | ',' -> true
+    | _ -> false
+  in
+  let buf = Buffer.create (String.length s) in
+  String.iter
+    (fun c ->
+      if unescaped c then Buffer.add_char buf c
+      else Buffer.add_string buf (Printf.sprintf "%%%02X" (Char.code c)))
+    s;
+  Buffer.contents buf
+
+type file_url_resolution = { fu_path : string; fu_link : string }
+
+let resolve_file_url (file_url : string) : file_url_resolution option =
+  match Common_path.url_parse file_url with
+  | None -> None
+  | Some url ->
+    let pathname = decode_file_url_pathname url.pathname in
+    let pathname =
+      if String.length pathname >= 3
+         && pathname.[0] = '/' && pathname.[1] = '/' && pathname.[2] = '/'
+      then String.sub pathname 2 (String.length pathname - 2)
+      else pathname
+    in
+    let path =
+      if url.host <> "" then "//" ^ url.host ^ pathname
+      else if Regexp.test (Regexp.compile ~caseless:true "^/[a-zA-Z]:") pathname then
+        String.sub pathname 1 (String.length pathname - 1)
+      else pathname
+    in
+    let encoded_path =
+      Common_util.str_replace_all
+        (Common_util.str_replace_all (encode_uri pathname) "?" "%3F")
+        "#" "%23"
+    in
+    let suffix =
+      match
+        ( Common_util.str_index_of file_url "?"
+        , Common_util.str_index_of file_url "#" )
+      with
+      | Some a, Some b -> Some (String.sub file_url (min a b) (String.length file_url - min a b))
+      | Some i, None | None, Some i ->
+        Some (String.sub file_url i (String.length file_url - i))
+      | None, None -> None
+    in
+    Some
+      { fu_path = path
+      ; fu_link = "file://" ^ url.host ^ encoded_path ^ Option.value suffix ~default:"" }
 
 (* ---------- walk-ast-blocks (cljs ~1337-1390) ---------- *)
 
@@ -3212,64 +3247,36 @@ let asset_path_to_name (path : string option) : string option =
      | None -> if pdf_file (Some p) then Some p else None)
   | None -> None
 
-(* update-asset-links-in-block-title *)
-let update_asset_links_in_block_title (block_title : string)
-    (asset_name_to_uuids : (string * string) list)
-    (ignored_assets : BM.t list ref) : string =
-  List.fold_left
-    (fun acc (asset_name, asset_uuid) ->
-      let re =
-        Regexp.compile
-          ("!?\\[([^\\]]*?)\\]\\([^\\)]*?"
-           ^ Common_util.escape_regex_chars asset_name
-           ^ "\\)(\\{[^}]*\\})?")
-      in
-      let new_title =
-        Regexp.replace_all re
-          ~f:(fun ~match_:_ ~groups ~offset:_ ~input:_ ->
-            (* keep any alt text after the embed ref — converting the link
-               to a bare [[uuid]] would silently discard it *)
-            let alt =
-              match groups.(1) with
-              | Some a -> Unicode.trim a
-              | None -> ""
-            in
-            if alt = "" then Page_ref.to_page_ref asset_uuid
-            else Page_ref.to_page_ref asset_uuid ^ " " ^ alt)
-          acc
-      in
-      (* org links are [[path]] / [[file:path]] / [[path][desc]] — the
-         markdown pattern above never matches them, which left org asset
-         links broken and their assets unreferenced *)
-      let org_re =
-        Regexp.compile
-          ("\\[\\[(?:file:)?[^\\]]*?"
-           ^ Common_util.escape_regex_chars asset_name
-           ^ "(?:\\]\\[([^\\]]*)\\])?\\]\\]")
-      in
-      let new_title =
-        Regexp.replace_all org_re
-          ~f:(fun ~match_:_ ~groups ~offset:_ ~input:_ ->
-            let desc =
-              match groups.(1) with
-              | Some d -> Unicode.trim d
-              | None -> ""
-            in
-            if desc = "" then Page_ref.to_page_ref asset_uuid
-            else Page_ref.to_page_ref asset_uuid ^ " " ^ desc)
-          new_title
-      in
-      if Common_util.str_includes new_title asset_name then
-        ignored_assets
-          := !ignored_assets
-             @ [ [ "reason"
-                 , strv "Some asset links were not updated to block references"
-                 ; "path", strv asset_name
-                 ; "location", mv_of_bm [ "block", strv new_title ] ] ];
-      new_title)
-    block_title asset_name_to_uuids
+let link_full_text (asset_link : value) : string option =
+  match nth1 asset_link with
+  | Some ((Map _) as m) -> get_string (bm_of_value (Some m)) "full_text"
+  | _ -> None
 
-(* find-annotation-children-blocks *)
+(* update-asset-links-in-block-title — replace only the exact attachment
+   link text. Bare autolinks are not rewritten because their full_text can
+   occur inside a different, longer link. *)
+let update_asset_links_in_block_title (block_title : string)
+    (link_text_to_uuids : (string * string) list) : string =
+  (* Preserve Markdown alt text and Org descriptions from the exact
+     parsed link. A bare autolink must not rewrite part of another URL. *)
+  let label = Regexp.compile {|^(?:!?\[([^\]]*)\]\(|\[\[[^\]]*\]\[([^\]]*)\]\])|} in
+  List.fold_left
+    (fun title (link_text, asset_uuid) ->
+      if Common_util.str_starts_with link_text "["
+         || Common_util.str_starts_with link_text "![" then
+        let reference = Page_ref.to_page_ref asset_uuid in
+        let description =
+          match Regexp.exec label link_text with
+          | Some m -> Option.value ~default:""
+              (match m.groups.(1) with Some _ as text -> text | None -> m.groups.(2))
+              |> Unicode.trim
+          | None -> ""
+        in
+        Common_util.str_replace_all title link_text
+          (if description = "" then reference else reference ^ " " ^ description)
+      else title)
+    block_title link_text_to_uuids
+
 let find_annotation_children_blocks (blocks : BM.t list)
     (parent_uuids : string list) : BM.t list =
   let rec descendants acc seen =
@@ -3652,9 +3659,12 @@ let resolve_asset_data (asset_link : value)
          else
            (match file_url with
             | Some fu ->
-              ( Some (file_url_to_path fu)
-              , Some fu
-              , Common_path.filename fu )
+              (match resolve_file_url fu with
+               | Some resolved ->
+                 ( Some resolved.fu_path
+                 , Some resolved.fu_link
+                 , None )
+               | None -> (None, None, None))
             | None ->
               (match path_v with
                | Some (String s) when windows_drive_path (Some s) ->
@@ -3713,24 +3723,16 @@ let resolve_asset_data (asset_link : value)
   ; ra_asset_path = asset_path
   ; ra_zotero = zotero_asset }
 
-(* external-linked-pdf? *)
-let external_linked_pdf (asset_link_or_name : string option)
-    (path : string option) : bool =
-  external_pdf_url asset_link_or_name
-  || external_pdf_url path
-  || windows_drive_path path
-
 (* put-linked-pdf-asset! *)
 let put_linked_pdf_asset (assets : (string, BM.t) Hashtbl.t)
-    (asset_link_or_name : string) (_path : string option)
-    (asset_path : string option) (_stat : File_sys.file_stat option) : unit =
+    (asset_link_or_name : string)
+    (asset_path : string option) (size : int) : unit =
   Hashtbl.replace assets asset_link_or_name
     [ "asset-id", uuidv (squuid ())
     ; "type", strv "pdf"
     ; (* avoid using the real checksum since it could be the same with in-graph asset *)
       "checksum", strv "0000000000000000000000000000000000000000000000000000000000000000"
-    ; (* file_stat carries no size field; cljs fell back to 0 *)
-      "size", intv 0
+    ; "size", intv size
     ; "external-url", strv asset_link_or_name
     ; "external-file-name", strv (Option.value ~default:"" asset_path) ]
 
@@ -3740,37 +3742,25 @@ let ensure_asset_data (assets : (string, BM.t) Hashtbl.t)
     (asset_path : string option) (options : options) : unit Eff.t =
   match asset_link_or_name with
   | Some lon when not (Hashtbl.mem assets lon) && pdf_file path ->
-    let external_ = external_linked_pdf asset_link_or_name path in
-    let remote_ =
-      remote_http_url asset_link_or_name || remote_http_url path
-    in
-    if remote_ then begin
-      put_linked_pdf_asset assets lon path asset_path None;
+    if remote_http_url asset_link_or_name || remote_http_url path then begin
+      put_linked_pdf_asset assets lon asset_path 0;
       Eff.pure ()
+    end else begin
+      let size =
+        match path with
+        | Some p when Gp_node_path.is_absolute p || windows_drive_path (Some p) ->
+          (match options.get_linked_file_size, options.get_file_stat with
+           | Some get, _ -> get p
+           | None, Some get -> Eff.map (Option.map (fun _ -> 0)) (get p)
+           | _ -> Eff.pure None)
+        | _ -> Eff.pure None
+      in
+      Eff.catch size (fun _ -> Eff.pure None)
+      |> Eff.map (function
+           | Some size -> put_linked_pdf_asset assets lon asset_path size
+           | None when asset_path <> None -> put_linked_pdf_asset assets lon asset_path 0
+           | None -> ())
     end
-    else
-      (match options.get_file_stat with
-       | Some get ->
-         (match path with
-          | Some p ->
-            Eff.catch (get p) (fun _exn ->
-                if external_ then
-                  put_linked_pdf_asset assets lon path asset_path None;
-                Eff.pure None)
-            |> Eff.map
-                 (fun stat ->
-                   (* a missing local file yields no stat, like a rejected
-                      <get-file-stat — only external links still get an asset *)
-                   match stat with
-                   | Some _ -> put_linked_pdf_asset assets lon path asset_path stat
-                   | None ->
-                     if external_ then
-                       put_linked_pdf_asset assets lon path asset_path None)
-          | None -> Eff.pure ())
-       | None ->
-         if external_ then
-           put_linked_pdf_asset assets lon path asset_path None;
-         Eff.pure ())
   | _ -> Eff.pure ()
 
 (* build-asset-tx *)
@@ -3844,7 +3834,8 @@ let build_asset_tx (asset_data : BM.t) (asset_name : string option)
   let asset_tx = [ new_asset ] @ pdf_annotations_tx in
   Hashtbl.replace assets asset_link_or_name
     (BM.put (Hashtbl.find assets asset_link_or_name) "asset-created?" (Bool true));
-  ( (asset_link_or_name, Option.value ~default:"" (get_uuid new_asset "block/uuid"))
+  ( ( Option.value ~default:"" (link_full_text asset_link)
+    , Option.value ~default:"" (get_uuid new_asset "block/uuid") )
   , asset_tx )
 
 (* <handle-assets-in-block *)
@@ -3892,7 +3883,7 @@ let handle_assets_in_block (block : BM.t) (walked : walked_ast)
                     end
                     else if truthy_opt (getv asset_data "asset-created?") then
                       Some
-                        ( ( lon
+                        ( ( Option.value ~default:"" (link_full_text asset_link)
                           , Option.value ~default:""
                               (get_uuid asset_data "asset-id") )
                         , [] )
@@ -3923,13 +3914,19 @@ let handle_assets_in_block (block : BM.t) (walked : walked_ast)
          (fun asset_maps ->
            let asset_maps = List.filter_map Fun.id asset_maps in
            let asset_blocks = List.concat_map snd asset_maps in
-           let name_uuids = List.map fst asset_maps in
+           let link_text_uuids =
+             List.filter_map
+               (fun ((link_text, uuid), _) ->
+                 if Unicode.trim link_text = "" then None
+                 else Some (link_text, uuid))
+               asset_maps
+           in
            let block' =
              BM.put block "block/title"
                (strv
                   (update_asset_links_in_block_title
                      (Option.value ~default:"" (get_string block "block/title"))
-                     name_uuids import_state.ignored_assets))
+                     link_text_uuids))
            in
            (block', asset_blocks))
 

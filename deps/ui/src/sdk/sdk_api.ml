@@ -25,6 +25,61 @@ let show_themes _a _b _c _d =
   Ui_services.dom_open_dialog "plugins";
   Sdk_util.resolved_nil
 
+(* Keep the worker plan and the write on the graph that received the call. *)
+let planned_write endpoint operation build a b _c _d =
+  let open Promise_ext in
+  let open Sdk_util in
+  let graph = repo () and options = arg_map b in
+  let* dry_run =
+    match options, Wire.get options "dry-run", Wire.get options "dryRun" with
+    | Wire.Map _, None, None -> resolved false
+    | Wire.Map _, Some (Wire.Bool flag), None
+    | Wire.Map _, None, Some (Wire.Bool flag) -> resolved flag
+    | Wire.Map _, Some (Wire.Bool a), Some (Wire.Bool b) when a = b -> resolved a
+    | _ -> Js.Promise.reject (Invalid_argument "dry-run must be a boolean")
+  in
+  let* plan = Runtime.invoke2 endpoint (Wire.String graph) (arg_wire a) in
+  let ops, response = build plan dry_run in
+  let* result =
+    if dry_run then resolved Wire.Nil
+    else apply_ops_for_repo ~origin:Sdk ~resolve_refs:false graph ops
+        (Wire.Map [Wire.kw "outliner-op", Wire.kw operation]) in
+  match Wire.get result "error" with
+  | Some (Wire.String message) -> Js.Promise.reject (Failure message)
+  | _ -> resolved (Sdk_json.to_js (Sdk_convert.json_of_wire ~camel:false response))
+
+let plan_field plan key =
+  match Wire.get plan key with
+  | Some value -> value
+  | None -> invalid_arg ("Missing field in outliner plan: " ^ key)
+
+let plan_entries plan key =
+  match plan_field plan key with
+  | Wire.Array items | Wire.List items -> items
+  | _ -> invalid_arg ("Invalid array in outliner plan: " ^ key)
+
+let planned_op name args = Wire.Array [Wire.kw name; Wire.Array args]
+
+let insert_block_tree =
+  planned_write "thread-api/api-build-insert-block-tree" "insert-blocks" (fun plan dry_run ->
+    let pages = List.map (fun page ->
+      planned_op "create-page" [plan_field page "title";
+        Wire.Map [ Wire.kw "uuid", plan_field page "uuid"
+                 ; Wire.kw "split-namespace?", Wire.Bool true
+                 ; Wire.kw "require-planned-uuid?", Wire.Bool true ]])
+      (plan_entries plan "pages") in
+    let inserts = List.map (fun entry ->
+      planned_op "insert-blocks" (List.map (plan_field entry) ["blocks"; "target-id"; "opts"]))
+      (plan_entries plan "inserts") in
+    pages @ inserts, Wire.Map [Wire.kw "blocks", plan_field plan "blocks";
+                               Wire.kw "dry-run", Wire.Bool dry_run])
+
+let move_blocks =
+  planned_write "thread-api/api-build-move-blocks" "move-blocks" (fun plan dry_run ->
+    let ids = plan_field plan "block-ids" in
+    [planned_op "move-blocks" [ids; plan_field plan "target-id"; plan_field plan "opts"]],
+    Wire.Map [Wire.kw "uuids", ids; Wire.kw "moved", Wire.Bool (not dry_run)])
+
 let api_methods : (string * api_fn) list =
   [ "get_block", (fun a b c d -> Sdk_read.get_block a b c d)
   ; "get_page", (fun a b c d -> Sdk_read.get_page a b c d)
@@ -58,6 +113,8 @@ let api_methods : (string * api_fn) list =
   ; "add_tag_property", (fun a b c d -> Sdk_write.add_tag_property a b c d)
   ; "add_property_value_choices", (fun a b c d -> Sdk_write.add_property_value_choices a b c d)
   ; "upsert_nodes", (fun a b c d -> Sdk_write.upsert_nodes a b c d)
+  ; "insert_block_tree", insert_block_tree
+  ; "move_blocks", move_blocks
   ; "import_edn", (fun a b c d -> Sdk_write.import_edn a b c d)
   ; "get_today_page", (fun a b c d -> Sdk_read.get_today_page a b c d)
   ; "get_all_pages", (fun a b c d -> Sdk_read.get_all_pages a b c d)

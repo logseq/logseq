@@ -719,7 +719,7 @@ let test_node_reference_suggestions (h : host) =
     ([W.kw "block/uuid",W.Uuid uuid;W.kw "block/title",W.String title;
       W.kw "page?",W.Bool page] @ extra) in
   let results = [
-    row "target-page" "Target Page" true [];
+    row "target-page" "Target Page" true [W.kw "page-ref", W.Uuid "target-page"];
     row "class-page" "Whiteboard" true [W.kw "tag?",W.Bool true];
     row target "Target linked title" false
       [W.kw "block.temp/original-title",W.String "[[raw-reference-uuid]]"];
@@ -761,6 +761,10 @@ let test_node_reference_suggestions (h : host) =
          (not (List.exists (fun item ->
             item.Popups_state.ai_label = "Tar private property"
             || item.ai_label = "Target editing block") ac.items));
+       check "node search inserts the worker-provided page reference target"
+         (List.exists (fun item ->
+            item.Popups_state.ai_act = Popups_state.Emit ("[[target-page]]", 0))
+            ac.items);
        (match List.find_opt (fun item ->
           item.Popups_state.ai_act = Popups_state.Emit ("[[" ^ target ^ "]]",0)) ac.items with
         | Some item ->
@@ -1012,6 +1016,37 @@ let test_autocomplete_explicit_flush (h : host) =
   let* () = h.wait_ms 25 in
   check "autocomplete close does not duplicate the explicit flush"
     (List.length (save_ops ()) = 1);
+  Popups_state.active := previous_popup;
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_page_selection_preserves_immediate_typing (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "" ];
+  install_worker ~repo:h.repo h;
+  let previous_popup = !Popups_state.active in
+  let popup = Popups_state.make (Signal.scheduler ()) in
+  let query = "Orchid Launch" in
+  let typed = "[[" ^ query in
+  set_editing ~uuid:"b1" ~buffer:typed ~caret:(String.length typed) ~base:"";
+  Popups_state.open_ac ~tpos:0 ~autopair:false ~query popup Popups_state.Page_ref;
+  (match (Popups_state.get popup).Popups_state.ac with
+   | Some ac ->
+       let item =
+         Popups_state.mk_item ~key:("new:" ^ query) ~label:query
+           (Popups_state.Emit ("[[" ^ query ^ "]]", 0))
+       in
+       Popups_state.apply_item popup ac ~meta:false item;
+       Editor_keys.apply_input "b1" (EI.Insert " #Research");
+       let expected = "[[" ^ query ^ "]] #Research" in
+       check "typing immediately after page completion is retained"
+         (A.live_buffer "b1" = expected
+          && match !Ops.pending_save with
+             | Some save -> save.Ops.uuid = "b1" && save.title = expected
+             | None -> false)
+   | None -> check "page completion popup opens" false);
+  Ops.cancel_pending_save ();
+  Popups_state.close_ac popup;
   Popups_state.active := previous_popup;
   reset_editor ();
   Js.Promise.resolve ()
@@ -3208,21 +3243,31 @@ let test_youtube_timestamp_selection (h : host) =
         install_worker ~repo:h.repo h;
         let source = prefix ^ "/Timestamp" in
         set_editing ~uuid:"b1" ~buffer:source ~caret:(String.length source) ~base:prefix;
+        Ops.schedule_save "b1" source;
         Popups_state.open_ac ~tpos:(String.length prefix) ~autopair:false popup Popups_state.Slash;
         Runtime.video_timestamp := (fun () -> playback);
         let ac = Option.get (Popups_state.get popup).Popups_state.ac in
         Popups_state.apply_item popup ac ~meta:false
           (Popups_state.mk_item ~key:"timestamp" ~label:"" (Editor_cmd "youtube-timestamp"));
+        let expected_caret =
+          match playback with
+          | Runtime.Playback_time seconds ->
+              String.length prefix
+              + String.length (Printf.sprintf "{{youtube-timestamp %d}}" seconds)
+          | Runtime.Player_pending | Runtime.No_video -> String.length source
+        in
         check "YouTube timestamp selection matches the available player state"
-          (A.live_buffer "b1" = expected);
+          (A.live_buffer "b1" = expected
+           && (editing_now ()).S.model.EM.caret = expected_caret);
         let* () = Ops.flush_pending_save () in
         let* () = settle h 40 in
         check "YouTube timestamp selection persists the resulting host text"
           (current_titles () = [String.trim expected]);
         run rest in
-  run ["Host ", Runtime.No_video, ""; "", Runtime.No_video, "";
+  run ["Host ", Runtime.No_video, "Host /Timestamp";
+       "", Runtime.No_video, "/Timestamp";
        "Host ", Runtime.Playback_time 12, "Host {{youtube-timestamp 12}}";
-       "Host ", Runtime.Player_pending, "Host "]
+       "Host ", Runtime.Player_pending, "Host /Timestamp"]
   |> Js.Promise.catch (fun _ -> Runtime.video_timestamp := previous;
     failwith "YouTube timestamp selection test failed")
 
@@ -4621,6 +4666,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_reference_preview h in
   let* () = test_autocomplete_dismiss_resumes_pending_save h in
   let* () = test_autocomplete_explicit_flush h in
+  let* () = test_page_selection_preserves_immediate_typing h in
   let* () = test_autocomplete_save_gate_is_block_scoped h in
   let* () = test_queued_input h in
   let* () = test_failed_apply_keeps_base h in

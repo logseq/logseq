@@ -267,6 +267,9 @@ let main root =
          ; Js.Json.null |] in
       Js.Promise.resolve ());
   Sdk_api.install ();
+  if Daemon_client.is_electron () then
+    Daemon_client.install_api_listener
+      (Daemon_client.getf Daemon_client.window_ "apis") Sdk_api.api_methods;
   Webview_host.install ();
   Webview_builtins.register ();
   Properties_view.install ();

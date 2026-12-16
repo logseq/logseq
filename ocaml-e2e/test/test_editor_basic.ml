@@ -3262,8 +3262,7 @@ let () =
     t "node-reference-autocomplete-test" (fun env ->
         let* source_page = Page.get_page_name env in
         let* () = B.new_block env "reference autocomplete unique target" in
-        let* container = Util.get_edit_block_container env in
-        let* target_uuid = Pw.attr_l container "blockid" in
+        let* target_uuid = Util.wait_editing_uuid env in
         let* () = B.new_block env "" in
         let* () =
           Util.press_seq env "[[reference autocomplete unique"
@@ -3307,15 +3306,9 @@ let () =
                (Loc.filter env ".page-reference .page-ref"
                   ~has_text:"reference autocomplete updated target"))
         in
-        let url = Playwright.page_url (Env.page env) in
-        let sub = Option.value ~default:"" target_uuid in
-        let n = String.length sub and h = String.length url in
-        let rec go i =
-          if i + n > h then false
-          else if String.sub url i n = sub then true
-          else go (i + 1)
-        in
-        Fest.deep_equal (n = 0 || go 0) true Fest.expect;
+        let uuid = Option.get target_uuid in
+        let* () = Playwright.page_wait_for_url (Env.page env)
+          ("**" ^ uuid ^ "**") [%mel.obj { timeout = 5000 }] in
         Assert.is_visible_l
           (Loc.filter env ".page-blocks-inner .block-title-wrap"
              ~has_text:"reference autocomplete updated target"));
@@ -3468,6 +3461,40 @@ let () =
           Option.value ~default:999 (Api.get_int heights "scroll")
         in
         Fest.deep_equal (scroll <= client) true Fest.expect;
+        Js.Promise.resolve ());
+
+    t "cross-block-click-persists-page-ref-edit-with-open-popup-test" (fun env ->
+        let check_buffer expected =
+          let* actual = Util.edit_content env in
+          Fest.deep_equal actual expected Fest.expect;
+          Js.Promise.resolve ()
+        in
+        let target = "popup click target" in
+        let source = "Before [[Alpha]] then [[Beta]]" in
+        let* () = B.new_block env target in
+        let* () = B.new_block env "" in
+        let* () = Pw.fill env Util.editor_q source in
+        let* () = check_buffer source in
+        let* () = K.press env "Home" in
+        let* () =
+          Util.repeat_keyboard_in_editor env
+            (String.length "Before [[Alpha") "ArrowRight"
+        in
+        let* () = Util.press_seq env "Extra" in
+        let* _ = Assert.is_visible env "[data-editor-popup-ref='page-search']" in
+        let* () = check_buffer "Before [[AlphaExtra]] then [[Beta]]" in
+        let* () = B.jump_to_block env target in
+        let* () = check_buffer target in
+        let* _ =
+          Assert.is_visible_l
+            (Loc.filter env ".page-reference .page-ref"
+               ~has_text:"AlphaExtra")
+        in
+        let* _ = Assert.is_visible_l
+          (Loc.filter env ".page-reference .page-ref" ~has_text:"Beta") in
+        let* contents = Util.get_page_blocks_contents env in
+        Fest.deep_equal (List.mem "Before [[AlphaExtra]] then [[Beta]]"
+          (Array.to_list contents)) true Fest.expect;
         Js.Promise.resolve ());
 
     t "page-ref-navigate-persists-unsaved-edit-buffer-test" (fun env ->

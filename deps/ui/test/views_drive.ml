@@ -939,7 +939,7 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
   Editor_state.last_edit_input_ms := 0.;
   Editor_state.last_ui_input_ms := 0.;
   let uuid = "configured-journal-marker" in
-  let query = Edn.parse {|{:title "Journal default" :query [:find (pull ?b [*]) :in $ ?today :where [?b :block/title "Journal marker"]] :inputs [:today] :collapsed? false}|} in
+  let query = Edn.parse {|{:title "Journal default" :query [:find (pull ?b [*]) :in $ ?today :where [?b :block/title "Journal marker"]] :inputs [:today] :collapsed? true}|} in
   let config = W.Map [kw "default-queries",W.Map [kw "journals",W.Array [query]]] in
   let model = {Model.initial with repo=Some "configured-journals";graph_config=config} in
   let page = {(Test_check.page []) with Model.page_uuid=Some "journal-owner";
@@ -995,7 +995,7 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
     check "Input during a running journal query defers result publication" (header mounted=None);
     after_idle (fun () ->
     S.flush mounted;
-    check "Configured journal queries load collapsed, overriding configured collapsed=false"
+    check "Configured journal queries honor collapsed=true"
       (header mounted<>None && not (marker mounted)
        && List.exists (fun n -> M.string_prop n "text"=Some "Journal default") (M.all_nodes mounted.S.tree));
     check "Configured journal queries use datalog and the owning journal date context"
@@ -1065,11 +1065,14 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
             M.string_prop n "text"=Some "Journal query failed") (M.all_nodes mounted.S.tree));
         ignore (Lui_app.dispose mounted.S.app);
         Hashtbl.remove query_err ""; Hashtbl.replace query_rows "" [uuid];
-        let fresh = mount page in
+        let expanded = match query with
+          | W.Map fields -> W.Map ((kw "collapsed?", W.Bool false) :: List.remove_assoc (kw "collapsed?") fields)
+          | _ -> assert false in
+        let fresh = mount ~query:expanded page in
         h.after 30 (fun () ->
           S.flush fresh;
-          check "Reloading today's configured query restores its heading and initial collapse"
-            (header fresh<>None && not (marker fresh));
+          check "Reloading today's configured query honors collapsed=false"
+            (header fresh<>None && marker fresh);
           ignore (Lui_app.dispose fresh.S.app);
           let old = mount {page with Model.page_journal_day=Some 20000101} in
           check "Configured queries are not mounted for older journals" (header old=None);

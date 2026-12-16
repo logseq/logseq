@@ -1228,13 +1228,6 @@ external set_interval : (unit -> unit) -> int -> int =
 external clear_interval : int -> unit = "clearInterval"
   [@@mel.scope "window"]
 
-let truncate_old_versions : dir_handle -> unit Js.Promise.t =
-  [%mel.raw
-    "async function (dir) { const names = []; for await (const e of \
-     dir.values()) if (e.kind === 'file') names.push(e.name); for \
-     (const n of names.sort().reverse().slice(12)) await \
-     dir.removeEntry(n); }"]
-
 let decode_u8 : Js.Typed_array.Uint8Array.t -> string Js.Promise.t =
   [%mel.raw
     "async function (u8) { return new TextDecoder().decode(u8) }"]

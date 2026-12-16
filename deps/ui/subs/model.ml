@@ -212,6 +212,13 @@ type rtc_user =
   ; ru_editing_block : string option (* user/editing-block-uuid *)
   }
 
+type rtc_missing_file =
+  { rmf_file : string
+  ; rmf_asset_type : string option
+  ; rmf_block_uuid : string option
+  ; rmf_block_title : string option
+  }
+
 type rtc =
   { rtc_lock : bool (* ws open *)
   ; rtc_graph_uuid : string option
@@ -223,7 +230,7 @@ type rtc =
   ; rtc_pending_asset : int
   ; rtc_pending_server : int
   ; rtc_online_users : rtc_user list (* online-users *)
-  ; rtc_missing_files : string list (* missing-asset-upload-files :file *)
+  ; rtc_missing_files : rtc_missing_file list (* missing-asset-upload-files *)
   }
 
 (* :search/index-build — worker search-index progress pushed through the

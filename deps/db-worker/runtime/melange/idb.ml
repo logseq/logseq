@@ -147,15 +147,16 @@ let with_store f =
 
 (* ---------- node kv-store.json ---------- *)
 
-let kv_path () =
-  let dir =
-    match Runtime_env.env "LOGSEQ_WORKER_KV_DIR" with
-    | Some d -> d
-    | None -> "./.worker-kv"
-  in
-  Filename.concat dir "kv-store.json"
+let kv_dir () =
+  match Runtime_env.env "LOGSEQ_WORKER_KV_DIR" with
+  | Some d when d <> "" -> d
+  | _ -> "./.worker-kv"
 
-(* cljs parse-kv-state: transit-read, map or {}, warn on error. *)
+let kv_path () = Filename.concat (kv_dir ()) "kv-store.json"
+let kv_lock_path () = Filename.concat (kv_dir ()) ".kv-store-write.sqlite"
+
+(* cljs parse-kv-state: transit-read and require a map. Writes reject bad
+   existing contents instead of replacing them with an empty map. *)
 let load_state () =
   Db_worker_effect.bind (File_sys.exists (kv_path ())) (function
     | false -> Db_worker_effect.pure []
@@ -165,18 +166,140 @@ let load_state () =
              (fun contents ->
                match Transit_codec.of_string contents with
                | Wire.Map kvs -> kvs
-               | _ -> [])
+               | _ -> failwith "Invalid KV store contents")
              (File_sys.read_text (kv_path ())))
           (fun exn ->
             Worker_log.warn "db-worker-node-kv-parse-failed"
               [ "error", Printexc.to_string exn ];
-            Db_worker_effect.pure []))
+            Db_worker_effect.error exn))
+
+module Kv_file = struct
+  (* node:fs openSync's optional mode argument is absent from melange.node;
+     credentials replacement files must be owner-only from creation. *)
+  external openSync_mode : string -> string -> int -> int = "openSync"
+    [@@mel.module "fs"]
+  external writeFileSync_fd : int -> string -> unit = "writeFileSync"
+    [@@mel.module "fs"]
+  external closeSync : int -> unit = "closeSync" [@@mel.module "fs"]
+  external renameSync : string -> string -> unit = "renameSync" [@@mel.module "fs"]
+  external rmSync : string -> < force : bool > Js.t -> unit = "rmSync"
+    [@@mel.module "fs"]
+end
+
+let write_private_atomic path contents =
+  let dir = Filename.dirname path in
+  Db_worker_effect.bind (File_sys.mkdir_p dir) (fun () ->
+      let tmp =
+        Filename.concat dir
+          ("." ^ Filename.basename path ^ ".tmp-" ^ Uuid_gen.uuid ())
+      in
+      let result =
+        try
+          let fd = Kv_file.openSync_mode tmp "wx" 0o600 in
+          (try
+             Kv_file.writeFileSync_fd fd contents;
+             Kv_file.closeSync fd
+           with exn ->
+             (try Kv_file.closeSync fd with _ -> ());
+             raise exn);
+          Kv_file.renameSync tmp path;
+          Ok ()
+        with exn ->
+          (try Kv_file.rmSync tmp [%mel.obj { force = true }]
+           with cleanup_error ->
+             Worker_log.warn "db-worker-node-kv-cleanup-failed"
+               [ "error", Printexc.to_string cleanup_error ]);
+          Error exn
+      in
+      match result with
+      | Ok () -> Db_worker_effect.pure ()
+      | Error exn -> Db_worker_effect.error exn)
 
 let store_state kvs =
-  (* Node filesystem effects settle synchronously, so each read/modify/write
-     completes before another operation starts. Replace the file atomically
-     so a failed write cannot truncate the previous typed values. *)
-  File_sys.write_text_atomic (kv_path ()) (Transit_codec.to_string (Wire.Map kvs))
+  write_private_atomic (kv_path ()) (Transit_codec.to_string (Wire.Map kvs))
+
+let contains_substring haystack needle =
+  let hlen = String.length haystack and nlen = String.length needle in
+  let rec go i =
+    i + nlen <= hlen
+    && (String.sub haystack i nlen = needle || go (i + 1))
+  in
+  nlen = 0 || go 0
+
+let sqlite_busy_error exn =
+  let message = String.lowercase_ascii (Printexc.to_string exn) in
+  contains_substring message "sqlite_busy"
+  || contains_substring message "database is locked"
+
+let lock_retry_ms = 25.
+let lock_timeout_ms = 10000.
+
+let close_kv_lock db =
+  try
+    (* The lock is the transaction itself; no row is ever written. Roll it
+       back explicitly before close so every backend releases the write lock. *)
+    (try Sqlite.exec db ~sql:"rollback" ~bind:[||] with _ -> ());
+    Sqlite.close db;
+    Db_worker_effect.pure ()
+  with exn -> Db_worker_effect.error exn
+
+(* cljs platform/node.cljs <with-kv-write-lock: hold BEGIN IMMEDIATE on a
+   small SQLite database across the JSON read and atomic rename. SQLite
+   releases the write lock when the connection closes or the process exits. *)
+let with_kv_write_lock f =
+  let lock_path = kv_lock_path () in
+  Db_worker_effect.bind (File_sys.mkdir_p (Filename.dirname lock_path)) (fun () ->
+      let opened =
+        try Db_worker_effect.pure (Sqlite.open_db ~path:lock_path)
+        with exn -> Db_worker_effect.error exn
+      in
+      Db_worker_effect.bind opened (fun db ->
+          let started = Time.monotonic_now () in
+          let rec begin_locked () =
+            try
+              Sqlite.exec db ~sql:"begin immediate" ~bind:[||];
+              Db_worker_effect.pure ()
+            with exn ->
+              if sqlite_busy_error exn then
+                if Time.diff_monotonic_ms started (Time.monotonic_now ()) >= lock_timeout_ms then
+                  Db_worker_effect.error (Failure "Timed out waiting for KV write lock")
+                else
+                  Db_worker_effect.bind (Db_worker_effect.sleep lock_retry_ms) begin_locked
+              else Db_worker_effect.error exn
+          in
+          Db_worker_effect.finally
+            (Db_worker_effect.bind (begin_locked ()) (fun () -> f ()))
+            (fun () -> close_kv_lock db)))
+
+(* Writes in this process run one after another so none reads kv-store.json
+   before the previous write replaced it. The start gate installs the queue
+   tail before the write body can run. *)
+let last_write = ref (Db_worker_effect.pure ())
+
+let enqueue_write f =
+  let start, start_resolver = Db_worker_effect.wait () in
+  let previous = !last_write in
+  let queued =
+    Db_worker_effect.bind start (fun () ->
+        Db_worker_effect.bind
+          (Db_worker_effect.catch previous (fun _ -> Db_worker_effect.pure ()))
+          (fun () -> f ()))
+  in
+  last_write := queued;
+  Db_worker_effect.wakeup start_resolver ();
+  queued
+
+let write_state key value_opt =
+  enqueue_write (fun () ->
+      with_kv_write_lock (fun () ->
+          Db_worker_effect.bind (load_state ()) (fun kvs ->
+              let key_wire = Wire.String key in
+              let kvs =
+                match value_opt with
+                | Some value -> List.remove_assoc key_wire kvs @ [ key_wire, value ]
+                | None -> List.remove_assoc key_wire kvs
+              in
+              store_state kvs)))
 
 (* transit "uint8array" tag — node.cljs kv-transit-writer encodes
    Uint8Array as a tagged vector of byte ints. *)
@@ -305,29 +428,28 @@ let get key =
       (with_store (fun os -> req := Some (Idb_db.store_get os key)))
   end
   else
-    Db_worker_effect.map (fun kvs ->
-        match List.assoc_opt (Wire.String key) kvs with
-        | Some (Wire.String s) -> Some s
-        | Some other ->
-            (match bytes_of_wire other with
-             | Some b -> Some (b64_prefix ^ b64_encode b)
-             | None -> None)
-        | None -> None)
-        (load_state ())
+    Db_worker_effect.catch
+      (Db_worker_effect.map (fun kvs ->
+           match List.assoc_opt (Wire.String key) kvs with
+           | Some (Wire.String s) -> Some s
+           | Some other ->
+               (match bytes_of_wire other with
+                | Some b -> Some (b64_prefix ^ b64_encode b)
+                | None -> None)
+           | None -> None)
+         (load_state ()))
+      (fun _ -> Db_worker_effect.pure None)
 
 let set key value =
   if is_browser () then
     with_store (fun os -> Idb_db.store_put os value key)
   else
-    Db_worker_effect.bind (load_state ()) (fun kvs ->
-        let kvs = List.remove_assoc (Wire.String key) kvs in
-        store_state (kvs @ [ Wire.String key, Wire.String value ]))
+    write_state key (Some (Wire.String value))
 
 let delete key =
   if is_browser () then with_store (fun os -> Idb_db.store_delete os key)
   else
-    Db_worker_effect.bind (load_state ()) (fun kvs ->
-        store_state (List.remove_assoc (Wire.String key) kvs))
+    write_state key None
 
 let keys () =
   if is_browser () then begin
@@ -377,6 +499,4 @@ let set_binary key value =
   if is_browser () then
     with_store (fun os -> Idb_db.store_put os (U8a.of_string value) key)
   else
-    Db_worker_effect.bind (load_state ()) (fun kvs ->
-        let kvs = List.remove_assoc (Wire.String key) kvs in
-        store_state (kvs @ [ Wire.String key, wire_of_bytes value ]))
+    write_state key (Some (wire_of_bytes value))

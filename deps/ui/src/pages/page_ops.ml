@@ -45,6 +45,10 @@ let after_title_edit navigate =
         Js.Promise.resolve ())
         |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
 
+let cloud_graph ~sync_server id =
+  String.trim id <> "" && not (String.starts_with ~prefix:"00000000-" id)
+  && not (Option.exists (fun url -> String.trim url <> "") sync_server)
+
 let copy_url ?(block = false) uuid =
   match uuid with
   | None -> Toast.warning (I18n.t "page/no-page-found-to-copy")
@@ -52,7 +56,7 @@ let copy_url ?(block = false) uuid =
       let graph = Runtime.repo () in
       let encode = Ui_services.uri_encode_component in
       let url = match !Runtime.current_graph_uuid with
-        | Some id when String.trim id <> "" ->
+        | Some id when cloud_graph ~sync_server:(Ui_services.storage_get "sync-server-url") id ->
             let base = if Ui_services.env_dev_build () then "http://localhost:3001"
               else "https://app.logseq.com" in
             Some (base ^ "/#/page/" ^ encode uuid ^ "?graph-id=" ^ encode id)

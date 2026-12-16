@@ -89,6 +89,17 @@ let import_file_stat (fs_path : string) : File_sys.file_stat option Eff.t =
        Eff.pure None)
   else Eff.pure None
 
+(* The platform exposes binary reads but no read-only probe or file size.
+   Probe linked files once and keep only the size for asset metadata. *)
+let import_linked_file_size (path : string) : int option Eff.t =
+  if node_fs_promises () then
+    Eff.catch
+      (File_sys.is_file path >>= fun is_file ->
+       if not is_file then Eff.pure None
+       else File_sys.read_binary path |> Eff.map (fun data -> Some (String.length data)))
+      (fun _ -> Eff.pure None)
+  else Eff.pure None
+
 (* import-file-payload — Uint8Array/ArrayBuffer/array of ints arrive as
    transit Binary (-> String) or a vector of ints *)
 let import_file_payload (v : Datascript.value option) : string option =
@@ -289,6 +300,7 @@ let options_of_opts (repo : string option) (opts : BM.t)
   ; set_ui_state = set_import_ui_state
   ; read_file = read_import_file_content
   ; get_file_stat = Some import_file_stat
+  ; get_linked_file_size = Some import_linked_file_size
   ; read_and_copy_asset =
       Some
         (fun (file : BM.t) (assets : (string, BM.t) Hashtbl.t)

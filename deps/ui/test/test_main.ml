@@ -607,7 +607,29 @@ let test_update_popups2 () =
 
 (* ---- Dates ---- *)
 
+let in_every_zone : (string -> unit) -> unit = [%mel.raw {|
+  function (test) {
+    const previous = process.env.TZ;
+    try {
+      for (const zone of Intl.supportedValuesOf("timeZone")) {
+        process.env.TZ = zone;
+        test(zone);
+      }
+    } finally {
+      if (previous === undefined) delete process.env.TZ;
+      else process.env.TZ = previous;
+    }
+  }
+|}]
+
 let test_dates () =
+  in_every_zone (fun zone ->
+    let april = Dates.make ~year:2026 ~month:4 ~day:5 () in
+    let september = Dates.make ~year:2026 ~month:9 ~day:28 () in
+    check ("Local journal dates and calendar weeks in " ^ zone)
+      (Dates.journal_day_of april = 20260405
+       && Dates.journal_title_of april = "Apr 5th, 2026"
+       && Dates.shift_day september 7 = Dates.make ~year:2026 ~month:10 ~day:5 ()));
   eqs "ordinal 1" "st" (Dates.ordinal_suffix 1);
   eqs "ordinal 2" "nd" (Dates.ordinal_suffix 2);
   eqs "ordinal 3" "rd" (Dates.ordinal_suffix 3);
@@ -618,9 +640,7 @@ let test_dates () =
   eqs "ordinal 22" "nd" (Dates.ordinal_suffix 22);
   eqs "ordinal 23" "rd" (Dates.ordinal_suffix 23);
   eqs "ordinal 31" "st" (Dates.ordinal_suffix 31);
-  (* 2026-09-27T12:00Z — noon UTC lands on the same calendar day in all
-     real timezones *)
-  let d = Dates.of_ms 1790510400000. in
+  let d = Dates.make ~year:2026 ~month:9 ~day:27 ~hours:12 () in
   eqs "journal title" "Sep 27th, 2026" (Dates.journal_title_of d);
   eqi "journal day" 20260927 (Dates.journal_day_of d);
   eqi "add_days +1" 20260928
@@ -4461,6 +4481,14 @@ let test_update3 () =
 (* ---- runtime: nav_hash / nav mark / after_page_load ---- *)
 
 let test_runtime_nav () =
+  eqs "Export names strip leading separators and replace unsafe characters"
+    "user_graph_work_db" (Exporter.export_name {|/\user/graph:work\db|});
+  check "Cloud page and block links use web URLs"
+    (Page_ops.cloud_graph ~sync_server:None "graph-id");
+  check "Local UUIDs use desktop links"
+    (not (Page_ops.cloud_graph ~sync_server:None "00000000-1234-4567-8901-000000000001"));
+  check "Self-hosted graphs use desktop links"
+    (not (Page_ops.cloud_graph ~sync_server:(Some "https://example.org") "graph-id"));
   let saved_uuid = !Runtime.current_graph_uuid in
   Runtime.current_graph_uuid := None;
   eqs "nav_hash no uuid" "#/page/u" (Runtime.nav_hash "#/page/u");
@@ -6069,6 +6097,7 @@ let () =
      the summary + exit must wait for that stage. The parity suite runs
      first: it mounts its own app session and cleans up on its own drain
      stage, so it does not depend on the shared drive mount. *)
+  Ui_dom_web_regression_test.desktop_calls_and_backups ~finish:(fun () ->
   Ui_dom_web_regression_test.worker_call_lifetime ~finish:(fun () ->
   Ui_dom_web_regression_test.page_rename_route ~finish:(fun () ->
   Theme_web_test.custom_css_graph_switch ~finish:(fun () ->
@@ -6087,4 +6116,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))))))
+          test_editor_cmds ())))))))))))))))

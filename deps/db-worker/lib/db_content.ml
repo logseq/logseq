@@ -408,14 +408,10 @@ let replace_tag_ref ?(caseless = true) (content : string) (page_name : string)
 (* db-content/replace-page-ref *)
 let replace_page_ref (content : string) (page_name : string) (id : string) : string =
   let page = page_ref page_name and wrapped_id = page_ref id in
-  let re =
-    (* cljs (str "(?i)" ...) *)
-    Regexp.compile ~caseless:true
-      ("(^|[^#])" ^ Common_util.escape_regex_chars page)
-  in
+  let re = Regexp.compile ~caseless:true (Common_util.escape_regex_chars page) in
   Regexp.replace_all re
-    ~f:(fun ~match_:_ ~groups ~offset:_ ~input:_ ->
-      (match groups.(1) with Some l -> l | None -> "") ^ wrapped_id)
+    ~f:(fun ~match_ ~groups:_ ~offset ~input ->
+      if offset > 0 && input.[offset - 1] = '#' then match_ else wrapped_id)
     content
 
 (* db-content/replace-page-ref-with-id *)

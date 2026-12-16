@@ -671,9 +671,9 @@ let id_uuid_map_wire (e : entity) : Wire.t =
          | _ -> []) )
 
 (* common-util/distinct-by on the wire-encoded :label *)
-let distinct_by_label (maps : Wire.t list) : Wire.t list =
+let distinct_by_label_seq maps =
   let seen = Hashtbl.create 7 in
-  List.filter
+  Seq.filter
     (fun w ->
        let k =
          match w with
@@ -689,6 +689,8 @@ let distinct_by_label (maps : Wire.t list) : Wire.t list =
          true
        end)
     maps
+
+let distinct_by_label maps = List.of_seq (distinct_by_label_seq (List.to_seq maps))
 
 let exclude_tbl (exclude_ids : entity_id list) =
   let tbl = Hashtbl.create (List.length exclude_ids) in
@@ -864,8 +866,8 @@ let get_view_property_values db (property_ident : attr) ~view_id ~query_entity_i
   |> distinct_by_label
 
 (* view/get-property-values *)
-let get_property_values_impl db (property_ident : attr) ~view_id
-    ~query_entity_ids : Wire.t list =
+let property_values_seq db (property_ident : attr) ~view_id
+    ~query_entity_ids : Wire.t Seq.t =
   let property = Ldb.ent_of_ref db (Ident property_ident) in
   let default_value =
     Option.bind property (fun p -> Ldb.ref_ent p "logseq.property/default-value")
@@ -878,14 +880,14 @@ let get_property_values_impl db (property_ident : attr) ~view_id
   let values =
     match view_id with
     | Some vid ->
-        get_view_property_values db property_ident ~view_id:vid ~query_entity_ids
+        get_view_property_values db property_ident ~view_id:vid ~query_entity_ids |> List.to_seq
     | None ->
-        List.of_seq (datoms db Avet ~a:property_ident ())
-        |> List.map (fun (d : datom) -> d.v)
+        datoms db Avet ~a:property_ident ()
+        |> Seq.map (fun (d : datom) -> d.v)
         (* cljs (distinct ...) — order-preserving first-occurrence dedupe *)
         |> (fun vs ->
               let seen = Hashtbl.create 31 in
-              List.filter
+              Seq.filter
                 (fun v ->
                    if Hashtbl.mem seen v then false
                    else begin
@@ -893,7 +895,7 @@ let get_property_values_impl db (property_ident : attr) ~view_id
                      true
                    end)
                 vs)
-        |> List.filter_map (fun v ->
+        |> Seq.filter_map (fun v ->
                if ref_type then begin
                  match v with
                  | Ref id ->
@@ -938,16 +940,18 @@ let get_property_values_impl db (property_ident : attr) ~view_id
   let values =
     match default_value with
     | Some dv when not (Ldb.recycled dv) ->
-        Wire.Map
+        Seq.cons (Wire.Map
           [ ( Wire.Keyword "label",
               (match Db_property.property_value_content dv with
                | Some value -> Ds_wire.transit_of_value value
                | None -> Wire.Nil) )
-          ; (Wire.Keyword "value", id_uuid_map_wire dv) ]
-        :: values
+          ; (Wire.Keyword "value", id_uuid_map_wire dv) ]) values
     | _ -> values
   in
-  distinct_by_label values
+  distinct_by_label_seq values
+
+let get_property_values_impl db property_ident ~view_id ~query_entity_ids =
+  List.of_seq (property_values_seq db property_ident ~view_id ~query_entity_ids)
 
 (* cljs tests stub db-view/get-property-values via with-redefs; the fn
    ref is the equivalent native seam (sync_crypt convention). *)

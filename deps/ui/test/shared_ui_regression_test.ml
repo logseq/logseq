@@ -4339,6 +4339,31 @@ let run_views ~registry ~profile ~finish =
         Runtime.worker:=previous_worker;
         done_ ()) 0)) 0)
   in
+  let node_picker_pagination_check done_ =
+    let chosen = ref [] and loads = ref 0 in
+    let row index =
+      let key = string_of_int index in
+      Properties_select.item ~key key (fun () -> chosen := index :: !chosen) in
+    let first = List.init 20 row in
+    let picker = mount (fun _ -> Properties_select.view ~placeholder:"Search"
+      ~presentation:Properties_select.Node_picker ~multiple_choices:true
+      ~clear_input_on_choice:true
+      ~on_load_more:(fun _ ->
+        incr loads;
+        Js.Promise.resolve (List.rev first @ List.init 80 (fun i -> row (20 + i))))
+      first) in
+    let input = List.find (fun n -> n.M.kind="text-field") (nodes picker) in
+    for _ = 1 to 19 do S.dispatch picker (P.NavigateNext input.M.id) done;
+    ignore (Js.Global.setTimeout ~f:(fun () ->
+      S.flush picker;
+      S.submit picker input.M.id;
+      S.dispatch picker (P.NavigateNext input.M.id);
+      S.submit picker input.M.id;
+      check "Loading more nodes preserves the active result and lets Enter choose the next page"
+        (!loads = 1 && !chosen = [20;19]);
+      ignore (Lui_app.dispose picker.S.app);
+      done_ ()) 0)
+  in
   let property_picker_check done_ =
     List.iter (fun (value, title) ->
       eqs "Closed property content uses its typed value when untitled" title
@@ -4492,7 +4517,7 @@ let run_views ~registry ~profile ~finish =
           Properties_state.view_overlays_state := previous_overlays;
           Runtime.worker := previous_worker;
           Runtime.read_model := previous_model;
-          numeric_choices_menu_check done_
+          node_picker_pagination_check (fun () -> numeric_choices_menu_check done_)
       | (ty, many, closed, in_panel) :: rest ->
           let ident = "fixture/" ^ ty in
           let chosen = ref [80] in

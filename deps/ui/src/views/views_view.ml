@@ -885,9 +885,10 @@ let configured_query ~(page : Model.page) query : t =
     ~kind:(V.KQuery {block_uuid=uuid}) ~feature:"query-result" ~owner:(W.Uuid uuid) in
   let inst = {inst with V.virtualize=false} in
   let show_breadcrumbs = W.get query "breadcrumb-show?" <> Some (W.Bool false) in
-  let collapsed = Signal.state ctx.Lui_ui.ui_scheduler true in
+  let start_collapsed = W.get query "collapsed?" <> Some (W.Bool false) in
+  let collapsed = Signal.state ctx.Lui_ui.ui_scheduler start_collapsed in
   let refresh_ref = ref (fun () -> ()) in
-  let render_content = Signal.state ctx.Lui_ui.ui_scheduler false in
+  let render_content = Signal.state ctx.Lui_ui.ui_scheduler (not start_collapsed) in
   let breadcrumbs = Signal.state ctx.Lui_ui.ui_scheduler V.Smap.empty in
   let breadcrumb_request = Ui_effect.request () in
   (* Each journal query owns one pending task. A refresh supersedes
@@ -979,7 +980,7 @@ let configured_query ~(page : Model.page) query : t =
     | None -> ()
   in
   let css = Ui_services.env_css_animations () in
-  let progress = Signal.state ctx.ui_scheduler 0. in
+  let progress = Signal.state ctx.ui_scheduler (if start_collapsed then 0. else 1.) in
   let animate closing =
     let from = Runtime.signal_get progress in
     let target = if closing then 0. else 1. in

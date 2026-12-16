@@ -844,6 +844,10 @@ async function startGraph({ storage, repo, script, binary, owner = 'cli', create
       // node runtime (process.execPath, ELECTRON_RUN_AS_NODE).
       const env = { ...process.env, ...extraEnv };
       if (!binary) env.ELECTRON_RUN_AS_NODE = '1';
+      // process.env also handles case-insensitive lookups on Windows.
+      if (!binary && process.env.NODE_USE_SYSTEM_CA === undefined && env.NODE_USE_SYSTEM_CA === undefined) {
+        env.NODE_USE_SYSTEM_CA = '1';
+      }
       if (owner === 'electron' && !extraArgs.includes('--embedding-endpoint')) delete env.LOGSEQ_EMBEDDINGS_URL;
       if (binary && !fs.existsSync(binary)) {
         fail(`db-worker-node native binary not found: ${binary}. Build with \`pnpm db-worker-node:native\`.`, 'server-start-failed');

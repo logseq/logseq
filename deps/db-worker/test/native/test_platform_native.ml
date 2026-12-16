@@ -232,6 +232,57 @@ let test_kv_update_preserves_unreadable_state () =
           check "existing bytes survive the failed update"
             (await (File_sys.read_text path) = invalid_transit)))
 
+let test_kv_write_waits_for_sqlite_lock_and_serializes_writers () =
+  with_tmp_dir (fun kv_dir ->
+      with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
+          let lock_db =
+            Sqlite.open_db ~path:(Filename.concat kv_dir ".kv-store-write.sqlite")
+          in
+          Sqlite.exec lock_db ~sql:"begin immediate" ~bind:[||];
+          let started = Atomic.make false in
+          let completed = Atomic.make false in
+          let writer =
+            Thread.create
+              (fun () ->
+                Atomic.set started true;
+                await (Idb.set "first" "a");
+                Atomic.set completed true)
+              ()
+          in
+          let deadline = Unix.gettimeofday () +. 1.0 in
+          while (not (Atomic.get started)) && Unix.gettimeofday () < deadline do
+            Thread.yield ()
+          done;
+          Unix.sleepf 0.05;
+          let waited_for_lock = Atomic.get started && not (Atomic.get completed) in
+          (try Sqlite.exec lock_db ~sql:"rollback" ~bind:[||] with _ -> ());
+          Sqlite.close lock_db;
+          Thread.join writer;
+          check "kv write waits for sqlite lock" waited_for_lock;
+          check "kv write completes after lock release"
+            (await (Idb.get "first") = Some "a");
+          let writers =
+            List.init 4 (fun writer_id ->
+                Thread.create
+                  (fun () ->
+                    for key_id = 0 to 4 do
+                      await
+                        (Idb.set
+                           (Printf.sprintf "writer-%d-key-%d" writer_id key_id)
+                           "value")
+                    done)
+                  ())
+          in
+          List.iter Thread.join writers;
+          List.iter
+            (fun writer_id ->
+               for key_id = 0 to 4 do
+                 let key = Printf.sprintf "writer-%d-key-%d" writer_id key_id in
+                 check ("concurrent write preserved " ^ key)
+                   (await (Idb.get key) = Some "value")
+               done)
+            [ 0; 1; 2; 3 ]))
+
 (* ---------- sqlite ops ---------- *)
 
 let open_test_db name =
@@ -522,4 +573,6 @@ let cases =
     ; "remove-vfs-clears-graph-resources"
     , test_remove_vfs_clears_graph_resources
     ; "kv-update-preserves-unreadable-state"
-    , test_kv_update_preserves_unreadable_state ]
+    , test_kv_update_preserves_unreadable_state
+    ; "kv-write-waits-for-sqlite-lock-and-serializes-writers"
+    , test_kv_write_waits_for_sqlite_lock_and_serializes_writers ]

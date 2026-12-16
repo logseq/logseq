@@ -131,6 +131,11 @@ let select_reference ctx row id =
   let ident = D.row_ident row |> Option.value ~default:"" in
   if D.row_type row = "asset" then
     D.set_block_property ~block_uuid:ctx.block_uuid ~ident ~value:(W.Int id)
+  else if List.mem (D.row_type row) [ "default"; "url" ] then
+    (* Open text/url values are per-node copies. Do not mark the picker id
+       as an already-resolved entity id: conversion must copy another
+       node's value block instead of sharing it. *)
+    D.batch_set_property ~block_uuids:[ctx.block_uuid] ~ident ~value:(W.Int id)
   else
     D.select_property_value ~block_uuids:[ctx.block_uuid] ~ident ~id
 
@@ -339,6 +344,9 @@ let node_items_source ~block_uuid ~prop ~on_pick =
   let classes_only = D.getk prop "logseq.property/type" = Some "class"
     || D.getk prop "db/ident" = Some "block/tags" in
   let is_tags = D.getk prop "db/ident" = Some "block/tags" in
+  let node_picker = D.getk prop "logseq.property/type" = Some "node"
+    && D.getk prop "db/ident" <> Some "logseq.property.class/extends"
+    && not is_tags in
   let scoped = List.exists (fun c ->
     match D.getk c "db/ident" with
     | Some "logseq.class/Root" | Some "logseq.class/Page" -> false
@@ -355,14 +363,16 @@ let node_items_source ~block_uuid ~prop ~on_pick =
          | None -> failwith "Built-in block/tags property entity is missing db/id")
     | None -> Js.Promise.resolve None
   in
-  let selector_data =
+  let node_limit = if node_picker then Some 20 else None in
+  let fetch_selector node_limit =
     let* property_id in
     match property_id with
     | Some property_id ->
-        D.node_selector_data ~choices_only:(not classes_only) ~property_id
-          ~block:(D.uuid_ref block_uuid)
+        D.node_selector_data ?node_limit ~choices_only:(not classes_only) ~property_id
+          ~block:(D.uuid_ref block_uuid) ()
     | None -> Js.Promise.resolve W.Nil
   in
+  let selector_data = fetch_selector node_limit in
   let opening =
     let* data = selector_data in
     let* current =
@@ -429,7 +439,7 @@ let node_items_source ~block_uuid ~prop ~on_pick =
     dedupe_by_key
       (page :: List.filter (fun item -> item.Sel.it_key <> page_key) items)
   in
-  let initial =
+  let initial_items selector_data =
     let* property_id in
     match property_id with
     | Some _ ->
@@ -497,9 +507,41 @@ let node_items_source ~block_uuid ~prop ~on_pick =
     in
     nl <= hl && go 0
   in
-  let on_search q =
+  let scoped_class_ids data =
+    let children_map = D.getf data "structured-children-by-class-id" in
+    let add_class ids class_node =
+      match D.entity_id_of class_node with
+      | None -> ids
+      | Some id ->
+          let children =
+            match children_map with
+            | Some m ->
+                (match D.int_map_get m id with
+                 | Some child_ids -> List.filter_map W.as_int (W.elems child_ids)
+                 | None -> [])
+            | None -> []
+          in
+          ids @ (id :: children)
+    in
+    let ids = List.fold_left add_class [] classes in
+    let seen = Hashtbl.create (List.length ids) in
+    List.filter (fun id ->
+      if Hashtbl.mem seen id then false
+      else (Hashtbl.add seen id (); true)) ids
+  in
+  let initial = initial_items selector_data in
+  let search limit q =
     let q' = String.trim q in
-    if q' = "" then initial
+    if q' = "" then
+      if node_picker && limit > 20 then initial_items (fetch_selector (Some limit))
+      else initial
+    else if node_picker then
+      let* data = selector_data in
+      let node_class_ids =
+        if classes = [] then None else Some (scoped_class_ids data)
+      in
+      let* w = D.search_blocks ~limit ?node_class_ids q' in
+      Js.Promise.resolve (items_of w)
     else if scoped || classes_only then
       let* items = initial in
       let results = Fuzzy.fuzzy_search ~extract:(fun it -> it.Sel.it_title) ~limit:100 items q' in
@@ -518,7 +560,7 @@ let node_items_source ~block_uuid ~prop ~on_pick =
       in
       searched
   in
-  (opening, initial, on_search)
+  (opening, initial, search 20, if node_picker then Some (search 100) else None)
 
 (* icon id for a closed-choice value — the value's own
    logseq.property/icon map; "line-dashed" for the empty placeholder
@@ -1704,7 +1746,7 @@ let extends_view ?(table_view = false) ~jump_target ctx row : t =
         ignore
           ((let* data =
              D.node_selector_data ~choices_only:false ~property_id
-               ~block:(D.uuid_ref ctx.block_uuid)
+               ~block:(D.uuid_ref ctx.block_uuid) ()
            in
            let selected =
              List.filter_map D.entity_id_of
@@ -2007,6 +2049,7 @@ let node_view ~positioned ?(jump_target = true) ?(surface = `Default) ?(bottom_p
              let opening_value = ref W.Nil in
              let on_pick = ref ignore in
              let search_nodes = ref (fun _q -> Js.Promise.resolve []) in
+             let load_more = ref None in
              let alive () = Ui_effect.alive popup.Lui_ui.ui_scope
                && origin = (Runtime.repo (), Runtime.route ()) in
              let close () = if alive () then S.remove_view_overlay key in
@@ -2029,11 +2072,12 @@ let node_view ~positioned ?(jump_target = true) ?(surface = `Default) ?(bottom_p
                    S.refresh_entity ctx.block_uuid;
                    Js.Promise.resolve ()));
              let load () =
-               let opening, initial_choices, on_search =
+               let opening, initial_choices, on_search, expand =
                  node_items_source ~block_uuid:ctx.block_uuid
                    ~prop:(D.row_prop row) ~on_pick:(fun id -> !on_pick id)
                in
                search_nodes := on_search;
+               load_more := expand;
                if alive () then (
                  Runtime.signal_set failed_st false;
                  Runtime.signal_set loading_st true);
@@ -2074,6 +2118,7 @@ let node_view ~positioned ?(jump_target = true) ?(surface = `Default) ?(bottom_p
                (column ~min_width:224
                   [Sel.view ~selected_keys:(Signal.value selected) ~multiple_choices:many
                      ~presentation:Sel.Node_picker ~clear_input_on_choice:true
+                     ~search_delay_ms:(if Option.is_some !load_more then 25 else 0)
                      ~placeholder:(I18n.t1 "property/set-placeholder" (D.row_title row))
                      ?new_option:(if List.mem (D.row_type row) ["node"; "page"; "class"] then
                        Some (new_node ctx row
@@ -2099,6 +2144,7 @@ let node_view ~positioned ?(jump_target = true) ?(surface = `Default) ?(bottom_p
                      ~loading:(Signal.value loading_st)
                      ~failed:(Signal.value failed_st)
                      ~on_retry:load
+                     ?on_load_more:!load_more
                      ~on_search:(Some (fun query ->
                        if String.trim query = "" then
                          Js.Promise.resolve (Runtime.signal_get items_st)

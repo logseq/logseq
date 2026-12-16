@@ -499,7 +499,12 @@ let set_app_menu () : unit =
           ];
       |]
   in
-  (* Enable Cmd/Ctrl+= Zoom In *)
+  let numpad_zoom role key =
+    menu_item
+      [ ("role", Js.Json.string role)
+      ; ("accelerator", Js.Json.string ("CommandOrControl+" ^ key))
+      ; ("visible", Js.Json.boolean false) ]
+  in
   let template =
     Array.append template
       [|
@@ -508,6 +513,8 @@ let set_app_menu () : unit =
             ("role", Js.Json.string "zoomin");
             ("accelerator", Js.Json.string "CommandOrControl+=");
           ];
+        numpad_zoom "zoomin" "numadd";
+        numpad_zoom "zoomout" "numsub";
       |]
   in
   let menu = Menu_.build_from_template template in

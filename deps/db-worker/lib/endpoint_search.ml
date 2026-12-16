@@ -595,6 +595,11 @@ let decode_search_opts (t : Wire.t) : Search_index.search_opts =
   ; opt_dev = bool "dev?"
   ; opt_code_only = bool "code-only?"
   ; opt_page_only = bool "page-only?"
+  ; opt_page_ref = bool "page-ref?"
+  ; opt_node_picker = bool "node-picker?"
+  ; opt_node_class_ids = Option.map (fun ids ->
+      List.map (fun id -> Option.get (Wire.as_int id)) (Wire.as_seq ids))
+      (Wire.get "node-class-ids" t)
   ; opt_built_in = bool "built-in?"
   ; opt_library_page_search = bool "library-page-search?"
   ; opt_include_breadcrumb = bool "include-breadcrumb?"

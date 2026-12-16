@@ -362,18 +362,17 @@ let prepare_input_block conn parse_options block =
 let apply_insert_blocks_op ~prepared conn (blocks : Wire.t list)
     (target_block_id : Wire.t) (opts : Wire.t) : Wire.t option =
   let db = Conn.db conn in
+  let refs_resolved =
+    prepared || Cljs_map.get opts "outliner-real-op" = Some (Wire.Keyword "insert-block-tree")
+  in
   match Option.bind (uuid_of_wire target_block_id) (entity_of_uuid db) with
-  | None when prepared ->
+  | None when refs_resolved ->
       raise (Invalid_outliner_op "insert-blocks-input target does not exist")
   | None -> None
   | Some target_block ->
-      (* cljs insert-block-tree runs every incoming block through
-         wrap-parse-block ([[name]] -> :block/refs placeholders +
-         uuid-rewritten title) before the insert-blocks op. API callers
-         (insertBatchBlock) send only titles, so extract refs here. *)
-      let prepare =
-        if prepared then Fun.id else attach_title_page_refs conn
-      in
+      (* Planned trees already contain resolved references. Parsing again
+         would turn literal tags into additional references. *)
+      let prepare = if refs_resolved then Fun.id else attach_title_page_refs conn in
       let blocks = List.map (fun b -> prepare (block_map_of_wire b)) blocks in
       let target_bm = Block_map.of_entity target_block in
       let insert_opts = insert_opts_of opts in
@@ -815,11 +814,12 @@ let apply_op ?(orphan_cleanup = Outliner_core.Immediate) ?(prepared = false)
       in
       (match kw_value title with
        | Some title ->
+           let requested_uuid = Option.bind (Cljs_map.get opts "uuid") uuid_of_wire in
            let t, uuid =
              Outliner_page.create_bang conn title
                ~opts:(fun () ->
                  Outliner_page.create (db ()) title
-                   ?uuid:(Option.bind (Cljs_map.get opts "uuid") uuid_of_wire)
+                   ?uuid:requested_uuid
                    ?tags:(match Cljs_map.get opts "tags" with
                           | Some w -> Some (get_block_ids w)
                           | None -> None)
@@ -843,6 +843,8 @@ let apply_op ?(orphan_cleanup = Outliner_core.Immediate) ?(prepared = false)
                    ())
                ()
            in
+           if opt_bool opts "require-planned-uuid?" && uuid <> requested_uuid then
+             raise (Invalid_outliner_op "Referenced page changed during insert. Retry the request.");
            Some
              (Wire.Array
                 [ Wire.String t
@@ -941,6 +943,64 @@ let finalize_batch_orphans candidates (report : tx_report) =
           Db_reference.IdSet.iter enqueue_current affected
   done;
   List.rev !reversed_datoms, !current
+
+(* Resolve a relative insert/move position against the transaction
+   snapshot, then record the concrete anchor in the semantic op. *)
+let resolve_relative_position (db : db) (op : string) (args : Wire.t list)
+    : (string * Wire.t list) =
+  match op, args with
+  | ("insert-blocks" | "move-blocks"), [ items; target_id; opts ] -> (
+      match Option.bind (Cljs_map.get opts "relative-position") Wire.as_string with
+      | None -> (op, args)
+      | Some position ->
+          let live_node label id =
+            match uuid_of_wire id with
+            | None -> raise (Invalid_outliner_op (label ^ " must be a uuid"))
+            | Some uuid -> (
+                match entity_of_uuid db uuid with
+                | Some node when not (Ldb.recycled node) -> node
+                | _ -> raise (Invalid_outliner_op "Block no longer exists"))
+          in
+          let target = live_node "target" target_id in
+          let moving =
+            if op = "move-blocks" then
+              List.map (live_node "block") (get_block_ids items)
+            else []
+          in
+          let moving_ids = List.map (fun (e : entity) -> e.id) moving in
+          match Outliner_core.resolve_position db target position ~moving_ids () with
+          | None ->
+              raise (Invalid_outliner_op "Invalid block position")
+          | Some (anchor, placement) ->
+              let target_uuid =
+                match uuid_of_wire target_id with
+                | Some u -> u
+                | None -> raise (Invalid_outliner_op "Invalid block position")
+              in
+              let descendant_target =
+                List.exists
+                  (fun (parent : entity) -> List.mem parent.id moving_ids)
+                  (Ldb.get_block_parents db target_uuid)
+              in
+              let allowed =
+                if op = "move-blocks" then
+                  (not descendant_target)
+                  && Outliner_core.move_allowed db moving anchor placement
+                else Outliner_core.insert_allowed db anchor placement
+              in
+              if not allowed then
+                raise (Invalid_outliner_op "Invalid block position");
+              let opts = Cljs_map.dissoc opts "relative-position" in
+              let opts = Cljs_map.assoc opts "sibling?" (Wire.Bool placement.sibling) in
+              let opts = Cljs_map.assoc opts "top?" (Wire.Bool placement.top) in
+              let opts = Cljs_map.assoc opts "bottom?" (Wire.Bool placement.bottom) in
+              let anchor_uuid =
+                match Ldb.uuid_value anchor "block/uuid" with
+                | Some u -> Wire.Uuid u
+                | None -> Wire.Nil
+              in
+              (op, [ items; anchor_uuid; opts ]))
+  | _ -> (op, args)
 
 (* apply-ops! — collect temporary semantic ops, then commit once through
    the registered worker pipeline and batch-owned orphan finalizer. *)
@@ -1080,6 +1140,9 @@ let apply_ops_batch (conn : conn) raw_entries (opts : Wire.t) : Wire.t =
                 in
                 record_tx db_before_parse before_parse;
                 let canonical_op = canonical_op_name wire_op in
+                let canonical_op, args =
+                  resolve_relative_position (Conn.db temp) canonical_op args
+                in
                 let before_op = !collected in
                 let db_before_op = Conn.db temp in
                 let result = apply_op ~orphan_cleanup ~prepared:(raw_content_op wire_op)
@@ -1101,6 +1164,16 @@ let apply_ops_batch (conn : conn) raw_entries (opts : Wire.t) : Wire.t =
                                | None ->
                                    Wire.Array [ Wire.Nil; Wire.Nil; Wire.Nil ]) ])
                         result
+                  | "create-page" ->
+                      (match args, result with
+                       | [ title; options ], Some (Wire.Array [ _; page_uuid ]) ->
+                           let options = Cljs_map.dissoc options "require-planned-uuid?" in
+                           Some
+                             (Wire.Array
+                                [ Wire.Keyword "create-page"
+                                ; Wire.Array
+                                    [ title; Cljs_map.assoc options "uuid" page_uuid ] ])
+                       | _ -> Some (Wire.Array [ Wire.Keyword canonical_op; Wire.Array args ]))
                   | "apply-template" ->
                       Option.map
                         (fun result ->

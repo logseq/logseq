@@ -104,6 +104,7 @@ end
 module Web_contents = struct
   type t = < > Js.t
 
+  external once : t -> string -> (unit -> unit [@u]) -> unit = "once" [@@mel.send]
   external send : t -> string -> unit = "send" [@@mel.send]
   external send_v : t -> string -> 'a array -> unit = "send" [@@mel.send]
     [@@mel.variadic]

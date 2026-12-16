@@ -146,6 +146,40 @@ let graph_store_durability_tests () =
   Sqlite.close sql;
   Sys.remove path
 
+let graph_store_batch_listener_tests () =
+  let open Datascript in
+  let path = Filename.temp_file "graph_store_batch_listener" ".sqlite" in
+  let sql = Sqlite.open_db ~path in
+  Graph_store.create_kvs_table sql;
+  let conn = Common_sqlite.get_storage_conn (Graph_store.storage sql) [] in
+  let has_value conn value =
+    datoms (db conn) Eavt ~e:1 ~a:"probe/value" ()
+    |> Seq.exists (fun d -> d.v = Int64 value)
+  in
+  let listener_error = Failure "batch listener failed" in
+  ignore
+    (listen conn "batch-listener-failure" (fun report ->
+         if List.assoc_opt "batch-final-tx-report?" report.tx_meta = Some (Bool true) then
+           raise listener_error));
+  let raised =
+    try
+      ignore
+        (Db_tx.batch_transact conn (fun c ->
+           ignore (Db_tx.transact c [ Add (Entity_id 1, "probe/value", Int64 8L) ])));
+      None
+    with e -> Some e
+  in
+  unlisten conn "batch-listener-failure";
+  check "batch final listener error reaches caller"
+    (match raised with Some e -> e == listener_error | None -> false);
+  check "stored batch remains in memory after listener error" (has_value conn 8L);
+  Sqlite.close sql;
+  let sql = Sqlite.open_db ~path in
+  let reopened = Common_sqlite.get_storage_conn (Graph_store.storage sql) [] in
+  check "stored batch survives reopen after listener error" (has_value reopened 8L);
+  Sqlite.close sql;
+  Sys.remove path
+
 let search_normalization_memory_tests () =
   List.iter
     (fun (input, expected) ->
@@ -554,6 +588,7 @@ let () =
   search_normalization_memory_tests ();
   search_build_memory_tests ();
   graph_store_durability_tests ();
+  graph_store_batch_listener_tests ();
   graph_store_memory_tests ();
   graph_store_cache_policy_restore_test ();
   graph_close_recovery_tests ();

@@ -111,7 +111,7 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
     ?(show_empty_result = true) ?(new_case_sensitive = false)
     ?(search_delay_ms = 0) ?new_option ?selected_keys ?mixed_keys
     ?extra_items ?items_st ?loading ?failed ?on_retry ?(on_enter_text = None)
-    ?(on_search = None) items : t =
+    ?on_load_more ?(on_search = None) items : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let node_picker = presentation = Node_picker in
@@ -121,6 +121,7 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
         searching = false; search_failed = false } in
   let request = Ui_effect.request () in
   let pending_submit = ref None in
+  let expanded = ref false in
   let items_sig =
     match items_st with Some s -> s | None -> Signal.constant sched items
   in
@@ -182,8 +183,10 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
     if usable state then begin
       if clear_input_on_choice then (
         ignore (Ui_effect.issue request);
+        let keep_page = !expanded && state.q = "" && Option.is_some state.searched in
+        expanded := keep_page;
         Runtime.signal_set st
-          { q = ""; searched = None;
+          { q = ""; searched = (if keep_page then state.searched else None);
             active = (if node_picker && multiple_choices then state.active else 0);
             scroll_token = state.scroll_token + 1;
             searching = false; search_failed = false });
@@ -206,10 +209,35 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
     let s = Runtime.signal_get st in
     if s.active <> index then Runtime.signal_set st { s with active = index }
   in
+  let request_more () =
+    let state = Runtime.signal_get st in
+    match on_load_more with
+    | Some load when not !expanded && usable state && List.length (visible ()) >= 20 ->
+        expanded := true;
+        let ticket = Ui_effect.issue request in
+        let current () =
+          Ui_effect.alive context.Lui_ui.ui_scope && Ui_effect.is_current request ticket in
+        ignore ((let* results = load state.q in
+          (if current () then begin
+             (* Retain the visible prefix even when a larger query ranks
+                additional matches ahead of the current selection. *)
+             let prefix = List.filter (fun row -> not row.it_new) (visible ()) in
+             let additional = List.filter (fun row ->
+               not (List.exists (fun old -> old.it_key = row.it_key) prefix)) results in
+             Runtime.signal_set st
+               { (Runtime.signal_get st) with searched = Some (prefix @ additional) }
+           end);
+          Js.Promise.resolve ())
+          |> Js.Promise.catch (fun _ ->
+               if current () then expanded := false;
+               Js.Promise.resolve ()))
+    | _ -> ()
+  in
   let navigate direction =
     let count = List.length (visible ()) in
     if count > 0 then begin
       let s = Runtime.signal_get st in
+      if direction > 0 && s.active >= count - 3 then request_more ();
       Runtime.signal_set st
         { s with active = (s.active + direction + count) mod count;
           scroll_token = s.scroll_token + 1 }
@@ -327,6 +355,10 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
              else [])
             @ [style_result_list
                  (list
+                   ~track_visible_range:(Option.is_some on_load_more)
+                   ~on_visible_range:(function
+                     | Range {last; _} when last >= Array.length titles - 2 -> request_more ()
+                     | _ -> ())
                    ~scroll_target:(reactive (fun state ->
                      match List.nth_opt vis state.active with
                      | Some _ -> item_key state.active
@@ -480,6 +512,7 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
            match ev with
            | q ->
                pending_submit := None;
+               expanded := false;
                let state = Runtime.signal_get st in
                (* Keep the previous remote results on screen while the new
                   query is pending; an empty query falls back to the local

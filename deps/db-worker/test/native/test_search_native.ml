@@ -139,7 +139,8 @@ let opts ?(limit = 100) ?enable_snippet ?include_breadcrumb ?built_in
     ?include_matched_count ?code_only ?page_only ?dev ?library_page_search
     ?search_limit ?page ?enable_semantic ?query_embedding () =
   let get default = function Some x -> x | None -> default in
-  { Search_index.opt_limit = limit
+  { Search_index.opt_node_class_ids = None; opt_node_picker = false; opt_page_ref = false
+  ; opt_limit = limit
   ; opt_enable_snippet = get true enable_snippet
   ; opt_include_breadcrumb = get false include_breadcrumb
   ; opt_built_in = get false built_in
@@ -711,6 +712,64 @@ let graph_with_blocks titles =
   let sdb = open_search_db () in
   let _items = index_conn_blocks conn sdb in
   (conn, sdb)
+
+let test_node_picker_scope_and_reference () =
+  let conn, sdb = graph_with_blocks ["Orchid field"; "Orchid outside"] in
+  Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+      let target = Option.get (T.find_block_by_content (Datascript.db conn) "Orchid field") in
+      let tag = Option.get (Datascript.entity (Datascript.db conn) (Ident "logseq.class/Task")) in
+      ignore (Datascript.transact_conn conn [Add (Entity_id target.id, "block/tags", Ref tag.id)]);
+      let options = Endpoint_search.decode_search_opts (Wire.kw_map
+        ["node-picker?", Wire.Bool true; "page-ref?", Wire.Bool true;
+         "node-class-ids", Wire.Array [Wire.Int tag.id]; "enable-snippet?", Wire.Bool false]) in
+      let rows = outcome_rows (run_search conn sdb "orchid" ~opts:options ()) in
+      check_list "class filter excludes unrelated results" ["Orchid field"] (result_titles rows) Fun.id;
+      check "non-page reference uses its stable UUID"
+        (br_uuid (List.hd rows) "page-ref" = Ldb.uuid_value target "block/uuid"))
+
+let test_node_picker_large_scope () =
+  let conn, sdb = graph_with_blocks [] in
+  let db = Datascript.db conn in
+  let page = Option.get (Ldb.get_page db (String "P")) in
+  let tag = Option.get (Datascript.entity db (Ident "logseq.class/Task")) in
+  let rows = List.init 640 (fun i ->
+    let title =
+      if i < 230 || i = 635 then "Landing"
+      else if i < 335 then "Landing " ^ string_of_int (i - 230)
+      else if i = 636 then "Locator Needle"
+      else if i = 637 then "Москва"
+      else "Filler " ^ string_of_int i in
+    Printf.sprintf
+      "{:block/uuid #uuid %S :block/title \"%s\" :block/page %d %s %s}"
+      (test_uuid_string (10000 + i)) title page.id
+      (if i < 130 then "" else ":block/tags :logseq.class/Task")
+      (if i >= 130 && i < 230 then ":logseq.property/hide? true" else "")) in
+  ignore (Datascript.transact_conn_string conn ("[" ^ String.concat " " rows ^ "]"));
+  ignore (index_conn_blocks conn sdb);
+  Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+    let search q limit = outcome_rows (run_search conn sdb q
+      ~opts:{ (opts ~limit ~enable_snippet:false ()) with opt_node_picker = true; opt_node_class_ids = Some [tag.id] } ()) in
+    List.iter (fun limit ->
+      let rows = search "landing" limit in
+      check "large scope filters before limiting and prefers exact titles"
+        (List.length (List.sort_uniq String.compare (result_titles rows)) = limit
+         && br_uuid (List.hd rows) "block/uuid" = Some (test_uuid_string 10635)))
+      [20;100];
+    List.iter (fun (q, title) ->
+      check_list ("large scope " ^ q) [title] (result_titles (search q 20)) Fun.id)
+      ["lcndle", "Locator Needle"; "landing 104", "Landing 104"; "мо", "Москва"; "#landing", "Landing"];
+    check "empty normalized query has no results" (search "/" 20 = []))
+
+let test_node_picker_ranks_multiword () =
+  let notes = List.init 25 (fun i -> "Blue sky note " ^ string_of_int i) in
+  let plans = List.init 25 (fun i -> "Plan for the project " ^ string_of_int i) in
+  let conn, sdb = graph_with_blocks (notes @ plans @ ["Blue sky";"Project plan overview"]) in
+  Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+    List.iter (fun (q, expected) ->
+      let rows = outcome_rows (run_search conn sdb q
+        ~opts:{ (opts ~limit:20 ~enable_snippet:false ()) with opt_node_picker = true } ()) in
+      check_eq ("multiword rank " ^ q) expected (List.hd (result_titles rows)))
+      ["blue sky", "Blue sky"; "project plan", "Project plan overview"])
 
 let test_search_blocks_preserves_mixed_chinese_preview () =
   let title = "Repro · 列边界拖拽热区过窄，难以命中，光标反馈弱" in
@@ -2358,6 +2417,9 @@ let test_fuzzy_search_multi () =
   check_list "nil fields skipped" [ ("Delete Page", None) ] res (fun (a, _) -> a)
 
 let () =
+  test_node_picker_scope_and_reference ();
+  test_node_picker_large_scope ();
+  test_node_picker_ranks_multiword ();
   test_search_blocks_preserves_mixed_chinese_preview ();
   test_ensure_highlighted_snippet_adds_marker ();
   test_ensure_highlighted_snippet_keeps_existing ();
