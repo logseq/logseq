@@ -1071,16 +1071,39 @@ html[data-theme="dark"][data-color="logseq"] .ls-add-property-morph {
 /* --- A new property's toolbar (`property-input`) ---
    Its name, then a select for its type, then for a node the tag its values
    are filtered by. The selects read as quiet filled buttons. */
+/* Without the room for one line, as on a phone, the toolbar wraps: its
+   controls keep their column beside the name while the widest of them fits
+   there, the select going under the chosen type, and go under the name once
+   it doesn't. A name too long for a line wraps. */
 .ls-property-add.is-toolbar {
-  @apply gap-3;
+  @apply flex-wrap items-start gap-x-3 gap-y-1;
 }
 
 .ls-property-add.is-toolbar > .property-key {
-  @apply whitespace-nowrap;
+  @apply max-w-full;
+  overflow-wrap: anywhere;
+}
+
+/* A phone has no room for the names' column the popup gives the name. */
+@media (max-width: 640px) {
+  .ls-property-add.is-toolbar > .property-key {
+    min-width: 0;
+  }
+}
+
+.ls-property-add.is-toolbar > .ls-property-add-controls {
+  @apply flex-wrap gap-y-1;
+  flex: 1 1 0%;
+  min-width: min-content;
 }
 
 .ls-property-add-controls {
   @apply whitespace-nowrap;
+}
+
+/* The popup holding the toolbar stays inside the room Radix measured for it. */
+.ui__dropdown-menu-content:has(> .ls-property-dialog .ls-property-add.is-toolbar) {
+  max-width: calc(var(--radix-dropdown-menu-content-available-width, 100vw) - 0.5rem);
 }
 
 .ls-property-toolbar-select.ls-property-toolbar-select {
@@ -1107,6 +1130,8 @@ html[data-theme="dark"][data-color="logseq"] .ls-add-property-morph {
 
 .ls-property-chosen-type {
   @apply inline-flex items-center gap-1.5 text-xs text-muted-foreground;
+  /* A line as tall as the select's, should that wrap under it. */
+  min-height: 1.75rem;
 
   .ls-property-type-label {
     @apply text-sm text-foreground;

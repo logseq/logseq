@@ -163,6 +163,10 @@
   height: calc(var(--apm-line-height) + 2 * var(--apm-text-y, var(--apm-text-y-guess))) !important;
 }
 
+.ls-add-property-morph .ls-property-input > .ls-property-add:not(.property-key) .ls-property-chosen-type {
+  min-height: calc(var(--apm-line-height) + 2 * var(--apm-text-y, var(--apm-text-y-guess)));
+}
+
 /* The toolbar's box stands a little proud of the band, above as below, with
    the name still on the label's line. */
 .ls-add-property-morph.ui__dropdown-menu-content:has(> .ls-property-dialog .ls-property-add.is-toolbar) {

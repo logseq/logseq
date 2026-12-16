@@ -236,9 +236,9 @@
        (cond-> {:class "ls-property-tag-filter"
                 :align "start"
                 :side "bottom"
-                :side-offset 4}
-         boundary (assoc :collision-boundary boundary
-                         :collision-padding 8))
+                :side-offset 4
+                :collision-padding 8}
+         boundary (assoc :collision-boundary boundary))
        (property-config/class-select property (assoc opts
                                                      :on-hide on-done
                                                      :multiple-choices? false
