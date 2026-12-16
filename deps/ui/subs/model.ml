@@ -146,6 +146,7 @@ type pdf_asset =
 
 type page =
   { page_title : string
+  ; page_navigation_title : string option
   ; page_uuid : string option
   ; page_db_id : int option
   ; page_is_tag : bool
@@ -177,6 +178,9 @@ type page =
     (* cljs ldb/recycled? — soft-deleted pages stay on route and show
        :page/moved-to-recycle instead of the outliner *)
   }
+
+let navigation_title page =
+  Option.value page.page_navigation_title ~default:page.page_title
 
 (* Keep explicit icon ownership separate from inherited presentation. *)
 let page_node_icon page =

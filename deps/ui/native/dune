@@ -141,6 +141,8 @@
 (rule
  (copy ../src/editor/editor_keys.ml editor_keys.ml))
 (rule
+ (copy ../src/editor/editor_selectors.ml editor_selectors.ml))
+(rule
  (copy ../src/editor/editor_sink.ml editor_sink.ml))
 (rule
  (copy ../src/editor/editor_state.ml editor_state.ml))

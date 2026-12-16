@@ -7,6 +7,7 @@
 type confirm =
   { title : string
   ; desc : string
+  ; warning : string option
   ; details : string
   ; destructive : bool
   ; autofocus_confirm : bool
@@ -181,10 +182,10 @@ let close_all () =
    | None -> ());
   set (fun _ -> initial)
 
-let ask ~title ~desc ?(details = "") ?(destructive = false)
+let ask ~title ~desc ?warning ?(details = "") ?(destructive = false)
     ?autofocus_confirm ~on_confirm () =
   let autofocus_confirm = Option.value autofocus_confirm ~default:(not destructive) in
-  set (fun d -> { d with confirm = Some { title; desc; details;
+  set (fun d -> { d with confirm = Some { title; desc; warning; details;
       destructive; autofocus_confirm; on_confirm };
     order = push_layer Confirm d.order })
 

@@ -354,11 +354,11 @@ let render_journals db _key _runtime =
 let render_recycle_roots db _key _runtime =
   let rows =
     if Ldb.get_key_value db "logseq.kv/graph-remote?" = Some (Bool true) then
-      q_string db
+      Ds_timed.q_string ~caller:__FUNCTION__ db
         ~inputs:[ Arg_scalar (Result_value (Int64 (Ldb.recycle_retention_cutoff (Time.now ())))) ]
         "[:find [?e ...] :in $ ?cutoff :where
           [?e :logseq.property/deleted-at ?deleted-at] [(> ?deleted-at ?cutoff)]]"
-    else q_string db "[:find [?e ...] :where [?e :logseq.property/deleted-at]]"
+    else Ds_timed.q_string ~caller:__FUNCTION__ db "[:find [?e ...] :where [?e :logseq.property/deleted-at]]"
   in
   let roots =
     rows
@@ -668,7 +668,7 @@ let render_block_unlinked_ref_exists db key runtime =
    find live Comments-class children of the block's comments area(s). *)
 let get_comment_threads_for_block db (block_uuid : string) : Wire.t list =
   let rows =
-    q_string db
+    Ds_timed.q_string ~caller:__FUNCTION__ db
       ~inputs:[ Arg_scalar (Result_value (Uuid block_uuid)) ]
       "[:find [?comments-area ...] \
         :in $ ?block-uuid \
@@ -1373,7 +1373,7 @@ let execute_custom_query_typed (db : db) (query_forms : query_form list)
     @ (if rules_required then [ Db_query_dsl.parse_rules_input rules_input ] else [])
   in
   let query_edn = Ds_wire.edn_of_query_form (QueryFormVector resolved_query) in
-  Datascript.q_string db query_edn ~inputs:query_args
+  Ds_timed.q_string ~caller:__FUNCTION__ db query_edn ~inputs:query_args
 
 (* query-form tree-seq over [query; rules] — all nested coll forms *)
 let rec tree_seq_forms (f : query_form) : query_form list =
@@ -1839,19 +1839,24 @@ let normalize_query_row db (cells : Wire.t list) : Wire.t =
 (* cljs query-error-value: {:rows [] :error {:message msg :data ex-data}}.
    Exn_info payloads are already Wire.t (transit-safe by construction), so
    the cljs transit-safe-value pass is a no-op here. *)
-let query_error_value ?data (msg : string) : Wire.t =
+let query_error_payload ?data (msg : string) : Wire.t =
   let error_kvs =
     match data with
     | Some d ->
         [ (Wire.keyword "message", Wire.String msg); (Wire.keyword "data", d) ]
     | None -> [ (Wire.keyword "message", Wire.String msg) ]
   in
+  Wire.Map error_kvs
+
+let query_error_value ?data msg =
   Wire.Map
     [ (Wire.keyword "rows", Wire.Array [])
-    ; (Wire.keyword "error", Wire.Map error_kvs) ]
+    ; (Wire.keyword "error", query_error_payload ?data msg) ]
 
 (* cljs (or (ex-message error) (str error)) and (ex-data error) *)
 let query_exn_message_data = function
+  | Datascript.Query_timeout msg ->
+      (msg, Some (Wire.Map [ Wire.keyword "error", Wire.keyword "query/timeout" ]))
   | Dispatcher.Exn_info (msg, kvs) -> (msg, Some (Wire.Map kvs))
   | Invalid_argument msg | Failure msg -> (msg, None)
   | Edn_eval.Eval_error msg -> (msg, None)
@@ -2070,7 +2075,6 @@ let query_result_rows db ~kind (rows : query_result list list)
   (normalized_rows, view_fields, functions)
 
 let render_query db key runtime =
-  try
   let spec_wire = List.nth key 1 in
   let kind_str, spec_kvs = require_query_spec spec_wire in
   let query_forms =
@@ -2118,15 +2122,6 @@ let render_query db key runtime =
         ([ (Wire.keyword "rows", Wire.Array rows_wire) ]
          @ functions
          @ view_fields) )
-  with e -> (
-    (* A user-supplied query can fail in many ways: reader errors on
-       incomplete syntax while editing, invalid regex, malformed datalog,
-       a bad result-transform. Isolating the failure keeps sibling snapshot
-       resources alive; watch-all re-evaluates once the query is fixed. *)
-    let msg, data = query_exn_message_data e in
-    Worker_log.error "renderer-query-failed"
-      [ ("error", msg) ];
-    (Watch_all, query_error_value ?data msg))
 
 (* ==================== view.cljs ==================== *)
 
@@ -2161,7 +2156,7 @@ let render_views db key _runtime =
     | v -> fail "Invalid view feature type" [ (Wire.keyword "feature-type", v) ]
   in
   let views_eids =
-    q_string db
+    Ds_timed.q_string ~caller:__FUNCTION__ db
       ~inputs:
         [ Arg_scalar (Result_value (Int64 (Int64.of_int owner.id)))
         ; Arg_scalar (Result_value (Keyword feature_type)) ]
@@ -2373,6 +2368,11 @@ let filter_property_idents (filters : Wire.t) : string list =
       | _ -> [])
   | _ -> []
 
+let watch_config_attr ident =
+  (* Refs-count is derived from incoming block/refs datoms; no datom is
+     ever written to the synthetic attribute itself. *)
+  watch_attr (if ident = "block.temp/refs-count" then "block/refs" else ident)
+
 let view_value_watch_keys (config : view_config) (view_partition : string)
     : Wire.t list =
   let keys =
@@ -2383,7 +2383,7 @@ let view_value_watch_keys (config : view_config) (view_partition : string)
             match item with
             | Wire.Map kvs -> (
                 match Plain_value.map_get "id" kvs with
-                | Some (Wire.Keyword id) -> Some (watch_attr id)
+                | Some (Wire.Keyword id) -> Some (watch_config_attr id)
                 | _ -> None)
             | _ -> None)
           items
@@ -2391,7 +2391,7 @@ let view_value_watch_keys (config : view_config) (view_partition : string)
   in
   let keys =
     match config.vc_filters with
-    | Some f -> keys @ List.map watch_attr (filter_property_idents f)
+    | Some f -> keys @ List.map watch_config_attr (filter_property_idents f)
     | None -> keys
   in
   let keys =
@@ -2402,23 +2402,38 @@ let view_value_watch_keys (config : view_config) (view_partition : string)
   let keys =
     match config.vc_group_by, config.vc_group_sort with
     | Some g, Some gs ->
-        keys @ [ watch_attr g; watch_attr gs; watch_attr "block/title" ]
-    | Some g, None -> keys @ [ watch_attr g; watch_attr "block/title" ]
+        keys @ [ watch_config_attr g; watch_config_attr gs; watch_attr "block/title" ]
+    | Some g, None -> keys @ [ watch_config_attr g; watch_attr "block/title" ]
     | _ -> keys
   in
   if view_partition = "grouped-list" then
     keys @ [ watch_attr "block/parent"; watch_attr "block/order" ]
   else keys
 
+let property_class_membership_keys db (property : entity) : Wire.t list =
+  let direct_classes =
+    Db_view.property_declaring_class_ids db property.id |> Db_reference.IdSet.elements
+  in
+  let relevant_classes =
+    List.concat_map
+      (fun class_id -> class_id :: Db_class.get_structured_children db class_id)
+      direct_classes
+  in
+  List.map
+    (fun class_uuid -> wk1 "class-membership" (Wire.Uuid class_uuid))
+    (scope_uuids db relevant_classes)
+
 let view_watch_keys db (view_uuid : string) (owner : entity option)
     (feature_type : string) (config : view_config) (view_partition : string) : watch =
   if feature_type = "unlinked-references" then Watch_keys []
+  else if feature_type = "linked-references" then
+    (* Linked-reference membership depends on descendant reference chains,
+       hidden ancestors, aliases and page membership. Treat that dependency
+       graph as opaque rather than accidentally freezing filtered branches. *)
+    Watch_all
   else
     let owner_uuid = Option.map uuid_of owner in
-    let value_keys =
-      if feature_type = "linked-references" then []
-      else view_value_watch_keys config view_partition
-    in
+    let value_keys = view_value_watch_keys config view_partition in
     let base =
       value_keys @ [ watch_entity view_uuid ]
       @ (match owner_uuid with Some u -> [ watch_entity u ] | None -> [])
@@ -2437,25 +2452,18 @@ let view_watch_keys db (view_uuid : string) (owner : entity option)
                @ List.map (fun cu -> wk1 "class-membership" (Wire.Uuid cu)) classes)
         | None -> Watch_keys base)
     | "property-objects" -> (
-        match Option.bind owner Ldb.ident_of with
-        | Some ident ->
-            Watch_keys (base @ [ wk1 "property-membership" (Wire.keyword ident) ])
-        | None ->
-            fail "View property owner has no ident"
-              [ ( Wire.keyword "owner-uuid"
-                , match owner_uuid with Some u -> Wire.Uuid u | None -> Wire.Nil ) ])
-    | "linked-references" -> (
         match owner with
-        | Some o ->
-            let class_children =
-              if Ldb.is_class o then Db_class.get_structured_children db o.id else []
-            in
-            let refs_scope =
-              scope_uuids db (o.id :: Db_view.get_block_alias db o.id @ class_children)
-            in
-            Watch_keys
-              (base @ [ wkey [ Wire.keyword "ref-scope" ] ]
-               @ List.map (fun tu -> wk1 "refs" (Wire.Uuid tu)) refs_scope)
+        | Some o -> (
+            match Ldb.ident_of o with
+            | Some ident ->
+                Watch_keys
+                  (base @ [ wk1 "property-membership" (Wire.keyword ident)
+                          ; wkey [ Wire.keyword "class-tree" ] ]
+                   @ property_class_membership_keys db o)
+            | None ->
+                fail "View property owner has no ident"
+                  [ ( Wire.keyword "owner-uuid"
+                    , match owner_uuid with Some u -> Wire.Uuid u | None -> Wire.Nil ) ])
         | None -> Watch_keys base)
     | _ -> Watch_keys base
 
@@ -2865,41 +2873,49 @@ type render_result =
   ; slots : (Wire.t * Wire.t) list
   }
 
+type read_policy = Direct | Built_in | Query_resource | View_data
+
 type renderer =
   { shape : int option (* total resource-key vector size; None = unchecked *)
+  ; policy : read_policy
   ; render : db -> Wire.t list -> runtime -> render_result
   }
 
-let rr shape f = { shape; render = f }
+let rr ?(policy = Direct) shape render = { shape; policy; render }
 
 let no_slots watch value = { watch; value; slots = [] }
 
+let simple ?policy shape render =
+  rr ?policy shape (fun db key runtime ->
+      let watch, value = render db key runtime in
+      no_slots watch value)
+
 let resource_renderers : (string * renderer) list =
-  [ ("favorites", rr (Some 1) (fun db k r -> let w, v = render_favorites db k r in no_slots w v))
-  ; ( "favorite-status", rr (Some 2) (fun db k r -> let w, v = render_favorite_status db k r in no_slots w v) )
-  ; ( "recent-pages", rr (Some 2) (fun db k r -> let w, v = render_recent_pages db k r in no_slots w v) )
-  ; ( "page-identity", rr (Some 2) (fun db k r -> let w, v = render_page_identity db k r in no_slots w v) )
-  ; ( "entity-title", rr (Some 2) (fun db k r -> let w, v = render_entity_title db k r in no_slots w v) )
-  ; ( "page-preview-source", rr (Some 2) (fun db k r -> let w, v = render_page_preview_source db k r in no_slots w v) )
-  ; ( "block-breadcrumb", rr (Some 3) (fun db k r -> let w, v = render_block_breadcrumb db k r in no_slots w v) )
-  ; ( "journals", rr (Some 1) (fun db k r -> let w, v = render_journals db k r in no_slots w v) )
-  ; ( "recycle-roots", rr (Some 1) (fun db k r -> let w, v = render_recycle_roots db k r in no_slots w v) )
-  ; ( "property-choices", rr (Some 2) (fun db k r -> let w, v = render_property_choices db k r in no_slots w v) )
-  ; ( "block-reactions", rr (Some 3) (fun db k r -> let w, v = render_block_reactions db k r in no_slots w v) )
-  ; ( "block-ref-count", rr (Some 2) (fun db k r -> let w, v = render_block_ref_count db k r in no_slots w v) )
-  ; ( "block-ref-counts", rr (Some 2) (fun db k r -> let w, v = render_block_ref_counts db k r in no_slots w v) )
-  ; ( "linked-ref-pages-count", rr (Some 2) (fun db k r -> let w, v = render_linked_ref_pages_count db k r in no_slots w v) )
-  ; ( "block-unlinked-ref-exists", rr (Some 2) (fun db k r -> let w, v = render_block_unlinked_ref_exists db k r in no_slots w v) )
-  ; ( "block-comment-threads", rr (Some 2) (fun db k r -> let w, v = render_block_comment_threads db k r in no_slots w v) )
-  ; ( "block-comment-summary", rr (Some 2) (fun db k r -> let w, v = render_block_comment_summary db k r in no_slots w v) )
-  ; ( "block-task-time", rr (Some 2) (fun db k r -> let w, v = render_block_task_time db k r in no_slots w v) )
-  ; ( "route-block", rr (Some 3) (fun db k r -> let w, v = render_route_block db k r in no_slots w v) )
-  ; ( "page-membership", rr None (fun db k r -> let w, v = render_page_membership db k r in no_slots w v) )
-  ; ( "block-display-properties", rr (Some 3) (fun db k r -> let w, v = render_block_display_properties db k r in no_slots w v) )
-  ; ( "block-bidirectional-properties", rr (Some 2) (fun db k r -> let w, v = render_block_bidirectional_properties db k r in no_slots w v) )
-  ; ( "views", rr (Some 3) (fun db k r -> let w, v = render_views db k r in no_slots w v) )
-  ; ( "view-data", rr (Some 3) (fun db k r -> let w, v = render_view_data db k r in no_slots w v) )
-  ; ( "query", rr (Some 2) (fun db k r -> let w, v = render_query db k r in no_slots w v) )
+  [ ("favorites", simple ~policy:Built_in (Some 1) render_favorites)
+  ; ( "favorite-status", simple ~policy:Built_in (Some 2) render_favorite_status )
+  ; ( "recent-pages", simple (Some 2) render_recent_pages )
+  ; ( "page-identity", simple (Some 2) render_page_identity )
+  ; ( "entity-title", simple (Some 2) render_entity_title )
+  ; ( "page-preview-source", simple (Some 2) render_page_preview_source )
+  ; ( "block-breadcrumb", simple (Some 3) render_block_breadcrumb )
+  ; ( "journals", simple (Some 1) render_journals )
+  ; ( "recycle-roots", simple ~policy:Built_in (Some 1) render_recycle_roots )
+  ; ( "property-choices", simple (Some 2) render_property_choices )
+  ; ( "block-reactions", simple (Some 3) render_block_reactions )
+  ; ( "block-ref-count", simple (Some 2) render_block_ref_count )
+  ; ( "block-ref-counts", simple (Some 2) render_block_ref_counts )
+  ; ( "linked-ref-pages-count", simple (Some 2) render_linked_ref_pages_count )
+  ; ( "block-unlinked-ref-exists", simple ~policy:Built_in (Some 2) render_block_unlinked_ref_exists )
+  ; ( "block-comment-threads", simple ~policy:Built_in (Some 2) render_block_comment_threads )
+  ; ( "block-comment-summary", simple (Some 2) render_block_comment_summary )
+  ; ( "block-task-time", simple ~policy:Built_in (Some 2) render_block_task_time )
+  ; ( "route-block", simple (Some 3) render_route_block )
+  ; ( "page-membership", simple None render_page_membership )
+  ; ( "block-display-properties", simple (Some 3) render_block_display_properties )
+  ; ( "block-bidirectional-properties", simple ~policy:Built_in (Some 2) render_block_bidirectional_properties )
+  ; ( "views", simple ~policy:Built_in (Some 3) render_views )
+  ; ( "view-data", simple ~policy:View_data (Some 3) render_view_data )
+  ; ( "query", simple ~policy:Query_resource (Some 2) render_query )
   ; ( "block-sync-conflicts"
     , rr None
         (fun _db key _runtime ->
@@ -2907,6 +2923,21 @@ let resource_renderers : (string * renderer) list =
             [ (Wire.keyword "provider", Wire.keyword "sync-state")
             ; (Wire.keyword "resource-key", Wire.Array key) ]) )
   ]
+
+let render_failure policy kind error =
+  let message, data = query_exn_message_data error in
+  Worker_log.error ("renderer-" ^ kind ^ "-failed") [ "error", message ];
+  let payload = query_error_payload ?data message in
+  let value =
+    match policy with
+    | Query_resource -> query_error_value ?data message
+    | View_data ->
+        Wire.kw_map [ "partition", Wire.Keyword "flat"; "count", Wire.Int 0
+                    ; "rows", Wire.Array []; "error", payload ]
+    | Built_in -> Wire.kw_map [ "error", payload ]
+    | Direct -> raise error
+  in
+  no_slots Watch_all value
 
 let resource_value db (resource_key : Wire.t list) (runtime : runtime) : render_result =
   (match resource_key with
@@ -2922,33 +2953,26 @@ let resource_value db (resource_key : Wire.t list) (runtime : runtime) : render_
       fail "Renderer resource keys cannot contain functions"
         [ (Wire.keyword "resource-key", Wire.Array resource_key) ]
   | None ->
-      let render () = match resource_key with
-      | Wire.Keyword kind :: _ -> (
-          match List.assoc_opt kind resource_renderers with
-          | Some renderer ->
-              (match renderer.shape with
-               | Some size -> require_shape ~shape:kind ~size resource_key
-               | None -> ());
-              renderer.render db resource_key runtime
-          | None ->
-              fail "Unknown renderer resource key"
-                [ (Wire.keyword "resource-key", Wire.Array resource_key) ])
-      | _ ->
-          fail "Unknown renderer resource key"
-            [ (Wire.keyword "resource-key", Wire.Array resource_key) ] in
-      match resource_key with
-      | Wire.Keyword (("query" | "view-data") as kind) :: _ ->
-          (try render () with error ->
-             let message, data = query_exn_message_data error in
-             Worker_log.error ("renderer-" ^ kind ^ "-failed") ["error", message];
-             let value = if kind = "query" then query_error_value ?data message
-               else Wire.Map
-                 [Wire.keyword "partition", Wire.keyword "flat";
-                  Wire.keyword "count", Wire.Int 0;
-                  Wire.keyword "rows", Wire.Array [];
-                  Wire.keyword "error", Wire.Map [Wire.keyword "message", Wire.String message]] in
-             no_slots Watch_all value)
-      | _ -> render ()
+      let unknown () =
+        fail "Unknown renderer resource key"
+          [ (Wire.keyword "resource-key", Wire.Array resource_key) ]
+      in
+      let kind = match resource_key with Wire.Keyword kind :: _ -> kind | _ -> unknown () in
+      let renderer =
+        match List.assoc_opt kind resource_renderers with
+        | Some renderer -> renderer
+        | None -> unknown ()
+      in
+      let render () =
+        Option.iter (fun size -> require_shape ~shape:kind ~size resource_key) renderer.shape;
+        renderer.render db resource_key runtime
+      in
+      match renderer.policy with
+      | Direct -> render ()
+      | (Built_in | Query_resource | View_data) as policy ->
+          (try Read_query.run ~repo:runtime.repo ~name:kind render with
+           | Datascript.Query_timeout _ as error -> render_failure policy kind error
+           | error when policy <> Built_in -> render_failure policy kind error)
 
 type resource_entry =
   { watch_keys : Wire.t list

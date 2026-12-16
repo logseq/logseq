@@ -625,8 +625,9 @@ let call_search_blocks repo q opts : Wire.t =
   let vector_index = Worker_state.vector_index repo in
   match Worker_state.datascript_conn repo with
   | Some conn ->
-      outcome_to_wire
-        (Search_index.search_blocks ~conn ~search_db ~vector_index ~q0:q ~opts)
+      Read_query.run ~repo:(Some repo) ~name:"thread-api/search-blocks" (fun () ->
+          outcome_to_wire
+            (Search_index.search_blocks ~conn ~search_db ~vector_index ~q0:q ~opts))
   | None ->
       raise
         (Dispatcher.Exn_info
@@ -637,7 +638,7 @@ let call_search_blocks repo q opts : Wire.t =
 (* <search-blocks — embeds the query when semantic search is on and no
    pre-computed :query-embedding was passed, with a 50ms timeout and
    warn+fallback on failure. *)
-let rec lt_search_blocks repo q (opts : Search_index.search_opts) : Wire.t E.t =
+let lt_search_blocks repo q (opts : Search_index.search_opts) : Wire.t E.t =
   match
     ( Worker_state.vector_index repo
     , opts.opt_enable_semantic_search
@@ -645,20 +646,21 @@ let rec lt_search_blocks repo q (opts : Search_index.search_opts) : Wire.t E.t =
     , opts.opt_query_embedding )
   with
   | Some _, true, false, None when not (is_blank q) ->
-      E.catch
-        (E.bind
-           (E.timeout (Embedding.embed_texts [ q ]) query_embedding_timeout_ms)
-           (fun embeddings ->
-              validate_embedding_count [ q ] embeddings;
-              match embeddings with
-              | emb :: _ ->
-                  lt_search_blocks repo q
-                    { opts with Search_index.opt_query_embedding = Some emb }
-              | [] -> E.pure (call_search_blocks repo q opts)))
-        (fun exn ->
-           Worker_log.warn "search/query-embedding-failed"
-             [ ("repo", repo); ("error", Printexc.to_string exn) ];
-           E.pure (call_search_blocks repo q opts))
+      let embedding =
+        E.catch
+          (E.map
+             (fun embeddings ->
+                validate_embedding_count [ q ] embeddings;
+                List.nth_opt embeddings 0)
+             (E.timeout (Embedding.embed_texts [ q ]) query_embedding_timeout_ms))
+          (fun exn ->
+             Worker_log.warn "search/query-embedding-failed"
+               [ ("repo", repo); ("error", Printexc.to_string exn) ];
+             E.pure None)
+      in
+      E.map (fun embedding ->
+          call_search_blocks repo q { opts with opt_query_embedding = embedding })
+        embedding
   | _ -> E.pure (call_search_blocks repo q opts)
 
 (* ---- index-item <-> wire ---- *)

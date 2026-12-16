@@ -468,7 +468,6 @@ type split_batch =
   { owner : Ops.refresh_owner
   ; commits : split_commit Queue.t
   ; mutable running : bool
-  ; mutable awaiting_insert : bool
   ; mutable wake_reconcile : (unit -> unit) option
   ; mutable committed : int
   ; mutable restore : S.editing option
@@ -486,11 +485,6 @@ let split_owned batch =
 let split_current batch =
   if not (split_owned batch) then (batch.owner.cursor <- None; false)
   else Ops.refresh_current ~owner:batch.owner (Runtime.model ())
-
-let awaiting_insert () =
-  match !active_split_batch with
-  | Some batch -> batch.awaiting_insert && split_current batch
-  | None -> false
 
 let split_input_pending () =
   match !active_split_batch with
@@ -1234,7 +1228,6 @@ let split_batch_for () =
       Option.iter retire_split previous;
       let batch =
         { owner = Ops.refresh_owner entry; commits = Queue.create (); running = false
-        ; awaiting_insert = false
         ; wake_reconcile = None; committed = 0
         ; restore = None; replay_after = 0; last_response = None }
       in
@@ -1425,7 +1418,6 @@ let split_at_cursor uuid =
            schedule a save for a UUID the worker has not inserted yet. *)
         let context = Runtime.model () in
         let batch = split_batch_for () in
-        batch.awaiting_insert <- true;
         let save = Ops.take_pending_save () in
         (* Splitting at the end of a clean, unchanged row needs only
            the insertion. Avoid re-parsing and writing its title. *)
@@ -1447,7 +1439,6 @@ let split_at_cursor uuid =
           let* response = Ops.submit_result ~current context opts
             (source_ops @ [Ops.insert_blocks [next] insert_target ~sibling]
             @ if above then [ Ops.move_blocks [ insert_target ] new_uuid ~sibling:true ] else []) in
-          batch.awaiting_insert <- false;
           Js.Promise.resolve response
         in
         mark "ops";
@@ -3810,11 +3801,7 @@ let route_of uuid : Edit_input.route =
   { Edit_input.split_block = (fun () ->
       if Option.is_some (draft ()) then submit_draft uuid
       else if submit_on_enter () && not (field_can_split ()) then exit_edit ~select:false
-      (* Suppress a repeated Enter on the untouched insertion only.
-         Text typed since the split belongs to a new operation. *)
-      else if not (awaiting_insert ()) || Option.exists
-          (fun e -> e.S.uuid = uuid && e.S.buffer <> e.S.base) (S.editing ())
-      then split_at_cursor uuid)
+      else split_at_cursor uuid)
   ; merge_prev = (fun () -> if Option.is_none (draft ()) then merge_prev uuid)
   ; indent = (fun () -> if Option.is_none (draft ()) then indent_or_outdent ~indent:true)
   ; outdent = (fun () -> if Option.is_none (draft ()) then indent_or_outdent ~indent:false)

@@ -1,4 +1,4 @@
-# ADR 0026: Whole-DB Logical History with Reverse DataScript Replay
+# ADR 0027: Whole-DB Logical History with Reverse DataScript Replay
 
 Date: 2026-12-15
 Status: Accepted

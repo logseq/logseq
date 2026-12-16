@@ -1027,6 +1027,7 @@ let page_of_wire w =
 let recents_item_of_wire w =
   match page_of_wire w with
   | Some (uuid, title) ->
+      let title = Option.value (str_field w "navigation-title") ~default:title in
       Some
         { ikey = "recent-" ^ uuid; idx = -1; gid = G_recently_updated
         ; ititle = title; info = None; header = None

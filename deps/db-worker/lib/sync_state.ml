@@ -310,6 +310,7 @@ let replayed_pending_count : int ref = ref 0
    registered Worker_state.datascript_conn on a remote graph is the
    display projection (server state + pending ops replayed forward). *)
 let server_conns : (string, Datascript.conn) Hashtbl.t = Hashtbl.create 7
+let () = Slow_query.register_connections server_conns
 
 (* last display db before the latest server-state rebind — the
    pre-delete local view the upload-time rebase climbs ancestor chains

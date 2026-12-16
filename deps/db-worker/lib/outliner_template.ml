@@ -32,7 +32,7 @@ let journal_variable_offsets =
 let journal_title (db : db) (offset_days : int) : string =
   let journal_day = journal_day_of_offset offset_days in
   match
-    Datascript.q_string db
+    Ds_timed.q_string ~caller:__FUNCTION__ db
       ~inputs:[ Arg_scalar (Result_value (Int64 (Int64.of_int journal_day))) ]
       "[:find ?title . :in $ ?journal-day :where \
         [?p :block/journal-day ?journal-day] [?p :block/title ?title]]"
@@ -44,7 +44,7 @@ let journal_title (db : db) (offset_days : int) : string =
 let journal_page (db : db) (offset_days : int) : entity option =
   let journal_day = journal_day_of_offset offset_days in
   match
-    Datascript.q_string db
+    Ds_timed.q_string ~caller:__FUNCTION__ db
       ~inputs:[ Arg_scalar (Result_value (Int64 (Int64.of_int journal_day))) ]
       "[:find ?p . :in $ ?journal-day :where \
         [?p :block/journal-day ?journal-day]]"

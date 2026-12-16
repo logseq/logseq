@@ -11,7 +11,7 @@ let get_db () : db option = Option.map Datascript.db (get_conn ())
 
 let pull (eid : int) : pulled_entity option =
   match get_db () with
-  | Some db -> Datascript.pull_string db "[*]" (Entity_id eid)
+  | Some db -> Ds_timed.pull_string ~caller:__FUNCTION__ db "[*]" (Entity_id eid)
   | None -> None
 
 let entity (eid : int) : entity option =

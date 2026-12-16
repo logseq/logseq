@@ -361,7 +361,7 @@ let status_value (db : db) (entity_id : entity_id) : bool =
              ~v:(Ref entity_id) ()))
    else
      match
-       Datascript.q_string db
+       Ds_timed.q_string ~caller:__FUNCTION__ db
          "[:find ?owner . :in $ ?status :where \
           [?owner :logseq.property/status ?status]]"
          ~inputs:[ Arg_scalar (Result_entity entity_id) ]

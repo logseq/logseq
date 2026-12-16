@@ -92,6 +92,7 @@ type view_ent =
   ; vsorting : W.t option
   ; vfilters : W.t option
   ; vhidden : string list
+  ; vhidden_explicit : bool
   ; vordered : string list
   ; vpinned : string list (* property idents *)
   ; vsized : (string * int) list
@@ -172,6 +173,10 @@ let decode_view_ent (m : W.t) : view_ent option =
             str_list
               (Option.value (W.get m "logseq.property.table/hidden-columns")
                  ~default:W.Nil)
+        ; vhidden_explicit =
+            (match W.get m "logseq.property.table/hidden-columns" with
+             | Some W.Nil | None -> false
+             | Some _ -> true)
         ; vordered =
             str_list
               (Option.value

@@ -72,6 +72,7 @@ type vstate =
     (* Group key, row UUID, column ID. A row can appear in multiple groups. *)
   ; table_resize : table_resize option
   ; hidden : Sset.t
+  ; hidden_explicit : bool
   ; ordered : string list
   ; pinned : Sset.t
   ; sized : int Smap.t
@@ -120,6 +121,11 @@ type vstate =
 
   }
 
+type resource_watch =
+  { rw_keys : W.t list
+  ; rw_all : bool
+  }
+
 type query_functions =
   { expressions : (string, int) Hashtbl.t
   ; results : W.t Signal.state
@@ -147,6 +153,9 @@ type inst =
            under an older generation is stale (the view already moved
            to a newer context) and must not paint *)
   ; data_context_revision : int ref
+  ; catalog_watch : resource_watch option ref
+  ; resource_watch : resource_watch option ref
+  ; watch_entities : (string, unit) Hashtbl.t
   ; gallery_display_request : Ui_effect.request
   ; gallery_asset_request : Ui_effect.request
   ; gallery_width : int Signal.state
@@ -174,6 +183,7 @@ let empty_vstate () : vstate =
   ; table_cell_focus = None
   ; table_resize = None
   ; hidden = Sset.empty
+  ; hidden_explicit = false
   ; ordered = []
   ; pinned = Sset.empty
   ; sized = Smap.empty
@@ -241,6 +251,9 @@ let make_with_state ?staging_current ~sched ~kind ~feature ~owner state : inst =
        | _ -> None)
   ; reconfigure_request = Ui_effect.request ()
   ; data_context_revision = ref (Runtime.model ()).Model.context_revision
+  ; catalog_watch = ref None
+  ; resource_watch = ref None
+  ; watch_entities = Hashtbl.create 64
   ; gallery_display_request = Ui_effect.request ()
   ; gallery_asset_request = Ui_effect.request ()
   ; gallery_width = Signal.state sched 0
@@ -268,6 +281,43 @@ let current_context () =
   fun () ->
     (Runtime.model ()).Model.context_revision = revision
     && Runtime.repo () = repo && Runtime.route () = route
+
+let make_watch keys all =
+  (* Unknown or intentionally empty dependency sets keep the historical
+     conservative refresh behavior. Empty can mean "not computable" for
+     expensive whole-graph resources such as unlinked references. *)
+  Some { rw_keys = keys; rw_all = all || keys = [] }
+
+let watch_hit watch affected =
+  watch.rw_all
+  || List.exists (fun key -> List.mem key affected) watch.rw_keys
+
+let clear_catalog_watch inst = inst.catalog_watch := None
+let set_catalog_watch inst keys all = inst.catalog_watch := make_watch keys all
+let clear_resource_watch inst =
+  inst.resource_watch := None;
+  Hashtbl.reset inst.watch_entities
+
+let set_resource_watch inst keys all = inst.resource_watch := make_watch keys all
+let watch_entity inst uuid = Hashtbl.replace inst.watch_entities uuid ()
+
+let watch_entities_hit inst affected =
+  List.exists
+    (function
+      | W.Array [ W.Keyword "entity"; W.Uuid uuid ] ->
+          Hashtbl.mem inst.watch_entities uuid
+      | _ -> false)
+    affected
+
+let resource_watch_hit inst affected =
+  affected = []
+  ||
+  match (!(inst.catalog_watch), !(inst.resource_watch)) with
+  | Some catalog, Some resource ->
+      watch_hit catalog affected
+      || watch_hit resource affected
+      || watch_entities_hit inst affected
+  | _ -> true
 
 let get inst : vstate = Runtime.signal_get inst.st
 
@@ -535,6 +585,7 @@ let apply_view_entity s (v : Views_wire.view_ent) : vstate =
   ; filters_or = or_
   ; hidden =
       List.fold_left (fun s x -> Sset.add x s) Sset.empty v.vhidden
+  ; hidden_explicit = v.vhidden_explicit
   ; ordered = v.vordered
   ; sized =
       List.fold_left (fun sizes (id, width) -> Smap.add id width sizes)
@@ -547,6 +598,26 @@ let apply_view_entity s (v : Views_wire.view_ent) : vstate =
 
 let display_title (v : Views_wire.view_ent) =
   if String.trim v.vtitle = "" then (I18n.t "view/new-view") else v.vtitle
+
+(* Imported query tables used ordered-columns for their selected result
+   properties. Until a visibility toggle materializes hidden-columns,
+   columns outside that ordered set are hidden, except the selection and
+   timestamp columns. *)
+let effective_hidden (s : vstate) =
+  if s.hidden_explicit || s.ordered = [] then s.hidden
+  else
+    let ordered =
+      List.fold_left (fun acc id -> Sset.add id acc) Sset.empty s.ordered
+    in
+    List.fold_left
+      (fun hidden c ->
+        if c.c_id <> "select"
+           && c.c_id <> "block/created-at"
+           && c.c_id <> "block/updated-at"
+           && not (Sset.mem c.c_id ordered)
+        then Sset.add c.c_id hidden
+        else hidden)
+      s.hidden s.columns
 
 (* persisted write helpers *)
 let write_sorting ?current s after =

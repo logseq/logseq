@@ -863,7 +863,7 @@ let get_blocks args =
      | Some r -> r
      | None -> Wire.nil)
 
-let () = Dispatcher.register "thread-api/get-blocks" get_blocks
+let () = Read_query.register "thread-api/get-blocks" get_blocks
 
 let get_block_property_areas args =
   let repo = match arg args 0 with
@@ -876,7 +876,7 @@ let get_block_property_areas args =
     | Some conn -> pack_property_areas (Datascript.db conn) requests
     | None -> Wire.Nil)
 
-let () = Dispatcher.register "thread-api/get-block-property-areas" get_block_property_areas
+let () = Read_query.register "thread-api/get-block-property-areas" get_block_property_areas
 
 (* ---------------------------------------------------------------
    membership machinery (shared with the render-resource engine)

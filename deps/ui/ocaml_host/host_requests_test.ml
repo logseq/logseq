@@ -138,7 +138,27 @@ let () =
   let label = List.assoc 2 flow.Lui_paint.flow_rects in
   let link = List.assoc 3 flow.flow_rects in
   check "A prefix shares the first baseline of a wrapped link"
-    (abs_float (label.y -. link.y) < 0.01 && label.h < link.h)
+    (abs_float (label.y -. link.y) < 0.01 && label.h < link.h);
+  let suffix = ": Navigating left in a link pasted into the modal moves the cursor" in
+  List.iter (Lui_store.apply_op store)
+    [ SetProp (3, StyleClass, StringValue "page-ref")
+    ; SetProp (4, TextValue, StringValue "db-test#1601")
+    ; CreateNode (5, Text); SetProp (5, TextValue, StringValue suffix)
+    ; InsertChild (1, 5, 2) ];
+  let flow = Option.get (Text_engine.text_flow engine 1 270.) in
+  let link = List.assoc 3 flow.flow_rects and body = List.assoc 5 flow.flow_rects in
+  check "Text after an internal link fills the first line before wrapping"
+    (abs_float (link.y -. body.y) < 0.01 && body.h > link.h);
+  List.iter (Lui_store.apply_op store)
+    [ SetExtensionProp (1, "style-class", StringValue "property-value-title")
+    ; SetProp (3, StyleClass, StringValue "external-link")
+    ; SetProp (4, TextValue, StringValue "https://github.com/logseq/db-test/issues/1599")
+    ; SetProp (5, TextValue, StringValue "") ];
+  let measure width = (Option.get (Text_engine.text_flow engine 1 width)) in
+  let single = measure 1000. in
+  check "A snapped property link keeps the measured line count and wraps at narrower widths"
+    ((measure (single.flow_width -. 0.5)).flow_height = single.flow_height
+     && (measure 180.).flow_height > single.flow_height)
 
 let () =
   let store = Lui_store.create () in
@@ -1312,6 +1332,88 @@ let () =
       (Lui_store.string_prop store link "url" = Some url
        && has_label_text link "Bold"
        && has_label_text link "{{function 1}}"))
+
+let () =
+  let store = Lui_store.create () in
+  let backend =
+    { backend_profile = profile MacOS GenericHost
+    ; apply_batch = (fun batch -> Lui_store.apply_batch store batch; true) }
+  in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry;
+  Logseq_katex.register registry;
+  Logseq_codemirror.register registry;
+  Logseq_editor.register registry;
+  let uuid = "22222222-2222-4222-8222-222222222222" in
+  let target = "Bracket Target" in
+  let source = "before [[" ^ target ^ "]] after" in
+  let model = { Model.initial with Model.repo = Some "native-reference-brackets-fixture" } in
+  let previous_read_model = !Runtime.read_model
+  and previous_model_source = !Runtime.model_source in
+  Runtime.read_model := (fun () -> model);
+  Render_inline.prime_ref_metas [ target, uuid ];
+  let app =
+    Lui_app.create_with_extensions backend registry model
+      (fun _ next -> next)
+      (fun _ ms _ ->
+        Runtime.model_source := Some ms;
+        Lui_elements.column
+          [ Render.wrap source
+          ; Lui_elements.paragraph ~as_:`Span ~truncate:true
+              (Render_inline.parse ~table:true source) ])
+  in
+  Fun.protect
+    ~finally:(fun () ->
+      ignore (Lui_app.dispose app);
+      Runtime.read_model := previous_read_model;
+      Runtime.model_source := previous_model_source;
+      Render_inline.invalidate_pull_caches ())
+    (fun () ->
+      ignore (Lui_app.start app);
+      ignore (Lui_app.flush app);
+      let rec text_of id =
+        match Lui_store.string_prop store id "text" with
+        | Some value -> value
+        | None -> String.concat "" (List.map text_of (Lui_store.child_ids store id))
+      in
+      let snapshot () =
+        Lui_store.preorder store
+        |> List.filter (fun id ->
+             Lui_store.string_prop store id "style-class" = Some "block-title-wrap"
+             || Lui_store.kind store id = "paragraph")
+        |> List.map (fun title ->
+             let children = Lui_store.child_ids store title in
+             ( List.filter_map (fun id ->
+                 if Lui_store.kind store id = "link" then
+                   Some (id, Lui_query.data_attr store id "data-uuid")
+                 else None) children
+             , List.filter (fun id ->
+                 match Lui_store.string_prop store id "text" with
+                 | Some value -> List.mem (String.trim value) [ "before"; "after" ]
+                 | None -> false) children
+             , String.concat "" (List.map text_of children) ))
+      in
+      let publish enabled =
+        ignore (Lui_app.send app
+          { model with graph_config =
+              Wire.Map [ Wire.kw "ui/show-brackets?", Wire.Bool enabled ] });
+        ignore (Lui_app.flush app)
+      in
+      let shown = snapshot () in
+      check "Native title and paragraph keep the named reference link inline with its text"
+        (List.length shown = 2
+         && List.for_all (fun (links, texts, content) ->
+              (match links with [ _, data_uuid ] -> data_uuid = Some uuid | _ -> false)
+              && List.length texts = 2
+              && content = source) shown);
+      publish false;
+      check "Hiding brackets keeps the reference link and its surrounding text nodes"
+        (snapshot ()
+         = List.map (fun (links, texts, _) ->
+             links, texts, "before " ^ target ^ " after") shown);
+      publish true;
+      check "Showing brackets restores the delimiters around the same reference link"
+        (snapshot () = shown))
 
 let () =
   let store = Lui_store.create () in
@@ -5011,6 +5113,43 @@ let () = with_test_entry (fun () ->
        && String.ends_with
         ~suffix:" before requesting data" trigger.lay_text
        && Str_util.contains trigger.lay_text "worker")))
+
+let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry; Logseq_katex.register registry;
+  Logseq_codemirror.register registry; Logseq_editor.register registry;
+  Properties_state.prime_empty_block_areas ["short-title"; "long-title"];
+  let tagged uuid title =
+    let block = Model.empty_block ~uuid ~title ~is_page:false in
+    {block with block_tags=["Bug"]; block_tag_uuids=["bug"]; block_tag_idents=[""];
+      block_tag_db_ids=[77]} in
+  let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
+    (fun context _ _ ->
+      Editor_state.ensure context;
+      Lui_elements.column ~cross:`stretch
+        [ Tree.block_row (tagged "short-title" "Short")
+        ; Tree.block_row (tagged "long-title" ("Issue: " ^
+            String.concat " " (List.init 10 (fun _ -> "Navigating left in a pasted link")))) ]) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    List.iter (fun scale ->
+      let engine = Text_engine.create ~scene:(fun () -> failwith "Unexpected paint")
+        ~scale:(fun () -> scale) ~store:(fun () -> store) in
+      let layout = Lui_layout.create () in
+      Lui_layout.sync ~scale ~width:(720. *. scale) ~height:(600. *. scale)
+        ~text_flow:(Text_engine.text_flow engine)
+        ~measure:(fun id text width _ -> Some (Text_engine.measure_text engine id text
+          ~width:(Host_interaction.measure_width width))) layout store;
+      let tags = Lui_store.preorder store |> List.filter_map (fun id ->
+        if Lui_store.string_prop store id "text" = Some "Bug" then Lui_layout.rect layout id
+        else None) in
+      check "A wrapping title leaves its tag the same width and position as a short title"
+        (match tags with
+         | [a; b] -> a.w > 0. && a.w = b.w && a.x = b.x
+         | _ -> false)) [1.; 2.]))
 
 let () = with_test_entry (fun () ->
   let old_state = !Editor_state.st and old_fields = !Editor_state.field_sigs_opt in
@@ -9484,7 +9623,8 @@ let () = with_test_entry (fun () ->
       List.iter (fun value ->
         expect ("Page deletion confirmation must paint " ^ value)
           (List.exists (fun (id,text) -> in_confirmation id && text=value) !drawn_text))
-        [(I18n.t "page.delete/batch-confirm-title");"1. row-a";I18n.total 1];
+        [I18n.t "page.delete/batch-confirm-title"; "1. row-a"; I18n.total 1;
+         I18n.t "page.delete/incoming-links-warning"];
       let cancel = List.find (fun id -> Lui_store.kind store id="button"
         && Lui_store.string_prop store id "text"=Some (I18n.t "ui/cancel") && in_confirmation id)
         (Lui_store.preorder store) in

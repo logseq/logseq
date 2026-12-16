@@ -1281,6 +1281,7 @@
 
  :page.delete/batch-confirm-title "确定要删除这些页面吗？属性和标签将被永久删除，页面将被移入回收站。"
  :page.delete/confirm-title "确认要删除此页面吗？"
+ :page.delete/incoming-links-warning "页面移入回收站后，其他页面中指向它的链接会变成普通文本。恢复页面时，这些链接不会恢复。"
  :page.delete/permanent-confirm-title "确定要永久删除此页面吗？"
  :page.delete/success "页面“{1}”已成功删除！"
  :page.delete/today-journal-truncate-success "今天的日志页面内容已删除。"
@@ -1757,6 +1758,7 @@
  :query/examples-desc "在 {{查询文档}} 查看更多示例。"
  :query/examples-title "查询示例："
  :query/results-for "{1} 的结果"
+ :query/timeout "查询超时。请添加筛选条件，缩小查询范围后重试。"
 
  :query.builder/add-filter-or-operator-placeholder "添加过滤器/运算符"
  :query.builder/all-values-label "全部"

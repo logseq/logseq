@@ -1129,14 +1129,17 @@ let pv_open st (wrap : Ui_services.el) =
   incr pv_generation;
   let generation = !pv_generation and graph = Router.repo () in
   pv_pending := Some wrap;
+  let ref_value el =
+    match el.Ui_services.attr "data-uuid" with
+    | Some uuid when uuid <> "" -> Some uuid
+    | _ -> el.Ui_services.attr "data-ref"
+  in
   match
-    Option.bind
-      (if wrap.Ui_services.connected () then
-         wrap.Ui_services.query "a[data-ref]"
-       else None)
-      (fun a -> match a.Ui_services.attr "data-uuid" with
-        | Some uuid when uuid <> "" -> Some uuid
-        | _ -> a.Ui_services.attr "data-ref")
+    if wrap.Ui_services.connected () then
+      match ref_value wrap with
+      | Some _ as value -> value
+      | None -> Option.bind (wrap.Ui_services.query "a[data-ref]") ref_value
+    else None
   with
   | None -> ()
   | Some name ->

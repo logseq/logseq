@@ -323,7 +323,7 @@ let execute_custom_query (db : db) (query_m : Wire.t)
          else [])
     in
     let query_edn = Ds_wire.edn_of_query_form (QueryFormVector resolved_query) in
-    let output = Datascript.q_return_map_string db query_edn ~inputs:query_args in
+    let output = Ds_timed.q_return_map_string ~caller:__FUNCTION__ db query_edn ~inputs:query_args in
     Db_worker_effect.pure (Ds_wire.wire_of_query_output output)
 
 (* ---------- endpoints ---------- *)
@@ -371,7 +371,7 @@ let query_dsl_query args =
                | None -> Wire.nil)
         | None -> Db_worker_effect.pure Wire.nil))
 
-let () = Dispatcher.register "thread-api/query-dsl-query" query_dsl_query
+let () = Read_query.register "thread-api/query-dsl-query" query_dsl_query
 
 (* :thread-api/query-dsl-custom-query [repo query-m opts] *)
 let query_dsl_custom_query args =
@@ -416,7 +416,7 @@ let query_dsl_custom_query args =
                | None -> Wire.nil)
         | None -> Db_worker_effect.pure Wire.nil))
 
-let () = Dispatcher.register "thread-api/query-dsl-custom-query" query_dsl_custom_query
+let () = Read_query.register "thread-api/query-dsl-custom-query" query_dsl_custom_query
 
 (* ---------- task-spent-time ---------- *)
 
@@ -431,7 +431,7 @@ type history_item =
 (* block-status-history — rows sorted by :block/created-at *)
 let block_status_history (db : db) (block_id : int) : history_item list =
   let rows =
-    Datascript.q_string db
+    Ds_timed.q_string ~caller:__FUNCTION__ db
       "[:find ?history ?created-at ?status :in $ ?block-id :where \
        [?history :logseq.property.history/block ?block-id] \
        [?history :logseq.property.history/property :logseq.property/status] \
@@ -560,7 +560,7 @@ let task_spent_time args =
               task_spent_time_impl (Datascript.db conn) id (Time.now ())
           | None -> Wire.nil))
 
-let () = Dispatcher.register "thread-api/task-spent-time" task_spent_time
+let () = Read_query.register "thread-api/task-spent-time" task_spent_time
 
 (* :thread-api/resolve-query-inputs [repo inputs {:keys [current-page current-page-title today-title]}] *)
 let resolve_query_inputs args =
@@ -609,7 +609,7 @@ let resolve_query_inputs args =
        in
        Db_worker_effect.pure (Wire.Array resolved))
 
-let () = Dispatcher.register "thread-api/resolve-query-inputs" resolve_query_inputs
+let () = Read_query.register "thread-api/resolve-query-inputs" resolve_query_inputs
 
 (* :thread-api/query-custom [repo query-m context] *)
 let query_custom args =
@@ -625,4 +625,4 @@ let query_custom args =
            let query_m = Option.value (arg args 1) ~default:Wire.nil in
            execute_custom_query (Datascript.db conn) query_m ctx)
 
-let () = Dispatcher.register "thread-api/query-custom" query_custom
+let () = Read_query.register "thread-api/query-custom" query_custom

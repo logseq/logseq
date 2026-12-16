@@ -845,6 +845,21 @@ let navigation_stops ctx row =
         Field {scope = text_editor_scope owner ident; uuid}) values
   else control (ty = "number" && not many)
 
+let editable_press ~scope detail =
+  match Ui_services.dom_element_at detail.Lui_protocol.x detail.Lui_protocol.y with
+  | Some target ->
+      let inside_cell =
+        match target.Ui_services.closest "[data-field-editor-scope]" with
+        | Some owner -> owner.Ui_services.attr "data-field-editor-scope" = Some scope
+        | None -> false
+      in
+      if not inside_cell then true
+      else
+        (match target.Ui_services.closest Editor_selectors.block_edit_exclusions with
+         | Some control -> control.Ui_services.attr "data-field-editor-scope" <> None
+         | None -> true)
+  | None -> true
+
 let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
  Lui_elements.scoped (fun context ->
   Editor_state.ensure context;
@@ -872,6 +887,17 @@ let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
        latest_block) uuid
   in
   let creating = ref false in
+  (* Mouse activation emits PressDetail before its paired Press. Keep only
+     interactive hits until that Press; the timer clears orphaned details when
+     no primary press follows. *)
+  let interactive_mouse_press = ref false in
+  let note_mouse_press detail =
+    interactive_mouse_press := not (editable_press ~scope detail);
+    if !interactive_mouse_press then
+      ignore
+        (Ui_services.timers_timeout
+           (fun () -> interactive_mouse_press := false) 0)
+  in
   let activate () =
     match uuid with
     | Some uuid ->
@@ -892,6 +918,10 @@ let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
             Ui_services.log_error ("Property editor activation failed", error);
             Js.Promise.resolve ()))
     | None -> ()
+  in
+  let press () =
+    if !interactive_mouse_press then interactive_mouse_press := false
+    else activate ()
   in
   let activate_pending () =
     if alive () && take_pending_edit ~owner_key:ctx.owner_key
@@ -941,7 +971,9 @@ let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
                         ~text_alignment:`start ~style_class:"pv-scalar"
                         ~main:`start ~min_height:24 ~min_width:0 ~padding:0
                         ~foreground:"var(--ls-primary-text-color)" ~data_attrs:(value_attrs data_attrs)
-                        ~on_press:(fun _ -> activate ()) [content])
+                        ~on_press_detail:note_mouse_press
+                        ~on_press:(fun _ -> press ())
+                        [ column ~grow:1.0 ~min_width:0 [ content ] ])
                else if ident = D.description_ident && ctx.class_schema then
                    value_button ~data_attrs ~text:(I18n.t "property/add-description")
                      ~on_press:(fun _ -> activate ()) ()
@@ -1802,6 +1834,13 @@ let extends_view ?(table_view = false) ~jump_target ctx row : t =
             ])
      ])))
 
+let property_button_hover ~icon_only ~empty =
+  let module P = Ui_components.Prop in
+  [ P.hover_background "var(--lx-gray-03)"; P.hover_foreground "inherit" ]
+  @ if not icon_only then [] else
+      [ P.min_width 24; P.corner_radius 4 ]
+      @ if empty then [ P.opacity 0.5; P.hover_opacity 1. ] else []
+
 let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~table_view
     ~bottom_pill ctx row : t =
  Lui_elements.scoped (fun _ ->
@@ -1818,6 +1857,7 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
     | None -> None
   in
   let label = if display = "" then I18n.t "ui/empty" else display in
+  let icon_only = positioned && not bottom_pill && (not many || display = "") && Option.is_some icon_id in
   let show_text = display <> "" &&
     not (positioned && Option.is_some icon_id) in
   let height = if bottom_pill then 20 else 24 in
@@ -1909,15 +1949,13 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
   (value_target ctx row ~enabled:jump_target ~key:anchor_id ~owner:ctx.jump_owner ~activate
   (column ~gap:0 ~grow:1.0
      [ Ui_components.with_props
-         [ Ui_components.Prop.hover_background "var(--lx-gray-03)"
-         ; Ui_components.Prop.hover_foreground "inherit"
-         ; Ui_components.Prop.font_weight 400
-         ; Ui_components.Prop.line_height "20px" ]
+         ([ Ui_components.Prop.font_weight 400; Ui_components.Prop.line_height "20px" ]
+          @ property_button_hover ~icon_only ~empty:(display = ""))
          (Ui_components.button ~text:"" ~variant:`ghost ~label
             ~accessibility_identifier:anchor_id
             ?height:(if many then None else Some height) ~min_height:height
-            ~padding_horizontal:0 ~padding_vertical:0 ~main:`start ~cross:`center
-            ~style_class:"pv-closed-value"
+            ~padding_horizontal:0 ~padding_vertical:0 ~main:(if icon_only then `center else `start)
+            ~cross:`center ~style_class:"pv-closed-value"
          ~on_press:(fun _ -> activate ())
          [ Lui_elements.row ~gap:4 ~cross:`center ~min_width:0 ~flex_wrap:`wrap
              (if many && not (D.value_empty_p value) then
@@ -1932,7 +1970,7 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
      ])))
 
 (* node/page/class/asset: ref chips + picker button *)
-let node_view ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
+let node_view ~positioned ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
     ?(bottom_expanded = false) ctx row : t =
  Lui_elements.scoped (fun context ->
   let ident = D.row_ident row |> Option.value ~default:"" in
@@ -2079,20 +2117,23 @@ let node_view ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
   let table_value_height = if table_tags && chips <> [] then 20 else 24 in
   let picker_button =
     if plain then
+      let icon_only = positioned && not bottom_pill && chips = [] in
       Ui_components.with_props
-        [ Ui_components.Prop.font_size "1rem"; Ui_components.Prop.line_height "1.5rem"
-        ; Ui_components.Prop.font_weight 400; Ui_components.Prop.hover_background "transparent" ]
+        ([ Ui_components.Prop.font_size "1rem"; Ui_components.Prop.line_height "1.5rem"
+         ; Ui_components.Prop.font_weight 400 ]
+         @ if icon_only then property_button_hover ~icon_only ~empty:true
+           else [ Ui_components.Prop.min_width 0; Ui_components.Prop.hover_background "transparent" ])
         (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.
            ~accessibility_identifier:(anchor_id ^ "-picker")
            ~label:(I18n.t "property/select-property-placeholder")
            ~height:(if bottom_pill then 20 else 24) ~min_height:(if bottom_pill then 20 else 24)
-           ~min_width:0 ~padding_horizontal:0 ~padding_vertical:0 ~main:`start
+           ~padding_horizontal:0 ~padding_vertical:0 ~main:(if icon_only then `center else `start)
            ~style_class:"pdf-export-exclude"
            ~on_press:(fun _ -> activate ())
            (* cljs property-empty-btn-value uses line-dashed, not "Empty" *)
            (if chips=[] then
               [icon ~name:(`app "line-dashed") ~point_size:14
-                 ~foreground:"var(--lx-gray-09)" []]
+                 ~foreground:(if icon_only then "inherit" else "var(--lx-gray-09)") []]
             else []))
     else if table_many then
       Ui_components.with_props
@@ -2264,7 +2305,7 @@ let rec view ?panel_active ?(jump_target = true) ?(positioned = false) ?(table_v
     | "node" | "asset" | "page" | "class" | "property" ->
         if ident = "logseq.property.class/extends" then
           extends_view ~jump_target ~table_view ctx row'
-        else node_view ~jump_target ~table_view ~bottom_pill ~bottom_expanded ctx row'
+        else node_view ~positioned ~jump_target ~table_view ~bottom_pill ~bottom_expanded ctx row'
     | "keyword" ->
         let value = D.row_value row' in
         let display = match value with
@@ -2283,7 +2324,7 @@ let rec view ?panel_active ?(jump_target = true) ?(positioned = false) ?(table_v
         then block_value_wrap ~panel_indent cell
         else cell
     in
-    if table_view || panel_indent then cell
+    if table_view || panel_indent || (positioned && D.value_empty_p (D.row_value row')) then cell
     else Properties_popup.with_value_hover ~property_type:ty cell
 
 and many_text_values_view ~jump_target ~panel_indent ctx row : t =
