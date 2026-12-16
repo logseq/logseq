@@ -1,0 +1,195 @@
+(ns logseq.e2e.cmdk-tag-pill-test
+  "E2E tests for `#tag` pills in the Omnibox (cmdk): the tag picker, the
+  \"Did you mean\" row, and creating a tagged page from the search input."
+  (:require
+   [clojure.test :refer [deftest testing is use-fixtures]]
+   [logseq.e2e.api :refer [ls-api-call!]]
+   [logseq.e2e.assert :as assert]
+   [logseq.e2e.fixtures :as fixtures]
+   [logseq.e2e.keyboard :as k]
+   [logseq.e2e.locator :as loc]
+   [logseq.e2e.util :as util]
+   [wally.main :as w])
+  (:import (com.microsoft.playwright Locator$GetByTextOptions)))
+
+(use-fixtures :once fixtures/open-page)
+(use-fixtures :each fixtures/new-logseq-page fixtures/validate-graph)
+
+(def ^:private input ".cp__cmdk-search-input")
+(def ^:private picker "[data-cmdk-tag-picker]")
+(def ^:private picker-chosen (str picker " [role=option][aria-selected=true]"))
+(def ^:private typing-pill ".cp__cmdk-tag-layer .cp__cmdk-tag.is-typing")
+(def ^:private tag-pill ".cp__cmdk-tag-layer .cp__cmdk-tag.is-tag")
+(def ^:private new-tag-pill ".cp__cmdk-tag-layer .cp__cmdk-tag.is-new")
+(def ^:private highlighted-row "[data-cmdk-item][data-highlighted]")
+(def ^:private create-dialog "div[role='dialog'].ls-dialog-cmdk")
+
+(defn- cmdk-item
+  "Omnibox result row whose text contains `text`."
+  [text]
+  (loc/filter "[data-cmdk-item]" :has-text text))
+
+(defn- create-dialog-title
+  "The page title in the dialog the Omnibox morphs into after creating a page."
+  [title]
+  (.getByText (w/-query (str create-dialog " div[data-testid='page title']"))
+              title
+              (.setExact (Locator$GetByTextOptions.) true)))
+
+(defn- ensure-tag!
+  "Create tag `tag-name` through the plugin API unless it exists. Tests in a
+  namespace share one graph, and clojure.test runs them in no fixed order."
+  [tag-name]
+  (when-not (ls-api-call! :editor.getTag tag-name)
+    (ls-api-call! :editor.createTag tag-name)))
+
+(defn- open-omnibox!
+  []
+  (util/search "")
+  (assert/assert-is-visible input))
+
+(defn- type-in-omnibox!
+  "Type `text` key by key. The picker opens on a typed `#` (an `insertText`
+  input event whose data is \"#\"); `w/fill` / `util/search` insert the whole
+  string at once and never open it."
+  [text]
+  (.focus (w/-query input))
+  (util/press-seq text {:delay 20}))
+
+(defn- assert-input-value
+  "Retries until the Omnibox input's value is `expected`."
+  [^String expected]
+  (.hasValue (assert/assert-that (w/-query input)) expected))
+
+(defn- tag-object-titles
+  "Titles of the nodes tagged with `tag-name`."
+  [tag-name]
+  (set (map #(get % "title") (ls-api-call! :editor.getTagObjects tag-name))))
+
+(deftest create-page-with-tag-from-picker
+  (testing "type `Badabing #lec`, pick #Lecture in the picker, ↵ creates the tagged page"
+    (ensure-tag! "Lecture")
+    (open-omnibox!)
+    (type-in-omnibox! "Badabing #lec")
+
+    (testing "the picker opens at the token with the existing tag chosen"
+      (w/wait-for picker)
+      (assert/assert-is-visible (loc/filter picker-chosen :has-text "Lecture"))
+      (assert/assert-is-visible (loc/filter typing-pill :has-text "#lec")))
+
+    (testing "↵ writes the tag in its own spelling plus a space, closes the picker and draws a pill"
+      (k/enter)
+      (w/wait-for-not-visible picker)
+      ;; ↵ picked the tag; it did not run a result row
+      (assert/assert-is-visible input)
+      (assert-input-value "Badabing #Lecture ")
+      (assert/assert-is-visible (loc/filter tag-pill :has-text "#Lecture"))
+      (assert/assert-have-count new-tag-pill 0))
+
+    (testing "↵ on the create row creates page `Badabing` tagged #Lecture"
+      (assert/assert-is-visible (loc/filter highlighted-row :has-text "Create page called 'Badabing'"))
+      (k/enter)
+      ;; the Omnibox morphs into the new page
+      (w/wait-for (create-dialog-title "Badabing"))
+      (assert/assert-is-visible
+       (loc/filter (str create-dialog " .block-tags .block-tag a.tag") :has-text "Lecture"))
+      (is (contains? (tag-object-titles "Lecture") "Badabing"))
+      (k/esc)
+      (w/wait-for-not-visible create-dialog))))
+
+(deftest typo-row-swaps-tag-with-tab
+  (testing "an unknown #tag one edit away from a tag offers it, and ⇥ swaps it in"
+    (ensure-tag! "Lecture")
+    (open-omnibox!)
+    (type-in-omnibox! "Notes #Lectrue")
+
+    (testing "Esc closes only the picker and keeps the text"
+      (w/wait-for picker)
+      (k/esc)
+      (w/wait-for-not-visible picker)
+      (assert/assert-is-visible input)
+      (assert-input-value "Notes #Lectrue")
+      (assert/assert-is-visible (loc/filter new-tag-pill :has-text "#Lectrue")))
+
+    (testing "a \"Did you mean #Lecture?\" row shows, and ↵ would still create, not swap"
+      (assert/assert-is-visible (cmdk-item "Did you mean #Lecture?"))
+      (assert/assert-is-hidden (loc/filter highlighted-row :has-text "Did you mean")))
+
+    (testing "⇥ swaps the token for the tag"
+      (k/tab)
+      (assert-input-value "Notes #Lecture")
+      (assert/assert-is-visible (loc/filter tag-pill :has-text "#Lecture"))
+      (assert/assert-have-count new-tag-pill 0)
+      (assert/assert-is-hidden (cmdk-item "Did you mean"))
+      (assert/assert-is-visible (cmdk-item "Create page called 'Notes'")))
+
+    (testing "Esc clears the input, a second Esc closes the Omnibox"
+      (k/esc)
+      (assert-input-value "")
+      (k/esc)
+      (w/wait-for-not-visible input))))
+
+(deftest closed-picker-uses-existing-tag-whatever-the-case
+  (testing "`#reading` with the picker closed is the tag Reading, not a new tag"
+    (ensure-tag! "Reading")
+    (open-omnibox!)
+    (type-in-omnibox! "Margins #reading")
+    (w/wait-for picker)
+    (k/esc)
+    (w/wait-for-not-visible picker)
+    (assert-input-value "Margins #reading")
+
+    (testing "the pill and the create row name the existing tag"
+      (assert/assert-is-visible (loc/filter tag-pill :has-text "#reading"))
+      (assert/assert-is-visible (loc/filter highlighted-row :has-text "Create as #Reading")))
+
+    (testing "↵ tags the page with Reading"
+      (k/enter)
+      (w/wait-for (create-dialog-title "Margins"))
+      (is (contains? (tag-object-titles "Reading") "Margins"))
+      ;; still one tag of that name, whatever the case
+      (is (= 1 (count (ls-api-call! :editor.getTagsByName "reading"))))
+      (k/esc)
+      (w/wait-for-not-visible create-dialog))))
+
+(deftest footer-button-picks-the-tag
+  (testing "clicking \"Use #Lecture\" in the footer picks the tag, as ↵ does"
+    (ensure-tag! "Lecture")
+    (open-omnibox!)
+    (type-in-omnibox! "Clicky #lec")
+    (w/wait-for picker)
+    (w/click (loc/filter ".hints-actions button" :has-text "Use #Lecture"))
+    (w/wait-for-not-visible picker)
+    (assert-input-value "Clicky #Lecture ")
+    (assert/assert-is-visible (loc/filter tag-pill :has-text "#Lecture"))
+    ;; the click didn't run the create row with a new tag `lec`
+    (is (empty? (ls-api-call! :editor.getTagsByName "lec")))
+    (k/esc)
+    (k/esc)
+    (w/wait-for-not-visible input)))
+
+(deftest existing-title-opens-or-adds-the-tag
+  (testing "a title that names a page already offers to open it or add the tag, never a second page"
+    (ensure-tag! "Lecture")
+    (when-not (ls-api-call! :editor.getPage "Seminar notes")
+      (ls-api-call! :editor.createPage "Seminar notes"))
+    (let [page-uuid (get (ls-api-call! :editor.getPage "Seminar notes") "uuid")]
+      (open-omnibox!)
+      (type-in-omnibox! "Seminar notes #Lecture")
+      (w/wait-for picker)
+      (k/esc)
+      (w/wait-for-not-visible picker)
+
+      (testing "Open is the default row, Add the second"
+        (assert/assert-is-visible (loc/filter highlighted-row :has-text "Open 'Seminar notes'"))
+        (assert/assert-is-visible (cmdk-item "Add #Lecture to this page")))
+
+      (testing "↓ ↵ adds the tag to that page"
+        (k/arrow-down)
+        (assert/assert-is-visible (loc/filter highlighted-row :has-text "Add #Lecture to this page"))
+        (k/enter)
+        (w/wait-for (create-dialog-title "Seminar notes"))
+        ;; the page that was there got the tag
+        (is (some #(= page-uuid (get % "uuid")) (ls-api-call! :editor.getTagObjects "Lecture")))
+        (k/esc)
+        (w/wait-for-not-visible create-dialog)))))
