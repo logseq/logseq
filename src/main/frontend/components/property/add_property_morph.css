@@ -99,8 +99,10 @@
 /* Picking a new name swaps the input for the name and a type select (or a
    value editor). The name stays on the box its text was typed in, its bullet
    in the gutter the "+" had, and the select's text on the name's line. The
-   search row is `.ls-property-add.property-key`; this one is the other. */
-.ls-add-property-morph .ls-property-input > .ls-property-add:not(.property-key) {
+   search row is `.ls-property-add.property-key`; this one is the other, when
+   it shows the name: picking an existing date property shows only its picker,
+   which keeps the popover's full width. */
+.ls-add-property-morph .ls-property-input > .ls-property-add:not(.property-key):has(> .property-key) {
   @apply items-start;
   margin: -0.25rem 0 0 -0.25rem;
   padding-left: var(--apm-text-x, var(--apm-text-x-guess));
