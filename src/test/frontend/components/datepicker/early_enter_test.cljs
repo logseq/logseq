@@ -1,6 +1,8 @@
 (ns frontend.components.datepicker.early-enter-test
   (:require [cljs.test :refer [deftest is testing]]
-            [frontend.components.datepicker.early-enter :as early-enter]))
+            [frontend.commands :as commands]
+            [frontend.components.datepicker.early-enter :as early-enter]
+            [frontend.state :as state]))
 
 (defn- with-window
   "Runs `f` with a stand-in `window` that records its keydown listeners. `f`
@@ -119,3 +121,20 @@
           (early-enter/take! (fn []))
           (unmount!)
           (is (listening?) "an unmount after the take doesn't end a newer hold"))))))
+
+(deftest date-commands-hold-enter-test
+  (with-window
+    (fn [{:keys [press! listening?]}]
+      (with-redefs [state/pub-event! (fn [_])
+                    state/set-editor-action! (fn [_])
+                    state/set-timestamp-block! (fn [_])]
+        (doseq [[command step] {"/Date picker" [:editor/show-date-picker]
+                                "/Scheduled" [:editor/set-scheduled]
+                                "/Deadline" [:editor/set-deadline]}]
+          (testing (str command " holds an Enter pressed before its picker opens")
+            (let [commits (atom 0)]
+              (commands/handle-step step)
+              (is (true? (press! "Enter")))
+              (early-enter/take! #(swap! commits inc))
+              (is (= 1 @commits))
+              (is (not (listening?))))))))))

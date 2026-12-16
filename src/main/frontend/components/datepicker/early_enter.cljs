@@ -1,7 +1,7 @@
 (ns frontend.components.datepicker.early-enter
   "Holds an Enter pressed right after a command that opens a date picker
-  (/Scheduled, /Deadline) until the picker is ready, so a fast Enter confirms
-  the picker's default date as an Enter after waiting would.
+  (/Date picker, /Scheduled, /Deadline) until the picker is ready, so a fast
+  Enter confirms the picker's default date as an Enter after waiting would.
 
   Between choosing the command and the picker's input taking focus, an Enter
   lands in the block editor (the picker isn't open yet) or in the popup's

@@ -10,7 +10,8 @@
    [logseq.e2e.locator :as loc]
    [logseq.e2e.util :as util]
    [wally.main :as w]
-   [wally.repl :as repl]))
+   [wally.repl :as repl])
+  (:import (com.google.gson JsonObject)))
 
 (use-fixtures :once fixtures/open-page)
 
@@ -246,19 +247,59 @@
       (k/enter)
       (assert-property-set-to-today command))))
 
+(defn- press-enter-twice!
+  "Presses Enter twice in a row through the DevTools protocol, which skips
+  the page's slow-mo pause between keys, as a fast typist presses them."
+  []
+  (let [page (w/get-page)
+        cdp (.newCDPSession (.context page) page)
+        key! (fn [type]
+               (let [args (JsonObject.)]
+                 (.addProperty args "type" ^String type)
+                 (.addProperty args "key" "Enter")
+                 (.addProperty args "code" "Enter")
+                 (.addProperty args "windowsVirtualKeyCode" ^Number (int 13))
+                 (when (= "keyDown" type)
+                   (.addProperty args "text" "\r"))
+                 (.send cdp "Input.dispatchKeyEvent" args)))]
+    (try
+      (dotimes [_ 2]
+        (key! "keyDown")
+        (key! "keyUp"))
+      (finally
+        (.detach cdp)))))
+
+(defn- choose-command-then-enter
+  "Types /`command`, chooses it with Enter and presses Enter again at once:
+  the second Enter lands while the picker is still opening."
+  [command]
+  (util/press-seq "/" {:delay 20})
+  (w/wait-for ".ui__popover-content")
+  (util/press-seq command {:delay 20})
+  (w/wait-for (format "a.menu-link.chosen:has-text('%s')" command))
+  (press-enter-twice!))
+
 (deftest scheduled-deadline-fast-enter-test
   (testing "Enter right after choosing /Scheduled or /Deadline with Enter sets today"
     (doseq [command ["Scheduled" "Deadline"]]
       (fixtures/create-page)
       (b/new-block (str command " test "))
-      (util/press-seq "/" {:delay 20})
-      (w/wait-for ".ui__popover-content")
-      (util/press-seq command {:delay 20})
-      (w/wait-for (format "a.menu-link.chosen:has-text('%s')" command))
-      ;; Both Enters in one keyboard action, as a fast typist presses them:
-      ;; the second lands while the picker is still opening.
-      (util/press-seq "\n\n")
+      (choose-command-then-enter command)
       (assert-property-set-to-today command))))
+
+(deftest date-picker-fast-enter-test
+  (testing "Enter right after choosing /Date picker with Enter inserts what a slower Enter does"
+    (b/new-block "slow ")
+    (util/input-command "Date picker")
+    (w/wait-for (str date-picker-input-selector ":focus"))
+    (k/enter)
+    (w/wait-for-not-visible ".ls-date-picker")
+    (let [slow (util/get-edit-content)]
+      (is (re-matches #"slow \[\[.+\]\]\s*" slow))
+      (b/new-block "fast ")
+      (choose-command-then-enter "Date picker")
+      (w/wait-for-not-visible ".ls-date-picker")
+      (is (= (string/replace-first slow "slow" "fast") (util/get-edit-content))))))
 
 (deftest date-command-keyboard-navigation-test
   (testing "date commands focus the calendar and support keyboard navigation"

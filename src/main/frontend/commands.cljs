@@ -725,6 +725,8 @@
       (restore-state))
     (do
       (state/set-timestamp-block! nil)
+      ;; As for /Scheduled: an Enter before the picker opens picks its date.
+      (early-enter/hold!)
       (state/set-editor-action! :datepicker))))
 
 (defmethod handle-step :editor/click-hidden-file-input [[_ _input-id]]
