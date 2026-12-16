@@ -188,18 +188,19 @@
       (aset (aget d i) 0 i))
     (dotimes [j (inc lb)]
       (aset (aget d 0) j j))
-    (doseq [i (range 1 (inc la))
-            j (range 1 (inc lb))]
-      (let [cost (if (= (nth a (dec i)) (nth b (dec j))) 0 1)
-            v (min (inc (aget (aget d (dec i)) j))
-                   (inc (aget (aget d i) (dec j)))
-                   (+ (aget (aget d (dec i)) (dec j)) cost))
-            v (if (and (> i 1) (> j 1)
-                       (= (nth a (dec i)) (nth b (- j 2)))
-                       (= (nth a (- i 2)) (nth b (dec j))))
-                (min v (+ (aget (aget d (- i 2)) (- j 2)) cost))
-                v)]
-        (aset (aget d i) j v)))
+    (dotimes [i' la]
+      (dotimes [j' lb]
+        (let [i (inc i') j (inc j')
+              cost (if (= (.charAt a i') (.charAt b j')) 0 1)
+              v (min (inc (aget (aget d (dec i)) j))
+                     (inc (aget (aget d i) (dec j)))
+                     (+ (aget (aget d (dec i)) (dec j)) cost))
+              v (if (and (> i 1) (> j 1)
+                         (= (.charAt a i') (.charAt b (- j 2)))
+                         (= (.charAt a (- i 2)) (.charAt b j')))
+                  (min v (+ (aget (aget d (- i 2)) (- j 2)) cost))
+                  v)]
+          (aset (aget d i) j v))))
     (aget (aget d la) lb)))
 
 (defn did-you-mean

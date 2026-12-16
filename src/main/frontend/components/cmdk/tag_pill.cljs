@@ -39,7 +39,8 @@
    :composing?* (atom false)
    :caret* (atom 0)
    :idx* (atom 0)
-   :catalog* (atom nil)})
+   :catalog* (atom nil)
+   :model-cache* (atom nil)})
 
 ;; Tag catalogue ---------------------------------------------------------------
 
@@ -112,19 +113,14 @@
                  :new-tag? true
                  :tag-name q}))))))
 
-(defn model
-  "What the input, layer, popover and footer show right now."
-  [{:keys [input* open?* composing?* caret* idx* catalog*]}]
-  (let [value (or @input* "")
-        caret @caret*
-        composing? @composing?*
-        catalog (or @catalog* [])
-        tokens (tag-tokens/parse value)
-        active (when (and @open?* (not composing?))
+(defn- compute-model
+  [value caret open? composing? idx catalog]
+  (let [tokens (tag-tokens/parse value)
+        active (when (and open? (not composing?))
                  (tag-tokens/token-at-caret tokens caret))
         q (some-> active :name)
         rows (when active (picker-rows catalog q))
-        idx (if (seq rows) (min @idx* (dec (count rows))) 0)
+        idx (if (seq rows) (min idx (dec (count rows))) 0)
         chosen (nth rows idx nil)
         ghost (when (and active
                          (= caret (:end active) (count value))
@@ -153,6 +149,20 @@
      :ghost ghost
      :typo typo
      :catalog catalog}))
+
+(defn model
+  "What the input, layer, popover and footer show right now. The layer,
+   popover, footer, create row and key handler all ask on every keystroke, so
+   the last answer is kept until one of its inputs changes."
+  [{:keys [input* open?* composing?* caret* idx* catalog* model-cache*]}]
+  (let [k [(or @input* "") @caret* @open?* @composing?* @idx*]
+        catalog (or @catalog* [])
+        [k' catalog' m] @model-cache*]
+    (if (and (= k k') (identical? catalog catalog'))
+      m
+      (let [m (apply compute-model (conj k catalog))]
+        (reset! model-cache* [k catalog m])
+        m))))
 
 ;; Rewriting the input ---------------------------------------------------------
 
