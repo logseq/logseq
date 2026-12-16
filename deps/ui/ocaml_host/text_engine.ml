@@ -803,6 +803,51 @@ let flow_node_rects t layout range =
       {rect with Lui_text.ry=line.ll_baseline-.metrics.ascent-.padding.tp_pad_top;
         rh=metrics.ascent+.metrics.descent+.padding.tp_pad_top+.padding.tp_pad_bottom}) rects
 
+(* Measurement only needs the union of a range's visual fragments. Scanning
+   caret units directly avoids materializing highlight rectangles that paint
+   needs for exact backgrounds and decorations. *)
+let flow_node_bounds t layout range =
+  let projection=range.range_projection in
+  if projection.flow_lo=projection.flow_hi then
+    let rect=Lui_text.caret_rect layout projection.flow_lo in
+    Some (rect.Lui_text.rx,rect.ry,rect.rx+.rect.rw,rect.ry+.rect.rh)
+  else
+    let len=String.length layout.Lui_text.lay_text in
+    let a=projection.flow_lo and b=projection.flow_hi in
+    let lo=min (max (min a b) 0) len and hi=min (max (max a b) 0) len in
+    if lo>=hi then None
+    else
+      let store=t.store () in
+      let metrics=Lui_text.metrics (cached_font t store range.range_node) in
+      let padding=Lui_paint.text_placement_of store range.range_node in
+      let x0=ref infinity and y0=ref infinity in
+      let x1=ref neg_infinity and y1=ref neg_infinity in
+      Array.iter (fun (line:Lui_text.line_layout) ->
+        let covered=ref false in
+        let left=ref infinity and right=ref neg_infinity in
+        Array.iter (fun u ->
+          if u.Lui_text.cs < hi && u.ce > lo then begin
+            covered:=true;
+            left:=min !left u.cx0;
+            let edge=match range.range_object with
+              | Some (width,_,_) -> u.cx0+.width
+              | None -> u.cx1 in
+            right:=max !right edge
+          end) line.ll_units;
+        if !covered then begin
+          let y,height=match range.range_object with
+            | Some (_,height,ascent) -> line.ll_baseline-.ascent,height
+            | None ->
+              line.ll_baseline-.metrics.ascent-.padding.tp_pad_top,
+              metrics.ascent+.metrics.descent+.padding.tp_pad_top+.padding.tp_pad_bottom
+          in
+          x0:=min !x0 !left;
+          x1:=max !x1 !right;
+          y0:=min !y0 y;
+          y1:=max !y1 (y+.height)
+        end) layout.Lui_text.lay_lines;
+      if !x0=infinity then None else Some (!x0,!y0,!x1,!y1)
+
 let text_flow t id offered =
   match shaped_flow t id offered with
   | None -> None
@@ -810,12 +855,11 @@ let text_flow t id offered =
     let scale=t.scale () in
     let rects=List.filter_map (fun range ->
       if not range.range_visible then None else
-      let rects=flow_node_rects t layout range in
-      let x,y,right,bottom=List.fold_left (fun (x,y,right,bottom) (r:Lui_text.rect) ->
-        min x r.rx,min y r.ry,max right (r.rx+.r.rw),max bottom (r.ry+.r.rh))
-        (infinity,infinity,neg_infinity,neg_infinity) rects in
-      if rects=[] then None else Some (range.range_node,
-        {Lui_scene.x=x*.scale;y=y*.scale;w=(right-.x)*.scale;h=(bottom-.y)*.scale})) body.flow_ranges in
+      match flow_node_bounds t layout range with
+      | None -> None
+      | Some (x,y,right,bottom) ->
+        Some (range.range_node,
+          {Lui_scene.x=x*.scale;y=y*.scale;w=(right-.x)*.scale;h=(bottom-.y)*.scale})) body.flow_ranges in
     Some {Lui_paint.flow_width=layout.lay_width*.scale;flow_height=layout.lay_height*.scale;
       flow_rects=rects}
 
