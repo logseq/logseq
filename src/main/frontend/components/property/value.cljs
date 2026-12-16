@@ -1515,7 +1515,7 @@
                                    (add-or-remove-property-value block property id selected? {})
                                    (when (fn? add-new-choice!)
                                      (add-new-choice!
-                                      {:value (select-keys entity [:db/id :block/uuid])
+                                      {:value (select-keys entity [:db/id :block/uuid :block/tags])
                                        :label (:block/title entity)}))
                                    ;; A new option selects the raw input string, so swap it for the
                                    ;; created entity's id to keep the checkbox and toggles consistent
@@ -1594,27 +1594,26 @@
                           :else
                           nil))})
         extends-property? (= (:db/ident property) :logseq.property.class/extends)
-        unscoped? (and (= :node (:logseq.property/type property))
-                       (empty? (:logseq.property/classes property))
-                       (not extends-property?)
-                       (not= :block/tags (:db/ident property)))
+        node-picker? (and (= :node (:logseq.property/type property))
+                         (not extends-property?)
+                         (not= :block/tags (:db/ident property)))
         ;; Render enough for the viewport first. Scrolling, including via the
         ;; arrow keys, expands to the select component's full result limit.
-        limit (when unscoped? (if first-page 100 20))
-        initial-limit (when unscoped? (if (and first-page (string/blank? query)) 100 20))
+        limit (when node-picker? (if first-page 100 20))
+        initial-limit (when node-picker? (if (and first-page (string/blank? query)) 100 20))
         result (if (string/blank? query) initial-choices matches)
         opts' (cond-> (assoc opts
                              :block block
                              :class-data class-data
-                             :node-picker? unscoped?
+                             :node-picker? node-picker?
                              :input-opts input-opts
-                             :input-debounce-ms (if unscoped? 25 150)
+                             :input-debounce-ms (if node-picker? 25 150)
                              :on-input (fn [v]
                                          (set-first-page! nil)
                                          (set-query! v))
                              :add-new-choice! (fn [choice]
                                                 (set-initial-choices! add-initial-node-choice choice)))
-                unscoped?
+                node-picker?
                 (assoc :first-page first-page
                        :on-load-more (when-not first-page set-first-page!)))]
 
@@ -1638,8 +1637,11 @@
      (fn []
        (when-not (string/blank? query)
          (let [active? (volatile! true)
+               classes (:logseq.property/classes property)
                search-opts (cond-> {:enable-snippet? false :include-breadcrumb? true :built-in? false}
-                             limit (assoc :node-picker? true :limit limit))]
+                             limit (assoc :node-picker? true :limit limit)
+                             (and limit (seq classes))
+                             (assoc :node-class-ids (scoped-class-ids classes (:structured-children-by-class-id class-data))))]
            (p/let [results (search/block-search repo query search-opts)]
              (when @active?
                (set-matches!
@@ -1648,7 +1650,7 @@
                        (string/includes? "page" (string/lower-case query)))
                   (conj page-class)))))
            #(vreset! active? false))))
-     [repo query limit page-class (:db/ident property)])
+     [repo query limit page-class (:db/ident property) (:structured-children-by-class-id class-data)])
 
     (when class-data
       (select-node property opts' result))))
