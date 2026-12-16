@@ -134,21 +134,21 @@ let svg_image_of ~hooks store scale id r : Lui_scene.image option =
       | None -> None
       | Some src0 ->
         let color = effective_fg hooks store id in
-        let src =
-          match color with
-          | Some { Lui_scene.r; g; b; a } ->
-            with_color src0 (Printf.sprintf "#%02x%02x%02x%02x" r g b a)
-          | None -> src0
-        in
         let w =
           max 1 (int_of_float (Float.ceil (r.Lui_scene.w *. scale)))
         and h =
           max 1 (int_of_float (Float.ceil (r.Lui_scene.h *. scale)))
         in
         let key = (name, w, h, color) in
-        match Hashtbl.find_opt cache key with
-        | Some hit -> hit
-        | None ->
+        match Hashtbl.find cache key with
+        | hit -> hit
+        | exception Not_found ->
+          let src =
+            match color with
+            | Some { Lui_scene.r; g; b; a } ->
+              with_color src0 (Printf.sprintf "#%02x%02x%02x%02x" r g b a)
+            | None -> src0
+          in
           let rendered =
             match Lui_svg.render src ~w ~h with
             | Ok img -> Some img
