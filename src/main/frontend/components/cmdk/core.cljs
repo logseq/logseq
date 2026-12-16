@@ -288,10 +288,12 @@
                        ;; "From Web" is the top result only when NO local PAGE matches the
                        ;; query (blocks don't count); otherwise graph results come first and
                        ;; web results after. (ported from design-improvements)
+                       ;; Judged on the text that was searched (no #tags).
+                       search-input (tag-tokens/search-text input)
                        has-local-matches?
-                       (if (< (count (string/trim input)) 3)
+                       (if (< (count (string/trim search-input)) 3)
                          true
-                         (let [query-words (string/split (string/lower-case (string/trim input)) #"\s+")]
+                         (let [query-words (string/split (string/lower-case (string/trim search-input)) #"\s+")]
                            (boolean
                             (some (fn [item]
                                     (when-let [block (:source-block item)]
@@ -964,13 +966,13 @@
 
 (defn- searching-state
   "`state` with the input as it is searched: `#tag` tokens only tag the page
-   being created, so results match the rest of the text."
+   being created, so results match the rest of the text. A live view, not a
+   copy: loaders compare their query with the input when results land to
+   drop stale ones."
   [state]
-  (let [input @(::input state)
-        text (tag-tokens/search-text input)]
-    (if (= text input)
-      state
-      (assoc state ::input (atom text)))))
+  (let [!input (::input state)]
+    (assoc state ::input (reify IDeref
+                           (-deref [_] (tag-tokens/search-text @!input))))))
 
 ;; The default load-results function triggers all the other load-results function
 (defmethod load-results :default [_ state*]
