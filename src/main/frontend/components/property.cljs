@@ -701,6 +701,12 @@
         {:id id
          :align "start"
          :auto-side? false
+         ;; It made its room above (`make-room-for-add-property-morph!`),
+         ;; once, before opening, and measures it to the boundary's box,
+         ;; which the room shui adds at a boundary's end never changes.
+         ;; shui's own making room would scroll the dialog body a second
+         ;; time, so it stays out of it.
+         :make-room? false
          :on-before-hide on-before-hide
          :on-after-hide on-after-hide
          :content-props
