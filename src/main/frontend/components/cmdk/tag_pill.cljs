@@ -309,7 +309,8 @@
   "Keys the tag picker owns. Returns true when it handled `e`; the Omnibox
    then leaves the key alone. With the popover open ↑↓ move its highlight,
    ↵ picks (or, when the token already is that tag, falls through so ↵ runs
-   the highlighted result), ⇥ accepts the ghost. ⇥ also swaps a \"Did you
+   the highlighted result), ⇥ accepts the ghost; ⇧↵ and ⌘↵ close it and
+   fall through. ⇥ also swaps a \"Did you
    mean\" suggestion. ←/→ step over pills."
   [ctx ^js e]
   (let [k (.-key e)
@@ -328,6 +329,11 @@
         (reset! (:idx* ctx) next-idx)
         (scroll-chosen-into-view! next-idx)
         true)
+
+      ;; ⇧↵ and ⌘↵ keep their Omnibox meaning (open in the sidebar).
+      (and active (= k "Enter")
+           (or (.-shiftKey e) (.-metaKey e) ctrl? (.-altKey e)))
+      (do (close! ctx) false)
 
       (and active (= k "Enter"))
       (cond
