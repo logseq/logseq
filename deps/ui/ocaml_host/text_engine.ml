@@ -772,9 +772,25 @@ let flow_body t id =
       let range_table=Hashtbl.create (List.length ranges) in
       List.iter (fun range -> Hashtbl.add range_table range.range_node
         range.range_projection) ranges;
+      let pieces = !pieces in
+      let flow_pieces =
+        match pieces with
+        | [] -> [||]
+        | first :: _ ->
+          let count = List.length pieces in
+          let array = Array.make count first in
+          let rec fill index = function
+            | [] -> ()
+            | piece :: rest ->
+              array.(index) <- piece;
+              fill (index - 1) rest
+          in
+          fill (count - 1) pieces;
+          array
+      in
       Some {flow_spans=List.rev_map (fun (range,style) -> {Lui_text.text;range;style}) !spans;
         flow_ranges=ranges;flow_range_table=range_table;
-        flow_pieces=Array.of_list (List.rev !pieces);flow_objects=List.rev !objects;title_layout=None} in
+        flow_pieces;flow_objects=List.rev !objects;title_layout=None} in
     (match previous,body with
      | Some (_,_,Some old),Some body when old.flow_spans<>body.flow_spans ->
        Lui_text.Cache.clear (layout_cache t id)
