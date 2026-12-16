@@ -121,6 +121,11 @@ type vstate =
 
   }
 
+type resource_watch =
+  { rw_keys : W.t list
+  ; rw_all : bool
+  }
+
 type query_functions =
   { expressions : (string, int) Hashtbl.t
   ; results : W.t Signal.state
@@ -148,6 +153,9 @@ type inst =
            under an older generation is stale (the view already moved
            to a newer context) and must not paint *)
   ; data_context_revision : int ref
+  ; catalog_watch : resource_watch option ref
+  ; resource_watch : resource_watch option ref
+  ; watch_entities : (string, unit) Hashtbl.t
   ; gallery_display_request : Ui_effect.request
   ; gallery_asset_request : Ui_effect.request
   ; gallery_width : int Signal.state
@@ -243,6 +251,9 @@ let make_with_state ?staging_current ~sched ~kind ~feature ~owner state : inst =
        | _ -> None)
   ; reconfigure_request = Ui_effect.request ()
   ; data_context_revision = ref (Runtime.model ()).Model.context_revision
+  ; catalog_watch = ref None
+  ; resource_watch = ref None
+  ; watch_entities = Hashtbl.create 64
   ; gallery_display_request = Ui_effect.request ()
   ; gallery_asset_request = Ui_effect.request ()
   ; gallery_width = Signal.state sched 0
@@ -270,6 +281,43 @@ let current_context () =
   fun () ->
     (Runtime.model ()).Model.context_revision = revision
     && Runtime.repo () = repo && Runtime.route () = route
+
+let make_watch keys all =
+  (* Unknown or intentionally empty dependency sets keep the historical
+     conservative refresh behavior. Empty can mean "not computable" for
+     expensive whole-graph resources such as unlinked references. *)
+  Some { rw_keys = keys; rw_all = all || keys = [] }
+
+let watch_hit watch affected =
+  watch.rw_all
+  || List.exists (fun key -> List.mem key affected) watch.rw_keys
+
+let clear_catalog_watch inst = inst.catalog_watch := None
+let set_catalog_watch inst keys all = inst.catalog_watch := make_watch keys all
+let clear_resource_watch inst =
+  inst.resource_watch := None;
+  Hashtbl.reset inst.watch_entities
+
+let set_resource_watch inst keys all = inst.resource_watch := make_watch keys all
+let watch_entity inst uuid = Hashtbl.replace inst.watch_entities uuid ()
+
+let watch_entities_hit inst affected =
+  List.exists
+    (function
+      | W.Array [ W.Keyword "entity"; W.Uuid uuid ] ->
+          Hashtbl.mem inst.watch_entities uuid
+      | _ -> false)
+    affected
+
+let resource_watch_hit inst affected =
+  affected = []
+  ||
+  match (!(inst.catalog_watch), !(inst.resource_watch)) with
+  | Some catalog, Some resource ->
+      watch_hit catalog affected
+      || watch_hit resource affected
+      || watch_entities_hit inst affected
+  | _ -> true
 
 let get inst : vstate = Runtime.signal_get inst.st
 
