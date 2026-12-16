@@ -2379,6 +2379,8 @@
           (.send cdp "Input.insertText" (doto (JsonObject.) (.addProperty "text" "Extra")))
           (finally
             (.detach cdp))))
+      (assert-editor-value! "Before [[AlphaExtra]] then [[Beta]]")
+      (assert/assert-is-visible (loc/filter popup :has-text "AlphaExtra"))
       (k/enter)
       (assert/assert-is-hidden popup)
       (assert-page-ref-after-click! target))))
