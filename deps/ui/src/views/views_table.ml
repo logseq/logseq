@@ -400,17 +400,14 @@ let select_row_control ?hovered ?rows inst item : t =
       ~visible ~shown ~mixed:(Signal.constant ctx.ui_scheduler false)
       ~on_toggle:(fun checked shift ->
         select_row ?rows inst ~uuid:(fst (Signal.get item)) ~checked ~shift) in
-  (
-  row ~cross:`center
-    [ (* cljs label.jtrigger[data-table-row-select] — e2e clicks it
-         through row.locator("[data-table-row-select]") *)
-      Ui_components.with_props [ Ui_components.Prop.cursor `pointer ]
-      (row ~cross:`center ~main:`center ~width:32 ~height:32
-        ~min_width:0 ~grow:1.
-        ~style_class:"jtrigger"
-        ~data_attrs:[ ("data-table-row-select", "true") ]
-        [ checkbox ])
-    ]))
+  ((* cljs label.jtrigger[data-table-row-select] — e2e clicks it
+       through row.locator("[data-table-row-select]") *)
+   Ui_components.with_props [ Ui_components.Prop.cursor `pointer ]
+     (row ~cross:`center ~main:`center ~width:32 ~height:32
+       ~min_width:0
+       ~style_class:"jtrigger"
+       ~data_attrs:[ ("data-table-row-select", "true") ]
+       [ checkbox ])))
 
 let select_cell ?hovered ?rows inst ~row_uuid ~blk : t =
  Lui_elements.scoped (fun ctx ->
@@ -1364,8 +1361,7 @@ let dnd_live n : t =
       ; ("aria-atomic", "true") ]
     []
 
-(* class-objects tables show the add-property column; matching rows get
-   a trailing empty cell *)
+(* class-objects tables show the add-property column in their header. *)
 let show_add_property inst =
   match inst.V.kind with
   | V.KTagPage _ -> !Runtime.current_page
@@ -1473,14 +1469,7 @@ let row_el ?(shown = fun _ -> None) ?(reuse = false) ~group_key inst (cols : V.c
                         ~background:
                           "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
                         (List.map cell pinned))
-                 ; row ~grow:1.
-                     (List.map cell free
-                      @ (match (if Ui_services.env_publishing () then None else show_add_property inst) with
-                         | Some _ ->
-                             [ box
-                                 [ box ~style_class:"ls-table-cell"
-                                     [ row ~cross:`center ~grow:1. [] ] ] ]
-                         | None -> [])) ])))))
+                 ; row ~grow:1. (List.map cell free) ])))))
 
 (* Lists shorter than their initial viewport already fit in the eager
    window. Paginated streams always need a viewport for the end signal. *)
