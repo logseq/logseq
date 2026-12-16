@@ -573,6 +573,27 @@
                (not (some-> next-el (.closest "[data-cmdk-tag-picker], .hints-actions"))))
       (close! ctx))))
 
+(declare token-rect)
+
+(defn- reveal-caret!
+  "Scroll the input so `x`, where its caret now is on screen, shows with a
+   little room past it. A caret set from script stays where Chrome had the
+   text, which after stepping over a long pill can be past the edge."
+  [ctx x]
+  (when-let [^js el (input-el ctx)]
+    (let [r (.getBoundingClientRect el)
+          cs (js/getComputedStyle el)
+          px #(js/parseFloat (gobj/get cs %))
+          left (+ (.-left r) (px "borderLeftWidth") (px "paddingLeft"))
+          right (- (.-right r) (px "borderRightWidth") (px "paddingRight"))
+          room (min 24 (/ (- right left) 4))]
+      (cond
+        (> x (- right room))
+        (set! (.-scrollLeft el) (+ (.-scrollLeft el) (- x (- right room))))
+
+        (< x (+ left room))
+        (set! (.-scrollLeft el) (- (.-scrollLeft el) (- (+ left room) x)))))))
+
 (defn- skip-token!
   "←/→ step over a whole closed token, so a pill moves like one character."
   [ctx ^js e dir]
@@ -591,6 +612,8 @@
                              (tag-tokens/parse (.-value el)))]
         (util/stop e)
         (set-caret! ctx (if (= dir :right) (:end token) (:start token)))
+        (when-let [^js r (token-rect ctx (:start token))]
+          (reveal-caret! ctx (if (= dir :right) (.-right r) (.-left r))))
         true))))
 
 (defn- option-id
