@@ -229,20 +229,36 @@
           (w/wait-for (str ".ls-icon-" (get priority->icon priority
                                             (str "priorityLvl" priority)))))))))
 
+(defn- assert-property-set-to-today
+  [command]
+  (assert/assert-editor-mode)
+  (util/exit-edit)
+  (is (= command (util/get-text ".property-k")))
+  (is (= "Today" (util/get-text ".ls-datetime a.page-ref"))))
+
 (deftest scheduled-deadline-test
   (testing "task scheduled and deadline commands"
     (doseq [command ["Scheduled" "Deadline"]]
       (fixtures/create-page)
-      (let [text (str command " test ")]
-        (b/new-block text)
-        (util/input-command command)
-        ;; The picker focuses its input after it opens; Enter there sets today.
-        (w/wait-for (str date-picker-input-selector ":focus"))
-        (k/enter)
-        (assert/assert-editor-mode)
-        (util/exit-edit)
-        (is (= command (util/get-text ".property-k")))
-        (is (= "Today" (util/get-text ".ls-datetime a.page-ref")))))))
+      (b/new-block (str command " test "))
+      (util/input-command command)
+      ;; No wait for the picker: Enter while it opens sets today.
+      (k/enter)
+      (assert-property-set-to-today command))))
+
+(deftest scheduled-deadline-fast-enter-test
+  (testing "Enter right after choosing /Scheduled or /Deadline with Enter sets today"
+    (doseq [command ["Scheduled" "Deadline"]]
+      (fixtures/create-page)
+      (b/new-block (str command " test "))
+      (util/press-seq "/" {:delay 20})
+      (w/wait-for ".ui__popover-content")
+      (util/press-seq command {:delay 20})
+      (w/wait-for (format "a.menu-link.chosen:has-text('%s')" command))
+      ;; Both Enters in one keyboard action, as a fast typist presses them:
+      ;; the second lands while the picker is still opening.
+      (util/press-seq "\n\n")
+      (assert-property-set-to-today command))))
 
 (deftest date-command-keyboard-navigation-test
   (testing "date commands focus the calendar and support keyboard navigation"
