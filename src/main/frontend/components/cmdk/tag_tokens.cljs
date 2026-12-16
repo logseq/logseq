@@ -8,17 +8,30 @@
   [ch]
   (and (some? ch) (some? (re-find #"\s" ch))))
 
+(def ^:private tag-delimiters
+  "Characters that end a plain `#name`, as the editor's parser reads tags."
+  #{"," "!" "?" ":" "\"" "'"})
+
+(def ^:private tag-trailing
+  "Characters a plain `#name` may contain but not end with (`#v1.2`, but
+   `#Lecture.` is Lecture)."
+  #{"." ";"})
+
 (defn- word-end
   "Index where a plain `#name` token that starts at `from` ends: the first
-   whitespace or comma, or the end of `s`."
+   whitespace or delimiter, less any trailing `.`/`;`, or the end of `s`."
   [s from]
-  (let [n (count s)]
-    (loop [i from]
-      (if (and (< i n)
-               (let [ch (nth s i)]
-                 (not (or (whitespace? ch) (= ch ",")))))
-        (recur (inc i))
-        i))))
+  (let [n (count s)
+        end (loop [i from]
+              (if (and (< i n)
+                       (let [ch (nth s i)]
+                         (not (or (whitespace? ch) (contains? tag-delimiters ch)))))
+                (recur (inc i))
+                i))]
+    (loop [end end]
+      (if (and (> end from) (contains? tag-trailing (nth s (dec end))))
+        (recur (dec end))
+        end))))
 
 (defn- token-at
   "The token a `#` at index `i` starts, or nil when this `#` doesn't start a
@@ -74,18 +87,34 @@
        distinct
        vec))
 
-(defn strip-tags
-  "`s` without its tag tokens, whitespace collapsed: the title of the page the
-   tags go on."
-  [s]
-  (let [s (or s "")
-        tokens (filter tag-token? (parse s))]
-    (-> (loop [pos 0 [token & more] tokens acc []]
-          (if token
-            (recur (:end token) more (conj acc (subs s pos (:start token))))
-            (apply str (conj acc (subs s pos)))))
+(defn- remove-tokens
+  "`s` without `tokens`, whitespace collapsed. Separators left between tags
+   (`#a, #b`) go with them, and punctuation right after a tag closes up to
+   the text before it (`Notes #Lecture.` → `Notes.`)."
+  [s tokens]
+  (let [segments (loop [pos 0 [token & more] tokens acc []]
+                   (if token
+                     (recur (:end token) more (conj acc (subs s pos (:start token))))
+                     (conj acc (subs s pos))))]
+    (-> (reduce (fn [acc [i segment]]
+                  (let [after-token? (pos? i)
+                        segment (if (and after-token? (re-matches #"[\s,;:]*" segment))
+                                  " "
+                                  segment)]
+                    (if (and after-token? (re-find #"^[.,;:!?]" segment))
+                      (str (string/trimr acc) segment)
+                      (str acc segment))))
+                ""
+                (map-indexed vector segments))
         (string/replace #"\s+" " ")
-        string/trim)))
+        string/trim
+        (string/replace #"^[,;:]\s*|\s*[,;:]$" ""))))
+
+(defn strip-tags
+  "`s` without its tag tokens: the title of the page the tags go on."
+  [s]
+  (let [s (or s "")]
+    (remove-tokens s (filter tag-token? (parse s)))))
 
 (defn search-text
   "What the Omnibox searches for: `s` without its `#` tokens (a lone `#`
@@ -97,12 +126,7 @@
         tokens (parse s)]
     (if (empty? tokens)
       s
-      (let [text (-> (loop [pos 0 [token & more] tokens acc []]
-                       (if token
-                         (recur (:end token) more (conj acc (subs s pos (:start token))))
-                         (apply str (conj acc (subs s pos)))))
-                     (string/replace #"\s+" " ")
-                     string/trim)]
+      (let [text (remove-tokens s tokens)]
         (if (string/blank? text) s text)))))
 
 (defn token-at-caret

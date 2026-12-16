@@ -26,7 +26,19 @@
   (testing "a comma ends a plain tag"
     (is (= [{:start 0 :end 2 :name "a" :bracket? false :closed? true}
             {:start 4 :end 6 :name "b" :bracket? false :closed? true}]
-           (tag-tokens/parse "#a, #b")))))
+           (tag-tokens/parse "#a, #b"))))
+  (testing "tags end where the editor's parser ends them"
+    (is (= ["Lecture"] (names "Notes #Lecture.")))
+    (is (= ["Lecture" "Lecture" "Lecture"] (names "#Lecture! #Lecture? #Lecture:")))
+    (is (= ["Lecture"] (names "a #Lecture's notes")))
+    (is (= ["Foo" "Foo"] (names "#Foo.. #Foo;")))
+    (is (= {:start 6 :end 14} (select-keys (first (tag-tokens/parse "Notes #Lecture.")) [:start :end]))))
+  (testing "a . or ; inside a tag stays part of it"
+    (is (= ["v1.2"] (names "#v1.2 notes")))
+    (is (= ["a.b"] (names "#a.b.")))
+    (is (= ["Foo;bar"] (names "#Foo;bar"))))
+  (testing "a # with only punctuation after it isn't a tag"
+    (is (= [] (names "#. more")))))
 
 (deftest parse-bracket-tags
   (testing "#[[...]] holds a name with spaces"
@@ -56,7 +68,13 @@
     (is (= [] (tag-tokens/tag-names "Title #")))
     (is (= "Title #" (tag-tokens/strip-tags "Title #"))))
   (testing "C# stays in the title"
-    (is (= "C# tips" (tag-tokens/strip-tags "C# tips #Lecture")))))
+    (is (= "C# tips" (tag-tokens/strip-tags "C# tips #Lecture"))))
+  (testing "punctuation after a tag closes up; separators between tags go"
+    (is (= "Notes." (tag-tokens/strip-tags "Notes #Lecture.")))
+    (is (= "Notes" (tag-tokens/strip-tags "Notes #Lecture, #Book")))
+    (is (= "Meeting about x" (tag-tokens/strip-tags "Meeting #a, #b about x")))
+    (is (= "Notes" (tag-tokens/strip-tags "#Lecture, Notes")))
+    (is (= "Notes, more" (tag-tokens/strip-tags "Notes #Lecture, more")))))
 
 (deftest search-text
   (is (= "Badabing Badaboom" (tag-tokens/search-text "Badabing Badaboom #Lecture")))
