@@ -1450,15 +1450,28 @@ let row_el ?(shown = fun _ -> None) ?(reuse = false) ~group_key inst columns ite
   let pinned, free =
     List.partition (fun (c, _) -> is_pinned (V.get inst) c) columns
   in
-  (* Only pinned cells need a common positioning container. *)
+  (* Only pinned cells need sticky positioning. A single native pinned cell
+     can carry the same positioning directly; web keeps the shared wrapper
+     queried by the DOM scroll-into-view path. *)
+  let sticky_background =
+    "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))" in
+  let sticky_props =
+    [ Ui_components.Prop.position `sticky
+    ; Ui_components.Prop.inset_left 0.
+    ; Ui_components.Prop.z_index 8 ]
+  in
   let pinned_cells =
-    Ui_components.with_props
-      [ Ui_components.Prop.position `sticky
-      ; Ui_components.Prop.inset_left 0.
-      ; Ui_components.Prop.z_index 8 ]
-      (row ~style_class:"sticky-columns"
-         ~background:"var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
-         (List.map cell pinned)) in
+    match pinned with
+    | [ only ] when Platform.desktop ->
+        Ui_parts.string_prop L.StyleClass ~value:"sticky-columns"
+          (Ui_components.with_props
+             (Ui_components.Prop.background sticky_background :: sticky_props)
+             (cell only))
+    | _ ->
+        Ui_components.with_props sticky_props
+          (row ~style_class:"sticky-columns"
+             ~background:sticky_background
+             (List.map cell pinned)) in
   (Ui_parts.class_signal sel_sig
         (fun sel ->
           "ls-table-row ls-block" ^ if sel then " selected" else "")
