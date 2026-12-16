@@ -554,6 +554,52 @@ let time_machine_track rows ~scope ~scrubbed_signal ~on_scrub =
         f ())
       ~error:(fun _ -> ())
   in
+  let count = Array.length index.timeline_array in
+  let current_row_index () =
+    match Runtime.signal_get scrubbed_signal with
+    | Some target -> Option.value (Hashtbl.find_opt index.timeline_positions target) ~default:0
+    | None -> 0
+  in
+  let select_row_index row_index =
+    if count > 0 then begin
+      let row_index = max 0 (min (count - 1) row_index) in
+      on_scrub index.timeline_array.(row_index) ~final:true
+    end
+  in
+  let on_navigation_key (event : Lui_elements.navigation_key) =
+    let step = if event.shift then 10 else 1 in
+    let current = current_row_index () in
+    match event.key with
+    | "ArrowLeft" | "ArrowDown" -> select_row_index (current + step)
+    | "ArrowRight" | "ArrowUp" -> select_row_index (current - step)
+    | "PageDown" -> select_row_index (current + 10)
+    | "PageUp" -> select_row_index (current - 10)
+    | "Home" -> select_row_index (count - 1)
+    | "End" -> select_row_index 0
+    | _ -> ()
+  in
+  let slider_data_attrs value =
+    let row_index =
+      match value with
+      | Some target -> Option.value (Hashtbl.find_opt index.timeline_positions target) ~default:0
+      | None -> 0
+    in
+    let position = if count <= 0 then 0 else count - row_index in
+    let value_text =
+      match find_version index value with
+      | Some v -> version_detail_title v
+      | None -> ""
+    in
+    [ "style", "touch-action:none"
+    ; "role", "slider"
+    ; "tabindex", "0"
+    ; "aria-label", U.t "page.history/time-machine"
+    ; "aria-orientation", "horizontal"
+    ; "aria-valuemin", "1"
+    ; "aria-valuemax", string_of_int (max 1 count)
+    ; "aria-valuenow", string_of_int (max 1 position)
+    ; "aria-valuetext", value_text ]
+  in
   let ratio_signal = Signal.map (fun value -> ratio_of_version index value) (Signal.value scrubbed_signal) in
   let track_visual =
     row ~key:"tm-track-visual" ~cross:`center ~grow:1. ~min_width:0
@@ -576,7 +622,8 @@ let time_machine_track rows ~scope ~scrubbed_signal ~on_scrub =
         [ Ui_components.Prop.cursor `pointer; Ui_components.Prop.user_select `none ]
         (row ~key:"tm-track" ~accessibility_identifier:"page-history-time-machine-track"
            ~cross:`center ~height:28 ~min_width:0
-           ~data_attrs:[ "style", "touch-action:none" ]
+           ~data_attrs:(reactive slider_data_attrs (Signal.value scrubbed_signal))
+           ~on_navigation_key
            ~pointer_capture:true
            ~on_pointer_down:(fun detail ->
              if detail.Lui_protocol.button = 0 then begin
