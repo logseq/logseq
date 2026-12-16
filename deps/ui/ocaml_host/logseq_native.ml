@@ -6160,6 +6160,19 @@ let () =
             | _ -> input
           else input
         in
+        (* Auto-repeat is a rate signal, not a sequence of distinct key
+           presses. Once the host falls about one repeat tick behind, older
+           structural repeats have already missed their visible frame and
+           would otherwise keep mutating the outline after key release.
+           Distinct physical presses have repeat=false and remain lossless. *)
+        let stale_repeat =
+          match input, event.kind with
+          | Some (Input.Key_down ((Input.Return | Input.Backspace | Input.Delete), _, true)),
+            Sdl.Event.Key_down _ ->
+            Int64.sub (Sdl.get_ticks_ns ()) event.timestamp_ns > 50_000_000L
+          | _ -> false
+        in
+        let input = if stale_repeat then None else input in
         (* Injected snapshots have no raw SDL payload for embedded WebKit. *)
         let webview_handled = not injected && event.window_id = Sdl.get_window_id !win
           && Host_webviews.forward_sdl_event webviews
@@ -6349,7 +6362,7 @@ let () =
                   (Printf.sprintf {|{"text":%s}|} (jstr s))
             | _ -> ())
          | None -> ());
-        if not !component_input && not key_pre_dispatched then emit_dom_event e
+        if not !component_input && not key_pre_dispatched && not stale_repeat then emit_dom_event e
         end;
         (* Count mailbox work when it drains and Cocoa exposures when they paint. *)
         match event.kind with

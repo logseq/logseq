@@ -34,7 +34,7 @@ let block_selector =
    :logseq.property/deleted-at]}]"
 
 let block_map db (block : entity) : Wire.t option =
-  match pull_string db block_selector (Entity_id block.id) with
+  match Ds_timed.pull_string ~caller:__FUNCTION__ db block_selector (Entity_id block.id) with
   | Some p -> Some (Ds_wire.transit_of_pulled p)
   | None -> None
 
@@ -75,7 +75,7 @@ let get_comment_threads_for_block args =
         (match uuid_v with
          | Some v ->
              let rows =
-               q_string db
+               Ds_timed.q_string ~caller:__FUNCTION__ db
                  ~inputs:[ Arg_scalar (Result_value v) ]
                  "[:find [?comments-area ...] \
                    :in $ ?block-uuid \
@@ -100,7 +100,7 @@ let get_comment_threads_for_block args =
          | None -> Wire.nil))
 
 let () =
-  Dispatcher.register "thread-api/get-comment-threads-for-block"
+  Read_query.register "thread-api/get-comment-threads-for-block"
     get_comment_threads_for_block
 
 (* ---- write side: ensure-comments-area / delete-comment ---- *)

@@ -23,16 +23,9 @@ let readonly_block_target target =
   | None -> false
 
 let block_edit_exclusions_except_links =
-  "button, input, audio, video, details, summary, \
-   sup.fn, [contenteditable=true], .cloze, \
-   .cloze-revealed, .query-table, .image-resize, \
-   .view-action-type, .ui-fenced-code-editor, \
-   .block-editor, .prefix-link, .asset-container, .is-pdf, \
-   .video-embed-shell, .video-embed-frame, \
-   .video-embed-resize-handle, .ls-comment-row, \
-   [data-pressable]"
+  Editor_selectors.block_edit_exclusions_except_links
 
-let block_edit_exclusions = "a, " ^ block_edit_exclusions_except_links
+let block_edit_exclusions = Editor_selectors.block_edit_exclusions
 
 let ( let* ) p f = Js.Promise.then_ f p
 
@@ -815,9 +808,6 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
             Ui_services.clipboard_copy
               (Printf.sprintf "{{embed ((%s))}}" uuid);
             m
-        | "e" when meta ->
-            A.quick_add ();
-            m
         | "." when (meta || ctrl) && zoom_in_binding_live () ->
             (* editor/zoom-in: mod+. and mod+shift+. both zoom — on
                non-mac ctrl is the primary modifier and does not fold
@@ -1430,10 +1420,6 @@ let on_normal_key ev =
       | "y" when mods ev ->
           ev.Ui_services.prevent_default ();
           A.redo ()
-      | "e" when mods ev ->
-          (* cljs mod+e quick-add also fires outside edit mode *)
-          ev.Ui_services.prevent_default ();
-          A.quick_add ()
       | "c" when ev.Ui_services.meta ->
           (* editor/copy and copy-text share the text-copy path *)
           ev.Ui_services.prevent_default ();
@@ -1441,6 +1427,11 @@ let on_normal_key ev =
       | "x" when ev.Ui_services.meta && not shift ->
           ev.Ui_services.prevent_default ();
           run_cid "editor/cut"
+      | _ when Keymap_data.matches_key "editor/quick-add"
+                ~key:(shortcut_key ev) ~meta ~ctrl:ev.Ui_services.ctrl
+                ~shift ~alt ->
+          ev.Ui_services.prevent_default ();
+          A.quick_add ()
       | _ -> ())
 
 (* a key whose target is this block's conduit input — the sink's own
@@ -1547,6 +1538,12 @@ type vertical_retry =
   }
 
 let pending_vertical : vertical_retry option ref = ref None
+
+let quick_add_key_event (key : Edit_model.key_event) =
+  not key.Edit_model.synthetic
+  && Keymap_data.matches_key "editor/quick-add"
+    ~key:(shortcut_key_str key.Edit_model.key) ~meta:key.Edit_model.meta
+    ~ctrl:key.Edit_model.ctrl ~shift:key.Edit_model.shift ~alt:key.Edit_model.alt
 
 let same_vertical_session p e =
   e.S.uuid = p.vr_uuid && e.S.scope = p.vr_scope && e.S.epoch == p.vr_epoch
@@ -1725,6 +1722,18 @@ and cancel_pending_vertical () =
    Logseq keymap owns the commands first, Edit_input handles the rest,
    and buffer changes schedule the debounced save plus popup matching *)
 and apply_input ?frame ?(vertical_retry = false) uuid ev =
+  let quick_add_key =
+    match ev with
+    | Edit_input.Key (key, _) -> quick_add_key_event key
+    | _ -> false
+  in
+  if quick_add_key then
+    (* Match the physical key before platform editing normalization rewrites
+       it (for example Ctrl+Left into Alt+Left for word movement). The
+       document chord layer yields while autocomplete is open, and the same
+       stroke submits Quick Add from its dialog. *)
+    A.quick_add ()
+  else
   let ev =
     match ev with
     | Edit_input.Key (key, repeat)
@@ -2060,7 +2069,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
       (match ev, S.editing () with
        | Edit_input.Key
            ({ Edit_model.key = "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
-            ; meta = false; ctrl = false; alt = false; shift = false }, _), Some current
+            ; meta = false; ctrl = false; alt = false; shift = false; _ }, _), Some current
          when current.S.epoch == e.S.epoch ->
            S.note_editor_start_pos_from_arrow current.S.model.Edit_model.caret;
            S.record_history_start ~force:true current
@@ -2152,7 +2161,8 @@ let () =
   A.drain_navigation_input := cancel_pending_vertical;
   S.surface_input := (fun frame uuid input -> apply_input ~frame uuid input);
   Editor_sink.key_passthrough := (fun uuid key ->
-    key = "Tab" && S.editing_uuid () = Some uuid && ac_popup_open ())
+    key = "Tab" && S.editing_uuid () = Some uuid && ac_popup_open ());
+  Editor_sink.key_prevent_default := quick_add_key_event
 
 (* translate a DOM keydown into the Edit_input event the conduit would
    have emitted for it *)
@@ -2171,7 +2181,7 @@ let dispatch_command cid =
   in
   let input key = Option.iter (fun editing ->
       apply_input ?frame:!S.active_frame editing.S.uuid
-        (Edit_input.Key (Edit_model.key_ev key, false))) (S.editing ())
+        (Edit_input.Key (Edit_model.key_ev ~synthetic:true key, false))) (S.editing ())
   in
   match S.editing (), cid with
   | _, "editor/copy-page-url" ->
@@ -2290,6 +2300,7 @@ let pending_event ev : Edit_input.event option =
     ; alt = ev.Ui_services.alt
     ; meta = ev.Ui_services.meta
     ; ctrl = ev.Ui_services.ctrl
+    ; synthetic = false
     }
   in
   match kev.key with

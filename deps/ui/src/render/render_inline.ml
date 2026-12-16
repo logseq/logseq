@@ -46,11 +46,10 @@ let substring_finder s =
         Hashtbl.replace searches pat (i, found);
         found
 
-(* .bracket's opacity:0.3 in lui-core.css is stylesheet chrome — the
-   muted-foreground token carries the same soft look to native backends *)
 let bracket s =
   text ~style_class:"bracket" ~foreground:"muted-foreground"
-    ~data_attrs:[ ("style", "opacity:0.3;display:inline-flex") ]
+    ?data_attrs:(if Platform.desktop then None
+                 else Some [ "style", "opacity:0.3;display:inline-flex" ])
     ~value:s []
 
 let show_brackets model =
@@ -65,12 +64,13 @@ let bracket_if_shown model_source s =
     model_source)
     (bracket s)
 
-(* cljs page-reference wraps the anchor in .preview-ref-link —
-   logseq-span hosts, not text: children of a text node never draw on
-   hosts that treat text as a leaf (native) *)
-let preview_link inner =
-  D.el ~tag:"span"
-    [ D.el ~tag:"span" ~style_class:"preview-ref-link" [ inner ] ]
+let native_inline_parent context = function
+  | Some parent ->
+      Lui_ui.host context = Lui_protocol.GenericHost
+      && (match Lui_runtime.extension_identifier context.Lui_ui.ui_application parent with
+          | Some identifier -> identifier = "logseq-span"
+          | None -> Lui_ui.node_kind context parent = Lui_protocol.Paragraph)
+  | None -> false
 
 let title_span ?key ?(attrs = []) ~style_class children =
   D.el ?key ~tag:"span" ~style_class ~attrs children
@@ -83,7 +83,7 @@ let title_span ?key ?(attrs = []) ~style_class children =
    hover previews (popups_view a[data-ref]) and cljs-parity selectors
    (a.tag[data-ref][data-uuid][draggable] > span; link's
    .lui-link-content satisfies the child span) *)
-let page_link ~(tag : bool) ?label ?uuid_sig name : t =
+let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
  Lui_elements.scoped (fun context ->
   let name = String.trim name in
   (* SwiftUI Link activation also comes from keyboard/accessibility actions,
@@ -97,7 +97,10 @@ let page_link ~(tag : bool) ?label ?uuid_sig name : t =
     | Some l when String.trim l <> "" -> l
     | _ -> if tag then "#" ^ name else name
   in
-  let cls = if tag then "tag" else "page-ref" in
+  let cls =
+    (if preview then "preview-ref-link " else "")
+    ^ if tag then "tag" else "page-ref"
+  in
   let fg =
     if tag then Ui_components.tag_link_foreground
     else "var(--lx-accent-11, var(--ls-link-text-color))"
@@ -2530,16 +2533,22 @@ and page_ref ?(tag = false) ?label ~refs ~self ?(table = false) name =
     let st = name_uuid_state context name in
     let uuid_sig = (Signal.value st) in
     if tag then
-      Lui_elements.mount context ?parent (preview_link (page_link ~tag:true ~uuid_sig name))
+      Lui_elements.mount context ?parent (page_link ~tag:true ~uuid_sig ~preview:true name)
     else
       let model_source = Runtime.model_signal () in
-      Lui_elements.mount context ?parent (D.el ~tag:"span" ~style_class:"page-reference"
-        ~attrs_signal_v:
-          (Logseq_el.attrs_signal uuid_sig
-             (fun u -> [ ("data-ref", if u = "" then name else u) ]))
+      let children =
         [ bracket_if_shown model_source "[["
-        ; preview_link (page_link ~tag:false ?label ~uuid_sig name)
-        ; bracket_if_shown model_source "]]" ]))
+        ; page_link ~tag:false ?label ~uuid_sig ~preview:true name
+        ; bracket_if_shown model_source "]]" ]
+      in
+      Lui_elements.mount context ?parent
+        (if native_inline_parent context parent then D.fragment children
+         else
+           D.el ~tag:"span" ~style_class:"page-reference"
+             ~attrs_signal_v:
+               (Logseq_el.attrs_signal uuid_sig
+                  (fun u -> [ ("data-ref", if u = "" then name else u) ]))
+             children))
 
 (* [[uuid]] — resolved via thread-api/pull.  cljs drops the
    .page-reference chrome when the uuid does not resolve: the row is just
@@ -2594,14 +2603,13 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
           | None -> []
         in
         let reference_link =
-          preview_link
-            (Ui_components.with_props
+          Ui_components.with_props
                [ ( Ui_components.Prop.hover_foreground
                      "var(--lx-accent-11, \
                       var(--ls-link-text-hover-color))" )
                ; Ui_components.Prop.position `relative ]
                (link ~url:"#" ~target:`self_
-                  ~style_class:"page-ref"
+                  ~style_class:"preview-ref-link page-ref"
                   ~foreground:
                     "var(--lx-accent-11, var(--ls-link-text-color))"
                   ~data_attrs:[ ("data-uuid", uuid); ("tabindex", "0")
@@ -2615,24 +2623,28 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
                    | None ->
                        [ row ~display:`contents
                            (if is_math then [ katex_el ~block:false ~display:false (first_line title) ]
-                            else parse ~refs:child_refs ~self:uuid ~table (first_line title)) ])))
+                            else parse ~refs:child_refs ~self:uuid ~table (first_line title)) ]))
         in
         let children =
           [ bracket_if_shown model_source "[["
           ; reference_link
           ; bracket_if_shown model_source "]]" ]
         in
-        D.el ~tag:"span" ~style_class:"page-reference"
-          ~attrs:
-            [ ("data-ref", data_ref)
-            ; ("style", "border-radius:4px;transition:background 0.15s")
-            ]
-          children)
+        Lui_elements.custom (fun context parent ->
+          Lui_elements.mount context ?parent
+            (if native_inline_parent context parent then D.fragment children
+             else
+               D.el ~tag:"span" ~style_class:"page-reference"
+                 ~attrs:
+                   [ ("data-ref", data_ref)
+                   ; ("style", "border-radius:4px;transition:background 0.15s")
+                   ]
+                 children)))
     (Signal.value st)))
 
 (* Table titles display resolved tags as text, like master, while
    inline tags in blocks remain links. *)
-and resolved_tag_ref ~refs ~self ?(table = false) uuid : t =
+and resolved_tag_ref ~refs ~self ?(table = false) ?(preview = false) uuid : t =
  Lui_elements.scoped (fun context ->
   ignore (refs, self);
   let st =
@@ -2643,7 +2655,7 @@ and resolved_tag_ref ~refs ~self ?(table = false) uuid : t =
     text ~value:(reactive (fun meta -> "#" ^ meta.title) title_sig) []
   else Ui_components.tag_link_appearance ~in_block:true (Ui_components.with_props
      [ Ui_components.Prop.position `relative ]
-     (link ~url:"#" ~target:`self_ ~style_class:"tag"
+     (link ~url:"#" ~target:`self_ ~style_class:(if preview then "preview-ref-link tag" else "tag")
     ~data_attrs:
       (reactive
          (fun { title = n; _ } ->
@@ -2907,9 +2919,9 @@ and try_hash ~refs ~self ~table s i =
     | j when j > i + 3 ->
         let inner = sub s (i + 3) (j - i - 3) in
         if Wire.is_uuid_string inner then
-          let tag = resolved_tag_ref ~refs ~self ~table inner in
+          let tag = resolved_tag_ref ~refs ~self ~table ~preview:true inner in
           Some
-            ( (if table then tag else preview_link tag)
+            ( tag
             , j + 2 - i
             , Rs_atomic (inner, "ed-tag ed-tag-ref") )
         else
@@ -2951,9 +2963,9 @@ and try_hash ~refs ~self ~table s i =
         let name = sub raw 0 k in
         let tag =
           if table then text ~value:("#" ^ name) []
-          else preview_link (Lui_elements.scoped (fun context ->
+          else (Lui_elements.scoped (fun context ->
             let st = name_uuid_state context name in
-            page_link ~tag:true ~uuid_sig:(Signal.value st) name))
+            page_link ~tag:true ~uuid_sig:(Signal.value st) ~preview:true name))
         in
         Some (tag, k + 1, Rs_atomic ("#" ^ name, "ed-tag"))
 

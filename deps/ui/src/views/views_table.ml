@@ -117,11 +117,7 @@ let column_size (c : V.column) =
 
 let column_width (s : V.vstate) (c : V.column) =
   if c.V.c_id = "id" then 48
-  else
-    match s.V.table_resize with
-    | Some resize when resize.V.resize_view = s.V.view_uuid &&
-        resize.V.resize_column = c.V.c_id -> resize.V.resize_preview
-    | _ -> Option.value (V.Smap.find_opt c.V.c_id s.V.sized) ~default:(column_size c)
+  else Option.value (V.Smap.find_opt c.V.c_id s.V.sized) ~default:(column_size c)
 
 let with_column_width inst c elem =
   Ui_parts.int_prop L.WidthValue
@@ -266,11 +262,12 @@ let build_columns ?state (inst : V.inst) (properties : W.t list) : V.column list
          else [])
 
 let visible_columns (s : V.vstate) =
+  let hidden = V.effective_hidden s in
   let cols =
     List.filter
       (fun c ->
         c.V.c_id <> "id" && (not (Ui_services.env_publishing ()) || c.V.c_id <> "select")
-        && (c.V.c_disable_hide || not (V.Sset.mem c.V.c_id s.V.hidden)))
+        && not (V.Sset.mem c.V.c_id hidden))
       s.V.columns
   in
   match s.V.ordered with
@@ -403,17 +400,14 @@ let select_row_control ?hovered ?rows inst item : t =
       ~visible ~shown ~mixed:(Signal.constant ctx.ui_scheduler false)
       ~on_toggle:(fun checked shift ->
         select_row ?rows inst ~uuid:(fst (Signal.get item)) ~checked ~shift) in
-  (
-  row ~cross:`center
-    [ (* cljs label.jtrigger[data-table-row-select] — e2e clicks it
-         through row.locator("[data-table-row-select]") *)
-      Ui_components.with_props [ Ui_components.Prop.cursor `pointer ]
-      (row ~cross:`center ~main:`center ~width:32 ~height:32
-        ~min_width:0 ~grow:1.
-        ~style_class:"jtrigger"
-        ~data_attrs:[ ("data-table-row-select", "true") ]
-        [ checkbox ])
-    ]))
+  ((* cljs label.jtrigger[data-table-row-select] — e2e clicks it
+       through row.locator("[data-table-row-select]") *)
+   Ui_components.with_props [ Ui_components.Prop.cursor `pointer ]
+     (row ~cross:`center ~main:`center ~width:32 ~height:32
+       ~min_width:0
+       ~style_class:"jtrigger"
+       ~data_attrs:[ ("data-table-row-select", "true") ]
+       [ checkbox ])))
 
 let select_cell ?hovered ?rows inst ~row_uuid ~blk : t =
  Lui_elements.scoped (fun ctx ->
@@ -970,10 +964,23 @@ let resize_handle inst (c : V.column) : t =
         if commit then V.persist_sized inst
     | _ -> ()
   in
+  let inset_right =
+    D.own context
+      (Signal.map
+         (fun s ->
+            match s.V.table_resize with
+            | Some resize when resize.V.resize_view = s.V.view_uuid
+                && resize.V.resize_column = c.V.c_id ->
+                -1. -. float_of_int (resize.V.resize_preview - resize.V.resize_width)
+            | _ -> -1.)
+         (sig_of inst))
+  in
   let node =
-    Lui_elements.mount context ?parent (Ui_components.with_props
+    Lui_elements.mount context ?parent (Ui_components.with_signal_props
+      [Ui_components.Prop.s_inset_right inset_right]
+      (Ui_components.with_props
       [Ui_components.Prop.position `absolute
-      ;Ui_components.Prop.inset_right (-1.); Ui_components.Prop.inset_top 0.
+      ;Ui_components.Prop.inset_top 0.
       ;Ui_components.Prop.cursor `pointer
       ;Ui_components.Prop.hover_opacity 0.7
       ;Ui_components.Prop.pressed_opacity 1.]
@@ -994,7 +1001,7 @@ let resize_handle inst (c : V.column) : t =
               let owner = Option.get !mounted_node in
               V.update inst (fun s -> V.move_table_resize s ~owner ~x:detail.L.x);
               finish owner true)
-        ~on_pointer_cancel:(fun _ -> finish (Option.get !mounted_node) false) []))
+        ~on_pointer_cancel:(fun _ -> finish (Option.get !mounted_node) false) [])))
   in
   mounted_node := Some node;
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
@@ -1182,6 +1189,7 @@ let delete_selected inst s current () =
         List.mapi (fun index name -> Printf.sprintf "%d. %s" (index + 1) name) names
         |> String.concat "\n" in
       Dialogs_state.ask ~title:(I.t "page.delete/batch-confirm-title")
+        ~warning:(I.t "page.delete/incoming-links-warning")
         ~desc:(I.total (List.length pages)) ~details ~destructive:true
         ~on_confirm:do_delete ()
     else do_delete ()
@@ -1353,8 +1361,7 @@ let dnd_live n : t =
       ; ("aria-atomic", "true") ]
     []
 
-(* class-objects tables show the add-property column; matching rows get
-   a trailing empty cell *)
+(* class-objects tables show the add-property column in their header. *)
 let show_add_property inst =
   match inst.V.kind with
   | V.KTagPage _ -> !Runtime.current_page
@@ -1462,14 +1469,7 @@ let row_el ?(shown = fun _ -> None) ?(reuse = false) ~group_key inst (cols : V.c
                         ~background:
                           "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
                         (List.map cell pinned))
-                 ; row ~grow:1.
-                     (List.map cell free
-                      @ (match (if Ui_services.env_publishing () then None else show_add_property inst) with
-                         | Some _ ->
-                             [ box
-                                 [ box ~style_class:"ls-table-cell"
-                                     [ row ~cross:`center ~grow:1. [] ] ] ]
-                         | None -> [])) ])))))
+                 ; row ~grow:1. (List.map cell free) ])))))
 
 (* Lists shorter than their initial viewport already fit in the eager
    window. Paginated streams always need a viewport for the end signal. *)
@@ -1776,7 +1776,7 @@ let table_header ?rows ?group_key inst cols : t =
                     (fun column ->
                       if column.V.c_id = "select" then None
                       else Some column.V.c_id)
-                    state.V.columns
+                    (visible_columns state)
                 in
                 let previous =
                   state.V.ordered

@@ -947,12 +947,19 @@ let asset_transfer uuid =
                  | None -> spinner ~size:`sm []) ])
       current_progress)
 
+(* Reserve the intrinsic widths of the leading properties and trailing tags.
+   A zero basis gives the title and its editor only the remaining row width. *)
+let title_slot content =
+  if Ui_services.env_native_block_controls () then
+    row ~width:0 ~grow:1. ~min_width:0 [content]
+  else content
+
 let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing ~mirror uuid scope (b : Model.block) : t =
   (* cljs unmounts .block-content while editing and removes the editor
      entirely in normal mode — .block-title-wrap must be absent for the
      edited block or e2e counts a stale title *)
 
-  reactive
+  title_slot @@ reactive
     (fun editing ->
       match b.Model.block_asset_type with
       | Some ext when Asset_dom.is_media ext || Asset_dom.whiteboard_plugin ext <> None ->
@@ -1223,7 +1230,7 @@ let positioned_line ctx ~scope ~uuid ~key ~extras b title =
         (fun (d : Properties_state.area_data) ->
           if d.right = [] && right_items = [] then Logseq_el.fragment []
           else
-            row ~key:("br-" ^ key)
+            row ~key:("br-" ^ key) ~shrink:0.
               ~style_class:"ls-block-right"
               ~min_height:line_height ~margin_top:line_offset ~gap:4 ~cross:`center
               ~data_attrs:

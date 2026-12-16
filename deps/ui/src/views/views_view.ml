@@ -146,6 +146,7 @@ let body_equal ~live_rows (a : V.vstate) (b : V.vstate) =
   && a.V.display_type = b.V.display_type
   && a.V.columns = b.V.columns
   && a.V.hidden = b.V.hidden
+  && a.V.hidden_explicit = b.V.hidden_explicit
   && a.V.ordered = b.V.ordered
   && a.V.pinned = b.V.pinned
   && a.V.group_by = b.V.group_by
@@ -441,14 +442,19 @@ let collapsed_updates_for_list_rows row_uuids blocks =
     blocks;
   !add, !rem
 
+let rec wire_references acc = function
+  | W.Uuid uuid -> uuid::acc
+  | W.Array values | W.List values | W.Set values ->
+      List.fold_left wire_references acc values
+  | W.Map kvs ->
+      List.fold_left (fun acc (_, value) -> wire_references acc value) acc kvs
+  | _ -> acc
+
 (* Hydrate the requested window without publishing any intermediate state. *)
 let fetch_blocks ?(merge = false) ?(metadata = true) ?(fresh = fun () -> true)
     ?(on_error = fun () -> ())
     ?(finally = fun () -> ()) ?(breadcrumb_uuids = []) (state : V.vstate) ~list_row_uuids uuids f =
-  let rec references acc = function
-    | W.Uuid uuid -> uuid::acc
-    | W.Array values | W.List values | W.Set values -> List.fold_left references acc values
-    | _ -> acc in
+  let references = wire_references in
   let filter_refs=List.fold_left (fun acc (clause:V.filter_clause) ->
     match clause.c_val with Some value -> references acc value | None -> acc) [] state.V.filters in
   let uuids=dedupe_uuids (uuids @ List.rev filter_refs) in
@@ -507,10 +513,25 @@ let load_blocks ?(merge = false) ?(fresh = fun () -> true)
       collapse ~current:fresh;
       V.update inst (fun s ->
         { s with V.blocks; fetch_limit = Option.value fetch_limit ~default:s.V.fetch_limit });
+      Hashtbl.iter
+        (fun uuid block ->
+          V.watch_entity inst uuid;
+          List.iter (V.watch_entity inst) (wire_references [] block))
+        blocks;
       f ())
 
 let fetch_column_properties inst ~fresh ~on_error all_props f =
-  let apply asset_class props = if fresh () then f ~asset_class props in
+  let apply asset_class props =
+    if fresh () then begin
+      List.iter
+        (fun prop ->
+          match W.map_get_uuid prop "block/uuid" with
+          | Some uuid -> V.watch_entity inst uuid
+          | None -> ())
+        props;
+      f ~asset_class props
+    end
+  in
   match inst.V.kind with
   | V.KTagPage owner_uuid ->
       (* cljs objects.cljs build-class-object-columns: the Asset class
@@ -544,6 +565,7 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
     ?on_ready ?(resume = fun f -> f ()) ?(selecting=false) ?(reset_table_window=false)
     ?(configure = Fun.id) ?(after = fun () -> ()) inst =
   let gen = V.new_fetch inst in
+  V.clear_resource_watch inst;
   inst.V.pending_data := Some gen;
   if selecting then inst.V.pending_selection := Some gen;
   let previous = V.get inst in
@@ -568,6 +590,24 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
   in
   let view_uuid = state.V.view_uuid in
   let key = Db.key_view_data view_uuid ctx in
+  let watch_keys = ref [] in
+  let watch_seen = Hashtbl.create 64 in
+  let watch_all = ref false in
+  let remember_watch snap keys =
+    List.iter
+      (fun resource_key ->
+        let keys, all = Wr.snapshot_slot_watch snap resource_key in
+        watch_all := !watch_all || all;
+        List.iter
+          (fun key ->
+            if not (Hashtbl.mem watch_seen key) then begin
+              Hashtbl.add watch_seen key ();
+              watch_keys := key :: !watch_keys
+            end)
+          keys)
+      keys
+  in
+  let commit_watch () = V.set_resource_watch inst !watch_keys !watch_all in
   let fresh () = V.fetch_fresh inst gen in
   let publish update collapse =
     if fresh () && !(inst.V.pending_data) = Some gen then begin
@@ -598,7 +638,7 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
     | Some v when row_offset > 0 && W.get v "error" <> None -> on_error ()
     | Some v when W.get v "error" <> None ->
         let error = Option.get (W.get v "error") in
-        let message = Option.get (W.map_get_string error "message") in
+        let message = Option.get (Views_query.error_message error) in
         finish (fun s ->
             { s with V.data = Wr.VEmpty; view_error = Some message; loading = false })
           no_collapse
@@ -651,6 +691,7 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
           match !blocks_ready, !columns_ready with
           | Some (blocks, collapse), Some (all_props, asset_class, columns)
               ->
+              commit_watch ();
               finish (fun s ->
                 { s with V.data; blocks; columns; asset_class; all_props
                 ; table_offset = Option.map (fun _ -> table_offset) table_rows
@@ -668,6 +709,11 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
           else fun () -> ()
         in
         let blocks_loaded blocks collapse =
+          Hashtbl.iter
+            (fun uuid block ->
+              V.watch_entity inst uuid;
+              List.iter (V.watch_entity inst) (wire_references [] block))
+            blocks;
           blocks_ready := Some (blocks, collapse);
           commit () in
         (match data, table_rows with
@@ -788,6 +834,7 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
           let next, keys = batch offset 25 [] in
           Db.snapshots ~on_error keys ~f:(fun snap ->
             if fresh () then begin
+              remember_watch snap keys;
               let values = List.rev_append (List.map (Db.snapshot_value snap) keys) values in
               if next < stop then fetch next values
               else
@@ -797,14 +844,17 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
                       match value with
                       | Some v when W.get v "error" = None -> Some (Wr.decode_view_data v)
                       | _ -> None) rest in
-                    if List.length rest = List.length windows then apply ~windows first
+                    if List.length rest = List.length windows then
+                      apply ~windows first
                     else on_error ()
                 | [] -> on_error ()
             end)
         in
         fetch row_offset []
     | _ -> Db.snapshots ~on_error
-        ~f:(fun snap -> apply (Db.snapshot_value snap key))
+        ~f:(fun snap ->
+          if fresh () then remember_watch snap [key];
+          apply (Db.snapshot_value snap key))
         [ Db.resource_view_data view_uuid ctx ]
 
 let load_query_results ?(built_in=false) ?(resume = fun f -> f ()) ?(after = fun () -> ()) inst configure =
@@ -1157,6 +1207,7 @@ let select_view inst v =
 
 let load_views ?(on_error = fun () -> ()) inst ~on_done =
   let gen = V.new_fetch inst in
+  V.clear_catalog_watch inst;
   let fail () =
     if V.fetch_fresh inst gen then begin
       fail_view inst gen ();
@@ -1166,7 +1217,8 @@ let load_views ?(on_error = fun () -> ()) inst ~on_done =
   Db.snapshots
     ~on_error:fail
     ~f:(fun snap ->
-      if V.fetch_fresh inst gen then
+      if V.fetch_fresh inst gen then begin
+      let watch_keys, watch_all = Wr.snapshot_slot_watch snap key in
       match Db.snapshot_value snap key with
       | Some (W.Array uuids) | Some (W.List uuids) -> (
           let us = List.map (fun uuid ->
@@ -1191,11 +1243,13 @@ let load_views ?(on_error = fun () -> ()) inst ~on_done =
                   { s with
                     V.views = List.filter_map (Hashtbl.find_opt by_uuid) us
                   });
+              V.set_catalog_watch inst watch_keys watch_all;
               if V.fetch_fresh inst gen then on_done () end
           in
           if us = [] then accept []
           else Db.get_blocks us ~metadata:true ~on_error:fail accept)
-      | _ -> fail ())
+      | _ -> fail ()
+      end)
     [ Db.resource_views inst.V.owner inst.V.feature ]
 
 (* resolve the uuid of the owner page/entity behind inst.owner — f
@@ -1472,7 +1526,7 @@ let ensure_full_action_rows inst on_done =
               (match W.get wire "error" with
                | Some error ->
                    finish (Error (Option.value
-                     (W.map_get_string error "message")
+                     (Views_query.error_message error)
                      ~default:"Full view data is unavailable"))
                | None ->
                    (try
@@ -1907,22 +1961,33 @@ let toggle_query_editor ~block_uuid =
    coalesces into one refetch *)
 let debounced_refresh = lazy (Ui_services.timers_debounce 150)
 
-let refresh_live_insts () =
+let pending_refresh_keys = ref []
+let pending_refresh_unknown = ref false
+
+let refresh_live_insts affected =
+  if affected = [] then pending_refresh_unknown := true
+  else pending_refresh_keys := List.rev_append affected !pending_refresh_keys;
   (Lazy.force debounced_refresh) (fun () ->
+      let affected =
+        if !pending_refresh_unknown then [] else !pending_refresh_keys
+      in
+      pending_refresh_keys := [];
+      pending_refresh_unknown := false;
       Hashtbl.iter (fun _ inst ->
-        match inst.V.kind with
-        | V.KQuery _ ->
-            (* Query settings live on the query block, which refresh already reads. *)
-            refresh inst
-        | _ ->
-            load_views inst ~on_done:(fun () ->
-              if Hashtbl.mem live inst.V.id then begin
-                let s = V.get inst in
-                match List.find_opt (fun v -> v.Wr.vu = s.V.view_uuid) s.V.views with
-                | Some v when s.V.view_ent = Some v -> refresh inst
-                | Some v -> load_view_data inst ~configure:(fun s -> V.apply_view_entity s v)
-                | None -> ensure_default_view inst
-              end)) live)
+        if V.resource_watch_hit inst affected then
+          match inst.V.kind with
+          | V.KQuery _ ->
+              (* Query settings live on the query block, which refresh already reads. *)
+              refresh inst
+          | _ ->
+              load_views inst ~on_done:(fun () ->
+                if Hashtbl.mem live inst.V.id then begin
+                  let s = V.get inst in
+                  match List.find_opt (fun v -> v.Wr.vu = s.V.view_uuid) s.V.views with
+                  | Some v when s.V.view_ent = Some v -> refresh inst
+                  | Some v -> load_view_data inst ~configure:(fun s -> V.apply_view_entity s v)
+                  | None -> ensure_default_view inst
+                end)) live)
 
 let () =
   install_ops ();
@@ -1937,6 +2002,6 @@ let () =
               (Array.of_list (List.map (fun u -> prime_query ~sched u) uuids))
           in
           Js.Promise.resolve ());
-  ignore (Runtime.on_sync (fun _ ->
+  ignore (Runtime.on_sync (fun affected ->
     Hashtbl.clear journal_refs;
-    refresh_live_insts ()))
+    refresh_live_insts affected))

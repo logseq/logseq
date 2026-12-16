@@ -715,6 +715,24 @@ let () =
       stop_daemon_opt daemon);
 
   (* ---- db-worker-node-log-retention ---- *)
+  Fest.Promise.test "slow query log is deferred past the read deadline" (fun () ->
+      let dir = create_tmp_dir "slow-query" in
+      let repo = "logseq_db_slow_" ^ random_suffix () in
+      let db = Sqlite.open_db ~path:(Filename.concat dir "db.sqlite") in
+      Worker_state.set_sqlite_conn repo db;
+      let log_dir = Filename.concat dir "log" in
+      let written_during_read =
+        Read_query.run ~repo:(Some repo) ~name:"test" (fun () ->
+            Slow_query.record (Slow_query.Repo (Some repo)) "q" "test" None 1100. "ok";
+            exists_sync log_dir)
+      in
+      Worker_state.drop_sqlite_conn repo;
+      Sqlite.close db;
+      let* () = delay_ms 20 in
+      Fest.expect |> Fest.equal written_during_read false;
+      Fest.expect |> Fest.equal (Array.length (readdir_sync log_dir)) 1;
+      Js.Promise.resolve ());
+
   Fest.Promise.test "db-worker-node-log-retention" (fun () ->
       let data_dir = create_tmp_dir "db-worker-log-retention" in
       let repo = "logseq_db_log_retention_" ^ random_suffix () in

@@ -1103,7 +1103,7 @@ let get_structured_children (db : db) (eid : entity_id) : entity_id list =
     ^ "]"
   in
   let rows =
-    Datascript.q_string db
+    Ds_timed.q_string ~caller:__FUNCTION__ db
       "[:find [?c ...] :in $ ?p % :where (class-extends ?p ?c)]"
       ~inputs:
         [ Arg_scalar (Result_entity eid);
@@ -1754,7 +1754,7 @@ let execute_query (db : db) (query_string : string) (opts : exec_opts) : query_r
           else query_star
         in
         let q' = query_wrapper query_star ~blocks:true ~block_attrs_edn:opts.opt_block_attrs in
-        let rows = Datascript.q_string db q' ~inputs:[ parse_rules_input prules ] in
+        let rows = Ds_timed.q_string ~caller:__FUNCTION__ db q' ~inputs:[ parse_rules_input prules ] in
         Some (sample_results (query_result_tuples rows) psample)
     | _ -> None
   else None
@@ -1767,5 +1767,5 @@ let execute_custom_query (db : db) (query_form_edn : string) (opts : exec_opts) 
   match parse db s with
   | Some { pquery = Some query_star; prules; pblocks; _ } ->
       let q' = query_wrapper query_star ~blocks:pblocks ~block_attrs_edn:opts.opt_block_attrs in
-      Some (query_result_tuples (Datascript.q_string db q' ~inputs:[ parse_rules_input prules ]))
+      Some (query_result_tuples (Ds_timed.q_string ~caller:__FUNCTION__ db q' ~inputs:[ parse_rules_input prules ]))
   | _ -> None

@@ -232,7 +232,21 @@ let rec value_to_tx_value
     if attrs = [] && db_id = None then None
     else Some { db_id; attrs = List.rev attrs }
   in
-  let ref_ok = Ldb.ref_attr db a || List.mem a hint.ref_attrs
+  let hint_ref = List.mem a hint.ref_attrs in
+  let schema_known_nonref, schema_ref =
+    match Schema.schema_attr_by_name (schema db) a with
+    | Some sa -> sa.value_type <> Some RefType, sa.value_type = Some RefType
+    | None ->
+        (match Ldb.ent_of_ref db (Ident a) with
+         | Some e ->
+             let is_ref =
+               Ldb.value e "db/valueType" = Some (Keyword "db.type/ref")
+             in
+             not is_ref, is_ref
+         | None -> false, false)
+  in
+  let ref_ok = schema_ref || hint_ref
+  and known_nonref = schema_known_nonref && not hint_ref
   and many_ok = Ldb.many_attr db a || List.mem a hint.many_attrs
   and unique_of (a' : attr) : bool =
     Ldb.unique_attr db a' || List.mem a' hint.unique_attrs
@@ -255,9 +269,15 @@ let rec value_to_tx_value
     when ref_ok && Db_schema.is_unique_identity_attr la ->
       Some (One_entity (tx_entity_of_ref (Option.get (entity_ref_of_value v))))
   | Map kvs ->
-    (match tx_entity_of_map kvs with
-     | Some te -> Some (One_entity te)
-     | None -> None)
+    if known_nonref then
+      (* Known non-ref attrs store maps as opaque values. Unknown attrs keep
+         the legacy nested-entity interpretation because graph bootstrap and
+         migrations introduce schema in the same transaction stream. *)
+      Some (One_value v)
+    else
+      (match tx_entity_of_map kvs with
+       | Some te -> Some (One_entity te)
+       | None -> None)
   (* cljs datascript maybe-wrap-multival: a [:a v] pair stays a single
      (lookup-ref) value unless the outer attr is :db.cardinality/many and
      the head attr is not :db/unique — transact resolves the pair against

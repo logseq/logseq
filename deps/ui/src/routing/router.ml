@@ -598,6 +598,7 @@ let fetch_block_zoom ~current ~source_repo uuid =
       let* page_parents = parents in
       Js.Promise.resolve (Some
         { Model.page_title = b.block_title
+        ; page_navigation_title = None
         ; page_uuid = b.block_uuid
         ; page_db_id = b.block_db_id
         ; page_is_tag = false

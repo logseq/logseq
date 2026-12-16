@@ -1,5 +1,5 @@
 (* logseq.db-worker.log — the db-worker-node rolling file logger:
-   per-repo-dir daily files under <storage.graphsDir>/<encoded-repo>/,
+   per-repo-dir daily files under <storage.graphsDir>/<encoded-repo>/log/,
    stdio/console capture, 7-day retention. *)
 
 module E = Db_worker_effect
@@ -13,14 +13,7 @@ type state =
 let installed : state option ref = ref None
 let writing : bool ref = ref false
 
-let pad2 (v : int) : string = if v < 10 then "0" ^ string_of_int v else string_of_int v
-
-(* yyyymmdd — local calendar date (Date#getFullYear/Month/Date). *)
-let yyyymmdd (t : Time.epoch_ms) : string =
-  let year, month, day, _, _, _, _ =
-    Time.civil_fields (Time.civil_of_epoch_ms (Time.local_tz ()) t)
-  in
-  Printf.sprintf "%04d%s%s" year (pad2 month) (pad2 day)
+let yyyymmdd = Daily_log.yyyymmdd
 
 let resolve_root_dir (root_dir : string) : string =
   Root_dir.normalize_root_dir (Some root_dir)
@@ -42,41 +35,14 @@ let repo_dir (root_dir : string) (repo : string) : string =
 
 let log_path (root_dir : string) (repo : string) : string =
   Filename.concat
-    (repo_dir root_dir repo)
+    (Daily_log.directory (repo_dir root_dir repo))
     ("db-worker-node-" ^ yyyymmdd (Time.now ()) ^ ".log")
 
-let log_file_re = Regexp.compile "db-worker-node-\\d{8}\\.log"
-
-let log_files (graph_dir_path : string) : string list E.t =
-  E.bind (File_sys.exists graph_dir_path) (fun exists ->
-      if not exists then E.pure []
-      else
-        E.map
-          (fun names ->
-             List.sort compare
-               (List.filter
-                  (fun name -> Regexp.test log_file_re name)
-                  names))
-          (File_sys.readdir graph_dir_path))
-
-(* enforce-retention! — keep the 7 most recent daily logs. *)
-let enforce_retention (graph_dir_path : string) : unit E.t =
-  E.bind (log_files graph_dir_path) (fun files ->
-      let excess = max 0 (List.length files - 7) in
-      let rec drop n = function
-        | [] -> E.pure ()
-        | _ :: rest when n <= 0 -> drop n rest
-        | name :: rest ->
-            E.bind
-              (E.catch
-                 (File_sys.remove (Filename.concat graph_dir_path name))
-                 (fun _ -> E.pure ()))
-              (fun () -> drop (n - 1) rest)
-      in
-      drop excess files)
+let enforce_retention =
+  Daily_log.enforce_retention (Regexp.compile {|^db-worker-node-[0-9]{8}\.log$|})
 
 (* ensure-log-file! — mkdir + touch (append "" creates the file) +
-   retention; returns (repo-dir, file-path). *)
+   retention; returns (log-dir, file-path). *)
 let ensure_log_file ~(storage : Graph_lifecycle.storage) ~(repo : string)
     : (string * string) E.t =
   let encoded =
@@ -84,15 +50,15 @@ let ensure_log_file ~(storage : Graph_lifecycle.storage) ~(repo : string)
     | Some e -> e
     | None -> invalid_arg ("invalid repo: " ^ repo)
   in
-  let graph_dir_path = Filename.concat storage.graphs_dir encoded in
+  let log_dir = Daily_log.directory (Filename.concat storage.graphs_dir encoded) in
   let file_path =
-    Filename.concat graph_dir_path
+    Filename.concat log_dir
       ("db-worker-node-" ^ yyyymmdd (Time.now ()) ^ ".log")
   in
-  E.bind (File_sys.mkdir_p graph_dir_path) (fun () ->
+  E.bind (File_sys.mkdir_p log_dir) (fun () ->
       E.bind (File_sys.append_text file_path "") (fun () ->
-          E.bind (enforce_retention graph_dir_path) (fun () ->
-              E.pure (graph_dir_path, file_path))))
+          E.bind (enforce_retention log_dir) (fun () ->
+              E.pure (log_dir, file_path))))
 
 (* ---- formatting ---- *)
 
@@ -209,7 +175,7 @@ let install ~(root_dir : string) ~(storage : Graph_lifecycle.storage option)
     | Some s -> s
     | None -> Graph_lifecycle.resolve_storage ~root:root_dir ~graphs_dir:(graphs_dir root_dir)
   in
-  E.bind (ensure_log_file ~storage ~repo) (fun (_repo_dir, file_path) ->
+  E.bind (ensure_log_file ~storage ~repo) (fun (_log_dir, file_path) ->
       let original_root_level = Worker_log.min_level () in
       Worker_log.set_entry_sink
         (Some

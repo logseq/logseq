@@ -1205,12 +1205,12 @@ let get_property_value_eid db (property_id : string) (raw_value : value)
     : entity_id option =
   let q =
     if property_id = "block/tags" then
-      q_string db
+      Ds_timed.q_string ~caller:__FUNCTION__ db
         ~inputs:[ Arg_scalar (Result_value raw_value) ]
         "[:find [?v ...] :in $ ?title :where \
          [?v :block/title ?title] [?v :block/tags :logseq.class/Tag]]"
     else
-      q_string db
+      Ds_timed.q_string ~caller:__FUNCTION__ db
         ~inputs:
           [ Arg_scalar (Result_value (Keyword property_id))
           ; Arg_scalar (Result_value raw_value) ]
@@ -1519,7 +1519,7 @@ let batch_remove_property conn (block_ids : Wire.t list) (property_id : string)
                    List.filter
                      (fun (v : entity) ->
                         let referrers =
-                          q_string db
+                          Ds_timed.q_string ~caller:__FUNCTION__ db
                             ~inputs:
                               [ Arg_scalar (Result_value (Keyword property_id))
                               ; Arg_scalar (Result_entity v.id) ]

@@ -1350,7 +1350,8 @@ let publish_navigation_page st (page : Model.page) =
     (match page.page_uuid, old.page_uuid with
      | Some a, Some b -> a=b
      | _ -> page.page_db_id<>None && page.page_db_id=old.page_db_id)
-    && (old.page_title<>page.page_title || old.page_icon<>page.page_icon
+    && (old.page_title<>page.page_title || old.page_navigation_title<>page.page_navigation_title
+        || old.page_icon<>page.page_icon
         || old.page_is_tag<>page.page_is_tag || old.page_is_property<>page.page_is_property
         || old.page_tags<>page.page_tags || old.page_tag_idents<>page.page_tag_idents
         || old.page_tag_uuids<>page.page_tag_uuids || old.page_tag_db_ids<>page.page_tag_db_ids
@@ -1360,7 +1361,8 @@ let publish_navigation_page st (page : Model.page) =
     if List.exists outdated pages then
       Runtime.signal_set state (List.map (fun (old : Model.page) ->
         if not (outdated old) then old else
-          {old with page_title=page.page_title;page_icon=page.page_icon;
+          {old with page_title=page.page_title;page_navigation_title=page.page_navigation_title;
+            page_icon=page.page_icon;
             page_is_tag=page.page_is_tag;page_is_property=page.page_is_property;
             page_tags=page.page_tags;page_tag_idents=page.page_tag_idents;
             page_tag_uuids=page.page_tag_uuids;page_tag_db_ids=page.page_tag_db_ids;

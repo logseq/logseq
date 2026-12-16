@@ -758,14 +758,21 @@ let on_keydown el ev =
   let clipboard_key =
     (meta || ctrl) && List.mem (String.lowercase_ascii key) [ "c"; "x"; "v" ]
   in
+  let consumed =
+    not (st.composing || jbool ev "isComposing")
+    && !(Editor_sink.key_prevent_default)
+      { Edit_model.key; shift = jbool ev "shiftKey"; alt = jbool ev "altKey"
+      ; meta; ctrl; synthetic = false }
+  in
   (* The model retains the selected source range. Return browser input to
      the scratch textarea before its default text/IME action; a live DOM
      range over display runs otherwise suppresses beforeinput. *)
   if not st.composing && not (meta || ctrl)
      && (String.length key = 1 || List.mem key [ "Dead"; "Process"; "Unidentified" ])
   then ignore (select_range_el el 0 0);
-  if (not st.composing) && not clipboard_key && not passthrough
-     && (List.mem key command_keys || meta || ctrl)
+  if consumed
+     || ((not st.composing) && not clipboard_key && not passthrough
+         && (List.mem key command_keys || meta || ctrl))
   then prevent_default ev
 
 let on_beforeinput el ev =

@@ -662,27 +662,27 @@ let api_get_page_data db (title : string) : Wire.t =
   | None -> Wire.nil
 
 let () =
-  Dispatcher.register "thread-api/cli-list-properties" (fun args ->
+  Read_query.register "thread-api/cli-list-properties" (fun args ->
       with_conn args (fun db -> Db_worker_effect.pure (cli_list_properties db (arg args 1))));
-  Dispatcher.register "thread-api/cli-list-tags" (fun args ->
+  Read_query.register "thread-api/cli-list-tags" (fun args ->
       with_conn args (fun db -> Db_worker_effect.pure (cli_list_tags db (arg args 1))));
-  Dispatcher.register "thread-api/cli-list-pages" (fun args ->
+  Read_query.register "thread-api/cli-list-pages" (fun args ->
       with_conn args (fun db -> Db_worker_effect.pure (cli_list_pages db (arg args 1))));
-  Dispatcher.register "thread-api/cli-list-tasks" (fun args ->
+  Read_query.register "thread-api/cli-list-tasks" (fun args ->
       with_conn args (fun db -> Db_worker_effect.pure (cli_list_tasks db (arg args 1))));
-  Dispatcher.register "thread-api/cli-list-nodes" (fun args ->
+  Read_query.register "thread-api/cli-list-nodes" (fun args ->
       with_conn args (fun db -> Db_worker_effect.pure (cli_list_nodes db (arg args 1))));
-  Dispatcher.register "thread-api/api-get-page-data" (fun args ->
+  Read_query.register "thread-api/api-get-page-data" (fun args ->
       with_conn args (fun db ->
           Db_worker_effect.pure
             (match Option.bind (arg args 1) Wire.as_string with
              | Some title -> api_get_page_data db title
              | None -> Wire.nil)));
-  Dispatcher.register "thread-api/api-list-properties" (fun args ->
+  Read_query.register "thread-api/api-list-properties" (fun args ->
       with_conn args (fun db -> Db_worker_effect.pure (api_list_properties db (arg args 1))));
-  Dispatcher.register "thread-api/api-list-tags" (fun args ->
+  Read_query.register "thread-api/api-list-tags" (fun args ->
       with_conn args (fun db -> Db_worker_effect.pure (api_list_tags db (arg args 1))));
-  Dispatcher.register "thread-api/api-list-pages" (fun args ->
+  Read_query.register "thread-api/api-list-pages" (fun args ->
       with_conn args (fun db -> Db_worker_effect.pure (api_list_pages db (arg args 1))));
   Dispatcher.register "thread-api/api-build-upsert-nodes-edn" (fun args ->
       with_conn args (fun db ->

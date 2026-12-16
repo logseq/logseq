@@ -41,6 +41,10 @@ let undo_redo_aux repo ~undo =
           Wire.Map [ Wire.keyword "undo?", Wire.Bool undo; Wire.keyword "ui-state-str", s ]
       | Db_transact tx ->
           match Sync_replay.apply_history_action repo tx.tx_id undo tx.policy with
+          | exception Db_listener.Pending_tx_rolled_back _ ->
+              (* The compensation never committed. Keep its source retryable. *)
+              push stack repo op;
+              refused ~undo "error"
           | Error reason -> refused ~undo reason
           | Ok { history_tx_id; delta; _ } ->
               push opposite repo { op with action = Db_transact { tx with tx_id = history_tx_id } };

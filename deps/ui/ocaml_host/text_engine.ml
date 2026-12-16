@@ -259,26 +259,56 @@ let inherited_num store id name =
 
 let inherited_weight store id =
   let rec walk id =
-    let from_parent () =
-      match Lui_store.parent store id with
-      | Some pid when pid <> id -> walk pid
-      | _ -> None
-    in
     if Lui_store.bool_prop store id "font-weight-bolder" then
       (* CSS resolves bolder from the inherited weight before matching a face. *)
-      let parent_weight = Option.value ~default:400 (from_parent ()) in
+      let parent_weight =
+        match Lui_store.parent store id with
+        | Some pid when pid <> id -> Option.value ~default:400 (walk pid)
+        | _ -> 400
+      in
       Some (if parent_weight < 350 then 400
             else if parent_weight < 550 then 700
             else max 900 parent_weight)
     else
       match Lui_store.int_prop store id "font-weight" with
       | Some v -> Some v
-      | None -> from_parent ()
+      | None ->
+        (match Lui_store.parent store id with
+         | Some pid when pid <> id -> walk pid
+         | _ -> None)
   in
   walk id
 
 (* Font family tokens use the same theme snapshot as colors and sizes. *)
 let var_fallback s = Theme_vars.resolve_value s
+
+(* Font resolution repeats the same inherited family token for many text
+   nodes in one store revision. Cache the pure theme substitution and the
+   parsed family list; theme generation changes reset the snapshot-dependent
+   entries. The cap keeps pathological distinct tokens bounded without
+   changing resolution semantics. *)
+let resolved_family_cache = Hashtbl.create 16
+let resolved_family_generation = ref (-1)
+let resolved_family_cap = 256
+
+let families_of_string s =
+  let generation = !Theme_vars.generation in
+  if !resolved_family_generation <> generation then begin
+    Hashtbl.reset resolved_family_cache;
+    resolved_family_generation := generation
+  end;
+  match Hashtbl.find_opt resolved_family_cache s with
+  | Some families -> families
+  | None ->
+    let families =
+      match var_fallback s with
+      | Some value -> String.split_on_char ',' value |> List.map String.trim
+      | None -> ["Inter"]
+    in
+    if Hashtbl.length resolved_family_cache >= resolved_family_cap then
+      Hashtbl.reset resolved_family_cache;
+    Hashtbl.add resolved_family_cache s families;
+    families
 
 let inherited_str store id name =
   let rec walk id =
@@ -349,9 +379,7 @@ let font_of store id =
      for families CoreText can't match (i.e. Inter unregistered). *)
   let families =
     match inherited_str store id "font-family" with
-    | Some s -> (match var_fallback s with
-        | Some value -> String.split_on_char ',' value |> List.map String.trim
-        | None -> ["Inter"])
+    | Some s -> families_of_string s
     | None -> ["Inter"]
   in
   let italic =
@@ -568,10 +596,10 @@ let inline_container_kind kind =
 
 let rec contains_shaped_inline store id =
   let kind = Lui_store.kind store id in
-  (kind = "link" && Lui_store.string_prop store id "style-class" = Some "external-link")
+  kind = "link"
   || match math_image_source store id with
      | Some (_, false) -> true
-     | _ when inline_container_kind kind || kind = "link" || kind = "row" ->
+     | _ when inline_container_kind kind || kind = "row" ->
          List.exists (contains_shaped_inline store) (Lui_store.child_ids store id)
      | _ -> false
 
@@ -715,6 +743,11 @@ let flow_body t id =
     Hashtbl.replace t.flow_bodies id (revision, !Theme_vars.generation,body);
     body
 
+(* Layout snaps both edges independently, so the paint rectangle can be
+   up to one device pixel narrower than the width used for measurement. *)
+let text_fit_width width =
+  if width > 0. then width +. 1. else width
+
 let shaped_flow t id offered =
   match flow_body t id with
   | None -> None
@@ -725,7 +758,8 @@ let shaped_flow t id offered =
       if inherited_str store id "white-space" = Some "nowrap"
          && num_prop store id "line-clamp" = None then 0.
       else if Float.is_finite offered && offered>0. then
-        (offered +. (if title then 1. else 0.)) /. t.scale ()
+        (if title || Lui_store.string_prop store id "style-class" = Some "property-value-title"
+         then text_fit_width offered else offered) /. t.scale ()
       else 0.
     in
     let line_height = cached_line_height t store id in
@@ -775,6 +809,51 @@ let flow_node_rects t layout range =
       {rect with Lui_text.ry=line.ll_baseline-.metrics.ascent-.padding.tp_pad_top;
         rh=metrics.ascent+.metrics.descent+.padding.tp_pad_top+.padding.tp_pad_bottom}) rects
 
+(* Measurement only needs the union of a range's visual fragments. Scanning
+   caret units directly avoids materializing highlight rectangles that paint
+   needs for exact backgrounds and decorations. *)
+let flow_node_bounds t layout range =
+  let projection=range.range_projection in
+  if projection.flow_lo=projection.flow_hi then
+    let rect=Lui_text.caret_rect layout projection.flow_lo in
+    Some (rect.Lui_text.rx,rect.ry,rect.rx+.rect.rw,rect.ry+.rect.rh)
+  else
+    let len=String.length layout.Lui_text.lay_text in
+    let a=projection.flow_lo and b=projection.flow_hi in
+    let lo=min (max (min a b) 0) len and hi=min (max (max a b) 0) len in
+    if lo>=hi then None
+    else
+      let store=t.store () in
+      let metrics=Lui_text.metrics (cached_font t store range.range_node) in
+      let padding=Lui_paint.text_placement_of store range.range_node in
+      let x0=ref infinity and y0=ref infinity in
+      let x1=ref neg_infinity and y1=ref neg_infinity in
+      Array.iter (fun (line:Lui_text.line_layout) ->
+        let covered=ref false in
+        let left=ref infinity and right=ref neg_infinity in
+        Array.iter (fun u ->
+          if u.Lui_text.cs < hi && u.ce > lo then begin
+            covered:=true;
+            left:=min !left u.cx0;
+            let edge=match range.range_object with
+              | Some (width,_,_) -> u.cx0+.width
+              | None -> u.cx1 in
+            right:=max !right edge
+          end) line.ll_units;
+        if !covered then begin
+          let y,height=match range.range_object with
+            | Some (_,height,ascent) -> line.ll_baseline-.ascent,height
+            | None ->
+              line.ll_baseline-.metrics.ascent-.padding.tp_pad_top,
+              metrics.ascent+.metrics.descent+.padding.tp_pad_top+.padding.tp_pad_bottom
+          in
+          x0:=min !x0 !left;
+          x1:=max !x1 !right;
+          y0:=min !y0 y;
+          y1:=max !y1 (y+.height)
+        end) layout.Lui_text.lay_lines;
+      if !x0=infinity then None else Some (!x0,!y0,!x1,!y1)
+
 let text_flow t id offered =
   match shaped_flow t id offered with
   | None -> None
@@ -782,19 +861,13 @@ let text_flow t id offered =
     let scale=t.scale () in
     let rects=List.filter_map (fun range ->
       if not range.range_visible then None else
-      let rects=flow_node_rects t layout range in
-      let x,y,right,bottom=List.fold_left (fun (x,y,right,bottom) (r:Lui_text.rect) ->
-        min x r.rx,min y r.ry,max right (r.rx+.r.rw),max bottom (r.ry+.r.rh))
-        (infinity,infinity,neg_infinity,neg_infinity) rects in
-      if rects=[] then None else Some (range.range_node,
-        {Lui_scene.x=x*.scale;y=y*.scale;w=(right-.x)*.scale;h=(bottom-.y)*.scale})) body.flow_ranges in
+      match flow_node_bounds t layout range with
+      | None -> None
+      | Some (x,y,right,bottom) ->
+        Some (range.range_node,
+          {Lui_scene.x=x*.scale;y=y*.scale;w=(right-.x)*.scale;h=(bottom-.y)*.scale})) body.flow_ranges in
     Some {Lui_paint.flow_width=layout.lay_width*.scale;flow_height=layout.lay_height*.scale;
       flow_rects=rects}
-
-(* Layout snaps both edges independently, so the paint rectangle can be
-   up to one device pixel narrower than the width used for measurement. *)
-let text_fit_width width =
-  if width > 0. then width +. 1. else width
 
 let shaped_flow_in_rect t id rect =
   Option.bind (flow_body t id) (fun _ ->

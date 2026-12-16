@@ -660,4 +660,4 @@ let () =
      deferred handlers: update-checksum first, then
      db-sync/handle-local-tx!, then the main-thread sync pipeline. *)
   Db_listener.update_checksum := update_local_sync_checksum;
-  Db_listener.persist_local_tx := (fun repo r -> Sync_apply.handle_local_tx repo r)
+  Db_listener.persist_local_tx := Sync_apply.handle_local_tx_impl

@@ -3059,6 +3059,33 @@ let favorite_target_uuids () =
   api_repo "get-favorite-pages" |> wire_maps
   |> List.filter_map (wire_string_field "block/uuid")
 
+let test_navigation_reference_titles () =
+  let conn = create_conn () in
+  seed_favorites_page conn;
+  let target = "676180f4-046e-4772-89a6-74b000000000" in
+  let page_uuid = "676180f4-046e-4772-89a6-74b000000001" in
+  let raw = "Issue [[" ^ target ^ "]]" in
+  ignore (transact_maps conn
+    [ [ "block/uuid", Uuid target; "block/title", Str "Readable" ]
+    ; [ "block/uuid", Uuid page_uuid; "block/title", Str raw
+      ; "block/name", Str (String.lowercase_ascii raw)
+      ; "block/tags", Vec [ Kw "logseq.class/Page" ] ] ]);
+  register_conn conn;
+  let page = Option.get (entity_at_uuid (db_of conn) page_uuid) in
+  let repo = Wire.String test_repo in
+  ignore (transact_maps conn
+    [ [ "block/uuid", Uuid "676180f4-046e-4772-89a6-74b000000002"
+      ; "block/parent", Vec [Kw "block/uuid"; Uuid "11111111-ffff-1111-ffff-111111111111"]
+      ; "block/order", Str "a1"; "block/link", Vec [Kw "block/uuid"; Uuid page_uuid] ] ]);
+  let route = api "get-page-route-info" [repo; Wire.Int page.id] in
+  let recent = api "get-recent-pages" [repo; Wire.Array [Wire.Int page.id]] in
+  let favorite = api_repo "get-favorite-pages" in
+  let readable row = Wire.get "navigation-title" row = Some (Wire.String "Issue [[Readable]]") in
+  check "Route labels preserve the editable title"
+    (Wire.get "page-title" route = Some (Wire.String raw) && readable route);
+  check "Recents resolve block references" (List.exists readable (Wire.as_seq recent));
+  check "Favorites resolve block references" (List.exists readable (Wire.as_seq favorite))
+
 let test_favorite_projection_dedup () =
   let _, (first, _, second, unmentioned), _ = duplicate_favorites_fixture () in
   check "favorites deduplicate targets in slot order and omit recycled/missing links"
@@ -3770,6 +3797,19 @@ let test_worker_export_separates_math_from_next_block () =
        true
      with Not_found -> false)
 
+let test_worker_export_markdown_quote_has_no_trailing_empty_line () =
+  let resolvers =
+    { Export_common_impl.block_ast = (fun _ -> [])
+    ; block_children_ast = (fun _ -> [])
+    ; page_ast = (fun _ -> []) }
+  in
+  let result =
+    Export_text_impl.export_helper ~resolvers ~content:"- > quoted line"
+      ~format:"markdown" ~options:Datascript.Nil
+  in
+  check "markdown quote export has no trailing empty quote line"
+    (result = "- > quoted line\n")
+
 (* epoch-ms arrives over transit as Int64 (a 31-bit int can't hold it
    under melange): it must stay numeric — never Instant-by-magnitude *)
 let test_worker_export_preserves_missing_refs_and_open_embed_options () =
@@ -4015,6 +4055,7 @@ let test_get_page_blocks_tree_shape_contract () =
 let cases =
   [ Alcotest.test_case "worker-export-preserves-missing-refs-and-open-embed-options" `Quick test_worker_export_preserves_missing_refs_and_open_embed_options
   ; Alcotest.test_case "worker-export-separates-math-from-next-block" `Quick test_worker_export_separates_math_from_next_block
+  ; Alcotest.test_case "worker-export-markdown-quote-has-no-trailing-empty-line" `Quick test_worker_export_markdown_quote_has_no_trailing_empty_line
   ; Alcotest.test_case "db-core-registers-db-sync-thread-apis" `Quick
       test_db_core_registers_db_sync_thread_apis
   ; Alcotest.test_case "db-core-registers-all-db-core-thread-apis" `Quick
@@ -4136,6 +4177,7 @@ let cases =
       test_set_page_favorite_repeated_false
   ; Alcotest.test_case "reorder-favorites-is-idempotent-test" `Quick
       test_reorder_favorites
+  ; Alcotest.test_case "navigation-reference-titles" `Quick test_navigation_reference_titles
   ; Alcotest.test_case "favorites-project-distinct-live-targets" `Quick
       test_favorite_projection_dedup
   ; Alcotest.test_case "unfavorite-removes-all-duplicate-links" `Quick
