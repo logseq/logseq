@@ -12277,7 +12277,9 @@ let test_page_history_reference_snapshot_isolation () =
                   p_type = "default"
                 ; p_cardinality_many = true } )
             ; ( "plugin.property._test/time-machine-node"
-              , { Db_test_util.default_property with p_type = "node" } ) ]
+              , { Db_test_util.default_property with p_type = "node" } )
+            ; ( "user.property/time-machine-uuid-text"
+              , { Db_test_util.default_property with p_type = "default" } ) ]
           ~pages_and_blocks:
             [ { Db_test_util.page =
                   { Db_test_util.default_page with pg_title = Some "page 1" }
@@ -12301,11 +12303,14 @@ let test_page_history_reference_snapshot_isolation () =
       let many_value_uuid = fresh_uuid () in
       let node_target_uuid = fresh_uuid () in
       let node_wrapper_uuid = fresh_uuid () in
+      let default_target_uuid = fresh_uuid () in
+      let default_wrapper_uuid = fresh_uuid () in
       let ref_page_ref = block_uuid_lookup (Wire.Uuid ref_page_uuid) in
       let tag_ref = block_uuid_lookup (Wire.Uuid tag_uuid) in
       let value_ref = block_uuid_lookup (Wire.Uuid value_uuid) in
       let many_value_ref = block_uuid_lookup (Wire.Uuid many_value_uuid) in
       let node_target_ref = block_uuid_lookup (Wire.Uuid node_target_uuid) in
+      let default_target_ref = block_uuid_lookup (Wire.Uuid default_target_uuid) in
       with_datascript_conns conn (Some ops) (fun () ->
           let transact items =
             Option.get
@@ -12329,13 +12334,20 @@ let test_page_history_reference_snapshot_isolation () =
               ; db_add (Wire.Int (-15)) "block/title" (Wire.String node_target_uuid)
               ; db_add (Wire.Int (-15)) "logseq.property/created-from-property"
                   (Wire.Keyword "plugin.property._test/time-machine-node")
+              ; db_add (Wire.Int (-16)) "block/uuid" (Wire.Uuid default_target_uuid)
+              ; db_add (Wire.Int (-16)) "block/title" (Wire.String "DefaultTargetBefore")
+              ; db_add (Wire.Int (-17)) "block/uuid" (Wire.Uuid default_wrapper_uuid)
+              ; db_add (Wire.Int (-17)) "block/title" (Wire.String default_target_uuid)
+              ; db_add (Wire.Int (-17)) "logseq.property/created-from-property"
+                  (Wire.Keyword "user.property/time-machine-uuid-text")
               ; db_add root_ref "block/title"
                   (Wire.String ("see [[" ^ ref_page_uuid ^ "]]"))
               ; db_add root_ref "block/refs" (Wire.Int (-10))
               ; db_add root_ref "block/tags" (Wire.Int (-11))
               ; db_add root_ref "user.property/time-machine" (Wire.Int (-12))
               ; db_add root_ref "user.property/time-machine-many" (Wire.Int (-13))
-              ; db_add root_ref "plugin.property._test/time-machine-node" (Wire.Int (-15)) ]
+              ; db_add root_ref "plugin.property._test/time-machine-node" (Wire.Int (-15))
+              ; db_add root_ref "user.property/time-machine-uuid-text" (Wire.Int (-17)) ]
           in
           let rename_report =
             transact
@@ -12343,7 +12355,8 @@ let test_page_history_reference_snapshot_isolation () =
               ; db_add tag_ref "block/title" (Wire.String "TagAfter")
               ; db_add value_ref "block/title" (Wire.String "ValueAfter")
               ; db_add many_value_ref "block/title" (Wire.String "ManyAfter")
-              ; db_add node_target_ref "block/title" (Wire.String "NodeAfter") ]
+              ; db_add node_target_ref "block/title" (Wire.String "NodeAfter")
+              ; db_add default_target_ref "block/title" (Wire.String "DefaultTargetAfter") ]
           in
           let delete_report =
             transact
@@ -12351,7 +12364,8 @@ let test_page_history_reference_snapshot_isolation () =
               ; db_retract_entity tag_ref
               ; db_retract_entity value_ref
               ; db_retract_entity many_value_ref
-              ; db_retract_entity node_target_ref ]
+              ; db_retract_entity node_target_ref
+              ; db_retract_entity default_target_ref ]
           in
           ignore (transact [ db_retract_entity root_ref ]);
           let setup_version = setup_report.db_after.max_tx in
@@ -12397,6 +12411,10 @@ let test_page_history_reference_snapshot_isolation () =
             (contains_text "ManyBefore" setup_tree);
           check "deleted node property target keeps historical title"
             (contains_text "NodeBefore" setup_tree);
+          check "non-node uuid text value is not resolved through its target"
+            (contains_text default_target_uuid setup_tree);
+          check "non-node uuid text target title does not leak into historical value"
+            (not (contains_text "DefaultTargetBefore" setup_tree));
           check "page ref rename resolves without touching the referencing block"
             (contains_text "[[RefAfter]]" rename_tree);
           check "tag rename resolves without touching the referencing block"
@@ -12407,6 +12425,10 @@ let test_page_history_reference_snapshot_isolation () =
             (contains_text "ManyAfter" rename_tree);
           check "node property target rename resolves without touching the referencing block"
             (contains_text "NodeAfter" rename_tree);
+          check "non-node uuid text value remains uuid text after target rename"
+            (contains_text default_target_uuid rename_tree);
+          check "non-node uuid text target rename does not leak into historical value"
+            (not (contains_text "DefaultTargetAfter" rename_tree));
           check "delete version no longer shows prior page title"
             (not (contains_text "[[RefAfter]]" delete_tree));
           check "delete version no longer shows prior tag title"

@@ -935,14 +935,26 @@ let ref_ident_text = function
   | Wire.Map _ as ref_wire -> Option.bind (Wire.get "db/ident" ref_wire) wire_ident_text
   | _ -> None
 
+let is_node_property_ident resolver property_ident =
+  match temporal_payload_by_ident resolver property_ident with
+  | Some payload -> (
+      match Wire.get "logseq.property/type" payload with
+      | Some (Wire.Keyword "node") | Some (Wire.String "node") -> true
+      | _ -> false)
+  | None -> false
+
 (* Node/reference properties often store a hidden value entity whose title is
    the target UUID. Production resolves through that wrapper only when it was
-   created by the same property; mirror that rule temporally. *)
+   created by the same node property; mirror that rule temporally. Value
+   blocks for other property types can themselves contain UUID text and must
+   not be treated as node targets. *)
 let property_target_payload resolver ~property_ident payload =
   match Wire.get "block/title" payload with
   | Some (Wire.String target_uuid) when Ldb.is_uuid_string target_uuid -> (
       match Option.bind (Wire.get "logseq.property/created-from-property" payload) ref_ident_text with
-      | Some creator_ident when creator_ident = property_ident ->
+      | Some creator_ident
+        when creator_ident = property_ident
+             && is_node_property_ident resolver property_ident ->
           temporal_payload_by_uuid resolver target_uuid
       | _ -> None)
   | _ -> None
