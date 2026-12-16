@@ -4224,6 +4224,45 @@ let () = with_test_entry (fun () ->
   let store = Lui_store.create () in
   let backend = {backend_profile=profile MacOS GenericHost;
     apply_batch=(fun batch -> Lui_store.apply_batch store batch;true)} in
+  let caption = ref None in
+  let app = Lui_app.create backend () (fun () () -> ()) (fun ctx _ _ ->
+    let label = Signal.state ctx.Lui_ui.ui_scheduler "" in
+    caption := Some label;
+    Lui_elements.column
+      [ Ui_components.icon_button ~label:"Action" ~icon:(`app "menu-2") ~size:`icon
+          ~variant:`ghost ~width:24 ~height:24 ~gap:2 ~text_alignment:`end_
+          ~style:(Lui_elements.Slot_style.make ~hover_background:"transparent" ()) []
+      ; Ui_components.button ~variant:`ghost ~size:`lg
+          ~text:(reactive Fun.id (Signal.value label)) []
+      ; Ui_components.button ~text:"" ~variant:`ghost [Lui_elements.text ~value:"Child" []] ]) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    ignore (Lui_app.flush app);
+    let buttons () = List.filter (fun id -> Lui_store.kind store id = "button") (Lui_store.preorder store) in
+    let action, dynamic, parent = match buttons () with
+      | [a;b;c] -> a,b,c | _ -> failwith "Expected three buttons" in
+    let prop = Lui_store.string_prop store in
+    check "An icon button keeps its accessible name, explicit geometry and interaction overrides"
+      (prop action "accessibility-label" = Some "Action"
+       && Lui_store.int_prop store action "height" = Some 24
+       && Lui_store.int_prop store action "width" = Some 24
+       && Lui_store.int_prop store action "gap" = Some 2
+       && prop action "text-alignment" = Some "end"
+       && prop action "hover-background" = Some "transparent");
+    check "A text child retains the normal button typography and independent hover color"
+      (prop parent "font-size" = Some "0.875rem" && prop parent "white-space" = Some "nowrap"
+       && prop parent "hover-background" = Some "hsl(var(--secondary) / 0.7)");
+    Signal.set (Option.get !caption) "Ready";
+    ignore (Lui_app.flush app);
+    check "Initially empty reactive captions render with the requested typography in place"
+      (buttons () = [action;dynamic;parent] && prop dynamic "text" = Some "Ready"
+       && prop dynamic "font-size" = Some "1rem" && prop dynamic "white-space" = Some "nowrap"
+       && Lui_store.int_prop store dynamic "height" = Some 44)))
+
+let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch;true)} in
   let app = Lui_app.create backend () (fun () () -> ()) (fun _ _ _ ->
     Lui_elements.column ~foreground:"var(--icon-test-foreground)"
       [Ui_components.button ~text:"" ~variant:`ghost

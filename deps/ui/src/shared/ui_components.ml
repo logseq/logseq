@@ -146,20 +146,29 @@ let faded_link ?key ~url ~text () =
        ~transition:"opacity 300ms ease"
        ~data_attrs:["style", "text-underline-offset: auto"] [])
 
-(* Master button appearance belongs to the shared view layer. Both hosts
-   receive the same typed defaults; explicit caller properties take precedence. *)
+(* Native uses the size preset only for missing dimensions. The recipe
+   sets every height and the square width for icons. Web also needs the
+   preset for styling and an explicit opt-out from text selection. *)
+let native_buttons = Sys.backend_type = Sys.Native
+let web_button_default value = if native_buttons then None else Some value
+
 let button_focus = Slot_style.make ~focus_shadow:"none" ()
 
 let button_template =
+  let typography font_size line_height =
+    let font = Slot_style.typography ?user_select:(web_button_default `none)
+        ~font_size ~line_height ~font_weight:500 () in
+    Slot_style.merge font (Slot_style.text_flow ~white_space:`nowrap ()) in
+  let regular = typography "0.875rem" "1.25rem" and large = typography "1rem" "1.5rem" in
   let template base ink hover hover_ink pressed =
     let interaction = Slot_style.make ~cursor:`pointer ~hover_background:hover
         ~hover_foreground:hover_ink ~disabled_opacity:0.5 ~pressed_opacity:pressed () in
-    let sized font_size line_height =
-      let typography = Slot_style.typography ~user_select:`none ~font_size ~line_height ~font_weight:500 () in
-      let text = Slot_style.merge typography (Slot_style.text_flow ~white_space:`nowrap ()) in
+    let style text =
       base, ink, Slot_style.merge (Slot_style.merge interaction text) button_focus in
-    let regular = sized "0.875rem" "1.25rem" and large = sized "1rem" "1.5rem" in
-    function `lg -> large | `default | `sm | `icon -> regular in
+    let normal = style regular and big = style large in
+    let bare = base, ink, Slot_style.merge interaction button_focus in
+    fun ~textless size ->
+      if textless then bare else if size = `lg then big else normal in
   let primary = template "hsl(var(--primary) / 0.9)" "hsl(var(--primary-foreground))"
       "hsl(var(--primary))" "hsl(var(--primary-foreground))" 0.9 in
   let destructive = template "hsl(var(--destructive) / 0.9)" "hsl(var(--destructive-foreground))"
@@ -177,24 +186,26 @@ let button_template =
   | `outline -> outline
   | `ghost -> ghost
 
-let button_recipe make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_horizontal
+let button_recipe ~has_text make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_horizontal
     ?padding_vertical ?margin ?margin_horizontal ?margin_vertical ?margin_top ?margin_right ?margin_bottom ?margin_left
     ?background ?foreground ?border_color ?border_width ?corner_radius ?width ?height ?min_width
     ?max_width ?min_height ?max_height ?container_relative_frame ?container_relative_frame_inset ?accessibility_identifier ?accessibility_identifier_signal ?foreground_signal
     ?background_signal ?style_class ?data_attrs ?data_attrs_signal ?on_appear ?on_pointer_enter ?on_pointer_leave
-    ~variant ?size ?text_alignment
+    ~variant ~size ?text_alignment
     ?selected ?selected_signal ?autofocus ?disabled ?disabled_signal ?on_navigate ?on_press ?on_long_press ?on_press_detail ?on_pointer_down
     ?on_pointer_up ?on_context_menu ?tooltip ?tooltip_signal ?shortcut_hint ?shortcut_hint_signal ?transition (children : t list) =
-  let size = Option.value size ~default:`default in
-  let base, ink, defaults = button_template variant size in
+  (* Native draws a leaf icon directly in its bounds. A text signal or
+     child may display a label later and needs the full text defaults. *)
+  let textless = native_buttons && not has_text && children = [] in
+  let base, ink, defaults = button_template variant ~textless size in
   let h, ph, pv = match size with
     | `default -> 40,16,8
     | `sm -> 28,12,4
     | `lg -> 44,32,0
     | `icon -> 32,4,4
   in
-  let default value fallback = Some (Option.value value ~default:fallback) in
-  let gap = default gap 4 in
+  let default value fallback = match value with Some _ -> value | None -> Some fallback in
+  let gap = if textless then gap else default gap 4 in
   let height = default height h in
   let width = match width,size with None,`icon -> Some 32 | _ -> width in
   let padding_horizontal = match padding with
@@ -207,7 +218,9 @@ let button_recipe make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_hor
     if border_width = Some 0 then border_color
     else default border_color "hsl(var(--border))" in
   let corner_radius = default corner_radius 6 in
-  let text_alignment = default text_alignment (if children=[] then `center else `start) in
+  let text_alignment =
+    if native_buttons && children = [] then text_alignment
+    else default text_alignment (if children=[] then `center else `start) in
   let transition = default transition "background-color 150ms, color 150ms" in
   let style = match style with
     | None -> defaults
@@ -224,27 +237,29 @@ let button_recipe make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_hor
 
 let button ~text ?text_signal ?icon ?icon_signal ?icon_placement ?label ?size =
   let size = Option.value size ~default:`default in
-  button_recipe
+  button_recipe ~has_text:(text <> "" || Option.is_some text_signal)
     (Lui_elements.button ?on_frame:None ~text ?text_signal ?icon ?icon_signal ?icon_placement
-       ?label ~size)
+       ?label ?size:(web_button_default size))
     ~size:(size :> control_size)
 
 let icon_button ~icon ?icon_signal ?icon_placement ~label ?size =
   let size = Option.value size ~default:`default in
-  button_recipe
-    (Lui_elements.icon_button ?on_frame:None ~icon ?icon_signal ?icon_placement ~label ~size) ~size
+  button_recipe ~has_text:false
+    (Lui_elements.icon_button ?on_frame:None ~icon ?icon_signal ?icon_placement
+       ~label ?size:(web_button_default size)) ~size
 
 let toolbar_button ~text ?text_signal ?icon ?icon_signal ?icon_placement ?label ?size =
   let size = Option.value size ~default:`default in
-  button_recipe
+  button_recipe ~has_text:(text <> "" || Option.is_some text_signal)
     (Lui_elements.toolbar_button ?on_frame:None ~text ?text_signal ?icon ?icon_signal ?icon_placement
-       ?label ~size)
+       ?label ?size:(web_button_default size))
     ~size:(size :> control_size)
 
 let toolbar_icon_button ~icon ?icon_signal ?icon_placement ~label ?size =
   let size = Option.value size ~default:`default in
-  button_recipe
-    (Lui_elements.toolbar_icon_button ?on_frame:None ~icon ?icon_signal ?icon_placement ~label ~size) ~size
+  button_recipe ~has_text:false
+    (Lui_elements.toolbar_icon_button ?on_frame:None ~icon ?icon_signal ?icon_placement
+       ~label ?size:(web_button_default size)) ~size
 
 let chrome_button element =
   with_props [Prop.opacity 0.7; Prop.hover_opacity 1.; Prop.pressed_opacity 1.;

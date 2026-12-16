@@ -1968,6 +1968,8 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
                 @ if show_text then [ text ~value:display [] ] else []) ])
      ])))
 
+let table_picker_style = Slot_style.make ~hover_background:"transparent" ()
+
 (* node/page/class/asset: ref chips + picker button *)
 let node_view ~positioned ?(jump_target = true) ?(table_view = false) ?(bottom_pill = false)
     ?(bottom_expanded = false) ctx row : t =
@@ -2139,8 +2141,7 @@ let node_view ~positioned ?(jump_target = true) ?(table_view = false) ?(bottom_p
         ~accessibility_identifier:(anchor_id ^ "-picker")
         ~label:(I18n.t "property/select-property-placeholder")
         ~height:table_value_height ~min_height:table_value_height ~min_width:0
-        ~padding_horizontal:0 ~padding_vertical:0 ~main:`start
-        ~style:(Slot_style.make ~hover_background:"transparent" ())
+        ~padding:0 ~main:`start ~style:table_picker_style
         ~style_class:"empty-text-btn pdf-export-exclude"
         ~on_press:(fun _ -> activate ()) []
     else
