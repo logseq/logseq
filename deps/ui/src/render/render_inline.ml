@@ -65,6 +65,13 @@ let bracket_if_shown model_source s =
     model_source)
     (bracket s)
 
+let native_inline_parent context = function
+  | Some parent ->
+      Lui_ui.host context = Lui_protocol.GenericHost
+      && Lui_runtime.extension_identifier context.Lui_ui.ui_application parent
+         = Some "logseq-span"
+  | None -> false
+
 let title_span ?key ?(attrs = []) ~style_class children =
   D.el ?key ~tag:"span" ~style_class ~attrs children
 
@@ -2529,13 +2536,19 @@ and page_ref ?(tag = false) ?label ~refs ~self ?(table = false) name =
       Lui_elements.mount context ?parent (page_link ~tag:true ~uuid_sig ~preview:true name)
     else
       let model_source = Runtime.model_signal () in
-      Lui_elements.mount context ?parent (D.el ~tag:"span" ~style_class:"page-reference"
-        ~attrs_signal_v:
-          (Logseq_el.attrs_signal uuid_sig
-             (fun u -> [ ("data-ref", if u = "" then name else u) ]))
+      let children =
         [ bracket_if_shown model_source "[["
         ; page_link ~tag:false ?label ~uuid_sig ~preview:true name
-        ; bracket_if_shown model_source "]]" ]))
+        ; bracket_if_shown model_source "]]" ]
+      in
+      Lui_elements.mount context ?parent
+        (if native_inline_parent context parent then D.fragment children
+         else
+           D.el ~tag:"span" ~style_class:"page-reference"
+             ~attrs_signal_v:
+               (Logseq_el.attrs_signal uuid_sig
+                  (fun u -> [ ("data-ref", if u = "" then name else u) ]))
+             children))
 
 (* [[uuid]] — resolved via thread-api/pull.  cljs drops the
    .page-reference chrome when the uuid does not resolve: the row is just
@@ -2617,12 +2630,16 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
           ; reference_link
           ; bracket_if_shown model_source "]]" ]
         in
-        D.el ~tag:"span" ~style_class:"page-reference"
-          ~attrs:
-            [ ("data-ref", data_ref)
-            ; ("style", "border-radius:4px;transition:background 0.15s")
-            ]
-          children)
+        Lui_elements.custom (fun context parent ->
+          Lui_elements.mount context ?parent
+            (if native_inline_parent context parent then D.fragment children
+             else
+               D.el ~tag:"span" ~style_class:"page-reference"
+                 ~attrs:
+                   [ ("data-ref", data_ref)
+                   ; ("style", "border-radius:4px;transition:background 0.15s")
+                   ]
+                 children)))
     (Signal.value st)))
 
 (* Table titles display resolved tags as text, like master, while
