@@ -219,7 +219,7 @@
           [:div {:class "flex flex-row items-center whitespace-nowrap gap-1"}
            [:span.text-gray-12 (str display-pattern ":")]
            (when new-text
-             [:span.text-gray-11 (str "\"" new-text "\"")])]))
+             [:span.text-gray-11 (str "\u201C" new-text "\u201D")])]))
       ;; Regular content with optional highlighting and embeds
       (if (vector? text)
         text ; Already hiccup
