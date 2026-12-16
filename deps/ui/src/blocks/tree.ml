@@ -962,7 +962,7 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
              iframe) replaces text content entirely, so the click-to-edit
              jump target must not wrap it *)
           column ~key:("ae-" ^ uuid) ~grow:1.
-            [ Asset_dom.block_view uuid b
+            [ Asset_dom.block_view ~editable uuid b
             ; asset_transfer uuid
             ; if editing && editable then editor_el uuid scope else Logseq_el.nothing ]
       | _ -> (
