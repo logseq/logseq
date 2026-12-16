@@ -1504,7 +1504,7 @@ let page_view_live (ms : Model.t Signal.signal) : t =
             if historical then
               box ~key:"page-history-mode" ~display:`contents
                 [ History_view.inline_heading history
-                ; History_view.inline_content history ]
+                ; History_blocks.inline_content history ]
             else
               box ~key:"page-live-mode" ~display:`contents
                 [ (if object_page then heading () else Logseq_el.nothing)

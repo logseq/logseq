@@ -34,29 +34,18 @@ type detail_state =
 
 let timeline_page_size = 4096
 
-type history_row_data =
-  | Preview_row of string
-  | Rich_row of Model.block
-
-type history_flat_row =
-  { history_depth : int
-  ; history_key : string
-  ; history_data : history_row_data
-  }
-
 type session =
   { target : target option Signal.state
   ; versions_state : versions_state Signal.state
   ; timeline_versions : version list Signal.state
   ; scrubbed : int option Signal.state
   ; detail : detail_state Signal.state
-  ; detail_rows : history_flat_row list Signal.state
+  ; detail_blocks : Model.block list Signal.state
   ; historical : bool Signal.state
   ; generation : int ref
   ; load_generation : int ref
-  ; row_cache : (string, history_flat_row) Hashtbl.t
   ; blocks_cache : (int, Model.block list) Hashtbl.t
-  ; preview_cache : (int, history_flat_row list) Hashtbl.t
+  ; preview_cache : (int, Model.block list) Hashtbl.t
   ; request_inflight : bool ref
   ; queued_version : (int * detail_request_kind * version * int) option ref
   ; request_serial : int ref
@@ -142,81 +131,77 @@ let fetch_all_versions target =
   in
   loop None []
 
-let strip_history_block (b : Model.block) =
-  { b with Model.block_children = []; block_embed_children = [] }
+(* Historical entity ids are not valid live-client entity ids. Keep the
+   structural/visual payload, but detach mutable live metadata that the
+   production row would otherwise fetch or join by accident. *)
+let rec sanitize_history_block (b : Model.block) : Model.block =
+  { b with
+    Model.block_db_id = None
+  ; block_reactions = []
+  ; block_reaction_users = []
+  ; block_reactions_loaded = true
+  ; block_has_reactions = false
+  ; block_db_collapsable = false
+  ; block_children = List.map sanitize_history_block b.Model.block_children
+  ; block_embed_children = List.map sanitize_history_block b.Model.block_embed_children
+  }
 
-let history_block_key (b : Model.block) =
-  match b.Model.block_uuid with
-  | Some uuid -> uuid
-  | None -> "db-" ^ string_of_int (Option.value b.Model.block_db_id ~default:(-1))
+let sanitize_history_tree blocks = List.map sanitize_history_block blocks
 
-let same_history_data a b =
-  match a, b with
-  | Preview_row a, Preview_row b -> a = b
-  | Rich_row a, Rich_row b -> a = b
-  | _ -> false
+type preview_node =
+  { preview_level : int
+  ; preview_uuid : string
+  ; preview_title : string
+  ; mutable preview_children : preview_node list
+  }
 
-let canonical_history_row cache depth key data =
-  let candidate = { history_depth = depth; history_key = key; history_data = data } in
-  match Hashtbl.find_opt cache key with
-  | Some previous
-    when previous.history_depth = depth && same_history_data previous.history_data data ->
-      previous
-  | _ ->
-      Hashtbl.replace cache key candidate;
-      candidate
-
-let flatten_history_rows cache blocks =
-  let rows = ref [] in
-  let rec walk depth items =
-    List.iter
-      (fun item ->
-        let stripped = strip_history_block item in
-        let key = history_block_key stripped in
-        rows := canonical_history_row cache depth key (Rich_row stripped) :: !rows;
-        walk (depth + 1) item.Model.block_children)
-      items
-  in
-  walk 0 blocks;
-  List.rev !rows
-
-let preview_rows_of_blocks cache blocks =
-  let rows = ref [] in
-  let rec walk depth items =
-    List.iter
-      (fun item ->
-        let key = history_block_key item in
-        rows := canonical_history_row cache depth key (Preview_row item.Model.block_title) :: !rows;
-        walk (depth + 1) item.Model.block_children)
-      items
-  in
-  walk 0 blocks;
-  List.rev !rows
-
-let preview_rows_of_wire cache w =
+let preview_tree_of_wire w =
   match Wire.get w "rows" with
   | Some (Wire.Array rows) ->
-      List.filter_map
-        (fun row ->
-          let uuid =
-            Option.value (Wire.get row "uuid") ~default:Wire.Nil
-            |> function
-            | Wire.String value when value <> "" -> value
-            | _ ->
-                "db-" ^ string_of_int
-                  (Option.value
-                     (int_of_wire (Option.value (Wire.get row "db/id") ~default:Wire.Nil))
-                     ~default:(-1))
+      let items =
+        List.filter_map
+          (fun row ->
+            let uuid =
+              Option.value (Wire.get row "uuid") ~default:Wire.Nil
+              |> function
+              | Wire.String value when value <> "" -> value
+              | _ ->
+                  "db-" ^ string_of_int
+                    (Option.value
+                       (int_of_wire (Option.value (Wire.get row "db/id") ~default:Wire.Nil))
+                       ~default:(-1))
+            in
+            let title =
+              match Option.value (Wire.get row "title") ~default:Wire.Nil with
+              | Wire.String value -> value
+              | _ -> ""
+            in
+            match int_of_wire (Option.value (Wire.get row "level") ~default:Wire.Nil) with
+            | Some level -> Some (max 1 level, uuid, title)
+            | None -> None)
+          rows
+      in
+      let roots = ref [] and stack = ref [] in
+      List.iter
+        (fun (level, uuid, title) ->
+          let node = { preview_level = level; preview_uuid = uuid; preview_title = title; preview_children = [] } in
+          let rec unwind = function
+            | parent :: rest when parent.preview_level >= level -> unwind rest
+            | stack -> stack
           in
-          let title =
-            match Option.value (Wire.get row "title") ~default:Wire.Nil with
-            | Wire.String value -> value
-            | _ -> ""
-          in
-          match int_of_wire (Option.value (Wire.get row "level") ~default:Wire.Nil) with
-          | Some level -> Some (canonical_history_row cache (max 0 (level - 1)) uuid (Preview_row title))
-          | None -> None)
-        rows
+          stack := unwind !stack;
+          (match !stack with
+           | parent :: _ -> parent.preview_children <- node :: parent.preview_children
+           | [] -> roots := node :: !roots);
+          stack := node :: !stack)
+        items;
+      let rec finish node =
+        { (Model.empty_block ~uuid:node.preview_uuid ~title:node.preview_title ~is_page:false) with
+          Model.block_level = node.preview_level
+        ; block_children = List.map finish (List.rev node.preview_children)
+        }
+      in
+      List.rev_map finish !roots
   | _ -> []
 
 let fetch_preview target version =
@@ -262,25 +247,6 @@ let version_detail_title v =
   if day = "" then version_tooltip v
   else if time = "" then day
   else day ^ {js| · |js} ^ time
-
-let history_flat_row (item : history_flat_row) : t =
-  let uuid = item.history_key in
-  let title, rich_block =
-    match item.history_data with
-    | Preview_row title -> title, None
-    | Rich_row block -> block.Model.block_title, Some block
-  in
-  row ~key:("hfr-" ^ uuid) ~cross:`start ~gap:8 ~min_width:0
-    ~margin_left:(item.history_depth * 18)
-    ([ text ~key:("hfb-" ^ uuid) ~foreground:"hsl(var(--muted-foreground))" ~font_size:"8px" ~value:{js|●|js} [] ]
-     @
-     match rich_block with
-     | Some block ->
-         [ column ~key:("hfc-" ^ uuid) ~grow:1. ~min_width:0
-             (Render.title_block ~self:uuid ~editable:false ~resolved:block.Model.block_title block) ]
-     | _ ->
-         [ text ~key:("hft-" ^ uuid) ~grow:1. ~min_width:0 ~font_size:"0.875rem"
-             ~value:title [] ])
 
 let clamp_ratio value = max 0. (min 1. value)
 
@@ -393,7 +359,6 @@ let reset_session session next_target =
   incr session.generation;
   session.load_generation := -1;
   reset_request_state session;
-  Hashtbl.reset session.row_cache;
   Hashtbl.reset session.blocks_cache;
   Hashtbl.reset session.preview_cache;
   Runtime.signal_set session.target next_target;
@@ -401,7 +366,7 @@ let reset_session session next_target =
   Runtime.signal_set session.timeline_versions [];
   Runtime.signal_set session.scrubbed None;
   Runtime.signal_set session.detail Detail_empty;
-  Runtime.signal_set session.detail_rows [];
+  Runtime.signal_set session.detail_blocks [];
   refresh_historical session
 
 let close_session session =
@@ -442,11 +407,10 @@ let create_session owner =
   ; timeline_versions = Signal.state owner []
   ; scrubbed = Signal.state owner None
   ; detail = Signal.state owner Detail_empty
-  ; detail_rows = Signal.state owner []
+  ; detail_blocks = Signal.state owner []
   ; historical = Signal.state owner false
   ; generation = ref 0
   ; load_generation = ref (-1)
-  ; row_cache = Hashtbl.create 256
   ; blocks_cache = Hashtbl.create 16
   ; preview_cache = Hashtbl.create 64
   ; request_inflight = ref false
@@ -489,33 +453,6 @@ let remember_preview session version rows =
   if Hashtbl.length session.preview_cache >= 64 then Hashtbl.reset session.preview_cache;
   Hashtbl.replace session.preview_cache version rows
 
-let detail_state_version = function
-  | Detail_loading v | Detail_ready (v, _) -> Some v
-  | Detail_empty | Detail_error -> None
-
-let inline_status session =
-  let status_of rows detail =
-    match detail with
-    | Detail_empty -> U.t "ui/loading", false
-    | Detail_loading _ -> U.t "ui/loading", false
-    | Detail_error -> U.t "page.history/load-error", true
-    | Detail_ready (_, _) when rows = [] -> U.t "page.history/empty-version", false
-    | Detail_ready (_, _) -> "", false
-  in
-  let status_signal =
-    Signal.map2
-      (fun rows detail -> status_of rows detail)
-      (Signal.value session.detail_rows) (Signal.value session.detail)
-  in
-  text ~key:"tm-inline-status" ~font_size:"0.875rem" ~padding_horizontal:8
-    ~foreground:(reactive (fun (_, destructive) -> if destructive then "hsl(var(--destructive))" else "hsl(var(--muted-foreground))") status_signal)
-    ~data_attrs:(reactive
-      (fun (label, _) ->
-        [ "style", if label = "" then "display:none" else "display:block" ])
-      status_signal)
-    ~value:(reactive (fun (label, _) -> label) status_signal)
-    []
-
 let inline_heading session =
   Ui_components.with_props [ Ui_components.Prop.padding_bottom 48 ]
     (column ~key:"time-machine-page-heading" ~min_width:0
@@ -533,23 +470,6 @@ let inline_heading session =
                 ~value:target.page_title []
           | None -> Logseq_el.nothing)
         (Signal.value session.target) ])
-
-let inline_content session =
-  column ~key:"time-machine-page-content" ~gap:4 ~min_width:0
-    ~accessibility_identifier:"time-machine-page-content"
-    [ inline_status session
-    ; column ~key:"tm-blocks" ~gap:0 ~padding_vertical:8 ~padding_horizontal:8 ~min_width:0
-        [ Virt_list.list ~key_of:(fun row -> row.history_key)
-            ~scroll_parent_id:"main-content-container" ~overscan:8
-            ~estimate_size:(fun _ -> 28.)
-            ~data_sig:(fun dctx ->
-              Some
-                (Signal.map Array.of_list (Signal.value session.detail_rows)
-                 |> Signal.own_signal dctx.Lui_ui.ui_scope))
-            ~same_item:(fun a b -> a == b)
-            ~render:history_flat_row
-            (Array.of_list (Runtime.signal_get session.detail_rows)) ]
-    ; box ~key:"tm-bottom-space" ~height:104 [] ]
 
 let time_machine_track rows ~scope ~scrubbed_signal ~on_scrub =
   let index = timeline_index rows in
@@ -677,22 +597,23 @@ let panel session : t =
     && !(session.generation) = generation
     && Runtime.signal_get session.target = Some target
   in
-  let publish_preview_rows target generation request_id v rows =
+  let publish_preview_rows target generation request_id v blocks =
     if valid target generation then begin
-      remember_preview session v.version_t rows;
+      remember_preview session v.version_t blocks;
       if request_id = !(session.request_serial)
          && !(session.request_target) = Some v.version_t then begin
-        Runtime.signal_set session.detail_rows rows;
+        Runtime.signal_set session.detail_blocks blocks;
         Runtime.signal_set session.detail (Detail_ready (v, false))
       end
     end
   in
-  let publish_ready target generation request_id v blocks =
+  let publish_ready target generation request_id v raw_blocks =
     if valid target generation then begin
+      let blocks = sanitize_history_tree raw_blocks in
       remember_blocks session v.version_t blocks;
       if request_id = !(session.request_serial)
          && !(session.request_target) = Some v.version_t then begin
-        Runtime.signal_set session.detail_rows (flatten_history_rows session.row_cache blocks);
+        Runtime.signal_set session.detail_blocks blocks;
         Runtime.signal_set session.detail (Detail_ready (v, true))
       end
     end
@@ -707,7 +628,7 @@ let panel session : t =
          ignore
            ((let* w = fetch_preview target v.version_t in
              if valid target generation then begin
-               let rows = preview_rows_of_wire session.row_cache w in
+               let rows = preview_tree_of_wire w in
                publish_preview_rows target generation request_id v rows
              end;
              finish_request target generation request_id;
@@ -761,16 +682,19 @@ let panel session : t =
        | _, Some blocks, _ when valid target generation ->
            session.queued_version := None;
            (match kind with
-            | Full_request -> publish_ready target generation request_id v blocks
+            | Full_request ->
+                if valid target generation then begin
+                  Runtime.signal_set session.detail_blocks blocks;
+                  Runtime.signal_set session.detail (Detail_ready (v, true))
+                end
             | Preview_request ->
                 if valid target generation then begin
-                  Runtime.signal_set session.detail_rows
-                    (preview_rows_of_blocks session.row_cache blocks);
+                  Runtime.signal_set session.detail_blocks blocks;
                   Runtime.signal_set session.detail (Detail_ready (v, false))
                 end)
        | Preview_request, None, Some rows when valid target generation ->
            session.queued_version := None;
-           Runtime.signal_set session.detail_rows rows;
+           Runtime.signal_set session.detail_blocks rows;
            Runtime.signal_set session.detail (Detail_ready (v, false))
        | _ ->
            if !(session.request_inflight) then

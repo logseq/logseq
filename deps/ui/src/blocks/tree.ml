@@ -1206,7 +1206,7 @@ let row_drop_indicators ~scope uuid =
               (box ~height:2 ~corner_radius:1 ~background:"var(--ls-link-text-color)" [])))
        (S.drag_sig ()) ]
 
-let positioned_line ctx ~scope ~uuid ~key ~extras b title =
+let positioned_line ?(include_live_data = true) ctx ~scope ~uuid ~key ~extras b title =
   let right_items =
     if Comments.is_comments_area b then
       [ spacer ~key:("tags-" ^ uuid) [] ]
@@ -1214,7 +1214,10 @@ let positioned_line ctx ~scope ~uuid ~key ~extras b title =
       [ tags_el uuid b ]
     else []
   in
-  let right_data = Properties_area.block_right_data_signal ctx uuid in
+  let right_data =
+    if include_live_data then Properties_area.block_right_data_signal ctx uuid
+    else Signal.constant ctx.Lui_ui.ui_scheduler Properties_state.empty_area_data
+  in
   let line_height, line_offset = positioned_properties_line b in
   let right_side =
     [ reactive
@@ -1232,15 +1235,18 @@ let positioned_line ctx ~scope ~uuid ~key ~extras b title =
                  position:relative;\
                  align-self:flex-start" )
                 ]
-              (Properties_area.block_right_chips ~scope ~uuid :: right_items))
+              ((if include_live_data then Properties_area.block_right_chips ~scope ~uuid
+                else Logseq_el.fragment []) :: right_items))
         right_data ]
   in
   row ~key:("row-" ^ key)
       ~style_class:"block-row"
       ~grow:1. ~gap:4 ~cross:`start
       ~min_width:0
-      ([ Properties_area.block_left_chips ~scope ~uuid ~page_title:false
-           ~first_line:(Some (line_height, line_offset))
+      ([ (if include_live_data then
+           Properties_area.block_left_chips ~scope ~uuid ~page_title:false
+             ~first_line:(Some (line_height, line_offset))
+         else Logseq_el.fragment [])
        ; title
        ]
       @ extras @ right_side)
@@ -1260,7 +1266,7 @@ let rec block_row
 (* The title/editor row; properties, query results and children follow
    in the block shell. *)
 and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
-    ?(flat = false) ?(depth = 0) ~editable ~library ?threading ?active_chain scope (b : Model.block) : t =
+    ?(flat = false) ?(depth = 0) ?on_toggle ?(include_live_data = true) ~editable ~library ?threading ?active_chain scope (b : Model.block) : t =
  Lui_elements.scoped (fun ctx ->
   let uuid = Option.value b.block_uuid ~default:"" in
   let editing = S.editing_occurrence ctx ~scope uuid in
@@ -1288,7 +1294,7 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
   let block_line =
     let extras = match extras with None -> []
       | Some extras -> Option.to_list (extras.right_of_block b) in
-    positioned_line ctx ~scope ~uuid ~key ~extras b
+    positioned_line ~include_live_data ctx ~scope ~uuid ~key ~extras b
       (if Comments.is_comments_area b then
             Comments.area_view uuid b
           else
@@ -1318,18 +1324,21 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
        below the content-or-editor cell, before the
        reactions and the .ls-block-content-indent
        properties area *)
-    [ if_
-        ~test:(reactive
-          (fun collapse ->
-            not (effective_collapsed_cv ~scope uuid b.Model.block_default_collapsed collapse))
-          (S.collapse_sig ()))
-        (Properties_area.block_below_pills ~scope ~uuid) ]
+    [ if include_live_data then
+        if_
+          ~test:(reactive
+            (fun collapse ->
+              not (effective_collapsed_cv ~scope uuid b.Model.block_default_collapsed collapse))
+            (S.collapse_sig ()))
+          (Properties_area.block_below_pills ~scope ~uuid)
+      else Logseq_el.nothing ]
   in
-  let reactions = match b.Model.block_db_id with
-    | None ->
+  let reactions = match include_live_data, b.Model.block_db_id with
+    | false, _ -> []
+    | true, None ->
         if uuid <> "" then Hashtbl.replace optimistic_reaction_rows uuid ();
         []
-    | Some _ ->
+    | true, Some _ ->
         let acknowledge_insert = Hashtbl.mem optimistic_reaction_rows uuid in
         if acknowledge_insert then Hashtbl.remove optimistic_reaction_rows uuid;
         [ Comments_view.reactions_el
@@ -1350,7 +1359,7 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
           ((match block_heading_lvl b with
             | Some lvl -> [ ("data-has-heading", string_of_int lvl) ]
             | None -> []))
-        [ control_wrap ?hover:row_hover ~editing ?threading ?active_chain ~wide_order_gutter
+        [ control_wrap ?on_toggle ?hover:row_hover ~editing ?threading ?active_chain ~wide_order_gutter
             ~flat ~depth ~scope ~collapse_scope:scope ~library uuid b
         ; column ~key:("col-" ^ key) ~grow:1. ~min_width:0
             (content @ reactions)
@@ -1404,7 +1413,7 @@ and row_el ?extras ~depth ~editable ~virtualize ?threading ?active_chain scope ~
    (keyed reconcile needs a node per item) and the content inside it is
    rebuilt only when the row's own block record changes *)
 and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?wide_order_gutter
-    ?(flat = false) ~depth ~editable ~library ~virtualize ?threading ?active_chain scope
+    ?(flat = false) ?on_toggle ?(include_live_data = true) ~depth ~editable ~library ~virtualize ?threading ?active_chain scope
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let b0 = Signal.get bs in
@@ -1476,16 +1485,18 @@ and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?wide_order_gutte
           a == b && ga = gb && qa = qb && wa = wb && not (gen_bumped a ia ib))
         (fun ((b : Model.block), _g, _i, inherited_query, wide_order_gutter) ->
           row_main ?page_title ?extras ?inherited_query ~wide_order_gutter
-            ~flat ~depth ~editable ~library ?threading ?active_chain scope b)
+            ~flat ~depth ?on_toggle ~include_live_data ~editable ~library ?threading ?active_chain scope b)
         row_inputs
-    ; if_
-        ~test:(reactive
-          (fun (b : Model.block) (collapse : Editor_state.collapse_view) ->
-            not (Editor_state.effective_collapsed_in_view ~scope
-              (Option.value b.Model.block_uuid ~default:"") b.Model.block_default_collapsed collapse))
-          bs (Editor_state.collapse_sig ()))
-        (Properties_area.block_area ~scope
-          ~uuid:(Option.value b0.Model.block_uuid ~default:""))
+    ; (if include_live_data then
+         if_
+           ~test:(reactive
+             (fun (b : Model.block) (collapse : Editor_state.collapse_view) ->
+               not (Editor_state.effective_collapsed_in_view ~scope
+                 (Option.value b.Model.block_uuid ~default:"") b.Model.block_default_collapsed collapse))
+             bs (Editor_state.collapse_sig ()))
+           (Properties_area.block_area ~scope
+             ~uuid:(Option.value b0.Model.block_uuid ~default:""))
+       else Logseq_el.nothing)
     ; (* the query/cards shell keys off the live block record — a block
          that becomes a query/cards block after mount (title or property
          edit) republishes bs and mounts the section instead of keeping
@@ -1495,10 +1506,11 @@ and row_sig ?page_title ?extras ?depth_signal ~inherited_query ?wide_order_gutte
           (Logseq_el.own ctx
              (Signal.map
                 (fun (b : Model.block) ->
-                  S.has_query_body b
+                  include_live_data
+                  && (S.has_query_body b
                   || (match extras with
                       | Some extras -> Option.is_some (extras.below_block b)
-                      | None -> false))
+                      | None -> false)))
                 bs))
         (reactive (fun (b : Model.block) ->
            column
@@ -1542,7 +1554,7 @@ and row_children ?extras ~inherited_query ~depth ~editable ~library ~virtualize 
 
 and block_row_sig
     ?(depth = 0) ?(scope = "main") ?(editable = true) ?(library = false)
-    ?(virtualize = false) ?depth_signal ?(flat = false) ?page_title ?extras ?inherited_query
+    ?(virtualize = false) ?depth_signal ?(flat = false) ?on_toggle ?(include_live_data = true) ?page_title ?extras ?inherited_query
     ?threading ?active_chain ?wide_order_gutter
     (bs : Model.block Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
@@ -1558,7 +1570,7 @@ and block_row_sig
          comments_row ?depth_signal ~flat ~scope ~depth ~editable ~library bs
        else
          row_sig ?page_title ?extras ?depth_signal ~inherited_query ?wide_order_gutter ~flat ~depth
-           ~editable:(editable && not (Ui_services.env_publishing ())) ~library ~virtualize ?threading ?active_chain scope bs)
+           ?on_toggle ~include_live_data ~editable:(editable && not (Ui_services.env_publishing ())) ~library ~virtualize ?threading ?active_chain scope bs)
      bs))
 
 (* rough rendered height of an unmounted subtree — cljs
