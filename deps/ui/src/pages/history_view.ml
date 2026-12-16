@@ -523,14 +523,20 @@ let inline_heading session =
                   ~default:Properties_state.empty_area_data
               in
               column ~key:"tm-heading-content" ~min_width:0
-                [ heading ~level:`h1 ~key:"tm-page-title" ~margin:0
-                    ~font_size:"var(--ls-page-title-size, 32px)"
-                    ~font_weight:500 ~line_height:"1.38"
-                    ~foreground:"var(--lx-gray-12, var(--ls-title-text-color))"
-                    ~data_attrs:
-                      [ "data-testid", "page title"
-                      ; "data-page-uuid", target.page_uuid ]
-                    ~value:title []
+                [ row ~key:"tm-page-title-row" ~cross:`start ~gap:4 ~min_width:0
+                    [ Properties_area.static_block_left_chips ~page_title:true
+                        ~first_line:None ~scope:"history" ~uuid:target.page_uuid area_data
+                    ; box ~key:"tm-page-title-cell" ~grow:1. ~min_width:0
+                        [ heading ~level:`h1 ~key:"tm-page-title" ~margin:0
+                            ~font_size:"var(--ls-page-title-size, 32px)"
+                            ~font_weight:500 ~line_height:"1.38"
+                            ~foreground:"var(--lx-gray-12, var(--ls-title-text-color))"
+                            ~data_attrs:
+                              [ "data-testid", "page title"
+                              ; "data-page-uuid", target.page_uuid ]
+                            ~value:title [] ]
+                    ; Properties_area.static_block_right_chips ~scope:"history"
+                        ~uuid:target.page_uuid area_data ]
                 ; Properties_area.static_page_area ~scope:"history"
                     ~uuid:target.page_uuid area_data ]
           | None -> Logseq_el.nothing)
