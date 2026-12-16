@@ -143,6 +143,7 @@ type tree_cache_entry =
   ; cache_target : int
   ; cache_page_uuid : string
   ; cache_tree : Wire.t
+  ; cache_page : Wire.t
   }
 
 let tree_cache : tree_cache_entry list ref = ref []
@@ -158,7 +159,7 @@ let cached_tree repo (ctx : history_context) ~page_uuid target =
       && entry.cache_page_uuid = page_uuid)
     !tree_cache
 
-let remember_tree repo (ctx : history_context) ~page_uuid target tree =
+let remember_tree repo (ctx : history_context) ~page_uuid target tree page =
   let entries =
     List.filter
       (fun existing ->
@@ -177,30 +178,35 @@ let remember_tree repo (ctx : history_context) ~page_uuid target tree =
     ; cache_target = target
     ; cache_page_uuid = page_uuid
     ; cache_tree = tree
+    ; cache_page = page
     }
     :: List.filteri (fun index _ -> index < tree_cache_size - 1) entries
 
 let temporal_tree repo (ctx : history_context) page_ref page target =
   let page_uuid = Option.value (page_uuid_of_entity page) ~default:"" in
   match cached_tree repo ctx ~page_uuid target with
-  | Some entry -> Db_worker_effect.pure entry.cache_tree
+  | Some entry -> Db_worker_effect.pure (entry.cache_tree, entry.cache_page)
   | None ->
       if target = ctx.head_version then begin
+        let resolver =
+          History_temporal.make_ref_resolver repo ~source:ctx.source ~version:target ~db:ctx.db
+        in
+        let page_wire = History_temporal.temporal_page_wire resolver page_uuid in
         (* At head the production renderer can use its fully expanded tree. *)
         let tree =
           Endpoint_read.page_blocks_tree_wire ctx.db (Some page_ref) (Wire.Map [])
         in
-        remember_tree repo ctx ~page_uuid target tree;
-        Db_worker_effect.pure tree
+        remember_tree repo ctx ~page_uuid target tree page_wire;
+        Db_worker_effect.pure (tree, page_wire)
       end
       else
-        let tree =
+        let tree, temporal_page =
           History_temporal.page_tree_wire repo ~db:ctx.db ~source:ctx.source
             ~page_eid:page.id
             ~page_uuid ~cache_epoch:ctx.head_version ~version:target
         in
-        remember_tree repo ctx ~page_uuid target tree;
-        Db_worker_effect.pure tree
+        remember_tree repo ctx ~page_uuid target tree temporal_page;
+        Db_worker_effect.pure (tree, temporal_page)
 
 let resolved_history_page repo page_ref target =
   match context repo with
@@ -226,7 +232,7 @@ let resolved_history_tree repo page_ref target =
   | None -> Db_worker_effect.pure None
   | Some (ctx, page, uuid) ->
       temporal_tree repo ctx page_ref page target
-      >>= fun tree -> Db_worker_effect.pure (Some (tree, ctx.head_version, uuid))
+      >>= fun (tree, page_wire) -> Db_worker_effect.pure (Some (tree, page_wire, ctx.head_version, uuid))
 
 let temporal_preview repo (ctx : history_context) page target =
   let page_uuid = Option.value (page_uuid_of_entity page) ~default:"" in
@@ -243,10 +249,14 @@ let get_page_history_preview args =
   | None -> Db_worker_effect.pure Wire.nil
   | Some (ctx, page, uuid) ->
       temporal_preview repo ctx page target
-      >>= fun rows ->
+      >>= fun (rows, page_title) ->
       Db_worker_effect.pure
         (Wire.Map
            [ keyword_field "rows" rows
+           ; keyword_field "page-title"
+               (match page_title with
+                | Some title -> Wire.String title
+                | None -> Wire.Nil)
            ; keyword_field "version" (Wire.Int target)
            ; keyword_field "head-version" (Wire.Int ctx.head_version)
            ; keyword_field "page-uuid"
@@ -259,10 +269,11 @@ let get_page_history_version args =
   resolved_history_tree repo page_ref target
   >>= function
   | None -> Db_worker_effect.pure Wire.nil
-  | Some (tree, head_version, uuid) ->
+  | Some (tree, page_wire, head_version, uuid) ->
       Db_worker_effect.pure
         (Wire.Map
            [ keyword_field "tree" tree
+           ; keyword_field "page" page_wire
            ; keyword_field "version" (Wire.Int target)
            ; keyword_field "head-version" (Wire.Int head_version)
            ; keyword_field "page-uuid"

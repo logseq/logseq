@@ -12348,6 +12348,7 @@ let test_page_history_reference_snapshot_isolation () =
       let page_uuid =
         ent_block_uuid (Option.get (Ldb.ref_ent root "block/page"))
       in
+      let page_ref = block_uuid_lookup (Wire.Uuid page_uuid) in
       let ref_page_uuid = fresh_uuid () in
       let tag_uuid = fresh_uuid () in
       let value_uuid = fresh_uuid () in
@@ -12398,11 +12399,13 @@ let test_page_history_reference_snapshot_isolation () =
               ; db_add root_ref "user.property/time-machine" (Wire.Int (-12))
               ; db_add root_ref "user.property/time-machine-many" (Wire.Int (-13))
               ; db_add root_ref "plugin.property._test/time-machine-node" (Wire.Int (-15))
-              ; db_add root_ref "user.property/time-machine-uuid-text" (Wire.Int (-17)) ]
+              ; db_add root_ref "user.property/time-machine-uuid-text" (Wire.Int (-17))
+              ; db_add page_ref "user.property/time-machine" (Wire.Int (-12)) ]
           in
           let rename_report =
             transact
-              [ db_add ref_page_ref "block/title" (Wire.String "RefAfter")
+              [ db_add page_ref "block/title" (Wire.String "Renamed Page")
+              ; db_add ref_page_ref "block/title" (Wire.String "RefAfter")
               ; db_add tag_ref "block/title" (Wire.String "TagAfter")
               ; db_add value_ref "block/title" (Wire.String "ValueAfter")
               ; db_add many_value_ref "block/title" (Wire.String "ManyAfter")
@@ -12423,11 +12426,24 @@ let test_page_history_reference_snapshot_isolation () =
           let setup_version = setup_report.db_after.max_tx in
           let rename_version = rename_report.db_after.max_tx in
           let delete_version = delete_report.db_after.max_tx in
-          let tree_at version =
+          let response_at version =
             await_wire
               (Endpoint_history.get_page_history_version
                  [ Wire.String test_repo; Wire.Uuid page_uuid; Wire.Int version ])
+          in
+          let tree_at version =
+            response_at version
             |> fun result -> Option.value (Wire.get "tree" result) ~default:Wire.Nil
+          in
+          let page_at version =
+            response_at version
+            |> fun result -> Option.value (Wire.get "page" result) ~default:Wire.Nil
+          in
+          let preview_title_at version =
+            await_wire
+              (Endpoint_history.get_page_history_preview
+                 [ Wire.String test_repo; Wire.Uuid page_uuid; Wire.Int version ])
+            |> fun result -> Wire.get "page-title" result
           in
           let string_contains haystack needle =
             let hn = String.length haystack and nn = String.length needle in
@@ -12451,6 +12467,8 @@ let test_page_history_reference_snapshot_isolation () =
           let setup_tree = tree_at setup_version in
           let rename_tree = tree_at rename_version in
           let delete_tree = tree_at delete_version in
+          let setup_page = page_at setup_version in
+          let rename_page = page_at rename_version in
           check "deleted page ref keeps historical title and target identity"
             (contains_text ("[RefBefore]([[" ^ ref_page_uuid ^ "]])") setup_tree);
           check "historical page ref does not become a live name lookup"
@@ -12491,6 +12509,18 @@ let test_page_history_reference_snapshot_isolation () =
             (not (contains_text "ManyAfter" delete_tree));
           check "delete version no longer shows prior node target title"
             (not (contains_text "NodeAfter" delete_tree));
+          check "setup version keeps original page title"
+            (contains_text "page 1" setup_page);
+          check "setup version does not leak renamed page title"
+            (not (contains_text "Renamed Page" setup_page));
+          check "rename version resolves page title temporally"
+            (contains_text "Renamed Page" rename_page);
+          check "preview keeps original page title"
+            (preview_title_at setup_version = Some (Wire.String "page 1"));
+          check "preview resolves renamed page title temporally"
+            (preview_title_at rename_version = Some (Wire.String "Renamed Page"));
+          check "page temporal properties are included"
+            (contains_text "ValueBefore" setup_page);
           check "historical root block is absent from the live db"
             (ent_by_block_uuid (Datascript.db conn) root_uuid = None);
           let root_wire =

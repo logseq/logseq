@@ -886,6 +886,22 @@ let static_block_area ~scope ~uuid (d : S.area_data) : t =
                  ~can_toggle:(can_toggle_hidden ctx ~below_rows:d.below)
                  d ] ])
 
+let static_page_area ~scope ~uuid (d : S.area_data) : t =
+  if d.rows = [] && d.hidden = [] then empty_block_properties
+  else
+    let key = "history-page:" ^ uuid in
+    let ctx =
+      { (static_block_ctx ~scope ~slot:"page" uuid) with
+        V.owner_key = "history:" ^ scope ^ ":page:" ^ uuid
+      ; is_page = true
+      ; refresh = (fun () -> S.refresh_key key) }
+    in
+    column ~key:("parea-history-page-" ^ uuid)
+      ~accessibility_identifier:("history-page-props-" ^ uuid)
+      ~style_class:"ls-page-properties ls-properties-area"
+      [ panel_view ctx ~owner_is_tag:false ~owner_title:""
+          ~can_toggle:false d ]
+
 let static_block_below_pills ~scope ~uuid (d : S.area_data) : t =
   if d.below = [] then empty_block_properties
   else pills_view (static_block_ctx ~scope ~slot:"below" uuid)

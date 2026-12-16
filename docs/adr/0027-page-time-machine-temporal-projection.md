@@ -77,9 +77,9 @@ blocks or entities.
 
 A page version read performs these steps:
 
-1. collect UUIDs currently in the page plus UUIDs whose projection rows were
-   ever associated with the page, including descendants reachable through
-   historical parent links;
+1. collect the page entity UUID, UUIDs currently in the page, and UUIDs whose
+   projection rows were ever associated with the page, including descendants
+   reachable through historical parent links;
 2. choose each UUID's latest row at or before the target version;
 3. if no such row exists, inspect the first later row:
    - its baseline represents the unchanged pre-projection state;
@@ -100,13 +100,15 @@ A page version read performs these steps:
    deletion it is absent, while versions before deletion use the deletion row's
    baseline. References with no projection rows can safely use live state for
    the same unchanged-since-activation reason as outline entities.
-7. derive production-shaped read-only property rows from the same temporal
-   payload boundary. Own properties and class-inherited property declarations
-   use the temporal property definition (through the property-reference
-   annotation or class property ref UUID), mirror production ordering and
-   positioned-property placement, and resolve reference values temporally. The
-   UI renders these rows through the normal property key/value components with
-   mutation controls disabled; it does not query the live property worker.
+7. resolve the page entity through the same boundary and derive
+   production-shaped read-only property rows from temporal payloads. The page
+   title, page properties, own block properties, and class-inherited property
+   declarations use the temporal property definition (through the
+   property-reference annotation or class property ref UUID), mirror production
+   ordering and positioned-property placement, and resolve reference values
+   temporally. The UI renders these rows through the normal property key/value
+   components with mutation controls disabled; it does not query the live
+   property worker.
 
 This is an indexed SQL as-of query plus tree assembly. It is not log replay,
 does not construct a historical DataScript DB value, and does not touch the
@@ -165,9 +167,10 @@ fast drag cannot create unbounded worker traffic while the page still refreshes
 continuously. Completed preview rows are cached per version.
 
 Dragging uses a lightweight preview endpoint. The worker resolves the same
-temporal page projection but returns only flat `(uuid,title,level,db/id)` rows;
-the UI renders those rows immediately. Preview assembly uses the narrow title,
-order, and parent columns and leaves wildcard payload transit strings undecoded.
+temporal page projection but returns only flat `(uuid,title,level,db/id)` rows
+plus the page title; the UI renders those rows immediately. Preview assembly
+uses the narrow title, order, and parent columns and leaves wildcard payload
+transit strings undecoded.
 Only the final rich-tree read decodes wildcard payloads. Releasing or pausing
 the pointer fetches that full tree once. This matches the interaction contract:
 content itself keeps updating during the drag, while expensive payload decoding
@@ -296,5 +299,6 @@ count.
   entities no longer exist in the live database;
 - browser validation on a long page measuring continuous scrubbing,
   post-hydration endpoint latency, correct preview/rich rendering transitions,
-  and retained DOM rows for unchanged blocks;
+  temporal page title/property rendering, and retained DOM rows for unchanged
+  blocks;
 - production UI compilation and i18n validation for all new user-facing text.

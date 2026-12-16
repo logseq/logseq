@@ -612,6 +612,9 @@
                                "where version > ? and uuid in ("
                                "with recursive frontier(uuid) as ("
                                "select uuid from history_entity_version "
+                               "where uuid = ? "
+                               "union "
+                               "select uuid from history_entity_version "
                                "where page_uuid = ? "
                                "union "
                                "select uuid from history_entity_version "
@@ -630,7 +633,7 @@
                                "where h.baseline_parent_uuid = f.uuid and h.uuid is not null) "
                                "select uuid from frontier) "
                                "order by version asc, eid asc")
-                          after-version page-uuid page-uuid page-uuid page-uuid))))
+                          after-version page-uuid page-uuid page-uuid page-uuid page-uuid))))
 
 (defn fetch-entity-projection-rows [sql uuids after-version]
   (mapv projection-row-wire

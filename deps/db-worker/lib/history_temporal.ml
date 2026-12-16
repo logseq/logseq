@@ -551,6 +551,9 @@ let candidate_uuids_uncached repo ~source ~page_uuid current_rows =
   Sync_client_op.rows db
     ( "with recursive frontier(uuid) as ("
     ^ "select uuid from history_entity_version "
+    ^ "where source = ? and uuid = ? "
+    ^ "union "
+    ^ "select uuid from history_entity_version "
     ^ "where source = ? and page_uuid = ? "
     ^ "union "
     ^ "select uuid from history_entity_version "
@@ -569,6 +572,8 @@ let candidate_uuids_uncached repo ~source ~page_uuid current_rows =
     ^ "where h.source = ? and h.baseline_parent_uuid = f.uuid and h.uuid is not null) "
     ^ "select uuid from frontier" )
     [ Sqlite.Text source
+    ; Sqlite.Text page_uuid
+    ; Sqlite.Text source
     ; Sqlite.Text page_uuid
     ; Sqlite.Text source
     ; Sqlite.Text page_uuid
@@ -1533,11 +1538,41 @@ let rows_for_version ?(slim = false) repo ~(db : db) ~source ~page_eid ~page_uui
   in
   resolve_rows boundary_rows current_rows ~target:version
 
-let page_tree_wire repo ~(db : db) ~source ~page_eid ~page_uuid ~cache_epoch ~version : Wire.t =
+let temporal_page_wire resolver page_uuid =
+  match temporal_payload_by_uuid resolver page_uuid with
+  | Some payload ->
+      payload
+      |> expand_temporal_refs resolver
+      |> fun payload -> with_wire_fields payload (temporal_property_fields resolver payload)
+  | None -> Wire.Nil
+
+let live_title_by_uuid db uuid =
+  match entity db (Lookup_ref ("block/uuid", Uuid uuid)) with
+  | Some entity -> string_value entity "block/title"
+  | None -> None
+
+let temporal_page_title repo ~source ~version ~db page_uuid =
+  match boundary_preview_state_rows repo ~source [ page_uuid ] ~version with
+  | [] -> live_title_by_uuid db page_uuid
+  | rows -> (
+      match resolve_single_row rows version with
+      | Some row when payload_exists row.state_payload -> (
+          match row.state_title with
+          | Some title -> Some title
+          | None -> (
+              match payload_wire row.state_payload with
+              | Some payload -> wire_string "block/title" payload
+              | None -> None))
+      | _ -> None)
+
+let page_tree_wire repo ~(db : db) ~source ~page_eid ~page_uuid ~cache_epoch ~version : Wire.t * Wire.t =
   let resolver = make_ref_resolver repo ~source ~version ~db in
-  rows_for_version repo ~db ~source ~page_eid ~page_uuid ~cache_epoch ~version
-  |> outline_tree_of_rows ~page_uuid
-  |> page_tree_wire_of_outline ~resolver ~page_uuid
+  let tree =
+    rows_for_version repo ~db ~source ~page_eid ~page_uuid ~cache_epoch ~version
+    |> outline_tree_of_rows ~page_uuid
+    |> page_tree_wire_of_outline ~resolver ~page_uuid
+  in
+  tree, temporal_page_wire resolver page_uuid
 
 let preview_row_wire node =
   let row = node.outline_row in
@@ -1556,7 +1591,7 @@ let preview_row_wire node =
     ; Wire.keyword "db/id", Wire.Int row.state_eid
     ]
 
-let page_preview_wire repo ~(db : db) ~source ~page_eid ~page_uuid ~cache_epoch ~version : Wire.t =
+let page_preview_wire repo ~(db : db) ~source ~page_eid ~page_uuid ~cache_epoch ~version : Wire.t * string option =
   let outline =
     rows_for_version ~slim:true repo ~db ~source ~page_eid ~page_uuid ~cache_epoch ~version
     |> outline_tree_of_rows ~page_uuid
@@ -1565,7 +1600,8 @@ let page_preview_wire repo ~(db : db) ~source ~page_eid ~page_uuid ~cache_epoch 
     let acc = preview_row_wire node :: acc in
     List.fold_left (fun acc child -> add_flat child acc) acc node.outline_children
   in
-  Wire.Array (List.rev (List.fold_left (fun acc node -> add_flat node acc) [] outline))
+  ( Wire.Array (List.rev (List.fold_left (fun acc node -> add_flat node acc) [] outline))
+  , temporal_page_title repo ~source ~version ~db page_uuid )
 
 let clear repo =
   Sync_client_op.run (History_store.db repo) "delete from history_entity_version" []

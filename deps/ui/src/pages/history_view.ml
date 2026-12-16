@@ -41,6 +41,7 @@ type session =
   ; scrubbed : int option Signal.state
   ; detail : detail_state Signal.state
   ; detail_blocks : Model.block list Signal.state
+  ; detail_page_title : string Signal.state
   ; mutable detail_area_data : (string, Properties_state.area_data) Hashtbl.t
   ; historical : bool Signal.state
   ; generation : int ref
@@ -48,6 +49,7 @@ type session =
   ; blocks_cache : (int, Model.block list) Hashtbl.t
   ; preview_cache : (int, Model.block list) Hashtbl.t
   ; areas_cache : (int, (string, Properties_state.area_data) Hashtbl.t) Hashtbl.t
+  ; page_title_cache : (int, string) Hashtbl.t
   ; request_inflight : bool ref
   ; queued_version : (int * detail_request_kind * version * int) option ref
   ; request_serial : int ref
@@ -224,10 +226,18 @@ let rec collect_area_data table wire =
    | Some children -> List.iter (collect_area_data table) (Wire.elems children)
    | None -> ())
 
-let area_data_of_tree tree =
+let area_data_of_tree ?page tree =
   let table = Hashtbl.create 64 in
   List.iter (collect_area_data table) (Wire.elems tree);
+  (match page with
+   | Some page_wire -> collect_area_data table page_wire
+   | None -> ());
   table
+
+let page_title_of_wire wire =
+  match Wire.get wire "block/title" with
+  | Some (Wire.String title) when title <> "" -> Some title
+  | _ -> None
 
 let fetch_version target version =
   let* w =
@@ -235,7 +245,11 @@ let fetch_version target version =
       (wire_args target.repo target.page_uuid [ Wire.Int version ])
   in
   match Wire.get w "tree" with
-  | Some tree -> Js.Promise.resolve (Decode.blocks_of_wire tree, area_data_of_tree tree)
+  | Some tree ->
+      let page_wire = Wire.get w "page" in
+      let page_title = Option.bind page_wire page_title_of_wire in
+      Js.Promise.resolve
+        (Decode.blocks_of_wire tree, area_data_of_tree ?page:page_wire tree, page_title)
   | None -> Js.Promise.reject (Invalid_argument "missing history tree")
 
 let pad2 n = if n < 10 then "0" ^ string_of_int n else string_of_int n
@@ -382,6 +396,13 @@ let reset_session session next_target =
   reset_request_state session;
   Hashtbl.reset session.blocks_cache;
   Hashtbl.reset session.preview_cache;
+  Hashtbl.reset session.areas_cache;
+  Hashtbl.reset session.page_title_cache;
+  session.detail_area_data <- Hashtbl.create 1;
+  Runtime.signal_set session.detail_page_title
+    (match next_target with
+     | Some target -> target.page_title
+     | None -> "");
   Runtime.signal_set session.target next_target;
   Runtime.signal_set session.versions_state Versions_loading;
   Runtime.signal_set session.timeline_versions [];
@@ -429,6 +450,7 @@ let create_session owner =
   ; scrubbed = Signal.state owner None
   ; detail = Signal.state owner Detail_empty
   ; detail_blocks = Signal.state owner []
+  ; detail_page_title = Signal.state owner ""
   ; historical = Signal.state owner false
   ; generation = ref 0
   ; load_generation = ref (-1)
@@ -436,6 +458,7 @@ let create_session owner =
   ; blocks_cache = Hashtbl.create 16
   ; preview_cache = Hashtbl.create 64
   ; areas_cache = Hashtbl.create 16
+  ; page_title_cache = Hashtbl.create 64
   ; request_inflight = ref false
   ; queued_version = ref None
   ; request_serial = ref 0
@@ -480,19 +503,29 @@ let inline_heading session =
   Ui_components.with_props [ Ui_components.Prop.padding_bottom 48 ]
     (column ~key:"time-machine-page-heading" ~min_width:0
     [ reactive
-        (fun target ->
+        (fun target title _blocks ->
           match target with
           | Some target ->
-              heading ~level:`h1 ~key:"tm-page-title" ~margin:0
-                ~font_size:"var(--ls-page-title-size, 32px)"
-                ~font_weight:500 ~line_height:"1.38"
-                ~foreground:"var(--lx-gray-12, var(--ls-title-text-color))"
-                ~data_attrs:
-                  [ "data-testid", "page title"
-                  ; "data-page-uuid", target.page_uuid ]
-                ~value:target.page_title []
+              let area_data =
+                Option.value
+                  (Hashtbl.find_opt session.detail_area_data target.page_uuid)
+                  ~default:Properties_state.empty_area_data
+              in
+              column ~key:"tm-heading-content" ~min_width:0
+                [ heading ~level:`h1 ~key:"tm-page-title" ~margin:0
+                    ~font_size:"var(--ls-page-title-size, 32px)"
+                    ~font_weight:500 ~line_height:"1.38"
+                    ~foreground:"var(--lx-gray-12, var(--ls-title-text-color))"
+                    ~data_attrs:
+                      [ "data-testid", "page title"
+                      ; "data-page-uuid", target.page_uuid ]
+                    ~value:title []
+                ; Properties_area.static_page_area ~scope:"history"
+                    ~uuid:target.page_uuid area_data ]
           | None -> Logseq_el.nothing)
-        (Signal.value session.target) ])
+        (Signal.value session.target)
+        (Signal.value session.detail_page_title)
+        (Signal.value session.detail_blocks) ])
 
 let time_machine_track rows ~scope ~scrubbed_signal ~on_scrub =
   let index = timeline_index rows in
@@ -620,27 +653,46 @@ let panel session : t =
     && !(session.generation) = generation
     && Runtime.signal_get session.target = Some target
   in
-  let publish_preview_rows target generation request_id v blocks =
+  let publish_page_title target v title_opt =
+    let title =
+      match title_opt with
+      | Some title -> title
+      | None ->
+          Option.value
+            (Hashtbl.find_opt session.page_title_cache v.version_t)
+            ~default:target.page_title
+    in
+    Runtime.signal_set session.detail_page_title title
+  in
+  let publish_preview_rows target generation request_id v blocks title_opt =
     if valid target generation then begin
       remember_preview session v.version_t blocks;
+      (match title_opt with
+       | Some title -> Hashtbl.replace session.page_title_cache v.version_t title
+       | None -> ());
       if request_id = !(session.request_serial)
          && !(session.request_target) = Some v.version_t then begin
         (* Preview rows do not carry property snapshots. Keep the previous
            version's areas mounted while scrubbing; the trailing rich request
            replaces them with exact temporal data instead of flickering empty. *)
+        publish_page_title target v title_opt;
         Runtime.signal_set session.detail_blocks blocks;
         Runtime.signal_set session.detail (Detail_ready (v, false))
       end
     end
   in
-  let publish_ready target generation request_id v raw_blocks area_data =
+  let publish_ready target generation request_id v raw_blocks area_data title_opt =
     if valid target generation then begin
+      (match title_opt with
+       | Some title -> Hashtbl.replace session.page_title_cache v.version_t title
+       | None -> ());
       let blocks = sanitize_history_tree raw_blocks in
       remember_blocks session v.version_t blocks;
       Hashtbl.replace session.areas_cache v.version_t area_data;
       if request_id = !(session.request_serial)
          && !(session.request_target) = Some v.version_t then begin
         session.detail_area_data <- area_data;
+        publish_page_title target v title_opt;
         Runtime.signal_set session.detail_blocks blocks;
         Runtime.signal_set session.detail (Detail_ready (v, true))
       end
@@ -657,7 +709,10 @@ let panel session : t =
            ((let* w = fetch_preview target v.version_t in
              if valid target generation then begin
                let rows = preview_tree_of_wire w in
-               publish_preview_rows target generation request_id v rows
+               let title_opt =
+                 Option.bind (Wire.get w "page-title") string_of_wire
+               in
+               publish_preview_rows target generation request_id v rows title_opt
              end;
              finish_request target generation request_id;
              Js.Promise.resolve ())
@@ -673,8 +728,8 @@ let panel session : t =
                    Js.Promise.resolve ()))
      | Full_request ->
          ignore
-           ((let* blocks, area_data = fetch_version target v.version_t in
-             publish_ready target generation request_id v blocks area_data;
+           ((let* blocks, area_data, title_opt = fetch_version target v.version_t in
+             publish_ready target generation request_id v blocks area_data title_opt;
              finish_request target generation request_id;
              Js.Promise.resolve ())
             |> Js.Promise.catch (fun _ ->
@@ -716,16 +771,19 @@ let panel session : t =
                     Option.value
                       (Hashtbl.find_opt session.areas_cache v.version_t)
                       ~default:session.detail_area_data;
+                  publish_page_title target v None;
                   Runtime.signal_set session.detail_blocks blocks;
                   Runtime.signal_set session.detail (Detail_ready (v, true))
                 end
             | Preview_request ->
                 if valid target generation then begin
+                  publish_page_title target v None;
                   Runtime.signal_set session.detail_blocks blocks;
                   Runtime.signal_set session.detail (Detail_ready (v, false))
                 end)
        | Preview_request, None, Some rows when valid target generation ->
            session.queued_version := None;
+           publish_page_title target v None;
            Runtime.signal_set session.detail_blocks rows;
            Runtime.signal_set session.detail (Detail_ready (v, false))
        | _ ->

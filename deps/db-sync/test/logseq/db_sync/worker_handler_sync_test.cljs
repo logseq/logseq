@@ -169,6 +169,7 @@
                             :block/title "referenced property"
                             :logseq.property/type :node}])
         (d/transact! conn [[:db/add block-ref property-ident [:block/uuid target-uuid]]])
+        (d/transact! conn [[:db/add page-ref :block/title "renamed history page"]])
         (let [versions (storage/fetch-page-history-versions sql (str page-uuid) 4 0 10)
               page-eid (:db/id (d/entity @conn page-ref))
               page2-eid (:db/id (d/entity @conn page2-ref))
@@ -181,6 +182,9 @@
                 moved-out-row (get rows-by-version 3)
                 moved-back-row (get rows-by-version 4)]
             (is (seq projection-rows))
+            (is (some #(and (= (str page-uuid) (:uuid %))
+                            (= "renamed history page" (:title %)))
+                      projection-rows))
             (is (every? #(and (number? (:version %)) (number? (:eid %))) projection-rows))
             (is (= block-eid (:eid edit-row)))
             (is (= page-eid (:baseline-page-eid edit-row)))
