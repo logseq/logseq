@@ -276,6 +276,9 @@
                    "```clojure\n[[Example]] `x`\n```"
                    "~~~\n[[Example]]\n~~~"
                    "\\\\`[[Example]]`"
+                   "\\[[Example]] and \\\\\\[[Example]]"
+                   "> ```\n> [[Example]]\n> ```"
+                   "```\n> ```\n[[Example]]\n```"
                    "`a | [[Example]]`"
                    "| a | b |\n|---|---|\n| `[[Example]]` | ``[[Example]]`` |"
                    "`[[Block Tools Page]]` and `[[00000000-0000-0000-0000-000000000000]]`"]]
@@ -287,11 +290,15 @@
                               ["\\`[[Example]]\\`" "\\`[[id of Example]]\\`"]
                               ["\\\\`dir` from [[Example]], then `help`"
                                "\\\\`dir` from [[id of Example]], then `help`"]
+                              ["\\\\[[Example]]" "\\\\[[id of Example]]"]
+                              ["\\[[Example]] is [[Example]]" "\\[[Example]] is [[id of Example]]"]
                               ["`a\n[[Example]]`" "`a\n[[id of Example]]`"]
+                              ["> ```\n> a\n> ```\n> [[Example]]" "> ```\n> a\n> ```\n> [[id of Example]]"]
+                              ["> | ` | [[Example]] | ` |" "> | ` | [[id of Example]] | ` |"]
                               ["| a | b | c |\n|---|---|---|\n| ` | [[Example]] | ` |"
                                "| a | b | c |\n|---|---|---|\n| ` | [[id of Example]] | ` |"]
                               ["| ``a | [[Example]]`` |" "| ``a | [[id of Example]]`` |"]
                               ["`a` [[Example]] `b`" "`a` [[id of Example]] `b`"]
                               ["```\na\n```\n[[Example]]" "```\na\n```\n[[id of Example]]"]]]
       (is (= {:pages ["Example"] :title expected :refs 1} (build title))
-          "text that isn't code is linked"))))
+          "text that isn't code or escaped is linked"))))

@@ -456,12 +456,27 @@
         nodes))
 
 (def ^:private code-or-ref-re
-  "Matches code and `[[ref]]`s from left to right, with the code rules of mldoc:
-  an escaped backslash or backtick, a fenced block, a run of four backticks
-  (plain text), or an inline code span on one line. In a table row, a line that
-  starts and ends with `|`, a span can't contain `|` because cells are parsed
-  separately. Only a ref has groups: an optional `#` and its inner text."
-  #"(?m)\\\\|\\`|^[ \t]*(?:```|~~~).*\n(?:[\s\S]*?\n)??[ \t]*(?:```|~~~)|````|(?:(?<!^[ \t]*\|.*)|(?!.*\|[ \t]*$))(?:``(?:(?!``).)+``|`[^`\n]+`)|``(?:(?!``)[^|\n])+``|`[^`|\n]+`|(#?)\[\[(.*?)\]\]")
+  "Matches code and `[[ref]]`s from left to right, with the code rules of mldoc.
+  Only a ref has groups: an optional `#` and its inner text."
+  (->> [;; an escaped backslash, backtick or bracket
+        #"\\[\\`\[]"
+        ;; a fenced block
+        #"^[ \t]*(?:```|~~~).*\n(?:[\s\S]*?\n)??[ \t]*(?:```|~~~)"
+        ;; a fenced block in a quote
+        #"^[ \t]*>[ \t>]*(?:```|~~~).*\n(?:[\s\S]*?\n)??[ \t>]*(?:```|~~~)"
+        ;; a run of four backticks, which is plain text
+        #"````"
+        ;; an inline code span, on one line
+        #"(?!.*\|[ \t]*$)(?:``(?:(?!``).)+``|`[^`\n]+`)"
+        ;; an inline code span in a table row. Cells are parsed separately, so it can't
+        ;; contain `|`. A line that ends with `|` is taken as a row.
+        #"``(?:(?!``)[^|\n])+``|`[^`|\n]+`"
+        ;; a ref
+        #"(#?)\[\[(.*?)\]\]"]
+       (map #(.-source ^js %))
+       (string/join "|")
+       (str "(?m)")
+       re-pattern))
 
 (defn- existing-namespace-page
   "The page that namespaced `title` such as `Projects/Alpha` names: the
