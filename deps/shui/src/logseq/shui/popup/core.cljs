@@ -210,12 +210,30 @@
 ;; Making room: a `:make-room?` popup scrolls its boundary to fit whole.
 
 (def ^:private side-reserve
-  "Room a popup takes beyond its own height on the side it opens on: the 4px
-  side offset, the 8px collision padding, and what shui.css keeps free under
-  the available height (`.ui__dropdown-menu-content` 10px below and 20px
-  above, `.ui__popover-content` 20px and 40px)."
-  {:dropdown {"bottom" 22 "top" 32}
-   :popover {"bottom" 32 "top" 52}})
+  "Room a popup takes beyond its own height, its side offset and its collision
+  padding on the side it opens on: what shui.css keeps free under the
+  available height (`.ui__dropdown-menu-content` 10px below and 20px above,
+  `.ui__popover-content` 20px and 40px)."
+  {:dropdown {"bottom" 10 "top" 20}
+   :popover {"bottom" 20 "top" 40}})
+
+(def ^:private collision-padding
+  "Kept between a popup and its boundary's edges, and the window's once it
+  made room past them."
+  8)
+
+(defn- side-reserves
+  "`side-reserve` for a popup of `kind` placed `side-offset` px from its anchor
+  (the 4px shui's popup contents default to, or its own, negative when it lies
+  over its anchor), kept `padding` px from the edges it collides with."
+  [kind side-offset padding]
+  (into {}
+        (map (fn [[side px]] [side (+ px side-offset padding)]))
+        (side-reserve kind)))
+
+(defn- side-offset
+  [content-props]
+  (or (:sideOffset content-props) (:side-offset content-props) 4))
 
 (defn- room-delta
   "How far (px, positive = down) a scroll container has to scroll so a popup
@@ -242,14 +260,15 @@
 (defn make-room-plan
   "Where a `:make-room?` popup of natural `height` goes when it doesn't fit on
   `side` (\"top\" or \"bottom\") within `area` (:boundary or :window), the
-  places it is bounded by now. Tries its side, then the other side, first
-  within the boundary (`boundary`, the visible box [top bottom]) and then
-  within the window (`window` [top bottom], so it may overlap a dialog
-  footer), and returns the first a scroll of the boundary fits it in as
-  `{:side :area :delta}`, `:delta` being the scroll in px (positive = down).
-  nil when it fits where it is or nowhere, so it keeps scrolling inside.
-  `reserves` maps a side to the room the popup takes beyond its height."
-  [{:keys [height side area reserves boundary window anchor scroll-top]}]
+  places it is bounded by now. Tries its side, then the other side unless its
+  side is `fixed-side?`, first within the boundary (`boundary`, the visible
+  box [top bottom]) and then within the window (`window` [top bottom], so it
+  may overlap a dialog footer), and returns the first a scroll of the
+  boundary fits it in as `{:side :area :delta}`, `:delta` being the scroll in
+  px (positive = down). nil when it fits where it is or nowhere, so it keeps
+  scrolling inside. `reserves` maps a side to the room the popup takes beyond
+  its height."
+  [{:keys [height side fixed-side? area reserves boundary window anchor scroll-top]}]
   (let [delta (fn [area side]
                 (room-delta {:side side
                              :need (+ height (get reserves side))
@@ -257,13 +276,16 @@
                              :view boundary
                              :anchor anchor
                              :scroll-top scroll-top}))
-        other-side (if (= side "top") "bottom" "top")]
+        sides (if fixed-side?
+                [side]
+                [side (if (= side "top") "bottom" "top")])]
     (when-not (= 0 (delta area side))
       (some (fn [[area side]]
               (when-let [d (delta area side)]
                 {:side side :area area :delta d}))
-            [[:boundary side] [:boundary other-side]
-             [:window side] [:window other-side]]))))
+            (for [area [:boundary :window]
+                  side sides]
+              [area side])))))
 
 (defn- boundary-room
   "Room (px) a `:make-room?` popup added at the end of `boundary`."
@@ -348,7 +370,7 @@
   when `make-room-plan` finds a place for it, and records that place in the
   popup's `:room`."
   [id ^js content ^js boundary *target]
-  (when-let [[_ {:keys [position force-popover? room]}] (get-popup id)]
+  (when-let [[_ {:keys [position force-popover? room auto-side? content-props]}] (get-popup id)]
     (let [[_ y _ height] position
           anchor [y (+ y (or height 0))]
           rect (.getBoundingClientRect boundary)
@@ -358,11 +380,16 @@
                 {:height (+ (.-scrollHeight content)
                             (- (.-offsetHeight content) (.-clientHeight content)))
                  :side (or (.getAttribute content "data-side") "bottom")
+                 ;; It names its own side: making room on the other would
+                 ;; move it there.
+                 :fixed-side? (false? auto-side?)
                  :area (cond
                          room (:area room)
                          (roomy-boundary boundary y height) :boundary
                          :else :window)
-                 :reserves (side-reserve (if force-popover? :popover :dropdown))
+                 :reserves (side-reserves (if force-popover? :popover :dropdown)
+                                          (side-offset content-props)
+                                          collision-padding)
                  :boundary [view-top (+ view-top (.-clientHeight boundary))]
                  :window [0 js/window.innerHeight]
                  :anchor anchor
@@ -491,8 +518,8 @@
                           (:side room) (assoc :side (:side room))
                           (and boundary (not (contains? content-props :collision-boundary)))
                           (assoc :collision-boundary boundary
-                                 :collision-padding 8)
-                          (= :window (:area room)) (assoc :collision-padding 8)
+                                 :collision-padding collision-padding)
+                          (= :window (:area room)) (assoc :collision-padding collision-padding)
                           ;; Its anchor moves while the boundary scrolls to make
                           ;; room; place it every frame so it keeps up.
                           (and make-room? (popup-boundary target))

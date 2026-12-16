@@ -114,7 +114,13 @@
     (testing "popovers keep more room free than dropdowns"
       (is (= {:side "bottom" :area :boundary :delta 149}
              (plan {:height 398 :side "bottom" :anchor [344 368]
-                    :reserves {"bottom" 32 "top" 52}}))))))
+                    :reserves {"bottom" 32 "top" 52}}))))
+    (testing "a popup that names its own side makes room on it only"
+      (is (= {:side "bottom" :area :boundary :delta 139}
+             (plan {:height 398 :side "bottom" :anchor [344 368] :fixed-side? true})))
+      (is (nil? (plan {:height 398 :side "top" :anchor [242 266] :scroll-top 40
+                       :fixed-side? true}))
+          "where it can't, it scrolls inside rather than take the other side"))))
 
 (defn- with-globals
   "Runs `f` with the JS globals in `m` (name -> value) set, then restores them."
@@ -199,6 +205,31 @@
         (open! boundary)
         (is (= 141 (.-scrollTop boundary)))
         (is (zero? (boundary-room boundary)))
+        (shui-popup/hide! id)))))
+
+(deftest make-room-over-anchor-test
+  ;; Add property's combobox lies over its 28px row (side offset -28) and
+  ;; keeps its side; at its value step a datetime picker (441px + borders)
+  ;; takes it over.
+  (let [make-room! #'shui-popup/make-room!
+        id :make-room-over-anchor
+        content #js {:scrollHeight 441 :offsetHeight 300 :clientHeight 298
+                     :getAttribute (fn [_] "bottom")}
+        open! (fn [target scroller row-top window-height]
+                (shui-popup/show! [245 row-top 136 28] (fn [] [:div "Picker"])
+                                  {:id id :make-room? true :auto-side? false
+                                   :content-props {:sideOffset -28}
+                                   :target target})
+                (with-globals {"window" #js {:innerHeight window-height
+                                             :matchMedia (fn [_] #js {:matches false})}}
+                  #(make-room! id content scroller (volatile! nil))))]
+    (testing "in a 1280x760 dialog body: the row's height counts once"
+      ;; 443 - 28 + 8 + 10 needed below the row's bottom (242), 407 there
+      (let [boundary (fake-boundary 900)]
+        (open! (fake-el {"[data-popup-boundary]" boundary}) boundary 214 760)
+        (is (= 26 (.-scrollTop boundary)))
+        (is (= {:side "bottom" :area :boundary}
+               (select-keys (:room (second (shui-popup/get-popup id))) [:side :area])))
         (shui-popup/hide! id)))))
 
 (def ^:private in-popper (fake-el {"[data-radix-popper-content-wrapper]" #js {}}))
