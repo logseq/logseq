@@ -7557,6 +7557,17 @@ let () =
     let windowed = sync_windowed_scroll () in
     Host_interaction.prepare_paint ui host;
     let reached_end = note_scroll_geometry_moves () in
+    let at_end = reached_end && Native_embed.with_entry_lock (fun () ->
+      match Runtime.route () with
+      | Model.Page _ | Model.Block_zoom _ -> true
+      | _ -> false) in
+    (* The outline can first replace its trailing gap with the footer,
+       then measure the references on a second prepaint pass. Carry its
+       end request across both passes unless the user has moved away. *)
+    let keep_end = at_end || match !outline_scroll_anchor with
+      | Some (scroll, _, scale, `End offset) ->
+          scale = !scale_cell && scroll = main_scroller_id () && offset = Ui.scroll_offset ui scroll
+      | _ -> false in
     let sync_view_rows () =
       let pinned = Hashtbl.mem (viewport_pins ()) in
       let patches = Native_embed.with_entry_lock (fun () ->
@@ -7565,6 +7576,10 @@ let () =
           Native_embed.flush ();
           Native_embed.take_patches_dbg "view rows"
         end else []) in
+      if keep_end && patches <> [] then begin
+        let scroll = main_scroller_id () in
+        outline_scroll_anchor := Some (scroll, scroll, !scale_cell, `End (Ui.scroll_offset ui scroll))
+      end;
       apply_patches patches in
     if Virt_list.has_view_rows () then sync_view_rows ();
     vertical_wheel := false;
@@ -7628,9 +7643,6 @@ let () =
       let fast = !fast_journals && (match Runtime.route () with
         | Model.Home | Model.Journals -> true
         | _ -> false) in
-      let at_end = reached_end && match Runtime.route () with
-        | Model.Page _ | Model.Block_zoom _ -> true
-        | _ -> false in
       Lazy_children.update_windows ~at_end ~fast ~height:(float !win_h) ~top ~pinned
         ~anchor:(fun target -> Option.iter (fun id ->
           let node, anchor = match target with

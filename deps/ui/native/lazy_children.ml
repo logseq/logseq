@@ -688,9 +688,11 @@ let window_rows ~preview_row ~mount ~estimate_height ~estimate_block_height ~act
   node)
 
 let export_windows_begin () =
+  Virt_list.set_exporting true;
   List.iter (fun view -> view.export_begin ()) !windows
 
 let export_windows_end () =
+  Virt_list.set_exporting false;
   List.iter (fun view -> view.export_end ()) !windows
 
 let main_rows ~preview:preview_row ~mount ~estimate_height ~estimate_block_height ~active_key ~on_scroll_target

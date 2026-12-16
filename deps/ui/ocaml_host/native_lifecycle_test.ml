@@ -718,3 +718,72 @@ let () = Native_embed.with_entry_lock (fun () ->
     let labels = List.filter_map (fun id -> Lui_store.string_prop store id "text") nodes in
     check "File covers show the format without repeating the caption"
       (labels = ["ZIP"; "PDF"])))
+
+let () = Native_embed.with_entry_lock (fun () ->
+  let module S = Editor_state in
+  let module V = Views_state in
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=generic_profile ();
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let previous = !Virt_list.table_windows and editor = !S.st
+  and render = !Render_state.block_row_static in
+  let scope = ref "" and renders = ref 0 in
+  Virt_list.enable_table_windows ();
+  Render_state.block_row_static := (fun ?highlight:_ ~collapse_scope ~persist_collapse:_ block ->
+    incr renders;
+    scope := collapse_scope;
+    Lui_elements.text ~value:block.Model.block_title []);
+  let app = Lui_app.create backend Model.initial (fun model _ -> model)
+    (fun ctx _ _ ->
+      let sched = ctx.Lui_ui.ui_scheduler in
+      S.st := Some (Signal.state sched S.initial);
+      let inst = V.make ~sched ~kind:V.KLinkedRefs ~feature:"linked-references" ~owner:Wire.Nil in
+      let state = V.get inst in
+      Hashtbl.replace state.blocks "ref"
+        (Wire.Map [Wire.kw "block/uuid", Wire.Uuid "ref";
+                   Wire.kw "block/title", Wire.String "Reference body"]);
+      Views_table.block_line {inst with V.virtualize=false} state "ref") in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);
+    S.st := editor;
+    Render_state.block_row_static := render;
+    Virt_list.table_windows := previous) (fun () ->
+    ignore (Lui_app.start app);
+    let flush () = ignore (Lui_app.flush app) in
+    flush ();
+    let scroll ?(pin=false) y =
+      let rect_of _ = Some (y, 73., 800) in
+      if Virt_list.update_view_rows ~rect_of ~height:400. ~pinned:(fun _ -> pin) then flush ();
+      check "A visible reference must mount before paint"
+        (not (Virt_list.has_visible_spacer ~height:400. ~rect_of)) in
+    let present () = List.exists (fun id ->
+        Lui_store.string_prop store id "text" = Some "Reference body") (Lui_store.preorder store) in
+    scroll 1200.;
+    check "Offscreen references should not build block trees" (!renders = 0 && not (present ()));
+    scroll 350.;
+    check "A nearby reference must render" (!renders = 1 && present ());
+    scroll 650.; scroll 350.;
+    check "A short reversal must keep the mounted row" (!renders = 1);
+    scroll ~pin:true 1200.;
+    check "A focused control must retain its reference" (present ());
+    let set_editor state = Signal.set (S.state ()) state; flush () in
+    set_editor {S.initial with selection_scope = !scope; selected=S.String_set.singleton "ref"};
+    scroll 1200.;
+    check "An offscreen selection must retain its source scope" (present ());
+    let editing = S.mk_editing ~uuid:"ref" ~scope:!scope ~buffer:"draft" ~base:"" () in
+    set_editor {S.initial with editing=Some editing};
+    scroll 1200.;
+    check "An active editor must retain its reference" (present ());
+    set_editor S.initial;
+    scroll 1200.;
+    let spacer () = not (present ()) && List.exists (fun id ->
+        Lui_store.int_prop store id "min-height" = Some 73) (Lui_store.preorder store) in
+    check "An evicted reference must retain its measured height" (spacer ());
+    Lazy_children.export_windows_begin ();
+    Fun.protect ~finally:(fun () -> Lazy_children.export_windows_end (); flush ()) (fun () ->
+      flush ();
+      check "PDF export must include offscreen references" (present ()));
+    check "Export must restore the reference spacer" (spacer ());
+    scroll 200.;
+    check "A reference must remount on return" (present ()));
+  print_endline "native linked reference viewport and export: OK")

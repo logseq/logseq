@@ -2119,6 +2119,8 @@ let grouped_table ?(paginate = false) ~group_key inst ~rows : t =
    refs, tag chips, positioned pills + properties panel, children).
    The row's preview W.t decodes through the standard block decoder;
    property/pill areas self-resolve live by uuid. *)
+let list_row_scope inst uuid = inst.V.collapse_scope ^ ":" ^ uuid
+
 let list_row_el inst ~row_uuid ~blk : t =
   let b = Decode.block_of_wire blk in
   let b =
@@ -2150,7 +2152,7 @@ let list_row_el inst ~row_uuid ~blk : t =
     | _ -> None
   in
   !Render_state.block_row_static ?highlight
-    ~collapse_scope:(inst.V.collapse_scope ^ ":" ^ row_uuid) ~persist_collapse b
+    ~collapse_scope:(list_row_scope inst row_uuid) ~persist_collapse b
 
 let row_title s u =
   match Hashtbl.find_opt s.V.blocks u with
@@ -2440,9 +2442,22 @@ let ref_vlist inst ~paginate ~item_extent (rows : t list) : t =
         (V.ops ()).V.o_load_more inst);
   node)
 
+let grouped_ref_height = 44
+let flat_ref_height = 36
+
 let block_line inst (s : V.vstate) u : t =
   match Hashtbl.find_opt s.V.blocks u with
-  | Some blk -> box ~margin_left:(-8) [list_row_el inst ~row_uuid:u ~blk]
+  | Some blk ->
+      let wrap child = box ~margin_left:(-8) [child] in
+      let render () = list_row_el inst ~row_uuid:u ~blk in
+      (* The projected footer shares its parent's viewport. Keep the row
+         wrapper in place and defer decoding the reference until prepaint. *)
+      if inst.V.kind = V.KLinkedRefs && not inst.V.virtualize then
+        let estimate = match s.V.data with
+          | Wr.VGrouped _ | Wr.VGroupedList _ -> grouped_ref_height
+          | _ -> flat_ref_height in
+        Virt_list.deferred_row ~scope:(list_row_scope inst u) ~estimate ~wrap render
+      else wrap (render ())
   | None -> box ~key:("miss-" ^ u) []
 
 let group_breadcrumb inst uuid : t =
@@ -2600,7 +2615,7 @@ let render_list ?list_row_prefix inst s : t =
   let virtualize_groups () = virtualize_rows inst ~more (Wr.row_count s.V.data) in
   match s.V.data with
   | Wr.VGrouped gs when ref_view inst ->
-      ref_vlist inst ~paginate:more ~item_extent:44.
+      ref_vlist inst ~paginate:more ~item_extent:(float grouped_ref_height)
         (ref_grouped_lines inst s gs)
   | Wr.VGrouped gs when virtualize_groups () ->
       grouped_list ?list_row_prefix inst s
@@ -2623,7 +2638,7 @@ let render_list ?list_row_prefix inst s : t =
                     [ list_stream ?list_row_prefix ~paginate:(more && i = last) inst g.Wr.grows ]))
            gs)
   | Wr.VGroupedList gs when ref_view inst ->
-      ref_vlist inst ~paginate:more ~item_extent:44.
+      ref_vlist inst ~paginate:more ~item_extent:(float grouped_ref_height)
         (ref_grouped_list_lines inst s gs)
   | Wr.VGroupedList gs when virtualize_groups () ->
       grouped_list ?list_row_prefix inst s
@@ -2651,7 +2666,7 @@ let render_list ?list_row_prefix inst s : t =
                        g.Wr.glparts)))
            gs)
   | _ when ref_view inst ->
-      ref_vlist inst ~paginate:more ~item_extent:36.
+      ref_vlist inst ~paginate:more ~item_extent:(float flat_ref_height)
         (List.map (block_line inst s) (all_row_uuids s))
   | _ -> list_stream ?list_row_prefix ~paginate:more inst (all_row_uuids s)
 

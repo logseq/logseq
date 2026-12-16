@@ -301,6 +301,8 @@ let table ~initial_rows ~key_of ~row_height ~items ~on_end ~render_live:_ ~rende
 type 'a window = { first : int; count : int; items : 'a array }
 
 let table_windows_supported () = true
+
+let deferred_row ~scope:_ ~estimate:_ ~wrap render = wrap (render ())
 let table_window_overscan = 5
 
 let windowed ~label ~entry_href ~row_height ~rows ~count ~offset:_ ~request

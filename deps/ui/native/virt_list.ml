@@ -106,6 +106,7 @@ let lazy_row ?node_key ?(style_class="") ?(pinned=fun () -> false)
 type row_phase = Spacer of int | Interactive
 
 type viewport = {
+  set_exporting : bool -> unit;
   visible_gap : right:int -> y:float -> height:float -> bool;
   update : right:int -> y:float -> h:float -> height:float -> pinned:bool -> bool;
 }
@@ -133,30 +134,53 @@ let update_view_rows ~rect_of ~height ~pinned =
         view.update ~right ~y ~h ~height ~pinned:(pinned node) || changed
     | _ -> changed) view_rows false
 
-let view_row ~initial ~estimate render =
+(* PDF export also mounts outline footers that were outside the window.
+   Rows created during that flush must see the same export state. *)
+let exporting = ref false
+
+let set_exporting active =
+  exporting := active;
+  Hashtbl.iter (fun _ (_, view) -> view.set_exporting active) view_rows
+
+let view_row ?(wrap = fun child -> column ~shrink:0. ~min_width:0 [child])
+    ?retain_scope ~initial ~estimate render =
   Lui_elements.custom (fun ctx parent ->
+    let initial_phase = if initial then Interactive else Spacer estimate in
     let phase = Signal.state ctx.Lui_ui.ui_scheduler
-        (if initial then Interactive else Spacer estimate) in
+        (if !exporting then Interactive else initial_phase) in
+    let saved = ref initial_phase in
+    let set_exporting active =
+      if active then begin
+        saved := Signal.get_state phase;
+        Signal.set phase Interactive
+      end else Signal.set phase !saved in
     let draw = function
       | Spacer _ -> Logseq_el.nothing
       | Interactive -> render () in
     let node = Lui_elements.mount ctx ?parent
         (Ui_parts.int_prop Lui_protocol.MinHeight
           ~value:(reactive (function Spacer h -> h | _ -> 0) (Signal.value phase))
-          (column ~shrink:0. ~min_width:0 [reactive draw (Signal.value phase)])) in
+          (wrap (reactive draw (Signal.value phase)))) in
     let visible_gap ~right:_ ~y:_ ~height:_ =
       match Signal.get_state phase with Spacer _ -> true | _ -> false in
     let update ~right:_ ~y ~h ~height ~pinned =
         let current = Signal.get_state phase in
         let next =
-          if y >= height +. 192. || y +. h <= -192. then
+          (* Keep a viewport of measured content for a quick reversal. *)
+          let margin = match retain_scope, current with
+            | Some _, Interactive -> max height 192.
+            | _ -> 192. in
+          if y >= height +. margin || y +. h <= -.margin then
             match current with
-            | Interactive when pinned -> current
+            | Interactive when pinned || Option.exists (fun scope ->
+                Editor_state.selection_scope () = scope ||
+                Option.exists (fun edit -> edit.Editor_state.scope = scope) (Editor_state.editing ()))
+                retain_scope -> current
             | Interactive -> Spacer (int_of_float (Float.round h))
             | Spacer _ -> current
           else Interactive in
         if next = current then false else (Signal.set phase next; true) in
-    register_view ctx node {visible_gap; update};
+    register_view ctx node {visible_gap; update; set_exporting};
     node)
 
 let list ?(prepaint = false) ?(scroll_parent_id = "main-content-container") ?(overscan = 5)
@@ -309,6 +333,10 @@ type 'a window = { first : int; count : int; items : 'a array }
 let table_windows = ref false
 let enable_table_windows () = table_windows := true
 let table_windows_supported () = !table_windows
+let deferred_row ~scope ~estimate ~wrap render =
+  if table_windows_supported () then view_row ~initial:false ~retain_scope:scope ~wrap ~estimate render
+  else wrap (render ())
+
 let table_window_overscan = 2
 
 let recycled_rows (ctx : Lui_ui.ui_context) ~row_height ~rows ~count ~render_live =
@@ -375,7 +403,7 @@ let table ~initial_rows ~key_of:_ ~row_height ~items ~on_end ~render_live ~rende
       let next = first, max stop (first + size) in
       if not (row_gap ~y ~height) || Signal.get_state band = next then wider
       else (Signal.set band next; true) in
-    register_view ctx node {visible_gap; update};
+    register_view ctx node {visible_gap; update; set_exporting=ignore};
     node)
 
 let windowed ~label:_ ~entry_href:_ ~row_height ~rows ~count ~offset ~request
