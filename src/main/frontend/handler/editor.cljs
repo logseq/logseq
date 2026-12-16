@@ -4016,7 +4016,13 @@
   ([block-id]
    (collapse-block! block-id nil))
   ([block-id container-id]
-   (when (collapsable? block-id (collapse-block-opts))
+   (collapse-block! block-id container-id nil))
+  ([block-id container-id block]
+   ;; `block` is worker data for callers that collapse blocks which may not be
+   ;; rendered (e.g. offscreen in a virtualized list): without it the check
+   ;; falls back to the DOM node, which doesn't exist for those blocks.
+   (when (collapsable? block-id (cond-> (collapse-block-opts)
+                                  block (assoc :block block)))
      (when-not (skip-collapsing-in-db?)
        (set-blocks-collapsed! [block-id] true))
      (state/set-collapsed-block! block-id true (or container-id (current-editor-container-id))))))
@@ -4125,8 +4131,8 @@
                       (filter (fn [b] (collapsable? (:block/uuid b) {:block b}))))]
              (if (empty? blocks-to-collapse)
                (recur (dec level))
-               (doseq [{:block/keys [uuid]} blocks-to-collapse]
-                 (collapse-block! uuid))))))))))
+               (doseq [{:block/keys [uuid] :as block} blocks-to-collapse]
+                 (collapse-block! uuid nil block))))))))))
 
 (defn toggle-collapse!
   ([e] (toggle-collapse! e false))
