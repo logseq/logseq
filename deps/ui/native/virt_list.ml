@@ -387,22 +387,25 @@ let table ~initial_rows ~key_of:_ ~row_height ~items ~on_end ~render_live ~rende
     let span ~y ~height =
       let index x = max 0 (min (Signal.get count) (int_of_float x)) in
       index (floor (-.y /. row_height)), index (ceil ((height -. y) /. row_height)) in
-    let row_gap ~y ~height =
-      let first, stop = span ~y ~height in
+    let row_gap (first, stop) =
       let a, b = Signal.get_state band in
-      first < a || stop > b in
+      (* A jump past the table leaves an empty span at either end.
+         Keep the current rows until the table comes back into view. *)
+      first < stop && (first < a || stop > b) in
     let visible_gap ~right ~y ~height =
-      right > Signal.get_state extent || row_gap ~y ~height in
+      right > Signal.get_state extent || row_gap (span ~y ~height) in
     let update ~right ~y ~h:_ ~height ~pinned:_ =
       let wider = right > Signal.get_state extent in
       if wider then Signal.set extent right;
-      let first, stop = span ~y ~height in
-      let available = max 0. (height -. max 0. y) in
-      let size = int_of_float (ceil (available /. row_height)) + 2 * table_window_overscan + 1 in
-      let first = max 0 (min (Signal.get count - size) (first - table_window_overscan)) in
-      let next = first, max stop (first + size) in
-      if not (row_gap ~y ~height) || Signal.get_state band = next then wider
-      else (Signal.set band next; true) in
+      let first, stop as visible = span ~y ~height in
+      if not (row_gap visible) then wider
+      else begin
+        let available = max 0. (height -. max 0. y) in
+        let size = int_of_float (ceil (available /. row_height)) + 2 * table_window_overscan + 1 in
+        let start = max 0 (min (Signal.get count - size) (first - table_window_overscan)) in
+        Signal.set band (start, max stop (start + size));
+        true
+      end in
     register_view ctx node {visible_gap; update; set_exporting=ignore};
     node)
 

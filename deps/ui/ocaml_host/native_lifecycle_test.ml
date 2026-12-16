@@ -690,6 +690,14 @@ let () = Native_embed.with_entry_lock (fun () ->
     check "Scrolling left retains the revealed columns"
       (List.exists (fun id -> Lui_store.int_prop store id "width" = Some 1200)
          (Lui_store.preorder store));
+    let offscreen y =
+      let rect_of _ = Some (y, 221. *. 33., 800) in
+      check "Jumping past a table must not recycle rows outside the viewport"
+        (not (Virt_list.update_view_rows ~rect_of ~height ~pinned:(fun _ -> false))) in
+    offscreen (-221. *. 33.);
+    scroll 98.5;
+    scroll (-1848.5);
+    offscreen height;
     List.iter (fun y -> scroll y) [0.; -33.; -1848.5; -6963.; -2376.; 0.]);
   check "Disposing a table must remove the viewport subscription"
     (not (Virt_list.has_view_rows ())))
