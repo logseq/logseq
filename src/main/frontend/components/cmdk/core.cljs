@@ -458,7 +458,7 @@
 
 (defn state->action
   ([state]
-   (state->action state nil))
+   (state->action state (::fallback-item state)))
   ([state fallback-item]
    (let [highlighted-item (state->highlighted-item state fallback-item)
          action (get-action)]
@@ -1314,9 +1314,39 @@
             (p/resolved nil)
             tags)))
 
+(defn- create-kind
+  "What a create row makes, to find the row for it again among rows made
+   later. A tag's row turns to its Configure row once an alias loads, and a
+   new page's to its Add row once the page does; those count as the same."
+  [item]
+  (cond
+    (or (:add-tags? item) (:create-object? item)) :tagged-page
+    (or (:class item) (:create-class? item)) :tag
+    :else :page))
+
+(defn- <create-item-now
+  "The create row ↵ acts on, made again from the input once the pages it
+   names have loaded: the row on screen can be a keystroke behind fast
+   typing, and rows worked out before a load can offer \"New tag\" for a
+   page. The row of `shown`'s kind, else the Open row of a page that turned
+   out to be there (as the old row would have opened it); nil when the
+   input offers neither, which its own rows say by then."
+  [state shown]
+  (let [tag-ctx (::tag-ctx state)
+        input @(::input state)
+        kind (create-kind shown)
+        ;; `# Research`, `##Research`: no tag token, but a tag's row
+        tag-name (when (string/starts-with? (string/triml input) "#")
+                   (string/trim (get-class-from-input (string/triml input))))]
+    (when (:source-create shown)
+      (p/let [_ (tag-pill/<load-names! tag-ctx (cond-> (tag-pill/names-in input)
+                                                  (not (string/blank? tag-name)) (conj tag-name)))]
+        (let [items (create-items input tag-ctx)]
+          (or (some #(when (and (:source-create %) (= kind (create-kind %))) %) items)
+              (some #(when (:page? (:source-block %)) %) items)))))))
+
 (defmethod handle-action :create [_ state _event]
-  (let [item (state->highlighted-item state)
-        tag-ctx (::tag-ctx state)
+  (let [tag-ctx (::tag-ctx state)
         page-dialog-content (fn [block opts]
                               [:div.w-full.h-full.flex.flex-col.bg-gray-02
                                ;; Popups opened in the body stay above the footer.
@@ -1329,78 +1359,63 @@
                                                  (page-dialog-content page opts)
                                                  {:close-btn? true}))
         page-opts {:open-label (t :cmdk.action/open-page)}]
-    (cond
-      ;; The row already says why this can't be done as typed.
-      (:invalid item)
-      (notification/show! (:invalid item) :warning)
+    (p/let [item (<create-item-now state (state->highlighted-item state))]
+      (cond
+        (nil? item)
+        nil
 
-      ;; Configure an existing tag — synchronous morph
-      (:class item)
-      (show-page! (:class item) {})
+        ;; The page is there after all
+        (:source-block item)
+        (show-page! (db/entity [:block/uuid (:block/uuid (:source-block item))]) page-opts)
 
-      ;; "Notes #Lecture" when Notes exists: tag it, then morph
-      (:add-tags? item)
-      (p/let [tags (<tags-for-names! tag-ctx (:tag-names item))]
-        (when tags
-          (p/do!
-           (<add-tags! (:page-uuid item) tags)
-           (show-page! (db/entity [:block/uuid (:page-uuid item)]) page-opts))))
+        ;; The row already says why this can't be done as typed.
+        (:invalid item)
+        (notification/show! (:invalid item) :warning)
 
-      ;; Create an object page ("Name #Tag") — async create + tag, then morph
-      (:create-object? item)
-      (p/let [_ (tag-pill/<load-names! tag-ctx [(:page-name item)])
-              ;; the rows may predate loading it: it can exist after all
-              existing (let [page (db/get-page (:page-name item))]
-                         (when (and page (not (ldb/recycled? page))) page))
-              ;; no tags made for a page that can't take them
-              tags (when (or (nil? existing) (taggable? existing))
-                     (<tags-for-names! tag-ctx (:tag-names item)))
-              page (cond
-                     (and existing (not (taggable? existing)))
-                     existing
+        ;; Configure an existing tag
+        (:class item)
+        (show-page! (:class item) {})
 
-                     (nil? tags)
-                     nil
+        ;; "Notes #Lecture" when Notes exists: tag it, then morph
+        (:add-tags? item)
+        (p/let [tags (<tags-for-names! tag-ctx (:tag-names item))]
+          (when tags
+            (p/do!
+             (<add-tags! (:page-uuid item) tags)
+             (show-page! (db/entity [:block/uuid (:page-uuid item)]) page-opts))))
 
-                     ;; as its "Add" row would have
-                     existing
-                     (p/do! (<add-tags! (:block/uuid existing) tags)
-                            (db/entity (:db/id existing)))
+        ;; Create an object page ("Name #Tag") — async create + tag, then morph
+        (:create-object? item)
+        (p/let [tags (<tags-for-names! tag-ctx (:tag-names item))
+                page (when tags
+                       (page-handler/<create! (:page-name item)
+                                              {:redirect? false
+                                               :tags (mapv :block/uuid tags)}))]
+          ;; <create! answers a notification id when it refuses
+          (when (:db/id page)
+            (show-page! page page-opts)))
 
-                     :else
-                     (page-handler/<create! (:page-name item)
-                                            {:redirect? false
-                                             :tags (mapv :block/uuid tags)}))]
-        ;; <create! answers a notification id when it refuses
-        (when (:db/id page)
-          (show-page! page page-opts)))
-
-      ;; Create a new tag or page — async
-      :else
-      (let [create-class? (:create-class? item)
-            class-name (:class-name item)]
-        (p/let [_ (when create-class? (tag-pill/<load-names! tag-ctx [class-name]))
-                result (if create-class?
-                         (if-let [tag (tag-pill/find-tag class-name)]
-                           ;; once loaded, an alias of a tag: that tag
-                           tag
+        ;; Create a new tag or page — async
+        :else
+        (let [create-class? (:create-class? item)]
+          (p/let [result (if create-class?
                            ;; a page of that name becomes the tag
-                           (if-let [page (tag-pill/find-plain-page class-name)]
+                           (if-let [page (tag-pill/find-plain-page (:class-name item))]
                              (p/let [converted (db-page-handler/convert-page-to-tag! page)
                                      page (db/entity (:db/id page))]
                                (if (ldb/class? page) page converted))
-                             (db-page-handler/<create-class! class-name {:redirect? false})))
-                         (page-handler/<create! (:page-name item) {:redirect? false}))]
-          (cond
-            (:db/id result)
-            (show-page! result (when-not create-class? page-opts))
+                             (db-page-handler/<create-class! (:class-name item) {:redirect? false}))
+                           (page-handler/<create! (:page-name item) {:redirect? false}))]
+            (cond
+              (:db/id result)
+              (show-page! result (when-not create-class? page-opts))
 
-            ;; refused with a notification: stay, so the text can be fixed
-            (some? result)
-            nil
+              ;; refused with a notification: stay, so the text can be fixed
+              (some? result)
+              nil
 
-            :else
-            (shui/dialog-close! :ls-dialog-cmdk)))))))
+              :else
+              (shui/dialog-close! :ls-dialog-cmdk))))))))
 
 (defn- get-filter-user-input
   [input]
@@ -1630,6 +1645,24 @@
 (defmethod handle-action :default [_ state event]
   (when-let [action (state->action state)]
     (handle-action action state event)))
+
+(defn- with-live-default
+  "`state` with the row ↵ acts on when none is highlighted. The rows render
+   a frame after a keystroke, and the search answers later still, so ↵
+   right on it finds rows for the text before. The create group is made
+   from the input as it is, so its row is taken; one left from the text
+   before does nothing until the rows catch up; any other row is the one
+   on screen."
+  [state]
+  (if (some-> state ::highlighted-item deref)
+    state
+    (let [live (default-item (mapcat last (state->results-ordered state)))
+          shown (default-item @(::all-items-cache state))]
+      (assoc state ::fallback-item
+             (cond
+               (= :create (:group live)) live
+               (= :create (:group shown)) {}
+               :else shown)))))
 
 (def ^:private scroll-padding
   "Pixel clearance reserved at the top and bottom of the scroll container."
@@ -2005,7 +2038,7 @@
                                         (shui/shortcut-press! "shift+return" true))
                                       (when-not shift?
                                         (shui/shortcut-press! "return" true))
-                                      (handle-action :default state e)
+                                      (handle-action :default (with-live-default state) e)
                                       (util/stop-propagation e))
       esc? (let [filter' @(::filter state)
                  action (get-action)

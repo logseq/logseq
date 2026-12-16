@@ -114,7 +114,7 @@
 
 ;; Loading pages --------------------------------------------------------------
 
-(defn- names-in
+(defn names-in
   "The names `value` looks up: its tags, and the title they go on."
   [value]
   (let [tokens (tag-tokens/parse value)
