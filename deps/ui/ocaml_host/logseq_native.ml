@@ -2319,20 +2319,23 @@ let () =
   let restore_outline_scroll store =
     let anchor = !outline_scroll_anchor in
     outline_scroll_anchor := None;
-    Option.iter (fun (scroll, row, old_y, scale) ->
-      if scale = !scale_cell && Lui_store.mem store row && Lui_store.mem store scroll then begin
-        let rect = engine_rect row in
-        let drift = rect.Lui_scene.y -. old_y in
-        if rect.h > 0. && Float.abs drift >= 0.5 then begin
-          let offset = Ui.scroll_offset ui scroll in
-          if offset > 0. then begin
-            update_scroll_caps scroll;
-            outline_scroll_actions := Ui.scroll_to ui store scroll (offset +. drift);
-            if Sys.getenv_opt "LOGSEQ_DEBUG_WINDOW" <> None then
-              Printf.eprintf "[outline-anchor] t=%.3f drift=%.1f applied=%.1f\n%!"
-                (Unix.gettimeofday ()) (drift /. scale)
-                ((Ui.scroll_offset ui scroll -. offset) /. scale)
-          end
+    Option.iter (fun (scroll, node, scale, anchor) ->
+      if scale = !scale_cell && Lui_store.mem store node && Lui_store.mem store scroll then begin
+        let rect = engine_rect node in
+        let offset = Ui.scroll_offset ui scroll in
+        let target = match anchor with
+          | `Row old_y -> offset +. (rect.Lui_scene.y -. old_y)
+          | `End last when last = offset ->
+              update_scroll_caps scroll;
+              Ui.scroll_cap ui scroll
+          | `End _ -> offset in
+        if rect.h > 0. && offset > 0. && Float.abs (target -. offset) >= 0.5 then begin
+          (match anchor with `Row _ -> update_scroll_caps scroll | `End _ -> ());
+          outline_scroll_actions := Ui.scroll_to ui store scroll target;
+          if Sys.getenv_opt "LOGSEQ_DEBUG_WINDOW" <> None then
+            Printf.eprintf "[outline-anchor] t=%.3f drift=%.1f applied=%.1f\n%!"
+              (Unix.gettimeofday ()) ((target -. offset) /. scale)
+              ((Ui.scroll_offset ui scroll -. offset) /. scale)
         end
       end) anchor in
   let restore_dpi_scroll store =
@@ -7511,6 +7514,7 @@ let () =
      geometry-only marks, preserving the retained painter's translation
      fast path. *)
   let note_scroll_geometry_moves () =
+    let reached_end = ref false in
     Host_interaction.Node_ids.iter
       (fun id ->
         if Lui_store.mem store id && Ui.scrollable store id then begin
@@ -7532,6 +7536,7 @@ let () =
               (* A wheel step clipped by the end of a journal batch can
                  be very short even when the gesture is still fast. *)
               let clipped = snd current >= Ui.scroll_cap ui id in
+              if clipped && snd current > snd previous then reached_end := true;
               fast_journals := Outline_motion.fast_step ~distance ~height ~clipped ~previous:!fast_journals
             end;
             Lui_host.note_paint host id;
@@ -7540,7 +7545,8 @@ let () =
           end;
           Hashtbl.replace painted_scroll_offsets id current
         end)
-      geometry_nodes.scrollables
+      geometry_nodes.scrollables;
+    !reached_end
   in
   let paint_frame () =
     host_req_repaint := false;
@@ -7550,7 +7556,7 @@ let () =
     let layout_before = metrics.layout_count in
     let windowed = sync_windowed_scroll () in
     Host_interaction.prepare_paint ui host;
-    note_scroll_geometry_moves ();
+    let reached_end = note_scroll_geometry_moves () in
     let sync_view_rows () =
       let pinned = Hashtbl.mem (viewport_pins ()) in
       let patches = Native_embed.with_entry_lock (fun () ->
@@ -7622,9 +7628,15 @@ let () =
       let fast = !fast_journals && (match Runtime.route () with
         | Model.Home | Model.Journals -> true
         | _ -> false) in
-      Lazy_children.update_windows ~fast ~height:(float !win_h) ~top ~pinned
-        ~anchor:(fun row -> Option.iter (fun id ->
-          outline_scroll_anchor := Some (id, row, (engine_rect row).Lui_scene.y, !scale_cell)) scroll)
+      let at_end = reached_end && match Runtime.route () with
+        | Model.Page _ | Model.Block_zoom _ -> true
+        | _ -> false in
+      Lazy_children.update_windows ~at_end ~fast ~height:(float !win_h) ~top ~pinned
+        ~anchor:(fun target -> Option.iter (fun id ->
+          let node, anchor = match target with
+            | `Row row -> row, `Row (engine_rect row).Lui_scene.y
+            | `End list -> list, `End (Ui.scroll_offset ui id) in
+          outline_scroll_anchor := Some (id, node, !scale_cell, anchor)) scroll)
         ~rect_of:(fun id -> Option.map (fun (r : Lui_scene.rect) ->
           r.y /. !scale_cell, r.w /. !scale_cell, r.h /. !scale_cell)
           (shifted_layout_rect id))

@@ -5485,7 +5485,8 @@ let () = with_test_entry (fun () ->
     (Wire.Map [Wire.Keyword "block/uuid", Wire.Uuid "outline";
                Wire.Keyword "block/title", Wire.String "outline"])) in
   let page = {summary with Model.page_blocks = List.init 4200 (fun id ->
-    Model.empty_block ~uuid:(uuid id) ~title:(if id = 5 then "Visible preview" else "") ~is_page:false)} in
+    let block = Model.empty_block ~uuid:(uuid id) ~title:(if id = 5 then "Visible preview" else "") ~is_page:false in
+    if id = 0 then {block with block_db_collapsable=true} else block)} in
   let project ?previous page =
     P.create ?previous ~reuse_roots:true ~expanded:(fun ~scope:_ _ -> true)
       ~children_of:Editor_state.children_of
@@ -5521,6 +5522,17 @@ let () = with_test_entry (fun () ->
   let estimates = ref 0 and first_row_estimates = ref 0 in
   let source = ref None and request = ref None and page_requests = ref 0 in
   let registrations = List.length !Lazy_children.windows in
+  let module Props = Properties_state in
+  let property_key = "block:" ^ uuid 0 in
+  let icon = Wire.Map [Wire.Keyword "property-id", Wire.Keyword "logseq.property/icon"] in
+  let pills below = Props.block_properties_height {Props.empty_area_data with below} in
+  check "Only visible pills reserve space and share one strip"
+    (pills [icon] = 0 && pills [Wire.Nil; icon; Wire.Nil] = 32);
+  (* The initial panel fills the viewport. The fixture then lays it
+     out at only 40px to exercise recovery from an overestimate. *)
+  let viewport = P.initial_viewport_stop (Ui_services.dom_viewport_height ()) in
+  let count = 1 + int_of_float viewport / Props.panel_row_height in
+  Props.prime_area property_key {Props.empty_area_data with rows=List.init count (fun _ -> Wire.Nil)};
   let app = Lui_app.create_with_extensions backend registry Model.initial (fun model _ -> model)
     (fun ctx _ _ ->
       let items = Signal.state ctx.Lui_ui.ui_scheduler projection in
@@ -5539,6 +5551,7 @@ let () = with_test_entry (fun () ->
   let previous_schedule = !Runtime.schedule_flush in
   let flush () = ignore (Lui_app.flush app) in
   Fun.protect ~finally:(fun () ->
+    Props.refresh_key property_key;
     Runtime.app_flush := previous_flush;
     Runtime.schedule_flush := previous_schedule;
     ignore (Lui_app.dispose app))
@@ -5551,6 +5564,8 @@ let () = with_test_entry (fun () ->
         Hashtbl.find_opt keys node = Some (key id)) (Lui_store.preorder store) in
       check "Cold rows should be represented by a bounded number of native nodes"
         (Lui_store.node_count store < 85 && row 500 = None);
+      check "A primed panel limits the first mount to the visible prefix"
+        (row 0 <> None && row 1 = None);
       let layout = Lui_layout.create () in
       let offset = ref 0. and reveals = ref 0 and keep = ref None in
       let width = ref 600. in
@@ -5563,6 +5578,8 @@ let () = with_test_entry (fun () ->
             incr reveals;
             offset := (Option.get (Lui_layout.rect layout id)).Lui_scene.y) () in
       update (); update ();
+      check "Measured heights replace panel estimates and fill the viewport"
+        (row 1 <> None && row 8 <> None);
       estimates := 0;
       keep := row 2;
       let pinned = Option.get !keep in
@@ -5654,6 +5671,17 @@ let () = with_test_entry (fun () ->
       report_extent ~top:(-800.) 1400.;
       check "Scrolling an appended page back to the same bottom requests another page once"
         (!page_requests = 4);
+      let jump_to_gap () =
+        let target = ref None in
+        Lazy_children.update_windows ~height:420. ~at_end:true ~pinned:(fun _ -> false)
+          ~anchor:(fun anchor -> target := Some anchor)
+          ~rect_of:(fun node -> if node = root then Some (-100000., !width, 100420.) else None)
+          ~reveal:ignore ();
+        !target in
+      check "A jump into an unmounted tail anchors the outline even without a visible row"
+        (jump_to_gap () = Some (`End root));
+      check "A settled viewport cannot leave an end correction for a later edit"
+        (jump_to_gap () = None);
       (* A pending day is represented by a heading and a body placeholder.
          Loading the body inserts rows before the actual footer. *)
       let cold = {section with page={summary with Model.page_outline_pending=true}; is_last=false} in

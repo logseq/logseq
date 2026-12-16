@@ -209,7 +209,7 @@ type window_bounds =
 type window_view =
   { update : rect_of:(int -> (float * float * float) option)
       -> height:float -> top:float -> pinned:(int -> bool) -> reveal:(int -> unit)
-      -> anchor:(int -> unit) -> fast:bool -> bool
+      -> anchor:([ `Row of int | `End of int ] -> unit) -> at_end:bool -> fast:bool -> bool
   ; export_begin : unit -> unit
   ; export_end : unit -> unit }
 
@@ -218,9 +218,9 @@ let windowed_rows_enabled = ref false
 
 let enable_windowed_rows () = windowed_rows_enabled := true
 
-let update_windows ?(fast = false) ?(top = 0.) ?(anchor = ignore) ~rect_of ~height ~pinned ~reveal () =
+let update_windows ?(at_end = false) ?(fast = false) ?(top = 0.) ?(anchor = ignore) ~rect_of ~height ~pinned ~reveal () =
   let changed = List.fold_left (fun changed view ->
-    view.update ~fast ~rect_of ~height ~top ~pinned ~reveal ~anchor || changed) false !windows in
+    view.update ~at_end ~fast ~rect_of ~height ~top ~pinned ~reveal ~anchor || changed) false !windows in
   if changed then Runtime.flush ()
 
 (* A splice can keep the chunk ID while changing its rows. Cache by
@@ -239,6 +239,28 @@ type mounted_row = { node : int; pending_body : bool; mutable laid_out : bool }
 let pending_body = function
   | Outliner_projection.Footer section -> section.page.page_outline_pending
   | _ -> false
+
+let code_row = function
+  | Outliner_projection.Block {block={block_display_type=Some "code"; _}; _} -> true
+  | _ -> false
+
+let initial_property_height row =
+  let module P = Properties_state in
+  let from_cache key height =
+    match P.primed_area key with Some data -> float (height data) | None -> 0. in
+  match row with
+  | Outliner_projection.Header {page; _} ->
+      (match page.page_uuid with
+       | Some uuid when not (page.page_is_tag || page.page_is_property
+           || Editor_state.String_set.mem uuid (Editor_state.read ()).collapsed) ->
+           from_cache (P.page_area_key uuid) (P.panel_height ~margin:P.page_panel_margin)
+       | _ -> 0.)
+  | Block {block; scope; _} when P.block_needs_area block ->
+      (match block.block_uuid with
+       | Some uuid when not (Editor_state.effective_collapsed ~scope block) ->
+           from_cache ("block:" ^ uuid) P.block_properties_height
+       | _ -> 0.)
+  | Block _ | Footer _ -> 0.
 
 (* The full source stays available to editor operations. Only nearby rows
    and pinned controls have a native subtree. A gap preserves the measured
@@ -329,12 +351,30 @@ let window_rows ~preview_row ~mount ~estimate_height ~estimate_block_height ~act
       end in
     pending_above := None;
     pending_end := None;
+    (* Primed panels occupy space before the first measurement. Use their
+       height only to choose the first batch, leaving gaps and chunk totals
+       in the same coordinate system as the measurement corrections. *)
+    let initial = bounds.revision = 0 && not !exporting && needed = []
+      && match projection.sections with
+         | [section] -> not section.section.page.page_outline_pending
+         | _ -> false in
+    let mount_stop = ref bounds.stop in
     let visit id row height =
       let first = offsets.offset in
       let last = first +. height in
       offsets.offset <- last;
       let pinned = List.mem id needed in
-      let nearby = first < bounds.stop && last > bounds.start in
+      let nearby = first < !mount_stop && last > bounds.start in
+      if initial && first < bounds.stop then begin
+        if not nearby then begin
+          mount_debt := true;
+          (* Keep the original code editor load on navigation so the
+             first wheel event does not have to link the editor plugin. *)
+          if code_row row then ignore (Native_code_backend.load ())
+        end
+        else if not (Hashtbl.mem measured id) then
+          mount_stop := !mount_stop -. initial_property_height row
+      end;
       (* Today's queries load asynchronously. Remounting that one footer
          briefly removes the results and moves every subsequent date. *)
       let keep = match row with
@@ -361,6 +401,11 @@ let window_rows ~preview_row ~mount ~estimate_height ~estimate_block_height ~act
          viewport. Its body would displace the current day on arrival. *)
       let above = pending && last <= bounds.visible_start && fresh in
       if above then pending_above := Some last;
+      (* Earlier cold rows may push a code editor out of the preload band.
+         Measure them before constructing an offscreen editor and its tail. *)
+      if fresh && bounds.motion = Steady && first >= required_stop
+         && !mount_budget < mount_limit Steady && code_row row
+         && not (Hashtbl.mem measured id) then mount_budget := 0;
       let preview = not above && defer_row bounds.motion mount_budget ~fresh in
       if preview && bounds.motion <> Fling then mount_debt := true;
       (* Keep visible previews painted until their interactive rows take
@@ -473,7 +518,7 @@ let window_rows ~preview_row ~mount ~estimate_height ~estimate_block_height ~act
         Runtime.flush ();
         true
     | _ -> false);
-  let update ~rect_of ~height ~top ~pinned ~reveal ~anchor ~fast =
+  let update ~rect_of ~height ~top ~pinned ~reveal ~anchor ~at_end ~fast =
     (* A scroll request can arrive while its row exists only as a gap.
        Finish the reveal after the pinned row has a real layout box. *)
     let request = Signal.get_state requested in
@@ -544,7 +589,6 @@ let window_rows ~preview_row ~mount ~estimate_height ~estimate_block_height ~act
           let margin = Float.max 128. (height *. 0.25) in
           let viewport_visible_start = max 0. (top -. y) in
           let movement = viewport_visible_start -. !previous_viewport_start in
-          previous_viewport_start := viewport_visible_start;
           (* A fling can cross an entire viewport between frames. Keep
              just over the renewal threshold on either side for these
              jumps, so the next layout can settle without remounting. *)
@@ -574,10 +618,18 @@ let window_rows ~preview_row ~mount ~estimate_height ~estimate_block_height ~act
             advance previous.motion ~fast ~pending:(!mount_debt || Option.is_some !pending_end) in
           let bounds_changed =
             motion <> previous.motion || !changed || pinned <> previous.pinned || band_consumed || !mount_debt in
-          (* Heights can change between window updates when content finishes
-             loading. Preserve the painted row across that next layout too. *)
-          if y < top && not invalidate_width && request = None && not !exporting then
-            Option.iter (fun (_, row) -> anchor row) !first_visible;
+          (* The first jump into a trailing gap may leave no row on screen.
+             Anchor the list itself for that measurement and compute preload
+             from the whole jump once the final height is known. *)
+          let can_anchor = y < top && not invalidate_width && request = None && not !exporting in
+          if at_end && can_anchor && bounds_changed
+             && List.fold_left (fun _ -> function Window_gap _ -> true | _ -> false)
+                  false (Signal.get entries)
+          then anchor (`End (canonical node))
+          else begin
+            previous_viewport_start := viewport_visible_start;
+            if can_anchor then Option.iter (fun (_, row) -> anchor (`Row row)) !first_visible
+          end;
           if Sys.getenv_opt "LOGSEQ_DEBUG_WINDOW" <> None then
             Printf.eprintf "[wev] t=%.2f y=%.0f consumed=%b changed=%b rev=%d\n%!"
               (Unix.gettimeofday ()) y band_consumed !changed previous.revision;

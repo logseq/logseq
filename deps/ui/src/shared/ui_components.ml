@@ -148,6 +148,35 @@ let faded_link ?key ~url ~text () =
 
 (* Master button appearance belongs to the shared view layer. Both hosts
    receive the same typed defaults; explicit caller properties take precedence. *)
+let button_focus = Slot_style.make ~focus_shadow:"none" ()
+
+let button_template =
+  let template base ink hover hover_ink pressed =
+    let interaction = Slot_style.make ~cursor:`pointer ~hover_background:hover
+        ~hover_foreground:hover_ink ~disabled_opacity:0.5 ~pressed_opacity:pressed () in
+    let sized font_size line_height =
+      let typography = Slot_style.typography ~user_select:`none ~font_size ~line_height ~font_weight:500 () in
+      let text = Slot_style.merge typography (Slot_style.text_flow ~white_space:`nowrap ()) in
+      base, ink, Slot_style.merge (Slot_style.merge interaction text) button_focus in
+    let regular = sized "0.875rem" "1.25rem" and large = sized "1rem" "1.5rem" in
+    function `lg -> large | `default | `sm | `icon -> regular in
+  let primary = template "hsl(var(--primary) / 0.9)" "hsl(var(--primary-foreground))"
+      "hsl(var(--primary))" "hsl(var(--primary-foreground))" 0.9 in
+  let destructive = template "hsl(var(--destructive) / 0.9)" "hsl(var(--destructive-foreground))"
+      "hsl(var(--destructive))" "hsl(var(--destructive-foreground))" 0.9 in
+  let secondary = template "hsl(var(--secondary) / 0.7)" "hsl(var(--secondary-foreground))"
+      "hsl(var(--secondary))" "hsl(var(--secondary-foreground))" 0.8 in
+  let outline = template "hsl(var(--background))" "inherit"
+      "hsl(var(--accent))" "hsl(var(--accent-foreground))" 0.8 in
+  let ghost = template "transparent" "inherit"
+      "hsl(var(--secondary) / 0.7)" "hsl(var(--secondary-foreground))" 0.8 in
+  function
+  | `default | `primary -> primary
+  | `destructive -> destructive
+  | `secondary -> secondary
+  | `outline -> outline
+  | `ghost -> ghost
+
 let button_recipe make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_horizontal
     ?padding_vertical ?margin ?margin_horizontal ?margin_vertical ?margin_top ?margin_right ?margin_bottom ?margin_left
     ?background ?foreground ?border_color ?border_width ?corner_radius ?width ?height ?min_width
@@ -157,28 +186,12 @@ let button_recipe make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_hor
     ?selected ?selected_signal ?autofocus ?disabled ?disabled_signal ?on_navigate ?on_press ?on_long_press ?on_press_detail ?on_pointer_down
     ?on_pointer_up ?on_context_menu ?tooltip ?tooltip_signal ?shortcut_hint ?shortcut_hint_signal ?transition (children : t list) =
   let size = Option.value size ~default:`default in
-  let base, ink, hover, hover_ink, pressed = match variant with
-    | `default | `primary ->
-        "hsl(var(--primary) / 0.9)", "hsl(var(--primary-foreground))",
-        "hsl(var(--primary))", "hsl(var(--primary-foreground))", 0.9
-    | `destructive ->
-        "hsl(var(--destructive) / 0.9)", "hsl(var(--destructive-foreground))",
-        "hsl(var(--destructive))", "hsl(var(--destructive-foreground))", 0.9
-    | `secondary ->
-        "hsl(var(--secondary) / 0.7)", "hsl(var(--secondary-foreground))",
-        "hsl(var(--secondary))", "hsl(var(--secondary-foreground))", 0.8
-    | `outline ->
-        "hsl(var(--background))", "inherit",
-        "hsl(var(--accent))", "hsl(var(--accent-foreground))", 0.8
-    | `ghost ->
-        "transparent", "inherit", "hsl(var(--secondary) / 0.7)",
-        "hsl(var(--secondary-foreground))", 0.8
-  in
-  let h, ph, pv, font, line = match size with
-    | `default -> 40,16,8,"0.875rem","1.25rem"
-    | `sm -> 28,12,4,"0.875rem","1.25rem"
-    | `lg -> 44,32,0,"1rem","1.5rem"
-    | `icon -> 32,4,4,"0.875rem","1.25rem"
+  let base, ink, defaults = button_template variant size in
+  let h, ph, pv = match size with
+    | `default -> 40,16,8
+    | `sm -> 28,12,4
+    | `lg -> 44,32,0
+    | `icon -> 32,4,4
   in
   let default value fallback = Some (Option.value value ~default:fallback) in
   let gap = default gap 4 in
@@ -190,19 +203,15 @@ let button_recipe make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_hor
     | Some _ -> padding_vertical | None -> default padding_vertical pv in
   let background = default background base and foreground = default foreground ink in
   let border_width = default border_width (if variant=`outline then 1 else 0) in
-  let border_color = default border_color "hsl(var(--border))" in
+  let border_color =
+    if border_width = Some 0 then border_color
+    else default border_color "hsl(var(--border))" in
   let corner_radius = default corner_radius 6 in
   let text_alignment = default text_alignment (if children=[] then `center else `start) in
   let transition = default transition "background-color 150ms, color 150ms" in
-  let defaults =
-    Slot_style.merge
-      (Slot_style.make ~cursor:`pointer ~hover_background:hover ~hover_foreground:hover_ink
-         ~disabled_opacity:0.5 ~pressed_opacity:pressed ())
-      (Slot_style.merge
-         (Slot_style.typography ~user_select:`none ~font_size:font ~line_height:line ~font_weight:500 ())
-         (Slot_style.text_flow ~white_space:`nowrap ())) in
-  let style = match style with None -> defaults | Some style -> Slot_style.merge defaults style in
-  let style = Slot_style.merge style (Slot_style.make ~focus_shadow:"none" ()) in
+  let style = match style with
+    | None -> defaults
+    | Some custom -> Slot_style.merge defaults (Slot_style.merge custom button_focus) in
   make ?style:(Some style)
       ?key ?gap ?main ?cross ?grow ?padding ?padding_horizontal
     ?padding_vertical ?margin ?margin_horizontal ?margin_vertical ?margin_top ?margin_right ?margin_bottom ?margin_left

@@ -1877,7 +1877,39 @@ let jump_hint_lifetime ~registry ~profile =
         inactive ()
       done)
 
+let button_style_overrides ~registry ~profile =
+  let view _ _ _ =
+    let open Lui_elements in
+    column [
+      Ui_components.button ~text:"Custom" ~variant:`ghost ~size:`lg
+        ~border_color:"red" ~style:(Slot_style.make ~hover_background:"transparent"
+          ~focus_shadow:"none" ~pressed_opacity:0.2 ()) [];
+      Ui_components.button ~text:"Plain" ~variant:`ghost ~size:`sm [];
+      Ui_components.button ~text:"Outline" ~variant:`outline [];
+      Ui_components.button ~text:"Border" ~variant:`ghost ~border_width:2 [] ] in
+  let session = S.mount ~registry ~profile ~initial:Model.initial
+      ~reducer:(fun model () -> model) ~view () in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose session.S.app)) (fun () ->
+    let button label = List.find (fun n -> M.string_prop n "text" = Some label) (nodes session) in
+    let custom = button "Custom" and plain = button "Plain" in
+    check "large button keeps its local color, typography and hover overrides"
+      (M.string_prop custom "font-size" = Some "1rem"
+       && M.string_prop custom "hover-background" = Some "transparent"
+       && M.string_prop custom "border-color" = Some "red"
+       && Hashtbl.find_opt custom.M.props "pressed-opacity" = Some (P.FloatValue 0.2));
+    check "small ghost button retains its own defaults after a custom button"
+      (M.string_prop plain "font-size" = Some "0.875rem"
+       && M.string_prop plain "hover-background" = Some "hsl(var(--secondary) / 0.7)"
+       && Hashtbl.find_opt plain.M.props "pressed-opacity" = Some (P.FloatValue 0.8)
+       && Hashtbl.find_opt plain.M.props "border-width" = Some (P.IntValue 0)
+       && M.string_prop plain "border-color" = None);
+    List.iter (fun label ->
+      check (label ^ " receives the theme border color")
+        (M.string_prop (button label) "border-color" = Some "hsl(var(--border))"))
+      ["Outline"; "Border"])
+
 let run_views ~registry ~profile ~finish =
+  button_style_overrides ~registry ~profile;
   jump_hint_lifetime ~registry ~profile;
   hidden_property_scope ();
   let finish () = bottom_pills_commit ~profile ~finish in
