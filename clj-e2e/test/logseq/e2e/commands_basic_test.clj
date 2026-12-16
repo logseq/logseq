@@ -287,6 +287,18 @@
       (choose-command-then-enter command)
       (assert-property-set-to-today command))))
 
+(defn- enter-again-after-next-enter!
+  "Has the page press Enter again as soon as the next Enter is handled, before
+  what it opens has rendered. /Date picker opens within a few frames, faster
+  than a second key sent by the test can arrive."
+  []
+  (w/eval-js
+   "window.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      setTimeout(() => document.activeElement.dispatchEvent(
+        new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true})));
+    }, {capture: true, once: true})"))
+
 (deftest date-picker-fast-enter-test
   (testing "Enter right after choosing /Date picker with Enter inserts what a slower Enter does"
     (b/new-block "slow ")
@@ -296,10 +308,21 @@
     (w/wait-for-not-visible ".ls-date-picker")
     (let [slow (util/get-edit-content)]
       (is (re-matches #"slow \[\[.+\]\]\s*" slow))
-      (b/new-block "fast ")
-      (choose-command-then-enter "Date picker")
-      (w/wait-for-not-visible ".ls-date-picker")
-      (is (= (string/replace-first slow "slow" "fast") (util/get-edit-content))))))
+      (testing "with the second Enter sent by the keyboard"
+        (b/new-block "fast ")
+        (choose-command-then-enter "Date picker")
+        (w/wait-for-not-visible ".ls-date-picker")
+        (is (= (string/replace-first slow "slow" "fast") (util/get-edit-content))))
+      (testing "with the second Enter before the picker has rendered"
+        (b/new-block "faster ")
+        (util/press-seq "/" {:delay 20})
+        (w/wait-for ".ui__popover-content")
+        (util/press-seq "Date picker" {:delay 20})
+        (w/wait-for "a.menu-link.chosen:has-text('Date picker')")
+        (enter-again-after-next-enter!)
+        (k/enter)
+        (w/wait-for-not-visible ".ls-date-picker")
+        (is (= (string/replace-first slow "slow" "faster") (util/get-edit-content)))))))
 
 (deftest date-command-keyboard-navigation-test
   (testing "date commands focus the calendar and support keyboard navigation"
