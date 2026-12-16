@@ -124,7 +124,7 @@ type t = {
 
 let create_with_coverage ~coverage ~scene ~scale ~store =
   { scene; scale; store; coverage;
-    slots = Hashtbl.create 512; layouts = Lui_text.Cache.create ~max_bytes:4096 192;
+    slots = Hashtbl.create 512; layouts = Lui_text.Cache.create ~max_bytes:4096 384;
     font_cache = {fonts=Hashtbl.create 64; font_metrics=Hashtbl.create 64; font_stamp=None};
     editing_layouts = Hashtbl.create 4; layout_revision = -1;
     flow_bodies = Hashtbl.create 4; flow_placements = Hashtbl.create 64;
