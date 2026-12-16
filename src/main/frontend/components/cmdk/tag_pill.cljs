@@ -41,31 +41,55 @@
    :caret* (atom 0)
    :idx* (atom 0)
    :catalog* (atom nil)
+   ;; the db's max-tx when the catalogue was read
+   :catalog-tx* (atom nil)
    :model-cache* (atom nil)})
 
 ;; Tag catalogue ---------------------------------------------------------------
 
-(defn load-catalog!
-  "Every tag, with how many nodes use it. Titles come from the main thread
-   right away; the counts arrive from the worker."
-  [{:keys [catalog*]}]
-  (when-let [repo (state/get-current-repo)]
-    (let [known-counts (into {} (map (juxt :db/id :page-count)) @catalog*)
-          tags (->> (db-model/get-all-classes repo {:except-root-class? true})
+(defn- same-tags?
+  [a b]
+  (and (= (count a) (count b))
+       (every? true? (map #(and (= (:db/id %1) (:db/id %2))
+                                (= (:block/title %1) (:block/title %2)))
+                          a b))))
+
+(defn- load-catalog-now!
+  [catalog* repo]
+  (let [old @catalog*
+        titles (->> (db-model/get-all-classes repo {:except-root-class? true})
                     (map (fn [e] {:db/id (:db/id e)
                                   :block/uuid (:block/uuid e)
                                   :block/title (:block/title e)}))
-                    (remove (comp string/blank? :block/title))
-                    tag-tokens/index-tags)]
-      ;; on a reload, keep the counts we had until the new ones arrive
-      (reset! catalog* (mapv #(if-let [n (known-counts (:db/id %))] (assoc % :page-count n) %) tags))
-      (p/let [counts (db-async/<q repo {:transact-db? false}
-                                  '[:find ?t (count ?b)
-                                    :where
-                                    [?t :block/tags :logseq.class/Tag]
-                                    [?b :block/tags ?t]])]
-        (let [by-id (into {} counts)]
+                    (remove (comp string/blank? :block/title)))
+        tags (if (same-tags? titles old)
+               old
+               ;; on a reload, keep the counts we had until the new ones arrive
+               (let [known-counts (into {} (map (juxt :db/id :page-count)) old)]
+                 (reset! catalog*
+                         (mapv #(if-let [n (known-counts (:db/id %))] (assoc % :page-count n) %)
+                               (tag-tokens/index-tags titles)))))]
+    (p/let [counts (db-async/<q repo {:transact-db? false}
+                                '[:find ?t (count ?b)
+                                  :where
+                                  [?t :block/tags :logseq.class/Tag]
+                                  [?b :block/tags ?t]])]
+      (let [by-id (into {} counts)]
+        (when (and (identical? tags @catalog*)
+                   (not-every? #(= (:page-count %) (get by-id (:db/id %) 0)) tags))
           (reset! catalog* (mapv #(assoc % :page-count (get by-id (:db/id %) 0)) tags)))))))
+
+(defn load-catalog!
+  "Every tag, with how many nodes use it. Titles come from the main thread
+   right away; the counts arrive from the worker. An unchanged list keeps
+   the catalogue as it is, so what's indexed and cached from it stays.
+   `:if-changed?` skips the read when the db hasn't changed since the last."
+  [{:keys [catalog* catalog-tx*]} & {:keys [if-changed?]}]
+  (when-let [repo (state/get-current-repo)]
+    (let [tx (:max-tx (db/get-db repo))]
+      (when-not (and if-changed? (some? tx) (= tx @catalog-tx*))
+        (reset! catalog-tx* tx)
+        (load-catalog-now! catalog* repo)))))
 
 (defonce ^:private *by-name (atom nil))
 
@@ -208,8 +232,8 @@
 (defn- open!
   [ctx]
   ;; Tags made elsewhere since the Omnibox mounted (a sidebar search stays
-  ;; mounted) show up from here on.
-  (load-catalog! ctx)
+  ;; mounted) show up from here on; an unchanged db costs nothing.
+  (load-catalog! ctx :if-changed? true)
   (reset! (:idx* ctx) 0)
   (reset! (:open?* ctx) true))
 
