@@ -11,7 +11,7 @@
 (use-fixtures :once fixtures/open-page)
 (use-fixtures :each fixtures/new-logseq-page fixtures/validate-graph)
 
-(def ^:private scroll-container ".cp__cmdk .overflow-y-auto")
+(def ^:private scroll-container ".cp__cmdk .cmdk-results-list")
 (def ^:private kbd-highlight (str scroll-container " [data-kb-highlighted]"))
 (def ^:private mouse-item (str scroll-container " .transition-colors.cursor-pointer"))
 
