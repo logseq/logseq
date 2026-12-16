@@ -9,6 +9,7 @@
   (:require [clojure.string :as string]
             [datascript.core :as d]
             [frontend.commands :as commands]
+            [frontend.components.datepicker.early-enter :as early-enter]
             [frontend.context.i18n :refer [t] :as i18n]
             [frontend.date :as date]
             [frontend.db :as db]
@@ -396,10 +397,24 @@
   "While focus is outside the picker (mobile doesn't focus its input, so the
   keyboard stays down), Enter commits via `commit-active!`, as the old
   property picker did. Enter inside the picker, or in another popup, menu or
-  list (e.g. the repeat unit list), is left alone."
+  list (e.g. the repeat unit list), is left alone.
+
+  Whether or not `enabled?`, an Enter pressed while the picker was opening
+  (held by `early-enter/hold!`, e.g. right after /Scheduled) commits too, up
+  to when focus enters the picker."
   [enabled? *root commit-active!]
   ;; `commit-active!` is a new fn on every render.
   (let [*commit-active (use-latest commit-active!)]
+    (hooks/use-effect!
+     (fn []
+       (let [^js root (hooks/deref *root)
+             on-focus-in (fn [_] (early-enter/release!))
+             untake! (early-enter/take! #((hooks/deref *commit-active)))]
+         (.addEventListener root "focusin" on-focus-in)
+         (fn []
+           (.removeEventListener root "focusin" on-focus-in)
+           (untake!))))
+     [])
     (hooks/use-event-listener
      js/window "keydown"
      (fn [^js e]

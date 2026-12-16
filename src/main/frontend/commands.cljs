@@ -2,6 +2,7 @@
   "Provides functionality for commands and advanced commands"
   (:require [clojure.string :as string]
             [frontend.context.i18n :as i18n :refer [interpolate-sentence t t-en]]
+            [frontend.components.datepicker.early-enter :as early-enter]
             [frontend.date :as date]
             [frontend.db :as db]
             [frontend.extensions.video.youtube :as youtube]
@@ -651,10 +652,14 @@
 (defmethod handle-step :editor/set-priority [[_ priority] _format]
   (db-based-set-priority priority))
 
+;; The picker opens a moment later; an Enter pressed before then picks its
+;; default date.
 (defmethod handle-step :editor/set-scheduled [[_]]
+  (early-enter/hold!)
   (state/pub-event! [:editor/new-property {:property-key "Scheduled"}]))
 
 (defmethod handle-step :editor/set-deadline [[_]]
+  (early-enter/hold!)
   (state/pub-event! [:editor/new-property {:property-key "Deadline"}]))
 
 (defmethod handle-step :editor/run-query-command [[_]]
