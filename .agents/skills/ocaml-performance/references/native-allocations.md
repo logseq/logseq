@@ -9,6 +9,13 @@ For dense tables and references, the [Native benchmark graphs](https://github.co
 provide repeatable data. For isolated macOS idle or Enter runs, follow
 `scripts/README.md` and its profiling limits.
 
+Keep each Native executable with the code editor plugin from the same build.
+For an unpackaged host the plugin lives at
+`../native/code_editor/logseq_code_editor.cmxs` relative to the executable.
+Rebuild and stage both when changing the SDK. A stale plugin can fail at
+first flush with a missing OCaml symbol. Give every capture fresh output
+paths, including any sidecar files that append route boundaries.
+
 | Question | Measurement |
 | --- | --- |
 | How much OCaml memory did the action allocate? | Set `LOGSEQ_NATIVE_METRICS` to a fresh JSONL path. Subtract the last settled pre-action `gc.allocated_bytes` from the first settled post-action value. Keep the settling rule fixed. |
@@ -102,6 +109,17 @@ and callers before deciding which code to change.
   writes, transient nodes and writes to already-mounted nodes. In Store
   replay preserve batch boundaries for totals. Use individual operations
   only for attribution because they incur different overhead.
+- For runtime property writes, replay the same ordered inputs on both builds.
+  Set up the node kinds before measuring. Check the emitted operation count
+  and values as well as allocated bytes. Report which writes were included.
+  Replaying emitted patches alone misses setters that produced no patch.
+  Test duplicate writes, nested callbacks, removal and rollback separately.
+  Keep the latest property map after a callback that can mutate the node.
+- When comparing independent runs, repeat the baseline to identify variable
+  IDs, temporary paths and scheduling differences. Keep a consistent mapping
+  for node and parent IDs. Compare the ordered changes to each node and each
+  parent's child list. Inspect any differences in order across nodes before
+  accepting the result.
 - Inspect hot loops for repeated scans, intermediate lists and repeated
   encoding of static values. For text, compare caret units and hit targets
   across grapheme clusters, ligatures, bidi runs, missing glyphs, negative
