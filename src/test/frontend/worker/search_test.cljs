@@ -1803,11 +1803,30 @@
               (is (= (:block/uuid target) (first-match "policy" opts)))
               (is (= (:block/uuid target) (first-match "policy pu" opts)))
               (is (= (:block/uuid target) (first-match "po" opts)))
+              (doseq [q ["po" "policy pu"]]
+                (is (= (:block/uuid target)
+                       (first-match q {:node-picker? true :limit 20 :enable-snippet? false}))))
               (is (= (:block/uuid target) (first-match "policy pu" (assoc opts :page-only? true))))
               (is (not= (:block/uuid target) (first-match "policy pu" (assoc opts :page (str (:block/uuid parent))))))
               (is (empty? (#'search/page-name-prefix-results @conn db "policy pu" 100 false)))
               (is (= (str (:block/uuid target))
                      (:id (first (#'search/page-name-prefix-results @conn db "pólicy pú" 100 false))))))
+            (.close db))
+          (p/catch (fn [e] (is false (str e))))
+          (p/finally done)))))
+
+(deftest node-picker-keeps-exact-multiword-block-after-many-partial-matches
+  (async done
+    (let [titles (conj (mapv #(str "Blue sky note " %) (range 25)) "Blue sky")
+          conn (db-test/create-conn-with-blocks
+                [{:page {:block/title "Notes"} :blocks (mapv #(hash-map :block/title %) titles)}])]
+      (-> (p/let [db (<open-search-db)
+                  blocks (mapv #(db-test/find-block-by-content @conn %) titles)]
+            (search/create-tables-and-triggers! db)
+            (search/upsert-blocks! db (clj->js (mapv search/block->index blocks)))
+            (let [results (search/search-blocks conn db "blue sky"
+                                                {:node-picker? true :limit 20 :enable-snippet? false})]
+              (is (= "Blue sky" (:block/title (first results)))))
             (.close db))
           (p/catch (fn [e] (is false (str e))))
           (p/finally done)))))
@@ -1825,6 +1844,16 @@
                                                              {:limit 10
                                                               :search-limit 100
                                                               :enable-snippet? false})))))
+            (let [reads (volatile! 0)
+                  entity d/entity
+                  results (with-redefs [d/entity (fn [db id]
+                                                   (when (and (vector? id) (= :block/uuid (first id)))
+                                                     (vswap! reads inc))
+                                                   (entity db id))]
+                            (search/search-blocks conn db "project"
+                                                  {:node-picker? true :limit 10 :enable-snippet? false}))]
+              (is (= "Project Z" (:block/title (first results))))
+              (is (< @reads 60) "The picker resolves a bounded candidate window before ranking"))
             (.close db))
           (p/catch (fn [e] (is false (str e))))
           (p/finally done)))))

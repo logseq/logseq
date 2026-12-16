@@ -5,6 +5,7 @@
             [datascript.core :as d]
             [frontend.worker.handler.property :as worker-property]
             [frontend.worker.plain-value :as worker-plain]
+            [logseq.db :as ldb]
             [logseq.db.frontend.class :as db-class]
             [logseq.db.frontend.schema :as db-schema]
             [logseq.db.sqlite.create-graph :as sqlite-create-graph]))
@@ -81,9 +82,27 @@
         choices (map :value (:initial-choices result))
         expected-tags (fn [choice] (map :v (d/datoms db :eavt (:db/id choice) :block/tags)))]
     (is (<= page-count (count choices)) "Every referenced page is a choice")
+    (is (not-any? #(ldb/hidden? (d/entity db (:db/id %))) choices)
+        "Internal favorites, views and other hidden pages are never offered")
     (is (every? #(= (expected-tags %) (map :db/id (:block/tags %))) choices)
         "Every choice keeps its own tags in order")
     (is (= (count (set (mapcat expected-tags choices))) @tag-summaries)
         "Each distinct tag is summarized once")
     (is (zero? @structured-children-queries)
-        "A property without classes queries no class descendants")))
+        "A property without classes queries no class descendants")
+    (let [last-ref (last (d/datoms db :avet :user.property/up))
+          hydrated (volatile! 0)
+          forward-map worker-plain/entity-forward-map
+          limited (with-redefs [worker-plain/entity-forward-map
+                                (fn [db entity opts]
+                                  (vswap! hydrated inc)
+                                  (forward-map db entity opts))]
+                    (worker-property/property-node-selector-data
+                     db (assoc option :node-limit 20 :block {:db/id (:e last-ref)})))
+          ids (map (comp :db/id :value) (:initial-choices limited))]
+      (is (= 20 (count (distinct ids))) "Include the selected page even when it falls outside the first 20 suggestions")
+      (is (not-any? #(ldb/hidden? (d/entity db %)) ids)
+          "Filter hidden pages before filling the suggestion window")
+      (is (= [(:v last-ref)] (filter #{(:v last-ref)} ids)))
+      (is (<= @hydrated 21) "Only hydrate the window and the selection")
+      (is (nil? (:all-classes limited)) "Unscoped node pickers need no class hierarchy"))))
