@@ -351,17 +351,34 @@ let collect_closure_uuid_refs acc wire =
 let closure_payload_ref_uuids payload =
   collect_closure_uuid_refs [] (Transit_codec.of_string payload) |> unique_strings
 
-let row_closure_ref_uuids row =
-  let payload_refs field acc =
-    match Wire.get field row with
-    | Some (Wire.String payload) -> closure_payload_ref_uuids payload @ acc
-    | _ -> acc
-  in
-  [] |> payload_refs "payload" |> payload_refs "baseline-payload" |> unique_strings
-
-let rows_closure_ref_uuids rows =
-  List.fold_left (fun acc row -> List.rev_append (row_closure_ref_uuids row) acc) [] rows
-  |> unique_strings
+(* A reference can already be hydrated globally because another page fetched
+   it. Expand its per-page dependency closure from the local temporal rows in
+   that case; the global entity watermark alone does not prove that this page
+   registered the reference's class/property dependencies. Scan only the
+   indexed rows for the candidate UUIDs so historic payload and baseline
+   closures remain available without another network round trip. *)
+let local_closure_ref_uuids repo uuids ~head =
+  if uuids = [] then []
+  else
+    Sync_client_op.rows (History_store.db repo)
+      ( "select payload, baseline_payload from history_entity_version "
+        ^ "where source = ? and uuid in ("
+        ^ History_temporal.sql_string_list uuids
+        ^ ") and version <= ?" )
+      [ Sqlite.Text History_store.source_server
+      ; Sqlite.Integer (Int64.of_int head) ]
+    |> List.fold_left
+         (fun acc row ->
+           let acc =
+             match Sync_client_op.col_text_opt row 0 with
+             | Some payload -> closure_payload_ref_uuids payload @ acc
+             | None -> acc
+           in
+           match Sync_client_op.col_text_opt row 1 with
+           | Some payload -> closure_payload_ref_uuids payload @ acc
+           | None -> acc)
+         []
+    |> unique_strings
 
 let projection_ref_meta_key refs_key uuid = refs_key ^ "/" ^ uuid
 
@@ -420,11 +437,15 @@ let hydrate_entity_references repo ~page_uuid ~seed_rows ~head : unit Db_worker_
   let db = History_store.db repo in
   let refs_key = projection_refs_meta_key page_uuid in
   let merge_refs refs =
-    let merged = unique_strings (read_uuid_set db refs_key @ refs) in
+    let before = read_uuid_set db refs_key in
+    let merged = unique_strings (before @ refs) in
     write_uuid_set db refs_key merged;
-    merged
+    let before_seen = Hashtbl.create (List.length before) in
+    List.iter (fun uuid -> Hashtbl.replace before_seen uuid ()) before;
+    let added = List.filter (fun uuid -> not (Hashtbl.mem before_seen uuid)) merged in
+    merged, added
   in
-  ignore (merge_refs (rows_ref_uuids seed_rows));
+  let _, seed_added = merge_refs (rows_ref_uuids seed_rows) in
   let pending_groups () =
     let groups = Hashtbl.create 16 in
     read_uuid_set db refs_key
@@ -457,20 +478,25 @@ let hydrate_entity_references repo ~page_uuid ~seed_rows ~head : unit Db_worker_
           Db_worker_effect.pure (List.rev_append rows rows_acc))
       [] (chunks_of 128 uuids)
   in
-  let rec loop () =
+  let rec loop refs_to_expand =
     let groups = pending_groups () in
     effect_fold_left
       (fun rows_acc group ->
         hydrate_group group >>= fun rows ->
         Db_worker_effect.pure (List.rev_append rows rows_acc))
       [] groups
-    >>= fun hydrated_rows ->
-    let new_refs = rows_closure_ref_uuids hydrated_rows in
-    let before = read_uuid_set db refs_key in
-    let merged = merge_refs new_refs in
-    if List.length merged = List.length before then Db_worker_effect.pure () else loop ()
+    >>= fun _hydrated_rows ->
+    let newly_hydrated =
+      groups
+      |> List.concat_map snd
+      |> unique_strings
+    in
+    let local_candidates = unique_strings (refs_to_expand @ newly_hydrated) in
+    let new_refs = local_closure_ref_uuids repo local_candidates ~head in
+    let _, added = merge_refs new_refs in
+    if added = [] then Db_worker_effect.pure () else loop added
   in
-  loop ()
+  loop seed_added
 
 let projection_inflight : (string, unit Db_worker_effect.t) Hashtbl.t = Hashtbl.create 8
 

@@ -12158,6 +12158,90 @@ let test_history_projection_hydration_round_trip () =
             (History_sync.ensure_page_projection test_repo ~page_uuid ~head:7);
           check "watermark deduplicates hydration" (!calls = expected_calls)))
 
+let test_history_projection_shared_class_dependencies_register_per_page () =
+  preserve_state (fun () ->
+      let ops = new_client_ops_db () in
+      with_client_ops_db ops (fun () ->
+          Worker_state.set_db_sync_config
+            (wire_map [ "http-base", Wire.String "https://sync.example.test" ]);
+          Sync_client_op.update_graph_uuid test_repo (Some "graph-1");
+          let page1_uuid = fresh_uuid () in
+          let page2_uuid = fresh_uuid () in
+          let block1_uuid = fresh_uuid () in
+          let block2_uuid = fresh_uuid () in
+          let class_uuid = fresh_uuid () in
+          let parent_class_uuid = fresh_uuid () in
+          let ref_map uuid =
+            Wire.Map
+              [ Wire.Keyword "db/id", Wire.Int 990
+              ; Wire.Keyword "block/uuid", Wire.Uuid uuid ]
+          in
+          let entity_row eid uuid payload title =
+            Wire.Map
+              [ Wire.String "version", Wire.Int 8
+              ; Wire.String "eid", Wire.Int eid
+              ; Wire.String "uuid", Wire.String uuid
+              ; Wire.String "payload", Wire.String payload
+              ; Wire.String "title", Wire.String title ]
+          in
+          let page_row eid page_uuid block_uuid class_uuid =
+            let payload =
+              Transit_codec.to_string
+                (wire_map
+                   [ "block/title", Wire.String "block"
+                   ; "block/order", Wire.String "a1"
+                   ; "block/refs", Wire.Array [ ref_map class_uuid ] ])
+            in
+            Wire.Map
+              [ Wire.String "version", Wire.Int 8
+              ; Wire.String "eid", Wire.Int eid
+              ; Wire.String "uuid", Wire.String block_uuid
+              ; Wire.String "page-uuid", Wire.String page_uuid
+              ; Wire.String "parent-uuid", Wire.String page_uuid
+              ; Wire.String "payload", Wire.String payload
+              ; Wire.String "title", Wire.String "block" ]
+          in
+          let page1_row = page_row 101 page1_uuid block1_uuid class_uuid in
+          let page2_row = page_row 102 page2_uuid block2_uuid class_uuid in
+          let class_payload =
+            Transit_codec.to_string
+              (wire_map
+                 [ "block/title", Wire.String "SharedClass"
+                 ; "logseq.property.class/extends", Wire.Array [ ref_map parent_class_uuid ] ])
+          in
+          let parent_payload =
+            Transit_codec.to_string
+              (wire_map [ "block/title", Wire.String "ParentClass" ])
+          in
+          let class_row = entity_row 103 class_uuid class_payload "SharedClass" in
+          let parent_row = entity_row 104 parent_class_uuid parent_payload "ParentClass" in
+          Sync_deps.fetch_json :=
+            Some
+              (fun url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+                let rows =
+                  if contains_sub url "/history/entity-projection" then
+                    (if contains_sub url class_uuid then [ class_row ] else [])
+                    @ (if contains_sub url parent_class_uuid then [ parent_row ] else [])
+                  else if contains_sub url page1_uuid then [ page1_row ]
+                  else [ page2_row ]
+                in
+                Db_worker_effect.pure
+                  (wire_map
+                     [ "rows", Wire.Array rows
+                     ; "head-version", Wire.Int 8
+                     ; "retention-before", Wire.Int 0 ]));
+          await_unit
+            (History_sync.ensure_page_projection test_repo ~page_uuid:page1_uuid ~head:8);
+          await_unit
+            (History_sync.ensure_page_projection test_repo ~page_uuid:page2_uuid ~head:8);
+          let db = History_store.db test_repo in
+          let refs_key = History_sync.projection_refs_meta_key page2_uuid in
+          let ref_meta uuid = History_sync.projection_ref_meta_key refs_key uuid in
+          check "shared class direct reference registered"
+            (Sync_client_op.get_meta db (ref_meta class_uuid) = Some "1");
+          check "shared class dependency registered for second page"
+            (Sync_client_op.get_meta db (ref_meta parent_class_uuid) = Some "1")))
+
 (* Production local Time Machine integration: transaction-time temporal rows
    preserve page membership intervals without replaying or mutating live conn. *)
 let test_page_history_local_replay_endpoint () =
@@ -21236,6 +21320,9 @@ let () =
         ; Alcotest.test_case
             "history-projection-hydration-round-trip" `Quick
             test_history_projection_hydration_round_trip
+        ; Alcotest.test_case
+            "history-projection-shared-class-deps-per-page" `Quick
+            test_history_projection_shared_class_dependencies_register_per_page
         ; Alcotest.test_case
             "scratch-history-reverse-random-access" `Quick
             test_scratch_history_reverse_random_access
