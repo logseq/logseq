@@ -516,6 +516,24 @@ let inline_status session =
     ~value:(reactive (fun (label, _) -> label) status_signal)
     []
 
+let inline_heading session =
+  Ui_components.with_props [ Ui_components.Prop.padding_bottom 48 ]
+    (column ~key:"time-machine-page-heading" ~min_width:0
+    [ reactive
+        (fun target ->
+          match target with
+          | Some target ->
+              heading ~level:`h1 ~key:"tm-page-title" ~margin:0
+                ~font_size:"var(--ls-page-title-size, 32px)"
+                ~font_weight:500 ~line_height:"1.38"
+                ~foreground:"var(--lx-gray-12, var(--ls-title-text-color))"
+                ~data_attrs:
+                  [ "data-testid", "page title"
+                  ; "data-page-uuid", target.page_uuid ]
+                ~value:target.page_title []
+          | None -> Logseq_el.nothing)
+        (Signal.value session.target) ])
+
 let inline_content session =
   column ~key:"time-machine-page-content" ~gap:4 ~min_width:0
     ~accessibility_identifier:"time-machine-page-content"
