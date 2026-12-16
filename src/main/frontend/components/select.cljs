@@ -48,7 +48,7 @@
       row)))
 
 (hsx/defc search-input
-  [*input {:keys [prompt-key input-default-placeholder input-opts on-input]}]
+  [*input {:keys [prompt-key input-default-placeholder input-opts on-input input-debounce-ms]}]
   (let [[input set-input!] (hooks/use-state @*input)
         *input-el (hooks/use-ref nil)
         auto-focus? (not (util/mobile?))]
@@ -63,13 +63,13 @@
      (fn []
        (reset! *input input)
        (when (fn? on-input) (on-input input)))
-     [(hooks/use-debounced-value input 100)])
+     [(hooks/use-debounced-value input input-debounce-ms)])
 
     (hooks/use-effect!
      (fn []
        (when (= "" @*input)
          (set-input! "")))
-     [(hooks/use-debounced-value @*input 100)])
+     [(hooks/use-debounced-value @*input input-debounce-ms)])
 
     (hooks/use-effect!
      (fn []
@@ -218,6 +218,7 @@
                                        {:prompt-key prompt-key
                                         :input-default-placeholder input-default-placeholder
                                         :input-opts input-opts*
+                                        :input-debounce-ms (:input-debounce-ms opts 100)
                                         :on-input on-input}))
         results-container-f (fn []
                               (if loading?

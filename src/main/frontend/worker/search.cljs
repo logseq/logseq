@@ -994,21 +994,22 @@ ALTER TABLE blocks_fts_next RENAME TO blocks_fts;"))
                            (:vector-title result) (assoc :vector-title (:vector-title result))))))))))))
 
 (defn- page-name-prefix-results
-  [db search-db q limit remove-accents?]
+  [db search-db q limit remove-accents? & [candidate-limit]]
   (let [prefix (fuzzy/search-normalize (common-util/page-name-sanity-lc q) remove-accents?)]
     (when-not (string/blank? prefix)
       (let [indexed-prefix (fuzzy/search-normalize prefix true)
-            rows (if (>= (.-length (js/Array.from indexed-prefix)) 3)
-                   (exec-search-blocks-fuzzy
-                    search-db
-                    "select id from blocks_fts where id = page and title MATCH ?"
-                    [(fts-phrase-input indexed-prefix)])
-                   ;; Trigrams need three characters. SQLite LIKE folds ASCII,
-                   ;; so also check Unicode titles against the page name below.
-                   (exec-search-blocks-fuzzy
-                    search-db
-                    "select id from blocks where id = page and (title LIKE ? escape '\\' or title glob '*[^ -~]*')"
-                    [(str "%" (string/join (map like-escape-char indexed-prefix)) "%")]))]
+            [sql pattern] (if (>= (.-length (js/Array.from indexed-prefix)) 3)
+                            ["select id from blocks_fts where id = page and title MATCH ?"
+                             (fts-phrase-input indexed-prefix)]
+                            ;; SQLite LIKE folds ASCII only. Check Unicode titles against the page name below.
+                            ["select id from blocks where id = page and (title LIKE ? escape '\\' or title glob '*[^ -~]*')"
+                             (str "%" (string/join (map like-escape-char indexed-prefix)) "%")])
+            ;; Short prefixes may match thousands of pages. For the picker, prioritize
+            ;; short titles in SQLite before resolving and scoring a bounded set.
+            rows (if candidate-limit
+                   (exec-search-blocks-fuzzy search-db (str sql " order by length(title) limit ?")
+                                             [pattern candidate-limit])
+                   (exec-search-blocks-fuzzy search-db sql [pattern]))]
         (->> rows
              (keep (fn [[id]]
                      (let [page (d/entity db [:block/uuid (uuid id)])
@@ -1052,9 +1053,11 @@ ALTER TABLE blocks_fts_next RENAME TO blocks_fts;"))
              ;; Rank the page-name prefixes independently of the block candidate limit.
              page-prefix-result (when-not (or page tag-title? code-only?)
                                   (page-name-prefix-results db search-db q limit-p
-                                                            (get option :feature/enable-search-remove-accents? true)))
+                                                            (get option :feature/enable-search-remove-accents? true)
+                                                            (when (:node-picker? option)
+                                                              (fuzzy-candidate-limit limit-p))))
              exact-title-result (when (and (not page-only?)
-                                           (exact-title-query? q))
+                                           (or (:node-picker? option) (exact-title-query? q)))
                                   (search-blocks-exact-title-aux search-db q page limit-p))
              enough-exact-title-results? (>= (count exact-title-result) limit-p)
              ;; don't use sqlite snippet function anymore, all snippets will be handled by ensure-highlighted-snippet

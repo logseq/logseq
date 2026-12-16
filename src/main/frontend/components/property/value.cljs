@@ -31,7 +31,6 @@
             [frontend.util.cursor :as cursor]
             [frontend.util.entity :as entity]
             [frontend.util.page :as page-util]
-            [goog.functions :refer [debounce]]
             [lambdaisland.glogi :as log]
             [logseq.common.config :as common-config]
             [logseq.common.util.macro :as macro-util]
@@ -1390,7 +1389,7 @@
                                             (concat selected-nodes result)))
 
                 :else
-                (if (empty? result)
+                (if (and (empty? result) (not (:node-picker? opts)))
                   (let [v (get block (:db/ident property))]
                     (remove #(= :logseq.property/empty-placeholder (:db/ident %))
                             (if (every? entity-map? v) v [v])))
@@ -1494,7 +1493,7 @@
                  :extract-chosen-fn :value
                  :extract-fn (fn [x] (or (:label-value x) (:label x)))
                  :input-opts input-opts
-                 :on-input (debounce on-input 50)
+                 :on-input on-input
                  :on-chosen (fn [chosen selected?]
                               (p/let [add-tag-property? (and (= (:db/ident property) :logseq.property.class/properties) (not (integer? chosen)))
                                       id (if (integer? chosen)
@@ -1567,17 +1566,10 @@
 (hsx/defc property-value-select-node
   [block property opts
    {:keys [*show-new-property-config?]}]
-  (let [[initial-choices set-initial-choices-state!] (hooks/use-state nil)
-        [result set-result!] (hooks/use-state nil)
-        *initial-choices (hooks/use-ref nil)
-        current-initial-choices (fn []
-                                  (or (hooks/deref *initial-choices) initial-choices))
-        set-initial-choices! (fn [value]
-                               (hooks/set-ref! *initial-choices value)
-                               (set-initial-choices-state! value))
-        set-result-and-initial-choices! (fn [value]
-                                          (set-initial-choices! value)
-                                          (set-result! value))
+  (let [[initial-choices set-initial-choices!] (hooks/use-state nil)
+        [matches set-matches!] (hooks/use-state nil)
+        [query set-query!] (hooks/use-state "")
+        [expanded? set-expanded!] (hooks/use-state false)
         repo (state/get-current-repo)
         [class-data set-class-data!] (hooks/use-state nil)
         all-classes (:all-classes class-data)
@@ -1601,43 +1593,64 @@
 
                           :else
                           nil))})
-        opts' (assoc opts
-                     :block block
-                     :class-data class-data
-                     :input-opts input-opts
-                     :on-input (fn [v]
-                                 (if (string/blank? v)
-                                   (set-result! (current-initial-choices))
-                                   ;; TODO rank initial choices higher
-                                  (p/let [result (search/block-search (state/get-current-repo) v {:enable-snippet? false
-                                                                                                 :include-breadcrumb? true
-                                                                                                 :built-in? false})]
-                                    (set-result!
-                                     (cond-> result
-                                       (and page-class
-                                            (= :block/tags (:db/ident property))
-                                            (string/includes? (string/lower-case "Page")
-                                                              (string/lower-case v)))
-                                       (conj page-class))))))
-                     :add-new-choice! (fn [new-choice]
-                                        (let [choices' (add-initial-node-choice (current-initial-choices) new-choice)]
-                                          (set-initial-choices! choices')
-                                          (set-result! choices'))))
-        extends-property? (= (:db/ident property) :logseq.property.class/extends)]
+        extends-property? (= (:db/ident property) :logseq.property.class/extends)
+        unscoped? (and (= :node (:logseq.property/type property))
+                       (empty? (:logseq.property/classes property))
+                       (not extends-property?)
+                       (not= :block/tags (:db/ident property)))
+        ;; Render enough for the viewport first. Scrolling, including via the
+        ;; arrow keys, expands to the select component's full result limit.
+        limit (when unscoped? (if expanded? 100 20))
+        initial-limit (when unscoped? (if (and expanded? (string/blank? query)) 100 20))
+        result (if (string/blank? query) initial-choices matches)
+        opts' (cond-> (assoc opts
+                             :block block
+                             :class-data class-data
+                             :node-picker? unscoped?
+                             :input-opts input-opts
+                             :input-debounce-ms (if unscoped? 25 150)
+                             :on-input (fn [v]
+                                         (set-expanded! false)
+                                         (set-query! v))
+                             :add-new-choice! (fn [choice]
+                                                (set-initial-choices! add-initial-node-choice choice)))
+                (and unscoped? (not expanded?))
+                (assoc-in [:host-opts :on-scroll-capture]
+                          (fn [e]
+                            (when (pos? (.. e -target -scrollTop))
+                              (set-expanded! true)))))]
 
     (hooks/use-effect!
      (fn []
-       (p/let [{:keys [initial-choices] :as selector-data}
-               (db-async/<get-property-node-selector-data repo {:property property
-                                                                :block block})
-               initial-choices (if (= :property (:logseq.property/type property))
-                                 (<load-initial-node-choices repo property nil)
-                                 initial-choices)]
-         (set-class-data! (dissoc selector-data :initial-choices))
-         (when-not extends-property?
-           (set-result-and-initial-choices! initial-choices)))
-       nil)
-     [repo (:db/ident property) (:db/id block)])
+       (let [active? (volatile! true)]
+         (p/let [data (db-async/<get-property-node-selector-data repo {:property property
+                                                                       :node-limit initial-limit
+                                                                       :block block})
+                 choices (if (= :property (:logseq.property/type property))
+                           (<load-initial-node-choices repo property nil)
+                           (:initial-choices data))]
+           (when @active?
+             (set-class-data! (dissoc data :initial-choices))
+             (when-not extends-property?
+               (set-initial-choices! choices))))
+         #(vreset! active? false)))
+     [repo (:db/ident property) (:db/id block) initial-limit])
+
+    (hooks/use-effect!
+     (fn []
+       (when-not (string/blank? query)
+         (let [active? (volatile! true)
+               search-opts (cond-> {:enable-snippet? false :include-breadcrumb? true :built-in? false}
+                             limit (assoc :node-picker? true :limit limit))]
+           (p/let [results (search/block-search repo query search-opts)]
+             (when @active?
+               (set-matches!
+                (cond-> results
+                  (and page-class (= :block/tags (:db/ident property))
+                       (string/includes? "page" (string/lower-case query)))
+                  (conj page-class)))))
+           #(vreset! active? false))))
+     [repo query limit page-class (:db/ident property)])
 
     (when class-data
       (select-node property opts' result))))
