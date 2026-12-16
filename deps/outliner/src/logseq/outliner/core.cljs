@@ -526,6 +526,21 @@
                                     disallowed-tags))))
         block))))
 
+(defn- block-with-ref-ids
+  "DataScript transacts nested maps. A resolved ref can carry a display title
+  or stale attributes that must never be written back to its target."
+  [block id->new-uuid]
+  (if-let [refs (seq (:block/refs block))]
+    (let [tx-ref (fn [ref]
+                   (let [id (:db/id ref)]
+                     (cond
+                       ;; The insert transaction remaps copied entities to their new UUIDs.
+                       (and (de/entity? ref) (contains? id->new-uuid id)) ref
+                       (pos-int? id) id
+                       :else ref)))]
+      (assoc block :block/refs (mapv tx-ref refs)))
+    block))
+
 (extend-type Entity
   otree/INode
   (-save [this *txs-state db {:keys [retract-attributes? retract-attributes outliner-op
@@ -617,15 +632,7 @@
         (when (seq other-tx)
           (swap! *txs-state (fn [txs]
                               (vec (concat txs other-tx)))))
-        (swap! *txs-state conj
-               (cond-> (dissoc m :db/other-tx)
-                 ;; A cached ref may contain attributes from before the target was edited.
-                 (seq (:block/refs m))
-                 (update :block/refs (fn [refs]
-                                       (mapv (fn [ref]
-                                               (let [id (:db/id ref)]
-                                                 (if (pos-int? id) id ref)))
-                                             refs))))))
+        (swap! *txs-state conj (block-with-ref-ids (dissoc m :db/other-tx) nil)))
 
       (when (and (not encrypted-title?) (:block/tags block-entity) block-entity)
         (let [;; delete tags when title changed
@@ -1346,7 +1353,7 @@
                                                            [[:db/retractEntity (:db/id target-block)]])
                                                          (if (and keep-uuid? replace-empty-target?) (rest uuids-tx) uuids-tx)
                                                          list-type-tx
-                                                         block-tx
+                                                         (map #(block-with-ref-ids % id->new-uuid) block-tx)
                                                          property-values-tx
                                                          page-updated-txs)
                 ;; Replace entities with eid because Datascript doesn't support entity transaction
