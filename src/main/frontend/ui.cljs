@@ -526,17 +526,21 @@
            class
            header
            grouped?
-           current-idx*]
+           id-prefix
+           item-props-fn]
     :as opts}]
-  ;; `current-idx*` lets a caller that owns the keys (the Omnibox tag
-  ;; picker) drive and read the chosen row.
+  ;; A caller that handles the keys itself passes `:*current-idx`, the
+  ;; atom it moves the chosen row with; no shortcut handler is installed
+  ;; then. `:item-props-fn` (fn [item idx chosen?]) adds attributes to a row.
   (let [*own-idx (hooks/use-memo #(atom 0) [])
-        *current-idx (or current-idx* *own-idx)
+        *caller-idx (:*current-idx opts)
+        *current-idx (or *caller-idx *own-idx)
         [current-idx] (hooks/use-atom *current-idx)
         shortcut-state {:matched matched
                         :opts opts
                         ::current-idx *current-idx}
-        _ (shortcut/use-shortcut-handler! :shortcut.handler/auto-complete shortcut-state)
+        _ (shortcut/use-shortcut-handler! (when-not *caller-idx :shortcut.handler/auto-complete)
+                                          shortcut-state)
         *groups (atom #{})
         render-f (fn [matched]
                    (for [[idx item] matched]
@@ -548,16 +552,18 @@
                              :on-mouse-move  #(reset! *current-idx idx)}
                             (let [chosen? (= current-idx idx)]
                               (menu-link
-                               {:id (str "ac-" react-key)
-                                :tab-index "0"
-                                :class (when chosen? "chosen")
-                                :on-mouse-down util/stop
-                                :on-click (fn [e]
-                                            (util/stop e)
-                                            (when-not (:disabled? item)
-                                              (if (and (gobj/get e "shiftKey") on-shift-chosen)
-                                                (on-shift-chosen item)
-                                                (on-chosen item e))))}
+                               (merge
+                                {:id (str (or id-prefix "ac") "-" react-key)
+                                 :tab-index "0"
+                                 :class (when chosen? "chosen")
+                                 :on-mouse-down util/stop
+                                 :on-click (fn [e]
+                                             (util/stop e)
+                                             (when-not (:disabled? item)
+                                               (if (and (gobj/get e "shiftKey") on-shift-chosen)
+                                                 (on-shift-chosen item)
+                                                 (on-chosen item e))))}
+                                (when item-props-fn (item-props-fn item idx chosen?)))
                                (if item-render (item-render item chosen?) item)))]
                            group-name (and (fn? get-group-name) (get-group-name item))]
                        (if (and group-name (not (contains? @*groups group-name)))

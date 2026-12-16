@@ -197,7 +197,8 @@
        doall))
 
 (defn use-shortcut-handler!
-  "Install a shortcut handler for the lifetime of the current component.
+  "Install a shortcut handler for the lifetime of the current component; a
+  nil `handler-id` installs none.
 
   `component-state` is optional and is kept current through a volatile so
   shortcut handlers can read the latest render state without reinstalling the
@@ -210,12 +211,14 @@
      (vreset! (hooks/deref *state-ref) component-state)
      (hooks/use-effect!
       (fn []
-        (let [install-id (install-shortcut-handler!
-                          handler-id
-                          {:state (hooks/deref *state-ref)})]
-          #(do
-             (uninstall-shortcut-handler! install-id)
-             (some-> (hooks/deref *state-ref) (vreset! nil)))))
+        (if handler-id
+          (let [install-id (install-shortcut-handler!
+                            handler-id
+                            {:state (hooks/deref *state-ref)})]
+            #(do
+               (uninstall-shortcut-handler! install-id)
+               (some-> (hooks/deref *state-ref) (vreset! nil))))
+          js/undefined))
       [handler-id]))))
 
 (defn unlisten-all!
