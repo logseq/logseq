@@ -2381,9 +2381,9 @@ let () =
     | None -> Lui_paint.state_neutral in
   let interaction_state id =
     if not !painting then read_interaction_state id
-    else match Hashtbl.find_opt paint_states id with
-      | Some state -> state
-      | None ->
+    else match Hashtbl.find paint_states id with
+      | state -> state
+      | exception Not_found ->
           let state = read_interaction_state id in
           Hashtbl.add paint_states id state;
           state in
