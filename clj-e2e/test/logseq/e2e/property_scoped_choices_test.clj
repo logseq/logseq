@@ -1,5 +1,5 @@
 (ns logseq.e2e.property-scoped-choices-test
-  (:require [clojure.test :refer [deftest use-fixtures]]
+  (:require [clojure.test :refer [deftest is use-fixtures]]
             [logseq.e2e.assert :as assert]
             [logseq.e2e.block :as b]
             [logseq.e2e.fixtures :as fixtures]
@@ -43,13 +43,19 @@
   (w/click (loc/filter "div[role='menuitem']" :has-text "Available choices")))
 
 (defn- add-choice
-  "`scope-to-tag?` scopes a choice added from a tag's properties to that tag."
+  "`scope-to-tag?` scopes a choice added from a tag's properties to that tag
+  (true) or makes it global (false). Leave it out where the form has no
+  Scope choice to #tag box, e.g. on the property's own page."
   [property-name choice & {:keys [scope-to-tag?]}]
   (open-choices-pane property-name)
   (w/click (loc/filter "div[role='menuitem']" :has-text "Add choice"))
   (w/fill "input[placeholder='title']" choice)
-  (when scope-to-tag?
-    (.check (w/-query "#scope-choice-to-tag")))
+  (when (some? scope-to-tag?)
+    (let [scope-checkbox (w/-query "#scope-choice-to-tag")]
+      (is (.isChecked scope-checkbox) "Scope choice to #tag starts ticked")
+      (if scope-to-tag?
+        (.check scope-checkbox)
+        (.uncheck scope-checkbox))))
   (w/click "button:has-text('Save')")
   (k/esc))
 
@@ -131,3 +137,25 @@
     (open-property-value-select property-name)
     (assert/assert-is-visible (loc/filter ".cp__select-results" :has-text choice-b))
     (assert/assert-have-count (loc/filter ".cp__select-results" :has-text choice-a) 0)))
+
+(deftest tag-unscoped-property-choice-test
+  (let [tag-a "Device3"
+        tag-b "Vehicle3"
+        property-name "device3-type"
+        global-choice "shared3"]
+    (add-property property-name)
+    (page/new-page tag-a)
+    (page/convert-to-tag tag-a)
+    (add-tag-property property-name)
+    (add-choice property-name global-choice :scope-to-tag? false)
+    (util/wait-timeout 100)
+    (k/esc)
+    (page/new-page tag-b)
+    (page/convert-to-tag tag-b)
+    (add-tag-property property-name)
+    (k/esc)
+    (page/new-page "unscoped-choice-vehicle3")
+    (b/new-block "Vehicle3 item")
+    (util/set-tag tag-b)
+    (open-property-value-select property-name)
+    (assert/assert-is-visible (loc/filter ".cp__select-results" :has-text global-choice))))
