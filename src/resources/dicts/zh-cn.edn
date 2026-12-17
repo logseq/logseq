@@ -281,6 +281,7 @@
 
  :cmdk.tag-picker/label "标签"
  :cmdk.tag-picker/option-label "{1}，标签，{2} 个页面，第 {3} 项，共 {4} 项"
+ :cmdk.tag-picker/placeholder "标签"
 
  :cmdk.tip/choose-tag "{1} 选择标签 · {2} 保留文本"
  :cmdk.tip/choose-tag-complete "{1} 选择标签 · {2} 补全 · {3} 保留文本"

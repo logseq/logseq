@@ -375,11 +375,14 @@
      :chosen chosen
      :settled? settled?
      :ghost ghost
-     ;; A `#` with no name yet has nothing to list: its hint is drawn in
-     ;; the input after it, never in a popover over the results. Only at
-     ;; the end, as the ghost: drawn before text (`#[[]] hello`) it would
-     ;; push that text off the input's own glyphs, caret and clicks.
-     :hint? (boolean (and active (string/blank? q) (= (:end active) (count value))))
+     ;; A tag with no name yet (`#`, `#[[]]`) has nothing to list: its
+     ;; hint is drawn in the pill's empty name slot, never in a popover over
+     ;; the results. Only with the caret in that slot and nothing after the
+     ;; tag: the pill drawn with it is wider, and would cover what follows.
+     :hint? (boolean (and active
+                          (= "" (:name active))
+                          (= caret (+ (:start active) (if (:bracket? active) 3 1)))
+                          (= (:end active) (count value))))
      ;; the popover hangs only with rows, or a built-in tag's message
      :popover? (boolean (and active (or (seq rows) reserved)))
      :reserved reserved
@@ -767,12 +770,29 @@
      [:span.cp__cmdk-tag-hash "#"]
      (subs text 1)]))
 
+(defn- hint-chip
+  "An empty tag's pill with the placeholder in its name slot: `#tag`,
+   `#[[tag]]`."
+  [{:keys [bracket? closed?]}]
+  (let [hint [:span.cp__cmdk-tag-hint (t :cmdk.tag-picker/placeholder)]]
+    (if bracket?
+      [:<> "#" [:span.cp__cmdk-tag-bracket "[["] hint (when closed? [:span.cp__cmdk-tag-bracket "]]"])]
+      [:<> [:span.cp__cmdk-tag-hash "#"] hint])))
+
 (defn- token-node
-  [value token cls]
+  "A token's pill. With `hint?` its text stays, unseen, where the input has
+   it, and the pill is drawn again over it with the placeholder in the name
+   slot: out of the text flow, so no glyph after it moves off the input's
+   own caret and clicks."
+  [value token cls hint?]
   [:span.cp__cmdk-tag {:key (str "t" (:start token))
-                       :class cls
+                       :class (cond-> cls hint? (str " has-hint"))
                        :data-token-start (:start token)}
-   (tag-chip (subs value (:start token) (:end token)) token)])
+   (if hint?
+     [:<>
+      [:span.cp__cmdk-tag-typed (tag-chip (subs value (:start token) (:end token)) token)]
+      [:span.cp__cmdk-tag.cp__cmdk-tag-hint-pill {:class cls} (hint-chip token)]]
+     (tag-chip (subs value (:start token) (:end token)) token))])
 
 (defn- layer-nodes
   [{:keys [value tokens active ghost hint?]}]
@@ -785,13 +805,11 @@
             acc (cond-> acc
                   (< pos (:start token)) (conj [:span {:key (str "p" pos)} (subs value pos (:start token))]))
             acc (if cls
-                  (conj acc (token-node value token cls))
+                  (conj acc (token-node value token cls (and hint? (same-token? token active))))
                   (conj acc [:span {:key (str "p" (:start token))} (subs value (:start token) (:end token))]))
             acc (cond-> acc
                   (< (:end token) end) (conj [:span {:key (str "p" (:end token))} (subs value (:end token) end)])
-                  (and ghost (same-token? token active)) (conj [:span.cp__cmdk-tag-ghost {:key "ghost"} ghost])
-                  (and hint? (same-token? token active)) (conj [:span.cp__cmdk-tag-hint {:key "hint"}
-                                                                (t :editor/search-for-tag)]))]
+                  (and ghost (same-token? token active)) (conj [:span.cp__cmdk-tag-ghost {:key "ghost"} ghost]))]
         (recur end more acc))
       (cond-> acc
         (< pos (count value)) (conj [:span {:key (str "p" pos)} (subs value pos)])))))

@@ -469,9 +469,9 @@
 (def ^:private tag-hint ".cp__cmdk-tag-layer.is-active .cp__cmdk-tag-hint")
 
 (def ^:private frame-sampler
-  "Checks every frame until stopped: that the tag picker's \"Search for a
-  tag\" hint (after the `#` in the input, or a popover holding it) covers no
-  result row or group header, and that a create tile draws no `tie-*` icon
+  "Checks every frame until stopped: that the tag picker's \"tag\"
+  placeholder (in the pill of a `#` with no name yet, or a popover holding
+  it) covers no result row or group header, and that a create tile draws no `tie-*` icon
   before its font has loaded (an empty tile)."
   "(() => {
      const s = window.__cmdkFrames = {frames: 0, bad: [], stop: false};
@@ -517,7 +517,7 @@
         (recur groups' (dec tries))))))
 
 (deftest tag-hint-covers-no-row
-  (testing "a `#` with no name yet shows its hint in the input, never over a result row"
+  (testing "a `#` with no name yet shows its placeholder in its pill, never over a result row"
     (open-omnibox!)
     (try
       (w/eval-js frame-sampler)
@@ -525,7 +525,7 @@
         (let [groups (settled-group-titles)]
           (is (seq groups))
           (type-in-omnibox! "#")
-          (assert/assert-is-visible (loc/filter tag-hint :has-text "Search for a tag"))
+          (assert/assert-is-visible (loc/filter tag-hint :has-text "tag"))
           (is (not (w/visible? picker)) "no popover with nothing to list")
           (is (= groups (settled-group-titles)))
 
@@ -536,7 +536,7 @@
 
       (testing "Rerun plan #: the create row stays clear of the hint"
         (type-in-omnibox! "Rerun plan #")
-        (assert/assert-is-visible (loc/filter tag-hint :has-text "Search for a tag"))
+        (assert/assert-is-visible (loc/filter tag-hint :has-text "tag"))
         (assert/assert-is-visible (cmdk-item "Create page called 'Rerun plan'"))
         (is (not (w/visible? picker))))
 
@@ -549,7 +549,7 @@
       (testing "⌫ back to the lone #: the picker goes and the hint comes back"
         (k/backspace)
         (w/wait-for-not-visible picker)
-        (assert/assert-is-visible (loc/filter tag-hint :has-text "Search for a tag")))
+        (assert/assert-is-visible (loc/filter tag-hint :has-text "tag")))
 
       (testing "⌫ the #: the hint goes with it"
         (k/backspace)
@@ -562,38 +562,64 @@
       (finally
         (close-omnibox!)))))
 
-(defn- layer-matches-input?
-  "Whether the colour layer draws just the input's text, so each glyph sits
-  where the input's own caret, selection and clicks put it."
-  []
-  (w/eval-js "(() => {
+(defn- drawn-where-the-input-has-it?
+  "Whether the colour layer draws the input's text, and `word` (its last
+  occurrence) as far in as the input's own font puts it, so each glyph sits
+  where the input's caret, selection and clicks put it. The placeholder
+  drawn over an empty pill is no text of the input."
+  [word]
+  (w/eval-js (str "((word) => {
      const el = document.querySelector('.cp__cmdk-search-input');
      const layer = document.querySelector('.cp__cmdk-tag-layer.is-active .cp__cmdk-tag-layer-text');
-     return !!layer && layer.textContent === el.value;
-   })()"))
+     if (!layer) return false;
+     const flow = layer.cloneNode(true);
+     flow.querySelectorAll('.cp__cmdk-tag-hint-pill').forEach(n => n.remove());
+     if (flow.textContent !== el.value) return false;
+     const at = el.value.lastIndexOf(word);
+     const style = getComputedStyle(el);
+     const ctx = document.createElement('canvas').getContext('2d');
+     ctx.font = style.font;
+     ctx.letterSpacing = style.letterSpacing;
+     const expected = ctx.measureText(el.value.slice(0, at)).width;
+     const texts = [];
+     const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+     for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+       if (!n.parentElement.closest('.cp__cmdk-tag-hint-pill')) texts.push(n);
+     }
+     const left = (node, i) => { const r = document.createRange(); r.setStart(node, i); r.setEnd(node, i + 1); return r.getBoundingClientRect().left; };
+     let seen = 0;
+     for (const n of texts) {
+       if (at < seen + n.data.length) return Math.abs(left(n, at - seen) - left(texts[0], 0) - expected) < 1;
+       seen += n.data.length;
+     }
+     return false;
+   })(" (json/write-value-as-string word) ")")))
 
 (deftest tag-hint-moves-no-text
-  (testing "an empty tag with text after it (`#[[]] hello`) draws no hint, which would push the text off the caret"
+  (testing "an empty tag with text after it (`#[[]] hello`) shows no placeholder, and the text stays put"
     (open-omnibox!)
     (try
       (type-in-omnibox! "#[[a]] hello")
+      (assert-input-value "#[[a]] hello")
+      (is (drawn-where-the-input-has-it? "hello"))
       ;; the caret after the a, then ⌫: the picker opens on the empty tag
       (w/eval-js "(() => { const el = document.querySelector('.cp__cmdk-search-input'); el.focus(); el.setSelectionRange(4, 4); })()")
       (k/backspace)
       (assert-input-value "#[[]] hello")
       (assert/assert-is-visible typing-pill)
       (assert/assert-have-count tag-hint 0)
-      (is (layer-matches-input?) "hello stays where the input has it")
+      (is (drawn-where-the-input-has-it? "hello") "hello stays where the input has it")
+      (assert/assert-is-visible (cmdk-item "Create tag called 'hello'"))
 
-      (testing "at the end the hint shows, after all the text"
+      (testing "at the end the placeholder shows in the new pill, over no text"
         (w/eval-js "(() => { const el = document.querySelector('.cp__cmdk-search-input'); el.focus(); el.setSelectionRange(el.value.length, el.value.length); })()")
         (type-in-omnibox! " #")
-        (assert/assert-is-visible (loc/filter tag-hint :has-text "Search for a tag"))
+        (assert/assert-is-visible (loc/filter tag-hint :has-text "tag"))
         (is (w/eval-js "(() => {
                const el = document.querySelector('.cp__cmdk-search-input');
-               const layer = document.querySelector('.cp__cmdk-tag-layer.is-active .cp__cmdk-tag-layer-text');
-               return layer.textContent.startsWith(el.value) && layer.lastElementChild.classList.contains('cp__cmdk-tag-hint');
-             })()")))
+               return document.querySelector('.cp__cmdk-tag-layer.is-active .cp__cmdk-tag.has-hint')?.dataset.tokenStart == el.value.length - 1;
+             })()"))
+        (is (drawn-where-the-input-has-it? "hello")))
       (finally
         (close-omnibox!)))))
 

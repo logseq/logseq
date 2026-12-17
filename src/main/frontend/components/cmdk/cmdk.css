@@ -534,10 +534,25 @@
   color: var(--lx-gray-08, color-mix(in srgb, currentColor 40%, transparent));
 }
 
-/* "Search for a tag" after a `#` with no name yet: the picker has nothing
-   to list, so its hint sits in the input, where it covers no result row. */
+/* A tag with no name yet: the pill is drawn again over its own text with
+   a placeholder in the name slot (`#tag`). Out of the text flow, so nothing
+   after it moves off the input's caret and clicks; it covers no result row. */
+.cp__cmdk-tag.has-hint {
+  position: relative;
+  outline-color: transparent;
+}
+
+.cp__cmdk-tag-typed {
+  visibility: hidden;
+}
+
+.cp__cmdk-tag-layer .cp__cmdk-tag-hint-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
 .cp__cmdk-tag-hint {
-  margin-inline-start: 0.25em;
   color: var(--lx-gray-09, color-mix(in srgb, currentColor 50%, transparent));
 }
 

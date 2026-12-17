@@ -146,7 +146,7 @@
         catalog (tag-tokens/index-tags [{:db/id (:db/id reading) :block/uuid (:block/uuid reading)
                                          :block/title "Reading" :page-count 2}])]
     (testing "a # just typed, whatever comes before it: its hint goes in the
-              input after it, and no popover hangs over a result row"
+              pill's empty name slot, and no popover hangs over a result row"
       (doseq [value ["#" "  #" "Rerun plan #" "#Reading #" "Notes #[["]]
         (let [m (picker-model value catalog)]
           (is (some? (:active m)) value)
@@ -185,6 +185,11 @@
         (is (not (:hint? m))))
       (testing "but right at the end it is"
         (is (:hint? (picker-model "Notes #[[]]" catalog :caret 9))))
+      (testing "only while the name is empty and the caret in its slot: the
+                first character typed, [ too, takes it away"
+        (is (:hint? (picker-model "#[[]]" catalog :caret 3)))
+        (doseq [[value caret] [["#[" 2] ["#t" 2] ["#[[h]]" 4] ["#[[ ]]" 4] ["#[[]]" 5]]]
+          (is (not (:hint? (picker-model value catalog :caret caret))) value)))
       (testing "a # typed before other words is no tag at all"
         (let [m (picker-model "Notes # hello" catalog :caret 7)]
           (is (nil? (:active m)))

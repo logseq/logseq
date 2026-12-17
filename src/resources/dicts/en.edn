@@ -281,6 +281,7 @@
 
  :cmdk.tag-picker/label "Tags"
  :cmdk.tag-picker/option-label (fn [_title n _i _total] (if (= 1 n) "{1}, tag, {2} page, {3} of {4}" "{1}, tag, {2} pages, {3} of {4}"))
+ :cmdk.tag-picker/placeholder "tag"
 
  :cmdk.tip/choose-tag "{1} choose a tag · {2} keeps the text"
  :cmdk.tip/choose-tag-complete "{1} choose a tag · {2} completes · {3} keeps the text"
