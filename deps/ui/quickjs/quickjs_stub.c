@@ -674,6 +674,18 @@ CAMLprim value logseq_quickjs_callback_count(value handle) {
     CAMLreturn(Val_int(live));
 }
 
+/* Limits exported so the OCaml side does not repeat them as literals; it
+   asserts agreement with Plugin_protocol once at initialization. */
+CAMLprim value logseq_quickjs_max_callbacks(value unit) {
+    CAMLparam1(unit);
+    CAMLreturn(Val_int(MAX_CALLBACKS));
+}
+
+CAMLprim value logseq_quickjs_max_calls(value unit) {
+    CAMLparam1(unit);
+    CAMLreturn(Val_int(MAX_CALLS));
+}
+
 static value start_impl(value handle, value slot, int with_args, value payload) {
     CAMLparam3(handle, slot, payload);
     Bridge *bridge = owned(handle);

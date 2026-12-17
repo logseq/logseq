@@ -242,6 +242,9 @@ let max_calls = 32
    requests. Must match MAX_CALLS in quickjs_stub.c — the stub rejects
    bridge creation otherwise. *)
 let max_activation_calls = 256
+(* Must match MAX_CALLBACKS in quickjs_stub.c; the C side exports its value
+   and the bridge asserts agreement at module initialization. *)
+let max_callback_slots = 1024
 (* asset payloads bypass the generic message budget: a whiteboard scene
    is a single large JSON document. The cap is on the wire string —
    base64 payloads included — and is deliberately generous; the host
@@ -779,7 +782,7 @@ let plugin_id id =
 
 let callback_id ~owner = { owner; slot = 0 }
 let command_callback_id ~owner ~slot =
-  if slot < 1 || slot > 1024 then Error Invalid_request
+  if slot < 1 || slot > max_callback_slots then Error Invalid_request
   else Ok { owner; slot }
 let callback_slot callback = callback.slot
 let valid_surface_key key =

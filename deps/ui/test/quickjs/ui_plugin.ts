@@ -5,6 +5,7 @@ void logseq.ready(async () => {
     { key: 'enabled', type: 'boolean', title: 'Enabled', default: true },
     { key: 'label', type: 'string', title: 'Label', default: 'def' },
   ])
+  const latePanel = logseq.state('first')
   await logseq.App.registerToolbarItem(
     { key: 'probe-toolbar', label: 'Probe toolbar', icon: 'calendar' },
     () => {
@@ -27,6 +28,7 @@ void logseq.ready(async () => {
     { key: 'probe-shortcut', label: 'Probe shortcut', binding: 'ctrl+alt+a' },
     () => {
       text.value = 'shortcut'
+      latePanel.value = 'second'
     }
   )
   const events = logseq.state('none')
@@ -274,4 +276,11 @@ void logseq.ready(async () => {
       ...body,
     ]) as never
   })
+
+  /* registerPanel shares panel's descriptor vocabulary and publishes its view
+     through the same reactive bindings instead of requiring manual setTree. */
+  await logseq.UI.registerPanel(
+    { key: 'late-panel', title: 'Late panel', width: 0.5, height: 0.5, chrome: 'frameless' },
+    () => logseq.ui.text(latePanel.value)
+  )
 })

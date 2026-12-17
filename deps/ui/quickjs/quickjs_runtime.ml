@@ -12,6 +12,8 @@ external native_start_event : handle -> int -> Json.t -> int = "logseq_quickjs_s
 external native_has_callback : handle -> int -> bool = "logseq_quickjs_has_callback"
 external native_release_callback : handle -> int -> unit = "logseq_quickjs_release_callback"
 external native_callback_count : handle -> int = "logseq_quickjs_callback_count"
+external native_max_callbacks : unit -> int = "logseq_quickjs_max_callbacks"
+external native_max_calls : unit -> int = "logseq_quickjs_max_calls"
 external native_poll : handle -> event = "logseq_quickjs_poll"
 external native_complete : handle -> int -> bool -> Json.t -> unit = "logseq_quickjs_complete"
 external native_stop : handle -> unit = "logseq_quickjs_stop"
@@ -36,6 +38,13 @@ type t = {
      rather than wait for its backstop turn. *)
   mutable wake : unit -> unit;
 }
+
+let max_callback_slots = native_max_callbacks ()
+let () =
+  if max_callback_slots <> Plugin_protocol.max_callback_slots then
+    invalid_arg "QuickJS MAX_CALLBACKS disagrees with Plugin_protocol.max_callback_slots";
+  if native_max_calls () <> Plugin_protocol.max_activation_calls then
+    invalid_arg "QuickJS MAX_CALLS disagrees with Plugin_protocol.max_activation_calls"
 
 let next_owner = ref 0
 let create broker session =
@@ -142,7 +151,7 @@ let invoke_read_only t invocation callback =
 let serve t call request operation payload =
   let valid_slot_number payload_slot =
     Float.is_finite payload_slot && Float.floor payload_slot = payload_slot
-    && payload_slot >= 1. && payload_slot <= 1024.
+    && payload_slot >= 1. && payload_slot <= float_of_int max_callback_slots
   in
   let valid_slot payload_slot =
     valid_slot_number payload_slot && native_has_callback t.handle (int_of_float payload_slot)
@@ -155,7 +164,7 @@ let serve t call request operation payload =
   if operation = 64 then begin
     let complete ok payload = native_complete t.handle request ok payload in
     (match payload with
-     | Json.Array [|Json.Array slots|] when Array.length slots <= 1024 ->
+     | Json.Array [|Json.Array slots|] when Array.length slots <= max_callback_slots ->
          let valid = Array.for_all (function
            | Json.Number slot -> valid_slot_number slot
            | _ -> false) slots in
