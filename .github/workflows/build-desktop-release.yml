@@ -13,6 +13,17 @@ on:
         description: Keep the release and update feeds unpublished until approved
         type: boolean
         default: true
+      only:
+        description: Limit a non-release build to one runner or the WebView2 package
+        type: choice
+        options: [all, macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm, windows-2025, webview]
+        default: all
+      frontend-run:
+        description: WebView2-only build source run for web-frontend
+        type: string
+      windows-run:
+        description: WebView2-only build source run for desktop-windows-2025
+        type: string
   release:
     types: [published]
 
@@ -29,6 +40,7 @@ jobs:
       channel: ${{ steps.meta.outputs.channel }}
       lui: ${{ steps.meta.outputs.lui }}
       pins: ${{ steps.meta.outputs.pins }}
+      runners: ${{ steps.meta.outputs.runners }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,9 +48,20 @@ jobs:
       - id: meta
         env:
           TARGET: ${{ inputs.build-target }}
+          ONLY: ${{ inputs.only }}
+          FRONTEND_RUN: ${{ inputs.frontend-run }}
+          WINDOWS_RUN: ${{ inputs.windows-run }}
         run: |
           set -euo pipefail
+          runners='["macos-15","macos-15-intel","ubuntu-24.04","ubuntu-24.04-arm","windows-2025"]'
+          if [[ "$ONLY" == webview ]]; then
+            [[ "$FRONTEND_RUN" =~ ^[0-9]+$ && "$WINDOWS_RUN" =~ ^[0-9]+$ ]]
+          elif [[ "$ONLY" != all ]]; then
+            runners=$(jq -ce --arg os "$ONLY" 'map(select(. == $os)) | select(length == 1)' <<< "$runners")
+          fi
+          echo "runners=$runners" >> "$GITHUB_OUTPUT"
           if [[ "$TARGET" != non-release ]]; then
+            [[ "$ONLY" == all ]]
             [[ "$GITHUB_REPOSITORY" == logseq/logseq ]]
             [[ "$GITHUB_REF" == refs/heads/master || "$GITHUB_REF" == refs/heads/refactor/lui ]]
           fi
@@ -73,28 +96,25 @@ jobs:
 
   build:
     needs: prepare
+    if: inputs.only != 'webview'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: macos-15, arch: arm64 }
-          - { os: macos-15-intel, arch: x64 }
-          - { os: ubuntu-24.04, arch: x64 }
-          - { os: ubuntu-24.04-arm, arch: arm64 }
-          - { os: windows-2025, arch: x64 }
+        os: ${{ fromJSON(needs.prepare.outputs.runners) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     env:
       LOGSEQ_NATIVE_BUILD: ${{ needs.prepare.outputs.build }}
       LOGSEQ_NATIVE_CHANNEL: ${{ needs.prepare.outputs.channel }}
       TAG: ${{ needs.prepare.outputs.tag }}
-      ARCH: ${{ matrix.arch }}
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       DIST: deps/ui/_build/native-experimental
     defaults:
       run:
         shell: bash
     steps:
+      - name: Identify runner architecture
+        run: echo "ARCH=$(echo "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
       - name: Enable Windows symlinks and long paths
         if: runner.os == 'Windows'
         run: |
@@ -155,8 +175,10 @@ jobs:
           $sdl = "SDL3-devel-3.4.18-mingw.tar.gz"
           Invoke-WebRequest "https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/$sdl" -OutFile $sdl
           if ((Get-FileHash $sdl).Hash -ne "049b9dd711e3fb3f8d84feb998dfec54a75e17cf539c4a80ff4d058d839771cf") { throw 'Invalid SDL3 archive' }
-          tar -xf $sdl -C C:\
-          'SDL3_DIR=C:\SDL3-3.4.18\x86_64-w64-mingw32' >> $env:GITHUB_ENV
+          python -m tarfile -e $sdl "$env:RUNNER_TEMP"
+          $sdk = Join-Path $env:RUNNER_TEMP 'SDL3-3.4.18\x86_64-w64-mingw32'
+          if (!(Test-Path "$sdk\bin\SDL3.dll")) { throw 'Missing SDL3 runtime' }
+          "SDL3_DIR=$sdk" >> $env:GITHUB_ENV
       - uses: ocaml/setup-ocaml@v3
         with:
           ocaml-compiler: '5.5.2'
@@ -192,7 +214,7 @@ jobs:
         run: |
           mkdir -p builds
           if [[ "$RUNNER_OS" == Windows ]]; then
-            python deps/ui/ocaml_host/build.py --build-root C:/native-build
+            python deps/ui/ocaml_host/build.py --build-root "$RUNNER_TEMP/native-build"
           else
             python3 deps/ui/ocaml_host/build.py
           fi
@@ -276,6 +298,13 @@ jobs:
 
   webview:
     needs: [prepare, build]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      ((inputs.only == 'all' && needs.build.result == 'success') ||
+       (inputs.only == 'webview' && inputs.build-target == 'non-release'))
+    permissions:
+      contents: read
+      actions: read
     runs-on: windows-2025
     timeout-minutes: 90
     env:
@@ -297,9 +326,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: web-frontend
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.only == 'webview' && inputs.frontend-run || github.run_id }}
       - uses: actions/download-artifact@v4
         with:
           name: desktop-windows-2025
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.only == 'webview' && inputs.windows-run || github.run_id }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -313,7 +346,7 @@ jobs:
         run: |
           Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.1150.38/microsoft.web.webview2.1.0.1150.38.nupkg' -OutFile wv.zip
           if ((Get-FileHash wv.zip).Hash -ne "921c004bd1764b585496b2eb3eec0a59a9a98e698246f1d9a3f1c08d1d84ebd5") { throw 'Invalid WebView2 archive' }
-          Expand-Archive wv.zip C:\wv
+          Expand-Archive wv.zip "$env:RUNNER_TEMP\wv"
           $cyg = Join-Path (opam var root) '.cygwin'
           if (!(Test-Path "$cyg\root\bin\x86_64-w64-mingw32-g++.exe")) {
             $setup = Start-Process "$cyg\setup-x86_64.exe" -Wait -PassThru -ArgumentList @(
@@ -330,8 +363,8 @@ jobs:
       - name: Assemble LUI Web for Windows 11 on Arm under x64 emulation
         run: |
           tar -xzf web-frontend.tar.gz
-          Expand-Archive "Logseq-win-x64-$env:TAG.zip" native
-          python deps/ui/desktop/build.py --lui-source .release-lui --frontend frontend --output web-dist --webview2-headers C:/wv/build/native/include --native-bin native/logseq-native/bin
+          Expand-Archive 'Logseq-win-x64-*.zip' native
+          python deps/ui/desktop/build.py --lui-source .release-lui --frontend frontend --output web-dist --webview2-headers "$env:RUNNER_TEMP\wv\build\native\include" --native-bin native/logseq-native/bin
       - name: Sign LUI WebView2 host
         if: inputs.build-target != 'non-release'
         uses: azure/artifact-signing-action@v2
