@@ -83,7 +83,7 @@ let test_config () =
       (Printf.sprintf "logseq-native-server-config-%d.edn" (Unix.getpid ()))
   in
   let config =
-    { Native_server_config.host = "127.0.0.1"; port = 0; tokens = [ "alpha"; "beta" ]
+    { Native_server_config.host = "127.0.0.1"; port = 0; tokens = [ { Native_server_config.server_token_name = "first"; server_token_value = "alpha" }; { server_token_name = "second"; server_token_value = "beta" } ]
     ; autostart = true; mcp_enabled = true
     }
   in
@@ -103,6 +103,10 @@ let test_config () =
     (try ignore (Str.search_forward (Str.regexp_string "ui/theme") saved 0); true
      with Not_found -> false)
     "saving server config dropped unrelated config entries";
+  check
+    (try ignore (Str.search_forward (Str.regexp_string ":name \"first\"") saved 0); true
+     with Not_found -> false)
+    "saving server config did not preserve token names";
   check
     (Native_server_config.validate_auth_token ~tokens:config.tokens (Some "Bearer alpha"))
     "valid bearer token rejected";
@@ -469,7 +473,7 @@ let test_http_integration () =
   let server = Native_desktop_server.create fake_invoke in
   let config =
     { Native_server_config.default with
-      port = 0; tokens = [ "token" ]; mcp_enabled = true
+      port = 0; tokens = [ { Native_server_config.server_token_name = "test"; server_token_value = "token" } ]; mcp_enabled = true
     }
   in
   match Native_desktop_server.start server config with
@@ -580,7 +584,7 @@ let test_mcp_disabled () =
   let server = Native_desktop_server.create fake_invoke in
   let config =
     { Native_server_config.default with
-      port = 0; tokens = [ "token" ]; mcp_enabled = false
+      port = 0; tokens = [ { Native_server_config.server_token_name = "test"; server_token_value = "token" } ]; mcp_enabled = false
     }
   in
   match Native_desktop_server.start server config with

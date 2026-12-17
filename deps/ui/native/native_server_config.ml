@@ -2,10 +2,15 @@
    EDN-shaped like the desktop configs.edn contract, but lives in the
    native app's own state directory. *)
 
+type token =
+  { server_token_name : string
+  ; server_token_value : string
+  }
+
 type config =
   { host : string
   ; port : int
-  ; tokens : string list
+  ; tokens : token list
   ; autostart : bool
   ; mcp_enabled : bool
   }
@@ -45,14 +50,21 @@ let write_file path text =
 
 let bool_value = function Wire.Bool b -> Some b | _ -> None
 
+let token_of_wire = function
+  | Wire.String value -> Some { server_token_name = ""; server_token_value = value }
+  | Wire.Map _ as item -> (
+      match Wire.map_get_string item "value" with
+      | Some value ->
+          Some
+            { server_token_name = Option.value ~default:"" (Wire.map_get_string item "name")
+            ; server_token_value = value
+            }
+      | None -> None)
+  | _ -> None
+
 let token_values = function
   | Wire.Array items | Wire.List items | Wire.Set items ->
-      List.filter_map
-        (function
-          | Wire.String value -> Some value
-          | Wire.Map _ as item -> Wire.map_get_string item "value"
-          | _ -> None)
-        items
+      List.filter_map token_of_wire items
   | _ -> []
 
 let string_setting w key fallback =
@@ -95,7 +107,14 @@ let wire_of_config (config : config) : Wire.t =
   Wire.Map
     [ Wire.kw "server/host", Wire.String config.host
     ; Wire.kw "server/port", Wire.Int config.port
-    ; Wire.kw "server/tokens", Wire.Array (List.map (fun token -> Wire.String token) config.tokens)
+    ; Wire.kw "server/tokens", Wire.Array
+        (List.map
+           (fun token ->
+             Wire.Map
+               [ Wire.kw "name", Wire.String token.server_token_name
+               ; Wire.kw "value", Wire.String token.server_token_value
+               ])
+           config.tokens)
     ; Wire.kw "server/autostart", Wire.Bool config.autostart
     ; Wire.kw "server/mcp-enabled?", Wire.Bool config.mcp_enabled
     ]
@@ -154,5 +173,5 @@ let bearer_token authorization =
 
 let validate_auth_token ~tokens authorization =
   match bearer_token authorization with
-  | Some token -> List.exists (String.equal token) tokens
+  | Some token -> List.exists (fun entry -> String.equal token entry.server_token_value) tokens
   | None -> false
