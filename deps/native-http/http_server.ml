@@ -282,6 +282,7 @@ let conn_close (conn : conn) : unit =
   conn_fire_close conn
 
 let serve_connection (conn : conn) : unit =
+  if not Sys.win32 then ignore (Thread.sigmask Unix.SIG_BLOCK [ Sys.sigpipe ]);
   let r = reader_of_fd conn.conn_fd in
   let rec loop () =
     match reader_line r with
