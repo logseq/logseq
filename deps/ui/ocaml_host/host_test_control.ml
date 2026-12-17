@@ -2,6 +2,7 @@
 
 type selector = Id of int | Kind of string | Identifier of string
               | Label of string | Text of string | Parent_block_uuid of string
+              | Cmdk_item_key of string
 
 type command =
   | Tree of selector list * bool
@@ -105,6 +106,7 @@ let selectors json =
     | "label" -> Label (string value)
     | "text" -> Text (string value)
     | "parentBlockUuid" -> Parent_block_uuid (string value)
+    | "cmdkItemKey" -> Cmdk_item_key (string value)
     | _ -> invalid ("Unknown selector: " ^ name)) (fields json)
 
 let parse line =
@@ -317,9 +319,16 @@ let json_option encode = function None -> `Null | Some value -> encode value
 let json_int value = `Int value
 let json_string value = `String value
 
-let parent_block_uuid store id =
-  Option.bind (Lui_store.string_prop store id "data-attrs") (fun attrs ->
-    List.assoc_opt "data-parentblockid" (Lui_protocol.data_attrs_decode attrs))
+let data_attrs store id =
+  match Lui_store.string_prop store id "data-attrs" with
+  | Some attrs -> Lui_protocol.data_attrs_decode attrs
+  | None -> []
+
+(* The wrapper has the same key. Only the pressable row is a click target. *)
+let cmdk_item_key attrs =
+  if List.assoc_opt "data-cmdk-item" attrs = Some "true"
+  then List.assoc_opt "data-item-key" attrs
+  else None
 
 let matches store target id =
   let prop name value = Lui_store.string_prop store id name = Some value in
@@ -329,7 +338,8 @@ let matches store target id =
     | Identifier value -> prop "accessibility-identifier" value
     | Label value -> prop "accessibility-label" value
     | Text value -> prop "text" value
-    | Parent_block_uuid value -> parent_block_uuid store id = Some value) target
+    | Parent_block_uuid value -> List.assoc_opt "data-parentblockid" (data_attrs store id) = Some value
+    | Cmdk_item_key value -> cmdk_item_key (data_attrs store id) = Some value) target
 
 let tree store ~visible_rect ~focused ~frame target visible =
   let nodes = Lui_store.preorder store |> List.filter_map (fun id ->
@@ -337,6 +347,7 @@ let tree store ~visible_rect ~focused ~frame target visible =
     let rect = visible_rect id in
     if visible && Option.is_none rect then None else
     let prop name = json_option json_string (Lui_store.string_prop store id name) in
+    let attrs = data_attrs store id in
     Some (`Assoc [
       "id", `Int id;
       "parent", json_option json_int (Lui_store.parent store id);
@@ -344,7 +355,8 @@ let tree store ~visible_rect ~focused ~frame target visible =
       "identifier", prop "accessibility-identifier";
       "label", prop "accessibility-label";
       "text", prop "text";
-      "parentBlockUuid", json_option json_string (parent_block_uuid store id);
+      "parentBlockUuid", json_option json_string (List.assoc_opt "data-parentblockid" attrs);
+      "cmdkItemKey", json_option json_string (cmdk_item_key attrs);
       "key", prop "key";
       "dataAttrs", prop "data-attrs";
       "focused", `Bool (focused = id);

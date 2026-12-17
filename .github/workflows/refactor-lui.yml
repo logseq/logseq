@@ -500,7 +500,7 @@ jobs:
           LOGSEQ_NATIVE_HOST_BIN="$PWD/deps/ui/_build/native-experimental/LogseqNative.app/Contents/MacOS/LogseqNative" \
           LOGSEQ_DB_WORKER_BIN="$PWD/deps/ui/_build/native-experimental/LogseqNative.app/Contents/Resources/logseq-db-worker" \
           LUI_GPU=metal node --test \
-            --test-name-pattern='^(shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start)|native-code-block-opens-editor)$' \
+            --test-name-pattern='^(shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start|search-opens-created-page|saved-page-survives-restart)|native-(code-block-opens-editor|search-result-keys))$' \
             ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
 
       - name: Archive native application

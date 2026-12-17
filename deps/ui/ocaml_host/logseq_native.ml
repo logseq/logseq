@@ -1326,6 +1326,9 @@ let () =
     Host_test_control.start
       ~supported:(Host_platform.platform_code = 4 || Host_platform.is_macos)
   in
+  (* The macOS socket driver supplies its own SDL events. Keep its window
+     offscreen so AppKit never routes desktop input into the fixture. *)
+  let offscreen_test = Host_platform.is_macos && Option.is_some test_control in
   let test_events = Queue.create () in
   Ui_dom_native.install_raw_inflater Host_requests.inflate_zip_entry;
   if Host_image.supports_publish_variants then
@@ -1567,7 +1570,7 @@ let () =
         Native_embed.initialize ?prefers_dark ?quick_capture_repo Host_platform.platform_code 0
           {|{"paintsCaret":true}|})
   in
-  if capture_window then
+  if capture_window || offscreen_test then
     sdl_ok (Sdl3.Sdl.Hint.set "SDL_MAC_BACKGROUND_APP" "1");
   if Sys.win32 && Sys.getenv_opt "SDL_IME_IMPLEMENTED_UI" = None then
     (* Request SDL preedit events for the self-drawn editor and let Windows
@@ -1585,7 +1588,7 @@ let () =
   let flags gl =
     let base = Sdl.Window.(resizable + high_pixel_density) in
     let base = if capture_window then Sdl.Window.(base + borderless + hidden)
-               else if Sys.win32 then Sdl.Window.(base + hidden) else base in
+               else if Sys.win32 || offscreen_test then Sdl.Window.(base + hidden) else base in
     if gl then Sdl.Window.(base + opengl) else base
   in
   let win =
@@ -1710,8 +1713,10 @@ let () =
      a one-shot focus request in the frame loop covers the case where a
      foreign app was still coming to the front while we created it. *)
   if not capture_window then begin
-    Sdl.raise_window !win;
-    native_activate ();
+    if not offscreen_test then begin
+      Sdl.raise_window !win;
+      native_activate ()
+    end;
     native_titlebar_blend ()
   end;
   if Host_platform.is_macos then
@@ -7506,7 +7511,7 @@ let () =
     | Some ("" | "0") | None -> false
     | Some _ -> true
   in
-  let raises_left = ref (if capture_window then 0 else 3) in
+  let raises_left = ref (if capture_window || offscreen_test then 0 else 3) in
   (* (focused id, caret, shadow, rect x/y/w) of the last caret push.
      Unchanged frames skip Input.Caret so a focused field does not
      dirty the painter every tick. *)
@@ -8249,7 +8254,9 @@ let () =
         caret_blink_deadline := now +. 0.5;
         true
       end else false in
-    let can_present = Native_window.presentable (Sdl.get_window_id !win) in
+    (* Offscreen fixtures still need real layout and presentation for hit
+       testing and the control socket's idle barrier. *)
+    let can_present = offscreen_test || Native_window.presentable (Sdl.get_window_id !win) in
     let image_dirty = ref false in
     let image_now = perf_s () in
     let lazy_deadline = match !resume_media with
