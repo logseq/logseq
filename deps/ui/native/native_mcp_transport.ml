@@ -75,9 +75,14 @@ let random_hex nbytes =
 
 let new_session_id () = random_hex 16
 
+let authority_host host =
+  if String.contains host ':' && not (String.starts_with ~prefix:"[" host)
+  then "[" ^ host ^ "]"
+  else host
+
 let create ~server ~host ~port =
   { server
-  ; allowed_host = host ^ ":" ^ string_of_int port
+  ; allowed_host = authority_host host ^ ":" ^ string_of_int port
   ; sessions = Hashtbl.create 8
   ; lock = Mutex.create ()
   }

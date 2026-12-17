@@ -295,6 +295,17 @@ let test_mcp_transport () =
   check (response.status = 400) "deleted session status was %d" response.status;
   let bad_accept = Native_mcp_transport.handle_post transport ~headers:(List.filter (fun (name, _) -> name <> "accept") (mcp_headers port)) ~body:list_request in
   check (bad_accept.status = 406) "POST /mcp without both accept types status was %d" bad_accept.status;
+  let ipv6_transport = Native_mcp_transport.create ~server ~host:"::1" ~port in
+  let ipv6_response =
+    Native_mcp_transport.handle_post ipv6_transport
+      ~headers:
+        [ "host", "[::1]:" ^ string_of_int port
+        ; "accept", "application/json, text/event-stream"
+        ; "content-type", "application/json"
+        ]
+      ~body:initialize
+  in
+  check (ipv6_response.status = 200) "IPv6 loopback initialize status was %d" ipv6_response.status;
   pass "MCP initialize, tools, call, and session delete"
 
 type http_response =
@@ -395,7 +406,6 @@ let http_request ~port ~meth ~path ?(headers = []) ?(body = "") () =
       body
   in
   write_all fd request;
-  Unix.shutdown fd Unix.SHUTDOWN_SEND;
   let raw = read_all fd in
   Unix.close fd;
   let header_end =
