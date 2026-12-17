@@ -100,6 +100,13 @@ let debug_enabled () =
    trades latency for idle cost and stays coarse. *)
 let pump_backstop_ms = 25
 
+(* A runnable follow-up or a settled host reply must return to the native
+   mailbox instead of enqueueing inside the current drain: a zero-delay timer
+   is consumed by the same [Host.drain], and the native pump cannot publish a
+   frame until that drain empties. A positive delay goes through the timer
+   thread and comes back as a fresh wakeup, so each slice yields a turn. *)
+let pump_slice_ms = 1
+
 let json_number_field name = function
   | Json.Object fields -> (
       match List.assoc_opt name fields with
@@ -195,7 +202,7 @@ let perform ?event_args runner ~read_only invocation callback =
           (* A wake scheduled during this turn already owns the next one. *)
           if not runner.closed && !pending && runner.timer = None then
             runner.timer <-
-              Some (Host.set_timeout pump (if again then 0 else pump_backstop_ms))
+              Some (Host.set_timeout pump (if again then pump_slice_ms else pump_backstop_ms))
         end in
       (* The runtime only advances while the host drives it, and a settled host
          reply is the one event it cannot observe itself. Pump on the reply
@@ -205,7 +212,7 @@ let perform ?event_args runner ~read_only invocation callback =
       Quickjs_runtime.set_wake runner.runtime (fun () ->
         if not runner.closed && !pending then begin
           stop_timer runner;
-          runner.timer <- Some (Host.set_timeout pump 0)
+          runner.timer <- Some (Host.set_timeout pump pump_slice_ms)
         end);
       pump ())
 

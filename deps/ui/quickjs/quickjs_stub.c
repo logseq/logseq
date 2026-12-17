@@ -748,7 +748,7 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
         {"networkFetchStream", 57, 1}, {"networkCancelStream", 59, 1},
         {"writeClipboardText", 61, 1}, {"showToast", 62, 2},
         {"subscribeEvent", 45, 2}, {"graphSchema", 63, 1},
-        {"releaseCallback", 64, 1}
+        {"releaseCallbacks", 64, 1}
     };
     if (JS_IsException(host)) bridge->error = RESOURCE;
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]) && bridge->error < 0; i++) {
