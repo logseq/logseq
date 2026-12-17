@@ -289,12 +289,18 @@ jobs:
       - name: Web bundle (vite)
         run: pnpm ui:build
 
+      - name: Cache-safe asset contract
+        run: node deps/ui/scripts/test-cache-safe-assets.mjs
+
       - name: Build ocaml-e2e shared runners
         working-directory: ocaml-e2e
         run: opam exec -- dune build @test/test_node @native/test_native
 
       - name: Install Playwright browser
         run: pnpm exec playwright install --with-deps chromium
+
+      - name: CodeMirror ML browser contract
+        run: node deps/ui/scripts/test-codemirror-ml-web.mjs
 
       - name: Serve app build for shared E2E
         run: |

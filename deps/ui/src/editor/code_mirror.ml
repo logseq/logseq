@@ -1,6 +1,6 @@
-(* CodeMirror 6 bindings + lifecycle for code-fence blocks — port of
-   frontend.extensions.code. The lazy cm6_editor.mjs adapter owns the
-   official @codemirror packages; this module owns Logseq's controlled-value,
+(* CodeMirror lifecycle for code-fence blocks — port of
+   frontend.extensions.code. The lazy code_mirror_ml module owns the
+   codemirror-ml/Melange runtime; this module owns Logseq's controlled-value,
    IME, focus, and editor-action semantics. *)
 
 open Promise_ext
@@ -15,10 +15,8 @@ let on_native_event _ ~name:_ ~value:_ ~key:_ = ()
 type cm_module
 type t
 
-external raw_require : string -> Js.Json.t = "require"
-
-external shim_load_cm_core : Js.Json.t -> cm_module Js.Promise.t
-  = "loadCmCore" [@@mel.send]
+let import_cm_ml () : cm_module Js.Promise.t =
+  [%mel.raw "import('./code_mirror_ml.js')"]
 
 external create_editor : cm_module -> D.el -> Js.Json.t -> t
   = "createEditor" [@@mel.send]
@@ -47,9 +45,9 @@ external remove_listener : D.el -> string -> (D.ev -> unit) -> bool -> unit
 external window_obj : Js.Json.t = "window"
   [@@mel.scope "globalThis"]
 
-(* codemirror packages touch document at load time, so they must not require
-   under the node test runner. The whole editor is one lazy chunk fetched on
-   first use; cm () is fail-fast and every call site sits behind ensure_core. *)
+(* codemirror-ml's browser host touches document at load time, so the whole
+   editor is one lazy chunk fetched on first use. cm () is fail-fast and every
+   call site sits behind ensure_core. *)
 let cm_cache : cm_module option ref = ref None
 
 let cm () : cm_module =
@@ -59,7 +57,7 @@ let cm () : cm_module =
 
 let core_load =
   lazy
-    (shim_load_cm_core (raw_require "lui-shims/lazy-assets")
+    (import_cm_ml ()
      |> Js.Promise.then_ (fun m ->
             cm_cache := Some m;
             Web_dom.js_set window_obj "CodeMirror" m;

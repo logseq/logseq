@@ -111,7 +111,6 @@
     "bignumber.js": "^11.1.5",
     "buffer": "^6.0.3",
     "chrono-node": "2.10.1",
-    "codemirror": "5.65.21",
     "comlink": "^4.4.2",
     "command-exists": "1.2.9",
     "d3-force": "3.0.0",

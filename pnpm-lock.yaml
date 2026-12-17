@@ -77,9 +77,6 @@ importers:
       chrono-node:
         specifier: 2.10.1
         version: 2.10.1
-      codemirror:
-        specifier: 5.65.21
-        version: 5.65.21
       comlink:
         specifier: ^4.4.2
         version: 4.4.2
@@ -1735,9 +1732,6 @@ packages:
   code-point-at@1.1.0:
     resolution: {integrity: sha512-RpAVKQA5T63xEj6/giIbUEtZwJ4UFIc3ZtvEkiaUERylqe8xb5IvqcgOurZLahv93CLKfxcw5YI+DZcUBRyLXA==}
     engines: {node: '>=0.10.0'}
-
-  codemirror@5.65.21:
-    resolution: {integrity: sha512-6teYk0bA0nR3QP0ihGMoxuKzpl5W80FpnHpBJpgy66NK3cZv5b/d/HY8PnRvfSsCG1MTfr92u2WUl+wT0E40mQ==}
 
   color-convert@2.0.1:
     resolution: {integrity: sha512-RRECPsj7iu/xb5oKYcsFHSppFNnsj/52OVTRKb4zP5onXwVF3zVmmToNcOfGC+CRDpfK/U584fMg38ZHCaElKQ==}
@@ -6012,8 +6006,6 @@ snapshots:
   clone@2.1.2: {}
 
   code-point-at@1.1.0: {}
-
-  codemirror@5.65.21: {}
 
   color-convert@2.0.1:
     dependencies:
