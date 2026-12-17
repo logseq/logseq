@@ -3807,7 +3807,38 @@ let test_structured_markup_export_contract () =
   let quote_heading_content = "- > quote\n  # Heading\n  after" in
   check "structured quote heading boundary HTML"
     (html quote_heading_content
-     = "<ul>\n  <li>\n    <blockquote>\n      <p>quote<br/></p>\n    </blockquote>\n    <p>Heading<br/>  after</p>\n  </li>\n</ul>")
+     = "<ul>\n  <li>\n    <blockquote>\n      <p>quote<br/></p>\n    </blockquote>\n    <p>Heading<br/>  after</p>\n  </li>\n</ul>");
+  let contains text fragment =
+    try
+      ignore (Str.search_forward (Str.regexp_string fragment) text 0);
+      true
+    with Not_found -> false
+  in
+  let no_indent_options : value =
+    Map [ (Keyword "indent-style", String "no-indent") ]
+  in
+  check "structured export ignores text no-indent setting"
+    (Export_markup_impl.html ~resolvers:export_test_resolvers
+       ~content:"- hello\n\t- child" ~format:"markdown"
+       ~options:no_indent_options
+     = html "- hello\n\t- child");
+  check "structured file link keeps destination"
+    (contains (html "- [local](file.pdf)") "href=\"file.pdf\"");
+  check "structured file-protocol link keeps destination"
+    (contains (html "- [hello](file:../pages/hello.pdf)")
+       "href=\"file:../pages/hello.pdf\"");
+  check "structured stopped clock keeps range"
+    (contains
+       (opml "- CLOCK: [2024-01-01 Mon 10:00]--[2024-01-01 Mon 11:00]")
+       "[2024-01-01 Mon 10:00]--[2024-01-01 Mon 11:00]");
+  check "structured display math keeps delimiters"
+    (contains (html "- $$\n  x^2\n  $$") "$$\n  x^2\n  $$");
+  let active_hiccup = html "- [:script {\"src\" \"x\"} \"alert\"]" in
+  check "structured hiccup omits executable tags"
+    (not (contains active_hiccup "<script"));
+  check "structured benign hiccup remains"
+    (contains (html "- [:span {\"class\" \"ok\"} \"safe\"]")
+       "<span class=\"ok\">safe</span>")
 
 (* (deftest worker-export-replaces-block-refs-with-worker-db-test)
    cljs asserts the exported markdown contains the referenced block's

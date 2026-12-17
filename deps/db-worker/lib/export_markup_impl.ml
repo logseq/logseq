@@ -81,11 +81,6 @@ let prepare_ast ~(resolvers : resolvers) ~(content : string) ~(format : string)
     | _ -> ast
   in
   let ast = replace_block_and_page_reference_and_embed ~resolvers ~st ast in
-  let ast =
-    if export_options.indent_style = "no-indent" then
-      List.map replace_heading_with_paragraph ast
-    else ast
-  in
   let config =
     { map_fns =
         (if export_options.remove_page_ref_brackets then
@@ -94,10 +89,7 @@ let prepare_ast ~(resolvers : resolvers) ~(content : string) ~(format : string)
     ; mapcat_fns =
         (if export_options.remove_emphasis then [ remove_emphasis ] else [])
         @ (if export_options.remove_tags then [ remove_tags ] else [])
-    ; coll_fns =
-        (if export_options.indent_style = "no-indent" then
-           [ remove_prefix_spaces_in_plain ]
-         else []) }
+    ; coll_fns = [] }
   in
   if config.map_fns <> [] || config.mapcat_fns <> [] || config.coll_fns <> []
   then List.map (walk_block_ast config) ast
@@ -107,6 +99,12 @@ let prepare_ast ~(resolvers : resolvers) ~(content : string) ~(format : string)
 
 let first_char_string (s : string) : string option =
   if String.length s = 0 then None else Some (String.sub s 0 1)
+
+let time_range_to_string (range : value) : string =
+  match mget range "start", mget range "stop" with
+  | start_v, stop_v when start_v <> Nil && stop_v <> Nil ->
+      timestamp_to_string start_v ^ "--" ^ timestamp_to_string stop_v
+  | _ -> ""
 
 let rec opml_inline ~(st : state) (inline : value) : simple_ast list =
   let t = ast_type inline in
@@ -191,16 +189,10 @@ let rec opml_inline ~(st : state) (inline : value) : simple_ast list =
             match kind, ts with
             | "Clock", _ ->
                 (match coll ts with
-                 | _kind :: inner :: _ -> timestamp_to_string inner
+                 | String "Started" :: inner :: _ -> timestamp_to_string inner
+                 | String "Stopped" :: inner :: _ -> time_range_to_string inner
                  | _ -> timestamp_to_string ts)
-            | "Range", _ ->
-                let start = Option.value ~default:"" (mstr ts "start") in
-                let stop = Option.value ~default:"" (mstr ts "stop") in
-                (* Range stores nested timestamp values rather than strings. *)
-                (match mget ts "start", mget ts "stop" with
-                 | start_v, stop_v when start_v <> Nil && stop_v <> Nil ->
-                     timestamp_to_string start_v ^ "--" ^ timestamp_to_string stop_v
-                 | _ -> start ^ "--" ^ stop)
+            | "Range", _ -> time_range_to_string ts
             | _ -> timestamp_to_string ts
           in
           let prefix =
@@ -320,7 +312,7 @@ let rec opml_process ~(st : state) (b : opml_builder) (ast : block_ast) : unit =
             ("\\begin{" ^ name ^ "}" ^ options ^ "\n" ^ content ^ "\n\\end{"
              ^ name ^ "}")
       | _ -> ())
-  | "Displayed_Math" -> append_opml_text b (value_string c)
+  | "Displayed_Math" -> append_opml_text b ("$$" ^ value_string c ^ "$$")
   | "Footnote_Definition" -> (
       match ast_rest ast.node with
       | [ name; inline_coll ] ->
@@ -404,29 +396,124 @@ type html_node =
 let htext s = HText s
 let helem tag ?(attrs = []) children = HElement (tag, attrs, children)
 
+let hiccup_known_tags =
+  [ "a"; "abbr"; "address"; "area"; "article"; "aside"; "audio"; "b"
+  ; "base"; "bdi"; "bdo"; "blockquote"; "body"; "br"; "button"; "canvas"
+  ; "caption"; "cite"; "code"; "col"; "colgroup"; "data"; "datalist"
+  ; "dd"; "del"; "dfn"; "div"; "dl"; "dt"; "em"; "embed"; "fieldset"
+  ; "figcaption"; "figure"; "footer"; "form"; "h1"; "h2"; "h3"; "h4"
+  ; "h5"; "h6"; "head"; "header"; "hr"; "html"; "i"; "iframe"; "img"
+  ; "input"; "ins"; "kbd"; "keygen"; "label"; "legend"; "li"; "link"
+  ; "main"; "map"; "mark"; "meta"; "meter"; "nav"; "noscript"; "object"
+  ; "ol"; "optgroup"; "option"; "output"; "p"; "param"; "pre"; "progress"
+  ; "q"; "rb"; "rp"; "rt"; "rtc"; "ruby"; "s"; "samp"; "script"
+  ; "section"; "select"; "small"; "source"; "span"; "strong"; "style"
+  ; "sub"; "sup"; "table"; "tbody"; "td"; "template"; "textarea"
+  ; "tfoot"; "th"; "thead"; "time"; "title"; "tr"; "track"; "u"; "ul"
+  ; "var"; "video"; "details"; "summary"; "wbr" ]
+
+let hiccup_banned_tags =
+  [ "script"; "style"; "link"; "meta"; "base"; "object"; "embed"
+  ; "head"; "html"; "body"; "title"; "template"; "keygen"; "param" ]
+
+let split_tag_spec spec =
+  let n = String.length spec in
+  let rec tag_end i =
+    if i >= n then n
+    else match spec.[i] with '.' | '#' -> i | _ -> tag_end (i + 1)
+  in
+  let m = tag_end 0 in
+  let id = ref "" and cls = Buffer.create 8 in
+  let rec scan i =
+    if i < n then begin
+      let rec piece_end j =
+        if j >= n then j
+        else match spec.[j] with '.' | '#' -> j | _ -> piece_end (j + 1)
+      in
+      let j = piece_end (i + 1) in
+      let piece = String.sub spec (i + 1) (j - i - 1) in
+      (match spec.[i] with
+       | '#' -> id := piece
+       | '.' ->
+           if Buffer.length cls > 0 then Buffer.add_char cls ' ';
+           Buffer.add_string cls piece
+       | _ -> ());
+      scan j
+    end
+  in
+  scan m;
+  (String.sub spec 0 m, !id, Buffer.contents cls)
+
+let hiccup_event_attr name =
+  String.length name > 2 && name.[0] = 'o' && name.[1] = 'n'
+
+let hiccup_bad_url_attr name value =
+  (name = "href" || name = "src" || name = "xlink:href" || name = "formaction")
+  && String.length (Unicode.trim value) >= 11
+  && String.lowercase_ascii (String.sub (Unicode.trim value) 0 11) = "javascript:"
+
+let hiccup_attr_value = function
+  | String s | Keyword s | Symbol s -> Some s
+  | Int64 i -> Some (Int64.to_string i)
+  | Float f -> Some (Common_util.js_string_of_float f)
+  | Bool true -> Some ""
+  | Bool false | Nil -> None
+  | _ -> None
+
+let hiccup_attrs kvs =
+  List.filter_map
+    (fun (k, v) ->
+      match k with
+      | Keyword raw | String raw | Symbol raw -> (
+          let name = String.lowercase_ascii raw in
+          match hiccup_attr_value v with
+          | Some value
+            when not (hiccup_event_attr name)
+                 && name <> "srcdoc"
+                 && not (hiccup_bad_url_attr name value) ->
+              Some (name, value)
+          | _ -> None)
+      | _ -> None)
+    kvs
+
 let rec hiccup_of_value (v : value) : html_node list =
   match v with
   | String s -> [ HText s ]
-  | Vector (Keyword tag :: rest) | List (Keyword tag :: rest) -> (
-      let attrs, children =
-        match rest with
-        | Map kvs :: children ->
-            ( List.filter_map
-                (fun (k, v) ->
-                  match k with
-                  | Keyword name | String name -> Some (name, value_string v)
-                  | _ -> None)
-                kvs
-            , children )
-        | children -> ([], children)
-      in
-      [ helem tag ~attrs (List.concat_map hiccup_of_value children) ])
+  | Vector (Keyword spec :: rest) | List (Keyword spec :: rest) -> (
+      let raw_tag, spec_id, spec_cls = split_tag_spec spec in
+      let tag = String.lowercase_ascii raw_tag in
+      if
+        (not (List.mem tag hiccup_known_tags))
+        || List.mem tag hiccup_banned_tags
+      then []
+      else
+        let attrs, children, map_id, map_cls =
+          match rest with
+          | Map kvs :: children ->
+              let attrs = hiccup_attrs kvs in
+              let pick name = Option.value ~default:"" (List.assoc_opt name attrs) in
+              ( List.filter (fun (n, _) -> n <> "id" && n <> "class") attrs
+              , children
+              , pick "id"
+              , pick "class" )
+          | children -> ([], children, "", "")
+        in
+        let id = if map_id <> "" then map_id else spec_id in
+        let attrs = if id <> "" then ("id", id) :: attrs else attrs in
+        let cls =
+          match spec_cls, map_cls with
+          | "", c | c, "" -> c
+          | a, b -> a ^ " " ^ b
+        in
+        let attrs = if cls <> "" then ("class", cls) :: attrs else attrs in
+        [ helem tag ~attrs (List.concat_map hiccup_of_value children) ])
   | Vector xs | List xs -> List.concat_map hiccup_of_value xs
   | Nil -> []
   | other -> [ HText (value_string other) ]
 
 let parse_hiccup (s : string) : html_node list =
-  hiccup_of_value (Edn_util.read_string s)
+  try hiccup_of_value (Edn_util.read_string s)
+  with _ -> [ HText s ]
 
 let rec html_inline (inline : value) : html_node list =
   let t = ast_type inline in
@@ -459,6 +546,7 @@ let rec html_inline (inline : value) : html_node list =
       let href =
         match coll (mget c "url") with
         | String "Search" :: String s :: _ -> Some s
+        | String "File" :: String s :: _ -> Some s
         | String "Complex" :: m :: _ ->
             let protocol = Option.value ~default:"" (mstr m "protocol") in
             let link = Option.value ~default:"" (mstr m "link") in
@@ -523,13 +611,10 @@ let rec html_inline (inline : value) : html_node list =
             match kind with
             | "Clock" -> (
                 match coll ts with
-                | _kind :: inner :: _ -> timestamp_to_string inner
+                | String "Started" :: inner :: _ -> timestamp_to_string inner
+                | String "Stopped" :: inner :: _ -> time_range_to_string inner
                 | _ -> timestamp_to_string ts)
-            | "Range" -> (
-                match mget ts "start", mget ts "stop" with
-                | start_v, stop_v when start_v <> Nil && stop_v <> Nil ->
-                    timestamp_to_string start_v ^ "--" ^ timestamp_to_string stop_v
-                | _ -> timestamp_to_string ts)
+            | "Range" -> time_range_to_string ts
             | _ -> timestamp_to_string ts
           in
           let prefix =
@@ -670,7 +755,7 @@ and html_content_blocks (ast : block_ast) : html_node list =
               ; helem "br" []
               ; HText ("\\end{" ^ name ^ "}") ] ]
       | _ -> [])
-  | "Displayed_Math" -> [ helem "span" [ HText (value_string c) ] ]
+  | "Displayed_Math" -> [ helem "span" [ HText ("$$" ^ value_string c ^ "$$") ] ]
   | "Footnote_Definition" -> (
       match ast_rest ast.node with
       | [ name; inline_coll ] ->
