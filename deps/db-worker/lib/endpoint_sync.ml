@@ -5,10 +5,7 @@
    endpoint_lifecycle; grant-graph-access / ensure-user-rsa-keys belong
    to the crypt package and are intentionally not registered here.
 
-   init () wiring needed in worker_core:
-     Endpoint_sync — this module's top-level `let () = ...` blocks
-     self-register on module load, so just force the module
-     (worker_core does `ignore Endpoint_sync.pure_nil`).
+   Endpoint registration is explicit in init ().
 
    db-sync-invalidate-search-db is registered by endpoint_search.ml —
    not duplicated here; the download path reaches the same truncation via
@@ -43,30 +40,30 @@ let arg_int_opt args i =
 
 (* ---- config ---- *)
 
-let () =
+let register_set_db_sync_config () =
   Dispatcher.register "thread-api/set-db-sync-config" (fun args ->
        Worker_state.set_db_sync_config
          (Sync_state.non_auth_db_sync_config (arg args 0));
        pure_nil)
 
-let () =
+let register_get_db_sync_config () =
   Dispatcher.register "thread-api/get-db-sync-config" (fun _ ->
        Db_worker_effect.pure
          (Sync_state.non_auth_db_sync_config (Worker_state.db_sync_config ())))
 
 (* ---- status / lifecycle ---- *)
 
-let () =
+let register_db_sync_status () =
   Dispatcher.register "thread-api/db-sync-status" (fun args ->
        Db_worker_effect.pure
          (Option.value (Sync_client.status (arg_str args 0))
             ~default:Wire.Nil))
 
-let () =
+let register_db_sync_stop () =
   Dispatcher.register "thread-api/db-sync-stop" (fun _ ->
        Sync_client.stop () >>= fun () -> pure_nil)
 
-let () =
+let register_db_sync_update_presence () =
   Dispatcher.register "thread-api/db-sync-update-presence" (fun args ->
        (* cljs update-presence! forwards editing-block-uuid verbatim —
           nil stays nil on the wire *)
@@ -75,26 +72,26 @@ let () =
 
 (* ---- assets ---- *)
 
-let () =
+let register_db_sync_request_asset_download () =
   Dispatcher.register "thread-api/db-sync-request-asset-download"
     (fun args ->
        Sync_client.request_asset_download (arg_str args 0)
          (arg_str args 1);
        pure_nil)
 
-let () =
+let register_db_sync_download_missing_assets () =
   Dispatcher.register "thread-api/db-sync-download-missing-assets"
     (fun args ->
        Sync_client.download_missing_assets (arg_str args 0) (arg_str args 1))
 
-let () =
+let register_db_sync_retry_asset_upload () =
   Dispatcher.register "thread-api/db-sync-retry-asset-upload" (fun args ->
        Sync_client.retry_asset_upload (arg_str args 0)
        >>= fun () -> pure_nil)
 
 (* ---- remote graph management ---- *)
 
-let () =
+let register_db_sync_list_remote_graphs () =
   Dispatcher.register "thread-api/db-sync-list-remote-graphs" (fun args ->
        (match args with
         | [] -> Db_worker_effect.pure ()
@@ -107,27 +104,27 @@ let () =
        Sync_client.list_remote_graphs ()
        >>= fun graphs -> Db_worker_effect.pure (Wire.Array graphs))
 
-let () =
+let register_db_sync_upload_graph () =
   Dispatcher.register "thread-api/db-sync-upload-graph" (fun args ->
        Sync_client.upload_graph (arg_str args 0))
 
-let () =
+let register_db_sync_create_remote_graph () =
   Dispatcher.register "thread-api/db-sync-create-remote-graph" (fun args ->
        Sync_client.create_remote_graph (arg_str args 0)
          ~graph_e2ee:(arg_bool args 1 false)
          ~graph_ready_for_use:(arg_bool args 2 true))
 
-let () =
+let register_db_sync_stop_upload () =
   Dispatcher.register "thread-api/db-sync-stop-upload" (fun args ->
        ignore (Sync_client.stop_upload (arg_str args 0));
        pure_nil)
 
-let () =
+let register_db_sync_resume_upload () =
   Dispatcher.register "thread-api/db-sync-resume-upload" (fun args ->
        ignore (Sync_client.resume_upload (arg_str args 0));
        pure_nil)
 
-let () =
+let register_db_sync_upload_stopped () =
   Dispatcher.register "thread-api/db-sync-upload-stopped?" (fun args ->
        Db_worker_effect.pure
          (Wire.Bool (Sync_client.upload_stopped (arg_str args 0))))
@@ -144,7 +141,7 @@ let conflict_wire_of (c : Sync_client_op.sync_conflict) : Wire.t =
       , match c.remote_t with Some t -> Wire.Int t | None -> Wire.Nil )
     ; Wire.keyword "created-at", Ds_wire.wire_int64 (Time.epoch_ms_to_int64 c.created_at) ]
 
-let () =
+let register_db_sync_get_all_block_conflicts () =
   Dispatcher.register "thread-api/db-sync-get-all-block-conflicts"
     (fun args ->
        let repo = arg_str args 0 in
@@ -177,7 +174,7 @@ let () =
                   , Wire.Array (List.map conflict_wire_of conflicts) ))
                grouped)))
 
-let () =
+let register_db_sync_clear_block_conflicts () =
   Dispatcher.register "thread-api/db-sync-clear-block-conflicts"
     (fun args ->
        let repo = arg_str args 0 in
@@ -204,7 +201,7 @@ let compatible_download_schema = function
        with Failure _ | Invalid_argument _ -> false)
   | _ -> false
 
-let () =
+let register_db_sync_download_graph_by_id () =
   Dispatcher.register "thread-api/db-sync-download-graph-by-id"
     (fun args ->
        match List.nth_opt args 4 with
@@ -219,7 +216,7 @@ let () =
            Sync_download.download_graph_by_id ~fresh:(arg_bool args 3 false)
              (arg_str args 0) (arg_str args 1) (arg_bool args 2 false))
 
-let () =
+let register_db_sync_repair_graph () =
   Dispatcher.register "thread-api/db-sync-repair-graph" (fun args ->
       let repo = arg_str args 0 in
       let running = Option.is_some (Sync_client.current_client repo) in
@@ -229,7 +226,7 @@ let () =
 
 (* ---- import state machine (from worker.db-core) ---- *)
 
-let () =
+let register_db_sync_import_prepare () =
   Dispatcher.register "thread-api/db-sync-import-prepare" (fun args ->
        Sync_download.prepare_import (arg_str args 0)
          (arg_bool args 1 false) (arg_str args 2)
@@ -247,7 +244,7 @@ let row_of_wire (w : Wire.t) : (int * string * string option) =
       (addr, content, Some addresses)
   | _ -> Sync_util.fail_fast "db-sync/invalid-import-row" w
 
-let () =
+let register_db_sync_import_rows_chunk () =
   Dispatcher.register "thread-api/db-sync-import-rows-chunk" (fun args ->
        let rows =
          match arg args 0 with
@@ -258,7 +255,7 @@ let () =
          (arg_str args 2)
        >>= fun ok -> Db_worker_effect.pure (Wire.Bool ok))
 
-let () =
+let register_db_sync_import_finalize () =
   Dispatcher.register "thread-api/db-sync-import-finalize" (fun args ->
        Sync_download.finalize_import (arg_str args 0) (arg_str args 1)
          (match arg args 2 with
@@ -281,7 +278,7 @@ let () =
    so this opens the db when not already open, same as create-or-open-db
    with :close-other-db? false — then db-sync/start! connects the ws
    client. *)
-let () =
+let register_db_sync_start () =
   Dispatcher.register "thread-api/db-sync-start" (fun args ->
       (match arg args 0 with
        | Wire.String repo ->
@@ -294,9 +291,34 @@ let () =
              (Dispatcher.Exn_info
                 ( "db-sync-start: missing repo arg", [] ))))
 
-let () =
+let register_db_sync_rehydrate_large_titles () =
   Dispatcher.register "thread-api/db-sync-rehydrate-large-titles"
     (fun args ->
        Sync_client.rehydrate_large_titles_from_db (arg_str args 0)
          (arg_str args 1)
        >>= fun () -> pure_nil)
+
+let init () =
+  register_set_db_sync_config ();
+  register_get_db_sync_config ();
+  register_db_sync_status ();
+  register_db_sync_stop ();
+  register_db_sync_update_presence ();
+  register_db_sync_request_asset_download ();
+  register_db_sync_download_missing_assets ();
+  register_db_sync_retry_asset_upload ();
+  register_db_sync_list_remote_graphs ();
+  register_db_sync_upload_graph ();
+  register_db_sync_create_remote_graph ();
+  register_db_sync_stop_upload ();
+  register_db_sync_resume_upload ();
+  register_db_sync_upload_stopped ();
+  register_db_sync_get_all_block_conflicts ();
+  register_db_sync_clear_block_conflicts ();
+  register_db_sync_download_graph_by_id ();
+  register_db_sync_repair_graph ();
+  register_db_sync_import_prepare ();
+  register_db_sync_import_rows_chunk ();
+  register_db_sync_import_finalize ();
+  register_db_sync_start ();
+  register_db_sync_rehydrate_large_titles ()

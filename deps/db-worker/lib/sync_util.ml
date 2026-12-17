@@ -222,7 +222,6 @@ let fetch_json url ?(meth = "GET") ?(headers = []) ?body ?response_schema
         ~error_schema ()
 
 (* sync-deps: platform JSON fetch *)
-let () = Sync_deps.fetch_json := Some fetch_json_default
 
 (* worker-common/parse-jwt — decode the payload segment *)
 let b64_alphabet =
@@ -302,3 +301,6 @@ let jwt_exp token : float option =
        | Some w -> Wire.as_float w
        | None -> None)
   | None -> None
+
+let init () =
+  Sync_deps.fetch_json := Some fetch_json_default

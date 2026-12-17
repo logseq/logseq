@@ -10,7 +10,7 @@ let ok_map ok = Wire.Map [ (Wire.keyword "ok", Wire.Bool ok) ]
 
 (* :thread-api/sync-app-state [new-state] — merge into *state; log
    an error when the map explicitly carries :git/current-repo nil. *)
-let () =
+let register_sync_app_state () =
   Dispatcher.register "thread-api/sync-app-state" (fun args ->
       (match args with
        | (Wire.Map fields as m) :: _ ->
@@ -24,7 +24,7 @@ let () =
       pure' Wire.nil)
 
 (* :thread-api/set-context [context] — merge into :worker/context. *)
-let () =
+let register_set_context () =
   Dispatcher.register "thread-api/set-context" (fun args ->
       (match args with
        | t :: _ -> (
@@ -43,7 +43,7 @@ let () =
    name is also remoteInvoke'd at the worker from
    db-core/set-import-ui-state!; registering it here applies the same
    set-state! semantics to the worker's app-state mirror. *)
-let () =
+let register_set_ui_state () =
   Dispatcher.register "thread-api/set-ui-state" (fun args ->
       (match args with
        | path :: value :: _ -> Worker_state.set_state_at_path path value
@@ -51,7 +51,7 @@ let () =
       pure' Wire.nil)
 
 (* :thread-api/update-thread-atom [atom-key new-value] *)
-let () =
+let register_update_thread_atom () =
   Dispatcher.register "thread-api/update-thread-atom" (fun args ->
       match args with
       | key_t :: v :: _ -> (
@@ -73,7 +73,7 @@ let () =
       | _ -> invalid_arg "update-thread-atom expects (atom-key value)")
 
 (* :thread-api/resolve-ui-request [request-id result] *)
-let () =
+let register_resolve_ui_request () =
   Dispatcher.register "thread-api/resolve-ui-request" (fun args ->
       match args with
       | id_t :: result :: _ ->
@@ -94,7 +94,7 @@ let () =
 
 (* :thread-api/reject-ui-request [request-id error] — reject with
    normalized {:code :ui-request-rejected :request-id :action :data}. *)
-let () =
+let register_reject_ui_request () =
   Dispatcher.register "thread-api/reject-ui-request" (fun args ->
       match args with
       | id_t :: error :: _ ->
@@ -143,7 +143,7 @@ let cancel_ui_requests context =
     ids;
   List.length ids
 
-let () =
+let register_cancel_ui_requests () =
   Dispatcher.register "thread-api/cancel-ui-requests" (fun args ->
       let context = match args with t :: _ -> t | [] -> Wire.Nil in
       let n = cancel_ui_requests context in
@@ -152,7 +152,7 @@ let () =
 
 (* :thread-api/mobile-logs [] — returns @*log wholesale (the ring
    itself enforces the >1000 → 800 trim). *)
-let () =
+let register_mobile_logs () =
   Dispatcher.register "thread-api/mobile-logs" (fun _ ->
       let level_str = function
         | Worker_log.Trace -> "trace"
@@ -191,7 +191,7 @@ let repo_arg_u args =
   | Some Wire.Nil | None -> ""
   | _ -> "" (* cljs: conn lookup misses on any non-string arg *)
 
-let () =
+let register_undo_redo_endpoints () =
   Dispatcher.register "thread-api/undo-redo-set-pending-editor-info"
     (fun args ->
        let repo = repo_arg_u args in
@@ -221,3 +221,14 @@ let () =
   Dispatcher.register "thread-api/undo-redo-get-debug-state" (fun args ->
       Db_worker_effect.pure
         (Undo_redo.get_debug_state (repo_arg_u args)))
+
+let init () =
+  register_sync_app_state ();
+  register_set_context ();
+  register_set_ui_state ();
+  register_update_thread_atom ();
+  register_resolve_ui_request ();
+  register_reject_ui_request ();
+  register_cancel_ui_requests ();
+  register_mobile_logs ();
+  register_undo_redo_endpoints ()

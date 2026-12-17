@@ -637,7 +637,10 @@ let scan_file_graph = function
         (fun () -> Db_tx.release_flags conn; Eff.pure ())
   | _ -> invalid_arg "scan-file-graph expects (config-file files opts)"
 
-let () =
+let register_import_endpoints () =
   Dispatcher.register "thread-api/import-file-graph" import_file_graph;
   Dispatcher.register "thread-api/scan-file-graph" scan_file_graph;
   Dispatcher.register "thread-api/cancel-import-file-graph" cancel_import_file_graph
+
+let init () =
+  register_import_endpoints ()

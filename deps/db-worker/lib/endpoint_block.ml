@@ -863,8 +863,6 @@ let get_blocks args =
      | Some r -> r
      | None -> Wire.nil)
 
-let () = Read_query.register "thread-api/get-blocks" get_blocks
-
 let get_block_property_areas args =
   let repo = match arg args 0 with
     | Some (Wire.String repo) -> repo
@@ -875,8 +873,6 @@ let get_block_property_areas args =
   Db_worker_effect.pure (match Worker_state.datascript_conn repo with
     | Some conn -> pack_property_areas (Datascript.db conn) requests
     | None -> Wire.Nil)
-
-let () = Read_query.register "thread-api/get-block-property-areas" get_block_property_areas
 
 (* ---------------------------------------------------------------
    membership machinery (shared with the render-resource engine)
@@ -1724,7 +1720,12 @@ let parse_content_ast args =
       Db_worker_effect.pure (Ds_wire.transit_of_value ast)
   | _ -> invalid_arg "parse-content-ast expects repo, markdown/org format and content"
 
-let () = Dispatcher.register "thread-api/parse-content-ast" parse_content_ast
-let () = Dispatcher.register "thread-api/parse-block" parse_block
-let () =
+let register_paste_extract_blocks () =
   Dispatcher.register "thread-api/paste-extract-blocks" paste_extract_blocks
+
+let init () =
+  Read_query.register "thread-api/get-blocks" get_blocks;
+  Read_query.register "thread-api/get-block-property-areas" get_block_property_areas;
+  Dispatcher.register "thread-api/parse-content-ast" parse_content_ast;
+  Dispatcher.register "thread-api/parse-block" parse_block;
+  register_paste_extract_blocks ()

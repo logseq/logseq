@@ -1941,6 +1941,9 @@ let eval_function_macro rows source =
       Ds_wire.transit_of_value (value_of_rt result))
 
 (* production wiring for the Render_deps result-transform hook *)
-let () =
+let wire_edn_result_transform () =
   Render_deps.result_transform_fn :=
     Some (fun ~entity_attr edn rows -> apply_edn ~entity_attr edn rows)
+
+let init () =
+  wire_edn_result_transform ()

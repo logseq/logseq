@@ -78,7 +78,7 @@ let ensure_id_and_access_token () : unit Db_worker_effect.t =
 
 (* Accept the UI auth state with the request so it is merged before checking
    the token, without a separate RPC that could interleave with another session. *)
-let () =
+let register_ensure_id_and_access_token () =
   Dispatcher.register "thread-api/ensure-id&access-token" (fun args ->
       (match args with
        | [ Wire.Map fields ] | [ Wire.String _; Wire.Map fields ] ->
@@ -91,3 +91,6 @@ let () =
              , match id_token () with
                | Some t -> Wire.String t
                | None -> Wire.Nil ) ]))
+
+let init () =
+  register_ensure_id_and_access_token ()

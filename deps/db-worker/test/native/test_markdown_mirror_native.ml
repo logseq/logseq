@@ -100,6 +100,8 @@ open Datascript
 open Test_shared
 module MM = Markdown_mirror
 
+let () = Db_listener.init ()
+
 let repo = "logseq_db_graph-xxx"
 
 let opts = MM.default_opts

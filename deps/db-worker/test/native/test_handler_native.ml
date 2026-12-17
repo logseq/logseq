@@ -86,8 +86,6 @@
 open Datascript
 open Test_shared
 
-(* Endpoint modules self-register via top-level Dispatcher.register
-   effects; force module init before invoking by name. *)
 let () = Worker_core.init ()
 
 let kw s = Wire.Keyword s
