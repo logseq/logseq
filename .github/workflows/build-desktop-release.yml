@@ -154,9 +154,9 @@ jobs:
         if: runner.os == 'macOS'
         with:
           xcode-version: '26.3'
-      - name: Cache pinned SDL3
+      - name: Restore pinned SDL3
         if: runner.os == 'Linux' || matrix.os == 'macos-15-intel'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         id: sdl
         with:
           path: ${{ runner.temp }}/sdl3
@@ -190,6 +190,12 @@ jobs:
             echo "PKG_CONFIG_PATH=$RUNNER_TEMP/sdl3/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
             if [[ "$RUNNER_OS" == Linux ]]; then echo "LD_LIBRARY_PATH=$RUNNER_TEMP/sdl3/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi
           } >> "$GITHUB_ENV"
+      - name: Save pinned SDL3
+        if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.sdl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/sdl3
+          key: ${{ steps.sdl.outputs.cache-primary-key }}
       - name: Install Windows build libraries
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
@@ -238,7 +244,7 @@ jobs:
             ${{ steps.switch.outputs.root }}
             _opam
           key: ${{ steps.switch.outputs.key }}
-          restore-keys: ${{ runner.os == 'Windows' && format('worker-{0}', steps.switch.outputs.key) || '' }}
+          restore-keys: ${{ steps.switch.outputs.restore }}
       - uses: ocaml/setup-ocaml@v3
         if: runner.os == 'Windows' && !steps.deps.outputs.cache-matched-key
         with:
@@ -273,7 +279,7 @@ jobs:
           for dir in deps/db-worker deps/ui libs; do pnpm --dir "$dir" install --ignore-workspace --frozen-lockfile; done
       - name: Install worker dependencies
         id: worker
-        if: '!steps.deps.outputs.cache-matched-key'
+        if: steps.deps.outputs.cache-hit != 'true' && !startsWith(steps.deps.outputs.cache-matched-key, 'worker-')
         working-directory: deps/db-worker
         env:
           OPAM_INSTALL_LOCKED_PINS: '1'
@@ -319,7 +325,8 @@ jobs:
           path: *switch-paths
           key: ${{ steps.deps.outputs.cache-primary-key }}
       - name: Restore Dune compilation cache
-        uses: actions/cache@v4
+        id: dune
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/desktop-dune
           key: desktop-dune-${{ steps.switch.outputs.key }}-${{ hashFiles('deps/ui/ocaml_host/dune', 'deps/ui/native/dune', 'deps/db-worker/bin/dune') }}
@@ -348,13 +355,31 @@ jobs:
             python3 deps/ui/ocaml_host/build.py
           fi
           opam exec -- dune cache trim --size=150MB
+      - name: Save Dune compilation cache
+        if: steps.dune.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/desktop-dune
+          key: ${{ steps.dune.outputs.cache-primary-key }}
       - name: Test native database snapshots and Markdown Mirror
+        id: mirror
         if: runner.os == 'macOS'
+        env:
+          LOGSEQ_BOOT_TRACE: '1'
         run: |
           export LOGSEQ_NATIVE_HOST_BIN="$PWD/$DIST/LogseqNative.app/Contents/MacOS/LogseqNative"
           export LOGSEQ_DB_WORKER_BIN="$PWD/$DIST/LogseqNative.app/Contents/Resources/logseq-db-worker"
           export LOGSEQ_NATIVE_E2E_SYNC_URL=http://127.0.0.1:0
           node --test ocaml-e2e/native/test_markdown_mirror.cjs
+      - name: Report native crash on macOS
+        if: failure() && steps.mirror.outcome == 'failure'
+        run: |
+          sleep 5
+          for report in "$HOME"/Library/Logs/DiagnosticReports/{LogseqNative,logseq-db-worker}*.ips; do
+            if [[ -f "$report" ]]; then
+              tail -n +2 "$report" | jq '{procName, exception, termination, asi, frames: .threads[.faultingThread].frames[:24]}'
+            fi
+          done
       - name: Generate LUI Web frontend for Windows on Arm
         if: matrix.os == 'ubuntu-24.04'
         run: |
