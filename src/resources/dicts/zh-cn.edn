@@ -945,22 +945,16 @@
  :help.shortcuts/triggers "触发"
 
  :icon/back "返回"
- :icon/emojis-count "表情符号（{1}）"
  :icon/hide-inherited-icon "隐藏继承的图标"
- :icon/icons-count "图标（{1}）"
- :icon/matched-count "匹配结果（{1}）"
  :icon/remove-entirely "完全移除"
  :icon/remove-icon "移除图标"
  :icon/remove-icon-options "移除图标…"
- :icon/restore-icon "恢复图标"
  :icon/revert-to-default "恢复为默认"
- :icon/search-all "搜索全部"
  :icon/search-all-aria-label "搜索表情符号、图标和素材"
  :icon/search-all-placeholder "搜索表情符号、图标、素材…"
  :icon/search-emojis "搜索表情符号"
  :icon/search-empty-desc "请尝试其他搜索词"
  :icon/search-empty-title "未找到结果"
- :icon/search-icons "搜索图标"
  :icon/set-image-tooltip "点击设置图片"
  :icon/tab-all "全部"
  :icon/tab-custom "自定义"
@@ -1001,8 +995,6 @@
  :icon.avatar-scope/custom "自定义"
  :icon.avatar-scope/default "默认"
 
- :icon.avatar-tab/empty-prompt "输入首字母或使用页面首字母"
-
  :icon.clipboard/no-image-or-url-warning "剪贴板中未找到图片或链接"
  :icon.clipboard/read-error "无法读取剪贴板。请尝试上传或粘贴链接。"
 
@@ -1036,8 +1028,6 @@
 
  :icon.text-picker/alignment-label "对齐"
  :icon.text-picker/text-input-label "文本"
-
- :icon.text-tab/empty-prompt "输入文本或使用页面首字母"
 
  :icon.upload/action "上传"
  :icon.upload/all-existed-success "{1} 张图片已存在"
@@ -2043,7 +2033,6 @@
  :ui/export "导出"
  :ui/false "否"
  :ui/fix "修复"
- :ui/frequently-used "常用"
  :ui/from "从："
  :ui/host "主机"
  :ui/image "图片"

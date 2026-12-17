@@ -945,22 +945,16 @@
  :help.shortcuts/triggers "Triggers"
 
  :icon/back "Back"
- :icon/emojis-count "Emojis ({1})"
  :icon/hide-inherited-icon "Hide inherited icon"
- :icon/icons-count "Icons ({1})"
- :icon/matched-count "Matched ({1})"
  :icon/remove-entirely "Remove entirely"
  :icon/remove-icon "Remove icon"
  :icon/remove-icon-options "Remove icon…"
- :icon/restore-icon "Restore icon"
  :icon/revert-to-default "Revert to default"
- :icon/search-all "Search all"
  :icon/search-all-aria-label "Search emojis, icons, and assets"
  :icon/search-all-placeholder "Search emojis, icons, assets..."
  :icon/search-emojis "Search emojis"
  :icon/search-empty-desc "Try a different search term"
  :icon/search-empty-title "No results found"
- :icon/search-icons "Search icons"
  :icon/set-image-tooltip "Click to set image"
  :icon/tab-all "All"
  :icon/tab-custom "Custom"
@@ -1001,8 +995,6 @@
  :icon.avatar-scope/custom "Custom"
  :icon.avatar-scope/default "Default"
 
- :icon.avatar-tab/empty-prompt "Enter initials or use page initials"
-
  :icon.clipboard/no-image-or-url-warning "No image or URL found in clipboard"
  :icon.clipboard/read-error "Couldn't read clipboard. Try Upload or Paste URL."
 
@@ -1036,8 +1028,6 @@
 
  :icon.text-picker/alignment-label "Alignment"
  :icon.text-picker/text-input-label "Text"
-
- :icon.text-tab/empty-prompt "Enter text or use page initials"
 
  :icon.upload/action "Upload"
  :icon.upload/all-existed-success (fn [n] (str n " image" (when (not= 1 n) "s") " already existed"))
@@ -2043,7 +2033,6 @@
  :ui/export "Export"
  :ui/false "False"
  :ui/fix "Fix it!"
- :ui/frequently-used "Frequently used"
  :ui/from "From: "
  :ui/host "Host"
  :ui/image "image"
