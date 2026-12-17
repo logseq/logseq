@@ -35,6 +35,7 @@ and conn =
 and server =
   { srv_handler : req -> res -> unit
   ; srv_max_body_bytes : int option
+  ; srv_error_headers : (string * string) list
   ; srv_mu : Mutex.t
   ; mutable srv_listen : Unix.file_descr option
   ; srv_conns : conn list ref
@@ -236,10 +237,16 @@ let status_reason = function
   | code -> string_of_int code
 
 let write_simple_response conn status body =
+  let extra_headers =
+    String.concat ""
+      (List.map
+         (fun (name, value) -> name ^ ": " ^ value ^ "\r\n")
+         conn.conn_server.srv_error_headers)
+  in
   write_all conn.conn_fd
     (Printf.sprintf
-       "HTTP/1.1 %d %s\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
-       status (status_reason status) (String.length body) body)
+       "HTTP/1.1 %d %s\r\n%sContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
+       status (status_reason status) extra_headers (String.length body) body)
 
 let res_send_raw (res : res) (data : string) : unit =
   if String.length data > 0 then write_all res.res_fd data
@@ -395,12 +402,13 @@ let serve_connection (conn : conn) : unit =
   in
   try loop () with _ -> conn_close conn
 
-let create ?max_body_bytes (handler : req -> res -> unit) : server =
+let create ?max_body_bytes ?(error_headers = []) (handler : req -> res -> unit) : server =
   (match max_body_bytes with
    | Some max_bytes when max_bytes <= 0 -> invalid_arg "max_body_bytes must be positive"
    | _ -> ());
   { srv_handler = handler
   ; srv_max_body_bytes = max_body_bytes
+  ; srv_error_headers = error_headers
   ; srv_mu = Mutex.create ()
   ; srv_listen = None
   ; srv_conns = ref []

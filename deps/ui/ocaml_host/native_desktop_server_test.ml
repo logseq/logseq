@@ -333,6 +333,8 @@ type http_response =
   ; body : string
   }
 
+let response_header response name = List.assoc_opt name response.headers
+
 let write_all fd text =
   let bytes = Bytes.unsafe_of_string text in
   let rec loop offset =
@@ -501,6 +503,9 @@ let test_http_integration () =
               ~content_length:(1024 * 1024 + 1) ()
           in
           check (oversized.status = 413) "oversized /api status was %d" oversized.status;
+          check
+            (response_header oversized "access-control-allow-origin" = Some "*")
+            "oversized /api response omitted CORS allow-origin";
           let authorized =
             http_request ~port ~meth:"POST" ~path:"/api"
               ~headers:
