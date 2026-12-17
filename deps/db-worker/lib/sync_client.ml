@@ -143,7 +143,8 @@ let broadcast_rtc_state (client : Sync_state.client option) : unit =
 let broadcast_rtc_state_client (client : Sync_state.client) : unit =
   broadcast_rtc_state (Some client)
 
-let set_ws_state (client : Sync_state.client) (ws_state : string) : unit =
+let set_ws_state (client : Sync_state.client)
+    (ws_state : Sync_state.ws_state) : unit =
   Sync_presence.set_ws_state ~broadcast:broadcast_rtc_state_client client
     ws_state
 
@@ -352,7 +353,7 @@ and connection_closed (client : Sync_state.client) (url : string) (reason : stri
      as the current socket or close it again. *)
   client.ws <- None;
   update_online_users client [];
-  set_ws_state client "closed";
+  set_ws_state client Sync_state.Ws_closed;
   schedule_reconnect client.repo client url reason
 
 and stop_client (client : Sync_state.client) : unit =
@@ -367,7 +368,7 @@ and stop_client (client : Sync_state.client) : unit =
   | Some ws ->
       client.ws <- None;
       update_online_users client [];
-      set_ws_state client "closed";
+      set_ws_state client Sync_state.Ws_closed;
       Db_worker_effect.async (fun () -> Sync_state.ws_endpoint_close ws)
   | None -> ()
 
@@ -398,7 +399,7 @@ and connect repo (client : Sync_state.client) (url : string)
              if is_current () then match event with
              | Web_socket.Open ->
                  touch_last_ws_message client;
-                 set_ws_state client "open";
+                 set_ws_state client Sync_state.Ws_open;
                  Sync_util.clear_last_sync_error client;
                  Db_worker_effect.async (fun () ->
                       (match client.ws with

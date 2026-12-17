@@ -70,9 +70,6 @@ let maybe_kw v =
   | Wire.Nil -> Wire.Nil
   | x -> Wire.Keyword (as_kw x)
 
-let opt_kw s = Wire.Keyword s
-let kw_name = function Wire.Keyword s | Wire.String s -> s | _ -> ""
-
 let map_kv v =
   match v with
   | Wire.Map kvs -> kvs
@@ -99,8 +96,6 @@ let optm v name f =
 (* HTTP validation returns normalized Wire maps with uuid/keyword coercion
    applied to declared fields. Websocket server validation returns the typed
    server_message envelope below. *)
-let set_field kvs name v = Wire.Map (kvs @ [ (opt_kw name, v) ])
-
 let norm_field kvs name f =
   if Option.is_some (field (Wire.Map kvs) name) then
     List.map (fun (k, v) -> if Wire.key_matches name k then (k, f v) else (k, v)) kvs
@@ -146,9 +141,30 @@ let tx_batch_ok v =
   ignore (req m "t-before" as_journal_position);
   m
 
-let tx_reject_reasons =
-  [ "stale"; "empty tx data"; "invalid tx"; "invalid t-before"
-  ; "db transact failed"; "snapshot upload in progress" ]
+type tx_reject_reason =
+  | Reject_stale
+  | Reject_empty_tx_data
+  | Reject_invalid_tx
+  | Reject_invalid_t_before
+  | Reject_db_transact_failed
+  | Reject_snapshot_upload_in_progress
+
+let tx_reject_reason_of_string = function
+  | "stale" -> Some Reject_stale
+  | "empty tx data" -> Some Reject_empty_tx_data
+  | "invalid tx" -> Some Reject_invalid_tx
+  | "invalid t-before" -> Some Reject_invalid_t_before
+  | "db transact failed" -> Some Reject_db_transact_failed
+  | "snapshot upload in progress" -> Some Reject_snapshot_upload_in_progress
+  | _ -> None
+
+let string_of_tx_reject_reason = function
+  | Reject_stale -> "stale"
+  | Reject_empty_tx_data -> "empty tx data"
+  | Reject_invalid_tx -> "invalid tx"
+  | Reject_invalid_t_before -> "invalid t-before"
+  | Reject_db_transact_failed -> "db transact failed"
+  | Reject_snapshot_upload_in_progress -> "snapshot upload in progress"
 
 let uuid_seq v = coerce_seq (fun x -> Wire.Uuid (as_uuid x)) (as_seq v)
 let uuid_string_seq v = coerce_seq as_uuid (as_seq v)
@@ -157,7 +173,7 @@ let tx_reject v =
   let kvs = map_kv v in
   let m = Wire.Map kvs in
   let reason = req m "reason" as_str in
-  if not (List.mem reason tx_reject_reasons) then
+  if Option.is_none (tx_reject_reason_of_string reason) then
     err (Printf.sprintf "tx-reject reason %s" reason) v;
   ignore (opt m "t" as_journal_position);
   ignore (opt m "error-detail" as_str);
@@ -205,7 +221,7 @@ type user_presence_message =
   }
 
 type tx_reject_message =
-  { tx_reject_reason : string
+  { tx_reject_reason : tx_reject_reason
   ; tx_reject_position : int option
   ; tx_reject_error_detail : string option
   ; tx_reject_retryable : bool option
@@ -215,6 +231,16 @@ type tx_reject_message =
   ; tx_reject_missing_block_uuids : string list option
   (* The server sends this on transact failure even though the Malli schema omits it. *)
   ; tx_reject_checksum : string option
+  }
+
+type tx_receipt_message =
+  { receipt_tx_id : string
+  ; receipt_position : int
+  }
+
+type tx_receipts_page =
+  { receipts_through : int
+  ; receipts_entries : tx_receipt_message list
   }
 
 type server_message =
@@ -274,9 +300,12 @@ let user_presence_message v =
 
 let tx_reject_message v =
   let m = Wire.Map (map_kv v) in
-  let reason = req m "reason" as_str in
-  if not (List.mem reason tx_reject_reasons) then
-    err (Printf.sprintf "tx-reject reason %s" reason) v;
+  let reason_text = req m "reason" as_str in
+  let reason =
+    match tx_reject_reason_of_string reason_text with
+    | Some reason -> reason
+    | None -> err (Printf.sprintf "tx-reject reason %s" reason_text) v
+  in
   { tx_reject_reason = reason
   ; tx_reject_position = opt m "t" as_journal_position
   ; tx_reject_error_detail = opt m "error-detail" as_str
@@ -289,6 +318,26 @@ let tx_reject_message v =
       (match field m "checksum" with
        | Some (Wire.String checksum) -> Some checksum
        | _ -> None)
+  }
+
+let journal_page_of_tx_batch batch =
+  { journal_page_position = batch.tx_batch_position
+  ; journal_page_checksum = batch.tx_batch_checksum
+  ; journal_page_head_position = None
+  ; journal_page_txs = batch.tx_batch_txs
+  }
+
+let tx_receipt_message v =
+  let m = Wire.Map (map_kv v) in
+  { receipt_tx_id = req m "tx-id" as_uuid
+  ; receipt_position = req m "t" as_journal_position
+  }
+
+let tx_receipts_page v =
+  let m = Wire.Map (map_kv v) in
+  { receipts_through = req m "through" as_journal_position
+  ; receipts_entries =
+      req m "receipts" (fun x -> coerce_seq tx_receipt_message (as_seq x))
   }
 
 let ws_server_message v : server_message =
@@ -556,6 +605,12 @@ let http_response_coercers : (string, Wire.t -> Wire.t) Hashtbl.t =
   Hashtbl.replace t "assets/delete" ok_response;
   Hashtbl.replace t "error" error_response;
   t
+
+let http_request_coercer schema_key =
+  Hashtbl.find_opt http_request_coercers schema_key
+
+let http_response_coercer schema_key =
+  Hashtbl.find_opt http_response_coercers schema_key
 
 let ws_client_message v = ws_client_message v
 let ws_server_message v = ws_server_message v
