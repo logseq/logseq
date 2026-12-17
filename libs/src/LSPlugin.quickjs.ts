@@ -1403,6 +1403,9 @@ const eventSubscribed: Record<EventKind, boolean> = {
   'macro-render': false,
 }
 
+/* A rejected subscription must leave no trace: the handler would otherwise
+   stay bound, and a later retry for the same kind would subscribe once but
+   dispatch every event to both the failed and the successful handler. */
 function onHostEvent(
   kind: EventKind,
   handler: (payload: Record<string, unknown>) => unknown
@@ -1418,9 +1421,16 @@ function onHostEvent(
         return []
       })
     )
-  ).then(() => {
-    eventSubscribed[kind] = true
-  })
+  ).then(
+    () => {
+      eventSubscribed[kind] = true
+    },
+    (error: unknown) => {
+      const index = eventHandlers[kind].indexOf(handler)
+      if (index >= 0) eventHandlers[kind].splice(index, 1)
+      throw error
+    }
+  )
 }
 
 
@@ -1598,9 +1608,16 @@ async function dispatchNetworkStreamEvent(
 
 function ensureNetworkEvents(): Promise<void> {
   if (!networkEventsReady) {
-    networkEventsReady = onHostEvent('network', (payload) =>
+    /* A transient subscription failure (stale context, retired invocation)
+       must not cache a rejected promise and disable streaming for the rest of
+       the session. */
+    const attempt = onHostEvent('network', (payload) =>
       dispatchNetworkStreamEvent(payload)
     )
+    networkEventsReady = attempt
+    void attempt.catch(() => {
+      if (networkEventsReady === attempt) networkEventsReady = null
+    })
   }
   return networkEventsReady
 }
