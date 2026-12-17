@@ -526,7 +526,17 @@ let run path =
   let runner = task (Plugin_host.load_command_plugin ~renderers:[":linkpreview"] ~id ~grants ~source) |> success in
 
   let surfaces = Plugin_host.portable_surfaces () in
-  check "one surface registered" (List.length surfaces = 1);
+  check "two surfaces registered" (List.length surfaces = 2);
+  check "surface registration order"
+    (List.map
+       (fun surface -> Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor)
+       surfaces
+     = [ "main"; "growth" ]);
+  (* the growth panel re-rendered 40 structurally different trees; hoarding the
+     path-keyed callback slots would be ~6500 live entries against a bounded
+     table, so the runtime would already have retired with Resource_limit *)
+  check "released callback slots stay bounded"
+    (Plugin_runner.callback_count runner.Plugin_host.runner < 512);
   let surface = List.hd surfaces in
   check "surface id" (surface.Plugin_host.surface_id = "ui-probe");
   check "surface key" (Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor = "main");

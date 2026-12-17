@@ -10,6 +10,8 @@ external native_load : handle -> string -> int = "logseq_quickjs_load"
 external native_start : handle -> int -> int = "logseq_quickjs_start"
 external native_start_event : handle -> int -> Json.t -> int = "logseq_quickjs_start_event"
 external native_has_callback : handle -> int -> bool = "logseq_quickjs_has_callback"
+external native_release_callback : handle -> int -> unit = "logseq_quickjs_release_callback"
+external native_callback_count : handle -> int = "logseq_quickjs_callback_count"
 external native_poll : handle -> event = "logseq_quickjs_poll"
 external native_complete : handle -> int -> bool -> Json.t -> unit = "logseq_quickjs_complete"
 external native_stop : handle -> unit = "logseq_quickjs_stop"
@@ -49,6 +51,10 @@ let create broker session =
     with Failure _ -> Error Resource_limit
 
 let set_wake t wake = t.wake <- wake
+
+(** Live host callbacks the plugin still holds. Slot bookkeeping is bounded, so
+    callers can assert that a surface re-render handed its unused slots back. *)
+let callback_count t = native_callback_count t.handle
 
 let is_active t call =
   match t.active with Some active -> active == call | None -> false
@@ -121,6 +127,9 @@ let invoke_command t invocation callback = invoke ~read_only:false t invocation 
 
 let event_callback t slot =
   if t.closed then Error Cancelled
+  (* An unknown slot, or one the plugin already handed back after replacing the
+     control, is not callable: the host must never reach into a released hole. *)
+  else if not (native_has_callback t.handle slot) then Error Invalid_request
   else command_callback_id ~owner:t.owner ~slot
 
 let invoke_event t invocation callback args =
@@ -131,11 +140,24 @@ let invoke_read_only t invocation callback =
     (fun result -> Ui_task.resolve (Result.map (fun _ -> ()) result))
 
 let serve t call request operation payload =
-  let valid_slot payload_slot =
+  let valid_slot_number payload_slot =
     Float.is_finite payload_slot && Float.floor payload_slot = payload_slot
     && payload_slot >= 1. && payload_slot <= 1024.
-    && native_has_callback t.handle (int_of_float payload_slot)
   in
+  let valid_slot payload_slot =
+    valid_slot_number payload_slot && native_has_callback t.handle (int_of_float payload_slot)
+  in
+  (* A released callback slot is a host resource the plugin owns, not a broker
+     request: no capability gate applies, and the runtime must keep its free
+     list in step with the JavaScript side. The slot is already unreachable, so
+     releasing it twice is a no-op rather than an error. *)
+  if operation = 64 then
+    match payload with
+    | Json.Array [|Json.Number slot|] when valid_slot_number slot ->
+        native_release_callback t.handle (int_of_float slot);
+        native_complete t.handle request true Json.Null
+    | _ -> native_complete t.handle request false (Json.String (error_name Invalid_request))
+  else
   let decoded =
     if operation = 9 then
       match payload with

@@ -219,4 +219,22 @@ void logseq.ready(async () => {
   })
 
   await logseq.Editor.setBulletThreading({ enabled: true, width: 2, color: '#ff8800' })
+
+  /* Slot bookkeeping regression: a view whose shape changes allocates a
+     path-keyed callback slot per new path, and the host's callback table is
+     bounded. Shrinking from 40 rows to 1 must hand the 39 unused slots back;
+     without that the second growth would need 79 live entries instead of 40.
+     Row counts stay well under the per-invocation host-call budget. */
+  const rows = logseq.state(40)
+  await logseq.UI.panel({ key: 'growth', title: 'Growth probe' }, () =>
+    ui.column(
+      Array.from({ length: rows.value }, (_, index) =>
+        ui.button({ label: 'row ' + String(index), onPress: () => {} })
+      )
+    ) as never
+  )
+  for (const count of [1, 40]) {
+    rows.value = count
+    await logseq.Settings.all()
+  }
 })
