@@ -913,7 +913,7 @@ let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
                              [ Ui_components.Prop.font_size "0.875rem"
                              ; Ui_components.Prop.line_height "1.25rem"
                              ; Ui_components.Prop.font_weight 500 ]
-                             (row ~cross:`center ~grow:1. ~opacity:0.5
+                             (row ~cross:`center ~grow:1. ~opacity:0.75
                                 ~style_class:"wrap-th"
                                 [ (* web .wrap-th > .lui-text:
                                      sm:text-xs (12px/16px) *)

@@ -501,13 +501,24 @@ let main_scroll (ms : Model.t Signal.signal) : t =
             ~max_width:(reactive
               (fun (m : Model.t) _preferences viewport_width ->
                 let wide_mode = Settings_state.storage_bool "wide-mode" ~default:false in
+                let node_page =
+                  match m.Model.route_page with
+                  | Some p -> p.Model.page_is_tag || p.Model.page_is_property
+                  | None -> false
+                in
                 match m.route with
                 | Model.All_pages -> int_of_float viewport_width
-                | _ -> if wide_mode then 1440 else 960)
+                | _ when wide_mode || node_page -> int_of_float viewport_width
+                | _ -> 960)
               ms preferences (Signal.value st.Sidebar_state.viewport_w))
             ~data_attrs:(reactive (fun (m : Model.t) ->
               [ ("data-is-margin-less-pages", "false");
-                ("data-is-full-width", string_of_bool (m.route = Model.All_pages)) ]) ms)
+                ("data-is-full-width",
+                 string_of_bool
+                   (m.route = Model.All_pages
+                    || match m.Model.route_page with
+                       | Some p -> p.Model.page_is_tag || p.Model.page_is_property
+                       | None -> false)) ]) ms)
             [ column ~key:"content-wrap" ~min_width:0
                 [ Page.region ms;
                   reactive ~equal:(fun (a : Model.t) (b : Model.t) ->

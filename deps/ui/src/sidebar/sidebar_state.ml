@@ -294,7 +294,7 @@ let left_width_default = 246.
 let left_width_key = "ls-left-sidebar-width-px"
 let right_fraction_min = 0.1
 let right_fraction_max = 0.7
-let right_fraction_default = 0.4
+let right_fraction_default = 0.3
 
 let fraction_of_storage ~key ~default =
   match Ui_services.storage_get key with

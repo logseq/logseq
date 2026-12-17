@@ -1338,8 +1338,8 @@ let keymap_pane ?state ?(embedded=false) () : t =
 (* ---- advanced pane ---- *)
 
 let url_button ~key ~label ~on_open =
-  Ui_components.button ~key ~variant:(C.btn_variant `Solid) ~size:`sm
-    ~style_class:(C.btn_cls ~variant:`Solid ~size:`Sm ())
+  Ui_components.button ~key ~variant:(C.btn_variant `Outline) ~size:`sm
+    ~style_class:(C.btn_cls ~variant:`Outline ~size:`Sm ())
     ~icon:(`app "edit") ~icon_placement:`trailing ~text:label
     ~on_press:(fun _ -> on_open ()) []
 
@@ -1358,7 +1358,7 @@ let storage_url key default =
   | None -> default
 
 let toggle_detail ~key label =
-  Ui_components.with_props [Ui_components.Prop.opacity 0.5]
+  Ui_components.with_props [Ui_components.Prop.opacity 0.75]
     (text ~key ~grow:1. ~min_width:0 ~font_size:"0.875rem"
        ~line_height:"1.25rem" ~value:(T.t label) [])
 
@@ -2124,7 +2124,6 @@ let same_config ((s : S.t),(a : Model.t)) ((t : S.t),(b : Model.t)) =
   && a.graph_config = b.graph_config
 
 let article ~modal ~keymap ms ctx =
-  let viewport_height = 0.7 in
   let content (s : S.t) _ =
     let is_keymap = s.tab = "keymap" in
     let children =
@@ -2155,8 +2154,14 @@ let article ~modal ~keymap ms ctx =
         [Ui_components.Prop.height_auto] body
     else body
   in
-  Ui_components.with_props
-    [Ui_components.Prop.height_viewport viewport_height]
+  (* The embedded keymap keeps its reference 70% article height; content
+     panes use 75% so the longest settings rows fit without an initial
+     half-clipped row. *)
+  Ui_parts.float_prop Lui_protocol.HeightViewport
+    ~value_signal:
+      (reactive
+         (fun (s : S.t) -> if s.tab = "keymap" then 0.7 else 0.75)
+         (S.signal ()))
     (scroll ~key:"settings-article" ~style_class:"settings-article" ~orientation:`vertical
     ~data_attrs:["role", "article"]
     ~grow:1. ~min_height:article_min_height ~min_width:0

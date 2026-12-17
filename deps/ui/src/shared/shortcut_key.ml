@@ -58,7 +58,7 @@ let display_label ~mac key =
   | "equals" -> "="
   | "single-quote" -> "'"
   | "backslash" -> "\\"
-  | "comma" -> ","
+  | "comma" | "," -> ","
   | "period" -> "."
   | "slash" -> "/"
   | "grave-accent" -> "`"
