@@ -147,8 +147,8 @@ let set_ws_state (client : Sync_state.client) (ws_state : string) : unit =
   Sync_presence.set_ws_state ~broadcast:broadcast_rtc_state_client client
     ws_state
 
-let update_online_users (client : Sync_state.client) (users : Wire.t list)
-    : unit =
+let update_online_users (client : Sync_state.client)
+    (users : Db_sync_coerce.user_presence_message list) : unit =
   Sync_presence.update_online_users ~broadcast:broadcast_rtc_state_client
     client users
 
