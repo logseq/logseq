@@ -406,6 +406,21 @@
           (is (not-any? #(string/includes? % "title match ?") @calls))
           (is (not-any? #(string/includes? % "lower(title) like ?") @calls)))))))
 
+(defn- median-cpu-ms
+  "The median CPU time (ms) the process spends in `n` calls of `f`, after
+   `warm-up` calls. One cold wall-clock call times the JIT's warm-up and the
+   GC as much as `f`, and on a busy machine the time it waited for a CPU
+   too; the median of warm calls' CPU time measures `f`."
+  [f & {:keys [warm-up n] :or {warm-up 3 n 11}}]
+  (dotimes [_ warm-up] (f))
+  (let [cpu-ms (fn []
+                 (let [start (js/process.cpuUsage)]
+                   (f)
+                   (let [used (js/process.cpuUsage start)]
+                     (/ (+ (.-user used) (.-system used)) 1000))))
+        times (sort (repeatedly n cpu-ms))]
+    (nth times (quot n 2))))
+
 (deftest combine-results-large-result-benchmark
   (testing "large search result sets combine without quadratic scans and keep page boost ranking"
     (let [ids (mapv test-uuid-string (range 1 2501))
@@ -432,12 +447,13 @@
                                         lookup-refs))
                     ldb/hidden? (constantly false)
                     ldb/page? :page?]
-        (let [started (system-time)
-              result (doall (search/combine-results :db keyword-results))
-              elapsed-ms (- (system-time) started)]
-          ;; a coarse regression guard: it measured ~100-130 ms on shared CI sandboxes, so the limit has headroom
-          (is (< elapsed-ms 250)
-              (str "combine-results should stay fast for large result sets, took " elapsed-ms "ms"))
+        (let [combine #(doall (search/combine-results :db keyword-results))
+              result (combine)
+              ;; ~60 ms quiet, ~68 ms with every CPU busy; a quadratic scan
+              ;; of these 2500 results would take many times that
+              cpu-ms (median-cpu-ms combine)]
+          (is (< cpu-ms 100)
+              (str "combine-results should stay fast for large result sets, took " cpu-ms "ms (median CPU time)"))
           (is (= (count ids) (count result)))
           (is (= page-id (:id (first result)))
               "page boost should still rank matching pages ahead of equally relevant blocks"))))))
