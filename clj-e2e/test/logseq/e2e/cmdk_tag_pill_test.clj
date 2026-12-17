@@ -177,6 +177,11 @@
     (close-omnibox!)
     (w/wait-for-not-visible input)))
 
+(def ^:private typed-pill
+  "The pill of the tag being typed, not the copy drawn over it with a
+   placeholder or ghost."
+  (str typing-pill ":not(.cp__cmdk-tag-slot-pill)"))
+
 (def ^:private results-list ".cmdk-results-list")
 (def ^:private footer ".cp__cmdk .hints")
 (def ^:private footer-primary ".cp__cmdk .hints .hint-button.is-primary")
@@ -227,7 +232,7 @@
   (w/wait-for picker)
 
   (testing "the picker hangs a few px under the pill, its left edge at the pill's"
-    (let [pill (.boundingBox (w/-query typing-pill))
+    (let [pill (.boundingBox (w/-query typed-pill))
           box (.boundingBox (w/-query picker))
           gap (- (.-y box) (+ (.-y pill) (.-height pill)))
           dx (- (.-x box) (.-x pill))]
