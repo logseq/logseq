@@ -312,6 +312,11 @@
             })()"
            (pr-str text) (json/write-value-as-string (map boolean shifts)))))
 
+(defn- on-main-thread?
+  "Whether the app's main thread holds page `title`, read without loading it."
+  [title]
+  (w/eval-js (format "logseq.sdk.debug.page_on_main_thread(%s)" (pr-str title))))
+
 (deftest enter-right-after-typing-an-alias-takes-its-page-not-loaded-yet
   (testing "↵ and ⇧↵ hard on typing an alias's title take the page it's an alias of, that page not on the main thread"
     (alias! "Seminar room" "Semr")
@@ -324,11 +329,14 @@
     (ls-api-call! :app.clearRightSidebarBlocks)
     (try
       (open-omnibox!)
+      (is (false? (on-main-thread? "Seminar room")) "the page Semr is an alias of, not loaded before ↵")
       (type-and-enter-at-once! "Semr" false)
       (w/wait-for (main-page-title "Seminar room"))
       (w/wait-for-not-visible input)
       (is (= "Seminar room" (page/get-page-name)) "not the empty alias page")
+      (is (true? (on-main-thread? "Seminar room")) "loaded once open: the check above can tell")
       (open-omnibox!)
+      (is (false? (on-main-thread? "Studio hall")) "the page Stdh is an alias of, not loaded before ⇧↵")
       (type-and-enter-at-once! "Stdh" true)
       (w/wait-for (loc/filter "#right-sidebar .sidebar-item" :has-text "Studio hall"))
       (is (= 1 (.count (w/-query "#right-sidebar .sidebar-item"))) "not the alias page beside it")

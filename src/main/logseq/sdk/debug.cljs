@@ -1,5 +1,6 @@
 (ns ^:no-doc logseq.sdk.debug
-  (:require [frontend.state :as state]
+  (:require [frontend.db :as db]
+            [frontend.state :as state]
             [cljs-bean.core :as bean]))
 
 (defn ^:export log_app_state
@@ -8,6 +9,12 @@
         (get @state/state (keyword path))
         @state/state)
       (bean/->js)))
+
+(defn ^:export page_on_main_thread
+  "Whether the main thread holds the page titled `title` now, read without
+   loading it: the main thread holds only some pages, the db worker all."
+  [title]
+  (some? (db/get-page title)))
 
 (defn- current-repo-or-throw
   []
