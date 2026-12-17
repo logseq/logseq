@@ -184,17 +184,18 @@ jobs:
           windows-compiler: mingw
           windows-environment: cygwin
           opam-pin: false
-      - name: Expose the opam MinGW runtime to Dune subprocesses
+      - name: Make the OCaml tools independent of the Dune sandbox PATH
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $cyg = Join-Path (opam var root) '.cygwin\root'
-          $runtime = Join-Path $cyg 'usr\x86_64-w64-mingw32\sys-root\mingw\bin'
-          if (!(Test-Path $runtime)) { throw 'Missing MinGW runtime directory' }
-          "$runtime" >> $env:GITHUB_PATH
-          $env:PATH = "$runtime;$env:PATH"
-          & "$cyg\bin\x86_64-w64-mingw32-objdump.exe" -p "$env:GITHUB_WORKSPACE\_opam\bin\ocamlobjinfo.opt.exe" | Select-String 'DLL Name'
-          opam exec -- ocamlobjinfo.opt -help
+          # The virtual-library inspection action runs ocamlobjinfo without
+          # the switch PATH. Keep its imported libzstd beside the compiler.
+          $bin = (opam var bin).Trim()
+          $zstd = (opam exec -- where.exe libzstd.dll | Select-Object -First 1)
+          if (!$zstd) { throw 'Missing OCaml compression runtime' }
+          if ((Split-Path $zstd) -ne $bin) { Copy-Item $zstd $bin }
+          $env:PATH = "$env:SystemRoot\System32"
+          & "$bin\ocamlobjinfo.opt.exe" -help
       - name: Install application dependencies
         env:
           PINS: ${{ needs.prepare.outputs.pins }}
