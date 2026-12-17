@@ -1238,12 +1238,12 @@
 
 (defn- stash-exit!
   "The popover is about to hide: keep a copy of it to fade out where it was
-   once it's gone. Only a look: inert and aria-hidden, without the
-   picker's own ids (its listbox's and rows', which the input names) or
-   data-cmdk-tag-picker (so nothing takes it for the picker, and the list
-   comes back as it goes), fixed over the same box. The shared combobox's
-   `ui__ac` ids stay: its look hangs off them. None with reduced motion, or
-   before it's placed."
+   once it's gone. Only a look: inert and aria-hidden, without any id (the
+   picker's listbox and rows, which the input names, and the shared
+   combobox's, so no id is ever twice on the page; cmdk.css styles the copy
+   by its own attribute) or data-cmdk-tag-picker (so nothing takes it for
+   the picker, and the list comes back as it goes), fixed over the same
+   box. None with reduced motion, or before it's placed."
   [ctx]
   (when-let [^js el (some-> (js/document.getElementById (:listbox-id ctx))
                             (.closest "[data-cmdk-tag-picker]"))]
@@ -1253,8 +1253,7 @@
             z (some-> (.closest el "[data-radix-popper-content-wrapper]") js/getComputedStyle .-zIndex)
             ^js copy (.cloneNode el true)]
         (.removeAttribute copy "id")
-        (.forEach (.querySelectorAll copy (str "[id^=\"" (:listbox-id ctx) "\"]"))
-                  #(.removeAttribute ^js % "id"))
+        (.forEach (.querySelectorAll copy "[id]") #(.removeAttribute ^js % "id"))
         (doto copy
           (.removeAttribute "data-cmdk-tag-picker")
           (.removeAttribute "data-state")

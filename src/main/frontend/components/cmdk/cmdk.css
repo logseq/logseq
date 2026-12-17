@@ -698,7 +698,46 @@ body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cp__cmdk .hints.is-
   }
 }
 
+/* The copy has no ids (it would repeat the picker's, and the shared
+   combobox's `#ui__ac`), so the look `ui.css` hangs off `#ui__ac` is
+   given to it here, by its own attribute: the same rounded rows, the chosen
+   row's fill and the muting of the others. The picker's own rows are the
+   ones that are still styled by `ui.css`. */
+[data-cmdk-tag-picker-exit] .menu-link {
+  border-radius: 0.25rem;
+  overflow-wrap: anywhere;
+}
+
+[data-cmdk-tag-picker-exit] .menu-link.chosen {
+  background-color: var(--lx-gray-04, var(--ls-menu-hover-color, hsl(var(--secondary))));
+}
+
+[data-cmdk-tag-picker-exit] .menu-link:not(.chosen) {
+  mix-blend-mode: luminosity;
+  opacity: 0.8;
+}
+
+@media not all and (prefers-contrast: more) {
+  [data-cmdk-tag-picker-exit] .menu-link:not(.chosen) :is([class~="text-gray-11"], .cp__cmdk-tag-picker-count) {
+    color: color-mix(in srgb, var(--lx-gray-12, currentColor) 40%, var(--lx-gray-11, currentColor));
+  }
+}
+
+@media (prefers-contrast: more), (forced-colors: active) {
+  [data-cmdk-tag-picker-exit] .menu-link:not(.chosen) {
+    mix-blend-mode: normal;
+    opacity: 1;
+  }
+}
+
+/* With reduced motion the picker appears and goes at once: no fade-in
+   (the shared popover's zoom and slide, 150ms), no copy fading out. Just
+   this picker's; the shared popover is as it was. */
 @media (prefers-reduced-motion: reduce) {
+  .ui__popover-content[data-cmdk-tag-picker] {
+    animation: none !important;
+  }
+
   .ui__popover-content[data-cmdk-tag-picker-exit] {
     display: none;
   }

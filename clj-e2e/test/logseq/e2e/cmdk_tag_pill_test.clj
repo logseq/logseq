@@ -295,7 +295,9 @@
                   dimTiming: group ? timing(group) : null,
                   exit: !!exit && exit.getAnimations().some(a => a.animationName === 'cmdk-tag-picker-exit'),
                   exitTiming: exit ? getComputedStyle(exit).animationDuration + ' ' + getComputedStyle(exit).animationTimingFunction : null,
-                  exitHidden: !!exit && exit.inert && exit.getAttribute('aria-hidden') === 'true' && !exit.querySelector('[id^=\\'cmdk-tag-picker\\']'),
+                  exitHidden: !!exit && exit.inert && exit.getAttribute('aria-hidden') === 'true',
+                  exitIds: exit ? (exit.id ? 1 : 0) + exit.querySelectorAll('[id]').length : 0,
+                  dupIds: [...document.querySelectorAll('[id]')].map(e => e.id).filter((id, i, all) => all.indexOf(id) !== i).length,
                   exitRows: exit ? exit.querySelectorAll('[role=option]').length : 0,
                   expanded: input?.getAttribute('aria-expanded') === 'true',
                   focused: !!input && document.activeElement === input});
@@ -317,8 +319,8 @@
 (defn- assert-closes-at-once-and-fades
   "Run after the picker was closed while frames were recorded: in the frame
    it's gone the input is no longer expanded and keeps the focus, its copy
-   (inert, hidden from the screen reader, no ids of the picker's, its rows
-   still in it) starts fading out, 100ms ease-out, and the list starts
+   (inert, hidden from the screen reader, no id in it, its rows still in
+   it) starts fading out, 100ms ease-out, and the list starts
    coming back, the same way; a little later the copy is gone too."
   [rows]
   (let [frames (recorded-frames)
@@ -330,6 +332,8 @@
     (is (false? (:expanded f)))
     (is (true? (:focused f)))
     (is (true? (:exitHidden f)))
+    (is (zero? (:exitIds f)) "the copy has no id, itself or inside")
+    (is (every? #(zero? (:dupIds %)) frames) "no id is on the page twice, in any frame")
     (is (= rows (:exitRows f)))
     (is (= "0.1s cubic-bezier(0, 0, 0.2, 1)" (:exitTiming f)))
     (is (= "0.1s cubic-bezier(0, 0, 0.2, 1)" (:dimTiming f)))
@@ -400,6 +404,11 @@
     (testing "no transition: the list is back in the frame the picker is gone, and nothing fades out"
       (type-in-omnibox! "#lec")
       (w/wait-for picker)
+      ;; placed (Radix holds an inline `animation: none` until then): it has
+      ;; no fade-in, the shared one's zoom and slide, either
+      (is (wait-until #(false? (w/eval-js "(document.querySelector('[data-cmdk-tag-picker]').getAttribute('style') || '').includes('animation:')"))))
+      (is (= "none" (w/eval-js "getComputedStyle(document.querySelector('[data-cmdk-tag-picker]')).animationName")))
+      (is (zero? (w/eval-js "document.querySelector('[data-cmdk-tag-picker]').getAnimations().length")))
       (is (wait-until #(= "0.45" (list-opacity))))
       (record-frames!)
       (k/esc)
