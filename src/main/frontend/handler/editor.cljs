@@ -3945,13 +3945,28 @@
                   (select-all-blocks! {:page (:block/name parent)}))))
             (select-all-blocks! {})))))))
 
+(defn- editing-block-node
+  "The block being edited, as rendered where it is edited: around its
+   editor. Right after a move to another block, before that block's editor
+   is rendered, the input found is the one left (focus is still in it);
+   then the block moved to, by its uuid and container."
+  []
+  (let [uuid (:block/uuid (state/get-edit-block))
+        input (state/get-input)
+        around-input (some-> input (util/rec-get-node "ls-block"))]
+    (or (when (and uuid input (not= (.-id input) (str "edit-block-" uuid)))
+          (dom/sel1 (util/format ".ls-block[blockid='%s'][containerid='%s']"
+                                 uuid (state/get-current-editor-container-id))))
+        around-input)))
+
 (defn escape-editing
   [& {:keys [select? save-block? editing-another-block?]
       :or {save-block? true}}]
   (p/do!
    (when save-block? (save-current-block!))
    (if select?
-     (when-let [node (some-> (state/get-input) (util/rec-get-node "ls-block"))]
+     ;; after the save, which an arrow key's move can be queued on
+     (when-let [node (editing-block-node)]
        (state/exit-editing-and-set-selected-blocks! [node]))
      (when-not editing-another-block?
        (state/clear-edit!)))))

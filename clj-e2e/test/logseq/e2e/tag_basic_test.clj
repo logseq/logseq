@@ -133,6 +133,9 @@
   (testing "Esc hard on ArrowDown, before the block's save lands, leaves editing (and makes one tag)"
     (press-on-a-new-tag-at-once! "lec-down-esc" [down-key esc-key])
     (assert/assert-non-editor-mode)
+    (testing "with the block moved to selected"
+      (assert/assert-selected-block-text "below")
+      (is (= 1 (.count (w/-query ".ls-page-blocks .ls-block.selected")))))
     (assert-one-tag "lec-down-esc")))
 
 (deftest arrow-down-right-after-esc-on-a-new-tag-leaves-editing
@@ -150,3 +153,15 @@
     (press-in-turn! [esc-key down-key])
     (assert/assert-non-editor-mode)
     (assert-one-tag "lec-esc-then-down")))
+
+(deftest esc-just-after-arrow-down-on-a-new-tag-selects-the-block-moved-to
+  (testing "Esc in the task after ArrowDown's, before the save lands, leaves editing with the block moved to selected"
+    (b/new-block "top")
+    (b/new-block "below")
+    (w/click (.first (loc/filter ".ls-page-blocks .block-content" :has-text "top")))
+    (b/save-block "top #lec-down-then-esc")
+    (press-in-turn! [down-key esc-key])
+    (assert/assert-non-editor-mode)
+    (assert/assert-selected-block-text "below")
+    (is (= 1 (.count (w/-query ".ls-page-blocks .ls-block.selected"))))
+    (assert-one-tag "lec-down-then-esc")))
