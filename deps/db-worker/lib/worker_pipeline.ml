@@ -1580,5 +1580,5 @@ let invoke_hooks (_conn : conn) (tx_report : tx_report)
 
 (* ---------- wiring ---------- *)
 
-let () =
+let init () =
   Db_tx.transact_pipeline_fn := Some transact_pipeline

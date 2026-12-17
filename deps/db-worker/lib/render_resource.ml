@@ -2,8 +2,8 @@
    src/main/frontend/worker/handler/render_resource/{common,basic,property,
    query,view,engine}.cljs.
 
-   Maintainer wiring — Worker_core.init must force-link this module:
-     ignore Render_resource.get_render_snapshots;
+   Endpoint registration is explicit in init (); Worker_core.init calls
+   Render_resource.init ().
 *)
 
 open Datascript
@@ -3260,4 +3260,6 @@ let get_render_snapshots args =
         (Dispatcher.Exn_info
            ("Missing renderer snapshot database", [ (Wire.keyword "repo", Wire.String repo) ]))
 
-let () = Dispatcher.register "thread-api/get-render-snapshots" get_render_snapshots
+
+let init () =
+  Dispatcher.register "thread-api/get-render-snapshots" get_render_snapshots

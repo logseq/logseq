@@ -5,7 +5,7 @@
 
 (* cljs thread-api/init -> init-sqlite-module!: read the publishing
    env flag, then load sqlite-wasm (no-op where opens are per-db). *)
-let () =
+let register_init () =
   Dispatcher.register "thread-api/init" (fun _ ->
       Worker_state.set_publishing (Runtime_env.publishing ());
       Db_worker_effect.map (fun () -> Wire.nil) (Sqlite.init ()))
@@ -25,7 +25,7 @@ let db_path repo = Filename.concat (db_dir repo) "db.sqlite"
    cljs <list-all-dbs: platform :list-graphs returns decoded graph
    names without the prefix (browser OPFS ".logseq-pool-*" dirs; node
    graph dirs); each is re-prefixed into {:name "logseq_db_<name>"}. *)
-let () =
+let register_list_db () =
   Dispatcher.register "thread-api/list-db" (fun _ ->
       let entry_map name = Wire.Map [ Wire.Keyword "name", Wire.String name ] in
       Db_worker_effect.map
@@ -37,7 +37,7 @@ let () =
         (Sqlite.list_graphs ()))
 
 (* :thread-api/db-exists [repo] *)
-let () =
+let register_db_exists () =
   Dispatcher.register "thread-api/db-exists" (fun args ->
       let args =
         match args with
@@ -656,8 +656,6 @@ let close_db_aux repo =
             (String.concat "; "
                (List.map Printexc.to_string (List.rev es)))))
 
-let () = Worker_state.close_graph_resources_fn := close_db_aux
-
 let schema_result conn =
   Wire.Map
     [ Wire.Keyword "schema",
@@ -737,8 +735,6 @@ let create_or_open_db ?before_restore args =
            task)
   | _ -> invalid_arg "create-or-open-db expects (repo opts)"
 
-let () = Dispatcher.register "thread-api/create-or-open-db" (fun args -> create_or_open_db args)
-
 (* cljs sync-crypt/cancel-ui-requests! {:reason <r> :repo repo} *)
 let cancel_ui_requests reason repo =
   let (_ : int) =
@@ -762,15 +758,15 @@ let close_db_handler reason args =
       Sync_assets.after_asset_writes repo (fun () -> Db_worker_effect.pure Wire.nil)
   | _ -> invalid_arg "close-db expects repo"
 
-let () =
+let register_close_db () =
   Dispatcher.register "thread-api/close-db" (close_db_handler "close-db")
 
 (* :thread-api/db-sync-close-db [repo] — same as close-db, own reason. *)
-let () =
+let register_db_sync_close_db () =
   Dispatcher.register "thread-api/db-sync-close-db"
     (close_db_handler "db-sync-close-db")
 
-let () =
+let wire_open_snapshot () =
   Sync_deps.open_snapshot := Some (fun repo install ->
       (* Reserve the normal open lifecycle before yielding to SQLite/OPFS.
          Other opens share this initialization, including recovery. *)
@@ -787,74 +783,76 @@ let () =
    then delete the graph's storage file (node storage root). Internal
    replacement/import callers omit options; only an explicit user graph
    deletion asks for the local-graph-gone broadcast. *)
-let () =
-  Dispatcher.register "thread-api/unsafe-unlink-db" (fun args ->
-      let args =
+let unsafe_unlink_db args =
+  let args =
+    match args with
+    | Wire.Nil :: rest -> Wire.String "" :: rest
+    | _ -> args
+  in
+  match args with
+  | Wire.String repo :: _ ->
+      let broadcast_deletion =
         match args with
-        | Wire.Nil :: rest -> Wire.String "" :: rest
-        | _ -> args
+        | Wire.String _ :: options :: _ ->
+            Wire.get "broadcast?" options = Some (Wire.Bool true)
+        | _ -> false
       in
-      match args with
-      | Wire.String repo :: _ ->
-          let broadcast_deletion =
-            match args with
-            | Wire.String _ :: options :: _ ->
-                Wire.get "broadcast?" options = Some (Wire.Bool true)
-            | _ -> false
-          in
-          let background_cleanup =
-            match args with
-            | Wire.String _ :: options :: _ ->
-                Wire.get "background?" options = Some (Wire.Bool true)
-            | _ -> false
-          in
-          let prepared =
-            if Sqlite.pooled_runtime () then
-              Sqlite.prepare_pool ~name:(Graph_dir.pool_name repo)
-            else Db_worker_effect.pure ()
-          in
-          Db_worker_effect.bind prepared (fun () ->
-          cancel_ui_requests "unsafe-unlink-db" repo;
-          Endpoint_import.clear_import_state repo;
-          close_db_aux repo;
-          (* cljs unsafe-unlink-db: pool.removeVfs on browser; node
-             clears the repo dir's contents but keeps the dir itself —
-             the graph-lifecycle admission check requires the graph dir
-             to exist. *)
-          Sync_assets.after_asset_writes repo (fun () ->
-              (if Sqlite.pooled_runtime () then Sqlite.remove_vfs ~repo
-               else
-                 Db_worker_effect.bind
-                   (File_sys.readdir (db_dir repo))
-                   (fun entries ->
-                     let search_db = Endpoint_search.search_db_path repo in
-                     Db_worker_effect.map
-                       (fun _ -> ())
-                       (Db_worker_effect.all
-                          (List.map
-                             (fun entry ->
-                               File_sys.remove (Filename.concat (db_dir repo) entry))
-                             entries
-                           @ List.map remove_file_if_present
-                               [ search_db; search_db ^ "-shm"; search_db ^ "-wal" ]))))
-              |> Db_worker_effect.map (fun () ->
-                 if broadcast_deletion then
-                   Broadcast.to_clients ~kind:"local-graph-gone"
-                     ~transit_payload:
-                       (Transit_codec.to_string
-                          (Wire.Array
-                             [ Wire.Keyword "local-graph-gone"
-                             ; Wire.Map
-                                 [ (Wire.Keyword "repo", Wire.String repo) ] ]));
-                 if broadcast_deletion || background_cleanup then
-                   Lifecycle_hooks.local_graph_deleted repo;
-                 Wire.nil)))
-      | _ -> invalid_arg "unsafe-unlink-db expects repo")
+      let background_cleanup =
+        match args with
+        | Wire.String _ :: options :: _ ->
+            Wire.get "background?" options = Some (Wire.Bool true)
+        | _ -> false
+      in
+      let prepared =
+        if Sqlite.pooled_runtime () then
+          Sqlite.prepare_pool ~name:(Graph_dir.pool_name repo)
+        else Db_worker_effect.pure ()
+      in
+      Db_worker_effect.bind prepared (fun () ->
+      cancel_ui_requests "unsafe-unlink-db" repo;
+      Endpoint_import.clear_import_state repo;
+      close_db_aux repo;
+      (* cljs unsafe-unlink-db: pool.removeVfs on browser; node
+         clears the repo dir's contents but keeps the dir itself —
+         the graph-lifecycle admission check requires the graph dir
+         to exist. *)
+      Sync_assets.after_asset_writes repo (fun () ->
+          (if Sqlite.pooled_runtime () then Sqlite.remove_vfs ~repo
+           else
+             Db_worker_effect.bind
+               (File_sys.readdir (db_dir repo))
+               (fun entries ->
+                 let search_db = Endpoint_search.search_db_path repo in
+                 Db_worker_effect.map
+                   (fun _ -> ())
+                   (Db_worker_effect.all
+                      (List.map
+                         (fun entry ->
+                           File_sys.remove (Filename.concat (db_dir repo) entry))
+                         entries
+                       @ List.map remove_file_if_present
+                           [ search_db; search_db ^ "-shm"; search_db ^ "-wal" ]))))
+          |> Db_worker_effect.map (fun () ->
+             if broadcast_deletion then
+               Broadcast.to_clients ~kind:"local-graph-gone"
+                 ~transit_payload:
+                   (Transit_codec.to_string
+                      (Wire.Array
+                         [ Wire.Keyword "local-graph-gone"
+                         ; Wire.Map
+                             [ (Wire.Keyword "repo", Wire.String repo) ] ]));
+             if broadcast_deletion || background_cleanup then
+               Lifecycle_hooks.local_graph_deleted repo;
+             Wire.nil)))
+  | _ -> invalid_arg "unsafe-unlink-db expects repo"
+
+let register_unsafe_unlink_db () =
+  Dispatcher.register "thread-api/unsafe-unlink-db" unsafe_unlink_db
 
 (* :thread-api/release-access-handles [repo] — closes any active import
    state and pauses the OPFS pool's access handles; node/native storage
    holds none. *)
-let () =
+let register_release_access_handles () =
   Dispatcher.register "thread-api/release-access-handles" (fun args ->
       let args =
         match args with
@@ -871,7 +869,7 @@ let () =
       | _ -> invalid_arg "release-access-handles expects repo")
 
 (* :thread-api/reset-db [repo db-transit] — handler/maintenance.cljs *)
-let () =
+let register_reset_db () =
   Dispatcher.register "thread-api/reset-db" (fun args ->
       let repo =
         match args with
@@ -916,7 +914,7 @@ let () =
 (* :thread-api/gc-graph [repo] — handler/maintenance.cljs: a missing or
    unopened repo resolves nil; the graph-last-gc-at tx goes through the
    worker pipeline like cljs ldb/transact!. *)
-let () =
+let register_gc_graph () =
   Dispatcher.register "thread-api/gc-graph" (fun args ->
       let repo =
         match args with
@@ -944,7 +942,7 @@ let () =
        | _ -> Db_worker_effect.pure Wire.nil))
 
 (* :thread-api/backup-db-sqlite [repo dst-path] — sqlite backup to dst-path *)
-let () =
+let register_backup_db_sqlite () =
   Dispatcher.register "thread-api/backup-db-sqlite" (fun args ->
       let repo =
         match args with
@@ -977,3 +975,18 @@ let () =
                 Db_worker_effect.pure
                   (Wire.Map [ Wire.Keyword "path", Wire.String dst ])
             | None -> Db_worker_effect.pure Wire.nil)))
+
+let init () =
+  register_init ();
+  register_list_db ();
+  register_db_exists ();
+  Worker_state.close_graph_resources_fn := close_db_aux;
+  Dispatcher.register "thread-api/create-or-open-db" (fun args -> create_or_open_db args);
+  register_close_db ();
+  register_db_sync_close_db ();
+  wire_open_snapshot ();
+  register_unsafe_unlink_db ();
+  register_release_access_handles ();
+  register_reset_db ();
+  register_gc_graph ();
+  register_backup_db_sqlite ()

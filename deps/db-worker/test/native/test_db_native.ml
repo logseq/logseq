@@ -56,8 +56,6 @@
 open Datascript
 open Test_shared
 
-(* Endpoint modules self-register via top-level Dispatcher.register
-   effects; force module init before invoking by name. *)
 let () = Worker_core.init ()
 
 (* ---------- deps/db/test/logseq/db_test.cljs ---------- *)
@@ -1275,9 +1273,6 @@ let test_transact_new_graph_refs_skips_pipeline_test () =
   Db_tx.transact_pipeline_fn := saved
 
 (* ---------- property/class/validate test helpers ---------- *)
-
-(* Force Endpoint_property module init so its Dispatcher.register effects run *)
-let () = ignore Endpoint_property.get_property_node_selector_data
 
 let str_contains (s : string) (sub : string) : bool =
   let ls = String.length s and lsub = String.length sub in

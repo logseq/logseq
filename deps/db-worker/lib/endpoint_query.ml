@@ -1,13 +1,6 @@
 (* Thread-api query endpoints ported from
    src/main/frontend/worker/handler/query.cljs.
-
-   Maintainer wiring — Worker_core.init must force-link this module:
-     ignore Endpoint_query.query_dsl_query;
-     ignore Endpoint_query.query_dsl_custom_query;
-     ignore Endpoint_query.task_spent_time;
-     ignore Endpoint_query.resolve_query_inputs;
-     ignore Endpoint_query.query_custom;
-*)
+   Endpoint registration is explicit in init (). *)
 
 open Datascript
 
@@ -371,8 +364,6 @@ let query_dsl_query args =
                | None -> Wire.nil)
         | None -> Db_worker_effect.pure Wire.nil))
 
-let () = Read_query.register "thread-api/query-dsl-query" query_dsl_query
-
 (* :thread-api/query-dsl-custom-query [repo query-m opts] *)
 let query_dsl_custom_query args =
   let repo = require_repo args in
@@ -415,8 +406,6 @@ let query_dsl_custom_query args =
                         rows)
                | None -> Wire.nil)
         | None -> Db_worker_effect.pure Wire.nil))
-
-let () = Read_query.register "thread-api/query-dsl-custom-query" query_dsl_custom_query
 
 (* ---------- task-spent-time ---------- *)
 
@@ -560,8 +549,6 @@ let task_spent_time args =
               task_spent_time_impl (Datascript.db conn) id (Time.now ())
           | None -> Wire.nil))
 
-let () = Read_query.register "thread-api/task-spent-time" task_spent_time
-
 (* :thread-api/resolve-query-inputs [repo inputs {:keys [current-page current-page-title today-title]}] *)
 let resolve_query_inputs args =
   let repo = require_repo args in
@@ -609,8 +596,6 @@ let resolve_query_inputs args =
        in
        Db_worker_effect.pure (Wire.Array resolved))
 
-let () = Read_query.register "thread-api/resolve-query-inputs" resolve_query_inputs
-
 (* :thread-api/query-custom [repo query-m context] *)
 let query_custom args =
   let repo = require_repo args in
@@ -625,4 +610,9 @@ let query_custom args =
            let query_m = Option.value (arg args 1) ~default:Wire.nil in
            execute_custom_query (Datascript.db conn) query_m ctx)
 
-let () = Read_query.register "thread-api/query-custom" query_custom
+let init () =
+  Read_query.register "thread-api/query-dsl-query" query_dsl_query;
+  Read_query.register "thread-api/query-dsl-custom-query" query_dsl_custom_query;
+  Read_query.register "thread-api/task-spent-time" task_spent_time;
+  Read_query.register "thread-api/resolve-query-inputs" resolve_query_inputs;
+  Read_query.register "thread-api/query-custom" query_custom

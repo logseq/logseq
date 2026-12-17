@@ -77,11 +77,9 @@ let conn =
   ignore (Datascript.transact_conn_string conn fixture_edn);
   conn
 
-(* Force module init so the endpoint registrations run (in worker_core.ml
-   these are `ignore Module.fn` lines wired by the maintainer). *)
 let () =
-  ignore Endpoint_block.get_blocks;
-  ignore Render_resource.get_render_snapshots;
+  Endpoint_block.init ();
+  Render_resource.init ();
   Worker_state.set_datascript_conn repo conn
 
 let invoke name args =

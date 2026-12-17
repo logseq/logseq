@@ -549,7 +549,7 @@ let listen_db_checksum repo conn =
                 !update_checksum repo r)))
 
 (* built-in deferred listeners — mirror queues jobs with debounce *)
-let () =
+let register_markdown_mirror_listener () =
   register "markdown-mirror" (fun repo r ->
       Db_worker_effect.async (fun () ->
           Db_worker_effect.map (fun _ -> ())
@@ -570,4 +570,7 @@ let capture_error (api : string) (payload : Wire.t) (extra : Wire.t) : unit =
                 ; Wire.keyword "extra", extra ] ]))
 
 (* sync-deps: capture-error reporting *)
-let () = Sync_deps.capture_error := Some capture_error
+
+let init () =
+  register_markdown_mirror_listener ();
+  Sync_deps.capture_error := Some capture_error

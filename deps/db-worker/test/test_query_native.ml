@@ -298,14 +298,11 @@ let () =
     (Db_inputs.resolve_input db (Keyword "nonsense") empty_ctx
      = Keyword "nonsense")
 
-(* ---- thread-api endpoints (force-link Endpoint_query) ---- *)
+(* ---- thread-api endpoints ---- *)
 
 let () =
-  ignore Endpoint_query.query_dsl_query;
-  ignore Endpoint_query.query_dsl_custom_query;
-  ignore Endpoint_query.task_spent_time;
-  ignore Endpoint_query.resolve_query_inputs;
-  ignore Endpoint_query.query_custom;
+  Endpoint_query.init ();
+  Endpoint_property.init ();
   Worker_state.set_datascript_conn repo conn;
   let invoke name args =
     await (Dispatcher.invoke_transit name (Transit_codec.to_string (Wire.Array args)))
@@ -520,7 +517,6 @@ let () =
 
   (* get-date-scheduled-or-deadlines: scheduled-in-range todo is grouped under
      its page; done and canceled blocks are filtered out *)
-  ignore Endpoint_property.get_date_scheduled_or_deadlines_endpoint;
   ignore
     (Datascript.transact_conn_string conn
        "[{:db/ident :logseq.property/status.canceled :block/title \"Canceled\"}

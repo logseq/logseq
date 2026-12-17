@@ -1075,4 +1075,6 @@ let repair_graph ?through ?(is_current = fun () -> true) repo =
   download_snapshot ~repair:basis ~fresh:false repo graph_id graph_e2ee
 
 (* sync-deps: platform streaming http transport *)
-let () = Sync_deps.http_send_stream := Some Http_bytes.send_stream
+
+let init () =
+  Sync_deps.http_send_stream := Some Http_bytes.send_stream

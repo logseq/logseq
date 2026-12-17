@@ -183,7 +183,7 @@ let get_first_url_property_value args =
               | Some v -> v
               | None -> Wire.nil)))
 
-let () =
+let register_get_first_url_property_value () =
   Read_query.register "thread-api/get-first-url-property-value"
     get_first_url_property_value
 
@@ -200,8 +200,6 @@ let get_all_classes args =
               ~except_extends_hidden_tags:
                 (opt_bool opts "except-extends-hidden-tags?" ~default:false))))
 
-let () = Read_query.register "thread-api/get-all-classes" get_all_classes
-
 (* :thread-api/get-structured-children [repo class-id] *)
 let get_structured_children args =
   with_conn args (fun db ->
@@ -213,7 +211,7 @@ let get_structured_children args =
                   (Db_class.get_structured_children db cid))
          | None -> Wire.nil))
 
-let () =
+let register_get_structured_children () =
   Read_query.register "thread-api/get-structured-children"
     get_structured_children
 
@@ -226,7 +224,7 @@ let get_class_extends_children_tree args =
              Wire.Array (class_extends_children_tree db cid [])
          | None -> Wire.nil))
 
-let () =
+let register_get_class_extends_children_tree () =
   Read_query.register "thread-api/get-class-extends-children-tree"
     get_class_extends_children_tree
 
@@ -260,7 +258,7 @@ let get_block_class_default_properties args =
                      | None -> None)
                   r.classes_properties))))
 
-let () =
+let register_get_block_class_default_properties () =
   Read_query.register "thread-api/get-block-class-default-properties"
     get_block_class_default_properties
 
@@ -275,7 +273,7 @@ let get_class_properties args =
                   (Outliner_property.get_class_properties class_))
          | None -> Wire.nil))
 
-let () =
+let register_get_class_properties () =
   Read_query.register "thread-api/get-class-properties" get_class_properties
 
 (* :thread-api/get-property-closed-values [repo property-ident] *)
@@ -286,7 +284,7 @@ let get_property_closed_values args =
          | Some property -> property_closed_values db property
          | None -> Wire.nil))
 
-let () =
+let register_get_property_closed_values () =
   Read_query.register "thread-api/get-property-closed-values"
     get_property_closed_values
 
@@ -328,7 +326,7 @@ let reorder_property_closed_value args =
       pure (property_closed_values db (Option.get (Ldb.ent_of_id db property.id)))
   | _ -> invalid_arg "Expected a property, two choice UUIDs and a drop direction"
 
-let () =
+let register_reorder_property_closed_value () =
   Dispatcher.register "thread-api/reorder-property-closed-value" reorder_property_closed_value
 
 (* get-property-values option decode *)
@@ -848,7 +846,7 @@ let get_property_node_selector_data args =
          | Some option -> property_node_selector_data db option
          | None -> Wire.nil))
 
-let () =
+let register_get_property_node_selector_data () =
   Read_query.register "thread-api/get-property-node-selector-data"
     get_property_node_selector_data
 
@@ -864,8 +862,6 @@ let get_class_objects args =
                   Plain_value.with_explicit_ref_fields_recursive
                     (Wire.Array xs))
          | None -> Wire.nil))
-
-let () = Read_query.register "thread-api/get-class-objects" get_class_objects
 
 (* :thread-api/validate-block-tag [repo block-id tag-id] *)
 let validate_block_tag args =
@@ -896,8 +892,6 @@ let validate_block_tag args =
                    | Some p -> p
                    | None -> w ) ]))
 
-let () = Dispatcher.register "thread-api/validate-block-tag" validate_block_tag
-
 (* :thread-api/get-property-values [repo option] *)
 let get_property_values args =
   with_conn args (fun db ->
@@ -912,7 +906,7 @@ let get_property_values args =
               | _ -> Wire.nil)
          | None -> Wire.nil))
 
-let () =
+let register_get_property_values () =
   Read_query.register "thread-api/get-property-values" get_property_values
 
 (* entity-util/get-entity-types — tag idents mapped to type keywords *)
@@ -1039,7 +1033,7 @@ let get_all_properties_endpoint args =
       in
       pure (get_all_properties db opts))
 
-let () =
+let register_get_all_properties () =
   Read_query.register "thread-api/get-all-properties" get_all_properties_endpoint
 
 (* :thread-api/validate-property-value [repo option] *)
@@ -1061,7 +1055,7 @@ let validate_property_value args =
              Outliner_property.validate_property_value db property value
          | None -> Wire.nil))
 
-let () =
+let register_validate_property_value () =
   Dispatcher.register "thread-api/validate-property-value" validate_property_value
 
 (* handler/property.cljs convert-tag-to-page-tx *)
@@ -1123,8 +1117,6 @@ let convert_tag_to_page args =
        [ ("outliner-op", Keyword "save-block") ]);
   pure Wire.nil
 
-let () = Dispatcher.register "thread-api/convert-tag-to-page" convert_tag_to_page
-
 (* handler/property.cljs convert-page-to-tag-tx *)
 let convert_page_to_tag_tx db (page_id : entity_id) : Wire.t list =
   let page =
@@ -1168,8 +1160,6 @@ let convert_page_to_tag args =
        (convert_page_to_tag_tx (Datascript.db conn) page_id)
        [ ("outliner-op", Keyword "save-block") ]);
   pure Wire.nil
-
-let () = Dispatcher.register "thread-api/convert-page-to-tag" convert_page_to_tag
 
 (* cljs walk/postwalk over Wire.t — children first, then the fn. *)
 let rec wire_postwalk (f : Wire.t -> Wire.t) (v : Wire.t) : Wire.t =
@@ -1304,7 +1294,7 @@ let get_date_scheduled_or_deadlines_endpoint args =
         (get_date_scheduled_or_deadlines db (epoch_ms_arg 1)
            (epoch_ms_arg 2)))
 
-let () =
+let register_get_date_scheduled_or_deadlines () =
   Read_query.register "thread-api/get-date-scheduled-or-deadlines"
     get_date_scheduled_or_deadlines_endpoint
 
@@ -1336,7 +1326,7 @@ let get_display_properties_endpoint args =
                   | Some v -> Clj_value.truthy (Ds_wire.value_of_transit v)
                   | None -> false)))
 
-let () =
+let register_get_display_properties () =
   Read_query.register "thread-api/get-display-properties"
     get_display_properties_endpoint
 
@@ -1421,6 +1411,27 @@ let reorder_display_property args =
        [ ("outliner-op", Keyword "save-block") ]);
   pure Wire.nil
 
-let () =
+let register_reorder_display_property () =
   Dispatcher.register "thread-api/reorder-display-property"
     reorder_display_property
+
+let init () =
+  register_get_first_url_property_value ();
+  Read_query.register "thread-api/get-all-classes" get_all_classes;
+  register_get_structured_children ();
+  register_get_class_extends_children_tree ();
+  register_get_block_class_default_properties ();
+  register_get_class_properties ();
+  register_get_property_closed_values ();
+  register_reorder_property_closed_value ();
+  register_get_property_node_selector_data ();
+  Read_query.register "thread-api/get-class-objects" get_class_objects;
+  Dispatcher.register "thread-api/validate-block-tag" validate_block_tag;
+  register_get_property_values ();
+  register_get_all_properties ();
+  register_validate_property_value ();
+  Dispatcher.register "thread-api/convert-tag-to-page" convert_tag_to_page;
+  Dispatcher.register "thread-api/convert-page-to-tag" convert_page_to_tag;
+  register_get_date_scheduled_or_deadlines ();
+  register_get_display_properties ();
+  register_reorder_display_property ()
