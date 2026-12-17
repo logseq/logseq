@@ -37,6 +37,10 @@
 open Datascript
 open Test_shared
 
+let () =
+  Sync_replay.init ();
+  Sync_client.init ()
+
 let kw (s : string) : Wire.t = Wire.Keyword s
 
 let repo_a = "db-sync-sim-repo-a"

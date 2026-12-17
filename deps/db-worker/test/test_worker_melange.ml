@@ -144,6 +144,7 @@ let () =
 
 let () =
   Fest.Promise.test "graph replacement waits for a browser asset write already in progress" (fun () ->
+    Worker_core.init ();
     let repo = "logseq_db_asset-handoff" in
     let before = "0180a55d-0000-7000-0000-000000000010" in
     let after = "0180a55d-0000-7000-0000-000000000011" in
