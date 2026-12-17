@@ -912,7 +912,9 @@
         (assert-input-value "#[[hello]]")
         (assert/assert-have-count tag-hint 0)
         (is (drawn-where-the-input-has-it? "]]"))
-        (assert/assert-is-visible (cmdk-item "Create tag called 'hello'"))
+        ;; the picker's New tag, not the list's Create tag, while it's up
+        (assert/assert-is-visible (loc/filter picker-chosen :has-text "hello"))
+        (assert/assert-have-count (cmdk-item "Create tag called 'hello'") 0)
         (assert/assert-have-count (cmdk-item "[[]]") 0))
 
       (testing "typing the closing ]] steps over them"

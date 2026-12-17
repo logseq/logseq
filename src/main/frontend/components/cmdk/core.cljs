@@ -243,7 +243,7 @@
   "Rows for a title with tags (`Notes #Lecture`): make the page with the
    tags, or open the page of that title / add the tags to it. A `#name`
    that is a page instead of a tag holds the row back and offers that
-   page's Convert row after it, unless the picker offers it (it's up) or
+   page's Convert row after it, unless the picker's popover offers it or
    Esc there turned it down."
   [tag-ctx title tag-names]
   (let [picking? (tag-pill/picking? tag-ctx)
@@ -306,10 +306,10 @@
 
 (defn- page-or-tag-items
   "Today's Create page / Create tag / Configure tag row, for text without
-   tags or with nothing but one (`#Lecture`). While the picker is up for
-   that one, making the tag (Create tag, Convert) is the picker's alone."
+   tags or with nothing but one (`#Lecture`). While the picker's popover is
+   up for that one, making the tag (Create tag, Convert) is its alone."
   [tag-ctx q tokens title]
-  (let [picking? (tag-pill/picking? tag-ctx)
+  (let [popover? (tag-pill/popover-up? tag-ctx)
         sole-tag (tag-tokens/sole-tag q)
         class? (string/starts-with? (string/triml q) "#")
         class-name (string/trim (or sole-tag (tag-tokens/class-text (string/triml q))))
@@ -343,7 +343,7 @@
         [(assoc (convert-page-item page-to-tag) :show-tag? true)])
 
       ;; …and its New tag row (one that can't be made keeps its reason here)
-      (and picking? class? (not class) (not invalid))
+      (and popover? class? (not class) (not invalid))
       nil
 
       (and (or class? class (nil? (db/get-page q)))

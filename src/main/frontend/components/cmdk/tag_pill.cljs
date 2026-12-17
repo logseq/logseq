@@ -426,11 +426,17 @@
 
 (defn picking?
   "Whether the picker is up for the token at the caret, so the results below
-   only wait: none is highlighted, create rows show the text as typed, the
-   tag's own rows (Convert, Create tag) are the picker's alone, and the
-   list recedes behind it."
+   only wait: none is highlighted, create rows show the text as typed, and
+   the list recedes behind it."
   [ctx]
   (some? (:active (model ctx))))
+
+(defn popover-up?
+  "Whether the picker's popover is up (a tag with rows to list, or a
+   built-in's message): the tag's own rows (Convert, Create tag) are its
+   alone then."
+  [ctx]
+  (:popover? (model ctx)))
 
 (defn- picks-on-enter?*
   [{:keys [chosen settled?]}]
@@ -587,10 +593,10 @@
 
 (defn list-offers-convert?
   "Whether the Omnibox's list may offer converting `page` to a tag: not
-   while the picker is up (Convert is its row then), nor once Esc there
-   turned it down."
+   while the picker's popover is up (Convert is its row then), nor once Esc
+   there turned it down."
   [ctx page]
-  (not (or (picking? ctx) (declined? ctx page))))
+  (not (or (popover-up? ctx) (declined? ctx page))))
 
 (defn on-input!
   "After the input value changed (not while composing): typing `#` or ⌫ into
