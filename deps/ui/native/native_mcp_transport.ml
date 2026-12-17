@@ -215,10 +215,13 @@ let handle_post t ~headers ~body =
                       end
                 end
                 else
-                  match find_session t headers with
-                  | None ->
-                      json_error ~status:400 ~code:(-32000) "Bad Request: No valid session ID provided"
-                  | Some session ->
+                  match header_value headers "mcp-session-id", find_session t headers with
+                  | None, _ ->
+                      json_error ~status:400 ~code:(-32000)
+                        "Bad Request: Mcp-Session-Id header is required"
+                  | Some _, None ->
+                      json_error ~status:404 ~code:(-32001) "Session not found"
+                  | Some _, Some session ->
                       if not (valid_protocol_version headers) then unsupported_protocol_version_response headers
                       else
                         let frames = dispatch_json session parsed in
@@ -234,9 +237,10 @@ let handle_get t ~headers =
     Fun.protect
       ~finally:(fun () -> Mutex.unlock t.lock)
       (fun () ->
-        match find_session t headers with
-        | None -> text_error 400 "Invalid or missing session ID"
-        | Some _ ->
+        match header_value headers "mcp-session-id", find_session t headers with
+        | None, _ -> text_error 400 "Invalid or missing session ID"
+        | Some _, None -> json_error ~status:404 ~code:(-32001) "Session not found"
+        | Some _, Some _ ->
             if valid_protocol_version headers then open_sse_response ()
             else unsupported_protocol_version_response headers)
   end
@@ -252,7 +256,7 @@ let handle_delete t ~headers =
         | None -> text_error 400 "Invalid or missing session ID"
         | Some id -> (
             match Hashtbl.find_opt t.sessions id with
-            | None -> text_error 400 "Invalid or missing session ID"
+            | None -> json_error ~status:404 ~code:(-32001) "Session not found"
             | Some _ ->
                 if not (valid_protocol_version headers) then unsupported_protocol_version_response headers
                 else begin

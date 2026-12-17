@@ -292,7 +292,26 @@ let test_mcp_transport () =
   check (delete_response.status = 200) "DELETE /mcp status was %d" delete_response.status;
   check (Native_mcp_transport.session_count transport = 0) "DELETE /mcp did not remove the session";
   let response = post_json transport ~session_id port list_request in
-  check (response.status = 400) "deleted session status was %d" response.status;
+  check (response.status = 404) "deleted session status was %d" response.status;
+  let missing_response = post_json transport port list_request in
+  check (missing_response.status = 400) "missing session status was %d" missing_response.status;
+  let unknown_get =
+    Native_mcp_transport.handle_get transport
+      ~headers:
+        [ "host", "127.0.0.1:" ^ string_of_int port
+        ; "accept", "text/event-stream"
+        ; "mcp-session-id", session_id
+        ]
+  in
+  check (unknown_get.status = 404) "unknown GET session status was %d" unknown_get.status;
+  let unknown_delete =
+    Native_mcp_transport.handle_delete transport
+      ~headers:
+        [ "host", "127.0.0.1:" ^ string_of_int port
+        ; "mcp-session-id", session_id
+        ]
+  in
+  check (unknown_delete.status = 404) "unknown DELETE session status was %d" unknown_delete.status;
   let bad_accept = Native_mcp_transport.handle_post transport ~headers:(List.filter (fun (name, _) -> name <> "accept") (mcp_headers port)) ~body:list_request in
   check (bad_accept.status = 406) "POST /mcp without both accept types status was %d" bad_accept.status;
   let ipv6_transport = Native_mcp_transport.create ~server ~host:"::1" ~port in
