@@ -562,6 +562,41 @@
       (finally
         (close-omnibox!)))))
 
+(defn- layer-matches-input?
+  "Whether the colour layer draws just the input's text, so each glyph sits
+  where the input's own caret, selection and clicks put it."
+  []
+  (w/eval-js "(() => {
+     const el = document.querySelector('.cp__cmdk-search-input');
+     const layer = document.querySelector('.cp__cmdk-tag-layer.is-active .cp__cmdk-tag-layer-text');
+     return !!layer && layer.textContent === el.value;
+   })()"))
+
+(deftest tag-hint-moves-no-text
+  (testing "an empty tag with text after it (`#[[]] hello`) draws no hint, which would push the text off the caret"
+    (open-omnibox!)
+    (try
+      (type-in-omnibox! "#[[a]] hello")
+      ;; the caret after the a, then ⌫: the picker opens on the empty tag
+      (w/eval-js "(() => { const el = document.querySelector('.cp__cmdk-search-input'); el.focus(); el.setSelectionRange(4, 4); })()")
+      (k/backspace)
+      (assert-input-value "#[[]] hello")
+      (assert/assert-is-visible typing-pill)
+      (assert/assert-have-count tag-hint 0)
+      (is (layer-matches-input?) "hello stays where the input has it")
+
+      (testing "at the end the hint shows, after all the text"
+        (w/eval-js "(() => { const el = document.querySelector('.cp__cmdk-search-input'); el.focus(); el.setSelectionRange(el.value.length, el.value.length); })()")
+        (type-in-omnibox! " #")
+        (assert/assert-is-visible (loc/filter tag-hint :has-text "Search for a tag"))
+        (is (w/eval-js "(() => {
+               const el = document.querySelector('.cp__cmdk-search-input');
+               const layer = document.querySelector('.cp__cmdk-tag-layer.is-active .cp__cmdk-tag-layer-text');
+               return layer.textContent.startsWith(el.value) && layer.lastElementChild.classList.contains('cp__cmdk-tag-hint');
+             })()")))
+      (finally
+        (close-omnibox!)))))
+
 (def ^:private wikidata-api "**/w/api.php**")
 
 (defn- serve-wikidata!

@@ -376,8 +376,10 @@
      :settled? settled?
      :ghost ghost
      ;; A `#` with no name yet has nothing to list: its hint is drawn in
-     ;; the input after it, never in a popover over the results.
-     :hint? (boolean (and active (string/blank? q)))
+     ;; the input after it, never in a popover over the results. Only at
+     ;; the end, as the ghost: drawn before text (`#[[]] hello`) it would
+     ;; push that text off the input's own glyphs, caret and clicks.
+     :hint? (boolean (and active (string/blank? q) (= (:end active) (count value))))
      ;; the popover hangs only with rows, or a built-in tag's message
      :popover? (boolean (and active (or (seq rows) reserved)))
      :reserved reserved

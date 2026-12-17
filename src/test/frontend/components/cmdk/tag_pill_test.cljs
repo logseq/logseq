@@ -128,14 +128,14 @@
     (is (not (tag-pill/same-page? nil book)))))
 
 (defn- picker-model
-  "The picker's model with `value` typed and the caret at its end, the
-   picker open (a typed `#` opens it) unless `:open? false`."
-  [value catalog & {:keys [open? composing?] :or {open? true composing? false}}]
+  "The picker's model with `value` typed and the caret at its end (or
+   `:caret`), the picker open (a typed `#` opens it) unless `:open? false`."
+  [value catalog & {:keys [open? composing? caret] :or {open? true composing? false}}]
   (let [ctx (tag-pill/init-ctx {:*input (atom value)
                                 :input-ref (atom nil)
                                 :set-input! (fn [_value])})]
     (reset! (:*catalog ctx) catalog)
-    (reset! (:*caret ctx) (count value))
+    (reset! (:*caret ctx) (or caret (count value)))
     (reset! (:*open? ctx) open?)
     (reset! (:*composing? ctx) composing?)
     (tag-pill/model ctx)))
@@ -172,4 +172,20 @@
         (is (not (:hint? m)))))
     (testing "closed (Esc) or composing, there's no hint either"
       (is (not (:hint? (picker-model "Rerun plan #" catalog :open? false))))
-      (is (not (:hint? (picker-model "Rerun plan #" catalog :composing? true)))))))
+      (is (not (:hint? (picker-model "Rerun plan #" catalog :composing? true)))))
+    (testing "with text after the token no hint is drawn: in the input's text
+              flow it would push that text off the caret and clicks"
+      ;; `#[[a]] hello`, the a deleted: the caret is between the brackets
+      (let [m (picker-model "#[[]] hello" catalog :caret 3)]
+        (is (some? (:active m)) "the picker is still on the empty tag")
+        (is (not (:hint? m)))
+        (is (not (:popover? m))))
+      (let [m (picker-model "Notes #[[]] more" catalog :caret 9)]
+        (is (some? (:active m)))
+        (is (not (:hint? m))))
+      (testing "but right at the end it is"
+        (is (:hint? (picker-model "Notes #[[]]" catalog :caret 9))))
+      (testing "a # typed before other words is no tag at all"
+        (let [m (picker-model "Notes # hello" catalog :caret 7)]
+          (is (nil? (:active m)))
+          (is (not (:hint? m))))))))
