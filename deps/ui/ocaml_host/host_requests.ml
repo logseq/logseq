@@ -34,14 +34,20 @@ let open_native_window executable args =
   with Unix.Unix_error (error, operation, _) ->
     log "open native window failed: %s: %s" operation (Unix.error_message error)
 
-(* Bundle launches have no reachable stderr — mirror a diagnostic line
-   into the shared host log the same way logseq_native.filelog does. *)
+(* Bundle launches have no reachable stderr — mirror diagnostics into a
+   per-process host log the same way logseq_native.filelog does. *)
+let debug_log_path () =
+  match Sys.getenv_opt "LOGSEQ_NATIVE_DEBUG_LOG" with
+  | Some p when p <> "" -> p
+  | _ ->
+      Filename.concat (Filename.get_temp_dir_name ())
+        (Printf.sprintf "logseq_native_host-%d.log" (Unix.getpid ()))
+
 let filelog fmt =
   match
     (try
        Some
-         (open_out_gen [ Open_append; Open_creat ] 0o644
-            "/tmp/logseq_native_host.log")
+         (open_out_gen [ Open_append; Open_creat ] 0o600 (debug_log_path ()))
      with _ -> None)
   with
   | Some oc ->
