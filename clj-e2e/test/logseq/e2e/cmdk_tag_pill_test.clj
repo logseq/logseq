@@ -366,6 +366,40 @@
         (ls-api-call! :app.setRightSidebarVisible false)
         (close-omnibox!)))))
 
+(deftest enter-on-a-row-chosen-while-the-typed-page-is-looked-up-opens-that-row-once
+  (testing "↵, a row chosen before that ↵'s page is looked up, then ↵: the row's page opens, once, and not the page looked up after"
+    ;; staying on the page the test opened on
+    (doseq [title ["Lantern hall" "Lantern shop"]]
+      (ls-api-call! :editor.createPage title nil {:redirect false}))
+    (is (not= "Lantern shop" (page/get-page-name)))
+    (try
+      (open-omnibox!)
+      (w/fill input "Lantern")
+      ;; its rows in: Lantern shop's (as a page, and recently updated)
+      (w/wait-for (.first (loc/filter "[data-cmdk-item]" :has-text "Lantern shop")))
+      (let [history-length #(w/eval-js "history.length")
+            before (history-length)]
+        ;; in one task, so before the first ↵'s page is looked up
+        (w/eval-js "(() => {
+                      const el = document.querySelector('.cp__cmdk-search-input');
+                      const enter = () => el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true}));
+                      el.focus();
+                      el.setSelectionRange(el.value.length, el.value.length);
+                      document.execCommand('insertText', false, ' hall');
+                      enter();
+                      const row = [...document.querySelectorAll('[data-cmdk-item]')].find(r => r.textContent.includes('Lantern shop'));
+                      row.dispatchEvent(new MouseEvent('mousemove', {bubbles: true, movementX: 1}));
+                      enter();
+                    })()")
+        (w/wait-for (main-page-title "Lantern shop"))
+        (w/wait-for-not-visible input)
+        ;; the page the first ↵ looked up would open right after
+        (util/wait-timeout 500)
+        (is (= "Lantern shop" (page/get-page-name)) "not Lantern hall, the text the first ↵ looked up")
+        (is (= (inc before) (history-length)) "opened once"))
+      (finally
+        (close-omnibox!)))))
+
 (deftest a-page-becomes-a-tag-only-through-its-convert-row
   (testing "pasting `New meeting #Research` + ↵, Research a page, leaves Research a page"
     (when-not (ls-api-call! :editor.getPage "Research")

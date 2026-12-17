@@ -155,3 +155,20 @@
            (state/cmdk-block-search-options {:filter-group :nodes
                                              :dev? true
                                              :action :move-blocks})))))
+
+(deftest enter-plan-a-row-chosen-wins-and-a-wait-is-bounded
+  (let [text ["Musr" nil]
+        waiting {:searched text :at 1000}
+        plan #(state/enter-plan (merge {:searched text :pending waiting :now 1025} %))]
+    (testing "↵ again on the same text while the first waits on its page: held, one page opens"
+      (is (= :hold (plan {}))))
+    (testing "a row chosen meanwhile: ↵ acts on it at once"
+      (is (= :act (plan {:chosen? true}))))
+    (testing "the rows for the text in meanwhile: ↵ acts on them at once"
+      (is (= :act (plan {:landed? true}))))
+    (testing "the first ↵ waiting too long: another looks the page up again"
+      (is (= :hold (plan {:now (+ 1000 (dec state/enter-hold-ms))})))
+      (is (= :look-up (plan {:now (+ 1000 state/enter-hold-ms)}))))
+    (testing "↵ on other text, or none waiting: the page is looked up"
+      (is (= :look-up (plan {:searched ["Mus" nil]})))
+      (is (= :look-up (plan {:pending nil}))))))

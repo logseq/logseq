@@ -107,3 +107,26 @@
       (cond-> nodes-base
         (contains? #{:move-blocks} action)
         (assoc :page-only? true)))))
+
+(def enter-hold-ms
+  "How long a ↵ waiting on the page its text names holds back another ↵
+   for the same text."
+  1000)
+
+(defn enter-plan
+  "What ↵ in the Omnibox does. `:act` at once on the row chosen (arrow keys,
+   pointer) or on the rows searched for the text, `landed?`: those win over
+   a ↵ still waiting. `:hold`, pressed again while a ↵ for the same text,
+   `pending` {:searched :at}, waits on its page, so that one page opens; not
+   past `enter-hold-ms`, should that wait never end. Else `:look-up` the page
+   the text names first."
+  [{:keys [chosen? landed? searched pending now]}]
+  (cond
+    (or chosen? landed?) :act
+
+    (and pending
+         (= searched (:searched pending))
+         (< (- now (:at pending)) enter-hold-ms))
+    :hold
+
+    :else :look-up))

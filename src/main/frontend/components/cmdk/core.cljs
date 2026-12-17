@@ -2027,29 +2027,36 @@
   [state e]
   (let [searched (searched-for state)
         !pending (::pending-enter state)]
-    ;; ↵ (or ⇧↵) again while one for the same text waits does nothing more:
-    ;; one page opens, as when ↵ opened it at once
-    (when-not (= searched (first @!pending))
-      (let [mark [searched (js-obj)]
-            done! (fn [& _] (when (identical? mark @!pending) (reset! !pending nil)))]
+    (case (cmdk-state/enter-plan {:chosen? (some? (some-> state ::highlighted-item deref))
+                                  :landed? (= searched @(::searched state))
+                                  :searched searched
+                                  :pending @!pending
+                                  :now (js/Date.now)})
+      :act
+      (do
+        ;; a ↵ still waiting on its page gives way: it opens nothing later
+        (reset! !pending nil)
+        (handle-action :default (with-live-default state) e))
+
+      ;; ↵ (or ⇧↵) again while one for the same text waits: one page opens,
+      ;; as when ↵ opened it at once
+      :hold nil
+
+      :look-up
+      (let [mark {:searched searched :at (js/Date.now)}
+            ;; not given way meanwhile: to a row chosen, to a ↵ on the rows,
+            ;; or, the wait too long, to another ↵
+            mine? #(identical? mark @!pending)]
         (reset! !pending mark)
-        (try
-          (-> (if (or (some-> state ::highlighted-item deref)
-                      (= searched @(::searched state)))
-                (handle-action :default (with-live-default state) e)
-                (p/let [page (<typed-page state)
-                        _ (when-not page (refresh-results! state))]
-                  (when (= searched (searched-for state))
-                    (handle-action :default
-                                   (if page
-                                     (assoc state ::fallback-item (first (existing-page-items page [] {})))
-                                     (with-live-default state))
-                                   e))))
-              (p/promise)
-              (p/finally done!))
-          (catch :default error
-            (done!)
-            (throw error)))))))
+        (-> (p/let [page (<typed-page state)
+                    _ (when (and (not page) (mine?)) (refresh-results! state))]
+              (when (and (mine?) (= searched (searched-for state)))
+                (handle-action :default
+                               (if page
+                                 (assoc state ::fallback-item (first (existing-page-items page [] {})))
+                                 (with-live-default state))
+                               e)))
+            (p/finally (fn [& _] (when (mine?) (reset! !pending nil)))))))))
 
 (defn- open-current-item-link
   "Opens a link for the current item if a page or block. For pages, opens the
@@ -3139,27 +3146,33 @@
                                              (state/get-current-repo))]
     (when (nil? raw-search-mode)
       (state/set-state! :search/mode :global))
-    {::ref (atom nil)
-     ::filter (atom filter-group)
-     ::input (atom input)
-     ::input-ref (atom nil)
-     ::all-items-cache (atom [])
-     ::scroll-container-ref (atom nil)
-     ::pending-scroll-item-idx (atom nil)
-     ::accel-start-ts (atom nil)
-     ::highlighted-item (atom nil)
-     ::focus-source (atom :keyboard)
-     ::results (atom default-results)
-     ;; what the rows in ::results were searched for, once they landed
-     ::searched (atom nil)
-     ;; what a ↵ still waiting on its page was pressed for (see `enter!`)
-     ::pending-enter (atom nil)
-     ::wikidata-cancel-token (atom nil)
-     ::wikidata-last-query (atom nil)
-     ::wikidata-debounce-timer (atom nil)
-     ::preview-enabled? (atom (boolean (storage/get :cmdk-preview-pane?)))
-     ::preview-debounced-item (atom nil)
-     ::sidebar? (:sidebar? opts)}))
+    (let [!highlighted-item (atom nil)
+          !pending-enter (atom nil)]
+      ;; a row chosen (arrow keys, pointer, click) wins over a ↵ still waiting
+      ;; on its page: that opens nothing later (see `enter!`)
+      (add-watch !highlighted-item ::pending-enter
+                 (fn [_ _ _ item] (when item (reset! !pending-enter nil))))
+      {::ref (atom nil)
+       ::filter (atom filter-group)
+       ::input (atom input)
+       ::input-ref (atom nil)
+       ::all-items-cache (atom [])
+       ::scroll-container-ref (atom nil)
+       ::pending-scroll-item-idx (atom nil)
+       ::accel-start-ts (atom nil)
+       ::highlighted-item !highlighted-item
+       ::focus-source (atom :keyboard)
+       ::results (atom default-results)
+       ;; what the rows in ::results were searched for, once they landed
+       ::searched (atom nil)
+       ;; what a ↵ still waiting on its page was pressed for, and when (see `enter!`)
+       ::pending-enter !pending-enter
+       ::wikidata-cancel-token (atom nil)
+       ::wikidata-last-query (atom nil)
+       ::wikidata-debounce-timer (atom nil)
+       ::preview-enabled? (atom (boolean (storage/get :cmdk-preview-pane?)))
+       ::preview-debounced-item (atom nil)
+       ::sidebar? (:sidebar? opts)})))
 
 (defn- with-tag-ctx
   "Add the `#tag` pill state, which rewrites the input through the same path
