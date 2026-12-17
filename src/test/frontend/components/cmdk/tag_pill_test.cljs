@@ -4,8 +4,10 @@
             [frontend.components.cmdk.tag-pill :as tag-pill]
             [frontend.components.cmdk.tag-tokens :as tag-tokens]
             [frontend.db :as db]
+            [frontend.db.async :as db-async]
             [frontend.test.helper :as test-helper]
-            [logseq.outliner.page :as outliner-page]))
+            [logseq.outliner.page :as outliner-page]
+            [promesa.core :as p]))
 
 (use-fixtures :each test-helper/start-and-destroy-db)
 
@@ -66,6 +68,19 @@
     (outliner-page/delete! (db/get-db test-helper/test-db false)
                            (:block/uuid (db/get-case-page "Bk")) {})
     (is (nil? (tag-pill/find-page "Bk")))))
+
+(deftest load-names-asks-for-a-name-only-a-property-has
+  (test-helper/load-test-files
+   {:properties {:website {:logseq.property/type :default :block/title "Website"}}
+    :pages-and-blocks [{:page {:block/title "Essay"}}]})
+  (let [asked (atom [])]
+    ;; asked at once; what the worker answers doesn't matter here
+    (with-redefs [db-async/<get-block (fn [_repo k _opts]
+                                        (swap! asked conj k)
+                                        (p/resolved nil))]
+      (tag-pill/<load-names! {:*loads (atom {})} ["Website" "essay"]))
+    ;; a page Website can be in the worker only; Essay is here
+    (is (= ["website"] @asked))))
 
 (deftest reserved-tags
   (load-graph!)

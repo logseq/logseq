@@ -9,6 +9,7 @@
    [logseq.e2e.keyboard :as k]
    [logseq.e2e.locator :as loc]
    [logseq.e2e.page :as page]
+   [logseq.e2e.settings :as settings]
    [logseq.e2e.util :as util]
    [wally.main :as w])
   (:import (com.microsoft.playwright Locator$GetByTextOptions Route$FulfillOptions)
@@ -363,6 +364,23 @@
       (is (empty? (ls-api-call! :editor.getTagsByName "Person")) "no tag of that name was made")
       (is (nil? (ls-api-call! :editor.getTag "Person")) "Person is still a page")
       (is (some? (ls-api-call! :editor.getPage "Person")))
+      (finally
+        (.unroute (w/get-page) wikidata-api)))))
+
+(deftest from-web-import-leaves-an-unloaded-page-of-its-type-a-page
+  (testing "importing a film from the web, \"Film\" a page the main thread doesn't hold, makes no tag Film"
+    (ensure-page! "Film")
+    ;; after a reload the main thread holds the 15 pages updated last (and
+    ;; every tag and property): newer pages push Film out
+    (doseq [i (range 16)]
+      (ls-api-call! :editor.createPage (str "Newer page " i)))
+    (settings/refresh-test-env!)
+    (is (nil? (ls-api-call! :editor.getTag "Film")) "Film is a page, not a tag")
+    (serve-wikidata! {:qid "Q990004" :label "Zq Moving Picture" :description "imaginary film" :type-qid "Q11424"})
+    (try
+      (import-from-web! "Zq Moving Picture" "imaginary film")
+      (is (empty? (ls-api-call! :editor.getTagsByName "Film")) "no tag of that name was made")
+      (is (some? (ls-api-call! :editor.getPage "Film")))
       (finally
         (.unroute (w/get-page) wikidata-api)))))
 

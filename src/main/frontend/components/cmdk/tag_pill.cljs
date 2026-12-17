@@ -165,14 +165,16 @@
    `#` popup does: it holds every tag but not every page, so an alias or a
    page to turn into a tag only resolves once loaded. A name already there
    isn't asked (a load is a transaction, which would make the tag list look
-   changed); others are asked once. Resolves when all have answered."
+   changed); others are asked once. Resolves when all have answered. A
+   property doesn't count: they're all held, so one of that name says
+   nothing of a page that isn't."
   [{:keys [*loads] :as ctx} names]
   (if-let [repo (state/get-current-repo)]
     (let [ks (->> names
                   (map common-util/page-name-sanity-lc)
                   (remove string/blank?)
                   distinct
-                  (remove #(seq (pages-named %))))
+                  (remove #(some (complement ldb/property?) (pages-named %))))
           fresh (remove @*loads ks)]
       (doseq [k fresh]
         (swap! *loads assoc k
