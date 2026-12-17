@@ -261,6 +261,8 @@
 (rule
  (copy ../src/settings/settings_page.ml settings_page.ml))
 (rule
+ (copy ../src/settings/settings_server_view.ml settings_server_view.ml))
+(rule
  (copy ../src/settings/settings_state.ml settings_state.ml))
 (rule
  (copy ../src/settings/settings_url_view.ml settings_url_view.ml))
@@ -330,6 +332,6 @@
    uri
    unix
    threads.posix
-   digestif str markup mtime.clock.os)
+   digestif str markup mtime.clock.os mcp-kit logseq-native-http)
  (preprocess
   (pps lui.ppx)))

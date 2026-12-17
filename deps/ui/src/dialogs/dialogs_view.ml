@@ -32,6 +32,8 @@ let body_of name (ms : Model.t Signal.signal) : t =
   | "publish-page" -> Publish_view.body ms
   | "sync-server" -> Settings_url_view.sync_body ms
   | "publish-server" -> Settings_url_view.publish_body ms
+  | "server-tokens" -> Settings_server_view.tokens_body ms
+  | "server-config" -> Settings_server_view.config_body ms
   | "rtc-collaborators" -> Collaborators.body ms
 
   | "quick-add" -> Quick_add_view.body ms
@@ -55,6 +57,10 @@ let dialog_spec name =
       [Ui_components.Prop.accessibility_label (Settings_url_view.sync_title ())]
   | "publish-server" -> 24, (fun _ -> 672.),
       [Ui_components.Prop.accessibility_label (Settings_url_view.publish_title ())]
+  | "server-tokens" -> 24, (fun _ -> 640.),
+      [Ui_components.Prop.accessibility_label (I18n.t "server.token/title")]
+  | "server-config" -> 24, (fun _ -> 560.),
+      [Ui_components.Prop.accessibility_label (I18n.t "server.config/title")]
   | "plugin-readme" -> 24, Ui_components.dialog_width, [Ui_components.Prop.max_height_viewport 0.86]
   | "export-page" -> 24, Ui_components.dialog_width, [Ui_components.Prop.max_height_viewport 0.8]
   | "new-graph" | "add-graph" -> 24, (fun _ -> 500.), []
@@ -67,6 +73,8 @@ let dialog_spec name =
 let title_of = function
   | "new-graph" | "add-graph" -> (I18n.t "graph/create-new")
   | "add-existing-graph" -> I18n.t "graph.add-existing/action"
+  | "server-tokens" -> I18n.t "server.token/title"
+  | "server-config" -> I18n.t "server.config/title"
   | _ -> ""
 
 (* dialog kind: scrim + centered card + focus trap + outside/Escape

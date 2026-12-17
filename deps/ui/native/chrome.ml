@@ -271,6 +271,7 @@ let topbar (ms : Model.t Signal.signal) : t =
             ; local_graph_sync_button ms
             ; home_item ms
             ; back_and_forward ()
+            ; Settings_server_view.server_indicator ()
             ; Left_sidebar_view.plugins_toolbar ms
             ; dots_btn
             ; right_toggle_btn ms ]) ]))

@@ -5,6 +5,11 @@
 # because dune regenerates that file from dune-project
 # (generate_opam_files) and the runtest diff check rejects hand edits.
 set -eu
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH= cd -- "$script_dir/../../.." && pwd)
+# The threaded HTTP transport is shared by the db-worker daemon and the
+# native desktop API server. Pin the in-repo package before solving deps.
+opam pin add -y -n logseq-native-http "$repo_root/deps/native-http"
 # Native Windows builds compile inside the opam root. Keep it short enough
 # that package build paths stay within the Win32 MAX_PATH limit.
 if [ "${OS:-}" = "Windows_NT" ] || uname -s 2>/dev/null | grep -qiE 'mingw|msys|cygwin_nt'; then
@@ -69,6 +74,9 @@ pin_datascript datascript-ocaml-native.dev
 # Native DataScript uses strong references for restored index nodes.
 # Pin the bounded LRU implementation so a graph scan cannot retain every node.
 pin_git persistent_sorted_set_ocaml git+https://github.com/logseq/persistent-sorted-set-ocaml.git#22c94d410ab97a5ca04fa67d7857d3d07ab02f1f
+# Pin the revision whose opam metadata no longer conflicts with dune 3.25;
+# the 0.2.0 release is unbuildable in a fresh current switch.
+pin_git melange-fest git+https://github.com/ahrefs/melange-fest.git#d12e265cd22e9b2d6c3f56e118853239b226a3bb
 pin_git melange-edn-core git+https://github.com/logseq/melange-edn.git#main
 pin_git melange-edn-melange git+https://github.com/logseq/melange-edn.git#main
 pin_git melange-edn-native git+https://github.com/logseq/melange-edn.git#main
@@ -93,6 +101,10 @@ else
   opam upgrade -y datascript_ocaml datascript-ocaml-melange datascript-ocaml-native persistent_sorted_set_ocaml melange-edn-core melange-edn-melange melange-edn-native melange-transit-core melange-transit-melange melange-transit-native rrbvec angstrom xmlm mldoc
 fi
 opam install . --deps-only --with-test --yes
+# Path pins keep the same package version, so a restored cached switch would
+# otherwise keep the previously compiled transport. Reinstall it after the
+# dependency solve so dependents always compile against this checkout.
+opam reinstall -y logseq-native-http
 
 # Windows: the libsqlite3-0.dll bundled with the opam cygwin sysroot is
 # built without JSON1/FTS5 (blocks_fts + json_each fail), so swap in the

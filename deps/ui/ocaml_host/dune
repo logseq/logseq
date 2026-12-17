@@ -175,6 +175,11 @@
    logseq_native_code_runtime))
 
 (test
+ (name native_desktop_server_test)
+ (modules native_desktop_server_test)
+ (libraries logseq_ui_native str unix threads.posix yojson))
+
+(test
  (name native_fetch_test)
  (modules native_fetch_test)
  (action
