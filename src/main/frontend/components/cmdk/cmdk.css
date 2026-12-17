@@ -616,10 +616,17 @@ body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cp__cmdk .hints.is-
   visibility: hidden;
 }
 
+/* Over the pill's own box, its line centred there as the pill's text is.
+   Out of flow it's a block, whose line would add the line-height's leading
+   above the text (2px here), so the text would jump down as the slot
+   comes and go up as it goes. Centred, it sits on the input's line. */
 .cp__cmdk-tag-layer .cp__cmdk-tag-slot-pill {
   position: absolute;
   top: 0;
+  bottom: 0;
   left: 0;
+  display: flex;
+  align-items: center;
 }
 
 .cp__cmdk-tag-hint {

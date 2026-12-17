@@ -855,6 +855,30 @@
      return false;
    })(" (json/write-value-as-string word) ")")))
 
+(defn- slot-on-the-input-line?
+  "Whether the pill drawn over the one being typed (its placeholder or ghost
+  in the name slot) sits on the input's line, as the vertical half of
+  `drawn-where-the-input-has-it?`: its first glyph's top within 0.5px of the
+  same glyph in the layer's own text (where the input has it), and its box
+  within 0.5px of the pill's, so nothing jumps up or down as the slot comes
+  and goes."
+  []
+  (w/eval-js "(() => {
+     const pill = document.querySelector('.cp__cmdk-tag-layer.is-active .cp__cmdk-tag.has-slot');
+     const over = pill && pill.querySelector('.cp__cmdk-tag-slot-pill');
+     const typed = pill && pill.querySelector('.cp__cmdk-tag-typed');
+     if (!over || !typed) return false;
+     const glyphTop = root => {
+       const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+       for (let n = w.nextNode(); n; n = w.nextNode()) {
+         if (n.data.length) { const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, 1); return r.getBoundingClientRect().top; }
+       }
+     };
+     const a = pill.getBoundingClientRect(), b = over.getBoundingClientRect();
+     return Math.abs(glyphTop(over) - glyphTop(typed)) <= 0.5
+       && Math.abs(a.top - b.top) <= 0.5 && Math.abs(a.bottom - b.bottom) <= 0.5;
+   })()"))
+
 (defn- caret-at
   []
   (w/eval-js "document.querySelector('.cp__cmdk-search-input').selectionStart"))
@@ -883,7 +907,8 @@
                const el = document.querySelector('.cp__cmdk-search-input');
                return document.querySelector('.cp__cmdk-tag-layer.is-active .cp__cmdk-tag.has-slot')?.dataset.tokenStart == el.value.length - 1;
              })()"))
-        (is (drawn-where-the-input-has-it? "hello")))
+        (is (drawn-where-the-input-has-it? "hello"))
+        (is (slot-on-the-input-line?)))
       (finally
         (close-omnibox!)))))
 
@@ -894,6 +919,7 @@
       (type-in-omnibox! "#")
       (assert/assert-is-visible (loc/filter tag-hint :has-text "tag"))
       (is (drawn-where-the-input-has-it? "#"))
+      (is (slot-on-the-input-line?))
 
       (testing "the first character, [ too, takes it away"
         (type-in-omnibox! "[")
@@ -905,7 +931,8 @@
         (assert-input-value "#[[]]")
         (is (= 3 (caret-at)))
         (assert/assert-is-visible (loc/filter tag-hint :has-text "tag"))
-        (is (drawn-where-the-input-has-it? "]]")))
+        (is (drawn-where-the-input-has-it? "]]"))
+        (is (slot-on-the-input-line?)))
 
       (testing "text typed there goes inside the brackets, and names the tag to create"
         (type-in-omnibox! "hello")
@@ -973,13 +1000,15 @@
       (is (ghost-at-the-caret?))
       (is (= "#Experiment" (slot-pill-text)))
       (is (drawn-where-the-input-has-it? "E"))
+      (is (slot-on-the-input-line?))
 
       (testing "⌫ to an empty name: the placeholder takes the same slot"
         (k/backspace)
         (assert/assert-have-count ghost 0)
         (assert/assert-is-visible (loc/filter tag-hint :has-text "tag"))
         (is (inside-its-pill? tag-hint))
-        (is (= "#tag" (slot-pill-text))))
+        (is (= "#tag" (slot-pill-text)))
+        (is (slot-on-the-input-line?)))
 
       (testing "#[[fall|]]: the ghost goes before the closing brackets"
         (k/backspace)
@@ -989,7 +1018,8 @@
         (is (inside-its-pill? ghost))
         (is (ghost-at-the-caret?))
         (is (= "#[[fall 2026]]" (slot-pill-text)))
-        (is (drawn-where-the-input-has-it? "]]") "the input's ]] stays where it has it"))
+        (is (drawn-where-the-input-has-it? "]]") "the input's ]] stays where it has it")
+        (is (slot-on-the-input-line?)))
       (finally
         (close-omnibox!)))))
 

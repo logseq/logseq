@@ -944,7 +944,8 @@
    (if slot
      [:<>
       [:span.cp__cmdk-tag-typed (tag-chip text token)]
-      [:span.cp__cmdk-tag.cp__cmdk-tag-slot-pill {:class cls} (tag-chip text token slot)]]
+      [:span.cp__cmdk-tag.cp__cmdk-tag-slot-pill {:class cls}
+       [:span.cp__cmdk-tag-slot-text (tag-chip text token slot)]]]
      (tag-chip text token))])
 
 (defn- layer-nodes
