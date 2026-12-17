@@ -56,7 +56,8 @@ let shift_heading_level (offset : int) (ast : block_ast) : block_ast =
     { ast with
       node = mk_node "Heading" (assoc_v c "level" (Int64 (Int64.of_int level))) }
 
-let prepare_ast_core ~(level_offset : int) ~(resolvers : resolvers)
+let prepare_ast_core ~(single_block_content : bool) ~(level_offset : int)
+    ~(resolvers : resolvers)
     ~(content : string) ~(format : string) ~(options : value) : block_ast list =
   let remove_options =
     List.filter_map
@@ -88,12 +89,21 @@ let prepare_ast_core ~(level_offset : int) ~(resolvers : resolvers)
   in
   let ast = normalize_continuation_headings ast in
   let ast =
+    if single_block_content then
+      List.map
+        (fun part ->
+           if fst (pair_of part) = "Heading" then flatten_content_heading part
+           else part)
+        ast
+    else ast
+  in
+  let ast =
     if level_offset = 0 then ast
     else List.map (shift_heading_level level_offset) ast
   in
   let ast =
     match export_options.keep_only_level_n with
-    | Some n when n > 0 -> keep_only_level_n ast n
+    | Some n when (not single_block_content) && n > 0 -> keep_only_level_n ast n
     | _ -> ast
   in
   let ast = replace_block_and_page_reference_and_embed ~resolvers ~st ast in
@@ -113,7 +123,7 @@ let prepare_ast_core ~(level_offset : int) ~(resolvers : resolvers)
 
 let prepare_ast ~(resolvers : resolvers) ~(content : string) ~(format : string)
     ~(options : value) : block_ast list =
-  prepare_ast_core ~level_offset:0 ~resolvers ~content ~format
+  prepare_ast_core ~single_block_content:false ~level_offset:0 ~resolvers ~content ~format
     ~options
 
 (* ---------- OPML ---------- *)
@@ -451,7 +461,7 @@ let rec render_opml_export_node ~(resolvers : resolvers) ~(format : string)
   b.current <- Some item;
   let saved_stack = b.stack and saved_current = b.current in
   let ast =
-    prepare_ast_core ~level_offset:(level - 1)
+    prepare_ast_core ~single_block_content:true ~level_offset:(level - 1)
       ~resolvers ~content:node.export_content ~format ~options
   in
   List.iteri
@@ -1068,7 +1078,7 @@ let rec render_html_export_node ~(resolvers : resolvers) ~(format : string)
   b.current <- Some item;
   let saved_stack = b.stack and saved_current = b.current in
   let ast =
-    prepare_ast_core ~level_offset:(level - 1)
+    prepare_ast_core ~single_block_content:true ~level_offset:(level - 1)
       ~resolvers ~content:node.export_content ~format ~options
   in
   List.iteri

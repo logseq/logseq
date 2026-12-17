@@ -303,6 +303,14 @@ let rec export_node_to_ast level (node : Export_file.export_node)
         ({ first with node = Vector [ String "Heading"; c ] }, rest)
     | _ -> (heading_ast level (Vector []), parsed)
   in
+  let rest =
+    List.map
+      (fun part ->
+         if fst (Export_common_impl.pair_of part) = "Heading" then
+           Export_common_impl.flatten_content_heading part
+         else part)
+      rest
+  in
   primary :: rest
   @ List.concat_map
       (fun child -> export_node_to_ast (level + 1) child)
