@@ -512,7 +512,7 @@
     (k/esc)
     (w/wait-for-not-visible create-dialog)))
 
-(deftest tab-and-arrow-right-do-the-same
+(deftest tab-and-arrow-right-take-the-preview-alike
   (ensure-tag! "Lecture")
   (open-omnibox!)
   (doseq [[key-name press!] [["→" k/arrow-right] ["Tab" k/tab]]]
@@ -524,30 +524,32 @@
       (w/wait-for-not-visible picker)
       (assert-input-value "Same #Lecture ")
       (is (= 14 (caret)))
-      (assert/assert-is-visible (loc/filter tag-pill :has-text "#Lecture")))
+      (assert/assert-is-visible (loc/filter tag-pill :has-text "#Lecture"))))
 
-    (testing (str key-name " on New tag creates nothing and does nothing")
-      (w/fill input "")
-      (type-in-omnibox! "Same #Zyxq")
-      (w/wait-for picker)
-      (assert/assert-is-visible (loc/filter picker-chosen :has-text "New tag"))
-      (press!)
-      (assert-input-value "Same #Zyxq")
-      (is (= 10 (caret)))
-      (assert/assert-is-visible picker)
-      (is (empty? (ls-api-call! :editor.getTagsByName "Zyxq"))))
+  ;; With no preview Tab is the browser's too: see
+  ;; `tab-without-a-preview-is-the-browsers`.
+  (testing "→ on New tag creates nothing: the text field's own →, the caret already at the end"
+    (w/fill input "")
+    (type-in-omnibox! "Same #Zyxq")
+    (w/wait-for picker)
+    (assert/assert-is-visible (loc/filter picker-chosen :has-text "New tag"))
+    (k/arrow-right)
+    (assert-input-value "Same #Zyxq")
+    (is (= 10 (caret)))
+    (assert/assert-is-visible picker)
+    (is (empty? (ls-api-call! :editor.getTagsByName "Zyxq"))))
 
-    (testing (str key-name " with the caret mid-text moves the caret and adds nothing")
-      (w/fill input "")
-      (type-in-omnibox! "Same #lect")
-      (w/wait-for picker)
-      (k/arrow-left)
-      (is (wait-until #(= 9 (caret))))
-      (press!)
-      (is (wait-until #(= 10 (caret))))
-      (assert-input-value "Same #lect")
-      (assert/assert-is-visible picker)
-      (assert/assert-is-visible input)))
+  (testing "→ with the caret mid-text moves the caret, as the text field's →, and adds nothing"
+    (w/fill input "")
+    (type-in-omnibox! "Same #lect")
+    (w/wait-for picker)
+    (k/arrow-left)
+    (is (wait-until #(= 9 (caret))))
+    (k/arrow-right)
+    (is (wait-until #(= 10 (caret))))
+    (assert-input-value "Same #lect")
+    (assert/assert-is-visible picker)
+    (assert/assert-is-visible input))
   (close-omnibox!))
 
 (deftest existing-title-opens-or-adds-the-tag
@@ -1210,15 +1212,15 @@
       (assert/assert-is-hidden (loc/filter picker-keys :has-text "add"))
       (assert/assert-is-hidden (keycap "Tab")))
 
-    (doseq [[key-name press!] [["→" k/arrow-right] ["Tab" k/tab]]]
-      (testing (str key-name " on Convert converts nothing and does nothing")
-        (press!)
-        (util/wait-timeout 200)
-        (assert-input-value "eded #convertee")
-        (is (= 15 (caret)))
-        (assert/assert-is-visible (loc/filter picker-chosen :has-text convert-row))
-        (assert/assert-is-visible input)
-        (is (nil? (ls-api-call! :editor.getTag "Convertee")))))
+    ;; (Tab there is the browser's: `tab-without-a-preview-is-the-browsers`)
+    (testing "→ on Convert converts nothing: the text field's own →, the caret already at the end"
+      (k/arrow-right)
+      (util/wait-timeout 200)
+      (assert-input-value "eded #convertee")
+      (is (= 15 (caret)))
+      (assert/assert-is-visible (loc/filter picker-chosen :has-text convert-row))
+      (assert/assert-is-visible input)
+      (is (nil? (ls-api-call! :editor.getTag "Convertee"))))
 
     (testing "Esc keeps the text, and Convert doesn't come back into the list, typing on or not"
       (k/esc)
@@ -1578,4 +1580,82 @@
     (println "pill per state (box [top height], painted {top height}, from the input's top):")
     (doseq [{:keys [label box painted]} measured]
       (println " " label box painted)))
+  (close-omnibox!))
+
+(defn- tab-down!
+  "A synthetic Tab keydown on the input, `init` (JS) added to its init. It
+   reaches the Omnibox's handlers but moves no focus. True when nothing
+   prevented its default, i.e. the Omnibox left it to the browser."
+  [init]
+  (w/eval-js (str "document.querySelector('.cp__cmdk-search-input').dispatchEvent("
+                  "new KeyboardEvent('keydown', Object.assign("
+                  "{key: 'Tab', code: 'Tab', bubbles: true, cancelable: true}, "
+                  init ")))")))
+
+(defn- input-focused?
+  []
+  (w/eval-js "document.activeElement === document.querySelector('.cp__cmdk-search-input')"))
+
+(defn- assert-tab-leaves-the-input
+  "A real Tab: the browser moves the focus on, out of the input, the text
+   as it was; the picker closes. The focus is put back after."
+  [value]
+  (k/tab)
+  (is (wait-until #(false? (input-focused?))) "Tab moved the focus out of the input")
+  (assert-input-value value)
+  (w/wait-for-not-visible picker)
+  (.focus (w/-query input)))
+
+(deftest tab-without-a-preview-is-the-browsers
+  (ensure-tag! "Lecture")
+  (ensure-page! "Tabconvertee")
+  (open-omnibox!)
+
+  (testing "New tag (`#zzq`): Tab isn't the picker's, the browser moves the focus on, nothing is made"
+    (type-fresh! "Keys #zzq")
+    (assert/assert-is-visible (loc/filter picker-chosen :has-text "New tag"))
+    (is (true? (tab-down! "{}")))
+    (assert-input-value "Keys #zzq")
+    (assert-tab-leaves-the-input "Keys #zzq")
+    (is (empty? (ls-api-call! :editor.getTagsByName "zzq"))))
+
+  (testing "Convert: the same, and nothing is converted"
+    (type-fresh! "Keys #tabconvertee")
+    (assert/assert-is-visible (loc/filter (str picker " [role=option]") :has-text "Convert"))
+    (when-not (w/visible? (loc/filter picker-chosen :has-text "Convert"))
+      (k/arrow-down))
+    (assert/assert-is-visible (loc/filter picker-chosen :has-text "Convert"))
+    (is (true? (tab-down! "{}")))
+    (assert-tab-leaves-the-input "Keys #tabconvertee")
+    (is (nil? (ls-api-call! :editor.getTag "Tabconvertee"))))
+
+  (testing "the caret back in the text: no preview, Tab is the browser's, the caret stays"
+    (type-fresh! "Keys #lect")
+    (k/arrow-left)
+    (is (wait-until #(= 9 (caret))))
+    (assert/assert-is-hidden ".cp__cmdk-tag-ghost")
+    (is (true? (tab-down! "{}")))
+    (is (= 9 (caret)))
+    (assert-input-value "Keys #lect")
+    (assert-tab-leaves-the-input "Keys #lect"))
+
+  (testing "a selection: no preview to take, Tab is the browser's"
+    (type-fresh! "Keys #lectu")
+    (k/press "Shift+ArrowLeft")
+    (is (wait-until #(= [10 11] (w/eval-js "(() => { const el = document.querySelector('.cp__cmdk-search-input'); return [el.selectionStart, el.selectionEnd]; })()"))))
+    (is (true? (tab-down! "{}")))
+    (assert-input-value "Keys #lectu"))
+
+  (testing "⇧Tab, even with the preview showing, is the browser's"
+    (type-fresh! "Keys #lectu")
+    (assert/assert-is-visible ".cp__cmdk-tag-ghost")
+    (is (true? (tab-down! "{shiftKey: true}")))
+    (assert-input-value "Keys #lectu"))
+
+  (testing "with the preview showing Tab is the picker's: it takes the tag"
+    (type-fresh! "Keys #lectu")
+    (assert/assert-is-visible ".cp__cmdk-tag-ghost")
+    (is (false? (tab-down! "{}")))
+    (assert-input-value "Keys #Lecture ")
+    (is (input-focused?)))
   (close-omnibox!))

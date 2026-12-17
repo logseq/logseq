@@ -800,29 +800,16 @@
   [^js el]
   (= "rtl" (.-direction (js/getComputedStyle el))))
 
-(defn- step-caret-right!
-  "Move the caret as → does: one character right (both halves of a
-   surrogate pair), or a selection collapsed to its end."
-  [ctx]
-  (let [^js el (input-el ctx)
-        start (.-selectionStart el)
-        end (.-selectionEnd el)
-        value (.-value el)]
-    (set-caret! ctx (if (= start end)
-                      (min (count value)
-                           (+ start (if (<= 0xD800 (.charCodeAt value start) 0xDBFF) 2 1)))
-                      end))))
-
 (defn keydown!
   "Keys the tag picker owns. Returns true when it handled `e`; the Omnibox
    then leaves the key alone. While the picker shows, ↑↓ move its
    highlight, ↵ picks (or, when the token already is that tag, falls
    through so ↵ runs the Omnibox's row), ⇥ and → take the tag its grey
    completion shows, as ↵ does (→ only once, held or not, and not right
-   to left), and elsewhere move the caret as a text field's → does; ⇧↵
-   and ⌘↵ close it and fall through. ⇥ also swaps a \"Did you mean\"
-   suggestion from in or right after the misspelt tag. ←/→ step over
-   pills."
+   to left); with no completion showing they are the browser's (→ moves
+   the caret, ⇥ the focus). ⇧↵ and ⌘↵ close it and fall through. ⇥ also
+   swaps a \"Did you mean\" suggestion from in or right after the misspelt
+   tag. ←/→ step over pills."
   [ctx ^js e]
   (let [k (.-key e)
         ctrl? (.-ctrlKey e)
@@ -865,16 +852,13 @@
                (and (= k "ArrowRight") (not (.-repeat e)) (not (rtl? (input-el ctx))))))
       (do (util/stop e) (choose! ctx chosen) true)
 
-      ;; Anywhere else → is the text field's own, and ⇥ moves the caret as
-      ;; → would, so the two always do the same.
-      (and active plain? chosen (= k "Tab"))
-      (do (util/stop e) (step-caret-right! ctx) true)
-
       (and (= k "Tab") plain? (not active) typo-at-caret?)
       (do (util/stop e) (swap-typo! ctx))
 
-      ;; no row, or the caret back in the token: Tab does what it does in
-      ;; the Omnibox
+      ;; Anywhere else (no completion showing: New tag, Convert, the caret
+      ;; back in the text, a selection, a modifier) → and ⇥ are the
+      ;; browser's: → moves the caret, ⇥ the focus, which leaves the input,
+      ;; so the picker closes.
       (and (= k "Tab") active)
       (do (close! ctx) false)
 
