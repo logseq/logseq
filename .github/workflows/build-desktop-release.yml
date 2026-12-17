@@ -256,7 +256,9 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.git-ref }}
-          sparse-checkout: deps/db-worker
+          sparse-checkout: |
+            deps/db-worker
+            deps/native-http
 
       - name: Set up OCaml
         uses: ocaml/setup-ocaml@v3
