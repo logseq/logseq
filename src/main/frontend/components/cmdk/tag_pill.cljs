@@ -361,6 +361,7 @@
                          (some? chosen)
                          (tag-row? chosen))
                 (tag-tokens/ghost-suffix typed (:block/title chosen)))
+        reserved (when active (reserved-tag q))
         typo (when (and tags-on? (not active)) (typo-in ctx value tokens catalog))]
     {:value value
      :caret caret
@@ -374,7 +375,12 @@
      :chosen chosen
      :settled? settled?
      :ghost ghost
-     :reserved (when active (reserved-tag q))
+     ;; A `#` with no name yet has nothing to list: its hint is drawn in
+     ;; the input after it, never in a popover over the results.
+     :hint? (boolean (and active (string/blank? q)))
+     ;; the popover hangs only with rows, or a built-in tag's message
+     :popover? (boolean (and active (or (seq rows) reserved)))
+     :reserved reserved
      :typo typo
      ;; ⇥ swaps it only from in or right after the misspelt tag
      :typo-at-caret? (boolean (when-let [{:keys [start end]} (:token typo)]
@@ -767,7 +773,7 @@
    (tag-chip (subs value (:start token) (:end token)) token)])
 
 (defn- layer-nodes
-  [{:keys [value tokens active ghost]}]
+  [{:keys [value tokens active ghost hint?]}]
   (loop [pos 0 [token & more] tokens acc []]
     (if token
       (let [cls (token-class token active)
@@ -781,7 +787,9 @@
                   (conj acc [:span {:key (str "p" (:start token))} (subs value (:start token) (:end token))]))
             acc (cond-> acc
                   (< (:end token) end) (conj [:span {:key (str "p" (:end token))} (subs value (:end token) end)])
-                  (and ghost (same-token? token active)) (conj [:span.cp__cmdk-tag-ghost {:key "ghost"} ghost]))]
+                  (and ghost (same-token? token active)) (conj [:span.cp__cmdk-tag-ghost {:key "ghost"} ghost])
+                  (and hint? (same-token? token active)) (conj [:span.cp__cmdk-tag-hint {:key "hint"}
+                                                                (t :editor/search-for-tag)]))]
         (recur end more acc))
       (cond-> acc
         (< pos (count value)) (conj [:span {:key (str "p" pos)} (subs value pos)])))))
@@ -1022,10 +1030,10 @@
                          :aria-label (row-label row idx total)})
        :on-chosen (fn [row _e] (choose! ctx row))
        :item-render (fn [row chosen?] (row-render config row chosen?))
-       :empty-placeholder [:div.cp__cmdk-tag-picker-empty
-                           (if reserved
-                             (t :class.validation/cant-set-tag-built-in (:block/title reserved))
-                             (t :editor/search-for-tag))]})]))
+       ;; without rows the popover hangs only for a built-in tag (see :popover?)
+       :empty-placeholder (when reserved
+                            [:div.cp__cmdk-tag-picker-empty
+                             (t :class.validation/cant-set-tag-built-in (:block/title reserved))])})]))
 
 (defn- set-input-aria!
   "The input is the picker's combobox: it says whether the list shows and
@@ -1042,27 +1050,31 @@
           (.removeAttribute el "aria-activedescendant")))))
 
 (hsx/defc tag-picker
-  "Opens the shared combobox under the input for the token being edited, and
-   announces a \"Did you mean\" suggestion."
+  "Opens the shared combobox under the input for the token being edited
+   once it has something to list, and announces the hint of a `#` with no
+   name yet or a \"Did you mean\" suggestion."
   [ctx]
-  (let [[open?] (hooks/use-atom (:*open? ctx))
-        [composing?] (hooks/use-atom (:*composing? ctx))
+  (let [[_open?] (hooks/use-atom (:*open? ctx))
+        [_composing?] (hooks/use-atom (:*composing? ctx))
         [_input] (hooks/use-atom (:*input ctx))
         [_caret] (hooks/use-atom (:*caret ctx))
         [_idx] (hooks/use-atom (:*idx ctx))
         [_catalog] (hooks/use-atom (:*catalog ctx))
         [_loaded] (hooks/use-atom (:*loaded ctx))
-        {:keys [active rows idx typo typo-at-caret?]} (model ctx)
+        {:keys [active rows idx popover? hint? typo typo-at-caret?]} (model ctx)
         start (:start active)
-        show? (and open? (not composing?) (some? start))
+        ;; `active` is the token being picked: open, not composing
+        show? popover?
         popup-id (:popup-id ctx)]
-    (hooks/use-effect!
+    ;; A layout effect: a popover left with nothing to list (⌫ back to a
+    ;; lone `#`) goes before the frame that drew the hint is painted,
+    ;; rather than hang over the results one frame longer.
+    (hooks/use-layout-effect!
      (fn []
        (if show?
          (let [show! (fn []
                        (when-let [{:keys [anchor width]}
-                                  (and @(:*open? ctx)
-                                       (not @(:*composing? ctx))
+                                  (and (:popover? (model ctx))
                                        (some->> (token-rect ctx start) (placement ctx)))]
                          (shui/popup-show!
                           anchor
@@ -1071,9 +1083,11 @@
                            :align :start
                            :target (input-el ctx)
                            :force-popover? true
-                           ;; Hidden for an IME composition isn't closed: it
-                           ;; comes back when the composition ends.
-                           :on-after-hide #(when-not @(:*composing? ctx)
+                           ;; Dismissed (Esc, a click outside), the picker
+                           ;; closes. Hidden with nothing to list (⌫ back to
+                           ;; a lone `#`) or for an IME composition, it stays
+                           ;; open: the popover comes back with rows.
+                           :on-after-hide #(when (:popover? (model ctx))
                                              (reset! (:*open? ctx) false))
                            :content-props (content-props ctx width)})))
                ;; After the layer has drawn the token. A close before then (Esc
@@ -1090,7 +1104,12 @@
                  (some-> @(:*load-timer ctx) js/clearTimeout)))
      [])
     [:span.sr-only {:role "status"}
-     (when (and typo typo-at-caret?)
+     (cond
+       ;; the hint the layer draws after the `#` (aria-hidden there)
+       hint?
+       (t :editor/search-for-tag)
+
+       (and typo typo-at-caret?)
        (t :cmdk.create/did-you-mean (tag-tokens/tag-text (:block/title (:tag typo)))))]))
 
 ;; Footer ---------------------------------------------------------------------

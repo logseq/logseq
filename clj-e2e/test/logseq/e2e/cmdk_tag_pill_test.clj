@@ -466,6 +466,102 @@
       (k/esc)
       (w/wait-for-not-visible create-dialog))))
 
+(def ^:private tag-hint ".cp__cmdk-tag-layer.is-active .cp__cmdk-tag-hint")
+
+(def ^:private frame-sampler
+  "Checks every frame until stopped: that the tag picker's \"Search for a
+  tag\" hint (after the `#` in the input, or a popover holding it) covers no
+  result row or group header, and that a create tile draws no `tie-*` icon
+  before its font has loaded (an empty tile)."
+  "(() => {
+     const s = window.__cmdkFrames = {frames: 0, bad: [], stop: false};
+     const box = el => el.getBoundingClientRect();
+     const meets = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+     const tieFont = () => [...document.fonts].find(f => f.family.replace(/[\"']/g, '') === 'tabler-icons-extension');
+     const tick = () => {
+       if (s.stop) return;
+       s.frames++;
+       const value = document.querySelector('.cp__cmdk-search-input')?.value;
+       const rows = [...document.querySelectorAll('.cmdk-results-list [data-cmdk-item], .cmdk-results-list .h-8')].map(box);
+       for (const hint of document.querySelectorAll('.cp__cmdk-tag-layer.is-active .cp__cmdk-tag-hint, [data-cmdk-tag-picker]:has(.cp__cmdk-tag-picker-empty)')) {
+         if (rows.some(r => meets(box(hint), r))) s.bad.push({value, what: 'hint over a row'});
+       }
+       if (document.querySelector('.cmdk-results-list .list-item-icon--create .tie') && tieFont()?.status !== 'loaded') {
+         s.bad.push({value, what: 'create tile icon before its font'});
+       }
+       requestAnimationFrame(tick);
+     };
+     requestAnimationFrame(tick);
+   })()")
+
+(defn- stop-sampling!
+  "Stop `frame-sampler`: {\"frames\" n \"bad\" [...]}."
+  []
+  (json/read-value
+   (w/eval-js "(() => { const s = window.__cmdkFrames; s.stop = true; return JSON.stringify(s); })()")))
+
+(defn- group-titles
+  []
+  (json/read-value
+   (w/eval-js "JSON.stringify([...document.querySelectorAll('.cmdk-results-list .h-8 .font-bold')].map(el => el.textContent))")))
+
+(defn- settled-group-titles
+  "The result groups once the search for the input has landed (no change
+  for 500 ms)."
+  []
+  (loop [groups (group-titles) tries 10]
+    (util/wait-timeout 500)
+    (let [groups' (group-titles)]
+      (if (or (= groups groups') (zero? tries))
+        groups'
+        (recur groups' (dec tries))))))
+
+(deftest tag-hint-covers-no-row
+  (testing "a `#` with no name yet shows its hint in the input, never over a result row"
+    (open-omnibox!)
+    (try
+      (w/eval-js frame-sampler)
+      (testing "# on the empty input: the results stay those of the empty input"
+        (let [groups (settled-group-titles)]
+          (is (seq groups))
+          (type-in-omnibox! "#")
+          (assert/assert-is-visible (loc/filter tag-hint :has-text "Search for a tag"))
+          (is (not (w/visible? picker)) "no popover with nothing to list")
+          (is (= groups (settled-group-titles)))
+
+          (testing "and ⌫ leaves them as they were"
+            (k/backspace)
+            (assert/assert-have-count tag-hint 0)
+            (is (= groups (settled-group-titles))))))
+
+      (testing "Rerun plan #: the create row stays clear of the hint"
+        (type-in-omnibox! "Rerun plan #")
+        (assert/assert-is-visible (loc/filter tag-hint :has-text "Search for a tag"))
+        (assert/assert-is-visible (cmdk-item "Create page called 'Rerun plan'"))
+        (is (not (w/visible? picker))))
+
+      (testing "a letter opens the picker with its rows, and the create row turns into Create as"
+        (util/press-seq "w" {:delay 20})
+        (w/wait-for picker)
+        (assert/assert-have-count tag-hint 0)
+        (assert/assert-is-visible (cmdk-item "Create as")))
+
+      (testing "⌫ back to the lone #: the picker goes and the hint comes back"
+        (k/backspace)
+        (w/wait-for-not-visible picker)
+        (assert/assert-is-visible (loc/filter tag-hint :has-text "Search for a tag")))
+
+      (testing "⌫ the #: the hint goes with it"
+        (k/backspace)
+        (assert/assert-have-count tag-hint 0)
+        (assert-input-value "Rerun plan "))
+
+      (let [{:strs [frames bad]} (stop-sampling!)]
+        (is (pos? frames))
+        (is (empty? bad) "no frame drew the hint over a row, or an empty create tile"))
+      (finally
+        (close-omnibox!)))))
+
 (def ^:private wikidata-api "**/w/api.php**")
 
 (defn- serve-wikidata!

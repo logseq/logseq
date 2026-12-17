@@ -534,6 +534,13 @@
   color: var(--lx-gray-08, color-mix(in srgb, currentColor 40%, transparent));
 }
 
+/* "Search for a tag" after a `#` with no name yet: the picker has nothing
+   to list, so its hint sits in the input, where it covers no result row. */
+.cp__cmdk-tag-hint {
+  margin-inline-start: 0.25em;
+  color: var(--lx-gray-09, color-mix(in srgb, currentColor 50%, transparent));
+}
+
 /* Tags named in create rows: the tag colour, no fill. */
 .cp__cmdk-item-main-text .cp__cmdk-tag {
   white-space: nowrap;

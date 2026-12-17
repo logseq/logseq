@@ -126,3 +126,50 @@
     (is (tag-pill/same-page? bk book) "either way round")
     (is (not (tag-pill/same-page? book essay)))
     (is (not (tag-pill/same-page? nil book)))))
+
+(defn- picker-model
+  "The picker's model with `value` typed and the caret at its end, the
+   picker open (a typed `#` opens it) unless `:open? false`."
+  [value catalog & {:keys [open? composing?] :or {open? true composing? false}}]
+  (let [ctx (tag-pill/init-ctx {:*input (atom value)
+                                :input-ref (atom nil)
+                                :set-input! (fn [_value])})]
+    (reset! (:*catalog ctx) catalog)
+    (reset! (:*caret ctx) (count value))
+    (reset! (:*open? ctx) open?)
+    (reset! (:*composing? ctx) composing?)
+    (tag-pill/model ctx)))
+
+(deftest a-hash-with-no-name-hangs-no-popover-over-the-results
+  (load-graph!)
+  (let [reading (db/get-case-page "Reading")
+        catalog (tag-tokens/index-tags [{:db/id (:db/id reading) :block/uuid (:block/uuid reading)
+                                         :block/title "Reading" :page-count 2}])]
+    (testing "a # just typed, whatever comes before it: its hint goes in the
+              input after it, and no popover hangs over a result row"
+      (doseq [value ["#" "  #" "Rerun plan #" "#Reading #" "Notes #[["]]
+        (let [m (picker-model value catalog)]
+          (is (some? (:active m)) value)
+          (is (:hint? m) value)
+          (is (not (:popover? m)) value))))
+    (testing "once the tag has a name, the popover lists its rows"
+      (doseq [[value titles] [["#reading" ["Reading"]]
+                              ["Rerun plan #rea" ["Reading" "New tag: rea"]]
+                              ["Rerun plan #w" ["New tag: w"]]]]
+        (let [m (picker-model value catalog)]
+          (is (not (:hint? m)) value)
+          (is (:popover? m) value)
+          (is (= titles (map #(or (:block/title %) (:label %)) (:rows m))) value))))
+    (testing "a built-in tag hangs its message"
+      (let [m (picker-model "Notes #Journal" catalog)]
+        (is (some? (:reserved m)))
+        (is (:popover? m))))
+    (testing "a name with nothing to list hangs no empty popover: Contents is a
+              page that can't become a tag"
+      (let [m (picker-model "Notes #Contents" catalog)]
+        (is (empty? (:rows m)))
+        (is (not (:popover? m)))
+        (is (not (:hint? m)))))
+    (testing "closed (Esc) or composing, there's no hint either"
+      (is (not (:hint? (picker-model "Rerun plan #" catalog :open? false))))
+      (is (not (:hint? (picker-model "Rerun plan #" catalog :composing? true)))))))
