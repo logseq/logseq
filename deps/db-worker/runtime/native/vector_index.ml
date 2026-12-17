@@ -1,3 +1,5 @@
+external register_sqlite_vec_extension : unit -> unit = "logseq_sqlite_vec_register"
+
 type doc =
   { id : string
   ; page : string
@@ -49,6 +51,11 @@ let validate_embedding index embedding =
 
 let schema_dimension_key = "schema.dimension"
 
+let metadata_path path = Filename.concat path "metadata.json"
+
+let remove_metadata path =
+  try Sys.remove (metadata_path path) with Sys_error _ -> ()
+
 let state_value db key =
   match query_rows db "SELECT value FROM vector_index_state WHERE key = ?1" [| Sqlite.Text key |] with
   | [| Sqlite.Text value |] :: _ -> Some value
@@ -75,7 +82,8 @@ let reset_vector_tables db dimension =
   create_vector_tables db dimension;
   set_state db schema_dimension_key (string_of_int dimension)
 
-let open_db ~path ~dimension =
+let open_db ~path ~metadata_dir ~dimension =
+  register_sqlite_vec_extension ();
   let db = Sqlite.open_db ~path in
   try
     exec db "PRAGMA journal_mode=WAL" [||];
@@ -89,6 +97,7 @@ let open_db ~path ~dimension =
          (* The vector database is derived data. A model-dimension change makes
             every stored vector invalid, so recreate the index tables instead of
             opening a vec0 schema whose embedding width no longer matches. *)
+         remove_metadata metadata_dir;
          reset_vector_tables db dimension
      | Some _ -> create_vector_tables db dimension);
     db
@@ -102,7 +111,10 @@ let open_index ~path ~dimension =
   else
     Db_worker_effect.map
       (fun () ->
-        let db = open_db ~path:(Filename.concat path "index.sqlite") ~dimension in
+        let db =
+          open_db ~path:(Filename.concat path "index.sqlite") ~metadata_dir:path
+            ~dimension
+        in
         Some { db; path; dimension; mu = Mutex.create (); closed = false })
       (File_sys.mkdir_p path)
 
@@ -113,8 +125,6 @@ let close index =
         index.closed <- true;
         Sqlite.close index.db
       end)
-
-let metadata_path path = Filename.concat path "metadata.json"
 
 let json_quote s = Yojson.Safe.to_string (`String s)
 
@@ -213,6 +223,7 @@ let delete index ids =
 
 let truncate index =
   with_lock index (fun () ->
+  remove_metadata index.path;
   Sqlite.transaction index.db (fun () ->
       exec index.db "DROP TABLE IF EXISTS vector_docs" [||];
       exec index.db "DROP TABLE IF EXISTS vec_items" [||];

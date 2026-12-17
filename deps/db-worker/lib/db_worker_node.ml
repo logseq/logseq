@@ -19,8 +19,7 @@ type platform =
        drain resolves immediately. *)
     drain_writes : unit -> unit E.t
   ; owner_source : string
-  ; embedding_endpoint : string option
-  ; embedding_model_id : string option
+  ; embedding_config_fingerprint : string
   }
 
 type daemon =
@@ -570,6 +569,24 @@ let handle_shutdown (stop_fn : unit -> unit) (res : Http_server.res) : unit =
     (Timers.set_timeout 10 (fun () ->
          stop_fn ()))
 
+let non_blank_env name =
+  match Runtime_env.env name with
+  | Some value when String.trim value <> "" -> Some value
+  | _ -> None
+
+(* The health fingerprint is derived inside the daemon from the effective
+   embedding environment after command-line endpoint/model arguments have
+   been applied. It intentionally contains no endpoint or model text. *)
+let embedding_config_fingerprint () : string E.t =
+  let endpoint, model =
+    match non_blank_env "LOGSEQ_EMBEDDINGS_URL", Embedding.model_id () with
+    | Some endpoint, Some model -> (endpoint, model)
+    | _ -> ("", "")
+  in
+  Crypto.sha256_hex
+    (Printf.sprintf "%d:%s%d:%s" (String.length endpoint) endpoint
+       (String.length model) model)
+
 (* health-payload — cljs port is an atom (IDeref) or a number. *)
 let health_payload ~(bound_repo : string) ~(host : string)
     ~(port : int option) ~(owner_source : string) ~(root_dir : string) :
@@ -613,6 +630,11 @@ let health_payload ~(bound_repo : string) ~(host : string)
        | None -> Wire.Nil)
     ; "root-dir", Wire.String root_dir
     ; "storage", storage_w
+    ; "embedding-config-fingerprint",
+      (match !platform_ref with
+       | Some { embedding_config_fingerprint; _ } ->
+           Wire.String embedding_config_fingerprint
+       | _ -> Wire.Nil)
     ; "revision", Wire.String (Common_version.revision ()) ]
 
 (* handle-request! — the cljs router; [url] is the raw req.url (the
@@ -944,7 +966,7 @@ let start_daemon (opts : daemon_opts) : daemon E.t =
              Node_process.set_env "LOGSEQ_WORKER_DB_DIR" storage.graphs_dir;
              Node_process.set_env "LOGSEQ_WORKER_KV_DIR" root_dir;
              let proxy_cell : proxy option ref = ref None in
-             let setup_and_serve () : daemon E.t =
+             let setup_and_serve ~(fingerprint : string) () : daemon E.t =
                E.bind
                  (E.catch
                     (E.map ignore (Db_worker_log.install ~root_dir ~storage:(Some storage)
@@ -968,18 +990,11 @@ let start_daemon (opts : daemon_opts) : daemon E.t =
                       ; storage
                       ; drain_writes = (fun () -> E.pure ())
                       ; owner_source
-                      ; embedding_endpoint = opts.opt_embedding_endpoint
-                      ; embedding_model_id = opts.opt_embedding_model_id }
+                      ; embedding_config_fingerprint = fingerprint }
                     in
                     platform_ref := Some platform;
                     Broadcast.set_post_fn (fun ~kind ~payload ->
                         handle_event kind payload);
-                    (match opts.opt_embedding_endpoint with
-                     | Some endpoint -> Node_process.set_env "LOGSEQ_EMBEDDINGS_URL" endpoint
-                     | None -> ());
-                    (match opts.opt_embedding_model_id with
-                     | Some model -> Node_process.set_env "LOGSEQ_EMBEDDING_MODEL" model
-                     | None -> ());
                     Worker_core.init ();
                     mark "worker-core";
                     let proxy =
@@ -1042,7 +1057,16 @@ let start_daemon (opts : daemon_opts) : daemon E.t =
                      with _ -> ());
                     E.error error)
              in
-             E.catch (setup_and_serve ()) abort_startup))
+             (match opts.opt_embedding_endpoint with
+              | Some endpoint -> Node_process.set_env "LOGSEQ_EMBEDDINGS_URL" endpoint
+              | None -> ());
+             (match opts.opt_embedding_model_id with
+              | Some model -> Node_process.set_env "LOGSEQ_EMBEDDING_MODEL" model
+              | None -> ());
+             E.catch
+               (E.bind (embedding_config_fingerprint ()) (fun fingerprint ->
+                    setup_and_serve ~fingerprint ()))
+               abort_startup))
 
 (* ---- entrypoint ---- *)
 

@@ -540,22 +540,35 @@ let initialize_db ~ensure_open ~before_restore args =
            (* cljs get-dbs opens the vector index beside the search db
               when the platform exposes :vector :open-index (never under
               publishing). *)
+           let vector_path = Endpoint_search.vector_index_path repo in
            Db_worker_effect.bind
              (if created_sqlite && (not (Worker_state.publishing ()))
                 && Embedding.enabled ()
               then
-                Vector_index.open_index
-                  ~path:
-                    (if Sqlite.pooled_runtime () then "search/vector"
-                     else Filename.concat (db_dir repo) "search/vector")
+                Vector_index.open_index ~path:vector_path
                   ~dimension:(Embedding.dimension ())
               else Db_worker_effect.pure None)
              (fun vector_index ->
                 ensure_open ();
                 (match vector_index with
-                 | Some index -> Worker_state.set_vector_index repo index
-                 | None -> ());
-                finish ())))
+                 | Some index ->
+                     Db_worker_effect.bind
+                       (Endpoint_search.vector_index_metadata_matches
+                          ~path:vector_path)
+                       (fun metadata_matches ->
+                          if metadata_matches then begin
+                            Worker_state.set_vector_index repo index;
+                            finish ()
+                          end else begin
+                            Search_index.truncate_vector_index (Some index);
+                            Db_worker_effect.bind
+                              (Endpoint_search.clear_vector_index_metadata
+                                 ~path:vector_path)
+                              (fun () ->
+                                 Worker_state.set_vector_index repo index;
+                                 finish ())
+                          end)
+                 | None -> finish ()))))
   | _ -> invalid_arg "create-or-open-db expects (repo opts)"
 
 (* close-db-aux!: checkpoint + close every sqlite conn, close import

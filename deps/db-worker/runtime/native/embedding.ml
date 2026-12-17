@@ -9,7 +9,7 @@ let embedding_fetch_retry_ms = 250.
 let embedding_model_dimensions =
   [ ("all-MiniLM-L6-v2", 384)
   ; ("BAAI/bge-m3", 1024)
-  ; ("Qwen/Qwen3-Embedding-4B", 1024)
+  ; ("Qwen/Qwen3-Embedding-4B", 2560)
   ]
 
 let non_empty_env name =

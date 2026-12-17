@@ -242,13 +242,29 @@ let non_empty_env name =
   | Some value when String.trim value <> "" -> Some value
   | _ -> None
 
+let embedding_config_fingerprint () =
+  let endpoint, model =
+    match non_empty_env "LOGSEQ_EMBEDDINGS_URL" with
+    | Some endpoint ->
+        ( endpoint
+        , Option.value (non_empty_env "LOGSEQ_EMBEDDING_MODEL")
+            ~default:"all-MiniLM-L6-v2" )
+    | None -> ("", "")
+  in
+  (* Length-prefix both fields so concatenation cannot make distinct
+     endpoint/model pairs collide. The hash is only a compatibility token;
+     the endpoint itself is never exposed through healthz. *)
+  sha256_hex
+    (Printf.sprintf "%d:%s%d:%s" (String.length endpoint) endpoint
+       (String.length model) model)
+
 let embedding_daemon_args () =
   (match non_empty_env "LOGSEQ_EMBEDDINGS_URL" with
    | Some endpoint -> [ "--embedding-endpoint"; endpoint ]
    | None -> [])
-  @ match non_empty_env "LOGSEQ_EMBEDDING_MODEL" with
-    | Some model -> [ "--embedding-model-id"; model ]
-    | None -> []
+  @ (match non_empty_env "LOGSEQ_EMBEDDING_MODEL" with
+     | Some model -> [ "--embedding-model-id"; model ]
+     | None -> [])
 
 (* spawn main.exe for [repo] (canonical "logseq_db_<name>"), wait for it
    to publish its port. Returns base-url. Blocking — caller runs this on
@@ -392,7 +408,12 @@ let http_get ~(port : int) ~(path : string) : (int * string) option =
     None
 
 (* /healthz identifies the ready worker and its canonical storage. *)
-let probe_daemon ~(pid : int) ~(port : int) ~key : bool =
+type daemon_probe =
+  | Probe_missing
+  | Probe_reusable
+  | Probe_embedding_mismatch
+
+let probe_daemon ~(pid : int) ~(port : int) ~key : daemon_probe =
   let root, graphs, lifecycle, repo = key in
   match http_get ~port ~path:"/healthz" with
   | Some (status, body) when status >= 200 && status < 300 -> (
@@ -400,45 +421,108 @@ let probe_daemon ~(pid : int) ~(port : int) ~key : bool =
         match Yojson.Safe.from_string body with
         | `Assoc kvs ->
             let field name = List.assoc_opt name kvs in
-            field "repo" = Some (`String repo)
-            && field "status" = Some (`String "ready")
-            && field "pid" = Some (`Int pid)
-            && field "port" = Some (`Int port)
-            && (match field "storage" with
-                | Some (`Assoc storage) ->
-                    let path name =
-                      match List.assoc_opt name storage with
-                      | Some (`String p)
-                        when p <> "" && not (Filename.is_relative p) ->
-                          Some (Unix.realpath p)
-                      | _ -> None
-                    in
-                    path "root" = Some root
-                    && path "graphsDir" = Some graphs
-                    && path "lifecycleDir" = Some lifecycle
-                | _ -> false)
-        | _ -> false
-      with _ -> false)
-  | _ -> false
+            let identity_matches =
+              field "repo" = Some (`String repo)
+              && field "status" = Some (`String "ready")
+              && field "pid" = Some (`Int pid)
+              && field "port" = Some (`Int port)
+              && (match field "storage" with
+                  | Some (`Assoc storage) ->
+                      let path name =
+                        match List.assoc_opt name storage with
+                        | Some (`String p)
+                          when p <> "" && not (Filename.is_relative p) ->
+                            Some (Unix.realpath p)
+                        | _ -> None
+                      in
+                      path "root" = Some root
+                      && path "graphsDir" = Some graphs
+                      && path "lifecycleDir" = Some lifecycle
+                  | _ -> false)
+            in
+            if not identity_matches then Probe_missing
+            else if
+              field "embedding-config-fingerprint"
+              = Some (`String (embedding_config_fingerprint ()))
+            then Probe_reusable
+            else Probe_embedding_mismatch
+        | _ -> Probe_missing
+      with _ -> Probe_missing)
+  | _ -> Probe_missing
+
+let request_daemon_shutdown ~(port : int) : unit =
+  try
+    let addr =
+      Unix.ADDR_INET (Unix.inet_addr_of_string "127.0.0.1", port)
+    in
+    let ic, oc = Unix.open_connection addr in
+    Printf.fprintf oc
+      "POST /v1/shutdown HTTP/1.0\r\nHost: 127.0.0.1:%d\r\nContent-Length: 0\r\n\r\n"
+      port;
+    flush oc;
+    (try ignore (input_line ic) with _ -> ());
+    (try Unix.close (Unix.descr_of_in_channel ic) with _ -> ())
+  with _ -> ()
+
+let process_alive pid =
+  if Sys.win32 then true
+  else
+    try
+      Unix.kill pid 0;
+      true
+    with _ -> false
+
+(* Embedding settings are process configuration. A live daemon with a
+   different fingerprint cannot be reconfigured safely, so stop it before
+   spawning its replacement. *)
+let recycle_embedding_daemon ~(pid : int) ~(port : int) : unit =
+  boot_mark
+    ("recycle embedding-config daemon pid=" ^ string_of_int pid
+     ^ " port=" ^ string_of_int port);
+  request_daemon_shutdown ~port;
+  let deadline = Unix.gettimeofday () +. 5. in
+  let rec wait_exit () =
+    if process_alive pid && Unix.gettimeofday () < deadline then begin
+      Unix.sleepf 0.01;
+      wait_exit ()
+    end
+  in
+  wait_exit ()
 
 let find_live_daemon key : (int * int * string) option =
   let entries = read_server_list () in
   boot_mark ("probe server-list entries="
     ^ string_of_int (List.length entries));
-  List.find_map
-    (fun (pid, port) ->
-       if probe_daemon ~pid ~port ~key then begin
-         boot_mark
-           ("probe ok pid=" ^ string_of_int pid ^ " port="
-            ^ string_of_int port);
-         Some (pid, port, "http://127.0.0.1:" ^ string_of_int port)
-       end else begin
-         boot_mark
-           ("probe fail pid=" ^ string_of_int pid ^ " port="
-            ^ string_of_int port);
-         None
-       end)
-    entries
+  let mismatched = ref None in
+  let live =
+    List.find_map
+      (fun (pid, port) ->
+         match probe_daemon ~pid ~port ~key with
+         | Probe_reusable ->
+             boot_mark
+               ("probe ok pid=" ^ string_of_int pid ^ " port="
+                ^ string_of_int port);
+             Some (pid, port, "http://127.0.0.1:" ^ string_of_int port)
+         | Probe_embedding_mismatch ->
+             boot_mark
+               ("probe embedding mismatch pid=" ^ string_of_int pid
+                ^ " port=" ^ string_of_int port);
+             if Option.is_none !mismatched then mismatched := Some (pid, port);
+             None
+         | Probe_missing ->
+             boot_mark
+               ("probe fail pid=" ^ string_of_int pid ^ " port="
+                ^ string_of_int port);
+             None)
+      entries
+  in
+  match live with
+  | Some _ -> live
+  | None ->
+      Option.iter
+        (fun (pid, port) -> recycle_embedding_daemon ~pid ~port)
+        !mismatched;
+      None
 
 (* ---------- graph listing ---------- *)
 
@@ -484,7 +568,8 @@ let ensure_attached (repo : string) =
   Fun.protect ~finally:(fun () -> Mutex.unlock attach_mu) (fun () ->
       let key = attachment_key repo in
       match Hashtbl.find_opt attached key with
-      | Some (pid, port, base) when probe_daemon ~pid ~port ~key -> base, None
+      | Some (pid, port, base)
+        when probe_daemon ~pid ~port ~key = Probe_reusable -> base, None
       | cached ->
           if Option.is_some cached then Hashtbl.remove attached key;
           let (pid, port, base), spawned =
