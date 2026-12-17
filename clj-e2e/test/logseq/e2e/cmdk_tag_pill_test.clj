@@ -50,6 +50,12 @@
   (util/search "")
   (assert/assert-is-visible input))
 
+(defn- close-omnibox!
+  "Esc clears the input first, then closes."
+  []
+  (dotimes [_ 3]
+    (when (w/visible? input) (k/esc))))
+
 (defn- type-in-omnibox!
   "Type `text` key by key. The picker opens on a typed `#` (an `insertText`
   input event whose data is \"#\"); `w/fill` / `util/search` insert the whole
@@ -248,6 +254,35 @@
     (w/wait-for-not-visible input)
     (is (= "Osprey" (page/get-page-name)))))
 
+(deftest enter-right-after-retyping-an-alias-takes-its-page
+  (testing "Shift+↵ hard on retyping an alias's title opens the page it's an alias of, as its search row does"
+    (ensure-page! "Kestrel")
+    (ensure-page! "Lecture hall")
+    (ensure-page! "Lect")
+    (ls-api-call! :editor.upsertBlockProperty
+                  (get (ls-api-call! :editor.getPage "Lecture hall") "uuid")
+                  "block/alias"
+                  (get (ls-api-call! :editor.getPage "Lect") "id"))
+    (ls-api-call! :app.clearRightSidebarBlocks)
+    (open-omnibox!)
+    (w/fill input "Kestrel")
+    (assert/assert-is-visible (loc/filter highlighted-row :has "[data-testid='Kestrel']"))
+    (try
+      (w/eval-js
+       "(() => {
+          const el = document.querySelector('.cp__cmdk-search-input');
+          el.focus();
+          el.select();
+          document.execCommand('insertText', false, 'Lect');
+          el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, shiftKey: true, bubbles: true, cancelable: true}));
+        })()")
+      (w/wait-for (loc/filter "#right-sidebar .sidebar-item" :has-text "Lecture hall"))
+      (is (= 1 (.count (w/-query "#right-sidebar .sidebar-item"))) "not the alias page beside it")
+      (finally
+        (ls-api-call! :app.clearRightSidebarBlocks)
+        (ls-api-call! :app.setRightSidebarVisible false)
+        (close-omnibox!)))))
+
 (deftest a-page-becomes-a-tag-only-through-its-convert-row
   (testing "pasting `New meeting #Research` + ↵, Research a page, leaves Research a page"
     (when-not (ls-api-call! :editor.getPage "Research")
@@ -284,8 +319,9 @@
 
 (defn- serve-wikidata!
   "Answers the Omnibox's Wikidata (and Commons) requests here, offline: a
-  search finds the entity `qid`, `label`, an instance of `type-qid`."
-  [{:keys [qid label description type-qid]}]
+  search finds the entity `qid`, `label`, an instance of `type-qid`. With
+  `only-query`, a search for anything else is held unanswered in `held`."
+  [{:keys [qid label description type-qid only-query held]}]
   (let [search (format "{\"query\":{\"pages\":{\"1\":{\"pageid\":1,\"ns\":0,\"title\":\"%s\",\"index\":1,\"entityterms\":{\"label\":[\"%s\"],\"description\":[\"%s\"]},\"pageprops\":{\"wb-sitelinks\":\"9\",\"wb-claims\":\"9\"}}}}}"
                        qid label description)
         entity (format "{\"entities\":{\"%s\":{\"labels\":{\"en\":{\"value\":\"%s\"}},\"descriptions\":{\"en\":{\"value\":\"%s\"}},\"claims\":{\"P31\":[{\"mainsnak\":{\"datavalue\":{\"value\":{\"id\":\"%s\"}}},\"rank\":\"normal\"}]}}}}"
@@ -294,14 +330,18 @@
             (reify Consumer
               (accept [_ route]
                 (let [url (.url (.request route))]
-                  (.fulfill route (doto (Route$FulfillOptions.)
+                  (if (and only-query
+                           (.contains url "generator=search")
+                           (not (.contains url (str "gsrsearch=" (.replace (java.net.URLEncoder/encode ^String only-query "UTF-8") "+" "%20")))))
+                    (swap! held conj route)
+                    (.fulfill route (doto (Route$FulfillOptions.)
                                     (.setStatus 200)
                                     (.setContentType "application/json")
                                     (.setHeaders {"Access-Control-Allow-Origin" "*"})
                                     (.setBody (cond
                                                 (.contains url "generator=search") search
                                                 (.contains url "wbgetentities") entity
-                                                :else "{}"))))))))))
+                                                :else "{}")))))))))))
 
 (defn- import-from-web!
   "Searches `label` and picks its \"From Web\" row (by its description)."
@@ -336,3 +376,23 @@
       (is (contains? (tag-object-titles "Book") "Quasar Almanac"))
       (finally
         (.unroute (w/get-page) wikidata-api)))))
+
+(deftest from-web-rows-go-with-the-text-they-were-found-for
+  (testing "retyped, the web rows found for the text before aren't shown (nor taken by ↵) while the new search is out"
+    (let [held (atom [])]
+      (serve-wikidata! {:qid "Q990003" :label "Zq Stale Comet" :description "imaginary comet"
+                        :type-qid "Q571" :only-query "Zq Stale Comet" :held held})
+      (try
+        (open-omnibox!)
+        (w/fill input "Zq Stale Comet")
+        (assert/assert-is-visible (cmdk-item "imaginary comet"))
+        (w/fill input "Zq Other Text")
+        (assert/assert-is-visible (loc/filter highlighted-row :has-text "Zq Other Text"))
+        ;; the search for the new text is held: only the text decides
+        (util/wait-timeout 1000)
+        (is (seq @held) "the new search went out and is still unanswered")
+        (is (not (w/visible? (cmdk-item "imaginary comet"))))
+        (finally
+          (close-omnibox!)
+          (doseq [route @held] (.abort route))
+          (.unroute (w/get-page) wikidata-api))))))

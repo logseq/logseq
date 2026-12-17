@@ -431,7 +431,9 @@
                     [(group-label :create)         :create         (create-items input (::tag-ctx state))])]
 
                  :else
-                 (let [from-web (let [items (visible-items :wikidata-entities)
+                 (let [from-web (let [items (when (= (search-text input)
+                                                     (:query (first (get-in results [:wikidata-entities :items]))))
+                                              (visible-items :wikidata-entities))
                                       wikidata-status (get-in results [:wikidata-entities :status])]
                                   (when (or (seq items) (= :loading wikidata-status))
                                     [(group-label :wikidata-entities) :wikidata-entities items]))
@@ -1140,6 +1142,8 @@
     ;; Every refresh supersedes the pending debounce; otherwise each keystroke
     ;; leaves its own timer running and none of them are ever cancelled.
     (clear-wikidata-debounce! state)
+    ;; until this search lands, the rows may be an earlier one's, answered late
+    (reset! (::searched state*) nil)
     (-> (p/all
          (if (and (not (some-> state ::input deref seq))
                   (not filter-group))
@@ -1589,7 +1593,10 @@
                                                       :text label
                                                       :info description
                                                       :preview-initials (wikidata/derive-avatar-initials label)
-                                                      :source-wikidata {:qid qid :label label :description description}})))]
+                                                      :source-wikidata {:qid qid :label label :description description}
+                                                      ;; what they were searched for: rows for
+                                                      ;; other text aren't shown, nor taken by ↵
+                                                      :query input})))]
                               (swap! !results update group merge {:status :success :items items})
                               (wikidata/<enrich-search-results-with-images
                                (mapv (fn [{:keys [qid]}] {:id qid}) results)
@@ -1710,7 +1717,8 @@
   [state]
   (if (some-> state ::highlighted-item deref)
     state
-    (assoc state ::fallback-item (default-item (mapcat last (state->results-ordered state))))))
+    ;; none: ↵ does nothing, rather than take the rows drawn for the text before
+    (assoc state ::fallback-item (or (default-item (mapcat last (state->results-ordered state))) {}))))
 
 (def ^:private scroll-padding
   "Pixel clearance reserved at the top and bottom of the scroll container."
@@ -1999,7 +2007,10 @@
                ;; a lone `#Beta` is a tag's row
                (not (string/includes? title "#")))
       (p/let [_ (tag-pill/<load-names! (::tag-ctx state) [title])]
-        (tag-pill/find-page title)))))
+        (when-let [page (tag-pill/find-page title)]
+          ;; an alias stands for its page, as in its search row
+          (or (model/get-alias-source-page (state/get-current-repo) (:db/id page))
+              page))))))
 
 (defn- enter!
   "↵: the highlighted row, else the first row for the input as it is. The
