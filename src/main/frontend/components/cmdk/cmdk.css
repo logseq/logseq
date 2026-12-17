@@ -580,9 +580,15 @@ body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cp__cmdk .hints.is-
   @apply rounded;
 }
 
-/* In the input a pill covers the line (28px) and 2px around it. */
+/* In the input a pill is a chip of one height in every state, the input's
+   line box (1lh: its line-height, which the layer copies), whatever it
+   holds: typed text, a ghost, the placeholder, a descender. Its text is
+   that one line, so it sits on the input's baseline; only the width
+   follows the text. The fill or outline goes 2px around it. */
 .cp__cmdk-tag-layer .cp__cmdk-tag {
-  padding-block: 2px;
+  display: inline-block;
+  height: 1lh;
+  padding-block: 0;
 }
 
 .cp__cmdk-tag-hash {
@@ -634,17 +640,13 @@ body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cp__cmdk .hints.is-
   visibility: hidden;
 }
 
-/* Over the pill's own box, its line centred there as the pill's text is.
-   Out of flow it's a block, whose line would add the line-height's leading
-   above the text (2px here), so the text would jump down as the slot
-   comes and go up as it goes. Centred, it sits on the input's line. */
+/* Over the pill's own box, and a chip of the same one line (above): the
+   slot can't make it taller, and its text sits where the pill's own does,
+   on the input's baseline. */
 .cp__cmdk-tag-layer .cp__cmdk-tag-slot-pill {
   position: absolute;
   top: 0;
-  bottom: 0;
   left: 0;
-  display: flex;
-  align-items: center;
 }
 
 .cp__cmdk-tag-hint {

@@ -13,9 +13,12 @@
    [logseq.e2e.settings :as settings]
    [logseq.e2e.util :as util]
    [wally.main :as w])
-  (:import (com.microsoft.playwright Locator$GetByTextOptions Page$EmulateMediaOptions Route$FulfillOptions)
+  (:import (com.microsoft.playwright Locator$GetByTextOptions Page$EmulateMediaOptions Page$ScreenshotOptions
+                                     Route$FulfillOptions)
            (com.microsoft.playwright.options ReducedMotion)
-           (java.util.function Consumer)))
+           (java.io ByteArrayInputStream)
+           (java.util.function Consumer)
+           (javax.imageio ImageIO)))
 
 (use-fixtures :once fixtures/open-page)
 (use-fixtures :each fixtures/new-logseq-page fixtures/validate-graph)
@@ -1461,4 +1464,109 @@
       (is (= 21 (caret)))
       (assert/assert-is-visible (loc/filter tag-pill :has-text "Fall 2026"))
       (.hasText (assert/assert-that (w/-query status)) "Fall 2026 tag added")))
+  (close-omnibox!))
+
+(defn- pill-geometry
+  "The pill drawn for the token at `start` (the copy over it while it has a
+   slot): its box from the input's top, where it is on the page, the
+   input's line-height, and the pill's first glyph's top less that of the
+   text before it on the line (0: the same baseline, the font being the
+   same)."
+  [start]
+  (json/read-value
+   (w/eval-js (str "((start) => {
+      const token = document.querySelector(`.cp__cmdk-tag-layer [data-token-start=\"${start}\"]`);
+      const pill = token.querySelector(':scope > .cp__cmdk-tag-slot-pill') || token;
+      const glyphTop = root => {
+        const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let n = w.nextNode(); n; n = w.nextNode()) {
+          if (n.data.trim().length && !n.parentElement.closest('.cp__cmdk-tag-typed')) {
+            const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, 1); return r.getBoundingClientRect().top;
+          }
+        }
+      };
+      const before = token.parentElement.firstElementChild;
+      const b = pill.getBoundingClientRect();
+      const input = document.querySelector('.cp__cmdk-search-input');
+      const top = input.getBoundingClientRect().top;
+      return JSON.stringify({top: +(b.top - top).toFixed(2), height: +b.height.toFixed(2),
+                             lineHeight: parseFloat(getComputedStyle(input).lineHeight),
+                             x: b.left, y: b.top, width: b.width,
+                             baseline: +(glyphTop(pill) - glyphTop(before)).toFixed(2)});
+    })(" start ")"))
+   json/keyword-keys-object-mapper))
+
+(defn- painted-extent
+  "The rows the pill at `start` paints (its fill and ring, or its dashed
+   outline), in px from the input's top: where its paint starts, and how
+   tall it is. Taken from a screenshot of the pill and a few px around it,
+   the picker hidden for it (it hangs just under the pill)."
+  [start]
+  (let [{:keys [x y width height top]} (pill-geometry start)
+        margin 8
+        page (w/get-page)
+        _ (w/eval-js "(() => { const s = document.createElement('style'); s.id = 'e2e-no-picker';
+                        s.textContent = '[data-radix-popper-content-wrapper]:has([data-cmdk-tag-picker]) { visibility: hidden !important; }';
+                        document.head.append(s); })()")
+        _ (util/wait-timeout 100)
+        png (.screenshot page (doto (Page$ScreenshotOptions.)
+                                (.setClip (- x margin) (- y margin) (+ width (* 2 margin)) (+ height (* 2 margin)))))
+        _ (w/eval-js "document.getElementById('e2e-no-picker').remove()")
+        img (ImageIO/read (ByteArrayInputStream. png))
+        scale (/ (.getHeight img) (+ height (* 2 margin)))
+        ground (.getRGB img 0 0)
+        differs? (fn [rgb] (some #(> (Math/abs (- (bit-and (bit-shift-right rgb %) 0xff)
+                                                  (bit-and (bit-shift-right ground %) 0xff)))
+                                     2)
+                                 [0 8 16]))
+        rows (filter (fn [row] (some #(differs? (.getRGB img % row)) (range (.getWidth img))))
+                     (range (.getHeight img)))]
+    {:top (double (+ (- top margin) (/ (first rows) scale)))
+     :height (double (/ (inc (- (last rows) (first rows))) scale))}))
+
+(defn- clear-omnibox!
+  []
+  (.focus (w/-query input))
+  (k/press "ControlOrMeta+a")
+  (k/backspace)
+  (assert-input-value ""))
+
+(deftest the-tag-pill-keeps-one-height
+  (doseq [tag ["Idea" "Igloo"]] (ensure-tag! tag))
+  (open-omnibox!)
+  (let [states [["the placeholder" #(type-in-omnibox! "Pill #") tag-hint]
+                ["a ghost" #(type-in-omnibox! "Pill #ide") ghost]
+                ["typed text" #(type-in-omnibox! "Pill #iiis") nil]
+                ["a descender" #(type-in-omnibox! "Pill #iig") nil]
+                ["a descender and a ghost" #(type-in-omnibox! "Pill #igl") ghost]
+                ["a cap" #(type-in-omnibox! "Pill #III") nil]
+                ["a cap and a ghost" #(type-in-omnibox! "Pill #Igl") ghost]
+                ["⌫ back to the placeholder" #(do (type-in-omnibox! "Pill #ig") (k/backspace) (k/backspace)) tag-hint]
+                ["the tag ↵ adds" #(do (type-in-omnibox! "Pill #ide") (w/wait-for picker) (k/enter)) nil]
+                ["the tag Tab adds" #(do (type-in-omnibox! "Pill #igl") (w/wait-for ghost) (k/press "Tab")) nil]
+                ["the tag → adds" #(do (type-in-omnibox! "Pill #ide") (w/wait-for ghost) (k/press "ArrowRight")) nil]
+                ["a new tag, kept" #(do (type-in-omnibox! "Pill #iig") (k/press "Space")) nil]]
+        measured (doall
+                  (for [[label type! shows] states]
+                    (do (clear-omnibox!)
+                        (type!)
+                        (when shows (w/wait-for shows))
+                        (util/wait-timeout 300)
+                        (let [{:keys [top height lineHeight baseline]} (pill-geometry 5)]
+                          {:label label :box [(double top) (double height)] :line-height (double lineHeight)
+                           :baseline (double baseline) :painted (painted-extent 5)}))))
+        [first-state] measured]
+    (testing "the pill is one chip, the input's line box (1lh) tall, in every state"
+      (is (= (:line-height first-state) (second (:box first-state))) (pr-str first-state))
+      (doseq [{:keys [label box]} measured]
+        (is (= (:box first-state) box) label)))
+    (testing "and paints the same rows (its outline or its fill and ring) to the pixel"
+      (doseq [{:keys [label painted]} measured]
+        (is (= (:painted first-state) painted) label)))
+    (testing "its text, typed, ghost or placeholder, on the line's baseline"
+      (doseq [{:keys [label baseline]} measured]
+        (is (zero? baseline) label)))
+    (println "pill per state (box [top height], painted {top height}, from the input's top):")
+    (doseq [{:keys [label box painted]} measured]
+      (println " " label box painted)))
   (close-omnibox!))
