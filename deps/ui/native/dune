@@ -330,6 +330,6 @@
    uri
    unix
    threads.posix
-   digestif str markup mtime.clock.os)
+   digestif str markup mtime.clock.os mcp-kit logseq-native-http)
  (preprocess
   (pps lui.ppx)))

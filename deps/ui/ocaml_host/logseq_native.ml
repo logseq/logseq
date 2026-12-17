@@ -82,6 +82,20 @@ external native_app_op : int -> unit = "logseq_native_app_op"
 let log fmt = Printf.printf (fmt ^^ "\n%!")
 let warn fmt = Printf.eprintf (fmt ^^ "\n%!")
 
+let desktop_api_server =
+  Native_desktop_server.create (fun method_name args ->
+      Native_api_runtime.invoke_on_main method_name args)
+
+let start_desktop_api_server_if_configured () =
+  match Native_server_config.load () with
+  | exception exn ->
+      warn "logseq_native: API server config is invalid: %s" (Printexc.to_string exn)
+  | config ->
+      if config.Native_server_config.autostart && config.mcp_enabled then
+        match Native_desktop_server.start desktop_api_server config with
+        | Ok port -> log "logseq_native: API server listening on %s:%d" config.host port
+        | Error error -> warn "logseq_native: API server failed to start: %s" error
+
 let sdl_ok = function
   | Ok v -> v
   | Error (`Msg m) -> failwith ("SDL: " ^ m)
@@ -7302,6 +7316,7 @@ let () =
       repaint = (fun () -> host_req_repaint := true) };
   publish_native_performance ();
   Daemon_client.boot_mark "requests installed";
+  start_desktop_api_server_if_configured ();
   (* appearance + window-size environment push — the app's
      prefers_dark and inner_width/inner_height resolve against these. *)
   Option.iter
@@ -8503,6 +8518,7 @@ let () =
     if Host_platform.is_macos then Native_window.with_autorelease_pool run_frame
     else run_frame ()
   done);
+  Native_desktop_server.stop desktop_api_server;
   Host_platform.Accessibility.dispose linux_a11y;
   Host_webviews.destroy_all webviews;
   Host_media.close_http_videos ();

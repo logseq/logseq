@@ -16,6 +16,7 @@
   sqlite3
   unix
   threads.posix
+  logseq-native-http
   uunf
   uucp
   re

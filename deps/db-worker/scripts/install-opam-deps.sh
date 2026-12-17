@@ -5,6 +5,11 @@
 # because dune regenerates that file from dune-project
 # (generate_opam_files) and the runtest diff check rejects hand edits.
 set -eu
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH= cd -- "$script_dir/../../.." && pwd)
+# The threaded HTTP transport is shared by the db-worker daemon and the
+# native desktop API server. Pin the in-repo package before solving deps.
+opam pin add -y -n logseq-native-http "$repo_root/deps/native-http"
 # Native Windows builds compile inside the opam root. Keep it short enough
 # that package build paths stay within the Win32 MAX_PATH limit.
 if [ "${OS:-}" = "Windows_NT" ] || uname -s 2>/dev/null | grep -qiE 'mingw|msys|cygwin_nt'; then

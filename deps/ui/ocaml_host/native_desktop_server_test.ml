@@ -1,0 +1,568 @@
+let check condition fmt =
+  Printf.ksprintf (fun message -> if not condition then failwith message) fmt
+
+let pass name = Printf.printf "ok - %s\n%!" name
+
+let assoc name = function
+  | `Assoc fields -> List.assoc_opt name fields
+  | _ -> None
+
+let string_value = function
+  | Some (`String value) -> Some value
+  | _ -> None
+
+let option_bind value fn =
+  match value with
+  | Some value -> fn value
+  | None -> None
+
+let last_insert_dry_run = ref None
+
+let fake_invoke method_name args =
+  match method_name with
+  | "list_pages" ->
+      check (Array.length args >= 1) "list_pages received no options argument";
+      Ok (Js.Json.JArray [| Js.Json.JObject [ "name", Js.Json.JString "fake-page" ] |])
+  | "get_page_data" ->
+      Ok
+        (Js.Json.JObject
+           [ "name"
+           , (if Array.length args > 0 then args.(0) else Js.Json.JNull)
+           ; "blocks", Js.Json.JArray [||]
+           ])
+  | "search" -> Ok (Js.Json.JArray [||])
+  | "upsert_nodes" | "move_blocks" ->
+      Ok (Js.Json.JObject [ "moved", Js.Json.JBoolean false ])
+  | "insert_block_tree" ->
+      last_insert_dry_run :=
+        (if Array.length args > 1 then
+           match Native_json.field "dry-run" args.(1) with
+           | Some (Js.Json.JBoolean value) -> Some value
+           | _ -> Some false
+         else Some false);
+      Ok (Js.Json.JObject [ "blocks", Js.Json.JArray [||] ])
+  | other -> Error ("unexpected fake method: " ^ other)
+
+let test_method_mapping () =
+  check
+    (Native_api_dispatcher.resolve_real_api_method "logseq.cli.getPageData"
+     = Some "cli@get_page_data")
+    "external camelCase method did not resolve to wire method";
+  check
+    (Native_api_dispatcher.internal_method "cli@get_page_data" = Some "get_page_data")
+    "wire method did not resolve to SDK method";
+  check
+    (Native_api_dispatcher.internal_method "cli@unknown" = None)
+    "unknown cli method was exposed";
+  check
+    (Native_api_dispatcher.resolve_real_api_method "logseq.cli.XMLHttp"
+     = Some "cli@xml_http")
+    "acronym method did not use the desktop snake_case boundary rule";
+  (match Native_api_dispatcher.invoke fake_invoke ~method_:"logseq.cli.listPages" ~args:Js.Json.JNull with
+   | Error Native_api_dispatcher.Invalid_arguments -> ()
+   | _ -> failwith "dispatcher accepted missing positional args");
+  let control_text = Printf.sprintf "control%ctext" (Char.chr 1) in
+  let encoded = Native_json.stringify_js (Js.Json.JString control_text) in
+  (match (try Some (Yojson.Safe.from_string encoded) with Yojson.Json_error _ -> None) with
+   | Some (`String value) when value = control_text -> ()
+   | _ -> failwith "JSON string encoding did not escape control characters");
+  (match
+     Native_api_dispatcher.invoke fake_invoke ~method_:"logseq.cli.getPageData"
+       ~args:(Js.Json.JArray [| Js.Json.JString "Page" |])
+   with
+   | Ok (Js.Json.JObject fields) ->
+       check
+         (Native_json.field "name" (Js.Json.JObject fields) = Some (Js.Json.JString "Page"))
+         "dispatcher did not pass positional args"
+   | _ -> failwith "dispatcher invocation failed");
+  pass "method mapping and dispatch"
+
+let test_config () =
+  let path =
+    Filename.concat (Filename.get_temp_dir_name ())
+      (Printf.sprintf "logseq-native-server-config-%d.edn" (Unix.getpid ()))
+  in
+  let config =
+    { Native_server_config.host = "127.0.0.1"; port = 0; tokens = [ "alpha"; "beta" ]
+    ; autostart = true; mcp_enabled = true
+    }
+  in
+  let oc = open_out path in
+  output_string oc "{:ui/theme :dark}";
+  close_out oc;
+  Native_server_config.save ~path config;
+  let loaded = Native_server_config.load ~path () in
+  check
+    (loaded.host = config.host && loaded.port = config.port
+     && loaded.tokens = config.tokens && loaded.autostart && loaded.mcp_enabled)
+    "server config did not round-trip";
+  let ic = open_in path in
+  let saved = really_input_string ic (in_channel_length ic) in
+  close_in ic;
+  check
+    (try ignore (Str.search_forward (Str.regexp_string "ui/theme") saved 0); true
+     with Not_found -> false)
+    "saving server config dropped unrelated config entries";
+  check
+    (Native_server_config.validate_auth_token ~tokens:config.tokens (Some "Bearer alpha"))
+    "valid bearer token rejected";
+  check
+    (not (Native_server_config.validate_auth_token ~tokens:config.tokens (Some "Bearer gamma")))
+    "invalid bearer token accepted";
+  check
+    (not (Native_server_config.validate_auth_token ~tokens:config.tokens None))
+    "missing bearer token accepted";
+  let malformed = path ^ ".malformed" in
+  let oc = open_out malformed in
+  output_string oc "{:server/port";
+  close_out oc;
+  (match (try ignore (Native_server_config.load ~path:malformed ()); `Loaded with _ -> `Failed) with
+   | `Failed -> ()
+   | `Loaded -> failwith "malformed server config loaded successfully");
+  pass "server config and auth"
+
+let mcp_headers ?session_id port =
+  [ "host", "127.0.0.1:" ^ string_of_int port
+  ; "accept", "application/json, text/event-stream"
+  ; "content-type", "application/json"
+  ]
+  @ match session_id with Some id -> [ "mcp-session-id", id ] | None -> []
+
+let session_header response =
+  match
+    List.find_opt
+      (fun (name, _) -> String.equal (String.lowercase_ascii name) "mcp-session-id")
+      response.Native_mcp_transport.headers
+  with
+  | Some (_, value) -> value
+  | None -> failwith "initialize response did not include Mcp-Session-Id"
+
+let sse_json response =
+  match response.Native_mcp_transport.body with
+  | Native_mcp_transport.Sse_messages frames -> List.map Yojson.Safe.from_string frames
+  | _ -> failwith "response was not an SSE message response"
+
+let post_json transport ?session_id port body =
+  Native_mcp_transport.handle_post transport
+    ~headers:(mcp_headers ?session_id port)
+    ~body
+
+let test_mcp_transport () =
+  let port = 12315 in
+  let server = Native_mcp_tools.create_server fake_invoke in
+  let transport = Native_mcp_transport.create ~server ~host:"127.0.0.1" ~port in
+  let initialize =
+    {|{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}|}
+  in
+  let response = post_json transport port initialize in
+  check (response.status = 200) "initialize status was %d" response.status;
+  let session_id = session_header response in
+  let init_json = match sse_json response with [ json ] -> json | _ -> failwith "initialize produced no single SSE frame" in
+  (match assoc "result" init_json with
+   | Some result ->
+       check (string_value (assoc "protocolVersion" result) = Some "2025-11-25")
+         "unexpected negotiated MCP protocol version"
+   | None -> failwith "initialize response had no result");
+  let initialized =
+    {|{"jsonrpc":"2.0","method":"notifications/initialized"}|}
+  in
+  let response = post_json transport ~session_id port initialized in
+  check (response.status = 202) "initialized notification status was %d" response.status;
+  let list_request =
+    {|{"jsonrpc":"2.0","id":2,"method":"tools/list"}|}
+  in
+  let response = post_json transport ~session_id port list_request in
+  let tools_json = match sse_json response with [ json ] -> json | _ -> failwith "tools/list produced no single SSE frame" in
+  let tools =
+    match option_bind (assoc "result" tools_json) (assoc "tools") with
+    | Some (`List tools) -> tools
+    | _ -> failwith "tools/list response had no tools array"
+  in
+  let names = List.filter_map (fun tool -> string_value (assoc "name" tool)) tools in
+  List.iter
+    (fun name -> check (List.mem name names) "tools/list missing %s" name)
+    (Native_mcp_tools.tool_names ());
+  let insert_tool =
+    match List.find_opt (fun tool -> string_value (assoc "name" tool) = Some "insertBlockTree") tools with
+    | Some tool -> tool
+    | None -> failwith "insertBlockTree missing from tools/list"
+  in
+  let insert_schema = assoc "inputSchema" insert_tool in
+  check
+    (option_bind insert_schema (assoc "$defs") <> None
+     && option_bind insert_schema (assoc "required") <> None)
+    "insertBlockTree recursive input schema was not advertised";
+  let call_request =
+    {|{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"listPages","arguments":{}}}|}
+  in
+  let response = post_json transport ~session_id port call_request in
+  let call_json = match sse_json response with [ json ] -> json | _ -> failwith "tools/call produced no single SSE frame" in
+  let text =
+    match option_bind (assoc "result" call_json) (assoc "content") with
+    | Some (`List (first :: _)) -> string_value (assoc "text" first)
+    | _ -> None
+  in
+  check
+    (match text with
+     | Some text ->
+         (try ignore (Str.search_forward (Str.regexp_string "fake-page") text 0); true
+          with Not_found -> false)
+     | None -> false)
+    "listPages result did not include fake page";
+  let notification_batch = "[" ^ initialized ^ "]" in
+  let response = post_json transport ~session_id port notification_batch in
+  check (response.status = 202) "notification-only batch status was %d" response.status;
+  let batch_list_request =
+    "[" ^ {|{"jsonrpc":"2.0","id":6,"method":"tools/list"}|} ^ "," ^ initialized ^ "]"
+  in
+  let response = post_json transport ~session_id port batch_list_request in
+  let batch_frames = sse_json response in
+  check
+    (match batch_frames with
+     | [ json ] -> (
+         match assoc "id" json with
+         | Some (`Int 6) -> true
+         | _ -> false)
+     | _ -> false)
+    "mixed MCP batch did not return exactly one response frame";
+  let dry_run_call =
+    {|{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"insertBlockTree","arguments":{"targetId":"00000000-0000-0000-0000-000000000000","position":"append","blocks":[{"title":"hello"}],"dry-run":true}}}|}
+  in
+  let response = post_json transport ~session_id port dry_run_call in
+  check (response.status = 200) "dry-run tools/call status was %d" response.status;
+  check (!last_insert_dry_run = Some true) "dry-run argument was not forwarded as true";
+  let invalid_call =
+    {|{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"insertBlockTree","arguments":{"blocks":[{"title":"hello"}]}}}|}
+  in
+  let response = post_json transport ~session_id port invalid_call in
+  let invalid_json = match sse_json response with [ json ] -> json | _ -> failwith "invalid tools/call produced no single SSE frame" in
+  let invalid_is_error =
+    match option_bind (assoc "result" invalid_json) (assoc "isError") with
+    | Some (`Bool value) -> value
+    | _ -> false
+  in
+  check invalid_is_error "schema-invalid tools/call did not return an MCP tool error";
+  let get_response =
+    Native_mcp_transport.handle_get transport
+      ~headers:
+        [ "host", "127.0.0.1:" ^ string_of_int port
+        ; "accept", "text/event-stream"
+        ; "mcp-session-id", session_id
+        ]
+  in
+  check
+    (get_response.status = 200
+     && get_response.body = Native_mcp_transport.Open_sse_stream)
+    "GET /mcp did not open an SSE stream";
+  let unsupported_version =
+    Native_mcp_transport.handle_post transport
+      ~headers:(mcp_headers ~session_id port @ [ "mcp-protocol-version", "1999-01-01" ])
+      ~body:list_request
+  in
+  check (unsupported_version.status = 400) "unsupported MCP protocol version status was %d" unsupported_version.status;
+  let reinitialize = post_json transport ~session_id port initialize in
+  check (reinitialize.status = 400) "initialize on an active session status was %d" reinitialize.status;
+  let batch_initialize = "[" ^ initialize ^ "," ^ initialized ^ "]" in
+  let batch_response = post_json transport port batch_initialize in
+  check (batch_response.status = 400) "batched initialize status was %d" batch_response.status;
+  check (Native_mcp_transport.session_count transport = 1) "invalid initialize requests changed session count";
+  let parse_failure = post_json transport port "{" in
+  check (parse_failure.status = 400) "malformed MCP JSON status was %d" parse_failure.status;
+  (match parse_failure.body with
+   | Native_mcp_transport.Json body ->
+       check
+         (try ignore (Str.search_forward (Str.regexp_string "Parse error") body 0); true
+          with Not_found -> false)
+         "malformed MCP JSON did not return a parse error: %s" body
+   | _ -> failwith "malformed MCP JSON did not return a JSON error");
+  let delete_response =
+    Native_mcp_transport.handle_delete transport
+      ~headers:
+        [ "host", "127.0.0.1:" ^ string_of_int port
+        ; "mcp-session-id", session_id
+        ]
+  in
+  check (delete_response.status = 200) "DELETE /mcp status was %d" delete_response.status;
+  check (Native_mcp_transport.session_count transport = 0) "DELETE /mcp did not remove the session";
+  let response = post_json transport ~session_id port list_request in
+  check (response.status = 400) "deleted session status was %d" response.status;
+  let bad_accept = Native_mcp_transport.handle_post transport ~headers:(List.filter (fun (name, _) -> name <> "accept") (mcp_headers port)) ~body:list_request in
+  check (bad_accept.status = 406) "POST /mcp without both accept types status was %d" bad_accept.status;
+  pass "MCP initialize, tools, call, and session delete"
+
+type http_response =
+  { status : int
+  ; headers : (string * string) list
+  ; body : string
+  }
+
+let write_all fd text =
+  let bytes = Bytes.unsafe_of_string text in
+  let rec loop offset =
+    if offset < String.length text then
+      let written = Unix.write fd bytes offset (String.length text - offset) in
+      loop (offset + written)
+  in
+  loop 0
+
+let read_all fd =
+  let buffer = Bytes.create 8192 in
+  let out = Buffer.create 8192 in
+  let rec loop () =
+    match Unix.read fd buffer 0 (Bytes.length buffer) with
+    | 0 -> Buffer.contents out
+    | n ->
+        Buffer.add_subbytes out buffer 0 n;
+        loop ()
+  in
+  loop ()
+
+let read_with_timeout fd timeout =
+  match Unix.select [ fd ] [] [] timeout with
+  | [], _, _ -> None
+  | _ -> (
+      let buffer = Bytes.create 8192 in
+      match Unix.read fd buffer 0 (Bytes.length buffer) with
+      | 0 -> Some ""
+      | n -> Some (Bytes.sub_string buffer 0 n)
+      | exception Unix.Unix_error _ -> Some "")
+
+let read_all_with_timeout fd timeout =
+  let out = Buffer.create 1024 in
+  let deadline = Unix.gettimeofday () +. timeout in
+  let rec loop () =
+    let remaining = deadline -. Unix.gettimeofday () in
+    if remaining <= 0. then failwith "timed out waiting for stream close"
+    else
+      match read_with_timeout fd remaining with
+      | None -> failwith "timed out waiting for stream close"
+      | Some "" -> Buffer.contents out
+      | Some data ->
+          Buffer.add_string out data;
+          loop ()
+  in
+  loop ()
+
+let substring_index text pattern start =
+  let text_len = String.length text and pattern_len = String.length pattern in
+  let rec loop index =
+    if index + pattern_len > text_len then None
+    else if String.sub text index pattern_len = pattern then Some index
+    else loop (index + 1)
+  in
+  loop start
+
+let decode_chunked body =
+  let out = Buffer.create (String.length body) in
+  let rec loop offset =
+    match substring_index body "\r\n" offset with
+    | None -> ()
+    | Some line_end ->
+        let size_text = String.sub body offset (line_end - offset) in
+        let size_text =
+          match String.index_opt size_text ';' with
+          | Some index -> String.sub size_text 0 index
+          | None -> size_text
+        in
+        (match int_of_string_opt ("0x" ^ String.trim size_text) with
+         | None -> ()
+         | Some 0 -> ()
+         | Some size ->
+             let data_start = line_end + 2 in
+             if data_start + size <= String.length body then begin
+               Buffer.add_substring out body data_start size;
+               loop (data_start + size + 2)
+             end)
+  in
+  loop 0;
+  Buffer.contents out
+
+let http_request ~port ~meth ~path ?(headers = []) ?(body = "") () =
+  let fd = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Unix.connect fd (Unix.ADDR_INET (Unix.inet_addr_loopback, port));
+  let request =
+    Printf.sprintf
+      "%s %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\nContent-Length: %d\r\n%s\r\n%s"
+      meth path port (String.length body)
+      (String.concat "" (List.map (fun (name, value) -> name ^ ": " ^ value ^ "\r\n") headers))
+      body
+  in
+  write_all fd request;
+  Unix.shutdown fd Unix.SHUTDOWN_SEND;
+  let raw = read_all fd in
+  Unix.close fd;
+  let header_end =
+    match substring_index raw "\r\n\r\n" 0 with
+    | Some index -> index
+    | None -> failwith "HTTP response missing header terminator"
+  in
+  let head = String.sub raw 0 header_end in
+  let body = String.sub raw (header_end + 4) (String.length raw - header_end - 4) in
+  let lines = String.split_on_char '\n' head in
+  let status =
+    match lines with
+    | status_line :: _ -> (
+        match String.split_on_char ' ' (String.trim status_line) with
+        | _http :: status :: _ -> int_of_string status
+        | _ -> failwith "malformed HTTP status line")
+    | [] -> failwith "empty HTTP response"
+  in
+  let headers =
+    List.filter_map
+      (fun line ->
+        let line = String.trim line in
+        match String.index_opt line ':' with
+        | Some index when index > 0 ->
+            Some
+              ( String.lowercase_ascii (String.sub line 0 index)
+              , String.trim (String.sub line (index + 1) (String.length line - index - 1)) )
+        | _ -> None)
+      (match lines with _ :: rest -> rest | [] -> [])
+  in
+  let body =
+    match List.assoc_opt "transfer-encoding" headers with
+    | Some encoding when String.lowercase_ascii encoding = "chunked" -> decode_chunked body
+    | _ -> body
+  in
+  { status; headers; body }
+
+let test_http_integration () =
+  let server = Native_desktop_server.create fake_invoke in
+  let config =
+    { Native_server_config.default with
+      port = 0; tokens = [ "token" ]; mcp_enabled = true
+    }
+  in
+  match Native_desktop_server.start server config with
+  | Error error -> failwith ("server failed to start: " ^ error)
+  | Ok _initial_port -> (
+      match Native_desktop_server.restart server config with
+      | Error error -> failwith ("server failed to restart: " ^ error)
+      | Ok port ->
+          check (Native_desktop_server.is_running server) "server was not running after restart";
+          check (Native_desktop_server.port server = Some port) "server did not report its restart port";
+          Fun.protect
+            ~finally:(fun () -> Native_desktop_server.stop server)
+            (fun () ->
+          let root =
+            http_request ~port ~meth:"GET" ~path:"/" ()
+          in
+          check (root.status = 200) "unauthenticated / status was %d" root.status;
+          let preflight =
+            http_request ~port ~meth:"OPTIONS" ~path:"/api" ()
+          in
+          check (preflight.status = 204) "CORS preflight status was %d" preflight.status;
+          let unauthorized =
+            http_request ~port ~meth:"POST" ~path:"/api"
+              ~headers:[ "Content-Type", "application/json" ]
+              ~body:{|{"method":"logseq.cli.listPages","args":[{}]}|} ()
+          in
+          check (unauthorized.status = 401) "unauthenticated /api status was %d" unauthorized.status;
+          let authorized =
+            http_request ~port ~meth:"POST" ~path:"/api"
+              ~headers:
+                [ "Content-Type", "application/json"
+                ; "Authorization", "Bearer token"
+                ]
+              ~body:{|{"method":"logseq.cli.listPages","args":[{}]}|} ()
+          in
+          check (authorized.status = 200) "authenticated /api status was %d" authorized.status;
+          check
+            (try ignore (Str.search_forward (Str.regexp_string "fake-page") authorized.body 0); true
+             with Not_found -> false)
+            "/api response did not include fake page: %s" authorized.body;
+          let unknown =
+            http_request ~port ~meth:"POST" ~path:"/api"
+              ~headers:
+                [ "Content-Type", "application/json"
+                ; "Authorization", "Bearer token"
+                ]
+              ~body:{|{"method":"logseq.cli.unknownMethod","args":[]}|} ()
+          in
+          check (unknown.status = 500) "unknown /api method status was %d" unknown.status;
+          let initialize =
+            http_request ~port ~meth:"POST" ~path:"/mcp"
+              ~headers:
+                [ "Content-Type", "application/json"
+                ; "Accept", "application/json, text/event-stream"
+                ; "Authorization", "Bearer token"
+                ]
+              ~body:{|{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}|} ()
+          in
+          check (initialize.status = 200) "HTTP initialize status was %d body=%s" initialize.status initialize.body;
+          check
+            (List.mem_assoc "mcp-session-id" initialize.headers)
+            "HTTP initialize did not expose mcp-session-id";
+          check
+            (try ignore (Str.search_forward (Str.regexp_string "event: message") initialize.body 0); true
+             with Not_found -> false)
+            "HTTP initialize was not SSE framed: %s" initialize.body;
+          let session_id = List.assoc "mcp-session-id" initialize.headers in
+          let stream_fd = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
+          Unix.connect stream_fd (Unix.ADDR_INET (Unix.inet_addr_loopback, port));
+          write_all stream_fd
+            (Printf.sprintf
+               "GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nAccept: text/event-stream\r\nAuthorization: Bearer token\r\nMcp-Session-Id: %s\r\nConnection: close\r\n\r\n"
+               port session_id);
+          let stream_head =
+            match read_with_timeout stream_fd 3.0 with
+            | Some data when data <> "" -> data
+            | _ -> failwith "GET /mcp stream did not send response headers"
+          in
+          check
+            (try ignore (Str.search_forward (Str.regexp_string "200") stream_head 0); true
+             with Not_found -> false)
+            "GET /mcp stream did not return 200: %s" stream_head;
+          let delete =
+            http_request ~port ~meth:"DELETE" ~path:"/mcp"
+              ~headers:
+                [ "Authorization", "Bearer token"
+                ; "Mcp-Session-Id", session_id
+                ]
+              ()
+          in
+          check (delete.status = 200) "HTTP DELETE /mcp status was %d" delete.status;
+          let stream_rest = read_all_with_timeout stream_fd 2.0 in
+          Unix.close stream_fd;
+          check (String.length stream_rest > 0) "GET /mcp stream did not close after session delete";
+          pass "loopback HTTP API and MCP initialize"))
+
+
+let test_mcp_disabled () =
+  let server = Native_desktop_server.create fake_invoke in
+  let config =
+    { Native_server_config.default with
+      port = 0; tokens = [ "token" ]; mcp_enabled = false
+    }
+  in
+  match Native_desktop_server.start server config with
+  | Error error -> failwith ("API-only server failed to start: " ^ error)
+  | Ok port ->
+      Fun.protect
+        ~finally:(fun () -> Native_desktop_server.stop server)
+        (fun () ->
+          let api =
+            http_request ~port ~meth:"POST" ~path:"/api"
+              ~headers:[ "Content-Type", "application/json"; "Authorization", "Bearer token" ]
+              ~body:{|{"method":"logseq.cli.listPages","args":[{}]}|} ()
+          in
+          check (api.status = 200) "API-only /api status was %d" api.status;
+          let mcp =
+            http_request ~port ~meth:"POST" ~path:"/mcp"
+              ~headers:
+                [ "Content-Type", "application/json"
+                ; "Accept", "application/json, text/event-stream"
+                ; "Authorization", "Bearer token"
+                ]
+              ~body:{|{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}|} ()
+          in
+          check (mcp.status = 404) "disabled /mcp status was %d" mcp.status);
+  pass "API-only mode disables MCP route"
+
+let () =
+  test_method_mapping ();
+  test_config ();
+  test_mcp_transport ();
+  test_http_integration ();
+  test_mcp_disabled ();
+  print_endline "native_desktop_server_test: all tests passed"

@@ -1,0 +1,143 @@
+(* Native desktop API server configuration. The file is intentionally
+   EDN-shaped like the desktop configs.edn contract, but lives in the
+   native app's own state directory. *)
+
+type config =
+  { host : string
+  ; port : int
+  ; tokens : string list
+  ; autostart : bool
+  ; mcp_enabled : bool
+  }
+
+let default =
+  { host = "127.0.0.1"; port = 12315; tokens = []; autostart = false; mcp_enabled = false }
+
+let path () =
+  match Sys.getenv_opt "LOGSEQ_SERVER_CONFIG" with
+  | Some path when path <> "" -> path
+  | Some _ -> invalid_arg "LOGSEQ_SERVER_CONFIG must not be empty"
+  | None -> Filename.concat (Platform_native.app_support_dir ()) "configs.edn"
+
+let mkdir_p path =
+  let rec go path =
+    if path <> "" && path <> "/" && not (Sys.file_exists path) then begin
+      go (Filename.dirname path);
+      try Unix.mkdir path 0o700 with Unix.Unix_error (Unix.EEXIST, _, _) -> ()
+    end
+  in
+  go path
+
+let read_file path =
+  if not (Sys.file_exists path) then ""
+  else
+    let ic = open_in_bin path in
+    Fun.protect
+      ~finally:(fun () -> close_in_noerr ic)
+      (fun () -> really_input_string ic (in_channel_length ic))
+
+let write_file path text =
+  mkdir_p (Filename.dirname path);
+  let oc = open_out_bin path in
+  Fun.protect
+    ~finally:(fun () -> close_out_noerr oc)
+    (fun () -> output_string oc text)
+
+let bool_value = function Wire.Bool b -> Some b | _ -> None
+
+let token_values = function
+  | Wire.Array items | Wire.List items | Wire.Set items ->
+      List.filter_map
+        (function
+          | Wire.String value -> Some value
+          | Wire.Map _ as item -> Wire.map_get_string item "value"
+          | _ -> None)
+        items
+  | _ -> []
+
+let config_of_wire (w : Wire.t) : config =
+  let host = Option.value (Wire.map_get_string w "server/host") ~default:default.host in
+  let port = Option.value (Wire.map_get_int w "server/port") ~default:default.port in
+  if host = "" then invalid_arg "server host must not be empty";
+  if port < 0 || port > 65535 then invalid_arg "server port is out of range";
+  { host
+  ; port
+  ; tokens =
+      (match Wire.get w "server/tokens" with
+       | Some value -> token_values value
+       | None -> default.tokens)
+  ; autostart =
+      (match Wire.get w "server/autostart" with
+       | Some value -> Option.value (bool_value value) ~default:default.autostart
+       | None -> default.autostart)
+  ; mcp_enabled =
+      (match Wire.get w "server/mcp-enabled?" with
+       | Some value -> Option.value (bool_value value) ~default:default.mcp_enabled
+       | None -> default.mcp_enabled)
+  }
+
+let wire_of_config (config : config) : Wire.t =
+  Wire.Map
+    [ Wire.kw "server/host", Wire.String config.host
+    ; Wire.kw "server/port", Wire.Int config.port
+    ; Wire.kw "server/tokens", Wire.Array (List.map (fun token -> Wire.String token) config.tokens)
+    ; Wire.kw "server/autostart", Wire.Bool config.autostart
+    ; Wire.kw "server/mcp-enabled?", Wire.Bool config.mcp_enabled
+    ]
+
+let server_key_names =
+  [ "server/host"; "server/port"; "server/tokens"; "server/autostart"; "server/mcp-enabled?" ]
+
+let is_server_key = function
+  | Wire.Keyword key | Wire.String key | Wire.Symbol key -> List.mem key server_key_names
+  | _ -> false
+
+let merge_server_config existing config =
+  let server_entries =
+    match wire_of_config config with
+    | Wire.Map entries -> entries
+    | _ -> []
+  in
+  match existing with
+  | Wire.Map entries ->
+      Wire.Map
+        (List.filter (fun (key, _) -> not (is_server_key key)) entries @ server_entries)
+  | _ -> Wire.Map server_entries
+
+let load ?(path = path ()) () : config =
+  let body = read_file path in
+  if String.trim body = "" then default
+  else config_of_wire (Edn.parse_exact body)
+
+let save ?(path = path ()) (config : config) : unit =
+  if config.host = "" then invalid_arg "server host must not be empty";
+  if config.port < 0 || config.port > 65535 then invalid_arg "server port is out of range";
+  let existing =
+    let body = read_file path in
+    if String.trim body = "" then Wire.Map [] else Edn.parse_exact body
+  in
+  write_file path (Edn.pretty (merge_server_config existing config))
+
+let bearer_token authorization =
+  match authorization with
+  | None -> None
+  | Some header ->
+      let prefix = "bearer" in
+      let n = String.length header in
+      if n < 7 || String.lowercase_ascii (String.sub header 0 6) <> prefix then None
+      else
+        let rec skip i =
+          if i < n && (header.[i] = ' ' || header.[i] = '\t') then skip (i + 1) else i
+        in
+        let start = skip 6 in
+        if start = 6 || start >= n then None
+        else
+          let token = String.sub header start (n - start) in
+          if String.trim token = token && token <> "" && not (String.contains token ' ')
+          then Some token
+          else None
+
+let validate_auth_token ~tokens authorization =
+  match bearer_token authorization with
+  | Some token -> List.exists (String.equal token) tokens
+  | None -> false
