@@ -52,6 +52,21 @@
   [plains]
   (string/join (map last plains)))
 
+(defn- plain-inline?
+  [node]
+  (and (vector? node)
+       (= "Plain" (first node))
+       (string? (last node))))
+
+(defn reference-label
+  "Page/block-ref `:label` is a string for aliases (plain text) and the inline
+   AST otherwise so math and other inlines can `map-inline`. Empty labels are nil."
+  [label]
+  (cond
+    (or (nil? label) (string? label)) (not-empty label)
+    (every? plain-inline? label) (not-empty (plain->text label))
+    :else label))
+
 (defn extract-first-query-from-ast [ast]
   (let [*result (atom nil)]
     (walk/postwalk
