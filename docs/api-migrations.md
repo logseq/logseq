@@ -1127,6 +1127,16 @@ controls. For example:
 `logseq.UI.popup({key: "main", title: "Map", width: 1, height: 1, chrome: "frameless"}, view)`.
 Older hosts reject descriptors containing `chrome` as unknown fields.
 
+## Unified QuickJS panel registration
+
+`logseq.UI.panel`, `logseq.UI.popup` and `logseq.UI.registerPanel` share one
+descriptor vocabulary (`key`, `title`, and optional `width`, `height`,
+`chrome`) and the same registration lifecycle. `registerPanel` accepts an
+optional view function: when present it joins the reactive panel bindings
+exactly like `panel`, and when omitted it keeps the explicit `UI.setTree`
+flow. Hosts still require an activation-time registering session for any
+surface registration.
+
 ## Plugin surface SVG export and asynchronous raster export
 
 QuickJS plugins can call `logseq.UI.exportSurfaceSvg(surfaceKey, filename)`

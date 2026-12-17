@@ -207,6 +207,7 @@ val max_nodes : int
 val max_depth : int
 val max_calls : int
 val max_activation_calls : int
+val max_callback_slots : int
 val max_network_url_bytes : int
 val max_network_header_count : int
 val max_network_header_name_bytes : int
