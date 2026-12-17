@@ -45,7 +45,8 @@ function request({ socketPath }, op, fields) {
         if (!reply) throw new Error(`Native ${op}: host closed the socket without a response`);
         const response = JSON.parse(reply);
         if (response.v !== 1 || response.ok !== true) {
-          const error = new Error(`Native ${op}: ${JSON.stringify(response.error ?? response)}`);
+          const selector = op === 'click' && fields?.target ? ` by ${Object.keys(fields.target).join(', ')}` : '';
+          const error = new Error(`Native ${op}${selector}: ${JSON.stringify(response.error ?? response)}`);
           error.code = response.error?.code;
           throw error;
         }

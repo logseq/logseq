@@ -7500,8 +7500,18 @@ let () =
               | Js.Promise.Rejected error ->
                   test_invoke := None;
                   fail "invoke_failed" (Printexc.to_string error)))
-    | Wait (after_frame, _) ->
+    | Wait (after_frame, cmdk_query, _) ->
+        (* The palette can render local actions and become idle before the
+           debounced worker query replaces the result groups. *)
+        let results_ready query =
+          Native_embed.with_entry_lock (fun () ->
+            Option.exists (fun st ->
+              let view = Cmdk_state.get st in
+              view.open_ && view.input = query && view.results_query = query)
+              !Cmdk_state.latest_t)
+        in
         if idle && Option.fold ~none:true ~some:(fun after -> !frame > after) after_frame
+           && Option.fold ~none:true ~some:results_ready cmdk_query
         then Some input_reply
         else None in
   let mem_mark = ref 0. in

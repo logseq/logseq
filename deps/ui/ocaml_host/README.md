@@ -316,7 +316,7 @@ carries `"v":1` and `"op"`. Replies are
 | `click`, `activate` | `target` | `frame` at enqueue. Both send a primary click at the visible center of a unique node in the current hit path. |
 | `type` | `text` with committed UTF-8 text | `frame` at enqueue. |
 | `key` | SDL scancode name in `key`, optional `modifiers` array of `Ctrl`, `Shift`, `Alt`, `Meta` | `frame` at enqueue. Examples of key names include `Return`, `Escape`, `Left` and `A`. |
-| `wait` | Optional `afterFrame` and `timeoutMs` (default 5000, maximum 10000) | `frame` after the host has rendered and the event and render loop has been quiet for at least 50 ms. If supplied, `afterFrame` requires a strictly newer frame. |
+| `wait` | Optional `afterFrame`, `cmdkQuery` and `timeoutMs` (default 5000, maximum 10000) | `frame` after the host has rendered and the event and render loop has been quiet for at least 50 ms. `afterFrame` requires a strictly newer frame. `cmdkQuery` requires both the open command palette input and the query that produced its result groups to match the supplied text. |
 | `export-pdf` | None | `bytes` and base64 `data-b64` for the current page exported through the product PDF exporter. |
 | `invoke` | `name`, optional structured `args` array | Worker invoke result as lossless JSON `wire` plus a `transit` string. JSON objects `{ "kw": "..." }`, `{ "uuid": "..." }`, `{ "list": [...] }`, `{ "set": [...] }`, and `{ "map": [[key, value], ...] }` select non-string wire variants. |
 

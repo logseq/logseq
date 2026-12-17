@@ -413,7 +413,9 @@ let of_fixture fixture =
       Js.Promise.resolve (match nodes with [] -> None | _ -> Some ())) in
     let* () = click_send fixture button in
     let* () = await_focused_input ~kind:"input" "search input focus" in
-    type_text title
+    let* _ = request "type" ["text", Json.string title] in
+    let* _ = request "wait" ["cmdkQuery", Json.string title] in
+    Js.Promise.resolve ()
   in
   let run_command title =
     let* () = search title in

@@ -68,7 +68,7 @@ opam exec -- dune build --root ocaml-e2e @native/test_native
 LOGSEQ_NATIVE_HOST_BIN="$NATIVE_APP/Contents/MacOS/LogseqNative" \
 LOGSEQ_DB_WORKER_BIN="$NATIVE_APP/Contents/Resources/logseq-db-worker" \
 LUI_GPU=metal node --test \
-  --test-name-pattern='^(shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start|search-opens-created-page|saved-page-survives-restart)|native-(code-block-opens-editor|search-result-keys))$' \
+  --test-name-pattern='^(shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start|search-opens-created-page|saved-page-survives-restart|page-reference-appears-in-linked-references)|native-(code-block-opens-editor|search-result-keys))$' \
   ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
 ```
 

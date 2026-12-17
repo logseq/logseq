@@ -17,7 +17,7 @@ type command =
   | Rtc of bool
   | Export_pdf of string list * string option
   | Invoke of string * Wire.t list
-  | Wait of int option * float
+  | Wait of int option * string option * float
 
 exception Request_error of string * string
 
@@ -186,7 +186,8 @@ let parse line =
   | "wait" ->
       let timeout = Option.fold ~none:5000 ~some:nonnegative (field "timeoutMs") in
       if timeout < 1 || timeout > 10000 then invalid "timeoutMs must be 1 through 10000";
-      Wait (Option.map nonnegative (field "afterFrame"), float timeout /. 1000.)
+      Wait (Option.map nonnegative (field "afterFrame"),
+            Option.map string (field "cmdkQuery"), float timeout /. 1000.)
   | op -> invalid ("Unknown operation: " ^ op)
 
 type stage =
@@ -279,7 +280,7 @@ let tick server ~now ~run =
                 if line_end <> count - 1 then invalid "Send one request per connection";
                 let cmd = parse (Buffer.contents buffer) in
                 let timeout = match cmd with
-                  | Wait (_, timeout) -> timeout
+                  | Wait (_, _, timeout) -> timeout
                   | Invoke _ -> 10.
                   | Drag (_, _, _, _, steps, hold_ms) ->
                       (* press hold + one move per frame at the fastest paint
@@ -295,7 +296,10 @@ let tick server ~now ~run =
           (match run cmd with
            | Some result -> reply client now ["ok", `Bool true; "result", result]; advance ()
            | None when now >= deadline ->
-               error client now "timeout" "Host did not become idle"; advance ()
+               let message = match cmd with
+                 | Wait (_, Some _, _) -> "Command palette results did not settle for the requested query"
+                 | _ -> "Host did not become idle" in
+               error client now "timeout" message; advance ()
            | None -> ())
       | Writing (data, offset) ->
           if now >= client.deadline then close server client
