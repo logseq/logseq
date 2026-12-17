@@ -425,6 +425,7 @@ let http_request ~port ~meth ~path ?(headers = []) ?(body = "") () =
       body
   in
   write_all fd request;
+  Unix.shutdown fd Unix.SHUTDOWN_SEND;
   let raw = read_all fd in
   Unix.close fd;
   let header_end =
