@@ -353,7 +353,7 @@ let server_indicator () : t =
           let close () = Runtime.signal_set open_ false in
           if_ ~test:(reactive (fun (state : Ui_services.server_state) ->
               state.server_feature_enabled) state)
-            (row ~key:"server-indicator" ~gap:0 ~cross:`center
+            (box ~key:"server-indicator"
             [ Ui_components.chrome_button
                 (Ui_components.icon_button ~key:"server-indicator-btn" ~variant:`ghost
                    ~size:`icon ~width:32 ~height:32
