@@ -271,12 +271,14 @@
       (is (tag-pill/picks-on-enter? ctx))
       (is (= ["{1} choose" "{1} create" "{1} keep as text"] (footer-keys ctx)))
       (reset! (:*idx ctx) 0))
-    (testing "the token already is the chosen tag (`#Reading`): ↵ adds nothing, and the list and footer recede alike, as for any state the picker is up in"
+    (testing "the token typed out in full (`#Reading`): its tag is the chosen row and ↵ adds it, as any tag (no ⇥: nothing left to complete); the list and footer recede alike"
       (type! ctx "Plan #Reading" true)
       (is (tag-pill/picking? ctx))
-      (is (not (tag-pill/picks-on-enter? ctx)))
+      (is (= "Reading" (:block/title (:chosen (tag-pill/model ctx)))))
+      (is (nil? (:ghost (tag-pill/model ctx))))
+      (is (tag-pill/picks-on-enter? ctx))
       (is (tag-pill/recedes? ctx))
-      (is (= ["{1} keep as text"] (footer-keys ctx))))
+      (is (= ["{1} add" "{1} keep as text"] (footer-keys ctx))))
     (testing "New tag, the same"
       (type! ctx "Plan #Zzq" true)
       (is (:new-tag? (:chosen (tag-pill/model ctx))))

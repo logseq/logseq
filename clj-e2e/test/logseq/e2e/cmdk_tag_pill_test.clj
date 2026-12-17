@@ -272,22 +272,6 @@
 
 (def ^:private picker-exit "[data-cmdk-tag-picker-exit]")
 
-(deftest an-exact-tag-recedes-the-footer-with-the-list
-  ;; a tag of its own: tests here share one graph, and
-  ;; `a-page-becomes-a-tag-only-through-its-convert-row` needs Research a page
-  (ensure-tag! "Fieldnotes")
-  (open-omnibox!)
-  (testing "the token already is the tag (`test #Fieldnotes`): the picker is up, so the list and the footer recede together, its ↵ button hidden"
-    (type-in-omnibox! "test #Fieldnotes")
-    (w/wait-for picker)
-    (assert/assert-is-visible (loc/filter picker-chosen :has-text "Fieldnotes"))
-    (assert-recedes true))
-  (testing "Esc: both are back, together"
-    (k/esc)
-    (w/wait-for-not-visible picker)
-    (assert-recedes false))
-  (close-omnibox!))
-
 (defn- record-frames!
   "From the next frame on, note in each (about 90 of them) whether the
    picker is up, whether its fade-in runs, whether the first result
@@ -1674,4 +1658,68 @@
     (is (false? (tab-down! "{}")))
     (assert-input-value "Keys #Lecture ")
     (is (input-focused?)))
+  (close-omnibox!))
+
+(defn- footer-says
+  "The picker footer's words and keys, each hint as `keys words`, the keys
+   by name (↑ ↓ ↵ Tab Esc, whatever glyphs the platform draws) joined with
+   \" · \"."
+  []
+  (w/eval-js
+   "(() => {
+      const name = k => ({'⏎': '↵', '↩': '↵', 'Enter': '↵', 'Return': '↵', '⇥': 'Tab'})[k] || k;
+      return [...document.querySelectorAll('[data-cmdk-tag-picker] .cp__cmdk-tag-picker-key')].map(hint => {
+        const keys = [...hint.querySelectorAll('kbd')].map(k => name(k.innerText.trim())).filter(Boolean);
+        const clone = hint.cloneNode(true);
+        clone.querySelectorAll('kbd').forEach(k => k.remove());
+        return (keys.join(' ') + ' ' + clone.innerText.replace(/\\s+/g, ' ').trim()).trim();
+      }).join(' · ');
+    })()"))
+
+(deftest an-exact-tag-is-added-by-enter-like-any-pick
+  ;; tags of their own: tests here share one graph, and
+  ;; `a-page-becomes-a-tag-only-through-its-convert-row` needs Research a page
+  (doseq [tag ["Fieldnotes" "Fieldwork" "Fieldwork log"]] (ensure-tag! tag))
+  (open-omnibox!)
+  (testing "the token typed out as an existing tag (`#Fieldnotes`): its row is chosen, the footer says ↵ adds it (no Tab: nothing to complete), and the Omnibox recedes, footer and ↵ button too"
+    (type-in-omnibox! "Exact930 #Fieldnotes")
+    (w/wait-for picker)
+    (assert/assert-is-visible (loc/filter picker-chosen :has-text "Fieldnotes"))
+    (assert/assert-have-count ".cp__cmdk-tag-ghost" 0)
+    (is (= "↵ add · Esc keep as text" (footer-says)))
+    (assert/assert-is-hidden (keycap "Tab"))
+    (assert-recedes true))
+
+  (testing "↵ adds it, as a pick: the pill is written, the picker closes, no page is made, and the Omnibox is back, its ↵ button too"
+    (k/enter)
+    (w/wait-for-not-visible picker)
+    (assert-input-value "Exact930 #Fieldnotes ")
+    (is (= 21 (caret)))
+    (assert/assert-is-visible (loc/filter tag-pill :has-text "#Fieldnotes"))
+    (.hasText (assert/assert-that (w/-query status)) "Fieldnotes tag added")
+    (assert/assert-is-visible input)
+    (util/wait-timeout 500)
+    (is (nil? (ls-api-call! :editor.getPage "Exact930")) "the first ↵ made no page")
+    (assert-recedes false))
+
+  (testing "the next ↵ is the Omnibox's: it creates the page, tagged"
+    (assert/assert-is-visible (loc/filter highlighted-row :has-text "Create page called 'Exact930'"))
+    (k/enter)
+    (w/wait-for (create-dialog-title "Exact930"))
+    (is (contains? (tag-object-titles "Fieldnotes") "Exact930"))
+    (k/esc)
+    (w/wait-for-not-visible create-dialog))
+
+  (testing "with more rows (`#Fieldwork`, and Fieldwork log): the footer says ↑↓ choose too, and ↵ adds the exact one"
+    (open-omnibox!)
+    (type-in-omnibox! "Exact931 #Fieldwork")
+    (w/wait-for picker)
+    (is (= "Fieldwork" (chosen-title)))
+    (is (= "↑ ↓ choose · ↵ add · Esc keep as text" (footer-says)))
+    (k/enter)
+    (w/wait-for-not-visible picker)
+    (assert-input-value "Exact931 #Fieldwork ")
+    (util/wait-timeout 500)
+    (is (nil? (ls-api-call! :editor.getPage "Exact931")))
+    (assert-recedes false))
   (close-omnibox!))

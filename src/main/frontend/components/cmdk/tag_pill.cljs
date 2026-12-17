@@ -367,8 +367,6 @@
         rows (when active (picker-rows catalog q))
         idx (if (seq rows) (min idx (dec (count rows))) 0)
         chosen (nth rows idx nil)
-        ;; the token already is the chosen tag: ↵ runs the Omnibox's row
-        settled? (and (some? chosen) (tag-row? chosen) (= (:block/title chosen) q))
         ghost (when (and active (some? chosen) (tag-row? chosen))
                 (cond
                   (= caret (or (:reach active) (:end active)) (count value))
@@ -395,7 +393,6 @@
      :rows rows
      :idx idx
      :chosen chosen
-     :settled? settled?
      :ghost ghost
      ;; A tag with no name yet (`#`, `#[[]]`) has nothing to list: its
      ;; hint is drawn in the pill's empty name slot, never in a popover over
@@ -443,13 +440,14 @@
   (:popover? (model ctx)))
 
 (defn- picks-on-enter?*
-  [{:keys [chosen settled?]}]
-  (boolean (and chosen (not settled?))))
+  [{:keys [chosen]}]
+  (some? chosen))
 
 (defn picks-on-enter?
-  "Whether ↵ picks in the picker: a row is chosen that the token isn't yet.
-   Otherwise (no rows, or the token already is the chosen tag) ↵ runs the
-   Omnibox's row."
+  "Whether ↵ picks in the picker: a row is chosen, the token's own tag too
+   when it's typed out in full (↵ then writes it as a pill and closes the
+   picker; the next ↵ is the Omnibox's). Without rows (a built-in tag's
+   message) ↵ runs the Omnibox's row."
   [ctx]
   (picks-on-enter?* (model ctx)))
 
@@ -796,8 +794,9 @@
 (defn keydown!
   "Keys the tag picker owns. Returns true when it handled `e`; the Omnibox
    then leaves the key alone. While the picker shows, ↑↓ move its
-   highlight, ↵ picks (or, when the token already is that tag, falls
-   through so ↵ runs the Omnibox's row), ⇥ and → take the tag its grey
+   highlight, ↵ picks (the token's own tag too, when it's typed out in
+   full: never the Omnibox's row in the same keystroke), ⇥ and → take the
+   tag its grey
    completion shows, as ↵ does (→ only once, held or not, and not right
    to left); with no completion showing they are the browser's (→ moves
    the caret, ⇥ the focus). ⇧↵ and ⌘↵ close it and fall through. ⇥ also
@@ -807,7 +806,7 @@
   (let [k (.-key e)
         ctrl? (.-ctrlKey e)
         plain? (not (or (.-shiftKey e) (.-altKey e) (.-metaKey e) ctrl?))
-        {:keys [composing? active rows idx chosen settled? typo-at-caret?] :as m} (model ctx)]
+        {:keys [composing? active rows idx chosen typo-at-caret?] :as m} (model ctx)]
     (cond
       (or composing? (util/native-event-is-composing? e) (not (enabled? ctx)))
       false
@@ -830,8 +829,11 @@
       (and active (= k "Enter") (not plain?))
       (do (close! ctx) false)
 
+      ;; A chosen row is ↵'s, the token's own tag typed out in full too: it
+      ;; goes into a pill and the picker closes; the Omnibox's row is the
+      ;; next ↵'s, its button back by then.
       (and active (= k "Enter"))
-      (if (and chosen (not settled?))
+      (if chosen
         (do (util/stop e) (choose! ctx chosen) true)
         (do (close! ctx) false))
 
@@ -1175,10 +1177,10 @@
 
 (defn- key-hints
   "The keys the picker answers to now, as [template keycap] pairs: ↑↓ with
-   rows to move through; for a chosen tag ↵ adds it, and ⇥ too while its
-   grey completion shows (neither once the token already is that tag: ↵
-   runs the Omnibox's row then); for New tag or Convert only ↵, which
-   makes the tag; and Esc, which closes it and keeps the token as typed.
+   rows to move through; for a chosen tag ↵ adds it (typed out in full
+   too), and ⇥ too while its grey completion shows (so not then: there's
+   nothing left to complete); for New tag or Convert only ↵, which makes
+   the tag; and Esc, which closes it and keeps the token as typed.
    (→ is ⇥'s twin, unsaid.)"
   [{:keys [rows chosen ghost] :as m}]
   (let [enter? (picks-on-enter?* m)]
