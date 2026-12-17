@@ -89,6 +89,16 @@
   color: color-mix(in srgb, currentColor 85%, transparent);
 }
 
+/* So does a select's chosen row: its gray-11 text (the quoted name in
+   "New option: “…”") reads at 4.3:1 on the chosen fill in the light
+   theme. It takes the row's own text at 85% too. Not with high contrast,
+   which keeps every row as it is (below). */
+@media not all and (prefers-contrast: more) {
+  .cp__select-results .menu-link.chosen [class~="text-gray-11"] {
+    color: color-mix(in srgb, currentColor 85%, transparent);
+  }
+}
+
 /* The scroll fade's mask would hide the surface from those rows; the list
    repeats it behind them (see `ui/paint-fade-surface!`). */
 .item-results-wrap.ui__scroll-fade {
