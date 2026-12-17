@@ -95,9 +95,15 @@ let export_get_blocks_data args =
   | None -> Db_worker_effect.pure Wire.Nil
   | Some conn ->
       Db_worker_effect.pure
-        (Ds_wire.transit_of_value
-           (Worker_export.get_blocks_export_data
-              (Datascript.db conn) uuids_v opts_v content_config_v))
+        (let data =
+           Worker_export.get_blocks_export_data
+             (Datascript.db conn) uuids_v opts_v content_config_v
+         in
+         Ds_wire.transit_of_value
+           (Map
+              [ Keyword "content", String data.Worker_export.export_data_content
+              ; Keyword "format", data.Worker_export.export_data_format
+              ; Keyword "title", data.Worker_export.export_data_title ]))
 
 let register_export_get_blocks_data () =
   Dispatcher.register "thread-api/export-get-blocks-data"
@@ -114,11 +120,23 @@ let export_blocks_as_format args =
   match Worker_state.datascript_conn repo with
   | None -> Db_worker_effect.pure Wire.Nil
   | Some conn ->
-      Db_worker_effect.pure
-        (Wire.String
-           (Worker_export.export_blocks_as_format
-              (Datascript.db conn) uuids_v format_type_v options_v
-              content_config_v))
+      (match Worker_export.export_format_of_value format_type_v with
+       | Some format_type ->
+           Db_worker_effect.pure
+             (Wire.String
+                (Worker_export.export_blocks_as_format
+                   (Datascript.db conn) uuids_v format_type options_v
+                   content_config_v))
+       | None ->
+           raise
+             (Dispatcher.Exn_info
+                ( "Unsupported worker export format"
+                , [ ( Wire.Keyword "format-type"
+                    , Ds_wire.transit_of_value format_type_v )
+                  ; ( Wire.Keyword "message"
+                    , Wire.String
+                        "Use :thread-api/export-get-blocks-data and format outside \
+                         the DB worker." ) ] )))
 
 let register_export_blocks_as_format () =
   Dispatcher.register "thread-api/export-blocks-as-format"

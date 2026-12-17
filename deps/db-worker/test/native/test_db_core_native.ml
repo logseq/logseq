@@ -3882,7 +3882,7 @@ let test_worker_export_replaces_block_refs () =
   let result =
     Worker_export.export_blocks_as_format (db_of conn)
       (Uuid "99999999-8888-7777-6666-555555555555")
-      (Keyword "markdown")
+      (Worker_export.Format_markdown)
       (Map [ Keyword "remove-options", List [ Keyword "property" ] ])
       (Map [])
   in
@@ -3905,7 +3905,7 @@ let test_worker_export_image_asset_markdown () =
           asset_uuid));
   let result =
     Worker_export.export_blocks_as_format (db_of conn) (Uuid asset_uuid)
-      (Keyword "markdown")
+      (Worker_export.Format_markdown)
       (Map [ Keyword "remove-options", List [ Keyword "property" ] ])
       (Map [])
   in
@@ -3965,7 +3965,7 @@ let test_worker_export_preserves_missing_refs_and_open_embed_options () =
       {:block/title \"see ((dddddddd-bbbb-4ccc-8ddd-eeeeeeeeeeee)) here\" :block/uuid #uuid \"88888888-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"c\"}
       {:db/id -4 :block/title \"Wrapper\" :block/uuid #uuid \"77777777-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"d\"}
       {:block/title \"{{embed ((aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee))}}\" :block/uuid #uuid \"66666666-8888-4777-8666-555555555555\" :block/page -1 :block/parent -4 :block/order \"a\"}]");
-  let export uuid open_only = Worker_export.export_blocks_as_format (db_of conn) (Uuid uuid) (Keyword "markdown")
+  let export uuid open_only = Worker_export.export_blocks_as_format (db_of conn) (Uuid uuid) (Worker_export.Format_markdown)
     (Map [Keyword "remove-options", List [Keyword "property"]; Keyword "other-options", Map [Keyword "open-blocks-only", Bool open_only]]) (Map []) in
   let contains text fragment = try ignore (Str.search_forward (Str.regexp_string fragment) text 0); true with Not_found -> false in
   check "unresolved reference remains literal"
@@ -3980,12 +3980,12 @@ let test_worker_export_preserves_missing_refs_and_open_embed_options () =
   in
   let html =
     Worker_export.export_blocks_as_format (db_of conn)
-      (Uuid "99999999-8888-4777-8666-555555555555") (Keyword "html")
+      (Uuid "99999999-8888-4777-8666-555555555555") (Worker_export.Format_html)
       structured_options (Map [])
   in
   let opml =
     Worker_export.export_blocks_as_format (db_of conn)
-      (Uuid "99999999-8888-4777-8666-555555555555") (Keyword "opml")
+      (Uuid "99999999-8888-4777-8666-555555555555") (Worker_export.Format_opml)
       structured_options (Map [])
   in
   check "structured embed preserves hierarchy"
@@ -4000,7 +4000,7 @@ let test_worker_export_preserves_missing_refs_and_open_embed_options () =
      && not (contains opml "<outline text=\"continuation\"/>"));
   let page_opml =
     Worker_export.export_blocks_as_format (db_of conn)
-      (Uuid "11111111-2222-3333-4444-555555555555") (Keyword "opml")
+      (Uuid "11111111-2222-3333-4444-555555555555") (Worker_export.Format_opml)
       structured_options (Map [])
   in
   check "nested structured embed keeps descendant hierarchy"
