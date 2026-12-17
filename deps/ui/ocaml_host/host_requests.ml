@@ -2117,13 +2117,26 @@ let basic_credential_call code service account input =
         end
     | _ -> invalid_arg "Unknown native credential operation")
 
+let basic_credential_call_safe code service account input =
+  try basic_credential_call code service account input
+  with _ ->
+    filelog "basic-text credential fallback failed";
+    3, None
+
+let delete_credential_status native_status fallback_status =
+  let operation_error status = status <> 0 && status <> 1 && status <> 4 in
+  if operation_error native_status || operation_error fallback_status then 3
+  else if native_status = 0 || fallback_status = 0 then 0
+  else if native_status = 4 && fallback_status = 4 then 4
+  else 1
+
 let credential_call_with_basic_fallback code service account input interactive =
   let status, value = credential_call code service account input interactive in
-  if status = 4 && Platform_native.native_system = "Linux" then (
-    try basic_credential_call code service account input
-    with _ ->
-      filelog "basic-text credential fallback failed";
-      3, None)
+  if Platform_native.native_system <> "Linux" then status, value
+  else if code = 2 then
+    let fallback_status, _ = basic_credential_call_safe code service account input in
+    delete_credential_status status fallback_status, None
+  else if status = 4 then basic_credential_call_safe code service account input
   else status, value
 
 let keychain payload =
