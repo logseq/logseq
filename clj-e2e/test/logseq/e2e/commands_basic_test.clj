@@ -92,6 +92,19 @@
     (k/backspace)
     (w/wait-for-not-visible ".ui__popover-content")))
 
+(deftest slash-command-forward-delete-test
+  (b/new-block "x ")
+  (util/move-cursor-to-start)
+  (util/press-seq "/")
+  (w/wait-for ".cp__commands-slash")
+  (k/delete)
+  (is (= "/ " (util/get-edit-content)))
+  (w/wait-for-not-visible ".cp__commands-slash")
+  (let [editor-id (.getAttribute (util/get-editor) "id")]
+    (k/enter)
+    (w/wait-for (str util/editor-q ":not(#" editor-id ")"))
+    (is (= "" (util/get-edit-content)))))
+
 (deftest youtube-timestamp-without-player-test
   (let [command "a.menu-link.chosen:has-text('Embed YouTube timestamp')"
         selection "() => [document.activeElement.selectionStart, document.activeElement.selectionEnd]"]
