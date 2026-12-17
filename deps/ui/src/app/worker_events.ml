@@ -178,7 +178,7 @@ let ui_busy ~now ~last_fire =
   let ui_active =
     editing_active && now -. !last_ui_input_ms < edit_input_idle_ms
   in
-  !Editor_state.structure_pending || typing_active || edit_throttled || ui_active
+  Editor_state.structure_pending () || typing_active || edit_throttled || ui_active
   (* The slash menu closes before an asynchronous portable command finishes. *)
   || Plugin_host.command_pending ()
   (* Inspect overlays only when the state guards would otherwise allow reload. *)
@@ -256,7 +256,6 @@ let init () =
       Editor_actions.flush_edit ();
       Editor_actions.structure_owner := None;
       Option.iter Editor_actions.retire_split !Editor_actions.active_split_batch;
-      Editor_state.structure_pending := false;
       Subs.clear_pending_deltas ();
       (* a route change abandons the old page's selection/editor state —
          leaving `selected` behind keeps the selection action bar visible
@@ -270,7 +269,7 @@ let init () =
   (* A hidden browser tab can suspend the debounce timer. Send the
      pending edit while the worker is still reachable. *)
   Ui_services.dom_on_document_event "visibilitychange" (fun _ ->
-    if not (Ui_services.dom_document_visible ()) && not !Editor_state.structure_pending then
+    if not (Ui_services.dom_document_visible ()) && not (Editor_state.structure_pending ()) then
       match !Outliner_ops.pending_save with
       | Some save when not (!Outliner_ops.autocomplete_owns_save_block save.uuid) ->
           ignore (Outliner_ops.flush_pending_save ())

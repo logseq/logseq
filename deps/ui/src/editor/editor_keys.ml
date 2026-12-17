@@ -1853,7 +1853,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
   Option.iter
     (fun frame -> Edit_view.notify_caret_input uuid (Signal.value frame) ev)
     caret_frame;
-  let local = !S.structure_pending && !S.optimistic_split_ready
+  let local = S.structure_pending () && A.optimistic_split_input_ready ()
               && !S.pending_edit_real = 0
               && local_input_during_split uuid ev in
   let context = Runtime.repo (), Runtime.route () in
@@ -1905,7 +1905,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
         | _ -> true)
     | _ -> true
   in
-  if !S.structure_pending && must_wait ev
+  if S.structure_pending () && must_wait ev
   then enqueue ~real:true (fun e -> apply_input ~vertical_retry ?frame:!S.active_frame e.S.uuid ev)
   else match S.editing () with
   | Some e when e.S.uuid = uuid -> (
@@ -2646,7 +2646,7 @@ let on_paste ev =
       let saved = { ev with Ui_services.clipboard_get =
           (function "text/plain" -> text | "text/html" -> html
             | "application/logseq" -> logseq | _ -> "") } in
-      if !S.structure_pending then (
+      if S.structure_pending () then (
         ev.Ui_services.prevent_default ();
         ev.Ui_services.stop_immediate ();
         let context = Runtime.repo (), Runtime.route () in

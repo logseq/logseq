@@ -3652,7 +3652,7 @@ let run_views ~registry ~profile ~finish =
     let source_view = ref false and source_restored = ref false in
     let completed = ref 0 and failures = ref 0 in
     let observe_structure () =
-      Option.iter (fun (_, completion) -> ignore (completion
+      Option.iter (fun operation -> ignore (operation.Editor_state.structure_completion
         |> Js.Promise.then_ (fun () -> incr completed; Js.Promise.resolve ())
         |> Js.Promise.catch (fun _ -> incr failures; Js.Promise.resolve ())))
         !Editor_actions.structure_owner in

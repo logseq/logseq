@@ -2053,7 +2053,7 @@ let schedule_save uuid title =
     match !pending_save with
     | Some current when current == save ->
         if context_current context
-           && (!S.structure_pending
+           && (S.structure_pending ()
                || !autocomplete_owns_save_block save.uuid)
         then pending_save_ready := Some save_when_ready
         else begin
@@ -2067,7 +2067,7 @@ let schedule_save uuid title =
 
 
 let resume_pending_save () =
-  if not !S.structure_pending then
+  if not (S.structure_pending ()) then
     match !pending_save_ready with
     | Some save -> pending_save_ready := None; save ()
     | None -> ()
