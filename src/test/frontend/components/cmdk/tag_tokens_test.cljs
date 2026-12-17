@@ -1,5 +1,6 @@
 (ns frontend.components.cmdk.tag-tokens-test
   (:require [cljs.test :refer [deftest is testing]]
+            [clojure.string :as string]
             [frontend.components.cmdk.tag-tokens :as tag-tokens]))
 
 (defn- names [s] (mapv :name (tag-tokens/parse s)))
@@ -209,3 +210,18 @@
     (is (= "Bark" (:block/title (tag-tokens/did-you-mean "Bak" (tag-tokens/index-tags
                                                                 [{:block/title "Bank" :page-count 1}
                                                                  {:block/title "Bark" :page-count 9}])))))))
+
+(deftest create-tag-row-name
+  ;; what the Create tag row names: the sole tag, else the text after the #
+  (let [tag-name #(string/trim (or (tag-tokens/sole-tag %) (tag-tokens/class-text %)))]
+    (testing "text typed inside #[[ ]] is the tag's name"
+      (is (= "hello" (tag-name "#[[hello]]"))))
+    (testing "an empty #[[]] names nothing, as a lone # doesn't"
+      (is (= "" (tag-name "#[[]]")))
+      (is (= "" (tag-name "#[[")))
+      (is (= "" (tag-name "#"))))
+    (testing "text after an empty #[[]] is the name, never \"[[]] hello\""
+      (is (= "hello" (tag-name "#[[]] hello"))))
+    (testing "no tag token: what follows the #s, as before"
+      (is (= "Research" (tag-name "# Research")))
+      (is (= "Research" (tag-name "##Research"))))))

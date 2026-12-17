@@ -110,6 +110,17 @@
                (string/blank? (string/replace (subs s (:end token)) #"#$" "")))
       (string/trim (:name token)))))
 
+(defn class-text
+  "The text a leading `#` names as a tag when it is no tag token itself
+   (`# Research`, `##Research`): what follows the `#`s, or what follows an
+   empty tag (`#[[]] Notes`), which names nothing itself."
+  [s]
+  (let [s (or s "")
+        lead (first (parse s))]
+    (if (and lead (zero? (:start lead)) (not (tag-token? lead)))
+      (subs s (:end lead))
+      (string/replace s #"^#+" ""))))
+
 (defn- remove-tokens
   "`s` without `tokens`, whitespace collapsed. Separators left between tags
    (`#a, #b`) go with them, and punctuation right after a tag closes up to

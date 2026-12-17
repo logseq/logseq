@@ -306,7 +306,7 @@
   [q tokens title]
   (let [sole-tag (tag-tokens/sole-tag q)
         class? (string/starts-with? (string/triml q) "#")
-        class-name (string/trim (or sole-tag (get-class-from-input (string/triml q))))
+        class-name (string/trim (or sole-tag (tag-tokens/class-text (string/triml q))))
         ;; any case, or the tag it's an alias of
         class (tag-pill/find-tag class-name)
         page-to-tag (when (and class? (not class)) (tag-pill/find-plain-page class-name))
@@ -1386,7 +1386,7 @@
         kind (create-kind shown)
         ;; `# Research`, `##Research`: no tag token, but a tag's row
         tag-name (when (string/starts-with? (string/triml input) "#")
-                   (string/trim (get-class-from-input (string/triml input))))]
+                   (string/trim (tag-tokens/class-text (string/triml input))))]
     (when (:source-create shown)
       (p/let [_ (tag-pill/<load-names! tag-ctx (cond-> (tag-pill/names-in input)
                                                   (not (string/blank? tag-name)) (conj tag-name)))]
