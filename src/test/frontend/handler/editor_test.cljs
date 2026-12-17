@@ -756,41 +756,42 @@
                     :logseq.property.journal/title-format "yyyy-MM-dd"}])
     (let [target (test-helper/find-block-by-content "target")
           clipboard "- ## [[2026-06-15]]\n\t- Nudeln mit Soße"]
-      (p/with-redefs [state/get-edit-block (constantly target)
-                      state/get-edit-content (constantly (:block/title target))
-                      state/get-block-op-type (constantly nil)
-                      state/set-block-op-type! (constantly nil)
-                      editor/edit-block! (constantly nil)]
-        (-> (#'paste-handler/paste-text-parseable :markdown clipboard)
-            (p/then
-             (fn [_]
-               (let [db (db/get-db)
-                     journal-id (ffirst (d/q '[:find ?e
+      ;; done once the redefs are undone, not inside them: the next test
+      ;; would start with these still in place and lose its own
+      (-> (p/with-redefs [state/get-edit-block (constantly target)
+                          state/get-edit-content (constantly (:block/title target))
+                          state/get-block-op-type (constantly nil)
+                          state/set-block-op-type! (constantly nil)
+                          editor/edit-block! (constantly nil)]
+            (-> (#'paste-handler/paste-text-parseable :markdown clipboard)
+                (p/then
+                 (fn [_]
+                   (let [db (db/get-db)
+                         journal-id (ffirst (d/q '[:find ?e
+                                                   :where
+                                                   [?e :block/journal-day 20260615]]
+                                                 db))
+                         journal (d/entity db journal-id)
+                         heading-block (ffirst
+                                        (d/q '[:find (pull ?b [:block/title
+                                                               :logseq.property/heading
+                                                               {:block/refs [:db/id :block/title :block/journal-day]}])
                                                :where
-                                               [?e :block/journal-day 20260615]]
-                                             db))
-                     journal (d/entity db journal-id)
-                     heading-block (ffirst
-                                    (d/q '[:find (pull ?b [:block/title
-                                                           :logseq.property/heading
-                                                           {:block/refs [:db/id :block/title :block/journal-day]}])
-                                           :where
-                                           [?b :logseq.property/heading 2]
-                                           [?b :block/refs ?r]
-                                           [?r :block/journal-day 20260615]]
-                                         db))]
-                 (is (= "2026-06-15" (:block/title journal)))
-                 (is (= 20260615 (:block/journal-day journal)))
-                 (is (= {:logseq.property/heading 2
-                         :block/title (str "[[" (:block/uuid journal) "]]")}
-                        (select-keys heading-block [:block/title :logseq.property/heading])))
-                 (is (= [20260615]
-                        (mapv :block/journal-day (:block/refs heading-block))))
-                 (done))))
-            (p/catch
-             (fn [e]
-               (is false (str e))
-               (done))))))))
+                                               [?b :logseq.property/heading 2]
+                                               [?b :block/refs ?r]
+                                               [?r :block/journal-day 20260615]]
+                                             db))]
+                     (is (= "2026-06-15" (:block/title journal)))
+                     (is (= 20260615 (:block/journal-day journal)))
+                     (is (= {:logseq.property/heading 2
+                             :block/title (str "[[" (:block/uuid journal) "]]")}
+                            (select-keys heading-block [:block/title :logseq.property/heading])))
+                     (is (= [20260615]
+                            (mapv :block/journal-day (:block/refs heading-block)))))))
+                (p/catch
+                 (fn [e]
+                   (is false (str e))))))
+          (p/finally (fn [] (done)))))))
 
 (deftest paste-og-copied-heading-page-refs-uses-default-journal-title
   (async done
@@ -798,41 +799,42 @@
                                    :blocks [{:block/title "target"}]}])
     (let [target (test-helper/find-block-by-content "target")
           clipboard "- ## [[2026-06-15]]\n\t- Nudeln mit Soße"]
-      (p/with-redefs [state/get-edit-block (constantly target)
-                      state/get-edit-content (constantly (:block/title target))
-                      state/get-block-op-type (constantly nil)
-                      state/set-block-op-type! (constantly nil)
-                      editor/edit-block! (constantly nil)]
-        (-> (#'paste-handler/paste-text-parseable :markdown clipboard)
-            (p/then
-             (fn [_]
-               (let [db (db/get-db)
-                     journal-id (ffirst (d/q '[:find ?e
+      ;; done once the redefs are undone, not inside them: the next test
+      ;; would start with these still in place and lose its own
+      (-> (p/with-redefs [state/get-edit-block (constantly target)
+                          state/get-edit-content (constantly (:block/title target))
+                          state/get-block-op-type (constantly nil)
+                          state/set-block-op-type! (constantly nil)
+                          editor/edit-block! (constantly nil)]
+            (-> (#'paste-handler/paste-text-parseable :markdown clipboard)
+                (p/then
+                 (fn [_]
+                   (let [db (db/get-db)
+                         journal-id (ffirst (d/q '[:find ?e
+                                                   :where
+                                                   [?e :block/journal-day 20260615]]
+                                                 db))
+                         journal (d/entity db journal-id)
+                         heading-block (ffirst
+                                        (d/q '[:find (pull ?b [:block/title
+                                                               :logseq.property/heading
+                                                               {:block/refs [:db/id :block/title :block/journal-day]}])
                                                :where
-                                               [?e :block/journal-day 20260615]]
-                                             db))
-                     journal (d/entity db journal-id)
-                     heading-block (ffirst
-                                    (d/q '[:find (pull ?b [:block/title
-                                                           :logseq.property/heading
-                                                           {:block/refs [:db/id :block/title :block/journal-day]}])
-                                           :where
-                                           [?b :logseq.property/heading 2]
-                                           [?b :block/refs ?r]
-                                           [?r :block/journal-day 20260615]]
-                                         db))]
-                 (is (= "Jun 15th, 2026" (:block/title journal)))
-                 (is (= 20260615 (:block/journal-day journal)))
-                 (is (= {:logseq.property/heading 2
-                         :block/title (str "[[" (:block/uuid journal) "]]")}
-                        (select-keys heading-block [:block/title :logseq.property/heading])))
-                 (is (= [20260615]
-                        (mapv :block/journal-day (:block/refs heading-block))))
-                 (done))))
-            (p/catch
-             (fn [e]
-               (is false (str e))
-               (done))))))))
+                                               [?b :logseq.property/heading 2]
+                                               [?b :block/refs ?r]
+                                               [?r :block/journal-day 20260615]]
+                                             db))]
+                     (is (= "Jun 15th, 2026" (:block/title journal)))
+                     (is (= 20260615 (:block/journal-day journal)))
+                     (is (= {:logseq.property/heading 2
+                             :block/title (str "[[" (:block/uuid journal) "]]")}
+                            (select-keys heading-block [:block/title :logseq.property/heading])))
+                     (is (= [20260615]
+                            (mapv :block/journal-day (:block/refs heading-block)))))))
+                (p/catch
+                 (fn [e]
+                   (is false (str e))))))
+          (p/finally (fn [] (done)))))))
 
 (deftest focused-root-block-operation-guards-test
   (let [root-block {:db/id 1}
