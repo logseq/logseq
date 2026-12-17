@@ -3,6 +3,7 @@
   \"Did you mean\" row, and creating a tagged page from the search input."
   (:require
    [clojure.test :refer [deftest testing is use-fixtures]]
+   [jsonista.core :as json]
    [logseq.e2e.api :refer [ls-api-call!]]
    [logseq.e2e.assert :as assert]
    [logseq.e2e.fixtures :as fixtures]
@@ -296,17 +297,20 @@
 
 (defn- type-and-enter-at-once!
   "Types `text` in the Omnibox and presses ↵ (⇧↵ with `shift?`) in one task,
-  before the 150 ms search."
-  [text shift?]
+  before the 150 ms search; for each further `shift?`, again in that task,
+  so before the first ↵'s page is looked up."
+  [text & shifts]
   (w/eval-js
    (format "(() => {
               const el = document.querySelector('.cp__cmdk-search-input');
               el.focus();
               el.select();
               document.execCommand('insertText', false, %s);
-              el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, shiftKey: %s, bubbles: true, cancelable: true}));
+              for (const shiftKey of %s) {
+                el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, shiftKey, bubbles: true, cancelable: true}));
+              }
             })()"
-           (pr-str text) (boolean shift?))))
+           (pr-str text) (json/write-value-as-string (map boolean shifts)))))
 
 (deftest enter-right-after-typing-an-alias-takes-its-page-not-loaded-yet
   (testing "↵ and ⇧↵ hard on typing an alias's title take the page it's an alias of, that page not on the main thread"
@@ -328,6 +332,27 @@
       (type-and-enter-at-once! "Stdh" true)
       (w/wait-for (loc/filter "#right-sidebar .sidebar-item" :has-text "Studio hall"))
       (is (= 1 (.count (w/-query "#right-sidebar .sidebar-item"))) "not the alias page beside it")
+      (finally
+        (ls-api-call! :app.clearRightSidebarBlocks)
+        (ls-api-call! :app.setRightSidebarVisible false)
+        (close-omnibox!)))))
+
+(deftest enter-again-before-the-page-is-looked-up-opens-it-once
+  (testing "↵ pressed again, or ⇧↵, while the first ↵'s page is looked up opens it once"
+    (alias! "Music room" "Musr")
+    (ls-api-call! :app.clearRightSidebarBlocks)
+    (try
+      (open-omnibox!)
+      (let [history-length #(w/eval-js "history.length")
+            before (history-length)]
+        (type-and-enter-at-once! "Musr" false false true)
+        (w/wait-for (main-page-title "Music room"))
+        (w/wait-for-not-visible input)
+        ;; a second opening would follow the first at once
+        (util/wait-timeout 500)
+        (is (= (inc before) (history-length)) "one Back leaves it")
+        (is (= "Music room" (page/get-page-name)))
+        (is (zero? (.count (w/-query "#right-sidebar .sidebar-item"))) "⇧↵ opened nothing beside it"))
       (finally
         (ls-api-call! :app.clearRightSidebarBlocks)
         (ls-api-call! :app.setRightSidebarVisible false)

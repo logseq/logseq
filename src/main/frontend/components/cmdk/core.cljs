@@ -2025,18 +2025,31 @@
    input names opens; else the search runs now and ↵ acts on its rows,
    unless the text changed by then."
   [state e]
-  (let [searched (searched-for state)]
-    (if (or (some-> state ::highlighted-item deref)
-            (= searched @(::searched state)))
-      (handle-action :default (with-live-default state) e)
-      (p/let [page (<typed-page state)
-              _ (when-not page (refresh-results! state))]
-        (when (= searched (searched-for state))
-          (handle-action :default
-                         (if page
-                           (assoc state ::fallback-item (first (existing-page-items page [] {})))
-                           (with-live-default state))
-                         e))))))
+  (let [searched (searched-for state)
+        !pending (::pending-enter state)]
+    ;; ↵ (or ⇧↵) again while one for the same text waits does nothing more:
+    ;; one page opens, as when ↵ opened it at once
+    (when-not (= searched (first @!pending))
+      (let [mark [searched (js-obj)]
+            done! (fn [& _] (when (identical? mark @!pending) (reset! !pending nil)))]
+        (reset! !pending mark)
+        (try
+          (-> (if (or (some-> state ::highlighted-item deref)
+                      (= searched @(::searched state)))
+                (handle-action :default (with-live-default state) e)
+                (p/let [page (<typed-page state)
+                        _ (when-not page (refresh-results! state))]
+                  (when (= searched (searched-for state))
+                    (handle-action :default
+                                   (if page
+                                     (assoc state ::fallback-item (first (existing-page-items page [] {})))
+                                     (with-live-default state))
+                                   e))))
+              (p/promise)
+              (p/finally done!))
+          (catch :default error
+            (done!)
+            (throw error)))))))
 
 (defn- open-current-item-link
   "Opens a link for the current item if a page or block. For pages, opens the
@@ -3139,6 +3152,8 @@
      ::results (atom default-results)
      ;; what the rows in ::results were searched for, once they landed
      ::searched (atom nil)
+     ;; what a ↵ still waiting on its page was pressed for (see `enter!`)
+     ::pending-enter (atom nil)
      ::wikidata-cancel-token (atom nil)
      ::wikidata-last-query (atom nil)
      ::wikidata-debounce-timer (atom nil)
