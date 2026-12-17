@@ -1,7 +1,7 @@
 (ns frontend.components.wikidata-import
-  "Wikidata property import panel.
-   Shows a modal after creating a page from Wikidata, allowing users to
-   select which properties to import (Author, Publisher, etc.)."
+  "Wikidata property import for pages created from Wikidata.
+   Writes single date facts directly and shows the remaining properties
+   (Author, Publisher, etc.) as one-click suggestions in an inline band."
   (:require [clojure.edn :as edn]
             [clojure.string :as string]
             [datascript.core :as d]
@@ -35,23 +35,6 @@
                         (get-in labels ["en" "value"])
                         qid)] ; Fallback to Q-ID if no label
           {:qid qid :label label})))))
-
-(defn- <resolve-entity-refs
-  "Resolve all entity references in a property's values to their labels.
-   Resolves sequentially (one request in flight) instead of a p/all burst, so a
-   person's many node values don't hammer the Wikidata API in parallel.
-   Returns promise with values updated to include labels."
-  [values]
-  (p/let [resolved (reduce
-                    (fn [acc-p value]
-                      (p/let [acc acc-p
-                              r (if-let [qid (:qid value)]
-                                  (<fetch-entity-label qid)
-                                  (p/resolved value))]
-                        (conj acc r)))
-                    (p/resolved [])
-                    values)]
-    (vec resolved)))
 
 ;; =============================================================================
 ;; Property & Page Creation
@@ -151,25 +134,6 @@
       (vec (keep (fn [r] (when (:created? r) (:block/uuid (:page r)))) results)))
     (<import-property-value! page-uuid property-ident (first values) logseq-type)))
 
-(defn- <import-selected-properties!
-  "Import all selected properties to the page."
-  [page selected-properties all-properties]
-  (p/let [page-uuid (:block/uuid page)
-          ;; Process each selected property
-          results (p/all
-                   (for [prop-id selected-properties
-                         :let [{:keys [logseq values]} (get all-properties prop-id)
-                               {:keys [ident title type]} logseq
-                               ;; Limitation: only the first value of each property is imported here; extra values are dropped.
-                               value (first values)]
-                         :when value]
-                     (p/let [;; Ensure property exists
-                             _ (get-or-create-property! ident title type)
-                             ;; Import the value
-                             _ (<import-property-value! page-uuid ident value type)]
-                       nil)))]
-    results))
-
 ;; =============================================================================
 ;; Type-driven import tiers (auto-commit scalars vs suggest node/multi)
 ;; =============================================================================
@@ -177,11 +141,6 @@
 (defonce ^:private *wikidata-suggestions
   ;; {page-uuid {:items [{:pid :ident :title :type :values :status ...}]}}
   (atom {}))
-
-(defn suggestions-atom
-  "The page-scoped suggestions atom (for the inline band to subscribe to)."
-  []
-  *wikidata-suggestions)
 
 (defn clear-suggestions!
   "Drop the stashed suggestions for a page (on undo / dismiss-all)."
@@ -596,122 +555,3 @@
     ;; Default string
     :else
     (str value)))
-
-(hsx/defc property-checkbox
-  [prop-id prop-info selected? on-toggle]
-  (let [{:keys [logseq values]} prop-info
-        {:keys [title]} logseq
-        display-value (format-value-display (first values) (:type logseq))]
-    [:div.flex.items-center.gap-2.py-2.px-1.hover:bg-gray-04.rounded
-     {:key prop-id}
-     (shui/checkbox
-      {:id (str "wikidata-prop-" prop-id)
-       :size :sm
-       :checked selected?
-       :on-checked-change (fn [_] (on-toggle prop-id))})
-     [:label.flex-1.flex.items-center.justify-between.cursor-pointer.text-sm
-      {:for (str "wikidata-prop-" prop-id)}
-      [:span.font-medium title]
-      [:span.text-gray-11.truncate.max-w-48 {:title (str (first values))}
-       display-value]]]))
-
-(hsx/defc import-panel
-  [{:keys [page properties entity-data on-close]}]
-  (let [*selected (hooks/use-memo #(atom #{}) [])
-        *loading (hooks/use-memo #(atom false) [])
-        *resolved-properties (hooks/use-memo #(atom nil) [])
-        [selected] (hooks/use-atom *selected)
-        [loading?] (hooks/use-atom *loading)
-        [resolved-props-val] (hooks/use-atom *resolved-properties)
-        _ (hooks/use-effect!
-           (fn []
-             (p/let [resolved-props
-                     (p/all
-                      (for [[prop-id prop-info] properties]
-                        (p/let [resolved-values (<resolve-entity-refs (:values prop-info))]
-                          [prop-id (assoc prop-info :values resolved-values)])))]
-               (reset! *resolved-properties (into {} resolved-props)))
-             js/undefined)
-           [])
-        resolved-properties (or resolved-props-val properties)
-        page-title (:block/title page)
-        toggle-property! (fn [prop-id]
-                           (swap! *selected
-                                  (fn [s]
-                                    (if (contains? s prop-id)
-                                      (disj s prop-id)
-                                      (conj s prop-id)))))
-        select-all! (fn []
-                      (reset! *selected (set (keys resolved-properties))))
-        select-none! (fn []
-                       (reset! *selected #{}))
-        handle-import! (fn []
-                         (reset! *loading true)
-                         (-> (<import-selected-properties! page selected resolved-properties)
-                             (p/then (fn [_]
-                                       (shui/dialog-close!)
-                                       (when on-close (on-close))))
-                             (p/catch (fn [err]
-                                        (js/console.error "[wikidata-import] Error:" err)
-                                        (reset! *loading false)))))]
-    [:div.wikidata-import-panel.p-4
-     ;; Header
-     [:div.mb-4
-      [:p.text-sm.text-gray-11.mt-1
-       (str "\"" page-title "\" has additional properties available:")]]
-
-     ;; Property list
-     [:div.max-h-64.overflow-y-auto.border.rounded.p-2.mb-4
-      (if (nil? resolved-props-val)
-        [:div.text-center.py-4.text-gray-11 "Loading properties..."]
-        (for [[prop-id prop-info] (sort-by (comp :title :logseq second) resolved-properties)]
-          (property-checkbox prop-id prop-info
-                             (contains? selected prop-id)
-                             toggle-property!)))]
-
-     ;; Selection helpers
-     [:div.flex.gap-2.mb-4.text-sm
-      [:button.text-blue-11.hover:underline
-       {:on-click select-all!}
-       "Select all"]
-      [:span.text-gray-11 "|"]
-      [:button.text-blue-11.hover:underline
-       {:on-click select-none!}
-       "Select none"]
-      [:span.flex-1]
-      [:span.text-gray-11
-       (str (count selected) " of " (count resolved-properties) " selected")]]
-
-     ;; Action buttons
-     [:div.flex.justify-end.gap-2
-      (shui/button
-       {:variant :outline
-        :size :sm
-        :disabled loading?
-        :on-click (fn []
-                    (shui/dialog-close!)
-                    (when on-close (on-close)))}
-       "Skip")
-      (shui/button
-       {:size :sm
-        :disabled (or loading? (empty? selected))
-        :on-click handle-import!}
-       (if loading?
-         "Importing..."
-         (str "Import " (count selected) " properties")))]]))
-
-;; =============================================================================
-;; Public API
-;; =============================================================================
-
-(defn show-import-panel!
-  "Show the Wikidata property import panel as a modal dialog.
-   Called after creating a page from Wikidata with available properties."
-  [{:keys [page properties entity-data] :as opts}]
-  (when (seq properties)
-    (shui/dialog-open!
-     (fn [] (import-panel opts))
-     {:id :wikidata-import-panel
-      :title "Import from Wikidata"
-      :center? true
-      :class "lg:max-w-xl"})))
