@@ -3881,7 +3881,26 @@ let test_native_drag_rect_reply (h : host) =
      | Some { S.target = Some (target, Block_drag.Top); _ } ->
          target.S.scope = "main" && target.S.uuid = "rect-target"
      | _ -> false);
+  let top = S.drag () in
+  pending := true;
+  let move scope x =
+    Editor_keys.on_native_pointermove (native_drag_event ~scope ~uuid:"rect-target"
+      ~content_left:0. ~pending ~buttons:1 ~x ~y:20.) in
+  move "main" 20.;
+  move "main" 50.;
+  check "remeasuring the same row keeps its indicator visible" (S.drag () = top);
+  pending := false;
+  Editor_keys.on_native_node_rect ();
+  check "a fresh measurement updates the indicator at the latest pointer position"
+    (match S.drag () with
+     | Some { S.target = Some (_, Block_drag.Nested); _ } -> true
+     | _ -> false);
+  pending := true;
+  move "sidebar" 50.;
+  check "another view of the same block cannot reuse the old drop target"
+    (match S.drag () with Some drag -> drag.S.target = None | None -> false);
   Editor_keys.drag_cancel ();
+  pending := false;
   Editor_keys.on_native_node_rect ();
   check "node-rect reply cannot revive a cancelled drag" (S.drag () = None);
   Editor_keys.drag_reset ();

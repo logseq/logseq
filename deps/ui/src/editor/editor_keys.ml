@@ -2430,7 +2430,7 @@ let on_native_pointermove (ev : Ui_services.ev) =
 
 let on_native_node_rect () =
   match Block_drag_session.preview (), !pending_drag_move with
-  | Some (_, None), Some ev ->
+  | Some _, Some ev ->
       if Block_drag_session.ready () then move_native_drag ev else drag_cancel ()
   | _ -> ()
 
@@ -2440,16 +2440,7 @@ let on_native_pointerup (ev : Ui_services.ev) =
     if not (Block_drag_session.ready ()) then drag_cancel ()
     else
       Option.iter (fun source ->
-        let target, pending = native_drag_target ev source in
-        let target =
-          match target, pending, Block_drag_session.preview () with
-          | None, true, Some (_, Some ((target, _) as preview)) ->
-              (match ev.target, closest ".ls-block" ev.target with
-               | Some hit, Some row when A.scope_of_el hit = target.S.scope
-                    && row.Ui_services.attr "data-blockid" = Some target.S.uuid ->
-                   Some preview
-               | _ -> None)
-          | _ -> target in
+        let target, _ = native_drag_target ev source in
         Block_drag_session.drop ~alt:ev.alt target)
         (Block_drag_session.source ())
   end
