@@ -7,6 +7,10 @@ let with_autorelease_pool f =
   let pool = pool_push () in
   Fun.protect ~finally:(fun () -> pool_pop pool) f
 
+external updater_start : unit -> int = "logseq_updater_start"
+external updater_check : unit -> unit = "logseq_updater_check"
+external updater_auto : bool -> unit = "logseq_updater_auto"
+
 external set_drag_regions : int -> float array -> unit = "logseq_native_drag_regions"
 external watch_expose : int -> bool -> unit = "logseq_native_watch_expose"
 external performance_time : unit -> float = "logseq_native_performance_time"

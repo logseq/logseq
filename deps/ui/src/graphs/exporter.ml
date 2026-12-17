@@ -453,7 +453,7 @@ let auto_backup ctx =
                   native renders its inner caption plainly *)
                ~value:
                  (if String.starts_with ~prefix:"Logseq Native/" (Ui_services.env_user_agent ()) then
-                    T.t "export.backup/unsupported-native-desc"
+                    T.t "export.backup/automatic-native-desc"
                   else
                     T.t "export.backup/unsupported-desc"
                     |> I18n.replace_all ~pat:"{{" ~rep:""

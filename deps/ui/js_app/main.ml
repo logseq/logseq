@@ -187,6 +187,7 @@ let main root =
         Interaction_perf.time (fun () -> Lui_app.send app action)
       in
       Interaction_perf.note_send sms;
+      Sdk_config.sync_markdown_mirror action;
       if not (Runtime.flush_is_deferred ()) then begin
         let _, fms =
           Interaction_perf.time (fun () ->

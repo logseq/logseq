@@ -2050,7 +2050,7 @@ type span_tok = { tok_start : int; tok_stop : int; tok_spec : run_spec }
 let footnote_anchor ~back name =
   let encoded = Ui_services.uri_encode_component name in
   let own, target = if back then "fn.", "fnr." else "fnr.", "fn." in
-  let marker = if back then {js|\u21a9\ufe0e|js} else "" in
+  let marker = if back then {js|↩︎|js} else "" in
   let anchor = link ~url:"#" ~target:`self_
     ~accessibility_identifier:(own ^ encoded)
     ~data_attrs:[(if back then "data-footnote-back" else "data-footnote-ref"), name]

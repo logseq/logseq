@@ -2640,6 +2640,55 @@ let with_test_entry run =
       Editor_state.st := previous; Editor_state.field_sigs_opt := fields;
       Settings_state.st := preferences) run)
 
+let () = with_test_entry (fun () ->
+  let graphs_dir = Filename.temp_dir "logseq-auto-backup-" "" in
+  let rec cleanup path =
+    if (Unix.lstat path).st_kind = Unix.S_DIR then (
+      Array.iter (fun name -> cleanup (Filename.concat path name)) (Sys.readdir path);
+      Unix.rmdir path)
+    else Unix.unlink path in
+  Fun.protect ~finally:(fun () -> cleanup graphs_dir) (fun () ->
+    let repo = "logseq_db_.Demo" in
+    let graph = Filename.concat graphs_dir (Daemon_client.encode_graph repo) in
+    Unix.mkdir graph 0o700;
+    let root = Filename.concat graph "backup" in
+    Unix.mkdir root 0o700;
+    let manual = Filename.concat root "manual" in
+    Unix.mkdir manual 0o700;
+    let write path = Out_channel.with_open_bin path (fun out -> output_string out "fixture") in
+    write (Native_backup.db manual);
+    write (Native_backup.metadata manual);
+    let time i = 1_700_000_000_000 + i * Native_backup.hour_ms in
+    let delayed = ref None in
+    let run_at now snapshot = Native_backup.run ~graphs_dir ~repo ~now ~snapshot
+        ~defer:(fun delay -> delayed := Some delay) in
+    let run i = run_at (time i) in
+    let finish promise =
+      Host.drain ();
+      match promise.Js.Promise.state with
+      | Js.Promise.Resolved () -> ()
+      | Js.Promise.Rejected error -> raise error
+      | Js.Promise.Pending -> failwith "Unsettled backup" in
+    let failed = run 0 (fun path -> write path; Js.Promise.reject Exit) in
+    check "A failed backup propagates the error and cleans staging files"
+      ((try finish failed; false with Exit -> true) && Array.length (Sys.readdir root) = 2);
+    let pending, resolve, _ = Js.Promise.pending () in
+    let first = run 0 (fun path -> write path; pending) in
+    Host.drain ();
+    let unexpected _ = failwith "Duplicate snapshot" in
+    finish (run 0 unexpected);
+    check "Incomplete backups stay invisible" (Native_backup.entries root repo = []);
+    resolve (); finish first;
+    finish (run_at (time 1 - 1000) unexpected);
+    check "Reopening keeps the original hourly deadline" (!delayed = Some 1000);
+    for i = 1 to Native_backup.keep do
+      finish (run i (fun path -> write path; Js.Promise.resolve ()))
+    done;
+    check "Rotation retains the newest automatic snapshots and preserves manual backups"
+      (List.map fst (Native_backup.entries root repo) =
+       List.init Native_backup.keep (fun i -> time (Native_backup.keep - i))
+       && Sys.file_exists (Native_backup.db manual))))
+
 let () =
   with_test_entry (fun () ->
     let store = Lui_store.create () in

@@ -67,6 +67,8 @@
  :account/upgrade-plan "升级计划"
  :account/username "用户名"
 
+ :export.backup/automatic-error "数据库自动备份失败。请检查图谱文件夹及剩余磁盘空间。"
+ :export.backup/automatic-native-desc "打开图谱期间，应用每小时将数据库备份到图谱的 backup 文件夹，保留最近 12 份自动备份，不含附件。"
  :asset/acceptable-file-extensions "可接受的文件扩展名"
  :asset/add-assets "添加附件"
  :asset/add-directory "添加目录"
@@ -1876,6 +1878,7 @@
  :settings.features/login-prompt "你必须是 Logseq 的 Open Collective Sponsor 或者 Backer 才能提前使用新功能（仍在测试中），因此需要登录。"
  :settings.features/markdown-mirror "Markdown 镜像"
  :settings.features/markdown-mirror-desc "将已编辑页面的派生 Markdown 副本写入图谱的 mirror/markdown 文件夹。仅桌面端可用。"
+ :settings.features/markdown-mirror-error "无法更新 Markdown 镜像。请检查图谱文件夹后重试。"
  :settings.features/markdown-mirror-regenerate "重新生成完整镜像"
  :settings.features/markdown-mirror-regenerate-error "重新生成 Markdown 镜像失败：{1}"
  :settings.features/markdown-mirror-regenerate-success "Markdown 镜像已重新生成"

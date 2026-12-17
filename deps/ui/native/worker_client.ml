@@ -4,6 +4,8 @@
    the api registry surface is kept. *)
 
 open Promise_ext
+let supports_markdown_mirror () = true
+
 type message_handler = string -> Wire.t -> unit
 
 type t =

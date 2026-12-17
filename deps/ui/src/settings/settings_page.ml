@@ -131,6 +131,11 @@ let wide_mode_row ~key ?density () =
 
 let revision = "dev" (* logseq.common.version/REVISION — goog-define default *)
 
+type updater = { automatic : bool; check : unit -> unit; set_auto : bool -> unit }
+let updater = ref None
+let install_updater ~automatic ~check ~set_auto =
+  updater := Some { automatic; check; set_auto }
+
 let version_row () =
   C.action_row ~key:"ver" ~label:(T.t "settings.general/current-version")
     ~actions:
@@ -147,6 +152,12 @@ let version_row () =
                         [ box ~key:"ver-b" []
                         ; text ~key:"ver-v" ~style_class:"ls-ver-text"
                             ~value:version []
+                        ; (match !updater with
+                           | None -> Logseq_el.fragment []
+                           | Some service ->
+                               Ui_components.button ~key:"check-updates" ~variant:`outline
+                                 ~text:(T.t "settings.general/check-for-updates")
+                                 ~on_press:(fun _ -> service.check ()) [])
                         ; Ui_components.faded_link ~key:"ver-cl"
                             ~url:"https://docs.logseq.com/#/page/changelog"
                             ~text:(T.t "settings.general/changelog") ()
@@ -1353,7 +1364,15 @@ let toggle_detail ~key label =
 
 let advanced_pane () =
   panel ~key:"pane-advanced"
-    [ C.toggle_row ~key:"usage"
+    [ (match !updater with
+       | None -> Logseq_el.fragment []
+       | Some service ->
+           C.toggle_row ~key:"auto-update" ~label:(T.t "settings.advanced/auto-updater")
+             ~on:service.automatic ~on_checked:(fun automatic ->
+               service.set_auto automatic;
+               updater := Some {service with automatic};
+               S.poke ()) ())
+    ; C.toggle_row ~key:"usage"
         ~label:(T.t "settings.advanced/disable-sentry")
         ~detail:
           [ toggle_detail ~key:"usage-d" "settings.advanced/disable-sentry-desc" ]
@@ -1443,6 +1462,34 @@ let switch_action_row ~key ~label ~on ~on_checked () =
     ~actions:[ C.switch_el ~key:(key ^ "-sw") ~on ~on_checked ]
     ()
 
+let markdown_mirror_row ctx =
+  let busy = Signal.state ctx.Lui_ui.ui_scheduler false in
+  let regenerate _ =
+    let repo = Runtime.repo () in
+    let finish notify =
+      if Ui_effect.alive ctx.Lui_ui.ui_scope then Runtime.signal_set busy false;
+      if Runtime.repo () = repo then notify () in
+    if not (Runtime.signal_get busy) then begin
+      Runtime.signal_set busy true;
+      ignore ((let* result = Runtime.invoke1 "thread-api/markdown-mirror-regenerate" (Wire.String repo) in
+         if Wire.get result "status" <> Some (Wire.kw "completed") then
+           failwith "Markdown mirror did not complete";
+         finish (fun () -> Toast.success (T.t "settings.features/markdown-mirror-regenerate-success"));
+         Js.Promise.resolve ())
+        |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("Markdown Mirror regeneration failed", error);
+          finish (fun () -> Toast.error (T.t "settings.features/markdown-mirror-error"));
+          Js.Promise.resolve ()))
+    end in
+  cfg_row ~key:"markdown-mirror" ~label:(T.t "settings.features/markdown-mirror")
+    ~cfg:"feature/markdown-mirror?" ~default:false
+    ~detail:[column ~grow:1. ~min_width:0 ~cross:`start ~gap:6
+       [ text ~font_size:"0.875rem" ~value:(T.t "settings.features/markdown-mirror-desc") []
+       ; Ui_components.button ~key:"mirror-regenerate" ~variant:`outline
+           ~accessibility_identifier:"markdown-mirror-regenerate"
+           ~disabled:(reactive (fun v -> v) (Signal.value busy))
+           ~text:(T.t "settings.features/markdown-mirror-regenerate") ~on_press:regenerate [] ]] ()
+
 let features_pane ctx =
   panel ~key:"pane-features" ~style_class:"panel-wrap ls-mb" ~margin_bottom:32
     [ home_page_row ctx
@@ -1458,6 +1505,7 @@ let features_pane ctx =
                    ~on_checked:S.set_plugin_system ())
           ]
         ()
+    ; (if Worker_client.supports_markdown_mirror () && Runtime.repo () <> "" then markdown_mirror_row ctx else Logseq_el.fragment [])
     ; switch_action_row ~key:"cards"
         ~label:(T.t "settings.features/enable-flashcards")
         ~on:(S.config_bool "feature/enable-flashcards?" ~default:true)

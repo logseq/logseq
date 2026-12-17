@@ -267,7 +267,7 @@ let repos_menu_content st refresh_button (m : Model.t) transfer remote_graphs : 
     Icons.name_ref (if e2ee then "lock" else "cloud")
   in
   let graph_label name = function
-    | Some status -> name ^ " · " ^ status
+    | Some status -> name ^ {js| · |js} ^ status
     | None -> name
   in
   let repo_item repo =

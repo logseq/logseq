@@ -51,6 +51,9 @@
    (bash "case '%{system}' in macosx) printf '(-x objective-c -fobjc-arc)';; *) printf '()';; esac"))))
 
 (rule
+ (copy host_updater.m host_updater.c))
+
+(rule
  (copy host_http_video.m host_http_video.c))
 
 (rule
@@ -198,7 +201,7 @@
   (flags (:standard (:include host_c_flags.sexp))))
  (foreign_stubs
   (language c)
-  (names host_http_video host_avif host_webview_playback)
+  (names host_updater host_http_video host_avif host_webview_playback)
   (flags (:standard (:include host_video_flags.sexp)))))
 
 (test

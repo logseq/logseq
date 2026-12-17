@@ -5,6 +5,8 @@
    native OCaml db-worker over IPC + HTTP/SSE. *)
 
 open Promise_ext
+let supports_markdown_mirror = Lui_web_desktop.available
+
 type message_handler = string -> Wire.t -> unit
 
 type t =

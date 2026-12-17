@@ -160,6 +160,7 @@ let config_schema_errors entries =
     ; ("ui/enable-tooltip?", is_bool, "a boolean")
     ; ("ui/show-brackets?", is_bool, "a boolean")
     ; ("feature/enable-search-remove-accents?", is_bool, "a boolean")
+    ; ("feature/markdown-mirror?", is_bool, "a boolean")
     ; ("feature/enable-flashcards?", is_bool, "a boolean")
     ; ("feature/disable-scheduled-and-deadline-query?", is_bool, "a boolean")
     ; ("scheduled/future-days", is_int, "an integer")
@@ -434,3 +435,19 @@ let set_configs a _b _c _d =
       Wire.Map (kept @ added)) in
       resolved_nil
   | _ -> resolved_nil
+
+let set_markdown_mirror repo config =
+  let enabled = Wire.get config "feature/markdown-mirror?" = Some (Wire.Bool true) in
+  ignore (Runtime.invoke2 "thread-api/markdown-mirror-set-enabled"
+      (Wire.String repo) (Wire.Bool enabled)
+    |> Js.Promise.catch (fun error ->
+      Ui_services.log_error ("Markdown Mirror configuration failed", error);
+      if Runtime.repo () = repo then Toast.error (I18n.t "settings.features/markdown-mirror-error");
+      Js.Promise.resolve Wire.Nil))
+
+let sync_markdown_mirror action =
+  match action with
+  | Action.Boot_graph_ready (repo, config)
+  | Action.Graph_config_loaded (repo, config) when repo = Runtime.repo ()
+      && Worker_client.supports_markdown_mirror () -> set_markdown_mirror repo config
+  | _ -> ()
