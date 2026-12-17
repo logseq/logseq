@@ -91,12 +91,10 @@ let parse_transit (value : Wire.t) (context : Wire.t) : Wire.t =
 let request_pull (client : Sync_state.client) (since : int) : unit =
   match client.ws with
   | Some ws when ws_open ws && not (Sync_state.awaiting_hello client) ->
-      let generation = !(client.conn_gen) in
+      let snapshot = Sync_state.connection_snapshot_for_endpoint client ws in
       enqueue_send_task client (fun () ->
           Sync_state.with_graph_access (fun () ->
-              let on_request_socket =
-                !(client.conn_gen) = generation
-                && Option.exists (Sync_state.same_ws_endpoint ws) client.ws in
+              let on_request_socket = Sync_state.connection_snapshot_current client snapshot in
               let already_pending =
                 Option.exists (fun pending -> pending <= since) (Sync_state.pending_pull_since client) in
               if on_request_socket && ws_open ws
@@ -456,7 +454,7 @@ let handle_journal_ok
     Db_worker_effect.pure ())
   else
     let socket = client.ws in
-    let generation = !(client.conn_gen) in
+    let snapshot = Sync_state.capture_connection_snapshot client in
     Db_worker_effect.catch
       (Db_worker_effect.pure ()
        >>= fun () ->
@@ -570,7 +568,7 @@ let handle_journal_ok
                | Sync_replay.Journal_missing_block _ when typ = "pull/ok" ->
                    Sync_state.with_graph_access (fun () ->
                        if Sync_replay.journal_target_is_current repo client journal
-                          && Option.equal Sync_state.same_ws_endpoint socket client.ws
+                          && Sync_state.connection_snapshot_current client snapshot
                           && Sync_client_op.get_local_tx repo = Some local_tx_n
                        then begin
                          (* The pull delivered its page. Its deadline must not
@@ -599,9 +597,7 @@ let handle_journal_ok
          Sync_state.with_graph_access (fun () ->
              (* An idle server has no reason to send the failed page again.
                 Reconnect with backoff; hello pulls from the durable cursor. *)
-             if !(client.conn_gen) = generation
-                && Option.equal Sync_state.same_ws_endpoint socket client.ws
-             then begin
+             if Sync_state.connection_snapshot_current client snapshot then begin
                Sync_util.set_last_sync_error client error;
                match typ, socket with
                | "pull/ok", Some ws when ws_open ws -> Sync_state.ws_endpoint_close ws
