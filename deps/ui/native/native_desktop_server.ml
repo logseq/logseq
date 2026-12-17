@@ -11,14 +11,26 @@ type t =
   ; mutable server : Http_server.server option
   ; mutable transport : Native_mcp_transport.t option
   ; mutable bound_port : int option
+  ; mutable config : Native_server_config.config
   ; mutable next_stream_id : int
   ; streams : (string, stream list) Hashtbl.t
   }
 
 let create invoke =
   { invoke; lock = Mutex.create (); server = None; transport = None; bound_port = None
-  ; next_stream_id = 0; streams = Hashtbl.create 8
+  ; config = Native_server_config.default; next_stream_id = 0; streams = Hashtbl.create 8
   }
+
+let current_config t =
+  Mutex.lock t.lock;
+  let config = t.config in
+  Mutex.unlock t.lock;
+  config
+
+let update_config t config =
+  Mutex.lock t.lock;
+  t.config <- config;
+  Mutex.unlock t.lock
 
 let index_html config =
   Printf.sprintf
@@ -155,7 +167,8 @@ let authorized config req =
   Native_server_config.validate_auth_token ~tokens:config.Native_server_config.tokens
     (Http_server.header_lookup (Http_server.req_headers req) "authorization")
 
-let route t config req res =
+let route t req res =
+  let config = current_config t in
   let method_ = String.uppercase_ascii (Http_server.req_method req) in
   let path = path_of_url (Http_server.req_url req) in
   if method_ = "OPTIONS" then
@@ -218,9 +231,10 @@ let route t config req res =
 let rec start t config =
   stop t;
   let max_body_bytes = 1024 * 1024 in
+  update_config t config;
   let server =
     Http_server.create ~max_body_bytes ~error_headers:cors_headers
-      (fun req res -> route t config req res)
+      (fun req res -> route t req res)
   in
   match Http_server.listen server ~port:config.Native_server_config.port ~host:config.host with
   | Error exn ->

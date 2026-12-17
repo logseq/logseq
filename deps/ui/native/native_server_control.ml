@@ -63,9 +63,14 @@ let publish t =
   in
   List.iter (fun listener -> try listener t.state with _ -> ()) listeners
 
-let replace_state t status error =
+let replace_state ?bound_port t status error =
   Mutex.lock t.mutex;
-  t.state <- { t.state with server_status = status; server_error = error };
+  t.state <-
+    { t.state with
+      server_status = status
+    ; server_error = error
+    ; server_port = Option.value bound_port ~default:t.state.server_port
+    };
   Mutex.unlock t.mutex;
   publish t
 
@@ -97,7 +102,7 @@ let start t =
       replace_state t "starting" None;
       let config = current_config t in
       (match Native_desktop_server.start t.server config with
-       | Ok _port -> replace_state t "running" None
+       | Ok port -> replace_state ~bound_port:port t "running" None
        | Error error -> replace_state t "error" (Some error));
       result_of_error (get_state t).server_error
 
@@ -112,24 +117,22 @@ let stop t =
   end
 
 let restart t =
-  Native_desktop_server.stop t.server;
+  ignore (stop t);
   start t
 
 let set_config t (patch : Ui_services.server_config_patch) =
-  let current = current_config t in
-  let updated =
-    { Native_server_config.host = Option.value patch.patch_host ~default:current.host
-    ; port = Option.value patch.patch_port ~default:current.port
-    ; tokens =
-        (match patch.patch_tokens with
-         | Some tokens -> List.map token_to_config tokens
-         | None -> current.tokens)
-    ; autostart = Option.value patch.patch_autostart ~default:current.autostart
-    ; mcp_enabled = Option.value patch.patch_mcp_enabled ~default:current.mcp_enabled
-    }
-  in
   try
-    Native_server_config.save updated;
+    let updated =
+      Native_server_config.save_patch
+        { Native_server_config.patch_host = patch.patch_host
+        ; patch_port = patch.patch_port
+        ; patch_tokens =
+            Option.map (fun tokens -> List.map token_to_config tokens) patch.patch_tokens
+        ; patch_autostart = patch.patch_autostart
+        ; patch_mcp_enabled = patch.patch_mcp_enabled
+        }
+    in
+    Native_desktop_server.update_config t.server updated;
     let status = (get_state t).server_status in
     Mutex.lock t.mutex;
     t.state <- state_of_config status None updated;

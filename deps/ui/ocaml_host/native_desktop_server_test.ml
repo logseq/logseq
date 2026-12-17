@@ -195,6 +195,14 @@ let test_server_control () =
   check
     ((Native_server_control.get_state control).server_status = "running")
     "server control was not running after restart";
+  let restarted_state = Native_server_control.get_state control in
+  check (restarted_state.server_port > 0) "server control did not publish the bound restart port";
+  let probe = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
+  (match Unix.connect probe (Unix.ADDR_INET (Unix.inet_addr_loopback, restarted_state.server_port)) with
+   | () -> Unix.close probe
+   | exception exn ->
+       (try Unix.close probe with _ -> ());
+       raise exn);
   (match Native_server_control.stop control with
    | Ok () -> ()
    | Error error -> failwith ("server control failed to stop: " ^ error));
@@ -595,6 +603,17 @@ let test_http_integration () =
             (try ignore (Str.search_forward (Str.regexp_string "fake-page") authorized.body 0); true
              with Not_found -> false)
             "/api response did not include fake page: %s" authorized.body;
+          Native_desktop_server.update_config server { config with tokens = [] };
+          let revoked =
+            http_request ~port ~meth:"POST" ~path:"/api"
+              ~headers:
+                [ "Content-Type", "application/json"
+                ; "Authorization", "Bearer token"
+                ]
+              ~body:{|{"method":"logseq.cli.listPages","args":[{}]}|} ()
+          in
+          check (revoked.status = 401) "deleted bearer token retained /api access";
+          Native_desktop_server.update_config server config;
           let unknown =
             http_request ~port ~meth:"POST" ~path:"/api"
               ~headers:

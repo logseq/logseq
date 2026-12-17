@@ -6,6 +6,7 @@ val create : Native_api_dispatcher.invoke -> t
 val start : t -> Native_server_config.config -> (int, string) result
 val stop : t -> unit
 val restart : t -> Native_server_config.config -> (int, string) result
+val update_config : t -> Native_server_config.config -> unit
 val is_running : t -> bool
 val port : t -> int option
 val session_count : t -> int
