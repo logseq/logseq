@@ -1257,9 +1257,12 @@ let test_update_online_users_dedupes () =
       let client = mk_client ~online_users:[] ~ws_state:"open" () in
       with_broadcast_capture (fun broadcasts ->
           let users =
-            [ wire_map
-                [ "user-id", Wire.String "u1"
-                ; "username", Wire.String "Alice" ] ]
+            [ { Db_sync_coerce.user_presence_user_id = "u1"
+              ; user_presence_email = None
+              ; user_presence_username = Some "Alice"
+              ; user_presence_name = None
+              ; user_presence_editing_block_uuid = None
+              } ]
           in
           Sync_client.update_online_users client users;
           Sync_client.update_online_users client users;
@@ -1406,16 +1409,16 @@ let test_coerce_ws_server_message_accepts_legacy_tx_reject_shape () =
               , Wire.Array
                   [ wire_map [ "uuid", Wire.String success_tx_id ] ] ]))
   in
-  check "type" (Wire.get "type" coerced = Some (Wire.String "tx/reject"));
-  check "error-detail"
-    (Wire.get "error-detail" coerced
-     = Some (Wire.String "legacy server detail"));
-  check "failed-tx-id"
-    (wire_string_opt (Wire.get "failed-tx-id" coerced) = Some failed_tx_id);
-  check "success-tx-ids"
-    (match Wire.get "success-tx-ids" coerced with
-     | Some (Wire.Array [ w ]) -> wire_string_opt (Some w) = Some success_tx_id
-     | _ -> false)
+  match coerced with
+  | Db_sync_coerce.Tx_reject reject ->
+      check "error-detail"
+        (reject.Db_sync_coerce.tx_reject_error_detail
+         = Some "legacy server detail");
+      check "failed-tx-id"
+        (reject.Db_sync_coerce.tx_reject_failed_tx_id = Some failed_tx_id);
+      check "success-tx-ids"
+        (reject.Db_sync_coerce.tx_reject_success_tx_ids = Some [ success_tx_id ])
+  | _ -> Alcotest.fail "expected tx/reject"
 
 (* (deftest flush-pending-honors-stop-upload-debug-flag-test ...) *)
 let test_flush_pending_honors_stop_upload_debug_flag () =
@@ -15823,7 +15826,10 @@ let test_checksum_follows_tag_eligibility_after_ident_change () =
 let test_changed_discards_previous_revision_checksum () =
   preserve_state (fun () ->
       let update fields =
-        ignore (Sync_handle_message.update_latest_remote_state test_repo (wire_map fields))
+        let message =
+          Option.get (Sync_transport.coerce_ws_server_message (wire_map fields))
+        in
+        ignore (Sync_handle_message.update_latest_remote_state test_repo message)
       in
       update [ "type", Wire.String "hello"; "t", Wire.Int 10;
                "checksum", Wire.String "0123456789abcdef" ];
@@ -15831,7 +15837,7 @@ let test_changed_discards_previous_revision_checksum () =
       check "watermark moves to 11" (Sync_apply.latest_remote_tx test_repo = Some 11);
       check "v10 checksum is absent at v11" (Sync_apply.latest_remote_checksum test_repo = None);
       update [ "type", Wire.String "pull/ok"; "t", Wire.Int 11;
-               "checksum", Wire.String "fedcba9876543210" ];
+               "checksum", Wire.String "fedcba9876543210"; "txs", Wire.Array [] ];
       update [ "type", Wire.String "changed"; "t", Wire.Int 11 ];
       check "same-watermark notification preserves the paired checksum"
         (Sync_apply.latest_remote_checksum test_repo = Some "fedcba9876543210"))
