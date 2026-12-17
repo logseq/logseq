@@ -3861,9 +3861,13 @@ let test_structured_markup_export_contract () =
       ~title:"untitled"
   in
   check "structured depth keeps dash continuation text"
-    (contains depth_html "continuation" && contains depth_opml "continuation");
+    (contains depth_html "parent" && contains depth_opml "parent"
+     && contains depth_html "continuation" && contains depth_opml "continuation");
   check "structured depth filters database children"
-    (not (contains depth_html "child") && not (contains depth_opml "child"))
+    (not (contains depth_html "child") && not (contains depth_opml "child"));
+  check "dash continuation stays in parent item"
+    (not (contains depth_html "<li>continuation</li>")
+     && not (contains depth_opml "<outline text=\"continuation\"/>"))
 
 (* (deftest worker-export-replaces-block-refs-with-worker-db-test)
    cljs asserts the exported markdown contains the referenced block's
@@ -3955,7 +3959,7 @@ let test_worker_export_preserves_missing_refs_and_open_embed_options () =
   ignore (Datascript.transact_conn_string conn
     "[{:db/id -1 :block/title \"Page\" :block/name \"page\" :block/uuid #uuid \"11111111-2222-3333-4444-555555555555\"}
       {:db/id -2 :block/title \"Embed root\" :block/uuid #uuid \"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -1 :block/order \"a\"}
-      {:db/id -3 :block/title \"Collapsed child\" :block/uuid #uuid \"bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -2 :block/order \"a\" :block/collapsed? true}
+      {:db/id -3 :block/title \"Collapsed child\\n- continuation\" :block/uuid #uuid \"bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -2 :block/order \"a\" :block/collapsed? true}
       {:block/title \"Hidden grandchild\" :block/uuid #uuid \"cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -3 :block/order \"a\"}
       {:block/title \"{{embed ((aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee))}}\" :block/uuid #uuid \"99999999-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"b\"}
       {:block/title \"see ((dddddddd-bbbb-4ccc-8ddd-eeeeeeeeeeee)) here\" :block/uuid #uuid \"88888888-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"c\"}
@@ -3985,9 +3989,13 @@ let test_worker_export_preserves_missing_refs_and_open_embed_options () =
       structured_options (Map [])
   in
   check "structured embed preserves hierarchy"
-    (contains html "<li>Collapsed child</li>"
-     && contains opml "<outline text=\"Collapsed child\">"
+    (contains html "<li>Collapsed child"
+     && contains opml "<outline text=\"Collapsed child"
      && not (contains html "Embed rootCollapsed child"));
+  check "embedded dash continuation stays in source block"
+    (contains html "continuation" && contains opml "continuation"
+     && not (contains html "<li>continuation</li>")
+     && not (contains opml "<outline text=\"continuation\"/>"));
   let page_opml =
     Worker_export.export_blocks_as_format (db_of conn)
       (Uuid "11111111-2222-3333-4444-555555555555") (Keyword "opml")
@@ -3995,7 +4003,7 @@ let test_worker_export_preserves_missing_refs_and_open_embed_options () =
   in
   check "nested structured embed keeps descendant hierarchy"
     (contains page_opml
-       "<outline text=\"Wrapper\">\n      <outline text=\"Embed root\">\n        <outline text=\"Collapsed child\">")
+       "<outline text=\"Wrapper\">\n      <outline text=\"Embed root\">\n        <outline text=\"Collapsed child  continuation\">")
 
 let test_epoch_ms_value_of_transit_stays_numeric () =
   let ms = 1783612800123L in

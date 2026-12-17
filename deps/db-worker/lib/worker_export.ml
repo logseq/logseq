@@ -278,6 +278,10 @@ let content_to_ast ~(content : string) : Export_common_impl.block_ast list =
     |> Clj_value.coll_items
     |> List.map (Export_common_impl.normalize_property_drawer ~content)
     |> List.filter (fun a -> not (Export_common_impl.properties_block_ast a))
+    |> List.map (fun a ->
+           if fst (Export_common_impl.pair_of a) = "Heading" then
+             Export_common_impl.flatten_content_heading a
+           else a)
 
 let heading_ast level title =
   let content =
@@ -296,11 +300,6 @@ let rec export_node_to_ast level (node : Export_file.export_node)
     match parsed with
     | first :: rest when Export_common_impl.ast_type first.node = "Paragraph" ->
         (heading_ast level (Export_common_impl.ast_content first.node), rest)
-    | first :: rest when Export_common_impl.ast_type first.node = "Heading" ->
-        let _, c = Export_common_impl.pair_of first in
-        let c = Export_common_impl.assoc_v c "level" (Int64 (Int64.of_int level)) in
-        let c = Export_common_impl.assoc_v c "unordered" (Bool true) in
-        ({ first with node = Vector [ String "Heading"; c ] }, rest)
     | _ -> (heading_ast level (Vector []), parsed)
   in
   primary :: rest
