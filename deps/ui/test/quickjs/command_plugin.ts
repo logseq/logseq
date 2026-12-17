@@ -67,6 +67,9 @@ void logseq.ready(async () => {
     await editor.upsertBlockProperty(page.uuid, 'links', [objects[0].id], { entityId: true })
     await editor.upsertBlockProperty(page.uuid, 'links', [], { reset: true })
     await editor.removeProperty('links')
+    await editor.upsertProperty('labels', { type: 'string', cardinality: 'many' })
+    await editor.upsertProperty('labels', { hide: true })
+    await editor.upsertBlockProperty(block.uuid, 'labels', ['one', 'two'])
     for (const type of ['url', 'string']) {
       const key = 'example-' + type
       await editor.upsertProperty(key, { type })
