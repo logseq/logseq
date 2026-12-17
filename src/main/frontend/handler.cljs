@@ -147,6 +147,15 @@
 
       nil)))
 
+(defn- load-icon-fonts!
+  "Load the tabler extension icon font (`tie-*` glyphs) up front. A webfont
+   is fetched only once a glyph first needs it, and its glyphs draw as
+   nothing until it lands: the Omnibox's create tile turning from \"Create
+   page\" to \"Create as\" showed an empty blue square for a few frames."
+  []
+  (-> (.load (.-fonts js/document) "1em tabler-icons-extension")
+      (p/catch (fn [e] (log/error ::load-icon-fonts e)))))
+
 (defn start!
   [render]
   (let [t1 (util/time-ms)
@@ -157,6 +166,7 @@
                   (render))]
 
       (set-global-error-notification!)
+      (load-icon-fonts!)
 
       (register-components-fns!)
       (user-handler/restore-tokens-from-localstorage)
