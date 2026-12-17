@@ -1,0 +1,10 @@
+{
+  "id": "herdr",
+  "name": "Herdr",
+  "version": "0.1.0",
+  "main": "main.mjs",
+  "capabilities": ["editor-command", "network"],
+  "network": { "domains": ["127.0.0.1"], "privateNetwork": true },
+  "renderers": [":herdr"],
+  "description": "Live Herdr agent outlines and Lead conversations."
+}
