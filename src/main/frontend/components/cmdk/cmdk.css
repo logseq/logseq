@@ -214,18 +214,27 @@
    stays on the input and the picker: the result groups (rows, headers,
    create rows) fade and lose their accent colours, the create row's blue
    tile turns the default grey one, and while ↵ picks in the picker the
-   footer fades too and its ↵ button hides. In and out with the picker's
-   own fade: its duration (tailwindcss-animate's .animate-in, 150ms) and
-   its easing (none set: the default, ease), and in the same frames. The
-   Omnibox marks what recedes (.is-behind-tag-picker); it recedes only
-   while the popover is on screen: placed (Radix holds `animation: none`
-   inline on it until then, so its fade-in starts as that goes) and not
-   yet removed (it closes without a fade-out). Only the look changes: rows
+   footer fades too and its ↵ button hides. In and out with the picker,
+   in the same frames: in with its fade-in (tailwindcss-animate's
+   .animate-in: 150ms, the default easing, ease), back with its copy's
+   fade-out (below: 100ms ease-out). The Omnibox marks what recedes
+   (.is-behind-tag-picker); it recedes only while the popover is on
+   screen: placed (Radix holds `animation: none` inline on it until then,
+   so its fade-in starts as that goes) and not yet removed (its copy, which
+   fades out where it was, is not the picker). Only the look changes: rows
    and buttons still take the pointer, keys go where they went. */
 .cmdk-results-list > *,
 .cmdk-results-list > * > .search-results,
 .cmdk-results-list > * > :not(.search-results) > *,
 .cp__cmdk .hints > * {
+  transition: opacity theme('transitionDuration.100') theme('transitionTimingFunction.out'),
+    filter theme('transitionDuration.100') theme('transitionTimingFunction.out');
+}
+
+body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.is-behind-tag-picker > *,
+body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.is-behind-tag-picker > * > .search-results,
+body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.is-behind-tag-picker > * > :not(.search-results) > *,
+body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cp__cmdk .hints.is-behind-tag-picker > * {
   transition: opacity theme('animationDuration.DEFAULT') ease, filter theme('animationDuration.DEFAULT') ease;
 }
 
@@ -244,8 +253,9 @@ body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cp__cmdk .hints.is-
 
 .cmdk-results-list .list-item-icon--create,
 .cmdk-results-list .list-item-icon--create .ui__icon {
-  transition: background-color theme('animationDuration.DEFAULT') ease, border-color theme('animationDuration.DEFAULT') ease,
-    color theme('animationDuration.DEFAULT') ease;
+  transition: background-color theme('transitionDuration.100') theme('transitionTimingFunction.out'),
+    border-color theme('transitionDuration.100') theme('transitionTimingFunction.out'),
+    color theme('transitionDuration.100') theme('transitionTimingFunction.out');
 }
 
 body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.is-behind-tag-picker .list-item-icon--create {
@@ -253,17 +263,25 @@ body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.i
   border-color: transparent;
 }
 
+body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.is-behind-tag-picker .list-item-icon--create,
+body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.is-behind-tag-picker .list-item-icon--create .ui__icon {
+  transition: background-color theme('animationDuration.DEFAULT') ease, border-color theme('animationDuration.DEFAULT') ease,
+    color theme('animationDuration.DEFAULT') ease;
+}
+
 body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cmdk-results-list.is-behind-tag-picker .list-item-icon--create .ui__icon {
   color: var(--lx-gray-12, var(--rx-gray-12));
 }
 
 .cp__cmdk .hints .hint-button.is-primary {
-  transition: opacity theme('animationDuration.DEFAULT') ease, visibility theme('animationDuration.DEFAULT');
+  transition: opacity theme('transitionDuration.100') theme('transitionTimingFunction.out'),
+    visibility theme('transitionDuration.100');
 }
 
 body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cp__cmdk .hints.is-behind-tag-picker .hint-button.is-primary {
   opacity: 0;
   visibility: hidden;
+  transition: opacity theme('animationDuration.DEFAULT') ease, visibility theme('animationDuration.DEFAULT');
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -274,7 +292,7 @@ body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cp__cmdk .hints.is-
   .cmdk-results-list .list-item-icon--create,
   .cmdk-results-list .list-item-icon--create .ui__icon,
   .cp__cmdk .hints .hint-button.is-primary {
-    transition: none;
+    transition: none !important;
   }
 }
 
@@ -656,13 +674,35 @@ body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cp__cmdk .hints.is-
   }
 }
 
-/* The tag picker: the shared combobox under the input. */
-.ui__popover-content[data-cmdk-tag-picker] {
+/* The tag picker: the shared combobox under the input. Its copy fading out
+   where it was (data-cmdk-tag-picker-exit) looks the same. */
+.ui__popover-content:is([data-cmdk-tag-picker], [data-cmdk-tag-picker-exit]) {
   width: 344px;
   padding: 4px;
 }
 
-.ui__popover-content[data-cmdk-tag-picker] .menu-link {
+/* The picker closes at once, for keys, focus and the screen reader, and
+   only its look goes on: a copy of it, inert and aria-hidden, fades out
+   where it was, opacity only (no scale, no slide), as the Omnibox comes
+   back. Just this picker's: the shared popover still closes as it did. */
+.ui__popover-content[data-cmdk-tag-picker-exit] {
+  animation: cmdk-tag-picker-exit theme('transitionDuration.100') theme('transitionTimingFunction.out') forwards;
+  pointer-events: none;
+}
+
+@keyframes cmdk-tag-picker-exit {
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui__popover-content[data-cmdk-tag-picker-exit] {
+    display: none;
+  }
+}
+
+.ui__popover-content:is([data-cmdk-tag-picker], [data-cmdk-tag-picker-exit]) .menu-link {
   color: var(--lx-gray-12, var(--ls-primary-text-color, currentColor));
 }
 
@@ -684,7 +724,7 @@ body:has([data-cmdk-tag-picker]:not([style*="animation:"])) .cp__cmdk .hints.is-
 /* On the chosen row's fill gray-11 falls under 4.5:1, and so does the teal
    theme's text at 70%; the row's own text at 85% stays secondary and
    readable in each. */
-[data-cmdk-tag-picker] .menu-link.chosen :is(.cp__cmdk-tag-picker-count, [class~="text-gray-11"]) {
+:is([data-cmdk-tag-picker], [data-cmdk-tag-picker-exit]) .menu-link.chosen :is(.cp__cmdk-tag-picker-count, [class~="text-gray-11"]) {
   color: color-mix(in srgb, currentColor 85%, transparent);
 }
 

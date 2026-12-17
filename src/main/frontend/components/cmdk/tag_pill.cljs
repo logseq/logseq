@@ -49,6 +49,10 @@
      ;; :list, or :footer (the list and the footer, ↵ picking). Kept through
      ;; its close, until it's gone: cmdk.css times the dim by the popover.
      :*recede (atom nil)
+     ;; the popover's copy taken as it hides, and the one still fading out
+     ;; where it was (see `stash-exit!`)
+     :*exit (atom nil)
+     :*exiting (atom nil)
      :*composing? (atom false)
      :*caret (atom 0)
      :*idx (atom 0)
@@ -1228,6 +1232,67 @@
                        [:span.cp__cmdk-tag-picker-key
                         (i18n/interpolate-rich-text-node template [keycap])])))])
 
+(defn- reduced-motion?
+  []
+  (.-matches (js/window.matchMedia "(prefers-reduced-motion: reduce)")))
+
+(defn- stash-exit!
+  "The popover is about to hide: keep a copy of it to fade out where it was
+   once it's gone. Only a look: inert and aria-hidden, without the
+   picker's own ids (its listbox's and rows', which the input names) or
+   data-cmdk-tag-picker (so nothing takes it for the picker, and the list
+   comes back as it goes), fixed over the same box. The shared combobox's
+   `ui__ac` ids stay: its look hangs off them. None with reduced motion, or
+   before it's placed."
+  [ctx]
+  (when-let [^js el (some-> (js/document.getElementById (:listbox-id ctx))
+                            (.closest "[data-cmdk-tag-picker]"))]
+    (when-not (or (reduced-motion?)
+                  (string/includes? (or (.getAttribute el "style") "") "animation:"))
+      (let [rect (.getBoundingClientRect el)
+            z (some-> (.closest el "[data-radix-popper-content-wrapper]") js/getComputedStyle .-zIndex)
+            ^js copy (.cloneNode el true)]
+        (.removeAttribute copy "id")
+        (.forEach (.querySelectorAll copy (str "[id^=\"" (:listbox-id ctx) "\"]"))
+                  #(.removeAttribute ^js % "id"))
+        (doto copy
+          (.removeAttribute "data-cmdk-tag-picker")
+          (.removeAttribute "data-state")
+          (.setAttribute "data-cmdk-tag-picker-exit" "")
+          (.setAttribute "aria-hidden" "true")
+          (.setAttribute "inert" ""))
+        (js/Object.assign (.-style copy)
+                          #js {:position "fixed"
+                               :left (str (.-left rect) "px")
+                               :top (str (.-top rect) "px")
+                               :width (str (.-width rect) "px")
+                               :height (str (.-height rect) "px")
+                               :margin "0"
+                               :zIndex (if (seq z) z "50")
+                               :pointerEvents "none"})
+        (reset! (:*exit ctx) copy)))))
+
+(defn- drop-exiting!
+  [ctx]
+  (some-> @(:*exiting ctx) .remove)
+  (reset! (:*exiting ctx) nil))
+
+(defn- fade-out-exit!
+  "The popover is going: React takes it out in this commit, before the frame
+   is painted. Its copy takes its place there and fades out (cmdk.css), in
+   the frame the list starts coming back."
+  [ctx]
+  (when-let [^js copy @(:*exit ctx)]
+    (reset! (:*exit ctx) nil)
+    (drop-exiting! ctx)
+    (reset! (:*exiting ctx) copy)
+    (let [done! #(do (.remove copy)
+                     (when (identical? copy @(:*exiting ctx))
+                       (reset! (:*exiting ctx) nil)))]
+      (.addEventListener copy "animationend" done! #js {:once true})
+      (js/setTimeout done! 500)
+      (.appendChild js/document.body copy))))
+
 (hsx/defc picker-content
   [ctx]
   (let [[_input] (hooks/use-atom (:*input ctx))
@@ -1235,7 +1300,13 @@
         [_idx] (hooks/use-atom (:*idx ctx))
         [_catalog] (hooks/use-atom (:*catalog ctx))
         [_loaded] (hooks/use-atom (:*loaded ctx))
-        {:keys [active rows reserved] :as m} (model ctx)
+        {:keys [active popover?] :as m} (model ctx)
+        ;; Closing (a pick, ⌫ back to a lone #), it keeps what it showed
+        ;; until it's gone: its last rows, not an empty box for a frame,
+        ;; and those are what fade out.
+        ^js shown (hooks/use-ref nil)
+        _ (when popover? (set! (.-current shown) m))
+        {:keys [rows reserved] :as m'} (if popover? m (or (.-current shown) m))
         config (item-renderer-config)
         total (count rows)]
     ;; how the Omnibox recedes: set while picking, left as it was through
@@ -1244,7 +1315,13 @@
      (fn []
        (when active
          (reset! (:*recede ctx) (if (picks-on-enter?* m) :footer :list)))))
-    (hooks/use-layout-effect! (fn [] #(reset! (:*recede ctx) nil)) [])
+    (hooks/use-layout-effect!
+     (fn []
+       ;; a copy still fading out where it was goes as this comes in
+       (drop-exiting! ctx)
+       #(do (reset! (:*recede ctx) nil)
+            (fade-out-exit! ctx)))
+     [])
     [:<>
      [:div {:role "listbox"
             :id (:listbox-id ctx)
@@ -1266,7 +1343,7 @@
                              [:div.cp__cmdk-tag-picker-empty
                               (t :class.validation/cant-set-tag-built-in (:block/title reserved))])})]
      (when (seq rows)
-       (picker-footer m))]))
+       (picker-footer m'))]))
 
 (defn- set-input-aria!
   "The input is the picker's combobox: it says whether the list shows and
@@ -1317,6 +1394,9 @@
                            :align :start
                            :target (input-el ctx)
                            :force-popover? true
+                           ;; As it hides, however, a copy of it fades out
+                           ;; where it was.
+                           :on-before-hide (fn [_e] (stash-exit! ctx) nil)
                            ;; Dismissed (Esc, a click outside), the picker
                            ;; closes. Hidden with nothing to list (⌫ back to
                            ;; a lone `#`) or for an IME composition, it stays

@@ -13,7 +13,8 @@
    [logseq.e2e.settings :as settings]
    [logseq.e2e.util :as util]
    [wally.main :as w])
-  (:import (com.microsoft.playwright Locator$GetByTextOptions Route$FulfillOptions)
+  (:import (com.microsoft.playwright Locator$GetByTextOptions Page$EmulateMediaOptions Route$FulfillOptions)
+           (com.microsoft.playwright.options ReducedMotion)
            (java.util.function Consumer)))
 
 (use-fixtures :once fixtures/open-page)
@@ -266,10 +267,15 @@
     (assert-recedes false))
   (close-omnibox!))
 
+(def ^:private picker-exit "[data-cmdk-tag-picker-exit]")
+
 (defn- record-frames!
   "From the next frame on, note in each (about 90 of them) whether the
-   picker is up, whether its fade-in runs, and whether the first result
-   group's opacity transition runs."
+   picker is up, whether its fade-in runs, whether the first result
+   group's opacity transition runs (and its timing), whether the picker's
+   copy fades out where it was (and its timing, whether it's inert and
+   hidden from the screen reader), and the input's state: expanded,
+   focused."
   []
   (w/eval-js
    "(() => {
@@ -277,20 +283,55 @@
       const loop = () => {
         const group = document.querySelector('.cmdk-results-list')?.firstElementChild;
         const picker = document.querySelector('[data-cmdk-tag-picker]');
+        const exit = document.querySelector('[data-cmdk-tag-picker-exit]');
+        const input = document.querySelector('.cp__cmdk-search-input');
+        const timing = el => { const s = getComputedStyle(el); return s.transitionDuration.split(',')[0] + ' ' + s.transitionTimingFunction.split(/,(?![^(]*\\))/)[0]; };
         log.push({picker: !!picker,
                   fade: !!picker && picker.getAnimations().some(a => a.animationName === 'enter'),
-                  dim: !!group && group.getAnimations().some(a => a.transitionProperty === 'opacity')});
+                  dim: !!group && group.getAnimations().some(a => a.transitionProperty === 'opacity'),
+                  dimTiming: group ? timing(group) : null,
+                  exit: !!exit && exit.getAnimations().some(a => a.animationName === 'cmdk-tag-picker-exit'),
+                  exitTiming: exit ? getComputedStyle(exit).animationDuration + ' ' + getComputedStyle(exit).animationTimingFunction : null,
+                  exitHidden: !!exit && exit.inert && exit.getAttribute('aria-hidden') === 'true' && !exit.querySelector('[id^=\\'cmdk-tag-picker\\']'),
+                  exitRows: exit ? exit.querySelectorAll('[role=option]').length : 0,
+                  expanded: input?.getAttribute('aria-expanded') === 'true',
+                  focused: !!input && document.activeElement === input});
         if (log.length < 90) requestAnimationFrame(loop);
       };
       requestAnimationFrame(loop);
     })()"))
 
+(defn- recorded-frames
+  []
+  (json/read-value (w/eval-js "JSON.stringify(window.__recedeFrames)")
+                   json/keyword-keys-object-mapper))
+
 (defn- first-frame
   "The first recorded frame where `pred` holds, or nil."
   [pred]
-  (let [frames (json/read-value (w/eval-js "JSON.stringify(window.__recedeFrames)")
-                                json/keyword-keys-object-mapper)]
-    (first (keep-indexed #(when (pred %2) %1) frames))))
+  (first (keep-indexed #(when (pred %2) %1) (recorded-frames))))
+
+(defn- assert-closes-at-once-and-fades
+  "Run after the picker was closed while frames were recorded: in the frame
+   it's gone the input is no longer expanded and keeps the focus, its copy
+   (inert, hidden from the screen reader, no ids of the picker's, its rows
+   still in it) starts fading out, 100ms ease-out, and the list starts
+   coming back, the same way; a little later the copy is gone too."
+  [rows]
+  (let [frames (recorded-frames)
+        gone (first (keep-indexed #(when-not (:picker %2) %1) frames))
+        f (some->> gone (nth frames))]
+    (is (some? gone))
+    (is (= gone (first-frame :dim)))
+    (is (= gone (first-frame :exit)))
+    (is (false? (:expanded f)))
+    (is (true? (:focused f)))
+    (is (true? (:exitHidden f)))
+    (is (= rows (:exitRows f)))
+    (is (= "0.1s cubic-bezier(0, 0, 0.2, 1)" (:exitTiming f)))
+    (is (= "0.1s cubic-bezier(0, 0, 0.2, 1)" (:dimTiming f)))
+    (is (not (:exit (last frames))))
+    (assert/assert-have-count picker-exit 0)))
 
 (deftest the-omnibox-recedes-in-step-with-the-picker
   (ensure-tag! "Lecture")
@@ -307,15 +348,70 @@
       (is (some? fade))
       (is (= fade (first-frame :dim)))))
 
-  (testing "it starts coming back in the frame the picker is gone"
-    (record-frames!)
-    (k/esc)
-    (w/wait-for-not-visible picker)
-    (util/wait-timeout 1000)
-    (let [gone (first-frame (complement :picker))]
-      (is (some? gone))
-      (is (= gone (first-frame :dim)))))
+  (testing "Esc: the picker closes at once, its look fades out as the list comes back"
+    (let [rows (count (w/query (str picker " [role=option]")))]
+      (record-frames!)
+      (k/esc)
+      (w/wait-for-not-visible picker)
+      (util/wait-timeout 1000)
+      (assert-closes-at-once-and-fades rows)))
+
+  (testing "a pick: the same, the copy still showing the rows it had"
+    (k/backspace)
+    (w/wait-for picker)
+    (util/wait-timeout 500)
+    (let [rows (count (w/query (str picker " [role=option]")))]
+      (record-frames!)
+      (k/enter)
+      (w/wait-for-not-visible picker)
+      (util/wait-timeout 1000)
+      (assert-input-value "Frames #Lecture ")
+      (assert-closes-at-once-and-fades rows)))
+
+  (testing "⌫ back to a lone #: the same, the copy showing the rows `#l` had"
+    (type-in-omnibox! "#l")
+    (w/wait-for picker)
+    (util/wait-timeout 500)
+    (let [rows (count (w/query (str picker " [role=option]")))]
+      (record-frames!)
+      (k/backspace)
+      (w/wait-for-not-visible picker)
+      (util/wait-timeout 1000)
+      (assert-input-value "Frames #Lecture #")
+      (assert-closes-at-once-and-fades rows)))
   (close-omnibox!))
+
+(defn- reduce-motion!
+  [reduce?]
+  (.emulateMedia (w/get-page)
+                 (doto (Page$EmulateMediaOptions.)
+                   (.setReducedMotion (if reduce? ReducedMotion/REDUCE ReducedMotion/NO_PREFERENCE)))))
+
+(deftest with-reduced-motion-the-omnibox-recedes-and-returns-at-once
+  (ensure-tag! "Lecture")
+  (reduce-motion! true)
+  (try
+    (open-omnibox!)
+    (type-in-omnibox! "Frames ")
+    (util/wait-timeout 500)
+    (testing "no transition: the list is back in the frame the picker is gone, and nothing fades out"
+      (type-in-omnibox! "#lec")
+      (w/wait-for picker)
+      (is (wait-until #(= "0.45" (list-opacity))))
+      (record-frames!)
+      (k/esc)
+      (w/wait-for-not-visible picker)
+      (util/wait-timeout 1000)
+      (let [frames (recorded-frames)
+            gone (first (keep-indexed #(when-not (:picker %2) %1) frames))]
+        (is (some? gone))
+        (is (nil? (first-frame :dim)))
+        (is (nil? (first-frame :exit)))
+        (is (= "1" (list-opacity)))
+        (assert/assert-have-count picker-exit 0)))
+    (close-omnibox!)
+    (finally
+      (reduce-motion! false))))
 
 (defn- keycap
   "A keycap in the picker's footer."
