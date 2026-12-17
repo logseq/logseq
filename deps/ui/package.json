@@ -3,15 +3,8 @@
   "private": true,
   "description": "Logseq web UI (LUI/OCaml via Melange).",
   "dependencies": {
-    "@codemirror/autocomplete": "6.20.4",
-    "@codemirror/commands": "6.11.2",
-    "@codemirror/language": "6.13.1",
-    "@codemirror/language-data": "6.5.2",
-    "@codemirror/state": "6.7.6",
-    "@codemirror/view": "6.44.3",
     "@dnd-kit/abstract": "0.5.0",
     "@dnd-kit/dom": "0.5.0",
-    "@lezer/highlight": "1.2.5",
     "@tanstack/virtual-core": "3.17.11",
     "comlink": "^4.4.2",
     "transit-js": "^0.8.874"
@@ -23,6 +16,8 @@
     "build": "dune build js_app && vite build",
     "build:production": "dune build js_app && vite build --mode production",
     "gen:icon-data": "node scripts/gen-icon-data.mjs",
-    "gen:emoji-data": "node scripts/gen-emoji-data.mjs"
+    "gen:emoji-data": "node scripts/gen-emoji-data.mjs",
+    "test:codemirror-web": "node scripts/test-codemirror-ml-web.mjs",
+    "test:cache-assets": "node scripts/test-cache-safe-assets.mjs"
   }
 }
