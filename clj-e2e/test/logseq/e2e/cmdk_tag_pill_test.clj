@@ -1342,3 +1342,22 @@
     (assert-input-value "Guard #Lecture ")
     (w/eval-js "document.querySelector('.cp__cmdk-search-input').dir = ''"))
   (close-omnibox!))
+
+(deftest tab-and-arrow-right-take-the-ghost-before-closing-brackets
+  (ensure-tag! "Fall 2026")
+  (open-omnibox!)
+  (doseq [[key-name press!] [["↵" k/enter] ["→" k/arrow-right] ["Tab" k/tab]]]
+    (testing (str "#[[fall|]]: " key-name " takes the ghost the pill shows before the brackets the input has")
+      (w/fill input "")
+      (type-in-omnibox! "Notes #[[fall")
+      (assert-input-value "Notes #[[fall]]")
+      (is (= 13 (caret)))
+      (assert/assert-is-visible (loc/filter ghost :has-text "2026"))
+      (assert/assert-is-visible (keycap "Tab"))
+      (press!)
+      (w/wait-for-not-visible picker)
+      (assert-input-value "Notes #[[Fall 2026]] ")
+      (is (= 21 (caret)))
+      (assert/assert-is-visible (loc/filter tag-pill :has-text "Fall 2026"))
+      (.hasText (assert/assert-that (w/-query status)) "Fall 2026 tag added")))
+  (close-omnibox!))
