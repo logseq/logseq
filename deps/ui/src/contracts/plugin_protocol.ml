@@ -41,7 +41,7 @@ type property_schema = {
   public : bool option;
 }
 type mutation =
-  | Create_tag of string * string option
+  | Create_tag of string * string option * (property_key * property_schema) list
   | Block_tag of identity * identity * bool
   | Tag_extends of identity * identity * bool
   | Tag_property of identity * identity * bool
@@ -242,6 +242,99 @@ let max_calls = 32
    requests. Must match MAX_CALLS in quickjs_stub.c — the stub rejects
    bridge creation otherwise. *)
 let max_activation_calls = 256
+(* Must match MAX_CALLBACKS in quickjs_stub.c; the C side exports its value
+   and the bridge asserts agreement at module initialization. *)
+let max_callback_slots = 1024
+
+(* Single declaration of the JavaScript host surface: method name, wire
+   operation, argument count, callback argument position (-1 when none) and
+   whether it is only callable from the plugin entry slot. The native stub
+   builds its host object from this list, so the JS name table and the
+   operation numbers cannot drift from the decoder below. *)
+type host_method = {
+  host_method_name : string;
+  host_method_operation : int;
+  host_method_arguments : int;
+  host_method_callback_argument : int;
+  host_method_entry_only : bool;
+}
+
+let host_method ?(callback_argument = -1) ?(entry_only = false) name operation arguments =
+  { host_method_name = name
+  ; host_method_operation = operation
+  ; host_method_arguments = arguments
+  ; host_method_callback_argument = callback_argument
+  ; host_method_entry_only = entry_only }
+
+let host_methods = [
+  host_method "getEditingContext" 0 0;
+  host_method "getPluginInfo" 1 0;
+  host_method "getEditingState" 2 0;
+  host_method "getCurrentBlock" 3 0;
+  host_method "getCurrentPage" 4 0;
+  host_method "getBlock" 5 1;
+  host_method "getPage" 6 1;
+  host_method "datascriptQuery" 7 2;
+  host_method "querySimple" 60 1;
+  host_method "log" 8 2;
+  host_method ~callback_argument:1 ~entry_only:true "registerEditorCommand" 9 2;
+  host_method "getSiblingBlock" 10 2;
+  host_method "getBlockProperties" 11 1;
+  host_method "insertBlock" 12 3;
+  host_method "updateBlock" 13 3;
+  host_method "upsertBlockProperty" 14 3;
+  host_method "removeBlockProperty" 15 2;
+  host_method "getPageBlocksTree" 16 1;
+  host_method "getBlockChildren" 17 1;
+  host_method "removeBlock" 18 1;
+  host_method "moveBlock" 19 3;
+  host_method "createPage" 20 2;
+  host_method "renamePage" 21 2;
+  host_method "deletePage" 22 1;
+  host_method "getBlockTree" 23 1;
+  host_method "getPageLinkedReferences" 24 1;
+  host_method "patchBlockProperties" 25 2;
+  host_method "createBlockWithProperties" 26 4;
+  host_method "getCurrentPageBlocksTree" 27 0;
+  host_method "getSelectedBlocks" 28 0;
+  host_method "getBlockProperty" 29 2;
+  host_method "getPageProperties" 30 1;
+  host_method "getTodayPage" 31 0;
+  host_method "getAllPages" 32 0;
+  host_method "insertBatchBlock" 33 3;
+  host_method "insertPageBlock" 34 4;
+  host_method ~callback_argument:0 "allocateCallback" 35 1;
+  host_method "registerSurface" 36 1;
+  host_method "setUiTree" 37 2;
+  host_method "useSettingsSchema" 38 1;
+  host_method "getSettings" 39 0;
+  host_method "updateSetting" 40 2;
+  host_method "navigate" 41 1;
+  host_method "openInSidebar" 42 1;
+  host_method "getHostInfo" 43 0;
+  host_method ~callback_argument:1 "registerChrome" 44 2;
+  host_method ~callback_argument:1 "subscribeEvent" 45 2;
+  host_method "setSurfaceVisible" 46 2;
+  host_method "setBulletThreading" 47 1;
+  host_method "navigateBack" 48 0;
+  host_method "navigateForward" 49 0;
+  host_method "exportSurfacePng" 54 2;
+  host_method "exportSurfaceSvg" 55 2;
+  host_method "networkFetch" 56 1;
+  host_method "networkFetchStream" 57 1;
+  host_method "setSurfaceAnchor" 58 2;
+  host_method "networkCancelStream" 59 1;
+  host_method "writeClipboardText" 61 1;
+  host_method "showToast" 62 2;
+  host_method "graphSchema" 63 1;
+  host_method "releaseCallbacks" 64 1;
+]
+
+let host_method_operation name =
+  match List.find_opt
+          (fun method_ -> method_.host_method_name = name) host_methods with
+  | Some method_ -> method_.host_method_operation
+  | None -> invalid_arg ("Unknown QuickJS host method: " ^ name)
 (* asset payloads bypass the generic message budget: a whiteboard scene
    is a single large JSON document. The cap is on the wire string —
    base64 payloads included — and is deliberately generous; the host
@@ -779,7 +872,7 @@ let plugin_id id =
 
 let callback_id ~owner = { owner; slot = 0 }
 let command_callback_id ~owner ~slot =
-  if slot < 1 || slot > 1024 then Error Invalid_request
+  if slot < 1 || slot > max_callback_slots then Error Invalid_request
   else Ok { owner; slot }
 let callback_slot callback = callback.slot
 let valid_surface_key key =
@@ -1336,6 +1429,41 @@ let decode_property_schema fields =
     | _ -> Error Invalid_request in
   parse {property_type = None; cardinality = None; hide = None; public = None} fields
 
+let decode_create_tag_opts = function
+  | Json.Object [] -> Ok None
+  | Json.Object ["uuid", Json.String uuid] ->
+      let* _ = editing_context ~block_uuid:uuid ~text:"" in Ok (Some uuid)
+  | _ -> Error Invalid_request
+
+let default_property_schema =
+  { property_type = None; cardinality = None; hide = None; public = None }
+
+let decode_tag_properties = function
+  | Json.Array specs when Array.length specs > max_calls -> Error Resource_limit
+  | Json.Array specs ->
+      let rec loop index seen acc =
+        if index = Array.length specs then Ok (List.rev acc)
+        else
+          match specs.(index) with
+          | Json.Object fields ->
+              if List.exists (fun (key, _) -> key <> "name" && key <> "schema") fields then
+                Error Invalid_request
+              else
+                let* name = match List.assoc_opt "name" fields with
+                  | Some (Json.String name) -> property_key name
+                  | _ -> Error Invalid_request in
+                if List.mem name seen then Error Invalid_request
+                else
+                  let* schema = match List.assoc_opt "schema" fields with
+                    | None -> Ok default_property_schema
+                    | Some (Json.Object schema_fields) -> decode_property_schema schema_fields
+                    | Some _ -> Error Invalid_request in
+                  loop (index + 1) (name :: seen) ((name, schema) :: acc)
+          | _ -> Error Invalid_request
+      in
+      loop 0 [] []
+  | _ -> Error Invalid_request
+
 (* Only these schema operations cross the portable boundary. Never forward
    arbitrary SDK names, attributes or outliner operations from guest code. *)
 let decode_schema = function
@@ -1351,12 +1479,13 @@ let decode_schema = function
       let* tag = decode_identity ~page:true tag in Ok (Schema_read (Tag_objects tag))
   | [|Json.String "createTag"; Json.String name; opts|] ->
       let* name = page_title name in
-      let* uuid = match opts with
-        | Json.Object [] -> Ok None
-        | Json.Object ["uuid", Json.String uuid] ->
-            let* _ = editing_context ~block_uuid:uuid ~text:"" in Ok (Some uuid)
-        | _ -> Error Invalid_request in
-      Ok (Mutate (Create_tag (name, uuid)))
+      let* uuid = decode_create_tag_opts opts in
+      Ok (Mutate (Create_tag (name, uuid, [])))
+  | [|Json.String "createTagWithProperties"; Json.String name; opts; specs|] ->
+      let* name = page_title name in
+      let* uuid = decode_create_tag_opts opts in
+      let* properties = decode_tag_properties specs in
+      Ok (Mutate (Create_tag (name, uuid, properties)))
   | [|Json.String "upsertProperty"; Json.String name; Json.Object fields; opts|] ->
       let* key = property_key name in
       let* schema = decode_property_schema fields in

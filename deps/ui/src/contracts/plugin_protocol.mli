@@ -32,7 +32,7 @@ type property_schema = {
   public : bool option;
 }
 type mutation =
-  | Create_tag of string * string option
+  | Create_tag of string * string option * (property_key * property_schema) list
   | Block_tag of identity * identity * bool
   | Tag_extends of identity * identity * bool
   | Tag_property of identity * identity * bool
@@ -207,6 +207,17 @@ val max_nodes : int
 val max_depth : int
 val max_calls : int
 val max_activation_calls : int
+val max_callback_slots : int
+
+type host_method = {
+  host_method_name : string;
+  host_method_operation : int;
+  host_method_arguments : int;
+  host_method_callback_argument : int;
+  host_method_entry_only : bool;
+}
+val host_methods : host_method list
+val host_method_operation : string -> int
 val max_network_url_bytes : int
 val max_network_header_count : int
 val max_network_header_name_bytes : int

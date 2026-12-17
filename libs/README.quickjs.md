@@ -239,9 +239,10 @@ await logseq.Editor.upsertBlockProperty(blockUuid, 'score', 3)
 
 Tag membership lives in `:block/tags`. The block title stays plain.
 `createTag` reuses a matching tag and accepts `uuid` and `tagProperties`
-(name and optional schema). Linking initial properties uses separate writes.
-Use `removeBlockTag`, `addTagExtends`, `removeTagExtends` and
-`removeTagProperty` to edit relationships. Built-in tag definitions are
+(name and optional schema). Initial tag properties are created (when missing)
+and linked in the same host request, one bounded schema operation instead of
+an upsert/add round trip per property. Use `removeBlockTag`, `addTagExtends`,
+`removeTagExtends` and `removeTagProperty` to edit relationships. Built-in tag definitions are
 protected. Property mutations, including `setPropertyNodeTags`,
 `addPropertyValueChoices` and `removeProperty`, are scoped to the plugin.
 `upsertProperty` accepts type, cardinality, hide and public fields and

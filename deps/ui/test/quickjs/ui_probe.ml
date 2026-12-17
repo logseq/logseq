@@ -526,12 +526,12 @@ let run path =
   let runner = task (Plugin_host.load_command_plugin ~renderers:[":linkpreview"] ~id ~grants ~source) |> success in
 
   let surfaces = Plugin_host.portable_surfaces () in
-  check "three surfaces registered" (List.length surfaces = 3);
+  check "four surfaces registered" (List.length surfaces = 4);
   check "surface registration order"
     (List.map
        (fun surface -> Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor)
        surfaces
-     = [ "main"; "growth"; "churn" ]);
+     = [ "main"; "growth"; "churn"; "late-panel" ]);
   (* the growth panel re-rendered 40 structurally different trees; hoarding the
      path-keyed callback slots would be ~6500 live entries against a bounded
      table, so the runtime would already have retired with Resource_limit *)
@@ -563,6 +563,17 @@ let run path =
     match node with
     | Plugin_ui.Column column -> column.children
     | _ -> failwith "root is not a column" in
+  let surface_of key =
+    match List.find_opt
+            (fun surface ->
+               Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor = key)
+            (Plugin_host.portable_surfaces ()) with
+    | Some surface -> surface
+    | None -> failwith ("missing surface " ^ key) in
+  let surface_text surface =
+    match surface.Plugin_host.surface_tree with
+    | Some node -> find_text node
+    | None -> None in
 
   (* the trailing event field reflects host-fired change events, which
      are timing-dependent in the probe harness — strip it for stable
@@ -639,6 +650,14 @@ let run path =
   fire nav_slot Json.Null;
   check "host info projection round-trips"
     (text_is "count:11 text:g:testgraph enabled:false label:set" (tree_of ()));
+  let late_surface = surface_of "late-panel" in
+  check "registerPanel accepts the panel descriptor vocabulary"
+    (Plugin_protocol.surface_kind_of late_surface.Plugin_host.surface_descriptor = Plugin_protocol.Panel
+     && Plugin_protocol.surface_chrome_of late_surface.Plugin_host.surface_descriptor
+        = Plugin_protocol.Frameless
+     && Plugin_protocol.surface_width_of late_surface.Plugin_host.surface_descriptor = Some 0.5
+     && Plugin_protocol.surface_height_of late_surface.Plugin_host.surface_descriptor = Some 0.5);
+  check "registerPanel binds its view" (surface_text late_surface = Some "first");
   check "journal navigation recorded"
     (List.mem (Plugin_protocol.Navigate_journal "2026-12-03", false) !navigated);
   check "sidebar page navigation recorded"
@@ -820,6 +839,9 @@ let run path =
   spin (fun () -> text_is "count:20 text:shortcut enabled:false label:host" (tree_of ()));
   check "ctrl+alt+a plugin shortcut invokes contribution"
     (text_is "count:20 text:shortcut enabled:false label:host" (tree_of ()));
+  spin (fun () -> surface_text (surface_of "late-panel") = Some "second");
+  check "registerPanel view re-renders on state write"
+    (surface_text (surface_of "late-panel") = Some "second");
   spin (fun () -> not (Plugin_runner.invoking runner.Plugin_host.runner));
 
 
@@ -894,13 +916,6 @@ let run path =
      controls allocates 128 slots and drops the other 128 in the same
      invocation. Releases must travel as one bounded request, and the dropped
      slots must really come back once the panel returns to its bare shape. *)
-  let surface_of key =
-    match List.find_opt
-            (fun surface ->
-               Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor = key)
-            (Plugin_host.portable_surfaces ()) with
-    | Some surface -> surface
-    | None -> failwith ("missing surface " ^ key) in
   let churn_node () =
     match (surface_of "churn").Plugin_host.surface_tree with
     | Some node -> node

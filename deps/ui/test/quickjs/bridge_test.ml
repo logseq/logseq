@@ -505,6 +505,58 @@ let callback_slot_probe () =
           failwith "released callback slot stayed invocable";
         Printf.printf "PASS released callback slots are reusable\n%!")
 
+let host_method_probe () =
+  let table = Plugin_protocol.host_methods in
+  let unique field values =
+    List.length (List.sort_uniq compare values) = List.length values in
+  if not (unique (fun m -> m.Plugin_protocol.host_method_name) table) then
+    failwith "host method names are not unique";
+  if not (unique (fun m -> m.Plugin_protocol.host_method_operation) table) then
+    failwith "host method operations are not unique";
+  List.iter (fun method_ ->
+    let arguments = method_.Plugin_protocol.host_method_arguments in
+    let callback = method_.Plugin_protocol.host_method_callback_argument in
+    if arguments < 0 || callback < -1 || callback >= arguments then
+      failwith ("invalid host method arity for " ^ method_.Plugin_protocol.host_method_name))
+    table;
+  let expected =
+    List.map (fun method_ ->
+      Printf.sprintf "[\"%s\",%d]"
+        method_.Plugin_protocol.host_method_name
+        method_.Plugin_protocol.host_method_arguments)
+      table
+    |> String.concat "," in
+  let source =
+    Printf.sprintf
+      {|export function run(host) {
+          const expected = [%s];
+          for (const [name, arity] of expected) {
+            if (typeof host[name] !== "function") throw new Error("missing " + name);
+            if (host[name].length !== arity) throw new Error("arity " + name + " " + host[name].length);
+          }
+          return [];
+        }|} expected in
+  let broker = Plugin_broker.create () in
+  let plugin = get (plugin_id "host-method-probe") in
+  let session = Plugin_broker.open_session broker plugin [Editor_command] in
+  let runtime = get (Quickjs_runtime.create broker session) in
+  Fun.protect ~finally:(fun () -> Quickjs_runtime.close runtime; flush ()) (fun () ->
+    match Quickjs_runtime.load runtime ~source with
+    | Error error -> failwith ("host method probe load: " ^ error_name error)
+    | Ok callback ->
+        let services : Plugin_broker.services =
+          { get_editing_context = (fun () -> Ui_task.resolve (Ok context))
+          ; current = (fun () -> true) }
+        in
+        let invocation = Plugin_broker.begin_invocation broker session services in
+        let observed = observe (Quickjs_runtime.invoke_command runtime invocation callback) in
+        until runtime (fun () -> Option.is_some !observed);
+        (match Option.get !observed with
+         | Ok program when actions program = [] -> ()
+         | Ok _ -> failwith "host method probe returned unexpected actions"
+         | Error error -> failwith ("host method probe: " ^ error_name error));
+        Printf.printf "PASS host method table matches the JS host surface\n%!")
+
 let media_url_of node =
   let open Plugin_ui in
   match node with
@@ -692,6 +744,7 @@ let macro_generation_lifecycle_probe () =
 let () =
   invocation_survival_probe ();
   callback_slot_probe ();
+  host_method_probe ();
   network_probe ();
   media_redirect_probe ();
   macro_generation_lifecycle_probe ();
