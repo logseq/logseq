@@ -230,13 +230,12 @@ let close_upload_socket (client : Sync_state.client) =
 let start_upload_request (client : Sync_state.client)
     (request : Sync_state.upload_request) : unit =
   if Option.is_some !(client.upload_request) then invalid_arg "Upload request already active";
-  let socket = client.ws in
-  let generation = !(client.conn_gen) in
+  let snapshot = Sync_state.capture_connection_snapshot client in
   let timer = Timers.set_timeout upload_response_timeout_ms (fun () ->
       Sync_state.with_graph_access (fun () ->
           match awaiting_upload_response client with
-          | Some current when current == request && !(client.conn_gen) = generation
-                              && Option.equal Sync_state.same_ws_endpoint socket client.ws ->
+          | Some current when current == request
+                              && Sync_state.connection_snapshot_current client snapshot ->
               report_upload_response_timeout client request;
               (* Hold the upload slot while closing the socket. The next
                  connection pulls the journal before retrying. *)
@@ -2103,12 +2102,9 @@ let upload_pending_batch ~repair repo (client : Sync_state.client) (conn : conn)
   | [] -> Db_worker_effect.pure ()
   | _ when confirmed_base_mismatch repo -> repair repo client
   | batch ->
-      let generation = !(client.conn_gen) in
+      let snapshot = Sync_state.connection_snapshot_for_endpoint client ws in
       let graph_id = Option.value client.graph_id ~default:"" in
-      let is_current () =
-        !(client.conn_gen) = generation
-        && Option.exists (Sync_state.same_ws_endpoint ws) client.ws
-      in
+      let is_current () = Sync_state.connection_snapshot_current client snapshot in
       let t0 = Time.monotonic_now () in
       Worker_log.info "db-sync/upload-batch-prepare"
         [ "repo", repo

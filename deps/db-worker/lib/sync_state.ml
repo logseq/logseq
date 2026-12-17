@@ -103,6 +103,14 @@ type client =
                           generation (cljs detach-ws-handlers! before close) *)
   }
 
+(* A snapshot is the endpoint and generation captured when an asynchronous
+   operation starts. Both must still match when it finishes; checking only
+   one half can admit work from a stale socket or an unrelated reconnect. *)
+type connection_snapshot =
+  { snapshot_generation : int
+  ; snapshot_endpoint : ws_endpoint option
+  }
+
 let new_client repo : client =
   { repo
   ; ws = None
@@ -120,6 +128,23 @@ let new_client repo : client =
   ; ws_state = ref "closed"
   ; conn_gen = ref 0
   }
+
+let capture_connection_snapshot (client : client) : connection_snapshot =
+  with_graph_access (fun () ->
+      { snapshot_generation = !(client.conn_gen)
+      ; snapshot_endpoint = client.ws
+      })
+
+let connection_snapshot_for_endpoint (client : client) endpoint : connection_snapshot =
+  with_graph_access (fun () ->
+      { snapshot_generation = !(client.conn_gen)
+      ; snapshot_endpoint = Some endpoint
+      })
+
+let connection_snapshot_current (client : client) (snapshot : connection_snapshot) =
+  with_graph_access (fun () ->
+      !(client.conn_gen) = snapshot.snapshot_generation
+      && Option.equal same_ws_endpoint snapshot.snapshot_endpoint client.ws)
 
 let awaiting_hello (client : client) =
   match !(client.pending_journal_request) with

@@ -348,6 +348,9 @@ and connection_closed (client : Sync_state.client) (url : string) (reason : stri
   next_connection_generation client;
   clear_stale_ws_loop_timer client;
   Sync_state.clear_journal_request client;
+  (* A close event makes the endpoint terminal; reconnect must not treat it
+     as the current socket or close it again. *)
+  client.ws <- None;
   update_online_users client [];
   set_ws_state client "closed";
   schedule_reconnect client.repo client url reason
