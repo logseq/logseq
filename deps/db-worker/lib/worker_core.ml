@@ -1,40 +1,62 @@
 let initialized = ref false
 
+(* Endpoint modules cannot depend on Sync_client because it is part of
+   their own implementation dependency graph. Wire the reverse direction
+   here, where both sides are visible, instead of dispatching through
+   thread-api strings inside the worker. *)
+let wire_endpoint_capabilities () =
+  let invoke_direct f args =
+    try f args with exn -> Db_worker_effect.error exn
+  in
+  let ignore_wire task = Db_worker_effect.map (fun _ -> ()) task in
+  Sync_deps.close_db :=
+    Some
+      (fun repo ->
+         ignore_wire
+           (invoke_direct
+              (Endpoint_lifecycle.close_db_handler "db-sync-close-db")
+              [ Wire.String repo ]));
+  Sync_deps.unlink_db :=
+    Some
+      (fun repo ->
+         ignore_wire
+           (invoke_direct Endpoint_lifecycle.unsafe_unlink_db
+              [ Wire.String repo ]));
+  Sync_deps.invalidate_search_db :=
+    Some
+      (fun repo ->
+         ignore_wire
+           (invoke_direct Endpoint_search.invalidate_search_db
+              [ Wire.String repo ]));
+  Sync_deps.create_or_open_db :=
+    Some
+      (fun repo opts ->
+         invoke_direct Endpoint_lifecycle.create_or_open_db
+           [ Wire.String repo; opts ])
+
 let init () =
   if not !initialized then begin
-    (* touching the endpoint modules runs their registration side
-       effects *)
-    ignore Endpoint_db.q;
-    ignore Endpoint_lifecycle.create_or_open_db;
-    ignore Endpoint_state.cancel_ui_requests;
-    ignore Endpoint_import.import_file_graph;
-    ignore Endpoint_markdown.set_enabled;
-    ignore Endpoint_markdown.regenerate;
-    ignore Endpoint_read.get_journal_page_by_day;
-    ignore Endpoint_read.get_block_source;
-    ignore Endpoint_read.get_block_parents;
-    ignore Endpoint_read.get_alias_source_page;
-    ignore Endpoint_read.get_bidirectional_properties;
-    ignore Endpoint_read.get_block_refs;
-    ignore Endpoint_read.get_page_blocks_tree;
-    ignore Endpoint_comment.get_comment_threads_for_block;
-    ignore Endpoint_cli.cli_list_properties;
-    ignore Endpoint_cli.api_get_page_data;
-    ignore Endpoint_view.get_view_filter_data;
-    ignore Endpoint_view.get_view_data;
-    ignore Endpoint_validate.validate_db_endpoint;
-    ignore Endpoint_validate.recompute_checksum_diagnostics;
-    ignore Endpoint_export.export_get_debug_datoms;
-    ignore Endpoint_export.export_get_all_page_content;
-    ignore Endpoint_export.export_get_blocks_data;
-    ignore Endpoint_export.export_blocks_as_format;
-    ignore Endpoint_export.export_db_binary;
-    ignore Endpoint_export.export_client_ops_db_binary;
-    ignore Endpoint_export.import_db_binary;
-    ignore Endpoint_export.export_edn_endpoint;
-    ignore Endpoint_export.import_edn_endpoint;
-    ignore Endpoint_export.build_publishing_html;
-    ignore Endpoint_publish.build_publish_page_payload;
+    (* Compose the worker explicitly: platform capabilities first, then
+       endpoint modules. Registration is a startup operation owned here,
+       not a module-load side effect. *)
+    Sync_util.init ();
+    Sync_download.init ();
+    Worker_pipeline.init ();
+    Sync_replay.init ();
+    Db_listener.init ();
+    Render_snapshot.init ();
+    Edn_eval.init ();
+    Endpoint_db.init ();
+    Endpoint_state.init ();
+    Endpoint_import.init ();
+    Endpoint_markdown.init ();
+    Endpoint_read.init ();
+    Endpoint_comment.init ();
+    Endpoint_cli.init ();
+    Endpoint_view.init ();
+    Endpoint_validate.init ();
+    Endpoint_export.init ();
+    Endpoint_publish.init ();
     (* cljs db.cljs *transact-fn validate hook + db-core
        notify-invalid-data callback *)
     Db_tx.validate_tx_report_fn
@@ -59,40 +81,20 @@ let init () =
                errs ));
     Db_tx.transact_invalid_callback
     := Some Worker_db_validate.notify_invalid_data;
-    ignore Endpoint_state.cancel_ui_requests;
-    ignore Endpoint_property.get_all_classes;
-    ignore Endpoint_property.get_all_properties;
-    ignore Endpoint_property.get_block_class_default_properties;
-    ignore Endpoint_property.get_class_extends_children_tree;
-    ignore Endpoint_property.get_class_objects;
-    ignore Endpoint_property.get_class_properties;
-    ignore Endpoint_property.get_first_url_property_value;
-    ignore Endpoint_property.get_property_closed_values;
-    ignore Endpoint_property.get_property_node_selector_data;
-    ignore Endpoint_property.get_property_values;
-    ignore Endpoint_property.get_structured_children;
-    ignore Endpoint_property.validate_block_tag;
-    ignore Endpoint_property.validate_property_value;
-    ignore Endpoint_property.convert_tag_to_page;
-    ignore Endpoint_property.convert_page_to_tag;
-    ignore Endpoint_property.get_date_scheduled_or_deadlines_endpoint;
-    ignore Endpoint_property.get_display_properties_endpoint;
-    ignore Endpoint_property.reorder_display_property;
-    ignore Endpoint_user.ensure_id_and_access_token;
-    ignore Endpoint_crypt.arg;
-    ignore Endpoint_block.get_blocks;
-    ignore Render_resource.get_render_snapshots;
-    ignore Endpoint_search.clear_search_index_builds;
-    ignore Endpoint_sync.pure_nil;
+    Endpoint_property.init ();
+    Endpoint_user.init ();
+    Endpoint_crypt.init ();
+    Endpoint_block.init ();
+    Endpoint_search.init ();
+    Sync_client.init ();
+    Endpoint_lifecycle.init ();
+    wire_endpoint_capabilities ();
+    Endpoint_sync.init ();
+    Endpoint_query.init ();
+    Endpoint_transaction.init ();
+    Endpoint_flashcard.init ();
+    Render_resource.init ();
     Sync_crypt.init ();
-    ignore Endpoint_query.query_dsl_query;
-    ignore Endpoint_transaction.transact;
-    ignore Endpoint_transaction.apply_outliner_ops;
-    ignore Endpoint_comment.ensure_comments_area;
-    ignore Endpoint_flashcard.get_fsrs_card_block_ids;
-    ignore Render_snapshot.canonical_blocks;
-    (* force-link so its let () registers the sci-equivalent result transform *)
-    ignore Edn_eval.apply_edn;
     initialized := true
   end
 

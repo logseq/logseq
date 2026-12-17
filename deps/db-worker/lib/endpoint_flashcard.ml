@@ -98,8 +98,11 @@ let get_fsrs_card_block_ids ~due_only args =
         (fsrs_card_block_ids db ~due_only
            (Option.value (arg args 1) ~default:Wire.Nil)))
 
-let () =
+let register_flashcard_endpoints () =
   Read_query.register "thread-api/get-fsrs-due-card-block-ids"
     (get_fsrs_card_block_ids ~due_only:true);
   Read_query.register "thread-api/get-fsrs-card-block-ids"
     (get_fsrs_card_block_ids ~due_only:false)
+
+let init () =
+  register_flashcard_endpoints ()

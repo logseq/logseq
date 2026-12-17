@@ -1,8 +1,7 @@
 (* Cross-package dependency hooks for the db-sync port.
    The sync layer calls into packages owned by other ports (crypt, outliner
    ops, search index). Each entry is an option ref
-   that the owning package's init wires up — same mechanism as
-   Db_tx.transact_pipeline_fn.
+   that explicit worker composition wires before endpoints serve traffic.
    Every call site fails fast if the hook is unset (cljs throws on nil fns the
    same way). *)
 

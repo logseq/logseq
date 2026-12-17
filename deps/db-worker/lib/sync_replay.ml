@@ -1600,7 +1600,6 @@ let rebase_pending_entry receipts (repo : string) (conn : conn)
                 [ "repo", repo; "tx-id", local_tx.tx_id; "error", Printexc.to_string e ];
               false)
 
-let () = Sync_apply.rebase_pending_entry_fn := rebase_pending_entry
 
 (* Display conns read shared index pages through each PSet's own
    set_storage (a read path independent of db.storage_ref), so the db's
@@ -1725,7 +1724,8 @@ let rebuild_display ?changed_items ?receipts repo ~(jump_tx_data : datom list) :
       fix_tx repo display_conn ~jump_tx_data (sync_fix_tx_meta ())
   | _ -> ()
 
-let () =
+let init () =
+  Sync_apply.rebase_pending_entry_fn := rebase_pending_entry;
   Sync_apply.rebuild_display_fn :=
     (fun repo -> rebuild_display repo ~jump_tx_data:[])
 

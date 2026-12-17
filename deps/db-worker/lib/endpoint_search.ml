@@ -1,7 +1,7 @@
 (* frontend.worker.handler.search — search thread-api endpoints and the
    index-build machinery (idle loop, vector-index rebuild/upsert).
 
-   init () wiring (registered at module load):
+   init () registers:
    - Dispatcher.register endpoints:
        thread-api/search-blocks
        thread-api/search-upsert-blocks
@@ -934,7 +934,7 @@ let search_listener repo (r : tx_report) : unit =
 
 (* ---- init wiring ---- *)
 
-let () =
+let register_search_endpoints () =
   Dispatcher.register "thread-api/search-blocks" search_blocks_handler;
   Dispatcher.register "thread-api/search-upsert-blocks" search_upsert_blocks;
   Dispatcher.register "thread-api/search-delete-blocks" search_delete_blocks;
@@ -981,3 +981,6 @@ let () =
                   | _ -> None)
                rows
          | None -> [])
+
+let init () =
+  register_search_endpoints ()

@@ -2,31 +2,8 @@
    (src/main/frontend/worker/handler/export.cljs), minus validate-db /
    recompute-checksum-diagnostics which live in endpoint_validate.ml,
    plus the binary db-file endpoints from frontend.worker.db-core.
-
-   Endpoints registered at module load:
-     thread-api/export-get-debug-datoms
-     thread-api/export-get-all-page->content
-     thread-api/export-get-blocks-data
-     thread-api/export-blocks-as-format
-     thread-api/export-db-binary
-     thread-api/export-client-ops-db-binary
-     thread-api/import-db-binary
-     thread-api/export-edn
-     thread-api/validate-export
-     thread-api/import-edn
-     thread-api/build-publishing-html    (via Publishing_html/Publishing_db)
-   init () wiring: Worker_core.init touches
-     Endpoint_export.export_get_debug_datoms
-     Endpoint_export.export_get_all_page_content
-     Endpoint_export.export_get_blocks_data
-     Endpoint_export.export_blocks_as_format
-     Endpoint_export.export_db_binary
-     Endpoint_export.export_client_ops_db_binary
-     Endpoint_export.import_db_binary
-     Endpoint_export.export_edn_endpoint
-     Endpoint_export.import_edn_endpoint
-     Endpoint_export.build_publishing_html
-   Also installs Sync_deps.batch_import_edn_fn (outliner-op import-edn-data). *)
+   Endpoint registration is explicit in init (); init () also installs
+   Sync_deps.batch_import_edn_fn for outliner-op import-edn-data. *)
 
 open Datascript
 
@@ -56,7 +33,7 @@ let export_get_debug_datoms args =
               (fun d -> Wire.Tagged ("datascript/Datom", Ds_wire.transit_of_datom d))
               (Worker_export.get_debug_datoms conn)))
 
-let () =
+let register_export_get_debug_datoms () =
   Dispatcher.register "thread-api/export-get-debug-datoms"
     export_get_debug_datoms
 
@@ -82,7 +59,7 @@ let export_get_all_page_content args =
                   ])
               pairs))
 
-let () =
+let register_export_get_all_page_to_content () =
   Dispatcher.register "thread-api/export-get-all-page->content"
     export_get_all_page_content
 
@@ -104,7 +81,7 @@ let export_get_all_markdown_files args =
                 Wire.Array [ Wire.String path; Wire.String content ])
               files))
 
-let () =
+let register_export_get_all_markdown_files () =
   Dispatcher.register "thread-api/export-get-all-markdown-files"
     export_get_all_markdown_files
 
@@ -122,7 +99,7 @@ let export_get_blocks_data args =
            (Worker_export.get_blocks_export_data
               (Datascript.db conn) uuids_v opts_v content_config_v))
 
-let () =
+let register_export_get_blocks_data () =
   Dispatcher.register "thread-api/export-get-blocks-data"
     export_get_blocks_data
 
@@ -143,7 +120,7 @@ let export_blocks_as_format args =
               (Datascript.db conn) uuids_v format_type_v options_v
               content_config_v))
 
-let () =
+let register_export_blocks_as_format () =
   Dispatcher.register "thread-api/export-blocks-as-format"
     export_blocks_as_format
 
@@ -171,8 +148,6 @@ let export_db_binary args =
         (fun data -> Wire.Binary data)
         (Sqlite.export_file ~name:(Graph_dir.pool_name repo)
            ~dir:(Endpoint_lifecycle.db_dir repo) ~path:"/db.sqlite"))
-
-let () = Dispatcher.register "thread-api/export-db-binary" export_db_binary
 
 (* :thread-api/export-client-ops-db-binary [repo] — try candidate db-file
    paths until one exports (cljs <export-db-file-with-paths). *)
@@ -221,7 +196,7 @@ let export_client_ops_db_binary args =
       in
       try_export candidates)
 
-let () =
+let register_export_client_ops_db_binary () =
   Dispatcher.register "thread-api/export-client-ops-db-binary"
     export_client_ops_db_binary
 
@@ -254,8 +229,6 @@ let import_db_binary args =
                  ; Wire.Map [ Wire.Keyword "import-type", Wire.Keyword "sqlite-db" ] ])))
   end
 
-let () = Dispatcher.register "thread-api/import-db-binary" import_db_binary
-
 (* cljs :export/error-unexpected notification posted via
    platform/post-message!; OCaml posts to all clients like the other
    notification fanouts. *)
@@ -287,9 +260,8 @@ let export_edn_endpoint args =
       (Wire.Map
          [ Wire.keyword "export-edn-error", Wire.String (Printexc.to_string e) ])
 
-let () = Dispatcher.register "thread-api/export-edn" export_edn_endpoint
-
-let () = Dispatcher.register "thread-api/validate-export" (fun args ->
+let register_validate_export () =
+  Dispatcher.register "thread-api/validate-export" (fun args ->
   let validation = Sqlite_export.validate_export (value_arg args 0) in
   Db_worker_effect.pure (Wire.Map (match validation.error with
     | None -> []
@@ -329,8 +301,6 @@ let import_edn_endpoint args =
                 (Wire.Map
                    [ ( Wire.keyword "tx-count"
                      , Wire.Int (List.length validation.valid_tx_data) ) ])))
-
-let () = Dispatcher.register "thread-api/import-edn" import_edn_endpoint
 
 (* outliner-op import-edn-data — installed as Sync_deps.batch_import_edn_fn
    so "batch-import-edn" ops work through the same code path. *)
@@ -409,8 +379,6 @@ let import_edn_data (conn : conn) (export_map_w : Wire.t)
               ("Unexpected Import EDN error: "
                ^ Edn_util.pr_str (String (Dispatcher.exn_message e)))))
 
-let () = Sync_deps.batch_import_edn_fn := Some import_edn_data
-
 (* :thread-api/build-publishing-html [repo options] *)
 let build_publishing_html args =
   let repo = repo_of args in
@@ -422,5 +390,20 @@ let build_publishing_html args =
         (Ds_wire.transit_of_value
            (Publishing_html.build_html (Datascript.db conn) options_v))
 
-let () =
+let register_build_publishing_html () =
   Dispatcher.register "thread-api/build-publishing-html" build_publishing_html
+
+let init () =
+  register_export_get_debug_datoms ();
+  register_export_get_all_page_to_content ();
+  register_export_get_all_markdown_files ();
+  register_export_get_blocks_data ();
+  register_export_blocks_as_format ();
+  Dispatcher.register "thread-api/export-db-binary" export_db_binary;
+  register_export_client_ops_db_binary ();
+  Dispatcher.register "thread-api/import-db-binary" import_db_binary;
+  Dispatcher.register "thread-api/export-edn" export_edn_endpoint;
+  register_validate_export ();
+  Dispatcher.register "thread-api/import-edn" import_edn_endpoint;
+  Sync_deps.batch_import_edn_fn := Some import_edn_data;
+  register_build_publishing_html ()

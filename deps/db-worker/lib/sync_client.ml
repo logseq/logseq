@@ -609,7 +609,7 @@ let repair_upload_base repo (client : Sync_state.client) =
           end else Db_worker_effect.pure ())
       >>= fun () -> Db_worker_effect.error error)
 
-let () =
+let wire_sync_repair () =
   Sync_deps.repair_confirmed_base := Some repair_confirmed_base;
   Sync_apply.flush_pending_fn := Sync_apply.flush_pending ~repair:repair_upload_base
 
@@ -652,32 +652,9 @@ let stop_upload repo = Sync_apply.set_upload_stopped repo true
 let resume_upload repo = Sync_apply.set_upload_stopped repo false
 let upload_stopped repo = Sync_apply.upload_stopped repo
 
-(* Cross-package thread-fn hooks — the implementations are registered as
-   thread-api endpoints by endpoint_lifecycle / endpoint_search /
-   endpoint_sync (this package's rehydrate); dispatch by name so the sync
-   layer stays decoupled from their modules. *)
-let () =
-  Sync_deps.close_db :=
-    Some
-      (fun repo ->
-         Dispatcher.invoke "thread-api/db-sync-close-db" [ Wire.String repo ]
-         >>= fun _ -> Db_worker_effect.pure ());
-  Sync_deps.unlink_db :=
-    Some
-      (fun repo ->
-         Dispatcher.invoke "thread-api/unsafe-unlink-db" [ Wire.String repo ]
-         >>= fun _ -> Db_worker_effect.pure ());
-  Sync_deps.invalidate_search_db :=
-    Some
-      (fun repo ->
-         Dispatcher.invoke "thread-api/db-sync-invalidate-search-db"
-           [ Wire.String repo ]
-         >>= fun _ -> Db_worker_effect.pure ());
-  Sync_deps.create_or_open_db :=
-    Some
-      (fun repo opts ->
-         Dispatcher.invoke "thread-api/create-or-open-db"
-           [ Wire.String repo; opts ]);
+(* Local sync/listener wiring. Cross-package lifecycle and search
+   capabilities are wired directly by the worker composition root. *)
+let wire_sync_listener_hooks () =
   Sync_deps.rehydrate_large_titles :=
     Some
       (fun repo graph_id -> rehydrate_large_titles_from_db repo graph_id);
@@ -686,3 +663,7 @@ let () =
      db-sync/handle-local-tx!, then the main-thread sync pipeline. *)
   Db_listener.update_checksum := update_local_sync_checksum;
   Db_listener.persist_local_tx := Sync_apply.handle_local_tx_impl
+
+let init () =
+  wire_sync_repair ();
+  wire_sync_listener_hooks ()
