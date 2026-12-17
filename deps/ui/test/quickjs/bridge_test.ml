@@ -50,6 +50,16 @@ let case ?(grants = capabilities) ?(change = None_pending) ?(repeat = false) nam
   { name; source; grants; change; repeat; expected }
 
 let cases = [
+  case ~grants:[Graph_read] "DB subscriptions require query authority"
+    {|export async function run(host) { await host.subscribeEvent("db", () => []); return []; }|}
+    (Error Permission_denied);
+  case ~grants:[Graph_write] "schema receipts require read authority"
+    {|export async function run(host) { await host.graphSchema(["createTag", "Demo", {}]); return []; }|}
+    (Error Permission_denied);
+  case "schema updates reject arbitrary attributes"
+    {|export async function run(host) {
+      await host.graphSchema(["upsertProperty", "test", {"db/ident":"wrong"}, {}]); return [];
+    }|} (Error Invalid_request);
   case "typed Promise read and configured result"
     {|export async function run(host) { const c = await host.getEditingContext();
       return [{kind:"insertText",text:c.text},{kind:"showDatePicker"}]; }|}
@@ -103,7 +113,13 @@ let cases = [
   case "heap allocation bounded"
     {|export async function run() { return new Uint8Array(32*1024*1024); }|} (Error Resource_limit);
   case ~change:Stale_pending "stale async completion rejected"
-    {|export async function run(host){ await host.getEditingContext(); return [{kind:"exitEditing"}]; }|}
+    {|let busy = false;
+      export async function run(host) {
+        if (busy) throw Error("Previous callback has not unwound");
+        busy = true;
+        try { await host.getEditingContext(); return [{kind:"exitEditing"}]; }
+        finally { busy = false; }
+      }|}
     (Error Stale_context);
   case ~change:Unload_pending "unload invalidates pending read"
     {|export async function run(host){ await host.getEditingContext(); return []; }|} (Error Cancelled);
@@ -156,12 +172,12 @@ let execute case =
     match Quickjs_runtime.load runtime ~source:case.source with
     | Error error -> Error error
     | Ok callback ->
-        let invoke () =
+        let invoke change =
           let current = ref true and pending = ref None in
           let services : Plugin_broker.services = {
             current = (fun () -> !current);
             get_editing_context = (fun () ->
-              match case.change with
+              match change with
               | None_pending -> Ui_task.resolve (Ok context)
               | Stale_pending | Unload_pending | Cancel_pending ->
                   let task, resolve, _ = Ui_task.pending () in
@@ -171,11 +187,11 @@ let execute case =
           let invocation = Plugin_broker.begin_invocation broker session services in
           let task = Quickjs_runtime.invoke_command runtime invocation callback in
           let result = observe task in
-          (match case.change with
+          (match change with
           | None_pending -> ()
           | Stale_pending | Unload_pending | Cancel_pending ->
               until runtime (fun () -> Option.is_some !pending);
-              (match case.change with
+              (match change with
               | Stale_pending -> current := false
               | Unload_pending -> Quickjs_runtime.close runtime
               | Cancel_pending ->
@@ -185,7 +201,7 @@ let execute case =
               | None_pending -> assert false));
           until runtime (fun () -> Option.is_some !result);
           let settled = Option.get !result in
-          if case.change = Cancel_pending &&
+          if change = Cancel_pending &&
              Quickjs_runtime.load runtime ~source:case.source <> Error Cancelled then
             failwith "Cancelled instance allowed reuse with queued continuations";
           Option.iter (fun resolve -> resolve (Ok context)) !pending;
@@ -200,8 +216,11 @@ let execute case =
           | Ok _ | Error _ -> ());
           Result.map actions settled
         in
-        if case.repeat && invoke () <> Ok [] then failwith "First invocation failed";
-        invoke ())
+        if case.repeat && invoke case.change <> Ok [] then failwith "First invocation failed";
+        let result = invoke case.change in
+        if case.change = Stale_pending && invoke None_pending <> Ok [Exit_editing] then
+          failwith "stale invocation blocked the next callback";
+        result)
 
 let network_probe () =
   let request_value ?(url = "https://api.example.com/v1/chat") ?body () =

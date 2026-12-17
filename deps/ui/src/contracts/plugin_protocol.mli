@@ -22,7 +22,31 @@ type property_set
 type batch_block
 type page_edge = Prepend | Append
 type move_position = Move_before | Move_after | Move_into
+type schema_read =
+  | All_tags | All_properties | Tags_by_name of string
+  | Find_tag of identity | Tag_objects of identity | Find_property of string
+type property_schema = {
+  property_type : string;
+  cardinality : string option;
+  hide : bool option;
+  public : bool option;
+}
 type mutation =
+  | Create_tag of string * string option
+  | Block_tag of identity * identity * bool
+  | Tag_extends of identity * identity * bool
+  | Tag_property of identity * identity * bool
+  | Property_classes of identity * identity list
+  | Property_choices of identity * identity list
+  | Define_property of property_key * property_schema * string
+  | Delete_property of property_key
+  | Assign_property of {
+      target : identity;
+      key : property_key;
+      values : property_value list;
+      reset : bool;
+      entity_id : bool;
+    }
   | Insert_block of identity * string * insert_options
   | Patch_block_properties of identity * property_patch
   | Create_block_with_properties of identity * string * insert_options * property_set
@@ -66,7 +90,7 @@ type popup_anchor =
   ; anchor_width : float
   ; anchor_height : float
   }
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render
+type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render | Event_db_changed
 type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
@@ -97,6 +121,7 @@ type request =
   | Get_block_properties of identity
   | Get_page_blocks_tree of identity
   | Get_block_children of identity
+  | Schema_read of schema_read
   | Mutate of mutation
   | Datascript_query of query
   | Simple_query of query

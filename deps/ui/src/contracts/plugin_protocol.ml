@@ -31,7 +31,31 @@ type property_set = (property_key * property_value) list
 type batch_block = { content : string; properties : property_set; children : batch_block list }
 type page_edge = Prepend | Append
 type move_position = Move_before | Move_after | Move_into
+type schema_read =
+  | All_tags | All_properties | Tags_by_name of string
+  | Find_tag of identity | Tag_objects of identity | Find_property of string
+type property_schema = {
+  property_type : string;
+  cardinality : string option;
+  hide : bool option;
+  public : bool option;
+}
 type mutation =
+  | Create_tag of string * string option
+  | Block_tag of identity * identity * bool
+  | Tag_extends of identity * identity * bool
+  | Tag_property of identity * identity * bool
+  | Property_classes of identity * identity list
+  | Property_choices of identity * identity list
+  | Define_property of property_key * property_schema * string
+  | Delete_property of property_key
+  | Assign_property of {
+      target : identity;
+      key : property_key;
+      values : property_value list;
+      reset : bool;
+      entity_id : bool;
+    }
   | Insert_block of identity * string * insert_options
   | Patch_block_properties of identity * property_patch
   | Create_block_with_properties of identity * string * insert_options * property_set
@@ -99,7 +123,7 @@ type popup_anchor = {
   anchor_width : float;
   anchor_height : float;
 }
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render
+type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render | Event_db_changed
 
 type bullet_threading_config =
   { threading_enabled : bool
@@ -127,6 +151,7 @@ type request =
   | Get_block_properties of identity
   | Get_page_blocks_tree of identity
   | Get_block_children of identity
+  | Schema_read of schema_read
   | Mutate of mutation
   | Datascript_query of query
   | Simple_query of query
@@ -1243,6 +1268,7 @@ let navigation_target value =
 let event_kind_of_string = function
   | "settings" -> Ok Event_settings_changed
   | "theme" -> Ok Event_theme_changed
+  | "db" -> Ok Event_db_changed
   | "graph" -> Ok Event_graph_changed
   | "key" -> Ok Event_key
   | "network" -> Ok Event_network
@@ -1296,12 +1322,92 @@ let decode_popup_anchor = function
        | _ -> Error Invalid_request)
   | _ -> Error Invalid_request
 
+let decode_property_schema fields =
+  let rec parse schema = function
+    | [] -> Ok schema
+    | ("type", Json.String kind) :: rest
+      when List.mem kind ["default"; "number"; "date"; "datetime"; "checkbox";
+        "url"; "node"; "asset"; "json"; "string"] ->
+        parse {schema with property_type = kind} rest
+    | ("cardinality", Json.String (("one" | "many") as value)) :: rest ->
+        parse {schema with cardinality = Some value} rest
+    | ("hide", Json.Bool flag) :: rest -> parse {schema with hide = Some flag} rest
+    | ("public", Json.Bool flag) :: rest -> parse {schema with public = Some flag} rest
+    | _ -> Error Invalid_request in
+  parse {property_type = "default"; cardinality = None; hide = None; public = None} fields
+
+(* Only these schema operations cross the portable boundary. Never forward
+   arbitrary SDK names, attributes or outliner operations from guest code. *)
+let decode_schema = function
+  | [|Json.String "getAllTags"|] -> Ok (Schema_read All_tags)
+  | [|Json.String "getAllProperties"|] -> Ok (Schema_read All_properties)
+  | [|Json.String "getTagsByName"; Json.String name|] ->
+      let* name = page_title name in Ok (Schema_read (Tags_by_name name))
+  | [|Json.String "getProperty"; Json.String key|] ->
+      let* key = page_title key in Ok (Schema_read (Find_property key))
+  | [|Json.String "getTag"; tag|] ->
+      let* tag = decode_identity ~page:true tag in Ok (Schema_read (Find_tag tag))
+  | [|Json.String "getTagObjects"; tag|] ->
+      let* tag = decode_identity ~page:true tag in Ok (Schema_read (Tag_objects tag))
+  | [|Json.String "createTag"; Json.String name; opts|] ->
+      let* name = page_title name in
+      let* uuid = match opts with
+        | Json.Object [] -> Ok None
+        | Json.Object ["uuid", Json.String uuid] ->
+            let* _ = editing_context ~block_uuid:uuid ~text:"" in Ok (Some uuid)
+        | _ -> Error Invalid_request in
+      Ok (Mutate (Create_tag (name, uuid)))
+  | [|Json.String "upsertProperty"; Json.String name; Json.Object fields; opts|] ->
+      let* key = property_key name in
+      let* schema = decode_property_schema fields in
+      let* title = match opts with
+        | Json.Object [] -> Ok name
+        | Json.Object ["name", Json.String title] -> page_title title
+        | _ -> Error Invalid_request in
+      Ok (Mutate (Define_property (key, schema, title)))
+  | [|Json.String "assignProperty"; target; Json.String key; Json.Array values;
+      Json.Bool reset; Json.Bool entity_id|] ->
+      let* target = decode_identity ~page:false target in
+      let* key = property_key key in
+      let rec decode acc = function
+        | [] -> Ok (List.rev acc)
+        | value :: rest ->
+            let* scalar = decode_property_value value in decode (scalar :: acc) rest in
+      if Array.length values > max_calls then Error Resource_limit else
+      let* values = decode [] (Array.to_list values) in
+      Ok (Mutate (Assign_property {target; key; values; reset; entity_id}))
+  | [|Json.String "removeProperty"; Json.String name|] ->
+      let* key = property_key name in Ok (Mutate (Delete_property key))
+  | [|Json.String (("setPropertyNodeTags" | "addPropertyValueChoices") as method_); prop; Json.Array values|] ->
+      let* prop = decode_identity ~page:true prop in
+      let rec collect acc = function
+        | [] -> Ok (List.rev acc)
+        | value :: rest ->
+            let* id = decode_identity ~page:false value in collect (id :: acc) rest in
+      if Array.length values > max_calls then Error Resource_limit else
+      let* ids = collect [] (Array.to_list values) in
+      Ok (Mutate (if method_ = "setPropertyNodeTags" then Property_classes (prop, ids)
+                  else Property_choices (prop, ids)))
+  | [|Json.String method_; left; right|] ->
+      let* left = decode_identity ~page:true left in
+      let* right = decode_identity ~page:true right in
+      (match method_ with
+       | "addBlockTag" | "removeBlockTag" ->
+           Ok (Mutate (Block_tag (left, right, method_ = "addBlockTag")))
+       | "addTagExtends" | "removeTagExtends" ->
+           Ok (Mutate (Tag_extends (left, right, method_ = "addTagExtends")))
+       | "addTagProperty" | "removeTagProperty" ->
+           Ok (Mutate (Tag_property (left, right, method_ = "addTagProperty")))
+       | _ -> Error Invalid_request)
+  | _ -> Error Invalid_request
+
 let decode_request ~operation value =
   if operation = 50 then decode_asset_write value
   else if operation = 51 || operation = 52 || operation = 53 then decode_asset_request operation value
   else
   let* () = validate_value value in
   match operation, value with
+  | 63, Json.Array [|Json.Array args|] -> decode_schema args
   | 0, Json.Array [||] -> Ok Get_editing_context
   | 1, Json.Array [||] -> Ok Get_plugin_info
   | 2, Json.Array [||] -> Ok Get_editing_state

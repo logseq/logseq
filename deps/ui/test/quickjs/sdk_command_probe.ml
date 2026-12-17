@@ -146,7 +146,7 @@ let run path =
     List.find (fun handle -> command_key (command_metadata handle) = key)
       (Plugin_host.portable_commands ()) in
   let runner = load () in
-  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 20);
+  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 22);
   let run_preserving_editor key =
     let text = "/" ^ key in
     let ac = editing text in
@@ -154,6 +154,17 @@ let run path =
      | Ok () -> ()
      | Error error -> failwith (key ^ ": " ^ error_name error));
     check (key ^ " preserves the active editor") (buffer () = text) in
+  let reports = Queue.create () in
+  worker.on_message <- (fun kind payload ->
+    if kind = "sync-db-changes" then Queue.add payload reports);
+  run_preserving_editor "schema-test";
+  worker.on_message <- (fun _ _ -> ());
+  check "received worker transactions" (not (Queue.is_empty reports));
+  Queue.iter Plugin_host.fire_db_hooks reports;
+  let delivered = ref false in
+  ignore (Host.set_timeout (fun () -> delivered := true) 0);
+  spin (fun () -> !delivered && not (Plugin_runner.invoking runner.Plugin_host.runner));
+  run_preserving_editor "schema-check";
   List.iter run_preserving_editor
     ["portable-batch-seed"; "portable-batch"; "portable-batch-order"; "portable-batch-verify"];
   let ac = editing "/delete-special-pages" in
