@@ -30,6 +30,9 @@ on:
 permissions:
   contents: read
 
+env:
+  OCAML_VERSION: '5.5.2'
+
 jobs:
   prepare:
     if: github.event_name == 'workflow_dispatch'
@@ -41,6 +44,7 @@ jobs:
       lui: ${{ steps.meta.outputs.lui }}
       pins: ${{ steps.meta.outputs.pins }}
       runners: ${{ steps.meta.outputs.runners }}
+      fingerprint: ${{ steps.meta.outputs.fingerprint }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -78,7 +82,9 @@ jobs:
             [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
             echo "$repo $ref $sha"
           done > pins.txt
+          sort -o pins.txt pins.txt
           cat pins.txt
+          echo "fingerprint=$(sha256sum pins.txt | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
           pins=$(base64 < pins.txt | tr -d '\n')
           echo "pins=$pins" >> "$GITHUB_OUTPUT"
           version=$(node -p 'require("./resources/package.json").version')
@@ -135,6 +141,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            deps/db-worker/pnpm-lock.yaml
+            deps/ui/pnpm-lock.yaml
+            libs/pnpm-lock.yaml
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -142,18 +154,42 @@ jobs:
         if: runner.os == 'macOS'
         with:
           xcode-version: '26.3'
+      - name: Cache pinned SDL3
+        if: runner.os == 'Linux' || matrix.os == 'macos-15-intel'
+        uses: actions/cache@v4
+        id: sdl
+        with:
+          path: ${{ runner.temp }}/sdl3
+          key: sdl3-${{ runner.os == 'Linux' && 'ubuntu' || 'intel' }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.release-lui/tooling/install_sdl3.py') }}
       - name: macOS libraries
         if: runner.os == 'macOS'
         run: |
-          brew install pkg-config sqlite3 gmp libffi dylibbundler sdl3 webp
-          echo "SDL3_LIBRARY=$(brew --prefix sdl3)/lib/libSDL3.dylib" >> "$GITHUB_ENV"
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+          brew install pkg-config sqlite3 gmp libffi dylibbundler webp
+          if [[ "$RUNNER_ARCH" == ARM64 ]]; then
+            brew install sdl3
+            echo "SDL3_LIBRARY=$(brew --prefix sdl3)/lib/libSDL3.dylib" >> "$GITHUB_ENV"
+          fi
       - name: Linux libraries
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config patchelf libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libgdk-pixbuf-2.0-0 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libasound2-dev libpulse-dev libudev-dev
-          python3 .release-lui/tooling/install_sdl3.py "$RUNNER_TEMP/sdl3" --github-env
           echo "OCAMLPARAM=_,cclib=-L$(dirname "$(cc -print-file-name=librt.a)")" >> "$GITHUB_ENV"
+      - name: Build pinned SDL3
+        if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.sdl.outputs.cache-hit != 'true'
+        run: python3 .release-lui/tooling/install_sdl3.py "$RUNNER_TEMP/sdl3"
+      - name: Configure pinned SDL3
+        if: runner.os == 'Linux' || matrix.os == 'macos-15-intel'
+        run: |
+          lib=libSDL3.so.0
+          if [[ "$RUNNER_OS" == macOS ]]; then lib=libSDL3.dylib; fi
+          test -f "$RUNNER_TEMP/sdl3/lib/$lib"
+          {
+            echo "SDL3_LIBRARY=$RUNNER_TEMP/sdl3/lib/$lib"
+            echo "PKG_CONFIG_PATH=$RUNNER_TEMP/sdl3/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+            if [[ "$RUNNER_OS" == Linux ]]; then echo "LD_LIBRARY_PATH=$RUNNER_TEMP/sdl3/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi
+          } >> "$GITHUB_ENV"
       - name: Install Windows build libraries
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
@@ -171,6 +207,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $python = (Get-Command python.exe).Source
+          $python3 = Join-Path (Split-Path $python) 'python3.exe'
+          if (!(Test-Path $python3)) { New-Item -ItemType HardLink -Path $python3 -Target $python }
           $sdl = "SDL3-devel-3.4.18-mingw.tar.gz"
           Invoke-WebRequest "https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/$sdl" -OutFile $sdl
           if ((Get-FileHash $sdl).Hash -ne "049b9dd711e3fb3f8d84feb998dfec54a75e17cf539c4a80ff4d058d839771cf") { throw 'Invalid SDL3 archive' }
@@ -178,14 +217,39 @@ jobs:
           $sdk = Join-Path $env:RUNNER_TEMP 'SDL3-3.4.18\x86_64-w64-mingw32'
           if (!(Test-Path "$sdk\bin\SDL3.dll")) { throw 'Missing SDL3 runtime' }
           "SDL3_DIR=$sdk" >> $env:GITHUB_ENV
-      - uses: ocaml/setup-ocaml@v3
+      - name: Select opam cache
+        id: switch
+        env:
+          PINS: ${{ needs.prepare.outputs.pins }}
+          PIN_HASH: ${{ needs.prepare.outputs.fingerprint }}
+          RECIPES: ${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
+        run: |
+          test -n "$PINS"
+          echo "$PINS" | base64 --decode > release-pins.txt
+          echo "OPAM_PIN_LOCK=$PWD/release-pins.txt" >> "$GITHUB_ENV"
+          bash .github/scripts/desktop-cache-key.sh >> "$GITHUB_OUTPUT"
+      - name: Restore OCaml dependencies
+        id: deps
+        uses: actions/cache/restore@v4
         with:
-          ocaml-compiler: '5.5.2'
+          path: &switch-paths |
+            ${{ steps.switch.outputs.root }}
+            _opam
+          key: ${{ steps.switch.outputs.key }}
+      - uses: ocaml/setup-ocaml@v3
+        if: runner.os == 'Windows' && steps.deps.outputs.cache-hit != 'true'
+        with:
+          ocaml-compiler: ${{ env.OCAML_VERSION }}
           windows-compiler: mingw
           windows-environment: cygwin
           opam-pin: false
+      - name: Install pinned opam and select local switch
+        if: runner.os != 'Windows' || steps.deps.outputs.cache-hit == 'true'
+        env:
+          CACHE_HIT: ${{ steps.deps.outputs.cache-hit }}
+        run: bash .github/scripts/desktop-opam.sh
       - name: Make the OCaml tools independent of the Dune sandbox PATH
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.deps.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           # The virtual-library inspection action runs ocamlobjinfo without
@@ -196,23 +260,55 @@ jobs:
           if ((Split-Path $zstd) -ne $bin) { Copy-Item $zstd $bin }
           $env:PATH = "$env:SystemRoot\System32"
           & "$bin\ocamlobjinfo.opt.exe" -help
-      - name: Install application dependencies
-        env:
-          PINS: ${{ needs.prepare.outputs.pins }}
-          OPAM_INSTALL_LOCKED_PINS: '1'
+      - name: Install JavaScript dependencies
         run: |
-          export OPAM_PIN_LOCK="$PWD/release-pins.txt"
-          test -n "$PINS"
-          echo "$PINS" | base64 --decode > "$OPAM_PIN_LOCK"
           # Windows needs JS sources for code generation, but uses the OCaml
           # SQLite worker and never loads Node addons such as better-sqlite3.
           flags=(--frozen-lockfile)
           if [[ "$RUNNER_OS" == Windows ]]; then flags+=(--ignore-scripts); fi
           pnpm install "${flags[@]}"
           for dir in deps/db-worker deps/ui libs; do pnpm --dir "$dir" install --ignore-workspace --frozen-lockfile; done
-          (cd deps/db-worker && sh scripts/install-opam-deps.sh)
-          (cd deps/ui && sh scripts/install-opam-deps.sh)
-          opam install -y uri
+      - name: Check Windows SDK discovery
+        if: runner.os == 'Windows'
+        working-directory: deps/ui
+        run: |
+          python3 --version
+          dir=$(python3 ocaml_host/build.py --windows-sdl-pkg-config-path)
+          export PKG_CONFIG_PATH="$dir;$LIBWEBP_DIR/lib/pkgconfig"
+          pkg-config --print-errors --modversion sdl3 libwebp
+          test -d "$(opam var root | tr -d '\r')/.cygwin/root/usr/x86_64-w64-mingw32/sys-root/mingw/bin"
+      - name: Install worker dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        working-directory: deps/db-worker
+        env:
+          OPAM_INSTALL_LOCKED_PINS: '1'
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then set -- -x; fi
+          sh "$@" scripts/install-opam-deps.sh
+      - name: Install UI dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        working-directory: deps/ui
+        env:
+          OPAM_INSTALL_LOCKED_PINS: '1'
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then set -- -x; fi
+          sh "$@" scripts/install-opam-deps.sh
+      - name: Validate and prune the switch
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          opam exec -- ocamlfind query lui.host
+          opam clean --all-switches --download-cache --logs --repo-cache --untracked --unused-repositories
+      - name: Cache OCaml dependencies before building
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: *switch-paths
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+      - name: Restore Dune compilation cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/desktop-dune
+          key: desktop-dune-${{ steps.switch.outputs.key }}-${{ hashFiles('deps/ui/ocaml_host/dune', 'deps/ui/native/dune', 'deps/db-worker/bin/dune') }}
       - name: Import Developer ID
         if: runner.os == 'macOS' && inputs.build-target != 'non-release'
         uses: apple-actions/import-codesign-certs@v3
@@ -226,6 +322,10 @@ jobs:
           test -n "$identity"
           echo "LOGSEQ_MACOS_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
       - name: Build Native application and SQLite worker
+        env:
+          DUNE_CACHE: enabled
+          DUNE_CACHE_STORAGE_MODE: copy
+          DUNE_CACHE_ROOT: ${{ runner.temp }}/desktop-dune
         run: |
           mkdir -p builds
           if [[ "$RUNNER_OS" == Windows ]]; then
@@ -233,6 +333,7 @@ jobs:
           else
             python3 deps/ui/ocaml_host/build.py
           fi
+          opam exec -- dune cache trim --size=150MB
       - name: Test native database snapshots and Markdown Mirror
         if: runner.os == 'macOS'
         run: |
@@ -350,12 +451,27 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: ocaml/setup-ocaml@v3
+      - name: Restore WebView2 host toolchain
+        id: web-deps
+        uses: actions/cache@v4
         with:
-          ocaml-compiler: '5.5.2'
+          path: |
+            C:/.opam
+            _opam
+          key: desktop-web-windows-2025-${{ runner.arch }}-${{ env.OCAML_VERSION }}-${{ hashFiles('.release-lui/platform/desktop/lui-desktop.opam') }}
+      - uses: ocaml/setup-ocaml@v3
+        if: steps.web-deps.outputs.cache-hit != 'true'
+        with:
+          ocaml-compiler: ${{ env.OCAML_VERSION }}
           windows-compiler: mingw
           windows-environment: cygwin
           opam-pin: false
+      - name: Select cached WebView2 switch
+        if: steps.web-deps.outputs.cache-hit == 'true'
+        shell: bash
+        env:
+          CACHE_HIT: 'true'
+        run: bash .github/scripts/desktop-opam.sh
       - name: Prepare WebView2 and MinGW
         run: |
           Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.1150.38/microsoft.web.webview2.1.0.1150.38.nupkg' -OutFile wv.zip
@@ -371,6 +487,9 @@ jobs:
           }
           "$cyg\root\bin" >> $env:GITHUB_PATH
           "$cyg\root\usr\x86_64-w64-mingw32\sys-root\mingw\bin" >> $env:GITHUB_PATH
+      - name: Install WebView2 host dependencies
+        if: steps.web-deps.outputs.cache-hit != 'true'
+        run: |
           opam install -y ./.release-lui/platform/desktop/lui-desktop.opam --deps-only
           if ($LASTEXITCODE) { throw 'Failed to install LUI host dependencies' }
           opam install -y ctypes-foreign re
