@@ -525,7 +525,16 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
             let* existing = find_tag repo (Page_name name) in
             guard ();
             let* tag_uuid, create_ops =
-              if existing <> Wire.Nil then Js.Promise.resolve (uuid existing, [])
+              if existing <> Wire.Nil then
+                let tag_uuid = uuid existing in
+                (* Reusing a tag must not become a way around addTagProperty's
+                   built-in protection when this call also links properties. *)
+                let* () =
+                  if properties = [] then Js.Promise.resolve ()
+                  else
+                    let* _ = editable_tag (Uuid tag_uuid) in
+                    Js.Promise.resolve () in
+                Js.Promise.resolve (tag_uuid, [])
               else
                 let* fresh = fresh_uuid custom in
                 let options = Wire.Map [

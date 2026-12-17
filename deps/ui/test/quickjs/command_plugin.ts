@@ -88,6 +88,13 @@ void logseq.ready(async () => {
     const bulkNote = await editor.getProperty('bulk_note')
     if (!bulk.uuid || bulkFound?.uuid !== bulk.uuid) throw Error('batch tag lookup failed')
     if (bulkScore?.type !== 'number' || !bulkNote) throw Error('batch tag properties missing')
+    const builtinRejected = await editor
+      .createTag('builtin tag', { tagProperties: [{ name: 'bulk_builtin' }] })
+      .then(
+        () => false,
+        (error) => error instanceof Error && error.message === 'Unsupported'
+      )
+    if (!builtinRejected) throw Error('built-in tag mutation allowed')
     return []
   })
   await register({ key: 'schema-check', label: 'Check DB events' }, async () => {
