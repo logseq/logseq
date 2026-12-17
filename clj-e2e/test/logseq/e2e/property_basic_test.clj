@@ -142,8 +142,9 @@
 
 (deftest new-option-name-reads-on-the-chosen-row
   (testing "the chosen \"New option: “…”\" row's quoted name reads at 4.5:1 or more in light, dark and teal"
-    (let [[mode color system?] (w/eval-js "() => [document.documentElement.dataset.theme,
-                                                  document.documentElement.dataset.color,
+    ;; as stored (the page shows the Logseq accent for none set)
+    (let [[mode color system?] (w/eval-js "() => [logseq.api.get_state_from_store('ui/theme'),
+                                                  logseq.api.get_state_from_store('ui/radix-color'),
                                                   logseq.api.get_state_from_store('ui/system-theme?')]")]
       (try
         (doseq [[mode' color'] [["light" "logseq"] ["dark" "none"] ["dark" "logseq"]]]
