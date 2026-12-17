@@ -345,22 +345,31 @@
         (ls-api-call! :app.setRightSidebarVisible false)
         (close-omnibox!)))))
 
+(defn- back-leaves!
+  "Goes Back once, which is to leave the page just opened for page `title`:
+  opened twice, it would still show. (`history.length` stops at 50.)"
+  [title]
+  (let [main-title "#main-content-container div[data-testid='page title'] .block-title-wrap"]
+    (w/eval-js "history.back()")
+    ;; the title alone: the title area of a page shows its aliases too
+    (w/wait-for (.getByText (w/-query main-title) title (.setExact (Locator$GetByTextOptions.) true)))
+    (is (= title (util/get-text main-title)) "one Back leaves it")))
+
 (deftest enter-again-before-the-page-is-looked-up-opens-it-once
   (testing "↵ pressed again, or ⇧↵, while the first ↵'s page is looked up opens it once"
     (alias! "Music room" "Musr")
     (ls-api-call! :app.clearRightSidebarBlocks)
     (try
-      (open-omnibox!)
-      (let [history-length #(w/eval-js "history.length")
-            before (history-length)]
+      (let [before (page/get-page-name)]
+        (open-omnibox!)
         (type-and-enter-at-once! "Musr" false false true)
         (w/wait-for (main-page-title "Music room"))
         (w/wait-for-not-visible input)
         ;; a second opening would follow the first at once
         (util/wait-timeout 500)
-        (is (= (inc before) (history-length)) "one Back leaves it")
         (is (= "Music room" (page/get-page-name)))
-        (is (zero? (.count (w/-query "#right-sidebar .sidebar-item"))) "⇧↵ opened nothing beside it"))
+        (is (zero? (.count (w/-query "#right-sidebar .sidebar-item"))) "⇧↵ opened nothing beside it")
+        (back-leaves! before))
       (finally
         (ls-api-call! :app.clearRightSidebarBlocks)
         (ls-api-call! :app.setRightSidebarVisible false)
@@ -371,14 +380,12 @@
     ;; staying on the page the test opened on
     (doseq [title ["Lantern hall" "Lantern shop"]]
       (ls-api-call! :editor.createPage title nil {:redirect false}))
-    (is (not= "Lantern shop" (page/get-page-name)))
     (try
-      (open-omnibox!)
-      (w/fill input "Lantern")
-      ;; its rows in: Lantern shop's (as a page, and recently updated)
-      (w/wait-for (.first (loc/filter "[data-cmdk-item]" :has-text "Lantern shop")))
-      (let [history-length #(w/eval-js "history.length")
-            before (history-length)]
+      (let [before (page/get-page-name)]
+        (open-omnibox!)
+        (w/fill input "Lantern")
+        ;; its rows in: Lantern shop's (as a page, and recently updated)
+        (w/wait-for (.first (loc/filter "[data-cmdk-item]" :has-text "Lantern shop")))
         ;; in one task, so before the first ↵'s page is looked up
         (w/eval-js "(() => {
                       const el = document.querySelector('.cp__cmdk-search-input');
@@ -396,7 +403,7 @@
         ;; the page the first ↵ looked up would open right after
         (util/wait-timeout 500)
         (is (= "Lantern shop" (page/get-page-name)) "not Lantern hall, the text the first ↵ looked up")
-        (is (= (inc before) (history-length)) "opened once"))
+        (back-leaves! before))
       (finally
         (close-omnibox!)))))
 
