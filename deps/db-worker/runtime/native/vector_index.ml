@@ -91,6 +91,7 @@ let open_db ~path ~metadata_dir ~dimension =
     exec db "CREATE TABLE IF NOT EXISTS vector_index_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)" [||];
     (match state_value db schema_dimension_key with
      | None ->
+         remove_metadata metadata_dir;
          create_vector_tables db dimension;
          set_state db schema_dimension_key (string_of_int dimension)
      | Some existing when existing <> string_of_int dimension ->
