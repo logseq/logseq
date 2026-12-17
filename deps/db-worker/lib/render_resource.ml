@@ -575,6 +575,21 @@ let render_block_ref_counts db key _runtime =
   ( Watch_keys (List.map (fun uuid -> wk1 "refs" (Wire.Uuid uuid)) block_uuids)
   , Wire.Map counts )
 
+(* Linked-reference membership and reference-count labels share one
+   conservative dependency declaration. The owner entity covers alias, filter
+   and include/exclude attributes; the attribute keys cover incoming references,
+   ancestor chains, hidden state, class tags, and reference-count titles.
+   View-specific ordering, grouping and filter keys are added separately. *)
+let linked_reference_watch_keys owner_uuid (owner : entity) : Wire.t list =
+  let attrs =
+    [ "block/title"; "block/refs"; "block/page"; "block/parent"; "block/tags"
+    ; "db/ident"; "logseq.property/view-for"
+    ; "logseq.property/hide?"; "logseq.property/deleted-at" ]
+    @ (match Ldb.ident_of owner with Some ident -> [ ident ] | None -> [])
+  in
+  watch_entity owner_uuid :: wk1 "refs" (Wire.Uuid owner_uuid)
+  :: wkey [ Wire.keyword "ref-scope" ] :: List.map watch_attr attrs
+
 let render_linked_ref_pages_count db key _runtime =
   let owner_uuid = require_uuid "owner-uuid" (List.nth key 1) in
   let owner = entity_by_uuid db "owner-uuid" owner_uuid in
@@ -596,15 +611,7 @@ let render_linked_ref_pages_count db key _runtime =
         fail "Missing linked reference page counts"
           [ (Wire.keyword "owner-uuid", Wire.Uuid owner_uuid) ]
   in
-  let attrs =
-    [ "block/title"; "block/uuid"; "block/refs"; "block/page"; "block/parent"
-    ; "block/tags"; "db/ident"; "logseq.property/view-for"
-    ; "logseq.property/hide?"; "logseq.property/deleted-at" ]
-    @ (match Ldb.ident_of owner with Some ident -> [ ident ] | None -> [])
-  in
-  ( Watch_keys
-      (watch_entity owner_uuid :: wk1 "refs" (Wire.Uuid owner_uuid)
-       :: wkey [ Wire.keyword "ref-scope" ] :: List.map watch_attr attrs)
+  ( Watch_keys (linked_reference_watch_keys owner_uuid owner)
   , Wire.Map [ (Wire.keyword "ref-pages-count", Wire.Array counts) ] )
 
 (* unlinked-reference-exists? — needs full-text search (Render_deps hook). *)
@@ -2426,19 +2433,19 @@ let property_class_membership_keys db (property : entity) : Wire.t list =
 let view_watch_keys db (view_uuid : string) (owner : entity option)
     (feature_type : string) (config : view_config) (view_partition : string) : watch =
   if feature_type = "unlinked-references" then Watch_keys []
-  else if feature_type = "linked-references" then
-    (* Linked-reference membership depends on descendant reference chains,
-       hidden ancestors, aliases and page membership. Treat that dependency
-       graph as opaque rather than accidentally freezing filtered branches. *)
-    Watch_all
   else
     let owner_uuid = Option.map uuid_of owner in
-    let value_keys = view_value_watch_keys config view_partition in
     let base =
-      value_keys @ [ watch_entity view_uuid ]
+      view_value_watch_keys config view_partition
+      @ [ watch_entity view_uuid ]
       @ (match owner_uuid with Some u -> [ watch_entity u ] | None -> [])
     in
     match feature_type with
+    | "linked-references" -> (
+        match owner, owner_uuid with
+        | Some owner, Some owner_uuid ->
+            Watch_keys (base @ linked_reference_watch_keys owner_uuid owner)
+        | _ -> Watch_keys base)
     | "all-pages" -> Watch_keys (base @ [ wkey [ Wire.keyword "page-membership" ] ])
     | "class-objects" -> (
         match owner with
