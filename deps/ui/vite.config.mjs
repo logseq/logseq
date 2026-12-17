@@ -151,6 +151,8 @@ function cacheSafeStaticAssets(outDir, bundle) {
     // Publishing still references its historical stable module path. Keep it as
     // a compatibility copy; the application shell itself uses the hashed entry.
     copyFileSync(resolve(outDir, entry.fileName), resolve(outDir, "main.js"));
+    const sourceMap = resolve(outDir, `${entry.fileName}.map`);
+    if (existsSync(sourceMap)) copyFileSync(sourceMap, resolve(outDir, "main.js.map"));
   }
   const rewritten = html.replace(
     /(src|href)=(['"])(\.\/(?:css|img|js)\/[^'"]+)\2/g,
