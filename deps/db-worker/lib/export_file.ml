@@ -708,7 +708,7 @@ let rec structured_node db (e : entity) level ~(opts : tree_opts) ~(ctx : contex
         in
         (String.concat "\n" property_lines, property_children)
       else ("", [])
-    else structured_block_content_and_properties db e level ~opts ~ctx ~visited
+    else structured_block_content_and_properties db e level ~opts ~ctx
   in
   let children =
     if already_visited then []
@@ -775,8 +775,7 @@ and structured_property_value_node db property (v : value) level
   | _ -> { export_content = fallback; export_children = [] }
 
 and structured_block_content_and_properties db (b : entity) level
-    ~(opts : tree_opts) ~(ctx : context)
-    ~(visited : (entity_id, unit) Hashtbl.t) : string * export_node list =
+    ~(opts : tree_opts) ~(ctx : context) : string * export_node list =
   let content = Unicode.trim (logical_block_content db b level ~opts ctx) in
   let property_lines, property_children =
     structured_property_lines_and_children db b level ~opts ~ctx
