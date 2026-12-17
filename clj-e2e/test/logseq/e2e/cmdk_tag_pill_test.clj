@@ -284,6 +284,55 @@
         (ls-api-call! :app.setRightSidebarVisible false)
         (close-omnibox!)))))
 
+(defn- alias!
+  "Makes page `alias-title` an alias of page `title`."
+  [title alias-title]
+  (ensure-page! title)
+  (ensure-page! alias-title)
+  (ls-api-call! :editor.upsertBlockProperty
+                (get (ls-api-call! :editor.getPage title) "uuid")
+                "block/alias"
+                (get (ls-api-call! :editor.getPage alias-title) "id")))
+
+(defn- type-and-enter-at-once!
+  "Types `text` in the Omnibox and presses ↵ (⇧↵ with `shift?`) in one task,
+  before the 150 ms search."
+  [text shift?]
+  (w/eval-js
+   (format "(() => {
+              const el = document.querySelector('.cp__cmdk-search-input');
+              el.focus();
+              el.select();
+              document.execCommand('insertText', false, %s);
+              el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, shiftKey: %s, bubbles: true, cancelable: true}));
+            })()"
+           (pr-str text) (boolean shift?))))
+
+(deftest enter-right-after-typing-an-alias-takes-its-page-not-loaded-yet
+  (testing "↵ and ⇧↵ hard on typing an alias's title take the page it's an alias of, that page not on the main thread"
+    (alias! "Seminar room" "Semr")
+    (alias! "Studio hall" "Stdh")
+    ;; after a reload the main thread holds the 15 pages updated last (and
+    ;; every tag and property): newer pages push these out
+    (doseq [i (range 20)]
+      (ls-api-call! :editor.createPage (str "Later page " i)))
+    (settings/refresh-test-env!)
+    (ls-api-call! :app.clearRightSidebarBlocks)
+    (try
+      (open-omnibox!)
+      (type-and-enter-at-once! "Semr" false)
+      (w/wait-for (main-page-title "Seminar room"))
+      (w/wait-for-not-visible input)
+      (is (= "Seminar room" (page/get-page-name)) "not the empty alias page")
+      (open-omnibox!)
+      (type-and-enter-at-once! "Stdh" true)
+      (w/wait-for (loc/filter "#right-sidebar .sidebar-item" :has-text "Studio hall"))
+      (is (= 1 (.count (w/-query "#right-sidebar .sidebar-item"))) "not the alias page beside it")
+      (finally
+        (ls-api-call! :app.clearRightSidebarBlocks)
+        (ls-api-call! :app.setRightSidebarVisible false)
+        (close-omnibox!)))))
+
 (deftest a-page-becomes-a-tag-only-through-its-convert-row
   (testing "pasting `New meeting #Research` + ↵, Research a page, leaves Research a page"
     (when-not (ls-api-call! :editor.getPage "Research")

@@ -2006,11 +2006,15 @@
                (not (string/blank? title))
                ;; a lone `#Beta` is a tag's row
                (not (string/includes? title "#")))
-      (p/let [_ (tag-pill/<load-names! (::tag-ctx state) [title])]
-        (when-let [page (tag-pill/find-page title)]
-          ;; an alias stands for its page, as in its search row
-          (or (model/get-alias-source-page (state/get-current-repo) (:db/id page))
-              page))))))
+      (p/let [_ (tag-pill/<load-names! (::tag-ctx state) [title])
+              page (tag-pill/find-page title)
+              repo (state/get-current-repo)
+              ;; an alias stands for its page, as in its search row; that
+              ;; page can be one the main thread doesn't hold yet
+              source (when page
+                       (or (model/get-alias-source-page repo (:db/id page))
+                           (db-async/<get-block-source repo (:db/id page))))]
+        (or source page)))))
 
 (defn- enter!
   "↵: the highlighted row, else the first row for the input as it is. The
