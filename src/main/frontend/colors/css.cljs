@@ -6,7 +6,7 @@
    'darkslategray', NOT 'dark slate gray'). The resolver normalizes input
    the same way before lookup.")
 
-(def ^:export css-colors
+(def ^:export ^:large-vars/data-var css-colors
   "Map of de-spaced lowercase CSS color name -> 6-char hex (no leading '#')."
   {"aliceblue" "f0f8ff"
    "antiquewhite" "faebd7"
