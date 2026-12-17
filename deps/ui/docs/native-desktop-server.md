@@ -9,15 +9,15 @@ Configuration is stored as EDN in `configs.edn` under the native app support dir
 ```edn
 {:server/host "127.0.0.1"
  :server/port 12315
- :server/tokens ["development-token"]
+ :server/tokens [{:name "development" :value "development-token"}]
  :server/autostart true
  :server/mcp-enabled? true}
 ```
 
-- `server/autostart` starts the HTTP server when the native app boots and `server/mcp-enabled?` is also true.
+- `server/autostart` starts the HTTP server when the native app boots, provided the desktop HTTP server feature is enabled in settings.
 - `server/mcp-enabled?` registers the `/mcp` route on that server.
 - API and MCP requests require `Authorization: Bearer <token>` when the server is enabled. `/` is the only unauthenticated route.
-- Restart the app after editing the file; runtime settings UI integration is intentionally separate from this transport layer.
+- The native settings UI exposes the same runtime controls as the desktop app: the HTTP server feature switch in Features, the MCP switch in AI settings, and the header server menu for start/stop/restart, tokens, host, port, and autostart. Manual file edits are read when the app boots; UI edits are saved back to the same file.
 
 ## HTTP API
 
@@ -69,4 +69,4 @@ Registered tools:
 
 ## Validation
 
-`native_desktop_server_test` covers method mapping, EDN config round-trip, bearer auth, MCP initialization, tool discovery, tool calls, schema errors, dry-run forwarding, SSE responses, session deletion, loopback `/api` auth, unknown-method errors, and loopback MCP initialization.
+`native_desktop_server_test` covers method mapping, EDN config round-trip including token metadata, bearer auth, server-control lifecycle and persistence, MCP initialization, tool discovery, tool calls, schema errors, dry-run forwarding, SSE responses, session deletion, loopback `/api` auth, unknown-method errors, and loopback MCP initialization.
