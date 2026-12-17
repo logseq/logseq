@@ -5985,7 +5985,6 @@ let () =
   test_delta_preserves_embed_children ();
   test_delta_recursive_embed ();
   test_pure_helpers ();
-  Export_formats_test.run ();
   Edit_model_test.run ();
   Edit_view_web_test.run ();
   test_move ();

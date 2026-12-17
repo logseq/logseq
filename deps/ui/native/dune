@@ -147,7 +147,7 @@
 (rule
  (copy ../src/editor/outliner_ops.ml outliner_ops.ml))
 (rule
- (copy ../src/export/export_formats.ml export_formats.ml))
+ (copy ../src/export/export_filename.ml export_filename.ml))
 (rule
  (copy ../src/export/export_state.ml export_state.ml))
 (rule

@@ -1,0 +1,851 @@
+(* Structured OPML/HTML export renderers.
+   Port of cljs handler/export/{opml,html}.cljs. Unlike the former UI-side
+   exporter, these renderers consume the mldoc block AST instead of a
+   line-oriented reverse parser that approximates markdown structure. *)
+
+open Datascript
+open Export_common_impl
+
+module CV = Clj_value
+
+let value_string = scalar_string
+
+let value_int (v : value) : int option =
+  match v with
+  | Int64 n -> Datascript.Util.int64_to_int n
+  | Float f -> Some (int_of_float f)
+  | _ -> None
+
+let coll = CV.coll_items
+
+(* ---------- shared export pipeline ---------- *)
+
+let normalize_continuation_headings (ast : block_ast list) : block_ast list =
+  (* Generated export markdown encodes outliner structure in bullet lines.
+     mldoc also recognizes indented Markdown headings inside one exported
+     block as structural headings; those have unordered=false, unlike real
+     exported child bullets. Keep them inside the current logical block. *)
+  let rec merge acc = function
+    | [] -> List.rev acc
+    | block :: rest ->
+        let t, c = pair_of block in
+        if t = "Heading" && mget c "unordered" = Bool false then
+          let title = mcoll c "title" in
+          let inline = title @ [ Vector [ String "Break_Line" ] ] in
+          let inline, rest =
+            match rest with
+            | next :: rest' when fst (pair_of next) = "Paragraph" ->
+                ( inline @ coll (ast_content next.node)
+                , rest' )
+            | _ -> (inline, rest)
+          in
+          merge
+            ({ node = Vector [ String "Paragraph"; Vector inline ]
+             ; meta = block.meta }
+             :: acc)
+            rest
+        else merge (block :: acc) rest
+  in
+  merge [] ast
+
+let prepare_ast ~(resolvers : resolvers) ~(content : string) ~(format : string)
+    ~(options : value) : block_ast list =
+  let remove_options =
+    List.filter_map
+      (function Keyword k -> Some k | String k -> Some k | _ -> None)
+      (mcoll options "remove-options")
+  in
+  let other_options = mget options "other-options" in
+  let export_options =
+    { indent_style = Option.value ~default:"dashes" (mstr options "indent-style")
+    ; remove_emphasis = List.mem "emphasis" remove_options
+    ; remove_page_ref_brackets = List.mem "page-ref" remove_options
+    ; remove_tags = List.mem "tag" remove_options
+    ; remove_properties = List.mem "property" remove_options
+    ; keep_only_level_n = mint other_options "keep-only-level<=N"
+    ; newline_after_block = CV.truthy (mget other_options "newline-after-block") }
+  in
+  let st = default_state ~export_options in
+  let ast =
+    if Unicode.trim content = "" then []
+    else
+      Gp_mldoc.to_db_edn ~content ~format
+      |> CV.coll_items
+      |> List.map (normalize_property_drawer ~content)
+      |> List.filter (fun a -> not (properties_block_ast a))
+  in
+  let ast = normalize_continuation_headings ast in
+  let ast =
+    match export_options.keep_only_level_n with
+    | Some n when n > 0 -> keep_only_level_n ast n
+    | _ -> ast
+  in
+  let ast = replace_block_and_page_reference_and_embed ~resolvers ~st ast in
+  let ast =
+    if export_options.indent_style = "no-indent" then
+      List.map replace_heading_with_paragraph ast
+    else ast
+  in
+  let config =
+    { map_fns =
+        (if export_options.remove_page_ref_brackets then
+           [ remove_page_ref_brackets ]
+         else [])
+    ; mapcat_fns =
+        (if export_options.remove_emphasis then [ remove_emphasis ] else [])
+        @ (if export_options.remove_tags then [ remove_tags ] else [])
+    ; coll_fns =
+        (if export_options.indent_style = "no-indent" then
+           [ remove_prefix_spaces_in_plain ]
+         else []) }
+  in
+  if config.map_fns <> [] || config.mapcat_fns <> [] || config.coll_fns <> []
+  then List.map (walk_block_ast config) ast
+  else ast
+
+(* ---------- OPML ---------- *)
+
+let first_char_string (s : string) : string option =
+  if String.length s = 0 then None else Some (String.sub s 0 1)
+
+let rec opml_inline ~(st : state) (inline : value) : simple_ast list =
+  let t = ast_type inline in
+  let c = ast_content inline in
+  match t with
+  | "Emphasis" -> (
+      match coll c with
+      | [ em; inline_coll ] ->
+          let em_type =
+            match coll em with
+            | String s :: _ -> s
+            | _ -> ""
+          in
+          let wrap symbol =
+            let inner =
+              with_bound_state st
+                (fun s -> s.outside_em_symbol <- first_char_string symbol)
+                (fun () ->
+                  List.concat_map (opml_inline ~st) (coll inline_coll))
+            in
+            [ raw_text symbol ] @ inner @ [ raw_text symbol ]
+          in
+          (match em_type with
+           | "Bold" ->
+               wrap (if st.outside_em_symbol = Some "*" then "__" else "**")
+           | "Italic" ->
+               wrap (if st.outside_em_symbol = Some "*" then "_" else "*")
+           | "Underline" ->
+               List.concat_map
+                 (fun i -> space :: opml_inline ~st i)
+                 (coll inline_coll)
+           | "Strike_through" -> wrap "~~"
+           | "Highlight" -> wrap "^^"
+           | _ -> invalid_arg ("invalid emphasis type: " ^ em_type))
+      | _ -> [])
+  | "Break_Line" | "Hard_Break_Line" -> [ space ]
+  | "Verbatim" -> [ raw_text (value_string c) ]
+  | "Code" -> [ raw_text ("`" ^ value_string c ^ "`") ]
+  | "Tag" -> [ raw_text ("#" ^ hashtag_value_to_string c) ]
+  | "Spaces" -> []
+  | "Plain" -> [ raw_text (value_string c) ]
+  | "Link" -> [ raw_text (Option.value ~default:"" (mstr c "full_text")) ]
+  | "Nested_link" -> [ raw_text (Option.value ~default:"" (mstr c "content")) ]
+  | "Target" -> [ raw_text ("<<" ^ value_string c ^ ">>") ]
+  | "Subscript" ->
+      [ raw_text "_{" ]
+      @ List.concat_map (fun i -> space :: opml_inline ~st i) (coll c)
+      @ [ raw_text "}" ]
+  | "Superscript" ->
+      [ raw_text "^{" ]
+      @ List.concat_map (fun i -> space :: opml_inline ~st i) (coll c)
+      @ [ raw_text "}" ]
+  | "Footnote_Reference" ->
+      [ raw_text ("[" ^ Option.value ~default:"" (mstr c "name") ^ "]") ]
+  | "Cookie" -> (
+      match coll c with
+      | String "Absolute" :: current :: total :: _ ->
+          [ raw_text ("[" ^ value_string current ^ "/" ^ value_string total ^ "]") ]
+      | String "Percent" :: percent :: _ ->
+          [ raw_text ("[" ^ value_string percent ^ "%]") ]
+      | _ -> [])
+  | "Latex_Fragment" -> opml_latex_fragment c
+  | "Macro" ->
+      let name = Option.value ~default:"" (mstr c "name") in
+      let args =
+        List.filter_map (function String s -> Some s | _ -> None)
+          (mcoll c "arguments")
+      in
+      let text =
+        if name = "cloze" then String.concat "," args
+        else
+          "{{" ^ name
+          ^ (if args = [] then "" else "(" ^ String.concat "," args ^ ")")
+          ^ "}}"
+      in
+      [ raw_text text ]
+  | "Entity" -> [ raw_text (Option.value ~default:"" (mstr c "unicode")) ]
+  | "Timestamp" -> (
+      match coll c with
+      | String kind :: ts :: _ ->
+          let ts_text =
+            match kind, ts with
+            | "Clock", _ ->
+                (match coll ts with
+                 | _kind :: inner :: _ -> timestamp_to_string inner
+                 | _ -> timestamp_to_string ts)
+            | "Range", _ ->
+                let start = Option.value ~default:"" (mstr ts "start") in
+                let stop = Option.value ~default:"" (mstr ts "stop") in
+                (* Range stores nested timestamp values rather than strings. *)
+                (match mget ts "start", mget ts "stop" with
+                 | start_v, stop_v when start_v <> Nil && stop_v <> Nil ->
+                     timestamp_to_string start_v ^ "--" ^ timestamp_to_string stop_v
+                 | _ -> start ^ "--" ^ stop)
+            | _ -> timestamp_to_string ts
+          in
+          let prefix =
+            match kind with
+            | "Scheduled" -> "SCHEDULED: "
+            | "Deadline" -> "DEADLINE: "
+            | "Closed" -> "CLOSED: "
+            | "Clock" -> "CLOCK: "
+            | _ -> ""
+          in
+          [ raw_text (prefix ^ ts_text) ]
+      | _ -> [])
+  | "Radio_Target" -> [ raw_text ("<<<" ^ value_string c ^ ">>>") ]
+  | "Email" ->
+      let local = Option.value ~default:"" (mstr c "local_part") in
+      let domain = Option.value ~default:"" (mstr c "domain") in
+      [ raw_text ("<" ^ local ^ "@" ^ domain ^ ">") ]
+  | "Inline_Hiccup" | "Inline_Html" -> [ raw_text (value_string c) ]
+  | "Export_Snippet" | "Inline_Source_Block" -> []
+  | "" -> []
+  | _ -> invalid_arg ("opml inline ast not implemented: " ^ t)
+
+and opml_latex_fragment (ast_content : value) : simple_ast list =
+  match coll ast_content with
+  | String kind :: content :: _ ->
+      let wrapper = if kind = "Displayed" then "$$" else "$" in
+      [ space; raw_text (wrapper ^ value_string content ^ wrapper); space ]
+  | _ -> []
+
+type opml_item =
+  { level : int
+  ; mutable text : string
+  ; mutable children_rev : opml_item list
+  }
+
+type opml_builder =
+  { mutable roots_rev : opml_item list
+  ; mutable stack : opml_item list (* deepest first, strictly increasing levels upward *)
+  ; mutable current : opml_item option
+  }
+
+let new_opml_item level text = { level; text; children_rev = [] }
+
+let add_opml_item (b : opml_builder) ~(level : int) ~(text : string) : opml_item =
+  let rec drop_ge = function
+    | item :: rest when item.level >= level -> drop_ge rest
+    | stack -> stack
+  in
+  let stack = drop_ge b.stack in
+  let item = new_opml_item level text in
+  (match stack with
+   | parent :: _ -> parent.children_rev <- item :: parent.children_rev
+   | [] -> b.roots_rev <- item :: b.roots_rev);
+  b.stack <- item :: stack;
+  b.current <- Some item;
+  item
+
+let ensure_opml_item (b : opml_builder) : opml_item =
+  match b.current with
+  | Some item -> item
+  | None -> add_opml_item b ~level:1 ~text:""
+
+let append_opml_text (b : opml_builder) (text : string) : unit =
+  if text <> "" then
+    let item = ensure_opml_item b in
+    item.text <- item.text ^ text
+
+let opml_inlines_to_string ~(st : state) (inline_coll : value) : string =
+  simple_asts_to_string (List.concat_map (opml_inline ~st) (coll inline_coll))
+
+let join_value_strings (xs : value list) : string =
+  String.concat " " (List.map value_string xs)
+
+let rec opml_process ~(st : state) (b : opml_builder) (ast : block_ast) : unit =
+  let t, c = pair_of ast in
+  match t with
+  | "Heading" ->
+      let level = mint c "level" |> Option.value ~default:1 in
+      let marker = mstr c "marker" in
+      let priority = mstr c "priority" in
+      let prefix =
+        (match marker with
+         | Some m when m <> "" -> [ raw_text m; space ]
+         | _ -> [])
+        @
+        match priority with
+        | Some p when p <> "" -> [ raw_text (priority_to_string p); space ]
+        | _ -> []
+      in
+      let title_asts =
+        prefix @ List.concat_map (opml_inline ~st) (mcoll c "title")
+      in
+      let rec drop_spaces = function
+        | Space :: rest -> drop_spaces rest
+        | xs -> xs
+      in
+      let title = simple_asts_to_string (drop_spaces title_asts) in
+      ignore (add_opml_item b ~level ~text:title)
+  | "Paragraph" ->
+      append_opml_text b
+        (simple_asts_to_string
+           (space :: List.concat_map (opml_inline ~st) (coll c)))
+  | "List" -> opml_process_list ~st b c
+  | "Example" -> append_opml_text b (join_value_strings (coll c))
+  | "Src" -> append_opml_text b (join_value_strings (mcoll c "lines"))
+  | "Quote" ->
+      List.iter
+        (fun node -> opml_process ~st b { node; meta = no_meta })
+        (coll c)
+  | "Latex_Fragment" ->
+      append_opml_text b (simple_asts_to_string (opml_latex_fragment c))
+  | "Latex_Environment" -> (
+      match ast_rest ast.node with
+      | [ String name; options; String content ] ->
+          let options = value_string options in
+          append_opml_text b
+            ("\\begin{" ^ name ^ "}" ^ options ^ "\n" ^ content ^ "\n\\end{"
+             ^ name ^ "}")
+      | _ -> ())
+  | "Displayed_Math" -> append_opml_text b (value_string c)
+  | "Footnote_Definition" -> (
+      match ast_rest ast.node with
+      | [ name; inline_coll ] ->
+          append_opml_text b
+            ("[^" ^ value_string name ^ "]: " ^ opml_inlines_to_string ~st inline_coll)
+      | _ -> ())
+  | "Directive" | "Results" | "Property_Drawer" | "Export" | "CommentBlock"
+  | "Custom" | "Drawer" | "Horizontal_Rule" | "Table" | "Comment" | "Raw_Html"
+  | "Hiccup" | "Paragraph_Sep" ->
+      ()
+  | "Paragraph_line" -> invalid_arg "Paragraph_line is mldoc internal ast"
+  | "" -> ()
+  | _ -> invalid_arg ("opml block ast not implemented: " ^ t)
+
+and opml_process_list ~(st : state) (b : opml_builder) (list_items : value) : unit =
+  (* Explicit markdown lists are rare in Logseq exports because outliner bullets
+     parse as headings. Preserve their textual content in reading order. *)
+  let rec walk_item item =
+    List.iter
+      (fun node -> opml_process ~st b { node; meta = no_meta })
+      (mcoll item "content");
+    List.iter walk_item (mcoll item "items")
+  in
+  List.iter walk_item (coll list_items)
+
+let escape_attr (b : Buffer.t) (s : string) : unit =
+  String.iter
+    (function
+      | '&' -> Buffer.add_string b "&amp;"
+      | '<' -> Buffer.add_string b "&lt;"
+      | '>' -> Buffer.add_string b "&gt;"
+      | '"' -> Buffer.add_string b "&quot;"
+      | '\n' | '\r' | '\t' -> Buffer.add_char b ' '
+      | c -> Buffer.add_char b c)
+    s
+
+let rec render_opml_item (out : Buffer.t) (depth : int) (item : opml_item) : unit =
+  let children = List.rev item.children_rev in
+  Buffer.add_string out (String.make (2 * depth) ' ');
+  Buffer.add_string out "<outline text=\"";
+  escape_attr out item.text;
+  if children = [] then Buffer.add_string out "\"/>\n"
+  else begin
+    Buffer.add_string out "\">\n";
+    List.iter (render_opml_item out (depth + 1)) children;
+    Buffer.add_string out (String.make (2 * depth) ' ');
+    Buffer.add_string out "</outline>\n"
+  end
+
+let escape_text (b : Buffer.t) (s : string) : unit =
+  String.iter
+    (function
+      | '&' -> Buffer.add_string b "&amp;"
+      | '<' -> Buffer.add_string b "&lt;"
+      | '>' -> Buffer.add_string b "&gt;"
+      | c -> Buffer.add_char b c)
+    s
+
+let opml ~(resolvers : resolvers) ~(content : string) ~(format : string)
+    ~(options : value) ~(title : string) : string =
+  let ast = prepare_ast ~resolvers ~content ~format ~options in
+  let st = default_state ~export_options:default_export_options in
+  let builder = { roots_rev = []; stack = []; current = None } in
+  List.iter (opml_process ~st builder) ast;
+  let roots = List.rev builder.roots_rev in
+  let out = Buffer.create 1024 in
+  Buffer.add_string out
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n  <head>\n    <title>";
+  escape_text out title;
+  Buffer.add_string out "</title>\n  </head>\n  <body>\n";
+  List.iter (render_opml_item out 2) roots;
+  Buffer.add_string out "  </body>\n</opml>";
+  Buffer.contents out
+
+(* ---------- HTML ---------- *)
+
+type html_node =
+  | HText of string
+  | HElement of string * (string * string) list * html_node list
+
+let htext s = HText s
+let helem tag ?(attrs = []) children = HElement (tag, attrs, children)
+
+let rec hiccup_of_value (v : value) : html_node list =
+  match v with
+  | String s -> [ HText s ]
+  | Vector (Keyword tag :: rest) | List (Keyword tag :: rest) -> (
+      let attrs, children =
+        match rest with
+        | Map kvs :: children ->
+            ( List.filter_map
+                (fun (k, v) ->
+                  match k with
+                  | Keyword name | String name -> Some (name, value_string v)
+                  | _ -> None)
+                kvs
+            , children )
+        | children -> ([], children)
+      in
+      [ helem tag ~attrs (List.concat_map hiccup_of_value children) ])
+  | Vector xs | List xs -> List.concat_map hiccup_of_value xs
+  | Nil -> []
+  | other -> [ HText (value_string other) ]
+
+let parse_hiccup (s : string) : html_node list =
+  hiccup_of_value (Edn_util.read_string s)
+
+let rec html_inline (inline : value) : html_node list =
+  let t = ast_type inline in
+  let c = ast_content inline in
+  match t with
+  | "Emphasis" -> (
+      match coll c with
+      | [ em; inline_coll ] ->
+          let em_type =
+            match coll em with String s :: _ -> s | _ -> ""
+          in
+          let tag =
+            match em_type with
+            | "Bold" -> "b"
+            | "Italic" -> "i"
+            | "Underline" -> "ins"
+            | "Strike_through" -> "del"
+            | "Highlight" -> "mark"
+            | _ -> "b"
+          in
+          [ helem tag (List.concat_map html_inline (coll inline_coll)) ]
+      | _ -> [])
+  | "Break_Line" | "Hard_Break_Line" -> [ helem "br" [] ]
+  | "Verbatim" | "Code" -> [ helem "code" [ HText (value_string c) ] ]
+  | "Tag" -> [ helem "a" [ HText ("#" ^ hashtag_value_to_string c) ] ]
+  | "Spaces" -> []
+  | "Plain" -> [ HText (value_string c) ]
+  | "Link" ->
+      let full_text = Option.value ~default:"" (mstr c "full_text") in
+      let href =
+        match coll (mget c "url") with
+        | String "Search" :: String s :: _ -> Some s
+        | String "Complex" :: m :: _ ->
+            let protocol = Option.value ~default:"" (mstr m "protocol") in
+            let link = Option.value ~default:"" (mstr m "link") in
+            if protocol = "" && link = "" then None else Some (protocol ^ "://" ^ link)
+        | _ -> None
+      in
+      let is_image =
+        String.length full_text >= 2
+        && String.sub full_text 0 2 = "!["
+        && not (String.length full_text >= 3 && String.sub full_text 0 3 = "![[")
+      in
+      (match href, is_image with
+       | Some src, true ->
+           let label_text =
+             mcoll c "label"
+             |> List.filter_map (fun inline ->
+                 if ast_type inline = "Plain" then Some (value_string (ast_content inline))
+                 else None)
+             |> String.concat ""
+           in
+           [ helem "img" ~attrs:[ "alt", label_text; "src", src ] [] ]
+       | Some href, false ->
+           [ helem "a" ~attrs:[ "href", href ]
+               (List.concat_map html_inline (mcoll c "label")) ]
+       | None, _ -> [ helem "a" [ HText full_text ] ])
+  | "Nested_link" -> [ helem "a" [ HText (Option.value ~default:"" (mstr c "content")) ] ]
+  | "Target" -> [ helem "a" [ HText (value_string c) ] ]
+  | "Subscript" -> [ helem "sub" (List.concat_map html_inline (coll c)) ]
+  | "Superscript" -> [ helem "sup" (List.concat_map html_inline (coll c)) ]
+  | "Footnote_Reference" ->
+      let name = Option.value ~default:"" (mstr c "name") in
+      [ helem "sup"
+          [ helem "a" ~attrs:[ "href", "#fnd." ^ name ] [ HText name ] ] ]
+  | "Cookie" -> (
+      match coll c with
+      | String "Absolute" :: current :: total :: _ ->
+          [ helem "span"
+              [ HText ("[" ^ value_string current ^ "/" ^ value_string total ^ "]") ] ]
+      | String "Percent" :: percent :: _ ->
+          [ helem "span" [ HText ("[" ^ value_string percent ^ "%]") ] ]
+      | _ -> [])
+  | "Latex_Fragment" -> [ html_latex_fragment c ]
+  | "Macro" ->
+      let name = Option.value ~default:"" (mstr c "name") in
+      let args =
+        List.filter_map (function String s -> Some s | _ -> None)
+          (mcoll c "arguments")
+      in
+      let text =
+        if name = "cloze" then String.concat "," args
+        else
+          "{{" ^ name
+          ^ (if args = [] then "" else "(" ^ String.concat "," args ^ ")")
+          ^ "}}"
+      in
+      [ helem "code" [ HText text ] ]
+  | "Entity" -> [ HText (Option.value ~default:"" (mstr c "unicode")) ]
+  | "Timestamp" -> (
+      match coll c with
+      | String kind :: ts :: _ ->
+          let ts_text =
+            match kind with
+            | "Clock" -> (
+                match coll ts with
+                | _kind :: inner :: _ -> timestamp_to_string inner
+                | _ -> timestamp_to_string ts)
+            | "Range" -> (
+                match mget ts "start", mget ts "stop" with
+                | start_v, stop_v when start_v <> Nil && stop_v <> Nil ->
+                    timestamp_to_string start_v ^ "--" ^ timestamp_to_string stop_v
+                | _ -> timestamp_to_string ts)
+            | _ -> timestamp_to_string ts
+          in
+          let prefix =
+            match kind with
+            | "Scheduled" -> "SCHEDULED: "
+            | "Deadline" -> "DEADLINE: "
+            | "Closed" -> "CLOSED: "
+            | "Clock" -> "CLOCK: "
+            | _ -> ""
+          in
+          [ helem "span" [ HText (prefix ^ ts_text) ] ]
+      | _ -> [])
+  | "Email" ->
+      let local = Option.value ~default:"" (mstr c "local_part") in
+      let domain = Option.value ~default:"" (mstr c "domain") in
+      [ HText (local ^ "@" ^ domain) ]
+  | "Inline_Hiccup" -> parse_hiccup (value_string c)
+  | "Radio_Target" | "Inline_Html" | "Export_Snippet" | "Inline_Source_Block" -> []
+  | "" -> []
+  | _ -> invalid_arg ("html inline ast not implemented: " ^ t)
+
+and html_latex_fragment (ast_content : value) : html_node =
+  match coll ast_content with
+  | String kind :: content :: _ ->
+      let wrapper = if kind = "Displayed" then "$$" else "$" in
+      helem "span" [ HText (wrapper ^ value_string content ^ wrapper) ]
+  | _ -> helem "span" []
+
+type html_item =
+  { level : int
+  ; mutable body_rev : html_node list
+  ; mutable children_rev : html_item list
+  }
+
+type html_builder =
+  { mutable roots_rev : html_item list
+  ; mutable stack : html_item list
+  ; mutable current : html_item option
+  }
+
+let new_html_item level body = { level; body_rev = List.rev body; children_rev = [] }
+
+let add_html_item (b : html_builder) ~(level : int) ~(body : html_node list) : html_item =
+  let rec drop_ge = function
+    | item :: rest when item.level >= level -> drop_ge rest
+    | stack -> stack
+  in
+  let stack = drop_ge b.stack in
+  let item = new_html_item level body in
+  (match stack with
+   | parent :: _ -> parent.children_rev <- item :: parent.children_rev
+   | [] -> b.roots_rev <- item :: b.roots_rev);
+  b.stack <- item :: stack;
+  b.current <- Some item;
+  item
+
+let ensure_html_item (b : html_builder) : html_item =
+  match b.current with
+  | Some item -> item
+  | None -> add_html_item b ~level:1 ~body:[]
+
+let append_html_nodes (b : html_builder) (nodes : html_node list) : unit =
+  if nodes <> [] then
+    let item = ensure_html_item b in
+    item.body_rev <- List.rev nodes @ item.body_rev
+
+let html_inlines (inline_coll : value) : html_node list =
+  List.concat_map html_inline (coll inline_coll)
+
+let rec render_html_list (list_items : value) : html_node =
+  helem "ul"
+    (List.map
+       (fun item ->
+         let content =
+           List.concat_map
+             (fun node -> html_content_blocks { node; meta = no_meta })
+             (mcoll item "content")
+         in
+         let nested =
+           match mcoll item "items" with
+           | [] -> []
+           | items -> [ render_html_list (Vector items) ]
+         in
+         helem "li" (content @ nested))
+       (coll list_items))
+
+and html_table (ast_content : value) : html_node =
+  let row tag row_v =
+    helem "tr"
+      (List.map
+         (fun col -> helem tag (html_inlines col))
+         (coll row_v))
+  in
+  let header =
+    [ helem "tr"
+        (List.map (fun col -> helem "th" (html_inlines col))
+           (mcoll ast_content "header")) ]
+  in
+  let rows =
+    List.concat_map
+      (fun group -> List.map (row "td") (coll group))
+      (mcoll ast_content "groups")
+  in
+  helem "table" ~attrs:[ "style", "width:100%" ] (header @ rows)
+
+and html_quote (block_coll : value) : html_node =
+  helem "blockquote"
+    (List.concat_map
+       (fun node -> html_content_blocks { node; meta = no_meta })
+       (coll block_coll))
+
+and html_content_blocks (ast : block_ast) : html_node list =
+  let t, c = pair_of ast in
+  match t with
+  | "Paragraph" -> [ helem "p" (html_inlines c) ]
+  | "Paragraph_Sep" ->
+      let n = value_int c |> Option.value ~default:0 in
+      List.init (max 0 n) (fun _ -> helem "br" [])
+  | "List" -> [ render_html_list c ]
+  | "Example" ->
+      [ helem "pre" [ HText (String.concat "" (List.map value_string (coll c))) ] ]
+  | "Src" ->
+      let attrs =
+        match mstr c "language" with
+        | Some language when language <> "" -> [ "data-lang", language ]
+        | _ -> []
+      in
+      [ helem "pre" ~attrs [ HText (String.concat "" (List.map value_string (mcoll c "lines"))) ] ]
+  | "Quote" -> [ html_quote c ]
+  | "Latex_Fragment" -> [ html_latex_fragment c ]
+  | "Latex_Environment" -> (
+      match ast_rest ast.node with
+      | [ String name; options; String content ] ->
+          [ helem "pre"
+              [ HText ("\\begin{" ^ name ^ "}" ^ value_string options)
+              ; helem "br" []
+              ; HText content
+              ; helem "br" []
+              ; HText ("\\end{" ^ name ^ "}") ] ]
+      | _ -> [])
+  | "Displayed_Math" -> [ helem "span" [ HText (value_string c) ] ]
+  | "Footnote_Definition" -> (
+      match ast_rest ast.node with
+      | [ name; inline_coll ] ->
+          let name_s = value_string name in
+          [ helem "div"
+              (html_inlines inline_coll
+               @ [ helem "sup" ~attrs:[ "id", "fnd." ^ name_s ]
+                     [ HText (name_s ^ "↩") ] ]) ]
+      | _ -> [])
+  | "Horizontal_Rule" -> [ helem "hr" [] ]
+  | "Table" -> [ html_table c ]
+  | "Comment" -> [ HText ("<!---\n" ^ value_string c ^ "\n-->\n") ]
+  | "Hiccup" -> parse_hiccup (value_string c)
+  | "Directive" | "Results" | "Property_Drawer" | "Export" | "CommentBlock"
+  | "Custom" | "Drawer" | "Raw_Html" ->
+      []
+  | "Heading" ->
+      (* Inside list/quote content a heading contributes only its inline title. *)
+      html_inlines (mget c "title")
+  | "Paragraph_line" -> invalid_arg "Paragraph_line is mldoc internal ast"
+  | "" -> []
+  | _ -> invalid_arg ("html block ast not implemented: " ^ t)
+
+let html_process (b : html_builder) (ast : block_ast) : unit =
+  let t, c = pair_of ast in
+  match t with
+  | "Heading" ->
+      let level = mint c "level" |> Option.value ~default:1 in
+      let prefix =
+        (match mstr c "marker" with
+         | Some marker when marker <> "" -> [ HText (marker ^ " ") ]
+         | _ -> [])
+        @
+        match mstr c "priority" with
+        | Some priority when priority <> "" ->
+            [ HText (priority_to_string priority ^ " ") ]
+        | _ -> []
+      in
+      let body = prefix @ html_inlines (mget c "title") in
+      ignore (add_html_item b ~level ~body)
+  | "List" | "Paragraph" | "Paragraph_Sep" | "Example" | "Src" | "Quote"
+  | "Latex_Fragment" | "Latex_Environment" | "Displayed_Math" | "Footnote_Definition"
+  | "Horizontal_Rule" | "Table" | "Comment" | "Hiccup" ->
+      append_html_nodes b (html_content_blocks ast)
+  | "Directive" | "Results" | "Property_Drawer" | "Export" | "CommentBlock"
+  | "Custom" | "Drawer" | "Raw_Html" ->
+      ()
+  | "Paragraph_line" -> invalid_arg "Paragraph_line is mldoc internal ast"
+  | "" -> ()
+  | _ -> invalid_arg ("html block ast not implemented: " ^ t)
+
+(* Pretty printer matching the XML serializer shape used by master closely:
+   mixed-content elements stay compact; element-only content is indented. *)
+let add_attrs (b : Buffer.t) (attrs : (string * string) list) : unit =
+  List.iter
+    (fun (name, value) ->
+      Buffer.add_char b ' ';
+      Buffer.add_string b name;
+      Buffer.add_string b "=\"";
+      escape_attr b value;
+      Buffer.add_char b '"')
+    attrs
+
+let void_tag = function
+  | "br" | "hr" | "img" | "input" | "meta" | "link" -> true
+  | _ -> false
+
+let rec compact_html (b : Buffer.t) (node : html_node) : unit =
+  match node with
+  | HText s -> escape_text b s
+  | HElement (tag, attrs, children) ->
+      Buffer.add_char b '<';
+      Buffer.add_string b tag;
+      add_attrs b attrs;
+      if children = [] then Buffer.add_string b "/>"
+      else if void_tag tag then Buffer.add_string b "/>"
+      else begin
+        Buffer.add_char b '>';
+        List.iter (compact_html b) children;
+        Buffer.add_string b "</";
+        Buffer.add_string b tag;
+        Buffer.add_char b '>'
+      end
+
+let has_direct_text (children : html_node list) : bool =
+  List.exists (function HText s -> s <> "" | HElement _ -> false) children
+
+let compact_table_tag = function "table" | "tr" | "td" | "th" -> true | _ -> false
+
+let rec pretty_html (b : Buffer.t) (depth : int) (node : html_node) : unit =
+  match node with
+  | HText s ->
+      Buffer.add_string b (String.make (2 * depth) ' ');
+      escape_text b s
+  | HElement (tag, attrs, children) ->
+      Buffer.add_string b (String.make (2 * depth) ' ');
+      Buffer.add_char b '<';
+      Buffer.add_string b tag;
+      add_attrs b attrs;
+      if children = [] || void_tag tag then Buffer.add_string b "/>"
+      else if has_direct_text children || compact_table_tag tag then begin
+        Buffer.add_char b '>';
+        List.iter (compact_html b) children;
+        Buffer.add_string b "</";
+        Buffer.add_string b tag;
+        Buffer.add_char b '>'
+      end
+      else begin
+        Buffer.add_string b ">\n";
+        List.iteri
+          (fun i child ->
+            pretty_html b (depth + 1) child;
+            if i + 1 < List.length children then Buffer.add_char b '\n')
+          children;
+        Buffer.add_char b '\n';
+        Buffer.add_string b (String.make (2 * depth) ' ');
+        Buffer.add_string b "</";
+        Buffer.add_string b tag;
+        Buffer.add_char b '>'
+      end
+
+let compact_nodes_to_string (nodes : html_node list) : string =
+  let b = Buffer.create 256 in
+  List.iter (compact_html b) nodes;
+  Buffer.contents b
+
+let inline_html_tag = function
+  | "a" | "b" | "br" | "code" | "del" | "i" | "img" | "ins" | "mark"
+  | "span" | "sub" | "sup" ->
+      true
+  | _ -> false
+
+let rec compact_only (node : html_node) : bool =
+  match node with
+  | HText _ -> true
+  | HElement (tag, _, children) ->
+      inline_html_tag tag && List.for_all compact_only children
+
+let rec render_html_item (out : Buffer.t) (depth : int) (item : html_item) : unit =
+  let children = List.rev item.children_rev in
+  let body = List.rev item.body_rev in
+  Buffer.add_string out (String.make (2 * depth) ' ');
+  if body = [] then Buffer.add_string out "<li/>\n"
+  else if has_direct_text body || List.for_all compact_only body then begin
+    Buffer.add_string out "<li>";
+    Buffer.add_string out (compact_nodes_to_string body);
+    Buffer.add_string out "</li>\n"
+  end
+  else begin
+    Buffer.add_string out "<li>\n";
+    List.iteri
+      (fun i node ->
+        pretty_html out (depth + 1) node;
+        if i + 1 < List.length body then Buffer.add_char out '\n')
+      body;
+    Buffer.add_char out '\n';
+    Buffer.add_string out (String.make (2 * depth) ' ');
+    Buffer.add_string out "</li>\n"
+  end;
+  if children <> [] then begin
+    Buffer.add_string out (String.make (2 * depth) ' ');
+    Buffer.add_string out "<ul>\n";
+    List.iter (render_html_item out (depth + 1)) children;
+    Buffer.add_string out (String.make (2 * depth) ' ');
+    Buffer.add_string out "</ul>\n"
+  end
+
+let html ~(resolvers : resolvers) ~(content : string) ~(format : string)
+    ~(options : value) : string =
+  let ast = prepare_ast ~resolvers ~content ~format ~options in
+  let builder = { roots_rev = []; stack = []; current = None } in
+  List.iter (html_process builder) ast;
+  let roots = List.rev builder.roots_rev in
+  let out = Buffer.create 1024 in
+  Buffer.add_string out "<ul>\n";
+  List.iter (render_html_item out 1) roots;
+  Buffer.add_string out "</ul>";
+  Buffer.contents out

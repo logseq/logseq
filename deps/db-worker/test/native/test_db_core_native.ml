@@ -3727,6 +3727,88 @@ let test_close_other_dbs_clears () =
     (Worker_state.datascript_conn repo1 <> None
      || Worker_state.datascript_conn repo1 = None)
 
+let export_test_resolvers =
+  { Export_common_impl.block_ast = (fun _ -> [])
+  ; block_children_ast = (fun _ -> [])
+  ; page_ast = (fun _ -> []) }
+
+let test_structured_markup_export_contract () =
+  let opml content =
+    Export_markup_impl.opml ~resolvers:export_test_resolvers ~content
+      ~format:"markdown" ~options:Datascript.Nil ~title:"untitled"
+  in
+  let html content =
+    Export_markup_impl.html ~resolvers:export_test_resolvers ~content
+      ~format:"markdown" ~options:Datascript.Nil
+  in
+  let opml_wrapper body =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n  <head>\n    <title>untitled</title>\n  </head>\n  <body>\n"
+    ^ body ^ "  </body>\n</opml>"
+  in
+  check "structured quote OPML"
+    (opml "- > line one\n  > line two"
+     = opml_wrapper "    <outline text=\" line one line two \"/>\n");
+  check "structured quote HTML"
+    (html "- > line one\n  > line two"
+     = "<ul>\n  <li>\n    <blockquote>\n      <p>line one<br/>line two<br/></p>\n    </blockquote>\n  </li>\n</ul>");
+  check "structured inline HTML OPML"
+    (opml "- before <u>inline html</u> after"
+     = opml_wrapper "    <outline text=\"before &lt;u&gt;inline html&lt;/u&gt; after\"/>\n");
+  check "structured inline HTML HTML"
+    (html "- before <u>inline html</u> after"
+     = "<ul>\n  <li>before  after</li>\n</ul>");
+  check "structured nested HTML keeps export hierarchy"
+    (html "- hello\n\t- child"
+     = "<ul>\n  <li>hello</li>\n  <ul>\n    <li>child</li>\n  </ul>\n</ul>");
+  let table_content = "- | a | b |\n  |---|---|\n  | 1 | 2 |" in
+  check "structured pipe table stays out of OPML text"
+    (opml table_content = opml_wrapper "    <outline text=\"\"/>\n");
+  let raw_html_content = "- <u>inline html</u> end" in
+  check "structured leading raw HTML OPML"
+    (opml raw_html_content = opml_wrapper "    <outline text=\" end\"/>\n");
+  check "structured leading raw HTML HTML"
+    (html raw_html_content
+     = "<ul>\n  <li>\n    <p> end</p>\n  </li>\n</ul>");
+  let code_content = "- ```clojure\n  (println \"hi\")\n  (+ 1 2)\n  ```" in
+  check "structured fenced code OPML whitespace"
+    (opml code_content
+     = opml_wrapper "    <outline text=\"  (println &quot;hi&quot;)     (+ 1 2)  \"/>\n");
+  let blank_code_content =
+    "- ```clojure\n  (println \"hi\")\n  \n  (+ 1 2)\n  ```"
+  in
+  check "structured fenced code blank-line whitespace"
+    (opml blank_code_content
+     = opml_wrapper "    <outline text=\"  (println &quot;hi&quot;)          (+ 1 2)  \"/>\n");
+  check "structured single pipe OPML"
+    (opml "- |alpha" = opml_wrapper "    <outline text=\"|alpha\"/>\n");
+  check "structured single pipe HTML"
+    (html "- |alpha" = "<ul>\n  <li>|alpha</li>\n</ul>");
+  let lazy_quote_content = "- > first\n  continuation" in
+  check "structured lazy quote OPML"
+    (opml lazy_quote_content = opml_wrapper "    <outline text=\" first continuation \"/>\n");
+  check "structured lazy quote HTML"
+    (html lazy_quote_content
+     = "<ul>\n  <li>\n    <blockquote>\n      <p>first<br/>continuation<br/></p>\n    </blockquote>\n  </li>\n</ul>");
+  let single_column_separator_content = "- | a\n  |---\n  | 1" in
+  check "structured single-column separator OPML"
+    (opml single_column_separator_content
+     = opml_wrapper "    <outline text=\"| a  | 1\"/>\n");
+  check "structured single-column separator HTML"
+    (html single_column_separator_content
+     = "<ul>\n  <li>| a<table style=\"width:100%\"><tr/></table><p>  | 1</p></li>\n</ul>");
+  let tag_options : value =
+    Map [ (Keyword "remove-options", List [ Keyword "tag" ]) ]
+  in
+  check "structured tag removal preserves space"
+    (Export_markup_impl.opml ~resolvers:export_test_resolvers
+       ~content:"- A #tag" ~format:"markdown" ~options:tag_options
+       ~title:"untitled"
+     = opml_wrapper "    <outline text=\"A \"/>\n");
+  let quote_heading_content = "- > quote\n  # Heading\n  after" in
+  check "structured quote heading boundary HTML"
+    (html quote_heading_content
+     = "<ul>\n  <li>\n    <blockquote>\n      <p>quote<br/></p>\n    </blockquote>\n    <p>Heading<br/>  after</p>\n  </li>\n</ul>")
+
 (* (deftest worker-export-replaces-block-refs-with-worker-db-test)
    cljs asserts the exported markdown contains the referenced block's
    title. *)
@@ -4256,6 +4338,8 @@ let cases =
       test_list_db_empty
   ; Alcotest.test_case "close-other-dbs-keep-test" `Quick test_close_other_dbs_keep
   ; Alcotest.test_case "close-other-dbs-clears-test" `Quick test_close_other_dbs_clears
+  ; Alcotest.test_case "structured-markup-export-contract-test" `Quick
+      test_structured_markup_export_contract
   ; Alcotest.test_case "worker-export-replaces-block-refs-with-worker-db-test" `Quick
       test_worker_export_replaces_block_refs
   ; Alcotest.test_case "worker-export-image-asset-markdown-test" `Quick

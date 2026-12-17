@@ -293,8 +293,9 @@ let export_resolvers db ~(ctx : Export_file.context) ~open_blocks_only
       block_children_ast_resolver db ~ctx ~open_blocks_only ~include_properties
   ; page_ast = page_ast_resolver db ~ctx ~open_blocks_only ~include_properties }
 
-(* cljs export-blocks-as-format — :markdown -> export-text/export-helper;
-   anything else throws the same ex-info. *)
+(* cljs export-blocks-as-format — markdown plus the structured OPML/HTML
+   renderers. Keeping all three in the worker avoids re-parsing lossy markdown
+   in the UI client. *)
 let export_blocks_as_format (db : db) (root_block_uuids_or_page_uuid : value)
     (format_type : value) (options_v : value) (content_config_v : value)
     : string =
@@ -323,15 +324,27 @@ let export_blocks_as_format (db : db) (root_block_uuids_or_page_uuid : value)
   let resolvers =
     export_resolvers db ~ctx ~open_blocks_only ~include_properties
   in
+  let content_s = match content with String s -> s | _ -> "" in
+  let format_s =
+    match format_v with
+    | Keyword f -> f
+    | String f -> f
+    | _ -> "markdown"
+  in
   (match format_type with
-   | Keyword "markdown" ->
-       Export_text_impl.export_helper ~resolvers
-         ~content:(match content with String s -> s | _ -> "")
-         ~format:
-           (match format_v with
-            | Keyword f -> f
-            | String f -> f
-            | _ -> "markdown")
+   | Keyword "markdown" | String "markdown" ->
+       Export_text_impl.export_helper ~resolvers ~content:content_s
+         ~format:format_s ~options:options_v
+   | Keyword "opml" | String "opml" ->
+       let title =
+         match Clj_value.map_get export_data "title" with
+         | String s -> s
+         | _ -> "untitled"
+       in
+       Export_markup_impl.opml ~resolvers ~content:content_s ~format:format_s
+         ~options:options_v ~title
+   | Keyword "html" | String "html" ->
+       Export_markup_impl.html ~resolvers ~content:content_s ~format:format_s
          ~options:options_v
    | _ ->
        raise

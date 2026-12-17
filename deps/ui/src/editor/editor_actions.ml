@@ -2753,9 +2753,9 @@ let block_clipboard ~repo ~cut roots =
         Wire.Map [Wire.kw "indent-style", Wire.String export.indent_style;
                   Wire.kw "remove-options",
                     Wire.Set (List.map Wire.kw export.remove_options)]; config ] in
-  let html = Runtime.invoke "thread-api/export-get-blocks-data"
-      [ Wire.String repo; uuids;
-        Wire.Map [Wire.kw "include-properties?", Wire.Bool true]; config ] in
+  let html = Runtime.invoke "thread-api/export-blocks-as-format"
+      [ Wire.String repo; uuids; Wire.Keyword "html";
+        Wire.Map []; config ] in
   Subs_state.task_of_promise
     (let* entities = entities in
      let* text = text in
@@ -2774,8 +2774,7 @@ let block_clipboard ~repo ~cut roots =
            if Hashtbl.mem seen uuid then false
            else (Hashtbl.add seen uuid (); true)) in
      let text = Option.get (Wire.as_string text) in
-     let html = Export_formats.html ~indent_unit:"\t"
-         (Option.get (Wire.map_get_string html "content")) in
+     let html = Option.get (Wire.as_string html) in
      Js.Promise.resolve
        {Ui_services.text; html; logseq = encode_block_clipboard ~repo ~cut blocks})
 

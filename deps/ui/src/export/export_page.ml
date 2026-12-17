@@ -1,13 +1,11 @@
 (* Page export plumbing — cljs components/export.cljs
    reset-export-content! + <export-edn-helper + copy/save. Text goes
-   through :thread-api/export-blocks-as-format :markdown; OPML/HTML get
-   :thread-api/export-get-blocks-data and are formatted client-side in
-   Export_formats (mldoc is native-only); EDN via :thread-api/export-edn. *)
+   through :thread-api/export-blocks-as-format; EDN uses
+   :thread-api/export-edn. *)
 
 open Promise_ext
 module W = Wire
 module S = Export_state
-module F = Export_formats
 
 (* html2canvas vendored UMD — cljs export.cljs get-image-blob *)
 type canvas
@@ -64,8 +62,6 @@ let content_config () =
        ; (W.kw "encode-highlight-as-mark?", W.Bool true)
        ; (W.kw "export-default-property-values-as-blocks?", W.Bool true) ])
 
-let indent_unit = "\t"
-
 let uuids_v st =
   match st.S.block_uuids with
   | [] -> (
@@ -73,12 +69,6 @@ let uuids_v st =
       | Some u -> W.List [ W.Uuid u ]
       | None -> W.List [])
   | us -> W.List (List.map (fun u -> W.Uuid u) us)
-
-let tree_opts_v (st : S.t) =
-  W.Map
-    [ (W.kw "open-blocks-only?", W.Bool st.open_blocks_only)
-    ; ( W.kw "include-properties?"
-      , W.Bool (not (List.mem "property" st.remove_options)) ) ]
 
 let options_v (st : S.t) =
   W.Map
@@ -94,21 +84,6 @@ let options_v (st : S.t) =
               | None -> W.Keyword "all"
               | Some n -> W.Int n ) ] ) ]
 
-let map_str w k =
-  match w with
-  | W.Map kvs -> (
-      match
-        List.find_map
-          (fun (kk, v) ->
-            match (kk, v) with
-            | (W.String s | W.Keyword s), W.String v when s = k -> Some v
-            | _ -> None)
-          kvs
-      with
-      | Some v -> v
-      | None -> "")
-  | _ -> ""
-
 let export_text (st : S.t) =
   let* config = content_config () in
   let* w =
@@ -123,20 +98,21 @@ let export_text (st : S.t) =
 
 let export_structured (st : S.t) =
   let* config = content_config () in
-  let* w =
-    Runtime.invoke "thread-api/export-get-blocks-data"
-      [ W.String (repo ()); uuids_v st; tree_opts_v st; config ]
+  let format =
+    match st.fmt with
+    | S.Opml -> "opml"
+    | S.Html -> "html"
+    | _ -> invalid_arg "export_structured expects OPML or HTML"
   in
-  let content = map_str w "content" in
-  let title = map_str w "title" in
-  Js.Promise.resolve
-    (let removals = F.removals_of_list st.remove_options in
-     match st.fmt with
-     | S.Opml ->
-         F.opml ~title ~indent_unit ~removals ~level:st.level_lte content
-     | S.Html ->
-         F.html ~indent_unit ~removals ~level:st.level_lte content
-     | _ -> content)
+  let* w =
+    Runtime.invoke "thread-api/export-blocks-as-format"
+      [ W.String (repo ())
+      ; uuids_v st
+      ; W.Keyword format
+      ; options_v st
+      ; config ]
+  in
+  Js.Promise.resolve (Option.value ~default:"" (W.as_string w))
 
 let export_edn (st : S.t) =
   let uuid_id u = W.List [ W.Keyword "block/uuid"; W.Uuid u ] in
@@ -342,7 +318,7 @@ let save_to_file (st : S.t Signal.state) =
   match cur.fmt, cur.content, cur.png with
   | S.Png, _, Some blob ->
       download_blob
-        ~filename:(F.filename (Ui_services.time_now ()) "png")
+        ~filename:(Export_filename.filename (Ui_services.time_now ()) "png")
         blob
   | S.Png, _, None -> ()
   | _, Some content, _ ->
@@ -365,6 +341,6 @@ let save_to_file (st : S.t Signal.state) =
         | S.Png -> "image/png"
       in
       Web_dom.download_text
-        ~filename:(F.filename (Ui_services.time_now ()) ext)
+        ~filename:(Export_filename.filename (Ui_services.time_now ()) ext)
         ~mime content
   | _, None, _ -> ()
