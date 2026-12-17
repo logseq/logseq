@@ -732,6 +732,52 @@
       (finally
         (close-omnibox!)))))
 
+(def ^:private slot-sampler
+  "Records every frame until stopped: the input's value, whether the
+  placeholder shows, and the text the colour layer draws (the pill drawn
+  over the one being typed aside), or null while it draws none."
+  "(() => {
+     const s = window.__slotFrames = {frames: [], stop: false};
+     const tick = () => {
+       if (s.stop) return;
+       const el = document.querySelector('.cp__cmdk-search-input');
+       const layer = document.querySelector('.cp__cmdk-tag-layer.is-active .cp__cmdk-tag-layer-text');
+       let flow = null;
+       if (layer) {
+         const c = layer.cloneNode(true);
+         c.querySelectorAll('.cp__cmdk-tag-slot-pill').forEach(n => n.remove());
+         flow = c.textContent;
+       }
+       s.frames.push({value: el.value, hint: !!document.querySelector('.cp__cmdk-tag-layer.is-active .cp__cmdk-tag-hint'), flow});
+       requestAnimationFrame(tick);
+     };
+     requestAnimationFrame(tick);
+   })()")
+
+(deftest tag-placeholder-goes-on-the-first-character
+  (testing "no frame draws the placeholder with a character in its slot, nor fades it out"
+    (open-omnibox!)
+    (try
+      (w/eval-js slot-sampler)
+      (type-in-omnibox! "#")
+      (assert/assert-is-visible (loc/filter tag-hint :has-text "tag"))
+      (type-in-omnibox! "E")
+      (assert-input-value "#E")
+      (k/backspace)
+      (assert/assert-is-visible (loc/filter tag-hint :has-text "tag"))
+      (type-in-omnibox! "[[f")
+      (assert-input-value "#[[f]]")
+      (util/wait-timeout 200)
+      (let [frames (json/read-value
+                    (w/eval-js "(() => { const s = window.__slotFrames; s.stop = true; return JSON.stringify(s.frames); })()"))]
+        (is (some #(get % "hint") frames) "the placeholder showed")
+        (is (empty? (filter #(and (get % "hint") (not (#{"#" "#[[]]"} (get % "value")))) frames))
+            "only in frames whose tag had no name yet")
+        (is (empty? (filter #(and (get % "flow") (not= (get % "flow") (get % "value"))) frames))
+            "each frame's layer drew that frame's text"))
+      (finally
+        (close-omnibox!)))))
+
 (def ^:private wikidata-api "**/w/api.php**")
 
 (defn- serve-wikidata!
