@@ -219,8 +219,8 @@ let with_test_repos (repos : (string * repo_conns) list) (f : unit -> 'a) :
   in
   let prev_ops = Hashtbl.copy Sync_state.client_ops_conns in
   let prev_update_checksum = !Db_listener.update_checksum in
-  (* production wires this in Sync_client's module init, which the test
-     binary never links; bind it the same way for the run *)
+  (* production wires this in Sync_client.init; bind it the same way
+     for this standalone run *)
   Db_listener.update_checksum := Sync_client.update_local_sync_checksum;
   let listeners = ref [] in
   List.iter
@@ -2990,9 +2990,7 @@ let op_collapse_expand_block_property rng conn state
   | None -> None
 
 let op_batch_import_edn rng conn state gen_uuid : op_result option =
-  (* force Endpoint_export module init: it installs
-     Sync_deps.batch_import_edn_fn at startup *)
-  ignore Endpoint_export.export_get_debug_datoms;
+  Endpoint_export.init ();
   let page_u =
     match gen_uuid with Some f -> f () | None -> Uuid_gen.uuid ()
   in

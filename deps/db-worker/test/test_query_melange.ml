@@ -106,11 +106,6 @@ let () =
            "[:find ?b :in $ ?x % :where [?b :a ?x]]");
 
   Fest.test "endpoints registered" (fun () ->
-      ignore Endpoint_query.query_dsl_query;
-      ignore Endpoint_query.query_dsl_custom_query;
-      ignore Endpoint_query.task_spent_time;
-      ignore Endpoint_query.resolve_query_inputs;
-      ignore Endpoint_query.query_custom;
       Worker_core.init ();
       Fest.expect
       |> Fest.deep_equal (Dispatcher.registered "thread-api/query-dsl-query") true;
