@@ -1215,11 +1215,12 @@
             (shui/dialog-close! :ls-dialog-cmdk)))))))
 
 (defmethod handle-action :open-page-right [_ state _event]
-  (when-let [page-name (get-highlighted-page-uuid-or-name state)]
-    (let [page (db/get-page page-name)]
+  (when-let [page-uuid (get-highlighted-page-uuid-or-name state)]
+    ;; loaded first, as a block is: the main thread holds only some pages
+    (p/let [page (db-async/<get-block (state/get-current-repo) page-uuid :children? false)]
       (when page
-        (editor-handler/open-block-in-sidebar! (:block/uuid page))))
-    (shui/dialog-close! :ls-dialog-cmdk)))
+        (editor-handler/open-block-in-sidebar! (:block/uuid page)))
+      (shui/dialog-close! :ls-dialog-cmdk))))
 
 (defmethod handle-action :open-block-right [_ state _event]
   (when-let [block-uuid (some-> state state->highlighted-item :source-block :block/uuid)]
@@ -2013,7 +2014,9 @@
               ;; page can be one the main thread doesn't hold yet
               source (when page
                        (or (model/get-alias-source-page repo (:db/id page))
-                           (db-async/<get-block-source repo (:db/id page))))]
+                           ;; failing, the page typed opens
+                           (p/catch (db-async/<get-block-source repo (:db/id page))
+                                    (constantly nil))))]
         (or source page)))))
 
 (defn- enter!

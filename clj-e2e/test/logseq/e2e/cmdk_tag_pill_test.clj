@@ -312,6 +312,7 @@
   (testing "↵ and ⇧↵ hard on typing an alias's title take the page it's an alias of, that page not on the main thread"
     (alias! "Seminar room" "Semr")
     (alias! "Studio hall" "Stdh")
+    (ensure-page! "Reading room")
     ;; after a reload the main thread holds the 15 pages updated last (and
     ;; every tag and property): newer pages push these out
     (doseq [i (range 20)]
@@ -328,6 +329,13 @@
       (type-and-enter-at-once! "Stdh" true)
       (w/wait-for (loc/filter "#right-sidebar .sidebar-item" :has-text "Studio hall"))
       (is (= 1 (.count (w/-query "#right-sidebar .sidebar-item"))) "not the alias page beside it")
+      (testing "and ⇧↵ on a page's row, the search caught up, that page not on the main thread either"
+        (open-omnibox!)
+        (w/fill input "Reading room")
+        (assert/assert-is-visible (loc/filter highlighted-row :has-text "Reading room"))
+        (k/press "Shift+Enter")
+        (w/wait-for (loc/filter "#right-sidebar .sidebar-item" :has-text "Reading room"))
+        (is (= 2 (.count (w/-query "#right-sidebar .sidebar-item")))))
       (finally
         (ls-api-call! :app.clearRightSidebarBlocks)
         (ls-api-call! :app.setRightSidebarVisible false)
