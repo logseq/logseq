@@ -45,6 +45,7 @@ jobs:
       pins: ${{ steps.meta.outputs.pins }}
       runners: ${{ steps.meta.outputs.runners }}
       fingerprint: ${{ steps.meta.outputs.fingerprint }}
+      sign: ${{ steps.meta.outputs.sign }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,10 +65,15 @@ jobs:
             runners=$(jq -ce --arg os "$ONLY" 'map(select(. == $os)) | select(length == 1)' <<< "$runners")
           fi
           echo "runners=$runners" >> "$GITHUB_OUTPUT"
+          # Code signing applies to trusted desktop builds independently of publication.
+          sign=false
+          if [[ "$GITHUB_REPOSITORY" == logseq/logseq &&
+                ( "$GITHUB_REF" == refs/heads/master || "$GITHUB_REF" == refs/heads/refactor/lui ) ]]; then
+            sign=true
+          fi
+          echo "sign=$sign" >> "$GITHUB_OUTPUT"
           if [[ "$TARGET" != non-release ]]; then
-            [[ "$ONLY" == all ]]
-            [[ "$GITHUB_REPOSITORY" == logseq/logseq ]]
-            [[ "$GITHUB_REF" == refs/heads/master || "$GITHUB_REF" == refs/heads/refactor/lui ]]
+            [[ "$ONLY" == all && "$sign" == true ]]
           fi
           # Resolve each branch once so every package uses the same worker and UI dependencies.
           grep -hEo 'git\+https://github\.com/[^"[:space:]]+#[a-zA-Z0-9._/-]+' \
@@ -331,16 +337,20 @@ jobs:
           path: ${{ runner.temp }}/desktop-dune
           key: desktop-dune-${{ steps.switch.outputs.key }}-${{ hashFiles('deps/ui/ocaml_host/dune', 'deps/ui/native/dune', 'deps/db-worker/bin/dune') }}
       - name: Import Developer ID
-        if: runner.os == 'macOS' && inputs.build-target != 'non-release'
+        if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
         uses: apple-actions/import-codesign-certs@v3
         with:
           p12-file-base64: ${{ secrets.APPLE_CERTIFICATES_P12 }}
           p12-password: ${{ secrets.APPLE_CERTIFICATES_P12_PASSWORD }}
       - name: Select Developer ID Application
-        if: runner.os == 'macOS' && inputs.build-target != 'non-release'
+        if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          identity=$(security find-identity -v -p codesigning | awk '/Developer ID Application:/ {print $2; exit}')
-          test -n "$identity"
+          test -n "$TEAM_ID"
+          identity=$(security find-identity -v -p codesigning |
+            awk -v team="$TEAM_ID" '/Developer ID Application:/ && index($0, "(" team ")") {print $2; exit}')
+          [[ "$identity" =~ ^[[:xdigit:]]{40}$ ]] || { echo "Missing Developer ID Application for the configured team" >&2; exit 1; }
           echo "LOGSEQ_MACOS_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
       - name: Check Intel Objective-C structure returns
         if: matrix.os == 'macos-15-intel'
@@ -414,7 +424,7 @@ jobs:
           if grep -q 'not found' "$RUNNER_TEMP/deps"; then exit 1; fi
           tar -czf "builds/Logseq-linux-$ARCH-$TAG.tar.gz" -C "$DIST" logseq-native
       - name: Notarize and staple macOS application
-        if: runner.os == 'macOS' && inputs.build-target != 'non-release'
+        if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID_EMAIL }}
           APPLE_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
@@ -422,8 +432,11 @@ jobs:
         run: |
           app="$DIST/LogseqNative.app"
           ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notary.zip"
-          xcrun notarytool submit "$RUNNER_TEMP/notary.zip" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$TEAM_ID" --wait
+          xcrun notarytool submit "$RUNNER_TEMP/notary.zip" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$TEAM_ID" --wait --output-format json |
+            tee "$RUNNER_TEMP/notary.json"
+          jq -e '.status == "Accepted"' "$RUNNER_TEMP/notary.json"
           xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
           spctl --assess --type execute "$app"
       - name: Archive macOS application
         if: runner.os == 'macOS'
@@ -439,7 +452,7 @@ jobs:
           test -n "$LOGSEQ_NATIVE_SPARKLE_PRIVATE_KEY"
           python3 deps/ui/ocaml_host/sign_appcast.py "$DIST/LogseqNative.app" "builds/Logseq-darwin-$ARCH-$TAG.zip" "$TAG"
       - name: Sign native Windows binaries
-        if: runner.os == 'Windows' && inputs.build-target != 'non-release'
+        if: runner.os == 'Windows' && needs.prepare.outputs.sign == 'true'
         uses: azure/artifact-signing-action@v2
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -448,9 +461,14 @@ jobs:
           endpoint: https://eus.codesigning.azure.net/
           signing-account-name: logseqwin
           certificate-profile-name: Logseq
-          files-folder: ${{ github.workspace }}\deps\ui\_build\native-experimental\logseq-native\bin
-          files-folder-filter: exe
+          files: |
+            ${{ github.workspace }}\deps\ui\_build\native-experimental\logseq-native\bin\LogseqNative.exe
+            ${{ github.workspace }}\deps\ui\_build\native-experimental\logseq-native\bin\logseq-db-worker.exe
           file-digest: SHA256
+      - name: Verify native Windows signatures
+        if: runner.os == 'Windows' && needs.prepare.outputs.sign == 'true'
+        shell: pwsh
+        run: ./.github/scripts/verify-desktop-signatures.ps1 "$env:DIST/logseq-native/bin" LogseqNative.exe
       - name: Archive Windows bundle
         if: runner.os == 'Windows'
         shell: pwsh
@@ -489,6 +507,20 @@ jobs:
           ref: ${{ needs.prepare.outputs.lui }}
           path: .release-lui
           persist-credentials: false
+      - name: Check the source of reused WebView2 inputs before signing
+        if: inputs.only == 'webview' && needs.prepare.outputs.sign == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FRONTEND_RUN: ${{ inputs.frontend-run }}
+          WINDOWS_RUN: ${{ inputs.windows-run }}
+        run: |
+          for run in "$FRONTEND_RUN" "$WINDOWS_RUN"; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" |
+              jq -e --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" '
+                .head_repository.full_name == $repo and .head_branch == $branch and
+                .event == "workflow_dispatch" and .path == ".github/workflows/build-desktop-release.yml"'
+          done
       - uses: actions/download-artifact@v4
         with:
           name: web-frontend
@@ -550,7 +582,7 @@ jobs:
           Expand-Archive 'Logseq-win-x64-*.zip' native
           python deps/ui/desktop/build.py --lui-source .release-lui --frontend frontend --output web-dist --webview2-headers "$env:RUNNER_TEMP\wv\build\native\include" --native-bin native/logseq-native/bin
       - name: Sign LUI WebView2 host
-        if: inputs.build-target != 'non-release'
+        if: needs.prepare.outputs.sign == 'true'
         uses: azure/artifact-signing-action@v2
         with:
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -559,9 +591,12 @@ jobs:
           endpoint: https://eus.codesigning.azure.net/
           signing-account-name: logseqwin
           certificate-profile-name: Logseq
-          files-folder: ${{ github.workspace }}\web-dist\LogseqWeb
-          files-folder-filter: exe
+          # The worker was already signed by the native Windows job.
+          files: ${{ github.workspace }}\web-dist\LogseqWeb\app.exe
           file-digest: SHA256
+      - name: Verify WebView2 host and worker signatures
+        if: needs.prepare.outputs.sign == 'true'
+        run: ./.github/scripts/verify-desktop-signatures.ps1 web-dist/LogseqWeb app.exe
       - run: Compress-Archive -Path web-dist/LogseqWeb -DestinationPath "Logseq-WebView2-Windows-on-Arm-x64-$env:TAG.zip"
       - uses: actions/upload-artifact@v4
         with:

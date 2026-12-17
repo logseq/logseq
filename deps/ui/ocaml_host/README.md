@@ -74,10 +74,14 @@ CodeMirror view decorations still require native rendering support.
 
 ## Desktop releases
 
-Run **Build-Desktop-Release** on the desired branch. The default
-`non-release` target uploads CI artifacts without publishing or accessing
-release signing credentials. Choose `nightly`, `beta`, or `stable` on
-`master` or `refactor/lui` in logseq/logseq for a signed release.
+Run **Build-Desktop-Release** on the desired branch. On `master` and
+`refactor/lui` in logseq/logseq, even the default `non-release` target
+signs and notarizes macOS apps and signs Windows executables. It uploads
+CI artifacts without publishing a release or signing a Sparkle feed.
+Other branches and forks can build unsigned test artifacts only.
+For a WebView2-only signed build, reuse desktop runs from the same branch
+with an already signed Windows worker. Choose `nightly`, `beta`, or
+`stable` on an official branch for a release.
 The workflow starts in draft mode. Each release uses its own
 `native-<channel>-<version>-<build>` tag and the selected commit.
 
