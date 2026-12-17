@@ -54,8 +54,10 @@ let checked_json convert value =
 let property_prefix id = "plugin.property." ^ plugin_id_value id ^ "/"
 
 let property_name id key =
-  let key = Sdk_util.trim_leading key in
-  if String.contains key '/' then key else property_prefix id ^ key
+  if String.contains key '/' then
+    if String.starts_with ~prefix:":" key then String.sub key 1 (String.length key - 1)
+    else key
+  else property_prefix id ^ key
 
 let find_tag repo identity =
   let open Promise_ext in
