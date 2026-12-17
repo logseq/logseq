@@ -137,7 +137,6 @@
  :bug-report.issue/title "Známé problémy"
 
  :class/add-property "Pridať vlastnosť tagu"
- :class/tag-properties-desc "Vlastnosti tagu dedia všetky uzly, ktoré tento tag používajú. Napríklad každý uzol #Task dedí 'Status' a 'Priority'."
  :class/tagged-nodes "Otagované uzly"
 
  :class.built-in/asset "Súbor"

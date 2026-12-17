@@ -137,7 +137,6 @@
  :bug-report.issue/title "또는..."
 
  :class/add-property "태그 속성 추가"
- :class/tag-properties-desc "태그 속성은 해당 태그를 사용하는 모든 노드에 상속됩니다. 예를 들어 각 #Task 노드는 'Status'와 'Priority'를 상속합니다。"
  :class/tagged-nodes "태그된 노드"
 
  :class.built-in/asset "자산"

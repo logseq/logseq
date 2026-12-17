@@ -137,7 +137,6 @@
  :bug-report.issue/title "Oppure..."
 
  :class/add-property "Aggiungi proprietà del tag"
- :class/tag-properties-desc "Le proprietà del tag sono ereditate da tutti i nodi che usano quel tag. Per esempio, ogni nodo #Task eredita 'Status' e 'Priority'."
  :class/tagged-nodes "Nodi taggati"
 
  :class.built-in/asset "Risorsa"

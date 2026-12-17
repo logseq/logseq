@@ -137,7 +137,6 @@
  :bug-report.issue/title "Atau..."
 
  :class/add-property "Tambahkan properti tag"
- :class/tag-properties-desc "Properti tag diwarisi oleh semua node yang menggunakan tag tersebut. Misalnya, setiap node #Task mewarisi 'Status' dan 'Priority'."
  :class/tagged-nodes "Node bertag"
 
  :class.built-in/asset "Aset"

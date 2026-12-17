@@ -137,7 +137,6 @@
  :bug-report.issue/title "或..."
 
  :class/add-property "新增標籤屬性"
- :class/tag-properties-desc "標籤屬性會被所有使用該標籤的節點繼承。例如，每個 #Task 節點都會繼承「Status」與「Priority」。"
  :class/tagged-nodes "已加標籤的節點"
 
  :class.built-in/asset "素材"

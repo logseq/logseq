@@ -137,7 +137,6 @@
  :bug-report.issue/title "Kjente problemer"
 
  :class/add-property "Legg til tagg-egenskap"
- :class/tag-properties-desc "Tagg-egenskaper arves av alle noder som bruker taggen. For eksempel arver hver #Task-node 'Status' og 'Priority'."
  :class/tagged-nodes "Taggede noder"
 
  :class.built-in/asset "Vedlegg"

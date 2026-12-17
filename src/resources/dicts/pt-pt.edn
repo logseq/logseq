@@ -137,7 +137,6 @@
  :bug-report.issue/title "Problemas conhecidos"
 
  :class/add-property "Adicionar propriedade da etiqueta"
- :class/tag-properties-desc "As propriedades da etiqueta são herdadas por todos os nós que usam a etiqueta. Por exemplo, cada nó #Task herda 'Status' e 'Priority'."
  :class/tagged-nodes "Nós com etiqueta"
 
  :class.built-in/asset "Ficheiro"

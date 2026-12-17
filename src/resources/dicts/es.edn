@@ -137,7 +137,6 @@
  :bug-report.issue/title "O ..."
 
  :class/add-property "Añadir propiedad de etiqueta"
- :class/tag-properties-desc "Las propiedades de la etiqueta se heredan en todos los nodos que usan la etiqueta. Por ejemplo, cada nodo #Task hereda 'Status' y 'Priority'."
  :class/tagged-nodes "Nodos etiquetados"
 
  :class.built-in/asset "Archivo adjunto"

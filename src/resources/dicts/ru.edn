@@ -137,7 +137,6 @@
  :bug-report.issue/title "Известные проблемы"
 
  :class/add-property "Добавить свойство тега"
- :class/tag-properties-desc "Свойства тега наследуются всеми узлами, использующими этот тег. Например, каждый узел #Task наследует 'Status' и 'Priority'."
  :class/tagged-nodes "Узлы с тегом"
 
  :class.built-in/asset "Ресурс"

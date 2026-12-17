@@ -137,7 +137,6 @@
  :bug-report.issue/title "もしくは..."
 
  :class/add-property "タグプロパティを追加"
- :class/tag-properties-desc "タグのプロパティは、そのタグを使うすべてのノードに継承されます。たとえば、各 #Task ノードは 'Status' と 'Priority' を継承します。"
  :class/tagged-nodes "タグ付きノード"
 
  :class.built-in/asset "アセット"

@@ -157,7 +157,6 @@
  :bug-report.issue/title "Hoặc..."
 
  :class/add-property "Thêm thuộc tính thẻ"
- :class/tag-properties-desc "Thuộc tính thẻ được kế thừa bởi tất cả các nút sử dụng thẻ đó. Ví dụ mỗi nút #Task kế thừa 'Trạng thái' và 'Ưu tiên'."
  :class/tagged-nodes "Các nút được gắn thẻ"
 
  :class.built-in/asset "Tệp đính kèm"

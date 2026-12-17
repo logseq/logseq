@@ -137,7 +137,6 @@
  :bug-report.issue/title "Bilinen Sorunlar"
 
  :class/add-property "Etiket özelliği ekle"
- :class/tag-properties-desc "Etiket özellikleri, etiketi kullanan tüm düğümlere miras kalır. Örneğin, her #Task düğümü 'Status' ve 'Priority' özelliklerini miras alır."
  :class/tagged-nodes "Etiketli düğümler"
 
  :class.built-in/asset "Dosya"

@@ -137,7 +137,6 @@
  :bug-report.issue/title "Znane problemy"
 
  :class/add-property "Dodaj właściwość tagu"
- :class/tag-properties-desc "Właściwości tagu są dziedziczone przez wszystkie węzły używające tego tagu. Na przykład każdy węzeł #Task dziedziczy 'Status' i 'Priority'."
  :class/tagged-nodes "Otagowane węzły"
 
  :class.built-in/asset "Zasób"

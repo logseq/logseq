@@ -137,7 +137,6 @@
  :bug-report.issue/title "Известные проблемы"
 
  :class/add-property "Додати властивість тега"
- :class/tag-properties-desc "Властивості тега успадковуються всіма вузлами, що використовують цей тег. Наприклад, кожен вузол #Task успадковує 'Status' і 'Priority'."
  :class/tagged-nodes "Позначені вузли"
 
  :class.built-in/asset "Ресурс"

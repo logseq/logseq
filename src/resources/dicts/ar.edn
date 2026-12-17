@@ -137,7 +137,6 @@
  :bug-report.issue/title "المشاكل المعروفة"
 
  :class/add-property "إضافة خاصية للوسم"
- :class/tag-properties-desc "تُورَّث خصائص الوسم إلى جميع العُقد التي تستخدمه. على سبيل المثال، ترث كل عقدة #Task كلاً من 'Status' و'Priority'."
  :class/tagged-nodes "العُقد الموسومة"
 
  :class.built-in/asset "أصل"

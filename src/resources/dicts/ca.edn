@@ -137,7 +137,6 @@
  :bug-report.issue/title "Problemes coneguts"
 
  :class/add-property "Afegeix una propietat d'etiqueta"
- :class/tag-properties-desc "Les propietats de l'etiqueta s'hereten a tots els nodes que la fan servir. Per exemple, cada node #Task hereta 'Status' i 'Priority'."
  :class/tagged-nodes "Nodes etiquetats"
 
  :class.built-in/asset "Recurs"

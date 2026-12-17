@@ -137,7 +137,6 @@
  :bug-report.issue/title "Bekende issues"
 
  :class/add-property "Voeg etiketeienskap by"
- :class/tag-properties-desc "Etiket-eienskappe word geërf deur alle nodusse wat die etiket gebruik. Byvoorbeeld, elke #Task-nodus erf 'Status' en 'Priority'."
  :class/tagged-nodes "Gemerkte nodusse"
 
  :class.built-in/asset "Bate"

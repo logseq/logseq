@@ -137,7 +137,6 @@
  :bug-report.issue/title "Ou…"
 
  :class/add-property "Ajouter une propriété d'étiquette"
- :class/tag-properties-desc "Les propriétés de l'étiquette sont héritées par tous les nœuds qui utilisent cette étiquette. Par exemple, chaque nœud #Task hérite de 'Status' et 'Priority'."
  :class/tagged-nodes "Nœuds étiquetés"
 
  :class.built-in/asset "Fichier"

@@ -137,7 +137,6 @@
  :bug-report.issue/title "Známé problémy"
 
  :class/add-property "Přidat vlastnost tagu"
- :class/tag-properties-desc "Vlastnosti tagu dědí všechny uzly, které tag používají. Například každý uzel #Task dědí 'Status' a 'Priority'."
  :class/tagged-nodes "Otagované uzly"
 
  :class.built-in/asset "Soubor"

@@ -137,7 +137,6 @@
  :bug-report.issue/title "Oder..."
 
  :class/add-property "Tag-Eigenschaft hinzufügen"
- :class/tag-properties-desc "Tag-Eigenschaften werden von allen Knoten geerbt, die das Tag verwenden. Zum Beispiel erbt jeder #Task-Knoten 'Status' und 'Priority'."
  :class/tagged-nodes "Getaggte Knoten"
 
  :class.built-in/asset "Asset"

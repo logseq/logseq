@@ -137,7 +137,6 @@
  :bug-report.issue/title "Ou..."
 
  :class/add-property "Adicionar propriedade de tag"
- :class/tag-properties-desc "As propriedades da tag são herdadas por todos os nós que usam a tag. Por exemplo, cada nó #Task herda 'Status' e 'Priority'."
  :class/tagged-nodes "Nós com tag"
 
  :class.built-in/asset "Arquivo"

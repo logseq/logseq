@@ -137,7 +137,6 @@
  :bug-report.issue/title "Bekende issues"
 
  :class/add-property "Tag-eigenschap toevoegen"
- :class/tag-properties-desc "Tag-eigenschappen worden geërfd door alle knooppunten die de tag gebruiken. Bijvoorbeeld, elke #Task-knoop erft 'Status' en 'Priority'."
  :class/tagged-nodes "Getagde knooppunten"
 
  :class.built-in/asset "Bijlage"

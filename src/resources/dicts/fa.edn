@@ -137,7 +137,6 @@
  :bug-report.issue/title "مشکلات شناخته‌شده"
 
  :class/add-property "افزودن ویژگی برچسب"
- :class/tag-properties-desc "ویژگی‌های برچسب به همهٔ گره‌هایی که از آن برچسب استفاده می‌کنند به ارث می‌رسد. برای مثال، هر گره #Task ویژگی‌های 'Status' و 'Priority' را به ارث می‌برد。"
  :class/tagged-nodes "گره‌های برچسب‌خورده"
 
  :class.built-in/asset "فایل پیوست"
