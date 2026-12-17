@@ -878,6 +878,38 @@ let load_query_results ?(built_in=false) ?(resume = fun f -> f ()) ?(after = fun
           after ()
         end))
 
+(* Match the web caret's CSS ease-in curve, cubic-bezier(.42, 0, 1, 1).
+   Solve for the time coordinate before evaluating the rotation. *)
+let query_caret_progress ~from ~target elapsed =
+  let duration = 100. *. abs_float (target -. from) in
+  if elapsed >= duration then target
+  else if elapsed <= 0. then from
+  else
+    let time = elapsed /. duration in
+    let rec solve lo hi steps =
+      let t = (lo +. hi) /. 2. in
+      let y = t *. t *. (3. -. 2. *. t) in
+      let x = y +. 1.26 *. t *. (1. -. t) *. (1. -. t) in
+      if steps = 0 then y
+      else if x < time then solve t hi (steps - 1)
+      else solve lo t (steps - 1) in
+    from +. (target -. from) *. solve 0. 1. 12
+
+let query_caret_ops progress =
+  let angle = progress *. Float.pi /. 2. in
+  let c = cos angle and s = sin angle in
+  let x u v = 8. +. c *. u -. s *. v
+  and y u v = 8. +. s *. u +. c *. v in
+  let move u v = Lui_paint_ops.Move_to (x u v, y u v)
+  and line u v = Lui_paint_ops.Line_to (x u v, y u v)
+  and curve a b d e u v =
+    Lui_paint_ops.Cubic_to (x a b, y a b, x d e, y d e, x u v, y u v) in
+  [fill_path ~color:"var(--ls-primary-text-color)"
+     ~commands:[move (-3.) 4.; line (-3.) (-4.);
+                curve (-3.) (-4.56) (-2.33) (-4.84) (-1.93) (-4.44);
+                line 2.07 (-0.44); curve 2.32 (-0.2) 2.32 0.2 2.07 0.44;
+                line (-1.93) 4.44; curve (-2.33) 4.84 (-3.) 4.56 (-3.) 4.; Close]]
+
 let configured_query ~(page : Model.page) query : t =
  Lui_elements.scoped (fun ctx ->
   let uuid = match page.Model.page_uuid with Some uuid -> uuid | None -> Ui_services.env_random_uuid () in
@@ -980,20 +1012,25 @@ let configured_query ~(page : Model.page) query : t =
     | None -> ()
   in
   let css = Ui_services.env_css_animations () in
-  let progress = Signal.state ctx.ui_scheduler (if start_collapsed then 0. else 1.) in
+  let initial = if start_collapsed then 0. else 1. in
+  let progress = Signal.state ctx.ui_scheduler initial in
+  let caret_progress = Signal.state ctx.ui_scheduler initial in
   let animate closing =
     let from = Runtime.signal_get progress in
+    let caret_from = Runtime.signal_get caret_progress in
     let target = if closing then 0. else 1. in
     let start = Ui_services.time_now () in
     let duration = 200. *. abs_float (target -. from) in
     let rec tick () =
       let elapsed = Ui_services.time_now () -. start in
-      if elapsed >= duration then begin
+      let caret = query_caret_progress ~from:caret_from ~target elapsed in
+      Signal.set caret_progress caret;
+      if elapsed >= duration && caret = target then begin
         collapse_timer := None;
         Signal.set progress target;
         if closing then Signal.set render_content false
       end else begin
-        let t = elapsed /. duration in
+        let t = if elapsed >= duration then 1. else elapsed /. duration in
         let eased = t *. t *. (3. -. 2. *. t) in
         Signal.set progress (from +. (target -. from) *. eased);
         collapse_timer := Some (Ui_services.timers_timeout tick 16)
@@ -1076,7 +1113,7 @@ let configured_query ~(page : Model.page) query : t =
   refresh_when_idle ();
   let collapsed_sig = Signal.value collapsed in
   let arrow =
-    if Ui_services.env_css_animations () then
+    if css then
       Ui_parts.class_signal collapsed_sig
         (fun c ->
           if c then "rotating-arrow collapsed" else "rotating-arrow not-collapsed")
@@ -1085,13 +1122,8 @@ let configured_query ~(page : Model.page) query : t =
                ~name:(`app "rotating-arrow")
                ~transition:"transform 100ms ease-in" [] ])
     else
-      icon ~key:"query-caret" ~point_size:16
-        ~name:
-          (reactive
-             (fun c ->
-               `app (if c then "rotating-arrow" else "rotating-arrow-down"))
-             collapsed_sig)
-        []
+      paint ~key:"query-caret" ~width:16 ~height:16
+        ~ops:(reactive query_caret_ops (Signal.value caret_progress)) []
   in
   let on_press _ = toggle_collapsed () in
   let caret =

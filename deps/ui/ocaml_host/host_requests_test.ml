@@ -10,6 +10,22 @@ let () =
 let check message condition = if not condition then failwith message
 
 let () =
+  let open_caret = Views_view.query_caret_progress ~from:0. ~target:1.
+  and close_caret = Views_view.query_caret_progress ~from:1. ~target:0. in
+  let halfway = open_caret 50. in
+  check "Query caret follows CSS ease-in in both directions"
+    (abs_float (halfway -. 0.31536) < 0.001
+     && abs_float (close_caret 50. -. (1. -. halfway)) < 0.001);
+  check "Query caret completes before the 200ms result fold"
+    (open_caret 100. = 1. && close_caret 100. = 0.);
+  let reverse = Views_view.query_caret_progress ~from:halfway ~target:0. in
+  check "Reversing a query caret continues from the displayed angle"
+    (reverse 0. = halfway && reverse 16. < halfway && reverse 32. = 0.);
+  let ops = Views_view.query_caret_ops in
+  check "Intermediate query caret geometry differs from both endpoints"
+    (ops halfway <> ops 0. && ops halfway <> ops 1.)
+
+let () =
   let fields = List.init 90 (fun i ->
     Wire.Keyword ("entry-" ^ string_of_int i), Wire.Int i) in
   let payload = Wire.Array [Wire.Map fields; Wire.Map (List.rev fields)] in
@@ -125,6 +141,11 @@ let () =
   let engine = Text_engine.create ~store:(fun () -> store) ~scale:(fun () -> 1.)
     ~scene:(fun () -> failwith "Text measurement should not paint") in
   let _, layout = Option.get (Text_engine.shaped_flow engine 1 205.) in
+  let editor = Lui_text.layout ~line_height:24. layout.lay_base prefix in
+  Array.iter (fun (line : Lui_text.line_layout) ->
+    check "Wrapped reference titles and their editor share the same baseline within each line"
+      (abs_float (line.ll_baseline -. line.ll_top -. editor.lay_lines.(0).ll_baseline) < 0.01))
+    layout.lay_lines;
   check "Reusing a title layout avoids rebuilding line geometry during paint"
     (snd (Option.get (Text_engine.shaped_flow engine 1 205.)) == layout);
   check "Changing the available width recomputes wrapped title geometry"
@@ -4977,6 +4998,49 @@ let () = with_test_entry (fun () ->
   print_endline "native empty journals projection: OK")
 
 let () = with_test_entry (fun () ->
+  let module W = Wire in
+  let days = List.init 9 (fun i ->
+    W.Map [W.kw "block/uuid", W.Uuid ("day-" ^ string_of_int i);
+           W.kw "block/title", W.String ("Day " ^ string_of_int i)]) in
+  let journals = List.mapi (fun i day ->
+    let page = Option.get (Decode.page_of_route_info day) in
+    {page with Model.page_outline_pending = i = 5}) days in
+  let old_model = !Runtime.read_model and old_worker = !Runtime.worker
+  and old_send = !Runtime.app_send and old_flush = !Runtime.app_flush
+  and old_journals = !Runtime.current_journals and old_generation = !Runtime.load_gen
+  and old_more = !Router.journals_has_more in
+  Fun.protect ~finally:(fun () ->
+    Runtime.read_model := old_model; Runtime.worker := old_worker;
+    Runtime.app_send := old_send; Runtime.app_flush := old_flush;
+    Runtime.current_journals := old_journals; Runtime.load_gen := old_generation;
+    Router.journals_has_more := old_more) (fun () ->
+    let scheduler = Signal.scheduler () in
+    Editor_state.st := Some (Signal.state scheduler Editor_state.initial);
+    let model = ref {Model.initial with repo=Some "journal-refresh"; route=Model.Journals;
+      journals; journals_status=Model.Journal_loaded} in
+    Runtime.read_model := (fun () -> !model);
+    Runtime.current_journals := journals;
+    Runtime.app_send := (fun action -> model := Update.apply !model action; true);
+    Runtime.app_flush := (fun () -> Signal.stabilize scheduler);
+    let fetched = ref [] in
+    Runtime.worker := Some {
+      Worker_client.invoke_fn = (fun name args ->
+        Js.Promise.resolve (match name, args with
+          | "thread-api/get-latest-journals", [_; W.Int count] -> W.Array (List.take count days)
+          | "thread-api/get-page-blocks-tree", [_; page; _] ->
+              fetched := page :: !fetched; W.Array []
+          | _ -> failwith ("Unexpected journal refresh request: " ^ name)));
+      on_message=(fun _ _ -> ()); dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
+    let result = Router.load_journals_owned (Option.get (Runtime.capture_reload_origin ())) in
+    Host.drain ();
+    check "Refreshing the current route keeps older journals in the scrolled window"
+      (match result.Js.Promise.state with
+       | Js.Promise.Resolved (Runtime.Reload_published _) -> (!model).journals = journals
+       | _ -> false);
+    check "Refreshing a journal window leaves unvisited summaries lazy"
+      (List.length !fetched = 8 && not (List.mem (W.Uuid "day-5") !fetched))))
+
+let () = with_test_entry (fun () ->
   let mount_dispose () =
     let weak = Weak.create 1 in
     let store = Lui_store.create () in
@@ -5278,6 +5342,49 @@ let () = with_test_entry (fun () ->
     List.iter prerr_endline (List.rev !errors);
     check "Shared child guide geometry" (!errors=[])));
   print_endline "native shared child guide geometry: OK"
+
+let () = with_test_entry (fun () ->
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let registry = Lui_extension.registry () in
+  Logseq_el.register_all registry; Logseq_katex.register registry;
+  Logseq_codemirror.register registry; Logseq_editor.register registry;
+  let module P = Outliner_projection in
+  let child = Model.empty_block ~uuid:"flat-child" ~title:"Child" ~is_page:false in
+  let parent = Model.empty_block ~uuid:"flat-parent" ~title:"Parent" ~is_page:false in
+  Properties_state.prime_empty_block_areas ["flat-parent"; "flat-child"];
+  let row heading =
+    P.Block {block={parent with block_heading=heading; block_children=[child]};
+      scope="main"; row_key="flat-parent"; header_key="header"; page_uuid=None;
+      depth=0; ancestors=[]} in
+  let source = ref None in
+  let app = Lui_app.create_with_extensions backend registry Model.initial (fun m _ -> m)
+    (fun ctx model _ ->
+      let state = Outline_viewport_state.create ctx model in
+      let signal = Signal.state ctx.Lui_ui.ui_scheduler (row None) in
+      source := Some signal;
+      let threading, active_chain = Tree.threading_inputs ctx.ui_scheduler in
+      Flat_outliner.block_row ~state ~library:false ~threading ~active_chain
+        ~source:(Signal.value signal)) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    List.iter (fun heading ->
+      Signal.set (Option.get !source) (row heading);
+      ignore (Lui_app.flush app);
+      let layout = Lui_layout.create () in
+      Lui_layout.sync ~scale:2. ~width:1200. ~height:600. layout store;
+      let rect prop value =
+        let id = List.find (fun id -> Lui_store.prop store id prop = Some value)
+          (Lui_store.preorder store) in
+        Option.get (Lui_layout.rect layout id) in
+      let dot = rect "style-class" (StringValue "bullet")
+      and connector = rect "background"
+        (StringValue "var(--lx-gray-04-alpha, var(--ls-guideline-color))") in
+      check "The parent connector starts inside the bullet and extends below it"
+        (connector.y >= dot.y && connector.y <= dot.y +. dot.h
+         && connector.y +. connector.h > dot.y +. dot.h))
+      [None; Some 1; Some 2; Some 3; None]))
 
 let () = with_test_entry (fun () ->
   let old_state = !Editor_state.st and old_fields = !Editor_state.field_sigs_opt in

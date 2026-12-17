@@ -828,11 +828,14 @@ let shaped_flow t id offered =
       | true, Some minimum, Some (source, height, adjusted)
         when source == layout && height = minimum -> adjusted
       | true, Some minimum, _ ->
-          (* The outline's line height is a minimum. Tall inline math
-             expands its own line without expanding other wrapped lines. *)
+          (* Match the editor's centered line box. Adding all the extra
+             height to leading would leave the baseline at the top.
+             Tall inline objects still expand only their own line. *)
           let lines = Array.map (fun (line : Lui_text.line_layout) ->
             let shaped = line.ll_line in
-            { shaped with leading = shaped.leading +. Float.max 0. (minimum -. line.ll_height) })
+            let half = (minimum -. line.ll_height) /. 2. in
+            if half <= 0. then shaped
+            else { shaped with ascent = shaped.ascent +. half; descent = shaped.descent +. half })
             layout.lay_lines
           in
           let adjusted =
