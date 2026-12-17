@@ -108,6 +108,12 @@ let cases = [
     {|export function run() { return [{kind:"exitEditing"},{kind:"insertText",text:"x"}]; }|}
     (Error Invalid_request);
   case "imports disabled" {|import "os"; export function run(){return [];}|} (Error Unsupported);
+  case "simple query pagination arguments rejected"
+    {|export function run(host) { return host.querySimple({text:"(and [[x]])", limit: 10}); }|}
+    (Error Unsupported);
+  case "simple query text type enforced"
+    {|export function run(host) { return host.querySimple({text: 10}); }|}
+    (Error Invalid_request);
   case "execution deadline enforced"
     {|export function run() { for (;;) {} }|} (Error Resource_limit);
   case "synchronous work beyond one pump slice"

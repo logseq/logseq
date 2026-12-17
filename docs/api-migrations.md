@@ -1322,7 +1322,10 @@ Portable plugins can contribute block context menu items through operation 57
 chrome registration kind `block-context-menu`; invocation supplies the context
 block UUID. `DB.querySimple` uses operation 60 as a capability-gated bridge to
 the legacy simple-query DSL because that DSL is host graph semantics rather
-than raw DataScript. Both APIs follow the existing invocation, validation and
+than raw DataScript. It accepts only `text`: the legacy `sourceBlockUuid`,
+`cursor` and `limit` arguments describe host graph state this boundary does not
+carry, and are rejected as `Unsupported` rather than silently ignored. Both
+APIs follow the existing invocation, validation and
 capability rules; older hosts report `Unsupported`.
 
 ## Portable plugin UI actions: clipboard text and toast notifications

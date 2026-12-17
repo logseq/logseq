@@ -831,15 +831,15 @@ function datascriptQuery<T = Data>(
 /* Legacy simple queries (the {{query ...}} language) are evaluated by the
    graph worker. Portable DB.q deliberately means raw DataScript, so this is
    the narrow compatibility capability for plugins whose source format is the
-   simple-query DSL; it is not a general query expansion. */
-function querySimple<T = Data>(request: {
-  text: string
-  sourceBlockUuid?: string
-  cursor?: string
-  limit?: number
-}): Promise<T | null> {
+   simple-query DSL; it is not a general query expansion. The legacy pagination
+   arguments (sourceBlockUuid, cursor, limit) are host-side graph state the
+   portable boundary does not carry, so they are rejected instead of silently
+   ignored. */
+function querySimple<T = Data>(request: { text: string }): Promise<T | null> {
   const copy = data(request) as Record<string, unknown>
-  if (!copy || typeof copy.text !== 'string' || !copy.text.length) failure('Invalid_request')
+  if (!copy || typeof copy.text !== 'string' || !copy.text.length)
+    failure('Invalid_request')
+  for (const key of Object.keys(copy)) if (key !== 'text') failure('Unsupported')
   return call((host) => host.querySimple(copy as Data)) as Promise<T | null>
 }
 
