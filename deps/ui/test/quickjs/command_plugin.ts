@@ -16,7 +16,13 @@ void logseq.ready(async () => {
     const tag = await editor.createTag('PortableTag')
     const found = await editor.getTag('PortableTag')
     if (!tag.uuid || found?.uuid !== tag.uuid) throw Error('tag lookup failed')
-    const prop = await editor.upsertProperty('rating', { type: 'number', cardinality: 'one' })
+    const prop = await editor.upsertProperty(
+      'rating', { type: 'number', cardinality: 'one' }, { name: 'Review score' }
+    )
+    await editor.upsertProperty('rating', { hide: true })
+    const updated = await editor.getProperty('rating')
+    if (updated?.title !== 'Review score' || updated.type !== 'number')
+      throw Error('partial update replaced the property name or type')
     if (!prop.id || (await editor.getProperty('rating'))?.id !== prop.id) throw Error('property lookup failed')
     if (!(await editor.getTagsByName('PortableTag')).some(item => item.uuid === tag.uuid))
       throw Error('tag lookup by name failed')

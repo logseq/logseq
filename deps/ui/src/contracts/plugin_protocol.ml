@@ -35,7 +35,7 @@ type schema_read =
   | All_tags | All_properties | Tags_by_name of string
   | Find_tag of identity | Tag_objects of identity | Find_property of string
 type property_schema = {
-  property_type : string;
+  property_type : string option;
   cardinality : string option;
   hide : bool option;
   public : bool option;
@@ -47,7 +47,7 @@ type mutation =
   | Tag_property of identity * identity * bool
   | Property_classes of identity * identity list
   | Property_choices of identity * identity list
-  | Define_property of property_key * property_schema * string
+  | Define_property of property_key * property_schema * string option
   | Delete_property of property_key
   | Assign_property of {
       target : identity;
@@ -1328,13 +1328,13 @@ let decode_property_schema fields =
     | ("type", Json.String kind) :: rest
       when List.mem kind ["default"; "number"; "date"; "datetime"; "checkbox";
         "url"; "node"; "asset"; "json"; "string"] ->
-        parse {schema with property_type = kind} rest
+        parse {schema with property_type = Some kind} rest
     | ("cardinality", Json.String (("one" | "many") as value)) :: rest ->
         parse {schema with cardinality = Some value} rest
     | ("hide", Json.Bool flag) :: rest -> parse {schema with hide = Some flag} rest
     | ("public", Json.Bool flag) :: rest -> parse {schema with public = Some flag} rest
     | _ -> Error Invalid_request in
-  parse {property_type = "default"; cardinality = None; hide = None; public = None} fields
+  parse {property_type = None; cardinality = None; hide = None; public = None} fields
 
 (* Only these schema operations cross the portable boundary. Never forward
    arbitrary SDK names, attributes or outliner operations from guest code. *)
@@ -1361,8 +1361,8 @@ let decode_schema = function
       let* key = property_key name in
       let* schema = decode_property_schema fields in
       let* title = match opts with
-        | Json.Object [] -> Ok name
-        | Json.Object ["name", Json.String title] -> page_title title
+        | Json.Object [] -> Ok None
+        | Json.Object ["name", Json.String title] -> Result.map Option.some (page_title title)
         | _ -> Error Invalid_request in
       Ok (Mutate (Define_property (key, schema, title)))
   | [|Json.String "assignProperty"; target; Json.String key; Json.Array values;

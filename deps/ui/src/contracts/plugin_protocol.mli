@@ -26,7 +26,7 @@ type schema_read =
   | All_tags | All_properties | Tags_by_name of string
   | Find_tag of identity | Tag_objects of identity | Find_property of string
 type property_schema = {
-  property_type : string;
+  property_type : string option;
   cardinality : string option;
   hide : bool option;
   public : bool option;
@@ -38,7 +38,7 @@ type mutation =
   | Tag_property of identity * identity * bool
   | Property_classes of identity * identity list
   | Property_choices of identity * identity list
-  | Define_property of property_key * property_schema * string
+  | Define_property of property_key * property_schema * string option
   | Delete_property of property_key
   | Assign_property of {
       target : identity;

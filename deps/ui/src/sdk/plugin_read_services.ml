@@ -100,7 +100,7 @@ let read_schema repo id request =
 let property_schema_wire schema =
   let opt key f value = Option.map (fun v -> Wire.kw key, f v) value in
   Wire.Map (List.filter_map Fun.id [
-    Some (Wire.kw "logseq.property/type", Wire.kw schema.property_type);
+    opt "logseq.property/type" Wire.kw schema.property_type;
     opt "db/cardinality" (fun card -> Wire.kw ("db.cardinality/" ^ card)) schema.cardinality;
     opt "logseq.property/hide?" (fun b -> Wire.Bool b) schema.hide;
     opt "public?" (fun b -> Wire.Bool b) schema.public])
@@ -571,7 +571,11 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
             apply_one "add-existing-values-to-closed-values" [Wire.kw ident; Wire.Array ids]
         | Define_property (key, schema, title) ->
             let ident = property_ident key in
-            let options = Wire.Map [Wire.kw "property-name", Wire.String title] in
+            (* The worker supplies defaults for new properties and preserves
+               omitted attributes on updates. *)
+            let options = Wire.Map (match title with
+              | Some name -> [Wire.kw "property-name", Wire.String name]
+              | None -> []) in
             Js.Promise.resolve ([op "upsert-property"
               [Wire.kw ident; property_schema_wire schema; options]], Defined ident)
         | Assign_property {target; key; values; reset; entity_id} ->
