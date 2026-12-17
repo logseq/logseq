@@ -299,6 +299,16 @@
         new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true})));
     }, {capture: true, once: true})"))
 
+(deftest esc-after-date-picker-leaves-the-block
+  (testing "Esc closes the /Date picker, and Esc again leaves the block though focus is left on the page"
+    (b/new-block "picked ")
+    (util/input-command "Date picker")
+    (w/wait-for (str date-picker-input-selector ":focus"))
+    (k/esc)
+    (w/wait-for-not-visible ".ls-date-picker")
+    (k/esc)
+    (assert/assert-non-editor-mode)))
+
 (deftest date-picker-fast-enter-test
   (testing "Enter right after choosing /Date picker with Enter inserts what a slower Enter does"
     (b/new-block "slow ")
