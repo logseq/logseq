@@ -495,8 +495,14 @@ def build(output, lui_source=None, build_root=None, identity=None):
             dependencies = subprocess.check_output(["otool", "-L", host], text=True)
             if "libSDL3" not in dependencies:
                 raise ValueError("The native host must link SDL3 so its runtime can be bundled")
-            run("dylibbundler", "-b", "-cd", "-x", host, "-x", worker,
-                "-d", contents / "Frameworks", "-p", "@executable_path/../Frameworks/")
+            # CMake builds of SDL3 use an @rpath install name. Give the bundler
+            # the same library directory as the linker and abort on any prompt.
+            sdl_libdir = subprocess.check_output(
+                ["pkg-config", "--variable=libdir", "sdl3"],
+                text=True, env=build_environment).strip()
+            run("dylibbundler", "-b", "-cd", "-x", host, "-x", worker, "-s", sdl_libdir,
+                "-d", contents / "Frameworks", "-p", "@executable_path/../Frameworks/",
+                input=b"quit\n")
             frameworks = contents / "Frameworks"
             code_editor_source = host_build / "default/native/code_editor/logseq_code_editor.cmxs"
             code_editor = frameworks / code_editor_source.name
