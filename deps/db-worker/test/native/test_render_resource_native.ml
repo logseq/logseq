@@ -2409,7 +2409,19 @@ let test_view_data_resource_supports_every_feature_flat_rows () =
              ; Wire.Map
                  [ kw "feature-type", kw "linked-references"
                  ; kw "sorting", sorting_title_asc ] ]
-      , [ wkey [ kw "graph" ] ]
+      , [ wkey [ kw "entity"; wu (u "other-view") ]
+        ; wkey [ kw "entity"; wu (u "view-owner") ]
+        ; wkey [ kw "refs"; wu (u "view-owner") ]
+        ; wkey [ kw "ref-scope" ]
+        ; wkey [ kw "attr"; kw "block/title" ]
+        ; wkey [ kw "attr"; kw "block/refs" ]
+        ; wkey [ kw "attr"; kw "block/page" ]
+        ; wkey [ kw "attr"; kw "block/parent" ]
+        ; wkey [ kw "attr"; kw "block/tags" ]
+        ; wkey [ kw "attr"; kw "db/ident" ]
+        ; wkey [ kw "attr"; kw "logseq.property/view-for" ]
+        ; wkey [ kw "attr"; kw "logseq.property/hide?" ]
+        ; wkey [ kw "attr"; kw "logseq.property/deleted-at" ] ]
       , u "reference-block" )
     ; ( wkey [ kw "view-data"; wu unlinked_view
              ; Wire.Map
@@ -2477,8 +2489,8 @@ let test_refs_count_sort_watches_reference_edits () =
     (wkey_has r.watch_keys (wkey [ kw "attr"; kw "block/refs" ]))
 
 (* Bug 25 — a save-block title edit emits :block/refs datoms. Linked
-   references use the conservative watch-all dependency because descendant
-   and hidden-branch membership is opaque; unlinked references keep no keys
+   references declare the shared conservative dependency keys for descendant
+   and hidden-branch membership; unlinked references keep no keys
    (cljs parity). Both view values flip on refetch. *)
 let test_view_ref_watch_keys_cover_block_ref_edits () =
   let conn, u = render_resource_fixture () in
@@ -2508,8 +2520,11 @@ let test_view_ref_watch_keys_cover_block_ref_edits () =
     | _ -> false
   in
   let lr = call_resource db linked_key in
-  check "linked watch all" lr.watch_all;
-  check "linked watch keys empty" (lr.watch_keys = []);
+  check "linked watch is scoped" (not lr.watch_all);
+  check "linked watch refs owner"
+    (wkey_has lr.watch_keys (wkey [ kw "refs"; wu (u "page") ]));
+  check "linked watch reference edits"
+    (wkey_has lr.watch_keys (wkey [ kw "attr"; kw "block/refs" ]));
   let ur = call_resource db unlinked_key in
   check "unlinked watch empty (cljs parity)" (ur.watch_keys = []);
   check "baseline unlinked rows contain block" (row_has ur.value block_uuid);
