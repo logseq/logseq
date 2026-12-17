@@ -1375,6 +1375,16 @@ CAMLprim value logseq_native_set_ime_character_rects(value id_v, value marked_v,
 #include "host_http_video.h"
 #include <math.h>
 
+/* Intel passes a hidden result pointer for CGRect. The Objective-C
+   dispatcher must account for it before looking up the receiver. */
+static CGRect logseq_get_rect(id receiver, const char *name) {
+#if defined(__x86_64__)
+  return ((CGRect (*)(id, SEL))objc_msgSend_stret)(receiver, sel_registerName(name));
+#else
+  return ((CGRect (*)(id, SEL))objc_msgSend)(receiver, sel_registerName(name));
+#endif
+}
+
 typedef struct { unsigned long location, length; } LogseqImeRange;
 typedef struct { double x, y, h, wrap_edge; } LogseqImeCaret;
 static CGRect (*ime_first_rect_parent)(id, SEL, LogseqImeRange, LogseqImeRange *);
@@ -1421,13 +1431,11 @@ static CGRect logseq_ime_first_rect(id responder, SEL selector, LogseqImeRange r
   id window = send(responder, sel_registerName("window"));
   id view = send(window, sel_registerName("contentView"));
 #if defined(__x86_64__)
-  CGRect (*send_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend_stret;
   CGRect (*convert)(id, SEL, CGRect) = (CGRect (*)(id, SEL, CGRect))objc_msgSend_stret;
 #else
-  CGRect (*send_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend;
   CGRect (*convert)(id, SEL, CGRect) = (CGRect (*)(id, SEL, CGRect))objc_msgSend;
 #endif
-  CGRect bounds = send_rect(view, sel_registerName("bounds"));
+  CGRect bounds = logseq_get_rect(view, "bounds");
   CGRect rect = CGRectMake(left, bounds.size.height - y - height,
                           right > left ? right - left : 1., height);
   if (actual) *actual = (LogseqImeRange){first, covered};
@@ -1602,12 +1610,7 @@ static id logseq_ax_hit_control(id children, CGPoint point) {
   while (count > 0) {
     id child = ((id (*)(id, SEL, unsigned long))objc_msgSend)(
       children, sel_registerName("objectAtIndex:"), --count);
-    SEL frame_selector = sel_registerName("accessibilityFrame");
-#if defined(__x86_64__)
-    CGRect frame = ((CGRect (*)(id, SEL))objc_msgSend_stret)(child, frame_selector);
-#else
-    CGRect frame = ((CGRect (*)(id, SEL))objc_msgSend)(child, frame_selector);
-#endif
+    CGRect frame = logseq_get_rect(child, "accessibilityFrame");
     if (!CGRectContainsPoint(frame, point)) continue;
     id descendants = ((id (*)(id, SEL))objc_msgSend)(
       child, sel_registerName("accessibilityChildren"));
@@ -2316,12 +2319,7 @@ static IMP logseq_set_style_mask_parent;
 static void logseq_remember_windowed_frame(id window, SEL selector, id note) {
   (void)selector;
   (void)note;
-#if defined(__x86_64__)
-  CGRect (*get_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend_stret;
-#else
-  CGRect (*get_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend;
-#endif
-  CGRect frame = get_rect(window, sel_registerName("frame"));
+  CGRect frame = logseq_get_rect(window, "frame");
   id saved = ((id (*)(Class, SEL, CGRect))objc_msgSend)(
       objc_getClass("NSValue"), sel_registerName("valueWithRect:"), frame);
   objc_setAssociatedObject(window, &logseq_windowed_frame_key, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -2331,14 +2329,9 @@ static void logseq_restore_windowed_frame(id window, SEL selector, id saved) {
   (void)selector;
   if (saved != objc_getAssociatedObject(window, &logseq_windowed_frame_key)) return;
   objc_setAssociatedObject(window, &logseq_windowed_frame_key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-#if defined(__x86_64__)
-  CGRect (*get_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend_stret;
-#else
-  CGRect (*get_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend;
-#endif
-  CGRect before = get_rect(saved, sel_registerName("rectValue"));
-  CGRect current = get_rect(window, sel_registerName("frame"));
-  CGRect layout = get_rect(window, sel_registerName("contentLayoutRect"));
+  CGRect before = logseq_get_rect(saved, "rectValue");
+  CGRect current = logseq_get_rect(window, "frame");
+  CGRect layout = logseq_get_rect(window, "contentLayoutRect");
   double titlebar = current.size.height - CGRectGetMaxY(layout);
   /* AppKit can add or subtract a titlebar from the restored frame
      while leaving its origin and width intact. Preserve other
@@ -2486,13 +2479,7 @@ CAMLprim void logseq_native_metal_noanim(value id_v) {
 /* Match the header center and use the same inset above and left of Close. */
 static double logseq_window_buttons_right(id window, id content,
                                           double header_height, bool align) {
-  CGRect (*view_rect)(id, SEL) =
-#if defined(__x86_64__)
-      (CGRect (*)(id, SEL))objc_msgSend_stret;
-#else
-      (CGRect (*)(id, SEL))objc_msgSend;
-#endif
-  CGRect bounds = view_rect(content, sel_registerName("bounds"));
+  CGRect bounds = logseq_get_rect(content, "bounds");
   bool flipped = ((bool (*)(id, SEL))objc_msgSend)(
       content, sel_registerName("isFlipped"));
   CGPoint header_center =
@@ -2509,7 +2496,7 @@ static double logseq_window_buttons_right(id window, id content,
         button, sel_registerName("superview"));
     if (parent == nil || ((bool (*)(id, SEL))objc_msgSend)(
                             button, sel_registerName("isHidden"))) continue;
-    CGRect frame = view_rect(button, sel_registerName("frame"));
+    CGRect frame = logseq_get_rect(button, "frame");
     if (align) {
       CGPoint center = convert(parent, sel_registerName("convertPoint:fromView:"),
                                header_center, content);
@@ -2936,9 +2923,9 @@ CAMLprim value logseq_native_software_begin(value id_v, value dimensions) {
     if (!surface) caml_raise_out_of_memory();
     id native_window = (id)logseq_cocoa_window(SDL_GetWindowFromID(Int_val(id_v)));
     id content = ((id (*)(id, SEL))objc_msgSend)(native_window, sel_registerName("contentView"));
-    ls_nsrect bounds = ((ls_nsrect (*)(id, SEL))objc_msgSend)(content, sel_registerName("bounds"));
+    CGRect bounds = logseq_get_rect(content, "bounds");
     id view = ((id (*)(Class, SEL))objc_msgSend)(logseq_software_class(), sel_registerName("alloc"));
-    view = ((id (*)(id, SEL, ls_nsrect))objc_msgSend)(view, sel_registerName("initWithFrame:"), bounds);
+    view = ((id (*)(id, SEL, CGRect))objc_msgSend)(view, sel_registerName("initWithFrame:"), bounds);
     ((void (*)(id, SEL, unsigned long))objc_msgSend)(view, sel_registerName("setAutoresizingMask:"), 2 | 16);
     id layer = ((id (*)(Class, SEL))objc_msgSend)(objc_getClass("CALayer"), sel_registerName("layer"));
     ((void (*)(id, SEL, id))objc_msgSend)(view, sel_registerName("setLayer:"), layer);
@@ -3077,9 +3064,9 @@ CAMLprim value logseq_native_software_present(value id_v) {
   Class transaction = objc_getClass("CATransaction");
   ((void (*)(Class, SEL))objc_msgSend)(transaction, sel_registerName("begin"));
   ((void (*)(Class, SEL, int))objc_msgSend)(transaction, sel_registerName("setDisableActions:"), 1);
-  ls_nsrect bounds = ((ls_nsrect (*)(id, SEL))objc_msgSend)(surface->view, sel_registerName("bounds"));
-  double scale_y = bounds.h / surface->h;
-  double scale_x = bounds.w / surface->w;
+  CGRect bounds = logseq_get_rect(surface->view, "bounds");
+  double scale_y = bounds.size.height / surface->h;
+  double scale_x = bounds.size.width / surface->w;
   /* A resize can move even an unchanged band. Otherwise leave its layers
      untouched when only the caret or a few rows were repainted. */
   bool resized = surface->scale_x != scale_x || surface->scale_y != scale_y;
@@ -3184,9 +3171,9 @@ CAMLprim value logseq_native_software_composite(value id_v) {
   CGColorSpaceRelease(color);
   if (!context) caml_failwith("Cannot create software composition readback");
   id layer = ((id (*)(id, SEL))objc_msgSend)(surface->view, sel_registerName("layer"));
-  ls_nsrect bounds = ((ls_nsrect (*)(id, SEL))objc_msgSend)(layer, sel_registerName("bounds"));
+  CGRect bounds = logseq_get_rect(layer, "bounds");
   CGContextTranslateCTM(context, 0, surface->h);
-  CGContextScaleCTM(context, surface->w / bounds.w, -surface->h / bounds.h);
+  CGContextScaleCTM(context, surface->w / bounds.size.width, -surface->h / bounds.size.height);
   ((void (*)(id, SEL, CGContextRef))objc_msgSend)(layer, sel_registerName("renderInContext:"), context);
   CGContextRelease(context);
   CAMLreturn(out);
@@ -4363,16 +4350,6 @@ static id mp_key_win(void) {
   return win;
 }
 
-static CGRect mp_view_bounds(id view) {
-  CGRect (*bounds)(id, SEL) =
-#if defined(__x86_64__)
-      (CGRect (*)(id, SEL))objc_msgSend_stret;
-#else
-      (CGRect (*)(id, SEL))objc_msgSend;
-#endif
-  return bounds(view, sel_registerName("bounds"));
-}
-
 static mp_pt mp_view_pt(id view, CGRect bounds, double x, double y) {
   bool flipped = ((bool (*)(id, SEL))objc_msgSend)(
       view, sel_registerName("isFlipped"));
@@ -4382,7 +4359,7 @@ static mp_pt mp_view_pt(id view, CGRect bounds, double x, double y) {
 
 /* Convert an app top-left-origin point into a window point. */
 static mp_pt mp_win_pt(id cv, double app_x, double app_top_y) {
-  mp_pt pv = mp_view_pt(cv, mp_view_bounds(cv), app_x, app_top_y);
+  mp_pt pv = mp_view_pt(cv, logseq_get_rect(cv, "bounds"), app_x, app_top_y);
   return ((mp_pt(*)(id, SEL, mp_pt, id))objc_msgSend)(
       cv, sel_registerName("convertPoint:toView:"), pv, nil);
 }
@@ -4460,7 +4437,7 @@ static id mp_native_items(jsv *items, const char *title, id target) {
 
 static void mp_show_anchored(id menu, id view, jsv *anchor) {
   CGSize size = ((CGSize (*)(id, SEL))objc_msgSend)(menu, sel_registerName("size"));
-  CGRect bounds = mp_view_bounds(view);
+  CGRect bounds = logseq_get_rect(view, "bounds");
   double x = js_num(anchor, "x", 0), y = js_num(anchor, "y", 0);
   double w = js_num(anchor, "width", 0), h = js_num(anchor, "height", 0);
   double offset = js_num(anchor, "offset", 0);
