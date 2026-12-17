@@ -276,3 +276,36 @@
       (is (tag-pill/picking? ctx))
       (is (not (tag-pill/picks-on-enter? ctx)))
       (is (= ["{1} keep as text"] (footer-keys ctx))))))
+
+(deftest a-tag-decision-lives-in-the-picker-alone
+  (load-graph!)
+  (let [ctx (picker-ctx)
+        essay (db/get-case-page "Essay")]
+    (testing "`eded #essay`, Essay a page: the picker offers Convert, ↵ alone converts, and the list doesn't"
+      (type! ctx "eded #essay" true)
+      (is (:convert-page-to-tag? (:chosen (tag-pill/model ctx))))
+      (is (tag-pill/picks-on-enter? ctx))
+      (is (nil? (:ghost (tag-pill/model ctx))) "no grey completion, so ⇥ and → have none to take")
+      (is (= ["{1} convert" "{1} keep as text"] (footer-keys ctx)))
+      (is (not (tag-pill/list-offers-convert? ctx essay))))
+    (testing "the picker never opened (pasted), or closed by typing on: the list offers it"
+      (type! ctx "eded #essay" false)
+      (is (tag-pill/list-offers-convert? ctx essay))
+      (type! ctx "eded #essay " true)
+      (is (tag-pill/list-offers-convert? ctx essay)))
+    (testing "Esc turned it down: the list doesn't offer it again"
+      (type! ctx "eded #essay" true)
+      (#'tag-pill/decline! ctx)
+      (type! ctx "eded #essay" false)
+      (is (not (tag-pill/list-offers-convert? ctx essay)))
+      (type! ctx "eded #essay notes" false)
+      (is (not (tag-pill/list-offers-convert? ctx essay)) "typing on past it"))
+    (testing "…until `#essay` leaves the input: typed afresh, it's offered again"
+      (#'tag-pill/forget-declined! ctx "eded #ess")
+      (type! ctx "eded #essay" false)
+      (is (tag-pill/list-offers-convert? ctx essay)))
+    (testing "Esc on a picker without Convert turns nothing down"
+      (type! ctx "eded #rea" true)
+      (#'tag-pill/decline! ctx)
+      (type! ctx "eded #essay" false)
+      (is (tag-pill/list-offers-convert? ctx essay)))))

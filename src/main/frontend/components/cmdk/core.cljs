@@ -243,7 +243,8 @@
   "Rows for a title with tags (`Notes #Lecture`): make the page with the
    tags, or open the page of that title / add the tags to it. A `#name`
    that is a page instead of a tag holds the row back and offers that
-   page's Convert row after it."
+   page's Convert row after it, unless the picker offers it (it's up) or
+   Esc there turned it down."
   [tag-ctx title tag-names]
   (let [picking? (tag-pill/picking? tag-ctx)
         ;; an existing tag in its own spelling, however it was typed
@@ -276,7 +277,10 @@
                       (t :cmdk.info/page-not-tag (count plain-pages)
                          (apply str (locale-join-rich-text (map (comp pr-str :block/title) plain-pages))))))
         convert-rows (when-not self-tag?
-                       (map convert-page-item (filter tag-pill/can-become-tag? plain-pages)))]
+                       (->> plain-pages
+                            (filter #(and (tag-pill/can-become-tag? %)
+                                          (tag-pill/list-offers-convert? tag-ctx %)))
+                            (map convert-page-item)))]
     (into
      (if page
        (existing-page-items page tags {:picking? picking? :invalid invalid})
@@ -302,9 +306,11 @@
 
 (defn- page-or-tag-items
   "Today's Create page / Create tag / Configure tag row, for text without
-   tags or with nothing but one (`#Lecture`)."
-  [q tokens title]
-  (let [sole-tag (tag-tokens/sole-tag q)
+   tags or with nothing but one (`#Lecture`). While the picker is up for
+   that one, making the tag (Create tag, Convert) is the picker's alone."
+  [tag-ctx q tokens title]
+  (let [picking? (tag-pill/picking? tag-ctx)
+        sole-tag (tag-tokens/sole-tag q)
         class? (string/starts-with? (string/triml q) "#")
         class-name (string/trim (or sole-tag (tag-tokens/class-text (string/triml q))))
         ;; any case, or the tag it's an alias of
@@ -330,9 +336,15 @@
       (existing-page-items existing [] {})
 
       ;; `#Research` with Research a page: its Convert row, which shows the
-      ;; tag once done
+      ;; tag once done (none while the picker offers it, or once Esc there
+      ;; turned it down)
       (and page-to-tag (not invalid))
-      [(assoc (convert-page-item page-to-tag) :show-tag? true)]
+      (when (tag-pill/list-offers-convert? tag-ctx page-to-tag)
+        [(assoc (convert-page-item page-to-tag) :show-tag? true)])
+
+      ;; …and its New tag row (one that can't be made keeps its reason here)
+      (and picking? class? (not class) (not invalid))
+      nil
 
       (and (or class? class (nil? (db/get-page q)))
            (not (and class? (string/blank? class-name))))
@@ -367,10 +379,10 @@
               (tagged-page-items tag-ctx (tag-tokens/strip-tags q) tag-names))
 
         tags?
-        (page-or-tag-items q tokens (tag-tokens/strip-tags q))
+        (page-or-tag-items tag-ctx q tokens (tag-tokens/strip-tags q))
 
         :else
-        (page-or-tag-items q [] q)))))
+        (page-or-tag-items tag-ctx q [] q)))))
 
 (defn default-item
   "The row ↵ runs when nothing is highlighted: the first row, skipping a

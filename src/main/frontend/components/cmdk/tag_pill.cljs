@@ -50,6 +50,9 @@
      :*idx (atom 0)
      ;; what the status line last said a pick did ("Read tag added")
      :*announcement (atom nil)
+     ;; lower-cased names whose "Convert … to tag" Esc turned down, while
+     ;; a `#name` in the input still names them
+     :*declined (atom #{})
      :*catalog (atom nil)
      ;; the db's max-tx when the catalog was read
      :*catalog-tx (atom nil)
@@ -419,8 +422,9 @@
 
 (defn picking?
   "Whether the picker is up for the token at the caret, so the results below
-   only wait: none is highlighted, create rows show the text as typed, and
-   the list recedes behind it."
+   only wait: none is highlighted, create rows show the text as typed, the
+   tag's own rows (Convert, Create tag) are the picker's alone, and the
+   list recedes behind it."
   [ctx]
   (some? (:active (model ctx))))
 
@@ -536,6 +540,36 @@
   #{"deleteContentBackward" "deleteWordBackward" "deleteSoftLineBackward"
     "deleteHardLineBackward"})
 
+(defn- decline!
+  "Esc closed the picker: a \"Convert … to tag\" it offered was turned
+   down, so the Omnibox's list doesn't offer it again."
+  [ctx]
+  (when-let [names (seq (keep #(when (:convert-page-to-tag? %)
+                                 (common-util/page-name-sanity-lc (:block/title %)))
+                              (:rows (model ctx))))]
+    (swap! (:*declined ctx) into names)))
+
+(defn- forget-declined!
+  "Keep a turned-down Convert only while a `#name` in `value` names it: a
+   `#test` typed afresh may be converted again."
+  [ctx value]
+  (when (seq @(:*declined ctx))
+    (let [named (set (keep #(when (tag-tokens/tag-token? %)
+                              (common-util/page-name-sanity-lc (string/trim (:name %))))
+                           (tag-tokens/parse value)))]
+      (swap! (:*declined ctx) #(into #{} (filter named) %)))))
+
+(defn- declined?
+  [ctx page]
+  (contains? @(:*declined ctx) (common-util/page-name-sanity-lc (:block/title page))))
+
+(defn list-offers-convert?
+  "Whether the Omnibox's list may offer converting `page` to a tag: not
+   while the picker is up (Convert is its row then), nor once Esc there
+   turned it down."
+  [ctx page]
+  (not (or (picking? ctx) (declined? ctx page))))
+
 (defn on-input!
   "After the input value changed (not while composing): typing `#` or ⌫ into
    a token opens the popover; leaving the token closes it. Paste, undo and
@@ -547,6 +581,7 @@
           data (some-> native .-data)
           token (token-at-caret el)]
       (reset! (:*caret ctx) (.-selectionStart el))
+      (forget-declined! ctx (.-value el))
       ;; the first tag typed or pasted reads the tag list; a pasted one may
       ;; have been made since it was read
       (when (or (nil? @(:*catalog ctx)) (= input-type "insertFromPaste"))
@@ -814,7 +849,7 @@
       ;; The popover normally takes Esc itself (Radix, before this runs);
       ;; this covers an Esc that reaches us while it is still opening.
       (and (= k "Escape") @(:*open? ctx) (not (shui/popup-escape-handled? e)))
-      (do (util/stop e) (close! ctx) true)
+      (do (util/stop e) (decline! ctx) (close! ctx) true)
 
       (and (not active) (= k "ArrowRight"))
       (boolean (skip-token! ctx e :right))
@@ -1069,6 +1104,8 @@
    :style (when width {:width width})
    :onOpenAutoFocus #(.preventDefault %)
    :onCloseAutoFocus #(.preventDefault %)
+   ;; Esc keeps the token as text, and turns down its Convert row
+   :onEscapeKeyDown (fn [_] (decline! ctx) nil)
    ;; its anchor moves as the input scrolls
    :update-position-strategy "always"
    ;; Clicks in the input are its own business (a click inside a token

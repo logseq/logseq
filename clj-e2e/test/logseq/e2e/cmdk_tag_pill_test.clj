@@ -986,6 +986,81 @@
       (finally
         (close-omnibox!)))))
 
+(defn- list-row
+  "A row of the Omnibox's own list (not the picker's) whose text contains
+   `text`."
+  [text]
+  (loc/filter (str results-list " [data-cmdk-item]") :has-text text))
+
+(deftest convert-lives-in-the-picker-alone
+  (ensure-page! "Convertee")
+  (ensure-tag! "Convertees")
+  (open-omnibox!)
+  (let [convert-row "Convert \"Convertee\" to tag"]
+    (testing "with the picker up, Convert is its row, not the list's; the list keeps its Create row"
+      (type-in-omnibox! "eded #convertee")
+      (w/wait-for picker)
+      (assert/assert-is-visible (loc/filter (str picker " [role=option]") :has-text convert-row))
+      (assert/assert-is-visible (list-row "\"Convertee\" is a page, not a tag"))
+      (assert/assert-have-count (list-row convert-row) 0)
+      (assert/assert-have-count (list-row "New tag") 0))
+
+    (testing "on Convert the footer says ↑↓ choose · ↵ convert · Esc keep as text"
+      (k/arrow-down)
+      (assert/assert-is-visible (loc/filter picker-chosen :has-text convert-row))
+      (assert/assert-is-visible (loc/filter picker-keys :has-text "choose"))
+      (assert/assert-is-visible (loc/filter picker-keys :has-text "convert"))
+      (assert/assert-is-visible (loc/filter picker-keys :has-text "keep as text"))
+      (assert/assert-is-hidden (loc/filter picker-keys :has-text "add"))
+      (assert/assert-is-hidden (keycap "Tab")))
+
+    (doseq [[key-name press!] [["→" k/arrow-right] ["Tab" k/tab]]]
+      (testing (str key-name " on Convert converts nothing and does nothing")
+        (press!)
+        (util/wait-timeout 200)
+        (assert-input-value "eded #convertee")
+        (is (= 15 (caret)))
+        (assert/assert-is-visible (loc/filter picker-chosen :has-text convert-row))
+        (assert/assert-is-visible input)
+        (is (nil? (ls-api-call! :editor.getTag "Convertee")))))
+
+    (testing "Esc keeps the text, and Convert doesn't come back into the list, typing on or not"
+      (k/esc)
+      (w/wait-for-not-visible picker)
+      (assert/assert-have-count (str results-list ".is-behind-tag-picker") 0)
+      (util/wait-timeout 300)
+      (assert-input-value "eded #convertee")
+      (assert/assert-is-visible (list-row "\"Convertee\" is a page, not a tag"))
+      (assert/assert-have-count (list-row convert-row) 0)
+      (util/press-seq " notes" {:delay 20})
+      (assert-input-value "eded #convertee notes")
+      (util/wait-timeout 300)
+      (assert/assert-have-count (list-row convert-row) 0))
+
+    (testing "a tag alone: while the picker is up, New tag is its row and the list has no Create tag"
+      (w/fill input "")
+      (type-in-omnibox! "#Qzvnew")
+      (w/wait-for picker)
+      (assert/assert-is-visible (loc/filter picker-chosen :has-text "New tag"))
+      (util/wait-timeout 300)
+      (assert/assert-have-count (list-row "Create tag") 0)
+      (k/esc)
+      (w/wait-for-not-visible picker)
+      (assert/assert-is-visible (list-row "Create tag")))
+
+    (testing "↵ on Convert converts the page, and its pill takes the tag"
+      (w/fill input "")
+      (type-in-omnibox! "eded #convertee")
+      (w/wait-for picker)
+      (k/arrow-down)
+      (assert/assert-is-visible (loc/filter picker-chosen :has-text convert-row))
+      (k/enter)
+      (w/wait-for-not-visible picker)
+      (is (wait-until #(some? (ls-api-call! :editor.getTag "Convertee"))))
+      (assert/assert-is-visible (loc/filter tag-pill :has-text "#Convertee"))
+      (assert/assert-have-count (list-row convert-row) 0)))
+  (close-omnibox!))
+
 (def ^:private wikidata-api "**/w/api.php**")
 
 (defn- serve-wikidata!
