@@ -146,6 +146,11 @@ let body_size_exceeded max_body_bytes size =
   | Some max_bytes -> size > max_bytes
   | None -> false
 
+let body_chunk_exceeded max_body_bytes current chunk_size =
+  match max_body_bytes with
+  | Some max_bytes -> chunk_size > max_bytes - current
+  | None -> false
+
 let read_chunked_body (r : reader) max_body_bytes : body_read =
   let out = Buffer.create 4096 in
   let total = ref 0 in
@@ -163,9 +168,9 @@ let read_chunked_body (r : reader) max_body_bytes : body_read =
           (match int_of_string_opt ("0x" ^ String.trim size_str) with
            | None | Some 0 -> ignore (read_headers r)
            | Some n ->
-               total := !total + n;
-               if body_size_exceeded max_body_bytes !total then too_large := true
+               if body_chunk_exceeded max_body_bytes !total n then too_large := true
                else begin
+                 total := !total + n;
                  Buffer.add_string out (reader_read r n);
                  ignore (reader_line r);
                  go ()
