@@ -177,6 +177,11 @@ let clear_vector_index_metadata ~path : unit E.t =
     (File_sys.remove (Filename.concat path "metadata.json"))
     (fun _ -> E.pure ())
 
+let invalidate_vector_metadata_when_unindexed repo : unit E.t =
+  match Worker_state.vector_index repo with
+  | Some _ -> E.pure ()
+  | None -> clear_vector_index_metadata ~path:(vector_index_path repo)
+
 (* ---- build-id bookkeeping (cljs *search-index-build-ids /
    *vector-index-rebuild-ids) ---- *)
 
@@ -760,9 +765,10 @@ let search_upsert_blocks args : Wire.t E.t =
       | None -> E.pure Wire.nil
       | Some db ->
           let items = List.map index_item_of_wire (Wire.as_seq blocks_w) in
-          Search_index.upsert_blocks db items;
-          schedule_vector_index_upsert repo items;
-          E.pure Wire.nil)
+          E.bind (invalidate_vector_metadata_when_unindexed repo) (fun () ->
+              Search_index.upsert_blocks db items;
+              schedule_vector_index_upsert repo items;
+              E.pure Wire.nil))
   | _ -> invalid_arg "search-upsert-blocks expects (repo blocks)"
 
 let search_delete_blocks args : Wire.t E.t =
@@ -773,9 +779,10 @@ let search_delete_blocks args : Wire.t E.t =
       | None -> E.pure Wire.nil
       | Some db ->
           let ids = List.filter_map Wire.as_string (Wire.as_seq ids_w) in
-          Search_index.delete_vector_blocks (Worker_state.vector_index repo) ids;
-          Search_index.delete_blocks db ids;
-          E.pure Wire.nil)
+          E.bind (invalidate_vector_metadata_when_unindexed repo) (fun () ->
+              Search_index.delete_vector_blocks (Worker_state.vector_index repo) ids;
+              Search_index.delete_blocks db ids;
+              E.pure Wire.nil))
   | _ -> invalid_arg "search-delete-blocks expects (repo ids)"
 
 let search_truncate_tables args : Wire.t E.t =
