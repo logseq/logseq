@@ -956,9 +956,18 @@ export interface StateRef<T> {
 
 const panelBindings = new Map<string, () => unknown>()
 let renderQueued = false
+/* A state write outside a host invocation has no turn to serialize in: the
+   runtime only executes while the host drives it. Remember the write and push
+   it at the end of the next invocation instead of dropping the render. */
+let renderDeferred = false
 
 function scheduleRender(): void {
-  if (renderQueued || panelBindings.size === 0) return
+  if (panelBindings.size === 0) return
+  if (!activeHost) {
+    renderDeferred = true
+    return
+  }
+  if (renderQueued) return
   renderQueued = true
   const task = Promise.resolve().then(async () => {
     renderQueued = false
@@ -969,13 +978,9 @@ function scheduleRender(): void {
         await call((host) => host.setUiTree(key, tree))
         commitHandlers(pending)
       } catch (error) {
-        if (error instanceof PluginError && error.code === 'Invalid_request') {
-          // no active invocation — state written outside a host context
-          return
-        }
-        diagnostic('error', [
-          error instanceof Error ? error : String(error),
-        ])
+        /* A rejected push (malformed tree, host-side rejection) must be
+           visible: the surface keeps showing the previous tree. */
+        diagnostic('error', [error instanceof Error ? error : String(error)])
       }
     }
   })
@@ -2411,6 +2416,10 @@ async function withHost<T>(
   activeHost = host
   try {
     const result = await action()
+    if (renderDeferred) {
+      renderDeferred = false
+      scheduleRender()
+    }
     await drainHostContinuations()
     return result
   } finally {
