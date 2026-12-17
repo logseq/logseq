@@ -8,7 +8,7 @@ set -eu
 # Native Windows builds compile inside the opam root. Keep it short enough
 # that package build paths stay within the Win32 MAX_PATH limit.
 if [ "${OS:-}" = "Windows_NT" ] || uname -s 2>/dev/null | grep -qiE 'mingw|msys|cygwin_nt'; then
-  opam_root=$(opam var root)
+  opam_root=$(opam var root | tr -d '\r')
   case "$opam_root" in
     /*) opam_root=$(cygpath -w "$opam_root" 2>/dev/null || printf '%s' "$opam_root") ;;
   esac
@@ -102,12 +102,15 @@ opam install . --deps-only --with-test --yes
 if [ "${OS:-}" = "Windows_NT" ] || uname -s 2>/dev/null | grep -qiE 'mingw|msys|cygwin_nt'; then
   SQLITE_ZIP=sqlite-dll-win-x64-3500400.zip
   SQLITE_SHA256=56b8751cdbf6dcd8ac9a35508039e456692a402bc5ddf576c2b0eddb0fed8536
-  SQLITE_BIN="$(opam var root)/.cygwin/root/usr/x86_64-w64-mingw32/sys-root/mingw/bin"
+  SQLITE_BIN="$opam_root/.cygwin/root/usr/x86_64-w64-mingw32/sys-root/mingw/bin"
   if [ -d "$SQLITE_BIN" ]; then
     SQLITE_TMP="$(mktemp -d)"
-    curl -fsSL -o "$SQLITE_TMP/$SQLITE_ZIP" "https://sqlite.org/2025/$SQLITE_ZIP"
-    echo "$SQLITE_SHA256  $SQLITE_TMP/$SQLITE_ZIP" | sha256sum -c -
-    (cd "$SQLITE_TMP" && python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall()' "$SQLITE_ZIP")
+    (
+      cd "$SQLITE_TMP"
+      curl -fsSL -o "$SQLITE_ZIP" "https://sqlite.org/2025/$SQLITE_ZIP"
+      echo "$SQLITE_SHA256  $SQLITE_ZIP" | sha256sum -c -
+      python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall()' "$SQLITE_ZIP"
+    )
     cp "$SQLITE_TMP/sqlite3.dll" "$SQLITE_BIN/libsqlite3-0.dll"
     rm -rf "$SQLITE_TMP"
   fi

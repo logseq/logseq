@@ -226,7 +226,9 @@ jobs:
         run: |
           test -n "$PINS"
           echo "$PINS" | base64 --decode > release-pins.txt
-          echo "OPAM_PIN_LOCK=$PWD/release-pins.txt" >> "$GITHUB_ENV"
+          # Both installers run two directories below the checkout. A relative
+          # path works in Git Bash and in the Cygwin shell selected by opam.
+          echo "OPAM_PIN_LOCK=../../release-pins.txt" >> "$GITHUB_ENV"
           bash .github/scripts/desktop-cache-key.sh >> "$GITHUB_OUTPUT"
       - name: Restore OCaml dependencies
         id: deps
