@@ -491,7 +491,9 @@ let run path =
   let worker = Worker_client.create () in
   Runtime.worker := Some worker;
   let invoke name args = promise (Worker_client.invoke worker name args) in
-  ignore (invoke "thread-api/create-or-open-db" [Wire.String repo; Wire.Map []]);
+  ignore (invoke "thread-api/create-or-open-db" [
+    Wire.String repo;
+    Wire.Map [Wire.kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"]]);
   model := {Model.initial with repo=Some repo};
   let scheduler = Signal.scheduler () in
   let backend = {Lui_protocol.backend_profile=Lui_protocol.profile Lui_protocol.MacOS Lui_protocol.GenericHost;
