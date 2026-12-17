@@ -68,7 +68,9 @@ let run path =
   let worker = Worker_client.create () in
   Runtime.worker := Some worker;
   let invoke name args = promise (Worker_client.invoke worker name args) in
-  ignore (invoke "thread-api/create-or-open-db" [Wire.String repo; Wire.Map []]);
+  ignore (invoke "thread-api/create-or-open-db" [
+    Wire.String repo;
+    Wire.Map [Wire.kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"]]);
   let page = Wire.Map [
     Wire.kw "block/name", Wire.String "quickjs command probe";
     Wire.kw "block/title", Wire.String "quickjs command probe";
