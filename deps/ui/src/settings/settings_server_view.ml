@@ -351,7 +351,9 @@ let server_indicator () : t =
       | Some (service, state) ->
           let open_ = Signal.state ctx.Lui_ui.ui_scheduler false in
           let close () = Runtime.signal_set open_ false in
-          row ~key:"server-indicator" ~gap:0 ~cross:`center
+          if_ ~test:(reactive (fun (state : Ui_services.server_state) ->
+              state.server_feature_enabled) state)
+            (row ~key:"server-indicator" ~gap:0 ~cross:`center
             [ Ui_components.chrome_button
                 (Ui_components.icon_button ~key:"server-indicator-btn" ~variant:`ghost
                    ~size:`icon ~width:32 ~height:32
@@ -380,4 +382,4 @@ let server_indicator () : t =
                          server_menu ~service ~state close)
                        state
                    ])
-            ])
+            ]))

@@ -1505,6 +1505,7 @@ let features_pane ctx =
                    ~on_checked:S.set_plugin_system ())
           ]
         ()
+    ; Settings_server_view.http_server_row ctx
     ; (if Worker_client.supports_markdown_mirror () && Runtime.repo () <> "" then markdown_mirror_row ctx else Logseq_el.fragment [])
     ; switch_action_row ~key:"cards"
         ~label:(T.t "settings.features/enable-flashcards")
@@ -2052,7 +2053,10 @@ let nav_items () =
   @ [ ("general", (T.t "settings/general"), "adjustments")
   ; ("editor", (T.t "settings/editor"), "writing")
   ; ("keymap", (T.t "settings/keymap"), "keyboard")
-  ; ("advanced", (T.t "settings/advanced"), "bulb")
+  ]
+  @ (if Ui_services.desktop_server () <> None then
+       [("ai", (T.t "settings/ai"), "wand")] else [])
+  @ [ ("advanced", (T.t "settings/advanced"), "bulb")
   ; ("features", (T.t "settings/features"), "app-feature")
   ]
   @ (if Rtc_flows.logged_in () then
@@ -2102,6 +2106,7 @@ let pane_of ~modal ~keymap ms ctx tab =
         (keymap_pane ~state:keymap ~embedded:true ())
   | "advanced" -> advanced_pane ()
   | "features" -> features_pane ctx
+  | "ai" when Ui_services.desktop_server () <> None -> Settings_server_view.ai_pane ctx
   | "account" when Account_settings.enabled -> Account_settings.account
   | "personal-access-tokens" when Rtc_flows.logged_in () && Rtc_flows.rtc_group () ->
       Account_settings.tokens
