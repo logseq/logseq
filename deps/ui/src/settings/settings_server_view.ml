@@ -120,11 +120,17 @@ let config_body (_ms : Model.t Signal.signal) : t =
             Signal.state ctx.Lui_ui.ui_scheduler (string_of_int initial.server_port)
           in
           let autostart = Signal.state ctx.Lui_ui.ui_scheduler initial.server_autostart in
+          let host_dirty = ref false in
+          let port_dirty = ref false in
+          let autostart_dirty = ref false in
           let reset () =
             let current = Signal.get server_state in
             Runtime.signal_set host_text current.server_host;
             Runtime.signal_set port_text (string_of_int current.server_port);
-            Runtime.signal_set autostart current.server_autostart
+            Runtime.signal_set autostart current.server_autostart;
+            host_dirty := false;
+            port_dirty := false;
+            autostart_dirty := false
           in
           let save () =
             let host = String.trim (Runtime.signal_get host_text) in
@@ -136,9 +142,10 @@ let config_body (_ms : Model.t Signal.signal) : t =
                 let result =
                   service.Ui_services.server_set_config
                     { empty_patch with
-                      patch_host = Some host
-                    ; patch_port = Some port
-                    ; patch_autostart = Some (Runtime.signal_get autostart)
+                      patch_host = (if !host_dirty then Some host else None)
+                    ; patch_port = (if !port_dirty then Some port else None)
+                    ; patch_autostart =
+                        (if !autostart_dirty then Some (Runtime.signal_get autostart) else None)
                     }
                 in
                 if apply_result result then begin
@@ -154,7 +161,9 @@ let config_body (_ms : Model.t Signal.signal) : t =
                         (Ui_components.form_input ~key:"sc-host-in" ~height:34
                            ~style_class:"form-input"
                            ~text_signal:(Signal.value host_text)
-                           ~on_input:(fun value -> Runtime.signal_set host_text value)
+                           ~on_input:(fun value ->
+                             host_dirty := true;
+                             Runtime.signal_set host_text value)
                            ~on_submit:(fun _ -> save ()) [])
                     ]
                 ; box ~key:"sc-port-box" ~width:150
@@ -162,14 +171,19 @@ let config_body (_ms : Model.t Signal.signal) : t =
                         (Ui_components.form_input ~key:"sc-port-in" ~height:34
                            ~style_class:"form-input"
                            ~text_signal:(Signal.value port_text)
-                           ~on_input:(fun value -> Runtime.signal_set port_text value)
+                           ~on_input:(fun value ->
+                             port_dirty := true;
+                             Runtime.signal_set port_text value)
                            ~on_submit:(fun _ -> save ()) [])
                     ]
                 ]
             ; row ~key:"sc-auto" ~gap:8 ~cross:`center
                 [ Ui_components.checkbox ~key:"sc-auto-cb"
                     ~checked_signal:(Signal.value autostart)
-                    ~on_toggle:(fun checked -> Runtime.signal_set autostart checked) []
+                    ~on_toggle:(fun checked ->
+                      autostart_dirty := true;
+                      Runtime.signal_set autostart checked)
+                    []
                 ; text ~key:"sc-auto-l" ~font_weight:600
                     ~value:(T.t "server.config/auto-start-label") []
                 ]
