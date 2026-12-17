@@ -1883,6 +1883,21 @@
     "" @commands/*initial-commands
     (commands/get-matched-commands command)))
 
+(defn- update-command-matches!
+  [input]
+  (let [command (get-last-command input)
+        latest @commands/*latest-matched-command]
+    ;; Keyup can change the caret, but usually repeats the input event's query.
+    ;; After a miss, backspacing to the last match must restore its results.
+    (when-not (and (= command latest) @commands/*matched-commands)
+      (if (= commands/command-trigger (second (re-find #"(\S+)\s+$" (.-value input))))
+        (state/clear-editor-action!)
+        (if-let [matches (seq (get-matched-commands command))]
+          (commands/set-matched-commands! command matches)
+          (if (> (- (count command) (count latest)) 2)
+            (state/clear-editor-action!)
+            (reset! commands/*matched-commands nil)))))))
+
 (defn auto-complete?
   []
   (or @*asset-uploading?
@@ -2151,7 +2166,12 @@
       ;; in an effect of the editor box, which re-rendered on every keystroke.
       (if (state/get-state :editor/on-paste?)
         (state/set-state! :editor/on-paste? false)
-        (handle-last-input)))))
+        (do
+          (handle-last-input)
+          ;; Enter can select a command before the last character's keyup.
+          (when (and (= :commands (state/get-editor-action))
+                     (not (util/native-event-is-composing? e)))
+            (update-command-matches! (.-target e))))))))
 
 (defn- start-of-new-word?
   [input pos]
@@ -3557,17 +3577,8 @@
                                                           :type :quote
                                                           :update-current-block? true}]))
 
-          ;; When you type something after /
           (and (= :commands (state/get-editor-action)) (not= k commands/command-trigger))
-          (if (= commands/command-trigger (second (re-find #"(\S+)\s+$" value)))
-            (state/clear-editor-action!)
-            (let [command (get-last-command input)
-                  matched-commands (get-matched-commands command)]
-              (if (seq matched-commands)
-                (commands/set-matched-commands! command matched-commands)
-                (if (> (- (count command) (count @commands/*latest-matched-command)) 2)
-                  (state/clear-editor-action!)
-                  (reset! commands/*matched-commands nil)))))
+          (update-command-matches! input)
 
           :else
           (default-case-for-keyup-handler input current-pos k code is-processed?))

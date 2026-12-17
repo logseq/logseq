@@ -334,6 +334,20 @@
         (util/exit-edit)
         (w/wait-for heading)))))
 
+(deftest heading-enter-before-keyup-test
+  (b/new-block "Fast heading ")
+  (util/press-seq "/h")
+  (w/wait-for "a.menu-link.chosen:has-text('Heading 1')")
+  (let [keyboard (.keyboard (w/get-page))]
+    (.down keyboard "3")
+    (try
+      (k/enter)
+      (finally
+        (.up keyboard "3"))))
+  (is (= "Fast heading " (util/get-edit-content)))
+  (util/exit-edit)
+  (assert/assert-is-visible "h3.block-title-wrap.as-heading:has-text('Fast heading')"))
+
 (deftest clear-heading-test
   (testing "/clear heading"
     (b/new-block "clear heading test")
