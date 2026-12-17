@@ -160,6 +160,23 @@
     (when (and @*open? (not= before (row-keys (:rows (model ctx)))))
       (reset! *idx 0))))
 
+(defn- <load-name!
+  "The page named `k` (lower-cased), brought in from the worker: by name, as
+   the editor's `#` popup asks. Not when a property here has that name,
+   though: <get-block would take the property for the name before asking,
+   so the worker is asked for the name's other pages outright."
+  [repo k]
+  (if (seq (pages-named k))
+    (-> (db-async/<q repo {:transact-db? true}
+                     '[:find [(pull ?p [*]) ...]
+                       :in $ ?name
+                       :where
+                       [?p :block/name ?name]
+                       (not [?p :block/tags :logseq.class/Property])]
+                     k)
+        (p/then #(some-> (first %) :db/id db/entity)))
+    (db-async/<get-block repo k {:children? false})))
+
 (defn <load-names!
   "Bring the pages `names` name into the main thread's db, as the editor's
    `#` popup does: it holds every tag but not every page, so an alias or a
@@ -178,7 +195,7 @@
           fresh (remove @*loads ks)]
       (doseq [k fresh]
         (swap! *loads assoc k
-               (-> (db-async/<get-block repo k {:children? false})
+               (-> (<load-name! repo k)
                    (p/then (fn [page] (when page (page-loaded! ctx)) page))
                    (p/catch (constantly nil)))))
       (p/all (map @*loads ks)))

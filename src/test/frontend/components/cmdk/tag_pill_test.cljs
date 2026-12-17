@@ -6,6 +6,7 @@
             [frontend.db :as db]
             [frontend.db.async :as db-async]
             [frontend.test.helper :as test-helper]
+            [logseq.db :as ldb]
             [logseq.outliner.page :as outliner-page]
             [promesa.core :as p]))
 
@@ -69,18 +70,33 @@
                            (:block/uuid (db/get-case-page "Bk")) {})
     (is (nil? (tag-pill/find-page "Bk")))))
 
-(deftest load-names-asks-for-a-name-only-a-property-has
+(deftest load-names-asks-the-worker-past-a-property-of-the-name
   (test-helper/load-test-files
    {:properties {:website {:logseq.property/type :default :block/title "Website"}}
     :pages-and-blocks [{:page {:block/title "Essay"}}]})
   (let [asked (atom [])]
     ;; asked at once; what the worker answers doesn't matter here
     (with-redefs [db-async/<get-block (fn [_repo k _opts]
-                                        (swap! asked conj k)
-                                        (p/resolved nil))]
-      (tag-pill/<load-names! {:*loads (atom {})} ["Website" "essay"]))
-    ;; a page Website can be in the worker only; Essay is here
-    (is (= ["website"] @asked))))
+                                        (swap! asked conj [:by-name k])
+                                        (p/resolved nil))
+                  db-async/<q (fn [_repo _opts query & inputs]
+                                (swap! asked conj (into [:query query] inputs))
+                                (p/resolved nil))]
+      (tag-pill/<load-names! {:*loads (atom {})} ["Website" "essay" "Nowhere"]))
+    (testing "a name nothing here has is asked by name; Essay is here"
+      (is (= [[:by-name "nowhere"]] (filter #(= :by-name (first %)) @asked))))
+    (testing "a name only a property has is asked past the property"
+      ;; by name, the main thread would hand the worker the property's uuid
+      (let [[[_ query & inputs]] (filter #(= :query (first %)) @asked)
+            conn (db/get-db test-helper/test-db false)]
+        (is (= ["website"] inputs))
+        ;; the worker's db: the property, and a page of that name
+        (outliner-page/create! conn "Website" {})
+        (is (= [["Website" false]]
+               (map (fn [{:keys [db/id]}]
+                      (let [e (d/entity @conn id)]
+                        [(:block/title e) (boolean (ldb/property? e))]))
+                    (apply d/q query @conn inputs))))))))
 
 (deftest reserved-tags
   (load-graph!)

@@ -384,6 +384,24 @@
       (finally
         (.unroute (w/get-page) wikidata-api)))))
 
+(deftest from-web-import-leaves-a-page-named-like-a-property-a-page
+  (testing "importing a magazine from the web, \"Magazine\" a page the main thread doesn't hold and a property it does, makes no tag Magazine"
+    (ensure-page! "Magazine")
+    ;; the main thread holds every property: one of that name must not stand in for the page
+    (ls-api-call! :editor.upsertProperty "Magazine" {:type "default"})
+    (is (= 2 (count (ls-api-call! :datascript_query "[:find [?e ...] :where [?e :block/name \"magazine\"]]")))
+        "a page and a property named Magazine")
+    (doseq [i (range 16)]
+      (ls-api-call! :editor.createPage (str "Newest page " i)))
+    (settings/refresh-test-env!)
+    (serve-wikidata! {:qid "Q990005" :label "Zq Gazette" :description "imaginary magazine" :type-qid "Q41298"})
+    (try
+      (import-from-web! "Zq Gazette" "imaginary magazine")
+      (is (empty? (ls-api-call! :editor.getTagsByName "Magazine")) "no tag of that name was made")
+      (is (some? (ls-api-call! :editor.getPage "Magazine")))
+      (finally
+        (.unroute (w/get-page) wikidata-api)))))
+
 (deftest from-web-import-tags-the-page-with-its-type
   (testing "importing a book from the web, no page \"Book\" there, tags it with a new tag Book"
     (is (nil? (ls-api-call! :editor.getPage "Book")))
