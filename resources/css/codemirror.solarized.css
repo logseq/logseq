@@ -70,12 +70,12 @@ Token colors follow Ethan Schoonover's Solarized palette.
 .cm-s-solarized .cm-nonmatchingBracket,
 .cm-s-solarized .CodeMirror-nonmatchingbracket { color: #dc322f; }
 
-.cm-s-solarized.cm-s-dark .cm-selectionBackground,
+.cm-s-solarized.cm-s-dark.cm-editor > .cm-scroller > .cm-selectionLayer .cm-selectionBackground,
 .cm-s-solarized.cm-s-dark .cm-content ::selection,
 .cm-s-solarized.cm-s-dark div.CodeMirror-selected {
   background: rgba(7, 54, 66, 0.99);
 }
-.cm-s-solarized.cm-s-light .cm-selectionBackground,
+.cm-s-solarized.cm-s-light.cm-editor > .cm-scroller > .cm-selectionLayer .cm-selectionBackground,
 .cm-s-solarized.cm-s-light .cm-content ::selection,
 .cm-s-solarized.cm-s-light div.CodeMirror-selected {
   background: #eee8d5;
