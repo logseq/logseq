@@ -93,6 +93,17 @@ let switch_el ~key ~on ~on_checked =
     ~on_toggle:on_checked
     []
 
+let switch_el_signal ~key ~on_signal ~on_checked =
+  switch_ ~key ~style_class:"ui__switch" ~width:32 ~height:18
+    ~padding:3 ~border_width:0 ~corner_radius:9
+    ~background_signal:
+      (Signal.map
+         (fun on -> if on then "hsl(var(--primary))" else "hsl(var(--input))")
+         on_signal)
+    ~foreground:"hsl(var(--background))" ~checked_signal:on_signal
+    ~on_toggle:on_checked
+    []
+
 (* switch (+ optional detail children) — the switch-wrap cell contents
    of every toggle row *)
 let switch_controls ~key ~on ~on_checked ?(extra = []) () =
@@ -127,6 +138,16 @@ let toggle_row ~key ~label ?(label_extra = []) ?(detail = [])
   Ui_components.form_row ~key ~density ~cross:`center
     ~label:(Ui_components.form_label ~key:(key ^ "-l") ~density ~text:label ())
     ~label_extra ~control ~side ()
+
+let toggle_row_signal ~key ~label ?(label_extra = []) ?(detail = [])
+    ?(density = `regular) ~on_signal ~on_checked () =
+  Ui_components.form_row ~key ~density ~cross:`center
+    ~label:(Ui_components.form_label ~key:(key ^ "-l") ~density ~text:label ())
+    ~label_extra
+    ~control:
+      (row ~key:(key ^ "-i") ~gap:16 ~cross:`center ~min_height:24 ~min_width:0
+         (switch_el_signal ~key:(key ^ "-sw") ~on_signal ~on_checked :: detail))
+    ()
 
 (* cljs row-with-button-action *)
 let action_row ~key ~label ?description ~actions ?(desc = [])

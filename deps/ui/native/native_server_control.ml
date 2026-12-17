@@ -24,6 +24,11 @@ let token_to_config (token : Ui_services.server_token) : Native_server_config.to
   ; server_token_value = token.server_token_value
   }
 
+let storage_feature_enabled () =
+  match Platform_native.local_storage_get "http-server-enabled" with
+  | Some "true" | Some "\"true\"" -> true
+  | _ -> false
+
 let state_of_config status error (config : Native_server_config.config) : Ui_services.server_state =
   { server_status = status
   ; server_error = error
@@ -32,6 +37,7 @@ let state_of_config status error (config : Native_server_config.config) : Ui_ser
   ; server_tokens = List.map token_of_config config.tokens
   ; server_autostart = config.autostart
   ; server_mcp_enabled = config.mcp_enabled
+  ; server_feature_enabled = storage_feature_enabled ()
   }
 
 let config_of_state (state : Ui_services.server_state) : Native_server_config.config =
@@ -140,10 +146,13 @@ let empty_patch : Ui_services.server_config_patch =
   ; patch_mcp_enabled = None
   }
 
-let feature_enabled () =
-  match Platform_native.local_storage_get "http-server-enabled" with
-  | Some "true" | Some "\"true\"" -> true
-  | _ -> false
+let set_feature_enabled t enabled =
+  Platform_native.local_storage_set "http-server-enabled"
+    (if enabled then "\"true\"" else "\"false\"");
+  Mutex.lock t.mutex;
+  t.state <- { t.state with server_feature_enabled = enabled };
+  Mutex.unlock t.mutex;
+  publish t
 
 let init invoke =
   match !control with
@@ -164,12 +173,13 @@ let init invoke =
         ; server_stop = (fun () -> stop t)
         ; server_restart = (fun () -> restart t)
         ; server_set_config = (fun patch -> set_config t patch)
+        ; server_set_feature_enabled = (fun enabled -> set_feature_enabled t enabled)
         };
       t
 
 let autostart t =
   let state = get_state t in
-  if state.server_autostart && feature_enabled () then ignore (start t)
+  if state.server_autostart && state.server_feature_enabled then ignore (start t)
 
 let shutdown () =
   match !control with

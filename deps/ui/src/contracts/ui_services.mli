@@ -27,6 +27,7 @@ type server_state = {
   server_tokens : server_token list;
   server_autostart : bool;
   server_mcp_enabled : bool;
+  server_feature_enabled : bool;
 }
 
 type server_config_patch = {
@@ -44,6 +45,7 @@ type desktop_server = {
   server_stop : unit -> (unit, string) result;
   server_restart : unit -> (unit, string) result;
   server_set_config : server_config_patch -> (unit, string) result;
+  server_set_feature_enabled : bool -> unit;
 }
 
 (* Application tokens delivered to the body scope on both hosts.
