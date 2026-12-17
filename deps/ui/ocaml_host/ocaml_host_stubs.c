@@ -1375,6 +1375,28 @@ CAMLprim value logseq_native_set_ime_character_rects(value id_v, value marked_v,
 #include "host_http_video.h"
 #include <math.h>
 
+/* Intel passes a hidden result pointer for CGRect. The Objective-C
+   dispatcher must account for it before looking up the receiver. */
+#if defined(__x86_64__)
+#define LOGSEQ_SEND_RECT objc_msgSend_stret
+#else
+#define LOGSEQ_SEND_RECT objc_msgSend
+#endif
+
+static CGRect logseq_get_rect(id receiver, const char *name) {
+  return ((CGRect (*)(id, SEL))LOGSEQ_SEND_RECT)(receiver, sel_registerName(name));
+}
+
+static CGRect logseq_rect_to_window(id view, CGRect rect) {
+  return ((CGRect (*)(id, SEL, CGRect, id))LOGSEQ_SEND_RECT)(
+      view, sel_registerName("convertRect:toView:"), rect, nil);
+}
+
+static CGRect logseq_rect_to_screen(id window, CGRect rect) {
+  return ((CGRect (*)(id, SEL, CGRect))LOGSEQ_SEND_RECT)(
+      window, sel_registerName("convertRectToScreen:"), rect);
+}
+
 typedef struct { unsigned long location, length; } LogseqImeRange;
 typedef struct { double x, y, h, wrap_edge; } LogseqImeCaret;
 static CGRect (*ime_first_rect_parent)(id, SEL, LogseqImeRange, LogseqImeRange *);
@@ -1420,18 +1442,11 @@ static CGRect logseq_ime_first_rect(id responder, SEL selector, LogseqImeRange r
   id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
   id window = send(responder, sel_registerName("window"));
   id view = send(window, sel_registerName("contentView"));
-#if defined(__x86_64__)
-  CGRect (*send_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend_stret;
-  CGRect (*convert)(id, SEL, CGRect) = (CGRect (*)(id, SEL, CGRect))objc_msgSend_stret;
-#else
-  CGRect (*send_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend;
-  CGRect (*convert)(id, SEL, CGRect) = (CGRect (*)(id, SEL, CGRect))objc_msgSend;
-#endif
-  CGRect bounds = send_rect(view, sel_registerName("bounds"));
+  CGRect bounds = logseq_get_rect(view, "bounds");
   CGRect rect = CGRectMake(left, bounds.size.height - y - height,
                           right > left ? right - left : 1., height);
   if (actual) *actual = (LogseqImeRange){first, covered};
-  return convert(window, sel_registerName("convertRectToScreen:"), rect);
+  return logseq_rect_to_screen(window, rect);
 }
 
 CAMLprim value logseq_native_set_ime_character_rects(value id_v, value marked_v, value rects_v) {
@@ -1602,12 +1617,7 @@ static id logseq_ax_hit_control(id children, CGPoint point) {
   while (count > 0) {
     id child = ((id (*)(id, SEL, unsigned long))objc_msgSend)(
       children, sel_registerName("objectAtIndex:"), --count);
-    SEL frame_selector = sel_registerName("accessibilityFrame");
-#if defined(__x86_64__)
-    CGRect frame = ((CGRect (*)(id, SEL))objc_msgSend_stret)(child, frame_selector);
-#else
-    CGRect frame = ((CGRect (*)(id, SEL))objc_msgSend)(child, frame_selector);
-#endif
+    CGRect frame = logseq_get_rect(child, "accessibilityFrame");
     if (!CGRectContainsPoint(frame, point)) continue;
     id descendants = ((id (*)(id, SEL))objc_msgSend)(
       child, sel_registerName("accessibilityChildren"));
@@ -2095,16 +2105,14 @@ static bool logseq_titlebar_press(SDL_Window *window, id event) {
   typedef struct { double x, y; } point_t;
   point_t location = ((point_t (*)(id, SEL))objc_msgSend)(
       event, sel_registerName("locationInWindow"));
-  typedef struct { double x, y, w, h; } rect_t;
   for (long index = 0; index < 3; index++) {
     id button = ((id (*)(id, SEL, long))objc_msgSend)(
         cocoa, sel_registerName("standardWindowButton:"), index);
     if (button && !((bool (*)(id, SEL))objc_msgSend)(button, sel_registerName("isHidden"))) {
-      rect_t bounds = ((rect_t (*)(id, SEL))objc_msgSend)(button, sel_registerName("bounds"));
-      rect_t frame = ((rect_t (*)(id, SEL, rect_t, id))objc_msgSend)(
-          button, sel_registerName("convertRect:toView:"), bounds, nil);
-      if (location.x >= frame.x && location.y >= frame.y &&
-          location.x < frame.x + frame.w && location.y < frame.y + frame.h)
+      CGRect bounds = logseq_get_rect(button, "bounds");
+      CGRect frame = logseq_rect_to_window(button, bounds);
+      if (location.x >= CGRectGetMinX(frame) && location.y >= CGRectGetMinY(frame) &&
+          location.x < CGRectGetMaxX(frame) && location.y < CGRectGetMaxY(frame))
         return false;
     }
   }
@@ -2284,22 +2292,21 @@ CAMLprim value logseq_native_test_titlebar_click(value id_v) {
   SDL_Window *window = SDL_GetWindowFromID(Int_val(id_v));
   id cocoa = (id)logseq_cocoa_window(window);
   if (!cocoa) caml_invalid_argument("Titlebar click test requires a Cocoa window");
-  typedef struct { double x, y, w, h; } rect_t;
-  rect_t before = ((rect_t (*)(id, SEL))objc_msgSend)(cocoa, sel_registerName("frame"));
+  CGRect before = logseq_get_rect(cocoa, "frame");
   bool automatic_drag_disabled = !((bool (*)(id, SEL))objc_msgSend)(cocoa, sel_registerName("isMovable"));
   SEL send = sel_registerName("sendEvent:");
   ((void (*)(id, SEL, id))objc_msgSend)(cocoa, send, logseq_test_mouse_event(window, 1UL, 200., 20.));
   LogseqWindowState *state = logseq_get_window_data(window, logseq_window_key);
-  rect_t pressed = ((rect_t (*)(id, SEL))objc_msgSend)(cocoa, sel_registerName("frame"));
+  CGRect pressed = logseq_get_rect(cocoa, "frame");
   bool waiting = automatic_drag_disabled && state->titlebar_down != NULL;
   ((void (*)(id, SEL, id))objc_msgSend)(cocoa, send, logseq_test_mouse_event(window, 6UL, 201., 21.));
-  rect_t moved = ((rect_t (*)(id, SEL))objc_msgSend)(cocoa, sel_registerName("frame"));
+  CGRect moved = logseq_get_rect(cocoa, "frame");
   bool small_motion = state->titlebar_down != NULL;
   bool ready = logseq_titlebar_drag_ready(state, logseq_test_mouse_event(window, 6UL, 204., 20.));
   ((void (*)(id, SEL, id))objc_msgSend)(cocoa, send, logseq_test_mouse_event(window, 2UL, 201., 21.));
   result = caml_alloc_tuple(3);
-  Store_field(result, 0, Val_bool(waiting && pressed.x == before.x && pressed.y == before.y));
-  Store_field(result, 1, Val_bool(small_motion && moved.x == before.x && moved.y == before.y));
+  Store_field(result, 0, Val_bool(waiting && CGPointEqualToPoint(pressed.origin, before.origin)));
+  Store_field(result, 1, Val_bool(small_motion && CGPointEqualToPoint(moved.origin, before.origin)));
   Store_field(result, 2, Val_bool(ready && state->titlebar_down == NULL));
   CAMLreturn(result);
 }
@@ -2316,12 +2323,7 @@ static IMP logseq_set_style_mask_parent;
 static void logseq_remember_windowed_frame(id window, SEL selector, id note) {
   (void)selector;
   (void)note;
-#if defined(__x86_64__)
-  CGRect (*get_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend_stret;
-#else
-  CGRect (*get_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend;
-#endif
-  CGRect frame = get_rect(window, sel_registerName("frame"));
+  CGRect frame = logseq_get_rect(window, "frame");
   id saved = ((id (*)(Class, SEL, CGRect))objc_msgSend)(
       objc_getClass("NSValue"), sel_registerName("valueWithRect:"), frame);
   objc_setAssociatedObject(window, &logseq_windowed_frame_key, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -2331,14 +2333,9 @@ static void logseq_restore_windowed_frame(id window, SEL selector, id saved) {
   (void)selector;
   if (saved != objc_getAssociatedObject(window, &logseq_windowed_frame_key)) return;
   objc_setAssociatedObject(window, &logseq_windowed_frame_key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-#if defined(__x86_64__)
-  CGRect (*get_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend_stret;
-#else
-  CGRect (*get_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend;
-#endif
-  CGRect before = get_rect(saved, sel_registerName("rectValue"));
-  CGRect current = get_rect(window, sel_registerName("frame"));
-  CGRect layout = get_rect(window, sel_registerName("contentLayoutRect"));
+  CGRect before = logseq_get_rect(saved, "rectValue");
+  CGRect current = logseq_get_rect(window, "frame");
+  CGRect layout = logseq_get_rect(window, "contentLayoutRect");
   double titlebar = current.size.height - CGRectGetMaxY(layout);
   /* AppKit can add or subtract a titlebar from the restored frame
      while leaving its origin and width intact. Preserve other
@@ -2486,13 +2483,7 @@ CAMLprim void logseq_native_metal_noanim(value id_v) {
 /* Match the header center and use the same inset above and left of Close. */
 static double logseq_window_buttons_right(id window, id content,
                                           double header_height, bool align) {
-  CGRect (*view_rect)(id, SEL) =
-#if defined(__x86_64__)
-      (CGRect (*)(id, SEL))objc_msgSend_stret;
-#else
-      (CGRect (*)(id, SEL))objc_msgSend;
-#endif
-  CGRect bounds = view_rect(content, sel_registerName("bounds"));
+  CGRect bounds = logseq_get_rect(content, "bounds");
   bool flipped = ((bool (*)(id, SEL))objc_msgSend)(
       content, sel_registerName("isFlipped"));
   CGPoint header_center =
@@ -2509,7 +2500,7 @@ static double logseq_window_buttons_right(id window, id content,
         button, sel_registerName("superview"));
     if (parent == nil || ((bool (*)(id, SEL))objc_msgSend)(
                             button, sel_registerName("isHidden"))) continue;
-    CGRect frame = view_rect(button, sel_registerName("frame"));
+    CGRect frame = logseq_get_rect(button, "frame");
     if (align) {
       CGPoint center = convert(parent, sel_registerName("convertPoint:fromView:"),
                                header_center, content);
@@ -2545,7 +2536,6 @@ CAMLprim value logseq_native_titlebar_insets(value id_v, value header_height_v) 
   SDL_Window *sdl = SDL_GetWindowFromID(Int_val(id_v));
   if (logseq_cocoa_window(sdl)) {
     id window = (id)logseq_cocoa_window(SDL_GetWindowFromID(Int_val(id_v)));
-    typedef struct { double x, y, w, h; } tb_rect;
     id content = ((id (*)(id, SEL))objc_msgSend)(
         window, sel_registerName("contentView"));
     if (content != nil) {
@@ -2557,15 +2547,13 @@ CAMLprim value logseq_native_titlebar_insets(value id_v, value header_height_v) 
         left = floor(edge + after_gap + 0.5);
       else if (fullscreen)
         left = 0.;
-      tb_rect window_frame = ((tb_rect (*)(id, SEL))objc_msgSend)(
-          window, sel_registerName("frame"));
+      CGRect window_frame = logseq_get_rect(window, "frame");
       /* SDL3View lacks -[NSView contentLayoutRect]; the window-level
          accessor answers the same rect. Values read mid-layout are
          transient — clamp and quantize so the emitted inset never
          oscillates during live-resize. */
-      tb_rect layout = ((tb_rect (*)(id, SEL))objc_msgSend)(
-          window, sel_registerName("contentLayoutRect"));
-      double chrome = window_frame.h - layout.h - layout.y;
+      CGRect layout = logseq_get_rect(window, "contentLayoutRect");
+      double chrome = window_frame.size.height - CGRectGetMaxY(layout);
       if (chrome > 20.0 && chrome < 200.0)
         height = floor(chrome + 0.5);
     }
@@ -2936,9 +2924,9 @@ CAMLprim value logseq_native_software_begin(value id_v, value dimensions) {
     if (!surface) caml_raise_out_of_memory();
     id native_window = (id)logseq_cocoa_window(SDL_GetWindowFromID(Int_val(id_v)));
     id content = ((id (*)(id, SEL))objc_msgSend)(native_window, sel_registerName("contentView"));
-    ls_nsrect bounds = ((ls_nsrect (*)(id, SEL))objc_msgSend)(content, sel_registerName("bounds"));
+    CGRect bounds = logseq_get_rect(content, "bounds");
     id view = ((id (*)(Class, SEL))objc_msgSend)(logseq_software_class(), sel_registerName("alloc"));
-    view = ((id (*)(id, SEL, ls_nsrect))objc_msgSend)(view, sel_registerName("initWithFrame:"), bounds);
+    view = ((id (*)(id, SEL, CGRect))objc_msgSend)(view, sel_registerName("initWithFrame:"), bounds);
     ((void (*)(id, SEL, unsigned long))objc_msgSend)(view, sel_registerName("setAutoresizingMask:"), 2 | 16);
     id layer = ((id (*)(Class, SEL))objc_msgSend)(objc_getClass("CALayer"), sel_registerName("layer"));
     ((void (*)(id, SEL, id))objc_msgSend)(view, sel_registerName("setLayer:"), layer);
@@ -3077,9 +3065,9 @@ CAMLprim value logseq_native_software_present(value id_v) {
   Class transaction = objc_getClass("CATransaction");
   ((void (*)(Class, SEL))objc_msgSend)(transaction, sel_registerName("begin"));
   ((void (*)(Class, SEL, int))objc_msgSend)(transaction, sel_registerName("setDisableActions:"), 1);
-  ls_nsrect bounds = ((ls_nsrect (*)(id, SEL))objc_msgSend)(surface->view, sel_registerName("bounds"));
-  double scale_y = bounds.h / surface->h;
-  double scale_x = bounds.w / surface->w;
+  CGRect bounds = logseq_get_rect(surface->view, "bounds");
+  double scale_y = bounds.size.height / surface->h;
+  double scale_x = bounds.size.width / surface->w;
   /* A resize can move even an unchanged band. Otherwise leave its layers
      untouched when only the caret or a few rows were repainted. */
   bool resized = surface->scale_x != scale_x || surface->scale_y != scale_y;
@@ -3184,9 +3172,9 @@ CAMLprim value logseq_native_software_composite(value id_v) {
   CGColorSpaceRelease(color);
   if (!context) caml_failwith("Cannot create software composition readback");
   id layer = ((id (*)(id, SEL))objc_msgSend)(surface->view, sel_registerName("layer"));
-  ls_nsrect bounds = ((ls_nsrect (*)(id, SEL))objc_msgSend)(layer, sel_registerName("bounds"));
+  CGRect bounds = logseq_get_rect(layer, "bounds");
   CGContextTranslateCTM(context, 0, surface->h);
-  CGContextScaleCTM(context, surface->w / bounds.w, -surface->h / bounds.h);
+  CGContextScaleCTM(context, surface->w / bounds.size.width, -surface->h / bounds.size.height);
   ((void (*)(id, SEL, CGContextRef))objc_msgSend)(layer, sel_registerName("renderInContext:"), context);
   CGContextRelease(context);
   CAMLreturn(out);
@@ -3652,14 +3640,11 @@ static long mp_cell_tag(id self, double x) {
   unsigned long n = ((unsigned long (*)(id, SEL))objc_msgSend)(
       cells, sel_registerName("count"));
   if (n == 0) return -1;
-  typedef struct {
-    double x, y, w, h;
-  } R;
-  R b = ((R(*)(id, SEL))objc_msgSend)(self, sel_registerName("bounds"));
+  CGRect b = logseq_get_rect(self, "bounds");
   double pad = 14.0, cw = 30.0;
   double gap = 8.0;
   if (n > 1)
-    gap = fmax(4.0, (b.w - 2 * pad - n * cw) / (double)(n - 1));
+    gap = fmax(4.0, (b.size.width - 2 * pad - n * cw) / (double)(n - 1));
   double cx = pad;
   for (unsigned long i = 0; i < n; i++) {
     if (x >= cx - 2 && x <= cx + cw + 2) {
@@ -3708,19 +3693,12 @@ static void row_mouseUp(id self, SEL _cmd, id ev) {
   /* for a scroll-mode "sub" row, capture its screen rect so the
      replacement popup can open where the row sat */
   if (sub != NULL) {
-    typedef struct {
-      double x, y, w, h;
-    } R;
-    R b = ((R(*)(id, SEL))objc_msgSend)(self,
-                                       sel_registerName("bounds"));
-    R ws = ((R(*)(id, SEL, R, id))objc_msgSend)(
-        self, sel_registerName("convertRect:toView:"), b, nil);
-    id win = ((id(*)(id, SEL))objc_msgSend)(self,
-                                           sel_registerName("window"));
-    R sc = ((R(*)(id, SEL, R))objc_msgSend)(
-        win, sel_registerName("convertRectToScreen:"), ws);
-    mp_repop_x = sc.x + sc.w - 4;
-    mp_repop_y = sc.y + sc.h + 4; /* screen coords: y up, top = y+h */
+    CGRect b = logseq_get_rect(self, "bounds");
+    CGRect ws = logseq_rect_to_window(self, b);
+    id win = ((id(*)(id, SEL))objc_msgSend)(self, sel_registerName("window"));
+    CGRect sc = logseq_rect_to_screen(win, ws);
+    mp_repop_x = CGRectGetMaxX(sc) - 4;
+    mp_repop_y = CGRectGetMaxY(sc) + 4;
     mp_repop = ((jsv *(*)(id, SEL))objc_msgSend)(
         sub, sel_registerName("pointerValue"));
   } else {
@@ -3766,13 +3744,9 @@ static void row_mouseMoved(id self, SEL _cmd, id ev) {
     if (cells != nil) {
       unsigned long n = ((unsigned long (*)(id, SEL))objc_msgSend)(
           cells, sel_registerName("count"));
-      typedef struct {
-        double x, y, w, h;
-      } R;
-      R b = ((R(*)(id, SEL))objc_msgSend)(self,
-                                         sel_registerName("bounds"));
+      CGRect b = logseq_get_rect(self, "bounds");
       double pad = 14.0, cw = 30.0, gap = 8.0;
-      if (n > 1) gap = fmax(4.0, (b.w - 2 * pad - n * cw) / (n - 1));
+      if (n > 1) gap = fmax(4.0, (b.size.width - 2 * pad - n * cw) / (n - 1));
       double cx = pad;
       for (unsigned long i = 0; i < n; i++) {
         if (pl.x >= cx - 2 && pl.x <= cx + cw + 2) hot = (long)i;
@@ -3801,11 +3775,8 @@ static void row_didMove(id self, SEL _cmd) {
         self, sel_registerName("removeTrackingArea:"), ta);
     mp_set(self, &k_mp_ta, nil);
   }
-  typedef struct {
-    double x, y, w, h;
-  } R;
-  R b = ((R(*)(id, SEL))objc_msgSend)(self, sel_registerName("bounds"));
-  ta = ((id(*)(id, SEL, R, unsigned long, id, id))objc_msgSend)(
+  CGRect b = logseq_get_rect(self, "bounds");
+  ta = ((id(*)(id, SEL, CGRect, unsigned long, id, id))objc_msgSend)(
       mp_alloc("NSTrackingArea"),
       sel_registerName("initWithRect:options:owner:userInfo:"), b,
       0x01UL | 0x04UL | 0x80UL | 0x200UL
@@ -3848,10 +3819,7 @@ static void mp_oval(id color, double x, double y, double w, double h,
 static void row_drawRect(id self, SEL _cmd, ls_nsrect dirty) {
   (void)_cmd;
   (void)dirty;
-  typedef struct {
-    double x, y, w, h;
-  } R;
-  R b = ((R(*)(id, SEL))objc_msgSend)(self, sel_registerName("bounds"));
+  CGRect b = logseq_get_rect(self, "bounds");
   const char *kind = "i";
   id ks = mp_get(self, &k_mp_kind);
   if (ks != nil)
@@ -3872,14 +3840,14 @@ static void row_drawRect(id self, SEL _cmd, ls_nsrect dirty) {
     /* group header: dimmed 11pt label at left inset */
     id label = mp_get(self, &k_mp_label);
     if (label != nil)
-      mp_draw(label, 12.0, (b.h - 14.0) / 2.0 - 1.0,
+      mp_draw(label, 12.0, (b.size.height - 14.0) / 2.0 - 1.0,
               mp_attr(mp_font(11.0), mp_dim_color()));
     return;
   }
   if (!strcmp(kind, "l")) {
     /* separator line */
     id c = mp_white(menu_dark ? 1.0 : 0.0, menu_dark ? 0.14 : 0.10);
-    mp_fill_round(c, 12.0, b.h / 2.0 - 0.5, b.w - 24.0, 1.0, 0);
+    mp_fill_round(c, 12.0, b.size.height / 2.0 - 0.5, b.size.width - 24.0, 1.0, 0);
     return;
   }
   if (!strcmp(kind, "r")) {
@@ -3889,7 +3857,7 @@ static void row_drawRect(id self, SEL _cmd, ls_nsrect dirty) {
     unsigned long n = ((unsigned long (*)(id, SEL))objc_msgSend)(
         cells, sel_registerName("count"));
     double pad = 14.0, cw = 30.0, gap = 8.0;
-    if (n > 1) gap = fmax(4.0, (b.w - 2 * pad - n * cw) / (n - 1));
+    if (n > 1) gap = fmax(4.0, (b.size.width - 2 * pad - n * cw) / (n - 1));
     id hot = mp_get(self, &k_mp_hotcell);
     long hv = hot != nil ? ((long (*)(id, SEL))objc_msgSend)(
                       hot, sel_registerName("longValue"))
@@ -3905,9 +3873,9 @@ static void row_drawRect(id self, SEL _cmd, ls_nsrect dirty) {
         ck = ((const char *(*)(id, SEL))objc_msgSend)(
             cks, sel_registerName("UTF8String"));
       if ((long)i == hv)
-        mp_fill_round(dark_bg, cx - 3.0, (b.h - 24.0) / 2.0 - 3.0,
+        mp_fill_round(dark_bg, cx - 3.0, (b.size.height - 24.0) / 2.0 - 3.0,
                       cw + 6.0, 24.0 + 6.0, 6.0);
-      double cy = (b.h - 18.0) / 2.0;
+      double cy = (b.size.height - 18.0) / 2.0;
       if (!strcmp(ck, "swatch")) {
         id col = ((id(*)(id, SEL, id))objc_msgSend)(
             cell, sel_registerName("objectForKey:"), mp_str("color"));
@@ -3921,8 +3889,8 @@ static void row_drawRect(id self, SEL _cmd, ls_nsrect dirty) {
         id img = ((id(*)(id, SEL, id))objc_msgSend)(
             cell, sel_registerName("objectForKey:"), mp_str("icon"));
         if (img != nil) {
-          R dr = {cx + 6.0, cy, 18.0, 18.0}, fr = {0, 0, 0, 0};
-          ((void (*)(id, SEL, R, R, unsigned long, double))objc_msgSend)(
+          ls_nsrect dr = {cx + 6.0, cy, 18.0, 18.0}, fr = {0, 0, 0, 0};
+          ((void (*)(id, SEL, ls_nsrect, ls_nsrect, unsigned long, double))objc_msgSend)(
               img,
               sel_registerName("drawInRect:fromRect:operation:fraction:"),
               dr, fr, 2UL /* source-over */, 1.0);
@@ -3936,7 +3904,7 @@ static void row_drawRect(id self, SEL _cmd, ls_nsrect dirty) {
   /* "i" / "s": selectable row — 18px icon at x+8, label at x+30, kbd
      keycaps right-aligned, optional chevron */
   if (hl)
-    mp_fill_round(dark_bg, 4.0, 2.0, b.w - 8.0, b.h - 4.0, 6.0);
+    mp_fill_round(dark_bg, 4.0, 2.0, b.size.width - 8.0, b.size.height - 4.0, 6.0);
 
   int enabled = 1;
   {
@@ -3950,18 +3918,18 @@ static void row_drawRect(id self, SEL _cmd, ls_nsrect dirty) {
 
   id img = mp_get(self, &k_mp_icon);
   if (img != nil) {
-    R dr = {8.0, (b.h - 18.0) / 2.0, 18.0, 18.0}, fr = {0, 0, 0, 0};
-    ((void (*)(id, SEL, R, R, unsigned long, double))objc_msgSend)(
+    ls_nsrect dr = {8.0, (b.size.height - 18.0) / 2.0, 18.0, 18.0}, fr = {0, 0, 0, 0};
+    ((void (*)(id, SEL, ls_nsrect, ls_nsrect, unsigned long, double))objc_msgSend)(
         img,
         sel_registerName("drawInRect:fromRect:operation:fraction:"), dr,
         fr, 2UL, enabled ? 1.0 : 0.5);
   }
   id dot = mp_get(self, &k_mp_dot);
-  if (dot != nil) mp_oval(dot, 12.0, (b.h - 10.0) / 2.0, 10.0, 10.0, 1);
+  if (dot != nil) mp_oval(dot, 12.0, (b.size.height - 10.0) / 2.0, 10.0, 10.0, 1);
 
   id label = mp_get(self, &k_mp_label);
   if (label != nil)
-    mp_draw(label, 30.0, (b.h - 17.0) / 2.0 - 1.0,
+    mp_draw(label, 30.0, (b.size.height - 17.0) / 2.0 - 1.0,
             mp_attr(mp_font(13.0), label_col));
 
   /* right edge: chevron for sub rows, else kbd keycaps */
@@ -3972,13 +3940,13 @@ static void row_drawRect(id self, SEL _cmd, ls_nsrect dirty) {
     id bp = mp_new("NSBezierPath");
     ((void (*)(id, SEL, PT))objc_msgSend)(
         bp, sel_registerName("moveToPoint:"),
-        (PT){b.w - 14.0, b.h / 2.0 - 5.0});
+        (PT){b.size.width - 14.0, b.size.height / 2.0 - 5.0});
     ((void (*)(id, SEL, PT))objc_msgSend)(
         bp, sel_registerName("lineToPoint:"),
-        (PT){b.w - 8.0, b.h / 2.0});
+        (PT){b.size.width - 8.0, b.size.height / 2.0});
     ((void (*)(id, SEL, PT))objc_msgSend)(
         bp, sel_registerName("lineToPoint:"),
-        (PT){b.w - 14.0, b.h / 2.0 + 5.0});
+        (PT){b.size.width - 14.0, b.size.height / 2.0 + 5.0});
     ((void (*)(id, SEL))objc_msgSend)(bp, sel_registerName("closePath"));
     ((void (*)(id, SEL))objc_msgSend)(bp, sel_registerName("fill"));
   } else {
@@ -3998,11 +3966,11 @@ static void row_drawRect(id self, SEL _cmd, ls_nsrect dirty) {
         widths[i] = mp_text_w(cap, attrs) + 8.0;
         total += widths[i] + 3.0;
       }
-      double x = b.w - 10.0 - (total > 0 ? total - 3.0 : 0);
+      double x = b.size.width - 10.0 - (total > 0 ? total - 3.0 : 0);
       for (unsigned long i = 0; i < n && i < 16; i++) {
         id cap = ((id(*)(id, SEL, unsigned long))objc_msgSend)(
             caps, sel_registerName("objectAtIndex:"), i);
-        double ch = 18.0, cy = (b.h - ch) / 2.0;
+        double ch = 18.0, cy = (b.size.height - ch) / 2.0;
         mp_fill_round(mp_white(menu_dark ? 1.0 : 0.0,
                                menu_dark ? 0.10 : 0.04),
                       x, cy, widths[i], ch, 3.0);
@@ -4363,16 +4331,6 @@ static id mp_key_win(void) {
   return win;
 }
 
-static CGRect mp_view_bounds(id view) {
-  CGRect (*bounds)(id, SEL) =
-#if defined(__x86_64__)
-      (CGRect (*)(id, SEL))objc_msgSend_stret;
-#else
-      (CGRect (*)(id, SEL))objc_msgSend;
-#endif
-  return bounds(view, sel_registerName("bounds"));
-}
-
 static mp_pt mp_view_pt(id view, CGRect bounds, double x, double y) {
   bool flipped = ((bool (*)(id, SEL))objc_msgSend)(
       view, sel_registerName("isFlipped"));
@@ -4382,7 +4340,7 @@ static mp_pt mp_view_pt(id view, CGRect bounds, double x, double y) {
 
 /* Convert an app top-left-origin point into a window point. */
 static mp_pt mp_win_pt(id cv, double app_x, double app_top_y) {
-  mp_pt pv = mp_view_pt(cv, mp_view_bounds(cv), app_x, app_top_y);
+  mp_pt pv = mp_view_pt(cv, logseq_get_rect(cv, "bounds"), app_x, app_top_y);
   return ((mp_pt(*)(id, SEL, mp_pt, id))objc_msgSend)(
       cv, sel_registerName("convertPoint:toView:"), pv, nil);
 }
@@ -4460,7 +4418,7 @@ static id mp_native_items(jsv *items, const char *title, id target) {
 
 static void mp_show_anchored(id menu, id view, jsv *anchor) {
   CGSize size = ((CGSize (*)(id, SEL))objc_msgSend)(menu, sel_registerName("size"));
-  CGRect bounds = mp_view_bounds(view);
+  CGRect bounds = logseq_get_rect(view, "bounds");
   double x = js_num(anchor, "x", 0), y = js_num(anchor, "y", 0);
   double w = js_num(anchor, "width", 0), h = js_num(anchor, "height", 0);
   double offset = js_num(anchor, "offset", 0);

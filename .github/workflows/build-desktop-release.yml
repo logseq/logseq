@@ -342,6 +342,18 @@ jobs:
           identity=$(security find-identity -v -p codesigning | awk '/Developer ID Application:/ {print $2; exit}')
           test -n "$identity"
           echo "LOGSEQ_MACOS_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+      - name: Check Intel Objective-C structure returns
+        if: matrix.os == 'macos-15-intel'
+        run: |
+          # Check the actual return convention, including local aliases for NSRect.
+          ir="$RUNNER_TEMP/host-intel.ll"
+          read -ra flags <<< "$(pkg-config --cflags sdl3 libwebp)"
+          xcrun clang -O1 -S -emit-llvm -I"$(opam exec -- ocamlc -where)" \
+            "${flags[@]}" deps/ui/ocaml_host/ocaml_host_stubs.c -o "$ir"
+          if grep -E '@objc_msgSend\(.*sret\(' "$ir"; then
+            echo "Intel Objective-C structure returns require objc_msgSend_stret" >&2
+            exit 1
+          fi
       - name: Build Native application and SQLite worker
         env:
           DUNE_CACHE: enabled
