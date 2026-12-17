@@ -1124,32 +1124,46 @@
     (assoc state ::input (reify IDeref
                            (-deref [_] (search-text @!input))))))
 
-;; The default load-results function triggers all the other load-results function
+(defn- searched-for
+  "What the rows are searched for: the input and the filter."
+  [state]
+  [@(::input state) @(::filter state)])
+
+;; The default load-results function triggers all the other load-results
+;; functions. Resolves once their rows have landed, marking them as the
+;; input's unless it changed meanwhile, so ↵ can tell rows left from the
+;; text before (see `enter!`). "From Web" comes later; it isn't waited for.
 (defmethod load-results :default [_ state*]
   (let [state (searching-state state*)
+        searched (searched-for state*)
         filter-group (:group @(::filter state))]
     ;; Every refresh supersedes the pending debounce; otherwise each keystroke
     ;; leaves its own timer running and none of them are ever cancelled.
     (clear-wikidata-debounce! state)
-    (if (and (not (some-> state ::input deref seq))
-             (not filter-group))
-      (do (load-results :initial state)
-          (load-results :filters state)
-          ;; :initial resets ::results wholesale, but the Wikidata request that is
-          ;; still in flight has to be cancelled explicitly or it writes right back.
-          (load-results :wikidata-entities state))
-      (if filter-group
-        (load-results filter-group state)
-        (do
-          (load-results :commands state)
-          (load-results :nodes state)
-          (load-results :filters state)
-          (load-results :files state)
-          (load-results :recently-updated-pages state)
-          (reset! (::wikidata-debounce-timer state)
-                  (js/setTimeout #(load-results :wikidata-entities state) wikidata-search-debounce-ms))
-          ;; (load-results :recents state)
-          )))))
+    (-> (p/all
+         (if (and (not (some-> state ::input deref seq))
+                  (not filter-group))
+           (let [loads [(load-results :initial state)
+                        (load-results :filters state)]]
+             ;; :initial resets ::results wholesale, but the Wikidata request that is
+             ;; still in flight has to be cancelled explicitly or it writes right back.
+             (load-results :wikidata-entities state)
+             loads)
+           (if filter-group
+             [(load-results filter-group state)]
+             (let [loads [(load-results :commands state)
+                          (load-results :nodes state)
+                          (load-results :filters state)
+                          (load-results :files state)
+                          (load-results :recently-updated-pages state)]]
+               (reset! (::wikidata-debounce-timer state)
+                       (js/setTimeout #(load-results :wikidata-entities state) wikidata-search-debounce-ms))
+               loads))))
+        ;; a group that failed keeps the rows it had, as before
+        (p/handle (fn [_ error]
+                    (when error (js/console.error error))
+                    (when (= searched (searched-for state*))
+                      (reset! (::searched state*) searched)))))))
 
 (defn- copy-block-ref [state]
   (when-let [block-uuid (some-> state state->highlighted-item :source-block :block/uuid)]
@@ -1684,22 +1698,14 @@
     (handle-action action state event)))
 
 (defn- with-live-default
-  "`state` with the row ↵ acts on when none is highlighted. The rows render
-   a frame after a keystroke, and the search answers later still, so ↵
-   right on it finds rows for the text before. The create group is made
-   from the input as it is, so its row is taken; one left from the text
-   before does nothing until the rows catch up; any other row is the one
-   on screen."
+  "`state` with the row ↵ acts on when none is highlighted: the first row
+   for the input as it is, from the rows as they stand (the screen draws
+   them a frame later). Only for rows searched for the input (see
+   `enter!`)."
   [state]
   (if (some-> state ::highlighted-item deref)
     state
-    (let [live (default-item (mapcat last (state->results-ordered state)))
-          shown (default-item @(::all-items-cache state))]
-      (assoc state ::fallback-item
-             (cond
-               (= :create (:group live)) live
-               (= :create (:group shown)) {}
-               :else shown)))))
+    (assoc state ::fallback-item (default-item (mapcat last (state->results-ordered state))))))
 
 (def ^:private scroll-padding
   "Pixel clearance reserved at the top and bottom of the scroll container."
@@ -1975,6 +1981,41 @@
      (when (and refresh? (or (not composing?) composing-end?))
        (refresh-results! state)))))
 
+(defn- <typed-page
+  "The page the input names as it is searched (its `#tag`s aside), loaded
+   first: the main thread holds only some pages. None while a filter or a
+   leading `/` lists no pages, or for a page the search doesn't list."
+  [state]
+  (let [input @(::input state)
+        title (string/trim (search-text input))]
+    (when (and (contains? #{nil :nodes} (:group @(::filter state)))
+               (not (string/starts-with? (string/triml input) "/"))
+               (not (string/blank? title))
+               ;; a lone `#Beta` is a tag's row
+               (not (string/includes? title "#")))
+      (p/let [_ (tag-pill/<load-names! (::tag-ctx state) [title])]
+        (tag-pill/find-page title)))))
+
+(defn- enter!
+  "↵: the highlighted row, else the first row for the input as it is. The
+   search runs 150 ms after typing stops and answers later still, so ↵
+   can find rows for the text before; those are never taken. A page the
+   input names opens; else the search runs now and ↵ acts on its rows,
+   unless the text changed by then."
+  [state e]
+  (let [searched (searched-for state)]
+    (if (or (some-> state ::highlighted-item deref)
+            (= searched @(::searched state)))
+      (handle-action :default (with-live-default state) e)
+      (p/let [page (<typed-page state)
+              _ (when-not page (refresh-results! state))]
+        (when (= searched (searched-for state))
+          (handle-action :default
+                         (if page
+                           (assoc state ::fallback-item (first (existing-page-items page [] {})))
+                           (with-live-default state))
+                         e))))))
+
 (defn- open-current-item-link
   "Opens a link for the current item if a page or block. For pages, opens the
   first :url property"
@@ -2075,7 +2116,7 @@
                                         (shui/shortcut-press! "shift+return" true))
                                       (when-not shift?
                                         (shui/shortcut-press! "return" true))
-                                      (handle-action :default (with-live-default state) e)
+                                      (enter! state e)
                                       (util/stop-propagation e))
       esc? (let [filter' @(::filter state)
                  action (get-action)
@@ -3074,6 +3115,8 @@
      ::highlighted-item (atom nil)
      ::focus-source (atom :keyboard)
      ::results (atom default-results)
+     ;; what the rows in ::results were searched for, once they landed
+     ::searched (atom nil)
      ::wikidata-cancel-token (atom nil)
      ::wikidata-last-query (atom nil)
      ::wikidata-debounce-timer (atom nil)

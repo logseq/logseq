@@ -4,7 +4,8 @@
             [frontend.components.cmdk.tag-pill :as tag-pill]
             [frontend.components.cmdk.tag-tokens :as tag-tokens]
             [frontend.db :as db]
-            [frontend.test.helper :as test-helper]))
+            [frontend.test.helper :as test-helper]
+            [logseq.outliner.page :as outliner-page]))
 
 (use-fixtures :each test-helper/start-and-destroy-db)
 
@@ -51,6 +52,20 @@
       (is (= "Contents" (:block/title contents)))
       (is (not (tag-pill/can-become-tag? contents)))
       (is (nil? (tag-pill/find-plain-page "Contents"))))))
+
+(deftest find-page-is-the-page-a-title-opens
+  (load-graph!)
+  (testing "a page or a tag of that title, in any case"
+    (is (= "Essay" (:block/title (tag-pill/find-page "essay"))))
+    (is (= "Essay" (:block/title (tag-pill/find-page " Essay "))))
+    (is (= "Reading" (:block/title (tag-pill/find-page "READING")))))
+  (testing "only a whole title"
+    (is (nil? (tag-pill/find-page "Ess")))
+    (is (nil? (tag-pill/find-page ""))))
+  (testing "not a page in the recycle bin"
+    (outliner-page/delete! (db/get-db test-helper/test-db false)
+                           (:block/uuid (db/get-case-page "Bk")) {})
+    (is (nil? (tag-pill/find-page "Bk")))))
 
 (deftest reserved-tags
   (load-graph!)

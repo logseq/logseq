@@ -107,6 +107,15 @@
       (first (filter #(and (ldb/internal-page? %) (not (ldb/class? %)))
                      (pages-named title)))))
 
+(defn find-page
+  "The page called `title` that its search lists (not a hidden or internal
+   one), a tag's too: the exact spelling first, then the oldest."
+  [title]
+  (first (filter #(and (ldb/page? %)
+                       (not (ldb/hidden? %))
+                       (not (and (ldb/built-in? %) (ldb/private-built-in-page? %))))
+                 (pages-named title))))
+
 (defn same-page?
   "Whether `a` and `b` are one page, or one is an alias of the other."
   [a b]

@@ -8,6 +8,7 @@
    [logseq.e2e.fixtures :as fixtures]
    [logseq.e2e.keyboard :as k]
    [logseq.e2e.locator :as loc]
+   [logseq.e2e.page :as page]
    [logseq.e2e.util :as util]
    [wally.main :as w])
   (:import (com.microsoft.playwright Locator$GetByTextOptions)))
@@ -214,6 +215,37 @@
     (is (nil? (ls-api-call! :editor.getPage "Alpha Zed")))
     (k/esc)
     (w/wait-for-not-visible create-dialog)))
+
+(defn- ensure-page!
+  [title]
+  (when-not (ls-api-call! :editor.getPage title)
+    (ls-api-call! :editor.createPage title)))
+
+(defn- main-page-title
+  [title]
+  (.getByText (w/-query "#main-content-container div[data-testid='page title']")
+              title
+              (.setExact (Locator$GetByTextOptions.) true)))
+
+(deftest enter-right-after-retyping-opens-the-page-typed
+  (testing "↵ hard on retyping a page's title opens that page, not the top hit for the text before"
+    (ensure-page! "Kestrel")
+    (ensure-page! "Osprey")
+    (open-omnibox!)
+    (w/fill input "Kestrel")
+    (assert/assert-is-visible (loc/filter highlighted-row :has "[data-testid='Kestrel']"))
+    ;; in one task, before the 150 ms search: the highlighted row is still Kestrel
+    (w/eval-js
+     "(() => {
+        const el = document.querySelector('.cp__cmdk-search-input');
+        el.focus();
+        el.select();
+        document.execCommand('insertText', false, 'Osprey');
+        el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true}));
+      })()")
+    (w/wait-for (main-page-title "Osprey"))
+    (w/wait-for-not-visible input)
+    (is (= "Osprey" (page/get-page-name)))))
 
 (deftest a-page-becomes-a-tag-only-through-its-convert-row
   (testing "pasting `New meeting #Research` + ↵, Research a page, leaves Research a page"
