@@ -12,7 +12,7 @@
             [frontend.components.combobox :as combobox]
             [frontend.components.combobox.item-renderer :as item-renderer]
             [frontend.components.icon :as icon-component]
-            [frontend.context.i18n :refer [t]]
+            [frontend.context.i18n :as i18n :refer [t]]
             [frontend.db :as db]
             [frontend.db.async :as db-async]
             [frontend.db.model :as db-model]
@@ -417,9 +417,22 @@
 
 (defn picking?
   "Whether the picker is up for the token at the caret, so the results below
-   only wait: none is highlighted and create rows show the text as typed."
+   only wait: none is highlighted, create rows show the text as typed, and
+   the list recedes behind it."
   [ctx]
   (some? (:active (model ctx))))
+
+(defn- picks-on-enter?*
+  [{:keys [chosen settled?]}]
+  (boolean (and chosen (not settled?))))
+
+(defn picks-on-enter?
+  "Whether ↵ picks in the picker: a row is chosen that the token isn't yet.
+   The Omnibox's footer then recedes and hides its own ↵ button. Otherwise
+   (no rows, or the token already is the chosen tag) ↵ runs the Omnibox's
+   row, as the footer says."
+  [ctx]
+  (picks-on-enter?* (model ctx)))
 
 ;; Rewriting the input --------------------------------------------------------
 
@@ -636,13 +649,13 @@
       (close! ctx))))
 
 (defn on-blur!
-  "Focus left the input: close, unless it went into the picker or the
-   Omnibox's footer (their clicks pick), or to another window."
+  "Focus left the input: close, unless it went into the picker (its clicks
+   pick), or to another window."
   [ctx ^js e]
   (let [^js next-el (.-relatedTarget e)]
     (when (and @(:*open? ctx)
                (.hasFocus js/document)
-               (not (some-> next-el (.closest "[data-cmdk-tag-picker], .hints-actions"))))
+               (not (some-> next-el (.closest "[data-cmdk-tag-picker]"))))
       (close! ctx))))
 
 (declare token-rect)
@@ -957,11 +970,10 @@
    line up under it."
   6)
 
-(def ^:private picker-width 280)
-
-(def ^:private picker-empty-width
-  "The picker's width with no rows, for its one line of help."
-  320)
+(def ^:private picker-width
+  "Room for its rows' names and counts, and for its footer's keys on one
+   line."
+  344)
 
 (def ^:private narrow-width
   "Under this Omnibox width the picker spans it."
@@ -991,11 +1003,10 @@
                         .getBoundingClientRect)]
     (when box
       (let [narrow? (< (.-width box) narrow-width)
-            width (if (seq (:rows (model ctx))) picker-width picker-empty-width)
             x (if narrow?
                 (+ (.-left box) picker-inset)
                 (-> (- (.-left r) picker-nudge)
-                    (min (- (.-right box) picker-inset width))
+                    (min (- (.-right box) picker-inset picker-width))
                     (max (+ (.-left box) picker-inset))))]
         {:anchor [x (- (.-top r) pill-ring) 1 (+ (.-height r) (* 2 pill-ring))]
          :width (when narrow? (- (.-width box) (* 2 picker-inset)))}))))
@@ -1011,11 +1022,9 @@
    ;; its anchor moves as the input scrolls
    :update-position-strategy "always"
    ;; Clicks in the input are its own business (a click inside a token
-   ;; keeps it open), and the footer's button picks.
+   ;; keeps it open).
    :onPointerDownOutside (fn [^js e]
-                           (let [^js target (.-target e)]
-                             (not (or (= target (input-el ctx))
-                                      (some-> target (.closest ".hints-actions"))))))})
+                           (not= (.-target e) (input-el ctx)))})
 
 (defn- reposition-popover!
   "The input scrolled or resized: move an open popover with its token."
@@ -1067,34 +1076,73 @@
    (when-let [n (:page-count row)]
      [:span.cp__cmdk-tag-picker-count n])])
 
+(defn- key-hints
+  "The keys the picker answers to now, as [template keycap] pairs: ↑↓ with
+   rows to move through; ↵, which adds a chosen tag (not once the token
+   already is that tag: ↵ runs the Omnibox's row then), or makes one on
+   New tag or Convert; and Esc, which closes it and keeps the token as
+   typed."
+  [{:keys [rows chosen] :as m}]
+  (let [enter? (picks-on-enter?* m)]
+    (cond-> []
+      (< 1 (count rows))
+      (conj [(t :cmdk.tag-picker/key-choose) (shui/shortcut ["up" "down"])])
+
+      (and enter? (tag-row? chosen))
+      (conj [(t :cmdk.tag-picker/key-add) (shui/shortcut "return")])
+
+      (:new-tag? chosen)
+      (conj [(t :cmdk.tag-picker/key-create) (shui/shortcut "return")])
+
+      (:convert-page-to-tag? chosen)
+      (conj [(t :cmdk.tag-picker/key-convert) (shui/shortcut "return")])
+
+      true
+      (conj [(t :cmdk.tag-picker/key-keep) (shui/shortcut "esc")]))))
+
+(defn- picker-footer
+  "One line under the rows saying what the keys do, in the editor's `#`
+   popup's hint style."
+  [m]
+  [:div.cp__cmdk-tag-picker-footer
+   (apply combobox/key-hint
+          (interpose [:span.cp__cmdk-tag-picker-footer-dot "·"]
+                     (for [[template keycap] (key-hints m)]
+                       [:span.cp__cmdk-tag-picker-key
+                        (i18n/interpolate-rich-text-node template [keycap])])))])
+
 (hsx/defc picker-content
   [ctx]
   (let [[_input] (hooks/use-atom (:*input ctx))
         [_caret] (hooks/use-atom (:*caret ctx))
+        [_idx] (hooks/use-atom (:*idx ctx))
         [_catalog] (hooks/use-atom (:*catalog ctx))
         [_loaded] (hooks/use-atom (:*loaded ctx))
-        {:keys [rows reserved]} (model ctx)
+        {:keys [rows reserved] :as m} (model ctx)
         config (item-renderer-config)
         total (count rows)]
-    [:div {:role "listbox"
-           :id (:listbox-id ctx)
-           :aria-label (t :cmdk.tag-picker/label)}
-     (combobox/combobox
-      rows
-      {:show-search-input? false
-       :*current-idx (:*idx ctx)
-       :id-prefix (:listbox-id ctx)
-       :item-props-fn (fn [row idx chosen?]
-                        {:role "option"
-                         :tab-index "-1"
-                         :aria-selected chosen?
-                         :aria-label (row-label row idx total)})
-       :on-chosen (fn [row _e] (choose! ctx row))
-       :item-render (fn [row chosen?] (row-render config row chosen?))
-       ;; without rows the popover hangs only for a built-in tag (see :popover?)
-       :empty-placeholder (when reserved
-                            [:div.cp__cmdk-tag-picker-empty
-                             (t :class.validation/cant-set-tag-built-in (:block/title reserved))])})]))
+    [:<>
+     [:div {:role "listbox"
+            :id (:listbox-id ctx)
+            :aria-label (t :cmdk.tag-picker/label)}
+      (combobox/combobox
+       rows
+       {:show-search-input? false
+        :*current-idx (:*idx ctx)
+        :id-prefix (:listbox-id ctx)
+        :item-props-fn (fn [row idx chosen?]
+                         {:role "option"
+                          :tab-index "-1"
+                          :aria-selected chosen?
+                          :aria-label (row-label row idx total)})
+        :on-chosen (fn [row _e] (choose! ctx row))
+        :item-render (fn [row chosen?] (row-render config row chosen?))
+        ;; without rows the popover hangs only for a built-in tag (see :popover?)
+        :empty-placeholder (when reserved
+                             [:div.cp__cmdk-tag-picker-empty
+                              (t :class.validation/cant-set-tag-built-in (:block/title reserved))])})]
+     (when (seq rows)
+       (picker-footer m))]))
 
 (defn- set-input-aria!
   "The input is the picker's combobox: it says whether the list shows and
@@ -1176,38 +1224,11 @@
 ;; Footer ---------------------------------------------------------------------
 
 (defn footer
-  "Footer tip and primary action while the tag picker or a typo row shows,
-   or nil to keep the Omnibox's own. `:tip` is `[template args]` for the
-   Omnibox's tip line."
+  "The Omnibox's footer tip while a typo row shows, or nil to keep its own.
+   (The picker's keys show in the picker.) `:tip` is `[template args]` for
+   the Omnibox's tip line."
   [ctx]
-  (let [{:keys [active rows chosen settled? ghost typo typo-at-caret?]} (model ctx)
-        ;; the shortcut badges the Omnibox's other tips use
-        arrows (shui/shortcut ["up" "down"])
-        tab (shui/shortcut "⇥")
-        esc (shui/shortcut "esc")]
-    (cond
-      active
-      {:tip (cond
-              (and (= 1 (count rows)) (:new-tag? chosen))
-              [(t :cmdk.tip/keep-text) [esc]]
-
-              ghost
-              [(t :cmdk.tip/choose-tag-complete) [arrows tab esc]]
-
-              :else
-              [(t :cmdk.tip/choose-tag) [arrows esc]])
-       ;; When the token already is the chosen tag, ↵ runs the Omnibox's
-       ;; own row (see keydown!), so its button stays.
-       :primary (when (and chosen (not settled?))
-                  {:text (cond
-                           (:new-tag? chosen) (t :cmdk.action/use-new-tag)
-                           (:convert-page-to-tag? chosen) (:friendly-title chosen)
-                           :else (t :cmdk.action/use-tag (tag-tokens/tag-text (:block/title chosen))))
-                   :shortcut ["return"]
-                   ;; a press mustn't blur the input (which closes the picker
-                   ;; and swaps this button for the Omnibox's own)
-                   :keep-focus? true
-                   :on-click #(choose! ctx chosen)})}
-
-      (and typo typo-at-caret?)
-      {:tip [(t :cmdk.tip/switch-tag) [tab (tag-tokens/tag-text (:block/title (:tag typo)))]]})))
+  (let [{:keys [active typo typo-at-caret?]} (model ctx)]
+    (when (and (not active) typo typo-at-caret?)
+      {:tip [(t :cmdk.tip/switch-tag) [(shui/shortcut "⇥")
+                                       (tag-tokens/tag-text (:block/title (:tag typo)))]]})))

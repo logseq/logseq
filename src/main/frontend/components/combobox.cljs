@@ -103,3 +103,9 @@
                  :class final-class}
                 opts'))))))
 
+(defn key-hint
+  "A popup's one-line key hint under its rows: keycaps (`shui/shortcut`) and
+   what they do, in small muted text, as the editor's `#` popup has it.
+   `children` are its keycaps and text."
+  [& children]
+  (into [:p.px-1.opacity-50.text-sm.flex.flex-row.items-center.gap-2] children))

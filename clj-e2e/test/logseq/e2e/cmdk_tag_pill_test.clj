@@ -162,21 +162,93 @@
       (k/esc)
       (w/wait-for-not-visible create-dialog))))
 
-(deftest footer-button-picks-the-tag
-  (testing "clicking \"Use #Lecture\" in the footer picks the tag, as ↵ does"
+(deftest clicking-a-row-picks-the-tag
+  (testing "clicking #Lecture in the picker picks the tag, as ↵ does"
     (ensure-tag! "Lecture")
     (open-omnibox!)
     (type-in-omnibox! "Clicky #lec")
     (w/wait-for picker)
-    (w/click (loc/filter ".hints-actions button" :has-text "Use #Lecture"))
+    (w/click (loc/filter (str picker " [role=option]") :has-text "Lecture"))
     (w/wait-for-not-visible picker)
     (assert-input-value "Clicky #Lecture ")
     (assert/assert-is-visible (loc/filter tag-pill :has-text "#Lecture"))
     ;; the click didn't run the create row with a new tag `lec`
     (is (empty? (ls-api-call! :editor.getTagsByName "lec")))
-    (k/esc)
-    (k/esc)
+    (close-omnibox!)
     (w/wait-for-not-visible input)))
+
+(def ^:private results-list ".cmdk-results-list")
+(def ^:private footer ".cp__cmdk .hints")
+(def ^:private footer-primary ".cp__cmdk .hints .hint-button.is-primary")
+
+(defn- wait-until
+  "Polls `f` until it returns truthy (about 3s), and returns that."
+  [f]
+  (loop [n 60]
+    (or (f)
+        (when (pos? n)
+          (util/wait-timeout 50)
+          (recur (dec n))))))
+
+(defn- list-opacity
+  "The computed opacity of the Omnibox's first result group."
+  []
+  (w/eval-js "getComputedStyle(document.querySelector('.cmdk-results-list').firstElementChild).opacity"))
+
+(defn- assert-recedes
+  "Whether the list and the footer recede behind the picker, its ↵ button
+   hidden, or are back."
+  [behind?]
+  (if behind?
+    (do (assert/assert-have-count (str results-list ".is-behind-tag-picker") 1)
+        (assert/assert-have-count (str footer ".is-behind-tag-picker") 1)
+        (assert/assert-is-hidden footer-primary)
+        (is (wait-until #(= "0.45" (list-opacity)))))
+    (do (assert/assert-have-count (str results-list ".is-behind-tag-picker") 0)
+        (assert/assert-have-count (str footer ".is-behind-tag-picker") 0)
+        (assert/assert-is-visible footer-primary)
+        (is (wait-until #(= "1" (list-opacity)))))))
+
+(deftest picker-hangs-off-its-pill-and-the-omnibox-recedes
+  (ensure-tag! "Lecture")
+  (open-omnibox!)
+  (type-in-omnibox! "Dimmer #lec")
+  (w/wait-for picker)
+
+  (testing "the picker hangs a few px under the pill, its left edge at the pill's"
+    (let [pill (.boundingBox (w/-query typing-pill))
+          box (.boundingBox (w/-query picker))
+          gap (- (.-y box) (+ (.-y pill) (.-height pill)))
+          dx (- (.-x box) (.-x pill))]
+      (is (<= 4 gap 8) (str "gap " gap))
+      (is (<= -8 dx 0) (str "dx " dx))))
+
+  (testing "while it is up the list and the footer recede, and the footer's ↵ button hides"
+    (assert-recedes true))
+
+  (testing "Esc closes it and brings them back"
+    (k/esc)
+    (w/wait-for-not-visible picker)
+    (assert-recedes false))
+
+  (testing "⌫ into the token opens it again; deleting the `#` closes it"
+    (k/backspace)
+    (w/wait-for picker)
+    (assert-recedes true)
+    (dotimes [_ 3] (k/backspace))
+    (assert-input-value "Dimmer ")
+    (w/wait-for-not-visible picker)
+    (assert/assert-have-count (str results-list ".is-behind-tag-picker") 0)
+    (is (wait-until #(= "1" (list-opacity)))))
+
+  (testing "picking a tag brings them back too"
+    (type-in-omnibox! "#lec")
+    (w/wait-for picker)
+    (assert-recedes true)
+    (k/enter)
+    (w/wait-for-not-visible picker)
+    (assert-recedes false))
+  (close-omnibox!))
 
 (deftest existing-title-opens-or-adds-the-tag
   (testing "a title that names a page already offers to open it or add the tag, never a second page"

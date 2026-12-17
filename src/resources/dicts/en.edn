@@ -223,7 +223,6 @@
  :cmdk.action/open-tag-page "Open tag page"
  :cmdk.action/search "Search"
  :cmdk.action/trigger "Trigger"
- :cmdk.action/use-new-tag "Use new tag"
  :cmdk.action/use-tag "Use {1}"
 
  :cmdk.create/add-tags "Add {1} to this page"
@@ -279,16 +278,18 @@
  :cmdk.preview/query "Query"
  :cmdk.preview/show "Show preview"
 
+ :cmdk.tag-picker/key-add "{1} add"
+ :cmdk.tag-picker/key-choose "{1} choose"
+ :cmdk.tag-picker/key-convert "{1} convert"
+ :cmdk.tag-picker/key-create "{1} create"
+ :cmdk.tag-picker/key-keep "{1} keep as text"
  :cmdk.tag-picker/label "Tags"
  :cmdk.tag-picker/option-label (fn [_title n _i _total] (if (= 1 n) "{1}, tag, {2} page, {3} of {4}" "{1}, tag, {2} pages, {3} of {4}"))
  :cmdk.tag-picker/placeholder "tag"
 
- :cmdk.tip/choose-tag "{1} choose a tag · {2} keeps the text"
- :cmdk.tip/choose-tag-complete "{1} choose a tag · {2} completes · {3} keeps the text"
  :cmdk.tip/clear-filter "Press {1} to clear search filter"
  :cmdk.tip/filter-results "Press {1} to filter search results"
  :cmdk.tip/jump-to-property "Press {1} to jump to a property"
- :cmdk.tip/keep-text "{1} keeps the text"
  :cmdk.tip/label "Tip:"
  :cmdk.tip/open-sidebar "Press {1} to open search in the sidebar"
  :cmdk.tip/saved "Changes saved automatically"

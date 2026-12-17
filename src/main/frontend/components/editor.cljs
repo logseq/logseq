@@ -2,6 +2,7 @@
   (:require [clojure.string :as string]
             [dommy.core :as dom]
             [frontend.commands :as commands :refer [*matched-commands]]
+            [frontend.components.combobox :as combobox]
             [frontend.components.datepicker :as datepicker]
             [frontend.components.icon :as icon-component]
             [frontend.components.svg :as svg]
@@ -256,9 +257,8 @@
        (when (and db-tag?
                   (not (string/blank? q))
                   (not= "page" (string/lower-case q)))
-         [:p.px-1.opacity-50.text-sm.flex.flex-row.items-center.gap-2
-          (shui/shortcut "mod+enter")
-          [:span (t :editor/display-tag-inline-hint)]])])))
+         (combobox/key-hint (shui/shortcut "mod+enter")
+                            [:span (t :editor/display-tag-inline-hint)]))])))
 
 (hsx/defc page-search
   "Page or tag searching popup"

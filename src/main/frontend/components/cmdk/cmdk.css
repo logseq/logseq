@@ -210,6 +210,68 @@
   }
 }
 
+/* While the tag picker is up the Omnibox recedes behind it, so the eye
+   stays on the input and the picker: the result groups (rows, headers,
+   create rows) fade and lose their accent colours, the create row's blue
+   tile turns the default grey one, and while ↵ picks in the picker the
+   footer fades too and its ↵ button hides. In and out with the picker's
+   own fade (.animate-in: 150ms, ease). Only the look changes: rows and
+   buttons still take the pointer, keys go where they went. */
+.cmdk-results-list > *,
+.cmdk-results-list > * > .search-results,
+.cmdk-results-list > * > :not(.search-results) > *,
+.cp__cmdk .hints > * {
+  transition: opacity 150ms ease, filter 150ms ease;
+}
+
+.cmdk-results-list.is-behind-tag-picker > *,
+.cp__cmdk .hints.is-behind-tag-picker > * {
+  opacity: 0.45;
+}
+
+/* The rows and the headers' contents go grey, not the headers' own fill:
+   on a tinted theme (the teal dark one) a greyed fill would stand out. */
+.cmdk-results-list.is-behind-tag-picker > * > .search-results,
+.cmdk-results-list.is-behind-tag-picker > * > :not(.search-results) > *,
+.cp__cmdk .hints.is-behind-tag-picker > * {
+  filter: grayscale(1);
+}
+
+.cmdk-results-list .list-item-icon--create,
+.cmdk-results-list .list-item-icon--create .ui__icon {
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.cmdk-results-list.is-behind-tag-picker .list-item-icon--create {
+  background-color: var(--lx-gray-05, var(--rx-gray-05-alpha));
+  border-color: transparent;
+}
+
+.cmdk-results-list.is-behind-tag-picker .list-item-icon--create .ui__icon {
+  color: var(--lx-gray-12, var(--rx-gray-12));
+}
+
+.cp__cmdk .hints .hint-button.is-primary {
+  transition: opacity 150ms ease, visibility 150ms;
+}
+
+.cp__cmdk .hints.is-behind-tag-picker .hint-button.is-primary {
+  opacity: 0;
+  visibility: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cmdk-results-list > *,
+  .cmdk-results-list > * > .search-results,
+  .cmdk-results-list > * > :not(.search-results) > *,
+  .cp__cmdk .hints > *,
+  .cmdk-results-list .list-item-icon--create,
+  .cmdk-results-list .list-item-icon--create .ui__icon,
+  .cp__cmdk .hints .hint-button.is-primary {
+    transition: none;
+  }
+}
+
 /* De-emphasized tag suffix after a result title (DI's "de-emphasize tags in page
    titles" design): dimmer, normal weight, and slightly smaller than the bold title. */
 .page-tag-suffix {
@@ -583,12 +645,8 @@
 
 /* The tag picker: the shared combobox under the input. */
 .ui__popover-content[data-cmdk-tag-picker] {
-  width: 280px;
+  width: 344px;
   padding: 4px;
-}
-
-.ui__popover-content[data-cmdk-tag-picker]:has(.cp__cmdk-tag-picker-empty) {
-  width: 320px;
 }
 
 .ui__popover-content[data-cmdk-tag-picker] .menu-link {
@@ -615,6 +673,31 @@
    readable in each. */
 [data-cmdk-tag-picker] .menu-link.chosen :is(.cp__cmdk-tag-picker-count, [class~="text-gray-11"]) {
   color: color-mix(in srgb, currentColor 85%, transparent);
+}
+
+/* The picker's keys: one line pinned under its rows, over a thin rule,
+   in the editor's `#` popup hint style (combobox/key-hint), a size down
+   so the line fits the picker. A narrow Omnibox cuts its last words. */
+.cp__cmdk-tag-picker-footer {
+  position: sticky;
+  bottom: -4px;
+  margin: 4px -4px -4px;
+  padding: 4px 8px 5px;
+  border-top: 1px solid var(--lx-gray-06, var(--ls-border-color));
+  background-color: inherit;
+}
+
+.cp__cmdk-tag-picker-footer > p {
+  font-size: 12px;
+  line-height: 20px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.cp__cmdk-tag-picker-footer > p > :last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .cp__cmdk-tag-picker-empty {

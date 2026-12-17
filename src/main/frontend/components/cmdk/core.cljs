@@ -2410,7 +2410,7 @@
   (let [primary? (:primary? opts)
         opts (dissoc opts :primary?)
         props (merge {:class (if primary?
-                               "hint-button"
+                               "hint-button is-primary"
                                "hint-button text-gray-11 hover:text-gray-12")
                       :variant (if primary? :secondary :ghost)
                       :depth (when primary? 1)
@@ -2459,8 +2459,9 @@
 (hsx/defc action-bar
   "Shared footer action bar with responsive collapse: a tip on the left, a primary
    button (rightmost), and secondary buttons that collapse into a 'More' dropdown
-   when space is tight. :cache-key resets the cached expanded width when it changes."
-  [{:keys [tip primary secondary cache-key]}]
+   when space is tight. :cache-key resets the cached expanded width when it changes.
+   :class adds to the bar's own."
+  [{:keys [tip primary secondary cache-key class]}]
   (let [*container-ref (hooks/use-ref nil)
         *actions-ref (hooks/use-ref nil)
         *expanded-w (hooks/use-ref nil)
@@ -2486,7 +2487,7 @@
                  (fn [] (.disconnect ob)))
                js/undefined))
            [cache-key collapsed?])]
-    [:div.hints {:ref *container-ref}
+    [:div.hints {:ref *container-ref :class class}
      [:div.hints-tip.text-sm.leading-6 tip]
      [:div.hints-actions {:ref *actions-ref}
       (when (seq secondary)
@@ -2499,11 +2500,7 @@
                      secondary))))
       (when primary
         (hint-button (:text primary) (:shortcut primary)
-                     (cond-> {:primary? true :on-click (:on-click primary)}
-                       ;; the tag picker's "Use #Tag": the input keeps focus
-                       ;; (Safari and Firefox don't focus a clicked button)
-                       (:keep-focus? primary)
-                       (assoc :on-mouse-down #(.preventDefault ^js %)))))]]))
+                     {:primary? true :on-click (:on-click primary)}))]]))
 
 ;; ============================================================
 ;; Quick-capture mode (Cmd+E): staging page + target picker
@@ -2944,6 +2941,7 @@
   (let [[_highlighted] (hooks/use-atom (::highlighted-item state))
         tag-ctx (::tag-ctx state)
         [_tag-open?] (hooks/use-atom (:*open? tag-ctx))
+        [_tag-composing?] (hooks/use-atom (:*composing? tag-ctx))
         [_tag-idx] (hooks/use-atom (:*idx tag-ctx))
         [_tag-caret] (hooks/use-atom (:*caret tag-ctx))
         [_tag-catalog] (hooks/use-atom (:*catalog tag-ctx))
@@ -2992,16 +2990,7 @@
           :theme {:primary (make-button (t :cmdk.action/apply-theme) ["return"]) :secondary []}
           :create-from-wikidata {:primary (make-button (or (:text item) (t :cmdk.action/create)) ["return"]) :secondary []}
           {:primary nil :secondary []})]
-    (cond
-      ;; The tag picker is open: its tip and "Use #tag" replace the row's.
-      (:primary tag-footer)
-      (action-bar
-       {:tip (apply tip-line (:tip tag-footer))
-        :primary (:primary tag-footer)
-        :secondary []
-        :cache-key (str "tag|" (:text (:primary tag-footer)))})
-
-      (and action (or primary (:invalid item)))
+    (when (and action (or primary (:invalid item)))
       (action-bar
        {:tip (if-let [[template args] (:tip tag-footer)]
                (tip-line template args)
@@ -3013,7 +3002,10 @@
         ;; labels are part of the key: the cached expanded width is measured
         ;; per action, but the capture button's width tracks the page title
         ;; and a create row's tracks the input
-        :cache-key (str action "|" capture-label "|" (:text primary))}))))
+        :cache-key (str action "|" capture-label "|" (:text primary))
+        ;; While ↵ picks in the tag picker the bar recedes with the list, and
+        ;; its ↵ button hides (cmdk.css): the picker's footer says the keys.
+        :class (when (tag-pill/picks-on-enter? tag-ctx) "is-behind-tag-picker")}))))
 
 (hsx/defc search-only
   [state group-name]
@@ -3234,6 +3226,7 @@
         ;; while it is up, a "Did you mean" row once it closes, and the tag
         ;; list's counts
         [_tag-open?] (hooks/use-atom (:*open? (::tag-ctx state)))
+        [_tag-composing?] (hooks/use-atom (:*composing? (::tag-ctx state)))
         [_tag-catalog] (hooks/use-atom (:*catalog (::tag-ctx state)))
         [_tag-pages] (hooks/use-atom (:*loaded (::tag-ctx state)))
         [_focus-source] (hooks/use-atom (::focus-source state))
@@ -3245,8 +3238,10 @@
         results-ordered (state->results-ordered state)
         all-items (mapcat last results-ordered)
         first-item (default-item all-items)
-        ;; while the tag picker owns the keys, no result is highlighted
-        highlight-item (when-not (tag-pill/picking? (::tag-ctx state)) first-item)
+        ;; while the tag picker owns the keys, no result is highlighted and
+        ;; the list recedes behind it
+        tag-picking? (tag-pill/picking? (::tag-ctx state))
+        highlight-item (when-not tag-picking? first-item)
         show-preview? (and preview-enabled? (previewable-item? debounced-item) (not sidebar?))]
     (hooks/use-effect!
      (fn []
@@ -3292,7 +3287,8 @@
      (preview-debounce-tracker state)
      ;; Results and preview scroll with overlay thumbs, no reserved gutter.
      [:div.cmdk-body {:data-overlay-scrollbars true}
-      [:div.cmdk-results-list.ui__scroll-fade {:class (when-not sidebar? "pb-14")
+      [:div.cmdk-results-list.ui__scroll-fade {:class (cond-> (if sidebar? "" "pb-14")
+                                                        tag-picking? (str " is-behind-tag-picker"))
             :ref #(let [*ref (::scroll-container-ref state)]
                     (ui/paint-fade-surface! %)
                     (when-not @*ref (reset! *ref %)))

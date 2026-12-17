@@ -217,3 +217,62 @@
       (let [m (picker-model "#" catalog)]
         (is (:hint? m))
         (is (nil? (:ghost m)))))))
+
+(defn- picker-ctx
+  "A tag pill context with the tags Reading and Book in its catalog."
+  []
+  (let [ctx (tag-pill/init-ctx {:*input (atom "")
+                                :input-ref (atom nil)
+                                :set-input! (fn [_])})]
+    (reset! (:*catalog ctx)
+            (tag-tokens/index-tags
+             (for [title ["Reading" "Book"]
+                   :let [tag (db/get-case-page title)]]
+               {:db/id (:db/id tag) :block/uuid (:block/uuid tag) :block/title title})))
+    ctx))
+
+(defn- type!
+  "`value` in the input with the caret at its end, the picker `open?`."
+  [ctx value open?]
+  (reset! (:*input ctx) value)
+  (reset! (:*caret ctx) (count value))
+  (reset! (:*open? ctx) open?))
+
+(defn- footer-keys
+  [ctx]
+  (mapv first (#'tag-pill/key-hints (tag-pill/model ctx))))
+
+(deftest omnibox-recedes-while-the-picker-is-up
+  (load-graph!)
+  (let [ctx (picker-ctx)]
+    (testing "open on `#rea`: the list recedes, and the footer too, as ↵ picks Reading"
+      (type! ctx "Plan #rea" true)
+      (is (= "Reading" (:block/title (:chosen (tag-pill/model ctx)))))
+      (is (tag-pill/picking? ctx))
+      (is (tag-pill/picks-on-enter? ctx))
+      (is (= ["{1} choose" "{1} add" "{1} keep as text"] (footer-keys ctx))))
+    (testing "closed (Esc, a pick, the `#` deleted): both are back"
+      (type! ctx "Plan #rea" false)
+      (is (not (tag-pill/picking? ctx)))
+      (is (not (tag-pill/picks-on-enter? ctx)))
+      (type! ctx "Plan " true)
+      (is (not (tag-pill/picking? ctx)))
+      (is (not (tag-pill/picks-on-enter? ctx))))
+    (testing "while an IME composes the picker hides, and so does the dim"
+      (type! ctx "Plan #rea" true)
+      (reset! (:*composing? ctx) true)
+      (is (not (tag-pill/picking? ctx)))
+      (is (not (tag-pill/picks-on-enter? ctx)))
+      (reset! (:*composing? ctx) false))
+    (testing "on New tag, ↵ creates and → doesn't: the footer says ↵ create"
+      (type! ctx "Plan #rea" true)
+      (reset! (:*idx ctx) 1)
+      (is (:new-tag? (:chosen (tag-pill/model ctx))))
+      (is (tag-pill/picks-on-enter? ctx))
+      (is (= ["{1} choose" "{1} create" "{1} keep as text"] (footer-keys ctx)))
+      (reset! (:*idx ctx) 0))
+    (testing "the token already is the chosen tag: ↵ runs the Omnibox's row, so its footer stays, and nothing adds"
+      (type! ctx "Plan #Reading" true)
+      (is (tag-pill/picking? ctx))
+      (is (not (tag-pill/picks-on-enter? ctx)))
+      (is (= ["{1} keep as text"] (footer-keys ctx))))))
