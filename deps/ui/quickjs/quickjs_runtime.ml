@@ -1,7 +1,10 @@
 open Plugin_protocol
 
 type handle
-type event = Waiting | Host_request of int * int * Json.t | Finished of Json.t | Failed of int
+(* [Waiting] and [Jobs] are immediates in the C poll result and must stay in
+   this order. [Jobs] means the engine holds jobs a later turn can run, so the
+   owner should pump again as soon as it yields instead of sleeping. *)
+type event = Waiting | Jobs | Host_request of int * int * Json.t | Finished of Json.t | Failed of int
 external native_create : int array -> handle = "logseq_quickjs_create"
 external native_load : handle -> string -> int = "logseq_quickjs_load"
 external native_start : handle -> int -> int = "logseq_quickjs_start"
@@ -26,6 +29,10 @@ type t = {
   mutable closed : bool;
   mutable loaded : bool;
   mutable active : call option;
+  (* Owner hook invoked when a host reply settles a pending request: the
+     activation cannot advance on its own after that, so the owner must pump
+     rather than wait for its backstop turn. *)
+  mutable wake : unit -> unit;
 }
 
 let next_owner = ref 0
@@ -38,8 +45,10 @@ let create broker session =
         max_string_bytes; max_nodes; max_depth; max_activation_calls|] in
     incr next_owner;
     Ok { handle; broker; session; owner = !next_owner;
-         closed = false; loaded = false; active = None }
+         closed = false; loaded = false; active = None; wake = (fun () -> ()) }
     with Failure _ -> Error Resource_limit
+
+let set_wake t wake = t.wake <- wake
 
 let is_active t call =
   match t.active with Some active -> active == call | None -> false
@@ -169,7 +178,8 @@ let serve t call request operation payload =
           let success, value = match result with
             | Ok reply -> true, reply_value reply
             | Error error -> false, Json.String (error_name error) in
-          native_complete t.handle request success value
+          native_complete t.handle request success value;
+          t.wake ()
     end;
     Ui_task.resolve ()) in
   let job = Ui_task.catch job (fun error ->
@@ -179,17 +189,19 @@ let serve t call request operation payload =
 
 let pump t =
   match t.active with
-  | None -> ()
+  | None -> false
   | Some call ->
         match Plugin_broker.check t.broker t.session call.invocation with
-        | Error error -> finish t call (Error error)
+        | Error error -> finish t call (Error error); false
         | Ok () ->
             match native_poll t.handle with
-            | Waiting -> ()
-            | Host_request (request, operation, payload) -> serve t call request operation payload
+            | Waiting -> false
+            | Jobs -> true
+            | Host_request (request, operation, payload) ->
+                serve t call request operation payload; false
             | Finished value ->
                 let result = Result.bind (decode_program value) (fun program ->
                   if call.read_only && actions program <> [] then Error Permission_denied
                   else Plugin_broker.accept_program t.broker t.session call.invocation program) in
-                finish t call result
-            | Failed code -> finish t call (Error (error_of_code code))
+                finish t call result; false
+            | Failed code -> finish t call (Error (error_of_code code)); false

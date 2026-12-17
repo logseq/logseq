@@ -1444,10 +1444,14 @@ let decode_request ~operation value =
   | 7, Json.Array [|Json.String text; Json.Array inputs|] ->
       let* query = query ~text ~inputs in Ok (Datascript_query query)
   | 60, Json.Array [|Json.Object fields|] -> (
-      match List.assoc_opt "text" fields with
-      | Some (Json.String text) ->
+      (* The legacy pagination arguments (sourceBlockUuid, cursor, limit) are
+         host graph state this boundary does not carry: reject them instead of
+         silently returning an unpaginated result. *)
+      match fields with
+      | [ "text", Json.String text ] ->
           let* query = query ~text ~inputs:[||] in Ok (Simple_query query)
-      | _ -> Error Invalid_request)
+      | [ "text", _ ] -> Error Invalid_request
+      | _ -> Error Unsupported)
   | 27, Json.Array [||] -> Ok Get_current_page_blocks_tree
   | 28, Json.Array [||] -> Ok Get_selected_blocks
   | 29, Json.Array [|value; Json.String key|] ->

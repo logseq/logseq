@@ -87,10 +87,24 @@ let owned runner task =
         (Ui_task.bind task (fun result -> resolve result; Ui_task.resolve ()))
         (fun error -> reject error; Ui_task.resolve ())))
 
-let stream_debug_enabled () =
-  match Sys.getenv_opt "LOGSEQ_PLUGIN_STREAM_DEBUG" with
+(* Plugin tracing runs on the UI thread and fires for every plugin event,
+   including every network chunk, so it stays opt-in. *)
+let debug_enabled () =
+  match Sys.getenv_opt "LOGSEQ_PLUGIN_DEBUG" with
   | Some ("1" | "true" | "yes") -> true
   | _ -> false
+
+(* Backstop turn for a runtime that is waiting on the host. A settled reply
+   wakes the runner directly; this only covers a wake that never arrives, so it
+   trades latency for idle cost and stays coarse. *)
+let pump_backstop_ms = 25
+
+(* A runnable follow-up or a settled host reply must return to the native
+   mailbox instead of enqueueing inside the current drain: a zero-delay timer
+   is consumed by the same [Host.drain], and the native pump cannot publish a
+   frame until that drain empties. A positive delay goes through the timer
+   thread and comes back as a fresh wakeup, so each slice yields a turn. *)
+let pump_slice_ms = 1
 
 let json_number_field name = function
   | Json.Object fields -> (
@@ -107,7 +121,7 @@ let json_string_field name = function
   | _ -> ""
 
 let trace_network_event runner args =
-  if stream_debug_enabled () then
+  if debug_enabled () then
     match json_string_field "type" args, json_number_field "streamId" args with
     | "", _ -> ()
     | kind, stream_id when Float.is_finite stream_id ->
@@ -141,8 +155,9 @@ let perform ?event_args runner ~read_only invocation callback =
   runner.busy <- true;
   let started_at = Unix.gettimeofday () in
   Option.iter (trace_network_event runner) event_args;
-  Printf.eprintf "[plugin:%s] invoke start (queued=%d)\n%!" runner.id
-    (List.length runner.queued_events);
+  if debug_enabled () then
+    Printf.eprintf "[plugin:%s] invoke start (queued=%d)\n%!" runner.id
+      (List.length runner.queued_events);
   let activation =
     if read_only then Ui_task.bind
       (Quickjs_runtime.invoke_read_only runner.runtime invocation callback)
@@ -156,9 +171,10 @@ let perform ?event_args runner ~read_only invocation callback =
       let observer = Ui_task.bind activation (fun result ->
         pending := false;
         runner.busy <- false;
-        Printf.eprintf "[plugin:%s] invoke end (%s wall=%.3fs)\n%!" runner.id
-          (match result with Ok _ -> "ok" | Error error -> error_name error)
-          (Unix.gettimeofday () -. started_at);
+        if debug_enabled () then
+          Printf.eprintf "[plugin:%s] invoke end (%s wall=%.3fs)\n%!" runner.id
+            (match result with Ok _ -> "ok" | Error error -> error_name error)
+            (Unix.gettimeofday () -. started_at);
         stop_timer runner;
         (* deferred: invoking the next queued event synchronously here
            would start a new pump cycle while the runtime is still
@@ -181,10 +197,22 @@ let perform ?event_args runner ~read_only invocation callback =
       let rec pump () =
         runner.timer <- None;
         if not runner.closed && !pending then begin
-          Quickjs_runtime.pump runner.runtime;
-          if not runner.closed && !pending then
-            runner.timer <- Some (Host.set_timeout pump 1)
+          let again = Quickjs_runtime.pump runner.runtime in
+          (* A wake scheduled during this turn already owns the next one. *)
+          if not runner.closed && !pending && runner.timer = None then
+            runner.timer <-
+              Some (Host.set_timeout pump (if again then pump_slice_ms else pump_backstop_ms))
         end in
+      (* The runtime only advances while the host drives it, and a settled host
+         reply is the one event it cannot observe itself. Pump on the reply
+         instead of waking every millisecond: an invocation parked on slow
+         worker work or a long network stream would otherwise spin the UI thread
+         at 1kHz for its whole lifetime. *)
+      Quickjs_runtime.set_wake runner.runtime (fun () ->
+        if not runner.closed && !pending then begin
+          stop_timer runner;
+          runner.timer <- Some (Host.set_timeout pump pump_slice_ms)
+        end);
       pump ())
 
 let start ~commands ~renderers ~id ~grants ~source =
@@ -287,7 +315,7 @@ let drop_network_stream runner stream_id =
   if dropped <> [] then begin
     runner.queued_events <- kept;
     List.iter (fun (_slot, _args, _writes, _services, _reads, resolve) -> resolve (program [])) dropped;
-    if stream_debug_enabled () then
+    if debug_enabled () then
       Printf.eprintf "[plugin:%s] network stream %d purged %d queued events\n%!"
         runner.id stream_id (List.length dropped)
   end
@@ -355,12 +383,14 @@ let invoke_event ?writes runner ~slot ~args services reads =
       match superseded with
       | Some queued_resolve ->
           queued_resolve (program []);
-          Printf.eprintf "[plugin:%s] continuous event coalesced (slot=%d depth=%d)\n%!" runner.id slot
-            (List.length runner.queued_events);
+          if debug_enabled () then
+            Printf.eprintf "[plugin:%s] continuous event coalesced (slot=%d depth=%d)\n%!" runner.id slot
+              (List.length runner.queued_events);
           runner.queued_events <- queued
       | None ->
-          Printf.eprintf "[plugin:%s] event queued (slot=%d depth=%d)\n%!" runner.id slot
-            (List.length runner.queued_events + 1);
+          if debug_enabled () then
+            Printf.eprintf "[plugin:%s] event queued (slot=%d depth=%d)\n%!" runner.id slot
+              (List.length runner.queued_events + 1);
           runner.queued_events <-
             runner.queued_events @ [slot, args, writes, services, reads, resolve])
   else invoke_event_now ?writes runner ~slot ~args services reads
@@ -392,8 +422,6 @@ let fire_event ?writes runner kind ~args services reads =
     end)
     (Plugin_broker.events runner.broker runner.session)
 
-(* one at a time: each invocation re-arms busy, and its completion
-   flushes the next *)
 (* one at a time: each invocation re-arms busy, and its completion
    flushes the next *)
 let () =

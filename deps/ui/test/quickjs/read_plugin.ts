@@ -285,6 +285,17 @@ const connected = logseq.ready(async (info) => {
     'numeric lookup'
   )
   check(
+    (await logseq.Editor.getBlock(uuid, { includeChildren: undefined }))?.uuid ===
+      uuid,
+    'undefined option value omitted'
+  )
+  check(
+    (await logseq.Editor.getPage('quickjs sdk probe', {
+      includeChildren: undefined,
+    }))?.id === block.id,
+    'undefined page option omitted'
+  )
+  check(
     (await logseq.Editor.getPage('quickjs sdk probe'))?.id === block.id,
     'page name'
   )
@@ -433,5 +444,12 @@ const connected = logseq.ready(async (info) => {
     unsupported = error instanceof Error && error.message === 'Unsupported'
   }
   check(unsupported && Object.isFrozen(logseq.Editor), 'closed SDK surface')
+  /* Console output is best-effort diagnostics. Overflowing the buffer, logging
+     a value the bridge cannot carry, and logging malformed Unicode must all be
+     absorbed instead of failing the activation with a terminal error. */
+  for (let index = 0; index < 40; index++) console.log('overflow probe', index)
+  console.log('x'.repeat(20000))
+  console.log({ nested: new Array(5000).fill(0) })
+  console.log('\ud800')
   console.info('SDK read probe passed')
 })

@@ -882,6 +882,28 @@ let run path =
 
   Plugin_host.unload_command_plugin runner;
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);
+
+  (* A runnable invocation that spans more than one QuickJS poll slice must
+     hand control back to the native mailbox between slices. Each slice is a
+     32-job poll; this activation chains 96 microtasks, so it needs three.
+     Rescheduling within the current drain would let one Host.drain finish it
+     all and starve the native pump's frame flush. *)
+  let slice_id = success (plugin_id "runner-slice-probe") in
+  let slice_source =
+    {|export function run() {
+        let chain = Promise.resolve();
+        for (let i = 0; i < 96; i++) chain = chain.then(() => {});
+        return chain.then(() => []);
+      }|} in
+  let loading =
+    observe (Plugin_host.load_command_plugin ~renderers:[] ~id:slice_id
+      ~grants:[Editor_command] ~source:slice_source) in
+  Host.drain ();
+  check "multi-slice activation yields the mailbox between slices" (Option.is_none !loading);
+  (match await loading with
+   | Ok plugin -> Plugin_host.unload_command_plugin plugin
+   | Error error -> failwith ("slice probe load: " ^ error_name error));
+
   progressive_stream_probe ();
   print_endline "ui probe ok"
 

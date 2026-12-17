@@ -450,6 +450,9 @@ function data(value: unknown): Data {
       for (const key of Object.keys(descriptors)) {
         const descriptor = descriptors[key]
         if (!('value' in descriptor)) failure('Invalid_request')
+        /* An explicitly undefined property is an omitted optional field, not
+           a value: callers routinely forward `{ before: maybe }`. */
+        if (descriptor.value === undefined) continue
         result[string(key)] = visit(descriptor.value, depth + 1)
       }
       return result
@@ -752,22 +755,65 @@ function ready(
   )
 }
 
+/* Console output is diagnostics, never a control path. A plugin that logs in a
+   loop, logs a value too large for the bridge to carry, or logs malformed
+   Unicode must not fail its own invocation — least of all retire the runtime
+   through the terminal Resource_limit class. Overflow is dropped and reported
+   to the host once, at flush time. */
+const diagnosticEntryLimit = 32
+const diagnosticByteLimit = 8192
+/* Per-entry share, so one oversized value cannot starve the rest of the
+   invocation's output. */
+const diagnosticEntryByteLimit = 2048
+let diagnosticDropped = 0
+
+function diagnosticValue(value: unknown): string {
+  if (value instanceof Error) {
+    const message = Object.getOwnPropertyDescriptor(value, 'message')
+    if (!message || !('value' in message) || typeof message.value !== 'string')
+      return 'Error'
+    return message.value
+  }
+  if (typeof value === 'string') return value
+  try {
+    return JSON.stringify(data(value))
+  } catch (error) {
+    if (error instanceof PluginError) return `<${error.code}>`
+    throw error
+  }
+}
+
+/* UTF-8 byte bound without splitting a code point; lone surrogates are dropped
+   because the bridge rejects them outright. */
+function diagnosticText(text: string, limit: number): string {
+  let size = 0
+  let out = ''
+  for (const char of text) {
+    const code = char.codePointAt(0)!
+    if (code >= 0xd800 && code <= 0xdfff) continue
+    const width = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4
+    if (size + width > limit) break
+    out += char
+    size += width
+  }
+  return out
+}
+
 function diagnostic(level: LogLevel, values: unknown[]): void {
-  const text = values
-    .map((value) => {
-      if (value instanceof Error) {
-        const message = Object.getOwnPropertyDescriptor(value, 'message')
-        if (!message) return 'Error'
-        if (!('value' in message) || typeof message.value !== 'string')
-          failure('Invalid_request')
-        return message.value
-      }
-      return typeof value === 'string' ? value : JSON.stringify(data(value))
-    })
-    .join(' ')
-  diagnosticBytes += bytes(text)
-  if (diagnosticBytes > 8192 || diagnostics.length >= 32)
-    failure('Resource_limit')
+  if (diagnostics.length >= diagnosticEntryLimit) {
+    diagnosticDropped++
+    return
+  }
+  const text = diagnosticText(
+    values.map(diagnosticValue).join(' '),
+    diagnosticEntryByteLimit
+  )
+  const size = bytes(text)
+  if (diagnosticBytes + size > diagnosticByteLimit) {
+    diagnosticDropped++
+    return
+  }
+  diagnosticBytes += size
   diagnostics.push({ level, text })
 }
 
@@ -785,15 +831,15 @@ function datascriptQuery<T = Data>(
 /* Legacy simple queries (the {{query ...}} language) are evaluated by the
    graph worker. Portable DB.q deliberately means raw DataScript, so this is
    the narrow compatibility capability for plugins whose source format is the
-   simple-query DSL; it is not a general query expansion. */
-function querySimple<T = Data>(request: {
-  text: string
-  sourceBlockUuid?: string
-  cursor?: string
-  limit?: number
-}): Promise<T | null> {
+   simple-query DSL; it is not a general query expansion. The legacy pagination
+   arguments (sourceBlockUuid, cursor, limit) are host-side graph state the
+   portable boundary does not carry, so they are rejected instead of silently
+   ignored. */
+function querySimple<T = Data>(request: { text: string }): Promise<T | null> {
   const copy = data(request) as Record<string, unknown>
-  if (!copy || typeof copy.text !== 'string' || !copy.text.length) failure('Invalid_request')
+  if (!copy || typeof copy.text !== 'string' || !copy.text.length)
+    failure('Invalid_request')
+  for (const key of Object.keys(copy)) if (key !== 'text') failure('Unsupported')
   return call((host) => host.querySimple(copy as Data)) as Promise<T | null>
 }
 
@@ -890,12 +936,10 @@ async function serializeUiTree(
     const out: { [key: string]: Data } = Object.create(null)
     for (const key of Object.keys(node as object)) {
       if (bytes(key) > 128) failure('Resource_limit')
-      out[key] = await serializeUiTree(
-        (node as { [key: string]: unknown })[key],
-        depth + 1,
-        [...path, key],
-        pending
-      )
+      /* Optional props authored as undefined are omitted, matching data(). */
+      const value = (node as { [key: string]: unknown })[key]
+      if (value === undefined) continue
+      out[key] = await serializeUiTree(value, depth + 1, [...path, key], pending)
     }
     return out
   }
@@ -912,9 +956,18 @@ export interface StateRef<T> {
 
 const panelBindings = new Map<string, () => unknown>()
 let renderQueued = false
+/* A state write outside a host invocation has no turn to serialize in: the
+   runtime only executes while the host drives it. Remember the write and push
+   it at the end of the next invocation instead of dropping the render. */
+let renderDeferred = false
 
 function scheduleRender(): void {
-  if (renderQueued || panelBindings.size === 0) return
+  if (panelBindings.size === 0) return
+  if (!activeHost) {
+    renderDeferred = true
+    return
+  }
+  if (renderQueued) return
   renderQueued = true
   const task = Promise.resolve().then(async () => {
     renderQueued = false
@@ -925,13 +978,9 @@ function scheduleRender(): void {
         await call((host) => host.setUiTree(key, tree))
         commitHandlers(pending)
       } catch (error) {
-        if (error instanceof PluginError && error.code === 'Invalid_request') {
-          // no active invocation — state written outside a host context
-          return
-        }
-        diagnostic('error', [
-          error instanceof Error ? error : String(error),
-        ])
+        /* A rejected push (malformed tree, host-side rejection) must be
+           visible: the surface keeps showing the previous tree. */
+        diagnostic('error', [error instanceof Error ? error : String(error)])
       }
     }
   })
@@ -1360,6 +1409,9 @@ const eventSubscribed: Record<EventKind, boolean> = {
   'macro-render': false,
 }
 
+/* A rejected subscription must leave no trace: the handler would otherwise
+   stay bound, and a later retry for the same kind would subscribe once but
+   dispatch every event to both the failed and the successful handler. */
 function onHostEvent(
   kind: EventKind,
   handler: (payload: Record<string, unknown>) => unknown
@@ -1375,9 +1427,16 @@ function onHostEvent(
         return []
       })
     )
-  ).then(() => {
-    eventSubscribed[kind] = true
-  })
+  ).then(
+    () => {
+      eventSubscribed[kind] = true
+    },
+    (error: unknown) => {
+      const index = eventHandlers[kind].indexOf(handler)
+      if (index >= 0) eventHandlers[kind].splice(index, 1)
+      throw error
+    }
+  )
 }
 
 
@@ -1390,26 +1449,8 @@ const forbiddenNetworkHeaders = new Set([
   'proxy-authorization',
 ])
 
-function omitUndefinedNetworkOptions(value: unknown): unknown {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
-  const copy = Object.create(Object.getPrototypeOf(value))
-  for (const key of Reflect.ownKeys(value)) {
-    const descriptor = Object.getOwnPropertyDescriptor(value, key)
-    if (!descriptor) continue
-    if (
-      typeof key === 'string' &&
-      (key === 'method' || key === 'headers' || key === 'body') &&
-      'value' in descriptor &&
-      descriptor.value === undefined
-    )
-      continue
-    Object.defineProperty(copy, key, descriptor)
-  }
-  return copy
-}
-
 function networkRequest(value: unknown): Data {
-  const copy = data(omitUndefinedNetworkOptions(value))
+  const copy = data(value)
   if (!copy || typeof copy !== 'object' || Array.isArray(copy))
     failure('Invalid_request')
   const input = copy as Record<string, unknown>
@@ -1555,9 +1596,16 @@ async function dispatchNetworkStreamEvent(
 
 function ensureNetworkEvents(): Promise<void> {
   if (!networkEventsReady) {
-    networkEventsReady = onHostEvent('network', (payload) =>
+    /* A transient subscription failure (stale context, retired invocation)
+       must not cache a rejected promise and disable streaming for the rest of
+       the session. */
+    const attempt = onHostEvent('network', (payload) =>
       dispatchNetworkStreamEvent(payload)
     )
+    networkEventsReady = attempt
+    void attempt.catch(() => {
+      if (networkEventsReady === attempt) networkEventsReady = null
+    })
   }
   return networkEventsReady
 }
@@ -2368,6 +2416,10 @@ async function withHost<T>(
   activeHost = host
   try {
     const result = await action()
+    if (renderDeferred) {
+      renderDeferred = false
+      scheduleRender()
+    }
     await drainHostContinuations()
     return result
   } finally {
@@ -2376,8 +2428,20 @@ async function withHost<T>(
         const entry = diagnostics.shift()!
         await call((current) => current.log(entry.level, entry.text))
       }
-      diagnosticBytes = 0
+      if (diagnosticDropped) {
+        const dropped = diagnosticDropped
+        diagnosticDropped = 0
+        await call((current) =>
+          current.log('warn', `${dropped} diagnostic messages dropped`)
+        )
+      }
+    } catch {
+      /* Diagnostics are best effort: a rejected host log must not replace the
+         invocation's own result or error. */
     } finally {
+      diagnostics.length = 0
+      diagnosticBytes = 0
+      diagnosticDropped = 0
       activeHost = null
     }
   }

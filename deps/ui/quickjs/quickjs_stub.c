@@ -24,6 +24,19 @@ static const char *error_names[] = {
    primary runaway guard. */
 #define MAX_CALLS 256
 #define MAX_CALLBACKS 1024
+/* Runaway guards, both charged to a whole activation round:
+
+   - CPU_BUDGET is thread CPU time. Wall time inside the slice is not
+     execution: a preempted process inflates monotonic() without the plugin
+     running a single bytecode.
+   - WALL_BUDGET spans host round-trips the plugin cannot control (worker
+     queries behind startup indexing).
+   - PUMP_SLICE is the soft boundary of one poll turn. It only decides when
+     a pump stops handing jobs to the engine *between* jobs; an interrupted
+     call cannot be resumed, so the interrupt hook must never fire on it. */
+#define CPU_BUDGET 0.1
+#define WALL_BUDGET 10.0
+#define PUMP_SLICE 0.005
 
 typedef struct {
     int state, id, operation;
@@ -107,11 +120,17 @@ static void clear_exception(Bridge *bridge) {
     JS_FreeValue(bridge->context, exception);
 }
 
+/* The engine calls this from inside a running call, so returning 1 abandons
+   that call: the bytecode, its pending microtasks and any partially built
+   value are lost. Only a genuine budget overrun may do that; the pump slice
+   is not one, because a single synchronous entry (a view render, a tree
+   serialization, a batch of host replies) routinely needs longer than a
+   turn and killing the runtime for it made ordinary plugins unusable. */
 static int interrupt(JSRuntime *runtime, void *opaque) {
     Bridge *bridge = opaque;
     (void)runtime;
-    if (monotonic() >= bridge->deadline ||
-        bridge->execution + (thread_cpu() - bridge->cpu_before) >= 0.1) {
+    if (monotonic() >= bridge->wall_deadline ||
+        bridge->execution + (thread_cpu() - bridge->cpu_before) >= CPU_BUDGET) {
         bridge->interrupted = 1;
         return 1;
     }
@@ -128,7 +147,7 @@ static double enter(Bridge *bridge, double slice) {
 static void leave(Bridge *bridge, double before) {
     (void)before;
     bridge->execution += thread_cpu() - bridge->cpu_before;
-    if (bridge->interrupted || bridge->execution >= 0.1 ||
+    if (bridge->interrupted || bridge->execution >= CPU_BUDGET ||
         monotonic() >= bridge->wall_deadline)
         bridge->error = RESOURCE;
 }
@@ -527,7 +546,7 @@ CAMLprim value logseq_quickjs_create(value limits) {
     JS_SetMaxStackSize(bridge->runtime, Long_val(Field(limits, 1)));
     JS_SetInterruptHandler(bridge->runtime, interrupt, bridge);
     JS_SetModuleLoaderFunc(bridge->runtime, NULL, deny_module, bridge);
-    bridge->wall_deadline = monotonic() + 10;
+    bridge->wall_deadline = monotonic() + WALL_BUDGET;
     bridge->deadline = monotonic() + 0.1;
     bridge->context = JS_NewContext(bridge->runtime);
     if (!bridge->context) goto failed;
@@ -562,8 +581,8 @@ CAMLprim value logseq_quickjs_load(value handle, value source) {
     size_t length = caml_string_length(source);
     if (length > bridge->source_limit) CAMLreturn(Val_int(RESOURCE + 1));
     if (!valid_utf8((const unsigned char *)String_val(source), length)) CAMLreturn(Val_int(INVALID + 1));
-    bridge->wall_deadline = monotonic() + 10;
-    double before = enter(bridge, 0.1);
+    bridge->wall_deadline = monotonic() + WALL_BUDGET;
+    double before = enter(bridge, PUMP_SLICE);
     JSValue module = JS_Eval(bridge->context, String_val(source), length, "plugin.mjs",
                             JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     if (!JS_IsException(module)) {
@@ -617,8 +636,8 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
        1s killed legitimate activations and rapid interaction chains on
        device. The 0.1s CPU execution budget remains the actual runaway
        guard. */
-    bridge->wall_deadline = monotonic() + 10;
-    double before = enter(bridge, 0.005);
+    bridge->wall_deadline = monotonic() + WALL_BUDGET;
+    double before = enter(bridge, PUMP_SLICE);
     /* stop() rejects pending requests on a stale graph. Let their finally
        handlers release the old SDK host before the next DB callback runs.
        Old host functions already fail the epoch check. Charge cleanup to
@@ -716,11 +735,24 @@ static value failed_event(int error) {
     CAMLreturn(event);
 }
 
+/* Poll outcomes. The two immediates must match the constant constructors of
+   Quickjs_runtime.event in order: Waiting, then Jobs. Jobs tells the owner the
+   engine still has work it can run by itself, so the next turn should follow
+   immediately; Waiting means only a host reply can advance the activation, so
+   the owner must not spin. */
+enum { WAITING = 0, JOBS = 1 };
+
+/* True while the engine holds jobs that a later turn can still run: the pump
+   slice stops handing them over, it never discards them. */
+static int jobs_pending(Bridge *bridge) {
+    return JS_IsJobPending(bridge->runtime);
+}
+
 CAMLprim value logseq_quickjs_poll(value handle) {
     CAMLparam1(handle);
     CAMLlocal2(event, payload);
     Bridge *bridge = owned(handle);
-    double before = enter(bridge, 0.005);
+    double before = enter(bridge, PUMP_SLICE);
     JSContext *job_context;
     for (int count = 0; count < 32 && bridge->error < 0 &&
          monotonic() < bridge->deadline && JS_IsJobPending(bridge->runtime); count++) {
@@ -745,7 +777,8 @@ CAMLprim value logseq_quickjs_poll(value handle) {
         CAMLreturn(event);
     }
     int state = JS_PromiseState(bridge->context, bridge->result);
-    if (state == JS_PROMISE_PENDING) CAMLreturn(Val_int(0));
+    if (state == JS_PROMISE_PENDING)
+        CAMLreturn(Val_int(jobs_pending(bridge) ? JOBS : WAITING));
     JSValue result = state < 0 ? JS_DupValue(bridge->context, bridge->result)
                               : JS_PromiseResult(bridge->context, bridge->result);
     if (state == JS_PROMISE_REJECTED) {
@@ -754,11 +787,11 @@ CAMLprim value logseq_quickjs_poll(value handle) {
         JS_FreeValue(bridge->context, result);
         CAMLreturn(failed_event(bridge->error));
     }
-    int pending = JS_IsJobPending(bridge->runtime);
+    int pending = jobs_pending(bridge);
     for (int i = 0; i < MAX_CALLS; i++) pending |= bridge->pending[i].state;
     if (pending) {
         JS_FreeValue(bridge->context, result);
-        CAMLreturn(Val_int(0));
+        CAMLreturn(Val_int(jobs_pending(bridge) ? JOBS : WAITING));
     }
     Budget budget = {0};
     payload = to_json(bridge, result, 0, &budget);
@@ -774,7 +807,7 @@ CAMLprim value logseq_quickjs_complete(value handle, value request, value succes
     for (int i = 0; i < MAX_CALLS; i++) {
         Pending *pending = &bridge->pending[i];
         if (pending->state == 2 && pending->id == Int_val(request)) {
-            double before = enter(bridge, 0.005);
+            double before = enter(bridge, PUMP_SLICE);
             JSValue argument = from_json(bridge->context, payload);
             JSValue function = Bool_val(success) ? pending->resolve : pending->reject;
             JSValue result = JS_IsException(argument) ? JS_EXCEPTION :

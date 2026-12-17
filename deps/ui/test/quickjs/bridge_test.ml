@@ -32,7 +32,7 @@ let until runtime condition =
   let deadline = Unix.gettimeofday () +. 3. in
   while not (condition ()) do
     if Unix.gettimeofday () > deadline then failwith "Native bridge did not settle";
-    Quickjs_runtime.pump runtime;
+    ignore (Quickjs_runtime.pump runtime);
     flush ()
   done
 
@@ -108,8 +108,23 @@ let cases = [
     {|export function run() { return [{kind:"exitEditing"},{kind:"insertText",text:"x"}]; }|}
     (Error Invalid_request);
   case "imports disabled" {|import "os"; export function run(){return [];}|} (Error Unsupported);
+  case "simple query pagination arguments rejected"
+    {|export function run(host) { return host.querySimple({text:"(and [[x]])", limit: 10}); }|}
+    (Error Unsupported);
+  case "simple query text type enforced"
+    {|export function run(host) { return host.querySimple({text: 10}); }|}
+    (Error Invalid_request);
   case "execution deadline enforced"
     {|export function run() { for (;;) {} }|} (Error Resource_limit);
+  case "synchronous work beyond one pump slice"
+    {|export function run() { const t = Date.now(); while (Date.now() - t < 20) {} return []; }|}
+    (Ok []);
+  case "async chain beyond one pump slice"
+    {|export async function run(host) {
+      const burn = (ms) => { const t = Date.now(); while (Date.now() - t < ms) {} };
+      for (let turn = 0; turn < 3; turn++) { await host.getEditingContext(); burn(12); }
+      return [];
+    }|} (Ok []);
   case "heap allocation bounded"
     {|export async function run() { return new Uint8Array(32*1024*1024); }|} (Error Resource_limit);
   case ~change:Stale_pending "stale async completion rejected"

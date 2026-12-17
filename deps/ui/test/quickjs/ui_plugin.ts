@@ -70,7 +70,13 @@ void logseq.ready(async () => {
     const args = Array.isArray(payload.arguments) ? payload.arguments.map(String) : []
     if (!slot || !args[0]?.startsWith(':linkpreview')) return
     await logseq.UI.setTree(slot, ui.row({ width: 400, height: 80 }, [
-      ui.image({ url: 'https://example.com/cover.png', alt: 'cover', width: 16, height: 16 }),
+      ui.image({
+        url: 'https://example.com/cover.png',
+        alt: 'cover',
+        width: 16,
+        height: 16,
+        minWidth: undefined,
+      }),
       ui.text('macro:' + String(args[1] ?? '')),
     ]) as never)
   })
