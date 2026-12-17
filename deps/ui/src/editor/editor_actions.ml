@@ -248,6 +248,11 @@ let rec apply_focus () =
         focus_attempts := 0;
         last_focus_emitted := None;
         drain_pending_focus_actions ())
+      else if Ops.code_block uuid && not (S.is_raw_code uuid) then
+        (* A lazy CodeMirror mount is not ready yet. Do not let the hidden
+           outliner sink consume the pending focus before the real editor
+           instance exists. *)
+        retry_focus ()
       else
         (* emit the focus op once per target: calling focus() on the
            conduit input is cheap but re-emitting every retry still
