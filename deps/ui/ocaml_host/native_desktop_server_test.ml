@@ -116,6 +116,27 @@ let test_config () =
   check
     (not (Native_server_config.validate_auth_token ~tokens:config.tokens None))
     "missing bearer token accepted";
+  let permissions = (Unix.stat path).Unix.st_perm land 0o777 in
+  check (permissions = 0o600) "server config permissions were %#o" permissions;
+  let oc = open_out path in
+  output_string oc "{:server/tokens [{:name \"other-window\" :value \"gamma\"}]}";
+  close_out oc;
+  let patched =
+    Native_server_config.save_patch ~path
+      { Native_server_config.patch_host = Some "localhost"
+      ; patch_port = None
+      ; patch_tokens = None
+      ; patch_autostart = None
+      ; patch_mcp_enabled = None
+      }
+  in
+  check
+    (patched.host = "localhost"
+     && patched.tokens
+        = [ { Native_server_config.server_token_name = "other-window"
+            ; server_token_value = "gamma"
+            } ])
+    "patch save resurrected stale in-memory tokens";
   let malformed = path ^ ".malformed" in
   let oc = open_out malformed in
   output_string oc "{:server/port";

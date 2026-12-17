@@ -42,11 +42,22 @@ let read_file path =
       (fun () -> really_input_string ic (in_channel_length ic))
 
 let write_file path text =
-  mkdir_p (Filename.dirname path);
-  let oc = open_out_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_out_noerr oc)
-    (fun () -> output_string oc text)
+  let directory = Filename.dirname path in
+  mkdir_p directory;
+  let temporary, oc =
+    Filename.open_temp_file ~mode:[ Open_binary ] ~perms:0o600 ~temp_dir:directory
+      "logseq-server-config-" ".tmp"
+  in
+  try
+    output_string oc text;
+    flush oc;
+    Unix.fsync (Unix.descr_of_out_channel oc);
+    close_out oc;
+    Unix.rename temporary path
+  with exn ->
+    close_out_noerr oc;
+    if Sys.file_exists temporary then Sys.remove temporary;
+    raise exn
 
 let bool_value = function Wire.Bool b -> Some b | _ -> None
 
@@ -151,6 +162,38 @@ let save ?(path = path ()) (config : config) : unit =
     if String.trim body = "" then Wire.Map [] else Edn.parse_exact body
   in
   write_file path (Edn.pretty (merge_server_config existing config))
+
+
+type patch =
+  { patch_host : string option
+  ; patch_port : int option
+  ; patch_tokens : token list option
+  ; patch_autostart : bool option
+  ; patch_mcp_enabled : bool option
+  }
+
+let empty_patch =
+  { patch_host = None
+  ; patch_port = None
+  ; patch_tokens = None
+  ; patch_autostart = None
+  ; patch_mcp_enabled = None
+  }
+
+(* Reload before merging so saving one setting does not resurrect a token
+   another window removed after this process last read the config. *)
+let save_patch ?(path = path ()) (patch : patch) : config =
+  let current = load ~path () in
+  let updated =
+    { host = Option.value patch.patch_host ~default:current.host
+    ; port = Option.value patch.patch_port ~default:current.port
+    ; tokens = Option.value patch.patch_tokens ~default:current.tokens
+    ; autostart = Option.value patch.patch_autostart ~default:current.autostart
+    ; mcp_enabled = Option.value patch.patch_mcp_enabled ~default:current.mcp_enabled
+    }
+  in
+  save ~path updated;
+  updated
 
 let bearer_token authorization =
   match authorization with
