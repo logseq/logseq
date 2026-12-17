@@ -1,5 +1,5 @@
 // Browser contract test for the lazy codemirror-ml editor chunk.
-// Run after `pnpm build:production` or another Vite build that emits static/js/chunks.
+// Run after `pnpm build:production` or another Vite build that emits static/js/ui-chunks.
 
 import {existsSync, readFileSync} from "node:fs";
 import {createServer} from "node:http";
@@ -10,10 +10,10 @@ import {chromium} from "playwright";
 const uiRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const repoRoot = resolve(uiRoot, "../..");
 const staticRoot = join(repoRoot, "static");
-const chunksDir = join(staticRoot, "js", "chunks");
+const chunksDir = join(staticRoot, "js", "ui-chunks");
 
 if (!existsSync(chunksDir)) {
-  throw new Error("Missing static/js/chunks; run deps/ui build first");
+  throw new Error("Missing static/js/ui-chunks; run deps/ui build first");
 }
 
 const indexHtml = readFileSync(join(staticRoot, "index.html"), "utf8");
@@ -22,7 +22,7 @@ if (!entryMatch) {
   throw new Error("Missing main entry reference in static/index.html");
 }
 const entry = readFileSync(join(staticRoot, "js", entryMatch[1]), "utf8");
-const chunkMatch = entry.match(/chunks\/(code_mirror_ml-[^"'`]+\.js)/);
+const chunkMatch = entry.match(/ui-chunks\/(code_mirror_ml-[^"'`]+\.js)/);
 if (!chunkMatch) {
   throw new Error("Missing lazy code_mirror_ml chunk reference in the main bundle");
 }
@@ -41,7 +41,7 @@ const types = new Map([
 ]);
 
 const pageHtml = `<!doctype html><meta charset="utf-8"><body><script type="module">
-import * as CM from '/js/chunks/${chunk}';
+import * as CM from '/js/ui-chunks/${chunk}';
 window.CM = CM;
 window.cmLoaded = true;
 </script>`;

@@ -81,13 +81,13 @@ else {
   const entryPath = resolve(staticRoot, path.slice(2));
   if (existsSync(entryPath)) {
     const entry = readFileSync(entryPath, "utf8");
-    const chunkMatch = entry.match(/chunks\/(code_mirror_ml-[^"'`]+\.js)/);
+    const chunkMatch = entry.match(/ui-chunks\/(code_mirror_ml-[^"'`]+\.js)/);
     if (!chunkMatch) fail("main entry does not lazy-load a separate code_mirror_ml chunk");
     else {
       if (!/^code_mirror_ml-[A-Za-z0-9_-]+\.js$/.test(chunkMatch[1])) {
         fail(`code editor chunk is not content hashed: ${chunkMatch[1]}`);
       }
-      if (!existsSync(join(staticRoot, "js", "chunks", chunkMatch[1]))) {
+      if (!existsSync(join(staticRoot, "js", "ui-chunks", chunkMatch[1]))) {
         fail(`lazy code editor chunk is missing: ${chunkMatch[1]}`);
       }
     }

@@ -40,7 +40,7 @@ def prepare_frontend(destination):
     for directory in ["css", "js", "img", "icons", "dicts", "templates", "docs"]:
         if (static / directory).is_dir():
             shutil.copytree(static / directory, destination / directory,
-                ignore=shutil.ignore_patterns("*.map", "*.wasm", "db-worker.js", "main*.js", "chunks", "assets", "w-*.js", "pdfjs-*"))
+                ignore=shutil.ignore_patterns("*.map", "*.wasm", "db-worker.js", "main*.js", "chunks", "assets", "ui-chunks", "ui-assets", "w-*.js", "pdfjs-*"))
     # System WebViews support WOFF2. Keep a single copy of the legacy
     # icon font instead of shipping its EOT, TTF and WOFF equivalents.
     font_css = destination / "css/tabler-icons.min.css"

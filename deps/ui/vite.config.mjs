@@ -98,14 +98,14 @@ function imageAssetVersions(staticRoot) {
 
 function cleanGeneratedAssets(outDir) {
   // Rolldown cannot empty these shared output directories. Hashed web
-  // artifacts are confined to chunks/assets plus main-*.js, so remove stale
+  // artifacts are confined to ui-chunks/ui-assets plus main-*.js, so remove stale
   // copies before every build instead of letting them accumulate.
-  for (const directory of [resolve(outDir, "chunks"), resolve(outDir, "assets")]) {
+  for (const directory of [resolve(outDir, "ui-chunks"), resolve(outDir, "ui-assets")]) {
     rmSync(directory, { recursive: true, force: true });
   }
   if (!existsSync(outDir)) return;
   for (const entry of readdirSync(outDir, { withFileTypes: true })) {
-    if (/^main-[A-Za-z0-9_-]+\.js$/.test(entry.name)) {
+    if (/^main-[A-Za-z0-9_-]+\.js(?:\.map)?$/.test(entry.name)) {
       rmSync(join(outDir, entry.name), { force: true });
     }
   }
@@ -262,8 +262,8 @@ export default defineConfig(() => {
       rollupOptions: {
         output: {
           entryFileNames: desktop ? "main.js" : "[name]-[hash].js",
-          chunkFileNames: "chunks/[name]-[hash].js",
-          assetFileNames: "assets/[name]-[hash][ext]",
+          chunkFileNames: "ui-chunks/[name]-[hash].js",
+          assetFileNames: "ui-assets/[name]-[hash][ext]",
           // These are application bundles. Vite's ES library default
           // preserves whitespace for downstream library consumers.
           // A single wide glyph otherwise widens the entire script source in V8.
