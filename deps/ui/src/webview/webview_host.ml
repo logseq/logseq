@@ -86,6 +86,7 @@ let send_event instance kind args =
     | Event_key -> "key"
     | Event_network -> "network"
     | Event_link_hover -> "link-hover"
+    | Event_db_changed -> "db"
     | Event_macro_render -> "macro-render"
   in
   send instance

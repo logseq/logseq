@@ -937,15 +937,12 @@ let update_property conn (db_ident : string) (property : entity)
              (Wire.Map
                 (List.map (fun (k, v) -> (Wire.Keyword k, v)) attrs)) ])
     @
-    (let schema_nonempty =
-       match schema with Wire.Map (_ :: _) -> true | _ -> false
-     in
-     let type_changed =
-       ent_property_type property
-       <>
-       (match Cljs_map.get schema "logseq.property/type" with
-        | Some (Wire.Keyword t) -> Some t
-        | _ -> None)
+    (* A metadata-only patch must leave the stored DataScript schema
+       intact, including the cardinality of existing multi-value fields. *)
+    (let type_changed =
+       match Cljs_map.get schema "logseq.property/type" with
+       | Some (Wire.Keyword t) -> ent_property_type property <> Some t
+       | _ -> false
      in
      let cardinality_changed =
        match Cljs_map.get schema "db/cardinality" with
@@ -965,11 +962,11 @@ let update_property conn (db_ident : string) (property : entity)
        Cljs_map.get schema "logseq.property/type" = Some (Wire.keyword "default")
        && not (ent_ref_type property)
      in
-     let has_closed_values = closed_values_of property <> [] in
-     if
-       schema_nonempty
-       && (type_changed || cardinality_changed || default_ref_missing
-           || has_closed_values)
+     let schema_supplied =
+       Cljs_map.get schema "logseq.property/type" <> None
+       || Cljs_map.get schema "db/cardinality" <> None in
+     if type_changed || cardinality_changed || default_ref_missing
+        || (schema_supplied && closed_values_of property <> [])
      then update_datascript_schema property schema
      else [])
   in

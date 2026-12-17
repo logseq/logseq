@@ -137,7 +137,24 @@ export interface PortablePageMetadata {
   readonly updatedAt?: number
 }
 
+export interface PropertySchema {
+  type: string
+  cardinality: 'one' | 'many'
+  hide: boolean
+  public: boolean
+}
+export type IDatom = [number, string, Data, number, boolean]
+export type TransactionMeta = { outlinerOp?: string; [key: string]: unknown }
+export interface DBChange {
+  blocks: BlockEntity[]
+  deletedBlockUuids: string[]
+  txData: IDatom[]
+  txMeta?: TransactionMeta
+  truncated?: boolean
+}
+
 export interface QuickjsHost {
+  graphSchema(args: Data[]): Promise<Data>
   patchBlockProperties(
     identity: Identity,
     properties: PropertyPatch
@@ -1321,8 +1338,9 @@ function navigationTarget(target: unknown): Record<string, unknown> {
    registration per kind: the host dedupes per plugin+kind, so repeated
    onXxx calls must not re-subscribe. Events are advisory edges — the
    payload is intentionally thin and plugins re-read the world. */
-type EventKind = 'settings' | 'theme' | 'graph' | 'key' | 'network' | 'link-hover' | 'macro-render'
+type EventKind = 'db' | 'settings' | 'theme' | 'graph' | 'key' | 'network' | 'link-hover' | 'macro-render'
 const eventHandlers: Record<EventKind, ((payload: Record<string, unknown>) => unknown)[]> = {
+  db: [],
   settings: [],
   theme: [],
   graph: [],
@@ -1332,6 +1350,7 @@ const eventHandlers: Record<EventKind, ((payload: Record<string, unknown>) => un
   'macro-render': [],
 }
 const eventSubscribed: Record<EventKind, boolean> = {
+  db: false,
   settings: false,
   theme: false,
   graph: false,
@@ -1589,6 +1608,30 @@ async function registerSurfaceWithKind(
   commitHandlers(pending)
 }
 
+function graphSchema<T>(method: string, ...args: unknown[]): Promise<T> {
+  const request = data([method, ...args]) as Data[]
+  return call((host) => host.graphSchema(request)) as Promise<T>
+}
+
+// The legacy DB hooks return synchronous disposers. A single host slot
+// fans out to active listeners, including registrations made in one turn.
+const dbListeners = new Set<(event: DBChange) => unknown>()
+function subscribeDB(handler: (event: DBChange) => unknown): () => void {
+  if (typeof handler !== 'function') failure('Invalid_request')
+  if (!info?.grantedCapabilities.includes('graph_read') ||
+      !info.grantedCapabilities.includes('db_query')) failure('Permission_denied')
+  if (!eventHandlers.db.length) {
+    void onHostEvent('db', async (payload) => {
+      for (const listener of [...dbListeners]) {
+        if (dbListeners.has(listener)) await listener(payload as unknown as DBChange)
+      }
+    })
+  }
+  const listener = (event: DBChange) => handler(event)
+  dbListeners.add(listener)
+  return () => { dbListeners.delete(listener) }
+}
+
 export const logseq = surface({
   ready,
   get baseInfo(): Readonly<PortablePluginInfo> {
@@ -1596,6 +1639,59 @@ export const logseq = surface({
     return info
   },
   Editor: surface({
+    getAllTags: () => graphSchema<PageEntity[]>('getAllTags'),
+    getAllProperties: () => graphSchema<PageEntity[]>('getAllProperties'),
+    getTagsByName: (name: string) => graphSchema<PageEntity[]>('getTagsByName', name),
+    getTag: (tag: Identity) => graphSchema<PageEntity | null>('getTag', identity(tag)),
+    getTagObjects: (tag: Identity) => graphSchema<BlockEntity[] | null>('getTagObjects', identity(tag)),
+    getProperty: (key: string) => graphSchema<BlockEntity | null>('getProperty', key),
+    async createTag(name: string, opts: {
+      uuid?: string
+      tagProperties?: Array<{ name: string; schema?: Partial<PropertySchema> }>
+    } = {}) {
+      const { tagProperties, ...options } = opts
+      if (tagProperties !== undefined) {
+        if (!Array.isArray(tagProperties)) failure('Invalid_request')
+        if (tagProperties.length > 32) failure('Resource_limit')
+        for (const prop of tagProperties) propertyKey(prop.name)
+      }
+      const tag = await graphSchema<PageEntity>('createTag', name, options)
+      for (const prop of tagProperties ?? []) {
+        if (!(await logseq.Editor.getProperty(prop.name))) {
+          await logseq.Editor.upsertProperty(prop.name, prop.schema)
+        }
+        await logseq.Editor.addTagProperty(tag.uuid, prop.name)
+      }
+      return tag
+    },
+    upsertProperty(key: string, schema: Partial<PropertySchema> = {}, opts: { name?: string } = {}) {
+      return graphSchema<PageEntity>('upsertProperty', key, schema, opts)
+    },
+    removeProperty: (key: string) => graphSchema<void>('removeProperty', key),
+    addBlockTag(block: Identity, tag: Identity) {
+      return graphSchema<void>('addBlockTag', identity(block), identity(tag))
+    },
+    removeBlockTag(block: Identity, tag: Identity) {
+      return graphSchema<void>('removeBlockTag', identity(block), identity(tag))
+    },
+    addTagProperty(tag: Identity, property: Identity) {
+      return graphSchema<void>('addTagProperty', identity(tag), identity(property))
+    },
+    removeTagProperty(tag: Identity, property: Identity) {
+      return graphSchema<void>('removeTagProperty', identity(tag), identity(property))
+    },
+    addTagExtends(tag: Identity, parent: Identity) {
+      return graphSchema<void>('addTagExtends', identity(tag), identity(parent))
+    },
+    removeTagExtends(tag: Identity, parent: Identity) {
+      return graphSchema<void>('removeTagExtends', identity(tag), identity(parent))
+    },
+    setPropertyNodeTags(property: Identity, tags: number[]) {
+      return graphSchema<void>('setPropertyNodeTags', identity(property), tags)
+    },
+    addPropertyValueChoices(property: Identity, choices: Identity[]) {
+      return graphSchema<void>('addPropertyValueChoices', identity(property), choices.map(identity))
+    },
     /* Inline macro renderer occurrence input. Payload: slot, name,
        arguments, blockUuid. The plugin responds by pushing a declarative
        tree to the supplied slot key. */
@@ -1834,13 +1930,22 @@ export const logseq = surface({
     upsertBlockProperty(
       value: Identity,
       key: string,
-      property: PropertyValue,
+      property: PropertyValue | readonly PropertyValue[],
       opts?: { reset?: boolean; entityId?: boolean }
     ) {
       const target = identity(value),
         name = propertyKey(key),
         copy = data(property)
       if (copy === null) failure('Invalid_request')
+      if (Array.isArray(copy) || opts?.reset || opts?.entityId) {
+        const options = data(opts ?? {}) as Record<string, Data>
+        for (const [key, value] of Object.entries(options)) {
+          if (!['reset', 'entityId'].includes(key) || typeof value !== 'boolean')
+            failure('Invalid_request')
+        }
+        return graphSchema<void>('assignProperty', target, name,
+          Array.isArray(copy) ? copy : [copy], options.reset ?? false, options.entityId ?? false)
+      }
       if (
         typeof copy !== 'string' &&
         typeof copy !== 'number' &&
@@ -1869,6 +1974,16 @@ export const logseq = surface({
     },
   }),
   DB: surface({
+    onChanged: subscribeDB,
+    onBlockChanged(uuid: string, callback: (
+      block: BlockEntity, txData: IDatom[], txMeta?: TransactionMeta
+    ) => unknown): () => void {
+      if (typeof uuid !== 'string' || !uuid || typeof callback !== 'function') failure('Invalid_request')
+      return subscribeDB(({ blocks, txData, txMeta }) => {
+        const block = blocks.find((value) => value.uuid === uuid)
+        if (block) return callback(block, txData, txMeta)
+      })
+    },
     q: datascriptQuery,
     datascriptQuery,
     querySimple,

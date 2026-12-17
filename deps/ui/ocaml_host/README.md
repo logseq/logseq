@@ -74,10 +74,14 @@ CodeMirror view decorations still require native rendering support.
 
 ## Desktop releases
 
-Run **Build-Desktop-Release** on the desired branch. The default
-`non-release` target uploads CI artifacts without publishing or accessing
-release signing credentials. Choose `nightly`, `beta`, or `stable` on
-`master` or `refactor/lui` in logseq/logseq for a signed release.
+Run **Build-Desktop-Release** on the desired branch. On `master` and
+`refactor/lui` in logseq/logseq, even the default `non-release` target
+signs and notarizes macOS apps and signs Windows executables. It uploads
+CI artifacts without publishing a release or signing a Sparkle feed.
+Other branches and forks can build unsigned test artifacts only.
+For a WebView2-only signed build, reuse desktop runs from the same branch
+with an already signed Windows worker. Choose `nightly`, `beta`, or
+`stable` on an official branch for a release.
 The workflow starts in draft mode. Each release uses its own
 `native-<channel>-<version>-<build>` tag and the selected commit.
 
@@ -310,20 +314,22 @@ carries `"v":1` and `"op"`. Replies are
 
 | Operation | Request fields | Result |
 | --- | --- | --- |
-| `tree` | Optional `target` and `visible` boolean | `frame` and `nodes` in retained preorder. Nodes report `id`, `parent`, `kind`, `identifier`, `label`, `text`, `parentBlockUuid`, `focused`, and `rect`. |
+| `tree` | Optional `target` and `visible` boolean | `frame` and `nodes` in retained preorder. Nodes report `id`, `parent`, `kind`, `identifier`, `label`, `text`, `parentBlockUuid`, `cmdkItemKey`, `focused`, and `rect`. |
 | `state` | None | `frame`, `phase`, `repo`, `route` path, current `page`, loaded `journals`, `rightSidebarOpen`, selected block UUIDs in `selected`, `editing`, and RTC sync state when the worker has broadcast it. Pages carry `uuid`, `title` and recursive `blocks`. Blocks carry `uuid`, `title` and `children`. RTC state carries `localTx`, `remoteTx`, `pendingLocal`, `pendingServer`, and `pendingAsset`. |
 | `navigate` | `path` such as `#/graphs` | `frame` at enqueue. This test-only navigation shortcut updates the same in-memory hash route used by product navigation. |
 | `click`, `activate` | `target` | `frame` at enqueue. Both send a primary click at the visible center of a unique node in the current hit path. |
 | `type` | `text` with committed UTF-8 text | `frame` at enqueue. |
 | `key` | SDL scancode name in `key`, optional `modifiers` array of `Ctrl`, `Shift`, `Alt`, `Meta` | `frame` at enqueue. Examples of key names include `Return`, `Escape`, `Left` and `A`. |
-| `wait` | Optional `afterFrame` and `timeoutMs` (default 5000, maximum 10000) | `frame` after the host has rendered and the event and render loop has been quiet for at least 50 ms. If supplied, `afterFrame` requires a strictly newer frame. |
+| `wait` | Optional `afterFrame`, `cmdkQuery` and `timeoutMs` (default 5000, maximum 10000) | `frame` after the host has rendered and the event and render loop has been quiet for at least 50 ms. `afterFrame` requires a strictly newer frame. `cmdkQuery` requires both the open command palette input and the query that produced its result groups to match the supplied text. |
 | `export-pdf` | None | `bytes` and base64 `data-b64` for the current page exported through the product PDF exporter. |
 | `invoke` | `name`, optional structured `args` array | Worker invoke result as lossless JSON `wire` plus a `transit` string. JSON objects `{ "kw": "..." }`, `{ "uuid": "..." }`, `{ "list": [...] }`, `{ "set": [...] }`, and `{ "map": [[key, value], ...] }` select non-string wire variants. |
 
 A target is an object with exact-match fields drawn from `id`, `kind`,
-`identifier`, `label`, `text` and `parentBlockUuid`. All supplied fields
+`identifier`, `label`, `text`, `parentBlockUuid` and `cmdkItemKey`. All supplied fields
 must match. Identifiers and labels are the retained accessibility properties.
 `parentBlockUuid` identifies the parent of a journal's add-block control.
+`cmdkItemKey` selects the command palette row by its item key, even if the
+row was remounted when search results arrived.
 Node IDs are valid only for the current mount. A `rect` gives the
 viewport- and scroll-clipped bounds in window-relative device pixels
 (`x`, `y`, `width`, `height`), or null for a node without visible

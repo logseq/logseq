@@ -1,0 +1,124 @@
+/*
+Solarized fallback theme for the OCaml CodeMirror editor.
+Token colors follow Ethan Schoonover's Solarized palette.
+*/
+
+/* Shared token semantics formerly supplied by CodeMirror's default theme. */
+.cm-negative { color: #dc322f; }
+.cm-positive { color: #859900; }
+.cm-header,
+.cm-strong { font-weight: bold; }
+.cm-em { font-style: italic; }
+.cm-link { text-decoration: underline; }
+.cm-strikethrough { text-decoration: line-through; }
+.cm-invalidchar { color: #dc322f; }
+
+.cm-s-solarized {
+  line-height: 1.45em;
+  color-profile: sRGB;
+  rendering-intent: auto;
+}
+.cm-s-solarized.cm-s-dark {
+  color: #839496;
+  background-color: #002b36;
+}
+.cm-s-solarized.cm-s-light {
+  color: #657b83;
+  background-color: #fdf6e3;
+}
+
+.cm-s-solarized .cm-header { color: #586e75; }
+.cm-s-solarized .cm-quote { color: #93a1a1; }
+.cm-s-solarized .cm-keyword { color: #cb4b16; }
+.cm-s-solarized .cm-atom { color: #d33682; }
+.cm-s-solarized .cm-number { color: #d33682; }
+.cm-s-solarized .cm-def { color: #2aa198; }
+.cm-s-solarized .cm-variable { color: #839496; }
+.cm-s-solarized .cm-variable-2 { color: #b58900; }
+.cm-s-solarized .cm-variable-3,
+.cm-s-solarized .cm-type { color: #6c71c4; }
+.cm-s-solarized .cm-property { color: #2aa198; }
+.cm-s-solarized .cm-operator { color: #6c71c4; }
+.cm-s-solarized .cm-comment { color: #586e75; font-style: italic; }
+.cm-s-solarized .cm-string { color: #859900; }
+.cm-s-solarized .cm-string-2 { color: #b58900; }
+.cm-s-solarized .cm-meta { color: #859900; }
+.cm-s-solarized .cm-qualifier { color: #b58900; }
+.cm-s-solarized .cm-builtin { color: #d33682; }
+.cm-s-solarized .cm-bracket { color: #cb4b16; }
+.cm-s-solarized .cm-tag { color: #93a1a1; }
+.cm-s-solarized .cm-attribute { color: #2aa198; }
+.cm-s-solarized .cm-hr {
+  color: transparent;
+  border-top: 1px solid #586e75;
+  display: block;
+}
+.cm-s-solarized .cm-link { color: #93a1a1; cursor: pointer; }
+.cm-s-solarized .cm-special { color: #6c71c4; }
+.cm-s-solarized .cm-em {
+  color: #999;
+  text-decoration: underline dotted;
+}
+.cm-s-solarized .cm-error,
+.cm-s-solarized .cm-invalidchar {
+  color: #586e75;
+  border-bottom: 1px dotted #dc322f;
+}
+
+.cm-s-solarized .cm-matchingBracket,
+.cm-s-solarized .CodeMirror-matchingbracket { color: #859900; }
+.cm-s-solarized .cm-nonmatchingBracket,
+.cm-s-solarized .CodeMirror-nonmatchingbracket { color: #dc322f; }
+
+.cm-s-solarized.cm-s-dark .cm-selectionBackground,
+.cm-s-solarized.cm-s-dark .cm-content ::selection,
+.cm-s-solarized.cm-s-dark div.CodeMirror-selected {
+  background: rgba(7, 54, 66, 0.99);
+}
+.cm-s-solarized.cm-s-light .cm-selectionBackground,
+.cm-s-solarized.cm-s-light .cm-content ::selection,
+.cm-s-solarized.cm-s-light div.CodeMirror-selected {
+  background: #eee8d5;
+}
+
+.cm-s-solarized.CodeMirror {
+  box-shadow: inset 7px 0 12px -6px #000;
+}
+.cm-s-solarized .cm-gutters,
+.cm-s-solarized .CodeMirror-gutters {
+  border-right: 0;
+}
+.cm-s-solarized.cm-s-dark .cm-gutters,
+.cm-s-solarized.cm-s-dark .CodeMirror-gutters {
+  background-color: #073642;
+}
+.cm-s-solarized.cm-s-light .cm-gutters,
+.cm-s-solarized.cm-s-light .CodeMirror-gutters {
+  background-color: #eee8d5;
+}
+.cm-s-solarized.cm-s-dark .cm-lineNumbers .cm-gutterElement,
+.cm-s-solarized.cm-s-dark .CodeMirror-linenumber {
+  color: #586e75;
+}
+.cm-s-solarized.cm-s-light .cm-lineNumbers .cm-gutterElement,
+.cm-s-solarized.cm-s-light .CodeMirror-linenumber {
+  color: #839496;
+}
+.cm-s-solarized .cm-lineNumbers .cm-gutterElement,
+.cm-s-solarized .CodeMirror-linenumber {
+  padding: 0 5px;
+}
+.cm-s-solarized .cm-cursor,
+.cm-s-solarized .CodeMirror-cursor {
+  border-left: 1px solid #819090;
+}
+.cm-s-solarized.cm-s-dark .cm-activeLine,
+.cm-s-solarized.cm-s-dark .cm-activeLineGutter,
+.cm-s-solarized.cm-s-dark .CodeMirror-activeline-background {
+  background: rgba(255, 255, 255, 0.06);
+}
+.cm-s-solarized.cm-s-light .cm-activeLine,
+.cm-s-solarized.cm-s-light .cm-activeLineGutter,
+.cm-s-solarized.cm-s-light .CodeMirror-activeline-background {
+  background: rgba(0, 0, 0, 0.06);
+}

@@ -47,7 +47,9 @@ title, a query result, or a reloaded asset.
 ## macOS starter lane
 
 This opt-in lane reuses protocol v1 over the same private Unix socket,
-the isolated graph fixture, and the existing editor scenarios.
+the isolated graph fixture, and the existing editor scenarios. The host
+keeps its SDL window hidden and renders offscreen so desktop input cannot
+interrupt the socket-driven search and editing actions.
 It requires an interactive macOS desktop session on a disposable test
 account. Native startup can restore credentials from the account's
 Keychain, which is outside the fixture's filesystem roots.
@@ -66,13 +68,12 @@ opam exec -- dune build --root ocaml-e2e @native/test_native
 LOGSEQ_NATIVE_HOST_BIN="$NATIVE_APP/Contents/MacOS/LogseqNative" \
 LOGSEQ_DB_WORKER_BIN="$NATIVE_APP/Contents/Resources/logseq-db-worker" \
 LUI_GPU=metal node --test \
-  --test-name-pattern='^shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start)$' \
+  --test-name-pattern='^(shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start|search-opens-created-page|saved-page-survives-restart|page-reference-appears-in-linked-references)|native-(code-block-opens-editor|search-result-keys))$' \
   ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
 ```
 
-The macOS starter lane has been validated on an interactive macOS desktop:
-startup, private socket access, all three assertions, and host/worker
-cleanup passed. The lane covers injected SDL input and block readback.
+The macOS lane covers injected SDL input, block readback, the code editor,
+and opening a page through search both before and after a host restart.
 System clipboard cases still use an X11 fixture. Real input, IME, native
 menus, and accessibility need a separate macOS smoke run on the signed
 bundle.

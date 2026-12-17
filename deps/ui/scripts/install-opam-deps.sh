@@ -2,11 +2,11 @@
 # Minimal OCaml dependencies for the Web UI and native application library.
 # Run after deps/db-worker/scripts/install-opam-deps.sh in the selected switch.
 set -eu
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-repo_root=$(CDPATH= cd -- "$script_dir/../../.." && pwd)
-# The threaded HTTP transport is shared by the db-worker daemon and the
-# native desktop API server. Pin the in-repo package before solving deps.
-opam pin add -y -n logseq-native-http "$repo_root/deps/native-http"
+# Native Windows opam cannot resolve Cygwin's absolute /cygdrive paths.
+(
+  CDPATH='' cd -- "$(dirname -- "$0")/.."
+  opam pin add -y -n logseq-native-http ../native-http
+)
 # Native Windows builds compile inside the opam root. Keep it short enough
 # that package build paths stay within the Win32 MAX_PATH limit.
 if [ "${OS:-}" = "Windows_NT" ] || uname -s 2>/dev/null | grep -qiE 'mingw|msys|cygwin_nt'; then
@@ -57,7 +57,7 @@ if [ -n "${LUI_SOURCE:-}" ]; then
 else
 opam pin add -y -n lui git+https://github.com/logseq/lui.git#1f06446f31b35d0f01f515d7c3cff0b351739b99
 fi
-codemirror_source=git+https://github.com/logseq/codemirror-ml.git#bce56058be7d02fecc77a2feec49f4f3197e930e
+codemirror_source=git+https://github.com/logseq/codemirror-ml.git#95ac209814faf50650d90c52d49503401c903a7c
 pin_git codemirror-ml "$codemirror_source"
 pin_git logseq-native-modes "$codemirror_source" --subpath=integrations/logseq-native-modes
 opam pin add -y -n ocaml-signal git+https://github.com/logseq/ocaml-signal.git#02e18cdc5e0ad672aa223f638eaa3ba52fc9421e

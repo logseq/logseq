@@ -23,6 +23,7 @@ type read_services = {
   page_blocks_tree : identity -> (entity list, error) result Ui_task.t;
   block_children : identity -> (entity list, error) result Ui_task.t;
   query : query -> (Json.t, error) result Ui_task.t;
+  schema_read : schema_read -> (Json.t, error) result Ui_task.t;
   simple_query : query -> (Json.t, error) result Ui_task.t;
   log : log_level -> string -> (unit, error) result Ui_task.t;
 }
@@ -319,11 +320,16 @@ let required_capabilities = function
   | Get_sibling_block _ | Get_block_properties _ | Get_page_blocks_tree _
   | Get_block_children _ | Get_block_property _ | Get_page_properties _
   | Get_today_page | Get_all_pages -> [Graph_read]
+  | Schema_read _ -> [Graph_read]
+  | Mutate (Create_tag _ | Define_property _ | Assign_property _ | Block_tag _ | Tag_extends _
+           | Tag_property _ | Property_choices _ | Property_classes _ | Delete_property _) ->
+      [Graph_read; Graph_write]
   | Mutate _ -> [Graph_write]
   | Datascript_query _ | Simple_query _ -> [Graph_read; Db_query]
   | Register_editor_command _ | Register_chrome _ -> [Editor_command]
   | Subscribe_event (Event_network, _) -> [Network { network_domains = []; network_private = false }]
   | Subscribe_event (Event_link_hover, _) -> [Graph_read]
+  | Subscribe_event (Event_db_changed, _) -> [Graph_read; Db_query]
   | Subscribe_event _ -> []
   | Allocate_callback _ -> []
   | Register_surface _ -> [Editor_command]
@@ -1272,6 +1278,7 @@ let service t invocation request =
           | Get_today_page -> map (reads.today_page ()) (fun value -> Page value)
           | Get_all_pages -> map (reads.all_pages ()) (fun value -> Entity_list value)
           | Datascript_query query -> map (reads.query query) (fun value -> Query_result value)
+          | Schema_read request -> map (reads.schema_read request) (fun value -> Query_result value)
           | Simple_query query -> map (reads.simple_query query) (fun value -> Query_result value)
           | Log (level, text) ->
               invocation.diagnostic_bytes <- invocation.diagnostic_bytes + String.length text;

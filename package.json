@@ -48,7 +48,7 @@
   "scripts": {
     "watch": "run-p gulp:watch ui:dune-watch ui:vite-watch app:serve css:watch",
     "electron-watch": "run-p gulp:watch ui:dune-watch ui:vite-watch app:serve electron:dune-watch electron:vite-watch",
-    "release": "run-s gulp:build ui:build db-worker:build",
+    "release": "run-s gulp:build db-worker:build ui:build",
     "dev-electron-app": "gulp electron",
     "release-electron": "run-s gulp:build && gulp electronMaker",
     "release-electron:unsigned": "run-s gulp:build && gulp electronMakerUnsigned",
@@ -111,7 +111,6 @@
     "bignumber.js": "^11.1.5",
     "buffer": "^6.0.3",
     "chrono-node": "2.10.1",
-    "codemirror": "5.65.21",
     "comlink": "^4.4.2",
     "command-exists": "1.2.9",
     "d3-force": "3.0.0",
