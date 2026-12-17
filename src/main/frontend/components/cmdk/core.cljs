@@ -1625,7 +1625,12 @@
                   (let [{:keys [class image properties description]} entity-data
                         class-title (:title class)
                         {:keys [auto suggest]} (wikidata-import/split-tiers properties)]
-                    (p/let [class-entity (when class-title (<ensure-class-exists! class-title))
+                    ;; The type tags the page as a typed `#Person` would: the tag of
+                    ;; that name in any case (or the tag it's an alias of), else a new
+                    ;; one. A page of that name stays a page, and the import goes
+                    ;; untagged rather than make a tag beside it.
+                    (p/let [[class-entity] (when class-title
+                                             (<tags-for-names! (::tag-ctx state) [class-title]))
                             page (page-handler/<create! label {:redirect? false})]
                       (when page
                         (let [page-uuid (:block/uuid page)

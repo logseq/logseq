@@ -11,7 +11,8 @@
    [logseq.e2e.page :as page]
    [logseq.e2e.util :as util]
    [wally.main :as w])
-  (:import (com.microsoft.playwright Locator$GetByTextOptions)))
+  (:import (com.microsoft.playwright Locator$GetByTextOptions Route$FulfillOptions)
+           (java.util.function Consumer)))
 
 (use-fixtures :once fixtures/open-page)
 (use-fixtures :each fixtures/new-logseq-page fixtures/validate-graph)
@@ -278,3 +279,60 @@
       (is (contains? (tag-object-titles "Research") "New meeting"))
       (k/esc)
       (w/wait-for-not-visible create-dialog))))
+
+(def ^:private wikidata-api "**/w/api.php**")
+
+(defn- serve-wikidata!
+  "Answers the Omnibox's Wikidata (and Commons) requests here, offline: a
+  search finds the entity `qid`, `label`, an instance of `type-qid`."
+  [{:keys [qid label description type-qid]}]
+  (let [search (format "{\"query\":{\"pages\":{\"1\":{\"pageid\":1,\"ns\":0,\"title\":\"%s\",\"index\":1,\"entityterms\":{\"label\":[\"%s\"],\"description\":[\"%s\"]},\"pageprops\":{\"wb-sitelinks\":\"9\",\"wb-claims\":\"9\"}}}}}"
+                       qid label description)
+        entity (format "{\"entities\":{\"%s\":{\"labels\":{\"en\":{\"value\":\"%s\"}},\"descriptions\":{\"en\":{\"value\":\"%s\"}},\"claims\":{\"P31\":[{\"mainsnak\":{\"datavalue\":{\"value\":{\"id\":\"%s\"}}},\"rank\":\"normal\"}]}}}}"
+                       qid label description type-qid)]
+    (.route (w/get-page) wikidata-api
+            (reify Consumer
+              (accept [_ route]
+                (let [url (.url (.request route))]
+                  (.fulfill route (doto (Route$FulfillOptions.)
+                                    (.setStatus 200)
+                                    (.setContentType "application/json")
+                                    (.setHeaders {"Access-Control-Allow-Origin" "*"})
+                                    (.setBody (cond
+                                                (.contains url "generator=search") search
+                                                (.contains url "wbgetentities") entity
+                                                :else "{}"))))))))))
+
+(defn- import-from-web!
+  "Searches `label` and picks its \"From Web\" row (by its description)."
+  [label description]
+  (open-omnibox!)
+  (w/fill input label)
+  (w/click (cmdk-item description))
+  (w/wait-for (main-page-title label))
+  (w/wait-for-not-visible input))
+
+(deftest from-web-import-leaves-a-page-of-its-type-a-page
+  (testing "importing a person from the web, \"Person\" a page, makes no tag Person beside the page"
+    (ensure-page! "Person")
+    (is (nil? (ls-api-call! :editor.getTag "Person")) "Person is a page, not a tag")
+    (serve-wikidata! {:qid "Q990001" :label "Zed Quasar" :description "imaginary physicist" :type-qid "Q5"})
+    (try
+      (import-from-web! "Zed Quasar" "imaginary physicist")
+      (is (some? (ls-api-call! :editor.getPage "Zed Quasar")))
+      (is (empty? (ls-api-call! :editor.getTagsByName "Person")) "no tag of that name was made")
+      (is (nil? (ls-api-call! :editor.getTag "Person")) "Person is still a page")
+      (is (some? (ls-api-call! :editor.getPage "Person")))
+      (finally
+        (.unroute (w/get-page) wikidata-api)))))
+
+(deftest from-web-import-tags-the-page-with-its-type
+  (testing "importing a book from the web, no page \"Book\" there, tags it with a new tag Book"
+    (is (nil? (ls-api-call! :editor.getPage "Book")))
+    (serve-wikidata! {:qid "Q990002" :label "Quasar Almanac" :description "imaginary almanac" :type-qid "Q571"})
+    (try
+      (import-from-web! "Quasar Almanac" "imaginary almanac")
+      (is (some? (ls-api-call! :editor.getTag "Book")))
+      (is (contains? (tag-object-titles "Book") "Quasar Almanac"))
+      (finally
+        (.unroute (w/get-page) wikidata-api)))))
