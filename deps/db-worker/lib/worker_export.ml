@@ -8,8 +8,9 @@
      sensitive title/name values scrubbed.
    - export_blocks_as_format: cljs `export-blocks-as-format` — ->db-edn via
      Gp_mldoc.to_db_edn, then the handler.export text pipeline
-     (Export_common_impl / Export_text_impl) for :markdown; other formats
-     raise (cljs unsupported-format throw).
+     (Export_common_impl / Export_text_impl) for :markdown, or the structured
+     OPML/HTML renderers. Endpoint_export rejects unsupported formats at the
+     protocol boundary.
 
    init() wiring: none — called by Endpoint_export. *)
 
@@ -103,6 +104,23 @@ let uuid_of_v = function
   | String u -> Some u
   | _ -> None
 
+type export_format =
+  | Format_markdown
+  | Format_opml
+  | Format_html
+
+let export_format_of_value = function
+  | Keyword "markdown" | String "markdown" -> Some Format_markdown
+  | Keyword "opml" | String "opml" -> Some Format_opml
+  | Keyword "html" | String "html" -> Some Format_html
+  | _ -> None
+
+type blocks_export_data =
+  { export_data_content : string
+  ; export_data_format : value
+  ; export_data_title : value
+  }
+
 type export_selection =
   { root_block_uuids : value list
   ; blocks : entity option list
@@ -151,7 +169,7 @@ let resolve_export_selection db (root_block_uuids_or_page_uuid : value)
 
 (* cljs get-blocks-export-data *)
 let get_blocks_export_data (db : db) (root_block_uuids_or_page_uuid : value)
-    (opts_v : value) (content_config_v : value) : value =
+    (opts_v : value) (content_config_v : value) : blocks_export_data =
   let ctx = context_of_value content_config_v in
   let opts = tree_opts_of_value opts_v in
   let selection = resolve_export_selection db root_block_uuids_or_page_uuid in
@@ -183,10 +201,9 @@ let get_blocks_export_data (db : db) (root_block_uuids_or_page_uuid : value)
         selection.root_block_uuids
       |> String.concat "\n"
   in
-  Map
-    [ Keyword "content", String content
-    ; Keyword "format", selection.format
-    ; Keyword "title", selection.title ]
+  { export_data_content = content
+  ; export_data_format = selection.format
+  ; export_data_title = selection.title }
 
 (* Structured export selection for OPML/HTML. Unlike get-blocks-export-data,
    this preserves the database parent/child relation instead of serializing it
@@ -380,7 +397,7 @@ let export_resolvers db ~(ctx : Export_file.context) ~open_blocks_only
    renderers. Structured formats use the database tree directly; only each
    block's own content is parsed as markup. *)
 let export_blocks_as_format (db : db) (root_block_uuids_or_page_uuid : value)
-    (format_type : value) (options_v : value) (content_config_v : value)
+    (format_type : export_format) (options_v : value) (content_config_v : value)
     : string =
   let remove_options =
     List.filter_map
@@ -403,17 +420,16 @@ let export_blocks_as_format (db : db) (root_block_uuids_or_page_uuid : value)
   in
   let format_string = function Keyword f | String f -> f | _ -> "markdown" in
   match format_type with
-  | Keyword "markdown" | String "markdown" ->
+  | Format_markdown ->
       let export_data =
         get_blocks_export_data db root_block_uuids_or_page_uuid opts_v
           content_config_v
       in
-      let content = Clj_value.map_get export_data "content" in
-      let format_v = Clj_value.map_get export_data "format" in
-      let content_s = match content with String s -> s | _ -> "" in
-      Export_text_impl.export_helper ~resolvers ~content:content_s
-        ~format:(format_string format_v) ~options:options_v
-  | Keyword "opml" | String "opml" ->
+      Export_text_impl.export_helper ~resolvers
+        ~content:export_data.export_data_content
+        ~format:(format_string export_data.export_data_format)
+        ~options:options_v
+  | Format_opml ->
       let nodes, format_v, title_v =
         get_blocks_export_tree db root_block_uuids_or_page_uuid opts_v
           content_config_v
@@ -421,23 +437,13 @@ let export_blocks_as_format (db : db) (root_block_uuids_or_page_uuid : value)
       let title = match title_v with String s -> s | _ -> "untitled" in
       Export_markup_impl.opml_tree ~resolvers ~nodes
         ~format:(format_string format_v) ~options:options_v ~title
-  | Keyword "html" | String "html" ->
+  | Format_html ->
       let nodes, format_v, _title_v =
         get_blocks_export_tree db root_block_uuids_or_page_uuid opts_v
           content_config_v
       in
       Export_markup_impl.html_tree ~resolvers ~nodes
         ~format:(format_string format_v) ~options:options_v
-  | _ ->
-      raise
-        (Dispatcher.Exn_info
-           ( "Unsupported worker export format"
-           , [ ( Wire.Keyword "format-type"
-               , Ds_wire.transit_of_value format_type )
-             ; ( Wire.Keyword "message"
-               , Wire.String
-                   "Use :thread-api/export-get-blocks-data and format outside \
-                    the DB worker." ) ] ))
 
 
 (* cljs export-files-as-markdown over every page returned by
