@@ -55,9 +55,30 @@ let token_values = function
         items
   | _ -> []
 
+let string_setting w key fallback =
+  match Wire.get w key with
+  | None -> fallback
+  | Some (Wire.String value) -> value
+  | Some _ -> invalid_arg (key ^ " must be a string")
+
+let int_setting w key fallback =
+  match Wire.get w key with
+  | None -> fallback
+  | Some (Wire.Int value) -> value
+  | Some (Wire.Int64 value) -> Int64.to_int value
+  | Some _ -> invalid_arg (key ^ " must be an integer")
+
+let bool_setting w key fallback =
+  match Wire.get w key with
+  | None -> fallback
+  | Some value -> (
+      match bool_value value with
+      | Some value -> value
+      | None -> invalid_arg (key ^ " must be a boolean"))
+
 let config_of_wire (w : Wire.t) : config =
-  let host = Option.value (Wire.map_get_string w "server/host") ~default:default.host in
-  let port = Option.value (Wire.map_get_int w "server/port") ~default:default.port in
+  let host = string_setting w "server/host" default.host in
+  let port = int_setting w "server/port" default.port in
   if host = "" then invalid_arg "server host must not be empty";
   if port < 0 || port > 65535 then invalid_arg "server port is out of range";
   { host
@@ -66,14 +87,8 @@ let config_of_wire (w : Wire.t) : config =
       (match Wire.get w "server/tokens" with
        | Some value -> token_values value
        | None -> default.tokens)
-  ; autostart =
-      (match Wire.get w "server/autostart" with
-       | Some value -> Option.value (bool_value value) ~default:default.autostart
-       | None -> default.autostart)
-  ; mcp_enabled =
-      (match Wire.get w "server/mcp-enabled?" with
-       | Some value -> Option.value (bool_value value) ~default:default.mcp_enabled
-       | None -> default.mcp_enabled)
+  ; autostart = bool_setting w "server/autostart" default.autostart
+  ; mcp_enabled = bool_setting w "server/mcp-enabled?" default.mcp_enabled
   }
 
 let wire_of_config (config : config) : Wire.t =

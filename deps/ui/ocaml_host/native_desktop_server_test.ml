@@ -119,6 +119,13 @@ let test_config () =
   (match (try ignore (Native_server_config.load ~path:malformed ()); `Loaded with _ -> `Failed) with
    | `Failed -> ()
    | `Loaded -> failwith "malformed server config loaded successfully");
+  let mistyped = path ^ ".mistyped" in
+  let oc = open_out mistyped in
+  output_string oc "{:server/port \"12315\" :server/autostart \"true\"}";
+  close_out oc;
+  (match (try ignore (Native_server_config.load ~path:mistyped ()); `Loaded with _ -> `Failed) with
+   | `Failed -> ()
+   | `Loaded -> failwith "mistyped server config silently loaded defaults");
   pass "server config and auth"
 
 let mcp_headers ?session_id port =
