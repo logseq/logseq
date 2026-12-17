@@ -4171,12 +4171,6 @@
   []
   (state/pub-event! [:go/capture]))
 
-(defn show-quick-add
-  []
-  (p/do!
-   (quick-add-ensure-new-block-exists!)
-   (state/pub-event! [:dialog/quick-add])))
-
 (defn quick-add-blocks!
   []
   (let [today (db-model/get-today-journal-page)
@@ -4194,12 +4188,6 @@
           (shui/popup-hide!)
           (when (seq children)
             (notification/show! (t :journal/add-blocks-to-today-success) :success))))))))
-
-(defn quick-add
-  []
-  (if (shui-dialog/get-modal :ls-dialog-quick-add)
-    (quick-add-blocks!)
-    (show-quick-add)))
 
 (defn get-user-quick-add-blocks
   "Get quick add blocks for the current user if logged in"

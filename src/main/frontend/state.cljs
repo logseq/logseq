@@ -1180,9 +1180,6 @@ should be done through this fn in order to get global config and config defaults
   (reset! (:capture/highlighted-uuids @state) #{})
   (reset! (:capture/highlighted-page @state) nil))
 
-(defn get-captured-page-uuid []
-  @(:capture/highlighted-page @state))
-
 (def ^:private block-captured-flow
   (m/watch (:capture/highlighted-uuids @state)))
 

@@ -75,3 +75,11 @@ frontend.common.missionary/background-task-running?
 ;; defonce
 mobile.components.popup/native-sheet-listener
 mobile.bottom-tabs/add-tab-listeners!
+;; defonce: invalidates the CSS-variable cache on theme changes
+frontend.colors/_bg-var-theme-observer
+;; defonce: one-time localStorage cleanup on load
+frontend.components.icon/web-image-skip-confirm-cleanup
+;; defonce: persists Wikidata suggestions to localStorage
+frontend.components.wikidata-import/_persist-watch
+;; Repl fn
+frontend.handler.icon-color/clear!

@@ -17,10 +17,6 @@
 (def wikidata-api-url "https://www.wikidata.org/w/api.php")
 (def commons-api-url "https://commons.wikimedia.org/w/api.php")
 
-(def wikidata-search-debounce-ms
-  "Debounce delay for Wikidata search to avoid API spam"
-  400)
-
 (def wikidata-fetch-delay-ms
   "Delay between Wikidata entity fetch requests"
   200)
@@ -107,10 +103,6 @@
 (def default-image-property
   "Default image property to try when class has no specific mapping"
   "P154")
-
-(def fallback-image-property
-  "Fallback image property when primary fails"
-  "P18")
 
 ;; =============================================================================
 ;; Property Mapping (Wikidata -> Logseq)

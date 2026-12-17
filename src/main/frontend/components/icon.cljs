@@ -2324,16 +2324,6 @@
     :image (image-cp icon-item opts)
     nil))
 
-(defn item-render
-  [item opts]
-  (if (map? item)
-    (render-item item opts)
-    ;; Legacy support: handle raw strings/old formats
-    (let [normalized (normalize-icon item)]
-      (if normalized
-        (render-item normalized opts)
-        nil))))
-
 ;; Shared state for section expansion (persists during session)
 (defonce *section-states (atom {}))
 
@@ -2670,61 +2660,6 @@
                     initials (derive-initials title)]
                 (when (not= result initials)
                   result)))))))))
-
-(hsx/defc text-tab-cp
-  [*q page-title *color opts]
-  (let [query @*q
-        text-value (if (string/blank? query)
-                     ;; Use page-title or fallback to current page
-                     (let [title (or page-title
-                                     (some-> (state/get-current-page)
-                                             (db/get-page)
-                                             (:block/title)))]
-                       (derive-initials title))
-                     ;; Use query (max 8 chars)
-                     (subs query 0 (min 8 (count query))))
-        ;; Include selected color if available
-        selected-color (when-not (string/blank? @*color) @*color)
-        icon-item (when text-value
-                    {:type :text
-                     :id (str "text-" text-value)
-                     :label text-value
-                     :data (cond-> {:value text-value}
-                             selected-color (assoc :color selected-color))})]
-    (if icon-item
-      (pane-section "Text" [icon-item] (assoc opts :virtual-list? false))
-      [:div.pane-section.px-2.py-4
-       [:div.text-sm.text-gray-07.dark:opacity-80
-        (t :icon.text-tab/empty-prompt)]])))
-
-(hsx/defc avatar-tab-cp
-  [*q page-title *color opts]
-  (let [query @*q
-        avatar-value (if (string/blank? query)
-                       ;; Use page-title or fallback to current page
-                       (let [title (or page-title
-                                       (some-> (state/get-current-page)
-                                               (db/get-page)
-                                               (:block/title)))]
-                         (derive-avatar-initials title))
-                       ;; Use query (max 2-3 chars)
-                       (subs query 0 (min 3 (count query))))
-        ;; Use selected color if available, otherwise default to gray
-        selected-color (when-not (string/blank? @*color) @*color)
-        backgroundColor (or selected-color (colors/variable :gray :09))
-        color (or selected-color (colors/variable :gray :09))
-        icon-item (when avatar-value
-                    {:type :avatar
-                     :id (str "avatar-" avatar-value)
-                     :label avatar-value
-                     :data {:value avatar-value
-                            :backgroundColor backgroundColor
-                            :color color}})]
-    (if icon-item
-      (pane-section "Avatar" [icon-item] (assoc opts :virtual-list? false))
-      [:div.pane-section.px-2.py-4
-       [:div.text-sm.text-gray-07.dark:opacity-80
-        (t :icon.avatar-tab/empty-prompt)]])))
 
 (hsx/defc custom-tab-cp
   "Combined tab showing Text, Avatar, and Image options side by side"

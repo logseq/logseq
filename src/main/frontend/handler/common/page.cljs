@@ -61,20 +61,6 @@
                 (edit!))))]
     (poll! 5000)))
 
-(defn edit-page-when-present!
-  [page-id-or-title]
-  (letfn [(poll! [remaining-ms]
-            (if-let [page (cond
-                            (map? page-id-or-title)
-                            page-id-or-title
-
-                            page-id-or-title
-                            (db/get-page page-id-or-title))]
-              (edit-page! page)
-              (when (pos? remaining-ms)
-                (js/setTimeout #(poll! (- remaining-ms 100)) 100))))]
-    (poll! 5000)))
-
 (defn <create!
   ([title]
    (<create! title {}))

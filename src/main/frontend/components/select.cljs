@@ -53,31 +53,6 @@
    :on-pointer-down util/stop-propagation
    :gap-size 3})
 
-(hsx/defc render-item
-  [result chosen? multiple-choices? *selected-choices]
-  (let [value (if (map? result) (or (:label result)
-                                    (:value result)) result)
-        header (:header result)
-        [selected-choices] (hooks/use-atom *selected-choices)
-        row [:div.flex.flex-row.justify-between.w-full
-             {:class (when chosen? "chosen")
-              :on-pointer-down util/stop-propagation}
-             [:div.flex.flex-row.items-center.gap-1
-              (when multiple-choices?
-                (ui/checkbox {:checked (boolean (selected-choices (:value result)))
-                              :on-click (fn [e]
-                                          (.preventDefault e))
-                              :disabled (:disabled? result)}))
-              value]
-             (when (and (map? result) (:id result))
-               [:div.tip.flex
-                [:code.opacity-20.bg-transparent (:id result)]])]]
-    (if header
-      [:div.flex.flex-col.gap-1
-       header
-       row]
-      row)))
-
 (hsx/defc search-input
   [*input {:keys [prompt-key input-default-placeholder input-opts on-input]}]
   (let [[input set-input!] (hooks/use-state @*input)
