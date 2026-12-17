@@ -6,11 +6,88 @@ let invoked = 0
 void logseq.ready(async () => {
   if (++activated !== 1) throw new Error('Repeated activation')
   const register = logseq.Commands.registerEditorCommand
+  let tagged = false
+  let changed = false
+  let disposedCalled = false
+  await register({ key: 'schema-test', label: 'Schema contract' }, async () => {
+    const editor = logseq.Editor
+    const page = await editor.createPage('schema test')
+    const block = await editor.createBlock(page.uuid, 'plain title')
+    const tag = await editor.createTag('PortableTag')
+    const found = await editor.getTag('PortableTag')
+    if (!tag.uuid || found?.uuid !== tag.uuid) throw Error('tag lookup failed')
+    const prop = await editor.upsertProperty(
+      'rating', { type: 'number', cardinality: 'one' }, { name: 'Review score' }
+    )
+    await editor.upsertProperty('rating', { hide: true, public: true })
+    const visible = await logseq.DB.q(
+      '[:find ?p . :in $ ?p :where [?p :logseq.property/public? true]]', prop.id
+    )
+    if (visible !== prop.id) throw Error('missing public flag')
+    const updated = await editor.getProperty('rating')
+    if (updated?.title !== 'Review score' || updated.type !== 'number')
+      throw Error('partial update replaced the property name or type')
+    if (!prop.id || (await editor.getProperty('rating'))?.id !== prop.id) throw Error('property lookup failed')
+    if (!(await editor.getTagsByName('PortableTag')).some(item => item.uuid === tag.uuid))
+      throw Error('tag lookup by name failed')
+    if (!(await editor.getAllTags()).some(item => item.uuid === tag.uuid))
+      throw Error('tag catalog missing tag')
+    if (!(await editor.getAllProperties()).some(item => item.id === prop.id))
+      throw Error('property catalog missing definition')
+    const parent = await editor.createTag('ParentTag')
+    await editor.addTagExtends(tag.uuid, parent.uuid)
+    await editor.removeTagExtends(tag.uuid, parent.uuid)
+    await editor.addTagProperty(tag.uuid, 'rating')
+    const off = logseq.DB.onChanged(() => { disposedCalled = true })
+    off()
+    const stop = logseq.DB.onChanged(({ txData }) => {
+      if (txData.some(([e, a, v, , added]) => a === ':block/tags' && v === tag.id && added && e > 0)) {
+        changed = true
+        stop()
+      }
+    })
+    const stopBlock = logseq.DB.onBlockChanged(block.uuid, (updated, data) => {
+      if (updated.title === 'plain title' && data.some(([, a]) => a === ':block/tags')) {
+        tagged = true
+        stopBlock()
+      }
+    })
+    await editor.addBlockTag(block.uuid, tag.uuid)
+    const objects = await editor.getTagObjects(tag.uuid)
+    if (!objects?.some((value) => value.uuid === block.uuid)) throw Error('tag not attached')
+    await editor.removeBlockTag(block.uuid, tag.uuid)
+    await editor.removeTagProperty(tag.uuid, 'rating')
+    await editor.upsertProperty('_rating', { type: 'number' })
+    await editor.removeProperty('_rating')
+    if ((await editor.getProperty('rating'))?.id !== prop.id)
+      throw Error('removing _rating changed rating')
+    await editor.removeProperty('rating')
+    const links = await editor.upsertProperty('links', { type: 'node', cardinality: 'many' })
+    await editor.setPropertyNodeTags(links.uuid, [tag.id])
+    await editor.upsertBlockProperty(page.uuid, 'links', [objects[0].id], { entityId: true })
+    await editor.upsertBlockProperty(page.uuid, 'links', [], { reset: true })
+    await editor.removeProperty('links')
+    await editor.upsertProperty('labels', { type: 'string', cardinality: 'many' })
+    await editor.upsertProperty('labels', { hide: true })
+    await editor.upsertBlockProperty(block.uuid, 'labels', ['one', 'two'])
+    for (const type of ['url', 'string']) {
+      const key = 'example-' + type
+      await editor.upsertProperty(key, { type })
+      await editor.upsertBlockProperty(block.uuid, key, 'https://example.org')
+      const fields = await editor.getBlockProperties(block.uuid)
+      if (!fields?.[':plugin.property.command-probe/' + key]) throw Error('missing ' + type)
+    }
+    return []
+  })
+  await register({ key: 'schema-check', label: 'Check DB events' }, async () => {
+    if (!tagged || !changed || disposedCalled) throw Error('DB subscription contract')
+    return []
+  })
   let batchSeed: {
     page: { uuid: string; name: string; id: number }
     seed: { uuid: string }
   } | undefined
-  let batchReceipts: { uuid: string }[] | undefined
+  let batchReceipts: readonly { uuid: string }[] | undefined
   // Spread the graph operations across invocations so they each have time
   // to finish their worker calls within the command deadline.
   await register(

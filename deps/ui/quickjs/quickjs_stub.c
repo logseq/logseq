@@ -619,6 +619,25 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
        guard. */
     bridge->wall_deadline = monotonic() + 10;
     double before = enter(bridge, 0.005);
+    /* stop() rejects pending requests on a stale graph. Let their finally
+       handlers release the old SDK host before the next DB callback runs.
+       Old host functions already fail the epoch check. Charge cleanup to
+       the same bounded job slice as ordinary promise continuations. */
+    if (bridge->epoch > 1) {
+        JSContext *job_context;
+        while (JS_IsJobPending(bridge->runtime) && monotonic() < bridge->deadline) {
+            if (JS_ExecutePendingJob(bridge->runtime, &job_context) < 0) {
+                bridge->error = RUNTIME;
+                break;
+            }
+        }
+        if (JS_IsJobPending(bridge->runtime)) bridge->error = RESOURCE;
+        if (bridge->error >= 0) {
+            leave(bridge, before);
+            clear_exception(bridge);
+            CAMLreturn(Val_int(bridge->error + 1));
+        }
+    }
     JSValue host = JS_NewObjectProto(bridge->context, JS_NULL);
     static const struct { const char *name; int operation, arguments; } methods[] = {
         {"getEditingContext", 0, 0}, {"getPluginInfo", 1, 0},
@@ -645,7 +664,7 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
         {"exportSurfaceSvg", 55, 2}, {"networkFetch", 56, 1},
         {"networkFetchStream", 57, 1}, {"networkCancelStream", 59, 1},
         {"writeClipboardText", 61, 1}, {"showToast", 62, 2},
-        {"subscribeEvent", 45, 2}
+        {"subscribeEvent", 45, 2}, {"graphSchema", 63, 1}
     };
     if (JS_IsException(host)) bridge->error = RESOURCE;
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]) && bridge->error < 0; i++) {
