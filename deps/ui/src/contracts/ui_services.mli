@@ -14,6 +14,38 @@ type native_performance = {
   toggle_panel : unit -> unit;
 }
 
+type server_token = {
+  server_token_name : string;
+  server_token_value : string;
+}
+
+type server_state = {
+  server_status : string;
+  server_error : string option;
+  server_host : string;
+  server_port : int;
+  server_tokens : server_token list;
+  server_autostart : bool;
+  server_mcp_enabled : bool;
+}
+
+type server_config_patch = {
+  patch_host : string option;
+  patch_port : int option;
+  patch_tokens : server_token list option;
+  patch_autostart : bool option;
+  patch_mcp_enabled : bool option;
+}
+
+type desktop_server = {
+  server_get_state : unit -> server_state;
+  server_subscribe : (server_state -> unit) -> (unit -> unit);
+  server_start : unit -> (unit, string) result;
+  server_stop : unit -> (unit, string) result;
+  server_restart : unit -> (unit, string) result;
+  server_set_config : server_config_patch -> (unit, string) result;
+}
+
 (* Application tokens delivered to the body scope on both hosts.
    Global mode/accent declarations are owned by the shared CSS palette. *)
 type theme_snapshot = {
@@ -476,4 +508,7 @@ val files_download_binary :
   filename:string -> mime:string -> string -> unit
 val files_inflate_raw : expected_size:int -> string -> string Ui_task.t
 val files_dir_picker_supported : unit -> bool
+val register_desktop_server : desktop_server -> unit
+val desktop_server : unit -> desktop_server option
+
 val files_show_dir_picker : unit -> fs_dir Ui_task.t

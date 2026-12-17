@@ -132,6 +132,57 @@ let test_config () =
    | `Loaded -> failwith "mistyped server config silently loaded defaults");
   pass "server config and auth"
 
+let test_server_control () =
+  let path =
+    Filename.concat (Filename.get_temp_dir_name ())
+      (Printf.sprintf "logseq-native-server-control-%d.edn" (Unix.getpid ()))
+  in
+  Unix.putenv "LOGSEQ_SERVER_CONFIG" path;
+  Native_server_config.save ~path
+    { Native_server_config.default with port = 0; autostart = false };
+  let control = Native_server_control.init fake_invoke in
+  check
+    ((Native_server_control.get_state control).server_status = "stopped")
+    "server control did not begin stopped";
+  (match Native_server_control.start control with
+   | Ok () -> ()
+   | Error error -> failwith ("server control failed to start: " ^ error));
+  check
+    ((Native_server_control.get_state control).server_status = "running")
+    "server control did not publish running state";
+  let token =
+    { Ui_services.server_token_name = "control"; server_token_value = "control-token" }
+  in
+  (match
+     Native_server_control.set_config control
+       { Native_server_control.empty_patch with patch_tokens = Some [ token ] }
+   with
+   | Ok () -> ()
+   | Error error -> failwith ("server control failed to save tokens: " ^ error));
+  check
+    ((Native_server_control.get_state control).server_tokens = [ token ])
+    "server control did not publish saved tokens";
+  check
+    ((Native_server_config.load ~path ()).tokens
+     = [ { Native_server_config.server_token_name = "control"
+         ; server_token_value = "control-token"
+         } ])
+    "server control did not persist token metadata";
+  (match Native_server_control.restart control with
+   | Ok () -> ()
+   | Error error -> failwith ("server control failed to restart: " ^ error));
+  check
+    ((Native_server_control.get_state control).server_status = "running")
+    "server control was not running after restart";
+  (match Native_server_control.stop control with
+   | Ok () -> ()
+   | Error error -> failwith ("server control failed to stop: " ^ error));
+  check
+    ((Native_server_control.get_state control).server_status = "closed")
+    "server control did not publish closed state";
+  Native_server_control.shutdown ();
+  pass "server control lifecycle and config"
+
 let mcp_headers ?session_id port =
   [ "host", "127.0.0.1:" ^ string_of_int port
   ; "accept", "application/json, text/event-stream"
@@ -614,6 +665,7 @@ let test_mcp_disabled () =
 let () =
   test_method_mapping ();
   test_config ();
+  test_server_control ();
   test_mcp_transport ();
   test_http_integration ();
   test_mcp_disabled ();
