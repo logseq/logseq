@@ -201,8 +201,9 @@ jobs:
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: true
 
+      # Restore keys can provide a reusable but stale switch. Always run the
+      # idempotent dependency install so newly declared packages are present.
       - name: opam deps (db-worker + ui)
-        if: steps.opam-cache.outputs.cache-hit != 'true'
         run: |
           (cd deps/db-worker && sh scripts/install-opam-deps.sh)
           (cd deps/ui && sh scripts/install-opam-deps.sh)
@@ -460,8 +461,9 @@ jobs:
 
       - *root-deps
 
+      # Restore keys can provide a reusable but stale switch. Always run the
+      # idempotent dependency install so newly declared packages are present.
       - name: opam deps (db-worker + ui)
-        if: steps.opam-cache.outputs.cache-hit != 'true'
         env:
           OPAM_INSTALL_LOCKED_PINS: '1'
         run: |
