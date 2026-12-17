@@ -1459,7 +1459,7 @@
      {:ref *el
       :role "separator"
       :aria-orientation "vertical"
-      :aria-label "Resize property key column"
+      :aria-label (t :property/resize-key-column)
       :tab-index 0
       :data-no-dnd true
       ;; @dnd-kit's MouseSensor activates on onMouseDown (TouchSensor on onTouchStart); stop

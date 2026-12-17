@@ -14,4 +14,7 @@
              (texts (render "New option: Person")))))
     (testing "so is a new tag's"
       (is (= ["New tag:" "“Person”"]
-             (texts (render "New tag: Person")))))))
+             (texts (render "New tag: Person")))))
+    (testing "a convert row renders its translated sentence around the page name"
+      (is (= ["Convert \"" "Person" "\" to property"]
+             (texts (render "Convert \"Person\" to property")))))))

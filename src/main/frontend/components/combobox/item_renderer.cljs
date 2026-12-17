@@ -7,6 +7,7 @@
    [clojure.string :as string]
    [frontend.components.icon :as icon-component]
    [frontend.components.list-item-icon :as list-item-icon]
+   [frontend.context.i18n :as i18n :refer [t]]
    [frontend.extensions.video.youtube :as youtube]
    [frontend.ui :as ui]
    [frontend.util :as util]
@@ -209,12 +210,12 @@
             new-text (when pattern (extract-new-item-text item pattern))
             display-pattern (string/replace pattern #":+$" "")] ; Remove one or more trailing colons
         (if (= pattern "Convert")
-          ;; Special styling for "Convert \"text\" to property" - use gap instead of space
-          [:div {:class "flex flex-row items-center whitespace-nowrap gap-1"}
-           [:span.text-gray-12 "Convert"]
-           (when new-text
-             [:span.text-gray-11 (str "\"" new-text "\"")])
-           [:span.text-gray-12 "to property"]]
+          ;; "Convert \"text\" to property", with the page name set off
+          [:div {:class "flex flex-row items-center whitespace-nowrap text-gray-12"}
+           (if new-text
+             (i18n/interpolate-rich-text-node (t :property/convert-page-to-property)
+                                              [[:span.text-gray-11 new-text]])
+             raw-text)]
           ;; Regular "New option:" or "New page:" style - use gap instead of space
           [:div {:class "flex flex-row items-center whitespace-nowrap gap-1"}
            [:span.text-gray-12 (str display-pattern ":")]

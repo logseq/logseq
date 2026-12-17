@@ -1109,7 +1109,7 @@
               :border "1px dashed var(--lx-gray-06)"
               :border-radius "2px"
               :background "var(--lx-gray-02)"}
-      :title "Click to set image"
+      :title (t :icon/set-image-tooltip)
       :on-click (fn [^js e]
                   (open-image-asset-picker! e page-id page-title nil))}]))
 
