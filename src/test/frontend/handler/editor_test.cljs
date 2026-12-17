@@ -688,6 +688,40 @@
           (p/catch #(is (nil? %)))
           (p/finally (fn [] (done)))))))
 
+(deftest save-current-block-joining-a-save-waits-for-what-follows-it
+  (async done
+    (test-helper/load-test-files [{:page {:block/title "foo"}
+                                   :blocks [{:block/title "bar"}]}])
+    (let [block (some #(when (= "bar" (:block/title %)) %) (:block/_page (db/get-page "foo")))
+          input-id "edit-block-test"
+          input #js {:value "bar #lec"}
+          sent (atom [])
+          happened (atom [])
+          moved (p/deferred)]
+      (-> (p/with-redefs [state/get-editor-action (constantly nil)
+                          state/get-edit-block (constantly block)
+                          state/get-edit-input-id (constantly input-id)
+                          gdom/getElement (fn [id] (when (= input-id id) input))
+                          editor/save-block-aux! (fn [_block _value _opts]
+                                                   (let [landed (p/deferred)]
+                                                     (swap! sent conj landed)
+                                                     landed))]
+            ;; an arrow key saves, then moves; Esc comes before the save lands
+            ;; (one form: the body's forms are each waited for)
+            (let [_arrow (#'editor/save-edit-block-once! block "bar #lec" {}
+                                                         (fn [] (swap! happened conj :moved) moved))
+                  esc (p/then (editor/save-current-block!)
+                              (fn [_] (swap! happened conj :esc)))]
+              (is (= 1 (count @sent)) "Esc doesn't send the arrow's text again")
+              (p/resolve! (first @sent) nil)
+              (p/let [_ (p/delay 10)]
+                (is (= [:moved] @happened) "Esc waits while the arrow moves")
+                (p/resolve! moved nil)
+                (p/let [_ esc]
+                  (is (= [:moved :esc] @happened) "and acts once it has")))))
+          (p/catch #(is (nil? %)))
+          (p/finally (fn [] (done)))))))
+
 (deftest block-default-collapsed-respects-ignore-block-collapsed-flag
   (with-redefs [db/entity (constantly nil)]
     (is (true? (editor/block-default-collapsed?

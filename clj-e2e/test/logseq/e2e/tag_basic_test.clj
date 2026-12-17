@@ -54,23 +54,28 @@
     (util/exit-edit)
     (assert-one-tag "lec")))
 
+(def ^:private esc-key "{key: 'Escape', code: 'Escape'}")
+
+;; keyCode: the shortcut handler that moves between blocks reads only that
+(def ^:private down-key "{key: 'ArrowDown', code: 'ArrowDown', keyCode: 40}")
+
 (defn- press-at-once!
-  "`n` keydowns on the editor in one task, before any save lands (keys
-  pressed one by one wait out slow-mo in between). `init` is the
-  KeyboardEvent's, as JS."
-  [init n]
+  "Keydowns on the editor in one task, before any save lands (keys pressed
+  one by one wait out slow-mo in between): `inits`, their
+  KeyboardEvent inits as JS."
+  [inits]
   (w/eval-js
    (format "(() => { const el = document.querySelector('%s');
-              for (let i = 0; i < %d; i++)
-                el.dispatchEvent(new KeyboardEvent('keydown', Object.assign({bubbles: true, cancelable: true}, %s))); })()"
-           util/editor-q n init)))
+              for (const init of [%s])
+                el.dispatchEvent(new KeyboardEvent('keydown', Object.assign({bubbles: true, cancelable: true}, init))); })()"
+           util/editor-q (string/join ", " inits))))
 
 (deftest repeated-esc-on-a-new-tag-makes-one-tag
   (testing "Esc pressed again before the block's save lands makes one tag"
     ;; filled: no tag picker to take the Esc
     (b/save-block "#lec-again")
     (assert/assert-is-hidden "a.menu-link:has-text('New tag')")
-    (press-at-once! "{key: 'Escape', code: 'Escape'}" 3)
+    (press-at-once! (repeat 3 esc-key))
     (assert/assert-non-editor-mode)
     (assert-one-tag "lec-again")))
 
@@ -84,15 +89,31 @@
     (util/exit-edit)
     (assert-one-tag "lec-switch")))
 
+(defn- press-on-a-new-tag-at-once!
+  "In a block over another, fills in `#tag-name` (no tag picker to take the
+  keys), then presses `inits` at once."
+  [tag-name inits]
+  (b/new-block "top")
+  (b/new-block "below")
+  (w/click (.first (loc/filter ".ls-page-blocks .block-content" :has-text "top")))
+  (b/save-block (str "top #" tag-name))
+  (press-at-once! inits))
+
 (deftest held-arrow-down-on-a-new-tag-makes-one-tag
   (testing "ArrowDown held, so it repeats before the block's save lands, makes one tag"
-    (b/new-block "top")
-    (b/new-block "below")
-    (w/click (.first (loc/filter ".ls-page-blocks .block-content" :has-text "top")))
-    ;; filled: no tag picker to take the keys
-    (b/save-block "top #lec-down")
-    ;; keyCode: the shortcut handler that moves between blocks reads only that
-    (press-at-once! "{key: 'ArrowDown', code: 'ArrowDown', keyCode: 40}" 2)
+    (press-on-a-new-tag-at-once! "lec-down" [down-key down-key])
     (assert/assert-is-visible (loc/filter util/editor-q :has-text "below"))
     (util/exit-edit)
     (assert-one-tag "lec-down")))
+
+(deftest esc-right-after-arrow-down-on-a-new-tag-leaves-editing
+  (testing "Esc hard on ArrowDown, before the block's save lands, leaves editing (and makes one tag)"
+    (press-on-a-new-tag-at-once! "lec-down-esc" [down-key esc-key])
+    (assert/assert-non-editor-mode)
+    (assert-one-tag "lec-down-esc")))
+
+(deftest arrow-down-right-after-esc-on-a-new-tag-leaves-editing
+  (testing "ArrowDown hard on Esc, before the block's save lands, doesn't take editing back (one tag)"
+    (press-on-a-new-tag-at-once! "lec-esc-down" [esc-key down-key])
+    (assert/assert-non-editor-mode)
+    (assert-one-tag "lec-esc-down")))

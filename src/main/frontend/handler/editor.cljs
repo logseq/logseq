@@ -1408,20 +1408,27 @@
    already (a second Esc, a click into another block, or an arrow key held
    to move on, before the first save lands), and waits for that save
    instead. A second save would parse the text against a db without the
-   first one's new pages, and make each new `#tag` in it again."
-  [db-block value opts]
-  (let [k [(:block/uuid db-block) (string/trim value)]
-        [saving-k saving] @*saving]
-    (if (= k saving-k)
-      saving
-      (let [result (save-block-aux! db-block value opts)]
-        ;; inside an outer transact! the save goes out with that batch
-        (when (p/promise? result)
-          (reset! *saving [k result])
-          (p/handle result
-                    (fn [_ _]
-                      (swap! *saving #(when-not (identical? result (second %)) %)))))
-        result))))
+   first one's new pages, and make each new `#tag` in it again.
+   `then`, if given, runs once the save has landed. Whoever waits on a save
+   started with one waits for it too: an Esc hard on an arrow key acts once
+   the arrow has moved, as when each sent its own save."
+  ([db-block value opts]
+   (save-edit-block-once! db-block value opts nil))
+  ([db-block value opts then]
+   (let [k [(:block/uuid db-block) (string/trim value)]
+         [saving-k saving] @*saving
+         and-then #(cond-> % then (p/then (fn [_] (then))))]
+     (if (= k saving-k)
+       (and-then saving)
+       (let [saved (save-block-aux! db-block value opts)
+             result (and-then saved)]
+         ;; inside an outer transact! the save goes out with that batch
+         (when (p/promise? saved)
+           (reset! *saving [k result])
+           (p/handle result
+                     (fn [_ _]
+                       (swap! *saving #(when-not (identical? result (second %)) %)))))
+         result)))))
 
 (defn save-current-block!
   ([]
@@ -2614,55 +2621,59 @@
             property-value-container? (and property-value-container
                                            (nil? (property-value-inner-block property-value-container)))]
         (if sibling-block
-          (let [value (state/get-edit-content)]
+          (let [value (state/get-edit-content)
+                move!
+                (fn []
+                  ;; not once editing left the block meanwhile (an Esc)
+                  (when (= uuid (:block/uuid (state/get-edit-block)))
+                    (cond
+                      (and (= :down direction)
+                           input
+                           (= active-element input)
+                           current-bottom-properties-row)
+                      (do
+                        (state/clear-edit!)
+                        (focus-bottom-properties-row! current-bottom-properties-row))
+
+                      (and (= :up direction)
+                           sibling-bottom-properties-row)
+                      (do
+                        (state/clear-edit!)
+                        (focus-bottom-properties-row! sibling-bottom-properties-row))
+
+                      (and (dom/has-class? sibling-block "block-add-button")
+                           (util/rec-get-node current-block "ls-page-title"))
+                      (.click sibling-block)
+
+                      bottom-properties-row
+                      (do
+                        (state/clear-edit!)
+                        (focus-bottom-properties-row! bottom-properties-row))
+
+                      property-value-container?
+                      (focus-trigger current-block sibling-block {:edit-navigation? true})
+
+                      (comments-area-node? sibling-block)
+                      (enter-comments-area-node! sibling-block)
+
+                      :else
+                      (when-let [sibling-block-id (node-attr sibling-block "blockid")]
+                        (let [container-id (some-> (node-attr sibling-block "containerid") js/parseInt)
+                              new-uuid (cljs.core/uuid sibling-block-id)
+                              block (db/entity [:block/uuid new-uuid])]
+                          (edit-block! block
+                                       (or (:pos move-opts)
+                                           (when input [direction (util/get-line-pos (.-value input) (util/get-selection-start input))])
+                                           0)
+                                       {:container-id container-id
+                                        :direction direction}))))))]
             (p/do!
-             (when (and
-                    uuid
-                    (not (state/block-component-editing?))
-                    (not= title (string/trim value)))
-               (save-edit-block-once! (db-model/query-block-by-uuid uuid) value {}))
-
-             (cond
-               (and (= :down direction)
-                    input
-                    (= active-element input)
-                    current-bottom-properties-row)
-               (do
-                 (state/clear-edit!)
-                 (focus-bottom-properties-row! current-bottom-properties-row))
-
-               (and (= :up direction)
-                    sibling-bottom-properties-row)
-               (do
-                 (state/clear-edit!)
-                 (focus-bottom-properties-row! sibling-bottom-properties-row))
-
-               (and (dom/has-class? sibling-block "block-add-button")
-                    (util/rec-get-node current-block "ls-page-title"))
-               (.click sibling-block)
-
-               bottom-properties-row
-               (do
-                 (state/clear-edit!)
-                 (focus-bottom-properties-row! bottom-properties-row))
-
-               property-value-container?
-               (focus-trigger current-block sibling-block {:edit-navigation? true})
-
-               (comments-area-node? sibling-block)
-               (enter-comments-area-node! sibling-block)
-
-               :else
-               (when-let [sibling-block-id (node-attr sibling-block "blockid")]
-                 (let [container-id (some-> (node-attr sibling-block "containerid") js/parseInt)
-                       new-uuid (cljs.core/uuid sibling-block-id)
-                       block (db/entity [:block/uuid new-uuid])]
-                   (edit-block! block
-                                (or (:pos move-opts)
-                                    (when input [direction (util/get-line-pos (.-value input) (util/get-selection-start input))])
-                                    0)
-                                {:container-id container-id
-                                 :direction direction}))))))
+             (if (and uuid
+                      (not (state/block-component-editing?))
+                      (not= title (string/trim value)))
+               ;; an Esc meanwhile waits for the move too, then leaves the block moved to
+               (save-edit-block-once! (db-model/query-block-by-uuid uuid) value {} move!)
+               (move!))))
           (case direction
             :up (if input
                   (cursor/move-cursor-to input 0)
