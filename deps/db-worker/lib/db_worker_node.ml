@@ -564,10 +564,10 @@ let handle_invoke (proxy : proxy) (bound_repo : string)
 
 let handle_shutdown (stop_fn : unit -> unit) (res : Http_server.res) : unit =
   stopping := true;
-  send_json res 200 (smap [ "ok", Wire.Bool true ]);
   ignore
     (Timers.set_timeout 10 (fun () ->
-         stop_fn ()))
+         stop_fn ()));
+  send_json res 200 (smap [ "ok", Wire.Bool true ])
 
 let non_blank_env name =
   match Runtime_env.env name with
