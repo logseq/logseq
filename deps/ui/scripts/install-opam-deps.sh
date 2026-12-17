@@ -7,10 +7,6 @@ repo_root=$(CDPATH= cd -- "$script_dir/../../.." && pwd)
 # The threaded HTTP transport is shared by the db-worker daemon and the
 # native desktop API server. Pin the in-repo package before solving deps.
 opam pin add -y -n logseq-native-http "$repo_root/deps/native-http"
-# Path pins keep the same package version, so a restored cached switch would
-# otherwise keep the previously compiled transport. Reinstall synchronizes it
-# with the checkout before dependent libraries build.
-opam reinstall -y logseq-native-http 2>/dev/null || true
 # Native Windows builds compile inside the opam root. Keep it short enough
 # that package build paths stay within the Win32 MAX_PATH limit.
 if [ "${OS:-}" = "Windows_NT" ] || uname -s 2>/dev/null | grep -qiE 'mingw|msys|cygwin_nt'; then
@@ -82,3 +78,7 @@ opam install -y logseq-native-http mcp-kit.0.2.0 lui codemirror-ml logseq-native
   melange-transit-core melange-transit-melange melange-transit-native \
   melange-edn-core melange-edn-melange melange-edn-native \
   yojson ptime uri digestif mtime markup
+# Path pins keep the same package version, so a restored cached switch would
+# otherwise keep the previously compiled transport. Reinstall it after the
+# dependency solve so dependents always compile against this checkout.
+opam reinstall -y logseq-native-http
