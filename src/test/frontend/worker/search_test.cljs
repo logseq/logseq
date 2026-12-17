@@ -406,18 +406,27 @@
           (is (not-any? #(string/includes? % "title match ?") @calls))
           (is (not-any? #(string/includes? % "lower(title) like ?") @calls)))))))
 
+(defn- cpu-time-us
+  "The CPU time (µs) used so far: this thread's, where Node has a clock for
+   it (23.9 on; CI runs 24), so V8's helper threads (concurrent GC over a
+   big heap) don't count; else the process's."
+  []
+  (let [^js used (if (.-threadCpuUsage js/process)
+                   (js/process.threadCpuUsage)
+                   (js/process.cpuUsage))]
+    (+ (.-user used) (.-system used))))
+
 (defn- median-cpu-ms
-  "The median CPU time (ms) the process spends in `n` calls of `f`, after
-   `warm-up` calls. One cold wall-clock call times the JIT's warm-up and the
-   GC as much as `f`, and on a busy machine the time it waited for a CPU
-   too; the median of warm calls' CPU time measures `f`."
+  "The median CPU time (ms) spent in `n` calls of `f`, after `warm-up`
+   calls. One cold wall-clock call times the JIT's warm-up and the GC as
+   much as `f`, and on a busy machine the time it waited for a CPU too; the
+   median of warm calls' CPU time measures `f`."
   [f & {:keys [warm-up n] :or {warm-up 3 n 11}}]
   (dotimes [_ warm-up] (f))
   (let [cpu-ms (fn []
-                 (let [start (js/process.cpuUsage)]
+                 (let [start (cpu-time-us)]
                    (f)
-                   (let [used (js/process.cpuUsage start)]
-                     (/ (+ (.-user used) (.-system used)) 1000))))
+                   (/ (- (cpu-time-us) start) 1000)))
         times (sort (repeatedly n cpu-ms))]
     (nth times (quot n 2))))
 
@@ -447,13 +456,21 @@
                                         lookup-refs))
                     ldb/hidden? (constantly false)
                     ldb/page? :page?]
-        (let [combine #(doall (search/combine-results :db keyword-results))
-              result (combine)
-              ;; ~60 ms quiet, ~68 ms with every CPU busy; a quadratic scan
-              ;; of these 2500 results would take many times that
-              cpu-ms (median-cpu-ms combine)]
-          (is (< cpu-ms 100)
-              (str "combine-results should stay fast for large result sets, took " cpu-ms "ms (median CPU time)"))
+        (let [combine (fn [results] #(doall (search/combine-results :db results)))
+              result ((combine keyword-results))
+              ;; Ten times the results: linear work takes about ten times
+              ;; as long (the sort a little more), a scan per result about
+              ;; a hundred times. Timed together, in this process, so how
+              ;; loaded the machine is and how big the test run's heap has
+              ;; grown move both alike, not their ratio (one absolute time
+              ;; did: ~60 ms quiet and alone, ~93-110 ms late in the full
+              ;; unit run).
+              small-ms (median-cpu-ms (combine (take 250 keyword-results)))
+              large-ms (median-cpu-ms (combine keyword-results))
+              growth (/ large-ms small-ms)]
+          (is (< growth 25)
+              (str "combine-results should grow linearly: 10x the results took " growth
+                   "x as long (" small-ms " ms -> " large-ms " ms, median CPU time)"))
           (is (= (count ids) (count result)))
           (is (= page-id (:id (first result)))
               "page boost should still rank matching pages ahead of equally relevant blocks"))))))
