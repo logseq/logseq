@@ -356,11 +356,20 @@
         chosen (nth rows idx nil)
         ;; the token already is the chosen tag: ↵ runs the Omnibox's row
         settled? (and (some? chosen) (tag-row? chosen) (= (:block/title chosen) q))
-        ghost (when (and active
-                         (= caret (or (:reach active) (:end active)) (count value))
-                         (some? chosen)
-                         (tag-row? chosen))
-                (tag-tokens/ghost-suffix typed (:block/title chosen)))
+        ghost (when (and active (some? chosen) (tag-row? chosen))
+                (cond
+                  (= caret (or (:reach active) (:end active)) (count value))
+                  (tag-tokens/ghost-suffix typed (:block/title chosen))
+
+                  ;; `#[[fall|]]`: the name goes on before its closing
+                  ;; brackets, which the input already has
+                  (and (:bracket? active) (:closed? active)
+                       (= (:end active) (count value))
+                       (= caret (- (:end active) 2)))
+                  (some-> (tag-tokens/ghost-suffix (subs value (inc (:start active)) caret)
+                                                   (:block/title chosen))
+                          (string/replace #"\]\]$" "")
+                          not-empty)))
         reserved (when active (reserved-tag q))
         typo (when (and tags-on? (not active)) (typo-in ctx value tokens catalog))]
     {:value value
@@ -781,59 +790,59 @@
 (defn tag-chip
   "A tag drawn as a pill: `#` dimmed (full in `#[[…]]`, whose brackets are
    dimmed instead). `text` is the token's text as typed, or a tag's name for
-   create rows."
-  [text {:keys [bracket? closed?]}]
-  (if bracket?
-    (let [inner-end (if closed? (- (count text) 2) (count text))]
-      [:<>
-       "#"
-       [:span.cp__cmdk-tag-bracket "[["]
-       (subs text 3 inner-end)
-       (when closed? [:span.cp__cmdk-tag-bracket "]]"])])
-    [:<>
-     [:span.cp__cmdk-tag-hash "#"]
-     (subs text 1)]))
-
-(defn- hint-chip
-  "An empty tag's pill with the placeholder in its name slot: `#tag`,
-   `#[[tag]]`."
-  [{:keys [bracket? closed?]}]
-  (let [hint [:span.cp__cmdk-tag-hint (t :cmdk.tag-picker/placeholder)]]
-    (if bracket?
-      [:<> "#" [:span.cp__cmdk-tag-bracket "[["] hint (when closed? [:span.cp__cmdk-tag-bracket "]]"])]
-      [:<> [:span.cp__cmdk-tag-hash "#"] hint])))
+   create rows. `slot` goes right after the name, before any `]]`."
+  ([text token] (tag-chip text token nil))
+  ([text {:keys [bracket? closed?]} slot]
+   (if bracket?
+     (let [inner-end (if closed? (- (count text) 2) (count text))]
+       [:<>
+        "#"
+        [:span.cp__cmdk-tag-bracket "[["]
+        (subs text 3 inner-end)
+        slot
+        (when closed? [:span.cp__cmdk-tag-bracket "]]"])])
+     [:<>
+      [:span.cp__cmdk-tag-hash "#"]
+      (subs text 1)
+      slot])))
 
 (defn- token-node
-  "A token's pill. With `hint?` its text stays, unseen, where the input has
-   it, and the pill is drawn again over it with the placeholder in the name
-   slot: out of the text flow, so no glyph after it moves off the input's
-   own caret and clicks."
-  [value token cls hint?]
+  "A token's pill. With a `slot` (the placeholder, or the ghost of the tag
+   it completes to) its text stays, unseen, where the input has it, and the
+   pill is drawn again over it with the slot after the name: out of the text
+   flow, so no glyph after it moves off the input's own caret and clicks."
+  [text token cls slot]
   [:span.cp__cmdk-tag {:key (str "t" (:start token))
-                       :class (cond-> cls hint? (str " has-hint"))
+                       :class (cond-> cls slot (str " has-slot"))
                        :data-token-start (:start token)}
-   (if hint?
+   (if slot
      [:<>
-      [:span.cp__cmdk-tag-typed (tag-chip (subs value (:start token) (:end token)) token)]
-      [:span.cp__cmdk-tag.cp__cmdk-tag-hint-pill {:class cls} (hint-chip token)]]
-     (tag-chip (subs value (:start token) (:end token)) token))])
+      [:span.cp__cmdk-tag-typed (tag-chip text token)]
+      [:span.cp__cmdk-tag.cp__cmdk-tag-slot-pill {:class cls} (tag-chip text token slot)]]
+     (tag-chip text token))])
 
 (defn- layer-nodes
   [{:keys [value tokens active ghost hint?]}]
   (loop [pos 0 [token & more] tokens acc []]
     (if token
       (let [cls (token-class token active)
-            ;; `#Node.`: the `.` typed past the tag comes before the ghost
-            reach (when (same-token? token active) (:reach active))
-            end (max (:end token) (or reach 0))
+            active? (same-token? token active)
+            ;; `#Node.`: the `.` typed past the tag
+            end (max (:end token) (or (when active? (:reach active)) 0))
+            ;; the name's slot: the placeholder while there is none, or the
+            ;; ghost going on from what was typed, `.`s past the tag too
+            slot (when active?
+                   (cond
+                     hint? [:span.cp__cmdk-tag-hint (t :cmdk.tag-picker/placeholder)]
+                     ghost [:span.cp__cmdk-tag-ghost ghost]))
+            pill-end (if slot end (:end token))
             acc (cond-> acc
                   (< pos (:start token)) (conj [:span {:key (str "p" pos)} (subs value pos (:start token))]))
             acc (if cls
-                  (conj acc (token-node value token cls (and hint? (same-token? token active))))
+                  (conj acc (token-node (subs value (:start token) pill-end) token cls slot))
                   (conj acc [:span {:key (str "p" (:start token))} (subs value (:start token) (:end token))]))
             acc (cond-> acc
-                  (< (:end token) end) (conj [:span {:key (str "p" (:end token))} (subs value (:end token) end)])
-                  (and ghost (same-token? token active)) (conj [:span.cp__cmdk-tag-ghost {:key "ghost"} ghost]))]
+                  (< pill-end end) (conj [:span {:key (str "p" (:end token))} (subs value (:end token) end)]))]
         (recur end more acc))
       (cond-> acc
         (< pos (count value)) (conj [:span {:key (str "p" pos)} (subs value pos)])))))

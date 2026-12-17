@@ -565,15 +565,16 @@
 (defn- drawn-where-the-input-has-it?
   "Whether the colour layer draws the input's text, and `word` (its last
   occurrence) as far in as the input's own font puts it, so each glyph sits
-  where the input's caret, selection and clicks put it. The placeholder
-  drawn over an empty pill is no text of the input."
+  where the input's caret, selection and clicks put it. The pill drawn over
+  the one being typed (its placeholder or ghost in the name slot) is no text
+  of the input."
   [word]
   (w/eval-js (str "((word) => {
      const el = document.querySelector('.cp__cmdk-search-input');
      const layer = document.querySelector('.cp__cmdk-tag-layer.is-active .cp__cmdk-tag-layer-text');
      if (!layer) return false;
      const flow = layer.cloneNode(true);
-     flow.querySelectorAll('.cp__cmdk-tag-hint-pill').forEach(n => n.remove());
+     flow.querySelectorAll('.cp__cmdk-tag-slot-pill').forEach(n => n.remove());
      if (flow.textContent !== el.value) return false;
      const at = el.value.lastIndexOf(word);
      const style = getComputedStyle(el);
@@ -584,7 +585,7 @@
      const texts = [];
      const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-       if (!n.parentElement.closest('.cp__cmdk-tag-hint-pill')) texts.push(n);
+       if (!n.parentElement.closest('.cp__cmdk-tag-slot-pill')) texts.push(n);
      }
      const left = (node, i) => { const r = document.createRange(); r.setStart(node, i); r.setEnd(node, i + 1); return r.getBoundingClientRect().left; };
      let seen = 0;
@@ -621,7 +622,7 @@
         (assert/assert-is-visible (loc/filter tag-hint :has-text "tag"))
         (is (w/eval-js "(() => {
                const el = document.querySelector('.cp__cmdk-search-input');
-               return document.querySelector('.cp__cmdk-tag-layer.is-active .cp__cmdk-tag.has-hint')?.dataset.tokenStart == el.value.length - 1;
+               return document.querySelector('.cp__cmdk-tag-layer.is-active .cp__cmdk-tag.has-slot')?.dataset.tokenStart == el.value.length - 1;
              })()"))
         (is (drawn-where-the-input-has-it? "hello")))
       (finally
@@ -659,6 +660,75 @@
         (type-in-omnibox! "]]")
         (assert-input-value "#[[hello]]")
         (is (= 10 (caret-at))))
+      (finally
+        (close-omnibox!)))))
+
+(def ^:private ghost ".cp__cmdk-tag-layer.is-active .cp__cmdk-tag-ghost")
+
+(defn- inside-its-pill?
+  "Whether the element `selector` is drawn inside the pill it is in."
+  [selector]
+  (w/eval-js (str "((sel) => {
+     const el = document.querySelector(sel);
+     const pill = el && el.closest('.cp__cmdk-tag');
+     if (!pill) return false;
+     const a = el.getBoundingClientRect(), b = pill.getBoundingClientRect();
+     return a.width > 0 && a.left >= b.left && a.right <= b.right && a.top >= b.top && a.bottom <= b.bottom;
+   })(" (json/write-value-as-string selector) ")")))
+
+(defn- ghost-at-the-caret?
+  "Whether the ghost starts where the input's caret is."
+  []
+  (w/eval-js "(() => {
+     const el = document.querySelector('.cp__cmdk-search-input');
+     const layer = document.querySelector('.cp__cmdk-tag-layer.is-active .cp__cmdk-tag-layer-text');
+     const g = layer && layer.querySelector('.cp__cmdk-tag-ghost');
+     if (!g) return false;
+     const style = getComputedStyle(el);
+     const ctx = document.createElement('canvas').getContext('2d');
+     ctx.font = style.font;
+     ctx.letterSpacing = style.letterSpacing;
+     const first = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT).nextNode();
+     const r = document.createRange();
+     r.setStart(first, 0);
+     r.setEnd(first, 1);
+     const x = r.getBoundingClientRect().left + ctx.measureText(el.value.slice(0, el.selectionStart)).width;
+     return Math.abs(g.getBoundingClientRect().left - x) < 1;
+   })()"))
+
+(defn- slot-pill-text
+  []
+  (w/eval-js "document.querySelector('.cp__cmdk-tag-layer.is-active .cp__cmdk-tag-slot-pill')?.textContent"))
+
+(deftest ghost-goes-on-inside-the-pill
+  (testing "a completion's ghost continues the typed name in its pill, right at the caret"
+    (ensure-tag! "Experiment")
+    (ensure-tag! "Fall 2026")
+    (open-omnibox!)
+    (try
+      (type-in-omnibox! "#E")
+      (assert/assert-is-visible (loc/filter ghost :has-text "xperiment"))
+      (is (inside-its-pill? ghost))
+      (is (ghost-at-the-caret?))
+      (is (= "#Experiment" (slot-pill-text)))
+      (is (drawn-where-the-input-has-it? "E"))
+
+      (testing "⌫ to an empty name: the placeholder takes the same slot"
+        (k/backspace)
+        (assert/assert-have-count ghost 0)
+        (assert/assert-is-visible (loc/filter tag-hint :has-text "tag"))
+        (is (inside-its-pill? tag-hint))
+        (is (= "#tag" (slot-pill-text))))
+
+      (testing "#[[fall|]]: the ghost goes before the closing brackets"
+        (k/backspace)
+        (type-in-omnibox! "#[[fall")
+        (assert-input-value "#[[fall]]")
+        (assert/assert-is-visible (loc/filter ghost :has-text "2026"))
+        (is (inside-its-pill? ghost))
+        (is (ghost-at-the-caret?))
+        (is (= "#[[fall 2026]]" (slot-pill-text)))
+        (is (drawn-where-the-input-has-it? "]]") "the input's ]] stays where it has it"))
       (finally
         (close-omnibox!)))))
 

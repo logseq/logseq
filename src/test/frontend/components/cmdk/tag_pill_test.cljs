@@ -194,3 +194,26 @@
         (let [m (picker-model "Notes # hello" catalog :caret 7)]
           (is (nil? (:active m)))
           (is (not (:hint? m))))))))
+
+(deftest ghost-goes-on-in-the-name-slot
+  (load-graph!)
+  (let [catalog (tag-tokens/index-tags [{:db/id 900001 :block/uuid (random-uuid)
+                                         :block/title "Experiment" :page-count 3}
+                                        {:db/id 900002 :block/uuid (random-uuid)
+                                         :block/title "Fall 2026" :page-count 2}])]
+    (testing "the rest of the chosen tag, right after the caret"
+      (is (= "xperiment" (:ghost (picker-model "#E" catalog))))
+      (is (= "xperiment" (:ghost (picker-model "Notes #E" catalog)))))
+    (testing "#[[fall|]]: before the closing brackets the input already has"
+      (is (= " 2026" (:ghost (picker-model "#[[fall]]" catalog :caret 7))))
+      (is (= " 2026]]" (:ghost (picker-model "#[[fall" catalog))) "an open tag gets them too"))
+    (testing "only what the tag writes: #[[e]] doesn't complete to #Experiment"
+      (is (nil? (:ghost (picker-model "#[[e]]" catalog :caret 4)))))
+    (testing "none with the caret elsewhere, or text after the tag"
+      (is (nil? (:ghost (picker-model "#[[fall]]" catalog))))
+      (is (nil? (:ghost (picker-model "#[[fall]] x" catalog :caret 7))))
+      (is (nil? (:ghost (picker-model "#E x" catalog :caret 2)))))
+    (testing "the placeholder and a ghost never share the slot"
+      (let [m (picker-model "#" catalog)]
+        (is (:hint? m))
+        (is (nil? (:ghost m)))))))

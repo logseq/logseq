@@ -534,10 +534,12 @@
   color: var(--lx-gray-08, color-mix(in srgb, currentColor 40%, transparent));
 }
 
-/* A tag with no name yet: the pill is drawn again over its own text with
-   a placeholder in the name slot (`#tag`). Out of the text flow, so nothing
-   after it moves off the input's caret and clicks; it covers no result row. */
-.cp__cmdk-tag.has-hint {
+/* The tag being typed with something in its name slot, the placeholder
+   (`#tag`) or a completion's ghost (`#E` + `xperiment`): the pill is drawn
+   again over its own text with the slot after the name. Out of the text
+   flow, so nothing after it moves off the input's caret and clicks; it
+   covers no result row. */
+.cp__cmdk-tag.has-slot {
   position: relative;
   outline-color: transparent;
 }
@@ -546,7 +548,7 @@
   visibility: hidden;
 }
 
-.cp__cmdk-tag-layer .cp__cmdk-tag-hint-pill {
+.cp__cmdk-tag-layer .cp__cmdk-tag-slot-pill {
   position: absolute;
   top: 0;
   left: 0;
