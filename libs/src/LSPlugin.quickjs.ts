@@ -100,6 +100,21 @@ export interface NetworkStreamHandle {
   cancel(): Promise<void>
 }
 
+/* The portable console surface the SDK installs. Declared here so plugin
+   sources typecheck without the DOM lib, which would also hand them browser
+   globals this runtime deliberately does not provide. */
+export interface QuickjsConsole {
+  log(...values: unknown[]): void
+  info(...values: unknown[]): void
+  warn(...values: unknown[]): void
+  error(...values: unknown[]): void
+  debug(...values: unknown[]): void
+}
+
+declare global {
+  const console: QuickjsConsole
+}
+
 const capabilityNames = [
   'editor_read',
   'editor_command',
