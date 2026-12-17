@@ -752,22 +752,65 @@ function ready(
   )
 }
 
+/* Console output is diagnostics, never a control path. A plugin that logs in a
+   loop, logs a value too large for the bridge to carry, or logs malformed
+   Unicode must not fail its own invocation — least of all retire the runtime
+   through the terminal Resource_limit class. Overflow is dropped and reported
+   to the host once, at flush time. */
+const diagnosticEntryLimit = 32
+const diagnosticByteLimit = 8192
+/* Per-entry share, so one oversized value cannot starve the rest of the
+   invocation's output. */
+const diagnosticEntryByteLimit = 2048
+let diagnosticDropped = 0
+
+function diagnosticValue(value: unknown): string {
+  if (value instanceof Error) {
+    const message = Object.getOwnPropertyDescriptor(value, 'message')
+    if (!message || !('value' in message) || typeof message.value !== 'string')
+      return 'Error'
+    return message.value
+  }
+  if (typeof value === 'string') return value
+  try {
+    return JSON.stringify(data(value))
+  } catch (error) {
+    if (error instanceof PluginError) return `<${error.code}>`
+    throw error
+  }
+}
+
+/* UTF-8 byte bound without splitting a code point; lone surrogates are dropped
+   because the bridge rejects them outright. */
+function diagnosticText(text: string, limit: number): string {
+  let size = 0
+  let out = ''
+  for (const char of text) {
+    const code = char.codePointAt(0)!
+    if (code >= 0xd800 && code <= 0xdfff) continue
+    const width = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4
+    if (size + width > limit) break
+    out += char
+    size += width
+  }
+  return out
+}
+
 function diagnostic(level: LogLevel, values: unknown[]): void {
-  const text = values
-    .map((value) => {
-      if (value instanceof Error) {
-        const message = Object.getOwnPropertyDescriptor(value, 'message')
-        if (!message) return 'Error'
-        if (!('value' in message) || typeof message.value !== 'string')
-          failure('Invalid_request')
-        return message.value
-      }
-      return typeof value === 'string' ? value : JSON.stringify(data(value))
-    })
-    .join(' ')
-  diagnosticBytes += bytes(text)
-  if (diagnosticBytes > 8192 || diagnostics.length >= 32)
-    failure('Resource_limit')
+  if (diagnostics.length >= diagnosticEntryLimit) {
+    diagnosticDropped++
+    return
+  }
+  const text = diagnosticText(
+    values.map(diagnosticValue).join(' '),
+    diagnosticEntryByteLimit
+  )
+  const size = bytes(text)
+  if (diagnosticBytes + size > diagnosticByteLimit) {
+    diagnosticDropped++
+    return
+  }
+  diagnosticBytes += size
   diagnostics.push({ level, text })
 }
 
@@ -2376,8 +2419,20 @@ async function withHost<T>(
         const entry = diagnostics.shift()!
         await call((current) => current.log(entry.level, entry.text))
       }
-      diagnosticBytes = 0
+      if (diagnosticDropped) {
+        const dropped = diagnosticDropped
+        diagnosticDropped = 0
+        await call((current) =>
+          current.log('warn', `${dropped} diagnostic messages dropped`)
+        )
+      }
+    } catch {
+      /* Diagnostics are best effort: a rejected host log must not replace the
+         invocation's own result or error. */
     } finally {
+      diagnostics.length = 0
+      diagnosticBytes = 0
+      diagnosticDropped = 0
       activeHost = null
     }
   }
