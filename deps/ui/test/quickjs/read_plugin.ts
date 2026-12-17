@@ -285,6 +285,17 @@ const connected = logseq.ready(async (info) => {
     'numeric lookup'
   )
   check(
+    (await logseq.Editor.getBlock(uuid, { includeChildren: undefined }))?.uuid ===
+      uuid,
+    'undefined option value omitted'
+  )
+  check(
+    (await logseq.Editor.getPage('quickjs sdk probe', {
+      includeChildren: undefined,
+    }))?.id === block.id,
+    'undefined page option omitted'
+  )
+  check(
     (await logseq.Editor.getPage('quickjs sdk probe'))?.id === block.id,
     'page name'
   )

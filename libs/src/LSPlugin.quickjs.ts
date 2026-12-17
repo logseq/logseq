@@ -450,6 +450,9 @@ function data(value: unknown): Data {
       for (const key of Object.keys(descriptors)) {
         const descriptor = descriptors[key]
         if (!('value' in descriptor)) failure('Invalid_request')
+        /* An explicitly undefined property is an omitted optional field, not
+           a value: callers routinely forward `{ before: maybe }`. */
+        if (descriptor.value === undefined) continue
         result[string(key)] = visit(descriptor.value, depth + 1)
       }
       return result
@@ -933,12 +936,10 @@ async function serializeUiTree(
     const out: { [key: string]: Data } = Object.create(null)
     for (const key of Object.keys(node as object)) {
       if (bytes(key) > 128) failure('Resource_limit')
-      out[key] = await serializeUiTree(
-        (node as { [key: string]: unknown })[key],
-        depth + 1,
-        [...path, key],
-        pending
-      )
+      /* Optional props authored as undefined are omitted, matching data(). */
+      const value = (node as { [key: string]: unknown })[key]
+      if (value === undefined) continue
+      out[key] = await serializeUiTree(value, depth + 1, [...path, key], pending)
     }
     return out
   }
@@ -1443,26 +1444,8 @@ const forbiddenNetworkHeaders = new Set([
   'proxy-authorization',
 ])
 
-function omitUndefinedNetworkOptions(value: unknown): unknown {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
-  const copy = Object.create(Object.getPrototypeOf(value))
-  for (const key of Reflect.ownKeys(value)) {
-    const descriptor = Object.getOwnPropertyDescriptor(value, key)
-    if (!descriptor) continue
-    if (
-      typeof key === 'string' &&
-      (key === 'method' || key === 'headers' || key === 'body') &&
-      'value' in descriptor &&
-      descriptor.value === undefined
-    )
-      continue
-    Object.defineProperty(copy, key, descriptor)
-  }
-  return copy
-}
-
 function networkRequest(value: unknown): Data {
-  const copy = data(omitUndefinedNetworkOptions(value))
+  const copy = data(value)
   if (!copy || typeof copy !== 'object' || Array.isArray(copy))
     failure('Invalid_request')
   const input = copy as Record<string, unknown>
