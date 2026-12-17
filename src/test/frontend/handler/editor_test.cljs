@@ -722,6 +722,42 @@
           (p/catch #(is (nil? %)))
           (p/finally (fn [] (done)))))))
 
+(deftest save-current-block-waits-for-a-move-that-joined-a-save-but-not-its-failure
+  (async done
+    (test-helper/load-test-files [{:page {:block/title "foo"}
+                                   :blocks [{:block/title "bar"}]}])
+    (let [block (some #(when (= "bar" (:block/title %)) %) (:block/_page (db/get-page "foo")))
+          input-id "edit-block-test"
+          input #js {:value "bar #lec"}
+          sent (atom [])
+          happened (atom [])
+          moved (p/deferred)]
+      (-> (p/with-redefs [state/get-editor-action (constantly nil)
+                          state/get-edit-block (constantly block)
+                          state/get-edit-input-id (constantly input-id)
+                          gdom/getElement (fn [id] (when (= input-id id) input))
+                          editor/save-block-aux! (fn [_block _value _opts]
+                                                   (let [landed (p/deferred)]
+                                                     (swap! sent conj landed)
+                                                     landed))]
+            ;; the block's own save (its auto-save) goes out; an arrow key
+            ;; joins it to move once it lands; then Esc (one form: the
+            ;; body's forms are each waited for)
+            (let [_auto-save (editor/save-current-block!)
+                  _arrow (#'editor/save-edit-block-once! block "bar #lec" {}
+                                                         (fn [] (swap! happened conj :moved) moved))
+                  esc (p/then (editor/save-current-block!)
+                              (fn [_] (swap! happened conj :esc)))]
+              (is (= 1 (count @sent)) "one save for all three")
+              (p/resolve! (first @sent) nil)
+              (p/let [_ (p/delay 10)]
+                (is (= [:moved] @happened) "Esc waits for the move that joined the save")
+                (p/reject! moved (ex-info "the move failed" {}))
+                (p/let [_ esc]
+                  (is (= [:moved :esc] @happened) "and acts though the move failed")))))
+          (p/catch #(is (nil? %)))
+          (p/finally (fn [] (done)))))))
+
 (deftest block-default-collapsed-respects-ignore-block-collapsed-flag
   (with-redefs [db/entity (constantly nil)]
     (is (true? (editor/block-default-collapsed?

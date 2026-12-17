@@ -91,6 +91,20 @@
     (util/exit-edit)
     (assert-one-tag "lec-switch")))
 
+(defn- press-in-turn!
+  "Like press-at-once!, but each key in a task of its own (a timeout apart),
+  so each one's handling has started before the next: still before a save
+  lands."
+  [inits]
+  (w/eval-js
+   (format "(() => { const el = document.querySelector('%s');
+              const press = ([init, ...rest]) => {
+                if (!init) return;
+                el.dispatchEvent(new KeyboardEvent('keydown', Object.assign({bubbles: true, cancelable: true}, init)));
+                setTimeout(() => press(rest), 0); };
+              press([%s]); })()"
+           util/editor-q (string/join ", " inits))))
+
 (defn- press-on-a-new-tag-at-once!
   "In a block over another, fills in `#tag-name` (no tag picker to take the
   keys), then presses `inits` at once."
@@ -126,3 +140,13 @@
     (press-on-a-new-tag-at-once! "lec-esc-down" [esc-key down-key])
     (assert/assert-non-editor-mode)
     (assert-one-tag "lec-esc-down")))
+
+(deftest arrow-down-just-after-esc-on-a-new-tag-leaves-editing
+  (testing "ArrowDown in the task after Esc's, before Esc's save lands, doesn't take editing back (one tag)"
+    (b/new-block "top")
+    (b/new-block "below")
+    (w/click (.first (loc/filter ".ls-page-blocks .block-content" :has-text "top")))
+    (b/save-block "top #lec-esc-then-down")
+    (press-in-turn! [esc-key down-key])
+    (assert/assert-non-editor-mode)
+    (assert-one-tag "lec-esc-then-down")))

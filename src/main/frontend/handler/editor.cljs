@@ -1403,31 +1403,43 @@
   ;; The editor's save on its way to the db: [[block uuid, text] promise]
   (atom nil))
 
+(defn- saving!
+  "Makes `result` the save on its way for `k` until it settles."
+  [k result]
+  (reset! *saving [k result])
+  (p/handle result
+            (fn [_ _]
+              (swap! *saving #(when-not (identical? result (second %)) %)))))
+
 (defn- save-edit-block-once!
   "Saves the editing block's text unless that same text is on its way
    already (a second Esc, a click into another block, or an arrow key held
    to move on, before the first save lands), and waits for that save
    instead. A second save would parse the text against a db without the
    first one's new pages, and make each new `#tag` in it again.
-   `then`, if given, runs once the save has landed. Whoever waits on a save
-   started with one waits for it too: an Esc hard on an arrow key acts once
-   the arrow has moved, as when each sent its own save."
+   `then`, if given, runs once the save has landed, whoever sent it; and
+   whoever waits on the save from then on waits for it too: an Esc hard on
+   an arrow key acts once the arrow has moved, as when each sent its own
+   save. Should `then` fail, they don't: they only wait on the save."
   ([db-block value opts]
    (save-edit-block-once! db-block value opts nil))
   ([db-block value opts then]
    (let [k [(:block/uuid db-block) (string/trim value)]
          [saving-k saving] @*saving
-         and-then #(cond-> % then (p/then (fn [_] (then))))]
+         and-then #(cond-> %
+                     then (p/then (fn [_]
+                                    (p/catch (p/do! (then))
+                                             (fn [e] (log/error :after-save-failed e))))))]
      (if (= k saving-k)
-       (and-then saving)
+       (let [result (and-then saving)]
+         ;; those joining later wait for `then` too
+         (when then (saving! k result))
+         result)
        (let [saved (save-block-aux! db-block value opts)
              result (and-then saved)]
          ;; inside an outer transact! the save goes out with that batch
          (when (p/promise? saved)
-           (reset! *saving [k result])
-           (p/handle result
-                     (fn [_ _]
-                       (swap! *saving #(when-not (identical? result (second %)) %)))))
+           (saving! k result))
          result)))))
 
 (defn save-current-block!
