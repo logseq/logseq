@@ -143,15 +143,16 @@
 (defn search-text
   "What the Omnibox searches for: `s` without its `#` tokens (a lone `#`
    too), since `#` only tags the page being created and never filters. Falls
-   back to `s` when nothing else is left, so a bare `#Lecture` still finds
-   the tag."
+   back to `s` when nothing else is left but a tag, so a bare `#Lecture`
+   still finds the tag. A lone `#` names none and searches nothing: the
+   results stay those of the empty input."
   [s]
   (let [s (or s "")
         tokens (parse s)]
     (if (empty? tokens)
       s
       (let [text (remove-tokens s tokens)]
-        (if (string/blank? text) s text)))))
+        (if (and (string/blank? text) (some tag-token? tokens)) s text)))))
 
 (defn token-at-caret
   "The token the caret is in or right at the end of. `caret` is a string

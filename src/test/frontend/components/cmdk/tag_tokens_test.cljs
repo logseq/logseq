@@ -89,7 +89,11 @@
   (is (= "Notes" (tag-tokens/search-text "Notes #[[Fall 2026]]")))
   (is (= "C# tips" (tag-tokens/search-text "C# tips")))
   (testing "a bare tag still searches for itself"
-    (is (= "#Lecture" (tag-tokens/search-text "#Lecture")))))
+    (is (= "#Lecture" (tag-tokens/search-text "#Lecture"))))
+  (testing "a lone # names no tag and searches nothing, as the empty input"
+    (is (= "" (tag-tokens/search-text "#")))
+    (is (= "" (tag-tokens/search-text "  #")))
+    (is (= "" (tag-tokens/search-text "#[[")))))
 
 (deftest token-at-caret
   (let [tokens (tag-tokens/parse "ab #lec cd")]
