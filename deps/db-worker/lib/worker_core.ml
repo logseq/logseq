@@ -34,44 +34,6 @@ let wire_endpoint_capabilities () =
          invoke_direct Endpoint_lifecycle.create_or_open_db
            [ Wire.String repo; opts ])
 
-let validate_capabilities () =
-  let check name wired =
-    if not wired then
-      invalid_arg ("worker capability is not wired: " ^ name)
-  in
-  check "batch_import_edn" (Option.is_some !Sync_deps.batch_import_edn_fn);
-  check "canonical_blocks" (Option.is_some !Sync_deps.canonical_blocks_fn);
-  check "capture_error" (Option.is_some !Sync_deps.capture_error);
-  check "close_db" (Option.is_some !Sync_deps.close_db);
-  check "create_or_open_db" (Option.is_some !Sync_deps.create_or_open_db);
-  check "decrypt_bytes" (Option.is_some !Sync_deps.decrypt_bytes);
-  check "decrypt_snapshot_datoms_batch" (Option.is_some !Sync_deps.decrypt_snapshot_datoms_batch);
-  check "decrypt_text_value" (Option.is_some !Sync_deps.decrypt_text_value);
-  check "decrypt_tx_data" (Option.is_some !Sync_deps.decrypt_tx_data);
-  check "encrypt_bytes" (Option.is_some !Sync_deps.encrypt_bytes);
-  check "encrypt_datoms" (Option.is_some !Sync_deps.encrypt_datoms);
-  check "encrypt_text_value" (Option.is_some !Sync_deps.encrypt_text_value);
-  check "encrypt_tx_data" (Option.is_some !Sync_deps.encrypt_tx_data);
-  check "ensure_graph_aes_key" (Option.is_some !Sync_deps.ensure_graph_aes_key);
-  check "ensure_user_rsa_keys" (Option.is_some !Sync_deps.ensure_user_rsa_keys);
-  check "fetch_graph_aes_key_for_download" (Option.is_some !Sync_deps.fetch_graph_aes_key_for_download);
-  check "fetch_json" (Option.is_some !Sync_deps.fetch_json);
-  check "grant_graph_access" (Option.is_some !Sync_deps.grant_graph_access);
-  check "graph_e2ee" (Option.is_some !Sync_deps.graph_e2ee);
-  check "http_send_stream" (Option.is_some !Sync_deps.http_send_stream);
-  check "invalidate_search_db" (Option.is_some !Sync_deps.invalidate_search_db);
-  check "open_snapshot" (Option.is_some !Sync_deps.open_snapshot);
-  check "preflight_upload_e2ee" (Option.is_some !Sync_deps.preflight_upload_e2ee);
-  check "rehydrate_large_titles" (Option.is_some !Sync_deps.rehydrate_large_titles);
-  check "repair_confirmed_base" (Option.is_some !Sync_deps.repair_confirmed_base);
-  check "search_truncate_table" (Option.is_some !Sync_deps.search_truncate_table);
-  check "unlink_db" (Option.is_some !Sync_deps.unlink_db);
-  check "transact_pipeline" (Option.is_some !Db_tx.transact_pipeline_fn);
-  check "validate_tx_report" (Option.is_some !Db_tx.validate_tx_report_fn);
-  check "transact_invalid_callback" (Option.is_some !Db_tx.transact_invalid_callback);
-  check "render_search_blocks" (Option.is_some !Render_deps.search_blocks_fn);
-  check "render_result_transform" (Option.is_some !Render_deps.result_transform_fn)
-
 let init () =
   if not !initialized then begin
     (* Compose the worker explicitly: platform capabilities first, then
@@ -133,7 +95,6 @@ let init () =
     Endpoint_flashcard.init ();
     Render_resource.init ();
     Sync_crypt.init ();
-    validate_capabilities ();
     initialized := true
   end
 

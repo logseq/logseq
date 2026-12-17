@@ -1,9 +1,9 @@
 (* Cross-package dependency hooks for the db-sync port.
    The sync layer calls into packages owned by other ports (crypt, outliner
    ops, search index). Each entry is an option ref
-   that explicit worker composition wires and validates before endpoints serve
-   traffic. Every call site fails fast if the hook is unset (cljs throws on
-   nil fns the same way). *)
+   that explicit worker composition wires before endpoints serve traffic.
+   Every call site fails fast if the hook is unset (cljs throws on nil fns the
+   same way). *)
 
 let missing name = invalid_arg ("sync_deps: not wired: " ^ name)
 
