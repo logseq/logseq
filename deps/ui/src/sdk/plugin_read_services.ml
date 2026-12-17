@@ -381,8 +381,10 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
                   Wire.kw "db/cardinality", Wire.kw "db.cardinality/one"];
                 Wire.Map [Wire.kw "property-name", Wire.String (property_key_value key)]]])
           | Some property_type, Some property ->
-              if Wire.get property "logseq.property/type" <> Some (Wire.kw property_type)
-                 || Wire.get property "db/cardinality" <> Some (Wire.kw "db.cardinality/one")
+              let compatible = match property_type, Wire.get property "logseq.property/type" with
+                | "default", Some (Wire.Keyword ("string" | "url" | "json")) -> true
+                | _, declared -> declared = Some (Wire.kw property_type) in
+              if not compatible || Wire.get property "db/cardinality" <> Some (Wire.kw "db.cardinality/one")
               then stop Unsupported;
               None) (List.combine keys existing) in
         let assignments = List.concat_map (fun (uuid, changes) ->

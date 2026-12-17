@@ -67,6 +67,13 @@ void logseq.ready(async () => {
     await editor.upsertBlockProperty(page.uuid, 'links', [objects[0].id], { entityId: true })
     await editor.upsertBlockProperty(page.uuid, 'links', [], { reset: true })
     await editor.removeProperty('links')
+    for (const type of ['url', 'string']) {
+      const key = 'example-' + type
+      await editor.upsertProperty(key, { type })
+      await editor.upsertBlockProperty(block.uuid, key, 'https://example.org')
+      const fields = await editor.getBlockProperties(block.uuid)
+      if (!fields?.[':plugin.property.command-probe/' + key]) throw Error('missing ' + type)
+    }
     return []
   })
   await register({ key: 'schema-check', label: 'Check DB events' }, async () => {
