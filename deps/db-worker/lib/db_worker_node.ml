@@ -974,6 +974,12 @@ let start_daemon (opts : daemon_opts) : daemon E.t =
                     platform_ref := Some platform;
                     Broadcast.set_post_fn (fun ~kind ~payload ->
                         handle_event kind payload);
+                    (match opts.opt_embedding_endpoint with
+                     | Some endpoint -> Node_process.set_env "LOGSEQ_EMBEDDINGS_URL" endpoint
+                     | None -> ());
+                    (match opts.opt_embedding_model_id with
+                     | Some model -> Node_process.set_env "LOGSEQ_EMBEDDING_MODEL" model
+                     | None -> ());
                     Worker_core.init ();
                     mark "worker-core";
                     let proxy =

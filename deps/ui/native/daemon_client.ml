@@ -237,6 +237,19 @@ let boot_mark msg =
   Printf.eprintf "[boot +%.3fs u=%.3f] %s\n%!"
     (Unix.gettimeofday () -. boot_t0) (Unix.gettimeofday ()) msg
 
+let non_empty_env name =
+  match Sys.getenv_opt name with
+  | Some value when String.trim value <> "" -> Some value
+  | _ -> None
+
+let embedding_daemon_args () =
+  (match non_empty_env "LOGSEQ_EMBEDDINGS_URL" with
+   | Some endpoint -> [ "--embedding-endpoint"; endpoint ]
+   | None -> [])
+  @ match non_empty_env "LOGSEQ_EMBEDDING_MODEL" with
+    | Some model -> [ "--embedding-model-id"; model ]
+    | None -> []
+
 (* spawn main.exe for [repo] (canonical "logseq_db_<name>"), wait for it
    to publish its port. Returns base-url. Blocking — caller runs this on
    a systhread. *)
@@ -256,16 +269,18 @@ let spawn_daemon (repo : string) =
   let devnull = Unix.openfile (if Sys.win32 then "NUL" else "/dev/null") [ Unix.O_RDONLY ] 0 in
   let process =
     Unix.create_process bin
-      [| bin
-       ; "--root-dir"
-       ; root_dir ()
-       ; "--graphs-dir"
-       ; graphs_dir ()
-       ; "--repo"
-       ; repo
-       ; "--owner-source"
-       ; "electron"
-       ; "--shutdown-on-graph-delete" |]
+      (Array.of_list
+         ([ bin
+          ; "--root-dir"
+          ; root_dir ()
+          ; "--graphs-dir"
+          ; graphs_dir ()
+          ; "--repo"
+          ; repo
+          ; "--owner-source"
+          ; "electron"
+          ; "--shutdown-on-graph-delete" ]
+          @ embedding_daemon_args ()))
       devnull log_fd log_fd
   in
   Unix.close devnull;
@@ -551,15 +566,16 @@ let ensure_login_daemon (repo : string) : unit =
             (List.map
                (fun a ->
                  "    <string>" ^ xml_escape a ^ "</string>\n")
-               [ daemon_bin ()
-               ; "--root-dir"
-               ; root_dir ()
-               ; "--graphs-dir"
-               ; graphs_dir ()
-               ; "--repo"
-               ; repo
-               ; "--owner-source"
-               ; "electron" ])
+               ([ daemon_bin ()
+                ; "--root-dir"
+                ; root_dir ()
+                ; "--graphs-dir"
+                ; graphs_dir ()
+                ; "--repo"
+                ; repo
+                ; "--owner-source"
+                ; "electron" ]
+                @ embedding_daemon_args ()))
         in
         let plist =
           "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"

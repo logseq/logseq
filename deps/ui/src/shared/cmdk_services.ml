@@ -163,6 +163,7 @@ type t =
   ; settings_toggle_document : unit -> unit
   ; settings_toggle_recent : unit -> unit
   ; settings_toggle_theme : unit -> unit
+  ; config_bool : string -> bool -> bool
   ; config_toggle : string -> bool -> unit
     (* -- sidebar --------------------------------------------------------------- *)
   ; sidebar_add_search : string -> unit
