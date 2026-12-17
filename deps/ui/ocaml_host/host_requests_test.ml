@@ -2902,12 +2902,8 @@ let () = with_test_entry (fun () ->
     Host_requests.handle (List.hd !requests);
     Host.drain ();
     check "Credential replies must release their pending request" (Hashtbl.length Platform.keychain_pending = 0);
-    check "Absent credentials must resolve; unavailable platforms must reject"
-      (match !result with
-       | Some (Ok None) when Host_platform.is_macos || Sys.win32 -> true
-       | Some (Error Platform.Credential_storage_unsupported)
-         when not Host_platform.is_macos && not Sys.win32 -> true
-       | _ -> false));
+    check "Absent credentials must resolve"
+      (!result = Some (Ok None)));
   print_endline "native keychain completion and Unicode account: OK")
 
 let () = with_test_entry (fun () ->

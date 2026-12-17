@@ -231,14 +231,11 @@ let load_state () =
 
 let state_lock_file () = state_file () ^ ".lock"
 
-(* Multiple native window processes share ui-state.json. Serialize the
-   read-modify-write cycle across processes; otherwise a window writing
-   one preference can overwrite another window's concurrently saved key. *)
-let with_state_lock f =
-  let directory = app_support_dir () in
+let with_file_lock path f =
+  let directory = Filename.dirname path in
   mkdir_p directory;
   let descriptor =
-    Unix.openfile (state_lock_file ()) [ Unix.O_RDWR; Unix.O_CREAT ] 0o600
+    Unix.openfile path [ Unix.O_RDWR; Unix.O_CREAT ] 0o600
   in
   Unix.set_close_on_exec descriptor;
   let locked = ref false in
@@ -253,21 +250,29 @@ let with_state_lock f =
       locked := true;
       f ())
 
-let write_state_unlocked path =
-  let directory = app_support_dir () in
+let write_atomic_file path temp_prefix contents =
+  let directory = Filename.dirname path in
   mkdir_p directory;
-  let json = `Assoc (Hashtbl.fold (fun key value acc ->
-    if is_auth_token key then acc else (key, `String value) :: acc) ls []) in
   let temporary, channel = Filename.open_temp_file ~mode:[ Open_binary ]
-    ~perms:0o600 ~temp_dir:directory "ui-state-" ".tmp" in
+    ~perms:0o600 ~temp_dir:directory temp_prefix ".tmp" in
   Fun.protect ~finally:(fun () ->
     close_out_noerr channel;
     if Sys.file_exists temporary then Sys.remove temporary) (fun () ->
-    output_string channel (Yojson.Safe.to_string json);
+    output_string channel contents;
     flush channel;
     Unix.fsync (Unix.descr_of_out_channel channel);
     close_out channel;
     Unix.rename temporary path)
+
+(* Multiple native window processes share ui-state.json. Serialize the
+   read-modify-write cycle across processes; otherwise a window writing
+   one preference can overwrite another window's concurrently saved key. *)
+let with_state_lock f = with_file_lock (state_lock_file ()) f
+
+let write_state_unlocked path =
+  let json = `Assoc (Hashtbl.fold (fun key value acc ->
+    if is_auth_token key then acc else (key, `String value) :: acc) ls []) in
+  write_atomic_file path "ui-state-" (Yojson.Safe.to_string json)
 
 (* Authentication migration callers use this when they have not changed
    an ordinary preference. Reloading first keeps keys written by another
