@@ -54,22 +54,23 @@
     (util/exit-edit)
     (assert-one-tag "lec")))
 
-(defn- press-esc-at-once!
-  "`n` Esc keydowns on the editor in one task, before any save lands (keys
-  pressed one by one wait out slow-mo in between)."
-  [n]
+(defn- press-at-once!
+  "`n` keydowns on the editor in one task, before any save lands (keys
+  pressed one by one wait out slow-mo in between). `init` is the
+  KeyboardEvent's, as JS."
+  [init n]
   (w/eval-js
    (format "(() => { const el = document.querySelector('%s');
               for (let i = 0; i < %d; i++)
-                el.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', code: 'Escape', bubbles: true, cancelable: true})); })()"
-           util/editor-q n)))
+                el.dispatchEvent(new KeyboardEvent('keydown', Object.assign({bubbles: true, cancelable: true}, %s))); })()"
+           util/editor-q n init)))
 
 (deftest repeated-esc-on-a-new-tag-makes-one-tag
   (testing "Esc pressed again before the block's save lands makes one tag"
     ;; filled: no tag picker to take the Esc
     (b/save-block "#lec-again")
     (assert/assert-is-hidden "a.menu-link:has-text('New tag')")
-    (press-esc-at-once! 3)
+    (press-at-once! "{key: 'Escape', code: 'Escape'}" 3)
     (assert/assert-non-editor-mode)
     (assert-one-tag "lec-again")))
 
@@ -82,3 +83,16 @@
     (w/click (.first (loc/filter ".ls-page-blocks .block-content" :has-text "other block")))
     (util/exit-edit)
     (assert-one-tag "lec-switch")))
+
+(deftest held-arrow-down-on-a-new-tag-makes-one-tag
+  (testing "ArrowDown held, so it repeats before the block's save lands, makes one tag"
+    (b/new-block "top")
+    (b/new-block "below")
+    (w/click (.first (loc/filter ".ls-page-blocks .block-content" :has-text "top")))
+    ;; filled: no tag picker to take the keys
+    (b/save-block "top #lec-down")
+    ;; keyCode: the shortcut handler that moves between blocks reads only that
+    (press-at-once! "{key: 'ArrowDown', code: 'ArrowDown', keyCode: 40}" 2)
+    (assert/assert-is-visible (loc/filter util/editor-q :has-text "below"))
+    (util/exit-edit)
+    (assert-one-tag "lec-down")))

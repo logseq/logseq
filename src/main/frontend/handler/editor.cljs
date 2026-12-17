@@ -1405,10 +1405,10 @@
 
 (defn- save-edit-block-once!
   "Saves the editing block's text unless that same text is on its way
-   already (a second Esc, or a click into another block, before the first
-   save lands), and waits for that save instead. A second save would parse
-   the text against a db without the first one's new pages, and make each
-   new `#tag` in it again."
+   already (a second Esc, a click into another block, or an arrow key held
+   to move on, before the first save lands), and waits for that save
+   instead. A second save would parse the text against a db without the
+   first one's new pages, and make each new `#tag` in it again."
   [db-block value opts]
   (let [k [(:block/uuid db-block) (string/trim value)]
         [saving-k saving] @*saving]
@@ -2593,8 +2593,7 @@
         active-element js/document.activeElement
         input-or-active-element (or input active-element)]
     (when input-or-active-element
-      (let [repo (state/get-current-repo)
-            f (case direction
+      (let [f (case direction
                 :up util/get-prev-block-non-collapsed
                 :down util/get-next-block-non-collapsed)
             current-block (util/rec-get-node input-or-active-element "ls-block")
@@ -2621,7 +2620,7 @@
                     uuid
                     (not (state/block-component-editing?))
                     (not= title (string/trim value)))
-               (save-block! repo uuid value))
+               (save-edit-block-once! (db-model/query-block-by-uuid uuid) value {}))
 
              (cond
                (and (= :down direction)
@@ -2717,7 +2716,7 @@
       (let [content (:block/title block)
             value (state/get-edit-content)]
         (when (and value (not= content (string/trim value)))
-          (save-block! repo uuid value)))
+          (save-edit-block-once! (db-model/query-block-by-uuid uuid) value {})))
       (let [sibling-block-id (node-attr sibling-block "blockid")]
         (cond
           sibling-block-id
