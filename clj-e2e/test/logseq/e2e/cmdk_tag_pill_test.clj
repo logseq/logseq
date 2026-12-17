@@ -345,15 +345,17 @@
         (ls-api-call! :app.setRightSidebarVisible false)
         (close-omnibox!)))))
 
+(def ^:private main-title
+  "The main page's title alone: the title area of a page shows its aliases too."
+  "#main-content-container div[data-testid='page title'] .block-title-wrap")
+
 (defn- back-leaves!
   "Goes Back once, which is to leave the page just opened for page `title`:
   opened twice, it would still show. (`history.length` stops at 50.)"
   [title]
-  (let [main-title "#main-content-container div[data-testid='page title'] .block-title-wrap"]
-    (w/eval-js "history.back()")
-    ;; the title alone: the title area of a page shows its aliases too
-    (w/wait-for (.getByText (w/-query main-title) title (.setExact (Locator$GetByTextOptions.) true)))
-    (is (= title (util/get-text main-title)) "one Back leaves it")))
+  (w/eval-js "history.back()")
+  (w/wait-for (.getByText (w/-query main-title) title (.setExact (Locator$GetByTextOptions.) true)))
+  (is (= title (util/get-text main-title)) "one Back leaves it"))
 
 (deftest enter-again-before-the-page-is-looked-up-opens-it-once
   (testing "↵ pressed again, or ⇧↵, while the first ↵'s page is looked up opens it once"
@@ -406,6 +408,31 @@
         (back-leaves! before))
       (finally
         (close-omnibox!)))))
+
+(deftest enter-then-the-omnibox-dismissed-before-its-page-is-looked-up-opens-nothing
+  (testing "↵, then the Omnibox dismissed before that ↵'s page is looked up: no page opens after"
+    ;; staying on the page the test opened on
+    (ls-api-call! :editor.createPage "Quartz hall" nil {:redirect false})
+    (doseq [[how dismiss!] [["Esc, Esc: the text cleared, then the Omnibox closed" "key('Escape', 27); key('Escape', 27);"]
+                            ["a click outside" "document.querySelector('.ui__dialog-overlay').dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, cancelable: true, pointerType: 'mouse', button: 0, isPrimary: true}));"]]]
+      (testing how
+        (let [before (util/get-text main-title)]
+          (open-omnibox!)
+          ;; in one task, so before the ↵'s page is looked up
+          (w/eval-js (format "(() => {
+                                const el = document.querySelector('.cp__cmdk-search-input');
+                                const key = (key, keyCode) => el.dispatchEvent(new KeyboardEvent('keydown', {key, code: key, keyCode, which: keyCode, bubbles: true, cancelable: true}));
+                                el.focus();
+                                el.select();
+                                document.execCommand('insertText', false, 'Quartz hall');
+                                key('Enter', 13);
+                                %s
+                              })()"
+                             dismiss!))
+          (w/wait-for-not-visible input)
+          ;; the page the ↵ looked up would open right after
+          (util/wait-timeout 500)
+          (is (= before (util/get-text main-title)) "still on the page it was on"))))))
 
 (deftest a-page-becomes-a-tag-only-through-its-convert-row
   (testing "pasting `New meeting #Research` + ↵, Research a page, leaves Research a page"

@@ -172,3 +172,22 @@
     (testing "↵ on other text, or none waiting: the page is looked up"
       (is (= :look-up (plan {:searched ["Mus" nil]})))
       (is (= :look-up (plan {:pending nil}))))))
+
+(deftest enter-still-wanted-only-while-the-omnibox-is-as-it-was-pressed
+  (let [pressed {:searched ["Musr" nil] :repo "graph-a" :route {:path "/page/a"}
+                 :up? true :top-dialog :ls-dialog-cmdk}
+        wanted? (fn [waiting? changes] (state/enter-still-wanted? waiting? pressed (merge pressed changes)))]
+    (testing "nothing changed: the page opens"
+      (is (true? (wanted? true {}))))
+    (testing "given way (a row chosen, ↵ on the rows, the text changed and back, the Omnibox gone)"
+      (is (false? (wanted? false {}))))
+    (testing "the Omnibox closing, by Esc or a click outside"
+      (is (false? (wanted? true {:up? false}))))
+    (testing "another dialog opened over it"
+      (is (false? (wanted? true {:top-dialog 7}))))
+    (testing "another graph, another route"
+      (is (false? (wanted? true {:repo "graph-b"})))
+      (is (false? (wanted? true {:route {:path "/page/b"}}))))
+    (testing "other text, another filter (/)"
+      (is (false? (wanted? true {:searched ["Musr hall" nil]})))
+      (is (false? (wanted? true {:searched ["Musr" {:group :pages}]}))))))

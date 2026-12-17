@@ -130,3 +130,13 @@
     :hold
 
     :else :look-up))
+
+(defn enter-still-wanted?
+  "Whether a ↵ that waited on the page its text names opens it now. It must
+   still be the ↵ waiting, `waiting?`: not given way to a row chosen, to a
+   ↵ acting at once, to another ↵, to the text or filter changing, or to the
+   Omnibox going. And the Omnibox must be as it was pressed, `pressed`,
+   `now`: up (not closing: Esc, a click outside), the dialog on top, on the
+   same text and filter, in the same graph, at the same route."
+  [waiting? pressed now]
+  (boolean (and waiting? (:up? now) (= pressed now))))

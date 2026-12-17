@@ -47,6 +47,7 @@
             [goog.object :as gobj]
             [logseq.common.util :as common-util]
             [logseq.db :as ldb]
+            [logseq.shui.dialog.core :as shui-dialog]
             [logseq.shui.hooks :as hooks]
             [logseq.shui.ui :as shui]
             [promesa.core :as p]
@@ -2018,6 +2019,19 @@
                                     (constantly nil))))]
         (or source page)))))
 
+(defn- enter-context
+  "The Omnibox as a ↵ waiting on its page must find it again to open that
+   page (see `cmdk-state/enter-still-wanted?`): its text and filter, the
+   graph, the route, and it up and on top. In the sidebar it has no dialog:
+   up while there (going, it gives the ↵ up), no dialog over it."
+  [state]
+  {:searched (searched-for state)
+   :repo (state/get-current-repo)
+   :route (state/get-route-match)
+   :up? (or (boolean (::sidebar? state))
+            (true? (some-> (shui/dialog-get :ls-dialog-cmdk) second :open?)))
+   :top-dialog (shui-dialog/get-last-modal-id)})
+
 (defn- enter!
   "↵: the highlighted row, else the first row for the input as it is. The
    search runs 150 ms after typing stops and answers later still, so ↵
@@ -2044,13 +2058,17 @@
 
       :look-up
       (let [mark {:searched searched :at (js/Date.now)}
+            pressed (enter-context state)
             ;; not given way meanwhile: to a row chosen, to a ↵ on the rows,
-            ;; or, the wait too long, to another ↵
-            mine? #(identical? mark @!pending)]
+            ;; or, the wait too long, to another ↵; nor the text or filter
+            ;; changed, nor the Omnibox gone (see `cmdk-init-state`)
+            mine? #(identical? mark @!pending)
+            ;; and the Omnibox still up, on top, where it was
+            wanted? #(cmdk-state/enter-still-wanted? (mine?) pressed (enter-context state))]
         (reset! !pending mark)
         (-> (p/let [page (<typed-page state)
-                    _ (when (and (not page) (mine?)) (refresh-results! state))]
-              (when (and (mine?) (= searched (searched-for state)))
+                    _ (when (and (not page) (wanted?)) (refresh-results! state))]
+              (when (wanted?)
                 (handle-action :default
                                (if page
                                  (assoc state ::fallback-item (first (existing-page-items page [] {})))
@@ -3146,15 +3164,21 @@
                                              (state/get-current-repo))]
     (when (nil? raw-search-mode)
       (state/set-state! :search/mode :global))
-    (let [!highlighted-item (atom nil)
+    (let [!filter (atom filter-group)
+          !input (atom input)
+          !highlighted-item (atom nil)
           !pending-enter (atom nil)]
       ;; a row chosen (arrow keys, pointer, click) wins over a ↵ still waiting
-      ;; on its page: that opens nothing later (see `enter!`)
+      ;; on its page: that opens nothing later (see `enter!`); so does other
+      ;; text, or another filter, even if changed back
       (add-watch !highlighted-item ::pending-enter
                  (fn [_ _ _ item] (when item (reset! !pending-enter nil))))
+      (doseq [!a [!input !filter]]
+        (add-watch !a ::pending-enter
+                   (fn [_ _ old new] (when (not= old new) (reset! !pending-enter nil)))))
       {::ref (atom nil)
-       ::filter (atom filter-group)
-       ::input (atom input)
+       ::filter !filter
+       ::input !input
        ::input-ref (atom nil)
        ::all-items-cache (atom [])
        ::scroll-container-ref (atom nil)
@@ -3188,6 +3212,8 @@
 (defn- cmdk-will-unmount
   "Clean up cmdk component: persist state, clear search mode."
   [state]
+  ;; a ↵ still waiting on its page opens nothing once the Omnibox is gone
+  (reset! (::pending-enter state) nil)
   (persist-cmdk-query-state! state)
   (clear-wikidata-debounce! state)
   (cancel-wikidata-search! state)
