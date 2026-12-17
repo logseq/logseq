@@ -3840,7 +3840,30 @@ let test_structured_markup_export_contract () =
     (contains (html "- [:span {\"class\" \"ok\"} \"safe\"]")
        "<span class=\"ok\">safe</span>");
   check "structured empty iframe closes explicitly"
-    (contains (html "- [:iframe {:src \"x\"}]\n- after") "</iframe>")
+    (contains (html "- [:iframe {:src \"x\"}]\n- after") "</iframe>");
+  let depth_options : value =
+    Map
+      [ ( Keyword "other-options"
+        , Map [ (Keyword "keep-only-level<=N", Int64 1L) ] ) ]
+  in
+  let explicit_tree =
+    [ { Export_file.export_content = "parent\n- continuation"
+      ; export_children =
+          [ { Export_file.export_content = "child"; export_children = [] } ] } ]
+  in
+  let depth_html =
+    Export_markup_impl.html_tree ~resolvers:export_test_resolvers
+      ~nodes:explicit_tree ~format:"markdown" ~options:depth_options
+  in
+  let depth_opml =
+    Export_markup_impl.opml_tree ~resolvers:export_test_resolvers
+      ~nodes:explicit_tree ~format:"markdown" ~options:depth_options
+      ~title:"untitled"
+  in
+  check "structured depth keeps dash continuation text"
+    (contains depth_html "continuation" && contains depth_opml "continuation");
+  check "structured depth filters database children"
+    (not (contains depth_html "child") && not (contains depth_opml "child"))
 
 (* (deftest worker-export-replaces-block-refs-with-worker-db-test)
    cljs asserts the exported markdown contains the referenced block's
@@ -3935,7 +3958,9 @@ let test_worker_export_preserves_missing_refs_and_open_embed_options () =
       {:db/id -3 :block/title \"Collapsed child\" :block/uuid #uuid \"bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -2 :block/order \"a\" :block/collapsed? true}
       {:block/title \"Hidden grandchild\" :block/uuid #uuid \"cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -3 :block/order \"a\"}
       {:block/title \"{{embed ((aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee))}}\" :block/uuid #uuid \"99999999-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"b\"}
-      {:block/title \"see ((dddddddd-bbbb-4ccc-8ddd-eeeeeeeeeeee)) here\" :block/uuid #uuid \"88888888-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"c\"}]");
+      {:block/title \"see ((dddddddd-bbbb-4ccc-8ddd-eeeeeeeeeeee)) here\" :block/uuid #uuid \"88888888-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"c\"}
+      {:db/id -4 :block/title \"Wrapper\" :block/uuid #uuid \"77777777-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"d\"}
+      {:block/title \"{{embed ((aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee))}}\" :block/uuid #uuid \"66666666-8888-4777-8666-555555555555\" :block/page -1 :block/parent -4 :block/order \"a\"}]");
   let export uuid open_only = Worker_export.export_blocks_as_format (db_of conn) (Uuid uuid) (Keyword "markdown")
     (Map [Keyword "remove-options", List [Keyword "property"]; Keyword "other-options", Map [Keyword "open-blocks-only", Bool open_only]]) (Map []) in
   let contains text fragment = try ignore (Str.search_forward (Str.regexp_string fragment) text 0); true with Not_found -> false in
@@ -3944,7 +3969,33 @@ let test_worker_export_preserves_missing_refs_and_open_embed_options () =
   List.iter (fun open_only ->
     let text = export "99999999-8888-4777-8666-555555555555" open_only in
     check "embedded child stays visible" (contains text "Collapsed child");
-    check "embedded collapsed descendants respect export option" (contains text "Hidden grandchild" <> open_only)) [false; true]
+    check "embedded collapsed descendants respect export option" (contains text "Hidden grandchild" <> open_only)) [false; true];
+  let structured_options : value =
+    Map [ Keyword "remove-options", List [ Keyword "property" ]
+        ; Keyword "other-options", Map [] ]
+  in
+  let html =
+    Worker_export.export_blocks_as_format (db_of conn)
+      (Uuid "99999999-8888-4777-8666-555555555555") (Keyword "html")
+      structured_options (Map [])
+  in
+  let opml =
+    Worker_export.export_blocks_as_format (db_of conn)
+      (Uuid "99999999-8888-4777-8666-555555555555") (Keyword "opml")
+      structured_options (Map [])
+  in
+  check "structured embed preserves hierarchy"
+    (contains html "<li>Collapsed child</li>"
+     && contains opml "<outline text=\"Collapsed child\">"
+     && not (contains html "Embed rootCollapsed child"));
+  let page_opml =
+    Worker_export.export_blocks_as_format (db_of conn)
+      (Uuid "11111111-2222-3333-4444-555555555555") (Keyword "opml")
+      structured_options (Map [])
+  in
+  check "nested structured embed keeps descendant hierarchy"
+    (contains page_opml
+       "<outline text=\"Wrapper\">\n      <outline text=\"Embed root\">\n        <outline text=\"Collapsed child\">")
 
 let test_epoch_ms_value_of_transit_stays_numeric () =
   let ms = 1783612800123L in

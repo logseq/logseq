@@ -103,11 +103,17 @@ let uuid_of_v = function
   | String u -> Some u
   | _ -> None
 
-(* cljs get-blocks-export-data *)
-let get_blocks_export_data (db : db) (root_block_uuids_or_page_uuid : value)
-    (opts_v : value) (content_config_v : value) : value =
-  let ctx = context_of_value content_config_v in
-  let opts = tree_opts_of_value opts_v in
+type export_selection =
+  { root_block_uuids : value list
+  ; blocks : entity option list
+  ; all_pages : bool
+  ; single_page : bool
+  ; format : value
+  ; title : value
+  }
+
+let resolve_export_selection db (root_block_uuids_or_page_uuid : value)
+    : export_selection =
   let root_block_uuids =
     match root_block_uuids_or_page_uuid with
     | Vector vs | List vs | Set vs -> vs
@@ -128,38 +134,8 @@ let get_blocks_export_data (db : db) (root_block_uuids_or_page_uuid : value)
     List.for_all (function Some e -> Ldb.is_page e | None -> false) blocks
   in
   let single_page = List.length blocks = 1 && all_pages in
-  let content =
-    if single_page then (
-      (* single-page => export a page, including the page's title and properties *)
-      match List.nth_opt root_block_uuids 0 with
-      | Some v -> (
-          match uuid_of_v v with
-          | Some u -> Export_file.block_to_content db ~block_uuid:u ~opts ~ctx
-          | None -> "")
-      | None -> "")
-    else if all_pages then
-      (* all pages => just send page titles; cljs (str nil) => "" in the join *)
-      String.concat "\n"
-        (List.map
-           (fun (e : entity option) ->
-             match e with
-             | Some e -> Option.value ~default:"" (Ldb.string_value e "block/title")
-             | None -> "")
-           blocks)
-    else
-      (* multiple root blocks => just the content of all the blocks *)
-      List.map
-        (fun v ->
-          match uuid_of_v v with
-          | Some u -> trim_newline (Export_file.block_to_content db ~block_uuid:u ~opts ~ctx)
-          | None -> "")
-        root_block_uuids
-      |> String.concat "\n"
-  in
   let first_block =
-    match List.nth_opt blocks 0 with
-    | Some e -> e
-    | None -> None
+    match List.nth_opt blocks 0 with Some e -> e | None -> None
   in
   let format =
     match first_block with
@@ -171,11 +147,81 @@ let get_blocks_export_data (db : db) (root_block_uuids_or_page_uuid : value)
     | Uuid _, Some e -> Option.value ~default:Nil (Ldb.value e "block/title")
     | _ -> String "untitled"
   in
+  { root_block_uuids; blocks; all_pages; single_page; format; title }
+
+(* cljs get-blocks-export-data *)
+let get_blocks_export_data (db : db) (root_block_uuids_or_page_uuid : value)
+    (opts_v : value) (content_config_v : value) : value =
+  let ctx = context_of_value content_config_v in
+  let opts = tree_opts_of_value opts_v in
+  let selection = resolve_export_selection db root_block_uuids_or_page_uuid in
+  let content =
+    if selection.single_page then (
+      (* single-page => export a page, including the page's title and properties *)
+      match List.nth_opt selection.root_block_uuids 0 with
+      | Some v -> (
+          match uuid_of_v v with
+          | Some u -> Export_file.block_to_content db ~block_uuid:u ~opts ~ctx
+          | None -> "")
+      | None -> "")
+    else if selection.all_pages then
+      (* all pages => just send page titles; cljs (str nil) => "" in the join *)
+      String.concat "\n"
+        (List.map
+           (fun (e : entity option) ->
+             match e with
+             | Some e -> Option.value ~default:"" (Ldb.string_value e "block/title")
+             | None -> "")
+           selection.blocks)
+    else
+      (* multiple root blocks => just the content of all the blocks *)
+      List.map
+        (fun v ->
+          match uuid_of_v v with
+          | Some u -> trim_newline (Export_file.block_to_content db ~block_uuid:u ~opts ~ctx)
+          | None -> "")
+        selection.root_block_uuids
+      |> String.concat "\n"
+  in
   Map
     [ Keyword "content", String content
-    ; Keyword "format", format
-    ; Keyword "title", title ]
+    ; Keyword "format", selection.format
+    ; Keyword "title", selection.title ]
 
+(* Structured export selection for OPML/HTML. Unlike get-blocks-export-data,
+   this preserves the database parent/child relation instead of serializing it
+   as markdown indentation. *)
+let get_blocks_export_tree db (root_block_uuids_or_page_uuid : value)
+    (opts_v : value) (content_config_v : value)
+    : Export_file.export_node list * value * value =
+  let ctx = context_of_value content_config_v in
+  let opts = tree_opts_of_value opts_v in
+  let selection = resolve_export_selection db root_block_uuids_or_page_uuid in
+  let nodes =
+    if selection.single_page then
+      match uuid_of_v (List.hd selection.root_block_uuids) with
+      | Some u -> Export_file.structured_tree db ~block_uuid:u ~opts ~ctx
+      | None -> []
+    else if selection.all_pages then
+      List.filter_map
+        (fun (e : entity option) ->
+          match e with
+          | Some e ->
+              Option.map
+                (fun export_content ->
+                   { Export_file.export_content; export_children = [] })
+                (Ldb.string_value e "block/title")
+          | None -> None)
+        selection.blocks
+    else
+      List.concat_map
+        (fun v ->
+          match uuid_of_v v with
+          | Some u -> Export_file.structured_tree db ~block_uuid:u ~opts ~ctx
+          | None -> [])
+        selection.root_block_uuids
+  in
+  (nodes, selection.format, selection.title)
 
 (* common-util/url? — protocol://-style (js/URL origin check) *)
 let url_re = Regexp.compile "[a-zA-Z][a-zA-Z0-9+\\-.]*://"
@@ -222,8 +268,9 @@ let get_debug_datoms (conn : conn) : datom list =
          | _ -> d)
        else d)
 
-(* cljs worker/export.cljs content->ast — ->db-edn output with pos
-   stripped and Properties asts removed. *)
+(* Convert a structured export tree to the flat mldoc-shaped AST consumed by
+   the existing reference/embed pipeline. Hierarchy comes from export_node;
+   markdown parsing is limited to each block's own content. *)
 let content_to_ast ~(content : string) : Export_common_impl.block_ast list =
   if Unicode.trim content = "" then []
   else
@@ -232,18 +279,49 @@ let content_to_ast ~(content : string) : Export_common_impl.block_ast list =
     |> List.map (Export_common_impl.normalize_property_drawer ~content)
     |> List.filter (fun a -> not (Export_common_impl.properties_block_ast a))
 
-(* cljs block-ast — single block rendered at init-level 1 then parsed. *)
+let heading_ast level title =
+  let content =
+    Map
+      [ Keyword "level", Int64 (Int64.of_int level)
+      ; Keyword "title", title
+      ; Keyword "unordered", Bool true ]
+  in
+  { Export_common_impl.node = Vector [ String "Heading"; content ]
+  ; meta = Export_common_impl.no_meta }
+
+let rec export_node_to_ast level (node : Export_file.export_node)
+    : Export_common_impl.block_ast list =
+  let parsed = content_to_ast ~content:node.export_content in
+  let primary, rest =
+    match parsed with
+    | first :: rest when Export_common_impl.ast_type first.node = "Paragraph" ->
+        (heading_ast level (Export_common_impl.ast_content first.node), rest)
+    | first :: rest when Export_common_impl.ast_type first.node = "Heading" ->
+        let _, c = Export_common_impl.pair_of first in
+        let c = Export_common_impl.assoc_v c "level" (Int64 (Int64.of_int level)) in
+        let c = Export_common_impl.assoc_v c "unordered" (Bool true) in
+        ({ first with node = Vector [ String "Heading"; c ] }, rest)
+    | _ -> (heading_ast level (Vector []), parsed)
+  in
+  primary :: rest
+  @ List.concat_map
+      (fun child -> export_node_to_ast (level + 1) child)
+      node.export_children
+
+let export_nodes_to_ast nodes =
+  List.concat_map (export_node_to_ast 1) nodes
+
+(* cljs block-ast — single block rendered at init-level 1. *)
 let block_ast_resolver db ~(ctx : Export_file.context) ~open_blocks_only
     ~include_properties (block_uuid : string) : Export_common_impl.block_ast list =
-  match List.nth_opt (Ldb.get_block_and_children db block_uuid) 0 with
-  | None -> []
-  | Some root ->
-      let content =
-        Export_file.tree_to_file_content db root
-          ~opts:{ Export_file.default_tree_opts with init_level = Some 1; open_blocks_only; include_properties }
-          ~ctx
-      in
-      content_to_ast ~content
+  let opts =
+    { Export_file.default_tree_opts with
+      init_level = Some 1
+    ; open_blocks_only
+    ; include_properties }
+  in
+  Export_file.structured_tree db ~block_uuid ~opts ~ctx
+  |> export_nodes_to_ast
 
 (* cljs block-children-content — follows :block/link, renders the whole
    subtree (open-blocks-only drops collapsed descendants). *)
@@ -256,17 +334,15 @@ let block_children_ast_resolver db ~(ctx : Export_file.context) ~open_blocks_onl
       let root = match link with Some l -> l | None -> block in
       (match Ldb.value root "block/uuid" with
        | Some (Uuid u) ->
-           let content =
-             Export_file.block_to_content db ~block_uuid:u
-               ~opts:
-                 { Export_file.default_tree_opts with
-                   init_level = Some 1
-                 ; link = link <> None
-                 ; open_blocks_only
-                 ; include_properties }
-               ~ctx
+           let opts =
+             { Export_file.default_tree_opts with
+               init_level = Some 1
+             ; link = link <> None
+             ; open_blocks_only
+             ; include_properties }
            in
-           content_to_ast ~content
+           Export_file.structured_tree db ~block_uuid:u ~opts ~ctx
+           |> export_nodes_to_ast
        | _ -> [])
 
 (* cljs page-ast — page's children content. *)
@@ -277,13 +353,12 @@ let page_ast_resolver db ~(ctx : Export_file.context) ~open_blocks_only
   | Some page ->
       (match Ldb.value page "block/uuid" with
        | Some (Uuid u) ->
-           let content =
-             Export_file.block_to_content db ~block_uuid:u
-               ~opts:{ Export_file.default_tree_opts with open_blocks_only; include_properties } ~ctx
+           let opts =
+             { Export_file.default_tree_opts with open_blocks_only; include_properties }
            in
-           content_to_ast ~content
+           Export_file.structured_tree db ~block_uuid:u ~opts ~ctx
+           |> export_nodes_to_ast
        | _ -> [])
-
 
 (* Resolver bundle shared by single-block and whole-graph markdown export. *)
 let export_resolvers db ~(ctx : Export_file.context) ~open_blocks_only
@@ -294,8 +369,8 @@ let export_resolvers db ~(ctx : Export_file.context) ~open_blocks_only
   ; page_ast = page_ast_resolver db ~ctx ~open_blocks_only ~include_properties }
 
 (* cljs export-blocks-as-format — markdown plus the structured OPML/HTML
-   renderers. Keeping all three in the worker avoids re-parsing lossy markdown
-   in the UI client. *)
+   renderers. Structured formats use the database tree directly; only each
+   block's own content is parsed as markup. *)
 let export_blocks_as_format (db : db) (root_block_uuids_or_page_uuid : value)
     (format_type : value) (options_v : value) (content_config_v : value)
     : string =
@@ -314,48 +389,47 @@ let export_blocks_as_format (db : db) (root_block_uuids_or_page_uuid : value)
       [ Keyword "open-blocks-only?", Bool open_blocks_only
       ; Keyword "include-properties?", Bool include_properties ]
   in
-  let export_data =
-    get_blocks_export_data db root_block_uuids_or_page_uuid opts_v
-      content_config_v
-  in
-  let content = Clj_value.map_get export_data "content" in
-  let format_v = Clj_value.map_get export_data "format" in
   let ctx = context_of_value content_config_v in
   let resolvers =
     export_resolvers db ~ctx ~open_blocks_only ~include_properties
   in
-  let content_s = match content with String s -> s | _ -> "" in
-  let format_s =
-    match format_v with
-    | Keyword f -> f
-    | String f -> f
-    | _ -> "markdown"
-  in
-  (match format_type with
-   | Keyword "markdown" | String "markdown" ->
-       Export_text_impl.export_helper ~resolvers ~content:content_s
-         ~format:format_s ~options:options_v
-   | Keyword "opml" | String "opml" ->
-       let title =
-         match Clj_value.map_get export_data "title" with
-         | String s -> s
-         | _ -> "untitled"
-       in
-       Export_markup_impl.opml ~resolvers ~content:content_s ~format:format_s
-         ~options:options_v ~title
-   | Keyword "html" | String "html" ->
-       Export_markup_impl.html ~resolvers ~content:content_s ~format:format_s
-         ~options:options_v
-   | _ ->
-       raise
-         (Dispatcher.Exn_info
-            ( "Unsupported worker export format"
-            , [ ( Wire.Keyword "format-type"
-                , Ds_wire.transit_of_value format_type )
-              ; ( Wire.Keyword "message"
-                , Wire.String
-                    "Use :thread-api/export-get-blocks-data and format outside \
-                     the DB worker." ) ] )))
+  let format_string = function Keyword f | String f -> f | _ -> "markdown" in
+  match format_type with
+  | Keyword "markdown" | String "markdown" ->
+      let export_data =
+        get_blocks_export_data db root_block_uuids_or_page_uuid opts_v
+          content_config_v
+      in
+      let content = Clj_value.map_get export_data "content" in
+      let format_v = Clj_value.map_get export_data "format" in
+      let content_s = match content with String s -> s | _ -> "" in
+      Export_text_impl.export_helper ~resolvers ~content:content_s
+        ~format:(format_string format_v) ~options:options_v
+  | Keyword "opml" | String "opml" ->
+      let nodes, format_v, title_v =
+        get_blocks_export_tree db root_block_uuids_or_page_uuid opts_v
+          content_config_v
+      in
+      let title = match title_v with String s -> s | _ -> "untitled" in
+      Export_markup_impl.opml_tree ~resolvers ~nodes
+        ~format:(format_string format_v) ~options:options_v ~title
+  | Keyword "html" | String "html" ->
+      let nodes, format_v, _title_v =
+        get_blocks_export_tree db root_block_uuids_or_page_uuid opts_v
+          content_config_v
+      in
+      Export_markup_impl.html_tree ~resolvers ~nodes
+        ~format:(format_string format_v) ~options:options_v
+  | _ ->
+      raise
+        (Dispatcher.Exn_info
+           ( "Unsupported worker export format"
+           , [ ( Wire.Keyword "format-type"
+               , Ds_wire.transit_of_value format_type )
+             ; ( Wire.Keyword "message"
+               , Wire.String
+                   "Use :thread-api/export-get-blocks-data and format outside \
+                    the DB worker." ) ] ))
 
 
 (* cljs export-files-as-markdown over every page returned by

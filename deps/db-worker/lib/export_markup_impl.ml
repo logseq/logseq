@@ -48,8 +48,16 @@ let normalize_continuation_headings (ast : block_ast list) : block_ast list =
   in
   merge [] ast
 
-let prepare_ast ~(resolvers : resolvers) ~(content : string) ~(format : string)
-    ~(options : value) : block_ast list =
+let shift_heading_level (offset : int) (ast : block_ast) : block_ast =
+  let t, c = pair_of ast in
+  if t <> "Heading" then ast
+  else
+    let level = Option.value ~default:1 (mint c "level") + offset in
+    { ast with
+      node = mk_node "Heading" (assoc_v c "level" (Int64 (Int64.of_int level))) }
+
+let prepare_ast_core ~(level_offset : int) ~(resolvers : resolvers)
+    ~(content : string) ~(format : string) ~(options : value) : block_ast list =
   let remove_options =
     List.filter_map
       (function Keyword k -> Some k | String k -> Some k | _ -> None)
@@ -66,6 +74,10 @@ let prepare_ast ~(resolvers : resolvers) ~(content : string) ~(format : string)
     ; newline_after_block = CV.truthy (mget other_options "newline-after-block") }
   in
   let st = default_state ~export_options in
+  (* Direct structured export parses one block at a time. Seed the embed
+     machinery with that block's real outline level; whole-markdown export
+     keeps the historical initial level of 1. *)
+  st.rre_current_level <- level_offset + 1;
   let ast =
     if Unicode.trim content = "" then []
     else
@@ -75,6 +87,10 @@ let prepare_ast ~(resolvers : resolvers) ~(content : string) ~(format : string)
       |> List.filter (fun a -> not (properties_block_ast a))
   in
   let ast = normalize_continuation_headings ast in
+  let ast =
+    if level_offset = 0 then ast
+    else List.map (shift_heading_level level_offset) ast
+  in
   let ast =
     match export_options.keep_only_level_n with
     | Some n when n > 0 -> keep_only_level_n ast n
@@ -94,6 +110,11 @@ let prepare_ast ~(resolvers : resolvers) ~(content : string) ~(format : string)
   if config.map_fns <> [] || config.mapcat_fns <> [] || config.coll_fns <> []
   then List.map (walk_block_ast config) ast
   else ast
+
+let prepare_ast ~(resolvers : resolvers) ~(content : string) ~(format : string)
+    ~(options : value) : block_ast list =
+  prepare_ast_core ~level_offset:0 ~resolvers ~content ~format
+    ~options
 
 (* ---------- OPML ---------- *)
 
@@ -266,31 +287,33 @@ let opml_inlines_to_string ~(st : state) (inline_coll : value) : string =
 let join_value_strings (xs : value list) : string =
   String.concat " " (List.map value_string xs)
 
+let opml_heading_text ~(st : state) (c : value) : string =
+  let marker = mstr c "marker" in
+  let priority = mstr c "priority" in
+  let prefix =
+    (match marker with
+     | Some m when m <> "" -> [ raw_text m; space ]
+     | _ -> [])
+    @
+    match priority with
+    | Some p when p <> "" -> [ raw_text (priority_to_string p); space ]
+    | _ -> []
+  in
+  let title_asts =
+    prefix @ List.concat_map (opml_inline ~st) (mcoll c "title")
+  in
+  let rec drop_spaces = function
+    | Space :: rest -> drop_spaces rest
+    | xs -> xs
+  in
+  simple_asts_to_string (drop_spaces title_asts)
+
 let rec opml_process ~(st : state) (b : opml_builder) (ast : block_ast) : unit =
   let t, c = pair_of ast in
   match t with
   | "Heading" ->
       let level = mint c "level" |> Option.value ~default:1 in
-      let marker = mstr c "marker" in
-      let priority = mstr c "priority" in
-      let prefix =
-        (match marker with
-         | Some m when m <> "" -> [ raw_text m; space ]
-         | _ -> [])
-        @
-        match priority with
-        | Some p when p <> "" -> [ raw_text (priority_to_string p); space ]
-        | _ -> []
-      in
-      let title_asts =
-        prefix @ List.concat_map (opml_inline ~st) (mcoll c "title")
-      in
-      let rec drop_spaces = function
-        | Space :: rest -> drop_spaces rest
-        | xs -> xs
-      in
-      let title = simple_asts_to_string (drop_spaces title_asts) in
-      ignore (add_opml_item b ~level ~text:title)
+      ignore (add_opml_item b ~level ~text:(opml_heading_text ~st c))
   | "Paragraph" ->
       append_opml_text b
         (simple_asts_to_string
@@ -377,6 +400,80 @@ let opml ~(resolvers : resolvers) ~(content : string) ~(format : string)
   let st = default_state ~export_options:default_export_options in
   let builder = { roots_rev = []; stack = []; current = None } in
   List.iter (opml_process ~st builder) ast;
+  let roots = List.rev builder.roots_rev in
+  let out = Buffer.create 1024 in
+  Buffer.add_string out
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n  <head>\n    <title>";
+  escape_text out title;
+  Buffer.add_string out "</title>\n  </head>\n  <body>\n";
+  List.iter (render_opml_item out 2) roots;
+  Buffer.add_string out "  </body>\n</opml>";
+  Buffer.contents out
+
+(* Direct structured-tree rendering. The tree relation comes from the DB;
+   only each block's own content is parsed as markup. *)
+let keep_only_depth (options : value) : int option =
+  mint (mget options "other-options") "keep-only-level<=N"
+
+let filter_export_depth depth max_depth
+    (nodes : Export_file.export_node list) : Export_file.export_node list =
+  match max_depth with
+  | None -> nodes
+  | Some max_depth ->
+      let rec loop depth nodes =
+        if depth > max_depth then []
+        else
+          List.map
+            (fun (n : Export_file.export_node) ->
+               { n with export_children = loop (depth + 1) n.export_children })
+            nodes
+      in
+      loop depth nodes
+
+let append_opml_content_ast ~(first : bool) ~(st : state) (b : opml_builder)
+    (ast : block_ast) : unit =
+  let t, c = pair_of ast in
+  match t with
+  | "Heading" ->
+      if first then append_opml_text b (opml_heading_text ~st c)
+      else opml_process ~st b ast
+  | "Paragraph" ->
+      append_opml_text b
+        (simple_asts_to_string
+           ((if first then [] else [ space ])
+            @ List.concat_map (opml_inline ~st) (coll c)))
+  | _ -> opml_process ~st b ast
+
+let rec render_opml_export_node ~(resolvers : resolvers) ~(format : string)
+    ~(options : value) ~(st : state) (b : opml_builder)
+    (node : Export_file.export_node) (level : int) : unit =
+  let item = add_opml_item b ~level ~text:"" in
+  b.current <- Some item;
+  let saved_stack = b.stack and saved_current = b.current in
+  let ast =
+    prepare_ast_core ~level_offset:(level - 1)
+      ~resolvers ~content:node.export_content ~format ~options
+  in
+  List.iteri
+    (fun i part -> append_opml_content_ast ~first:(i = 0) ~st b part)
+    ast;
+  b.stack <- saved_stack;
+  b.current <- saved_current;
+  List.iter
+    (fun child ->
+       render_opml_export_node ~resolvers ~format ~options ~st b child
+         (level + 1))
+    node.export_children
+
+let opml_tree ~(resolvers : resolvers) ~(nodes : Export_file.export_node list)
+    ~(format : string) ~(options : value) ~(title : string) : string =
+  let nodes = filter_export_depth 1 (keep_only_depth options) nodes in
+  let st = default_state ~export_options:default_export_options in
+  let builder = { roots_rev = []; stack = []; current = None } in
+  List.iter
+    (fun node ->
+       render_opml_export_node ~resolvers ~format ~options ~st builder node 1)
+    nodes;
   let roots = List.rev builder.roots_rev in
   let out = Buffer.create 1024 in
   Buffer.add_string out
@@ -779,23 +876,25 @@ and html_content_blocks (ast : block_ast) : html_node list =
   | "" -> []
   | _ -> invalid_arg ("html block ast not implemented: " ^ t)
 
+let html_heading_body (c : value) : html_node list =
+  let prefix =
+    (match mstr c "marker" with
+     | Some marker when marker <> "" -> [ HText (marker ^ " ") ]
+     | _ -> [])
+    @
+    match mstr c "priority" with
+    | Some priority when priority <> "" ->
+        [ HText (priority_to_string priority ^ " ") ]
+    | _ -> []
+  in
+  prefix @ html_inlines (mget c "title")
+
 let html_process (b : html_builder) (ast : block_ast) : unit =
   let t, c = pair_of ast in
   match t with
   | "Heading" ->
       let level = mint c "level" |> Option.value ~default:1 in
-      let prefix =
-        (match mstr c "marker" with
-         | Some marker when marker <> "" -> [ HText (marker ^ " ") ]
-         | _ -> [])
-        @
-        match mstr c "priority" with
-        | Some priority when priority <> "" ->
-            [ HText (priority_to_string priority ^ " ") ]
-        | _ -> []
-      in
-      let body = prefix @ html_inlines (mget c "title") in
-      ignore (add_html_item b ~level ~body)
+      ignore (add_html_item b ~level ~body:(html_heading_body c))
   | "List" | "Paragraph" | "Paragraph_Sep" | "Example" | "Src" | "Quote"
   | "Latex_Fragment" | "Latex_Environment" | "Displayed_Math" | "Footnote_Definition"
   | "Horizontal_Rule" | "Table" | "Comment" | "Hiccup" ->
@@ -939,6 +1038,56 @@ let html ~(resolvers : resolvers) ~(content : string) ~(format : string)
   let ast = prepare_ast ~resolvers ~content ~format ~options in
   let builder = { roots_rev = []; stack = []; current = None } in
   List.iter (html_process builder) ast;
+  let roots = List.rev builder.roots_rev in
+  let out = Buffer.create 1024 in
+  Buffer.add_string out "<ul>\n";
+  List.iter (render_html_item out 1) roots;
+  Buffer.add_string out "</ul>";
+  Buffer.contents out
+
+
+let append_html_content_ast ~(first : bool) (b : html_builder)
+    (ast : block_ast) : unit =
+  let t, c = pair_of ast in
+  match t with
+  | "Heading" ->
+      if first then append_html_nodes b (html_heading_body c)
+      else html_process b ast
+  | "Paragraph" when first -> append_html_nodes b (html_inlines c)
+  | "Directive" | "Results" | "Property_Drawer" | "Export" | "CommentBlock"
+  | "Custom" | "Drawer" | "Raw_Html" ->
+      ()
+  | "Paragraph_line" -> invalid_arg "Paragraph_line is mldoc internal ast"
+  | "" -> ()
+  | _ -> append_html_nodes b (html_content_blocks ast)
+
+let rec render_html_export_node ~(resolvers : resolvers) ~(format : string)
+    ~(options : value) (b : html_builder) (node : Export_file.export_node)
+    (level : int) : unit =
+  let item = add_html_item b ~level ~body:[] in
+  b.current <- Some item;
+  let saved_stack = b.stack and saved_current = b.current in
+  let ast =
+    prepare_ast_core ~level_offset:(level - 1)
+      ~resolvers ~content:node.export_content ~format ~options
+  in
+  List.iteri
+    (fun i part -> append_html_content_ast ~first:(i = 0) b part)
+    ast;
+  b.stack <- saved_stack;
+  b.current <- saved_current;
+  List.iter
+    (fun child ->
+       render_html_export_node ~resolvers ~format ~options b child (level + 1))
+    node.export_children
+
+let html_tree ~(resolvers : resolvers) ~(nodes : Export_file.export_node list)
+    ~(format : string) ~(options : value) : string =
+  let nodes = filter_export_depth 1 (keep_only_depth options) nodes in
+  let builder = { roots_rev = []; stack = []; current = None } in
+  List.iter
+    (fun node -> render_html_export_node ~resolvers ~format ~options builder node 1)
+    nodes;
   let roots = List.rev builder.roots_rev in
   let out = Buffer.create 1024 in
   Buffer.add_string out "<ul>\n";
