@@ -100,6 +100,17 @@ let reader_read (r : reader) (n : int) : string =
   done;
   Buffer.contents out
 
+let reader_discard (r : reader) (n : int) : unit =
+  let remaining = ref n in
+  while !remaining > 0 do
+    if not (reader_fill r) then remaining := 0
+    else begin
+      let take = min !remaining (r.len - r.pos) in
+      r.pos <- r.pos + take;
+      remaining := !remaining - take
+    end
+  done
+
 let header_lookup (headers : (string * string) list) (name : string) :
     string option =
   let name = String.lowercase_ascii name in
@@ -168,13 +179,14 @@ let read_chunked_body (r : reader) max_body_bytes : body_read =
           (match int_of_string_opt ("0x" ^ String.trim size_str) with
            | None | Some 0 -> ignore (read_headers r)
            | Some n ->
-               if body_chunk_exceeded max_body_bytes !total n then too_large := true
+               if body_chunk_exceeded max_body_bytes !total n then too_large := true;
+               if !too_large then reader_discard r n
                else begin
                  total := !total + n;
-                 Buffer.add_string out (reader_read r n);
-                 ignore (reader_line r);
-                 go ()
-               end)
+                 Buffer.add_string out (reader_read r n)
+               end;
+               ignore (reader_line r);
+               go ())
   in
   go ();
   if !too_large then Body_too_large else Body (Buffer.contents out)
@@ -184,7 +196,10 @@ let read_body_of (r : reader) (headers : (string * string) list) max_body_bytes 
   | Some len_s -> (
       match int_of_string_opt (String.trim len_s) with
       | Some n when n > 0 ->
-          if body_size_exceeded max_body_bytes n then Body_too_large
+          if body_size_exceeded max_body_bytes n then begin
+            reader_discard r n;
+            Body_too_large
+          end
           else Body (reader_read r n)
       | _ -> Body "")
   | None -> (
