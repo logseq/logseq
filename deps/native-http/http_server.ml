@@ -34,6 +34,7 @@ and conn =
 
 and server =
   { srv_handler : req -> res -> unit
+  ; srv_max_body_bytes : int option
   ; srv_mu : Mutex.t
   ; mutable srv_listen : Unix.file_descr option
   ; srv_conns : conn list ref
@@ -136,38 +137,56 @@ let read_headers (r : reader) : (string * string) list option =
   in
   go []
 
-let read_chunked_body (r : reader) : string =
+type body_read =
+  | Body of string
+  | Body_too_large
+
+let body_size_exceeded max_body_bytes size =
+  match max_body_bytes with
+  | Some max_bytes -> size > max_bytes
+  | None -> false
+
+let read_chunked_body (r : reader) max_body_bytes : body_read =
   let out = Buffer.create 4096 in
+  let total = ref 0 in
+  let too_large = ref false in
   let rec go () =
-    match reader_line r with
-    | None -> ()
-    | Some line ->
-        let size_str =
-          match String.index_opt line ';' with
-          | Some i -> String.sub line 0 i
-          | None -> line
-        in
-        (match int_of_string_opt ("0x" ^ String.trim size_str) with
-         | None | Some 0 -> ignore (read_headers r)
-         | Some n ->
-             Buffer.add_string out (reader_read r n);
-             ignore (reader_line r);
-             go ())
+    if not !too_large then
+      match reader_line r with
+      | None -> ()
+      | Some line ->
+          let size_str =
+            match String.index_opt line ';' with
+            | Some i -> String.sub line 0 i
+            | None -> line
+          in
+          (match int_of_string_opt ("0x" ^ String.trim size_str) with
+           | None | Some 0 -> ignore (read_headers r)
+           | Some n ->
+               total := !total + n;
+               if body_size_exceeded max_body_bytes !total then too_large := true
+               else begin
+                 Buffer.add_string out (reader_read r n);
+                 ignore (reader_line r);
+                 go ()
+               end)
   in
   go ();
-  Buffer.contents out
+  if !too_large then Body_too_large else Body (Buffer.contents out)
 
-let read_body_of (r : reader) (headers : (string * string) list) : string =
+let read_body_of (r : reader) (headers : (string * string) list) max_body_bytes : body_read =
   match header_lookup headers "content-length" with
   | Some len_s -> (
       match int_of_string_opt (String.trim len_s) with
-      | Some n when n > 0 -> reader_read r n
-      | _ -> "")
+      | Some n when n > 0 ->
+          if body_size_exceeded max_body_bytes n then Body_too_large
+          else Body (reader_read r n)
+      | _ -> Body "")
   | None -> (
       match header_lookup headers "transfer-encoding" with
       | Some te when String.lowercase_ascii (String.trim te) = "chunked" ->
-          read_chunked_body r
-      | _ -> "")
+          read_chunked_body r max_body_bytes
+      | _ -> Body "")
 
 let write_all (fd : Unix.file_descr) (data : string) : unit =
   let bytes = Bytes.unsafe_of_string data in
@@ -195,6 +214,12 @@ let status_reason = function
   | 500 -> "Internal Server Error"
   | 503 -> "Service Unavailable"
   | code -> string_of_int code
+
+let write_simple_response conn status body =
+  write_all conn.conn_fd
+    (Printf.sprintf
+       "HTTP/1.1 %d %s\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
+       status (status_reason status) (String.length body) body)
 
 let res_send_raw (res : res) (data : string) : unit =
   if String.length data > 0 then write_all res.res_fd data
@@ -294,60 +319,72 @@ let serve_connection (conn : conn) : unit =
         | Some (meth, url) -> (
             match read_headers r with
             | None -> conn_close conn
-            | Some headers ->
-                let body = read_body_of r headers in
-                let req =
-                  { req_method_ = meth
-                  ; req_url_ = url
-                  ; req_headers_ = headers
-                  ; req_body_ = body
-                  ; req_conn = conn
-                  }
-                in
-                let res =
-                  { res_fd = conn.conn_fd
-                  ; res_mu = Mutex.create ()
-                  ; res_head_sent = false
-                  ; res_chunked = false
-                  ; res_ended = false
-                  ; res_close =
-                      (match header_lookup headers "connection" with
-                       | Some v when String.lowercase_ascii (String.trim v) = "close" ->
-                           true
-                       | _ -> false)
-                  }
-                in
-                (try conn.conn_server.srv_handler req res
-                 with exn ->
-                   (try if not res.res_head_sent then write_head res ~status:500 ~headers:[]
-                    with _ -> ());
-                   (try res_end res with _ -> ());
-                   log_error exn);
-                if res.res_ended && not res.res_close then loop ()
-                else if conn.conn_closed then ()
-                else if res.res_ended && res.res_close then conn_close conn
-                else
-                  let rec wait_end () =
-                    if res.res_ended then
-                      if res.res_close then conn_close conn else loop ()
+            | Some headers -> (
+                match read_body_of r headers conn.conn_server.srv_max_body_bytes with
+                | Body_too_large ->
+                    write_simple_response conn 413 "Content Too Large";
+                    conn_close conn
+                | Body body ->
+                    let req =
+                      { req_method_ = meth
+                      ; req_url_ = url
+                      ; req_headers_ = headers
+                      ; req_body_ = body
+                      ; req_conn = conn
+                      }
+                    in
+                    let res =
+                      { res_fd = conn.conn_fd
+                      ; res_mu = Mutex.create ()
+                      ; res_head_sent = false
+                      ; res_chunked = false
+                      ; res_ended = false
+                      ; res_close =
+                          (match header_lookup headers "connection" with
+                           | Some v when String.lowercase_ascii (String.trim v) = "close" ->
+                               true
+                           | _ -> false)
+                      }
+                    in
+                    (try conn.conn_server.srv_handler req res
+                     with exn ->
+                       (try if not res.res_head_sent then write_head res ~status:500 ~headers:[]
+                        with _ -> ());
+                       (try res_end res with _ -> ());
+                       log_error exn);
+                    if res.res_ended && not res.res_close then loop ()
                     else if conn.conn_closed then ()
+                    else if res.res_ended && res.res_close then conn_close conn
                     else
-                      match
-                        (try Unix.select [ conn.conn_fd ] [] [] 5.0
-                         with Unix.Unix_error _ -> ([], [], []))
-                      with
-                      | [], _, _ -> wait_end ()
-                      | _ -> (
-                          match reader_fill r with
-                          | false -> conn_close conn
-                          | true -> wait_end ())
-                  in
-                  wait_end ()))
+                      let rec wait_end () =
+                        if res.res_ended then
+                          if res.res_close then conn_close conn else loop ()
+                        else if conn.conn_closed then ()
+                        else
+                          match
+                            (try Unix.select [ conn.conn_fd ] [] [] 5.0
+                             with Unix.Unix_error _ -> ([], [], []))
+                          with
+                          | [], _, _ -> wait_end ()
+                          | _ -> (
+                              match reader_fill r with
+                              | false -> conn_close conn
+                              | true -> wait_end ())
+                      in
+                      wait_end ())))
   in
   try loop () with _ -> conn_close conn
 
-let create (handler : req -> res -> unit) : server =
-  { srv_handler = handler; srv_mu = Mutex.create (); srv_listen = None; srv_conns = ref [] }
+let create ?max_body_bytes (handler : req -> res -> unit) : server =
+  (match max_body_bytes with
+   | Some max_bytes when max_bytes <= 0 -> invalid_arg "max_body_bytes must be positive"
+   | _ -> ());
+  { srv_handler = handler
+  ; srv_max_body_bytes = max_body_bytes
+  ; srv_mu = Mutex.create ()
+  ; srv_listen = None
+  ; srv_conns = ref []
+  }
 
 let disable_timeouts (_server : server) : unit = ()
 

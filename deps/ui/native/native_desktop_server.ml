@@ -217,7 +217,8 @@ let route t config req res =
 
 let rec start t config =
   stop t;
-  let server = Http_server.create (fun req res -> route t config req res) in
+  let max_body_bytes = 1024 * 1024 in
+  let server = Http_server.create ~max_body_bytes (fun req res -> route t config req res) in
   match Http_server.listen server ~port:config.Native_server_config.port ~host:config.host with
   | Error exn ->
       Http_server.close server;

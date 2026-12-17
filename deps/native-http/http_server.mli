@@ -10,7 +10,7 @@ type req
 type res
 type server
 
-val create : (req -> res -> unit) -> server
+val create : ?max_body_bytes:int -> (req -> res -> unit) -> server
 val set_error_logger : (string -> unit) -> unit
 val listen : server -> port:int -> host:string -> (int, exn) result
 val close : server -> unit

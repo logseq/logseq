@@ -414,13 +414,13 @@ let decode_chunked body =
   loop 0;
   Buffer.contents out
 
-let http_request ~port ~meth ~path ?(headers = []) ?(body = "") () =
+let http_request ~port ~meth ~path ?(headers = []) ?(body = "") ?content_length () =
   let fd = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
   Unix.connect fd (Unix.ADDR_INET (Unix.inet_addr_loopback, port));
   let request =
     Printf.sprintf
       "%s %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\nContent-Length: %d\r\n%s\r\n%s"
-      meth path port (String.length body)
+      meth path port (Option.value content_length ~default:(String.length body))
       (String.concat "" (List.map (fun (name, value) -> name ^ ": " ^ value ^ "\r\n") headers))
       body
   in
@@ -495,6 +495,12 @@ let test_http_integration () =
               ~body:{|{"method":"logseq.cli.listPages","args":[{}]}|} ()
           in
           check (unauthorized.status = 401) "unauthenticated /api status was %d" unauthorized.status;
+          let oversized =
+            http_request ~port ~meth:"POST" ~path:"/api"
+              ~headers:[ "Content-Type", "application/json" ]
+              ~content_length:(1024 * 1024 + 1) ()
+          in
+          check (oversized.status = 413) "oversized /api status was %d" oversized.status;
           let authorized =
             http_request ~port ~meth:"POST" ~path:"/api"
               ~headers:
