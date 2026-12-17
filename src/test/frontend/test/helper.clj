@@ -29,4 +29,11 @@
              (fn []
                ~@(when-let [post (:after opts)]
                    [post])
-               (~'done))))))))
+               ;; cljs.test starts the next test synchronously inside `done`,
+               ;; i.e. inside promesa's task-drain loop for this promise chain.
+               ;; promesa 11's `processNextTick` keeps a thrown error for the rest
+               ;; of that loop, so a failure here would reject the next test's
+               ;; first `p/let` step with this test's error and cascade through
+               ;; the namespace. Starting the next test on a fresh macrotask
+               ;; keeps each test's promise chain isolated.
+               (js/setTimeout ~'done 0))))))))
