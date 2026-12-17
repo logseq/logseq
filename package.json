@@ -59,7 +59,7 @@
     "style:lint": "stylelint \"resources/css/**/*.css\"",
     "gulp:watch": "gulp watch",
     "gulp:build": "cross-env NODE_ENV=production gulp build",
-    "css:build": "postcss tailwind.all.css -o static/css/style.css --verbose --env production",
+    "css:build": "postcss tailwind.all.css -o static/css/style.css --verbose --env production && node deps/ui/scripts/cache-static-assets.mjs",
     "css:watch": "cross-env TAILWIND_MODE=watch postcss tailwind.all.css -o static/css/style.css --verbose --watch",
     "electron:build": "cd deps/db-worker && opam exec -- dune build js_api && pnpm exec vite build --mode electron",
     "electron:dune-watch": "cd deps/db-worker && opam exec -- dune build js_api --watch",
