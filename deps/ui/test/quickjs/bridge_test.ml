@@ -447,6 +447,64 @@ let invocation_survival_probe () =
          | Error error -> failwith ("permission rejection poisoned the runtime: " ^ error_name error));
         Printf.printf "PASS typed invocation failure leaves runtime usable\n%!")
 
+let callback_slot_probe () =
+  let broker = Plugin_broker.create () in
+  let plugin = get (plugin_id "callback-slot-probe") in
+  (* Editor_command only because the probe reports the slot it allocated
+     through a command program; slot allocation itself needs no capability. *)
+  let session = Plugin_broker.open_session broker plugin [Editor_command] in
+  let runtime = get (Quickjs_runtime.create broker session) in
+  Fun.protect ~finally:(fun () -> Quickjs_runtime.close runtime; flush ()) (fun () ->
+    let source =
+      {|let first = 0;
+        export async function run(host) {
+          if (first === 0) {
+            const slot = (await host.allocateCallback(() => [])).slot;
+            const other = (await host.allocateCallback(() => [])).slot;
+            if (slot === other) throw new Error("slots collided");
+            first = slot;
+            return [{kind: "insertText", text: String(slot)}];
+          }
+          await host.releaseCallbacks([first]);
+          const reused = (await host.allocateCallback(() => [])).slot;
+          if (reused !== first) throw new Error("released slot was not reused");
+          await host.releaseCallbacks([first]);
+          return [];
+        }|}
+    in
+    match Quickjs_runtime.load runtime ~source with
+    | Error error -> failwith ("callback slot probe load: " ^ error_name error)
+    | Ok callback ->
+        let services : Plugin_broker.services =
+          { get_editing_context = (fun () -> Ui_task.resolve (Ok context))
+          ; current = (fun () -> true) }
+        in
+        let invoke () =
+          let invocation = Plugin_broker.begin_invocation broker session services in
+          let observed = observe (Quickjs_runtime.invoke_command runtime invocation callback) in
+          until runtime (fun () -> Option.is_some !observed);
+          Option.get !observed
+        in
+        let slot =
+          match invoke () with
+          | Ok program -> (
+              match actions program with
+              | [ Insert_text text ] -> int_of_string text
+              | _ -> failwith "callback slot probe returned unexpected actions")
+          | Error error -> failwith ("callback slot probe: " ^ error_name error)
+        in
+        (* [callback_count] is owner-scoped, so assert through the same predicate
+           the runtime exposes rather than reconstructing a callback id. *)
+        if Plugin_protocol.callback_slot (get (Quickjs_runtime.event_callback runtime slot)) <> slot then
+          failwith "live callback slot was not invocable";
+        (match invoke () with
+         | Ok program when actions program = [] -> ()
+         | Ok _ -> failwith "callback slot probe returned unexpected actions"
+         | Error error -> failwith ("callback slot reuse: " ^ error_name error));
+        if Quickjs_runtime.event_callback runtime slot <> Error Invalid_request then
+          failwith "released callback slot stayed invocable";
+        Printf.printf "PASS released callback slots are reusable\n%!")
+
 let media_url_of node =
   let open Plugin_ui in
   match node with
@@ -633,6 +691,7 @@ let macro_generation_lifecycle_probe () =
 
 let () =
   invocation_survival_probe ();
+  callback_slot_probe ();
   network_probe ();
   media_redirect_probe ();
   macro_generation_lifecycle_probe ();

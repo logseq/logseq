@@ -49,6 +49,11 @@ typedef struct Bridge {
     JSValue handler, result, object_proto, array_proto;
     JSValue callbacks[MAX_CALLBACKS];
     int callback_count, selected_slot;
+    /* Released slots, reused before the high-water mark grows: a reactive view
+       whose shape changes allocates a slot per new path, so a fixed 1024-slot
+       ceiling without reuse retired the runtime on ordinary plugins. */
+    int free_slots[MAX_CALLBACKS];
+    int free_count;
     JSClassID object_class, array_class;
     pthread_t owner;
     int error, interrupted, active, epoch, next_request, calls;
@@ -470,6 +475,27 @@ static JSModuleDef *deny_module(JSContext *context, const char *name, void *opaq
     return NULL;
 }
 
+/* Slots are 1-based: 0 is reserved for the plugin entry point, which is not a
+   host callback. */
+static int take_callback_slot(Bridge *bridge) {
+    if (bridge->free_count > 0) return bridge->free_slots[--bridge->free_count];
+    if (bridge->callback_count >= MAX_CALLBACKS) return 0;
+    return ++bridge->callback_count;
+}
+
+static void release_callback_slot(Bridge *bridge, int slot) {
+    if (slot < 1 || slot > bridge->callback_count) return;
+    if (!JS_IsFunction(bridge->context, bridge->callbacks[slot - 1])) return;
+    JS_FreeValue(bridge->context, bridge->callbacks[slot - 1]);
+    bridge->callbacks[slot - 1] = JS_UNDEFINED;
+    bridge->free_slots[bridge->free_count++] = slot;
+}
+
+static int slot_is_live(Bridge *bridge, int slot) {
+    return slot >= 1 && slot <= bridge->callback_count &&
+           JS_IsFunction(bridge->context, bridge->callbacks[slot - 1]);
+}
+
 static JSValue host_request(JSContext *context, JSValueConst this_value, int argc,
                             JSValueConst *argv, int magic, JSValue *data) {
     (void)this_value; (void)magic;
@@ -485,23 +511,38 @@ static JSValue host_request(JSContext *context, JSValueConst this_value, int arg
         return JS_Throw(context, JS_NewString(context, error_names[UNSUPPORTED]));
     if (callback_arg >= 0 && !JS_IsFunction(context, argv[callback_arg]))
         return JS_Throw(context, JS_NewString(context, error_names[INVALID]));
-    if (callback_arg >= 0 && bridge->callback_count >= MAX_CALLBACKS)
-        return JS_Throw(context, JS_NewString(context, error_names[RESOURCE]));
     if (bridge->calls >= MAX_CALLS || bridge->next_request == INT_MAX) {
         bridge->error = RESOURCE;
         return JS_ThrowInternalError(context, "Plugin request budget exhausted");
     }
+    int slot = 0;
+    if (callback_arg >= 0) {
+        slot = take_callback_slot(bridge);
+        if (slot == 0) {
+            bridge->error = RESOURCE;
+            return JS_Throw(context, JS_NewString(context, error_names[RESOURCE]));
+        }
+    }
     int index = 0;
     while (index < MAX_CALLS && bridge->pending[index].state) index++;
-    if (index == MAX_CALLS) { bridge->error = RESOURCE; return JS_ThrowOutOfMemory(context); }
+    if (index == MAX_CALLS) {
+        if (slot) release_callback_slot(bridge, slot);
+        bridge->error = RESOURCE;
+        return JS_ThrowOutOfMemory(context);
+    }
     JSValue input = JS_NewArray(context);
-    if (JS_IsException(input)) { bridge->error = RESOURCE; return input; }
+    if (JS_IsException(input)) {
+        if (slot) release_callback_slot(bridge, slot);
+        bridge->error = RESOURCE;
+        return input;
+    }
     for (int i = 0; i < argc; i++) {
         JSValue argument = callback_arg == i
-            ? JS_NewInt32(context, bridge->callback_count + 1) : JS_DupValue(context, argv[i]);
+            ? JS_NewInt32(context, slot) : JS_DupValue(context, argv[i]);
         if (JS_DefinePropertyValueUint32(context, input, i, argument,
                                         JS_PROP_ENUMERABLE) < 0) {
             JS_FreeValue(context, input);
+            if (slot) release_callback_slot(bridge, slot);
             bridge->error = RESOURCE;
             return JS_EXCEPTION;
         }
@@ -510,13 +551,13 @@ static JSValue host_request(JSContext *context, JSValueConst this_value, int arg
     JSValue promise = JS_NewPromiseCapability(context, functions);
     if (JS_IsException(promise)) {
         JS_FreeValue(context, input);
+        if (slot) release_callback_slot(bridge, slot);
         bridge->error = RESOURCE;
         return promise;
     }
     bridge->pending[index] = (Pending){1, ++bridge->next_request, operation,
                                       functions[0], functions[1], input};
-    if (callback_arg >= 0)
-        bridge->callbacks[bridge->callback_count++] = JS_DupValue(context, argv[callback_arg]);
+    if (slot) bridge->callbacks[slot - 1] = JS_DupValue(context, argv[callback_arg]);
     bridge->calls++;
     return promise;
 }
@@ -612,7 +653,25 @@ CAMLprim value logseq_quickjs_load(value handle, value source) {
 CAMLprim value logseq_quickjs_has_callback(value handle, value slot) {
     CAMLparam2(handle, slot);
     Bridge *bridge = owned(handle);
-    CAMLreturn(Val_bool(Int_val(slot) >= 1 && Int_val(slot) <= bridge->callback_count));
+    CAMLreturn(Val_bool(slot_is_live(bridge, Int_val(slot))));
+}
+
+CAMLprim value logseq_quickjs_release_callback(value handle, value slot) {
+    CAMLparam2(handle, slot);
+    Bridge *bridge = owned(handle);
+    release_callback_slot(bridge, Int_val(slot));
+    CAMLreturn(Val_unit);
+}
+
+/* Live host callbacks, for diagnostics and for the probes that assert slot
+   bookkeeping stays bounded. */
+CAMLprim value logseq_quickjs_callback_count(value handle) {
+    CAMLparam1(handle);
+    Bridge *bridge = owned(handle);
+    int live = 0;
+    for (int i = 0; i < bridge->callback_count; i++)
+        if (JS_IsFunction(bridge->context, bridge->callbacks[i])) live++;
+    CAMLreturn(Val_int(live));
 }
 
 static value start_impl(value handle, value slot, int with_args, value payload) {
@@ -620,7 +679,12 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
     Bridge *bridge = owned(handle);
     if (bridge->active || JS_IsUndefined(bridge->handler)) CAMLreturn(Val_int(INVALID + 1));
     int selected = Int_val(slot);
-    if (selected < 0 || selected > bridge->callback_count) CAMLreturn(Val_int(INVALID + 1));
+    /* A released slot is not an error to the engine: it is a stale event for a
+       control the plugin has already replaced, so fail closed instead of
+       calling a hole. Slot 0 is the plugin entry point, not a callback. */
+    if (selected < 0 || selected > bridge->callback_count ||
+        (selected > 0 && !JS_IsFunction(bridge->context, bridge->callbacks[selected - 1])))
+        CAMLreturn(Val_int(INVALID + 1));
     if (bridge->epoch == INT_MAX) CAMLreturn(Val_int(RESOURCE + 1));
     bridge->epoch++;
     bridge->active = 1;
@@ -683,7 +747,8 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
         {"exportSurfaceSvg", 55, 2}, {"networkFetch", 56, 1},
         {"networkFetchStream", 57, 1}, {"networkCancelStream", 59, 1},
         {"writeClipboardText", 61, 1}, {"showToast", 62, 2},
-        {"subscribeEvent", 45, 2}, {"graphSchema", 63, 1}
+        {"subscribeEvent", 45, 2}, {"graphSchema", 63, 1},
+        {"releaseCallbacks", 64, 1}
     };
     if (JS_IsException(host)) bridge->error = RESOURCE;
     for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]) && bridge->error < 0; i++) {

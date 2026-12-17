@@ -28,4 +28,9 @@ val pump : t -> bool
     waiting on the host cannot advance by itself, so the owner must pump instead
     of waiting for its backstop turn. *)
 val set_wake : t -> (unit -> unit) -> unit
+
+(** Live host callbacks the plugin still holds. The runtime reuses released
+    slots, so callers can assert that a surface re-render handed its unused
+    slots back instead of hoarding them. *)
+val callback_count : t -> int
 val close : t -> unit

@@ -20,6 +20,7 @@ dune_in() (
 )
 
 dune_in "$worker" build --build-dir="$worker/_build/quickjs-sdk" bin/main.exe
+pnpm --dir "$root/libs" run typecheck:quickjs
 dune_in "$ui" build --build-dir="$ui/_build/quickjs-sdk" \
   native/logseq_ui_native.cmxa js_app test/quickjs/sdk_read_probe.exe \
   test/quickjs/sdk_command_probe.exe test/quickjs/package_probe.exe test/quickjs/ui_probe.exe

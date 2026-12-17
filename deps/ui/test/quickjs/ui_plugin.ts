@@ -219,4 +219,59 @@ void logseq.ready(async () => {
   })
 
   await logseq.Editor.setBulletThreading({ enabled: true, width: 2, color: '#ff8800' })
+
+  /* Slot bookkeeping regression: a view whose shape changes allocates a
+     path-keyed callback slot per new path, and the host's callback table is
+     bounded. Shrinking from 40 rows to 1 must hand the 39 unused slots back;
+     without that the second growth would need 79 live entries instead of 40.
+     Row counts stay well under the per-invocation host-call budget. */
+  const rows = logseq.state(40)
+  await logseq.UI.panel({ key: 'growth', title: 'Growth probe' }, () =>
+    ui.column(
+      Array.from({ length: rows.value }, (_, index) =>
+        ui.button({ label: 'row ' + String(index), onPress: () => {} })
+      )
+    ) as never
+  )
+  for (const count of [1, 40]) {
+    rows.value = count
+    await logseq.Settings.all()
+  }
+
+  /* Layout-switch regression: a panel that toggles between two layouts of 128
+     replaced controls must hand the obsolete slots back in one bounded release
+     request. One allocation per control plus the tree push plus one release
+     stays inside the 256-call host budget; a release call per old slot would
+     retire the runtime with Resource_limit. */
+  const layout = logseq.state<'bare' | 'flat' | 'nested'>('bare')
+  const flat = () =>
+    Array.from({ length: 128 }, (_, index) =>
+      ui.button({ label: 'flat ' + String(index), onPress: () => {} })
+    )
+  const nested = () =>
+    Array.from({ length: 128 }, (_, index) =>
+      ui.button({ label: 'nested ' + String(index), onPress: () => {} })
+    )
+  await logseq.UI.panel({ key: 'churn', title: 'Churn probe' }, () => {
+    const body =
+      layout.value === 'flat'
+        ? flat()
+        : layout.value === 'nested'
+          ? [ui.column(nested())]
+          : []
+    return ui.column([
+      ui.button({
+        label: 'switch layout',
+        onPress: () => {
+          layout.value =
+            layout.value === 'bare'
+              ? 'flat'
+              : layout.value === 'flat'
+                ? 'nested'
+                : 'bare'
+        },
+      }),
+      ...body,
+    ]) as never
+  })
 })
