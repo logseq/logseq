@@ -19,7 +19,11 @@ void logseq.ready(async () => {
     const prop = await editor.upsertProperty(
       'rating', { type: 'number', cardinality: 'one' }, { name: 'Review score' }
     )
-    await editor.upsertProperty('rating', { hide: true })
+    await editor.upsertProperty('rating', { hide: true, public: true })
+    const visible = await logseq.DB.q(
+      '[:find ?p . :in $ ?p :where [?p :logseq.property/public? true]]', prop.id
+    )
+    if (visible !== prop.id) throw Error('missing public flag')
     const updated = await editor.getProperty('rating')
     if (updated?.title !== 'Review score' || updated.type !== 'number')
       throw Error('partial update replaced the property name or type')

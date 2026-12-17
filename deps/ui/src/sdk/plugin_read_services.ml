@@ -103,7 +103,7 @@ let property_schema_wire schema =
     opt "logseq.property/type" Wire.kw schema.property_type;
     opt "db/cardinality" (fun card -> Wire.kw ("db.cardinality/" ^ card)) schema.cardinality;
     opt "logseq.property/hide?" (fun b -> Wire.Bool b) schema.hide;
-    opt "public?" (fun b -> Wire.Bool b) schema.public])
+    opt "logseq.property/public?" (fun b -> Wire.Bool b) schema.public])
 
 let capture_editor_impl ?selected_override ?editing_transform ~id () =
   let snapshot = Runtime.model () in
