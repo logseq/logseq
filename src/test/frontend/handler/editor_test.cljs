@@ -655,7 +655,7 @@
     (test-helper/load-test-files [{:page {:block/title "foo"}
                                    :blocks [{:block/title "bar"}]}])
     (let [block (some #(when (= "bar" (:block/title %)) %) (:block/_page (db/get-page "foo")))
-          input-id "edit-block-test"
+          input-id (str "edit-block-" (:block/uuid block))
           input #js {:value "bar #lec"}
           ;; one promise per save sent; the db isn't touched, so the text stays unsaved
           sent (atom [])
@@ -693,7 +693,7 @@
     (test-helper/load-test-files [{:page {:block/title "foo"}
                                    :blocks [{:block/title "bar"}]}])
     (let [block (some #(when (= "bar" (:block/title %)) %) (:block/_page (db/get-page "foo")))
-          input-id "edit-block-test"
+          input-id (str "edit-block-" (:block/uuid block))
           input #js {:value "bar #lec"}
           sent (atom [])
           happened (atom [])
@@ -727,7 +727,7 @@
     (test-helper/load-test-files [{:page {:block/title "foo"}
                                    :blocks [{:block/title "bar"}]}])
     (let [block (some #(when (= "bar" (:block/title %)) %) (:block/_page (db/get-page "foo")))
-          input-id "edit-block-test"
+          input-id (str "edit-block-" (:block/uuid block))
           input #js {:value "bar #lec"}
           sent (atom [])
           happened (atom [])
@@ -757,6 +757,24 @@
                   (is (= [:moved :esc] @happened) "and acts though the move failed")))))
           (p/catch #(is (nil? %)))
           (p/finally (fn [] (done)))))))
+
+(deftest save-current-block-takes-no-text-from-another-blocks-editor
+  (test-helper/load-test-files [{:page {:block/title "foo"}
+                                 :blocks [{:block/title "bar"}]}])
+  (let [block (some #(when (= "bar" (:block/title %)) %) (:block/_page (db/get-page "foo")))
+        ;; editing moved to "bar", whose editor isn't rendered yet: the
+        ;; block left's is still focused, and is the input found
+        left-id (str "edit-block-" (random-uuid))
+        left #js {:value "top #lec"}
+        sent (atom [])]
+    (with-redefs [state/get-editor-action (constantly nil)
+                  state/get-edit-block (constantly block)
+                  state/get-edit-input-id (constantly left-id)
+                  gdom/getElement (fn [id] (when (= left-id id) left))
+                  editor/save-block-aux! (fn [_block value _opts] (swap! sent conj value) nil)]
+      (editor/save-current-block!)
+      (editor/save-current-block! {:force? true})
+      (is (empty? @sent) "bar isn't saved with the text of the block left"))))
 
 (deftest block-default-collapsed-respects-ignore-block-collapsed-flag
   (with-redefs [db/entity (constantly nil)]

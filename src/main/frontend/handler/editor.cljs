@@ -1456,7 +1456,12 @@
                block (state/get-edit-block)
                db-block (when-let [block-id (:block/uuid block)]
                           (db/entity [:block/uuid block-id]))
-               elem (and input-id (gdom/getElement input-id))
+               ;; not another block's editor: right after a move to a block
+               ;; whose editor isn't rendered yet, the one left is still
+               ;; focused and found, and its text isn't this block's
+               elem (and input-id
+                         (= input-id (str "edit-block-" (:block/uuid block)))
+                         (gdom/getElement input-id))
                db-content (:block/title db-block)
                db-content-without-heading (and db-content
                                                (common-util/safe-subs db-content (:block/level db-block)))
