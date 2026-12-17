@@ -261,6 +261,57 @@
     (assert-recedes false))
   (close-omnibox!))
 
+(defn- record-frames!
+  "From the next frame on, note in each (about 90 of them) whether the
+   picker is up, whether its fade-in runs, and whether the first result
+   group's opacity transition runs."
+  []
+  (w/eval-js
+   "(() => {
+      const log = window.__recedeFrames = [];
+      const loop = () => {
+        const group = document.querySelector('.cmdk-results-list')?.firstElementChild;
+        const picker = document.querySelector('[data-cmdk-tag-picker]');
+        log.push({picker: !!picker,
+                  fade: !!picker && picker.getAnimations().some(a => a.animationName === 'enter'),
+                  dim: !!group && group.getAnimations().some(a => a.transitionProperty === 'opacity')});
+        if (log.length < 90) requestAnimationFrame(loop);
+      };
+      requestAnimationFrame(loop);
+    })()"))
+
+(defn- first-frame
+  "The first recorded frame where `pred` holds, or nil."
+  [pred]
+  (let [frames (json/read-value (w/eval-js "JSON.stringify(window.__recedeFrames)")
+                                json/keyword-keys-object-mapper)]
+    (first (keep-indexed #(when (pred %2) %1) frames))))
+
+(deftest the-omnibox-recedes-in-step-with-the-picker
+  (ensure-tag! "Lecture")
+  (open-omnibox!)
+  (type-in-omnibox! "Frames ")
+  (util/wait-timeout 500)
+
+  (testing "the list starts receding in the frame the picker starts fading in"
+    (record-frames!)
+    (type-in-omnibox! "#lec")
+    (w/wait-for picker)
+    (util/wait-timeout 1000)
+    (let [fade (first-frame :fade)]
+      (is (some? fade))
+      (is (= fade (first-frame :dim)))))
+
+  (testing "it starts coming back in the frame the picker is gone"
+    (record-frames!)
+    (k/esc)
+    (w/wait-for-not-visible picker)
+    (util/wait-timeout 1000)
+    (let [gone (first-frame (complement :picker))]
+      (is (some? gone))
+      (is (= gone (first-frame :dim)))))
+  (close-omnibox!))
+
 (defn- keycap
   "A keycap in the picker's footer."
   [text]

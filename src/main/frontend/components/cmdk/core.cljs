@@ -2953,6 +2953,7 @@
   (let [[_highlighted] (hooks/use-atom (::highlighted-item state))
         tag-ctx (::tag-ctx state)
         [_tag-open?] (hooks/use-atom (:*open? tag-ctx))
+        [_tag-recede] (hooks/use-atom (:*recede tag-ctx))
         [_tag-composing?] (hooks/use-atom (:*composing? tag-ctx))
         [_tag-idx] (hooks/use-atom (:*idx tag-ctx))
         [_tag-caret] (hooks/use-atom (:*caret tag-ctx))
@@ -3017,7 +3018,7 @@
         :cache-key (str action "|" capture-label "|" (:text primary))
         ;; While ↵ picks in the tag picker the bar recedes with the list, and
         ;; its ↵ button hides (cmdk.css): the picker's footer says the keys.
-        :class (when (tag-pill/picks-on-enter? tag-ctx) "is-behind-tag-picker")}))))
+        :class (when (tag-pill/footer-recedes? tag-ctx) "is-behind-tag-picker")}))))
 
 (hsx/defc search-only
   [state group-name]
@@ -3238,6 +3239,7 @@
         ;; while it is up, a "Did you mean" row once it closes, and the tag
         ;; list's counts
         [_tag-open?] (hooks/use-atom (:*open? (::tag-ctx state)))
+        [_tag-recede] (hooks/use-atom (:*recede (::tag-ctx state)))
         [_tag-composing?] (hooks/use-atom (:*composing? (::tag-ctx state)))
         [_tag-catalog] (hooks/use-atom (:*catalog (::tag-ctx state)))
         [_tag-pages] (hooks/use-atom (:*loaded (::tag-ctx state)))
@@ -3250,9 +3252,10 @@
         results-ordered (state->results-ordered state)
         all-items (mapcat last results-ordered)
         first-item (default-item all-items)
-        ;; while the tag picker owns the keys, no result is highlighted and
+        ;; while the tag picker owns the keys no result is highlighted, and
         ;; the list recedes behind it
         tag-picking? (tag-pill/picking? (::tag-ctx state))
+        tag-receded? (tag-pill/list-recedes? (::tag-ctx state))
         highlight-item (when-not tag-picking? first-item)
         show-preview? (and preview-enabled? (previewable-item? debounced-item) (not sidebar?))]
     (hooks/use-effect!
@@ -3300,7 +3303,7 @@
      ;; Results and preview scroll with overlay thumbs, no reserved gutter.
      [:div.cmdk-body {:data-overlay-scrollbars true}
       [:div.cmdk-results-list.ui__scroll-fade {:class (cond-> (if sidebar? "" "pb-14")
-                                                        tag-picking? (str " is-behind-tag-picker"))
+                                                        tag-receded? (str " is-behind-tag-picker"))
             :ref #(let [*ref (::scroll-container-ref state)]
                     (ui/paint-fade-surface! %)
                     (when-not @*ref (reset! *ref %)))

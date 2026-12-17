@@ -275,7 +275,23 @@
       (type! ctx "Plan #Reading" true)
       (is (tag-pill/picking? ctx))
       (is (not (tag-pill/picks-on-enter? ctx)))
-      (is (= ["{1} keep as text"] (footer-keys ctx))))))
+      (is (tag-pill/list-recedes? ctx))
+      (is (not (tag-pill/footer-recedes? ctx)))
+      (is (= ["{1} keep as text"] (footer-keys ctx))))
+    (testing "list and footer stay marked through the close until the popover is gone (cmdk.css times the dim by it)"
+      (type! ctx "Plan #rea" true)
+      (is (tag-pill/list-recedes? ctx))
+      (is (tag-pill/footer-recedes? ctx))
+      ;; what the mounted popover records
+      (reset! (:*recede ctx) :footer)
+      ;; closed (↵, Esc): its popover leaves in a later commit
+      (type! ctx "Plan #Reading " false)
+      (is (tag-pill/list-recedes? ctx))
+      (is (tag-pill/footer-recedes? ctx))
+      ;; gone
+      (reset! (:*recede ctx) nil)
+      (is (not (tag-pill/list-recedes? ctx)))
+      (is (not (tag-pill/footer-recedes? ctx))))))
 
 (deftest a-tag-decision-lives-in-the-picker-alone
   (load-graph!)

@@ -45,6 +45,10 @@
      :popup-id (keyword "cmdk-tag-picker" id)
      :listbox-id (str "cmdk-tag-picker-" id)
      :*open? (atom false)
+     ;; while the popover is mounted, how the Omnibox recedes behind it:
+     ;; :list, or :footer (the list and the footer, ↵ picking). Kept through
+     ;; its close, until it's gone: cmdk.css times the dim by the popover.
+     :*recede (atom nil)
      :*composing? (atom false)
      :*caret (atom 0)
      :*idx (atom 0)
@@ -439,6 +443,24 @@
    row, as the footer says."
   [ctx]
   (picks-on-enter?* (model ctx)))
+
+;; The Omnibox marks its list and footer as behind the picker while it picks
+;; and on until the popover is gone; cmdk.css dims them only while the
+;; popover is on screen, so they fade with it in the same frame both ways
+;; (the popover leaves in a later React commit than the picking state).
+
+(defn list-recedes?
+  "Whether the Omnibox's list is behind the picker."
+  [ctx]
+  (or (picking? ctx) (some? @(:*recede ctx))))
+
+(defn footer-recedes?
+  "Whether the Omnibox's footer is behind the picker too: while ↵ picks in
+   it."
+  [ctx]
+  (if (picking? ctx)
+    (picks-on-enter? ctx)
+    (= :footer @(:*recede ctx))))
 
 ;; Rewriting the input --------------------------------------------------------
 
@@ -1206,9 +1228,16 @@
         [_idx] (hooks/use-atom (:*idx ctx))
         [_catalog] (hooks/use-atom (:*catalog ctx))
         [_loaded] (hooks/use-atom (:*loaded ctx))
-        {:keys [rows reserved] :as m} (model ctx)
+        {:keys [active rows reserved] :as m} (model ctx)
         config (item-renderer-config)
         total (count rows)]
+    ;; how the Omnibox recedes: set while picking, left as it was through
+    ;; the close, gone with the popover
+    (hooks/use-layout-effect!
+     (fn []
+       (when active
+         (reset! (:*recede ctx) (if (picks-on-enter?* m) :footer :list)))))
+    (hooks/use-layout-effect! (fn [] #(reset! (:*recede ctx) nil)) [])
     [:<>
      [:div {:role "listbox"
             :id (:listbox-id ctx)
