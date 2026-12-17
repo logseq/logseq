@@ -1,5 +1,7 @@
 (ns logseq.e2e.tag-basic-test
-  (:require [clojure.test :refer [deftest testing is use-fixtures run-test run-tests]]
+  (:require [clojure.string :as string]
+            [clojure.test :refer [deftest testing is use-fixtures run-test run-tests]]
+            [logseq.e2e.api :refer [ls-api-call!]]
             [logseq.e2e.assert :as assert]
             [logseq.e2e.block :as b]
             [logseq.e2e.fixtures :as fixtures]
@@ -24,3 +26,29 @@
 
 (deftest new-tag-test
   (add-new-tags "tag-test-"))
+
+(defn- pages-named
+  "Ids of the pages and tags named `page-name`, whatever the case."
+  [page-name]
+  (ls-api-call! :datascript_query
+                (format "[:find [?e ...] :where [?e :block/name %s]]"
+                        (pr-str (string/lower-case page-name)))))
+
+(defn- assert-one-tag
+  "Once the block shows `#tag-name`, the graph holds one page of that name, a tag."
+  [tag-name]
+  (assert/assert-is-visible (format ".ls-page-blocks .ls-block a.tag[data-ref='%s']" tag-name))
+  ;; a second one would come from a save sent with the first
+  (util/wait-timeout 500)
+  (let [ids (pages-named tag-name)]
+    (is (= 1 (count ids)) (str "pages named " tag-name ": " (pr-str ids)))
+    (is (seq (ls-api-call! :editor.getTag tag-name)))))
+
+(deftest esc-on-a-new-tag-makes-one-tag
+  (testing "`#lec` with the tag picker open, Esc, then leaving the block makes one tag lec"
+    (util/press-seq "#lec" {:delay 20})
+    (assert/assert-is-visible "a.menu-link:has-text('New tag')")
+    (is (empty? (pages-named "lec")) "nothing is made while typing")
+    (k/esc)
+    (util/exit-edit)
+    (assert-one-tag "lec")))
