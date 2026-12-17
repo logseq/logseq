@@ -12,6 +12,7 @@
 @import "@highlightjs/cdn-assets/styles/obsidian.css";
 @import "pdfjs-dist/web/pdf_viewer.css";
 @import "./resources/css/tabler-extension.css";
+@import "./resources/css/codemirror.solarized.css";
 @import "./resources/css/codemirror.lsradix.css";
 @import "./resources/css/lui.css";
 @import "./resources/css/lui-core.css";
