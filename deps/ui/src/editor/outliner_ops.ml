@@ -2175,24 +2175,35 @@ let apply_and_refresh_result ?opts ops =
 
 
 
+let fetch_block_for_editor_resync repo uuid =
+  let* result = Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
+    (Wire.Array [Wire.Map
+      [Wire.kw "id", Wire.Uuid uuid;
+       Wire.kw "opts", Wire.Map [Wire.kw "children?", Wire.Bool false]]])
+  in
+  check_loader_result result;
+  Js.Promise.resolve
+    (List.find_map (fun pair ->
+       match Wire.block_of_pair pair with
+       | Some (Wire.Map _ as block)
+         when Wire.map_get_uuid block "block/uuid" = Some uuid ->
+           Some (Decode.block_of_wire block)
+       | _ -> None) (Wire.elems result))
+
 let block_for_editor_resync (context : Model.t) (e : S.editing) =
   match e.scope, context.repo with
   | "quick-add", Some repo ->
       (* The dialog keeps its own block snapshot. It can still contain
          the pre-save title when autosave advances the editor's base. *)
-      let* result = Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
-        (Wire.Array [Wire.Map
-          [Wire.kw "id", Wire.Uuid e.uuid;
-           Wire.kw "opts", Wire.Map [Wire.kw "children?", Wire.Bool false]]])
-      in
-      check_loader_result result;
-      Js.Promise.resolve
-        (List.find_map (fun pair ->
-           match Wire.block_of_pair pair with
-           | Some (Wire.Map _ as block)
-             when Wire.map_get_uuid block "block/uuid" = Some e.uuid ->
-               Some (Decode.block_of_wire block)
-           | _ -> None) (Wire.elems result))
+      fetch_block_for_editor_resync repo e.uuid
+  | scope, Some repo
+    when Option.exists (fun source -> source.S.source_kind = S.Field_editor)
+           (S.block_source scope) ->
+      (* Field-editor snapshots are presentation data, not a live canonical
+         block source. A filtered table row can even disappear while its
+         popup editor remains open, so resync must read the worker's current
+         block instead of rewinding the edit to the stale opening snapshot. *)
+      fetch_block_for_editor_resync repo e.uuid
   | _ ->
       (* External editors can outlive their debounced property data. *)
       let* () =

@@ -64,11 +64,7 @@ let daemon_bin () =
           "../../../../db-worker/_build/default/bin/main.exe"
       (* launched with the repo root as CWD (e.g. dune exec at root) *)
       ; Filename.concat (Sys.getcwd ())
-          "deps/db-worker/_build/default/bin/main.exe"
-      ; Filename.concat (home ())
-          "repos/logseq-rewrite/deps/db-worker/_build/default/bin/main.exe"
-      ; Filename.concat (home ())
-          "repos/logseq/deps/db-worker/_build/default/bin/main.exe" ]
+          "deps/db-worker/_build/default/bin/main.exe" ]
   in
   match List.find_opt Sys.file_exists candidates with
   | Some p -> p
