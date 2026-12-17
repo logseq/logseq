@@ -14,7 +14,7 @@ let () =
   Shared.set_error_logger (fun error ->
       Worker_log.error "http-server-handler-failed" [ "error", error ])
 
-let create = Shared.create
+let create handler = Shared.create handler
 let disable_timeouts = Shared.disable_timeouts
 
 let listen server ~port ~host =
