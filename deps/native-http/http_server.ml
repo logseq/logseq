@@ -360,27 +360,55 @@ let address_port (server : server) : int option =
       | _ -> None)
 
 let accept_loop (server : server) (listen_fd : Unix.file_descr) : unit =
+  let active () =
+    Mutex.lock server.srv_mu;
+    let active =
+      match server.srv_listen with
+      | Some fd when fd == listen_fd -> true
+      | _ -> false
+    in
+    Mutex.unlock server.srv_mu;
+    active
+  in
+  let accept_ready () =
+    Mutex.lock server.srv_mu;
+    let accepted =
+      match server.srv_listen with
+      | Some fd when fd == listen_fd -> (
+          match
+            (try Some (Unix.accept listen_fd) with Unix.Unix_error _ -> None)
+          with
+          | Some (client_fd, _addr) ->
+              (try Unix.clear_nonblock client_fd with Unix.Unix_error _ -> ());
+              let conn =
+                { conn_fd = client_fd
+                ; conn_mu = Mutex.create ()
+                ; conn_closed = false
+                ; conn_on_close = ref []
+                ; conn_server = server
+                }
+              in
+              server.srv_conns := conn :: !(server.srv_conns);
+              Some conn
+          | None -> None)
+      | _ -> None
+    in
+    Mutex.unlock server.srv_mu;
+    accepted
+  in
   let rec go () =
-    match
-      (try Some (Unix.accept listen_fd) with Unix.Unix_error _ -> None)
-    with
-    | None -> ()
-    | Some (client_fd, _addr) ->
-        let conn =
-          { conn_fd = client_fd
-          ; conn_mu = Mutex.create ()
-          ; conn_closed = false
-          ; conn_on_close = ref []
-          ; conn_server = server
-          }
-        in
-        Mutex.lock server.srv_mu;
-        server.srv_conns := conn :: !(server.srv_conns);
-        Mutex.unlock server.srv_mu;
-        (match server.srv_listen with
-         | Some fd when fd == listen_fd -> ignore (Thread.create serve_connection conn)
-         | _ -> conn_close conn);
-        go ()
+    if active () then begin
+      match
+        (try Unix.select [ listen_fd ] [] [] 0.1
+         with Unix.Unix_error _ -> ([], [], []))
+      with
+      | [], _, _ -> go ()
+      | _ ->
+          (match accept_ready () with
+           | Some conn -> ignore (Thread.create serve_connection conn)
+           | None -> ());
+          go ()
+    end
   in
   go ()
 
@@ -395,6 +423,7 @@ let listen (server : server) ~port ~host : (int, exn) result =
     let domain, inet_addr = resolve_host host in
     let fd = Unix.socket ~cloexec:true domain Unix.SOCK_STREAM 0 in
     Unix.setsockopt fd Unix.SO_REUSEADDR true;
+    Unix.set_nonblock fd;
     let addr = Unix.ADDR_INET (inet_addr, port) in
     Unix.bind fd addr;
     Unix.listen fd 128;
@@ -411,10 +440,10 @@ let close (server : server) : unit =
   let listen_fd = server.srv_listen in
   server.srv_listen <- None;
   let conns = !(server.srv_conns) in
-  Mutex.unlock server.srv_mu;
   (match listen_fd with
    | Some fd ->
        (try Unix.shutdown fd Unix.SHUTDOWN_ALL with Unix.Unix_error _ -> ());
        (try Unix.close fd with Unix.Unix_error _ -> ())
    | None -> ());
+  Mutex.unlock server.srv_mu;
   List.iter conn_close conns
