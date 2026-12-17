@@ -9,6 +9,15 @@ let () =
 
 let check message condition = if not condition then failwith message
 
+let set_structure_gate_pending pending =
+  if pending then
+    Editor_state.structure_owner := Some
+      { Editor_state.structure_token = ref ()
+      ; Editor_state.structure_completion = Js.Promise.resolve ()
+      ; Editor_state.structure_phase = Editor_state.Structure_committing
+      }
+  else Editor_state.structure_owner := None
+
 let () =
   let open_caret = Views_view.query_caret_progress ~from:0. ~target:1.
   and close_caret = Views_view.query_caret_progress ~from:1. ~target:0. in
@@ -6502,7 +6511,7 @@ let () = with_test_entry (fun () ->
   let previous_app = !Native_embed.current_app in
   let previous_editor = !Editor_state.st in
   let previous_elements = !Dom_ext.doc_elements_provider in
-  let previous_pending = !Editor_state.structure_pending in
+  let previous_pending = !Editor_state.structure_owner in
   let previous_edit_input = !Editor_state.last_edit_input_ms in
   let previous_ui_input = !Worker_events.last_ui_input_ms in
   let failures = ref [] in
@@ -6511,7 +6520,7 @@ let () = with_test_entry (fun () ->
   let now = 100000. in
   let with_page popup run =
     Editor_state.st := None;
-    Editor_state.structure_pending := false;
+    set_structure_gate_pending false;
     Editor_state.last_edit_input_ms := 0.;
     Worker_events.last_ui_input_ms := 0.;
     let store = Lui_store.create () in
@@ -6537,7 +6546,7 @@ let () = with_test_entry (fun () ->
     Native_embed.current_app := previous_app;
     Editor_state.st := previous_editor;
     Dom_ext.doc_elements_provider := previous_elements;
-    Editor_state.structure_pending := previous_pending;
+    Editor_state.structure_owner := previous_pending;
     Editor_state.last_edit_input_ms := previous_edit_input;
     Worker_events.last_ui_input_ms := previous_ui_input) (fun () ->
     Dom_ext.doc_elements_provider := (fun () -> incr queries; Native_embed.collect_elements ());
@@ -6547,7 +6556,7 @@ let () = with_test_entry (fun () ->
       let check_busy label ~editing ~pending ~edit_age ~pointer_age ~reload_age =
         Editor_state.set_silent (fun state ->
           {state with editing=(if editing then Some editor else None)});
-        Editor_state.structure_pending := pending;
+        set_structure_gate_pending pending;
         Editor_state.last_edit_input_ms := now -. edit_age;
         Worker_events.last_ui_input_ms := now -. pointer_age;
         let queried = !queries and before = Gc.allocated_bytes () in
@@ -14257,7 +14266,7 @@ let () = with_test_entry (fun () ->
   and previous_sources= !Editor_state.extra_sources and previous_sink= !Editor_sink.current
   and previous_stack= !Views_popup.stack_cells and previous_open= !Views_popup.open_cells
   and previous_popups= !Views_popup.open_popups
-  and previous_pending= !Editor_state.structure_pending
+  and previous_pending= !Editor_state.structure_owner
   and previous_queue=Queue.copy Editor_state.pending_edit_actions
   and previous_real= !Editor_state.pending_edit_real
   and previous_reload= !Runtime.reload_current_view
@@ -14271,7 +14280,7 @@ let () = with_test_entry (fun () ->
     Editor_state.extra_sources:=previous_sources;Editor_sink.current:=previous_sink;
     Views_popup.stack_cells:=previous_stack;Views_popup.open_cells:=previous_open;
     Views_popup.open_popups:=previous_popups;
-    Editor_state.structure_pending:=previous_pending;
+    Editor_state.structure_owner:=previous_pending;
     Queue.clear Editor_state.pending_edit_actions;
     Queue.iter (fun f -> Queue.add f Editor_state.pending_edit_actions) previous_queue;
     Editor_state.pending_edit_real:=previous_real;
@@ -14287,7 +14296,7 @@ let () = with_test_entry (fun () ->
       reset_view_state ();
       Editor_state.extra_sources:=[];Views_popup.stack_cells := [];
       Views_popup.open_cells := [];Views_popup.open_popups:=[];
-      Editor_state.structure_pending:=false;Queue.clear Editor_state.pending_edit_actions;
+      set_structure_gate_pending false;Queue.clear Editor_state.pending_edit_actions;
       Editor_state.pending_edit_real:=0;
       Runtime.reload_current_view:=(fun () -> Js.Promise.resolve ());
       Runtime.reload_current_view_owned:=(fun origin ->

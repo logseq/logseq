@@ -183,11 +183,31 @@ let pending_focus_actions : (unit -> unit) list ref = ref []
 
 (* Structural edits depend on the preceding worker transaction. Input
    received while it commits is replayed in order against the resulting
-   editing session, including keystrokes aimed at a retired sink. *)
-let structure_pending = ref false
-(* A split has already mounted its next editor. Local input can proceed
-   while its ordered worker commits are pending; other commands still wait. *)
-let optimistic_split_ready = ref false
+   editing session, including keystrokes aimed at a retired sink. The
+   owner remains published while its finish callback drains input, but
+   only the committing phase closes the input gate. *)
+type structure_phase =
+  | Structure_committing
+  | Structure_finishing
+
+type structure_operation =
+  { structure_token : unit ref
+  ; structure_completion : unit Js.Promise.t
+  ; mutable structure_phase : structure_phase
+  }
+
+let structure_owner : structure_operation option ref = ref None
+
+let structure_pending () =
+  match !structure_owner with
+  | Some operation -> operation.structure_phase = Structure_committing
+  | None -> false
+
+let clear_structure_owner operation =
+  match !structure_owner with
+  | Some current when current == operation -> structure_owner := None
+  | _ -> ()
+
 let optimistic_input_seq = ref 0
 let optimistic_input_replay : (int * (unit -> unit)) list ref = ref []
 
@@ -208,7 +228,7 @@ let enqueue_edit_action ~real f =
     pending_edit_actions
 
 let drain_edit_actions () =
-  while not !structure_pending && not (Queue.is_empty pending_edit_actions) do
+  while not (structure_pending ()) && not (Queue.is_empty pending_edit_actions) do
     (Queue.take pending_edit_actions) ()
   done
 
@@ -225,7 +245,7 @@ let journal_query_delay_ms () =
   let remaining = if last = 0. then 0. else
     edit_input_idle_ms -. (Ui_services.time_now () -. last) in
   if remaining > 0. then int_of_float (ceil remaining)
-  else if !structure_pending || !pending_focus_actions <> []
+  else if structure_pending () || !pending_focus_actions <> []
           || not (Queue.is_empty pending_edit_actions) then 50
   else 0
 

@@ -26,7 +26,7 @@ let retire session =
 
 let rec close session =
   if owns session then
-    if !S.structure_pending then
+    if S.structure_pending () then
       S.enqueue_edit_action ~real:true (fun () -> close session)
     else match S.editing () with
       | Some e when e.S.uuid = session.uuid && e.S.scope = scope ->
@@ -43,7 +43,7 @@ let rec show ~anchor ~column_width (block : Model.block) =
   let later () = S.enqueue_edit_action ~real:true (fun () ->
     if context = (Runtime.repo (), Runtime.route ()) && !active = None
        && S.editing () = None then show ~anchor ~column_width block) in
-  if !S.structure_pending then
+  if S.structure_pending () then
     S.enqueue_edit_action ~real:true (fun () ->
       if context = (Runtime.repo (), Runtime.route ()) then show ~anchor ~column_width block)
   else match !active, S.editing () with

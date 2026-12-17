@@ -442,7 +442,7 @@ let submit_draft uuid =
       (match e.S.owner with
        | S.Explicit_draft owner when owner#current
            && not (Edit_model.composing e.S.model)
-           && not !S.structure_pending && !S.pending_edit_real = 0
+           && not (S.structure_pending ()) && !S.pending_edit_real = 0
            && !S.pending_focus_actions = [] -> owner#submit e.S.buffer
        | _ -> ())
   | _ -> ()
@@ -468,6 +468,7 @@ type split_batch =
   { owner : Ops.refresh_owner
   ; commits : split_commit Queue.t
   ; mutable running : bool
+  ; mutable input_ready : bool
   ; mutable wake_reconcile : (unit -> unit) option
   ; mutable committed : int
   ; mutable restore : S.editing option
@@ -477,7 +478,7 @@ type split_batch =
 
 let active_split_batch : split_batch option ref = ref None
 (* A retired operation must not release a newer context's input gate. *)
-let structure_owner : (unit ref * unit Js.Promise.t) option ref = ref None
+let structure_owner = S.structure_owner
 
 let split_owned batch =
   match !active_split_batch with Some active -> active == batch | None -> false
@@ -491,6 +492,14 @@ let split_input_pending () =
   | Some batch -> batch.running && split_current batch
   | None -> false
 
+(* Input may stay local only while the active split batch still owns the
+   optimistic editor. The flag belongs to that batch rather than to the
+   global editing session. *)
+let optimistic_split_input_ready () =
+  match !active_split_batch with
+  | Some batch -> batch.input_ready
+  | None -> false
+
 let wake_split_reconciliation batch =
   Option.iter (fun wake -> wake ()) batch.wake_reconcile
 
@@ -502,7 +511,7 @@ let retire_split batch =
   batch.owner.cursor <- None;
   if split_owned batch then begin
     active_split_batch := None;
-    S.optimistic_split_ready := false;
+    batch.input_ready <- false;
     S.optimistic_input_replay := []
   end;
   wake_split_reconciliation batch
@@ -528,7 +537,9 @@ let run_structure ?recover ?current_guard ~restore p finish =
     | None -> context = (Runtime.repo (), Runtime.route ())
   in
   let owned () =
-    (match !structure_owner with Some (active, _) -> active == owner | None -> false)
+    (match !structure_owner with
+     | Some active -> active.S.structure_token == owner
+     | None -> false)
     && match current_guard with
     | Some guard -> guard.structure_owned ()
     | None -> true
@@ -545,12 +556,17 @@ let run_structure ?recover ?current_guard ~restore p finish =
   ignore (owner_complete |> Js.Promise.catch (fun error ->
     Ui_services.log_error ("editor structure failed", error);
     Js.Promise.resolve ()));
-  if claimed then begin
-    structure_owner := Some (owner, owner_complete);
-    S.structure_pending := true
-  end;
+  let operation : S.structure_operation =
+    { S.structure_token = owner
+    ; S.structure_completion = owner_complete
+    ; S.structure_phase = S.Structure_committing
+    }
+  in
+  if claimed then structure_owner := Some operation;
   let current () = owned () && context_current () in
-  let release () = if owned () then S.structure_pending := false in
+  let release () =
+    if owned () then operation.S.structure_phase <- S.Structure_finishing
+  in
   let drain () =
     if owned () && (Option.is_none current_guard || current ()) then begin
       Runtime.flush_now ();
@@ -607,6 +623,14 @@ let run_structure ?recover ?current_guard ~restore p finish =
             guard.structure_finish ();
             finished)
   in
+  ignore
+    (complete
+     |> Js.Promise.then_ (fun () ->
+          S.clear_structure_owner operation;
+          Js.Promise.resolve ())
+     |> Js.Promise.catch (fun _ ->
+          S.clear_structure_owner operation;
+          Js.Promise.resolve ()));
   (Option.get !completion) complete
 
 (* Arm the optimistic editor now and again after canonical rows land. *)
@@ -709,7 +733,7 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
     S.pending_focus_actions :=
       (fun () -> if context = (Runtime.repo (), Runtime.route ()) then enter ())
       :: !S.pending_focus_actions
-  else if !S.structure_pending then
+  else if S.structure_pending () then
     enqueue_after_structure (fun () ->
       if context = (Runtime.repo (), Runtime.route ()) then
         enter ())
@@ -821,7 +845,7 @@ let replay_focus_action action rest =
   match action () with
   | () ->
       drain_gate := false;
-      if not !S.structure_pending && List.length !S.pending_focus_actions >= List.length before then
+      if not (S.structure_pending ()) && List.length !S.pending_focus_actions >= List.length before then
         failwith "Editor input has not reached its editing session"
   | exception error ->
       drain_gate := false;
@@ -840,7 +864,7 @@ let rec drain_exit_input () =
 let rec exit_edit ~select =
   if not (Option.exists initial_click_pending (S.editing_uuid ())) then drain_exit_input ();
   let before = S.editing () in
-  if !S.structure_pending then
+  if S.structure_pending () then
     enqueue_after_structure (fun () ->
       if S.replay_current before (S.editing ()) then exit_edit ~select)
   else if S.ready () then
@@ -943,7 +967,7 @@ let flush_edit () =
       S.set (fun st -> { st with S.editing = None });
       Option.iter (fun save ->
           match !active_split_batch with
-          | Some batch when batch.running && !S.optimistic_split_ready ->
+          | Some batch when batch.running && batch.input_ready ->
               (* The final row still depends on this batch's accepted inserts. *)
               Queue.add
                 { persist = (fun ~context:_ ~current:_ -> Js.Promise.resolve None)
@@ -967,9 +991,9 @@ let after_pending_input ?(dismiss_drafts = true) commit =
       Js.Promise.reject (Failure "Editor context changed before input drained")
     else if not (S.replay_current editing (S.editing ())) then
       Js.Promise.reject (Failure "Draft activation changed before input drained")
-    else if !S.structure_pending then
-      let _, complete = Option.get !structure_owner in
-      let* () = complete in
+    else if S.structure_pending () then
+      let operation = Option.get !structure_owner in
+      let* () = operation.S.structure_completion in
       drain ()
     else if not (Queue.is_empty S.pending_edit_actions) then begin
       S.drain_edit_actions ();
@@ -991,7 +1015,7 @@ let after_pending_input ?(dismiss_drafts = true) commit =
         end else
         if context <> (Runtime.repo (), Runtime.route ())
            || not (S.replay_current editing (S.editing ()))
-           || !S.structure_pending || not (Queue.is_empty S.pending_edit_actions)
+           || S.structure_pending () || not (Queue.is_empty S.pending_edit_actions)
            || !S.pending_focus_actions <> [] then drain () else
         match S.editing () with
         | Some e when S.is_draft e ->
@@ -1222,12 +1246,13 @@ let ltrim s =
    active editor during repeated keys. *)
 let split_batch_for () =
   match !active_split_batch with
-  | Some batch when split_current batch && !S.optimistic_split_ready -> batch
+  | Some batch when split_current batch && batch.input_ready -> batch
   | previous ->
       let entry = Option.get (Runtime.capture_reload_origin ()) in
       Option.iter retire_split previous;
       let batch =
         { owner = Ops.refresh_owner entry; commits = Queue.create (); running = false
+        ; input_ready = false
         ; wake_reconcile = None; committed = 0
         ; restore = None; replay_after = 0; last_response = None }
       in
@@ -1241,7 +1266,7 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
   if batch.running then wake_split_reconciliation batch
   else (
     batch.running <- true;
-    if split_current batch then S.optimistic_split_ready := true;
+    if split_current batch then batch.input_ready <- true;
     let current () = split_current batch in
     let quick_add = restore.S.scope = "quick-add" in
     let refresh_quick_add () =
@@ -1265,7 +1290,7 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
     in
     let reconcile () =
       if not (current ()) then Js.Promise.resolve () else (
-        S.optimistic_split_ready := false;
+        batch.input_ready <- false;
         if quick_add then refresh_quick_add ()
         else
           let* () = Ops.refresh_via_delta ~owner:batch.owner batch.last_response in
@@ -1304,7 +1329,7 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
     in
     let recover is_current =
       if split_owned batch && is_current then begin
-        S.optimistic_split_ready := false;
+        batch.input_ready <- false;
         (match S.editing () with
          | Some e -> Option.iter Ops.release_save (Ops.take_pending_save_for e.S.uuid)
          | None -> ());
@@ -3761,7 +3786,7 @@ let run_history operation =
   let context = Runtime.repo (), Runtime.route () in
   let rec run () =
     if context <> (Runtime.repo (), Runtime.route ()) then ()
-    else if !S.structure_pending then
+    else if S.structure_pending () then
       enqueue_after_structure run
     else begin
       let current = Runtime.model () in

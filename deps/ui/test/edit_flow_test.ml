@@ -68,13 +68,25 @@ type host =
 let rec settle (h : host) n : unit Js.Promise.t =
   if
     n <= 0
-    || ((not !S.structure_pending)
+    || ((not (S.structure_pending ()))
         && Queue.is_empty S.pending_edit_actions
         && Option.is_none !S.merge_plan_seq)
   then Js.Promise.resolve ()
   else
     let* () = h.wait_ms 25 in
     settle h (n - 1)
+
+(* Hold the structural input gate without depending on a particular
+   structural operation; these tests exercise queued input ordering. *)
+let hold_structure_input () =
+  let token = ref () in
+  S.structure_owner := Some
+    { S.structure_token = token
+    ; S.structure_completion = Js.Promise.resolve ()
+    ; S.structure_phase = S.Structure_committing
+    }
+
+let release_structure_input () = S.structure_owner := None
 
 (* ---------- model <-> wire fixtures ---------- *)
 
@@ -279,7 +291,7 @@ let current_titles () =
 
 let reset_editor () =
   Ops.cancel_pending_save ();
-  S.structure_pending := false;
+  release_structure_input ();
   Queue.clear S.pending_edit_actions;
   S.pending_focus := None;
   S.set (fun st -> { st with S.editing = None })
@@ -1082,12 +1094,12 @@ let test_queued_input (h : host) =
   install_worker ~repo:h.repo h;
   (* text-level input paints live while a structure op holds the gate;
      structural intents still queue and replay in order *)
-  S.structure_pending := true;
+  hold_structure_input ();
   Editor_keys.apply_input "b1" (EI.Insert "q");
   check "input paints live" ((editing_now ()).S.buffer = "helloq");
   Editor_keys.apply_input "b1" (EI.Delete EI.Del_backward);
   check "structural op still queued" ((editing_now ()).S.buffer = "helloq");
-  S.structure_pending := false;
+  release_structure_input ();
   S.drain_edit_actions ();
   check "queued op replays" ((editing_now ()).S.buffer = "hello");
   let* () = Ops.flush_pending_save () in
@@ -1096,11 +1108,11 @@ let test_queued_input (h : host) =
      later session restore receives its first character exactly once. *)
   let restore = editing_now () in
   set_editing ~uuid:"b1" ~buffer:"hello" ~caret:5 ~base:"hello";
-  S.structure_pending := true;
+  hold_structure_input ();
   Editor_keys.apply_input "retired-sink" (EI.Insert "r");
   check "retired sink input paints live" ((editing_now ()).S.buffer = "hellor");
   S.set (fun st -> { st with S.editing = Some restore });
-  S.structure_pending := false;
+  release_structure_input ();
   S.drain_edit_actions ();
   check "restored session replays retired input once" ((editing_now ()).S.buffer = "hellor");
   check "replay drains real input count" (!S.pending_edit_real = 0);
@@ -1785,7 +1797,7 @@ let test_indent_undo_key_dispatch (h : host) =
     ((editing_now ()).model.EM.caret=2);
   Editor_keys.apply_input "b2" (EI.Key (EM.key_ev "Tab",false));
   let* () = h.wait_ms 25 in
-  check "Indent is pending when the editing undo shortcut arrives" !S.structure_pending;
+  check "Indent is pending when the editing undo shortcut arrives" (S.structure_pending ());
   let base = Ui_services.dom_body () in
   let input = {base with Ui_services.editable=(fun () -> true);
     attr=(function "data-block-id" -> Some "b2" | _ -> None)} in

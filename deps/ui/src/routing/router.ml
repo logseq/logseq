@@ -779,7 +779,7 @@ let navigate ?boot_config ?sidebar_page requested =
          | _ -> ())
       end;
       Js.Promise.resolve () in
-    if !Editor_state.structure_pending || !Editor_state.pending_focus_actions <> [] then
+    if Editor_state.structure_pending () || !Editor_state.pending_focus_actions <> [] then
       Editor_actions.after_pending_input publish
     else publish ()
   in
@@ -933,7 +933,7 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
       if not remapped && !loading_route <> Some route then load_route route;
       Option.iter jump_to_anchor (route_anchor ())
     end
-    else if !Editor_state.structure_pending || !Editor_state.pending_focus_actions <> [] then
+    else if Editor_state.structure_pending () || !Editor_state.pending_focus_actions <> [] then
       ignore (Editor_actions.after_pending_input (fun () ->
           if source_repo = repo () && route = parse_hash () then resolve ?boot_config ?sidebar_page ~record_history ();
           Js.Promise.resolve ()))
