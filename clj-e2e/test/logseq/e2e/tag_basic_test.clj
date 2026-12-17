@@ -59,6 +59,8 @@
 ;; keyCode: the shortcut handler that moves between blocks reads only that
 (def ^:private down-key "{key: 'ArrowDown', code: 'ArrowDown', keyCode: 40}")
 
+(def ^:private right-key "{key: 'ArrowRight', code: 'ArrowRight', keyCode: 39}")
+
 (defn- press-at-once!
   "Keydowns on the editor in one task, before any save lands (keys pressed
   one by one wait out slow-mo in between): `inits`, their
@@ -105,6 +107,13 @@
     (assert/assert-is-visible (loc/filter util/editor-q :has-text "below"))
     (util/exit-edit)
     (assert-one-tag "lec-down")))
+
+(deftest held-arrow-right-at-the-end-on-a-new-tag-makes-one-tag
+  (testing "ArrowRight held at the block's end, so it repeats before the save lands, makes one tag"
+    (press-on-a-new-tag-at-once! "lec-right" [right-key right-key])
+    (assert/assert-is-visible (loc/filter util/editor-q :has-text "below"))
+    (util/exit-edit)
+    (assert-one-tag "lec-right")))
 
 (deftest esc-right-after-arrow-down-on-a-new-tag-leaves-editing
   (testing "Esc hard on ArrowDown, before the block's save lands, leaves editing (and makes one tag)"
