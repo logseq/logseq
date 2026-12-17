@@ -656,6 +656,11 @@ let initialize_unlocked ?prefers_dark ?quick_capture_repo platform_code host_cod
   Runtime.app_send :=
     (fun action ->
       let changed = Lui_app.send app action in
+      Sdk_config.sync_markdown_mirror action;
+      (match action with
+       | Action.Boot_graph_ready (repo, _) when quick_capture_repo = None -> Native_backup.start repo
+       | Action.Graph_closed -> Native_backup.stop ()
+       | _ -> ());
       if not (Runtime.flush_is_deferred ()) then flush_app ();
       changed);
   Runtime.read_model := (fun () -> Lui_app.model app);
@@ -1084,6 +1089,7 @@ let dispose () =
   (* daemons deliberately outlive the app — they keep the repo admitted
      and the graph open so the next launch attaches instantly *)
   with_entry_lock (fun () ->
+    Native_backup.stop ();
     Editor_actions.cancel_clipboard_actions ();
     Platform.cancel_clipboard_writes ();
     Platform.cancel_keychain_requests ();

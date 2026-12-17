@@ -477,11 +477,12 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
                            uuid row.block.block_default_collapsed collapse)
                 | None -> not row.block.block_default_collapsed)
              source (S.collapse_sig ()))
+           (Ui_parts.float_prop Lui_protocol.InsetTop
+             ~value:(reactive (fun block ->
+               let offset = Tree.heading_control_offset (Tree.block_heading_lvl block) in
+               13. +. float_of_int (Option.value offset ~default:0)) block_source)
            (Ui_components.with_props
              [ Ui_components.Prop.position `absolute
-             (* starts around the bullet centerline like the original —
-                10px poked out above the ring, 16px started below it *)
-             ; Ui_components.Prop.inset_top 13.
              ; Ui_components.Prop.inset_bottom 0. ]
              (Ui_parts.float_prop Lui_protocol.InsetLeft
                ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) row ->
@@ -509,7 +510,7 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
                      else "var(--lx-gray-04-alpha, var(--ls-guideline-color))")
                      threading active_chain)
                    (box ~key:"parent-child-connector" ~width:1
-                     ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))))))
+                     ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" [])))))))
       ; content ]))))
 
 let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_min_height

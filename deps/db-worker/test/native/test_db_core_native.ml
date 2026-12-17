@@ -3727,6 +3727,148 @@ let test_close_other_dbs_clears () =
     (Worker_state.datascript_conn repo1 <> None
      || Worker_state.datascript_conn repo1 = None)
 
+let export_test_resolvers =
+  { Export_common_impl.block_ast = (fun _ -> [])
+  ; block_children_ast = (fun _ -> [])
+  ; page_ast = (fun _ -> []) }
+
+let test_structured_markup_export_contract () =
+  let opml content =
+    Export_markup_impl.opml ~resolvers:export_test_resolvers ~content
+      ~format:"markdown" ~options:Datascript.Nil ~title:"untitled"
+  in
+  let html content =
+    Export_markup_impl.html ~resolvers:export_test_resolvers ~content
+      ~format:"markdown" ~options:Datascript.Nil
+  in
+  let opml_wrapper body =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n  <head>\n    <title>untitled</title>\n  </head>\n  <body>\n"
+    ^ body ^ "  </body>\n</opml>"
+  in
+  check "structured quote OPML"
+    (opml "- > line one\n  > line two"
+     = opml_wrapper "    <outline text=\" line one line two \"/>\n");
+  check "structured quote HTML"
+    (html "- > line one\n  > line two"
+     = "<ul>\n  <li>\n    <blockquote>\n      <p>line one<br/>line two<br/></p>\n    </blockquote>\n  </li>\n</ul>");
+  check "structured inline HTML OPML"
+    (opml "- before <u>inline html</u> after"
+     = opml_wrapper "    <outline text=\"before &lt;u&gt;inline html&lt;/u&gt; after\"/>\n");
+  check "structured inline HTML HTML"
+    (html "- before <u>inline html</u> after"
+     = "<ul>\n  <li>before  after</li>\n</ul>");
+  check "structured nested HTML keeps export hierarchy"
+    (html "- hello\n\t- child"
+     = "<ul>\n  <li>hello</li>\n  <ul>\n    <li>child</li>\n  </ul>\n</ul>");
+  let table_content = "- | a | b |\n  |---|---|\n  | 1 | 2 |" in
+  check "structured pipe table stays out of OPML text"
+    (opml table_content = opml_wrapper "    <outline text=\"\"/>\n");
+  let raw_html_content = "- <u>inline html</u> end" in
+  check "structured leading raw HTML OPML"
+    (opml raw_html_content = opml_wrapper "    <outline text=\" end\"/>\n");
+  check "structured leading raw HTML HTML"
+    (html raw_html_content
+     = "<ul>\n  <li>\n    <p> end</p>\n  </li>\n</ul>");
+  let code_content = "- ```clojure\n  (println \"hi\")\n  (+ 1 2)\n  ```" in
+  check "structured fenced code OPML whitespace"
+    (opml code_content
+     = opml_wrapper "    <outline text=\"  (println &quot;hi&quot;)     (+ 1 2)  \"/>\n");
+  let blank_code_content =
+    "- ```clojure\n  (println \"hi\")\n  \n  (+ 1 2)\n  ```"
+  in
+  check "structured fenced code blank-line whitespace"
+    (opml blank_code_content
+     = opml_wrapper "    <outline text=\"  (println &quot;hi&quot;)          (+ 1 2)  \"/>\n");
+  check "structured single pipe OPML"
+    (opml "- |alpha" = opml_wrapper "    <outline text=\"|alpha\"/>\n");
+  check "structured single pipe HTML"
+    (html "- |alpha" = "<ul>\n  <li>|alpha</li>\n</ul>");
+  let lazy_quote_content = "- > first\n  continuation" in
+  check "structured lazy quote OPML"
+    (opml lazy_quote_content = opml_wrapper "    <outline text=\" first continuation \"/>\n");
+  check "structured lazy quote HTML"
+    (html lazy_quote_content
+     = "<ul>\n  <li>\n    <blockquote>\n      <p>first<br/>continuation<br/></p>\n    </blockquote>\n  </li>\n</ul>");
+  let single_column_separator_content = "- | a\n  |---\n  | 1" in
+  check "structured single-column separator OPML"
+    (opml single_column_separator_content
+     = opml_wrapper "    <outline text=\"| a  | 1\"/>\n");
+  check "structured single-column separator HTML"
+    (html single_column_separator_content
+     = "<ul>\n  <li>| a<table style=\"width:100%\"><tr></tr></table><p>  | 1</p></li>\n</ul>");
+  let tag_options : value =
+    Map [ (Keyword "remove-options", List [ Keyword "tag" ]) ]
+  in
+  check "structured tag removal preserves space"
+    (Export_markup_impl.opml ~resolvers:export_test_resolvers
+       ~content:"- A #tag" ~format:"markdown" ~options:tag_options
+       ~title:"untitled"
+     = opml_wrapper "    <outline text=\"A \"/>\n");
+  let quote_heading_content = "- > quote\n  # Heading\n  after" in
+  check "structured quote heading boundary HTML"
+    (html quote_heading_content
+     = "<ul>\n  <li>\n    <blockquote>\n      <p>quote<br/></p>\n    </blockquote>\n    <p>Heading<br/>  after</p>\n  </li>\n</ul>");
+  let contains text fragment =
+    try
+      ignore (Str.search_forward (Str.regexp_string fragment) text 0);
+      true
+    with Not_found -> false
+  in
+  let no_indent_options : value =
+    Map [ (Keyword "indent-style", String "no-indent") ]
+  in
+  check "structured export ignores text no-indent setting"
+    (Export_markup_impl.html ~resolvers:export_test_resolvers
+       ~content:"- hello\n\t- child" ~format:"markdown"
+       ~options:no_indent_options
+     = html "- hello\n\t- child");
+  check "structured file link keeps destination"
+    (contains (html "- [local](file.pdf)") "href=\"file.pdf\"");
+  check "structured file-protocol link keeps destination"
+    (contains (html "- [hello](file:../pages/hello.pdf)")
+       "href=\"file:../pages/hello.pdf\"");
+  check "structured stopped clock keeps range"
+    (contains
+       (opml "- CLOCK: [2024-01-01 Mon 10:00]--[2024-01-01 Mon 11:00]")
+       "[2024-01-01 Mon 10:00]--[2024-01-01 Mon 11:00]");
+  check "structured display math keeps delimiters"
+    (contains (html "- $$\n  x^2\n  $$") "$$\n  x^2\n  $$");
+  let active_hiccup = html "- [:script {\"src\" \"x\"} \"alert\"]" in
+  check "structured hiccup omits executable tags"
+    (not (contains active_hiccup "<script"));
+  check "structured benign hiccup remains"
+    (contains (html "- [:span {\"class\" \"ok\"} \"safe\"]")
+       "<span class=\"ok\">safe</span>");
+  check "structured empty iframe closes explicitly"
+    (contains (html "- [:iframe {:src \"x\"}]\n- after") "</iframe>");
+  let depth_options : value =
+    Map
+      [ ( Keyword "other-options"
+        , Map [ (Keyword "keep-only-level<=N", Int64 1L) ] ) ]
+  in
+  let explicit_tree =
+    [ { Export_file.export_content = "parent\n- continuation"
+      ; export_children =
+          [ { Export_file.export_content = "child"; export_children = [] } ] } ]
+  in
+  let depth_html =
+    Export_markup_impl.html_tree ~resolvers:export_test_resolvers
+      ~nodes:explicit_tree ~format:"markdown" ~options:depth_options
+  in
+  let depth_opml =
+    Export_markup_impl.opml_tree ~resolvers:export_test_resolvers
+      ~nodes:explicit_tree ~format:"markdown" ~options:depth_options
+      ~title:"untitled"
+  in
+  check "structured depth keeps dash continuation text"
+    (contains depth_html "parent" && contains depth_opml "parent"
+     && contains depth_html "continuation" && contains depth_opml "continuation");
+  check "structured depth filters database children"
+    (not (contains depth_html "child") && not (contains depth_opml "child"));
+  check "dash continuation stays in parent item"
+    (not (contains depth_html "<li>continuation</li>")
+     && not (contains depth_opml "<outline text=\"continuation\"/>"))
+
 (* (deftest worker-export-replaces-block-refs-with-worker-db-test)
    cljs asserts the exported markdown contains the referenced block's
    title. *)
@@ -3816,11 +3958,13 @@ let test_worker_export_preserves_missing_refs_and_open_embed_options () =
   let conn = Sqlite_export.create_conn () in
   ignore (Datascript.transact_conn_string conn
     "[{:db/id -1 :block/title \"Page\" :block/name \"page\" :block/uuid #uuid \"11111111-2222-3333-4444-555555555555\"}
-      {:db/id -2 :block/title \"Embed root\" :block/uuid #uuid \"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -1 :block/order \"a\"}
-      {:db/id -3 :block/title \"Collapsed child\" :block/uuid #uuid \"bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -2 :block/order \"a\" :block/collapsed? true}
+      {:db/id -2 :block/title \"Embed root\" :block/uuid #uuid \"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -1 :block/order \"a\" :logseq.property/heading 2}
+      {:db/id -3 :block/title \"Collapsed child\\n- continuation\" :block/uuid #uuid \"bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -2 :block/order \"a\" :block/collapsed? true}
       {:block/title \"Hidden grandchild\" :block/uuid #uuid \"cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -3 :block/order \"a\"}
       {:block/title \"{{embed ((aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee))}}\" :block/uuid #uuid \"99999999-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"b\"}
-      {:block/title \"see ((dddddddd-bbbb-4ccc-8ddd-eeeeeeeeeeee)) here\" :block/uuid #uuid \"88888888-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"c\"}]");
+      {:block/title \"see ((dddddddd-bbbb-4ccc-8ddd-eeeeeeeeeeee)) here\" :block/uuid #uuid \"88888888-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"c\"}
+      {:db/id -4 :block/title \"Wrapper\" :block/uuid #uuid \"77777777-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"d\"}
+      {:block/title \"{{embed ((aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee))}}\" :block/uuid #uuid \"66666666-8888-4777-8666-555555555555\" :block/page -1 :block/parent -4 :block/order \"a\"}]");
   let export uuid open_only = Worker_export.export_blocks_as_format (db_of conn) (Uuid uuid) (Keyword "markdown")
     (Map [Keyword "remove-options", List [Keyword "property"]; Keyword "other-options", Map [Keyword "open-blocks-only", Bool open_only]]) (Map []) in
   let contains text fragment = try ignore (Str.search_forward (Str.regexp_string fragment) text 0); true with Not_found -> false in
@@ -3829,7 +3973,39 @@ let test_worker_export_preserves_missing_refs_and_open_embed_options () =
   List.iter (fun open_only ->
     let text = export "99999999-8888-4777-8666-555555555555" open_only in
     check "embedded child stays visible" (contains text "Collapsed child");
-    check "embedded collapsed descendants respect export option" (contains text "Hidden grandchild" <> open_only)) [false; true]
+    check "embedded collapsed descendants respect export option" (contains text "Hidden grandchild" <> open_only)) [false; true];
+  let structured_options : value =
+    Map [ Keyword "remove-options", List [ Keyword "property" ]
+        ; Keyword "other-options", Map [] ]
+  in
+  let html =
+    Worker_export.export_blocks_as_format (db_of conn)
+      (Uuid "99999999-8888-4777-8666-555555555555") (Keyword "html")
+      structured_options (Map [])
+  in
+  let opml =
+    Worker_export.export_blocks_as_format (db_of conn)
+      (Uuid "99999999-8888-4777-8666-555555555555") (Keyword "opml")
+      structured_options (Map [])
+  in
+  check "structured embed preserves hierarchy"
+    (contains html "<li>Collapsed child"
+     && contains opml "<outline text=\"Collapsed child"
+     && not (contains html "Embed rootCollapsed child"));
+  check "embedded markdown heading keeps its level"
+    (contains (export "99999999-8888-4777-8666-555555555555" false) "## Embed root");
+  check "embedded dash continuation stays in source block"
+    (contains html "continuation" && contains opml "continuation"
+     && not (contains html "<li>continuation</li>")
+     && not (contains opml "<outline text=\"continuation\"/>"));
+  let page_opml =
+    Worker_export.export_blocks_as_format (db_of conn)
+      (Uuid "11111111-2222-3333-4444-555555555555") (Keyword "opml")
+      structured_options (Map [])
+  in
+  check "nested structured embed keeps descendant hierarchy"
+    (contains page_opml
+       "<outline text=\"Wrapper\">\n      <outline text=\"Embed root\">\n        <outline text=\"Collapsed child  continuation\">")
 
 let test_epoch_ms_value_of_transit_stays_numeric () =
   let ms = 1783612800123L in
@@ -4256,6 +4432,8 @@ let cases =
       test_list_db_empty
   ; Alcotest.test_case "close-other-dbs-keep-test" `Quick test_close_other_dbs_keep
   ; Alcotest.test_case "close-other-dbs-clears-test" `Quick test_close_other_dbs_clears
+  ; Alcotest.test_case "structured-markup-export-contract-test" `Quick
+      test_structured_markup_export_contract
   ; Alcotest.test_case "worker-export-replaces-block-refs-with-worker-db-test" `Quick
       test_worker_export_replaces_block_refs
   ; Alcotest.test_case "worker-export-image-asset-markdown-test" `Quick

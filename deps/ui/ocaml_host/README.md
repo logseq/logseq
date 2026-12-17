@@ -1,9 +1,8 @@
 # OCaml native host (experimental)
 
-**Status: experimental.** This optional self-drawn host does not replace the
-WebView desktop or Electron paths. LUI mobile backends remain maintained.
-Its native renderer comes from the pinned LUI SDK. The host links the current `logseq_ui_native` application
-library directly; it does not restore an older copy of the application logic.
+The desktop release workflow packages this self-drawn host using the pinned LUI SDK
+and the current `logseq_ui_native` application library. Windows 11 on Arm has a
+separate LUI WebView2 package. Both use the native SQLite worker.
 
 The application name and bundle identifier explicitly identify this backend
 as experimental. Only the native SQLite database worker is shipped; SQLite WASM
@@ -72,6 +71,46 @@ and Ctrl-Alt-] fold or unfold all top-level ranges. Folded text appears as
 an ellipsis, and the gutter keeps the original line numbers. Copy and save
 use the full source. Fold state lasts for the mounted editor. Other
 CodeMirror view decorations still require native rendering support.
+
+## Desktop releases
+
+Run **Build-Desktop-Release** on the desired branch. The default
+`non-release` target uploads CI artifacts without publishing or accessing
+release signing credentials. Choose `nightly`, `beta`, or `stable` on
+`master` or `refactor/lui` in logseq/logseq for a signed release.
+The workflow starts in draft mode. Each release uses its own
+`native-<channel>-<version>-<build>` tag and the selected commit.
+
+- macOS ships signed and notarized ZIPs for arm64 and x64. The bundle
+  checks for updates with Sparkle and asks before installing. Local builds
+  use the beta channel by default. Settings offers a manual check under
+  General and automatic checks under Advanced.
+- Linux ships x64 and arm64 tarballs. Windows ships an x64 ZIP.
+  These packages require manual upgrades.
+- The Windows on Arm ZIP launches `LogseqWeb/app.exe` with Microsoft
+  Edge WebView2. Both the host and worker are x64 binaries and require
+  Windows 11 x64 emulation. Validate this build on Windows on Arm.
+  The WebView host supports Markdown Mirror. The scheduled native snapshot
+  service runs only in the self-drawn host.
+
+The release job reuses the Apple and Azure signing credentials and reads
+`LOGSEQ_NATIVE_SPARKLE_PRIVATE_KEY` only in the macOS signing step.
+The signer verifies the archive against the public key in the app, then
+signs the architecture-specific appcast. A public release promotes the
+feeds to the rolling `native-<channel>` tag. Publishing a draft through
+GitHub requires the workflow on the default branch to handle the
+`release.published` event. Direct publication promotes the feeds in the
+same run. Draft and non-release builds never advance the feed.
+
+## Local graph data
+
+The self-drawn host asks the running SQLite worker for a snapshot on
+graph open and then hourly. A recent snapshot defers the next run to
+its original deadline. The graph's `backup/` directory retains the newest
+12 automatic database snapshots and preserves manual backups. Copy assets
+separately. Enable Markdown Mirror in Settings under Features to write
+changed pages under `mirror/markdown/`. Use Regenerate to export existing
+pages. Changes to these files do not flow back into SQLite.
 
 ## Build
 

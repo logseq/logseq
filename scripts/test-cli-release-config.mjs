@@ -106,41 +106,12 @@ assertNotContains(buildWorkflow, "clojure -M:cljs compile logseq-cli", "db graph
 assertNotContains(buildWorkflow, "pnpm db-worker-node:compile:bundle", "db graph workflow");
 
 const desktopReleaseWorkflow = readText(".github/workflows/build-desktop-release.yml");
-assert.match(
-  desktopReleaseWorkflow,
-  /OCAML_VERSION: '5\.5\.1'/,
-  "desktop release workflow should define the OCaml version used by cli/",
-);
-assert.match(
-  desktopReleaseWorkflow,
-  /uses: ocaml\/setup-ocaml@v3/,
-  "desktop release workflow should set up OCaml before building cli/",
-);
-assert.match(
-  desktopReleaseWorkflow,
-  /working-directory: cli\s+run: opam install \. --deps-only --with-test --yes/,
-  "desktop release workflow should install cli/ OCaml deps",
-);
-assert.match(
-  desktopReleaseWorkflow,
-  /pnpm --dir cli install --frozen-lockfile --ignore-workspace/,
-  "desktop release workflow should install cli/ pnpm deps",
-);
-assert.match(
-  desktopReleaseWorkflow,
-  /opam exec -- pnpm cli:release/,
-  "desktop release workflow should build and stage the OCaml CLI",
-);
-assert.ok(
-  desktopReleaseWorkflow.indexOf("opam exec -- pnpm cli:release") <
-    desktopReleaseWorkflow.indexOf("pnpm desktop:prepare-runtime-js"),
-  "desktop release workflow should stage the CLI before preparing desktop runtime scripts",
-);
-assertNotContains(
-  desktopReleaseWorkflow,
-  "clojure -M:cljs release logseq-cli",
-  "desktop release workflow",
-);
+assert.match(desktopReleaseWorkflow, /uses: ocaml\/setup-ocaml@v3/);
+assert.match(desktopReleaseWorkflow, /python3 deps\/ui\/ocaml_host\/build\.py/);
+assert.match(desktopReleaseWorkflow, /--native-bin native\/logseq-native\/bin/);
+assert.match(desktopReleaseWorkflow, /sign_appcast\.py/);
+assertNotContains(desktopReleaseWorkflow, "desktop:prepare-runtime-js", "Native desktop release workflow");
+assertNotContains(desktopReleaseWorkflow, "electron-builder", "Native desktop release workflow");
 
 assert.equal(fs.existsSync(path.join(repoRoot, "shadow-cljs.edn")), false,
   "the app should not depend on the removed Shadow compiler");

@@ -674,6 +674,27 @@ let normalize_property_drawer ~(content : string) (pair : value) : block_ast =
 let properties_block_ast (a : block_ast) : bool =
   fst (pair_of a) = "Properties"
 
+(* Structured export parses one logical block at a time. Heading-looking
+   lines in that content are continuation markup, not database children, so
+   keep their text inline without treating markdown heading size as literal
+   text. *)
+let flatten_content_heading (heading_ast : block_ast) : block_ast =
+  let t, c = pair_of heading_ast in
+  if t <> "Heading" then heading_ast
+  else
+    let title = mcoll c "title" in
+    let title =
+      match mstr c "priority" with
+      | Some p -> Vector [ String "Plain"; String (priority_to_string p ^ " ") ] :: title
+      | None -> title
+    in
+    let title =
+      match mstr c "marker" with
+      | Some m -> Vector [ String "Plain"; String (m ^ " ") ] :: title
+      | None -> title
+    in
+    { node = Vector [ String "Paragraph"; Vector title ]; meta = heading_ast.meta }
+
 (* replace-Heading-with-Paragraph — no-indent mode; heading title gets
    [size# marker priority] Plain prefixes; meta {:origin-ast heading}. *)
 let replace_heading_with_paragraph (heading_ast : block_ast) : block_ast =

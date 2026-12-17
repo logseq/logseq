@@ -67,6 +67,8 @@
  :account/upgrade-plan "Upgrade plan"
  :account/username "Username"
 
+ :export.backup/automatic-error "Automatic database backup failed. Check the graph folder and available disk space."
+ :export.backup/automatic-native-desc "While this graph is open, a database backup is saved every hour in its backup folder. The latest 12 automatic backups are kept. Assets are excluded."
  :asset/acceptable-file-extensions "Acceptable file extensions"
  :asset/add-assets "Add assets"
  :asset/add-directory "Add directory"
@@ -1883,6 +1885,7 @@
  :settings.features/login-prompt "To access new features before anyone else you must be an Open Collective Sponsor or Backer of Logseq and therefore log in first."
  :settings.features/markdown-mirror "Markdown Mirror"
  :settings.features/markdown-mirror-desc "Write a derived Markdown copy of edited pages to the graph's mirror/markdown folder. Desktop only."
+ :settings.features/markdown-mirror-error "Could not update the Markdown mirror. Check the graph folder and try again."
  :settings.features/markdown-mirror-regenerate "Regenerate full mirror"
  :settings.features/markdown-mirror-regenerate-error "Failed to regenerate Markdown Mirror: {1}"
  :settings.features/markdown-mirror-regenerate-success "Markdown Mirror regenerated"

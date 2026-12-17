@@ -76,6 +76,8 @@ let consume_click () =
 let target_at ~source:(source : S.drag_owner) ~hit ~row ~x ~y =
   match row.Ui_services.attr "data-blockid" with
   | Some target when A.can_drop_dragged_block source.uuid target ->
+      let scope = A.scope_of_el hit in
+      let owner = S.drag_owner ~scope target in
       let content = row.Ui_services.query_all ".block-content"
         |> List.find_opt (fun content -> content.Ui_services.attr "data-blockid" = Some target) in
       (* Reading a native rectangle consumes its measurement. Start both
@@ -83,18 +85,23 @@ let target_at ~source:(source : S.drag_owner) ~hit ~row ~x ~y =
       let row_pending = row.Ui_services.rect_pending () in
       let content_pending =
         Option.fold ~none:false ~some:(fun el -> el.Ui_services.rect_pending ()) content in
-      if row_pending || content_pending then None, true
+      if row_pending || content_pending then
+        (* A fresh measurement does not invalidate the visible drop zone
+           while the pointer remains on the same row in the same view. *)
+        let visible = match preview () with
+          | Some (_, Some ((previous, _) as zone)) when previous = owner -> Some zone
+          | _ -> None in
+        visible, true
       else
         let left, top, width, height = row.Ui_services.rect () in
         let left = Option.fold ~none:left ~some:(fun el ->
           let content_left, _, _, _ = el.Ui_services.rect () in content_left) content in
         if width <= 0. || height <= 0. then None, false
         else
-          let scope = A.scope_of_el hit in
           let first =
             match S.find_parent_in_scope ~scope target with
             | Some (_, index) -> index = 0
             | None -> false in
           let zone = Block_drag.zone ~first ~left ~top ~x ~y in
-          Some (S.drag_owner ~scope target, zone), false
+          Some (owner, zone), false
   | _ -> None, false

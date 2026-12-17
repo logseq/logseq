@@ -6411,6 +6411,14 @@ let () =
   (* The selected platform and generic host profile drive the app's
      shortcuts, app-icons push and host-gated views. *)
   let init_patches = Domain.join init_d in
+  if Host_platform.is_macos && not capture_window && test_control = None then begin
+    match Native_window.updater_start () with
+    | 0 -> ()
+    | mode ->
+        Daemon_client.boot_mark "Sparkle started";
+        Settings_page.install_updater ~automatic:(mode = 2)
+          ~check:Native_window.updater_check ~set_auto:Native_window.updater_auto
+  end;
   let use_native_popup_menus =
     Native_embed.with_entry_lock Ui_services.env_component_menus in
   Daemon_client.boot_mark "app initialized";
