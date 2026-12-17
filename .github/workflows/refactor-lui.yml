@@ -13,7 +13,7 @@ env:
 
 jobs:
   rtc:
-    name: RTC verification
+    name: RTC and outliner verification
     uses: ./.github/workflows/rtc-verification.yml
 
   ubuntu:

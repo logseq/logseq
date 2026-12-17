@@ -1,4 +1,4 @@
-name: RTC verification
+name: RTC and outliner verification
 
 on:
   workflow_call:
