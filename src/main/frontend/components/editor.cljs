@@ -736,20 +736,27 @@
            (fn []
              #(state/set-state! :editor/raw-mode-block nil))
            [])
-        ;; Only a click outside: Esc is the textarea's (`:on-key-down`). Both
-        ;; answering it left editing twice, and the two saves each made a
-        ;; page for a new `#tag`.
         _ (hooks/use-hide-on-esc-or-outside
            {:active? true
             :root-ref #(or @*ref (gdom/getElement id))
             :on-hide (fn [e]
-                       (when-not (= "keydown" (.-type e))
-                         (let [target (.-target e)
-                               block-container (.closest target ".ls-block")
-                               editing-another-block? (and block-container
-                                                           (not (dom/has-class? block-container "block-add-button"))
-                                                           (gdom/contains block-container target))]
-                           (editor-on-hide component-state :click e editing-another-block?))))})
+                       (let [esc? (= "keydown" (.-type e))
+                             target (.-target e)]
+                         ;; Esc in the textarea is its own (`:on-key-down`): both
+                         ;; answering it left editing twice, and the two saves each
+                         ;; made a page for a new `#tag`. Esc elsewhere (the page,
+                         ;; once a popup took focus and closed) is still this one's.
+                         (when-not (and esc?
+                                        (nil? (:on-key-down config))
+                                        (= id (.-id target)))
+                           (let [block-container (when-not esc? (.closest target ".ls-block"))
+                                 editing-another-block? (and block-container
+                                                             (not (dom/has-class? block-container "block-add-button"))
+                                                             (gdom/contains block-container target))]
+                             (editor-on-hide component-state
+                                             (if esc? :esc :click)
+                                             e
+                                             editing-another-block?)))))})
         opts (cond->
               {:id                id
                :ref               #(reset! *ref %)
