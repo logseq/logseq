@@ -533,6 +533,30 @@
                  (contains? reopen-input-types input-type)))
         (open! ctx)))))
 
+(defn- on-before-input!
+  "`#[[` closes itself with the caret between the brackets, `]` steps over
+   the closing ones, and ⌫ in an empty `#[[]]` takes back the `[` (see
+   `tag-tokens/bracket-edit`). Written as typing is, so ⌘Z undoes it."
+  [ctx ^js e]
+  (when-let [^js el (input-el ctx)]
+    (let [caret (.-selectionStart el)]
+      (when (and (enabled? ctx)
+                 (not (.-isComposing e))
+                 (= caret (.-selectionEnd el)))
+        (when-let [{splice :replace caret' :caret}
+                   (tag-tokens/bracket-edit (.-value el) caret (.-inputType e) (.-data e))]
+          (.preventDefault e)
+          (when-let [[from to text] splice]
+            (let [value (.-value el)
+                  value' (str (subs value 0 from) text (subs value to))]
+              (.setSelectionRange el from to)
+              (when-not (and (if (= "" text)
+                               (js/document.execCommand "delete" false)
+                               (js/document.execCommand "insertText" false text))
+                             (= value' (.-value el)))
+                ((:set-input! ctx) value'))))
+          (set-caret! ctx caret'))))))
+
 (defn on-composition-start!
   [ctx]
   (reset! (:*composing? ctx) true))
@@ -891,15 +915,18 @@
                         (when (= el (.-activeElement js/document))
                           (on-selection-change! ctx)
                           (js/requestAnimationFrame sync!)))
+               on-before-input (fn [e] (on-before-input! ctx e))
                on-resize (fn [] (copy-metrics!) (sync!))
                ;; the input's own size (the dialog animates its width), as
                ;; well as the window's
                observer (js/ResizeObserver. on-resize)]
            (.addEventListener el "scroll" on-scroll)
+           (.addEventListener el "beforeinput" on-before-input)
            (.addEventListener js/document "selectionchange" on-sel)
            (.addEventListener js/window "resize" on-resize)
            (.observe observer el)
            #(do (.removeEventListener el "scroll" on-scroll)
+                (.removeEventListener el "beforeinput" on-before-input)
                 (.removeEventListener js/document "selectionchange" on-sel)
                 (.removeEventListener js/window "resize" on-resize)
                 (.disconnect observer)))))

@@ -211,6 +211,33 @@
                                                                 [{:block/title "Bank" :page-count 1}
                                                                  {:block/title "Bark" :page-count 9}])))))))
 
+(defn- typed
+  "`s` with the caret at `caret` after the bracket edit for the input event,
+   as [value caret], or nil for a plain edit."
+  [s caret input-type data]
+  (when-let [{splice :replace caret' :caret} (tag-tokens/bracket-edit s caret input-type data)]
+    [(if-let [[from to text] splice] (str (subs s 0 from) text (subs s to)) s) caret']))
+
+(deftest bracket-edit
+  (testing "the [ that makes #[[ closes it, the caret between the brackets"
+    (is (= ["#[[]]" 3] (typed "#[" 2 "insertText" "[")))
+    (is (= ["Notes #[[]]" 9] (typed "Notes #[" 8 "insertText" "[")))
+    (is (= ["Notes #[[]] more" 9] (typed "Notes #[ more" 8 "insertText" "["))))
+  (testing "but not before text, nor where # starts no tag"
+    (is (nil? (typed "#[hello" 2 "insertText" "[")))
+    (is (nil? (typed "C#[" 3 "insertText" "[")))
+    (is (nil? (typed "#" 1 "insertText" "[")) "the first [ is plain"))
+  (testing "] steps over a closing ]"
+    (is (= ["#[[hello]]" 9] (typed "#[[hello]]" 8 "insertText" "]")))
+    (is (= ["#[[hello]]" 10] (typed "#[[hello]]" 9 "insertText" "]")))
+    (is (nil? (typed "#[[hello]]" 10 "insertText" "]")) "past the tag it's typed")
+    (is (nil? (typed "#[[hello" 8 "insertText" "]")) "an open tag closes as typed"))
+  (testing "⌫ in an empty #[[]] takes back the [ that closed it"
+    (is (= ["#[" 2] (typed "#[[]]" 3 "deleteContentBackward" nil)))
+    (is (= ["Notes #[ more" 8] (typed "Notes #[[]] more" 9 "deleteContentBackward" nil)))
+    (is (nil? (typed "#[[a]]" 4 "deleteContentBackward" nil)) "a name is deleted as typed")
+    (is (nil? (typed "#[[]]" 5 "deleteContentBackward" nil)))))
+
 (deftest create-tag-row-name
   ;; what the Create tag row names: the sole tag, else the text after the #
   (let [tag-name #(string/trim (or (tag-tokens/sole-tag %) (tag-tokens/class-text %)))]

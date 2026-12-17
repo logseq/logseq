@@ -183,6 +183,42 @@
              (assoc token :reach caret)))
          tokens)))
 
+(defn bracket-edit
+  "How an edit at `caret` (collapsed) in `s` changes a `#[[` tag, or nil for
+   a plain one. `input-type` and `data` are the `beforeinput` event's.
+   - the `[` that makes `#[[` closes it too, the caret between the brackets
+     (`#[[|]]`), unless text follows right after the caret
+   - `]` typed in front of a tag's closing `]` steps over it
+   - ⌫ in an empty `#[[|]]` takes back the `[` that closed it (`#[|`)
+   {:replace [from to text] :caret n}, `:replace` nil when only the caret
+   moves."
+  [s caret input-type data]
+  (let [s (or s "")
+        n (count s)
+        token (token-at-caret (parse s) caret)]
+    (case input-type
+      "insertText"
+      (cond
+        (and (= data "[")
+             (>= caret 2)
+             (= "#[" (subs s (- caret 2) caret))
+             (or (= caret 2) (whitespace? (nth s (- caret 3))))
+             (or (= caret n) (whitespace? (nth s caret))))
+        {:replace [caret caret "[]]"] :caret (inc caret)}
+
+        (and (= data "]")
+             (:bracket? token) (:closed? token)
+             (<= (- (:end token) 2) caret (dec (:end token))))
+        {:replace nil :caret (inc caret)})
+
+      "deleteContentBackward"
+      (when (and (:bracket? token) (:closed? token)
+                 (= (:end token) (+ (:start token) 5))
+                 (= caret (+ (:start token) 3)))
+        {:replace [(- caret 1) (+ caret 2) ""] :caret (- caret 1)})
+
+      nil)))
+
 (defn- reads-back?
   "Whether `text` reads back as just the tag `tag-name`."
   [text tag-name]

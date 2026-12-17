@@ -595,6 +595,10 @@
      return false;
    })(" (json/write-value-as-string word) ")")))
 
+(defn- caret-at
+  []
+  (w/eval-js "document.querySelector('.cp__cmdk-search-input').selectionStart"))
+
 (deftest tag-hint-moves-no-text
   (testing "an empty tag with text after it (`#[[]] hello`) shows no placeholder, and the text stays put"
     (open-omnibox!)
@@ -620,6 +624,41 @@
                return document.querySelector('.cp__cmdk-tag-layer.is-active .cp__cmdk-tag.has-hint')?.dataset.tokenStart == el.value.length - 1;
              })()"))
         (is (drawn-where-the-input-has-it? "hello")))
+      (finally
+        (close-omnibox!)))))
+
+(deftest tag-placeholder-holds-the-empty-name
+  (testing "the placeholder shows only while the tag has no name, inside its pill"
+    (open-omnibox!)
+    (try
+      (type-in-omnibox! "#")
+      (assert/assert-is-visible (loc/filter tag-hint :has-text "tag"))
+      (is (drawn-where-the-input-has-it? "#"))
+
+      (testing "the first character, [ too, takes it away"
+        (type-in-omnibox! "[")
+        (assert-input-value "#[")
+        (assert/assert-have-count tag-hint 0))
+
+      (testing "#[[ closes its brackets around the caret, the placeholder between them"
+        (type-in-omnibox! "[")
+        (assert-input-value "#[[]]")
+        (is (= 3 (caret-at)))
+        (assert/assert-is-visible (loc/filter tag-hint :has-text "tag"))
+        (is (drawn-where-the-input-has-it? "]]")))
+
+      (testing "text typed there goes inside the brackets, and names the tag to create"
+        (type-in-omnibox! "hello")
+        (assert-input-value "#[[hello]]")
+        (assert/assert-have-count tag-hint 0)
+        (is (drawn-where-the-input-has-it? "]]"))
+        (assert/assert-is-visible (cmdk-item "Create tag called 'hello'"))
+        (assert/assert-have-count (cmdk-item "[[]]") 0))
+
+      (testing "typing the closing ]] steps over them"
+        (type-in-omnibox! "]]")
+        (assert-input-value "#[[hello]]")
+        (is (= 10 (caret-at))))
       (finally
         (close-omnibox!)))))
 
