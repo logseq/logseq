@@ -66,7 +66,8 @@ let prepare_ast_core ~(single_block_content : bool) ~(level_offset : int)
   in
   let other_options = mget options "other-options" in
   let export_options =
-    { indent_style = Option.value ~default:"dashes" (mstr options "indent-style")
+    { indent_style = indent_style_of_string
+        (Option.value ~default:"dashes" (mstr options "indent-style"))
     ; remove_emphasis = List.mem "emphasis" remove_options
     ; remove_page_ref_brackets = List.mem "page-ref" remove_options
     ; remove_tags = List.mem "tag" remove_options
@@ -500,7 +501,6 @@ type html_node =
   | HText of string
   | HElement of string * (string * string) list * html_node list
 
-let htext s = HText s
 let helem tag ?(attrs = []) children = HElement (tag, attrs, children)
 
 let hiccup_known_tags =
