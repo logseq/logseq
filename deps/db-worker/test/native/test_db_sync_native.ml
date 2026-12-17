@@ -747,7 +747,7 @@ let requested_tx_ids (client : Sync_state.client) =
 
 let mk_client ?(graph_id = Some "graph-1") ?(ws : Sync_state.ws_endpoint option)
     ?(upload_ids = []) ?(pending_pull_since = None) ?(online_users = [])
-    ?(ws_state = "open") ?(repo = test_repo) () : Sync_state.client =
+    ?(ws_state = Sync_state.Ws_open) ?(repo = test_repo) () : Sync_state.client =
   let c = Sync_state.new_client repo in
   c.graph_id <- graph_id;
   c.ws <- ws;
@@ -1254,15 +1254,21 @@ let test_cli_reconnect_refresh_lifecycle () =
 
 let test_update_online_users_dedupes () =
   preserve_state (fun () ->
-      let client = mk_client ~online_users:[] ~ws_state:"open" () in
+      let client = mk_client ~online_users:[] ~ws_state:Sync_state.Ws_open () in
       with_broadcast_capture (fun broadcasts ->
           let users =
-            [ { Db_sync_coerce.user_presence_user_id = "u1"
-              ; user_presence_email = None
-              ; user_presence_username = Some "Alice"
-              ; user_presence_name = None
-              ; user_presence_editing_block_uuid = None
-              } ]
+            match
+              Db_sync_coerce.ws_server_message
+                (wire_map
+                   [ "type", Wire.String "online-users"
+                   ; "online-users",
+                     Wire.Array
+                       [ wire_map
+                           [ "user-id", Wire.String "u1"
+                           ; "username", Wire.String "Alice" ] ] ])
+            with
+            | Db_sync_coerce.Online_users { online_user_entries } -> online_user_entries
+            | _ -> failwith "expected online-users"
           in
           Sync_client.update_online_users client users;
           Sync_client.update_online_users client users;
@@ -1285,7 +1291,7 @@ let test_update_online_users_dedupes () =
 let test_presence_message_ignores_source_client () =
   preserve_state (fun () ->
       let client = mk_client ~online_users:(online_users_alice_bob ())
-          ~ws_state:"open" () in
+          ~ws_state:Sync_state.Ws_open () in
       (* cljs with-redefs [worker-state/get-id-token (fn [] "token")
          worker-util/parse-jwt (fn [_] {:sub "u1"})] *)
       set_id_token "token";
@@ -1309,7 +1315,7 @@ let test_presence_message_ignores_source_client () =
 let test_presence_message_updates_other_user () =
   preserve_state (fun () ->
       let client = mk_client ~online_users:(online_users_alice_bob ())
-          ~ws_state:"open" () in
+          ~ws_state:Sync_state.Ws_open () in
       set_id_token "token";
       Sync_util.parse_jwt_fn :=
         (fun _ -> Some (wire_map [ "sub", Wire.String "u1" ]));
@@ -1334,7 +1340,7 @@ let test_presence_message_updates_other_user () =
 let test_presence_message_without_editing_block_clears () =
   preserve_state (fun () ->
       let client = mk_client ~online_users:(online_users_alice_bob ())
-          ~ws_state:"open" () in
+          ~ws_state:Sync_state.Ws_open () in
       set_id_token "token";
       Sync_util.parse_jwt_fn :=
         (fun _ -> Some (wire_map [ "sub", Wire.String "u1" ]));

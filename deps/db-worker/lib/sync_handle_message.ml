@@ -156,7 +156,7 @@ let handle_tx_reject repo (client : Sync_state.client)
   in
   let permanent = not (retryable || needs_prefix) in
   let request = Sync_apply.awaiting_upload_response client in
-  if reason = "stale" then begin
+  if reason = Sync_msg.Reject_stale then begin
     if Option.is_some request then Sync_apply.finish_upload_request client;
     request_pull client (Option.value local_tx ~default:0)
   end else begin
@@ -184,7 +184,9 @@ let handle_tx_reject repo (client : Sync_state.client)
            [ Some (Wire.keyword "type", Wire.keyword "db-sync/tx-rejected")
            ; Some (Wire.keyword "repo", Wire.String repo)
            ; Some (Wire.keyword "message-type", Wire.String "tx/reject")
-           ; Some (Wire.keyword "reason", Wire.String reason)
+           ; Some
+               ( Wire.keyword "reason"
+               , Wire.String (Sync_msg.string_of_tx_reject_reason reason) )
            ; (match remote_position with
               | Some t -> Some (Wire.keyword "t", Wire.Int t)
               | None -> None)
@@ -539,14 +541,6 @@ let handle_pull_ok repo (client : Sync_state.client) local_tx
   in
   handle_journal_ok ~on_finished ~typ:"pull/ok" repo client local_tx page
 
-let journal_page_of_batch (batch : Sync_msg.tx_batch_ok_message)
-    : Sync_msg.journal_page_message =
-  { journal_page_position = batch.Sync_msg.tx_batch_position
-  ; journal_page_checksum = batch.Sync_msg.tx_batch_checksum
-  ; journal_page_head_position = None
-  ; journal_page_txs = batch.Sync_msg.tx_batch_txs
-  }
-
 let handle_tx_batch_ok repo (client : Sync_state.client)
     (batch : Sync_msg.tx_batch_ok_message) =
   let remote_n = batch.Sync_msg.tx_batch_position in
@@ -578,7 +572,7 @@ let handle_tx_batch_ok repo (client : Sync_state.client)
     Db_worker_effect.pure ()
   end else
     handle_journal_ok ~on_finished ~typ:"tx/batch/ok" repo client local_tx
-      (journal_page_of_batch batch)
+      (Sync_msg.journal_page_of_tx_batch batch)
 
 let handle_changed (client : Sync_state.client) (local_tx : int option)
     remote_tx_n =

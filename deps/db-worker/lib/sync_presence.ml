@@ -43,8 +43,8 @@ let sync_counts ~get_missing_asset_upload_files ~latest_remote_tx
         | Some c -> !(c.Sync_state.ws_state)
         | None ->
             (match ws_url with
-             | Some (Wire.String s) when s <> "" -> "stopped"
-             | _ -> "inactive")
+             | Some (Wire.String s) when s <> "" -> Sync_state.Ws_stopped
+             | _ -> Sync_state.Ws_inactive)
       in
       let last_error =
         match client with
@@ -64,7 +64,8 @@ let sync_counts ~get_missing_asset_upload_files ~latest_remote_tx
            ; Wire.Keyword "remote-tx", int_or_nil remote_tx
            ; Wire.Keyword "local-checksum", str_or_nil local_checksum
            ; Wire.Keyword "remote-checksum", str_or_nil remote_checksum
-           ; Wire.Keyword "ws-state", Wire.Keyword ws_state
+           ; ( Wire.Keyword "ws-state"
+             , Wire.Keyword (Sync_state.string_of_ws_state ws_state) )
            ; Wire.Keyword "last-error", last_error ])
 
 let normalize_online_users (users : Sync_msg.user_presence_message list)
@@ -129,8 +130,10 @@ let rtc_state_payload ~sync_counts (client : Sync_state.client) : Wire.t =
   Wire.Map
     [ Wire.Keyword "repo", Wire.String client.repo
     ; Wire.Keyword "rtc-state"
-    , Wire.Map [ (Wire.Keyword "ws-state", Wire.Keyword ws_state) ]
-    ; Wire.Keyword "rtc-lock", Wire.Bool (ws_state = "open")
+    , Wire.Map
+        [ ( Wire.Keyword "ws-state"
+          , Wire.Keyword (Sync_state.string_of_ws_state ws_state) ) ]
+    ; Wire.Keyword "rtc-lock", Wire.Bool (ws_state = Sync_state.Ws_open)
     ; Wire.Keyword "online-users", Wire.Array !(client.online_users)
     ; Wire.Keyword "unpushed-block-update-count"
     , (match get "pending-local" with Wire.Int n -> Wire.Int n | _ -> Wire.Int 0)
