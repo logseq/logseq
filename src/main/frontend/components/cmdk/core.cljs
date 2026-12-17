@@ -3016,9 +3016,9 @@
         ;; per action, but the capture button's width tracks the page title
         ;; and a create row's tracks the input
         :cache-key (str action "|" capture-label "|" (:text primary))
-        ;; While ↵ picks in the tag picker the bar recedes with the list, and
-        ;; its ↵ button hides (cmdk.css): the picker's footer says the keys.
-        :class (when (tag-pill/footer-recedes? tag-ctx) "is-behind-tag-picker")}))))
+        ;; While the tag picker is up the bar recedes with the list, and its
+        ;; ↵ button hides (cmdk.css): the picker's footer says the keys.
+        :class (when (tag-pill/recedes? tag-ctx) "is-behind-tag-picker")}))))
 
 (hsx/defc search-only
   [state group-name]
@@ -3255,7 +3255,7 @@
         ;; while the tag picker owns the keys no result is highlighted, and
         ;; the list recedes behind it
         tag-picking? (tag-pill/picking? (::tag-ctx state))
-        tag-receded? (tag-pill/list-recedes? (::tag-ctx state))
+        tag-receded? (tag-pill/recedes? (::tag-ctx state))
         highlight-item (when-not tag-picking? first-item)
         show-preview? (and preview-enabled? (previewable-item? debounced-item) (not sidebar?))]
     (hooks/use-effect!

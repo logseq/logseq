@@ -271,27 +271,27 @@
       (is (tag-pill/picks-on-enter? ctx))
       (is (= ["{1} choose" "{1} create" "{1} keep as text"] (footer-keys ctx)))
       (reset! (:*idx ctx) 0))
-    (testing "the token already is the chosen tag: ↵ runs the Omnibox's row, so its footer stays, and nothing adds"
+    (testing "the token already is the chosen tag (`#Reading`): ↵ adds nothing, and the list and footer recede alike, as for any state the picker is up in"
       (type! ctx "Plan #Reading" true)
       (is (tag-pill/picking? ctx))
       (is (not (tag-pill/picks-on-enter? ctx)))
-      (is (tag-pill/list-recedes? ctx))
-      (is (not (tag-pill/footer-recedes? ctx)))
+      (is (tag-pill/recedes? ctx))
       (is (= ["{1} keep as text"] (footer-keys ctx))))
+    (testing "New tag, the same"
+      (type! ctx "Plan #Zzq" true)
+      (is (:new-tag? (:chosen (tag-pill/model ctx))))
+      (is (tag-pill/recedes? ctx)))
     (testing "list and footer stay marked through the close until the popover is gone (cmdk.css times the dim by it)"
       (type! ctx "Plan #rea" true)
-      (is (tag-pill/list-recedes? ctx))
-      (is (tag-pill/footer-recedes? ctx))
+      (is (tag-pill/recedes? ctx))
       ;; what the mounted popover records
-      (reset! (:*recede ctx) :footer)
+      (reset! (:*recede ctx) true)
       ;; closed (↵, Esc): its popover leaves in a later commit
       (type! ctx "Plan #Reading " false)
-      (is (tag-pill/list-recedes? ctx))
-      (is (tag-pill/footer-recedes? ctx))
+      (is (tag-pill/recedes? ctx))
       ;; gone
-      (reset! (:*recede ctx) nil)
-      (is (not (tag-pill/list-recedes? ctx)))
-      (is (not (tag-pill/footer-recedes? ctx))))))
+      (reset! (:*recede ctx) false)
+      (is (not (tag-pill/recedes? ctx))))))
 
 (deftest a-tag-decision-lives-in-the-picker-alone
   (load-graph!)

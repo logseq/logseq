@@ -272,6 +272,22 @@
 
 (def ^:private picker-exit "[data-cmdk-tag-picker-exit]")
 
+(deftest an-exact-tag-recedes-the-footer-with-the-list
+  ;; a tag of its own: tests here share one graph, and
+  ;; `a-page-becomes-a-tag-only-through-its-convert-row` needs Research a page
+  (ensure-tag! "Fieldnotes")
+  (open-omnibox!)
+  (testing "the token already is the tag (`test #Fieldnotes`): the picker is up, so the list and the footer recede together, its ↵ button hidden"
+    (type-in-omnibox! "test #Fieldnotes")
+    (w/wait-for picker)
+    (assert/assert-is-visible (loc/filter picker-chosen :has-text "Fieldnotes"))
+    (assert-recedes true))
+  (testing "Esc: both are back, together"
+    (k/esc)
+    (w/wait-for-not-visible picker)
+    (assert-recedes false))
+  (close-omnibox!))
+
 (defn- record-frames!
   "From the next frame on, note in each (about 90 of them) whether the
    picker is up, whether its fade-in runs, whether the first result

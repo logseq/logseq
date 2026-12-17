@@ -45,10 +45,10 @@
      :popup-id (keyword "cmdk-tag-picker" id)
      :listbox-id (str "cmdk-tag-picker-" id)
      :*open? (atom false)
-     ;; while the popover is mounted, how the Omnibox recedes behind it:
-     ;; :list, or :footer (the list and the footer, ↵ picking). Kept through
-     ;; its close, until it's gone: cmdk.css times the dim by the popover.
-     :*recede (atom nil)
+     ;; whether the Omnibox (its list and its footer) recedes behind the
+     ;; popover: set while it picks, kept through its close until it's gone
+     ;; (cmdk.css times the dim by the popover)
+     :*recede (atom false)
      ;; the popover's copy taken as it hides, and the one still fading out
      ;; where it was (see `stash-exit!`)
      :*exit (atom nil)
@@ -448,9 +448,8 @@
 
 (defn picks-on-enter?
   "Whether ↵ picks in the picker: a row is chosen that the token isn't yet.
-   The Omnibox's footer then recedes and hides its own ↵ button. Otherwise
-   (no rows, or the token already is the chosen tag) ↵ runs the Omnibox's
-   row, as the footer says."
+   Otherwise (no rows, or the token already is the chosen tag) ↵ runs the
+   Omnibox's row."
   [ctx]
   (picks-on-enter?* (model ctx)))
 
@@ -459,18 +458,12 @@
 ;; popover is on screen, so they fade with it in the same frame both ways
 ;; (the popover leaves in a later React commit than the picking state).
 
-(defn list-recedes?
-  "Whether the Omnibox's list is behind the picker."
+(defn recedes?
+  "Whether the Omnibox is behind the picker: its list and its footer alike,
+   the footer's ↵ button hidden, in any state the picker is up in (an exact
+   tag too), so the two never part."
   [ctx]
-  (or (picking? ctx) (some? @(:*recede ctx))))
-
-(defn footer-recedes?
-  "Whether the Omnibox's footer is behind the picker too: while ↵ picks in
-   it."
-  [ctx]
-  (if (picking? ctx)
-    (picks-on-enter? ctx)
-    (= :footer @(:*recede ctx))))
+  (or (picking? ctx) (true? @(:*recede ctx))))
 
 ;; Rewriting the input --------------------------------------------------------
 
@@ -1298,12 +1291,12 @@
     (hooks/use-layout-effect!
      (fn []
        (when active
-         (reset! (:*recede ctx) (if (picks-on-enter?* m) :footer :list)))))
+         (reset! (:*recede ctx) true))))
     (hooks/use-layout-effect!
      (fn []
        ;; a copy still fading out where it was goes as this comes in
        (drop-exiting! ctx)
-       #(do (reset! (:*recede ctx) nil)
+       #(do (reset! (:*recede ctx) false)
             (fade-out-exit! ctx)))
      [])
     [:<>

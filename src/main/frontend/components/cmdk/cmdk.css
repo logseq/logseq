@@ -213,8 +213,8 @@
 /* While the tag picker is up the Omnibox recedes behind it, so the eye
    stays on the input and the picker: the result groups (rows, headers,
    create rows) fade and lose their accent colours, the create row's blue
-   tile turns the default grey one, and while ↵ picks in the picker the
-   footer fades too and its ↵ button hides. In and out with the picker,
+   tile turns the default grey one, and the footer fades too and its ↵
+   button hides, always together. In and out with the picker,
    in the same frames: in with its fade-in (tailwindcss-animate's
    .animate-in: 150ms, the default easing, ease), back with its copy's
    fade-out (below: 100ms ease-out). The Omnibox marks what recedes
