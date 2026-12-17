@@ -222,7 +222,7 @@ jobs:
         env:
           PINS: ${{ needs.prepare.outputs.pins }}
           PIN_HASH: ${{ needs.prepare.outputs.fingerprint }}
-          RECIPES: ${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
+          RECIPES: ${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
         run: |
           test -n "$PINS"
           echo "$PINS" | base64 --decode > release-pins.txt

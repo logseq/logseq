@@ -160,7 +160,7 @@ jobs:
           path: |
             ~/.opam
             _opam
-          key: ${{ runner.os }}-opam-rlui-${{ env.OCAML_VERSION }}-${{ steps.lui.outputs.commit }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
+          key: ${{ runner.os }}-opam-rlui-${{ env.OCAML_VERSION }}-${{ steps.lui.outputs.commit }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
           restore-keys: |
             ${{ runner.os }}-opam-rlui-${{ env.OCAML_VERSION }}-
 
@@ -445,7 +445,7 @@ jobs:
           path: |
             ~/.opam
             _opam
-          key: ${{ runner.os }}-${{ runner.arch }}-opam-rlui-v2-${{ env.OCAML_VERSION }}-${{ steps.opam-compat.outputs.fingerprint }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-opam-rlui-v2-${{ env.OCAML_VERSION }}-${{ steps.opam-compat.outputs.fingerprint }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-opam-rlui-v2-${{ env.OCAML_VERSION }}-${{ steps.opam-compat.outputs.fingerprint }}-
 
