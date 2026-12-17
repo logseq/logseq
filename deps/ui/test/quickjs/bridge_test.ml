@@ -110,6 +110,15 @@ let cases = [
   case "imports disabled" {|import "os"; export function run(){return [];}|} (Error Unsupported);
   case "execution deadline enforced"
     {|export function run() { for (;;) {} }|} (Error Resource_limit);
+  case "synchronous work beyond one pump slice"
+    {|export function run() { const t = Date.now(); while (Date.now() - t < 20) {} return []; }|}
+    (Ok []);
+  case "async chain beyond one pump slice"
+    {|export async function run(host) {
+      const burn = (ms) => { const t = Date.now(); while (Date.now() - t < ms) {} };
+      for (let turn = 0; turn < 3; turn++) { await host.getEditingContext(); burn(12); }
+      return [];
+    }|} (Ok []);
   case "heap allocation bounded"
     {|export async function run() { return new Uint8Array(32*1024*1024); }|} (Error Resource_limit);
   case ~change:Stale_pending "stale async completion rejected"
