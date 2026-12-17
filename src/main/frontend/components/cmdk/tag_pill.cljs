@@ -48,6 +48,8 @@
      :*composing? (atom false)
      :*caret (atom 0)
      :*idx (atom 0)
+     ;; what the status line last said a pick did ("Read tag added")
+     :*announcement (atom nil)
      :*catalog (atom nil)
      ;; the db's max-tx when the catalog was read
      :*catalog-tx (atom nil)
@@ -460,6 +462,7 @@
     ;; mounted) show up from here on; an unchanged db costs nothing.
     (load-catalog! ctx :if-changed? true)
     (reset! (:*idx ctx) 0)
+    (reset! (:*announcement ctx) nil)
     (reset! (:*open? ctx) true)))
 
 (defn- write-tag!
@@ -502,6 +505,10 @@
   [ctx row]
   (when-let [token (some-> (model ctx) (through-typed (:block/title row)))]
     (close! ctx)
+    (reset! (:*announcement ctx)
+            (if (:new-tag? row)
+              (t :cmdk.tag-picker/new-tag-added (:tag-name row))
+              (t :cmdk.tag-picker/tag-added (:block/title row))))
     (cond
       (:new-tag? row)
       (write-tag! ctx token (:tag-name row) :space? true)
@@ -710,18 +717,50 @@
   (some-> (js/document.getElementById (option-id ctx idx))
           (.scrollIntoView #js {:block "nearest"})))
 
+(defn- preview-showing?
+  "Whether the pill shows the chosen tag's grey completion, the model's
+   `:ghost` its overlay draws (an existing tag, more of it than typed; the
+   caret at the end of the input, or in `#[[fall|]]` before the closing
+   brackets it already has), the caret where the model has it and nothing
+   selected. ⇥ and → take exactly that."
+  [ctx {:keys [ghost caret]}]
+  (let [^js el (input-el ctx)]
+    (boolean
+     (and ghost el
+          (= caret (.-selectionStart el) (.-selectionEnd el))))))
+
+(defn- rtl?
+  [^js el]
+  (= "rtl" (.-direction (js/getComputedStyle el))))
+
+(defn- step-caret-right!
+  "Move the caret as → does: one character right (both halves of a
+   surrogate pair), or a selection collapsed to its end."
+  [ctx]
+  (let [^js el (input-el ctx)
+        start (.-selectionStart el)
+        end (.-selectionEnd el)
+        value (.-value el)]
+    (set-caret! ctx (if (= start end)
+                      (min (count value)
+                           (+ start (if (<= 0xD800 (.charCodeAt value start) 0xDBFF) 2 1)))
+                      end))))
+
 (defn keydown!
   "Keys the tag picker owns. Returns true when it handled `e`; the Omnibox
    then leaves the key alone. While the picker shows, ↑↓ move its
    highlight, ↵ picks (or, when the token already is that tag, falls
-   through so ↵ runs the Omnibox's row), ⇥ accepts the ghost; ⇧↵ and ⌘↵
-   close it and fall through. ⇥ also swaps a \"Did you mean\" suggestion
-   from in or right after the misspelt tag. ←/→ step over pills."
+   through so ↵ runs the Omnibox's row), ⇥ and → take the tag its grey
+   completion shows, as ↵ does (→ only once, held or not, and not right
+   to left), and elsewhere move the caret as a text field's → does; ⇧↵
+   and ⌘↵ close it and fall through. ⇥ also swaps a \"Did you mean\"
+   suggestion from in or right after the misspelt tag. ←/→ step over
+   pills."
   [ctx ^js e]
   (let [k (.-key e)
         ctrl? (.-ctrlKey e)
         plain? (not (or (.-shiftKey e) (.-altKey e) (.-metaKey e) ctrl?))
-        {:keys [composing? active rows idx chosen settled? ghost typo-at-caret?] :as m} (model ctx)]
+        {:keys [composing? active rows idx chosen settled? typo-at-caret?] :as m} (model ctx)]
     (cond
       (or composing? (util/native-event-is-composing? e) (not (enabled? ctx)))
       false
@@ -749,15 +788,26 @@
         (do (util/stop e) (choose! ctx chosen) true)
         (do (close! ctx) false))
 
-      (and (= k "Tab") plain? active ghost)
-      (do (util/stop e)
-          (write-tag! ctx (through-typed m (:block/title chosen)) (:block/title chosen))
-          true)
+      ;; Inline completion, as in an address bar: ⇥ and → take the tag the
+      ;; grey completion shows (so an existing one, with nothing after the
+      ;; tag and nothing selected), as ↵ does, and typing goes on past its
+      ;; pill. New tag and Convert make a tag, so they stay on
+      ;; ↵. A held → doesn't take it, nor → in a right-to-left input.
+      (and active plain? (preview-showing? ctx m)
+           (or (= k "Tab")
+               (and (= k "ArrowRight") (not (.-repeat e)) (not (rtl? (input-el ctx))))))
+      (do (util/stop e) (choose! ctx chosen) true)
+
+      ;; Anywhere else → is the text field's own, and ⇥ moves the caret as
+      ;; → would, so the two always do the same.
+      (and active plain? chosen (= k "Tab"))
+      (do (util/stop e) (step-caret-right! ctx) true)
 
       (and (= k "Tab") plain? (not active) typo-at-caret?)
       (do (util/stop e) (swap-typo! ctx))
 
-      ;; nothing to complete: Tab does what it does in the Omnibox
+      ;; no row, or the caret back in the token: Tab does what it does in
+      ;; the Omnibox
       (and (= k "Tab") active)
       (do (close! ctx) false)
 
@@ -1078,18 +1128,19 @@
 
 (defn- key-hints
   "The keys the picker answers to now, as [template keycap] pairs: ↑↓ with
-   rows to move through; ↵, which adds a chosen tag (not once the token
-   already is that tag: ↵ runs the Omnibox's row then), or makes one on
-   New tag or Convert; and Esc, which closes it and keeps the token as
-   typed."
-  [{:keys [rows chosen] :as m}]
+   rows to move through; for a chosen tag ↵ adds it, and ⇥ too while its
+   grey completion shows (neither once the token already is that tag: ↵
+   runs the Omnibox's row then); for New tag or Convert only ↵, which
+   makes the tag; and Esc, which closes it and keeps the token as typed.
+   (→ is ⇥'s twin, unsaid.)"
+  [{:keys [rows chosen ghost] :as m}]
   (let [enter? (picks-on-enter?* m)]
     (cond-> []
       (< 1 (count rows))
       (conj [(t :cmdk.tag-picker/key-choose) (shui/shortcut ["up" "down"])])
 
       (and enter? (tag-row? chosen))
-      (conj [(t :cmdk.tag-picker/key-add) (shui/shortcut "return")])
+      (conj [(t :cmdk.tag-picker/key-add) (shui/shortcut (if ghost ["return" "tab"] "return"))])
 
       (:new-tag? chosen)
       (conj [(t :cmdk.tag-picker/key-create) (shui/shortcut "return")])
@@ -1161,7 +1212,7 @@
 (hsx/defc tag-picker
   "Opens the shared combobox under the input for the token being edited
    once it has something to list, and announces the hint of a `#` with no
-   name yet or a \"Did you mean\" suggestion."
+   name yet, a \"Did you mean\" suggestion, or the tag a pick added."
   [ctx]
   (let [[_open?] (hooks/use-atom (:*open? ctx))
         [_composing?] (hooks/use-atom (:*composing? ctx))
@@ -1170,6 +1221,7 @@
         [_idx] (hooks/use-atom (:*idx ctx))
         [_catalog] (hooks/use-atom (:*catalog ctx))
         [_loaded] (hooks/use-atom (:*loaded ctx))
+        [announcement] (hooks/use-atom (:*announcement ctx))
         {:keys [active rows idx popover? hint? typo typo-at-caret?]} (model ctx)
         start (:start active)
         ;; `active` is the token being picked: open, not composing
@@ -1219,7 +1271,10 @@
        (t :editor/search-for-tag)
 
        (and typo typo-at-caret?)
-       (t :cmdk.create/did-you-mean (tag-tokens/tag-text (:block/title (:tag typo)))))]))
+       (t :cmdk.create/did-you-mean (tag-tokens/tag-text (:block/title (:tag typo))))
+
+       :else
+       announcement)]))
 
 ;; Footer ---------------------------------------------------------------------
 

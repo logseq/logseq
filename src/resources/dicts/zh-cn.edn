@@ -284,8 +284,10 @@
  :cmdk.tag-picker/key-create "{1} 创建"
  :cmdk.tag-picker/key-keep "{1} 保留为文本"
  :cmdk.tag-picker/label "标签"
+ :cmdk.tag-picker/new-tag-added "已添加新标签 {1}"
  :cmdk.tag-picker/option-label "{1}，标签，{2} 个页面，第 {3} 项，共 {4} 项"
  :cmdk.tag-picker/placeholder "标签"
+ :cmdk.tag-picker/tag-added "已添加标签 {1}"
 
  :cmdk.tip/clear-filter "按 {1} 以清除搜索筛选"
  :cmdk.tip/filter-results "按 {1} 以筛选搜索结果"

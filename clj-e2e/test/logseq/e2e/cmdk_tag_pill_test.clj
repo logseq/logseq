@@ -180,6 +180,7 @@
 (def ^:private results-list ".cmdk-results-list")
 (def ^:private footer ".cp__cmdk .hints")
 (def ^:private footer-primary ".cp__cmdk .hints .hint-button.is-primary")
+(def ^:private picker-keys ".cp__cmdk-tag-picker-footer")
 
 (defn- wait-until
   "Polls `f` until it returns truthy (about 3s), and returns that."
@@ -194,6 +195,16 @@
   "The computed opacity of the Omnibox's first result group."
   []
   (w/eval-js "getComputedStyle(document.querySelector('.cmdk-results-list').firstElementChild).opacity"))
+
+(defn- caret
+  []
+  (w/eval-js "document.querySelector('.cp__cmdk-search-input').selectionStart"))
+
+(defn- chosen-title
+  "The picker's highlighted row, its name only."
+  []
+  (w/eval-js (str "document.querySelector('" picker-chosen " .cp__cmdk-tag-picker-row')"
+                  ".innerText.split('\\n')[0].trim()")))
 
 (defn- assert-recedes
   "Whether the list and the footer recede behind the picker, its ↵ button
@@ -248,6 +259,131 @@
     (k/enter)
     (w/wait-for-not-visible picker)
     (assert-recedes false))
+  (close-omnibox!))
+
+(defn- keycap
+  "A keycap in the picker's footer."
+  [text]
+  (loc/filter (str picker-keys " kbd") :has-text text))
+
+(def ^:private status ".cp__cmdk-input-wrap [role=status]")
+
+(deftest picker-footer-keys-do-what-they-say
+  (ensure-tag! "Lecture")
+  (ensure-tag! "Lectern")
+  (open-omnibox!)
+
+  (testing "on a tag the footer says ↑↓ choose · ↵ Tab add · Esc keep as text"
+    (type-in-omnibox! "Keys #lec")
+    (w/wait-for picker)
+    (assert/assert-is-visible (loc/filter picker-keys :has-text "choose"))
+    (assert/assert-is-visible (loc/filter picker-keys :has-text "add"))
+    (assert/assert-is-visible (keycap "Tab"))
+    (assert/assert-is-visible (loc/filter picker-keys :has-text "keep as text"))
+    (assert/assert-is-hidden (loc/filter picker-keys :has-text "create")))
+
+  (testing "↑↓ choose: they move the highlight"
+    (let [first-title (chosen-title)]
+      (k/arrow-down)
+      (is (wait-until #(not= first-title (chosen-title))))
+      (k/arrow-up)
+      (is (wait-until #(= first-title (chosen-title))))))
+
+  (testing "↵ add: ↵ adds the chosen tag as a pill, caret after it"
+    (let [title (chosen-title)
+          value (str "Keys #" title " ")]
+      (k/enter)
+      (w/wait-for-not-visible picker)
+      (assert-input-value value)
+      (is (= (count value) (caret)))
+      (assert/assert-is-visible (loc/filter tag-pill :has-text (str "#" title)))
+      (.hasText (assert/assert-that (w/-query status)) (str title " tag added"))))
+
+  (testing "Tab add: Tab adds the chosen tag as a pill, caret after it"
+    (w/fill input "")
+    (type-in-omnibox! "Keys #lectu")
+    (w/wait-for picker)
+    (k/tab)
+    (w/wait-for-not-visible picker)
+    (assert-input-value "Keys #Lecture ")
+    (is (= 14 (caret)))
+    (assert/assert-is-visible (loc/filter tag-pill :has-text "#Lecture"))
+    (.hasText (assert/assert-that (w/-query status)) "Lecture tag added")
+    (assert/assert-is-visible input))
+
+  (testing "with the caret back in the text there's no preview, and the footer drops Tab"
+    (w/fill input "")
+    (type-in-omnibox! "Keys #lectu")
+    (w/wait-for picker)
+    (assert/assert-is-visible (keycap "Tab"))
+    (k/arrow-left)
+    (assert/assert-is-hidden (keycap "Tab"))
+    (assert/assert-is-visible (loc/filter picker-keys :has-text "add")))
+
+  (testing "Esc keep as text: Esc closes the picker and leaves the text as it is"
+    (w/fill input "")
+    (type-in-omnibox! "Keys #lect")
+    (w/wait-for picker)
+    (k/esc)
+    (w/wait-for-not-visible picker)
+    (assert-input-value "Keys #lect")
+    (assert/assert-is-visible input))
+
+  (testing "on New tag the footer says ↵ create, and ↵ creates it with the page"
+    (w/fill input "")
+    (type-in-omnibox! "Footer keys #Qwzx")
+    (w/wait-for picker)
+    (assert/assert-is-visible (loc/filter picker-chosen :has-text "New tag"))
+    (assert/assert-is-visible (loc/filter picker-keys :has-text "create"))
+    (assert/assert-is-hidden (loc/filter picker-keys :has-text "add"))
+    (assert/assert-is-hidden (keycap "Tab"))
+    (k/enter)
+    (w/wait-for-not-visible picker)
+    (assert-input-value "Footer keys #Qwzx ")
+    (assert/assert-is-visible (loc/filter new-tag-pill :has-text "#Qwzx"))
+    (.hasText (assert/assert-that (w/-query status)) "New tag Qwzx added")
+    (k/enter)
+    (w/wait-for (create-dialog-title "Footer keys"))
+    (is (contains? (tag-object-titles "Qwzx") "Footer keys"))
+    (k/esc)
+    (w/wait-for-not-visible create-dialog)))
+
+(deftest tab-and-arrow-right-do-the-same
+  (ensure-tag! "Lecture")
+  (open-omnibox!)
+  (doseq [[key-name press!] [["→" k/arrow-right] ["Tab" k/tab]]]
+    (testing (str key-name " at the end of the text on a tag adds it as a pill")
+      (w/fill input "")
+      (type-in-omnibox! "Same #lectu")
+      (w/wait-for picker)
+      (press!)
+      (w/wait-for-not-visible picker)
+      (assert-input-value "Same #Lecture ")
+      (is (= 14 (caret)))
+      (assert/assert-is-visible (loc/filter tag-pill :has-text "#Lecture")))
+
+    (testing (str key-name " on New tag creates nothing and does nothing")
+      (w/fill input "")
+      (type-in-omnibox! "Same #Zyxq")
+      (w/wait-for picker)
+      (assert/assert-is-visible (loc/filter picker-chosen :has-text "New tag"))
+      (press!)
+      (assert-input-value "Same #Zyxq")
+      (is (= 10 (caret)))
+      (assert/assert-is-visible picker)
+      (is (empty? (ls-api-call! :editor.getTagsByName "Zyxq"))))
+
+    (testing (str key-name " with the caret mid-text moves the caret and adds nothing")
+      (w/fill input "")
+      (type-in-omnibox! "Same #lect")
+      (w/wait-for picker)
+      (k/arrow-left)
+      (is (wait-until #(= 9 (caret))))
+      (press!)
+      (is (wait-until #(= 10 (caret))))
+      (assert-input-value "Same #lect")
+      (assert/assert-is-visible picker)
+      (assert/assert-is-visible input)))
   (close-omnibox!))
 
 (deftest existing-title-opens-or-adds-the-tag
@@ -966,3 +1102,85 @@
           (close-omnibox!)
           (doseq [route @held] (.abort route))
           (.unroute (w/get-page) wikidata-api))))))
+
+(defn- key-down!
+  "A synthetic → keydown on the input, `init` (JS) added to its init. It
+   reaches the Omnibox's handlers but moves no caret. True when nothing
+   prevented its default, i.e. the Omnibox left it to the text field."
+  [init]
+  (w/eval-js (str "document.querySelector('.cp__cmdk-search-input').dispatchEvent("
+                  "new KeyboardEvent('keydown', Object.assign("
+                  "{key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true}, "
+                  init ")))")))
+
+(defn- type-fresh!
+  [text]
+  (w/fill input "")
+  (type-in-omnibox! text)
+  (w/wait-for picker))
+
+(deftest arrow-right-takes-the-tag-only-from-its-preview
+  (ensure-tag! "Lecture")
+  (open-omnibox!)
+
+  (testing "the preview shows at the end of the input: → adds the tag, says so, caret after the pill"
+    (type-fresh! "Guard #lectu")
+    (assert/assert-is-visible ".cp__cmdk-tag-ghost")
+    (k/arrow-right)
+    (w/wait-for-not-visible picker)
+    (assert-input-value "Guard #Lecture ")
+    (is (= 15 (caret)))
+    (.hasText (assert/assert-that (w/-query status)) "Lecture tag added"))
+
+  (testing "text after the tag: no preview, → moves the caret"
+    ;; ⌫ inside a token opens the picker for it
+    (w/fill input "Guard #lectux notes")
+    (k/press "End")
+    (dotimes [_ 6] (k/arrow-left))
+    (is (wait-until #(= 13 (caret))))
+    (k/backspace)
+    (w/wait-for picker)
+    (assert-input-value "Guard #lectu notes")
+    (assert/assert-is-hidden ".cp__cmdk-tag-ghost")
+    (k/arrow-right)
+    (is (wait-until #(= 13 (caret))))
+    (assert-input-value "Guard #lectu notes"))
+
+  (testing "a selection: → collapses it"
+    (type-fresh! "Guard #lectu")
+    (k/press "Shift+ArrowLeft")
+    (is (wait-until #(= [11 12] (w/eval-js "(() => { const el = document.querySelector('.cp__cmdk-search-input'); return [el.selectionStart, el.selectionEnd]; })()"))))
+    (k/arrow-right)
+    (is (wait-until #(= [12 12] (w/eval-js "(() => { const el = document.querySelector('.cp__cmdk-search-input'); return [el.selectionStart, el.selectionEnd]; })()"))))
+    (assert-input-value "Guard #lectu"))
+
+  (testing "⇧→ and Ctrl→ keep their own meaning, even with the preview showing"
+    (type-fresh! "Guard #lectu")
+    (k/press "Shift+ArrowRight")
+    (k/press "Control+ArrowRight")
+    (assert-input-value "Guard #lectu")
+    (assert/assert-is-visible picker))
+
+  (testing "a held → (a repeat) is left to the text field; a fresh one would take it"
+    (type-fresh! "Guard #lectu")
+    (is (true? (key-down! "{repeat: true}")))
+    (assert-input-value "Guard #lectu")
+    (is (false? (key-down! "{}")))
+    (assert-input-value "Guard #Lecture "))
+
+  (testing "while an IME composes, → is the IME's"
+    (type-fresh! "Guard #lectu")
+    (is (true? (key-down! "{isComposing: true}")))
+    (is (true? (key-down! "{keyCode: 229}")))
+    (assert-input-value "Guard #lectu"))
+
+  (testing "right to left, → is the text field's; Tab still takes the tag"
+    (type-fresh! "Guard #lectu")
+    (w/eval-js "document.querySelector('.cp__cmdk-search-input').dir = 'rtl'")
+    (k/arrow-right)
+    (assert-input-value "Guard #lectu")
+    (k/press "End")
+    (k/tab)
+    (assert-input-value "Guard #Lecture ")
+    (w/eval-js "document.querySelector('.cp__cmdk-search-input').dir = ''"))
+  (close-omnibox!))

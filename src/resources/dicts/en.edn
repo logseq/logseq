@@ -284,8 +284,10 @@
  :cmdk.tag-picker/key-create "{1} create"
  :cmdk.tag-picker/key-keep "{1} keep as text"
  :cmdk.tag-picker/label "Tags"
+ :cmdk.tag-picker/new-tag-added "New tag {1} added"
  :cmdk.tag-picker/option-label (fn [_title n _i _total] (if (= 1 n) "{1}, tag, {2} page, {3} of {4}" "{1}, tag, {2} pages, {3} of {4}"))
  :cmdk.tag-picker/placeholder "tag"
+ :cmdk.tag-picker/tag-added "{1} tag added"
 
  :cmdk.tip/clear-filter "Press {1} to clear search filter"
  :cmdk.tip/filter-results "Press {1} to filter search results"
