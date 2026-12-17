@@ -193,7 +193,11 @@ jobs:
           export OPAM_PIN_LOCK="$PWD/release-pins.txt"
           test -n "$PINS"
           echo "$PINS" | base64 --decode > "$OPAM_PIN_LOCK"
-          pnpm install --frozen-lockfile
+          # Windows needs JS sources for code generation, but uses the OCaml
+          # SQLite worker and never loads Node addons such as better-sqlite3.
+          flags=(--frozen-lockfile)
+          if [[ "$RUNNER_OS" == Windows ]]; then flags+=(--ignore-scripts); fi
+          pnpm install "${flags[@]}"
           for dir in deps/db-worker deps/ui libs; do pnpm --dir "$dir" install --ignore-workspace --frozen-lockfile; done
           (cd deps/db-worker && sh scripts/install-opam-deps.sh)
           (cd deps/ui && sh scripts/install-opam-deps.sh)
