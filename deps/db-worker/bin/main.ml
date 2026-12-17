@@ -133,6 +133,25 @@ let with_download_lock run =
   in
   E.finally task (fun () -> Unix.close fd; E.pure ())
 
+(* One-shot canonical lifecycle creation for native hosts. The host must
+   not write lifecycle state itself; this mode uses the same implementation
+   the daemon uses for admission, then exits before opening a graph or port. *)
+let run_create_graph_mode root_dir graphs_dir repo =
+  let storage = Graph_lifecycle.resolve_storage ~root:root_dir ~graphs_dir in
+  let settled = ref None in
+  E.on_any
+    (Graph_lifecycle.create_graph ~storage ~repo)
+    (fun () -> settled := Some (Ok ()))
+    (fun error -> settled := Some (Error error));
+  match !settled with
+  | Some (Ok ()) -> exit 0
+  | Some (Error error) ->
+      prerr_endline (Printexc.to_string error);
+      exit 1
+  | None ->
+      prerr_endline "graph lifecycle creation did not settle";
+      exit 1
+
 (* The desktop host uses a private pipe for account requests without a
    graph daemon. This process opens no graph or port. *)
 let run_account_auth keys_root =
@@ -206,6 +225,8 @@ let run_account_auth keys_root =
 
 let () =
   (match Array.to_list Sys.argv with
+   | [_; "--create-graph"; "--root-dir"; root_dir; "--graphs-dir"; graphs_dir; "--repo"; repo] ->
+       run_create_graph_mode root_dir graphs_dir repo
    | [_; "--account-auth"] -> run_account_auth None; exit 0
    | [_; "--account-keys"; root] -> run_account_auth (Some root); exit 0
    | _ -> ());

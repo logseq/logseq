@@ -44,10 +44,16 @@ let sync (t : 'a E.t) : 'a =
 (* ---- fs / json ---- *)
 
 let mkdir_p (dir : string) : unit =
+  let is_dir path =
+    try (Unix.stat path).Unix.st_kind = Unix.S_DIR
+    with Unix.Unix_error _ -> false
+  in
   let rec go path =
-    if path <> "" && path <> "/" && not (Sys.file_exists path) then begin
+    if path <> "" && path <> "/" && not (is_dir path) then begin
       go (Filename.dirname path);
-      Unix.mkdir path 0o755
+      try Unix.mkdir path 0o755
+      with Unix.Unix_error (Unix.EEXIST, _, _) as error ->
+        if not (is_dir path) then raise error
     end
   in
   go dir
