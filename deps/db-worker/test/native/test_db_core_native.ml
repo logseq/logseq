@@ -3795,7 +3795,7 @@ let test_structured_markup_export_contract () =
      = opml_wrapper "    <outline text=\"| a  | 1\"/>\n");
   check "structured single-column separator HTML"
     (html single_column_separator_content
-     = "<ul>\n  <li>| a<table style=\"width:100%\"><tr/></table><p>  | 1</p></li>\n</ul>");
+     = "<ul>\n  <li>| a<table style=\"width:100%\"><tr></tr></table><p>  | 1</p></li>\n</ul>");
   let tag_options : value =
     Map [ (Keyword "remove-options", List [ Keyword "tag" ]) ]
   in
@@ -3838,7 +3838,9 @@ let test_structured_markup_export_contract () =
     (not (contains active_hiccup "<script"));
   check "structured benign hiccup remains"
     (contains (html "- [:span {\"class\" \"ok\"} \"safe\"]")
-       "<span class=\"ok\">safe</span>")
+       "<span class=\"ok\">safe</span>");
+  check "structured empty iframe closes explicitly"
+    (contains (html "- [:iframe {:src \"x\"}]\n- after") "</iframe>")
 
 (* (deftest worker-export-replaces-block-refs-with-worker-db-test)
    cljs asserts the exported markdown contains the referenced block's

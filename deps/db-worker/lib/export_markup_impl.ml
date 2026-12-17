@@ -830,8 +830,13 @@ let rec compact_html (b : Buffer.t) (node : html_node) : unit =
       Buffer.add_char b '<';
       Buffer.add_string b tag;
       add_attrs b attrs;
-      if children = [] then Buffer.add_string b "/>"
-      else if void_tag tag then Buffer.add_string b "/>"
+      if void_tag tag then Buffer.add_string b "/>"
+      else if children = [] then begin
+        Buffer.add_char b '>';
+        Buffer.add_string b "</";
+        Buffer.add_string b tag;
+        Buffer.add_char b '>'
+      end
       else begin
         Buffer.add_char b '>';
         List.iter (compact_html b) children;
@@ -855,7 +860,13 @@ let rec pretty_html (b : Buffer.t) (depth : int) (node : html_node) : unit =
       Buffer.add_char b '<';
       Buffer.add_string b tag;
       add_attrs b attrs;
-      if children = [] || void_tag tag then Buffer.add_string b "/>"
+      if void_tag tag then Buffer.add_string b "/>"
+      else if children = [] then begin
+        Buffer.add_char b '>';
+        Buffer.add_string b "</";
+        Buffer.add_string b tag;
+        Buffer.add_char b '>'
+      end
       else if has_direct_text children || compact_table_tag tag then begin
         Buffer.add_char b '>';
         List.iter (compact_html b) children;
