@@ -94,6 +94,11 @@ let debug_enabled () =
   | Some ("1" | "true" | "yes") -> true
   | _ -> false
 
+(* Backstop turn for a runtime that is waiting on the host. A settled reply
+   wakes the runner directly; this only covers a wake that never arrives, so it
+   trades latency for idle cost and stays coarse. *)
+let pump_backstop_ms = 25
+
 let json_number_field name = function
   | Json.Object fields -> (
       match List.assoc_opt name fields with
@@ -185,10 +190,22 @@ let perform ?event_args runner ~read_only invocation callback =
       let rec pump () =
         runner.timer <- None;
         if not runner.closed && !pending then begin
-          Quickjs_runtime.pump runner.runtime;
-          if not runner.closed && !pending then
-            runner.timer <- Some (Host.set_timeout pump 1)
+          let again = Quickjs_runtime.pump runner.runtime in
+          (* A wake scheduled during this turn already owns the next one. *)
+          if not runner.closed && !pending && runner.timer = None then
+            runner.timer <-
+              Some (Host.set_timeout pump (if again then 0 else pump_backstop_ms))
         end in
+      (* The runtime only advances while the host drives it, and a settled host
+         reply is the one event it cannot observe itself. Pump on the reply
+         instead of waking every millisecond: an invocation parked on slow
+         worker work or a long network stream would otherwise spin the UI thread
+         at 1kHz for its whole lifetime. *)
+      Quickjs_runtime.set_wake runner.runtime (fun () ->
+        if not runner.closed && !pending then begin
+          stop_timer runner;
+          runner.timer <- Some (Host.set_timeout pump 0)
+        end);
       pump ())
 
 let start ~commands ~renderers ~id ~grants ~source =

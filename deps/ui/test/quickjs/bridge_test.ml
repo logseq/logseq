@@ -32,7 +32,7 @@ let until runtime condition =
   let deadline = Unix.gettimeofday () +. 3. in
   while not (condition ()) do
     if Unix.gettimeofday () > deadline then failwith "Native bridge did not settle";
-    Quickjs_runtime.pump runtime;
+    ignore (Quickjs_runtime.pump runtime);
     flush ()
   done
 

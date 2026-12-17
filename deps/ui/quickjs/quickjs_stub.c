@@ -735,6 +735,19 @@ static value failed_event(int error) {
     CAMLreturn(event);
 }
 
+/* Poll outcomes. The two immediates must match the constant constructors of
+   Quickjs_runtime.event in order: Waiting, then Jobs. Jobs tells the owner the
+   engine still has work it can run by itself, so the next turn should follow
+   immediately; Waiting means only a host reply can advance the activation, so
+   the owner must not spin. */
+enum { WAITING = 0, JOBS = 1 };
+
+/* True while the engine holds jobs that a later turn can still run: the pump
+   slice stops handing them over, it never discards them. */
+static int jobs_pending(Bridge *bridge) {
+    return JS_IsJobPending(bridge->runtime);
+}
+
 CAMLprim value logseq_quickjs_poll(value handle) {
     CAMLparam1(handle);
     CAMLlocal2(event, payload);
@@ -764,7 +777,8 @@ CAMLprim value logseq_quickjs_poll(value handle) {
         CAMLreturn(event);
     }
     int state = JS_PromiseState(bridge->context, bridge->result);
-    if (state == JS_PROMISE_PENDING) CAMLreturn(Val_int(0));
+    if (state == JS_PROMISE_PENDING)
+        CAMLreturn(Val_int(jobs_pending(bridge) ? JOBS : WAITING));
     JSValue result = state < 0 ? JS_DupValue(bridge->context, bridge->result)
                               : JS_PromiseResult(bridge->context, bridge->result);
     if (state == JS_PROMISE_REJECTED) {
@@ -773,11 +787,11 @@ CAMLprim value logseq_quickjs_poll(value handle) {
         JS_FreeValue(bridge->context, result);
         CAMLreturn(failed_event(bridge->error));
     }
-    int pending = JS_IsJobPending(bridge->runtime);
+    int pending = jobs_pending(bridge);
     for (int i = 0; i < MAX_CALLS; i++) pending |= bridge->pending[i].state;
     if (pending) {
         JS_FreeValue(bridge->context, result);
-        CAMLreturn(Val_int(0));
+        CAMLreturn(Val_int(jobs_pending(bridge) ? JOBS : WAITING));
     }
     Budget budget = {0};
     payload = to_json(bridge, result, 0, &budget);

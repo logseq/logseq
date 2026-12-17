@@ -16,5 +16,16 @@ val invoke_event : t -> Plugin_broker.invocation -> Plugin_protocol.callback_id 
   (Plugin_protocol.program, Plugin_protocol.error) result Ui_task.t
 val invoke_read_only : t -> Plugin_broker.invocation -> Plugin_protocol.callback_id ->
   (unit, Plugin_protocol.error) result Ui_task.t
-val pump : t -> unit
+
+(** Drives one bounded turn: pending host requests are served and pending jobs
+    are executed up to the runtime's slice. Returns [true] when the engine still
+    holds jobs that a later turn can run, so the owner should pump again as soon
+    as it yields. [false] means the activation is waiting for a host reply or has
+    settled. *)
+val pump : t -> bool
+
+(** Owner hook invoked when a host reply settles a pending request. A runtime
+    waiting on the host cannot advance by itself, so the owner must pump instead
+    of waiting for its backstop turn. *)
+val set_wake : t -> (unit -> unit) -> unit
 val close : t -> unit
