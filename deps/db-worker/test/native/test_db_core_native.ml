@@ -3958,7 +3958,7 @@ let test_worker_export_preserves_missing_refs_and_open_embed_options () =
   let conn = Sqlite_export.create_conn () in
   ignore (Datascript.transact_conn_string conn
     "[{:db/id -1 :block/title \"Page\" :block/name \"page\" :block/uuid #uuid \"11111111-2222-3333-4444-555555555555\"}
-      {:db/id -2 :block/title \"Embed root\" :block/uuid #uuid \"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -1 :block/order \"a\"}
+      {:db/id -2 :block/title \"Embed root\" :block/uuid #uuid \"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -1 :block/order \"a\" :logseq.property/heading 2}
       {:db/id -3 :block/title \"Collapsed child\\n- continuation\" :block/uuid #uuid \"bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -2 :block/order \"a\" :block/collapsed? true}
       {:block/title \"Hidden grandchild\" :block/uuid #uuid \"cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -3 :block/order \"a\"}
       {:block/title \"{{embed ((aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee))}}\" :block/uuid #uuid \"99999999-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"b\"}
@@ -3992,6 +3992,8 @@ let test_worker_export_preserves_missing_refs_and_open_embed_options () =
     (contains html "<li>Collapsed child"
      && contains opml "<outline text=\"Collapsed child"
      && not (contains html "Embed rootCollapsed child"));
+  check "embedded markdown heading keeps its level"
+    (contains (export "99999999-8888-4777-8666-555555555555" false) "## Embed root");
   check "embedded dash continuation stays in source block"
     (contains html "continuation" && contains opml "continuation"
      && not (contains html "<li>continuation</li>")
