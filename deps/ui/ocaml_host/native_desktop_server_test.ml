@@ -137,6 +137,20 @@ let test_config () =
             ; server_token_value = "gamma"
             } ])
     "patch save resurrected stale in-memory tokens";
+  let repair_path = path ^ ".repair" in
+  let oc = open_out repair_path in
+  output_string oc "{:server/port 65536}";
+  close_out oc;
+  let repaired =
+    Native_server_config.save_patch ~path:repair_path
+      { Native_server_config.patch_host = None
+      ; patch_port = Some 12315
+      ; patch_tokens = None
+      ; patch_autostart = None
+      ; patch_mcp_enabled = None
+      }
+  in
+  check (repaired.port = 12315) "valid replacement port did not repair invalid on-disk port";
   let malformed = path ^ ".malformed" in
   let oc = open_out malformed in
   output_string oc "{:server/port";

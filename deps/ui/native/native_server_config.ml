@@ -15,6 +15,22 @@ type config =
   ; mcp_enabled : bool
   }
 
+type patch =
+  { patch_host : string option
+  ; patch_port : int option
+  ; patch_tokens : token list option
+  ; patch_autostart : bool option
+  ; patch_mcp_enabled : bool option
+  }
+
+let empty_patch =
+  { patch_host = None
+  ; patch_port = None
+  ; patch_tokens = None
+  ; patch_autostart = None
+  ; patch_mcp_enabled = None
+  }
+
 let default =
   { host = "127.0.0.1"; port = 12315; tokens = []; autostart = false; mcp_enabled = false }
 
@@ -99,19 +115,36 @@ let bool_setting w key fallback =
       | Some value -> value
       | None -> invalid_arg (key ^ " must be a boolean"))
 
-let config_of_wire (w : Wire.t) : config =
-  let host = string_setting w "server/host" default.host in
-  let port = int_setting w "server/port" default.port in
+let config_of_wire ?(patch = empty_patch) (w : Wire.t) : config =
+  let host =
+    match patch.patch_host with
+    | Some host -> host
+    | None -> string_setting w "server/host" default.host
+  in
+  let port =
+    match patch.patch_port with
+    | Some port -> port
+    | None -> int_setting w "server/port" default.port
+  in
   if host = "" then invalid_arg "server host must not be empty";
   if port < 0 || port > 65535 then invalid_arg "server port is out of range";
   { host
   ; port
   ; tokens =
-      (match Wire.get w "server/tokens" with
-       | Some value -> token_values value
-       | None -> default.tokens)
-  ; autostart = bool_setting w "server/autostart" default.autostart
-  ; mcp_enabled = bool_setting w "server/mcp-enabled?" default.mcp_enabled
+      (match patch.patch_tokens with
+       | Some tokens -> tokens
+       | None -> (
+           match Wire.get w "server/tokens" with
+           | Some value -> token_values value
+           | None -> default.tokens))
+  ; autostart =
+      (match patch.patch_autostart with
+       | Some autostart -> autostart
+       | None -> bool_setting w "server/autostart" default.autostart)
+  ; mcp_enabled =
+      (match patch.patch_mcp_enabled with
+       | Some mcp_enabled -> mcp_enabled
+       | None -> bool_setting w "server/mcp-enabled?" default.mcp_enabled)
   }
 
 let wire_of_config (config : config) : Wire.t =
@@ -163,35 +196,12 @@ let save ?(path = path ()) (config : config) : unit =
   in
   write_file path (Edn.pretty (merge_server_config existing config))
 
-
-type patch =
-  { patch_host : string option
-  ; patch_port : int option
-  ; patch_tokens : token list option
-  ; patch_autostart : bool option
-  ; patch_mcp_enabled : bool option
-  }
-
-let empty_patch =
-  { patch_host = None
-  ; patch_port = None
-  ; patch_tokens = None
-  ; patch_autostart = None
-  ; patch_mcp_enabled = None
-  }
-
-(* Reload before merging so saving one setting does not resurrect a token
-   another window removed after this process last read the config. *)
+(* Re-read the file while applying the patch so replacement values can repair
+   invalid stored fields and unrelated settings do not come from stale memory. *)
 let save_patch ?(path = path ()) (patch : patch) : config =
-  let current = load ~path () in
-  let updated =
-    { host = Option.value patch.patch_host ~default:current.host
-    ; port = Option.value patch.patch_port ~default:current.port
-    ; tokens = Option.value patch.patch_tokens ~default:current.tokens
-    ; autostart = Option.value patch.patch_autostart ~default:current.autostart
-    ; mcp_enabled = Option.value patch.patch_mcp_enabled ~default:current.mcp_enabled
-    }
-  in
+  let body = read_file path in
+  let wire = if String.trim body = "" then Wire.Map [] else Edn.parse_exact body in
+  let updated = config_of_wire ~patch wire in
   save ~path updated;
   updated
 
