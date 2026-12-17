@@ -238,20 +238,21 @@ jobs:
             ${{ steps.switch.outputs.root }}
             _opam
           key: ${{ steps.switch.outputs.key }}
+          restore-keys: ${{ runner.os == 'Windows' && format('worker-{0}', steps.switch.outputs.key) || '' }}
       - uses: ocaml/setup-ocaml@v3
-        if: runner.os == 'Windows' && steps.deps.outputs.cache-hit != 'true'
+        if: runner.os == 'Windows' && !steps.deps.outputs.cache-matched-key
         with:
           ocaml-compiler: ${{ env.OCAML_VERSION }}
           windows-compiler: mingw
           windows-environment: cygwin
           opam-pin: false
       - name: Install pinned opam and select local switch
-        if: runner.os != 'Windows' || steps.deps.outputs.cache-hit == 'true'
+        if: runner.os != 'Windows' || steps.deps.outputs.cache-matched-key
         env:
-          CACHE_HIT: ${{ steps.deps.outputs.cache-hit }}
+          CACHE_HIT: ${{ steps.deps.outputs.cache-matched-key != '' }}
         run: bash .github/scripts/desktop-opam.sh
       - name: Make the OCaml tools independent of the Dune sandbox PATH
-        if: runner.os == 'Windows' && steps.deps.outputs.cache-hit != 'true'
+        if: runner.os == 'Windows' && !steps.deps.outputs.cache-matched-key
         shell: pwsh
         run: |
           # The virtual-library inspection action runs ocamlobjinfo without
@@ -270,6 +271,21 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then flags+=(--ignore-scripts); fi
           pnpm install "${flags[@]}"
           for dir in deps/db-worker deps/ui libs; do pnpm --dir "$dir" install --ignore-workspace --frozen-lockfile; done
+      - name: Install worker dependencies
+        id: worker
+        if: '!steps.deps.outputs.cache-matched-key'
+        working-directory: deps/db-worker
+        env:
+          OPAM_INSTALL_LOCKED_PINS: '1'
+        run: sh scripts/install-opam-deps.sh
+      - name: Select native pkg-config after Cygwin installs its own pkgconf
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Native pkg-config understands drive letters and semicolon-separated SDK paths.
+          $bin = (opam var bin).Trim()
+          Copy-Item "$env:LIBWEBP_DIR/bin/pkg-config.exe" "$bin/pkg-config.exe" -Force
+          "$bin" >> $env:GITHUB_PATH
       - name: Check Windows SDK discovery
         if: runner.os == 'Windows'
         working-directory: deps/ui
@@ -277,29 +293,25 @@ jobs:
           python3 --version
           dir=$(python3 ocaml_host/build.py --windows-sdl-pkg-config-path)
           export PKG_CONFIG_PATH="$dir;$LIBWEBP_DIR/lib/pkgconfig"
-          pkg-config --print-errors --modversion sdl3 libwebp
+          opam exec -- pkg-config --print-errors --modversion sdl3 libwebp
           test -d "$(opam var root | tr -d '\r')/.cygwin/root/usr/x86_64-w64-mingw32/sys-root/mingw/bin"
-      - name: Install worker dependencies
-        if: steps.deps.outputs.cache-hit != 'true'
-        working-directory: deps/db-worker
-        env:
-          OPAM_INSTALL_LOCKED_PINS: '1'
-        run: |
-          if [[ "$RUNNER_OS" == Windows ]]; then set -- -x; fi
-          sh "$@" scripts/install-opam-deps.sh
       - name: Install UI dependencies
         if: steps.deps.outputs.cache-hit != 'true'
         working-directory: deps/ui
         env:
           OPAM_INSTALL_LOCKED_PINS: '1'
-        run: |
-          if [[ "$RUNNER_OS" == Windows ]]; then set -- -x; fi
-          sh "$@" scripts/install-opam-deps.sh
+        run: sh scripts/install-opam-deps.sh
+      - name: Preserve completed Windows worker dependencies on UI setup failure
+        if: failure() && runner.os == 'Windows' && steps.worker.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: *switch-paths
+          key: worker-${{ steps.deps.outputs.cache-primary-key }}
       - name: Validate and prune the switch
         if: steps.deps.outputs.cache-hit != 'true'
         run: |
           opam exec -- ocamlfind query lui.host
-          opam clean --all-switches --download-cache --logs --repo-cache --untracked --unused-repositories
+          opam clean --all-switches --download-cache --logs --repo-cache --unused-repositories
       - name: Cache OCaml dependencies before building
         if: steps.deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
