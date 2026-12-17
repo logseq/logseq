@@ -650,6 +650,44 @@
       (editor/save-block! repo block-uuid "# bar")
       (is (= "bar" (:block/title (model/query-block-by-uuid block-uuid)))))))
 
+(deftest save-current-block-sends-a-text-once-until-it-lands
+  (async done
+    (test-helper/load-test-files [{:page {:block/title "foo"}
+                                   :blocks [{:block/title "bar"}]}])
+    (let [block (some #(when (= "bar" (:block/title %)) %) (:block/_page (db/get-page "foo")))
+          input-id "edit-block-test"
+          input #js {:value "bar #lec"}
+          ;; one promise per save sent; the db isn't touched, so the text stays unsaved
+          sent (atom [])
+          save! (fn [] (editor/save-current-block!))]
+      (is (some? block))
+      (-> (p/with-redefs [state/get-editor-action (constantly nil)
+                          state/get-edit-block (constantly block)
+                          state/get-edit-input-id (constantly input-id)
+                          gdom/getElement (fn [id] (when (= input-id id) input))
+                          editor/save-block-aux! (fn [_block _value _opts]
+                                                   (let [landed (p/deferred)]
+                                                     (swap! sent conj landed)
+                                                     landed))]
+            (let [first-save (save!)
+                  again (save!)]
+              (is (= 1 (count @sent)) "the text on its way isn't sent again (Esc twice)")
+              (is (identical? first-save again) "the second save waits for the first")
+              (set! (.-value input) "bar #lec more")
+              (save!)
+              (is (= 2 (count @sent)) "other text is sent")
+              (set! (.-value input) "bar #lec")
+              (save!)
+              (is (= 3 (count @sent)) "and so is the first text again, after other text")
+              (run! #(p/resolve! % nil) @sent)
+              (p/let [_ (p/all @sent)]
+                ;; not a p/let body form: that would wait for the save
+                (let [_ (save!)]
+                  (is (= 4 (count @sent)) "once its save landed, a text is sent again")
+                  (run! #(p/resolve! % nil) @sent)))))
+          (p/catch #(is (nil? %)))
+          (p/finally (fn [] (done)))))))
+
 (deftest block-default-collapsed-respects-ignore-block-collapsed-flag
   (with-redefs [db/entity (constantly nil)]
     (is (true? (editor/block-default-collapsed?

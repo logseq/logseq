@@ -1399,6 +1399,30 @@
   (when @*auto-save-timeout
     (js/clearTimeout @*auto-save-timeout)))
 
+(defonce ^:private *saving
+  ;; The editor's save on its way to the db: [[block uuid, text] promise]
+  (atom nil))
+
+(defn- save-edit-block-once!
+  "Saves the editing block's text unless that same text is on its way
+   already (a second Esc, or a click into another block, before the first
+   save lands), and waits for that save instead. A second save would parse
+   the text against a db without the first one's new pages, and make each
+   new `#tag` in it again."
+  [db-block value opts]
+  (let [k [(:block/uuid db-block) (string/trim value)]
+        [saving-k saving] @*saving]
+    (if (= k saving-k)
+      saving
+      (let [result (save-block-aux! db-block value opts)]
+        ;; inside an outer transact! the save goes out with that batch
+        (when (p/promise? result)
+          (reset! *saving [k result])
+          (p/handle result
+                    (fn [_ _]
+                      (swap! *saving #(when-not (identical? result (second %)) %)))))
+        result))))
+
 (defn save-current-block!
   ([]
    (save-current-block! {}))
@@ -1428,7 +1452,7 @@
                (and block value db-content-without-heading
                     (not= (string/trim db-content-without-heading)
                           (string/trim value)))
-               (save-block-aux! db-block value opts))))
+               (save-edit-block-once! db-block value opts))))
          (catch :default error
            (js/console.error error)
            (log/error :save-block-failed error)))))))
