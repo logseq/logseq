@@ -1286,12 +1286,13 @@
     (reset! (:*exit ctx) nil)
     (drop-exiting! ctx)
     (reset! (:*exiting ctx) copy)
+    (.appendChild js/document.body copy)
+    ;; gone when its fade is done (or at once, with none: reduced motion)
     (let [done! #(do (.remove copy)
                      (when (identical? copy @(:*exiting ctx))
                        (reset! (:*exiting ctx) nil)))]
-      (.addEventListener copy "animationend" done! #js {:once true})
-      (js/setTimeout done! 500)
-      (.appendChild js/document.body copy))))
+      (-> (js/Promise.all (.map (.getAnimations copy) #(.-finished ^js %)))
+          (.then done! done!)))))
 
 (hsx/defc picker-content
   [ctx]
