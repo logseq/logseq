@@ -1434,10 +1434,12 @@ let () =
          (Sys.Signal_handle (fun _ -> Atomic.set dump_tree_flag true))
    with _ -> ());
   if !debug then begin
-    let log_path = Host_requests.debug_log_path () in
-    match open_out_gen [Open_creat; Open_append] 0o600 log_path with
-    | oc -> log_oc := Some oc
-    | exception _ -> ()
+    match Host_requests.debug_log_path () with
+    | Some log_path -> (
+        match open_out_gen [Open_creat; Open_append] 0o600 log_path with
+        | oc -> log_oc := Some oc
+        | exception _ -> ())
+    | None -> ()
   end;
   Printf.eprintf "Logseq OCaml native backend (experimental)\n%!";
   let app_name =

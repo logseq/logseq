@@ -36,20 +36,34 @@ let open_native_window executable args =
 
 (* Bundle launches have no reachable stderr — mirror diagnostics into a
    per-process host log the same way logseq_native.filelog does. *)
+let default_debug_log_path =
+  let path = ref None in
+  fun () ->
+    match !path with
+    | Some p -> Some p
+    | None ->
+        let created =
+          try Some (Filename.temp_file "logseq_native_host-" ".log") with _ -> None
+        in
+        (match created with
+         | Some _ -> path := created
+         | None -> ());
+        created
+
 let debug_log_path () =
   match Sys.getenv_opt "LOGSEQ_NATIVE_DEBUG_LOG" with
-  | Some p when p <> "" -> p
-  | _ ->
-      Filename.concat (Filename.get_temp_dir_name ())
-        (Printf.sprintf "logseq_native_host-%d.log" (Unix.getpid ()))
+  | Some p when p <> "" -> Some p
+  | _ -> default_debug_log_path ()
 
 let filelog fmt =
-  match
-    (try
-       Some
-         (open_out_gen [ Open_append; Open_creat ] 0o600 (debug_log_path ()))
-     with _ -> None)
-  with
+  let log_oc =
+    match debug_log_path () with
+    | Some path -> (
+        try Some (open_out_gen [ Open_append; Open_creat ] 0o600 path)
+        with _ -> None)
+    | None -> None
+  in
+  match log_oc with
   | Some oc ->
     Printf.kfprintf (fun oc -> close_out oc) oc (fmt ^^ "\n")
   | None -> Printf.ifprintf stdout fmt
