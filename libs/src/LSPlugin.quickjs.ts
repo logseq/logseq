@@ -1819,19 +1819,20 @@ export const logseq = surface({
       tagProperties?: Array<{ name: string; schema?: Partial<PropertySchema> }>
     } = {}) {
       const { tagProperties, ...options } = opts
-      if (tagProperties !== undefined) {
-        if (!Array.isArray(tagProperties)) failure('Invalid_request')
-        if (tagProperties.length > 32) failure('Resource_limit')
-        for (const prop of tagProperties) propertyKey(prop.name)
+      if (tagProperties === undefined) {
+        return graphSchema<PageEntity>('createTag', name, options)
       }
-      const tag = await graphSchema<PageEntity>('createTag', name, options)
-      for (const prop of tagProperties ?? []) {
-        if (!(await logseq.Editor.getProperty(prop.name))) {
-          await logseq.Editor.upsertProperty(prop.name, prop.schema)
-        }
-        await logseq.Editor.addTagProperty(tag.uuid, prop.name)
+      const specs = data(tagProperties)
+      if (!Array.isArray(specs)) failure('Invalid_request')
+      if (specs.length > 32) failure('Resource_limit')
+      for (const prop of specs) {
+        if (!prop || typeof prop !== 'object' || Array.isArray(prop))
+          failure('Invalid_request')
+        propertyKey(prop.name as string)
       }
-      return tag
+      /* tagProperties definitions and links travel in the same host request:
+         the old loop spent up to three round trips per property. */
+      return graphSchema<PageEntity>('createTagWithProperties', name, options, specs)
     },
     upsertProperty(key: string, schema: Partial<PropertySchema> = {}, opts: { name?: string } = {}) {
       return graphSchema<PageEntity>('upsertProperty', key, schema, opts)

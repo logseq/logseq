@@ -77,6 +77,17 @@ void logseq.ready(async () => {
       const fields = await editor.getBlockProperties(block.uuid)
       if (!fields?.[':plugin.property.command-probe/' + key]) throw Error('missing ' + type)
     }
+    const bulk = await editor.createTag('BulkTag', {
+      tagProperties: [
+        { name: 'bulk_score', schema: { type: 'number', cardinality: 'one' } },
+        { name: 'bulk_note' },
+      ],
+    })
+    const bulkFound = await editor.getTag('BulkTag')
+    const bulkScore = await editor.getProperty('bulk_score')
+    const bulkNote = await editor.getProperty('bulk_note')
+    if (!bulk.uuid || bulkFound?.uuid !== bulk.uuid) throw Error('batch tag lookup failed')
+    if (bulkScore?.type !== 'number' || !bulkNote) throw Error('batch tag properties missing')
     return []
   })
   await register({ key: 'schema-check', label: 'Check DB events' }, async () => {

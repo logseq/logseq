@@ -14,6 +14,7 @@ external native_release_callback : handle -> int -> unit = "logseq_quickjs_relea
 external native_callback_count : handle -> int = "logseq_quickjs_callback_count"
 external native_max_callbacks : unit -> int = "logseq_quickjs_max_callbacks"
 external native_max_calls : unit -> int = "logseq_quickjs_max_calls"
+external native_add_method : handle -> string -> int array -> unit = "logseq_quickjs_add_method"
 external native_poll : handle -> event = "logseq_quickjs_poll"
 external native_complete : handle -> int -> bool -> Json.t -> unit = "logseq_quickjs_complete"
 external native_stop : handle -> unit = "logseq_quickjs_stop"
@@ -54,6 +55,14 @@ let create broker session =
     let handle = native_create
       [|24 * 1024 * 1024; 512 * 1024; 256 * 1024; max_message_bytes;
         max_string_bytes; max_nodes; max_depth; max_activation_calls|] in
+    List.iter (fun method_ ->
+      native_add_method handle
+        method_.Plugin_protocol.host_method_name
+        [| method_.Plugin_protocol.host_method_operation;
+           method_.Plugin_protocol.host_method_arguments;
+           method_.Plugin_protocol.host_method_callback_argument;
+           (if method_.Plugin_protocol.host_method_entry_only then 1 else 0) |])
+      Plugin_protocol.host_methods;
     incr next_owner;
     Ok { handle; broker; session; owner = !next_owner;
          closed = false; loaded = false; active = None; wake = (fun () -> ()) }
@@ -148,6 +157,15 @@ let invoke_read_only t invocation callback =
   Ui_task.bind (invoke ~read_only:true t invocation callback)
     (fun result -> Ui_task.resolve (Result.map (fun _ -> ()) result))
 
+(* Special host requests whose callback/resource handling lives in the runtime
+   rather than the broker decoder. The numbers come from the shared host method
+   table, never from literals here. *)
+let register_editor_command_op = host_method_operation "registerEditorCommand"
+let register_chrome_op = host_method_operation "registerChrome"
+let subscribe_event_op = host_method_operation "subscribeEvent"
+let allocate_callback_op = host_method_operation "allocateCallback"
+let release_callbacks_op = host_method_operation "releaseCallbacks"
+
 let serve t call request operation payload =
   let valid_slot_number payload_slot =
     Float.is_finite payload_slot && Float.floor payload_slot = payload_slot
@@ -161,7 +179,7 @@ let serve t call request operation payload =
      list in step with the JavaScript side. One bounded request carries every
      slot a render dropped, so replacing N controls does not spend N host-call
      budget entries; releasing the same slot twice is a no-op. *)
-  if operation = 64 then begin
+  if operation = release_callbacks_op then begin
     let complete ok payload = native_complete t.handle request ok payload in
     (match payload with
      | Json.Array [|Json.Array slots|] when Array.length slots <= max_callback_slots ->
@@ -178,28 +196,28 @@ let serve t call request operation payload =
     t.wake ()
   end else
   let decoded =
-    if operation = 9 then
+    if operation = register_editor_command_op then
       match payload with
       | Json.Array [|descriptor; Json.Number slot|] when valid_slot slot ->
           Result.bind (command_descriptor descriptor) (fun descriptor ->
             Result.map (fun callback -> Register_editor_command (descriptor, callback))
               (command_callback_id ~owner:t.owner ~slot:(int_of_float slot)))
       | _ -> Error Invalid_request
-    else if operation = 44 then
+    else if operation = register_chrome_op then
       match payload with
       | Json.Array [|descriptor; Json.Number slot|] when valid_slot slot ->
           Result.bind (chrome_descriptor descriptor) (fun descriptor ->
             Result.map (fun callback -> Register_chrome (descriptor, callback))
               (command_callback_id ~owner:t.owner ~slot:(int_of_float slot)))
       | _ -> Error Invalid_request
-    else if operation = 45 then
+    else if operation = subscribe_event_op then
       match payload with
       | Json.Array [|Json.String name; Json.Number slot|] when valid_slot slot ->
           Result.bind (event_kind_of_string name) (fun kind ->
             Result.map (fun callback -> Subscribe_event (kind, callback))
               (command_callback_id ~owner:t.owner ~slot:(int_of_float slot)))
       | _ -> Error Invalid_request
-    else if operation = 35 then
+    else if operation = allocate_callback_op then
       match payload with
       | Json.Array [|Json.Number slot|] when valid_slot slot -> (
           match command_callback_id ~owner:t.owner ~slot:(int_of_float slot) with

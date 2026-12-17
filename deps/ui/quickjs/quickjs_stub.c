@@ -24,6 +24,7 @@ static const char *error_names[] = {
    primary runaway guard. */
 #define MAX_CALLS 256
 #define MAX_CALLBACKS 1024
+#define MAX_HOST_METHODS 128
 /* Runaway guards, both charged to a whole activation round:
 
    - CPU_BUDGET is thread CPU time. Wall time inside the slice is not
@@ -43,6 +44,14 @@ typedef struct {
     JSValue resolve, reject, arguments;
 } Pending;
 
+/* Host methods are declared once in Plugin_protocol.host_methods and pushed
+   here at creation, so the JavaScript name table and the decoder's wire
+   operation numbers share one source. */
+typedef struct {
+    char *name;
+    int operation, arguments, callback_argument, entry_only;
+} HostMethod;
+
 typedef struct Bridge {
     JSRuntime *runtime;
     JSContext *context;
@@ -54,6 +63,8 @@ typedef struct Bridge {
        ceiling without reuse retired the runtime on ordinary plugins. */
     int free_slots[MAX_CALLBACKS];
     int free_count;
+    HostMethod methods[MAX_HOST_METHODS];
+    int method_count;
     JSClassID object_class, array_class;
     pthread_t owner;
     int error, interrupted, active, epoch, next_request, calls;
@@ -190,6 +201,7 @@ static void destroy(Bridge *bridge) {
         JS_FreeValue(bridge->context, bridge->array_proto);
         JS_FreeContext(bridge->context);
     }
+    for (int i = 0; i < bridge->method_count; i++) free(bridge->methods[i].name);
     if (bridge->runtime) JS_FreeRuntime(bridge->runtime);
     free(bridge);
 }
@@ -502,12 +514,13 @@ static JSValue host_request(JSContext *context, JSValueConst this_value, int arg
     Bridge *bridge = JS_GetContextOpaque(context);
     int operation = JS_VALUE_GET_INT(data[1]);
     int arguments = JS_VALUE_GET_INT(data[2]);
+    int callback_arg = JS_VALUE_GET_INT(data[3]);
+    int entry_only = JS_VALUE_GET_INT(data[4]);
     if (argc != arguments)
         return JS_Throw(context, JS_NewString(context, error_names[INVALID]));
     if (!bridge->active || JS_VALUE_GET_INT(data[0]) != bridge->epoch)
         return JS_Throw(context, JS_NewString(context, error_names[CANCELLED]));
-    int callback_arg = operation == 9 || operation == 44 || operation == 45 ? 1 : operation == 35 ? 0 : -1;
-    if (operation == 9 && bridge->selected_slot != 0)
+    if (entry_only && bridge->selected_slot != 0)
         return JS_Throw(context, JS_NewString(context, error_names[UNSUPPORTED]));
     if (callback_arg >= 0 && !JS_IsFunction(context, argv[callback_arg]))
         return JS_Throw(context, JS_NewString(context, error_names[INVALID]));
@@ -686,6 +699,26 @@ CAMLprim value logseq_quickjs_max_calls(value unit) {
     CAMLreturn(Val_int(MAX_CALLS));
 }
 
+/* config is [| operation; arguments; callback_argument; entry_only |]. */
+CAMLprim value logseq_quickjs_add_method(value handle, value name, value config) {
+    CAMLparam3(handle, name, config);
+    if (Wosize_val(config) != 4) caml_invalid_argument("QuickJS host method config");
+    Bridge *bridge = owned(handle);
+    if (bridge->method_count >= MAX_HOST_METHODS)
+        caml_invalid_argument("Too many QuickJS host methods");
+    size_t length = caml_string_length(name);
+    char *copy = malloc(length + 1);
+    if (!copy) caml_raise_out_of_memory();
+    memcpy(copy, String_val(name), length + 1);
+    HostMethod *method = &bridge->methods[bridge->method_count++];
+    method->name = copy;
+    method->operation = Int_val(Field(config, 0));
+    method->arguments = Int_val(Field(config, 1));
+    method->callback_argument = Int_val(Field(config, 2));
+    method->entry_only = Int_val(Field(config, 3)) != 0;
+    CAMLreturn(Val_unit);
+}
+
 static value start_impl(value handle, value slot, int with_args, value payload) {
     CAMLparam3(handle, slot, payload);
     Bridge *bridge = owned(handle);
@@ -734,42 +767,18 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
         }
     }
     JSValue host = JS_NewObjectProto(bridge->context, JS_NULL);
-    static const struct { const char *name; int operation, arguments; } methods[] = {
-        {"getEditingContext", 0, 0}, {"getPluginInfo", 1, 0},
-        {"getEditingState", 2, 0}, {"getCurrentBlock", 3, 0},
-        {"getCurrentPage", 4, 0}, {"getBlock", 5, 1}, {"getPage", 6, 1},
-        {"datascriptQuery", 7, 2}, {"querySimple", 60, 1}, {"log", 8, 2}, {"registerEditorCommand", 9, 2},
-        {"getSiblingBlock", 10, 2},
-        {"getBlockProperties", 11, 1}, {"insertBlock", 12, 3}, {"updateBlock", 13, 3},
-        {"upsertBlockProperty", 14, 3}, {"removeBlockProperty", 15, 2},
-        {"getPageBlocksTree", 16, 1}, {"getBlockChildren", 17, 1}, {"removeBlock", 18, 1},
-        {"moveBlock", 19, 3}, {"createPage", 20, 2}, {"renamePage", 21, 2}, {"deletePage", 22, 1},
-        {"getBlockTree", 23, 1}, {"getPageLinkedReferences", 24, 1},
-        {"patchBlockProperties", 25, 2}, {"createBlockWithProperties", 26, 4},
-        {"getCurrentPageBlocksTree", 27, 0}, {"getSelectedBlocks", 28, 0},
-        {"getBlockProperty", 29, 2}, {"getPageProperties", 30, 1},
-        {"getTodayPage", 31, 0}, {"getAllPages", 32, 0},
-        {"insertBatchBlock", 33, 3}, {"insertPageBlock", 34, 4},
-        {"allocateCallback", 35, 1}, {"registerSurface", 36, 1}, {"setUiTree", 37, 2},
-        {"useSettingsSchema", 38, 1}, {"getSettings", 39, 0}, {"updateSetting", 40, 2},
-        {"navigate", 41, 1}, {"openInSidebar", 42, 1}, {"getHostInfo", 43, 0},
-        {"registerChrome", 44, 2}, {"setSurfaceVisible", 46, 2}, {"setSurfaceAnchor", 58, 2},
-        {"navigateBack", 48, 0}, {"navigateForward", 49, 0},
-        {"setBulletThreading", 47, 1}, {"exportSurfacePng", 54, 2},
-        {"exportSurfaceSvg", 55, 2}, {"networkFetch", 56, 1},
-        {"networkFetchStream", 57, 1}, {"networkCancelStream", 59, 1},
-        {"writeClipboardText", 61, 1}, {"showToast", 62, 2},
-        {"subscribeEvent", 45, 2}, {"graphSchema", 63, 1},
-        {"releaseCallbacks", 64, 1}
-    };
     if (JS_IsException(host)) bridge->error = RESOURCE;
-    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]) && bridge->error < 0; i++) {
+    for (int i = 0; i < bridge->method_count && bridge->error < 0; i++) {
+        HostMethod *method = &bridge->methods[i];
         JSValue data[] = {JS_NewInt32(bridge->context, bridge->epoch),
-            JS_NewInt32(bridge->context, methods[i].operation),
-            JS_NewInt32(bridge->context, methods[i].arguments)};
-        JSValue function = JS_NewCFunctionData(bridge->context, host_request, methods[i].arguments, 0, 3, data);
+            JS_NewInt32(bridge->context, method->operation),
+            JS_NewInt32(bridge->context, method->arguments),
+            JS_NewInt32(bridge->context, method->callback_argument),
+            JS_NewInt32(bridge->context, method->entry_only)};
+        JSValue function = JS_NewCFunctionData(bridge->context, host_request,
+            method->arguments, 0, 5, data);
         if (JS_IsException(function) || JS_DefinePropertyValueStr(bridge->context, host,
-                methods[i].name, function, JS_PROP_ENUMERABLE) < 0) bridge->error = RESOURCE;
+                method->name, function, JS_PROP_ENUMERABLE) < 0) bridge->error = RESOURCE;
     }
     if (bridge->error < 0) {
         JS_PreventExtensions(bridge->context, host);
