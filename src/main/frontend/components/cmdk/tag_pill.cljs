@@ -967,6 +967,11 @@
   "Under this Omnibox width the picker spans it."
   480)
 
+(def ^:private pill-ring
+  "How far (px) a pill's fill or dashed outline reaches past its box (its
+   2px ring in cmdk.css)."
+  2)
+
 (defn- token-rect
   [ctx start]
   (some-> (layer-el ctx)
@@ -974,16 +979,17 @@
           .getBoundingClientRect))
 
 (defn- placement
-  "Where the picker hangs, from its tag's box `r`: just under the input row,
-   starting at the tag (kept inside the Omnibox), or across the Omnibox when
-   it is narrow. {:anchor [x y w h] :width px-or-nil}."
+  "Where the picker hangs, from its tag's box `r`: off the pill itself, at
+   shui's usual side offset from its ring (as the editor's caret popups
+   hang), starting at the tag (kept inside the Omnibox), or across the
+   Omnibox when it is narrow. Anchored to the whole pill, so a flip puts it
+   above the pill. {:anchor [x y w h] :width px-or-nil}."
   [ctx ^js r]
   (let [^js el (input-el ctx)
-        ^js row (some-> el (.closest ".cp__cmdk-input-row") .getBoundingClientRect)
         ;; the dialog's edges, or the sidebar search's
         ^js box (some-> (or (.closest el ".ls-dialog-cmdk") (.closest el ".cp__cmdk"))
                         .getBoundingClientRect)]
-    (when (and row box)
+    (when box
       (let [narrow? (< (.-width box) narrow-width)
             width (if (seq (:rows (model ctx))) picker-width picker-empty-width)
             x (if narrow?
@@ -991,7 +997,7 @@
                 (-> (- (.-left r) picker-nudge)
                     (min (- (.-right box) picker-inset width))
                     (max (+ (.-left box) picker-inset))))]
-        {:anchor [x (dec (.-bottom row)) 1 1]
+        {:anchor [x (- (.-top r) pill-ring) 1 (+ (.-height r) (* 2 pill-ring))]
          :width (when narrow? (- (.-width box) (* 2 picker-inset)))}))))
 
 (defn- content-props
@@ -1000,7 +1006,6 @@
    ;; the listbox inside speaks for it; focus stays in the input
    :role "presentation"
    :style (when width {:width width})
-   :sideOffset 2
    :onOpenAutoFocus #(.preventDefault %)
    :onCloseAutoFocus #(.preventDefault %)
    ;; its anchor moves as the input scrolls
