@@ -115,10 +115,9 @@ let port_for_pid pid =
 (* ---------- graph lifecycle (owner side) ---------- *)
 
 (* The daemon's admission check refuses to start unless the lifecycle
-   state says phase=available and the graph dir exists — the JS side does
-   this via deps/graph-lifecycle createGraph before spawning. Minimal
-   native equivalent of graph_lifecycle.{encode_graph,resolve_storage,
-   context,create_graph} for the single-owner case. *)
+   state says phase=available and the graph dir exists. Creation must go
+   through the canonical lifecycle implementation in the db-worker binary;
+   this host only resolves the same encoded paths used for attachment. *)
 
 let graph_name repo =
   let prefix = "logseq_db_" in
@@ -156,41 +155,61 @@ let jobj (kvs : (string * Js.Json.t) list) : Js.Json.t =
 
 let json_stringify (j : Js.Json.t) : string = Js.Json.stringify j
 
-(* createGraph — ensure the graph dir exists and state.json says
-   phase=available so the daemon's admission check passes. *)
-let ensure_graph_created (repo : string) : unit =
-  let enc = encode_graph repo in
-  let graph_dir = Filename.concat (realpath (graphs_dir ())) enc in
-  let dir = Filename.concat (lifecycle_dir ()) enc in
-  let state_file = Filename.concat dir "state.json" in
-  mkdir_p graph_dir;
-  mkdir_p dir;
-  let already =
-    Sys.file_exists graph_dir && Sys.file_exists state_file
-    &&
-      (try
-         match Yojson.Safe.from_file state_file with
-         | `Assoc kvs -> List.assoc_opt "phase" kvs = Some (`String "available")
-         | _ -> false
-       with _ -> false)
+(* Run the canonical graph-lifecycle createGraph implementation once and
+   wait for it. This intentionally costs a short helper process only on
+   graph creation/import; open and prewarm paths never recreate a deleted
+   graph as a side effect. *)
+let run_lifecycle_create_graph (repo : string) : unit =
+  mkdir_p (root_dir ());
+  let bin = daemon_bin () in
+  let log_path =
+    Filename.concat (root_dir ())
+      ("db-worker-lifecycle-" ^ encode_graph repo ^ ".log")
   in
-  if not already then
-    let owner =
-      try
-        match Yojson.Safe.from_file state_file with
-        | `Assoc kvs ->
-            Option.value (List.assoc_opt "owner" kvs) ~default:`Null
-        | _ -> `Null
-      with _ -> `Null
-    in
-    let next =
-      `Assoc
-        [ "generation", `String (Host.random_uuid ())
-        ; "phase", `String "available"
-        ; "workers", `List []
-        ; "owner", owner ]
-    in
-    Yojson.Safe.to_file state_file next
+  let devnull =
+    Unix.openfile (if Sys.win32 then "NUL" else "/dev/null") [ Unix.O_RDONLY ] 0
+  in
+  let log_fd =
+    Unix.openfile log_path
+      [ Unix.O_CREAT; Unix.O_WRONLY; Unix.O_TRUNC ] 0o644
+  in
+  let pid =
+    try
+      Unix.create_process bin
+        [| bin
+         ; "--create-graph"
+         ; "--root-dir"
+         ; root_dir ()
+         ; "--graphs-dir"
+         ; graphs_dir ()
+         ; "--repo"
+         ; repo |]
+        devnull log_fd log_fd
+    with exn ->
+      (try Unix.close devnull with _ -> ());
+      (try Unix.close log_fd with _ -> ());
+      raise exn
+  in
+  Unix.close devnull;
+  Unix.close log_fd;
+  let rec wait () =
+    try Unix.waitpid [] pid
+    with Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
+  in
+  match snd (wait ()) with
+  | Unix.WEXITED 0 -> ()
+  | Unix.WEXITED code ->
+      failwith
+        ("graph lifecycle creation exited with code " ^ string_of_int code
+         ^ "; see " ^ log_path)
+  | Unix.WSIGNALED signal ->
+      failwith
+        ("graph lifecycle creation was killed by signal " ^ string_of_int signal
+         ^ "; see " ^ log_path)
+  | Unix.WSTOPPED signal ->
+      failwith
+        ("graph lifecycle creation stopped on signal " ^ string_of_int signal
+         ^ "; see " ^ log_path)
 
 (* ---------- daemon spawn ---------- *)
 
@@ -225,7 +244,6 @@ let spawn_daemon (repo : string) =
   boot_mark ("spawn_daemon " ^ repo);
   mkdir_p (root_dir ());
   mkdir_p (graphs_dir ());
-  ensure_graph_created repo;
   let bin = daemon_bin () in
   let log_path =
     Filename.concat (root_dir ())
@@ -603,6 +621,10 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
           boot_mark "ipc getGraphs";
           Host.enqueue (fun () ->
               resolve (Wire.Array (list_repo_names ())))
+      | [ Wire.String "createGraph"; Wire.String repo ] ->
+          boot_mark ("ipc createGraph " ^ repo);
+          run_lifecycle_create_graph repo;
+          Host.enqueue (fun () -> resolve Wire.Nil)
       | [ Wire.String "db-worker-runtime"; Wire.String repo; options ] ->
           boot_mark ("ipc db-worker-runtime " ^ repo);
           let background = Wire.get options "background?" = Some (Wire.Bool true) in
@@ -960,6 +982,7 @@ let attach_download_worker repo =
   let complete, resolve, reject = Js.Promise.pending () in
   ignore (Thread.create (fun () ->
       try
+        run_lifecycle_create_graph repo;
         let worker = ensure_attached repo in
         Host.enqueue (fun () -> resolve worker)
       with error -> Host.enqueue (fun () -> reject error)) ());
@@ -1067,7 +1090,8 @@ let import_db_binary t repo args =
     let background = Wire.Map [Wire.kw "background?", Wire.Bool true] in
     (* Keep the current graph's worker attached until the imported graph opens. *)
     Hashtbl.add t.importing repo None;
-    (let* base = runtime_base repo background in
+    (let* _ = ipc [ Wire.String "createGraph"; Wire.String repo ] in
+     let* base = runtime_base repo background in
      if graph_db_exists repo then failwith ("Import target is already in use: " ^ repo);
      Hashtbl.replace t.importing repo (Some base);
      let* result = post_invoke base "thread-api/import-db-binary" args in
@@ -1254,11 +1278,15 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
           (* Only import and rollback use this worker until normal activation.
              Keep the current graph's invokes and event stream attached. *)
           Hashtbl.replace t.importing repo None;
-          let* base = runtime_base repo options in
-          Hashtbl.replace t.importing repo (Some base);
-          post_invoke base name args
+          (let* _ = ipc [ Wire.String "createGraph"; Wire.String repo ] in
+           let* base = runtime_base repo options in
+           Hashtbl.replace t.importing repo (Some base);
+           post_invoke base name args)
+          |> Js.Promise.catch (fun error ->
+                 Hashtbl.remove t.importing repo;
+                 Js.Promise.reject error)
         end
-  | None, "thread-api/create-or-open-db", Wire.String repo :: _ ->
+  | None, "thread-api/create-or-open-db", Wire.String repo :: options :: _ ->
         if Hashtbl.mem t.importing repo then
           Js.Promise.reject (Failure ("Graph import is in progress: " ^ repo))
         else begin
@@ -1270,6 +1298,19 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
             | count -> Hashtbl.replace t.opening repo (count - 1)
           in
           (let* result =
+            (* Plain open passes an empty options map. Creation/import
+               requests carry initial data or config and need lifecycle
+               creation before the daemon can be admitted. *)
+            let creating =
+              Wire.get options "config" <> None
+              || Wire.get options "datoms" <> None
+              || Wire.get options "debug-transit-raw" <> None
+              || Wire.get options "import-type" <> None
+            in
+            let* _ =
+              if creating then ipc [ Wire.String "createGraph"; Wire.String repo ]
+              else Js.Promise.resolve Wire.Nil
+            in
             let* base = runtime_base repo (Wire.Map []) in
             if base <> t.base_url then begin
               if t.repo <> "" && t.repo <> repo then
