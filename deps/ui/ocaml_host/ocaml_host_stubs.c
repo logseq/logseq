@@ -235,9 +235,10 @@ typedef struct {
   void *(*value_new)(const void *, int64_t, const char *);
   const void *(*value_get)(void *, size_t *);
   void (*value_unref)(void *);
-  int (*store_binary)(void *, void *, const char *, const char *, void *, void *, void **);
-  void *(*lookup_binary)(void *, void *, void *, void **);
   void *(*service_get)(int32_t, void *, void **);
+  int (*service_store)(void *, void *, void *, const char *, const char *,
+    void *, void *, void **);
+  void *(*service_lookup)(void *, void *, void *, void *, void **);
   void *(*service_search)(void *, void *, void *, int32_t, void *, void **);
   int (*item_get_locked)(void *);
   void *(*item_get_secret)(void *);
@@ -307,12 +308,12 @@ static int logseq_secret_init(void) {
     logseq_secret_symbol(logseq_secret.libsecret, "secret_value_get", &ok);
   logseq_secret.value_unref =
     logseq_secret_symbol(logseq_secret.libsecret, "secret_value_unref", &ok);
-  logseq_secret.store_binary =
-    logseq_secret_symbol(logseq_secret.libsecret, "secret_password_storev_binary_sync", &ok);
-  logseq_secret.lookup_binary =
-    logseq_secret_symbol(logseq_secret.libsecret, "secret_password_lookupv_binary_sync", &ok);
   logseq_secret.service_get =
     logseq_secret_symbol(logseq_secret.libsecret, "secret_service_get_sync", &ok);
+  logseq_secret.service_store =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_service_store_sync", &ok);
+  logseq_secret.service_lookup =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_service_lookup_sync", &ok);
   logseq_secret.service_search =
     logseq_secret_symbol(logseq_secret.libsecret, "secret_service_search_sync", &ok);
   logseq_secret.item_get_locked =
@@ -418,44 +419,55 @@ static int logseq_secret_copy_value(void *value,
   return 0;
 }
 
-static int logseq_secret_write(const char *service, const char *account,
+static int logseq_secret_write(const char *service_name, const char *account,
                                const unsigned char *input, size_t input_size) {
-  int ready = logseq_secret_ready();
-  if (ready) return ready;
-  void *attributes = logseq_secret_attributes(service, account);
-  if (!attributes) return 3;
-  size_t label_size = strlen(service) + strlen(account) + 2;
+  int status = 0;
+  void *service = logseq_secret_open_service(&status);
+  if (!service) return status;
+  void *attributes = logseq_secret_attributes(service_name, account);
+  if (!attributes) {
+    logseq_secret.object_unref(service);
+    return 3;
+  }
+  size_t label_size = strlen(service_name) + strlen(account) + 2;
   char *label = malloc(label_size);
   if (!label) {
     logseq_secret.hash_table_unref(attributes);
+    logseq_secret.object_unref(service);
     return 3;
   }
-  snprintf(label, label_size, "%s/%s", service, account);
+  snprintf(label, label_size, "%s/%s", service_name, account);
   void *value = logseq_secret.value_new(input, (int64_t)input_size,
     "application/octet-stream");
   int result = 3;
   if (value) {
     void *error = NULL;
-    int stored = logseq_secret.store_binary(logseq_secret.schema, attributes,
-      NULL, label, value, NULL, &error);
+    int stored = logseq_secret.service_store(service, logseq_secret.schema,
+      attributes, NULL, label, value, NULL, &error);
     result = stored ? 0 : error ? logseq_secret_error_status(error) : 3;
     logseq_secret.value_unref(value);
   }
   free(label);
   logseq_secret.hash_table_unref(attributes);
+  logseq_secret.object_unref(service);
   return result;
 }
 
-static int logseq_secret_read(const char *service, const char *account,
+static int logseq_secret_read(const char *service_name, const char *account,
                               unsigned char **output, size_t *output_size,
                               int *found) {
-  int ready = logseq_secret_ready();
-  if (ready) return ready;
-  void *attributes = logseq_secret_attributes(service, account);
-  if (!attributes) return 3;
+  int status = 0;
+  void *service = logseq_secret_open_service(&status);
+  if (!service) return status;
+  void *attributes = logseq_secret_attributes(service_name, account);
+  if (!attributes) {
+    logseq_secret.object_unref(service);
+    return 3;
+  }
   void *error = NULL;
-  void *value = logseq_secret.lookup_binary(logseq_secret.schema, attributes,
-    NULL, &error);
+  void *value = logseq_secret.service_lookup(service, logseq_secret.schema,
+    attributes, NULL, &error);
+  logseq_secret.object_unref(service);
   int result = 3;
   if (error) {
     if (value) logseq_secret.value_unref(value);
