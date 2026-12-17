@@ -264,7 +264,7 @@ jobs:
       - &quickjs
         name: QuickJS SDK contract
         run: |
-          (cd libs && pnpm exec tsc --ignoreConfig --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --lib ES2022 src/LSPlugin.quickjs.ts src/LSPlugin.quickjs-entry.ts)
+          pnpm --dir libs run typecheck:quickjs
           sh deps/ui/scripts/check-quickjs-sdk.sh
 
       - name: Prune non-incremental native artifacts
