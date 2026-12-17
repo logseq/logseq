@@ -147,17 +147,27 @@ let serve t call request operation payload =
   let valid_slot payload_slot =
     valid_slot_number payload_slot && native_has_callback t.handle (int_of_float payload_slot)
   in
-  (* A released callback slot is a host resource the plugin owns, not a broker
+  (* Released callback slots are a host resource the plugin owns, not a broker
      request: no capability gate applies, and the runtime must keep its free
-     list in step with the JavaScript side. The slot is already unreachable, so
-     releasing it twice is a no-op rather than an error. *)
-  if operation = 64 then
-    match payload with
-    | Json.Array [|Json.Number slot|] when valid_slot_number slot ->
-        native_release_callback t.handle (int_of_float slot);
-        native_complete t.handle request true Json.Null
-    | _ -> native_complete t.handle request false (Json.String (error_name Invalid_request))
-  else
+     list in step with the JavaScript side. One bounded request carries every
+     slot a render dropped, so replacing N controls does not spend N host-call
+     budget entries; releasing the same slot twice is a no-op. *)
+  if operation = 64 then begin
+    let complete ok payload = native_complete t.handle request ok payload in
+    (match payload with
+     | Json.Array [|Json.Array slots|] when Array.length slots <= 1024 ->
+         let valid = Array.for_all (function
+           | Json.Number slot -> valid_slot_number slot
+           | _ -> false) slots in
+         if valid then begin
+           Array.iter (function
+             | Json.Number slot -> native_release_callback t.handle (int_of_float slot)
+             | _ -> ()) slots;
+           complete true Json.Null
+         end else complete false (Json.String (error_name Invalid_request))
+     | _ -> complete false (Json.String (error_name Invalid_request)));
+    t.wake ()
+  end else
   let decoded =
     if operation = 9 then
       match payload with

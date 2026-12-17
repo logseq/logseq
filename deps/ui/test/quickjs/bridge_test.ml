@@ -465,10 +465,10 @@ let callback_slot_probe () =
             first = slot;
             return [{kind: "insertText", text: String(slot)}];
           }
-          await host.releaseCallback(first);
+          await host.releaseCallbacks([first]);
           const reused = (await host.allocateCallback(() => [])).slot;
           if (reused !== first) throw new Error("released slot was not reused");
-          await host.releaseCallback(first);
+          await host.releaseCallbacks([first]);
           return [];
         }|}
     in

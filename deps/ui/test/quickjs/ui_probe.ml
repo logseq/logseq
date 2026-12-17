@@ -526,12 +526,12 @@ let run path =
   let runner = task (Plugin_host.load_command_plugin ~renderers:[":linkpreview"] ~id ~grants ~source) |> success in
 
   let surfaces = Plugin_host.portable_surfaces () in
-  check "two surfaces registered" (List.length surfaces = 2);
+  check "three surfaces registered" (List.length surfaces = 3);
   check "surface registration order"
     (List.map
        (fun surface -> Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor)
        surfaces
-     = [ "main"; "growth" ]);
+     = [ "main"; "growth"; "churn" ]);
   (* the growth panel re-rendered 40 structurally different trees; hoarding the
      path-keyed callback slots would be ~6500 live entries against a bounded
      table, so the runtime would already have retired with Resource_limit *)
@@ -889,6 +889,52 @@ let run path =
   (match !server_error with
    | None -> ()
    | Some error -> failwith ("network probe server: " ^ error));
+
+  (* Layout-switch regression: toggling between two layouts of 128 replaced
+     controls allocates 128 slots and drops the other 128 in the same
+     invocation. Releases must travel as one bounded request, and the dropped
+     slots must really come back once the panel returns to its bare shape. *)
+  let surface_of key =
+    match List.find_opt
+            (fun surface ->
+               Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor = key)
+            (Plugin_host.portable_surfaces ()) with
+    | Some surface -> surface
+    | None -> failwith ("missing surface " ^ key) in
+  let churn_node () =
+    match (surface_of "churn").Plugin_host.surface_tree with
+    | Some node -> node
+    | None -> failwith "churn surface has no tree" in
+  let churn_slot =
+    match churn_node () with
+    | Plugin_ui.Column column -> (
+        match column.children.(0) with
+        | Plugin_ui.Button button -> button.on_press
+        | _ -> failwith "churn header is not a button")
+    | _ -> failwith "churn root is not a column" in
+  let churn_children () =
+    match churn_node () with
+    | Plugin_ui.Column column -> Array.length column.children
+    | _ -> -1 in
+  let callbacks_before = Plugin_runner.callback_count runner.Plugin_host.runner in
+  fire churn_slot Json.Null;
+  check "flat layout has header plus 128 controls" (churn_children () = 129);
+  check "first layout switch keeps the runtime open"
+    (Plugin_runner.current runner.Plugin_host.runner
+     && Option.is_none (Plugin_runner.last_error runner.Plugin_host.runner));
+  check "flat layout allocated its controls"
+    (Plugin_runner.callback_count runner.Plugin_host.runner = callbacks_before + 128);
+  fire churn_slot Json.Null;
+  check "nested layout wraps the controls" (churn_children () = 2);
+  check "second layout switch keeps the runtime open"
+    (Plugin_runner.current runner.Plugin_host.runner
+     && Option.is_none (Plugin_runner.last_error runner.Plugin_host.runner));
+  check "nested layout reclaimed the flat controls"
+    (Plugin_runner.callback_count runner.Plugin_host.runner = callbacks_before + 128);
+  fire churn_slot Json.Null;
+  check "bare layout restored" (churn_children () = 1);
+  check "obsolete layout slots reclaimed"
+    (Plugin_runner.callback_count runner.Plugin_host.runner <= callbacks_before);
 
   Plugin_host.unload_command_plugin runner;
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);

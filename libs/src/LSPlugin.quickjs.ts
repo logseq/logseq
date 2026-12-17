@@ -234,7 +234,7 @@ export interface QuickjsHost {
   allocateCallback(
     handler: (host: QuickjsHost, args: Data) => Promise<EditorCommandProgram>
   ): Promise<{ slot: number }>
-  releaseCallback(slot: number): Promise<void>
+  releaseCallbacks(slots: number[]): Promise<void>
   registerSurface(descriptor: UiSurfaceDescriptor): Promise<void>
   setUiTree(key: string, tree: Data): Promise<void>
   setSurfaceVisible(key: string, visible: boolean): Promise<void>
@@ -851,10 +851,9 @@ function querySimple<T = Data>(request: { text: string }): Promise<T | null> {
    that looks up the current handler for its slot key at event time. */
 const uiHandlers = new Map<string, UiEventHandler>()
 const uiSlots = new Map<string, Promise<number>>()
-/* Slot keys owned by one surface, so a re-render can hand back the slots it no
-   longer uses. The host holds a bounded number of callbacks, and a view whose
-   shape changes — a longer list, a deeper tree — allocates a slot per new path,
-   so hoarding them eventually exhausts the runtime. */
+/* Keys of the last tree the host accepted for each surface. Only committed
+   keys live here: a render allocates provisionally and a rejected render hands
+   those slots back without disturbing the tree that is still visible. */
 const surfaceSlots = new Map<string, Set<string>>()
 
 /* Length-prefixed parts: declarative keys are plugin-controlled strings, so a
@@ -905,62 +904,69 @@ function slotFor(
       if (current) return current(args) as never
     })
     uiSlots.set(key, slot)
-    const surface = path[0]
-    let owned = surfaceSlots.get(surface)
-    if (!owned) {
-      owned = new Set()
-      surfaceSlots.set(surface, owned)
-    }
-    owned.add(key)
   }
   return slot
 }
 
-/* The host accepted the replacement tree, so the slots the previous one used
-   are unreachable. Handing them back keeps the runtime's bounded callback table
-   from filling up; a release that cannot be issued is reported because it means
-   the slot leaked. */
-function releaseSlot(surface: string, key: string): void {
-  const owned = surfaceSlots.get(surface)
-  if (owned) {
-    owned.delete(key)
-    if (owned.size === 0) surfaceSlots.delete(surface)
-  }
+/* Detach one handler key and return the slot allocation to hand back, or null
+   when the key had none. */
+function detachSlot(key: string): Promise<number> | null {
   uiHandlers.delete(key)
   const slot = uiSlots.get(key)
-  if (!slot) return
+  if (!slot) return null
   uiSlots.delete(key)
-  void slot
-    .then((value) => call((host) => host.releaseCallback(value)))
+  return slot
+}
+
+/* One bounded release request per render: replacing N controls must not issue
+   N host calls, or a layout switch of 128 controls would exceed the host call
+   budget and retire the runtime. The host reuses released slots, so the table
+   stays bounded only if they come back. */
+function releaseSlots(slots: Promise<number>[]): void {
+  if (slots.length === 0) return
+  void Promise.all(slots)
+    .then((values) => call((host) => host.releaseCallbacks(values)))
     .catch((error: unknown) =>
       diagnostic('warn', [
-        'released callback slot not returned to the host',
+        'released callback slots not returned to the host',
         error instanceof Error ? error : String(error),
       ])
     )
 }
 
-/* A render that never reached the host left its new slots bound to controls
-   nothing points at. Only the newly allocated keys roll back; a key the live
-   tree still uses stays bound. */
+/* A render that never reached the host left its provisional slots bound to
+   controls nothing points at. Committed keys belong to the visible tree and
+   stay; everything allocated for the rejected render goes back. */
 function rollbackHandlers(
   surface: string,
   pending: Map<string, UiEventHandler>
 ): void {
   const committed = surfaceSlots.get(surface)
+  const released: Promise<number>[] = []
   for (const key of pending.keys()) {
-    if (!committed || !committed.has(key)) releaseSlot(surface, key)
+    if (!committed || !committed.has(key)) {
+      const slot = detachSlot(key)
+      if (slot) released.push(slot)
+    }
   }
+  releaseSlots(released)
 }
 
 function commitHandlers(
   surface: string,
   pending: Map<string, UiEventHandler>
 ): void {
+  const released: Promise<number>[] = []
   for (const key of [...(surfaceSlots.get(surface) ?? [])]) {
-    if (!pending.has(key)) releaseSlot(surface, key)
+    if (!pending.has(key)) {
+      const slot = detachSlot(key)
+      if (slot) released.push(slot)
+    }
   }
   for (const [key, fn] of pending) uiHandlers.set(key, fn)
+  if (pending.size === 0) surfaceSlots.delete(surface)
+  else surfaceSlots.set(surface, new Set(pending.keys()))
+  releaseSlots(released)
 }
 
 async function serializeUiTree(
@@ -1042,22 +1048,34 @@ function scheduleRender(): void {
   track(Promise.resolve().then(runRender))
 }
 
+/* Serialize and publish one surface tree. Bindings commit only after the host
+   accepts the tree; a rejected render hands its provisional slots back, so
+   initial, explicit and reactive updates share one cleanup path. */
+async function publishTree(
+  surface: string,
+  build: () => unknown | Promise<unknown>
+): Promise<void> {
+  const pending = new Map<string, UiEventHandler>()
+  try {
+    const tree = await serializeUiTree(await build(), 0, [surface], pending)
+    await call((host) => host.setUiTree(surface, tree))
+    commitHandlers(surface, pending)
+  } catch (error) {
+    rollbackHandlers(surface, pending)
+    throw error
+  }
+}
+
 /* One pass at a time, repeated until the tree stops changing. */
 async function runRender(): Promise<void> {
   while (renderDirty) {
     renderDirty = false
     for (const [key, view] of panelBindings) {
-      const pending = new Map<string, UiEventHandler>()
       try {
-        const tree = await serializeUiTree(await view(), 0, [key], pending)
-        await call((host) => host.setUiTree(key, tree))
-        commitHandlers(key, pending)
+        await publishTree(key, view)
       } catch (error) {
         /* A rejected render (malformed tree, host-side rejection) must be
-           visible: the surface keeps showing the previous tree. The slots it
-           allocated for controls that were never shown go back to the host, so
-           a repeated failure cannot exhaust the callback table. */
-        rollbackHandlers(key, pending)
+           visible: the surface keeps showing the previous tree. */
         diagnostic('error', [error instanceof Error ? error : String(error)])
       }
     }
@@ -1727,11 +1745,8 @@ async function registerSurfaceWithKind(
   if (typeof copy.height === 'number') surface.height = copy.height
   if (typeof copy.chrome === 'string') surface.chrome = copy.chrome
   await call((host) => host.registerSurface(surface as unknown as UiSurfaceDescriptor))
+  await publishTree(key, view)
   panelBindings.set(key, view)
-  const pending = new Map<string, UiEventHandler>()
-  const tree = await serializeUiTree(await view(), 0, [key], pending)
-  await call((host) => host.setUiTree(key, tree))
-  commitHandlers(key, pending)
 }
 
 function graphSchema<T>(method: string, ...args: unknown[]): Promise<T> {
@@ -2249,10 +2264,7 @@ export const logseq = surface({
     },
     async setTree(key: string, tree: UiTree): Promise<void> {
       const surface = surfaceKey(key)
-      const pending = new Map<string, UiEventHandler>()
-      const serialized = await serializeUiTree(tree, 0, [surface], pending)
-      await call((host) => host.setUiTree(surface, serialized))
-      commitHandlers(surface, pending)
+      await publishTree(surface, () => tree)
     },
     async panel(
       descriptor: UiSurfaceDescriptor,
