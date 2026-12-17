@@ -2696,7 +2696,7 @@
                   cursor/pos (constantly pos)
                   cursor/move-cursor-backward (constantly nil) ;; ignore if called
                   cursor/get-caret-pos (constantly {})]
-      (editor/handle-last-input))))
+      (editor/handle-last-input #js {}))))
 
 (deftest handle-last-input-handler-test
   (testing "Command autocompletion"
