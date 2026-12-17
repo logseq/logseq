@@ -120,7 +120,6 @@ jobs:
         run: |
           git config --global core.symlinks true
           git config --global core.longpaths true
-          echo 'OPAMROOT=C:\opamroot' >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -185,6 +184,17 @@ jobs:
           windows-compiler: mingw
           windows-environment: cygwin
           opam-pin: false
+      - name: Expose the opam MinGW runtime to Dune subprocesses
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $cyg = Join-Path (opam var root) '.cygwin\root'
+          $runtime = Join-Path $cyg 'usr\x86_64-w64-mingw32\sys-root\mingw\bin'
+          if (!(Test-Path $runtime)) { throw 'Missing MinGW runtime directory' }
+          "$runtime" >> $env:GITHUB_PATH
+          $env:PATH = "$runtime;$env:PATH"
+          & "$cyg\bin\x86_64-w64-mingw32-objdump.exe" -p "$env:GITHUB_WORKSPACE\_opam\bin\ocamlobjinfo.opt.exe" | Select-String 'DLL Name'
+          opam exec -- ocamlobjinfo.opt -help
       - name: Install application dependencies
         env:
           PINS: ${{ needs.prepare.outputs.pins }}
@@ -313,7 +323,6 @@ jobs:
     timeout-minutes: 90
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
-      OPAMROOT: C:\opamroot
     steps:
       - run: |
           git config --global core.symlinks true
