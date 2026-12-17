@@ -98,8 +98,12 @@ active opam switch. Build metadata records the application revision and whether 
 plus the SDK revision and checkout state when a local SDK is supplied. Generated packages live in `deps/ui/_build/native-experimental`.
 The macOS builder embeds SDL3 directly in `Contents/Frameworks`, checks that
 no SDL2 or development-machine dependencies remain, and signs the bundle.
-End users do not need to install SDL3. Credential requests use the macOS Keychain; Linux
-currently reports credential storage as unsupported instead of leaving promises pending.
+End users do not need to install SDL3. Credential requests use the macOS Keychain and the
+Windows Credential Manager. Linux loads libsecret at runtime and uses the Secret Service
+when it is available through the process session bus. When libsecret, the session bus,
+or a Secret Service is unavailable, Linux stores credentials in the mode-0600
+`credentials-basic-text.json` file under the UI state directory; that fallback is
+plaintext-equivalent and is not OS encryption.
 
 On macOS, use `--identity` or set `LOGSEQ_MACOS_SIGNING_IDENTITY` to a local
 code signing identity. Use the same identity for each installed build so that

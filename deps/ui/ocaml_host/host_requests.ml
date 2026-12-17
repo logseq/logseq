@@ -2049,6 +2049,83 @@ type credential_operation = Get | Set of string | Delete | Add of string
 external credential_call : int -> string -> string -> string -> bool -> int * string option
   = "logseq_native_credential"
 
+let basic_credentials_file () =
+  Filename.concat (Platform_native.app_support_dir ()) "credentials-basic-text.json"
+
+let basic_credentials_lock_file () = basic_credentials_file () ^ ".lock"
+
+let basic_credential_key service account =
+  string_of_int (String.length service) ^ "\n" ^ service ^ "\n" ^ account
+
+let read_basic_credentials_unlocked () =
+  let items = Hashtbl.create 8 in
+  let path = basic_credentials_file () in
+  (match Unix.openfile path [ Unix.O_RDONLY ] 0 with
+   | exception Unix.Unix_error (Unix.ENOENT, _, _) -> ()
+   | descriptor ->
+       let channel = Unix.in_channel_of_descr descriptor in
+       let json = Fun.protect ~finally:(fun () -> close_in_noerr channel)
+         (fun () -> J.from_channel channel) in
+       (match json with
+        | `Assoc fields ->
+            (match List.assoc_opt "items" fields with
+             | Some (`Assoc entries) ->
+                 List.iter
+                   (fun (key, value) ->
+                      match value with
+                      | `String encoded ->
+                          Hashtbl.replace items key (Transit.base64_decode encoded)
+                      | _ -> invalid_arg "Invalid basic credential item encoding")
+                   entries
+             | _ -> invalid_arg "Invalid basic credential store encoding")
+        | _ -> invalid_arg "Invalid basic credential store encoding"));
+  items
+
+let write_basic_credentials_unlocked items =
+  let entries = Hashtbl.fold
+    (fun key value acc -> (key, `String (b64_of_string value)) :: acc)
+    items [] in
+  let json = `Assoc [ "version", `Int 1; "items", `Assoc entries ] in
+  Platform_native.write_atomic_file
+    (basic_credentials_file ()) "credentials-basic-text-" (J.to_string json)
+
+let basic_credential_call code service account input =
+  Platform_native.with_file_lock (basic_credentials_lock_file ()) (fun () ->
+    let items = read_basic_credentials_unlocked () in
+    let key = basic_credential_key service account in
+    match code with
+    | 0 ->
+        (match Hashtbl.find_opt items key with
+         | Some value -> 0, Some value
+         | None -> 1, None)
+    | 1 ->
+        Hashtbl.replace items key input;
+        write_basic_credentials_unlocked items;
+        0, None
+    | 2 ->
+        if Hashtbl.mem items key then begin
+          Hashtbl.remove items key;
+          write_basic_credentials_unlocked items;
+          0, None
+        end else 1, None
+    | 3 ->
+        if Hashtbl.mem items key then 3, None
+        else begin
+          Hashtbl.replace items key input;
+          write_basic_credentials_unlocked items;
+          0, None
+        end
+    | _ -> invalid_arg "Unknown native credential operation")
+
+let credential_call_with_basic_fallback code service account input interactive =
+  let status, value = credential_call code service account input interactive in
+  if status = 4 && Platform_native.native_system = "Linux" then (
+    try basic_credential_call code service account input
+    with _ ->
+      filelog "basic-text credential fallback failed";
+      3, None)
+  else status, value
+
 let keychain payload =
   let json = J.from_string payload in
   let required key = match J.Util.member key json with
@@ -2065,7 +2142,7 @@ let keychain payload =
   let code, input = match operation with
     | Get -> 0,"" | Set value -> 1,value | Delete -> 2,"" | Add value -> 3,value in
   let interactive = J.Util.member "interactive" json |> J.Util.to_bool in
-  let status, value = credential_call code service account input interactive in
+  let status, value = credential_call_with_basic_fallback code service account input interactive in
   let status = match status with
     | 0 -> "ok" | 1 -> "not-found" | 2 -> "invalid-data"
     | 3 -> "error" | 4 -> "unsupported"

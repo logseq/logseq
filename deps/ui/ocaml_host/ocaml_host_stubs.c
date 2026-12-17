@@ -196,6 +196,273 @@ static char *logseq_utf8_from_wide(const WCHAR *wide) {
 }
 #endif
 
+#if defined(__linux__)
+/* Linux credentials follow the keytar-compatible libsecret schema used by
+   other desktop runtimes. libsecret is dlopened so installations without a
+   secret service can still run and fall back at the OCaml layer. */
+typedef struct logseq_gerror {
+  uint32_t domain;
+  int32_t code;
+  char *message;
+} logseq_gerror;
+
+typedef struct {
+  void *glib;
+  void *gio;
+  void *libsecret;
+  void *bus;
+  void *schema;
+  uint32_t dbus_error_quark;
+  int state;
+  void *(*hash_table_new_full)(void *, void *, void *, void *);
+  int (*hash_table_insert)(void *, void *, void *);
+  void (*hash_table_unref)(void *);
+  char *(*str_dup)(const char *);
+  void (*free_fn)(void *);
+  void (*error_free)(void *);
+  void *str_hash;
+  void *str_equal;
+  void *(*schema_newv)(const char *, int32_t, void *);
+  void *(*value_new)(const void *, int64_t, const char *);
+  const void *(*value_get)(void *, size_t *);
+  void (*value_unref)(void *);
+  int (*store_binary)(void *, void *, const char *, const char *, void *, void *, void **);
+  void *(*lookup_binary)(void *, void *, void *, void **);
+  int (*clear)(void *, void *, void *, void **);
+  void *(*bus_get_sync)(int32_t, void *, void **);
+} logseq_secret_api;
+
+#define LOGSEQ_SECRET_INIT 0
+#define LOGSEQ_SECRET_READY 1
+#define LOGSEQ_SECRET_UNSUPPORTED 2
+#define LOGSEQ_SECRET_SCHEMA_ATTRIBUTE_STRING 0
+#define LOGSEQ_SECRET_SCHEMA_NONE 0
+#define LOGSEQ_G_BUS_TYPE_SESSION 2
+#define LOGSEQ_G_DBUS_ERROR_SERVICE_UNKNOWN 2
+#define LOGSEQ_G_DBUS_ERROR_NAME_HAS_NO_OWNER 3
+#define LOGSEQ_G_DBUS_ERROR_NO_SERVER 11
+
+static logseq_secret_api logseq_secret;
+static pthread_mutex_t logseq_secret_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void *logseq_secret_symbol(void *library, const char *name, int *ok) {
+  void *symbol = dlsym(library, name);
+  if (!symbol) *ok = 0;
+  return symbol;
+}
+
+static int logseq_secret_init(void) {
+  if (logseq_secret.state != LOGSEQ_SECRET_INIT) return logseq_secret.state;
+  int ok = 1;
+  logseq_secret.glib = dlopen("libglib-2.0.so.0", RTLD_NOW | RTLD_LOCAL);
+  logseq_secret.gio = dlopen("libgio-2.0.so.0", RTLD_NOW | RTLD_LOCAL);
+  logseq_secret.libsecret = dlopen("libsecret-1.so.0", RTLD_NOW | RTLD_LOCAL);
+  if (!logseq_secret.glib || !logseq_secret.gio || !logseq_secret.libsecret) {
+    logseq_secret.state = LOGSEQ_SECRET_UNSUPPORTED;
+    return logseq_secret.state;
+  }
+
+  uint32_t (*dbus_error_quark)(void) =
+    logseq_secret_symbol(logseq_secret.gio, "g_dbus_error_quark", &ok);
+  logseq_secret.bus_get_sync =
+    logseq_secret_symbol(logseq_secret.gio, "g_bus_get_sync", &ok);
+  logseq_secret.hash_table_new_full =
+    logseq_secret_symbol(logseq_secret.glib, "g_hash_table_new_full", &ok);
+  logseq_secret.hash_table_insert =
+    logseq_secret_symbol(logseq_secret.glib, "g_hash_table_insert", &ok);
+  logseq_secret.hash_table_unref =
+    logseq_secret_symbol(logseq_secret.glib, "g_hash_table_unref", &ok);
+  logseq_secret.str_dup = logseq_secret_symbol(logseq_secret.glib, "g_strdup", &ok);
+  logseq_secret.free_fn = logseq_secret_symbol(logseq_secret.glib, "g_free", &ok);
+  logseq_secret.error_free = logseq_secret_symbol(logseq_secret.glib, "g_error_free", &ok);
+  logseq_secret.str_hash = logseq_secret_symbol(logseq_secret.glib, "g_str_hash", &ok);
+  logseq_secret.str_equal = logseq_secret_symbol(logseq_secret.glib, "g_str_equal", &ok);
+  logseq_secret.schema_newv =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_schema_newv", &ok);
+  logseq_secret.value_new =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_value_new", &ok);
+  logseq_secret.value_get =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_value_get", &ok);
+  logseq_secret.value_unref =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_value_unref", &ok);
+  logseq_secret.store_binary =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_password_storev_binary_sync", &ok);
+  logseq_secret.lookup_binary =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_password_lookupv_binary_sync", &ok);
+  logseq_secret.clear =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_password_clearv_sync", &ok);
+  if (!ok || !dbus_error_quark) {
+    logseq_secret.state = LOGSEQ_SECRET_UNSUPPORTED;
+    return logseq_secret.state;
+  }
+  logseq_secret.dbus_error_quark = dbus_error_quark();
+
+  void *types = logseq_secret.hash_table_new_full(
+    logseq_secret.str_hash, logseq_secret.str_equal, logseq_secret.free_fn, NULL);
+  if (!types) {
+    logseq_secret.state = LOGSEQ_SECRET_UNSUPPORTED;
+    return logseq_secret.state;
+  }
+  logseq_secret.hash_table_insert(types, logseq_secret.str_dup("service"),
+    (void *)LOGSEQ_SECRET_SCHEMA_ATTRIBUTE_STRING);
+  logseq_secret.hash_table_insert(types, logseq_secret.str_dup("account"),
+    (void *)LOGSEQ_SECRET_SCHEMA_ATTRIBUTE_STRING);
+  logseq_secret.schema = logseq_secret.schema_newv(
+    "org.freedesktop.Secret.Generic", LOGSEQ_SECRET_SCHEMA_NONE, types);
+  logseq_secret.hash_table_unref(types);
+  logseq_secret.state = logseq_secret.schema
+    ? LOGSEQ_SECRET_READY : LOGSEQ_SECRET_UNSUPPORTED;
+  return logseq_secret.state;
+}
+
+static int logseq_secret_error_status(void *error) {
+  if (!error) return 3;
+  logseq_gerror *gerror = (logseq_gerror *)error;
+  uint32_t domain = gerror->domain;
+  int32_t code = gerror->code;
+  logseq_secret.error_free(error);
+  if (domain == logseq_secret.dbus_error_quark &&
+      (code == LOGSEQ_G_DBUS_ERROR_SERVICE_UNKNOWN ||
+       code == LOGSEQ_G_DBUS_ERROR_NAME_HAS_NO_OWNER ||
+       code == LOGSEQ_G_DBUS_ERROR_NO_SERVER))
+    return 4;
+  return 3;
+}
+
+static int logseq_secret_ready(void) {
+  int state = logseq_secret_init();
+  if (state != LOGSEQ_SECRET_READY) return 4;
+  /* GIO would autolaunch a bus through X11. In a headless session that can
+     activate a keyring whose prompt has no usable desktop owner. */
+  const char *session_bus = getenv("DBUS_SESSION_BUS_ADDRESS");
+  if (!session_bus || !*session_bus) return 4;
+  if (!logseq_secret.bus) {
+    void *error = NULL;
+    logseq_secret.bus = logseq_secret.bus_get_sync(
+      LOGSEQ_G_BUS_TYPE_SESSION, NULL, &error);
+    if (!logseq_secret.bus) {
+      if (error) logseq_secret.error_free(error);
+      return 4;
+    }
+  }
+  return 0;
+}
+
+static void *logseq_secret_attributes(const char *service, const char *account) {
+  void *attributes = logseq_secret.hash_table_new_full(
+    logseq_secret.str_hash, logseq_secret.str_equal,
+    logseq_secret.free_fn, logseq_secret.free_fn);
+  if (!attributes) return NULL;
+  logseq_secret.hash_table_insert(attributes,
+    logseq_secret.str_dup("service"), logseq_secret.str_dup(service));
+  logseq_secret.hash_table_insert(attributes,
+    logseq_secret.str_dup("account"), logseq_secret.str_dup(account));
+  return attributes;
+}
+
+static int logseq_secret_write(const char *service, const char *account,
+                               const unsigned char *input, size_t input_size) {
+  int ready = logseq_secret_ready();
+  if (ready) return ready;
+  void *attributes = logseq_secret_attributes(service, account);
+  if (!attributes) return 3;
+  size_t label_size = strlen(service) + strlen(account) + 2;
+  char *label = malloc(label_size);
+  if (!label) {
+    logseq_secret.hash_table_unref(attributes);
+    return 3;
+  }
+  snprintf(label, label_size, "%s/%s", service, account);
+  void *value = logseq_secret.value_new(input, (int64_t)input_size,
+    "application/octet-stream");
+  int result = 3;
+  if (value) {
+    void *error = NULL;
+    int stored = logseq_secret.store_binary(logseq_secret.schema, attributes,
+      NULL, label, value, NULL, &error);
+    result = stored ? 0 : error ? logseq_secret_error_status(error) : 3;
+    logseq_secret.value_unref(value);
+  }
+  free(label);
+  logseq_secret.hash_table_unref(attributes);
+  return result;
+}
+
+static int logseq_secret_read(const char *service, const char *account,
+                              unsigned char **output, size_t *output_size,
+                              int *found) {
+  int ready = logseq_secret_ready();
+  if (ready) return ready;
+  void *attributes = logseq_secret_attributes(service, account);
+  if (!attributes) return 3;
+  void *error = NULL;
+  void *value = logseq_secret.lookup_binary(logseq_secret.schema, attributes,
+    NULL, &error);
+  int result = 3;
+  if (error) {
+    if (value) logseq_secret.value_unref(value);
+    result = logseq_secret_error_status(error);
+  } else if (!value) result = 0;
+  else {
+    size_t size = 0;
+    const void *bytes = logseq_secret.value_get(value, &size);
+    unsigned char *copy = malloc(size ? size : 1);
+    if (!copy) result = 3;
+    else {
+      if (size) memcpy(copy, bytes, size);
+      *output = copy;
+      *output_size = size;
+      *found = 1;
+      result = 0;
+    }
+    logseq_secret.value_unref(value);
+  }
+  logseq_secret.hash_table_unref(attributes);
+  return result;
+}
+
+static int logseq_linux_credential_operation(int operation,
+    const char *service, const char *account,
+    const unsigned char *input, size_t input_size,
+    unsigned char **output, size_t *output_size) {
+  pthread_mutex_lock(&logseq_secret_mutex);
+  int result = 3;
+  if (operation == 0) {
+    int found = 0;
+    result = logseq_secret_read(service, account, output, output_size, &found);
+    if (result == 0 && !found) result = 1;
+  } else if (operation == 1 || operation == 3) {
+    if (operation == 3) {
+      unsigned char *existing = NULL;
+      size_t existing_size = 0;
+      int found = 0;
+      result = logseq_secret_read(service, account, &existing, &existing_size, &found);
+      if (existing) free(existing);
+      if (result == 0 && found) result = 3;
+      else if (result == 0) result = logseq_secret_write(service, account, input, input_size);
+    } else {
+      result = logseq_secret_write(service, account, input, input_size);
+    }
+  } else if (operation == 2) {
+    int ready = logseq_secret_ready();
+    if (ready) result = ready;
+    else {
+      void *attributes = logseq_secret_attributes(service, account);
+      if (!attributes) result = 3;
+      else {
+        void *error = NULL;
+        int cleared = logseq_secret.clear(logseq_secret.schema, attributes,
+          NULL, &error);
+        result = error ? logseq_secret_error_status(error) : cleared ? 0 : 1;
+        logseq_secret.hash_table_unref(attributes);
+      }
+    }
+  }
+  pthread_mutex_unlock(&logseq_secret_mutex);
+  return result;
+}
+#endif
+
 /* Result tags: success, absent, invalid UTF-8, OS error, unsupported,
    access needed for a silent read, cancelled interactive read. */
 CAMLprim value logseq_native_credential(value operation_v, value service_v,
@@ -333,6 +600,44 @@ CAMLprim value logseq_native_credential(value operation_v, value service_v,
     free(target);
     free(account);
   }
+  (void)interactive_v;
+#elif defined(__linux__)
+  int operation = Int_val(operation_v);
+  if (operation < 0 || operation > 3)
+    caml_invalid_argument("Unknown native credential operation");
+  size_t service_len = caml_string_length(service_v);
+  size_t account_len = caml_string_length(account_v);
+  size_t input_len = caml_string_length(input_v);
+  if (service_len == 0 || account_len == 0 ||
+      memchr(String_val(service_v), 0, service_len) ||
+      memchr(String_val(account_v), 0, account_len))
+    caml_invalid_argument("Invalid native credential target");
+  char *service = malloc(service_len + 1);
+  char *account = malloc(account_len + 1);
+  unsigned char *input = malloc(input_len ? input_len : 1);
+  if (!service || !account || !input) {
+    free(service); free(account); free(input);
+    caml_raise_out_of_memory();
+  }
+  memcpy(service, String_val(service_v), service_len + 1);
+  memcpy(account, String_val(account_v), account_len + 1);
+  memcpy(input, String_val(input_v), input_len);
+  unsigned char *output = NULL;
+  size_t output_size = 0;
+  caml_enter_blocking_section();
+  result = logseq_linux_credential_operation(operation, service, account,
+    input, input_len, &output, &output_size);
+  caml_leave_blocking_section();
+  free(service);
+  free(account);
+  free(input);
+  if (result == 0 && operation == 0 && output) {
+    text_v = caml_alloc_initialized_string(output_size, (const char *)output);
+    some_v = caml_alloc(1, 0);
+    Store_field(some_v, 0, text_v);
+    option_v = some_v;
+  }
+  free(output);
   (void)interactive_v;
 #else
   (void)operation_v; (void)service_v; (void)account_v; (void)input_v; (void)interactive_v;
