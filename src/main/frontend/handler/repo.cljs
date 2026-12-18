@@ -93,7 +93,10 @@
      (state/set-db-restoring! true))
    (db-restore/restore-graph! repo opts)
    (<restore-date-formatter! repo)
-   (repo-config-handler/restore-repo-config! repo)
+   ;; Published graphs omit files. Keep the config embedded in the HTML
+   ;; through both the initial restore and the subsequent database reset.
+   (when-not config/publishing?
+     (repo-config-handler/restore-repo-config! repo))
    (when (config/global-config-enabled?)
      (global-config-handler/restore-global-config!))
     ;; Don't have to unlisten the old listener, as it will be destroyed with the conn

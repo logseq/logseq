@@ -1,15 +1,20 @@
 (ns frontend.publishing-home-test
   "HTML export should honor :default-home as the published start page."
   (:require [cljs.reader :as reader]
-            [cljs.test :refer [deftest is]]
+            [cljs.test :refer [async deftest is]]
             [electron.ipc :as ipc]
             [frontend.components.container :as container]
             [frontend.components.left-sidebar :as left-sidebar]
+            [frontend.config :as config]
+            [frontend.db.restore :as db-restore]
+            [frontend.handler.repo :as repo-handler]
+            [frontend.handler.repo-config :as repo-config]
             [frontend.publishing :as publishing]
             [frontend.state :as state]
             [frontend.storage :as storage]
             [logseq.db.test.helper :as db-test]
-            [logseq.publishing.html :as publish-html]))
+            [logseq.publishing.html :as publish-html]
+            [promesa.core :as p]))
 
 (defn- parse-published-state
   [html]
@@ -56,23 +61,25 @@
                 :latest-journals nil}))
         "Home stays on journals when default-home is absent")))
 
-(deftest apply-published-state-sets-current-repo-so-default-home-is-readable
-  (let [previous-state (state/get-state)
-        leftover-repo "logseq_db_broken"
-        repo "logseq_db_published"
-        published {:git/current-repo repo
-                   :ui/theme "dark"
-                   :config {repo {:default-home {:page "My Home"}}}}]
-    (try
-      (state/replace-state! (-> previous-state
-                                (assoc :git/current-repo leftover-repo)
-                                (assoc :config {leftover-repo {}})))
-      (with-redefs [state/get-current-repo (fn []
-                                             (:git/current-repo (state/get-state)))
-                    storage/set (fn [_key _value] nil)
-                    ipc/ipc (fn [& _args] nil)]
-        (#'publishing/apply-published-state! published)
-        (is (= repo (state/get-current-repo)))
-        (is (= {:page "My Home"} (state/get-default-home))))
-      (finally
-        (state/replace-state! previous-state)))))
+(deftest published-home-survives-graph-restore
+  (async done
+    (let [previous-state (state/get-state)
+          repo "logseq_db_published"
+          published {:git/current-repo repo
+                     :config {repo {:default-home {:page "My Home"}}}}]
+      (-> (p/with-redefs [config/publishing? true
+                          state/get-current-repo #(:git/current-repo (state/get-state))
+                          storage/set (constantly nil)
+                          ipc/ipc (constantly nil)
+                          db-restore/restore-graph! (constantly nil)
+                          repo-handler/<restore-date-formatter! (constantly nil)
+                          repo-config/<get-file-content (constantly nil)]
+            (state/replace-state! (assoc previous-state :git/current-repo "logseq_db_other"))
+            (#'publishing/apply-published-state! published)
+            (is (= repo (state/get-current-repo)))
+            (p/let [_ (repo-handler/restore-and-setup-repo! repo {:ignore-style? true})]
+              (is (= {:page "My Home"} (state/get-default-home)))))
+          (p/catch #(is false (str %)))
+          (p/finally (fn []
+                       (state/replace-state! previous-state)
+                       (done)))))))
