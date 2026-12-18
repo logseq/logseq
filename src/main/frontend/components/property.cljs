@@ -363,6 +363,9 @@
                    {:tabIndex 0
                     :class "property-k flex select-none jtrigger w-full"
                     :on-pointer-down (fn [^js e]
+                                       ;; Prevent the page title from recording a pending context menu.
+                                       (when (util/right-click? e)
+                                         (util/stop-propagation e))
                                        (when (and (zero? (.-button e)) (util/meta-key? e))
                                          (route-handler/redirect-to-page! (:block/uuid property))
                                          (.preventDefault e)))
