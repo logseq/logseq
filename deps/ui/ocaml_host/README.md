@@ -48,7 +48,8 @@ independently of the main window. **Add to today** submits the blocks to
 that graph's journal. Press the same shortcut again while editing in the
 foreground panel to submit. From another app, the shortcut brings the panel
 forward without submitting. Launching the native executable with `--quick-capture`
-also opens the panel directly.
+also opens the panel directly. The panel grows to 80% of the current
+display's usable height, then scrolls the editor.
 
 ## Native code blocks
 
@@ -311,6 +312,11 @@ the smoke command. The Settings checks also run at the minimum window
 size with `LOGSEQ_WIDTH=700 LOGSEQ_HEIGHT=360`. On macOS the checks
 cover recording a global shortcut and showing it on hover in Quick Add.
 
+Run `python3 deps/ui/ocaml_host/native_relaunch_smoke.py /path/to/LogseqNative.app`
+to exercise Launch Services after quitting the main application, with the
+shortcut listener alone and with a Quick Add panel open. The test uses a
+temporary, separately signed bundle and disposable profile.
+
 The experimental macOS editor lane uses the same protocol and directory
 checks. On macOS, resolve `/tmp` to its canonical path before passing a
 fixture directory to the host. See the
@@ -447,7 +453,9 @@ For a macOS Logseq bundle, copy [Info.plist](Info.plist) into
 `Contents/Resources/logseq-db-worker`, and fonts under
 `Contents/Resources/fonts`. Copy the existing `resources/img/{light,dark,system}-theme.png` files to
 `Contents/Resources/img/` for the Settings theme thumbnails. Keep the native
-libraries from the tested build.
+libraries from the tested build. The signed shortcut listener and Quick Add
+editor belong in `Contents/Helpers`. Putting either under `Contents/MacOS`
+can route Dock launches to that process after the main window quits.
 
 The Linux builder downloads the pinned pdfium-binaries `chromium/8179` archive
 (checksum-verified, cached under `deps/ui/_build/pdfium`) and installs
