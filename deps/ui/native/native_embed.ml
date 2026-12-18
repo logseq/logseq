@@ -872,6 +872,13 @@ let standalone_clipboard sink action ~read ~write =
        | `Copy | `Cut ->
          let model = editor.read_model () in
          Option.iter (fun (lo, hi) ->
+           (* Cut must copy the full range that splice will remove. *)
+           let lo, hi =
+             if action = `Cut then
+               Edit_model.snap_ref model lo ~forward:false,
+               Edit_model.snap_ref model hi ~forward:true
+             else lo, hi
+           in
            let copied = write (String.sub model.source lo (hi - lo)) in
            if action = `Cut && copied then
              editor.input (Edit_input.Delete Del_selection))
