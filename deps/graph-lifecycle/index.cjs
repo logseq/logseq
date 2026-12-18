@@ -777,7 +777,7 @@ async function deleteGraph(storage, repo, commit, generation) {
       } else {
         const source = directoryIdentity(ctx.graphDir);
         if (claimed && !sameDirectory(claimed, source))
-          fail('Graph directory identity changed', 'graph-not-exists');
+          fail('Graph directory identity changed', 'graph-directory-replaced');
         operation.existed = !!source;
         if (source) {
           if (!operation.destination) {
@@ -804,8 +804,18 @@ async function deleteGraph(storage, repo, commit, generation) {
       writeJSON(ctx.stateFile, current);
       return { existed: operation.existed, destination: operation.destination || null };
     } catch (error) {
-      current.phase = 'deletion-failed';
-      current.error = String(error.message || error);
+      if (claimed && error.code === 'graph-directory-replaced' && !operation.moved && !operation.destination) {
+        // The owned target disappeared before any mutation. Do not claim the
+        // replacement under the stale exclusive generation; a later open or
+        // create can adopt it as a fresh graph generation.
+        current.phase = 'absent';
+        delete current.deletion;
+        delete current.exclusiveDirectory;
+        delete current.error;
+      } else {
+        current.phase = 'deletion-failed';
+        current.error = String(error.message || error);
+      }
       writeJSON(ctx.stateFile, current);
       throw error;
     } finally { if (mutationOwnership) mutationOwnership.release(); }
