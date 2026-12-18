@@ -7,7 +7,7 @@ let preferred_repo () =
   match List.find_map (fun key ->
     Option.bind (Platform_native.local_storage_get key)
       (fun repo -> if List.mem repo repos then Some repo else None))
-      ["ls-quick-capture-repo"; "ls-last-repo"] with
+      [Boot.capture_preference; "ls-last-repo"] with
   | Some repo -> repo
   | None ->
       match repos with
@@ -49,7 +49,7 @@ let install ~exe_dir =
         reload ())
     end
   in
-  let started = ref false in
+  let started = ref false and pending = ref false in
   let start () =
     let executable = Filename.concat exe_dir "LogseqCapture" in
     let env = Unix.environment () |> Array.to_list
@@ -59,9 +59,8 @@ let install ~exe_dir =
     started := true;
     ignore (Thread.create (fun () ->
       ignore (Unix.waitpid [] pid);
-      Host.enqueue (fun () -> started := false)) ())
+      Host.enqueue (fun () -> started := false; pending := true)) ())
   in
-  let pending = ref false in
   let next_poll = ref 0. and last = ref None and failure = ref None in
   let update ~recording now =
     let poll = now >= !next_poll in
