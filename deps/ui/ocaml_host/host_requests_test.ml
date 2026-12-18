@@ -16242,7 +16242,8 @@ let () =
          Out_channel.with_open_bin restored (fun channel -> output_bytes channel payload)
      | Js.Promise.Rejected error -> raise error
      | Js.Promise.Pending -> failwith "Expected a synchronous native database read");
-    let& recovered = db_open ~mode:`READONLY restored in
+    (* Like the worker, allow SQLite to create WAL sidecars for the restored copy. *)
+    let& recovered = db_open ~mode:`NO_CREATE restored in
     let edits = ref [] in
     Rc.check (exec_not_null_no_headers recovered "SELECT id FROM edits"
       ~cb:(fun row -> edits := row.(0) :: !edits));
