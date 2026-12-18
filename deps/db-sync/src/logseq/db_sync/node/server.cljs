@@ -160,6 +160,7 @@
                                        (platform-node/send-response! res (worker-http/error-response "server error" 500)))))))
         WSS (or (.-WebSocketServer ws) (.-Server ws))
         ^js wss (new WSS #js {:noServer true})]
+    (graph/resume-asset-cleanup! (:data-dir cfg))
     (.on server "error" (fn [error] (log/error :db-sync/node-server-error {:error error})))
     (.on wss "error" (fn [error] (log/error :db-sync/node-ws-error {:error error})))
     (p/let [_ (index/<index-init! index-db)]

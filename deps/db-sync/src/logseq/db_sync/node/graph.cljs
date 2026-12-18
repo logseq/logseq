@@ -1,5 +1,9 @@
 (ns logseq.db-sync.node.graph
-  (:require [logseq.db-sync.node.storage :as storage]))
+  (:require ["fs" :as fs]
+            ["path" :as node-path]
+            [lambdaisland.glogi :as log]
+            [logseq.db-sync.node.storage :as storage]
+            [promesa.core :as p]))
 
 (defn- make-state []
   (let [sockets (atom #{})]
@@ -53,12 +57,37 @@
     (when-let [close (.-close sql)]
       (close))))
 
+(defn- remove-retired-dir! [dir]
+  (-> (.rm (.-promises fs) dir #js {:recursive true :force true :maxRetries 3})
+      (p/catch (fn [error]
+                 (log/error :db-sync/asset-delete-failed {:error error})
+                 (.unref (js/setTimeout #(remove-retired-dir! dir) 60000))))))
+
+(defn resume-asset-cleanup! [data-dir]
+  (let [root (node-path/join data-dir "assets")]
+    (doseq [entry (.readdirSync fs root)
+            :when (re-matches #"\.deleted-[0-9a-f-]{36}" entry)]
+      (remove-retired-dir! (node-path/join root entry)))))
+
 (defn delete-graph!
   [registry deps graph-id]
   (when-let [^js ctx (get @registry graph-id)]
     (close-graph-context! ctx)
     (swap! registry dissoc graph-id))
-  (storage/delete-graph-db! (get-in deps [:config :data-dir]) graph-id))
+  (let [data-dir (get-in deps [:config :data-dir])]
+    (when-not (re-matches #"[a-zA-Z0-9_-]+" graph-id)
+      (throw (ex-info "Invalid graph directory" {:graph-id graph-id})))
+    (storage/delete-graph-db! data-dir graph-id)
+    ;; Rename on the same mount. The retired directory is also the retry record.
+    (let [root (node-path/join data-dir "assets")
+          retired (node-path/join root (str ".deleted-" (random-uuid)))]
+      (-> (.rename (.-promises fs) (node-path/join root graph-id) retired)
+          (p/then (fn [_]
+                    (remove-retired-dir! retired)
+                    nil))
+          (p/catch (fn [error]
+                     (when-not (= "ENOENT" (.-code error))
+                       (throw error))))))))
 
 (defn close-graphs! [registry]
   (doseq [[_ ^js ctx] @registry]

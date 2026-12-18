@@ -250,7 +250,7 @@
                                 (mapv first @upload-calls)))
                          (is (= "refresh-token-1"
                                 (:auth/refresh-token (second (first @upload-calls)))))
-                         (is (= [:thread-api/db-sync-upload-graph "logseq_db_demo"]
+                         (is (= [:thread-api/db-sync-upload-graph "logseq_db_demo" false]
                                 (second @upload-calls)))
                          (is (= 1 @refresh-calls))
                          (is (= ["logseq_db_demo"] @start-calls))

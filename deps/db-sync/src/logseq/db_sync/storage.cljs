@@ -289,6 +289,33 @@
     (-restore [_ addr]
       (restore-data-from-addr sql addr))))
 
+(def ^:private asset-deletion-prefix "delete-asset:")
+
+(defn- queue-asset-deletions! [sql db-before tx-data]
+  ;; Journal cleanup in the same SQLite transaction as the deletion. Moving
+  ;; a block to the recycle bin keeps its UUID and therefore its file.
+  (doseq [datom tx-data
+          :when (and (= :block/uuid (:a datom)) (not (:added datom)))
+          :let [asset-type (:logseq.property.asset/type (d/entity db-before (:e datom)))]
+          :when (and (uuid? (:v datom)) (string? asset-type)
+                     (re-matches #"[^/\\]+" asset-type))]
+    (set-meta! sql (str asset-deletion-prefix (:v datom)) asset-type)))
+
+(defn pending-asset-deletions [sql]
+  (let [rows (common/sql-exec sql "select key, value from sync_meta where key glob ? limit 16"
+                              (str asset-deletion-prefix "*"))]
+    (mapv (fn [row]
+            [(uuid (subs (aget row "key") (count asset-deletion-prefix))) (aget row "value")])
+          (common/get-sql-rows rows))))
+
+(defn complete-asset-deletions! [sql deletions]
+  (with-sql-transaction!
+    sql
+    (fn []
+      (doseq [[id ext] deletions]
+        (common/sql-exec sql "delete from sync_meta where key = ? and value = ?"
+                         (str asset-deletion-prefix id) ext)))))
+
 (defn- append-tx-for-tx-report
   [sql {:keys [db-after db-before tx-data tx-meta] :as tx-report}]
   (when-not (or (:db-sync/skip-tx-log? tx-meta)
@@ -303,6 +330,7 @@
         (fn []
           (let [new-t (inc (get-t sql))]
             (append-tx! sql new-t tx-str created-at (:outliner-op tx-meta) (:tx-id tx-meta))
+            (queue-asset-deletions! sql db-before tx-data)
             (set-t! sql new-t)
             (when-not (:db-sync/skip-checksum-update? tx-meta)
               (let [prev-checksum (get-checksum sql)
