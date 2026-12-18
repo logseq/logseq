@@ -8326,22 +8326,25 @@ let with_remote_upload f =
 
 let test_desktop_logout () =
   with_remote_upload (fun display _ _ client _ _ child _ _ ->
-      let login owner =
-        Sync_auth.merge_app_state
+      let login refresh owner =
+        Sync_client.merge_app_state
           ((kw "auth/id-token", Wire.String "id")
            :: (kw "auth/access-token", Wire.String "access")
-           :: (kw "auth/refresh-token", Wire.String "refresh") :: owner)
+           :: (kw "auth/refresh-token", Wire.String refresh) :: owner)
       in
       let logout session =
         await_task (Dispatcher.invoke "thread-api/db-sync-logout" [Wire.String session])
       in
       let desktop = [kw "auth/desktop-session", Wire.String "current"] in
-      login desktop;
-      login [];
+      login "refresh" desktop;
+      login "other" [];
       check "CLI credentials supersede desktop ownership"
         (logout "current" = Wire.Bool false && Sync_auth.state_string "auth/id-token" = Some "id");
-      login desktop;
+      login "refresh" desktop;
       Sync_state.db_sync_client := Some client;
+      login "refresh" [];
+      check "CLI listing with the same session preserves desktop sync"
+        (Option.is_some !Sync_state.db_sync_client);
       raw_transact_string display
         [db_add (Wire.Int child.id) "block/title" (Wire.String "offline edit")];
       let pending = Sync_client_op.get_pending_local_tx_ids test_repo () in
