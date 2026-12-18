@@ -15,7 +15,9 @@ if command -v sha256sum >/dev/null 2>&1; then
 else
   echo "$SHA256  $ZIP" | shasum -a 256 -c -
 fi
+bsdtar=tar
+if [ "${OS:-}" = Windows_NT ]; then bsdtar="$SYSTEMROOT/System32/tar.exe"; fi
 unzip -o -q "$ZIP" sqlite-vec.c sqlite-vec.h 2>/dev/null || \
-  tar -xf "$ZIP" sqlite-vec.c sqlite-vec.h
+  "$bsdtar" -xf "$ZIP" sqlite-vec.c sqlite-vec.h
 mv sqlite-vec.c sqlite_vec.c
 rm -f "$ZIP"
