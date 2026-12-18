@@ -9,11 +9,12 @@
  (libraries sqlite3)
  (foreign_stubs
   (language c)
-  (names sqlite3)
+  (names sqlite3 sqlite_vec sqlite_vec_core_init)
   (flags
    (:standard -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE
     -DSQLITE_ENABLE_JSON1 -DSQLITE_ENABLE_COLUMN_METADATA
-    -DSQLITE_THREADSAFE=1))))
+    -DSQLITE_THREADSAFE=1 -DSQLITE_CORE -DSQLITE_VEC_STATIC
+    -DSQLITE_EXTRA_INIT=logseq_sqlite_vec_core_init))))
 
 ;; The amalgamation is downloaded and verified at build time instead of
 ;; being vendored (~9MB of generated C). Bump the version inside
@@ -24,3 +25,9 @@
  (action
   (run sh fetch-sqlite.sh)))
 
+
+(rule
+ (targets sqlite_vec.c sqlite-vec.h)
+ (deps fetch-sqlite-vec.sh)
+ (action
+  (run sh fetch-sqlite-vec.sh)))

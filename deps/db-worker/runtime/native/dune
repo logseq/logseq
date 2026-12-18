@@ -15,6 +15,7 @@
   melange-transit-native
   rrbvec
   sqlite3
+  logseq_db_worker_sqlite_vendored
   unix
   threads.posix
   logseq-native-http

@@ -615,6 +615,11 @@ let item_of_row w i : item =
 
 let wmap kvs = Wire.Map (List.map (fun (k, v) -> (Wire.kw k, v)) kvs)
 
+let semantic_search_enabled () =
+  match !services_ref with
+  | Some svs -> svs.Svs.config_bool "feature/enable-semantic-search?" false
+  | None -> false
+
 let search_opts ?page ?(code_only = false) ?(exact_built_in_properties = false)
     ~dev move_mode nodes_limit =
   wmap
@@ -623,6 +628,8 @@ let search_opts ?page ?(code_only = false) ?(exact_built_in_properties = false)
      ; ("enable-snippet?", Wire.Bool true)
      ; ("include-breadcrumb?", Wire.Bool true)
      ; ("include-matched-count?", Wire.Bool true)
+     ; ("feature/enable-semantic-search?",
+        Wire.Bool (semantic_search_enabled ()))
      ; ("exact-built-in-properties?", Wire.Bool exact_built_in_properties) ]
     @ (match page with
        | Some uuid -> ["page", Wire.String uuid]

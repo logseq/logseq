@@ -294,6 +294,45 @@ let persist_vector_index_metadata repo : unit E.t =
   | Some index -> Vector_index.set_metadata index (expected_vector_index_metadata ())
   | None -> E.pure ()
 
+let vector_index_path repo =
+  if Sqlite.pooled_runtime () then "search/vector"
+  else
+    let base = Root_dir.worker_db_dir () in
+    let dir =
+      match Graph_dir.repo_to_encoded_graph_dir_name repo with
+      | Some dir -> Filename.concat base dir
+      | None -> base
+    in
+    Filename.concat dir "search/vector"
+
+(* The metadata file is the vector index's completeness marker. It is
+   written only after a full rebuild finishes, so a missing, malformed,
+   or stale value means the on-disk vectors are either incomplete or
+   belong to another embedding context. *)
+let vector_index_metadata_matches ~path : bool E.t =
+  let metadata_path = Filename.concat path "metadata.json" in
+  E.catch
+    (E.map
+       (fun contents ->
+          try
+            let metadata = Json.parse contents in
+            List.for_all
+              (fun (key, expected) -> Wire.get key metadata = Some expected)
+              (expected_vector_index_metadata ())
+          with _ -> false)
+       (File_sys.read_text metadata_path))
+    (fun _ -> E.pure false)
+
+let clear_vector_index_metadata ~path : unit E.t =
+  E.catch
+    (File_sys.remove (Filename.concat path "metadata.json"))
+    (fun _ -> E.pure ())
+
+let invalidate_vector_metadata_when_unindexed repo : unit E.t =
+  match Worker_state.vector_index repo with
+  | Some _ -> E.pure ()
+  | None -> clear_vector_index_metadata ~path:(vector_index_path repo)
+
 (* ---- build-id bookkeeping (cljs *search-index-build-ids /
    *vector-index-rebuild-ids) ---- *)
 
@@ -526,7 +565,7 @@ let schedule_vector_index_upsert repo (blocks : Search_index.index_item list)
           (fun exn ->
              Worker_log.error "search/vector-index-upsert-failed"
                [ ("repo", repo); ("error", Printexc.to_string exn) ];
-             E.pure ()))
+             clear_vector_index_metadata ~path:(vector_index_path repo)))
 
 (* schedule-vector-index-rebuild! *)
 let schedule_vector_index_rebuild repo build_id
@@ -535,6 +574,7 @@ let schedule_vector_index_rebuild repo build_id
   | None -> ()
   | Some _ ->
       start_vector_index_rebuild repo build_id;
+      let completed = ref false in
       E.async (fun () ->
           E.finally
             (E.catch
@@ -548,6 +588,7 @@ let schedule_vector_index_rebuild repo build_id
                        match Worker_state.vector_index repo with
                        | Some vi ->
                            Search_index.upsert_vector_blocks vi vector_blocks;
+                           completed := true;
                            E.pure ()
                        | None -> E.pure ()
                      else E.pure ()))
@@ -557,7 +598,7 @@ let schedule_vector_index_rebuild repo build_id
                       [ ("repo", repo); ("error", Printexc.to_string exn) ];
                   E.pure ()))
             (fun () ->
-               if active_vector_index_rebuild repo build_id then
+               if active_vector_index_rebuild repo build_id && !completed then
                  E.map (fun _ -> ()) (persist_vector_index_metadata repo)
                else E.pure ())
           |> E.map (fun _ -> clear_vector_index_rebuild repo build_id))
@@ -743,10 +784,13 @@ let lt_build_blocks_index repo search_db (conn : conn) build_id : unit E.t =
           ~progress:0 ~processed:0 ~total))
     (fun () ->
        E.bind (wait_for_search_index_idle repo build_id) (fun () ->
-           ensure_active_search_index_build repo build_id;
-           Search_index.truncate_table search_db;
-           Search_index.truncate_vector_index vector_index;
-           loop block_ids 0 0 []))
+           E.bind
+             (clear_vector_index_metadata ~path:(vector_index_path repo))
+             (fun () ->
+                ensure_active_search_index_build repo build_id;
+                Search_index.truncate_table search_db;
+                Search_index.truncate_vector_index vector_index;
+                loop block_ids 0 0 [])))
 
 (* ---- option decoding (cljs :keys map) ---- *)
 
@@ -900,9 +944,10 @@ let search_upsert_blocks args : Wire.t E.t =
       | None -> E.pure Wire.nil
       | Some db ->
           let items = List.map index_item_of_wire (Wire.as_seq blocks_w) in
-          Search_index.upsert_blocks db items;
-          schedule_vector_index_upsert repo items;
-          E.pure Wire.nil)
+          E.bind (invalidate_vector_metadata_when_unindexed repo) (fun () ->
+              Search_index.upsert_blocks db items;
+              schedule_vector_index_upsert repo items;
+              E.pure Wire.nil))
   | _ -> invalid_arg "search-upsert-blocks expects (repo blocks)"
 
 let search_delete_blocks args : Wire.t E.t =
@@ -913,9 +958,10 @@ let search_delete_blocks args : Wire.t E.t =
       | None -> E.pure Wire.nil
       | Some db ->
           let ids = List.filter_map Wire.as_string (Wire.as_seq ids_w) in
-          Search_index.delete_vector_blocks (Worker_state.vector_index repo) ids;
-          Search_index.delete_blocks db ids;
-          E.pure Wire.nil)
+          E.bind (invalidate_vector_metadata_when_unindexed repo) (fun () ->
+              Search_index.delete_vector_blocks (Worker_state.vector_index repo) ids;
+              Search_index.delete_blocks db ids;
+              E.pure Wire.nil))
   | _ -> invalid_arg "search-delete-blocks expects (repo ids)"
 
 let search_truncate_tables args : Wire.t E.t =
@@ -927,7 +973,9 @@ let search_truncate_tables args : Wire.t E.t =
       | Some db ->
           Search_index.truncate_vector_index (Worker_state.vector_index repo);
           Search_index.truncate_table db;
-          E.pure Wire.nil)
+          E.map
+            (fun _ -> Wire.nil)
+            (clear_vector_index_metadata ~path:(vector_index_path repo)))
   | _ -> invalid_arg "search-truncate-tables expects (repo)"
 
 let search_build_blocks_indice args : Wire.t E.t =
@@ -956,73 +1004,81 @@ let search_build_blocks_indice_in_worker args : Wire.t E.t =
         | t :: _ -> (match Wire.as_bool t with Some b -> b | None -> false)
         | [] -> false
       in
-      match get_search_db repo with
-      | None -> E.pure Wire.nil
-      | Some search_db -> (
-          let version = search_index_version search_db in
-          if version = search_db_version && not force then
-            E.pure (Wire.Int version)
-          else if version = fts_id_keyed_search_db_version && not force then begin
-            (* The index is complete, so search keeps working while it moves *)
-            schedule_fts_rowid_migration repo search_db;
-            E.pure (Wire.Int version)
-          end
-          else
-            match Worker_state.datascript_conn repo with
-            | None -> E.pure Wire.nil
-            | Some conn ->
-                let build_id = start_search_index_build repo in
-                begin_search_dirty_build repo build_id;
-                let run () =
-                  E.bind (E.sleep 0.) (fun () ->
-                      E.finally
-                        (E.catch
-                           (lt_build_blocks_index repo search_db conn build_id)
-                           (fun exn ->
-                              (match exn with
-                               | Stale_index_build _ -> ()
-                               | _ ->
-                                   Worker_log.error "search/index-build-failed"
-                                     [ ("repo", repo)
-                                     ; ("error", Printexc.to_string exn) ]);
-                              E.pure ()))
-                        (fun () ->
-                           clear_search_dirty_build repo build_id;
-                           if Worker_state.search_index_build_id repo
-                              = Some build_id
-                           then
-                             E.map
-                               (fun _ -> clear_search_index_build repo build_id)
-                               (report_search_index_progress repo
-                                  (Wire.kw_map
-                                     [ ("build-id", Wire.String build_id)
-                                     ; ("status", Wire.Keyword "idle") ]))
-                           else begin
-                             clear_search_index_build repo build_id;
-                             E.pure ()
-                           end))
-                in
-                E.map
-                  (fun _ ->
-                     (* cljs defers the build to the event loop so this
-                        invoke returns immediately. Native E.sleep does
-                        not defer — schedule it via Timers so the global
-                        invoke mutex is released while the index builds.
-                        The build works on the conn's immutable
-                        datascript snapshot and writes only to the
-                        search db (mutex-serialized per statement). *)
-                     ignore
-                       (Timers.set_timeout 0 (fun () ->
-                            (try E.async run
-                             with exn ->
-                               Worker_log.error "search/index-build-failed"
-                                 [ ("repo", repo)
-                                 ; ("error", Printexc.to_string exn) ])));
-                     Wire.Keyword "started")
-                  (report_search_index_progress repo
-                     (progress_payload ~build_id ~status:"running"
-                        ~stage:"search-index" ~progress:0 ~processed:0
-                        ~total:0))))
+      let run_build force =
+        match get_search_db repo with
+        | None -> E.pure Wire.nil
+        | Some search_db -> (
+            let version = search_index_version search_db in
+            if version = search_db_version && not force then
+              E.pure (Wire.Int version)
+            else if version = fts_id_keyed_search_db_version && not force then begin
+              (* The index is complete, so search keeps working while it moves *)
+              schedule_fts_rowid_migration repo search_db;
+              E.pure (Wire.Int version)
+            end
+            else
+              match Worker_state.datascript_conn repo with
+              | None -> E.pure Wire.nil
+              | Some conn ->
+                  let build_id = start_search_index_build repo in
+                  begin_search_dirty_build repo build_id;
+                  let run () =
+                    E.bind (E.sleep 0.) (fun () ->
+                        E.finally
+                          (E.catch
+                             (lt_build_blocks_index repo search_db conn build_id)
+                             (fun exn ->
+                                (match exn with
+                                 | Stale_index_build _ -> ()
+                                 | _ ->
+                                     Worker_log.error "search/index-build-failed"
+                                       [ ("repo", repo)
+                                       ; ("error", Printexc.to_string exn) ]);
+                                E.pure ()))
+                          (fun () ->
+                             clear_search_dirty_build repo build_id;
+                             if Worker_state.search_index_build_id repo
+                                = Some build_id
+                             then
+                               E.map
+                                 (fun _ -> clear_search_index_build repo build_id)
+                                 (report_search_index_progress repo
+                                    (Wire.kw_map
+                                       [ ("build-id", Wire.String build_id)
+                                       ; ("status", Wire.Keyword "idle") ]))
+                             else begin
+                               clear_search_index_build repo build_id;
+                               E.pure ()
+                             end))
+                  in
+                  E.map
+                    (fun _ ->
+                       (* cljs defers the build to the event loop so this
+                          invoke returns immediately. Native E.sleep does
+                          not defer — schedule it via Timers so the global
+                          invoke mutex is released while the index builds.
+                          The build works on the conn's immutable
+                          datascript snapshot and writes only to the
+                          search db (mutex-serialized per statement). *)
+                       ignore
+                         (Timers.set_timeout 0 (fun () ->
+                              (try E.async run
+                               with exn ->
+                                 Worker_log.error "search/index-build-failed"
+                                   [ ("repo", repo)
+                                   ; ("error", Printexc.to_string exn) ])));
+                       Wire.Keyword "started")
+                    (report_search_index_progress repo
+                       (progress_payload ~build_id ~status:"running"
+                          ~stage:"search-index" ~progress:0 ~processed:0
+                          ~total:0)))
+      in
+      (match Worker_state.vector_index repo with
+       | Some _ when not force ->
+           E.bind
+             (vector_index_metadata_matches ~path:(vector_index_path repo))
+             (fun metadata_matches -> run_build (not metadata_matches))
+       | _ -> run_build force))
   | _ -> invalid_arg "search-build-blocks-indice-in-worker expects (repo)"
 
 let search_build_pages_indice _args : Wire.t E.t = E.pure Wire.nil
@@ -1038,7 +1094,9 @@ let invalidate_search_db args : Wire.t E.t =
       | Some db ->
           Search_index.truncate_table db;
           Search_index.truncate_vector_index (Worker_state.vector_index repo);
-          E.pure Wire.nil
+          E.map
+            (fun _ -> Wire.nil)
+            (clear_vector_index_metadata ~path:(vector_index_path repo))
       | None ->
           if Worker_state.publishing () then E.pure Wire.nil
           else
@@ -1058,7 +1116,9 @@ let invalidate_search_db args : Wire.t E.t =
                  with exn ->
                    Pending_closes.note repo db;
                    raise exn);
-                E.pure Wire.nil))
+                E.map
+                  (fun _ -> Wire.nil)
+                  (clear_vector_index_metadata ~path:(vector_index_path repo))))
   | _ -> invalid_arg "db-sync-invalidate-search-db expects (repo)"
 
 (* ---- db-listener :search method ----
