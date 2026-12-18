@@ -218,8 +218,29 @@ let register_export_client_ops_db_binary () =
   Dispatcher.register "thread-api/export-client-ops-db-binary"
     export_client_ops_db_binary
 
-(* :thread-api/import-db-binary [repo data] — close, write the file into
-   the pool, reopen with import-type :sqlite-db. *)
+(* Reserve the pool across the asynchronous existence check and rollback.
+   Concurrent imports must not overwrite or remove one another's files. *)
+let importing_pools = Hashtbl.create 4
+
+let import_into_fresh_pool ~repo ~name import =
+  let open Db_worker_effect.Infix in
+  let busy () = Db_worker_effect.error (Failure "Import target is already in use") in
+  if Hashtbl.mem importing_pools name then busy ()
+  else begin
+    Hashtbl.add importing_pools name ();
+    Db_worker_effect.finally
+      (Sqlite.db_exists ~repo >>= fun exists ->
+       if exists then busy ()
+       else
+         Sqlite.prepare_pool ~name >>= fun () ->
+         Db_worker_effect.catch (import ()) (fun exn ->
+             Sqlite.remove_vfs ~repo >>= fun () -> Db_worker_effect.error exn))
+      (fun () ->
+         Hashtbl.remove importing_pools name;
+         Db_worker_effect.pure ())
+  end
+
+(* :thread-api/import-db-binary [repo data] *)
 let import_db_binary args =
   let repo = repo_arg0 args in
   let data =
@@ -230,21 +251,25 @@ let import_db_binary args =
     | Vector vs | List vs | Set vs -> Ds_wire.bytes_of_values vs
     | _ -> invalid_arg "import-db-binary: missing data arg"
   in
+  let open Db_worker_effect.Infix in
+  let name = Graph_dir.pool_name repo in
+  let pooled = Sqlite.pooled_runtime () in
+  let import () =
+    Sqlite.import_db ~name ~dir:(Endpoint_lifecycle.db_dir repo) ~path:"/db.sqlite" data
+    >>= fun () ->
+    Endpoint_lifecycle.create_or_open_db
+      [ Wire.String repo
+      ; Wire.Map
+          [ Wire.Keyword "import-type", Wire.Keyword "sqlite-db"
+          ; Wire.Keyword "close-other-db?", Wire.Bool (not pooled) ] ]
+    >>= fun _ -> Db_worker_effect.pure Wire.Nil
+  in
   if Unicode.trim repo = "" then Db_worker_effect.pure Wire.Nil
+  (* In the browser, keep the current graph editable until navigation. *)
+  else if pooled then import_into_fresh_pool ~repo ~name import
   else begin
     Endpoint_lifecycle.close_db_aux repo;
-    Db_worker_effect.bind
-      (Sqlite.prepare_pool ~name:(Graph_dir.pool_name repo))
-      (fun () ->
-        Db_worker_effect.bind
-          (Sqlite.import_db ~name:(Graph_dir.pool_name repo)
-             ~dir:(Endpoint_lifecycle.db_dir repo) ~path:"/db.sqlite" data)
-          (fun () ->
-            Db_worker_effect.map
-              (fun _ -> Wire.Nil)
-              (Endpoint_lifecycle.create_or_open_db
-                 [ Wire.String repo
-                 ; Wire.Map [ Wire.Keyword "import-type", Wire.Keyword "sqlite-db" ] ])))
+    Sqlite.prepare_pool ~name >>= import
   end
 
 (* cljs :export/error-unexpected notification posted via
