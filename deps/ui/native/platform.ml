@@ -512,6 +512,9 @@ let open_url (u : string) = Host.open_url u
 
 let decode_uri = Uri.pct_decode
 let decode_graph_dir_name = Graph_dir.decode_graph_dir_name
+let discoverable_graph_name name =
+  Option.is_some (Daemon_client.listed_graph_name (Graph_dir.encode_graph_dir_name name))
+
 let encode_uri_component s = Uri.pct_encode ~component:`Query_value s
 let js_escape s = s
 (* Native strings already contain UTF-8 bytes. *)

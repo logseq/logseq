@@ -113,7 +113,7 @@ let ask_name_and_run ?(restored=false) ?default_value run =
       let name = String.trim name in
       if name = "" then Toast.error (T.t "import/empty-graph-name")
       else if Graphs_ops.invalid_name name then
-        Graphs_ops.warn_invalid_name ()
+        Graphs_ops.warn_invalid_name name
       else if Graphs_ops.already_exists name then
         Toast.error (T.already_exists name)
       else (
