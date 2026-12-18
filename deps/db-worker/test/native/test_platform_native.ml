@@ -33,9 +33,9 @@
      reads via the browser's pfs in-memory fs seam; the native asset
      store is file-backed.
 
-   The CLJS keytar cases are replaced by native tests for the worker's
-   secure-host boundary. Native host keychain requests are exercised in
-   the UI host suite. *)
+   The CLJS keytar cases are represented by a native test for the
+   worker's kv fallback when Linux Secret Service is unavailable. Native
+   host keychain requests are exercised in the UI host suite. *)
 
 let check (name : string) (ok : bool) =
   Alcotest.(check bool) name true ok
@@ -81,23 +81,20 @@ let test_kv_get_normalizes_undefined_to_nil () =
   check "missing key is None"
     (await (Idb.get "test-only-missing-key") = None)
 
-let check_keychain_host_required operation =
-  Alcotest.check_raises "requires the secure host"
-    (Failure "Native secrets require the OS keychain host") operation
+let with_unavailable_secret_service kv_dir f =
+  with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
+      with_env "DBUS_SESSION_BUS_ADDRESS" None f)
 
-let with_legacy_secret key f =
+let test_native_secret_store_falls_back_to_kv () =
+  let key = "secret-store-fallback-key" in
   with_tmp_dir (fun kv_dir ->
-      with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
-          await (Idb.set key "legacy-value");
-          Fun.protect f ~finally:(fun () -> await (Idb.delete key))))
-
-let test_native_secret_read_requires_host () =
-  let key = "legacy-secret-for-read" in
-  with_legacy_secret key (fun () ->
-      check_keychain_host_required (fun () ->
-          ignore (await (Secret_store.read ~key)));
-      check_keychain_host_required (fun () ->
-          ignore (await (Secret_store.read ~key:"missing-secret"))))
+      with_unavailable_secret_service kv_dir (fun () ->
+          await (Secret_store.save ~key "secret-value");
+          check "fallback read returns the saved secret"
+            (await (Secret_store.read ~key) = Some "secret-value");
+          await (Secret_store.delete ~key);
+          check "fallback delete removes the secret"
+            (await (Secret_store.read ~key) = None)))
 
 (* ---------- platform_node_test.cljs ---------- *)
 
@@ -164,20 +161,6 @@ let test_node_platform_writes_text_atomically_and_deletes_files () =
                contains 0)
       in
       check "no .tmp- leftovers" (leftovers = []))
-
-let test_native_secret_save_requires_host () =
-  with_tmp_dir (fun kv_dir ->
-      with_env "LOGSEQ_WORKER_KV_DIR" (Some kv_dir) (fun () ->
-          check_keychain_host_required (fun () ->
-              await (Secret_store.save ~key:"new-secret" "secret-value"));
-          check "no plaintext fallback" (Sys.readdir kv_dir = [||])))
-
-let test_native_secret_delete_requires_host () =
-  let key = "legacy-secret-for-delete" in
-  with_legacy_secret key (fun () ->
-      check_keychain_host_required (fun () ->
-          await (Secret_store.delete ~key));
-      check "legacy value preserved" (await (Idb.get key) = Some "legacy-value"))
 
 (* (deftest kv-store-preserves-uint8array-values-across-reloads-test ...)
    — Uint8Array <-> raw bytes; switching roots exercises reload and
@@ -534,8 +517,8 @@ let cases =
     [ (* platform_test.cljs *)
       "kv-get-normalizes-undefined-to-nil-test"
     , test_kv_get_normalizes_undefined_to_nil
-    ; "native-secret-read-requires-host"
-    , test_native_secret_read_requires_host
+    ; "native-secret-store-falls-back-to-kv"
+    , test_native_secret_store_falls_back_to_kv
     ; (* platform_node_test.cljs *)
       "node-platform-disables-vector-embedding-off-macos"
     , test_node_platform_disables_vector_embedding_off_macos
@@ -547,10 +530,6 @@ let cases =
     , test_node_platform_env_owner_source_is_propagated
     ; "node-platform-writes-text-atomically-and-deletes-files"
     , test_node_platform_writes_text_atomically_and_deletes_files
-    ; "native-secret-save-requires-host"
-    , test_native_secret_save_requires_host
-    ; "native-secret-delete-requires-host"
-    , test_native_secret_delete_requires_host
     ; "kv-store-preserves-uint8array-values-across-reloads-test"
     , test_kv_store_preserves_uint8array_values_across_reloads
     ; "kv-store-get-on-binary-key-returns-b64-wrapped"
