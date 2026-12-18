@@ -532,6 +532,10 @@ let plugin_host_info () =
                  | "dark" -> "dark"
                  | _ -> "light") )
           ] )
+    ; ( "viewport"
+      , Json.Object
+          [ "width", Json.Number (Ui_services.dom_viewport_width ())
+          ; "height", Json.Number (Ui_services.dom_viewport_height ()) ] )
     ]
 
 let () =
