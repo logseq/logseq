@@ -7,6 +7,9 @@ module Recent_blocks = Set.Make (String)
 
 type t =
   { tab : string
+  ; query : string
+  ; past : string list
+  ; future : string list
   ; journal_uuid : string option
   ; date_format : string
   ; date_format_saving : bool
@@ -18,6 +21,9 @@ type t =
 
 let initial =
   { tab = "general"
+  ; query = ""
+  ; past = []
+  ; future = []
   ; journal_uuid = None
   ; date_format = "MMM do, yyyy"
   ; date_format_saving = false
@@ -59,14 +65,46 @@ let poke () =
 
 let repo = Runtime.repo
 
-let set_tab tab =
+let navigate tab past future =
   (Ui_services.dom_body ()).Ui_services.set_attr "data-settings-tab" tab;
-  set (fun s -> { s with tab })
+  set (fun s -> { s with tab; query = ""; past; future })
+
+let set_query query = set (fun s -> {s with query})
+
+let set_tab tab =
+  let s = value () in
+  if tab <> s.tab then navigate tab (s.tab :: s.past) []
+  else if s.query <> "" then set_query ""
+
+let back () =
+  let s = value () in
+  match s.past with [] -> () | tab :: rest -> navigate tab rest (s.tab :: s.future)
+
+let forward () =
+  let s = value () in
+  match s.future with [] -> () | tab :: rest -> navigate tab (s.tab :: s.past) rest
 
 (* cljs open-settings! <tab> — the tab the next activate applies.
    Consumed once; a plain open always lands on general like cljs's
    :ui/settings-open? = true *)
 let pending_tab : string option ref = ref None
+let open_window : (string option -> unit) option ref = ref None
+
+let navigate_file (file : [ `Config | `Css ]) =
+  let path = match file with `Config -> Sdk_config.config_path | `Css -> "logseq/custom.css" in
+  Ui_services.nav_set_hash (Runtime.nav_hash ("#/file/" ^ Ui_services.uri_encode_component path))
+
+let open_file = ref navigate_file
+
+let open_detached () =
+  match !open_window with
+  | None -> false
+  | Some show when repo () <> "" ->
+      let tab = !pending_tab in
+      pending_tab := None;
+      show tab;
+      true
+  | Some _ -> false
 
 let open_at tab = pending_tab := Some tab
 
@@ -156,7 +194,7 @@ let activate () =
     | None -> "general"
   in
   (Ui_services.dom_body ()).Ui_services.set_attr "data-settings-tab" tab;
-  if ready () then (Signal.set (state ()) { (value ()) with tab }; load ())
+  if ready () then (Signal.set (state ()) { (value ()) with tab; query = ""; past = []; future = [] }; load ())
 
 let deactivate () =
   incr lifecycle_revision;
@@ -316,14 +354,17 @@ let refresh_recent uuids =
 
 (* cljs ui-handler/toggle-wide-mode!: storage + ls-wide-mode on
    main#app-container-wrapper *)
-let set_wide_mode on =
-  storage_set_bool "wide-mode" on;
-  poke ();
+let apply_wide_mode on =
   match Ui_services.dom_query "#app-container-wrapper" with
   | Some el ->
       (if on then el.Ui_services.add_class else el.Ui_services.remove_class)
         "ls-wide-mode"
   | None -> ()
+
+let set_wide_mode on =
+  storage_set_bool "wide-mode" on;
+  poke ();
+  apply_wide_mode on
 
 let toggle_wide_mode () =
   set_wide_mode (not (storage_bool "wide-mode" ~default:false))
@@ -398,20 +439,17 @@ let quick_capture_failed () = !quick_capture_failure
 (* ---- accent color (theme.cljs accent-color effect) ---- *)
 
 let current_accent () =
-  (* cljs storage key is (name :ui/radix-color) = "radix-color";
-     unset = no active swatch *)
   match Ui_services.storage_get "radix-color" with
   | Some v -> (
       let v = Ui_services.storage_unquote v in
       if String.length v > 0 && v.[0] = ':' then
         String.sub v 1 (String.length v - 1)
       else v)
-  | None -> ""
+  | None -> "logseq"
 
 let set_accent name =
   Ui_services.storage_set "radix-color" (Ui_services.storage_quote (":" ^ name));
-  Ui_services.doc_set_data "color" name;
-  poke ()
+  Ui_services.doc_set_data "color" name
 
 (* ---- editor font (state/set-editor-font! + theme.cljs effect) ---- *)
 

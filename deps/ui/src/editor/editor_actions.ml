@@ -4055,7 +4055,7 @@ let append_block ?for_page ?(scope = "main") ?(library = false) () =
                puuid ~sibling:false
            ])
 
-(* ---------- quick add (Meta+e, components/quick_add.cljs) ---------- *)
+(* ---------- quick add (components/quick_add.cljs) ---------- *)
 
 let quick_add_page_title = "Quick add"
 

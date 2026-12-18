@@ -112,13 +112,22 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
       ?padding_horizontal:(if in_window then Some capture_inset else None)
       ?background:(if in_window then Some "var(--lx-gray-02, hsl(var(--muted)))" else None)
           [ let shortcut =
+              if Platform.desktop then [] else
               match Keymap_data.bindings "editor/quick-add" with
               | binding :: _ ->
                   [ Ui_components.shortcut_keycaps ~key:"qa-shortcut" ~style:`separate ~on_primary:true
                       (String.split_on_char ' ' binding |> List.concat_map Keymap_record.keycaps) ]
               | [] -> []
             in
-            Ui_components.button ~key:"qa-add" ~variant:`primary ~size:`sm ~text:""
+            let tooltip =
+              if Platform.desktop && Keymap_data.quick_capture_enabled ()
+                 && Keymap_data.bindings Keymap_data.quick_capture_id <> [] then
+                ("data-tooltip", U.t "command.window/quick-capture")
+                :: Keymap_data.tooltip_attrs Keymap_data.quick_capture_id
+              else []
+            in
+            Ui_components.button ~key:"qa-add" ~accessibility_identifier:"quick-add-submit"
+              ~variant:`primary ~size:`sm ~text:"" ~data_attrs:tooltip
               ~label:(U.t "editor.quick-add/add-to-today")
               ~on_press:(fun _ -> Editor_actions.quick_add_blocks_to_today ())
               [ row ~key:"qa-add-inner" ~gap:8 ~cross:`center

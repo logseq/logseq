@@ -581,6 +581,15 @@ let env_css_animations () = (get ()).env.css_animations ()
 let dom_on_document_event ?capture name f = (get ()).dom.on_document_event ?capture name f
 let dom_subscribe_document_event ~scope ?capture name f =
   Signal.on_dispose scope ((get ()).dom.subscribe_document_event ?capture name f)
+let dom_subscribe_field_key ~scope ~identifier handle =
+  dom_subscribe_document_event ~scope ~capture:true "keydown" (fun event ->
+    if not event.composing && not event.default_prevented &&
+       Option.fold ~none:false ~some:(fun el -> el.closest ("#" ^ identifier) <> None) event.target &&
+       Option.fold ~none:false ~some:handle event.key then begin
+      event.prevent_default ();
+      event.stop_immediate ()
+    end)
+
 let dom_subscribe_activation ~scope ~accepts activate =
   let accepts_event event =
     Option.fold ~none:false ~some:accepts event.target

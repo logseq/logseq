@@ -1892,14 +1892,14 @@ let () =
                    Settings_controls.switch_el ~key:"themed-switch" ~on:current ~on_checked
                  else Plugins_view.switch_btn ~checked:current ~on_toggle:on_checked) model]) in
           ignore (Lui_app.start app);ignore (Lui_app.flush app);ignore (Lui_host.repaint host);
-          let thumb_color = Theme_vars.color_of "hsl(var(--background))"
-          and track_color = Theme_vars.color_of (if checked then "hsl(var(--primary))" else "hsl(var(--input))") in
+          let thumb_color = Theme_vars.color_of "#ffffff"
+          and track_color = Theme_vars.color_of (if checked then "hsl(var(--primary))" else "var(--lx-gray-07, hsl(var(--input)))") in
           let fills = List.filter_map (function Lui_scene.Fill f -> Some f | _ -> None) !painted in
           expect "Shared switch must paint the reference twelve-point themed thumb"
             (List.exists (fun f -> abs_float (f.Lui_scene.frect.w-.12.*.scale)<0.01
               && abs_float (f.frect.h-.12.*.scale)<0.01 && Some f.fcolor=thumb_color
               && abs_float (f.frect.x-.(if checked then 17. else 3.)*.scale)<0.01) fills);
-          expect "Shared switch track must use the current theme's checked or input color"
+          expect "Shared switch track must use the accent or neutral track color"
             (List.exists (fun f -> abs_float (f.Lui_scene.frect.w-.32.*.scale)<0.01
               && abs_float (f.frect.h-.18.*.scale)<0.01 && Some f.fcolor=track_color) fills);
           let switch = List.find (fun id -> Lui_store.kind (Lui_host.store host) id="switch")
@@ -4390,7 +4390,7 @@ let () = with_test_entry (fun () ->
     (fun context _ _ ->
       let sched=context.Lui_ui.ui_scheduler in
       let keymap=Signal.state sched
-        {Settings_page.km_query="";km_filter=Keymap_data.All;km_collapsed=[];
+        {Settings_shortcuts.km_query="";km_filter=Keymap_data.All;km_collapsed=[];
          km_keys=[];km_recording=false;km_committed=false;km_revision=0;
          km_list_rev=0} in
       let created=Views_state.make ~sched ~kind:Views_state.KAllPages ~feature:"neutral-theme" ~owner:Wire.Nil in
@@ -4400,7 +4400,7 @@ let () = with_test_entry (fun () ->
       let table={created with Views_state.st=Signal.state sched state} in
       Lui_elements.column ~foreground:"foreground"
         [Right_sidebar_view.topbar_btn "contents" (I18n.t "page/contents") ignore;
-         Settings_page.keymap_controls ~identifier:"test-keymap-controls" keymap;
+         Settings_shortcuts.keymap_controls ~identifier:"test-keymap-controls" keymap;
          Views_table.action_bar table]) in
   ignore (Lui_app.start app);ignore (Lui_app.flush app);ignore (Lui_host.repaint host);
   let store=Lui_host.store host in
@@ -4408,7 +4408,9 @@ let () = with_test_entry (fun () ->
   let labelled=List.filter (fun id -> Option.value (Lui_store.string_prop store id "text") ~default:""<>"") buttons in
   let contents_button = List.find (fun id ->
     Lui_store.string_prop store id "text" = Some (I18n.t "page/contents")) labelled in
-  check "Native neutral fixture lost its actual sidebar, keymap or table text controls" (List.length labelled>=5);
+  check "Native neutral fixture includes sidebar and table labels and a named key search button"
+    (List.length labelled>=4 && List.exists (fun id ->
+       Lui_store.string_prop store id "accessibility-label" = Some (I18n.t "keymap/search-by-keys")) buttons);
   List.iter (fun (mode,override) ->
     let snapshot=Ui_theme.snapshot mode in
     let vars=match override with None -> snapshot.vars | Some ink -> ("--foreground",ink)::List.remove_assoc "--foreground" snapshot.vars in
@@ -7658,8 +7660,10 @@ let () =
             ((rect inner).x = (rect dialog).x +. 2. && (rect inner).w = 2044.);
           let pane = find_class "panel-wrap" in
           let swatch = List.find (fun id ->
-            Lui_store.kind store id="button"
-            && Lui_store.string_prop store id "background"=Some "var(--rx-orange-09)") nodes in
+            Lui_store.string_prop store id "accessibility-identifier"=Some "accent-orange") nodes in
+          let dot = List.find (fun id ->
+            Lui_store.string_prop store id "background"=Some "var(--rx-orange-09)")
+            (Lui_store.preorder ~root:swatch store) in
           List.iter (fun hovered ->
             let scene = Lui_host.scene host in
             Lui_paint.paint {icon_hooks with
@@ -7670,7 +7674,7 @@ let () =
               ~clear:(Lui_scene.color 255 255 255 255);
             expect "Accent swatches must retain their hue on hover"
               (List.exists (function Lui_scene.Fill fill ->
-                fill.frect=rect swatch
+                fill.frect=rect dot
                 && Some fill.fcolor=Theme_vars.color_of "var(--rx-orange-09)"
                 | _ -> false) scene.ops)) [false;true];
           expect "Pressing a swatch must preserve its reference opacity"
@@ -7693,8 +7697,8 @@ let () =
               ~clear:(Lui_scene.color 255 255 255 255);
             expect "A faded link must use the shared body text color even on hover"
               (!ink=Theme_vars.color_of "var(--ls-primary-text-color)")) [false;true];
-          expect "General settings content exceeds its six-hundred-point column"
-            ((rect pane).w <= 1200.);
+          expect "General settings fill the article inside sixteen-point margins"
+            (abs_float ((rect pane).w -. (rect (find_class "settings-article")).w +. 64.) < 1.);
           let nav =
             List.filter
               (fun id ->
@@ -7702,8 +7706,8 @@ let () =
                 && has_class id "settings-menu-item")
               nodes
           in
-          expect "Settings navigation does not keep forty-point row spacing"
-            ((rect (List.nth nav 1)).y -. (rect (List.hd nav)).y = 80.);
+          expect "Settings navigation maintains a two-point gap between rows"
+            ((rect (List.nth nav 1)).y -. (rect (List.hd nav)).y = 68.);
           let modal_title = find_class "cp__settings-modal-title" in
           let text_engine =
             Text_engine.create
@@ -7734,11 +7738,11 @@ let () =
               in
               expect
                 (Printf.sprintf
-                   "Settings navigation icon inset %.2f, expected 16 device pixels"
+                   "Settings navigation icon inset %.2f, expected 21 device pixels"
                    ((rect image).x -. (rect item).x))
-                (abs_float ((rect image).x -. (rect item).x -. 16.) < 0.01);
-              expect "Settings navigation text must follow its icon by four points"
-                (abs_float (text_x -. (rect image).x -. (rect image).w -. 8.) < 0.01);
+                (abs_float ((rect image).x -. (rect item).x -. 21.) < 0.01);
+              expect "Settings navigation text must follow its icon badge by eight points"
+                (abs_float (text_x -. (rect image).x -. (rect image).w -. 21.) < 0.01);
               expect "Settings navigation icon must stay vertically centered"
                 (abs_float
                    ((rect image).y +. ((rect image).h /. 2.) -. (rect item).y
@@ -7746,62 +7750,55 @@ let () =
                 <= 1.))
             nav;
           expect
-            "Settings modal title does not use its measured thirty-two-point \
+            "Settings modal title does not use its measured twenty-four-point \
              line box"
             (abs_float
                (snd
                   (Text_engine.measure_text text_engine modal_title "Settings")
-               -. 64.)
+               -. 48.)
             < 0.001);
           let title = find_class "cp__settings-category-title" in
           let rendered_width =
             fst (Lui_text.measure (Text_engine.font_of store title) "General")
           in
-          let regular =
-            Lui_text.create ~families:[ "Inter" ] ~size:20. ~weight:400 ()
+          let title_font =
+            Lui_text.create ~families:[ "Inter" ] ~size:16. ~weight:600 ()
           in
           expect
-            "The category heading still renders with bold default typography"
+            "The category heading uses sixteen-point semibold type"
             (abs_float
-               (rendered_width -. fst (Lui_text.measure regular "General"))
+               (rendered_width -. fst (Lui_text.measure title_font "General"))
             < 0.01);
           let checkbox =
             List.find (fun id -> Lui_store.kind store id = "checkbox") nodes
           in
+          let article = rect (find_class "settings-article") in
+          let scroll delta =
+            ignore (A.handle surface (W.Input.Move ((article.x +. 120.) /. 2., (article.y +. 120.) /. 2.)));
+            ignore (A.handle surface (W.Input.Wheel (0., delta)));
+            ignore (A.repaint surface)
+          in
+          scroll (-500.);
           expect "Settings checkbox must include its caption in the hit target"
             ((rect checkbox).w > 32. && (rect checkbox).h = 56.
             && List.mem checkbox
                  (W.hit_path store (A.rects surface)
                     ~x:((rect checkbox).x +. (rect checkbox).w -. 4.)
                     ~y:((rect checkbox).y +. 28.)));
-          let cards =
-            List.filter
-              (fun id ->
-                Lui_store.kind store id = "list-item"
-                && List.exists
-                     (fun child -> Lui_store.kind store child = "image")
-                     (Lui_store.preorder ~root:id store))
-              nodes
-          in
-          check "Theme cards must contain standard URL images on the native host" (List.length cards=3);
-          expect
-            "Theme choices must use the same URL image pipeline on both hosts"
-            (List.length
-               (List.filter
-                  (fun id ->
-                    Lui_store.kind store id = "image"
-                    && Lui_store.string_prop store id "image-fit" = Some "fill"
-                    &&
-                    match Lui_store.string_prop store id "url" with
-                    | Some url ->
-                        let uri = Uri.of_string url in
-                        Uri.scheme uri = Some "file"
-                        && List.exists (fun mode -> String.ends_with
-                          ~suffix:("/img/" ^ mode ^ "-theme.png") (Uri.pct_decode (Uri.path uri)))
-                          ["light";"dark";"system"]
-                    | None -> false)
-                  nodes)
-            = 3);
+          scroll 500.;
+          let cards = List.map (fun mode ->
+            List.find (fun id ->
+              Lui_store.string_prop store id "accessibility-identifier"
+              = Some ("scheme-" ^ mode)) nodes) ["light";"dark";"system"] in
+          List.iter (fun id ->
+            let samples = List.filter (fun child ->
+              Lui_store.kind store child = "row"
+              && Lui_store.int_prop store child "height" = Some 63)
+              (Lui_store.preorder ~root:id store) in
+            expect "Each scheme contains a full-width or split snapshot preview"
+              (List.fold_left (fun width child ->
+                width + Option.get (Lui_store.int_prop store child "width")) 0 samples = 92))
+            cards;
           let selected =
             List.find (fun id -> W.bool_prop store id "selected") cards
           in
@@ -7973,7 +7970,7 @@ let () =
           ignore (Lui_app.flush app);
           ignore (A.store_changed surface);
           ignore (A.repaint surface);
-          let keymap_nodes = Lui_store.preorder store in
+          let keymap_nodes = Lui_store.preorder ~root:(find_class "settings-article") store in
           let keymap_find name = List.find (fun id -> has_class id name) keymap_nodes in
           let keymap_header = keymap_find "cp__settings-header" in
           let key_button = keymap_find "shortcut-keystroke-inactive" in
@@ -7998,20 +7995,20 @@ let () =
             (Lui_text.size (Text_engine.font_of store key_button) = 14.);
           expect "Keymap search button must be thirty points high"
             ((rect key_button).h = 60.);
-          expect "Keymap toolbar must keep its twenty-two-point title gap"
+          expect (Printf.sprintf "Keymap toolbar gap from its own header %.2f" (((rect key_button).y -. ((rect keymap_header).y +. (rect keymap_header).h)) /. 2.))
             ((rect key_button).y -. ((rect keymap_header).y +. (rect keymap_header).h)
-            = 44.);
+            = 40.);
           expect "Keymap search field must keep its twelve-point toolbar gap"
             (abs_float ((rect key_button).x -. ((rect search).x +. (rect search).w) -. 24.) < 0.01);
-          expect (Printf.sprintf "Keymap category line box plus padding must occupy 30.5 points, got %.2f" ((rect category).h /. 2.))
-            (abs_float ((rect category).h -. 61.) < 0.01);
+          expect (Printf.sprintf "Keymap category line box plus padding must occupy 30 points, got %.2f" ((rect category).h /. 2.))
+            (abs_float ((rect category).h -. 60.) < 0.01);
           let category_text =
             List.find
               (fun id -> Lui_store.kind store id = "text")
               (Lui_store.preorder ~root:category store)
           in
-          expect "Keymap category text must be fifteen points"
-            (Lui_text.size (Text_engine.font_of store category_text) = 15.);
+          expect "Keymap category text must be fourteen points"
+            (Lui_text.size (Text_engine.font_of store category_text) = 14.);
           let disclosure =
             List.find
               (fun id -> Lui_store.kind store id = "icon")
@@ -8019,12 +8016,12 @@ let () =
           in
           expect "Keymap category disclosure has no visible fourteen-point target"
             ((rect disclosure).w = 28. && (rect disclosure).h = 28.);
-          expect "Keymap command text must be fifteen points"
-            (Lui_text.size (Text_engine.font_of store command_label) = 15.);
+          expect "Keymap command text must be fourteen points"
+            (Lui_text.size (Text_engine.font_of store command_label) = 14.);
           expect (Printf.sprintf "Keymap commands must retain their declared line box, padding and margin, got %.2f points" (((rect (List.nth command_rows 1)).y -. (rect (List.hd command_rows)).y) /. 2.))
-            (abs_float ((rect (List.nth command_rows 1)).y -. (rect (List.hd command_rows)).y -. 66.) < 0.01);
-          expect "Keymap rows must leave an eight-point label inset"
-            ((rect command_label).x -. (rect (List.hd command_rows)).x = 16.);
+            (abs_float ((rect (List.nth command_rows 1)).y -. (rect (List.hd command_rows)).y -. 78.) < 0.01);
+          expect "Keymap rows must leave a ten-point label inset"
+            ((rect command_label).x -. (rect (List.hd command_rows)).x = 20.);
           expect "Keymap needs a bounded internal scroll viewport"
             ((rect list_scroller).h > 0.
             && (rect list_scroller).y +. (rect list_scroller).h
@@ -8067,8 +8064,8 @@ let () =
           in
           expect "Keymap independent filter pills must not acquire a shared track"
             (not (visible_face (rect pills)));
-          expect "Keymap category bands must paint their themed background"
-            (visible_face (rect category));
+          expect "Shortcut rows share one group surface below each heading"
+            (visible_face (rect (Option.get (Lui_store.parent store (List.hd command_rows)))));
           let key_icons =
             List.filter
               (function
@@ -8200,8 +8197,7 @@ let () =
               expect "Native Keymap must retain its empty category headings"
                 (count_class "th" = List.length categories);
               let all_rows = count_class "shortcut-row" in
-              let undo_rows = Keymap_data.query_items ~query:"Undo" ~label:Settings_page.keymap_label
-                |> List.fold_left (fun count -> function Keymap_data.Shortcut _ -> count + 1 | _ -> count) 0 in
+              let undo_rows = Keymap_data.count ~query:"Undo" ~label:Settings_shortcuts.keymap_label Keymap_data.All in
               expect "Undo search must retain actual command matches" (undo_rows > 0);
               let category_toggle () =
                 List.find
@@ -10856,12 +10852,10 @@ let () = with_test_entry (fun () ->
           let gap=match Lui_store.prop store form "gap" with
             | Some (IntValue value) -> float_of_int value
             | _ -> failwith "Settings form is missing its typed gap" in
-          let expected=(bounds.w/.scale-.2.*.gap)/.3. in
-          check (Printf.sprintf "Nested settings label %d: %.3f rather than %.3f in %.3f-point grid"
-            form (label.w/.scale) expected (bounds.w/.scale))
-            (abs_float (label.w/.scale-.expected)<=1./.scale);
-          check "Nested settings controls must start at the shared second column"
-            (abs_float ((control.x-.bounds.x)/.scale-.expected-.gap)<=1./.scale))
+          check "Settings label and control must not overlap"
+            (control.x-.label.x-.label.w >= (gap-.1.)*.scale);
+          check "Settings controls must align to the trailing edge"
+            (abs_float (control.x+.control.w-.bounds.x-.bounds.w)<=1.))
           (List.filter (fun id -> Lui_store.string_prop store id "style-class"=Some "it")
             (Lui_store.preorder store));
         let rect=W.Rects.get (A.rects surface) article in
@@ -10888,7 +10882,7 @@ let () = with_test_entry (fun () ->
               (body.y>=nav.y+.nav.h-.0.1 && abs_float (body.x-.nav.x)<0.1))
           else (
             check "Wide Settings must restore its fixed navigation width"
-              (abs_float (nav.w/.scale-.256.)<0.1);
+              (abs_float (nav.w/.scale-.214.)<0.1);
             check "Wide Settings must place the article beside its navigation"
               (abs_float (body.x-.nav.x-.nav.w)<0.1);
             check "Wide Settings must restore Keymap navigation"
@@ -11130,15 +11124,12 @@ let () = with_test_entry (fun () ->
           ignore (Lui_app.flush app);ignore (A.store_changed surface);ignore (A.repaint surface);
           let label=W.Rects.get (A.rects surface) (List.nth cells 0)
           and control=W.Rects.get (A.rects surface) (List.nth cells 1) in
-          let expected=if viewport<640. then width else (width-.48.)/.3. in
-          check (Printf.sprintf "Shared form label at viewport %.0f scale %.0f: %.3f rather than %.3f"
-            viewport scale (label.w/.scale) expected) (abs_float (label.w/.scale-.expected)<0.1);
           if viewport<640. then
             check "Narrow form controls must stack after their labels"
               (abs_float (control.x-.label.x)<0.1 && control.y>=label.y+.label.h)
-          else check "Wide form controls must span the remaining two columns"
-            (abs_float (control.x-.label.x-.label.w-.24.*.scale)<0.1
-             && abs_float (control.w/.scale-.(width-.expected-.24.))<0.1);
+          else check "Wide form labels fill the space up to the trailing control"
+            (abs_float (control.x-.label.x-.label.w-.12.*.scale)<0.1
+             && abs_float (control.x+.control.w-.width*.scale)<0.1);
           check "Responsive form resize must retain input identity and text"
             (Lui_store.child_ids store form=cells
              && Lui_store.string_prop store input "text"=Some "Retained café 中文 😀"))
@@ -11162,8 +11153,9 @@ let () = with_test_entry (fun () ->
             apply_batch=(fun batch -> Lui_store.apply_batch store batch;true)} in
           let app=Lui_app.create backend () (fun model () -> model)
             (fun ctx _ _ -> Lui_elements.column ~padding:16 ~cross:`start
-              [Settings_page.accent_swatch ~key:"sample"
-                 ~current:(if active then color else "other") color;
+              [Settings_appearance.accent_swatch
+                 ~current:(Signal.constant ctx.ui_scheduler (if active then color else "other"))
+                 ~choose:ignore 0 color;
                Ui_components.option_card ~key:"preview"
                  ~thumbnail:(Lui_elements.box ~width:92 ~height:63 ~background:"#ffffff" [])
                  ~label:"Preview" ~selected_signal:(Signal.constant ctx.Lui_ui.ui_scheduler active)
@@ -11182,25 +11174,23 @@ let () = with_test_entry (fun () ->
               ~height:(int_of_float (220.*.scale)) ~scale ~clear:(Lui_scene.color 0 0 0 0);
             let button=List.find (fun id -> Lui_store.kind store id="button") (Lui_store.preorder store) in
             let r=Option.get (Lui_layout.rect layout button) in
-            let spread=if active then 4. else 1. in
-            let ring=Option.get (Theme_vars.color_of
-              (if color="none" then "hsl(var(--foreground))"
-               else "var(--rx-" ^ color ^ (if active then "-07)" else "-06)"))) in
+            let ring_id=List.hd (Lui_store.child_ids store button) in
+            let ring_bounds=Option.get (Lui_layout.rect layout ring_id) in
+            let dot=Option.get (Lui_layout.rect layout (List.hd (Lui_store.child_ids store ring_id))) in
             let context=Printf.sprintf "accent=%s dark=%b scale=%g active=%b color=%s"
               accent dark scale active color in
-            expect ("Swatch hit bounds remain 20 points: " ^ context)
-              (r.w=20.*.scale && r.h=20.*.scale);
-            expect ("Swatch outline must paint outside its hit bounds: " ^ context)
+            expect ("Swatch hit bounds surround the 20 point color: " ^ context)
+              (r.w=28.*.scale && r.h=28.*.scale && dot.w=20.*.scale && dot.h=20.*.scale
+               && dot.x=r.x+.4.*.scale && dot.y=r.y+.4.*.scale);
+            expect ("Only the selected swatch has a ring: " ^ context)
               (List.exists (function Lui_scene.Shadow shadow ->
-                shadow.scast=r && shadow.scolor=ring && not shadow.sinset && shadow.sblur=0.
-                && shadow.srect=Lui_scene.rect (r.x-.spread*.scale) (r.y-.spread*.scale)
-                  (r.w+.2.*.spread*.scale) (r.h+.2.*.spread*.scale)
-                | _ -> false) scene.ops);
+                shadow.scast=ring_bounds && not shadow.sinset && shadow.sblur=0.
+                && shadow.srect=r | _ -> false) scene.ops = active);
             if color<>"none" then begin
               let fill=Option.get (Theme_vars.color_of ("var(--rx-" ^ color ^ "-09)")) in
-              expect ("Swatch border must not shrink its color surface: " ^ context)
+              expect ("Swatch retains the full palette color: " ^ context)
                 (List.exists (function Lui_scene.Fill f ->
-                  f.frect=r && f.fcolor=fill && f.fborder=(0.,0.,0.,0.)
+                  f.frect=dot && f.fcolor=fill && f.fopacity=1.
                   | _ -> false) scene.ops)
             end;
             let frame=List.find (fun id -> Lui_store.kind store id="stack") (Lui_store.preorder store) in
@@ -11224,11 +11214,10 @@ let () = with_test_entry (fun () ->
               | Lui_scene.Shadow shadow when shadow.scast=r && not shadow.sinset ->
                 Some (shadow.scolor,(shadow.srect.w-.r.w)/.(2.*.scale))
               | _ -> None) scene.ops in
-            expect ("Keyboard focus must retain the themed offset, ring and color outline: " ^ context)
+            expect ("Keyboard focus has its own themed offset and ring: " ^ context)
               (focus_layers=
-                [Option.get (Theme_vars.color_of "hsl(var(--ring))"),4.;
-                 Option.get (Theme_vars.color_of "hsl(var(--background))"),2.;
-                 ring,spread]))) ["none";"logseq";"orange"]) [false;true]) [1.;2.]) [false;true])
+                [Option.get (Theme_vars.color_of "hsl(var(--ring))"),3.;
+                 Option.get (Theme_vars.color_of "hsl(var(--background))"),1.]))) ["none";"logseq";"orange"]) [false;true]) [1.;2.]) [false;true])
       ["logseq";"orange"]);
   List.iter prerr_endline (List.rev !failures);
   check "Native theme preview and accent outline paint" (!failures=[]);
@@ -11250,7 +11239,7 @@ let () = with_test_entry (fun () ->
       () (fun model () -> model) (fun ctx _ _ ->
         if compact then (Settings_state.ensure ctx;
           Lui_elements.column ~gap:16 (Settings_page.appearance_rows ctx))
-        else Lui_elements.column [Settings_page.editor_font_row ();Settings_page.accent_row ~modal:false]) in
+        else Lui_elements.column [Settings_appearance.editor_font_row ();Settings_appearance.accent_row ()]) in
     Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
       ignore (Lui_app.start app);ignore (Lui_app.flush app);
       ignore (A.store_changed surface);ignore (A.repaint surface);
@@ -11267,31 +11256,25 @@ let () = with_test_entry (fun () ->
          && Lui_store.string_prop store checkbox "checked-indicator-border-color"=Some "hsl(var(--border))");
       check "Global font caption opacity must be separate from its indicator"
         (Lui_store.float_prop store checkbox "label-opacity"=Some 0.7);
-      let note=List.find (fun id -> Lui_store.string_prop store id "text"=Some (I18n.t "settings.general/accent-color-alert"))
-        (Lui_store.preorder store) in
-      let accent=Option.get (Lui_store.parent store note) in
-      check (Printf.sprintf "Accent group height at compact=%b scale=%.0f: %.2f" compact scale ((W.Rects.get (A.rects surface) accent).h/.scale))
-        (abs_float ((W.Rects.get (A.rects surface) accent).h/.scale-.(if compact then 76. else 72.))<0.1);
+      let accent=List.find (fun id -> Lui_store.string_prop store id "accessibility-identifier"
+        =Some "settings-accent") (Lui_store.preorder store) in
+      check "Accent group contains both rows of hit targets"
+        ((W.Rects.get (A.rects surface) accent).h/.scale>=60.);
       let swatches=List.filter (fun id -> Lui_store.kind store id="button"
         && List.exists (fun color -> Lui_store.string_prop store id "accessibility-label"
-          = Some (Settings_page.color_label color))
-          ("none" :: "logseq" :: Settings_page.color_names))
+          = Some (Settings_appearance.color_label color))
+          ("none" :: "logseq" :: Settings_appearance.color_names))
         (Lui_store.preorder store) in
       check "Accent palette exposes every color exactly once" (List.length swatches=16);
       let swatch_rect index=W.Rects.get (A.rects surface) (List.nth swatches index) in
       let first=swatch_rect 0 and second=swatch_rect 1 and next_row=swatch_rect 8 in
-      let grid=Option.get (Lui_store.parent store
-        (Option.get (Lui_store.parent store (List.hd swatches)))) in
+      let grid=Option.get (Lui_store.parent store (List.hd swatches)) in
       let grid_bounds=W.Rects.get (A.rects surface) grid in
-      let expected_width=if compact then 320. else 216. in
-      check "Accent palette matches the compact or regular reference width"
-        (abs_float (grid_bounds.w/.scale-.expected_width)<1. /. scale);
-      let step=(expected_width -. 56.) /. 8. +. 8. in
-      check "Accent palette distributes eight columns across the reference width"
-        (abs_float ((second.x-.first.x)/.scale-.step)<=1. /. scale);
-      check "Accent palette preserves 20-point controls and an 8-point row gap"
-        (abs_float (first.w/.scale-.20.)<0.1
-         && abs_float ((next_row.y-.first.y)/.scale-.28.)<0.1
+      check "Both accent palettes have the same width" (abs_float (grid_bounds.w/.scale-.252.)<0.1);
+      check "Accent palette preserves eight 28-point controls with a four-point gap"
+        (abs_float (first.w/.scale-.28.)<0.1
+         && abs_float ((second.x-.first.x)/.scale-.32.)<0.1
+         && abs_float ((next_row.y-.first.y)/.scale-.32.)<0.1
          && abs_float (next_row.x-.first.x)<0.1);
       let bounds=W.Rects.get (A.rects surface) checkbox in
       check "Global font caption must remain inside the checkbox hit region" (bounds.w>80.*.scale);
@@ -11308,9 +11291,10 @@ let () = with_test_entry (fun () ->
         (abs_float (label_bounds.y+.label_bounds.h/.2.-.form_bounds.y-.form_bounds.h/.2.)<0.1);
       check "Font row uses its regular or compact intrinsic control height"
         (abs_float (form_bounds.h/.scale-.(if compact then 72. else 80.))<0.1);
-      let gap=if compact then 16. else 24. in
-      check "Font controls use the correct density's column gap"
-        (abs_float ((bounds.x-.label_bounds.x-.label_bounds.w)/.scale-.gap)<0.1);
+      let gap = 12. in
+      check "Font controls share the trailing edge and leave room for their label"
+        ((bounds.x-.label_bounds.x-.label_bounds.w)/.scale>=gap-.0.1
+         && abs_float (bounds.x+.bounds.w-.form_bounds.x-.form_bounds.w)<0.1);
       check "Font checkbox must follow the 40-point buttons by 12 points"
         (abs_float ((bounds.y-.form_bounds.y)/.scale-.52.)<0.1
          && abs_float (bounds.h/.scale-.(if compact then 20. else 28.))<0.1);

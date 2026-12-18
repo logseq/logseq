@@ -9,6 +9,7 @@ type info = {
   active : bool;
   disabled : bool;
   error : string option;
+  preview : Theme_compile.compiled option;
 }
 
 let list_hook : (unit -> info list) ref = ref (fun () -> [])

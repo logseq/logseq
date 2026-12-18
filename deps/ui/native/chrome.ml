@@ -17,7 +17,7 @@
 
 open Lui_elements
 
-let header_height = 48
+let header_height = Ui_components.window_header_height
 let leading_controls_width = 64
 
 (* the web twin mounts #skip-to-main (a11y skip link, CSS-hidden until

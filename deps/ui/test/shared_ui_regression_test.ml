@@ -100,9 +100,9 @@ let localization () =
              ~kind:Views_state.KAllPages ~feature:"locale-columns" ~owner:Wire.Nil) [];
         Lui_elements.column
           (Page_menu.global_items ()
-           @ List.mapi (fun i item -> Settings_page.nav_item ~key:("locale-nav-"^string_of_int i) item)
+           @ List.mapi (fun i item -> Settings_navigation.nav_item ~clear:ignore ~key:("locale-nav-"^string_of_int i) item)
                (Settings_page.nav_items ())
-           @ [Settings_page.general_pane ~modal:false context;
+           @ [Settings_page.general_pane context;
               Chrome.dots_button; Chrome.skip_to_main; Chrome.not_found_page;
               Settings_url_view.sync_body model;
               Page.library_add_pages_button "locale-library";Cmdk_view.badge_el services "locale-badge"]
@@ -1068,9 +1068,9 @@ let keymap_recording_workflow ~registry ~profile ~finish =
     Keymap_data.command_id r.title = id)
     (Keymap_data.unique_rows (Keymap_data.current_items ())) in
   let view ctx _ _ =
-    let st = Signal.state ctx.Lui_ui.ui_scheduler (Settings_page.initial_keymap ()) in
-    let editing = Signal.state ctx.ui_scheduler (Some id) in
-    Settings_page.keymap_row st editing ~key:"recorder-fixture" ~anchor:"recorder-fixture" row in
+    let st = Signal.state ctx.Lui_ui.ui_scheduler (Settings_shortcuts.initial_keymap ()) in
+    let editing = Signal.state ctx.ui_scheduler (Some (id, "recorder-fixture")) in
+    Settings_shortcuts.keymap_row st editing ~key:"recorder-fixture" ~anchor:"recorder-fixture" row in
   let session = S.mount ~registry ~profile ~initial:Model.initial
     ~reducer:(fun m () -> m) ~view () in
   Runtime.app_flush := (fun () -> S.flush session);
@@ -2444,7 +2444,7 @@ let run_views ~registry ~profile ~finish =
   let neutral_controls = mount (fun _ -> Lui_elements.scoped (fun context ->
     let sched = context.Lui_ui.ui_scheduler in
     let keymap = Signal.state sched
-      {Settings_page.km_query="";km_filter=Keymap_data.All;km_collapsed=[];
+      {Settings_shortcuts.km_query="";km_filter=Keymap_data.All;km_collapsed=[];
        km_keys=[];km_recording=false;km_committed=false;km_revision=0;
        km_list_rev=0} in
     let created = Views_state.make ~sched ~kind:Views_state.KAllPages
@@ -2456,7 +2456,7 @@ let run_views ~registry ~profile ~finish =
     let table = {created with Views_state.st=Signal.state sched selected} in
     (Lui_elements.column
       [Right_sidebar_view.topbar_btn "contents" (I18n.t "page/contents") (fun () -> ());
-       Settings_page.keymap_controls ~identifier:"test-keymap-controls" keymap;
+       Settings_shortcuts.keymap_controls ~identifier:"test-keymap-controls" keymap;
        Views_table.action_bar table]))) in
   let neutral_buttons = List.filter (fun n -> n.M.kind="button") (nodes neutral_controls) in
   check "neutral control fixture renders sidebar, keymap and selection actions"
@@ -5810,9 +5810,9 @@ let run_views ~registry ~profile ~finish =
       [1;2;3]);
   let keymap_state = ref None in
   let keymap = mount (fun _ -> Lui_elements.scoped (fun context ->
-    let state = Signal.state context.Lui_ui.ui_scheduler (Settings_page.initial_keymap ()) in
+    let state = Signal.state context.Lui_ui.ui_scheduler (Settings_shortcuts.initial_keymap ()) in
     keymap_state := Some state;
-    (Settings_page.keymap_pane ~state ()))) in
+    (Settings_shortcuts.keymap_pane ~state ()))) in
   check "keycap modifier glyphs are ready for the host text runtime"
     (Keymap_record.keycaps "meta+shift+k" =
       [{js|⌘|js};{js|⇧|js};"K"]);
@@ -5994,7 +5994,7 @@ let run_views ~registry ~profile ~finish =
        (fun n ->
          M.string_prop n "text" = Some (I18n.t "keymap/no-matching-shortcuts"))
        (keymap_nodes ()));
-  Settings_page.keymap_escape (Option.get !keymap_state);
+  Settings_shortcuts.keymap_escape (Option.get !keymap_state);
   S.flush keymap;
   check "Escape clears shortcut search without replacing its owner"
     (M.string_prop input "text" = Some ""
@@ -6003,7 +6003,7 @@ let run_views ~registry ~profile ~finish =
   check "whitespace query restores categories and hides clear"
     (category_headers () <> [] && clear_buttons () = []);
   let key_search = List.find (fun n ->
-      M.string_prop n "text" = Some (I18n.t "keymap/search-by-keys")) (keymap_nodes ()) in
+      M.string_prop n "accessibility-label" = Some (I18n.t "keymap/search-by-keys")) (keymap_nodes ()) in
   let row_ids () = List.map (fun n -> n.M.id) (keymap_rows ()) |> List.sort Int.compare in
   let grouped_row_ids = row_ids () in
   S.press keymap key_search.M.id;
@@ -6074,7 +6074,7 @@ let run_views ~registry ~profile ~finish =
    | _ -> ());
   ignore (Lui_app.dispose keymap.S.app);
   check "recorder disposal releases keyboard capture" (not (Keyboard_capture.active ()));
-  let reopened_keymap = mount (fun _ -> Settings_page.keymap_pane ()) in
+  let reopened_keymap = mount (fun _ -> Settings_shortcuts.keymap_pane ()) in
   eqi "remounting Keymap restores every command" all_rows
     (List.length (List.filter (fun n -> class_has n "shortcut-row") (nodes reopened_keymap)));
   eqi "remounting Keymap retains every empty heading" (List.length categories)
@@ -6083,7 +6083,7 @@ let run_views ~registry ~profile ~finish =
   let previous_shortcuts = Ui_services.storage_get "ls-shortcuts" in
   Ui_services.storage_set "ls-shortcuts"
     "{:ui/toggle-left-sidebar [\"f8\"]}";
-  let configured_keymap = mount (fun _ -> Settings_page.keymap_pane ()) in
+  let configured_keymap = mount (fun _ -> Settings_shortcuts.keymap_pane ()) in
   let configured_nodes () = nodes configured_keymap in
   let configured_binding () =
     List.find_opt (fun n -> M.string_prop n "text" = Some "F8")
@@ -6126,7 +6126,7 @@ let run_views ~registry ~profile ~finish =
     (command_binding ());
   ignore (Lui_app.dispose configured_keymap.S.app);
   restore_storage "ls-shortcuts" previous_shortcuts;
-  let restored_keymap = mount (fun _ -> Settings_page.keymap_pane ()) in
+  let restored_keymap = mount (fun _ -> Settings_shortcuts.keymap_pane ()) in
   ignore (Lui_app.dispose restored_keymap.S.app);
   let storage_key = "parity-server-url" in
   let previous_url = Ui_services.storage_get storage_key in
@@ -7384,7 +7384,7 @@ let run_views ~registry ~profile ~finish =
   let previous_shortcuts = Ui_services.storage_get "ls-shortcuts" in
   Ui_services.storage_set "ls-shortcuts"
     "{:ui/toggle-left-sidebar [\"f8\"]}";
-  let binding_settings = mount (fun _ -> Settings_page.keymap_pane ()) in
+  let binding_settings = mount (fun _ -> Settings_shortcuts.keymap_pane ()) in
   let refresh_bindings () =
     let refresh = List.find (fun n ->
       M.string_prop n "accessibility-label" = Some (I18n.t "keymap/refresh-all"))
@@ -7459,7 +7459,7 @@ let run_views ~registry ~profile ~finish =
     (before_stale_prefix + 1) !shortcut_actions;
   ignore (Lui_app.dispose binding_settings.S.app);
   restore_storage "ls-shortcuts" previous_shortcuts;
-  let restored_bindings = mount (fun _ -> Settings_page.keymap_pane ()) in
+  let restored_bindings = mount (fun _ -> Settings_shortcuts.keymap_pane ()) in
   ignore (Lui_app.dispose restored_bindings.S.app);
   let toggle_search () =
     ignore ((Option.get !handlers).Cmdk_services.key

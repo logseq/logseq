@@ -259,6 +259,12 @@
 (rule
  (copy ../src/settings/keymap_record.ml keymap_record.ml))
 (rule
+ (copy ../src/settings/settings_appearance.ml settings_appearance.ml))
+(rule
+ (copy ../src/settings/settings_navigation.ml settings_navigation.ml))
+(rule
+ (copy ../src/settings/settings_shortcuts.ml settings_shortcuts.ml))
+(rule
  (copy ../src/settings/settings_page.ml settings_page.ml))
 (rule
  (copy ../src/settings/settings_server_view.ml settings_server_view.ml))

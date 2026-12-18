@@ -38,9 +38,9 @@ payloads are invalid; rebuild the launcher and OCaml entry together.
 ## Quick capture on macOS
 
 With Logseq running, press Command–Shift–L from any app to open Quick Add
-in a floating window. In **Settings → Keymap**, find **Global Quick Add**
+in a floating window. In **Settings → Shortcuts**, find **Global Quick Add**
 to change, disable, or reset the shortcut. The panel shows the graph from the last
-active Logseq window. Use Command–E or **Add to today** to submit the
+active Logseq window. Click **Add to today** to submit the
 blocks to its journal. Closing the panel leaves edits in that graph's
 Quick Add draft.
 
@@ -296,6 +296,14 @@ The client opens a blank block editor, types text, checks the UTF-8
 caret offset, closes the editor and waits for the block title to appear
 in the journal model. Close the app and stop its disposable DB worker
 before removing the test directory.
+
+To test an auxiliary window, start the isolated host directly with
+`--settings-window logseq_db_Demo` or `--quick-capture logseq_db_Demo`.
+Keep the Settings host's standard input open to simulate the parent
+window. Pass `--settings` or `--quick-capture` after the socket path in
+the smoke command. The Settings checks also run at the minimum window
+size with `LOGSEQ_WIDTH=700 LOGSEQ_HEIGHT=360`. On macOS the checks
+cover recording a global shortcut and showing it on hover in Quick Add.
 
 The experimental macOS editor lane uses the same protocol and directory
 checks. On macOS, resolve `/tmp` to its canonical path before passing a
