@@ -737,7 +737,7 @@ let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~
     List.filter_map
       (fun row ->
          match row with
-         | [| id; page; title; _rank |] ->
+         | [| id; page; title |] | [| id; page; title; _ |] ->
              (match bind_text_opt title with
               | Some t ->
                   Some
@@ -760,17 +760,27 @@ let fuzzy_candidate_limit limit =
   min fuzzy_search_max_candidate_limit
     (max fuzzy_search_min_candidate_limit (fuzzy_search_candidate_multiplier * limit))
 
-(* cljs fuzzy-like-pattern: "%" + string/join("%", map like-escape-char q) + "%" *)
-let fuzzy_like_pattern (q : string) : string =
-  let b = Buffer.create (String.length q * 2 + 2) in
-  Buffer.add_char b '%';
-  String.iter
-    (fun c ->
-       (match c with '%' | '_' | '\\' -> Buffer.add_char b '\\' | _ -> ());
-       Buffer.add_char b c;
-       Buffer.add_char b '%')
-    q;
-  Buffer.contents b
+(* SQLite trigrams count Unicode scalars. Keep UTF-16 pairs together on
+   both native and Melange, independently of the UTF-16 scoring rules. *)
+let low_surrogate u = u >= 0xDC00 && u <= 0xDFFF
+
+let has_trigram s =
+  Array.fold_left (fun n u -> if low_surrogate u then n else n + 1)
+    0 (U16.of_string s) >= 3
+
+let like_escape ?(fuzzy = false) s =
+  let wildcard = Char.code '%' and escape = Char.code '\\' in
+  let prepend u rest =
+    let escaped =
+      if u = wildcard || u = Char.code '_' || u = escape then escape :: u :: rest
+      else u :: rest
+    in
+    if fuzzy && not (low_surrogate u) then wildcard :: escaped else escaped
+  in
+  Array.fold_right prepend (U16.of_string s) (if fuzzy then [ wildcard ] else [])
+  |> Array.of_list |> U16.to_string
+
+let fuzzy_like_pattern q = like_escape ~fuzzy:true q
 
 let exec_rows (db : Sqlite.db) ~sql ~bind = Sqlite.query db ~sql ~bind
 
@@ -1942,27 +1952,14 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
   if is_blank prefix || limit <= 0 then []
   else
     let indexed_prefix = Fz.search_normalize true prefix in
-    let codepoints =
-      Array.fold_left
-        (fun n unit -> if unit >= 0xDC00 && unit <= 0xDFFF then n else n + 1)
-        0 (Unicode.utf16_units indexed_prefix)
-    in
     let sql, query =
-      if codepoints >= 3 then
+      if has_trigram indexed_prefix then
         "select id from blocks_fts where id = page and title match ?",
         fts_phrase_input indexed_prefix
       else
-        let escaped = Buffer.create (String.length indexed_prefix + 2) in
-        Buffer.add_char escaped '%';
-        String.iter
-          (fun c ->
-             (match c with '%' | '_' | '\\' -> Buffer.add_char escaped '\\' | _ -> ());
-             Buffer.add_char escaped c)
-          indexed_prefix;
-        Buffer.add_char escaped '%';
         (* Trigrams need three code points and LIKE only folds ASCII. *)
         "select id from blocks where id = page and (title like ? escape '\\' or title glob '*[^ -~]*')",
-        Buffer.contents escaped
+        "%" ^ like_escape indexed_prefix ^ "%"
     in
     let rows =
       if candidate_limit > 0 then
@@ -1990,15 +1987,6 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
     |> take limit
 
 (* ---- scoped node-picker candidates ---- *)
-
-let like_escape s =
-  let b = Buffer.create (String.length s) in
-  String.iter
-    (fun c ->
-       (match c with '%' | '_' | '\\' -> Buffer.add_char b '\\' | _ -> ());
-       Buffer.add_char b c)
-    s;
-  Buffer.contents b
 
 let seq_distinct_by key s =
   let seen = Hashtbl.create 31 in
@@ -2126,7 +2114,7 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
 let keyword_candidates graph_db search_db q tag_title limit limit_p opts node_picker =
   let match_input = get_match_input q in
   let non_match_input =
-    if String.length q <= 2 then Some ("%" ^ ws_to_pct q ^ "%") else None
+    if has_trigram q then None else Some ("%" ^ ws_to_pct (like_escape q) ^ "%")
   in
   let page_prefix_result =
     if opts.opt_page <> None || tag_title || opts.opt_code_only then []
@@ -2149,7 +2137,10 @@ let keyword_candidates graph_db search_db q tag_title limit limit_p opts node_pi
       select ^ pg_sql ^ " (title match ? or title match ?) limit ?"
     else select ^ pg_sql ^ " title match ? limit ?"
   in
-  let non_match_sql = select ^ pg_sql ^ " title like ? limit ?" in
+  let non_match_sql =
+    "select id, page, title from blocks where " ^ pg_sql
+    ^ " title like ? escape '\\' limit ?"
+  in
   let match_limit =
     if node_picker && multi_term_query q then max 100 limit_p else limit_p
   in
@@ -2165,14 +2156,14 @@ let keyword_candidates graph_db search_db q tag_title limit limit_p opts node_pi
     | Some input when (not opts.opt_page_only) && (not tag_title) ->
         search_blocks_aux search_db ~sql:non_match_sql ~q ~input ~page:opts.opt_page
           ~limit:limit_p
-        |> List.map (fun r ->
-               { r with
-                 keyword_score =
-                   Some (Fz.score q (Option.value r.title ~default:"")) })
     | _ -> []
   in
   let skip_fuzzy =
     enough_exact_title || tag_title
+    (* Keep short LIKE metacharacter queries literal. Fuzzy cleaning
+       drops underscores, and inserted wildcards break adjacency. *)
+    || (Option.is_some non_match_input
+        && String.exists (function '%' | '_' | '\\' -> true | _ -> false) q)
     || (multi_term_query q && matched_result <> [])
   in
   let fuzzy_result =
