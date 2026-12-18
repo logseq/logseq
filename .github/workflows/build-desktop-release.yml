@@ -578,11 +578,18 @@ jobs:
           # setup-ocaml can restore a compiler linked against zstd without
           # restoring the corresponding MinGW development files.
           if (!(Test-Path "$cyg\root\bin\x86_64-w64-mingw32-g++.exe") -or !(Test-Path "$mingw\lib\libzstd*.a")) {
+            # Use the same unattended Cygwin installation and package cache as opam.
             $setup = Start-Process "$cyg\setup-x86_64.exe" -Wait -PassThru -ArgumentList @(
-              '--quiet-mode', '--no-shortcuts', '--no-startmenu', '--no-desktop', '--root', "$cyg\root",
-              '--packages', 'mingw64-x86_64-gcc-g++,mingw64-x86_64-zstd'
+              '--root', "$cyg\root", '--quiet-mode', 'noinput', '--no-shortcuts', '--no-startmenu',
+              '--no-desktop', '--no-admin', '--no-version-check', '--no-write-registry',
+              '--symlink-type', 'native', '--local-package-dir', "$cyg\cache",
+              '--only-site', '--site', 'https://cygwin.mirror.constant.com/',
+              '--packages', 'mingw64-x86_64-gcc-g++,mingw64-x86_64-zstd,mingw64-x86_64-libffi'
             )
-            if ($setup.ExitCode) { throw 'Failed to install MinGW C++ and zstd' }
+            if ($setup.ExitCode) {
+              Get-Content "$cyg\root\var\log\setup.log.full" -Tail 60
+              throw "Cygwin setup exited with code $($setup.ExitCode)"
+            }
           }
           if (!(Test-Path "$mingw\lib\libzstd*.a")) { throw 'Missing MinGW zstd library' }
           "$cyg\root\bin" >> $env:GITHUB_PATH
