@@ -4868,8 +4868,8 @@ let () =
            scroll_by_key (vertical_scroll_ancestor target) step
          | _ -> ());
         if before_default then on_component_input ();
-        (* A Windows key binding can cancel the default paste on keydown. *)
-        Sys.win32 && prevented && (windows_clipboard_insert || clipboard_action = Some `Paste)
+        (* A key binding can cancel the default paste on any platform. *)
+        prevented && (windows_clipboard_insert || clipboard_action = Some `Paste)
       end
       else if before_default || check_clipboard_keydown || activate_external_link
               || windows_shift_delete then begin
