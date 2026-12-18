@@ -178,6 +178,7 @@
  :cmdk.action/trigger "Jalankan"
 
  :cmdk.create/configure-tag "Konfigurasi tag"
+ :cmdk.create/configure-tag-label "Konfigurasi tag:"
  :cmdk.create/new-page "Halaman baru:"
  :cmdk.create/new-tag "Tag baru:"
  :cmdk.create/page "Buat halaman"
@@ -205,8 +206,6 @@
  :cmdk.group/nodes "Node"
  :cmdk.group/recently-updated "Baru diperbarui"
  :cmdk.group/themes "Tema"
-
- :cmdk.info/configure-tag "Konfigurasi #{1}"
 
  :cmdk.input/default-placeholder "Apa yang Anda cari?"
  :cmdk.input/move-blocks-placeholder "Pindahkan blok"

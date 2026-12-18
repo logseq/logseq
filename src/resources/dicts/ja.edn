@@ -178,6 +178,7 @@
  :cmdk.action/trigger "実行"
 
  :cmdk.create/configure-tag "タグを設定"
+ :cmdk.create/configure-tag-label "タグを設定："
  :cmdk.create/new-page "新しいページ："
  :cmdk.create/new-tag "新しいタグ："
  :cmdk.create/page "ページを作成"
@@ -205,8 +206,6 @@
  :cmdk.group/nodes "ノード"
  :cmdk.group/recently-updated "最近更新"
  :cmdk.group/themes "テーマ"
-
- :cmdk.info/configure-tag "#{1} を設定"
 
  :cmdk.input/default-placeholder "何をお探しですか？"
  :cmdk.input/move-blocks-placeholder "ブロックの移動先"

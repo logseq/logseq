@@ -178,6 +178,7 @@
  :cmdk.action/trigger "Utfør"
 
  :cmdk.create/configure-tag "Konfigurer tagg"
+ :cmdk.create/configure-tag-label "Konfigurer tagg:"
  :cmdk.create/new-page "Ny side:"
  :cmdk.create/new-tag "Ny tagg:"
  :cmdk.create/page "Opprett side"
@@ -205,8 +206,6 @@
  :cmdk.group/nodes "Noder"
  :cmdk.group/recently-updated "Nylig oppdatert"
  :cmdk.group/themes "Temaer"
-
- :cmdk.info/configure-tag "Konfigurer #{1}"
 
  :cmdk.input/default-placeholder "Hva leter du etter?"
  :cmdk.input/move-blocks-placeholder "Flytt blokker"

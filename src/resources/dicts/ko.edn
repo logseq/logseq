@@ -178,6 +178,7 @@
  :cmdk.action/trigger "실행"
 
  :cmdk.create/configure-tag "태그 설정"
+ :cmdk.create/configure-tag-label "태그 설정:"
  :cmdk.create/new-page "새 페이지:"
  :cmdk.create/new-tag "새 태그:"
  :cmdk.create/page "페이지 만들기"
@@ -205,8 +206,6 @@
  :cmdk.group/nodes "노드"
  :cmdk.group/recently-updated "최근 업데이트"
  :cmdk.group/themes "테마"
-
- :cmdk.info/configure-tag "#{1} 설정"
 
  :cmdk.input/default-placeholder "무엇을 찾으시나요?"
  :cmdk.input/move-blocks-placeholder "블록 이동"

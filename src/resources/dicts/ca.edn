@@ -178,6 +178,7 @@
  :cmdk.action/trigger "Executar"
 
  :cmdk.create/configure-tag "Configurar etiqueta"
+ :cmdk.create/configure-tag-label "Configurar etiqueta:"
  :cmdk.create/new-page "Nova pàgina:"
  :cmdk.create/new-tag "Nova etiqueta:"
  :cmdk.create/page "Crear pàgina"
@@ -205,8 +206,6 @@
  :cmdk.group/nodes "Nodes"
  :cmdk.group/recently-updated "Actualitzats recentment"
  :cmdk.group/themes "Temes"
-
- :cmdk.info/configure-tag "Configurar #{1}"
 
  :cmdk.input/default-placeholder "Què esteu buscant?"
  :cmdk.input/move-blocks-placeholder "Moure blocs"

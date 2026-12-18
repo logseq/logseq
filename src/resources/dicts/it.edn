@@ -178,6 +178,7 @@
  :cmdk.action/trigger "Esegui"
 
  :cmdk.create/configure-tag "Configura tag"
+ :cmdk.create/configure-tag-label "Configura tag:"
  :cmdk.create/new-page "Nuova pagina:"
  :cmdk.create/new-tag "Nuovo tag:"
  :cmdk.create/page "Crea pagina"
@@ -205,8 +206,6 @@
  :cmdk.group/nodes "Nodi"
  :cmdk.group/recently-updated "Aggiornati di recente"
  :cmdk.group/themes "Temi"
-
- :cmdk.info/configure-tag "Configura #{1}"
 
  :cmdk.input/default-placeholder "Cosa stai cercando?"
  :cmdk.input/move-blocks-placeholder "Sposta blocchi"

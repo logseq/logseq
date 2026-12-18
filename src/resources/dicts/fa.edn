@@ -178,6 +178,7 @@
  :cmdk.action/trigger "اجرا"
 
  :cmdk.create/configure-tag "پیکربندی برچسب"
+ :cmdk.create/configure-tag-label "پیکربندی برچسب:"
  :cmdk.create/new-page "صفحه جدید:"
  :cmdk.create/new-tag "برچسب جدید:"
  :cmdk.create/page "ایجاد صفحه"
@@ -205,8 +206,6 @@
  :cmdk.group/nodes "گره‌ها"
  :cmdk.group/recently-updated "اخیراً به‌روزرسانی شده"
  :cmdk.group/themes "پوسته‌ها"
-
- :cmdk.info/configure-tag "پیکربندی #{1}"
 
  :cmdk.input/default-placeholder "به دنبال چه می‌گردید؟"
  :cmdk.input/move-blocks-placeholder "انتقال بلوک‌ها"

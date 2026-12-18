@@ -216,7 +216,7 @@
 
     nil))
 
-(hsx/defc root [{:keys [icon icon-theme query text text-tags info shortcut value-label value title highlighted header hoverable
+(hsx/defc root [{:keys [icon icon-theme query text text-tags info meta-info shortcut value-label value title highlighted header hoverable
                         compact rounded on-mounted on-click on-mouse-move source-block source-create icon-extension?
                         source-wikidata preview-image-url preview-icon-type preview-initials] :as props
                  :or {hoverable true rounded true}}
@@ -292,7 +292,10 @@
         (when text-tags
           [:span.page-tag-suffix.whitespace-nowrap.ml-1 (highlight-query text-tags)])
         (when info
-          [:span.text-xs.text-gray-11 " — " (highlight-query info)])]]
+          [:span.text-xs.text-gray-11 " — " (highlight-query info)])
+        ;; metadata about the row (a count), not a side effect: after " · "
+        (when meta-info
+          [:span.text-xs.text-gray-11 " · " (highlight-query meta-info)])]]
       (when (or value-label value)
         [:div {:class "text-xs"}
          (when (and value-label value)

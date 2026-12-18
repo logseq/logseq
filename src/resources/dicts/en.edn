@@ -228,6 +228,8 @@
  :cmdk.create/add-tags "Add {1} to this page"
  :cmdk.create/as-tags "Create as {1}"
  :cmdk.create/configure-tag "Configure tag"
+ :cmdk.create/configure-tag-label "Configure tag:"
+ :cmdk.create/convert-to-tag "Convert to tag:"
  :cmdk.create/did-you-mean "Did you mean {1}?"
  :cmdk.create/new-page "New page:"
  :cmdk.create/new-tag "New tag:"
@@ -260,7 +262,6 @@
 
  :cmdk.info/add-title "Type a title to create a page tagged {1}"
  :cmdk.info/also-creates-tags (fn [n _tags] (if (= 1 n) "also creates tag {2}" "also creates tags {2}"))
- :cmdk.info/configure-tag "Configure #{1}"
  :cmdk.info/page-count (fn [n] (if (= 1 n) "{1} page" "{1} pages"))
  :cmdk.info/page-not-tag (fn [n _names] (if (= 1 n) "{2} is a page, not a tag" "{2} are pages, not tags"))
  :cmdk.info/self-tag "A page can't be tagged with itself"

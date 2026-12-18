@@ -206,7 +206,7 @@
                                        [(tag-chip (:block/title tag) false)])
      :icon "arrows-exchange"
      :icon-theme :gray
-     :info (t :cmdk.info/page-count (or (:page-count tag) 0))
+     :meta-info (t :cmdk.info/page-count (or (:page-count tag) 0))
      :shortcut "⇥"
      :tag-suggestion? true}))
 
@@ -249,7 +249,9 @@
   "The editor's \"Convert … to tag\" row for a `#name` that is a page. It is
    the only way a page becomes a tag here, and only once it's chosen."
   [page]
-  {:text (t :page.convert/page-to-tag-action (:block/title page))
+  {:text (label-value (t :cmdk.create/convert-to-tag) (:block/title page))
+   ;; the footer's button keeps its verb
+   :action-label (t :page.convert/page-to-tag-action (:block/title page))
    :icon "file"
    :icon-theme :gray
    :source-create :page
@@ -369,17 +371,17 @@
       (and (or class? class (nil? (db/get-page q)))
            (not (and class? (string/blank? class-name))))
       [{:text (cond
-                class (t :cmdk.create/configure-tag)
+                class (label-value (t :cmdk.create/configure-tag-label)
+                                   (tag-chip (:block/title class) false))
                 class? (label-value (t :cmdk.create/new-tag) (quoted class-name))
                 :else (label-value (t :cmdk.create/new-page) (quoted (string/trim page-name))))
         ;; the footer's button keeps its verb
-        :action-label (when-not class
+        :action-label (if class
+                        (t :cmdk.create/configure-tag)
                         (if class? (t :cmdk.create/tag) (t :cmdk.create/page)))
         :icon (cond class "settings" class? "new-class" :else "new-page")
         :icon-theme :gray
-        :info (cond
-                class (t :cmdk.info/configure-tag (:block/title class))
-                invalid invalid)
+        :info (when-not class invalid)
         :invalid (when-not class invalid)
         :source-create :page
         :class class

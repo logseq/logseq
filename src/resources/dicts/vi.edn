@@ -199,6 +199,7 @@
  :cmdk.action/trigger "Kích hoạt"
 
  :cmdk.create/configure-tag "Cấu hình thẻ"
+ :cmdk.create/configure-tag-label "Cấu hình thẻ:"
  :cmdk.create/new-page "Trang mới:"
  :cmdk.create/new-tag "Thẻ mới:"
  :cmdk.create/page "Tạo trang"
@@ -226,8 +227,6 @@
  :cmdk.group/nodes "Các nút"
  :cmdk.group/recently-updated "Cập nhật gần đây"
  :cmdk.group/themes "Chủ đề"
-
- :cmdk.info/configure-tag "Cấu hình #{1}"
 
  :cmdk.input/default-placeholder "Bạn đang tìm kiếm gì?"
  :cmdk.input/move-blocks-placeholder "Di chuyển khối đến"

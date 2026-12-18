@@ -178,6 +178,7 @@
  :cmdk.action/trigger "Выполнить"
 
  :cmdk.create/configure-tag "Налаштувати тег"
+ :cmdk.create/configure-tag-label "Налаштувати тег:"
  :cmdk.create/new-page "Нова сторінка:"
  :cmdk.create/new-tag "Новий тег:"
  :cmdk.create/page "Створити сторінку"
@@ -205,8 +206,6 @@
  :cmdk.group/nodes "Узлы"
  :cmdk.group/recently-updated "Недавно обновлённые"
  :cmdk.group/themes "Теми"
-
- :cmdk.info/configure-tag "Налаштувати #{1}"
 
  :cmdk.input/default-placeholder "Что вы ищете?"
  :cmdk.input/move-blocks-placeholder "Переміститить блоки"

@@ -178,6 +178,7 @@
  :cmdk.action/trigger "Çalıştır"
 
  :cmdk.create/configure-tag "Etiketi yapılandır"
+ :cmdk.create/configure-tag-label "Etiketi yapılandır:"
  :cmdk.create/new-page "Yeni sayfa:"
  :cmdk.create/new-tag "Yeni etiket:"
  :cmdk.create/page "Sayfa oluştur"
@@ -205,8 +206,6 @@
  :cmdk.group/nodes "Düğümler"
  :cmdk.group/recently-updated "Son güncellenenler"
  :cmdk.group/themes "Temalar"
-
- :cmdk.info/configure-tag "#{1} yapılandır"
 
  :cmdk.input/default-placeholder "Ne arıyorsunuz?"
  :cmdk.input/move-blocks-placeholder "Blokları taşı"
