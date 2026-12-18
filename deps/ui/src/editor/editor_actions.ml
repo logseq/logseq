@@ -3036,11 +3036,32 @@ let outline_serialization_text text =
       Some (String.concat "\n" (List.map bulletize lines))
   | _ -> None
 
+(* Clipboard newline normalization: each CRLF pair is one line ending,
+   a lone CR is a classic-Mac line ending, and existing LF runs are
+   preserved exactly. *)
+let normalize_clipboard_newlines text =
+  if not (String.contains text '\r') then text
+  else
+    let len = String.length text in
+    let out = Buffer.create len in
+    let rec loop i =
+      if i < len then
+        match text.[i] with
+        | '\r' ->
+            Buffer.add_char out '\n';
+            if i + 1 < len && text.[i + 1] = '\n' then loop (i + 2)
+            else loop (i + 1)
+        | c ->
+            Buffer.add_char out c;
+            loop (i + 1)
+    in
+    loop 0;
+    Buffer.contents out
+
 (* the paste payload: html-converted markdown when it yields text, else
    a macro-wrapped url, else the plain text *)
 let paste_source_text ~text ~html =
-  (* cljs string/replace "\r\n" "\n" for Windows clipboards *)
-  let text = String.concat "" (String.split_on_char '\r' text) in
+  let text = normalize_clipboard_newlines text in
   let html_md =
     match String.trim html with
     | "" -> None
@@ -3076,7 +3097,7 @@ let selection_within_link source lo hi =
 let paste_editor_text (model : Edit_model.t) ~text ~html =
   let lo, hi = sel_span_of model in
   let selected = String.sub model.source lo (hi - lo) in
-  let text = String.concat "" (String.split_on_char '\r' text) in
+  let text = normalize_clipboard_newlines text in
   let text_url = is_url text and selected_url = is_url selected in
   if String.trim selected <> "" && (text_url || selected_url) then
     if (text_url && selected_url) || selection_within_link model.source lo hi then text
@@ -3132,6 +3153,7 @@ let paste_clipboard_text uuid =
   | Some _ ->
       let current = paste_context_current () in
       Ui_task.bind (Ui_services.clipboard_read_text ()) (fun text ->
+          let text = normalize_clipboard_newlines text in
           (if text <> "" && current () then
              match edit_model uuid with
              | Some m ->
@@ -3309,7 +3331,7 @@ let paste_into_editor ~clipboard ev =
          instead of creating outliner children. *)
       let text =
         match clipboard with
-        | Some _ -> String.concat "" (String.split_on_char '\r' clip_text)
+        | Some _ -> normalize_clipboard_newlines clip_text
         | None -> paste_editor_text e.S.model ~text:clip_text ~html:clip_html
       in
       if text <> "" then splice_clipboard_text e.uuid text

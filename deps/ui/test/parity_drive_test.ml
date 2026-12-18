@@ -873,6 +873,17 @@ let test_editor_paste_link () =
      "https://old.example", 0, 19, "https://example.com", "https://example.com";
      "[label](url)", 0, 7, "https://example.com", "https://example.com(url)"]
 
+let test_editor_paste_newline_normalization () =
+  let model = Edit_model.create "" in
+  List.iter (fun (text, expected) ->
+    check ("Clipboard newline normalization: " ^ String.escaped text)
+      (Editor_actions.paste_editor_text model ~text ~html:"" = expected))
+    [ "a\r\nb", "a\nb"
+    ; "a\rb", "a\nb"
+    ; "a\r\rb", "a\n\nb"
+    ; "a\r\n\r\nb", "a\n\nb"
+    ; "a\n\nb", "a\n\nb" ]
+
 (* G2 paste-ext-url-over-selection: Shift+Home materializes a DOM Range
    on .ed-r runs, so the paste event targets .block-editor — not .ed-input. *)
 let test_editor_paste_url_over_visual_selection () =
@@ -2364,6 +2375,7 @@ let run ~finish =
   test_code_editor_enter ();
   test_outline_serialization_text ();
   test_editor_paste_link ();
+  test_editor_paste_newline_normalization ();
   test_editor_paste_url_over_visual_selection ();
   test_selected_clipboard_paste ();
   test_editor_ctrl_np ();
