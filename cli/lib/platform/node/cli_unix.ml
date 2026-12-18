@@ -190,6 +190,10 @@ end
 module Process = struct
   type writable
 
+  type process
+  external current : process = "default" [@@mel.module "process"]
+  external on : process -> string -> (unit -> unit) -> unit = "on" [@@mel.send]
+  external off : process -> string -> (unit -> unit) -> unit = "off" [@@mel.send]
   external pid : int = "pid" [@@mel.module "process"]
   external stdout : writable = "stdout" [@@mel.module "process"]
   external kill : int -> int -> unit = "kill" [@@mel.module "process"]
@@ -336,22 +340,21 @@ let remove_tree path =
 
 (* A download preflight needs the account's normal KV root but a private
    graph store. Only the process that created it can stop this worker. *)
-let preflight_stores = Hashtbl.create 1
+let preflight_stops = Hashtbl.create 1
 
-let stop_preflight root_dir repo owner_source dir storage =
+let stop_preflight repo owner_source dir storage =
   Lifecycle.stop storage repo owner_source
   |> Lifecycle.of_promise
   |> Cli_effect.map (function
     | Error err when err.code <> "server-not-found" -> Error err
     | _ ->
-        Hashtbl.remove preflight_stores (root_dir, repo);
         remove_tree dir;
         Ok ())
 
 let stop_graph_runtime ~root_dir ~repo ~owner_source =
-  match Hashtbl.find_opt preflight_stores (root_dir, repo) with
+  match Hashtbl.find_opt preflight_stops (root_dir, repo) with
   | None -> stop_worker ~root_dir ~repo ~owner_source
-  | Some (dir, storage) -> stop_preflight root_dir repo owner_source dir storage
+  | Some stop -> Lazy.force stop
 
 let start_graph_runtime ~root_dir ~repo ~script ~owner_source ~create_empty_db
     ~generation =
@@ -368,16 +371,36 @@ let start_graph_runtime ~root_dir ~repo ~script ~owner_source ~create_empty_db
       let storage =
         Lifecycle.resolve_storage root_dir (Filename.concat dir "graphs")
       in
-      Hashtbl.add preflight_stores (root_dir, repo) (dir, storage);
-      ( Lifecycle.create storage repo |> Lifecycle.of_promise >>= function
+      let startup =
+        Lifecycle.create storage repo |> Lifecycle.of_promise >>= function
         | Error err -> Cli_effect.pure (Error err)
-        | Ok generation -> start storage (Some generation) )
-      >>= function
-      | Ok _ as result -> Cli_effect.pure result
-      | Error err -> (
-          stop_preflight root_dir repo owner_source dir storage >>= function
+        | Ok generation -> start storage (Some generation)
+      in
+      (* A signal may arrive during admission or normal shutdown. Wait for
+         registration and share one stop operation with the caller's finally. *)
+      let interrupted = ref false in
+      let interrupt () =
+        interrupted := true;
+        ignore (stop_graph_runtime ~root_dir ~repo ~owner_source)
+      in
+      let stop =
+        lazy
+          (Cli_effect.finally
+             (startup >>= fun _ -> stop_preflight repo owner_source dir storage)
+             (fun () ->
+               Process.off Process.current "SIGINT" interrupt;
+               Hashtbl.remove preflight_stops (root_dir, repo);
+               if !interrupted then exit 130;
+               Cli_effect.pure ()))
+      in
+      Hashtbl.add preflight_stops (root_dir, repo) stop;
+      Process.on Process.current "SIGINT" interrupt;
+      startup >>= function
+      | Ok _ as result when not !interrupted -> Cli_effect.pure result
+      | result -> (
+          Lazy.force stop >>= function
           | Error cleanup -> Cli_effect.pure (Error cleanup)
-          | Ok () -> Cli_effect.pure (Error err)))
+          | Ok () -> Cli_effect.pure result))
   | _ -> start (Lifecycle.storage root_dir) generation
 
 let rename source destination =
