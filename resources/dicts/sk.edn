@@ -1548,6 +1548,7 @@
  :settings.advanced/disable-sentry "Odoslať údaje o používaní a diagnostiku do Logseq"
  :settings.advanced/disable-sentry-desc "Logseq nebude nikdy zhromažďovať vašu lokálnu databázu grafov ani predávať vaše údaje."
  :settings.advanced/network-proxy "Sieťová proxy"
+ :settings.advanced/server-url-warning "Vaše autentifikačné tokeny Logseq budú odoslané na tento server, preto používajte iba dôveryhodnú URL."
 
  :settings.ai/enable-mcp-server "Zapnúť server MCP"
  :settings.ai/enable-mcp-server-desc "Zapnout server MCP pro integraci s AI"
@@ -1607,7 +1608,7 @@
  :settings.sync-server/reset "Resetovať na predvolený"
  :settings.sync-server/save-success "URL synchronizačného servera bolo uložené."
  :settings.sync-server/url "URL synchronizačného servera"
- :settings.sync-server/url-desc "Nastavte vlastnú HTTPS URL synchronizačného servera pre self-hosted synchronizáciu. Vaše autentifikačné tokeny Logseq budú odoslané na tento server, preto používajte iba dôveryhodnú URL. Nechajte prázdne pre použitie oficiálneho Logseq Sync."
+ :settings.sync-server/url-desc "Nastavte vlastnú HTTPS URL synchronizačného servera pre self-hosted synchronizáciu. Nechajte prázdne pre použitie oficiálneho Logseq Sync."
  :settings.sync-server/url-invalid-error "URL musí začínať na https:// alebo http://"
 
  :shell/input-command-title "Zadajte príkaz"
@@ -1809,7 +1810,6 @@
  :window/minimize "Minimalizovať"
  :window/restore "Obnoviť"
 
- :youtube/embed-first-reminder-mobile "Najprv vložte video z YouTube a potom použite túto ikonu.\nPripomenutie: Na mobile môžete vložiť raw YouTube URL ako vložené video."
  :youtube/player-not-ready "Prehrávač YouTube ešte nie je pripravený."
  :youtube/timestamps-not-available-mobile "Časové pečiatky YouTube ešte nie sú na mobile dostupné."
 

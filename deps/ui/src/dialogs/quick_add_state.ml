@@ -16,34 +16,47 @@ include State_cell.Make (struct
   let name = "quick-add"
 end)
 
+let standalone = ref false
 let ensure ctx = mount ctx !latest
 
 let value () = !latest
 
-let set f =
-  latest := f !latest;
+let publish state =
+  latest := state;
   match !st with
   | Some s ->
       Signal.update s (fun _ -> !latest);
       Runtime.flush ()
   | None -> ()
 
+(* A text save queued before a local move must not fetch the old hierarchy
+   while that move is waiting for the save. Worker reads never supersede
+   other queued saves, only local changes to the draft do. *)
+let local_revision = ref 0
+let revision () = !local_revision
+
+let set f =
+  let state = f !latest in
+  incr local_revision;
+  publish state
+
 let reset () = set (fun _ -> empty)
 
-(* re-pull the page's block tree after an outliner op — the dialog list is
-   outside .page-blocks-inner, so refresh_page does not cover it *)
+(* A later transaction can finish fetching before an earlier one. Only the
+   newest request for the still-mounted draft may publish its snapshot. *)
+let latest_request = ref 0
 let refresh ?(current = fun () -> true) () =
   match (Runtime.model ()).Model.repo, !latest.page_uuid with
   | Some repo, Some puuid when current () ->
-      let before = !latest in
+      incr latest_request;
+      let request = !latest_request and before = !latest in
       let* w =
         Runtime.invoke3 "thread-api/get-page-blocks-tree"
           (Wire.String repo) (Wire.Uuid puuid) Wire.Nil
       in
-      if current () && Runtime.repo () = repo && !latest == before then
-        set (fun s ->
-            { s with blocks = Decode.blocks_of_wire w });
+      if request = !latest_request && current () && Runtime.repo () = repo && !latest == before then begin
+        let blocks = Model.merge_blocks before.blocks (Decode.blocks_of_wire w) in
+        if not (List.equal ( == ) before.blocks blocks) then publish { before with blocks }
+      end;
       Js.Promise.resolve ()
   | _ -> Js.Promise.resolve ()
-
-let reload () = ignore (refresh ())

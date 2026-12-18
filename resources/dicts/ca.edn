@@ -1548,6 +1548,7 @@
  :settings.advanced/disable-sentry "Enviar dades d'ús i diagnòstics a Logseq"
  :settings.advanced/disable-sentry-desc " Logseq mai recol·lectarà la seva base de dades de grafs local o vendrà les seves dades."
  :settings.advanced/network-proxy "Proxy de xarxa"
+ :settings.advanced/server-url-warning "Els teus testimonis d'autenticació de Logseq s'enviaran a aquest servidor, així que fes servir només una URL de confiança."
 
  :settings.ai/enable-mcp-server "Activar servidor MCP"
  :settings.ai/enable-mcp-server-desc "Activar servidor MCP per integració amb IA"
@@ -1607,7 +1608,7 @@
  :settings.sync-server/reset "Restablir per defecte"
  :settings.sync-server/save-success "S'ha desat l'URL del servidor de sincronització."
  :settings.sync-server/url "URL del servidor de sincronització"
- :settings.sync-server/url-desc "Defineix una URL HTTPS personalitzada per al servidor de sincronització autoallotjat. Els teus testimonis d'autenticació de Logseq s'enviaran a aquest servidor, així que fes servir només una URL de confiança. Deixa-ho buit per fer servir Logseq Sync oficial."
+ :settings.sync-server/url-desc "Defineix una URL HTTPS personalitzada per al servidor de sincronització autoallotjat. Deixa-ho buit per fer servir Logseq Sync oficial."
  :settings.sync-server/url-invalid-error "L'URL ha de començar per https:// o http://"
 
  :shell/input-command-title "Introdueix una ordre"
@@ -1809,7 +1810,6 @@
  :window/minimize "Minimitzar"
  :window/restore "Restaurar"
 
- :youtube/embed-first-reminder-mobile "Si us plau, incrusta primer un vídeo de YouTube i després utilitza aquesta icona.\nRecordar: pots enganxar una URL de YouTube directa com a vídeo incrustat en dispositius mòbils."
  :youtube/player-not-ready "El reproductor de YouTube encara no està preparat."
  :youtube/timestamps-not-available-mobile "Les marques de temps de YouTube encara no estan disponibles en dispositius mòbils."
 

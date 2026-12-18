@@ -168,11 +168,17 @@ let thread_api_create_or_open_db config ~(repo : Cli_primitive.repo)
     (Vec.of_array [| repo_value repo; Edn_util.any options |])
 
 let thread_api_db_sync_download_graph_by_id config ~(repo : Cli_primitive.repo)
-    ~graph_id ~graph_e2ee =
+    ~graph_id ~graph_e2ee ~schema_version =
   invoke config
     (thread_api_method "db-sync-download-graph-by-id")
     (Vec.of_array
-       [| repo_value repo; Edn_util.string graph_id; Edn_util.bool graph_e2ee |])
+       [|
+         repo_value repo;
+         Edn_util.string graph_id;
+         Edn_util.bool graph_e2ee;
+         Edn_util.bool false;
+         Option.fold ~none:Edn_util.nil ~some:Edn_util.string schema_version;
+       |])
 
 let thread_api_db_sync_ensure_user_rsa_keys ?options config =
   let args =

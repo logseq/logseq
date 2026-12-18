@@ -18,6 +18,10 @@
  (wrapped false)
  (modes melange)
  (libraries lui lui.web.dom melange-webapi melange.dom
-   melange-transit-melange melange-fetch logseq_subs logseq_ui_contracts logseq_ui_shared)
+   melange-transit-melange melange-fetch logseq_subs logseq_ui_contracts logseq_ui_shared
+   codemirror-ml.state codemirror-ml.view codemirror-ml.commands
+   codemirror-ml.autocomplete codemirror-ml.language codemirror-ml.lezer_highlight
+   codemirror-ml.melange codemirror-ml.regexp.melange
+   codemirror-ml.weak_identity_map_melange codemirror-ml.language_clock_melange logseq-native-modes)
  (preprocess
   (pps melange.ppx lui.ppx)))

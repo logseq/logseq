@@ -1294,6 +1294,12 @@ let blocked_default ~control ev =
           && not (contains (Keymap_data.effective_shortcut cid))
           && chord_may_run ~target:ev.Ui_services.target ~control ~title_tab editing cid)
 
+let quick_add_shortcut ~key ~meta ~ctrl ~shift ~alt =
+  let matches id = Keymap_data.matches_key id ~key ~meta ~ctrl ~shift ~alt in
+  matches "editor/quick-add" ||
+  (Keymap_data.quick_capture_enabled () && matches Keymap_data.quick_capture_id &&
+   Dialogs_state.ready () && Dialogs_state.is_top "quick-add")
+
 let on_normal_key ev =
   let key = ev_key ev in
   let shift = shift_held ev
@@ -1427,9 +1433,8 @@ let on_normal_key ev =
       | "x" when ev.Ui_services.meta && not shift ->
           ev.Ui_services.prevent_default ();
           run_cid "editor/cut"
-      | _ when Keymap_data.matches_key "editor/quick-add"
-                ~key:(shortcut_key ev) ~meta ~ctrl:ev.Ui_services.ctrl
-                ~shift ~alt ->
+      | _ when quick_add_shortcut ~key:(shortcut_key ev) ~meta
+                 ~ctrl:ev.Ui_services.ctrl ~shift ~alt ->
           ev.Ui_services.prevent_default ();
           A.quick_add ()
       | _ -> ())
@@ -1540,10 +1545,9 @@ type vertical_retry =
 let pending_vertical : vertical_retry option ref = ref None
 
 let quick_add_key_event (key : Edit_model.key_event) =
-  not key.Edit_model.synthetic
-  && Keymap_data.matches_key "editor/quick-add"
-    ~key:(shortcut_key_str key.Edit_model.key) ~meta:key.Edit_model.meta
-    ~ctrl:key.Edit_model.ctrl ~shift:key.Edit_model.shift ~alt:key.Edit_model.alt
+  not key.synthetic &&
+  quick_add_shortcut ~key:(shortcut_key_str key.key) ~meta:key.meta
+    ~ctrl:key.ctrl ~shift:key.shift ~alt:key.alt
 
 let same_vertical_session p e =
   e.S.uuid = p.vr_uuid && e.S.scope = p.vr_scope && e.S.epoch == p.vr_epoch
@@ -1853,7 +1857,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
   Option.iter
     (fun frame -> Edit_view.notify_caret_input uuid (Signal.value frame) ev)
     caret_frame;
-  let local = !S.structure_pending && !S.optimistic_split_ready
+  let local = S.structure_pending () && A.optimistic_split_input_ready ()
               && !S.pending_edit_real = 0
               && local_input_during_split uuid ev in
   let context = Runtime.repo (), Runtime.route () in
@@ -1905,7 +1909,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
         | _ -> true)
     | _ -> true
   in
-  if !S.structure_pending && must_wait ev
+  if S.structure_pending () && must_wait ev
   then enqueue ~real:true (fun e -> apply_input ~vertical_retry ?frame:!S.active_frame e.S.uuid ev)
   else match S.editing () with
   | Some e when e.S.uuid = uuid -> (
@@ -2269,8 +2273,8 @@ let dispatch_command cid =
   | _, "editor/highlight" -> update (fun model -> wrap_model model "==")
   | Some _, "editor/insert-youtube-timestamp" ->
       (match !(Runtime.video_timestamp) () with
-       | Runtime.No_video -> ()
-       | Runtime.Player_pending -> Toast.warning (I18n.t "youtube/player-not-ready")
+       | Runtime.No_video | Runtime.Player_pending ->
+           Toast.warning (I18n.t "youtube/player-not-ready")
        | Runtime.Playback_time seconds ->
            update (fun model -> Edit_model.insert_text model
              (Printf.sprintf "{{youtube-timestamp %d}} " seconds)))
@@ -2430,7 +2434,7 @@ let on_native_pointermove (ev : Ui_services.ev) =
 
 let on_native_node_rect () =
   match Block_drag_session.preview (), !pending_drag_move with
-  | Some (_, None), Some ev ->
+  | Some _, Some ev ->
       if Block_drag_session.ready () then move_native_drag ev else drag_cancel ()
   | _ -> ()
 
@@ -2440,16 +2444,7 @@ let on_native_pointerup (ev : Ui_services.ev) =
     if not (Block_drag_session.ready ()) then drag_cancel ()
     else
       Option.iter (fun source ->
-        let target, pending = native_drag_target ev source in
-        let target =
-          match target, pending, Block_drag_session.preview () with
-          | None, true, Some (_, Some ((target, _) as preview)) ->
-              (match ev.target, closest ".ls-block" ev.target with
-               | Some hit, Some row when A.scope_of_el hit = target.S.scope
-                    && row.Ui_services.attr "data-blockid" = Some target.S.uuid ->
-                   Some preview
-               | _ -> None)
-          | _ -> target in
+        let target, _ = native_drag_target ev source in
         Block_drag_session.drop ~alt:ev.alt target)
         (Block_drag_session.source ())
   end
@@ -2655,7 +2650,7 @@ let on_paste ev =
       let saved = { ev with Ui_services.clipboard_get =
           (function "text/plain" -> text | "text/html" -> html
             | "application/logseq" -> logseq | _ -> "") } in
-      if !S.structure_pending then (
+      if S.structure_pending () then (
         ev.Ui_services.prevent_default ();
         ev.Ui_services.stop_immediate ();
         let context = Runtime.repo (), Runtime.route () in

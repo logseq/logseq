@@ -397,7 +397,7 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
   (Ui_parts.int_prop Lui_protocol.PaddingLeft ~value:(reactive indent source)
   (Ui_components.with_props [Ui_components.Prop.position `relative]
     (column ~key:(P.key (P.Block initial)) ~min_width:0 ~margin_left:(-20)
-      ~style_class:"page-blocks-inner"
+      ?style_class:(if native_controls then None else Some "page-blocks-inner")
       ~data_attrs:(reactive (fun row inset ->
         let attrs = block_attrs (block_of_row row) in
         if Option.is_some inset then ("data-selected-ancestor", "") :: attrs else attrs)
@@ -467,8 +467,7 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
       ; (* parent-child connector: child rows paint their ancestor guides only
            within their own row height — without this segment the line breaks
            between the parent bullet bottom and the first child row top *)
-        (let depth = List.length initial.ancestors in
-         let own_uuid = initial.block.Model.block_uuid in
+        (let own_uuid = initial.block.Model.block_uuid in
          if_ ~test:(reactive (fun row collapse ->
              let row = block_of_row row in
              S.children_of row.block <> []
@@ -478,11 +477,12 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
                            uuid row.block.block_default_collapsed collapse)
                 | None -> not row.block.block_default_collapsed)
              source (S.collapse_sig ()))
+           (Ui_parts.float_prop Lui_protocol.InsetTop
+             ~value:(reactive (fun block ->
+               let offset = Tree.heading_control_offset (Tree.block_heading_lvl block) in
+               13. +. float_of_int (Option.value offset ~default:0)) block_source)
            (Ui_components.with_props
              [ Ui_components.Prop.position `absolute
-             (* starts around the bullet centerline like the original —
-                10px poked out above the ring, 16px started below it *)
-             ; Ui_components.Prop.inset_top 13.
              ; Ui_components.Prop.inset_bottom 0. ]
              (Ui_parts.float_prop Lui_protocol.InsetLeft
                ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) row ->
@@ -492,8 +492,9 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
                  let width = if config.threading_enabled then
                      max 1 (int_of_float (Float.round (Option.value config.threading_width ~default:1.)))
                    else 1 in
-                 float_of_int (Tree.children_indent * (depth + 1) + Tree.guide_offset ~library (block_of_row row).block - 2)
-                 +. 2. -. float_of_int width /. 2.) threading source)
+                 let center = indent row + Tree.children_indent
+                   + Tree.guide_offset ~library (block_of_row row).block in
+                 float_of_int center -. float_of_int width /. 2.) threading source)
                (Ui_parts.int_prop Lui_protocol.WidthValue
                  ~value:(reactive (fun (config : Plugin_protocol.bullet_threading_config) ->
                    if config.threading_enabled then
@@ -509,7 +510,7 @@ let block_row ~state ~library ~threading ~active_chain ~source : t =
                      else "var(--lx-gray-04-alpha, var(--ls-guideline-color))")
                      threading active_chain)
                    (box ~key:"parent-child-connector" ~width:1
-                     ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" []))))))
+                     ~background:"var(--lx-gray-04-alpha, var(--ls-guideline-color))" [])))))))
       ; content ]))))
 
 let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_min_height

@@ -13,6 +13,7 @@ let dark_atomic = Atomic.make false
 let accent = ref "logseq"
 let code_uses_radix = ref false
 let generation = ref 0
+let resolution_revision = ref 0
 
 let vars_of_mode = function
   | Lui_theme.Dark -> dark_vars
@@ -38,7 +39,8 @@ let rebuild mode =
     ~application:palette.application ~overrides in
   let table = vars_of_mode mode in
   Hashtbl.reset table;
-  Hashtbl.iter (Hashtbl.replace table) application
+  Hashtbl.iter (Hashtbl.replace table) application;
+  incr resolution_revision
 
 let set_dark is_dark =
   let next = if is_dark then Lui_theme.Dark else Lui_theme.Light in
@@ -84,7 +86,7 @@ let install_snapshot payload =
 let current_value name = Hashtbl.find_opt (vars_of_mode !mode) name
 let resolve_value value = substitute current_value value
 
-let color_of s =
+let color_of_uncached s =
   let spec =
     if s = "scrim" then "hsl(var(--background) / 0.9)"
     else
@@ -97,5 +99,26 @@ let color_of s =
           match Lui_theme.color_of !mode value with
           | Some _ as color -> color
           | None -> Lui_window.Theme.color_of value))
+
+(* Paint resolves the same small set of theme tokens once per node. Keep
+   only the current mode/resolution and bound extension-controlled keys. *)
+let color_cache = Hashtbl.create 256
+let color_cache_revision = ref (-1)
+let color_cache_mode = ref Lui_theme.Light
+let color_cache_limit = 1024
+
+let color_of s =
+  if !color_cache_revision <> !resolution_revision || !color_cache_mode <> !mode then begin
+    Hashtbl.reset color_cache;
+    color_cache_revision := !resolution_revision;
+    color_cache_mode := !mode
+  end;
+  match Hashtbl.find color_cache s with
+  | color -> color
+  | exception Not_found ->
+    let color = color_of_uncached s in
+    if Hashtbl.length color_cache < color_cache_limit then
+      Hashtbl.replace color_cache s color;
+    color
 
 let count_of_mode m = Hashtbl.length (vars_of_mode m)

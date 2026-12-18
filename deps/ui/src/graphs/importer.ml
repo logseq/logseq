@@ -113,7 +113,7 @@ let ask_name_and_run ?(restored=false) ?default_value run =
       let name = String.trim name in
       if name = "" then Toast.error (T.t "import/empty-graph-name")
       else if Graphs_ops.invalid_name name then
-        Graphs_ops.warn_invalid_name ()
+        Graphs_ops.warn_invalid_name name
       else if Graphs_ops.already_exists name then
         Toast.error (T.already_exists name)
       else (
@@ -377,7 +377,7 @@ let import_issue_details result =
               | Some reason -> reason
               | None -> "ignored"
             in
-            Some (path ^ " · " ^ reason)
+            Some (path ^ {js| · |js} ^ reason)
           | None -> None)
         items
     | _ -> []
@@ -684,7 +684,7 @@ let directory_preview_details report ignored =
       | None -> Wire.map_get_string item "reason"
     in
     match path, reason with
-    | Some path, Some reason -> path ^ " · " ^ reason
+    | Some path, Some reason -> path ^ {js| · |js} ^ reason
     | Some value, None | None, Some value -> value
     | None, None -> Edn.to_string item
   in
@@ -697,7 +697,7 @@ let directory_preview_details report ignored =
   let sections =
     List.filter_map Fun.id
       [ section (T.t "import/report-ignored-files")
-          (List.map (fun path -> path ^ " · " ^ client_reason) ignored @ ignored_files)
+          (List.map (fun path -> path ^ {js| · |js} ^ client_reason) ignored @ ignored_files)
       ; section (T.t "import/report-ignored-assets")
           (List.map file_entry (entries "ignored-assets-detail"))
       ; section (T.t "import/report-ignored-properties")

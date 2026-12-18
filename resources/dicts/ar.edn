@@ -1548,6 +1548,7 @@
  :settings.advanced/disable-sentry "تعطيل Sentry"
  :settings.advanced/disable-sentry-desc "تعطيل تقارير الأعطال"
  :settings.advanced/network-proxy "وكيل الشبكة"
+ :settings.advanced/server-url-warning "سيتم إرسال رموز مصادقة Logseq الخاصة بك إلى هذا الخادم، لذا استخدم URL موثوقًا فقط."
 
  :settings.ai/enable-mcp-server "تفعيل خادم MCP"
  :settings.ai/enable-mcp-server-desc "تفعيل خادم MCP لتكامل الذكاء الاصطناعي"
@@ -1607,7 +1608,7 @@
  :settings.sync-server/reset "إعادة التعيين للافتراضي"
  :settings.sync-server/save-success "تم حفظ URL خادم المزامنة."
  :settings.sync-server/url "URL خادم المزامنة"
- :settings.sync-server/url-desc "عيّن URL مخصصًا لخادم مزامنة HTTPS للمزامنة المستضافة ذاتيًا. سيتم إرسال رموز مصادقة Logseq الخاصة بك إلى هذا الخادم، لذا استخدم URL موثوقًا فقط. اتركه فارغًا لاستخدام Logseq Sync الرسمي."
+ :settings.sync-server/url-desc "عيّن URL مخصصًا لخادم مزامنة HTTPS للمزامنة المستضافة ذاتيًا. اتركه فارغًا لاستخدام Logseq Sync الرسمي."
  :settings.sync-server/url-invalid-error "يجب أن يبدأ URL بـ https:// أو http://"
 
  :shell/input-command-title "إدخال الأمر"
@@ -1809,7 +1810,6 @@
  :window/minimize "تصغير"
  :window/restore "استعادة"
 
- :youtube/embed-first-reminder-mobile "يرجى تضمين فيديو YouTube أولاً، ثم استخدم هذا الرمز.\nتذكر: يمكنك لصق عنوان URL لـ YouTube الخام كفيديو مضمن على الجوال."
  :youtube/player-not-ready "مشغل YouTube غير جاهز حتى الآن."
  :youtube/timestamps-not-available-mobile "طوابع زمنية YouTube غير متاحة على الجوال حتى الآن."
 

@@ -183,7 +183,7 @@ let get_first_url_property_value args =
               | Some v -> v
               | None -> Wire.nil)))
 
-let () =
+let register_get_first_url_property_value () =
   Read_query.register "thread-api/get-first-url-property-value"
     get_first_url_property_value
 
@@ -200,8 +200,6 @@ let get_all_classes args =
               ~except_extends_hidden_tags:
                 (opt_bool opts "except-extends-hidden-tags?" ~default:false))))
 
-let () = Read_query.register "thread-api/get-all-classes" get_all_classes
-
 (* :thread-api/get-structured-children [repo class-id] *)
 let get_structured_children args =
   with_conn args (fun db ->
@@ -213,7 +211,7 @@ let get_structured_children args =
                   (Db_class.get_structured_children db cid))
          | None -> Wire.nil))
 
-let () =
+let register_get_structured_children () =
   Read_query.register "thread-api/get-structured-children"
     get_structured_children
 
@@ -226,7 +224,7 @@ let get_class_extends_children_tree args =
              Wire.Array (class_extends_children_tree db cid [])
          | None -> Wire.nil))
 
-let () =
+let register_get_class_extends_children_tree () =
   Read_query.register "thread-api/get-class-extends-children-tree"
     get_class_extends_children_tree
 
@@ -260,7 +258,7 @@ let get_block_class_default_properties args =
                      | None -> None)
                   r.classes_properties))))
 
-let () =
+let register_get_block_class_default_properties () =
   Read_query.register "thread-api/get-block-class-default-properties"
     get_block_class_default_properties
 
@@ -275,7 +273,7 @@ let get_class_properties args =
                   (Outliner_property.get_class_properties class_))
          | None -> Wire.nil))
 
-let () =
+let register_get_class_properties () =
   Read_query.register "thread-api/get-class-properties" get_class_properties
 
 (* :thread-api/get-property-closed-values [repo property-ident] *)
@@ -286,7 +284,7 @@ let get_property_closed_values args =
          | Some property -> property_closed_values db property
          | None -> Wire.nil))
 
-let () =
+let register_get_property_closed_values () =
   Read_query.register "thread-api/get-property-closed-values"
     get_property_closed_values
 
@@ -328,12 +326,11 @@ let reorder_property_closed_value args =
       pure (property_closed_values db (Option.get (Ldb.ent_of_id db property.id)))
   | _ -> invalid_arg "Expected a property, two choice UUIDs and a drop direction"
 
-let () =
+let register_reorder_property_closed_value () =
   Dispatcher.register "thread-api/reorder-property-closed-value" reorder_property_closed_value
 
 (* get-property-values option decode *)
-let get_property_values_of_option db (property_ident : string) (option : Wire.t)
-    : Wire.t =
+let property_values_of_option get db (property_ident : string) (option : Wire.t) =
   let view_id =
     match Wire.get "view-id" option with
     | Some (Wire.Int id) -> Some id
@@ -344,7 +341,10 @@ let get_property_values_of_option db (property_ident : string) (option : Wire.t)
     | Some w -> Some (List.filter_map Wire.as_int (Wire.as_seq w))
     | None -> None
   in
-  Wire.Array (Db_view.get_property_values db property_ident ~view_id ~query_entity_ids)
+  get db property_ident ~view_id ~query_entity_ids
+
+let get_property_values_of_option db ident option =
+  Wire.Array (property_values_of_option Db_view.get_property_values db ident option)
 
 (* cljs property-node-selector-* read `property` as either an entity or a
    plain map {:db/ident :logseq.property/type :db/valueType
@@ -395,10 +395,25 @@ let prop_view_of_arg db (v : Wire.t) : prop_view option =
             | None -> None)
        | _ -> None)
 
+let wire_value_id (v : Wire.t) : entity_id option =
+  match Wire.get "db/id" v with
+  | Some id -> Wire.as_int id
+  | None -> None
+
+let choice_value_wire (choice : Wire.t) : Wire.t option =
+  Wire.get "value" choice
+
+let choice_value_id (choice : Wire.t) : entity_id option =
+  Option.bind (choice_value_wire choice) wire_value_id
+
+let hidden_node_choice (node : entity) : bool =
+  Ldb.hidden node
+  || (match Ldb.ref_ent node "block/page" with
+      | Some page -> Ldb.hidden page
+      | None -> false)
+
 (* handler property-node-selector-values *)
-let property_node_selector_values db (property : prop_view) (option : Wire.t)
-    : Wire.t =
-  let values = get_property_values_of_option db property.pv_ident option in
+let node_choices db (property : prop_view) values =
   (* Serialized property maps may omit attrs, so read the type from the
      db; only :node values stand in for another node. *)
   let node_type =
@@ -406,60 +421,85 @@ let property_node_selector_values db (property : prop_view) (option : Wire.t)
     | Some e -> Ldb.value e "logseq.property/type" = Some (Keyword "node")
     | None -> false
   in
-  match values with
-  | Wire.Array choices ->
-      Wire.Array
-        (List.map
-           (fun choice ->
-              let original_id =
-                match Wire.get "value" choice with
-                | Some v -> Option.bind (Wire.get "db/id" v) Wire.as_int
-                | None -> None
-              in
-              (* Resolve hidden property value blocks to their target node
-                 so choice ids match the ids selected block snapshots
-                 resolve to *)
-              let eid =
-                match node_type, original_id with
-                | true, Some id ->
-                    Some
-                      (Plain_value.node_property_target_id db id
-                         property.pv_ident)
-                | _ -> original_id
-              in
-              match Option.bind eid (Ldb.ent_of_id db) with
-              | Some value_entity ->
-                  let fwd =
-                    Plain_value.entity_forward_map db value_entity
-                      ~properties:
-                        [ "db/ident"; "block/uuid"; "block/tags"; "block/alias" ]
+  (* Choices commonly share tags. Summarize each tag once per call rather
+     than once per choice, matching the cljs selector hydration contract. *)
+  let tag_summaries = Hashtbl.create 17 in
+  let tag_summary (v : value) : Wire.t =
+    match v with
+    | Ref id ->
+        (match Hashtbl.find_opt tag_summaries id with
+         | Some summary -> summary
+         | None ->
+             let summary = Plain_value.attribute_value_to_plain db "block/tags" v in
+             Hashtbl.replace tag_summaries id summary;
+             summary)
+    | _ -> Plain_value.attribute_value_to_plain db "block/tags" v
+  in
+  let choice_value (value_entity : entity) : Wire.t =
+    let fwd =
+      Plain_value.entity_forward_map db value_entity
+        ~properties:[ "db/ident"; "block/uuid"; "block/alias" ]
+    in
+    let fwd =
+      match Seq.uncons (datoms db Avet ~a:"block/alias" ~v:(Ref value_entity.id) ()) with
+      | Some (source, _) -> wire_assoc "block/alias-source-page-id" (Wire.Int source.e) fwd
+      | None -> fwd
+    in
+    let tag_values =
+      List.of_seq
+        (datoms db Eavt ~e:value_entity.id ~a:"block/tags" ())
+      |> List.map (fun (d : datom) -> d.v)
+    in
+    match tag_values with
+    | [] -> fwd
+    | values ->
+        wire_assoc "block/tags"
+          (Wire.Array (List.map tag_summary values)) fwd
+  in
+  Seq.filter_map
+    (fun choice ->
+       let original_id =
+         match choice_value_wire choice with
+         | Some v -> wire_value_id v
+         | None -> None
+       in
+       (* A hidden value block can point at a visible node. Resolve
+          the target before deciding whether the node is offered. *)
+       let eid =
+         match node_type, original_id with
+         | true, Some id ->
+             Some
+               (Plain_value.node_property_target_id db id
+                  property.pv_ident)
+         | _ -> original_id
+       in
+       match Option.bind eid (Ldb.ent_of_id db) with
+       | Some value_entity ->
+           if node_type && hidden_node_choice value_entity then None
+           else
+             let choice' = wire_assoc "value" (choice_value value_entity) choice in
+             (match eid, original_id with
+              | Some e, Some o when e <> o ->
+                  let label =
+                    match Ldb.string_value value_entity "block/title" with
+                    | Some t -> Wire.String t
+                    | None ->
+                        (match Wire.get "label" choice with
+                         | Some l -> l
+                         | None -> Wire.nil)
                   in
-                  let alias_sources =
-                    List.of_seq
-                      (datoms db Avet ~a:"block/alias"
-                         ~v:(Ref value_entity.id) ())
-                  in
-                  let fwd =
-                    match alias_sources with
-                    | src :: _ -> wire_assoc "block/alias-source-page-id" (Wire.Int src.e) fwd
-                    | [] -> fwd
-                  in
-                  let choice' = wire_assoc "value" fwd choice in
-                  (match eid, original_id with
-                   | Some e, Some o when e <> o ->
-                       let label =
-                         match Ldb.string_value value_entity "block/title" with
-                         | Some t -> Wire.String t
-                         | None ->
-                             (match Wire.get "label" choice with
-                              | Some l -> l
-                              | None -> Wire.nil)
-                       in
-                       wire_assoc "label" label choice'
-                   | _ -> choice')
-              | None -> choice)
-           choices)
-  | _ -> values
+                  Some (wire_assoc "label" label choice')
+              | _ -> Some choice')
+       | None -> Some choice)
+    values
+
+let property_node_selector_values db property option =
+  let values = property_values_of_option Db_view.get_property_values db property.pv_ident option in
+  Wire.Array (List.of_seq (node_choices db property (List.to_seq values)))
+
+let node_choice_seq db property option =
+  property_values_of_option Db_view.property_values_seq db property.pv_ident option
+  |> node_choices db property
 
 (* handler broad-scoped-node-property? *)
 let broad_scoped_node_property (property : prop_view) (classes : entity list)
@@ -496,6 +536,281 @@ let property_node_selector_initial_choices db (property : prop_view)
              |> List.map (fun e -> Plain_value.worker_plain_entity db e))
       else property_node_selector_values db property option
 
+(* handler property-node-selector-selected-nodes *)
+let property_node_selector_selected_nodes db (property : prop_view)
+    (block : entity option) : Wire.t list =
+  match block with
+  | None -> []
+  | Some b ->
+      Ldb.ref_ents b property.pv_ident
+      |> List.filter_map (fun value ->
+             if Ldb.ident_of value = Some "logseq.property/empty-placeholder"
+             then None
+             else
+               let id =
+                 Plain_value.node_property_target_id db value.id property.pv_ident
+               in
+               match Ldb.ent_of_id db id with
+               | Some target ->
+                   if property.pv_type = Some "node" && hidden_node_choice target
+                   then None
+                   else
+                     Some
+                       (Wire.Map
+                          [ Wire.keyword "value", Plain_value.worker_plain_entity db target
+                          ; Wire.keyword "label",
+                            (match Db_content.recur_replace_uuid_in_block_title target with
+                             | Some title -> Wire.String title
+                             | None -> Wire.Nil) ])
+               | None -> None)
+
+let distinct_entities entities =
+  let seen = Hashtbl.create 17 in
+  List.filter
+    (fun (e : entity) ->
+       if Hashtbl.mem seen e.id then false
+       else begin Hashtbl.replace seen e.id (); true end)
+    entities
+
+let distinct_ids ids =
+  let seen = Hashtbl.create 17 in
+  List.filter
+    (fun id ->
+       if Hashtbl.mem seen id then false
+       else begin Hashtbl.replace seen id (); true end)
+    ids
+
+let int_child_map db class_ids =
+  Wire.Map
+    (List.map
+       (fun cid ->
+          ( Wire.Int cid
+          , Wire.Array
+              (List.map (fun i -> Wire.Int i)
+                 (Db_class.get_structured_children db cid)) ))
+       class_ids)
+
+let class_selector_data db (property : prop_view) (block : entity option)
+    (option : Wire.t) : Wire.t =
+  let property_ident = property.pv_ident in
+  let choices_only = Wire.get "node-choices-only?" option = Some (Wire.Bool true) in
+  let all_classes =
+    if choices_only then [] else
+    get_all_class_entities db ~except_root_class:false
+      ~except_private_tags:false ~except_extends_hidden_tags:false
+  in
+  let class_options =
+    if choices_only then [] else
+    get_all_classes_maps db ~except_root_class:true
+      ~except_private_tags:
+        (property_ident <> "logseq.property/template-applied-to")
+      ~except_extends_hidden_tags:false
+  in
+  let extends_class_options =
+    if choices_only then [] else
+    get_all_classes_maps db ~except_root_class:true
+      ~except_private_tags:true ~except_extends_hidden_tags:true
+  in
+  let classes = property.pv_classes in
+  let class_pred = property.pv_type = Some "class" in
+  let tag_class =
+    List.find_opt
+      (fun (c : entity) -> Ldb.ident_of c = Some "logseq.class/Tag")
+      all_classes
+  in
+  let non_root_classes =
+    List.filter
+      (fun (c : entity) -> Ldb.ident_of c <> Some "logseq.class/Root")
+      classes
+  in
+  let non_root_classes =
+    match class_pred, tag_class with
+    | true, Some t ->
+        (* cljs conj onto a seq prepends *)
+        if List.exists (fun (c : entity) -> c.id = t.id) non_root_classes
+        then non_root_classes
+        else t :: non_root_classes
+    | _ -> non_root_classes
+  in
+  let extends_property =
+    property_ident = "logseq.property.class/extends"
+  in
+  let scope_class_ids =
+    if choices_only then []
+    else
+      distinct_ids
+        (List.map (fun (c : entity) -> c.id) classes
+         @ (match extends_property, block with
+            | true, Some b -> [ b.id ]
+            | _ -> []))
+  in
+  let class_ids =
+    if choices_only then []
+    else
+      distinct_ids
+        (List.map (fun (c : entity) -> c.id) all_classes @ scope_class_ids)
+  in
+  let structured_children_by_class_id = int_child_map db scope_class_ids in
+  let extends_by_class_id =
+    Wire.Map
+      (List.map
+         (fun cid ->
+            ( Wire.Int cid
+            , Wire.Array
+                (match Ldb.ent_of_id db cid with
+                 | Some ce ->
+                     List.map Ds_wire.entity_map_wire
+                       (Db_class.get_class_extends ce)
+                 | None -> []) ))
+         class_ids)
+  in
+  let selected_nodes =
+    match classes with
+    | _ :: _ -> property_node_selector_selected_nodes db property block
+    | [] -> []
+  in
+  Wire.Map
+    [ ( Wire.keyword "all-classes"
+      , Wire.Array (List.map Ds_wire.entity_map_wire all_classes) )
+    ; (Wire.keyword "class-options", Wire.Array class_options)
+    ; (Wire.keyword "extends-class-options", Wire.Array extends_class_options)
+    ; ( Wire.keyword "structured-children-by-class-id"
+      , structured_children_by_class_id )
+    ; (Wire.keyword "extends-by-class-id", extends_by_class_id)
+    ; (Wire.keyword "selected-nodes", Wire.Array selected_nodes)
+    ; ( Wire.keyword "initial-choices"
+      , property_node_selector_initial_choices db property
+          non_root_classes option ) ]
+
+let class_summary (c : entity) : Wire.t =
+  Wire.Map
+    ( [ Wire.keyword "db/id", Wire.Int c.id ]
+      @ (match Ldb.string_value c "block/title" with
+         | Some title -> [ Wire.keyword "block/title", Wire.String title ]
+         | None -> [])
+      @ (match Ldb.ident_of c with
+         | Some ident -> [ Wire.keyword "db/ident", Wire.Keyword ident ]
+         | None -> []) )
+
+let scoped_node_data db (property : prop_view) (block : entity option)
+    (option : Wire.t) ~(node_limit : int) : Wire.t =
+  let classes = property.pv_classes in
+  let roots = List.map (fun (c : entity) -> c.id) classes in
+  let children_list =
+    List.map
+      (fun id -> (id, Db_class.get_structured_children db id))
+      roots
+  in
+  let children_of id =
+    match List.assoc_opt id children_list with
+    | Some xs -> xs
+    | None -> []
+  in
+  let ids =
+    distinct_ids (roots @ List.concat_map (fun id -> children_of id) roots)
+  in
+  let selected = property_node_selector_selected_nodes db property block in
+  let non_root =
+    List.filter
+      (fun (c : entity) -> Ldb.ident_of c <> Some "logseq.class/Root")
+      classes
+  in
+  let suggestion_classes =
+    distinct_ids
+      (List.concat_map
+         (fun (c : entity) -> c.id :: children_of c.id)
+         non_root)
+  in
+  let choices =
+    if non_root = [] || broad_scoped_node_property property non_root then
+      let scope = ids in
+      let in_scope id = List.mem id scope in
+      node_choice_seq db property option
+           |> Seq.filter (fun choice ->
+                  match choice_value_wire choice with
+                  | Some value ->
+                      (match Wire.get "block/tags" value with
+                       | Some tags ->
+                           List.exists
+                             (fun tag ->
+                                match wire_value_id tag with
+                                | Some id -> in_scope id
+                                | None -> false)
+                             (Wire.as_seq tags)
+                       | None -> false)
+                  | None -> false)
+           |> Seq.take node_limit
+           |> List.of_seq
+    else
+      Db_class.class_object_ids_for_classes db suggestion_classes node_limit
+      |> List.filter_map (fun id ->
+             Option.map
+               (fun e -> Plain_value.worker_plain_entity db e)
+               (Ldb.ent_of_id db id))
+  in
+  Wire.Map
+    [ Wire.keyword "initial-choices", Wire.Array choices
+    ; Wire.keyword "selected-nodes", Wire.Array selected
+    ; Wire.keyword "structured-children-by-class-id",
+      Wire.Map (List.map (fun (id, children) ->
+        Wire.Int id, Wire.Array (List.map (fun child -> Wire.Int child) children)) children_list)
+    ; Wire.keyword "all-classes",
+      Wire.Array
+        (List.filter_map
+           (fun id ->
+              match Ldb.ent_of_id db id with
+              | Some c when not (Ldb.recycled c) -> Some (class_summary c)
+              | _ -> None)
+           ids)
+    ; Wire.keyword "extends-by-class-id",
+      Wire.Map
+        (List.map
+           (fun id ->
+              ( Wire.Int id
+              , Wire.Array
+                  (match Ldb.ent_of_id db id with
+                   | Some ce ->
+                       List.map
+                         (fun parent ->
+                            match Ldb.ident_of parent with
+                            | Some ident ->
+                                Wire.Map [ Wire.keyword "db/ident", Wire.Keyword ident ]
+                            | None -> Wire.Map [])
+                         (Db_class.get_class_extends ce)
+                   | None -> []) ))
+           roots)
+    ]
+
+let unscoped_node_data db (property : prop_view) (block : entity option)
+    (option : Wire.t) ~(node_limit : int) : Wire.t =
+  let selected = property_node_selector_selected_nodes db property block in
+  let values = node_choice_seq db property option in
+  let seen = Hashtbl.create 31 in
+  let block_id = match block with Some b -> Some b.id | None -> None in
+  let choices =
+    Seq.append (List.to_seq selected) values
+    |> Seq.filter (fun choice ->
+           let id = choice_value_id choice in
+           let ident =
+             match choice_value_wire choice with
+             | Some value ->
+                 (match Wire.get "db/ident" value with
+                  | Some (Wire.Keyword ident) -> Some ident
+                  | _ -> None)
+             | None -> None
+           in
+           not ((match id, block_id with Some a, Some b -> a = b | _ -> false)
+                || ident = Some "logseq.property/empty-placeholder"))
+    |> Seq.filter (fun choice ->
+         let id = choice_value_id choice in
+         if Hashtbl.mem seen id then false else (Hashtbl.add seen id (); true))
+    |> Seq.take (max node_limit (List.length selected))
+    |> List.of_seq
+  in
+  Wire.Map
+    [ Wire.keyword "initial-choices", Wire.Array choices
+    ]
+
 (* handler property-node-selector-data *)
 let property_node_selector_data db (option : Wire.t) : Wire.t =
   let property =
@@ -509,124 +824,19 @@ let property_node_selector_data db (option : Wire.t) : Wire.t =
   match property with
   | None -> Wire.nil
   | Some property ->
-      let property_ident = property.pv_ident in
-      let choices_only = Wire.get "node-choices-only?" option = Some (Wire.Bool true) in
-      let all_classes =
-        if choices_only then [] else
-        get_all_class_entities db ~except_root_class:false
-          ~except_private_tags:false ~except_extends_hidden_tags:false
+      let node_limit =
+        match Wire.get "node-limit" option with
+        | Some wire -> Wire.as_int wire
+        | None -> None
       in
-      let class_options =
-        if choices_only then [] else
-        get_all_classes_maps db ~except_root_class:true
-          ~except_private_tags:
-            (property_ident <> "logseq.property/template-applied-to")
-          ~except_extends_hidden_tags:false
+      let result = match node_limit with
+       | None -> class_selector_data db property block option
+       | Some limit when property.pv_classes <> [] ->
+           scoped_node_data db property block option ~node_limit:limit
+       | Some limit ->
+           unscoped_node_data db property block option ~node_limit:limit
       in
-      let extends_class_options =
-        if choices_only then [] else
-        get_all_classes_maps db ~except_root_class:true
-          ~except_private_tags:true ~except_extends_hidden_tags:true
-      in
-      let classes = property.pv_classes in
-      let class_pred = property.pv_type = Some "class" in
-      let tag_class =
-        List.find_opt
-          (fun (c : entity) -> Ldb.ident_of c = Some "logseq.class/Tag")
-          all_classes
-      in
-      let non_root_classes =
-        List.filter
-          (fun (c : entity) -> Ldb.ident_of c <> Some "logseq.class/Root")
-          classes
-      in
-      let non_root_classes =
-        match class_pred, tag_class with
-        | true, Some t ->
-            (* cljs conj onto a seq prepends *)
-            if List.exists (fun (c : entity) -> c.id = t.id) non_root_classes
-            then non_root_classes
-            else t :: non_root_classes
-        | _ -> non_root_classes
-      in
-      let extends_property =
-        property_ident = "logseq.property.class/extends"
-      in
-      let class_ids =
-        if choices_only then [] else
-        let ids =
-          List.map (fun (c : entity) -> c.id) all_classes
-          @ List.map (fun (c : entity) -> c.id) classes
-          @ (match extends_property, block with
-             | true, Some b -> [ b.id ]
-             | _ -> [])
-        in
-        let seen = Hashtbl.create 7 in
-        List.filter
-          (fun id ->
-             if Hashtbl.mem seen id then false
-             else begin
-               Hashtbl.replace seen id ();
-               true
-             end)
-          ids
-      in
-      let structured_children_by_class_id =
-        Wire.Map
-          (List.map
-             (fun cid ->
-                ( Wire.Int cid
-                , Wire.Array
-                    (List.map (fun i -> Wire.Int i)
-                       (Db_class.get_structured_children db cid)) ))
-             class_ids)
-      in
-      let extends_by_class_id =
-        Wire.Map
-          (List.map
-             (fun cid ->
-                ( Wire.Int cid
-                , Wire.Array
-                    (match Ldb.ent_of_id db cid with
-                     | Some ce ->
-                         List.map Ds_wire.entity_map_wire
-                           (Db_class.get_class_extends ce)
-                     | None -> []) ))
-             class_ids)
-      in
-      let selected_nodes =
-        match classes, block with
-        | _ :: _, Some b ->
-            Ldb.ref_ents b property_ident
-            |> List.filter_map (fun value ->
-                   if Ldb.ident_of value = Some "logseq.property/empty-placeholder"
-                   then None
-                   else
-                     let id = Plain_value.node_property_target_id db value.id property_ident in
-                     Option.map
-                       (fun target ->
-                          Wire.Map
-                            [ Wire.keyword "value", Plain_value.worker_plain_entity db target
-                            ; Wire.keyword "label",
-                              (match Db_content.recur_replace_uuid_in_block_title target with
-                               | Some title -> Wire.String title
-                               | None -> Wire.Nil) ])
-                       (Ldb.ent_of_id db id))
-        | _ -> []
-      in
-      Wire.Map
-        [ ( Wire.keyword "all-classes"
-          , Wire.Array (List.map Ds_wire.entity_map_wire all_classes) )
-        ; (Wire.keyword "class-options", Wire.Array class_options)
-        ; (Wire.keyword "extends-class-options", Wire.Array extends_class_options)
-        ; ( Wire.keyword "structured-children-by-class-id"
-          , structured_children_by_class_id )
-        ; (Wire.keyword "extends-by-class-id", extends_by_class_id)
-        ; (Wire.keyword "selected-nodes", Wire.Array selected_nodes)
-        ; (Wire.keyword "block", Option.fold ~none:Wire.Nil ~some:Ds_wire.entity_map_wire block)
-        ; ( Wire.keyword "initial-choices"
-          , property_node_selector_initial_choices db property
-              non_root_classes option ) ]
+      wire_assoc "block" (Option.fold ~none:Wire.Nil ~some:Ds_wire.entity_map_wire block) result
 
 (* :thread-api/get-property-node-selector-data [repo option] *)
 let get_property_node_selector_data args =
@@ -636,7 +846,7 @@ let get_property_node_selector_data args =
          | Some option -> property_node_selector_data db option
          | None -> Wire.nil))
 
-let () =
+let register_get_property_node_selector_data () =
   Read_query.register "thread-api/get-property-node-selector-data"
     get_property_node_selector_data
 
@@ -652,8 +862,6 @@ let get_class_objects args =
                   Plain_value.with_explicit_ref_fields_recursive
                     (Wire.Array xs))
          | None -> Wire.nil))
-
-let () = Read_query.register "thread-api/get-class-objects" get_class_objects
 
 (* :thread-api/validate-block-tag [repo block-id tag-id] *)
 let validate_block_tag args =
@@ -684,8 +892,6 @@ let validate_block_tag args =
                    | Some p -> p
                    | None -> w ) ]))
 
-let () = Dispatcher.register "thread-api/validate-block-tag" validate_block_tag
-
 (* :thread-api/get-property-values [repo option] *)
 let get_property_values args =
   with_conn args (fun db ->
@@ -700,7 +906,7 @@ let get_property_values args =
               | _ -> Wire.nil)
          | None -> Wire.nil))
 
-let () =
+let register_get_property_values () =
   Read_query.register "thread-api/get-property-values" get_property_values
 
 (* entity-util/get-entity-types — tag idents mapped to type keywords *)
@@ -827,7 +1033,7 @@ let get_all_properties_endpoint args =
       in
       pure (get_all_properties db opts))
 
-let () =
+let register_get_all_properties () =
   Read_query.register "thread-api/get-all-properties" get_all_properties_endpoint
 
 (* :thread-api/validate-property-value [repo option] *)
@@ -849,7 +1055,7 @@ let validate_property_value args =
              Outliner_property.validate_property_value db property value
          | None -> Wire.nil))
 
-let () =
+let register_validate_property_value () =
   Dispatcher.register "thread-api/validate-property-value" validate_property_value
 
 (* handler/property.cljs convert-tag-to-page-tx *)
@@ -911,8 +1117,6 @@ let convert_tag_to_page args =
        [ ("outliner-op", Keyword "save-block") ]);
   pure Wire.nil
 
-let () = Dispatcher.register "thread-api/convert-tag-to-page" convert_tag_to_page
-
 (* handler/property.cljs convert-page-to-tag-tx *)
 let convert_page_to_tag_tx db (page_id : entity_id) : Wire.t list =
   let page =
@@ -956,8 +1160,6 @@ let convert_page_to_tag args =
        (convert_page_to_tag_tx (Datascript.db conn) page_id)
        [ ("outliner-op", Keyword "save-block") ]);
   pure Wire.nil
-
-let () = Dispatcher.register "thread-api/convert-page-to-tag" convert_page_to_tag
 
 (* cljs walk/postwalk over Wire.t — children first, then the fn. *)
 let rec wire_postwalk (f : Wire.t -> Wire.t) (v : Wire.t) : Wire.t =
@@ -1092,7 +1294,7 @@ let get_date_scheduled_or_deadlines_endpoint args =
         (get_date_scheduled_or_deadlines db (epoch_ms_arg 1)
            (epoch_ms_arg 2)))
 
-let () =
+let register_get_date_scheduled_or_deadlines () =
   Read_query.register "thread-api/get-date-scheduled-or-deadlines"
     get_date_scheduled_or_deadlines_endpoint
 
@@ -1124,7 +1326,7 @@ let get_display_properties_endpoint args =
                   | Some v -> Clj_value.truthy (Ds_wire.value_of_transit v)
                   | None -> false)))
 
-let () =
+let register_get_display_properties () =
   Read_query.register "thread-api/get-display-properties"
     get_display_properties_endpoint
 
@@ -1209,6 +1411,27 @@ let reorder_display_property args =
        [ ("outliner-op", Keyword "save-block") ]);
   pure Wire.nil
 
-let () =
+let register_reorder_display_property () =
   Dispatcher.register "thread-api/reorder-display-property"
     reorder_display_property
+
+let init () =
+  register_get_first_url_property_value ();
+  Read_query.register "thread-api/get-all-classes" get_all_classes;
+  register_get_structured_children ();
+  register_get_class_extends_children_tree ();
+  register_get_block_class_default_properties ();
+  register_get_class_properties ();
+  register_get_property_closed_values ();
+  register_reorder_property_closed_value ();
+  register_get_property_node_selector_data ();
+  Read_query.register "thread-api/get-class-objects" get_class_objects;
+  Dispatcher.register "thread-api/validate-block-tag" validate_block_tag;
+  register_get_property_values ();
+  register_get_all_properties ();
+  register_validate_property_value ();
+  Dispatcher.register "thread-api/convert-tag-to-page" convert_tag_to_page;
+  Dispatcher.register "thread-api/convert-page-to-tag" convert_page_to_tag;
+  register_get_date_scheduled_or_deadlines ();
+  register_get_display_properties ();
+  register_reorder_display_property ()

@@ -99,7 +99,7 @@ let get_comment_threads_for_block args =
                   rows)
          | None -> Wire.nil))
 
-let () =
+let register_get_comment_threads_for_block () =
   Read_query.register "thread-api/get-comment-threads-for-block"
     get_comment_threads_for_block
 
@@ -391,7 +391,7 @@ let delete_comment conn (comment_block_ref : Wire.t) : unit =
                            [ Wire.Array target_uuids; Wire.Map [] ] ] ])
                 Wire.Nil))
 
-let () =
+let register_comment_write_endpoints () =
   Dispatcher.register "thread-api/ensure-comments-area" (fun args ->
       with_conn args (fun _db ->
           match Worker_state.datascript_conn
@@ -439,3 +439,7 @@ let () =
               delete_comment conn (Option.value (arg args 1) ~default:Wire.Nil);
               Db_worker_effect.pure Wire.Nil
           | None -> Db_worker_effect.pure Wire.Nil))
+
+let init () =
+  register_get_comment_threads_for_block ();
+  register_comment_write_endpoints ()

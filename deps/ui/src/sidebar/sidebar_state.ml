@@ -294,7 +294,11 @@ let left_width_default = 246.
 let left_width_key = "ls-left-sidebar-width-px"
 let right_fraction_min = 0.1
 let right_fraction_max = 0.7
-let right_fraction_default = 0.4
+let right_fraction_default = 0.3
+let right_width_default_max = 420.
+let default_right_fraction viewport =
+  if viewport <= 0. then right_fraction_default
+  else Float.min right_fraction_default (right_width_default_max /. viewport)
 
 let fraction_of_storage ~key ~default =
   match Ui_services.storage_get key with
@@ -1636,7 +1640,9 @@ let init (ms : Model.t Signal.signal) : t =
         ; right_fraction =
             Signal.state owner
               (fraction_of_storage ~key:"ls-right-sidebar-width"
-                 ~default:right_fraction_default)
+                 ~default:
+                   (default_right_fraction
+                      (Ui_services.dom_viewport_width ())))
         ; viewport_w = Signal.state owner (Ui_services.dom_viewport_width ())
         ; restored_repo = ref None
         ; restoring = ref true

@@ -570,7 +570,10 @@ let main_content (ms : Model.t Signal.signal) : t =
                            , string_of_bool
                                (match m.route with
                                 | Model.All_pages -> true
-                                | _ -> false) )
+                                | _ ->
+                                    (match m.Model.route_page with
+                                     | Some p -> p.Model.page_is_tag || p.Model.page_is_property
+                                     | None -> false)) )
                          ])
                        ms)
                   [ Ui_parts.class_signal ms

@@ -826,6 +826,9 @@ let canonical_blocks (db : db) ?cache (block_uuids : Wire.t list) : Wire.t =
     ; (Wire.keyword "groups", Wire.Map groups)
     ; (Wire.keyword "blocks", Wire.Map blocks) ]
 
-let () =
+let wire_canonical_blocks () =
   Sync_deps.canonical_blocks_fn :=
     Some (fun db block_uuids -> canonical_blocks db block_uuids)
+
+let init () =
+  wire_canonical_blocks ()

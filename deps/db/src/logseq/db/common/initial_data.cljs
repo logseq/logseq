@@ -210,18 +210,18 @@
    The visited set guards parent cycles."
   {:arglists '([db block-eid])}
   [db block-eid]
-  (loop [eids-to-expand [block-eid]
+  ;; A nil value would scan every parent in the AVET index.
+  (loop [eids-to-expand (when-let [eid (:db/id (d/entity db block-eid))] [eid])
          seen #{}
          content-ids []
          page-ids []]
     (if (seq eids-to-expand)
       (let [children (->> eids-to-expand
-                          ;; raw parent: property value and closed value
-                          ;; children are real descendants of the block (the
-                          ;; filtered :block/_parent lookup hides them) and
-                          ;; must move/delete with it
-                          (mapcat (fn [eid] (:block/_raw-parent (d/entity db eid))))
-                          (remove (fn [e] (contains? seen (:db/id e)))))
+                          ;; Read the parent index so property and closed values are
+                          ;; included even when Entity extensions are unavailable.
+                          (mapcat #(d/datoms db :avet :block/parent %))
+                          (remove #(contains? seen (:e %)))
+                          (map #(d/entity db (:e %))))
             pages (filter entity-util/page? children)
             content (remove entity-util/page? children)]
         (recur (mapv :db/id content)

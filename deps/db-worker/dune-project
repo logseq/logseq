@@ -61,6 +61,7 @@
  (depends
   (ocaml (>= 5.1.1))
   melange
+  logseq-native-http
   mldoc
   datascript_ocaml
   datascript-ocaml-melange

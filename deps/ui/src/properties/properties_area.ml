@@ -320,7 +320,7 @@ let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ?(reorder_rows
     | _ -> [] in
   (Ui_components.with_props
     [Ui_components.Prop.padding_right 12; Ui_components.Prop.position `relative]
-   (Lui_elements.row ~gap:12 ~cross:`start ~grow:1.0 ~min_width:0 ~min_height:28 ~shrink:0.
+   (Lui_elements.row ~gap:12 ~cross:`start ~grow:1.0 ~min_width:0 ~min_height:S.panel_row_height ~shrink:0.
     ?key:(D.row_ident row)
     ~style_class:
       ("property-pair property-panel-row"
@@ -583,8 +583,7 @@ let pill_view ?(expanded = false) ?(truncated = false) (ctx : V.ctx)
 let bottom_pills_expanded = Signal.state_slot "bottom-pills-expanded"
 
 let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
- let below_rows = List.filter
-   (fun row -> D.row_ident row <> Some "logseq.property/icon") below_rows in
+ let below_rows = List.filter S.visible_pill below_rows in
  if below_rows = [] then Logseq_el.nothing else
  Lui_elements.scoped (fun context ->
   (* The painted block can be reconciled after saving a value. Keep
@@ -669,7 +668,7 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
     (column ~gap:4 ~grow:1.0
        ~min_width:0 ~style_class:"positioned-properties block-below"
     [ Ui_parts.int_prop Lui_protocol.MaxHeight
-        ~value:(reactive (fun expanded -> if expanded then 384 else 32) (Signal.value expanded))
+        ~value:(reactive (fun expanded -> if expanded then 384 else S.collapsed_pills_height) (Signal.value expanded))
       (Ui_parts.string_prop Lui_protocol.DataAttrs
         ~value:(reactive (fun expanded -> Lui_protocol.data_attrs_encode
           ["data-expanded", string_of_bool expanded; "tabindex","-1"; "data-property-nav", id;
@@ -769,7 +768,7 @@ let block_area ~scope ~uuid : t =
               [ column ~key:("parea-" ^ uuid)
                   ~accessibility_identifier:uuid
                   ~style_class:"ls-properties-area ls-block-properties"
-                  ~margin_top:2 ~margin_left:7
+                  ~margin_top:S.block_panel_margin ~margin_left:7
                   [ panel_view ctx ~owner_is_tag:false
                       ~owner_title:""
                       ~can_toggle:
@@ -1097,7 +1096,7 @@ let page_area ~scope (p : Model.page) : t =
               column ~key:("parea-" ^ uuid)
                 ~accessibility_identifier:uuid
                 ~style_class:"ls-properties-area ls-page-properties"
-                ~margin_top:16
+                ~margin_top:S.page_panel_margin
                 [ panel_view ctx ~owner_is_tag:p.Model.page_is_tag
                     ~owner_title:p.Model.page_title
                     ~can_toggle:(can_toggle_hidden ctx ~below_rows:[])

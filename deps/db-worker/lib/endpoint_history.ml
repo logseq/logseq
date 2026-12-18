@@ -248,6 +248,6 @@ let get_page_history_version args =
                   | Some uuid -> Wire.String uuid
                   | None -> Wire.nil) ])
 
-let () =
+let init () =
   Dispatcher.register "thread-api/list-page-history" list_page_history;
   Dispatcher.register "thread-api/get-page-history-version" get_page_history_version

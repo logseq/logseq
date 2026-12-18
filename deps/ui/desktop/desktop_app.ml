@@ -10,6 +10,7 @@ let rec mkdir path =
 let root () = match Sys.getenv_opt "LOGSEQ_WEB_DESKTOP_ROOT" with
   | Some root when not (Filename.is_relative root) -> root
   | Some _ -> invalid_arg "LOGSEQ_WEB_DESKTOP_ROOT must be absolute"
+  | None when Sys.win32 -> Filename.concat (Sys.getenv "USERPROFILE") "logseq"
   | None -> Filename.concat (Sys.getenv "HOME") "Library/Application Support/com.logseq.desktop.web/native"
 let graphs () = Filename.concat (root ()) "graphs"
 let graph_key repo =
@@ -126,17 +127,19 @@ let port_for_pid pid =
     find ())
 
 let spawn repo =
-  let binary = Filename.concat (Filename.dirname Sys.executable_name) "logseq-db-worker" in
+  let binary = Filename.concat (Filename.dirname Sys.executable_name)
+      (if Sys.win32 then "logseq-db-worker.exe" else "logseq-db-worker") in
   let log = Unix.openfile (Filename.concat (root ()) (graph_key repo ^ ".log"))
       [Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND] 0o600 in
-  let null = Unix.openfile "/dev/null" [Unix.O_RDONLY] 0 in
+  let null = Unix.openfile Filename.null [Unix.O_RDONLY] 0 in
   let pid = Fun.protect ~finally:(fun () -> Unix.close log; Unix.close null) (fun () ->
     Unix.create_process binary [|binary; "--root-dir"; root (); "--graphs-dir"; graphs ();
       "--repo"; repo; "--owner-source"; "electron"|] null log log) in
+  let system_pid = Process_id.of_handle pid in
   let deadline = Unix.gettimeofday () +. 20. in
   let rec ready () =
     match Unix.waitpid [Unix.WNOHANG] pid with
-    | 0, _ -> (match port_for_pid pid with
+    | 0, _ -> (match port_for_pid system_pid with
         | Some port ->
             let health = request port "/healthz" "GET" "" |> Yojson.Basic.from_string in
             if text "repo" health <> repo || text "status" health <> "ready" then failwith "Unexpected native worker identity";
@@ -144,7 +147,7 @@ let spawn repo =
         | None when Unix.gettimeofday () < deadline -> Thread.delay 0.01; ready ()
         | None -> failwith "Native database worker startup timed out")
     | _ -> failwith "Native database worker exited during startup" in
-  try ready () with error -> (try Unix.kill pid Sys.sigterm with Unix.Unix_error _ -> ()); raise error
+  try ready () with error -> (try Unix.kill pid (if Sys.win32 then Sys.sigkill else Sys.sigterm) with Unix.Unix_error _ -> ()); raise error
 
 let open_graph encoded = locked (fun () ->
   let request = Yojson.Basic.from_string encoded in
@@ -195,7 +198,7 @@ let handler f request =
 let commands () =
   mkdir (root ());
   at_exit (fun () -> Hashtbl.iter (fun _ worker ->
-    (try Unix.kill worker.pid Sys.sigterm with Unix.Unix_error _ -> ());
+    (try Unix.kill worker.pid (if Sys.win32 then Sys.sigkill else Sys.sigterm) with Unix.Unix_error _ -> ());
     (try ignore (Unix.waitpid [] worker.pid) with Unix.Unix_error _ -> ())) workers);
   [ Lui_desktop_commands.handle Desktop_commands.list_graphs (handler list_graphs)
   ; Lui_desktop_commands.handle Desktop_commands.open_graph (handler open_graph)

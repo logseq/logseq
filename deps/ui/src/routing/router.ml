@@ -210,7 +210,9 @@ let journal_tree ~source_repo ~current ~publish_collapsed page =
                                 page_blocks=Model.merge_blocks page.page_blocks blocks}
 
 let journal_trees ~source_repo ~current ~publish_collapsed pages =
-  let collect = journal_tree ~source_repo ~current ~publish_collapsed in
+  let collect page =
+    if page.Model.page_outline_pending then Js.Promise.resolve page
+    else journal_tree ~source_repo ~current ~publish_collapsed page in
   let* loaded = Js.Promise.all (Array.of_list (List.map collect pages)) in
   Js.Promise.resolve (Array.to_list loaded)
 
@@ -292,6 +294,12 @@ let load_journals_owned origin =
   | Model.Home | Model.Journals ->
   incr Runtime.load_gen;
   let request = { origin; generation = !Runtime.load_gen } in
+  (* A refresh must keep the paginated outline mounted. Publishing only
+     the first batch clamps the viewport before older days can be reloaded.
+     Navigation owns scrolling to the top. *)
+  let model = Runtime.model () in
+  let previous = if model.journals_status = Model.Journal_loaded then model.journals else [] in
+  let limit = max journals_initial (List.length previous) in
   Ui_services.perf_mark "nav:journals";
   (let* w =
     journal_call request (fun () ->
@@ -299,19 +307,25 @@ let load_journals_owned origin =
       journals_loading_more := false;
       journals_loading_origin := None;
       Runtime.invoke2 "thread-api/get-latest-journals"
-        (Wire.String origin.Runtime.reload_repo) (Wire.Int journals_initial))
+        (Wire.String origin.Runtime.reload_repo) (Wire.Int limit))
   in
-  let pages = journal_summaries w in
+  (* Reuse unchanged rows by journal identity. Keep unvisited days lazy
+     even when a refresh interrupts a long scroll. *)
+  let previous_by_day = List.to_seq previous
+    |> Seq.map (fun p -> Runtime.journal_item_key p, p)
+    |> Hashtbl.of_seq in
+  let pages = List.map (fun page ->
+    match Hashtbl.find_opt previous_by_day (Runtime.journal_item_key page) with
+    | None -> page
+    | Some old -> {page with Model.page_blocks=old.page_blocks;
+                             page_outline_pending=old.page_outline_pending}) (journal_summaries w) in
   let* loaded, collapsed = collect_journals request pages in
-  journals_has_more := List.length pages >= journals_initial;
+  journals_has_more := List.length pages >= limit;
   let result = Runtime.publish_together (fun () ->
     Outliner_ops.set_collapsed ~current:(fun () -> journal_current request) collapsed;
     publish_journals request loaded) in
   let current () = Runtime.reload_result_current result in
-  if current () then begin
-    scroll_main_top ~current ();
-    maybe_fill_journals ~current ()
-  end;
+  if current () then maybe_fill_journals ~current ();
   Js.Promise.resolve result)
   |> Js.Promise.catch (fun e ->
          if not (journal_current request) then
@@ -765,7 +779,7 @@ let navigate ?boot_config ?sidebar_page requested =
          | _ -> ())
       end;
       Js.Promise.resolve () in
-    if !Editor_state.structure_pending || !Editor_state.pending_focus_actions <> [] then
+    if Editor_state.structure_pending () || !Editor_state.pending_focus_actions <> [] then
       Editor_actions.after_pending_input publish
     else publish ()
   in
@@ -919,7 +933,7 @@ let rec resolve ?boot_config ?sidebar_page ?(record_history = true) () =
       if not remapped && !loading_route <> Some route then load_route route;
       Option.iter jump_to_anchor (route_anchor ())
     end
-    else if !Editor_state.structure_pending || !Editor_state.pending_focus_actions <> [] then
+    else if Editor_state.structure_pending () || !Editor_state.pending_focus_actions <> [] then
       ignore (Editor_actions.after_pending_input (fun () ->
           if source_repo = repo () && route = parse_hash () then resolve ?boot_config ?sidebar_page ~record_history ();
           Js.Promise.resolve ()))

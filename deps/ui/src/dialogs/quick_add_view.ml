@@ -8,6 +8,33 @@ module U = I18n
 
 let capture_inset = 20
 
+let destination ctx ms graph ~set_busy =
+  let opened = Signal.state ctx.Lui_ui.ui_scheduler false in
+  let toggle active = Runtime.signal_set opened active in
+  let menu (model : Model.t) =
+    Ui_components.menu_card ~key:"qa-graphs" ~anchor:`below ~anchor_alignment:`end_
+      ~max_height:156 ~on_dismiss:(fun _ -> toggle false)
+      (List.map (fun repo ->
+         Ui_components.dropdown_menu_item ~key:repo ~text:(Graphs_ops.short_name repo)
+           ~selected:(model.repo = Some repo) ~selection_placement:`leading
+           ~padding_horizontal:8 ~padding_vertical:5 ~min_height:30 ~corner_radius:4
+           ~on_press:(fun _ -> toggle false; Boot.switch_capture ~set_busy repo) [])
+         model.repos)
+  in
+  let glyph name = icon ~name:(`app name) ~width:14 ~height:14
+      ~foreground:"hsl(var(--muted-foreground))" [] in
+  box ~key:"qa-destination"
+    [ Ui_components.button ~text:"" ~accessibility_identifier:"quick-add-graph"
+        ~variant:`ghost ~label:(U.t "graph.switch/select-prompt")
+        ~data_attrs:(reactive (fun active -> [("aria-haspopup", "menu");
+          ("aria-expanded", string_of_bool active)]) (Signal.value opened))
+        ~height:28 ~padding_horizontal:9 ~corner_radius:6
+        ~background:"var(--lx-gray-03, hsl(var(--muted)))"
+        ~on_press:(fun _ -> toggle (not (Runtime.signal_get opened)))
+        [row ~gap:6 ~cross:`center [glyph "database"; graph; glyph "chevron-down"]]
+    ; reactive (fun active model -> if active then menu model else spacer [])
+        (Signal.value opened) ms ]
+
 let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   Quick_add_state.ensure ctx;
@@ -22,7 +49,15 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
           last.Model.block_uuid
     | [] -> ()
   in
-  ignore (Ui_effect.timeout ~scope:ctx.Lui_ui.ui_scope 0 focus_last_block);
+  let focus () = ignore (Ui_effect.timeout ~scope:ctx.Lui_ui.ui_scope 0 focus_last_block) in
+  let switching = Signal.state ctx.ui_scheduler false in
+  let set_busy busy =
+    if Ui_effect.alive ctx.ui_scope then begin
+      Runtime.signal_set switching busy;
+      if not busy then focus ()
+    end
+  in
+  focus ();
   let unregister =
     Editor_state.register_block_source ~scope:"quick-add" ~kind:Editor_state.Outliner
       ~publish_blocks:(fun blocks ->
@@ -51,17 +86,12 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
   in
   let header =
     if in_window then
-      row ~key:"qa-head" ~height:48 ~padding_horizontal:capture_inset
+      row ~key:"qa-head" ~height:48 ~min_height:48 ~padding_horizontal:capture_inset
         ~main:`space_between ~cross:`center ~gap:16
         ~data_attrs:[("data-window-titlebar", "true")]
         [ title
         ; row ~gap:12 ~cross:`center
-            [ row ~key:"qa-destination" ~gap:6 ~cross:`center
-                ~padding_horizontal:9 ~padding_vertical:4 ~corner_radius:6
-                ~background:"var(--lx-gray-03, hsl(var(--muted)))"
-                [ icon ~name:(`app "database") ~width:14 ~height:14
-                    ~foreground:"hsl(var(--muted-foreground))" []
-                ; graph ]
+            [ destination ctx ms graph ~set_busy
             ; Ui_components.with_props
                 [ Ui_components.Prop.focus_shadow "none"
                 ; Ui_components.Prop.focus_within_background "var(--lx-gray-04, hsl(var(--muted)))" ]
@@ -76,32 +106,24 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
   in
   let editor =
     box ~key:"qa-c" ~style_class:"ls-qa-content"
-          ?margin_left:(if in_window then Some (-10) else None)
           ~data_attrs:(if in_window then [] else [("style", "margin-left:-1.5rem")])
           ~accessibility_identifier:"quick-add"
-          [ reactive ~equal:( == )
-              (fun blocks ->
-                column ~key:"qa-list"
-                  ~style_class:"page-blocks-inner"
-                  ~data_attrs:[("data-cid", "quick-add")]
-                  (List.map (Tree.block_row ~scope:"quick-add") blocks
-                   @ [ (* cljs quick_add page-blocks mounts
-                          page-blocks-cp, which carries add-button *)
-                       Add_button.el ~scope:"quick-add"
-                         ~previous_blank:(reactive
-                           (Add_button.previous_blank ~scope:"quick-add" blocks)
-                           (Editor_state.collapse_sig ()))
-                         ?puuid:
-                           (Quick_add_state.value ()).Quick_add_state.page_uuid
-                         ~flags:(fun ctx ->
-                           Signal.constant ctx.Lui_ui.ui_scheduler
-                             (blocks <> [], false)) ()
-                     ]))
-              blocks_sig ]
+          [ column ~key:"qa-list" ~style_class:"page-blocks-inner"
+              ~data_attrs:[("data-cid", "quick-add")]
+              [ keyed ~source:blocks_sig ~key:Tree.block_key ~cmp:String.compare
+                  ~mount:(Tree.block_row_sig ~scope:"quick-add")
+              ; reactive ~equal:(fun a b -> a.Quick_add_state.page_uuid = b.page_uuid)
+                  (fun (state : Quick_add_state.t) ->
+                    Add_button.el ~scope:"quick-add" ?puuid:state.page_uuid
+                      ~previous_blank:(reactive (Add_button.previous_blank ~scope:"quick-add")
+                        blocks_sig (Editor_state.collapse_sig ()))
+                      ~flags:(fun ctx -> Logseq_el.own ctx
+                        (Signal.map (fun blocks -> blocks <> [], false) blocks_sig)) ())
+                  (Quick_add_state.signal ()) ] ]
   in
   let editor =
     if in_window then
-      Ui_components.with_props [Ui_components.Prop.padding_right capture_inset]
+      Ui_components.with_props [Ui_components.Prop.padding_left 4; Ui_components.Prop.padding_right capture_inset]
         (scroll ~key:"qa-scroll" ~grow:1. ~min_height:0
            ~orientation:`vertical ~padding_vertical:9 [editor])
     else editor
@@ -109,27 +131,39 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
   let footer =
     row ~key:"qa-btns" ~style_class:"ls-qa-btns" ~main:`end_ ~cross:`center
       ?height:(if in_window then Some 48 else None)
+      ?min_height:(if in_window then Some 48 else None)
       ?padding_horizontal:(if in_window then Some capture_inset else None)
       ?background:(if in_window then Some "var(--lx-gray-02, hsl(var(--muted)))" else None)
           [ let shortcut =
+              if Platform.desktop then [] else
               match Keymap_data.bindings "editor/quick-add" with
               | binding :: _ ->
                   [ Ui_components.shortcut_keycaps ~key:"qa-shortcut" ~style:`separate ~on_primary:true
                       (String.split_on_char ' ' binding |> List.concat_map Keymap_record.keycaps) ]
               | [] -> []
             in
-            Ui_components.button ~key:"qa-add" ~variant:`primary ~size:`sm ~text:""
+            let tooltip =
+              if Platform.desktop && Keymap_data.quick_capture_enabled ()
+                 && Keymap_data.bindings Keymap_data.quick_capture_id <> [] then
+                ("data-tooltip", U.t "editor.quick-add/add-to-today")
+                :: Keymap_data.tooltip_attrs Keymap_data.quick_capture_id
+              else []
+            in
+            Ui_components.button ~key:"qa-add" ~accessibility_identifier:"quick-add-submit"
+              ~variant:`primary ~size:`sm ~text:"" ~data_attrs:tooltip
               ~label:(U.t "editor.quick-add/add-to-today")
               ~on_press:(fun _ -> Editor_actions.quick_add_blocks_to_today ())
               [ row ~key:"qa-add-inner" ~gap:8 ~cross:`center
                   (shortcut @ [text ~value:(U.t "editor.quick-add/add-to-today") []]) ] ]
   in
-  let divider key = box ~key ~height:1 ~background:"hsl(var(--border))" [] in
+  let divider key = box ~key ~height:1 ~min_height:1 ~background:"hsl(var(--border))" [] in
   let panel =
     column ~key:"qa-root" ~style_class:"ls-quick-add" ~cross:`stretch
       ~gap:(if in_window then 0 else 16) ~grow:1. ~min_width:384 ~min_height:0
       (if in_window then [header; divider "qa-header-rule"; editor; divider "qa-footer-rule"; footer]
        else [header; editor; footer])
   in
-  if in_window then Ui_components.with_props [Ui_components.Prop.height_viewport 1.] panel
+  if in_window then
+    Ui_components.with_props [Ui_components.Prop.height_viewport 1.]
+      (box ~key:"qa-window" ~inert:(reactive Fun.id (Signal.value switching)) [panel])
   else panel)

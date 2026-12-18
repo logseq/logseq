@@ -638,12 +638,18 @@ let user_rsa_key_pair_valid pair =
        | _ -> false)
   | _ -> false
 
+let cache_write event write =
+  catch (run write) (fun _ ->
+    Worker_log.warn event [];
+    pure ())
+
 let set_user_rsa_key_pair_to_idb_impl base user_id pair =
-  (match base, user_id with
-   | Some b, Some u when user_rsa_key_pair_valid pair ->
-       Db_worker_effect.async (fun () -> set_item (user_rsa_key_pair_idb_key b u) (str (transit_write pair)))
-   | _ -> ());
-  pure pair
+  match base, user_id with
+  | Some b, Some u when user_rsa_key_pair_valid pair ->
+      map (fun () -> pair)
+        (cache_write "db-sync/cache-user-rsa-key-pair-failed" (fun () ->
+           set_item (user_rsa_key_pair_idb_key b u) (str (transit_write pair))))
+  | _ -> pure pair
 
 let set_user_rsa_key_pair_to_idb_fn : (string option -> string option -> Wire.t -> Wire.t t) ref =
   ref set_user_rsa_key_pair_to_idb_impl
@@ -757,6 +763,11 @@ let save_e2ee_password_impl (password : string) : unit t =
           else !secret_save_fn ~key:e2ee_password_secret_key text))
 
 let save_e2ee_password_fn : (string -> unit t) ref = ref save_e2ee_password_impl
+
+(* The server has already committed the new key at this point. *)
+let cache_password_after_upload password =
+  cache_write "db-sync/cache-e2ee-password-after-upload-failed"
+    (fun () -> !save_e2ee_password_fn password)
 
 let read_platform_e2ee_password_text () : string option t =
   catch
@@ -1722,7 +1733,7 @@ let change_e2ee_password_impl _refresh_token user_uuid old_password new_password
                 [ ("base", wire_opt str base);
                   ("user-uuid", wire_opt str user_uuid) ]));
       let base = Option.get base in
-      bind (!get_user_rsa_key_pair_raw_fn (Some base)) (fun pair ->
+      bind (!fetch_user_rsa_key_pair_raw_fn base) (fun pair ->
           (match Wire.get "public-key" pair, Wire.get "encrypted-private-key" pair with
            | Some (Wire.String _), Some (Wire.String _) -> ()
            | _ ->
@@ -1740,7 +1751,7 @@ let change_e2ee_password_impl _refresh_token user_uuid old_password new_password
           in
           bind (re_encrypt_private_key enc old_password new_password) (fun enc' ->
               bind (!upload_user_rsa_key_pair_fn base public_key enc') (fun _ ->
-                  !save_e2ee_password_fn new_password))))
+                  cache_password_after_upload new_password))))
 
 let change_e2ee_password_fn :
     (string option -> string option -> string -> string -> unit t) ref =

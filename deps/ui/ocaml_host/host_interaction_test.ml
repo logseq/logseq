@@ -422,6 +422,22 @@ let unconstrained_measure () =
     (Hashtbl.find_opt memo (Host_interaction.measure_width nan) = Some (10., 20.));
   check "A positive wrapping width was discarded" (Host_interaction.measure_width 50. = 50.)
 
+let capture_frame () =
+  let size ~y ~height ~lines =
+    let viewport = Lui_scene.rect 0. 98. 1140. (float (height - 98) *. 2.) in
+    Host_interaction.capture_frame ~minimum:220 ~usable_y:24 ~usable_height:900
+      ~y ~height ~backing:2. ~viewport ~content_top:116.
+      ~content_bottom:(116. +. float lines *. 48.) in
+  check "Short captures keep their initial frame" (size ~y:300 ~height:220 ~lines:1 = (300,220));
+  check "A wrapping draft grows downward from the anchored top"
+    (size ~y:300 ~height:220 ~lines:6 = (300,260));
+  check "Layout stabilizes after growth" (size ~y:300 ~height:260 ~lines:6 = (300,260));
+  check "Large captures stop at 80 percent of the usable display"
+    (size ~y:100 ~height:220 ~lines:80 = (100,720));
+  check "The panel moves up only enough to stay within the active screen"
+    (size ~y:800 ~height:220 ~lines:6 = (664,260));
+  check "Deleting lines keeps the anchored top" (size ~y:204 ~height:720 ~lines:1 = (204,220))
+
 let scroll_end () =
   let viewport = Lui_scene.rect 40. 100. 200. 300. in
   let x,y = Host_interaction.scroll_extent viewport ~right:340. ~bottom:900. in
@@ -567,7 +583,7 @@ let () =
       "nested hit geometry", nested_geometry_refresh;
       "incremental hit geometry", incremental_geometry_refresh;
       "overlay text", overlay_glyphs;
-      "unconstrained measure", unconstrained_measure; "scroll end", scroll_end ];
+      "unconstrained measure", unconstrained_measure; "scroll end", scroll_end; "capture frame", capture_frame ];
   List.iter (fun test ->
     try test () with Failure message -> failures := message :: !failures;
       Printf.eprintf "pointer hit: FAIL: %s\n%!" message)

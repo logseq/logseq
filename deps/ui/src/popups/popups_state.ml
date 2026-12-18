@@ -364,7 +364,8 @@ let set_pv t pv = update t (fun v -> { v with pv })
 
 let cm_focus_return = ref None
 
-let capture_cm_focus () =
+let prepare_context_menu () =
+  Properties_state.close_transient_view_overlays ();
   cm_focus_return :=
     (if Ui_services.env_native_block_controls ()
      then Ui_services.dom_active_element ()
@@ -1013,15 +1014,22 @@ let page_item_of_row ?(kind = Page_ref) i w =
     | Some (Wire.Bool b) -> b
     | _ -> false
   in
-  (* cljs page-on-chosen-handler: non-page results are inserted as uuid
-     page-refs ([[uuid]]) so retitling the target renames the link *)
+  (* cljs page-on-chosen-handler: page-ref search rows carry the exact
+     target to insert — a title only for a unique page, otherwise the
+     target uuid. Non-page rows always use uuid refs so retitling the
+     target renames the link. *)
+  let page_ref_target () =
+    match Wire.get w "page-ref" with
+    | Some (Wire.Uuid u) -> u
+    | Some (Wire.String s) when s <> "" -> s
+    | _ -> if is_page then title else uuid
+  in
   let act =
     if kind = Embed_ref then
       match Wire.map_get_int w "db/id" with
       | Some id -> Embed_target id
       | None -> invalid_arg "Node embed search result is missing db/id"
-    else if is_page then Emit ("[[" ^ title ^ "]]", 0)
-    else Emit ("[[" ^ uuid ^ "]]", 0)
+    else Emit ("[[" ^ page_ref_target () ^ "]]", 0)
   in
   (* cljs node-render: node icon + title, block rows carry a .breadcrumb
      row with the parent page path *)
@@ -1168,6 +1176,7 @@ let run_node_search t ac =
             ; (Wire.kw "include-breadcrumb?", Wire.Bool true)
             ; (Wire.kw "include-matched-count?", Wire.Bool true)
             ; (Wire.kw "built-in?", Wire.Bool (ac.kind = Page_ref))
+            ; (Wire.kw "page-ref?", Wire.Bool (ac.kind = Page_ref))
             ; (Wire.kw "dev?", Wire.Bool false) ])
      in
      let rows =
@@ -2636,11 +2645,8 @@ let prepare_configured ?(lease = fun () -> true) t ac =
                 if not (current ()) || Option.is_none result then Js.Promise.resolve () else
                 let* () = Outliner_ops.refresh_via_delta ~owner result in
                 let* () = Outliner_ops.require_refresh_success owner in
-                if current () then begin
+                if current () then
                   Properties_state.refresh_entity ac.auuid;
-                  if Dialogs_state.ready () && Dialogs_state.is_open "quick-add" then
-                    Quick_add_state.reload ()
-                end;
                 run rest
       in
       Editor_sink.focus_input ac.auuid;
@@ -2780,15 +2786,10 @@ let apply_item t ac ~meta it =
        | Runtime.Playback_time seconds ->
            insert_text ac
              (Printf.sprintf "{{youtube-timestamp %d}}" seconds) 0
-       | Runtime.Player_pending ->
+       | Runtime.Player_pending | Runtime.No_video ->
+           (* Without a ready player there is no timestamp to insert. Keep
+              the typed slash command and caret exactly as they were. *)
            Toast.warning (I18n.t "youtube/player-not-ready");
-           erase_trigger_text ac
-       | Runtime.No_video ->
-           Editor_actions.update_model ac.auuid (fun m ->
-               Edit_model.select
-                 (Edit_model.splice m 0 (S.length m.Edit_model.source) "")
-                 ~anchor:0 ~focus:0);
-           Outliner_ops.schedule_save ac.auuid "";
            Editor_sink.focus_input ac.auuid);
       close_ac t
   | Editor_cmd c ->
@@ -3155,7 +3156,7 @@ let selection_can_comment ~scope =
 ;;
 
 let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type = None) t ~scope ~ax ~atop ~abot ~block_id ~multi =
-  capture_cm_focus ();
+  prepare_context_menu ();
   let entries =
     (* cljs adds Developer tools only to the single-block menu *)
     let base =
@@ -3193,7 +3194,7 @@ let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type =
 ;;
 
 let open_cm_for_block ?math_tex t ~scope ~ax ~atop ~abot ~block_id ~entries ~highlighted =
-  capture_cm_focus ();
+  prepare_context_menu ();
   close_ac t;
   let flip = anchor_above atop abot in
   set_cm t (Some
@@ -3238,7 +3239,7 @@ let tag_entries ~title ~priv =
 
 let open_cm_tag t ~scope ~ax ~atop ~abot ~block_id ~tag_uuid ~tag_id ~tag_title
     ~priv =
-  capture_cm_focus ();
+  prepare_context_menu ();
   close_ac t;
   let flip = anchor_above atop abot in
   set_cm t (Some
@@ -3254,7 +3255,7 @@ let open_cm_tag t ~scope ~ax ~atop ~abot ~block_id ~tag_uuid ~tag_id ~tag_title
 (* cljs property/value.cljs: page-like reference values expose Open
    <title> and Open in sidebar instead of the owner block menu. *)
 let open_cm_property_ref t ~scope ~ax ~atop ~abot ~ref_uuid ~ref_title =
-  capture_cm_focus ();
+  prepare_context_menu ();
   close_ac t;
   let flip = anchor_above atop abot in
   set_cm t (Some

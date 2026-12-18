@@ -44,7 +44,6 @@ let pinned () : string list = []
 let toggle_pinned (_ : string) = report_unavailable "togglePinned"
 let slash_cmd_tags () : (string * string) list = []
 let exec_slash_command ?insert:_ _pid _tag = report_unavailable "execSlashCommand"
-let fire_db_hooks (_ : Wire.t) = ()
 let fire_route_changed (_ : Model.route) = ()
 
 (* kept annotation-free to avoid a Plugin_host <-> Sdk_api module
@@ -506,6 +505,52 @@ let () = popup_keydown_hook := popup_keydown
 let fire_theme_mode_changed mode =
   fire_event Plugin_protocol.Event_theme_changed
     (Json.Object ["mode", Json.String mode])
+
+(* Unlike the advisory graph event, each DB notification corresponds to a
+   transaction. Capture subscribers before deferring and keep the report on
+   its originating graph, even if a navigation happens before delivery. *)
+let fire_db_hooks payload =
+  let kind = Plugin_protocol.Event_db_changed in
+  let recipients = ref [] in
+  Plugin_runner.iter_instances (fun id runner ->
+    if Plugin_runner.current runner && Plugin_runner.has_subscription runner kind then
+      recipients := (id, runner) :: !recipients);
+  match !recipients, Wire.map_get_string payload "repo", Wire.get payload "delta" with
+  | (_ :: _ as subscribers), Some repo, Some delta when (Runtime.model ()).repo = Some repo ->
+      let entries field = match Wire.get delta field with
+        | Some (Wire.Map pairs) -> pairs
+        | _ -> [] in
+      let blocks = entries "blocks" and deleted = entries "deleted" in
+      let report = match Wire.get payload "tx-data" with
+        | Some (Wire.Array datoms) when List.length blocks + List.length deleted <= 512 ->
+            (* Preserve attribute namespaces in IDatom tuples. The entity
+               converter normally strips the block/ prefix from keywords. *)
+            let datom = function
+              | Wire.Array (eid :: Wire.Keyword attr :: rest) ->
+                  Wire.Array (eid :: Wire.String (":" ^ attr) :: rest)
+              | value -> value in
+            let meta = Option.value (Wire.get payload "tx-meta") ~default:(Wire.Map []) in
+            let value = Json.Object [
+              "blocks", Sdk_convert.json_of_wire (Wire.Array (List.map snd blocks));
+              "deletedBlockUuids", Sdk_convert.json_of_wire (Wire.Array (List.map fst deleted));
+              "txData", Sdk_convert.json_of_wire (Wire.Array (List.map datom datoms));
+              "txMeta", Sdk_convert.json_of_wire meta] in
+            (match Plugin_protocol.validate_value value with Ok () -> Some value | Error _ -> None)
+        | _ -> None in
+      let args = Option.value report ~default:(Json.Object [
+        "blocks", Json.Array [||]; "deletedBlockUuids", Json.Array [||];
+        "txData", Json.Array [||]; "truncated", Json.Bool true]) in
+      ignore (Host.set_timeout (fun () ->
+        if (Runtime.model ()).repo = Some repo then
+          List.iter (fun (id, runner) ->
+            if Plugin_runner.current runner then
+              match Plugin_protocol.plugin_id id with
+              | Error _ -> ()
+              | Ok pid ->
+                  let services, reads, writes = Plugin_read_services.capture_editor ~id:pid in
+                  Plugin_runner.fire_event ~writes runner kind ~args services reads)
+            subscribers) 0)
+  | _ -> ()
 
 let fire_graph_changed () =
   fire_event Plugin_protocol.Event_graph_changed (Json.Object [])

@@ -68,13 +68,25 @@ type host =
 let rec settle (h : host) n : unit Js.Promise.t =
   if
     n <= 0
-    || ((not !S.structure_pending)
+    || ((not (S.structure_pending ()))
         && Queue.is_empty S.pending_edit_actions
         && Option.is_none !S.merge_plan_seq)
   then Js.Promise.resolve ()
   else
     let* () = h.wait_ms 25 in
     settle h (n - 1)
+
+(* Hold the structural input gate without depending on a particular
+   structural operation; these tests exercise queued input ordering. *)
+let hold_structure_input () =
+  let token = ref () in
+  S.structure_owner := Some
+    { S.structure_token = token
+    ; S.structure_completion = Js.Promise.resolve ()
+    ; S.structure_phase = S.Structure_committing
+    }
+
+let release_structure_input () = S.structure_owner := None
 
 (* ---------- model <-> wire fixtures ---------- *)
 
@@ -279,7 +291,7 @@ let current_titles () =
 
 let reset_editor () =
   Ops.cancel_pending_save ();
-  S.structure_pending := false;
+  release_structure_input ();
   Queue.clear S.pending_edit_actions;
   S.pending_focus := None;
   S.set (fun st -> { st with S.editing = None })
@@ -719,7 +731,7 @@ let test_node_reference_suggestions (h : host) =
     ([W.kw "block/uuid",W.Uuid uuid;W.kw "block/title",W.String title;
       W.kw "page?",W.Bool page] @ extra) in
   let results = [
-    row "target-page" "Target Page" true [];
+    row "target-page" "Target Page" true [W.kw "page-ref", W.Uuid "target-page"];
     row "class-page" "Whiteboard" true [W.kw "tag?",W.Bool true];
     row target "Target linked title" false
       [W.kw "block.temp/original-title",W.String "[[raw-reference-uuid]]"];
@@ -761,6 +773,10 @@ let test_node_reference_suggestions (h : host) =
          (not (List.exists (fun item ->
             item.Popups_state.ai_label = "Tar private property"
             || item.ai_label = "Target editing block") ac.items));
+       check "node search inserts the worker-provided page reference target"
+         (List.exists (fun item ->
+            item.Popups_state.ai_act = Popups_state.Emit ("[[target-page]]", 0))
+            ac.items);
        (match List.find_opt (fun item ->
           item.Popups_state.ai_act = Popups_state.Emit ("[[" ^ target ^ "]]",0)) ac.items with
         | Some item ->
@@ -1016,6 +1032,37 @@ let test_autocomplete_explicit_flush (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_page_selection_preserves_immediate_typing (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "" ];
+  install_worker ~repo:h.repo h;
+  let previous_popup = !Popups_state.active in
+  let popup = Popups_state.make (Signal.scheduler ()) in
+  let query = "Orchid Launch" in
+  let typed = "[[" ^ query in
+  set_editing ~uuid:"b1" ~buffer:typed ~caret:(String.length typed) ~base:"";
+  Popups_state.open_ac ~tpos:0 ~autopair:false ~query popup Popups_state.Page_ref;
+  (match (Popups_state.get popup).Popups_state.ac with
+   | Some ac ->
+       let item =
+         Popups_state.mk_item ~key:("new:" ^ query) ~label:query
+           (Popups_state.Emit ("[[" ^ query ^ "]]", 0))
+       in
+       Popups_state.apply_item popup ac ~meta:false item;
+       Editor_keys.apply_input "b1" (EI.Insert " #Research");
+       let expected = "[[" ^ query ^ "]] #Research" in
+       check "typing immediately after page completion is retained"
+         (A.live_buffer "b1" = expected
+          && match !Ops.pending_save with
+             | Some save -> save.Ops.uuid = "b1" && save.title = expected
+             | None -> false)
+   | None -> check "page completion popup opens" false);
+  Ops.cancel_pending_save ();
+  Popups_state.close_ac popup;
+  Popups_state.active := previous_popup;
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_autocomplete_save_gate_is_block_scoped (h : host) =
   let* () = settle h 40 in
   stage_page h
@@ -1047,12 +1094,12 @@ let test_queued_input (h : host) =
   install_worker ~repo:h.repo h;
   (* text-level input paints live while a structure op holds the gate;
      structural intents still queue and replay in order *)
-  S.structure_pending := true;
+  hold_structure_input ();
   Editor_keys.apply_input "b1" (EI.Insert "q");
   check "input paints live" ((editing_now ()).S.buffer = "helloq");
   Editor_keys.apply_input "b1" (EI.Delete EI.Del_backward);
   check "structural op still queued" ((editing_now ()).S.buffer = "helloq");
-  S.structure_pending := false;
+  release_structure_input ();
   S.drain_edit_actions ();
   check "queued op replays" ((editing_now ()).S.buffer = "hello");
   let* () = Ops.flush_pending_save () in
@@ -1061,11 +1108,11 @@ let test_queued_input (h : host) =
      later session restore receives its first character exactly once. *)
   let restore = editing_now () in
   set_editing ~uuid:"b1" ~buffer:"hello" ~caret:5 ~base:"hello";
-  S.structure_pending := true;
+  hold_structure_input ();
   Editor_keys.apply_input "retired-sink" (EI.Insert "r");
   check "retired sink input paints live" ((editing_now ()).S.buffer = "hellor");
   S.set (fun st -> { st with S.editing = Some restore });
-  S.structure_pending := false;
+  release_structure_input ();
   S.drain_edit_actions ();
   check "restored session replays retired input once" ((editing_now ()).S.buffer = "hellor");
   check "replay drains real input count" (!S.pending_edit_real = 0);
@@ -1750,7 +1797,7 @@ let test_indent_undo_key_dispatch (h : host) =
     ((editing_now ()).model.EM.caret=2);
   Editor_keys.apply_input "b2" (EI.Key (EM.key_ev "Tab",false));
   let* () = h.wait_ms 25 in
-  check "Indent is pending when the editing undo shortcut arrives" !S.structure_pending;
+  check "Indent is pending when the editing undo shortcut arrives" (S.structure_pending ());
   let base = Ui_services.dom_body () in
   let input = {base with Ui_services.editable=(fun () -> true);
     attr=(function "data-block-id" -> Some "b2" | _ -> None)} in
@@ -3208,21 +3255,31 @@ let test_youtube_timestamp_selection (h : host) =
         install_worker ~repo:h.repo h;
         let source = prefix ^ "/Timestamp" in
         set_editing ~uuid:"b1" ~buffer:source ~caret:(String.length source) ~base:prefix;
+        Ops.schedule_save "b1" source;
         Popups_state.open_ac ~tpos:(String.length prefix) ~autopair:false popup Popups_state.Slash;
         Runtime.video_timestamp := (fun () -> playback);
         let ac = Option.get (Popups_state.get popup).Popups_state.ac in
         Popups_state.apply_item popup ac ~meta:false
           (Popups_state.mk_item ~key:"timestamp" ~label:"" (Editor_cmd "youtube-timestamp"));
+        let expected_caret =
+          match playback with
+          | Runtime.Playback_time seconds ->
+              String.length prefix
+              + String.length (Printf.sprintf "{{youtube-timestamp %d}}" seconds)
+          | Runtime.Player_pending | Runtime.No_video -> String.length source
+        in
         check "YouTube timestamp selection matches the available player state"
-          (A.live_buffer "b1" = expected);
+          (A.live_buffer "b1" = expected
+           && (editing_now ()).S.model.EM.caret = expected_caret);
         let* () = Ops.flush_pending_save () in
         let* () = settle h 40 in
         check "YouTube timestamp selection persists the resulting host text"
           (current_titles () = [String.trim expected]);
         run rest in
-  run ["Host ", Runtime.No_video, ""; "", Runtime.No_video, "";
+  run ["Host ", Runtime.No_video, "Host /Timestamp";
+       "", Runtime.No_video, "/Timestamp";
        "Host ", Runtime.Playback_time 12, "Host {{youtube-timestamp 12}}";
-       "Host ", Runtime.Player_pending, "Host "]
+       "Host ", Runtime.Player_pending, "Host /Timestamp"]
   |> Js.Promise.catch (fun _ -> Runtime.video_timestamp := previous;
     failwith "YouTube timestamp selection test failed")
 
@@ -3246,9 +3303,89 @@ let test_quick_add_opening (h : host) =
   let* () = settle h 40 in
   check "Quick Add opens its dialog and edits its last existing note"
     (Dialogs_state.is_open "quick-add" && S.editing_uuid () = Some "quick-note");
+  let support = !Keymap_data.quick_capture_support in
+  let mac = Ui_services.env_is_mac () in
+  let chord = EM.key_ev ~shift:true ~meta:mac ~ctrl:(not mac) "l" in
+  Keymap_data.quick_capture_support := Some (fun _ -> true);
+  check "The Quick Add editor accepts the global capture chord"
+    (Editor_keys.quick_add_key_event chord);
+  let scope = S.selection_scope () in
+  reset_editor ();
+  A.select_single_in ~scope:"quick-add" "quick-note";
+  check "The capture chord still submits with a block selected"
+    (S.editing () = None && S.selection_active () && Editor_keys.quick_add_key_event chord);
+  Dialogs_state.open_ "help";
+  check "A dialog above Quick Add blocks the capture chord"
+    (not (Editor_keys.quick_add_key_event chord));
+  Dialogs_state.close_named "help";
+  A.clear_selection ~scope ();
+  check "The capture chord also works without a selection"
+    (Editor_keys.quick_add_key_event chord);
   Dialogs_state.close_named "quick-add";
   Runtime.worker := Some worker;
+  check "The capture chord does not submit outside Quick Add"
+    (not (Editor_keys.quick_add_key_event chord));
+  Keymap_data.quick_capture_support := support;
+  Js.Promise.resolve ()
+
+let test_quick_add_pending_indent (h : host) =
+  let* () = settle h 40 in
   reset_editor ();
+  stage_page h [];
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker and previous = Quick_add_state.value () in
+  let parent = Test_check.block "qa-parent" "Parent" in
+  let note = "qa-note" in
+  let nested = ref false and saved = ref "Note" in
+  let tree () =
+    let child = Test_check.block note !saved in
+    if !nested then [{ parent with Model.block_children = [child] }]
+    else [parent; child] in
+  let displayed_nested () =
+    match (Quick_add_state.value ()).blocks with
+    | [{ Model.block_children = [child]; _ }] -> child.block_uuid = Some note
+    | _ -> false in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/get-page-blocks-tree", [_; W.Uuid "qa-page"; _] ->
+        Js.Promise.resolve (W.List (List.map block_w (tree ())))
+    | "thread-api/apply-outliner-ops", [_; W.Array [op]; _] ->
+        (match op with
+         | W.Array [W.Keyword "save-block"; W.Array (block :: _)] ->
+             saved := Option.get (W.map_get_string block "block/title")
+         | W.Array [W.Keyword "indent-outdent-blocks"; W.Array [_; W.Bool indent; _]] ->
+             (* The text save has settled but the worker has not moved the
+                row yet. The visible draft must already show its new parent. *)
+             nested := indent;
+             check "Quick Add keeps the optimistic hierarchy through the text save"
+               (displayed_nested () = !nested)
+         | _ -> ());
+        worker.Worker_client.invoke_fn name args
+    | _ -> worker.Worker_client.invoke_fn name args)};
+  A.quick_add_open_dialog "qa-page" (tree ());
+  let* () = h.wait_ms 25 in
+  let move ~shift text =
+    Editor_keys.apply_input note (EI.Insert text);
+    Editor_keys.apply_input note (EI.Key (EM.key_ev ~shift "Tab", false));
+    let* () = settle h 40 in
+    check "Quick Add reconciles the moved row and retains the editor"
+      (displayed_nested () = not shift && !nested = not shift &&
+       S.editing_uuid () = Some note && (editing_now ()).S.buffer = !saved);
+    Js.Promise.resolve () in
+  let* () = move ~shift:false "a" in
+  let* () = move ~shift:true "b" in
+  check "Quick Add persists pending input before both moves"
+    (op_names () = ["save-block"; "indent-outdent-blocks"; "save-block"; "indent-outdent-blocks"]);
+  Editor_keys.apply_input note (EI.Insert "c");
+  let* () = Ops.flush_pending_save () in
+  check "An ordinary text save still refreshes the Quick Add draft"
+    (match (Quick_add_state.value ()).blocks with
+     | [_; child] -> child.Model.block_title = "Noteabc"
+     | _ -> false);
+  reset_editor ();
+  Dialogs_state.close_named "quick-add";
+  Quick_add_state.set (fun _ -> previous);
+  Runtime.worker := Some worker;
   Js.Promise.resolve ()
 
 let test_page_icon_refresh (h : host) =
@@ -3836,7 +3973,26 @@ let test_native_drag_rect_reply (h : host) =
      | Some { S.target = Some (target, Block_drag.Top); _ } ->
          target.S.scope = "main" && target.S.uuid = "rect-target"
      | _ -> false);
+  let top = S.drag () in
+  pending := true;
+  let move scope x =
+    Editor_keys.on_native_pointermove (native_drag_event ~scope ~uuid:"rect-target"
+      ~content_left:0. ~pending ~buttons:1 ~x ~y:20.) in
+  move "main" 20.;
+  move "main" 50.;
+  check "remeasuring the same row keeps its indicator visible" (S.drag () = top);
+  pending := false;
+  Editor_keys.on_native_node_rect ();
+  check "a fresh measurement updates the indicator at the latest pointer position"
+    (match S.drag () with
+     | Some { S.target = Some (_, Block_drag.Nested); _ } -> true
+     | _ -> false);
+  pending := true;
+  move "sidebar" 50.;
+  check "another view of the same block cannot reuse the old drop target"
+    (match S.drag () with Some drag -> drag.S.target = None | None -> false);
   Editor_keys.drag_cancel ();
+  pending := false;
   Editor_keys.on_native_node_rect ();
   check "node-rect reply cannot revive a cancelled drag" (S.drag () = None);
   Editor_keys.drag_reset ();
@@ -4618,9 +4774,11 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_query_navigation_conversion h in
   let* () = test_youtube_timestamp_selection h in
   let* () = test_quick_add_opening h in
+  let* () = test_quick_add_pending_indent h in
   let* () = test_reference_preview h in
   let* () = test_autocomplete_dismiss_resumes_pending_save h in
   let* () = test_autocomplete_explicit_flush h in
+  let* () = test_page_selection_preserves_immediate_typing h in
   let* () = test_autocomplete_save_gate_is_block_scoped h in
   let* () = test_queued_input h in
   let* () = test_failed_apply_keeps_base h in

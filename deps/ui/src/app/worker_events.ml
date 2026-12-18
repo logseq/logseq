@@ -30,6 +30,8 @@ let on_index_progress repo (payload : Wire.t) =
     | _ -> ""
   in
   let status = str "status" in
+  let stage = str "stage" in
+  let previous = (Runtime.model ()).Model.index_build in
   let build_id =
     match Wire.get payload "build-id" with
     | Some (Wire.String s) -> Some s
@@ -37,13 +39,13 @@ let on_index_progress repo (payload : Wire.t) =
   in
   let notify_completion =
     status = "completed"
-    && (Runtime.model ()).Model.index_build.ib_notify_repo = Some repo
+    && previous.ib_notify_repo = Some repo
   in
   Runtime.send
     (Action.Search_index_progress
        { Model.ip_repo = repo
        ; ip_status = status
-       ; ip_stage = str "stage"
+       ; ip_stage = stage
        ; ip_progress =
            Option.value (Wire.map_get_int payload "progress") ~default:0
        ; ip_build_id = build_id
@@ -53,6 +55,12 @@ let on_index_progress repo (payload : Wire.t) =
     Toast.show ~kind:"success" (I18n.t "search/indices-rebuilt-success");
   match status, build_id with
   | "completed", Some bid ->
+      (* Index writes do not advance the graph basis. Idle also follows
+         failed builds, so only a successful FTS completion invalidates rows. *)
+      if stage = "search-index" && Runtime.repo () = repo
+         && not (previous.ib_repo = repo && previous.ib_build_id = build_id
+                 && previous.ib_status = "completed")
+      then !Runtime.refresh_full_text_queries ();
       ignore
         (Ui_services.timers_timeout
            (fun () ->
@@ -80,6 +88,11 @@ let dispatch kind payload =
           Toast.show ?key:t.Model.toast_key ?duration:t.toast_duration ~kind:t.toast_kind
             t.toast_text
       | None -> ())
+  | "daemon-stream-restored" ->
+      if payload = Wire.String (Runtime.repo ()) then begin
+        Subs.on_stream_restored ();
+        !Runtime.rtc_stream_restored ()
+      end
   | "sync-db-changes" ->
       Subs.on_db_changes payload;
       if Ui_services.env_native_block_controls () then Asset_dom.retry_pending ()
@@ -178,7 +191,7 @@ let ui_busy ~now ~last_fire =
   let ui_active =
     editing_active && now -. !last_ui_input_ms < edit_input_idle_ms
   in
-  !Editor_state.structure_pending || typing_active || edit_throttled || ui_active
+  Editor_state.structure_pending () || typing_active || edit_throttled || ui_active
   (* The slash menu closes before an asynchronous portable command finishes. *)
   || Plugin_host.command_pending ()
   (* Inspect overlays only when the state guards would otherwise allow reload. *)
@@ -193,7 +206,9 @@ let init () =
      to read every edge between worker events and the UI *)
   Subs_state.i18n := I18n.t;
   Subs.install_hooks
-    { Subs.reload = Router.reload
+    { Subs.reload = (fun () ->
+        if !Quick_add_state.standalone then ignore (Quick_add_state.refresh ())
+        else Router.reload ())
     ; refresh_page_side = (fun p -> !Runtime.refresh_page_side p)
     ; prune_overrides = Editor_state.prune_overrides
     ; invalidate_pull_uuids =
@@ -256,7 +271,6 @@ let init () =
       Editor_actions.flush_edit ();
       Editor_actions.structure_owner := None;
       Option.iter Editor_actions.retire_split !Editor_actions.active_split_batch;
-      Editor_state.structure_pending := false;
       Subs.clear_pending_deltas ();
       (* a route change abandons the old page's selection/editor state —
          leaving `selected` behind keeps the selection action bar visible
@@ -270,7 +284,7 @@ let init () =
   (* A hidden browser tab can suspend the debounce timer. Send the
      pending edit while the worker is still reachable. *)
   Ui_services.dom_on_document_event "visibilitychange" (fun _ ->
-    if not (Ui_services.dom_document_visible ()) && not !Editor_state.structure_pending then
+    if not (Ui_services.dom_document_visible ()) && not (Editor_state.structure_pending ()) then
       match !Outliner_ops.pending_save with
       | Some save when not (!Outliner_ops.autocomplete_owns_save_block save.uuid) ->
           ignore (Outliner_ops.flush_pending_save ())

@@ -17,7 +17,7 @@
 
 open Lui_elements
 
-let header_height = 48
+let header_height = Ui_components.window_header_height
 let leading_controls_width = 64
 
 (* the web twin mounts #skip-to-main (a11y skip link, CSS-hidden until
@@ -74,6 +74,7 @@ let dots_btn : t =
         Runtime.send (Action.Page_menu_set None);
         Runtime.flush ())
       else (
+          !Settings_state.prepare_window ();
           let x = Host.inner_width () -. 48. in
           Runtime.send
             (Action.Page_menu_set (Some (x, 48., 48., true, None)))))
@@ -271,6 +272,7 @@ let topbar (ms : Model.t Signal.signal) : t =
             ; local_graph_sync_button ms
             ; home_item ms
             ; back_and_forward ()
+            ; Settings_server_view.server_indicator ()
             ; Left_sidebar_view.plugins_toolbar ms
             ; dots_btn
             ; right_toggle_btn ms ]) ]))
@@ -500,13 +502,24 @@ let main_scroll (ms : Model.t Signal.signal) : t =
             ~max_width:(reactive
               (fun (m : Model.t) _preferences viewport_width ->
                 let wide_mode = Settings_state.storage_bool "wide-mode" ~default:false in
+                let node_page =
+                  match m.Model.route_page with
+                  | Some p -> p.Model.page_is_tag || p.Model.page_is_property
+                  | None -> false
+                in
                 match m.route with
                 | Model.All_pages -> int_of_float viewport_width
-                | _ -> if wide_mode then 1440 else 960)
+                | _ when wide_mode || node_page -> int_of_float viewport_width
+                | _ -> 960)
               ms preferences (Signal.value st.Sidebar_state.viewport_w))
             ~data_attrs:(reactive (fun (m : Model.t) ->
               [ ("data-is-margin-less-pages", "false");
-                ("data-is-full-width", string_of_bool (m.route = Model.All_pages)) ]) ms)
+                ("data-is-full-width",
+                 string_of_bool
+                   (m.route = Model.All_pages
+                    || match m.Model.route_page with
+                       | Some p -> p.Model.page_is_tag || p.Model.page_is_property
+                       | None -> false)) ]) ms)
             [ column ~key:"content-wrap" ~min_width:0
                 [ Page.region ms;
                   reactive ~equal:(fun (a : Model.t) (b : Model.t) ->
@@ -681,7 +694,7 @@ let shell_contents (ms : Model.t Signal.signal) : t =
 
 (* Reconcile the mounted interface after dictionary loading while retaining
    the reducer, graph worker, editor sessions and dock state. *)
-let shell (ms : Model.t Signal.signal) : t =
+let localized contents : t =
  Lui_elements.scoped (fun context ->
   let revision = Signal.state context.Lui_ui.ui_scheduler 0 in
   let refresh () =
@@ -694,7 +707,9 @@ let shell (ms : Model.t Signal.signal) : t =
     match !Platform_native.document_refresh with
     | Some current when current == refresh -> Platform_native.document_refresh := None
     | _ -> ());
-  let body =
+  reactive (fun _ -> contents ()) (Signal.value revision))
+
+let shell (ms : Model.t Signal.signal) : t =
     Ui_parts.class_signal ms
       (fun (m : Model.t) ->
         "theme-container-inner"
@@ -705,6 +720,4 @@ let shell (ms : Model.t Signal.signal) : t =
       (Ui_components.with_props
          [ Ui_components.Prop.height_viewport 1. ]
          (stack ~key:"wrapper" ~accessibility_identifier:"app-container-wrapper"
-            [ reactive (fun _ -> shell_contents ms) (Signal.value revision) ]))
-  in
-  body)
+            [ localized (fun () -> shell_contents ms) ]))

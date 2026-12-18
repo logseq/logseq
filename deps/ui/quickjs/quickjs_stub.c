@@ -24,11 +24,33 @@ static const char *error_names[] = {
    primary runaway guard. */
 #define MAX_CALLS 256
 #define MAX_CALLBACKS 1024
+#define MAX_HOST_METHODS 128
+/* Runaway guards, both charged to a whole activation round:
+
+   - CPU_BUDGET is thread CPU time. Wall time inside the slice is not
+     execution: a preempted process inflates monotonic() without the plugin
+     running a single bytecode.
+   - WALL_BUDGET spans host round-trips the plugin cannot control (worker
+     queries behind startup indexing).
+   - PUMP_SLICE is the soft boundary of one poll turn. It only decides when
+     a pump stops handing jobs to the engine *between* jobs; an interrupted
+     call cannot be resumed, so the interrupt hook must never fire on it. */
+#define CPU_BUDGET 0.1
+#define WALL_BUDGET 10.0
+#define PUMP_SLICE 0.005
 
 typedef struct {
     int state, id, operation;
     JSValue resolve, reject, arguments;
 } Pending;
+
+/* Host methods are declared once in Plugin_protocol.host_methods and pushed
+   here at creation, so the JavaScript name table and the decoder's wire
+   operation numbers share one source. */
+typedef struct {
+    char *name;
+    int operation, arguments, callback_argument, entry_only;
+} HostMethod;
 
 typedef struct Bridge {
     JSRuntime *runtime;
@@ -36,6 +58,13 @@ typedef struct Bridge {
     JSValue handler, result, object_proto, array_proto;
     JSValue callbacks[MAX_CALLBACKS];
     int callback_count, selected_slot;
+    /* Released slots, reused before the high-water mark grows: a reactive view
+       whose shape changes allocates a slot per new path, so a fixed 1024-slot
+       ceiling without reuse retired the runtime on ordinary plugins. */
+    int free_slots[MAX_CALLBACKS];
+    int free_count;
+    HostMethod methods[MAX_HOST_METHODS];
+    int method_count;
     JSClassID object_class, array_class;
     pthread_t owner;
     int error, interrupted, active, epoch, next_request, calls;
@@ -107,11 +136,17 @@ static void clear_exception(Bridge *bridge) {
     JS_FreeValue(bridge->context, exception);
 }
 
+/* The engine calls this from inside a running call, so returning 1 abandons
+   that call: the bytecode, its pending microtasks and any partially built
+   value are lost. Only a genuine budget overrun may do that; the pump slice
+   is not one, because a single synchronous entry (a view render, a tree
+   serialization, a batch of host replies) routinely needs longer than a
+   turn and killing the runtime for it made ordinary plugins unusable. */
 static int interrupt(JSRuntime *runtime, void *opaque) {
     Bridge *bridge = opaque;
     (void)runtime;
-    if (monotonic() >= bridge->deadline ||
-        bridge->execution + (thread_cpu() - bridge->cpu_before) >= 0.1) {
+    if (monotonic() >= bridge->wall_deadline ||
+        bridge->execution + (thread_cpu() - bridge->cpu_before) >= CPU_BUDGET) {
         bridge->interrupted = 1;
         return 1;
     }
@@ -128,7 +163,7 @@ static double enter(Bridge *bridge, double slice) {
 static void leave(Bridge *bridge, double before) {
     (void)before;
     bridge->execution += thread_cpu() - bridge->cpu_before;
-    if (bridge->interrupted || bridge->execution >= 0.1 ||
+    if (bridge->interrupted || bridge->execution >= CPU_BUDGET ||
         monotonic() >= bridge->wall_deadline)
         bridge->error = RESOURCE;
 }
@@ -166,6 +201,7 @@ static void destroy(Bridge *bridge) {
         JS_FreeValue(bridge->context, bridge->array_proto);
         JS_FreeContext(bridge->context);
     }
+    for (int i = 0; i < bridge->method_count; i++) free(bridge->methods[i].name);
     if (bridge->runtime) JS_FreeRuntime(bridge->runtime);
     free(bridge);
 }
@@ -451,38 +487,75 @@ static JSModuleDef *deny_module(JSContext *context, const char *name, void *opaq
     return NULL;
 }
 
+/* Slots are 1-based: 0 is reserved for the plugin entry point, which is not a
+   host callback. */
+static int take_callback_slot(Bridge *bridge) {
+    if (bridge->free_count > 0) return bridge->free_slots[--bridge->free_count];
+    if (bridge->callback_count >= MAX_CALLBACKS) return 0;
+    return ++bridge->callback_count;
+}
+
+static void release_callback_slot(Bridge *bridge, int slot) {
+    if (slot < 1 || slot > bridge->callback_count) return;
+    if (!JS_IsFunction(bridge->context, bridge->callbacks[slot - 1])) return;
+    JS_FreeValue(bridge->context, bridge->callbacks[slot - 1]);
+    bridge->callbacks[slot - 1] = JS_UNDEFINED;
+    bridge->free_slots[bridge->free_count++] = slot;
+}
+
+static int slot_is_live(Bridge *bridge, int slot) {
+    return slot >= 1 && slot <= bridge->callback_count &&
+           JS_IsFunction(bridge->context, bridge->callbacks[slot - 1]);
+}
+
 static JSValue host_request(JSContext *context, JSValueConst this_value, int argc,
                             JSValueConst *argv, int magic, JSValue *data) {
     (void)this_value; (void)magic;
     Bridge *bridge = JS_GetContextOpaque(context);
     int operation = JS_VALUE_GET_INT(data[1]);
     int arguments = JS_VALUE_GET_INT(data[2]);
+    int callback_arg = JS_VALUE_GET_INT(data[3]);
+    int entry_only = JS_VALUE_GET_INT(data[4]);
     if (argc != arguments)
         return JS_Throw(context, JS_NewString(context, error_names[INVALID]));
     if (!bridge->active || JS_VALUE_GET_INT(data[0]) != bridge->epoch)
         return JS_Throw(context, JS_NewString(context, error_names[CANCELLED]));
-    int callback_arg = operation == 9 || operation == 44 || operation == 45 ? 1 : operation == 35 ? 0 : -1;
-    if (operation == 9 && bridge->selected_slot != 0)
+    if (entry_only && bridge->selected_slot != 0)
         return JS_Throw(context, JS_NewString(context, error_names[UNSUPPORTED]));
     if (callback_arg >= 0 && !JS_IsFunction(context, argv[callback_arg]))
         return JS_Throw(context, JS_NewString(context, error_names[INVALID]));
-    if (callback_arg >= 0 && bridge->callback_count >= MAX_CALLBACKS)
-        return JS_Throw(context, JS_NewString(context, error_names[RESOURCE]));
     if (bridge->calls >= MAX_CALLS || bridge->next_request == INT_MAX) {
         bridge->error = RESOURCE;
         return JS_ThrowInternalError(context, "Plugin request budget exhausted");
     }
+    int slot = 0;
+    if (callback_arg >= 0) {
+        slot = take_callback_slot(bridge);
+        if (slot == 0) {
+            bridge->error = RESOURCE;
+            return JS_Throw(context, JS_NewString(context, error_names[RESOURCE]));
+        }
+    }
     int index = 0;
     while (index < MAX_CALLS && bridge->pending[index].state) index++;
-    if (index == MAX_CALLS) { bridge->error = RESOURCE; return JS_ThrowOutOfMemory(context); }
+    if (index == MAX_CALLS) {
+        if (slot) release_callback_slot(bridge, slot);
+        bridge->error = RESOURCE;
+        return JS_ThrowOutOfMemory(context);
+    }
     JSValue input = JS_NewArray(context);
-    if (JS_IsException(input)) { bridge->error = RESOURCE; return input; }
+    if (JS_IsException(input)) {
+        if (slot) release_callback_slot(bridge, slot);
+        bridge->error = RESOURCE;
+        return input;
+    }
     for (int i = 0; i < argc; i++) {
         JSValue argument = callback_arg == i
-            ? JS_NewInt32(context, bridge->callback_count + 1) : JS_DupValue(context, argv[i]);
+            ? JS_NewInt32(context, slot) : JS_DupValue(context, argv[i]);
         if (JS_DefinePropertyValueUint32(context, input, i, argument,
                                         JS_PROP_ENUMERABLE) < 0) {
             JS_FreeValue(context, input);
+            if (slot) release_callback_slot(bridge, slot);
             bridge->error = RESOURCE;
             return JS_EXCEPTION;
         }
@@ -491,13 +564,13 @@ static JSValue host_request(JSContext *context, JSValueConst this_value, int arg
     JSValue promise = JS_NewPromiseCapability(context, functions);
     if (JS_IsException(promise)) {
         JS_FreeValue(context, input);
+        if (slot) release_callback_slot(bridge, slot);
         bridge->error = RESOURCE;
         return promise;
     }
     bridge->pending[index] = (Pending){1, ++bridge->next_request, operation,
                                       functions[0], functions[1], input};
-    if (callback_arg >= 0)
-        bridge->callbacks[bridge->callback_count++] = JS_DupValue(context, argv[callback_arg]);
+    if (slot) bridge->callbacks[slot - 1] = JS_DupValue(context, argv[callback_arg]);
     bridge->calls++;
     return promise;
 }
@@ -527,7 +600,7 @@ CAMLprim value logseq_quickjs_create(value limits) {
     JS_SetMaxStackSize(bridge->runtime, Long_val(Field(limits, 1)));
     JS_SetInterruptHandler(bridge->runtime, interrupt, bridge);
     JS_SetModuleLoaderFunc(bridge->runtime, NULL, deny_module, bridge);
-    bridge->wall_deadline = monotonic() + 10;
+    bridge->wall_deadline = monotonic() + WALL_BUDGET;
     bridge->deadline = monotonic() + 0.1;
     bridge->context = JS_NewContext(bridge->runtime);
     if (!bridge->context) goto failed;
@@ -562,8 +635,8 @@ CAMLprim value logseq_quickjs_load(value handle, value source) {
     size_t length = caml_string_length(source);
     if (length > bridge->source_limit) CAMLreturn(Val_int(RESOURCE + 1));
     if (!valid_utf8((const unsigned char *)String_val(source), length)) CAMLreturn(Val_int(INVALID + 1));
-    bridge->wall_deadline = monotonic() + 10;
-    double before = enter(bridge, 0.1);
+    bridge->wall_deadline = monotonic() + WALL_BUDGET;
+    double before = enter(bridge, PUMP_SLICE);
     JSValue module = JS_Eval(bridge->context, String_val(source), length, "plugin.mjs",
                             JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     if (!JS_IsException(module)) {
@@ -593,7 +666,57 @@ CAMLprim value logseq_quickjs_load(value handle, value source) {
 CAMLprim value logseq_quickjs_has_callback(value handle, value slot) {
     CAMLparam2(handle, slot);
     Bridge *bridge = owned(handle);
-    CAMLreturn(Val_bool(Int_val(slot) >= 1 && Int_val(slot) <= bridge->callback_count));
+    CAMLreturn(Val_bool(slot_is_live(bridge, Int_val(slot))));
+}
+
+CAMLprim value logseq_quickjs_release_callback(value handle, value slot) {
+    CAMLparam2(handle, slot);
+    Bridge *bridge = owned(handle);
+    release_callback_slot(bridge, Int_val(slot));
+    CAMLreturn(Val_unit);
+}
+
+/* Live host callbacks, for diagnostics and for the probes that assert slot
+   bookkeeping stays bounded. */
+CAMLprim value logseq_quickjs_callback_count(value handle) {
+    CAMLparam1(handle);
+    Bridge *bridge = owned(handle);
+    int live = 0;
+    for (int i = 0; i < bridge->callback_count; i++)
+        if (JS_IsFunction(bridge->context, bridge->callbacks[i])) live++;
+    CAMLreturn(Val_int(live));
+}
+
+/* Limits exported so the OCaml side does not repeat them as literals; it
+   asserts agreement with Plugin_protocol once at initialization. */
+CAMLprim value logseq_quickjs_max_callbacks(value unit) {
+    CAMLparam1(unit);
+    CAMLreturn(Val_int(MAX_CALLBACKS));
+}
+
+CAMLprim value logseq_quickjs_max_calls(value unit) {
+    CAMLparam1(unit);
+    CAMLreturn(Val_int(MAX_CALLS));
+}
+
+/* config is [| operation; arguments; callback_argument; entry_only |]. */
+CAMLprim value logseq_quickjs_add_method(value handle, value name, value config) {
+    CAMLparam3(handle, name, config);
+    if (Wosize_val(config) != 4) caml_invalid_argument("QuickJS host method config");
+    Bridge *bridge = owned(handle);
+    if (bridge->method_count >= MAX_HOST_METHODS)
+        caml_invalid_argument("Too many QuickJS host methods");
+    size_t length = caml_string_length(name);
+    char *copy = malloc(length + 1);
+    if (!copy) caml_raise_out_of_memory();
+    memcpy(copy, String_val(name), length + 1);
+    HostMethod *method = &bridge->methods[bridge->method_count++];
+    method->name = copy;
+    method->operation = Int_val(Field(config, 0));
+    method->arguments = Int_val(Field(config, 1));
+    method->callback_argument = Int_val(Field(config, 2));
+    method->entry_only = Int_val(Field(config, 3)) != 0;
+    CAMLreturn(Val_unit);
 }
 
 static value start_impl(value handle, value slot, int with_args, value payload) {
@@ -601,7 +724,12 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
     Bridge *bridge = owned(handle);
     if (bridge->active || JS_IsUndefined(bridge->handler)) CAMLreturn(Val_int(INVALID + 1));
     int selected = Int_val(slot);
-    if (selected < 0 || selected > bridge->callback_count) CAMLreturn(Val_int(INVALID + 1));
+    /* A released slot is not an error to the engine: it is a stale event for a
+       control the plugin has already replaced, so fail closed instead of
+       calling a hole. Slot 0 is the plugin entry point, not a callback. */
+    if (selected < 0 || selected > bridge->callback_count ||
+        (selected > 0 && !JS_IsFunction(bridge->context, bridge->callbacks[selected - 1])))
+        CAMLreturn(Val_int(INVALID + 1));
     if (bridge->epoch == INT_MAX) CAMLreturn(Val_int(RESOURCE + 1));
     bridge->epoch++;
     bridge->active = 1;
@@ -617,44 +745,40 @@ static value start_impl(value handle, value slot, int with_args, value payload) 
        1s killed legitimate activations and rapid interaction chains on
        device. The 0.1s CPU execution budget remains the actual runaway
        guard. */
-    bridge->wall_deadline = monotonic() + 10;
-    double before = enter(bridge, 0.005);
+    bridge->wall_deadline = monotonic() + WALL_BUDGET;
+    double before = enter(bridge, PUMP_SLICE);
+    /* stop() rejects pending requests on a stale graph. Let their finally
+       handlers release the old SDK host before the next DB callback runs.
+       Old host functions already fail the epoch check. Charge cleanup to
+       the same bounded job slice as ordinary promise continuations. */
+    if (bridge->epoch > 1) {
+        JSContext *job_context;
+        while (JS_IsJobPending(bridge->runtime) && monotonic() < bridge->deadline) {
+            if (JS_ExecutePendingJob(bridge->runtime, &job_context) < 0) {
+                bridge->error = RUNTIME;
+                break;
+            }
+        }
+        if (JS_IsJobPending(bridge->runtime)) bridge->error = RESOURCE;
+        if (bridge->error >= 0) {
+            leave(bridge, before);
+            clear_exception(bridge);
+            CAMLreturn(Val_int(bridge->error + 1));
+        }
+    }
     JSValue host = JS_NewObjectProto(bridge->context, JS_NULL);
-    static const struct { const char *name; int operation, arguments; } methods[] = {
-        {"getEditingContext", 0, 0}, {"getPluginInfo", 1, 0},
-        {"getEditingState", 2, 0}, {"getCurrentBlock", 3, 0},
-        {"getCurrentPage", 4, 0}, {"getBlock", 5, 1}, {"getPage", 6, 1},
-        {"datascriptQuery", 7, 2}, {"querySimple", 60, 1}, {"log", 8, 2}, {"registerEditorCommand", 9, 2},
-        {"getSiblingBlock", 10, 2},
-        {"getBlockProperties", 11, 1}, {"insertBlock", 12, 3}, {"updateBlock", 13, 3},
-        {"upsertBlockProperty", 14, 3}, {"removeBlockProperty", 15, 2},
-        {"getPageBlocksTree", 16, 1}, {"getBlockChildren", 17, 1}, {"removeBlock", 18, 1},
-        {"moveBlock", 19, 3}, {"createPage", 20, 2}, {"renamePage", 21, 2}, {"deletePage", 22, 1},
-        {"getBlockTree", 23, 1}, {"getPageLinkedReferences", 24, 1},
-        {"patchBlockProperties", 25, 2}, {"createBlockWithProperties", 26, 4},
-        {"getCurrentPageBlocksTree", 27, 0}, {"getSelectedBlocks", 28, 0},
-        {"getBlockProperty", 29, 2}, {"getPageProperties", 30, 1},
-        {"getTodayPage", 31, 0}, {"getAllPages", 32, 0},
-        {"insertBatchBlock", 33, 3}, {"insertPageBlock", 34, 4},
-        {"allocateCallback", 35, 1}, {"registerSurface", 36, 1}, {"setUiTree", 37, 2},
-        {"useSettingsSchema", 38, 1}, {"getSettings", 39, 0}, {"updateSetting", 40, 2},
-        {"navigate", 41, 1}, {"openInSidebar", 42, 1}, {"getHostInfo", 43, 0},
-        {"registerChrome", 44, 2}, {"setSurfaceVisible", 46, 2}, {"setSurfaceAnchor", 58, 2},
-        {"navigateBack", 48, 0}, {"navigateForward", 49, 0},
-        {"setBulletThreading", 47, 1}, {"exportSurfacePng", 54, 2},
-        {"exportSurfaceSvg", 55, 2}, {"networkFetch", 56, 1},
-        {"networkFetchStream", 57, 1}, {"networkCancelStream", 59, 1},
-        {"writeClipboardText", 61, 1}, {"showToast", 62, 2},
-        {"subscribeEvent", 45, 2}
-    };
     if (JS_IsException(host)) bridge->error = RESOURCE;
-    for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]) && bridge->error < 0; i++) {
+    for (int i = 0; i < bridge->method_count && bridge->error < 0; i++) {
+        HostMethod *method = &bridge->methods[i];
         JSValue data[] = {JS_NewInt32(bridge->context, bridge->epoch),
-            JS_NewInt32(bridge->context, methods[i].operation),
-            JS_NewInt32(bridge->context, methods[i].arguments)};
-        JSValue function = JS_NewCFunctionData(bridge->context, host_request, methods[i].arguments, 0, 3, data);
+            JS_NewInt32(bridge->context, method->operation),
+            JS_NewInt32(bridge->context, method->arguments),
+            JS_NewInt32(bridge->context, method->callback_argument),
+            JS_NewInt32(bridge->context, method->entry_only)};
+        JSValue function = JS_NewCFunctionData(bridge->context, host_request,
+            method->arguments, 0, 5, data);
         if (JS_IsException(function) || JS_DefinePropertyValueStr(bridge->context, host,
-                methods[i].name, function, JS_PROP_ENUMERABLE) < 0) bridge->error = RESOURCE;
+                method->name, function, JS_PROP_ENUMERABLE) < 0) bridge->error = RESOURCE;
     }
     if (bridge->error < 0) {
         JS_PreventExtensions(bridge->context, host);
@@ -697,11 +821,24 @@ static value failed_event(int error) {
     CAMLreturn(event);
 }
 
+/* Poll outcomes. The two immediates must match the constant constructors of
+   Quickjs_runtime.event in order: Waiting, then Jobs. Jobs tells the owner the
+   engine still has work it can run by itself, so the next turn should follow
+   immediately; Waiting means only a host reply can advance the activation, so
+   the owner must not spin. */
+enum { WAITING = 0, JOBS = 1 };
+
+/* True while the engine holds jobs that a later turn can still run: the pump
+   slice stops handing them over, it never discards them. */
+static int jobs_pending(Bridge *bridge) {
+    return JS_IsJobPending(bridge->runtime);
+}
+
 CAMLprim value logseq_quickjs_poll(value handle) {
     CAMLparam1(handle);
     CAMLlocal2(event, payload);
     Bridge *bridge = owned(handle);
-    double before = enter(bridge, 0.005);
+    double before = enter(bridge, PUMP_SLICE);
     JSContext *job_context;
     for (int count = 0; count < 32 && bridge->error < 0 &&
          monotonic() < bridge->deadline && JS_IsJobPending(bridge->runtime); count++) {
@@ -726,7 +863,8 @@ CAMLprim value logseq_quickjs_poll(value handle) {
         CAMLreturn(event);
     }
     int state = JS_PromiseState(bridge->context, bridge->result);
-    if (state == JS_PROMISE_PENDING) CAMLreturn(Val_int(0));
+    if (state == JS_PROMISE_PENDING)
+        CAMLreturn(Val_int(jobs_pending(bridge) ? JOBS : WAITING));
     JSValue result = state < 0 ? JS_DupValue(bridge->context, bridge->result)
                               : JS_PromiseResult(bridge->context, bridge->result);
     if (state == JS_PROMISE_REJECTED) {
@@ -735,11 +873,11 @@ CAMLprim value logseq_quickjs_poll(value handle) {
         JS_FreeValue(bridge->context, result);
         CAMLreturn(failed_event(bridge->error));
     }
-    int pending = JS_IsJobPending(bridge->runtime);
+    int pending = jobs_pending(bridge);
     for (int i = 0; i < MAX_CALLS; i++) pending |= bridge->pending[i].state;
     if (pending) {
         JS_FreeValue(bridge->context, result);
-        CAMLreturn(Val_int(0));
+        CAMLreturn(Val_int(jobs_pending(bridge) ? JOBS : WAITING));
     }
     Budget budget = {0};
     payload = to_json(bridge, result, 0, &budget);
@@ -755,7 +893,7 @@ CAMLprim value logseq_quickjs_complete(value handle, value request, value succes
     for (int i = 0; i < MAX_CALLS; i++) {
         Pending *pending = &bridge->pending[i];
         if (pending->state == 2 && pending->id == Int_val(request)) {
-            double before = enter(bridge, 0.005);
+            double before = enter(bridge, PUMP_SLICE);
             JSValue argument = from_json(bridge->context, payload);
             JSValue function = Bool_val(success) ? pending->resolve : pending->reject;
             JSValue result = JS_IsException(argument) ? JS_EXCEPTION :

@@ -125,17 +125,21 @@ let set_viewer_theme t =
       | None -> ())
   | None -> ()
 
-(* last-visit scale is per pdf block (cljs pdf-last-visit-scale/<db-id>) *)
-let last_scale_key db_id = "pdf-last-visit-scale/" ^ string_of_int db_id
+(* Numeric entity IDs are graph-local. Leave ambiguous legacy keys unread. *)
+let last_scale_key ~repo = function
+  | Some uuid when repo <> "" && uuid <> "" ->
+      Some ("pdf-last-visit-scale/" ^ repo ^ "/" ^ uuid)
+  | _ -> None
 
-let stored_scale db_id =
+let stored_scale ~repo uuid =
   Option.value
-    (Ui_services.storage_get (last_scale_key db_id))
+    (Option.bind (last_scale_key ~repo uuid) Ui_services.storage_get)
     ~default:"auto"
 
-let set_stored_scale db_id s =
-  Ui_services.storage_set (last_scale_key db_id)
-    (if s = "" then "auto" else s)
+let set_stored_scale ~repo uuid s =
+  Option.iter
+    (fun key -> Ui_services.storage_set key (if s = "" then "auto" else s))
+    (last_scale_key ~repo uuid)
 
 (* interact.js handles live on hls-region elements inside removed
    layers — collected so teardown can unset them *)

@@ -110,9 +110,12 @@ let write_prefs disabled =
 
 let active_theme_pref () = (read_preferences ()).pref_active_theme
 
+let theme_changed = ref (fun () -> ())
+
 let write_active_theme_pref id =
   let prefs = read_preferences () in
-  write_preferences { prefs with pref_active_theme = id }
+  write_preferences { prefs with pref_active_theme = id };
+  !theme_changed ()
 
 (* ---------- settings persistence ---------- *)
 
@@ -481,6 +484,20 @@ let restore_active_theme () =
           clear_theme_generation ())
   | None -> clear_theme_generation ()
 
+(* A theme installed by another window may not exist in this process's
+   catalog yet. Rescan before deciding that its selection is obsolete. *)
+let refresh_active_theme () =
+  ignore (scan ());
+  match Option.bind (active_theme_pref ()) find with
+  | Some ({manifest = {kind = Plugin_manifest.Theme _; _}; _} as pkg)
+    when not (List.mem pkg.manifest.id (read_prefs ()))
+         && (pkg.loaded = None || main_stamp pkg <> pkg.attempted_stamp) ->
+      unload_package pkg;
+      ignore (load_package pkg)
+  | _ ->
+      restore_active_theme ();
+      reapply_theme ()
+
 (* Startup entry: scan the store and hot-load every enabled package.
    Safe to call again after a manual rescan; already-loaded packages are
    skipped by load_package. *)
@@ -734,6 +751,7 @@ let theme_infos () =
          | Plugin_manifest.Theme _ ->
              Some
                { Theme_host.id = pkg.manifest.id
+               ; preview = Hashtbl.find_opt theme_catalog pkg.manifest.id
                ; name = pkg.manifest.name
                ; version = pkg.manifest.version
                ; active = Ui_theme.active_theme_id () = Some pkg.manifest.id

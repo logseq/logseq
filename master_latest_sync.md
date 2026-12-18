@@ -1,56 +1,52 @@
 # Latest master sync
 
-- Master commit `da0ec280f674699940bf781d36bf9c54ad6a4a47`
-- Previous audited master commit `a9725a525f809d51b8a924625828fb6af7807307` from PR #14948
-- LUI base `2bb8c4e7b185c885803cedafe2069257b69f92df`
-- Audit date 2026-12-12
+- Master commit `7b80180ba1d07281ee27d7b22e689eeb4d8440dc`
+- Previous audited master commit `da0ec280f674699940bf781d36bf9c54ad6a4a47`
+- LUI base `3320c4334a9f805d6c8f8f6d2fc8ae685a0ff4e0`
+- Audit date 2026-12-17
 
-The audit compared the content and behavior of all 28 first-parent updates in
-the master range against the active LUI, OCaml worker, CLI, and shared sync
-server implementations. The shared libraries receive the applicable upstream
-patches. The LUI and OCaml implementations retain their current entry points
-and storage model.
+The range contains 31 first-parent updates. Changes to shared code apply
+directly. The active UI, worker and desktop implementations use OCaml and
+Melange, so the corresponding behavior is ported at their existing entry points.
 
 | Master change | LUI sync |
 | --- | --- |
-| `1c9667b655` | Coalesce temporary snapshot storage opens, close stale imports, and persist the imported snapshot once. Retain native graph ownership checks and temporary SQLite databases. |
-| `19f73ba835` | Sync the self-hosted PAT routes and honor the server's eligible graph list in settings. The token list can be retried. |
-| `69f838d44a` | Reuse the resolved snapshot AES key. LUI already handles Enter in the password dialog and keeps desktop credentials in the host keychain. |
-| `da89364070` | Bump desktop release metadata to 2.0.4. |
-| `29435cb47b`, `f99ea0bbae` | Complete desktop graph navigation after the snapshot. Persist and resume attachment work with at most four simultaneous snapshot asset downloads. |
-| `2707757922` | Explicitly preserve an untitled target when inserting CLI siblings. |
-| `30a88c22de` | The OCaml rejected-overlay path rebuilds the projection with an empty server-order delta, which avoids regenerating automatic order repairs. |
-| `bf461a4b5f`, `eca7aa2b25` | Apply the encrypted-reference deletion and deletion-effect checks to the shared sync server and outliner. |
-| `62ee16975b` | Apply the shared outliner journal-option correction. |
-| `9d5bc5bb5f` | Sync schema 65.39, backfill missing journal creation timestamps, and preserve migration classification in sync metadata. |
-| `4b57ff485d` | Remove the failed-transaction warning from the sync indicator popup. |
-| `b077750ad1` | Detect sockets stuck connecting and reschedule failed initial native handshakes. |
-| `75faacd359` | Manager-only graph deletion was already present and covered in the shared server. |
-| `4f854df485` | Keep internal exception details in logs and return generic server errors. |
-| `8ed91f3f44` | The ordered-list insertion and replay behavior was already implemented in LUI by #15034. |
-| `3c80116f3f`, `0c56b6f913` | Sync the Japanese PAT labels and Indonesian account translations. |
-| `1614bddaa3` | Apply shared tag-view changes. The OCaml view engine already honors class-scoped defaults in filters and sorting. |
-| `15d13c5abd` | Treat UUID references in code and math titles as literal text. |
-| `d277bcfe07` | The LUI code editor already associates blur and save with the edited block's UUID. |
-| `964bba8e08` | Port SDK batch UUID validation, reference preservation, and move-before ordering. |
-| `7a5e929252` | Sync Journal Bots, the bot CLI command, and its pinned reducer dependency. Bridge the Journal revision query to the OCaml worker's live revision. |
-| `fc2c56a8c2` | Run the renderer transaction pipeline for remote migration batches while deferring migration validation. |
-| `f707e070a9` | Use compact gutters for simple numbered siblings and reserve a stable wider gutter for virtual rows and groups with wide markers or icons. |
-| `d9446a165c` | Copy synced page and block links with the app.logseq.com hash route. |
-| `da0ec280f6` | The shared LUI publish request already escapes non-ASCII metadata headers on Web and Native. |
+| `004026859c`, `80c3eab347`, `2955674897` | Keep typing after completion, carry stable page or block targets through search and save the editing buffer across navigation and focus changes. |
+| `18401fb02c` | Includes `fb0b57397c` and `f22dc74ac8`. Share OAuth configuration, refresh expired tokens on start and reconnect, and reject late responses after stop or session replacement. |
+| `20ab817b24` | Carry missing attachment metadata to sync details. Require confirmation and recheck the target before removal. |
+| `3b050dfb7e` | Skip unavailable local attachments during import. Preserve unrelated links, visible descriptions and remote PDFs. |
+| `8e70ad5d5f` | Copy local and self-hosted graph links with the Logseq protocol. Keep cloud graph links on the web. |
+| `ed1a6accc1`, `ce0a7a0caa`, `93bc2776df` | Add keypad zoom accelerators and a window visibility timeout. Pass system CA support to desktop workers. |
+| `188f9bc911`, `98c290685a` | Convert duplicate values to shared choices, copy open values per owner, validate replacements, release unused copies and preserve property values during sibling drops. |
+| `37a9c23387` | Update journal titles and names on format changes and restore. Schema 65.40 repairs stale names, including graphs already on 65.39. |
+| `f37af754cd`, `f0fe362360` | Sanitize exported graph names and restrict web backup pruning to timestamped database files. |
+| `4c775aaa62`, `ad2da628b1` | Leave the editor unchanged when the video player is unavailable. Keep arrow navigation inside link fields. |
+| `983dc31b2f` | Honor explicitly expanded journal queries and keep the collapsed default. |
+| `2b2428f561` | Resolve semantic moves against the current tree and reject descendant targets in shared sync handling. |
+| `73fdce9d67`, `57cc811ef6` | Import Indonesian translations for graph and import workflows. |
+| `a0a79e3caf`, `610bd510bd` | Check local dates across supported time zones. Use observable editor and page state in the OCaml browser tests. |
+| `c3a90e62bb` | Support nightly and ARM64 Linux installations and test installation and replacement paths. |
+| `20821431aa` | Sync shared SQLite batch recovery and server address allocation. Serialize file KV writes across runtimes. Exercise the existing graph transaction and failure fence. |
+| `2752f91581`, `a71860fd3a` | Expose tree insertion and block moves through desktop MCP and the SDK. Resolve positions at transaction time, preserve literal tags and avoid mutating referenced entities. |
+| `1013dfca7a` | The existing gallery setter awaits the property ID and rechecks the route and graph before saving. |
+| `e8670c9d1a`, `eda865059c`, `7b80180ba1` | Bound initial node hydration, expand from 20 to 100 without losing selection, rank multiword results and filter candidates by class hierarchy. |
 
-The native snapshot asset test reproduced the invocation waiting on a held
-attachment before the port. The updated path returns immediately, coalesces
-repeated requests, retains pending work on failure, and clears the persisted
-marker after a successful retry. A packaged native worker also opened an
-imported graph in about 1.4 ms while a local server was still withholding
-the attachment body. The file appeared after the server released the body.
+## Verification
 
-The shared server passed 259 tests. The native sync suite passed 290 tests,
-and the UI suite passed 7,397 checks. The CLI passed 449 tests and the
-untitled-sibling and Journal Bot end-to-end cases. The Journal Bot case used a
-local graph and a deterministic agent stub.
+- Built the native UI library, browser UI and worker. The UI suite passed 8,070 checks.
+- Ran native and Melange worker tests, including sync simulations, storage failure cases, journal migration, delayed authentication responses and large scoped searches.
+- The shared sync server passed 296 tests and the CLI passed 450. Graph lifecycle and Linux installer tests passed. The installer tests used GNU coreutils on macOS.
+- Seven browser cases passed for the calculator, link fields, reference completion, navigation and cross-block edits.
+- A loopback MCP client exercised desktop server startup, tool discovery, tree insertion, moves, dry runs and reads against a disposable browser graph. Configuration and Electron IPC used test doubles. A packaged Electron build and IME composition were outside this run.
 
-The original LUI base reproduces two PDF asset-link failures in the native
-import suite. Full translation validation also stops at an existing Unicode
-literal in the plugin logs view.
+## Known limits
+
+The current platform file API reads linked local PDFs to check readability
+and obtain their size. Very large files can increase peak memory.
+
+The changed-file UI text lint passed. Full translation validation stops at
+the same Unicode literal in `deps/ui/src/export/export_formats.ml` on both
+the base and the updated tree. The default outliner runner could not resolve
+`d/schema`. An isolated Shadow CLJS run reproduced the same two bidirectional
+property lookup-count failures on both trees. Four linked-asset cases passed
+in a separate harness.

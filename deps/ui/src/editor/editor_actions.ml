@@ -442,7 +442,7 @@ let submit_draft uuid =
       (match e.S.owner with
        | S.Explicit_draft owner when owner#current
            && not (Edit_model.composing e.S.model)
-           && not !S.structure_pending && !S.pending_edit_real = 0
+           && not (S.structure_pending ()) && !S.pending_edit_real = 0
            && !S.pending_focus_actions = [] -> owner#submit e.S.buffer
        | _ -> ())
   | _ -> ()
@@ -468,6 +468,7 @@ type split_batch =
   { owner : Ops.refresh_owner
   ; commits : split_commit Queue.t
   ; mutable running : bool
+  ; mutable input_ready : bool
   ; mutable wake_reconcile : (unit -> unit) option
   ; mutable committed : int
   ; mutable restore : S.editing option
@@ -477,7 +478,7 @@ type split_batch =
 
 let active_split_batch : split_batch option ref = ref None
 (* A retired operation must not release a newer context's input gate. *)
-let structure_owner : (unit ref * unit Js.Promise.t) option ref = ref None
+let structure_owner = S.structure_owner
 
 let split_owned batch =
   match !active_split_batch with Some active -> active == batch | None -> false
@@ -491,6 +492,14 @@ let split_input_pending () =
   | Some batch -> batch.running && split_current batch
   | None -> false
 
+(* Input may stay local only while the active split batch still owns the
+   optimistic editor. The flag belongs to that batch rather than to the
+   global editing session. *)
+let optimistic_split_input_ready () =
+  match !active_split_batch with
+  | Some batch -> batch.input_ready
+  | None -> false
+
 let wake_split_reconciliation batch =
   Option.iter (fun wake -> wake ()) batch.wake_reconcile
 
@@ -502,7 +511,7 @@ let retire_split batch =
   batch.owner.cursor <- None;
   if split_owned batch then begin
     active_split_batch := None;
-    S.optimistic_split_ready := false;
+    batch.input_ready <- false;
     S.optimistic_input_replay := []
   end;
   wake_split_reconciliation batch
@@ -528,7 +537,9 @@ let run_structure ?recover ?current_guard ~restore p finish =
     | None -> context = (Runtime.repo (), Runtime.route ())
   in
   let owned () =
-    (match !structure_owner with Some (active, _) -> active == owner | None -> false)
+    (match !structure_owner with
+     | Some active -> active.S.structure_token == owner
+     | None -> false)
     && match current_guard with
     | Some guard -> guard.structure_owned ()
     | None -> true
@@ -545,12 +556,17 @@ let run_structure ?recover ?current_guard ~restore p finish =
   ignore (owner_complete |> Js.Promise.catch (fun error ->
     Ui_services.log_error ("editor structure failed", error);
     Js.Promise.resolve ()));
-  if claimed then begin
-    structure_owner := Some (owner, owner_complete);
-    S.structure_pending := true
-  end;
+  let operation : S.structure_operation =
+    { S.structure_token = owner
+    ; S.structure_completion = owner_complete
+    ; S.structure_phase = S.Structure_committing
+    }
+  in
+  if claimed then structure_owner := Some operation;
   let current () = owned () && context_current () in
-  let release () = if owned () then S.structure_pending := false in
+  let release () =
+    if owned () then operation.S.structure_phase <- S.Structure_finishing
+  in
   let drain () =
     if owned () && (Option.is_none current_guard || current ()) then begin
       Runtime.flush_now ();
@@ -607,6 +623,14 @@ let run_structure ?recover ?current_guard ~restore p finish =
             guard.structure_finish ();
             finished)
   in
+  ignore
+    (complete
+     |> Js.Promise.then_ (fun () ->
+          S.clear_structure_owner operation;
+          Js.Promise.resolve ())
+     |> Js.Promise.catch (fun _ ->
+          S.clear_structure_owner operation;
+          Js.Promise.resolve ()));
   (Option.get !completion) complete
 
 (* Arm the optimistic editor now and again after canonical rows land. *)
@@ -709,7 +733,7 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
     S.pending_focus_actions :=
       (fun () -> if context = (Runtime.repo (), Runtime.route ()) then enter ())
       :: !S.pending_focus_actions
-  else if !S.structure_pending then
+  else if S.structure_pending () then
     enqueue_after_structure (fun () ->
       if context = (Runtime.repo (), Runtime.route ()) then
         enter ())
@@ -821,7 +845,7 @@ let replay_focus_action action rest =
   match action () with
   | () ->
       drain_gate := false;
-      if not !S.structure_pending && List.length !S.pending_focus_actions >= List.length before then
+      if not (S.structure_pending ()) && List.length !S.pending_focus_actions >= List.length before then
         failwith "Editor input has not reached its editing session"
   | exception error ->
       drain_gate := false;
@@ -840,7 +864,7 @@ let rec drain_exit_input () =
 let rec exit_edit ~select =
   if not (Option.exists initial_click_pending (S.editing_uuid ())) then drain_exit_input ();
   let before = S.editing () in
-  if !S.structure_pending then
+  if S.structure_pending () then
     enqueue_after_structure (fun () ->
       if S.replay_current before (S.editing ()) then exit_edit ~select)
   else if S.ready () then
@@ -943,7 +967,7 @@ let flush_edit () =
       S.set (fun st -> { st with S.editing = None });
       Option.iter (fun save ->
           match !active_split_batch with
-          | Some batch when batch.running && !S.optimistic_split_ready ->
+          | Some batch when batch.running && batch.input_ready ->
               (* The final row still depends on this batch's accepted inserts. *)
               Queue.add
                 { persist = (fun ~context:_ ~current:_ -> Js.Promise.resolve None)
@@ -967,9 +991,9 @@ let after_pending_input ?(dismiss_drafts = true) commit =
       Js.Promise.reject (Failure "Editor context changed before input drained")
     else if not (S.replay_current editing (S.editing ())) then
       Js.Promise.reject (Failure "Draft activation changed before input drained")
-    else if !S.structure_pending then
-      let _, complete = Option.get !structure_owner in
-      let* () = complete in
+    else if S.structure_pending () then
+      let operation = Option.get !structure_owner in
+      let* () = operation.S.structure_completion in
       drain ()
     else if not (Queue.is_empty S.pending_edit_actions) then begin
       S.drain_edit_actions ();
@@ -991,7 +1015,7 @@ let after_pending_input ?(dismiss_drafts = true) commit =
         end else
         if context <> (Runtime.repo (), Runtime.route ())
            || not (S.replay_current editing (S.editing ()))
-           || !S.structure_pending || not (Queue.is_empty S.pending_edit_actions)
+           || S.structure_pending () || not (Queue.is_empty S.pending_edit_actions)
            || !S.pending_focus_actions <> [] then drain () else
         match S.editing () with
         | Some e when S.is_draft e ->
@@ -1222,12 +1246,13 @@ let ltrim s =
    active editor during repeated keys. *)
 let split_batch_for () =
   match !active_split_batch with
-  | Some batch when split_current batch && !S.optimistic_split_ready -> batch
+  | Some batch when split_current batch && batch.input_ready -> batch
   | previous ->
       let entry = Option.get (Runtime.capture_reload_origin ()) in
       Option.iter retire_split previous;
       let batch =
         { owner = Ops.refresh_owner entry; commits = Queue.create (); running = false
+        ; input_ready = false
         ; wake_reconcile = None; committed = 0
         ; restore = None; replay_after = 0; last_response = None }
       in
@@ -1241,7 +1266,7 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
   if batch.running then wake_split_reconciliation batch
   else (
     batch.running <- true;
-    if split_current batch then S.optimistic_split_ready := true;
+    if split_current batch then batch.input_ready <- true;
     let current () = split_current batch in
     let quick_add = restore.S.scope = "quick-add" in
     let refresh_quick_add () =
@@ -1265,7 +1290,7 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
     in
     let reconcile () =
       if not (current ()) then Js.Promise.resolve () else (
-        S.optimistic_split_ready := false;
+        batch.input_ready <- false;
         if quick_add then refresh_quick_add ()
         else
           let* () = Ops.refresh_via_delta ~owner:batch.owner batch.last_response in
@@ -1304,7 +1329,7 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
     in
     let recover is_current =
       if split_owned batch && is_current then begin
-        S.optimistic_split_ready := false;
+        batch.input_ready <- false;
         (match S.editing () with
          | Some e -> Option.iter Ops.release_save (Ops.take_pending_save_for e.S.uuid)
          | None -> ());
@@ -2393,7 +2418,7 @@ let delete_selected_uuids ~edit_previous ~selected ~scope ~before uuids =
           match Option.bind prev S.find with
           | Some b when not (List.mem (Option.get b.Model.block_uuid) uuids) ->
               let* buffer = Ops.title_for_edit (String.trim b.Model.block_title) in
-              Js.Promise.resolve (Some (Option.get b.block_uuid, buffer))
+              Js.Promise.resolve (Some (Option.get b.block_uuid, String.length buffer))
           | _ -> Js.Promise.resolve None
         in
         let page_title =
@@ -2405,12 +2430,31 @@ let delete_selected_uuids ~edit_previous ~selected ~scope ~before uuids =
                | _ -> None)
           | _ -> None
         in
+        (* Keep an editable destination even when the entire capture is
+           deleted. Insert the blank row in the deletion's undo group. *)
+        let destination, ops =
+          let delete = Ops.delete_blocks uuids in
+          if scope <> "quick-add" || previous <> None then previous, [delete]
+          else
+            let draft = Quick_add_state.value () in
+            let remaining = List.find_map (fun (block : Model.block) ->
+              match block.block_uuid with
+              | Some uuid when not (S.String_set.mem uuid selected) -> Some uuid
+              | _ -> None) draft.blocks in
+            match remaining, draft.page_uuid with
+            | Some uuid, _ -> Some (uuid, 0), [delete]
+            | None, Some page ->
+                let uuid = Ui_services.env_random_uuid () in
+                Some (uuid, 0), [delete; Ops.insert_blocks
+                  [Ops.block_map ~title:"" uuid] page ~sibling:false]
+            | None, None -> None, [delete]
+        in
         let after =
-          match previous with
-          | Some (uuid, buffer) -> Wire.Map
+          match destination with
+          | Some (uuid, caret) -> Wire.Map
               [ Wire.Keyword "block-uuid", Wire.Uuid uuid
               ; Wire.Keyword "scope", Wire.String scope
-              ; Wire.Keyword "caret", Wire.Int (String.length buffer)
+              ; Wire.Keyword "caret", Wire.Int caret
               ; Wire.Keyword "anchor", Wire.Nil ]
           | None -> Wire.Map
               ([ Wire.Keyword "scope", Wire.String scope
@@ -2423,7 +2467,7 @@ let delete_selected_uuids ~edit_previous ~selected ~scope ~before uuids =
         if not (current ()) then Js.Promise.resolve ()
         else
           let* response = Ops.apply_result ~current
-              ~opts:(Ops.history_opts ~before ~after ()) [Ops.delete_blocks uuids] in
+              ~opts:(Ops.history_opts ~before ~after ()) ops in
           match response with
           | None -> Js.Promise.resolve ()
           | Some _ when not (current ()) -> Js.Promise.resolve ()
@@ -2441,8 +2485,9 @@ let delete_selected_uuids ~edit_previous ~selected ~scope ~before uuids =
                     selected = S.String_set.empty
                   ; anchor = None
                   ; action_bar = false });
-                match previous with
-                | Some (uuid, _) when edit_previous -> enter_edit ~scope uuid (-1)
+                match destination with
+                | Some (uuid, caret) when edit_previous ->
+                    enter_edit ~scope uuid (if scope = "quick-add" then caret else -1)
                 | Some _ -> ()
                 | None ->
                     Option.iter
@@ -2753,9 +2798,9 @@ let block_clipboard ~repo ~cut roots =
         Wire.Map [Wire.kw "indent-style", Wire.String export.indent_style;
                   Wire.kw "remove-options",
                     Wire.Set (List.map Wire.kw export.remove_options)]; config ] in
-  let html = Runtime.invoke "thread-api/export-get-blocks-data"
-      [ Wire.String repo; uuids;
-        Wire.Map [Wire.kw "include-properties?", Wire.Bool true]; config ] in
+  let html = Runtime.invoke "thread-api/export-blocks-as-format"
+      [ Wire.String repo; uuids; Wire.Keyword "html";
+        Wire.Map []; config ] in
   Subs_state.task_of_promise
     (let* entities = entities in
      let* text = text in
@@ -2774,8 +2819,7 @@ let block_clipboard ~repo ~cut roots =
            if Hashtbl.mem seen uuid then false
            else (Hashtbl.add seen uuid (); true)) in
      let text = Option.get (Wire.as_string text) in
-     let html = Export_formats.html ~indent_unit:"\t"
-         (Option.get (Wire.map_get_string html "content")) in
+     let html = Option.get (Wire.as_string html) in
      Js.Promise.resolve
        {Ui_services.text; html; logseq = encode_block_clipboard ~repo ~cut blocks})
 
@@ -3012,11 +3056,32 @@ let outline_serialization_text text =
       Some (String.concat "\n" (List.map bulletize lines))
   | _ -> None
 
+(* Clipboard newline normalization: each CRLF pair is one line ending,
+   a lone CR is a classic-Mac line ending, and existing LF runs are
+   preserved exactly. *)
+let normalize_clipboard_newlines text =
+  if not (String.contains text '\r') then text
+  else
+    let len = String.length text in
+    let out = Buffer.create len in
+    let rec loop i =
+      if i < len then
+        match text.[i] with
+        | '\r' ->
+            Buffer.add_char out '\n';
+            if i + 1 < len && text.[i + 1] = '\n' then loop (i + 2)
+            else loop (i + 1)
+        | c ->
+            Buffer.add_char out c;
+            loop (i + 1)
+    in
+    loop 0;
+    Buffer.contents out
+
 (* the paste payload: html-converted markdown when it yields text, else
    a macro-wrapped url, else the plain text *)
 let paste_source_text ~text ~html =
-  (* cljs string/replace "\r\n" "\n" for Windows clipboards *)
-  let text = String.concat "" (String.split_on_char '\r' text) in
+  let text = normalize_clipboard_newlines text in
   let html_md =
     match String.trim html with
     | "" -> None
@@ -3052,7 +3117,7 @@ let selection_within_link source lo hi =
 let paste_editor_text (model : Edit_model.t) ~text ~html =
   let lo, hi = sel_span_of model in
   let selected = String.sub model.source lo (hi - lo) in
-  let text = String.concat "" (String.split_on_char '\r' text) in
+  let text = normalize_clipboard_newlines text in
   let text_url = is_url text and selected_url = is_url selected in
   if String.trim selected <> "" && (text_url || selected_url) then
     if (text_url && selected_url) || selection_within_link model.source lo hi then text
@@ -3108,7 +3173,8 @@ let paste_clipboard_text uuid =
   | Some _ ->
       let current = paste_context_current () in
       Ui_task.bind (Ui_services.clipboard_read_text ()) (fun text ->
-          (if current () then
+          let text = normalize_clipboard_newlines text in
+          (if text <> "" && current () then
              match edit_model uuid with
              | Some m ->
                  let lo, hi = sel_span_of m in
@@ -3285,7 +3351,7 @@ let paste_into_editor ~clipboard ev =
          instead of creating outliner children. *)
       let text =
         match clipboard with
-        | Some _ -> String.concat "" (String.split_on_char '\r' clip_text)
+        | Some _ -> normalize_clipboard_newlines clip_text
         | None -> paste_editor_text e.S.model ~text:clip_text ~html:clip_html
       in
       if text <> "" then splice_clipboard_text e.uuid text
@@ -3762,7 +3828,7 @@ let run_history operation =
   let context = Runtime.repo (), Runtime.route () in
   let rec run () =
     if context <> (Runtime.repo (), Runtime.route ()) then ()
-    else if !S.structure_pending then
+    else if S.structure_pending () then
       enqueue_after_structure run
     else begin
       let current = Runtime.model () in
@@ -4009,7 +4075,7 @@ let append_block ?for_page ?(scope = "main") ?(library = false) () =
                puuid ~sibling:false
            ])
 
-(* ---------- quick add (Meta+e, components/quick_add.cljs) ---------- *)
+(* ---------- quick add (components/quick_add.cljs) ---------- *)
 
 let quick_add_page_title = "Quick add"
 
@@ -4096,13 +4162,13 @@ let move_qa_blocks_to_today repo uuids =
         (I18n.t "journal/add-blocks-to-today-success");
       Js.Promise.resolve ()
 
-let quick_add_submitting = ref false
+let quick_add_busy = ref false
 
 (* cljs quick-add-blocks!: save the live edit, then move everything *)
 let quick_add_blocks_to_today () =
   match (Runtime.model ()).Model.repo with
-  | Some repo when not !quick_add_submitting ->
-      quick_add_submitting := true;
+  | Some repo when not !quick_add_busy ->
+      quick_add_busy := true;
       let submit =
         after_pending_input (fun () ->
           match List.filter_map (fun b -> b.Model.block_uuid)
@@ -4116,10 +4182,10 @@ let quick_add_blocks_to_today () =
       ignore
         (submit
          |> Js.Promise.then_ (fun () ->
-              quick_add_submitting := false;
+              quick_add_busy := false;
               Js.Promise.resolve ())
          |> Js.Promise.catch (fun error ->
-              quick_add_submitting := false;
+              quick_add_busy := false;
               Ui_services.log_error ("Quick add failed", error);
               Toast.error (I18n.t "ui/save-changes-error");
               Js.Promise.resolve ()))
@@ -4345,11 +4411,17 @@ let commit_uploaded_assets upload blocks =
 
 let commit_prepared_asset_upload upload write =
   with_asset_upload_save upload (fun save_ops ->
-    (* Choose the file UUID against the same editor snapshot as the save. *)
+    (* The file is written before the worker can reject replacement. Only
+       reuse the UUID of a known empty leaf in the current editor snapshot. *)
     let upload_empty = upload.upload_empty &&
-      (match S.editing () with
-       | Some e -> String.trim e.S.buffer = ""
-       | None -> block_title_empty upload.upload_target) in
+      match S.find upload.upload_target with
+      | Some b when b.block_children = [] && b.block_link = None
+                    && not b.block_is_page && not (preserve_empty_title b) ->
+          let title = match S.editing () with
+            | Some e -> e.S.buffer
+            | None -> b.block_title in
+          String.trim title = ""
+      | _ -> false in
     let upload = { upload with upload_empty } in
     let* blocks = write upload in
     insert_uploaded_assets upload save_ops blocks)

@@ -326,6 +326,20 @@ let structure_props (h : ('m, 'a) Shared_scenarios.host) =
     (match by_kind h "dialog" with
      | Some n -> H.has_class n "ls-dialog-cmdk"
      | None -> false);
+  h.H.check "cmdk is a top-level global overlay"
+    (match by_kind h "dialog" with
+     | Some shell ->
+         let rec climbs_top_overlay id =
+           match List.find_opt (fun n -> n.M.id = id) (H.nodes h) with
+           | Some n when int_prop_eq n "z-index" 99999 -> true
+           | Some n -> (
+               match n.M.parent with
+               | Some parent -> climbs_top_overlay parent
+               | None -> false)
+           | None -> false
+         in
+         climbs_top_overlay shell.M.id
+     | None -> false);
   h.H.check "palette frame is a rounded token-colored column"
     (match by_class h "cp__cmdk" with
      | Some n ->

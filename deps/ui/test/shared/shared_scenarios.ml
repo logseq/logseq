@@ -143,7 +143,7 @@ let settings h =
 
 let theme_item h mode =
   let label = h.theme_label mode in
-  List.find (fun n -> n.M.kind = "list-item" &&
+  List.find (fun n -> n.M.kind = "button" &&
     contains h n (fun child -> M.string_prop child "text" = Some label)) (nodes h)
 
 let themes h =

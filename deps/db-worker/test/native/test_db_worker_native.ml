@@ -312,6 +312,14 @@ let test_db_wal_synchronous_normal () =
       check "client-ops synchronous=NORMAL"
         (pragma_value ops_db "synchronous" = "1"))
 
+let test_binary_import_requires_graph_root () =
+  with_repo_env (fun () ->
+      let repo = "empty-import" in
+      ignore (await_error (Dispatcher.invoke "thread-api/import-db-binary"
+          [ Wire.String repo; Wire.Binary "" ]));
+      check "failed import did not open a fresh graph"
+        (Worker_state.datascript_conn repo = None))
+
 (* (deftest complete-datoms-import-invalidates-existing-search-db-test ...) *)
 let test_complete_datoms_import () =
   with_repo_env (fun () ->
@@ -1646,6 +1654,24 @@ let test_release_access_handles () =
       check "import state closed"
         (!Sync_download.import_state = None))
 
+(* Regression coverage for the node-picker search contract: scoped pickers
+   send their class scope through the generic search endpoint instead of
+   filtering only the first local window. *)
+let test_search_blocks_decodes_node_picker_scope () =
+  let decoded =
+    Endpoint_search.decode_search_opts
+      (Wire.Map
+         [ kw "limit", Wire.Int 20
+         ; kw "node-picker?", Wire.Bool true
+         ; kw "node-class-ids", Wire.Array [ Wire.Int 7; Wire.Int 11 ]
+         ; kw "enable-snippet?", Wire.Bool false ])
+  in
+  check "node picker flag decoded" decoded.Search_index.opt_node_picker;
+  check "node class scope decoded"
+    (decoded.Search_index.opt_node_class_ids = Some [ 7; 11 ]);
+  check "node picker snippet flag decoded"
+    (not decoded.Search_index.opt_enable_snippet)
+
 (* ---------- case list ---------- *)
 
 let cases : unit Alcotest.test_case list =
@@ -1658,6 +1684,8 @@ let cases : unit Alcotest.test_case list =
       `Quick test_client_ops_cleanup_timer_lifecycle
   ; Alcotest.test_case "db-wal-synchronous-normal-test" `Quick
       test_db_wal_synchronous_normal
+  ; Alcotest.test_case "binary-import-requires-graph-root" `Quick
+      test_binary_import_requires_graph_root
   ; Alcotest.test_case
       "complete-datoms-import-invalidates-existing-search-db-test"
       `Quick test_complete_datoms_import
@@ -1741,4 +1769,6 @@ let cases : unit Alcotest.test_case list =
       `Quick test_db_sync_config_sanitized
   ; Alcotest.test_case
       "thread-api-release-access-handles-closes-import-state-and-pauses-vfs-test"
-      `Quick test_release_access_handles ]
+      `Quick test_release_access_handles
+  ; Alcotest.test_case "search-blocks-decodes-node-picker-scope-test"
+      `Quick test_search_blocks_decodes_node_picker_scope ]

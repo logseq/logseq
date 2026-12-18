@@ -24,7 +24,7 @@ let arg_str args n =
   | Some w -> Wire.as_string w
   | None -> None
 
-let () =
+let register_reveal_user_rsa_private_key () =
   Dispatcher.register "thread-api/reveal-user-rsa-private-key" (fun args ->
       let password = Option.get (arg_str args 0) in
       run (fun () ->
@@ -38,7 +38,7 @@ let () =
           | _ -> invalid_arg "Missing encryption server"))
 
 (* :thread-api/get-user-rsa-key-pair [_token _user-uuid] *)
-let () =
+let register_get_user_rsa_key_pair () =
   Dispatcher.register "thread-api/get-user-rsa-key-pair" (fun _args ->
       run (fun () ->
           match e2ee_base () with
@@ -62,7 +62,7 @@ let () =
                 (Wire.kw_map [ ("base", Wire.Nil) ])))
 
 (* :thread-api/init-user-rsa-key-pair [_token _refresh-token _user-uuid] *)
-let () =
+let register_init_user_rsa_key_pair () =
   Dispatcher.register "thread-api/init-user-rsa-key-pair" (fun _args ->
       run (fun () ->
           match e2ee_base () with
@@ -102,14 +102,14 @@ let () =
                                            encrypted_private_key_str)
                                         (fun _ ->
                                           bind
-                                            (!save_e2ee_password_fn password)
+                                            (cache_password_after_upload password)
                                             (fun () -> pure Wire.Nil)))))))
           | _ ->
               fail_fast "db-sync/missing-field"
                 (Wire.kw_map [ ("base", Wire.Nil) ])))
 
 (* :thread-api/reset-user-rsa-key-pair [_token _refresh-token _user-uuid new-password] *)
-let () =
+let register_reset_user_rsa_key_pair () =
   Dispatcher.register "thread-api/reset-user-rsa-key-pair" (fun args ->
       let new_password = arg_str args 3 in
       run (fun () ->
@@ -136,7 +136,7 @@ let () =
                                encrypted_private_key_str)
                             (fun _ ->
                               bind
-                                (!save_e2ee_password_fn (Option.get new_password))
+                                (cache_password_after_upload (Option.get new_password))
                                 (fun () -> pure Wire.Nil))
                       | _ ->
                           fail_fast "db-sync/missing-field"
@@ -144,7 +144,7 @@ let () =
 
 (* :thread-api/change-e2ee-password
    [_token refresh-token user-uuid old-password new-password] *)
-let () =
+let register_change_e2ee_password () =
   Dispatcher.register "thread-api/change-e2ee-password" (fun args ->
       let refresh_token = arg_str args 1
       and user_uuid = arg_str args 2
@@ -156,7 +156,7 @@ let () =
                (Option.get old_password) (Option.get new_password))))
 
 (* :thread-api/verify-and-save-e2ee-password [_refresh-token password] *)
-let () =
+let register_verify_and_save_e2ee_password () =
   Dispatcher.register "thread-api/verify-and-save-e2ee-password" (fun args ->
       let password = arg_str args 1 in
       run (fun () ->
@@ -164,7 +164,7 @@ let () =
             (!verify_and_save_e2ee_password_from_server_fn (Option.get password))))
 
 (* :thread-api/get-e2ee-password [refresh-token] *)
-let () =
+let register_get_e2ee_password () =
   Dispatcher.register "thread-api/get-e2ee-password" (fun args ->
       let refresh_token = arg_str args 0 in
       run (fun () ->
@@ -173,7 +173,7 @@ let () =
             (!read_e2ee_password_fn refresh_token)))
 
 (* :thread-api/save-e2ee-password [password] *)
-let () =
+let register_save_e2ee_password () =
   Dispatcher.register "thread-api/save-e2ee-password" (fun args ->
       let password = arg_str args 0 in
       run (fun () ->
@@ -181,14 +181,14 @@ let () =
             (!save_e2ee_password_fn (Option.get password))))
 
 (* :thread-api/clear-e2ee-password [] *)
-let () =
+let register_clear_e2ee_password () =
   Dispatcher.register "thread-api/clear-e2ee-password" (fun _args ->
       run (fun () ->
           map (fun () -> Wire.Nil) (!clear_e2ee_password_fn ())))
 
 (* :thread-api/db-sync-grant-graph-access [repo graph-id target-email]
    (worker.handler.sync — calls sync-crypt/<grant-graph-access!) *)
-let () =
+let register_db_sync_grant_graph_access () =
   Dispatcher.register "thread-api/db-sync-grant-graph-access" (fun args ->
       let repo = arg_str args 0
       and graph_id = arg_str args 1
@@ -200,16 +200,16 @@ let () =
                (Option.get target_email))))
 
 (* :thread-api/db-sync-ensure-user-rsa-keys [& [opts]] *)
-let () =
+let register_db_sync_ensure_user_rsa_keys () =
   Dispatcher.register "thread-api/db-sync-ensure-user-rsa-keys" (fun args ->
       let opts = match arg args 0 with Some w -> w | None -> Wire.Nil in
       run (fun () -> !ensure_user_rsa_keys_fn opts))
 
-let () =
+let register_db_sync_prepare_user_rsa_keys () =
   Dispatcher.register "thread-api/db-sync-prepare-user-rsa-keys" (function
     | [Wire.Map app_state; Wire.Map _ as config] ->
         run (fun () ->
-          Sync_auth.merge_app_state app_state;
+          Sync_client.merge_app_state app_state;
           Worker_state.set_db_sync_config (Sync_state.non_auth_db_sync_config config);
           bind (Endpoint_user.ensure_id_and_access_token ()) (fun () ->
             map (fun pair ->
@@ -219,3 +219,17 @@ let () =
               (!ensure_user_rsa_keys_fn
                  (Wire.kw_map ["ensure-server?", Wire.Bool true]))))
     | _ -> invalid_arg "db-sync-prepare-user-rsa-keys: expected app state and config")
+
+let init () =
+  register_reveal_user_rsa_private_key ();
+  register_get_user_rsa_key_pair ();
+  register_init_user_rsa_key_pair ();
+  register_reset_user_rsa_key_pair ();
+  register_change_e2ee_password ();
+  register_verify_and_save_e2ee_password ();
+  register_get_e2ee_password ();
+  register_save_e2ee_password ();
+  register_clear_e2ee_password ();
+  register_db_sync_grant_graph_access ();
+  register_db_sync_ensure_user_rsa_keys ();
+  register_db_sync_prepare_user_rsa_keys ()

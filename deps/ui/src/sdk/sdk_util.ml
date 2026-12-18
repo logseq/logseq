@@ -442,7 +442,7 @@ let all_block_properties_for_repo origin_repo db_id props =
 
 (* dispatch outliner ops; each op entry is [kw-name, [args...]].
    Response is {result: <last op result>, ...} — unwrap it. *)
-let apply_ops_for_repo ~origin ?(before_commit = fun () -> ()) ?(validate_ops = fun _ -> ()) ?(refresh = true) origin_repo ops opts =
+let apply_ops_for_repo ~origin ?(resolve_refs = true) ?(before_commit = fun () -> ()) ?(validate_ops = fun _ -> ()) ?(refresh = true) origin_repo ops opts =
   let context_revision =
     let entry_model = Runtime.model () in
     if entry_model.Model.repo = Some origin_repo then
@@ -454,7 +454,7 @@ let apply_ops_for_repo ~origin ?(before_commit = fun () -> ()) ?(validate_ops = 
     fresh_model.Model.repo = Some origin_repo
     && context_revision = Some fresh_model.Model.context_revision
   in
-  let* ops = resolve_title_refs_for_repo origin_repo ops in
+  let* ops = if resolve_refs then resolve_title_refs_for_repo origin_repo ops else resolved ops in
   validate_ops ops;
   before_commit ();
   let* w =

@@ -145,8 +145,7 @@ let set_editing ?(caret = 0) ?(submit_on_enter = false) uuid buffer =
      key; structure/pending queues would hold input hostage too *)
   Editor_state.pending_focus := None;
   Editor_state.pending_focus_actions := [];
-  Editor_state.structure_pending := false;
-  Editor_state.optimistic_split_ready := false;
+  Editor_state.structure_owner := None;
   Editor_state.optimistic_input_replay := [];
   Editor_state.pending_edit_real := 0;
   Editor_state.set (fun st -> { st with Editor_state.editing = Some editing })
@@ -550,8 +549,9 @@ let test_ac_paren_warn st (s : ('m, 'a) S.t) =
 let test_editor_tab ~finish =
   let after_structure f =
     match !Editor_actions.structure_owner with
-    | Some (_, complete) when !Editor_state.structure_pending ->
-        ignore (Js.Promise.then_ (fun () -> f (); Js.Promise.resolve ()) complete)
+    | Some operation when Editor_state.structure_pending () ->
+        ignore (Js.Promise.then_ (fun () -> f (); Js.Promise.resolve ())
+          operation.Editor_state.structure_completion)
     | _ -> f () in
   after_structure (fun () ->
   stage_main_session [ block "b1" "first"; block "b2" "second" ];
@@ -872,6 +872,17 @@ let test_editor_paste_link () =
      "Plain first block", 0, 5, "words", "words first block";
      "https://old.example", 0, 19, "https://example.com", "https://example.com";
      "[label](url)", 0, 7, "https://example.com", "https://example.com(url)"]
+
+let test_editor_paste_newline_normalization () =
+  let model = Edit_model.create "" in
+  List.iter (fun (text, expected) ->
+    check ("Clipboard newline normalization: " ^ String.escaped text)
+      (Editor_actions.paste_editor_text model ~text ~html:"" = expected))
+    [ "a\r\nb", "a\nb"
+    ; "a\rb", "a\nb"
+    ; "a\r\rb", "a\n\nb"
+    ; "a\r\n\r\nb", "a\n\nb"
+    ; "a\n\nb", "a\n\nb" ]
 
 (* G2 paste-ext-url-over-selection: Shift+Home materializes a DOM Range
    on .ed-r runs, so the paste event targets .block-editor — not .ed-input. *)
@@ -2185,8 +2196,7 @@ let restore snap =
   Hashtbl.clear Editor_state.display_overrides;
   Hashtbl.iter (Hashtbl.replace Editor_state.display_overrides)
     snap.editor_display_overrides;
-  Editor_state.structure_pending := false;
-  Editor_state.optimistic_split_ready := false;
+  Editor_state.structure_owner := None;
   Editor_state.optimistic_input_replay := [];
   Editor_state.pending_edit_real := 0;
   Sidebar_state.st_ref := snap.sidebar;
@@ -2365,6 +2375,7 @@ let run ~finish =
   test_code_editor_enter ();
   test_outline_serialization_text ();
   test_editor_paste_link ();
+  test_editor_paste_newline_normalization ();
   test_editor_paste_url_over_visual_selection ();
   test_selected_clipboard_paste ();
   test_editor_ctrl_np ();

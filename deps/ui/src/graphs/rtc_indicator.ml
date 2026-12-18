@@ -75,6 +75,81 @@ let debug_text rtc =
     (logs "download" !Rtc_flows.download_log) (logs "upload" !Rtc_flows.upload_log)
     (logs "misc" !Rtc_flows.misc_log)
 
+let missing_asset_delete_error () =
+  Toast.error (I18n.t "sync/missing-asset-delete-error")
+
+let delete_missing_asset_block repo (file : Model.rtc_missing_file) =
+  match file.rmf_block_uuid, file.rmf_asset_type with
+  | Some uuid, Some asset_type when uuid <> "" && asset_type <> "" ->
+      Dialogs_state.ask
+        ~title:(I18n.t "sync/missing-asset-delete-title")
+        ~desc:(I18n.t "sync/missing-asset-delete-description")
+        ~destructive:true
+        ~confirm_label:(I18n.t "sync/missing-asset-delete-action")
+        ~on_confirm:(fun () ->
+          if repo = Runtime.repo () then begin
+            let request =
+              Wire.Map
+                [ Wire.Keyword "id", Wire.Uuid uuid
+                ; Wire.Keyword "opts"
+                , Wire.Map [ Wire.Keyword "children?", Wire.Bool false ] ]
+            in
+            ignore
+              ((let* result =
+                  Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
+                    (Wire.Array [ request ])
+                in
+                if repo <> Runtime.repo () then Js.Promise.resolve ()
+                else
+                  let block =
+                    match Wire.elems result with
+                    | [ entry ] -> Wire.get entry "block"
+                    | _ -> None
+                  in
+                  let current_asset =
+                    match block with
+                    | Some block ->
+                        Wire.map_get_string block "logseq.property.asset/type"
+                        = Some asset_type
+                        && (match Wire.get block "logseq.property.asset/external-url" with
+                            | None | Some Wire.Nil | Some (Wire.String "") -> true
+                            | _ -> false)
+                    | None -> false
+                  in
+                  if not current_asset then Js.Promise.resolve ()
+                  else
+                    Outliner_ops.apply_and_refresh
+                      [ Outliner_ops.delete_blocks [ uuid ] ])
+               |> Js.Promise.catch (fun error ->
+                    Ui_services.log_error ("missing asset delete failed", error);
+                    missing_asset_delete_error ();
+                    Js.Promise.resolve ()))
+          end)
+        ()
+  | _ -> ()
+
+let missing_file_row repo (file : Model.rtc_missing_file) =
+  let title = Option.value file.rmf_block_title ~default:"" in
+  let main_text = if title <> "" then title else file.rmf_file in
+  row ~cross:`center ~gap:4
+    ([ Icons.raw ~size:14. "alert-triangle"
+     ; column ~gap:0 ~min_width:0
+         ([ text ~min_width:0 ~overflow:`hidden ~white_space:`nowrap
+              ~text_overflow:`ellipsis ~value:main_text [] ]
+          @ if title <> "" then
+              [ text ~font_size:"0.75rem" ~min_width:0 ~overflow:`hidden
+                  ~white_space:`nowrap ~text_overflow:`ellipsis
+                  ~foreground:"hsl(var(--muted-foreground))"
+                  ~value:file.rmf_file [] ]
+            else []) ]
+     @ (match file.rmf_block_uuid with
+        | Some _ ->
+            [ Ui_components.icon_button ~variant:`ghost ~size:`icon
+                ~icon:(`app "trash")
+                ~label:(I18n.t "sync/missing-asset-delete-action")
+                ~on_press:(fun _ -> delete_missing_asset_block repo file) [] ]
+        | None -> []))
+
 let details ~online ~repo rtc =
   let pending = count (fun rtc -> rtc.Model.rtc_pending_asset) rtc in
   let missing = Option.fold ~none:[] ~some:(fun rtc -> rtc.Model.rtc_missing_files) rtc in
@@ -105,11 +180,11 @@ let details ~online ~repo rtc =
      @ (if missing = [] then [] else
           [detail_toggle ~key:"missing-files"
              ~label:(I18n.t1 "sync/missing-asset-files-count" (string_of_int missing_count))
-             (column ~gap:4 (List.map (fun file ->
-                row ~cross:`center ~gap:4
-                  [ Icons.raw ~size:14. "alert-triangle"
-                  ; text ~min_width:0 ~overflow:`hidden ~white_space:`nowrap
-                      ~text_overflow:`ellipsis ~value:file [] ]) missing))])
+             (column ~gap:4
+                (text ~font_size:"0.75rem"
+                   ~foreground:"hsl(var(--muted-foreground))"
+                   ~value:(I18n.t "sync/missing-asset-files-description") []
+                 :: List.map (missing_file_row repo) missing))])
      @ transfers "sync/assets-downloading-count" downloads
      @ transfers "sync/assets-uploading-count" uploads
      @ Option.fold ~none:[] ~some:(fun ms ->

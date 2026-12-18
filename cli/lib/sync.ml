@@ -283,20 +283,37 @@ let sync_config_value config =
            | None -> Edn_util.nil );
        |])
 
-let add_runtime_auth key value fields =
-  match value with
-  | Some value when String.trim value <> "" ->
-      Vec.push_back fields (Edn_util.keyword key, Edn_util.string value)
-  | _ -> fields
-
 let runtime_auth_state config =
-  let fields =
-    Vec.empty
-    |> add_runtime_auth "auth/id-token" config.Cli_config.id_token
-    |> add_runtime_auth "auth/access-token" config.Cli_config.access_token
-    |> add_runtime_auth "auth/refresh-token" config.Cli_config.refresh_token
+  let nonblank = function
+    | Some value when String.trim value <> "" -> Some value
+    | _ -> None
   in
-  if Vec.is_empty fields then None else Some (Edn_util.map_t_vec fields)
+  let field key value =
+    ( Edn_util.keyword key,
+      match value with
+      | Some text -> Edn_util.string text
+      | None -> Edn_util.nil )
+  in
+  match
+    ( nonblank config.Cli_config.id_token,
+      nonblank config.access_token,
+      nonblank config.refresh_token )
+  with
+  | None, None, None -> None
+  | id_token, access_token, refresh_token ->
+      (* The worker merges state, so clear credentials absent from this session. *)
+      Some
+        (Edn_util.map_t_vec
+           (Vec.of_array
+              [|
+                field "auth/id-token" id_token;
+                field "auth/access-token" access_token;
+                field "auth/refresh-token" refresh_token;
+                field "auth/oauth-token-url"
+                  (Oauth_config.token_endpoint config);
+                field "auth/oauth-client-id"
+                  (Oauth_config.oauth_client_id config);
+              |]))
 
 let config_with_auth config (auth : Auth_state.auth_data) =
   {
@@ -326,7 +343,7 @@ let resolve_runtime_auth_if_available config =
         | Error err -> Cli_effect.pure (Error err)
         | Ok auth -> Cli_effect.pure (Ok (config_with_auth config auth)))
 
-let prepare_worker_runtime invoke_config config =
+let prepare_worker_runtime ?(stop_on_error = false) invoke_config config =
   let set_sync_config () =
     Transport.thread_api_set_db_sync_config invoke_config
       ~config:(sync_config_value config)
@@ -334,8 +351,11 @@ let prepare_worker_runtime invoke_config config =
   match runtime_auth_state config with
   | None -> set_sync_config ()
   | Some auth_state ->
-      Transport.thread_api_sync_app_state invoke_config ~auth_state >>= fun _ ->
-      set_sync_config ()
+      Transport.thread_api_sync_app_state invoke_config ~auth_state
+      >>= fun result ->
+      if stop_on_error && Option.is_some (Edn_util.tagged_error_value result)
+      then Cli_effect.pure result
+      else set_sync_config ()
 
 let unquote_transit_value = Edn_util.unquote_transit_value
 
@@ -443,7 +463,7 @@ let status_last_error status =
   | Some value when not (Edn_util.is_null value) -> Some value
   | _ -> None
 
-let invoke_global_config ?(create_empty_db = false) config =
+let invoke_global_config config =
   match (config.Cli_config.base_url, config.repo) with
   | Some base_url, _ ->
       Cli_effect.pure
@@ -453,7 +473,8 @@ let invoke_global_config ?(create_empty_db = false) config =
              timeout_span = config.timeout_span;
              profile_session = config.profile_session;
            })
-  | None, Some repo -> Server_runtime.ensure_server config repo ~create_empty_db
+  | None, Some repo ->
+      Server_runtime.ensure_server config repo ~create_empty_db:false
   | None, None -> Cli_effect.pure (Error (Error.missing_graph ()))
 
 let graphs_value graphs =
@@ -507,10 +528,7 @@ let remote_graph_values value =
   if Edn_util.is_null value then Vec.empty
   else Option.value (Edn_util.as_seq value) ~default:(Vec.singleton value)
 
-let remote_graph_name value =
-  match Edn_util.get value "graph-name" with
-  | Some value -> value_string value
-  | None -> None
+let remote_graph_name value = Edn_util.get_string value "graph-name"
 
 let remote_graph_id value =
   match Edn_util.get value "graph-id" with
@@ -520,11 +538,6 @@ let remote_graph_id value =
 let remote_graph_e2ee value =
   Option.value (Edn_util.get_bool value "graph-e2ee?") ~default:false
 
-let find_remote_graph graph graphs =
-  remote_graph_values graphs
-  |> Vec.find_opt (fun value ->
-      Option.equal String.equal (remote_graph_name value) (Some graph))
-
 let remote_graph_not_found graph =
   Error.make
     ~context:
@@ -532,6 +545,24 @@ let remote_graph_not_found graph =
          (Vec.of_array [| (kw "graph", Edn_util.string graph) |]))
     Error.Remote_graph_not_found
     ("remote graph not found: " ^ graph)
+
+let find_remote_graph graph graphs =
+  let matches =
+    remote_graph_values graphs |> Vec.to_seq
+    |> Seq.filter_map (fun value ->
+        if remote_graph_name value = Some graph then
+          Option.map (fun id -> (id, value)) (remote_graph_id value)
+        else None)
+  in
+  match Seq.uncons matches with
+  | None -> Error (remote_graph_not_found graph)
+  | Some ((id, _) as first, rest) ->
+      if Seq.exists (fun (other_id, _) -> not (String.equal id other_id)) rest
+      then
+        Error
+          (Error.make Error.Invalid_target
+             ("ambiguous remote graph name: " ^ graph))
+      else Ok first
 
 let graph_db_not_empty repo count =
   Error.make
@@ -844,7 +875,6 @@ let execute_status mode config repo =
       Cli_effect.pure
         (Cli_result.error ~command:Command_id.Sync_status mode err)
   | Ok invoke_config ->
-      prepare_worker_runtime invoke_config config >>= fun _ ->
       Transport.thread_api_db_sync_status invoke_config ~repo >>= fun result ->
       Cli_effect.pure
         (Cli_result.ok ~command:Command_id.Sync_status mode (Raw result))
@@ -854,7 +884,6 @@ let execute_stop mode config repo =
   | Error err ->
       Cli_effect.pure (Cli_result.error ~command:Command_id.Sync_stop mode err)
   | Ok invoke_config ->
-      prepare_worker_runtime invoke_config config >>= fun _ ->
       Transport.thread_api_db_sync_stop invoke_config >>= fun result ->
       Cli_effect.pure
         (Cli_result.ok ~command:Command_id.Sync_stop mode
@@ -982,18 +1011,21 @@ let execute_remote_graphs mode config =
           ))
 
 let execute_grant_access mode config repo graph_id email =
+  let command = Command_id.Sync_grant_access in
   Server_runtime.ensure_server config repo ~create_empty_db:false >>= function
-  | Error err ->
-      Cli_effect.pure
-        (Cli_result.error ~command:Command_id.Sync_grant_access mode err)
+  | Error err -> Cli_effect.pure (Cli_result.error ~command mode err)
   | Ok invoke_config ->
       prepare_worker_runtime invoke_config config >>= fun _ ->
       Transport.thread_api_db_sync_grant_graph_access invoke_config ~repo
         ~graph_id ~email
       >>= fun result ->
       Cli_effect.pure
-        (Cli_result.ok ~command:Command_id.Sync_grant_access mode
-           (Raw (result_value result)))
+        (match tagged_error_value result with
+        | Some value ->
+            Cli_result.error ~command mode
+              (worker_error ~code:Error.Exception
+                 ~default_message:"sync grant-access failed" value)
+        | None -> Cli_result.ok ~command mode (Raw (result_value result)))
 
 let verify_e2ee_password_if_provided config invoke_config e2ee_password =
   match e2ee_password with
@@ -1049,6 +1081,9 @@ let execute_ensure_keys mode config ~upload_keys ~e2ee_password =
                 | Error err -> error err
                 | Ok result -> ok result)))
 
+let download_worker_error value =
+  worker_error ~code:Error.Exception ~default_message:"sync download failed" value
+
 let ensure_empty_download_db invoke_config repo =
   Transport.thread_api_q invoke_config ~repo
     ~query:
@@ -1059,25 +1094,25 @@ let ensure_empty_download_db invoke_config repo =
                 (Cli_primitive.datascript_query_to_edn
                    sync_download_non_empty_query);
             |]))
-  >>= function
-  | count_value when Option.value (Edn_util.as_int count_value) ~default:0 > 0
-    ->
-      let count = Option.value (Edn_util.as_int count_value) ~default:0 in
-      Cli_effect.pure (Error (graph_db_not_empty repo count))
-  | _ -> Cli_effect.pure (Ok ())
+  >>= fun value ->
+  match tagged_error_value value with
+  | Some err -> Cli_effect.pure (Error (download_worker_error err))
+  | None ->
+      let count = Option.value (Edn_util.as_int value) ~default:0 in
+      if count > 0 then Cli_effect.pure (Error (graph_db_not_empty repo count))
+      else Cli_effect.pure (Ok ())
 
-let invoke_download_graph mode _config invoke_config repo graph_id graph_e2ee
-    subscription =
+let invoke_download_graph mode invoke_config repo graph_id graph_e2ee
+    ~schema_version subscription =
   Cli_effect.finally
     ( Transport.thread_api_db_sync_download_graph_by_id invoke_config ~repo
-        ~graph_id ~graph_e2ee
+        ~graph_id ~graph_e2ee ~schema_version
     >>= fun result ->
       Cli_effect.pure
         (match tagged_error_value result with
         | Some value ->
             Cli_result.error ~command:Command_id.Sync_download mode
-              (worker_error ~code:Error.Exception
-                 ~default_message:"sync download failed" value)
+              (download_worker_error value)
         | None ->
             Cli_result.ok ~command:Command_id.Sync_download mode
               (Raw (result_value result))) )
@@ -1086,77 +1121,106 @@ let invoke_download_graph mode _config invoke_config repo graph_id graph_e2ee
       | Some subscription -> subscription.Transport.close ()
       | None -> Cli_effect.pure ())
 
-let execute_download_with_remote mode config repo graph progress
-    progress_explicit e2ee_password remote_graph =
-  match remote_graph_id remote_graph with
-  | None ->
-      Cli_effect.pure
-        (Cli_result.error ~command:Command_id.Sync_download mode
-           (remote_graph_not_found graph))
-  | Some graph_id -> (
-      let graph_e2ee = remote_graph_e2ee remote_graph in
-      Server_runtime.ensure_server config repo ~create_empty_db:true
+let check_download_access config invoke_config repo graph e2ee_password =
+  prepare_worker_runtime invoke_config config >>= fun _ ->
+  Transport.thread_api_db_sync_list_remote_graphs invoke_config
+  >>= fun graphs ->
+  match find_remote_graph graph graphs with
+  | Error err -> Cli_effect.pure (Error err)
+  | Ok (graph_id, remote) ->
+      let graph_e2ee = remote_graph_e2ee remote in
+      let schema_version =
+        Option.bind (Edn_util.get remote "schema-version") Edn_util.as_string
+      in
+      ensure_e2ee_password_available config invoke_config repo e2ee_password
+        graph_e2ee
+      |> Cli_effect.map
+           (Result.map (fun () -> (graph_id, graph_e2ee, schema_version)))
+
+let preflight_download config repo graph e2ee_password =
+  match config.Cli_config.base_url with
+  | Some _ -> (
+      invoke_global_config config >>= function
+      | Error err -> Cli_effect.pure (Error err)
+      | Ok worker ->
+          check_download_access config worker repo graph e2ee_password)
+  | None -> (
+      (* Account requests need a worker, but must not publish the target graph. *)
+      let scratch =
+        Cli_primitive.create_repo
+          ("download-" ^ Cli_platform.Crypto.random_base64url 16)
+      in
+      Server_runtime.ensure_server config scratch ~create_empty_db:true
       >>= function
-      | Error err ->
-          Cli_effect.pure
-            (Cli_result.error ~command:Command_id.Sync_download mode err)
-      | Ok invoke_config -> (
-          let download_invoke_config =
-            sync_download_invoke_config invoke_config
-          in
-          prepare_worker_runtime invoke_config config >>= fun _ ->
-          ensure_e2ee_password_available config invoke_config repo e2ee_password
-            graph_e2ee
-          >>= function
-          | Error err ->
-              Cli_effect.pure
-                (Cli_result.error ~command:Command_id.Sync_download mode err)
-          | Ok () -> (
-              ensure_empty_download_db invoke_config repo >>= function
-              | Error err ->
-                  Cli_effect.pure
-                    (Cli_result.error ~command:Command_id.Sync_download mode err)
-              | Ok () ->
-                  let progress_enabled =
-                    download_progress_enabled config ~progress
-                      ~progress_explicit
-                  in
-                  maybe_connect_download_progress config download_invoke_config
-                    ~enabled:progress_enabled ~graph_id
-                  >>= fun subscription ->
-                  invoke_download_graph mode config download_invoke_config repo
-                    graph_id graph_e2ee subscription)))
+      | Error err -> Cli_effect.pure (Error err)
+      | Ok worker ->
+          Cli_effect.finally
+            (check_download_access config worker repo graph e2ee_password)
+            (fun () ->
+              Server_runtime.stop_server config scratch >>= function
+              | Ok _ -> Cli_effect.pure ()
+              | Error err -> Cli_effect.error (Failure err.message)))
+
+let create_download_target config repo graph =
+  Server_runtime.create_graph ~exclusive:true config repo >>= function
+  | Error { code = Error.Graph_exists; _ } ->
+      Cli_effect.pure
+        (Error
+           (Error.make Error.Graph_exists ("graph already exists: " ^ graph)))
+  | result -> Cli_effect.pure result
+
+let rollback_download config repo () =
+  Server_runtime.delete_graph config repo
+    ~on_removed:(fun () -> Cli_effect.pure (Ok ()))
+  >>= function
+  | Ok _ -> Cli_effect.pure ()
+  | Error err ->
+      prerr_endline ("Download cleanup failed: " ^ err.message);
+      Cli_effect.pure ()
 
 let execute_download mode config repo graph progress progress_explicit
     e2ee_password =
-  let graph_name = graph_string graph in
+  let graph = graph_string graph in
+  let fail err =
+    Cli_effect.pure
+      (Cli_result.error ~command:Command_id.Sync_download mode err)
+  in
+  let download owned (graph_id, graph_e2ee, schema_version) () =
+    Server_runtime.ensure_server owned repo ~create_empty_db:true >>= function
+    | Error err -> fail err
+    | Ok worker -> (
+        prepare_worker_runtime ~stop_on_error:true worker owned
+        >>= fun prepared ->
+        (match tagged_error_value prepared with
+        | Some err -> Cli_effect.pure (Error (download_worker_error err))
+        | None -> ensure_empty_download_db worker repo)
+        >>= function
+        | Error err -> fail err
+        | Ok () ->
+            let download_config = sync_download_invoke_config worker in
+            let enabled =
+              download_progress_enabled owned ~progress ~progress_explicit
+            in
+            maybe_connect_download_progress owned download_config ~enabled
+              ~graph_id
+            >>= fun subscription ->
+            invoke_download_graph mode download_config repo graph_id graph_e2ee
+              ~schema_version subscription)
+  in
   resolve_runtime_auth_if_available config >>= function
-  | Error err ->
-      Cli_effect.pure
-        (Cli_result.error ~command:Command_id.Sync_download mode err)
+  | Error err -> fail err
   | Ok config -> (
-      ( Server_runtime.create_graph config repo >>= function
-        | Error err -> Cli_effect.pure (Error err)
-        | Ok generation ->
-            invoke_global_config
-              { config with graph_generation = Some generation }
-              ~create_empty_db:true )
-      >>= function
-      | Error err ->
-          Cli_effect.pure
-            (Cli_result.error ~command:Command_id.Sync_download mode err)
-      | Ok global_config -> (
-          prepare_worker_runtime global_config config >>= fun _ ->
-          Transport.thread_api_db_sync_list_remote_graphs global_config
-          >>= fun remote_graphs ->
-          match find_remote_graph graph_name remote_graphs with
-          | None ->
-              Cli_effect.pure
-                (Cli_result.error ~command:Command_id.Sync_download mode
-                   (remote_graph_not_found graph_name))
-          | Some remote_graph ->
-              execute_download_with_remote mode config repo graph_name progress
-                progress_explicit e2ee_password remote_graph))
+      preflight_download config repo graph e2ee_password >>= function
+      | Error err -> fail err
+      | Ok info -> (
+          create_download_target config repo graph >>= function
+          | Error err -> fail err
+          | Ok generation ->
+              let owned = { config with graph_generation = Some generation } in
+              Cli_unix.with_rollback
+                ~succeeded:(fun result -> not (Cli_result.is_error result))
+                ~rollback:(rollback_download owned repo)
+                (download owned info)))
 
 let validate_asset repo graph asset =
   match Edn_util.as_map asset with

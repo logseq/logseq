@@ -87,6 +87,9 @@ let refresh_page_side : (Model.page -> unit) ref = ref (fun _ -> ())
    Worker_events module cycle): the rtc-log broadcast feeds its
    latest-entry projections *)
 let rtc_log_handler : (Wire.t -> unit) ref = ref (fun _ -> ())
+let rtc_stream_restored : (unit -> unit) ref = ref (fun () -> ())
+
+let refresh_full_text_queries : (unit -> unit) ref = ref (fun () -> ())
 
 (* the cycle-breaking callback record lives in subs_state so update.ml
    can reach it without a Runtime dependency *)

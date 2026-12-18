@@ -13,7 +13,7 @@ export function measureKeymapRecording() {
     popupRect: popup?.getBoundingClientRect().toJSON(),
     anchorRect: document.querySelector('.shortcut-keystroke-trigger')?.parentElement.getBoundingClientRect().toJSON(),
     pending: popup?.querySelector('[data-recording-pending]')?.getAttribute('data-recording-pending'),
-    strokes: popup ? Array.from(popup.querySelectorAll('[data-shortcut-binding]')).map(el => el.getAttribute('data-shortcut-binding')) : [],
+    strokes: popup ? Array.from(popup.querySelectorAll('[data-recording-pending] [data-shortcut-binding]')).map(el => el.getAttribute('data-shortcut-binding')) : [],
     rows: Array.from(pane.querySelectorAll('.ls-kbd-label')).map(el => el.textContent),
     query: pane.querySelector('input').value,
     commandPalettes: document.querySelectorAll('.cp__cmdk-search-input').length,
@@ -49,7 +49,7 @@ export function measureRecordingBounds() {
   const popup = document.querySelector('.shortcut-filter-popover');
   const remove = popup.querySelector('[aria-label="Remove filter"]');
   const bounds = el => el.getBoundingClientRect().toJSON();
-  const keys = Array.from(popup.querySelectorAll('[data-shortcut-binding]'));
+  const keys = Array.from(popup.querySelectorAll('[data-recording-pending] [data-shortcut-binding]'));
   return {
     popup: bounds(popup),
     keys: keys.map(bounds),

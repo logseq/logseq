@@ -1548,6 +1548,7 @@
  :settings.advanced/disable-sentry "사용 통계와 분석을 Logseq에 전송"
  :settings.advanced/disable-sentry-desc "Logseq는 사용자의 로컬 그래프 데이터베이스 정보를 수집하지 않습니다."
  :settings.advanced/network-proxy "네트워크 프록시"
+ :settings.advanced/server-url-warning "Logseq 인증 토큰이 이 서버로 전송되므로 신뢰할 수 있는 URL만 사용하세요."
 
  :settings.ai/enable-mcp-server "MCP 서버 활성화"
  :settings.ai/enable-mcp-server-desc "MCP 서버를 활성화하여 AI 연동을 가능하게 합니다"
@@ -1607,7 +1608,7 @@
  :settings.sync-server/reset "기본값으로 복원"
  :settings.sync-server/save-success "동기화 서버 URL을 저장했습니다."
  :settings.sync-server/url "동기화 서버 URL"
- :settings.sync-server/url-desc "셀프 호스팅 동기화를 위해 사용자 지정 HTTPS 동기화 서버 URL을 설정합니다. Logseq 인증 토큰이 이 서버로 전송되므로 신뢰할 수 있는 URL만 사용하세요. 비워 두면 공식 Logseq Sync를 사용합니다."
+ :settings.sync-server/url-desc "셀프 호스팅 동기화를 위해 사용자 지정 HTTPS 동기화 서버 URL을 설정합니다. 비워 두면 공식 Logseq Sync를 사용합니다."
  :settings.sync-server/url-invalid-error "URL은 https:// 또는 http://로 시작해야 합니다"
 
  :shell/input-command-title "명령어 입력"
@@ -1809,7 +1810,6 @@
  :window/minimize "최소화"
  :window/restore "복원"
 
- :youtube/embed-first-reminder-mobile "먼저 YouTube 동영상을 포함한 후 이 아이콘을 사용하세요.\n기억하세요: 모바일에서 원본 YouTube URL을 붙여넣어 포함된 동영상을 사용할 수 있습니다."
  :youtube/player-not-ready "YouTube 플레이어가 아직 준비되지 않았습니다."
  :youtube/timestamps-not-available-mobile "YouTube 타임스탬프는 아직 모바일에서 사용할 수 없습니다."
 

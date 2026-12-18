@@ -8,6 +8,25 @@ let shared_test name scenario =
 let capabilities = if Config.mac then [] else [ Shared_registry.Os_clipboard ]
 
 let () =
+  Fest.Promise.test "native-search-result-keys" (fun () ->
+    let open E2e_driver_native in
+    let node id parent kind key text =
+      obj ["id", Json.number id; "parent", Json.number parent; "kind", Json.string kind;
+           "cmdkItemKey", key; "text", Json.string text; "rect", obj []]
+    in
+    let recent = [node 1. 0. "box" (Json.string "recent-42") "";
+                  node 2. 1. "text" Json.null "My page"] in
+    let result = [node 3. 0. "box" (Json.string "node-42-0") "";
+                  node 4. 3. "text" Json.null "";
+                  node 5. 4. "text" Json.null "My ";
+                  node 6. 4. "text" Json.null "page"] in
+    let find = search_result_key ~nodes_only:true in
+    Fest.deep_equal (find "My page" recent) None Fest.expect;
+    Fest.deep_equal (find "My page" (recent @ result)) (Some "node-42-0") Fest.expect;
+    Fest.deep_equal (find "page" result) None Fest.expect;
+    Js.Promise.resolve ())
+
+let () =
   List.iter
     (fun (entry : Shared_registry.scenario) -> shared_test entry.name entry.run)
     (Shared_registry.supported capabilities)

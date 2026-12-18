@@ -1548,6 +1548,7 @@
  :settings.advanced/disable-sentry "Enviar dados de utilização e diagnósticos para a Logseq"
  :settings.advanced/disable-sentry-desc "A Logseq nunca irá recolher informações sobre a sua base de dados de grafos local ou vender os seus dados."
  :settings.advanced/network-proxy "Proxy de rede"
+ :settings.advanced/server-url-warning "Os seus tokens de autenticação do Logseq serão enviados para este servidor, por isso utilize apenas uma URL de confiança."
 
  :settings.ai/enable-mcp-server "Ativar servidor MCP"
  :settings.ai/enable-mcp-server-desc "Ativar servidor MCP para integração com IA"
@@ -1607,7 +1608,7 @@
  :settings.sync-server/reset "Repor para o padrão"
  :settings.sync-server/save-success "URL do servidor de sincronização guardada."
  :settings.sync-server/url "URL do servidor de sincronização"
- :settings.sync-server/url-desc "Defina uma URL HTTPS personalizada para um servidor de sincronização alojado por si. Os seus tokens de autenticação do Logseq serão enviados para este servidor, por isso utilize apenas uma URL de confiança. Deixe em branco para usar o Logseq Sync oficial."
+ :settings.sync-server/url-desc "Defina uma URL HTTPS personalizada para um servidor de sincronização alojado por si. Deixe em branco para usar o Logseq Sync oficial."
  :settings.sync-server/url-invalid-error "A URL tem de começar por https:// ou http://"
 
  :shell/input-command-title "Inserir comando"
@@ -1809,7 +1810,6 @@
  :window/minimize "Minimizar"
  :window/restore "Restaurar"
 
- :youtube/embed-first-reminder-mobile "Primeiro incorpore um vídeo do YouTube e, em seguida, utilize este ícone.\nLembre-se: pode colar um URL direto do YouTube como vídeo incorporado em dispositivos móveis."
  :youtube/player-not-ready "O leitor do YouTube ainda não está pronto."
  :youtube/timestamps-not-available-mobile "Os registos de tempo do YouTube ainda não estão disponíveis em dispositivos móveis."
 

@@ -63,10 +63,11 @@ module Lifecycle = struct
     storage ->
     string ->
     (unit -> commit_result Js.Promise.t) ->
+    string Js.undefined ->
     delete_result Js.Promise.t = "deleteGraph"
   [@@mel.module "@logseq/graph-lifecycle"]
 
-  external create : storage -> string -> string Js.Promise.t = "createGraph"
+  external create : storage -> string -> bool -> string Js.Promise.t = "createGraph"
   [@@mel.module "@logseq/graph-lifecycle"]
 
   external existed : delete_result -> bool = "existed" [@@mel.get]
@@ -97,22 +98,23 @@ module Lifecycle = struct
     task
 end
 
-let start_graph_runtime ~root_dir ~repo ~script ~owner_source ~create_empty_db
+let start_worker storage ~repo ~script ~owner_source ~create_empty_db
     ~generation =
-  let storage = Lifecycle.storage root_dir in
   Lifecycle.start
     (Lifecycle.start_options ?generation ~storage ~repo ~script
        ~owner:owner_source ~createEmpty:create_empty_db
        ~revision:Lifecycle.revision
        ~env:
          (Js.Dict.fromList
-            [ "LOGSEQ_BUILD_REVISION", Lifecycle.revision
-            ; "LOGSEQ_BUILD_TIME", Lifecycle.build_time ])
+            [
+              ("LOGSEQ_BUILD_REVISION", Lifecycle.revision);
+              ("LOGSEQ_BUILD_TIME", Lifecycle.build_time);
+            ])
        ())
   |> Lifecycle.of_promise
   |> Cli_effect.map (Result.map Js.Json.stringify)
 
-let stop_graph_runtime ~root_dir ~repo ~owner_source =
+let stop_worker ~root_dir ~repo ~owner_source =
   let storage = Lifecycle.storage root_dir in
   Lifecycle.retire storage Lifecycle.revision repo
   |> Js.Promise.then_ (fun retired ->
@@ -121,7 +123,7 @@ let stop_graph_runtime ~root_dir ~repo ~owner_source =
   |> Lifecycle.of_promise
   |> Cli_effect.map (Result.map (fun _ -> ()))
 
-let delete_graph ~root_dir ~repo ~on_removed =
+let delete_graph ~generation ~root_dir ~repo ~on_removed =
   let commit () =
     Js.Promise.make (fun ~resolve ~reject:_ ->
         Cli_effect.on_any (on_removed ())
@@ -139,13 +141,21 @@ let delete_graph ~root_dir ~repo ~on_removed =
                   ~error:(Printexc.to_string exn) ()) [@u])))
   in
   let storage = Lifecycle.storage root_dir in
-  Lifecycle.retire storage Lifecycle.revision repo
-  |> Js.Promise.then_ (fun _ -> Lifecycle.delete storage repo commit)
+  let delete () =
+    Lifecycle.delete storage repo commit (Js.Undefined.fromOption generation)
+  in
+  (* Owned rollback must check the generation before stopping any worker. *)
+  (match generation with
+  | Some _ -> delete ()
+  | None ->
+      Lifecycle.retire storage Lifecycle.revision repo
+      |> Js.Promise.then_ (fun _ -> delete ()))
   |> Lifecycle.of_promise
   |> Cli_effect.map (Result.map Lifecycle.existed)
 
-let create_graph ~root_dir ~repo =
-  Lifecycle.create (Lifecycle.storage root_dir) repo |> Lifecycle.of_promise
+let create_graph ~exclusive ~root_dir ~repo =
+  Lifecycle.create (Lifecycle.storage root_dir) repo exclusive
+  |> Lifecycle.of_promise
 
 exception Cli_unix_error of error * string * string
 
@@ -189,11 +199,51 @@ end
 module Process = struct
   type writable
 
+  type process
+  external current : process = "default" [@@mel.module "process"]
+  external on : process -> string -> (unit -> unit) -> unit = "on" [@@mel.send]
+  external off : process -> string -> (unit -> unit) -> unit = "off" [@@mel.send]
   external pid : int = "pid" [@@mel.module "process"]
   external stdout : writable = "stdout" [@@mel.module "process"]
   external kill : int -> int -> unit = "kill" [@@mel.module "process"]
   external write : writable -> string -> bool = "write" [@@mel.send]
 end
+
+let with_rollback ~succeeded ~rollback run =
+  let open Cli_effect.Infix in
+  let committed = ref false in
+  (* A worker response may arrive while cancellation is stopping that worker.
+     Both paths must wait for the same cleanup before returning or exiting. *)
+  let cleanup =
+    lazy
+      (Cli_effect.catch
+         (Cli_effect.pure () >>= rollback)
+         (fun exn ->
+           prerr_endline ("Graph cleanup failed: " ^ Printexc.to_string exn);
+           Cli_effect.pure ()))
+  in
+  let cancelled = ref None in
+  let cancel code () =
+    if Option.is_none !cancelled then (
+      cancelled := Some code;
+      Cli_effect.on_any (Lazy.force cleanup) (fun () -> exit code)
+        (fun _ -> exit code))
+  in
+  let interrupt = cancel 130 and terminate = cancel 143 in
+  Process.on Process.current "SIGINT" interrupt;
+  Process.on Process.current "SIGTERM" terminate;
+  Cli_effect.finally
+    (Cli_effect.pure () >>= run >>= fun result ->
+     committed := succeeded result;
+     Cli_effect.pure result)
+    (fun () ->
+      (if !committed && Option.is_none !cancelled then Cli_effect.pure ()
+       else Lazy.force cleanup)
+      >>= fun () ->
+      Process.off Process.current "SIGINT" interrupt;
+      Process.off Process.current "SIGTERM" terminate;
+      Option.iter exit !cancelled;
+      Cli_effect.pure ())
 
 module Child_process = struct
   type spawn_options
@@ -332,6 +382,71 @@ let copy_file source destination =
 let remove_tree path =
   run_unit "rm" path (fun () ->
       Fs.rm_sync path (Fs.rm_options ~recursive:true ~force:true ()))
+
+(* A download preflight needs the account's normal KV root but a private
+   graph store. Only the process that created it can stop this worker. *)
+let preflight_stops = Hashtbl.create 1
+
+let stop_preflight repo owner_source dir storage =
+  Lifecycle.stop storage repo owner_source
+  |> Lifecycle.of_promise
+  |> Cli_effect.map (function
+    | Error err when err.code <> "server-not-found" -> Error err
+    | _ ->
+        remove_tree dir;
+        Ok ())
+
+let stop_graph_runtime ~root_dir ~repo ~owner_source =
+  match Hashtbl.find_opt preflight_stops (root_dir, repo) with
+  | None -> stop_worker ~root_dir ~repo ~owner_source
+  | Some stop -> Lazy.force stop
+
+let start_graph_runtime ~root_dir ~repo ~script ~owner_source ~create_empty_db
+    ~generation =
+  let start storage generation =
+    start_worker storage ~repo ~script ~owner_source ~create_empty_db
+      ~generation
+  in
+  match (create_empty_db, generation) with
+  | true, None -> (
+      let open Cli_effect.Infix in
+      mkdir_p root_dir;
+      let dir = Filename.concat root_dir ("." ^ repo) in
+      mkdir dir 0o700;
+      let storage =
+        Lifecycle.resolve_storage root_dir (Filename.concat dir "graphs")
+      in
+      let startup =
+        Lifecycle.create storage repo false |> Lifecycle.of_promise >>= function
+        | Error err -> Cli_effect.pure (Error err)
+        | Ok generation -> start storage (Some generation)
+      in
+      (* A signal may arrive during admission or normal shutdown. Wait for
+         registration and share one stop operation with the caller's finally. *)
+      let interrupted = ref false in
+      let interrupt () =
+        interrupted := true;
+        ignore (stop_graph_runtime ~root_dir ~repo ~owner_source)
+      in
+      let stop =
+        lazy
+          (Cli_effect.finally
+             (startup >>= fun _ -> stop_preflight repo owner_source dir storage)
+             (fun () ->
+               Process.off Process.current "SIGINT" interrupt;
+               Hashtbl.remove preflight_stops (root_dir, repo);
+               if !interrupted then exit 130;
+               Cli_effect.pure ()))
+      in
+      Hashtbl.add preflight_stops (root_dir, repo) stop;
+      Process.on Process.current "SIGINT" interrupt;
+      startup >>= function
+      | Ok _ as result when not !interrupted -> Cli_effect.pure result
+      | result -> (
+          Lazy.force stop >>= function
+          | Error cleanup -> Cli_effect.pure (Error cleanup)
+          | Ok () -> Cli_effect.pure result))
+  | _ -> start (Lifecycle.storage root_dir) generation
 
 let rename source destination =
   run_unit "rename" source (fun () -> Node.Fs.renameSync source destination)

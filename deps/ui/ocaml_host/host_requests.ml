@@ -20,12 +20,19 @@ module Lui_shell = Host_platform.Shell
 
 let log fmt = Printf.eprintf (fmt ^^ "\n%!")
 
-let spawn_native_window ?(env = Unix.environment ()) ?stdin executable args =
+let spawn_native_window ?(env = Unix.environment ()) ?stdin ?stdout executable args =
   let null_path = if Sys.win32 then "NUL" else "/dev/null" in
   let null = Unix.openfile null_path [Unix.O_RDWR; Unix.O_CLOEXEC] 0 in
   Fun.protect ~finally:(fun () -> Unix.close null) (fun () ->
     Unix.create_process_env executable (Array.of_list (executable :: args))
-      env (Option.value stdin ~default:null) null null)
+      env (Option.value stdin ~default:null) (Option.value stdout ~default:null) null)
+
+let spawn_auxiliary_window ~stdin ?stdout args =
+  let env = Unix.environment () |> Array.to_list
+    |> List.filter (fun value ->
+      not (String.starts_with ~prefix:"LOGSEQ_NATIVE_INPUT_FIFO=" value))
+    |> Array.of_list in
+  spawn_native_window ~env ~stdin ?stdout Sys.executable_name args
 
 let open_native_window executable args =
   try
@@ -34,16 +41,36 @@ let open_native_window executable args =
   with Unix.Unix_error (error, operation, _) ->
     log "open native window failed: %s: %s" operation (Unix.error_message error)
 
-(* Bundle launches have no reachable stderr — mirror a diagnostic line
-   into the shared host log the same way logseq_native.filelog does. *)
+(* Bundle launches have no reachable stderr — mirror diagnostics into a
+   per-process host log the same way logseq_native.filelog does. *)
+let default_debug_log_path =
+  let path = ref None in
+  fun () ->
+    match !path with
+    | Some p -> Some p
+    | None ->
+        let created =
+          try Some (Filename.temp_file "logseq_native_host-" ".log") with _ -> None
+        in
+        (match created with
+         | Some _ -> path := created
+         | None -> ());
+        created
+
+let debug_log_path () =
+  match Sys.getenv_opt "LOGSEQ_NATIVE_DEBUG_LOG" with
+  | Some p when p <> "" -> Some p
+  | _ -> default_debug_log_path ()
+
 let filelog fmt =
-  match
-    (try
-       Some
-         (open_out_gen [ Open_append; Open_creat ] 0o644
-            "/tmp/logseq_native_host.log")
-     with _ -> None)
-  with
+  let log_oc =
+    match debug_log_path () with
+    | Some path -> (
+        try Some (open_out_gen [ Open_append; Open_creat ] 0o600 path)
+        with _ -> None)
+    | None -> None
+  in
+  match log_oc with
   | Some oc ->
     Printf.kfprintf (fun oc -> close_out oc) oc (fmt ^^ "\n")
   | None -> Printf.ifprintf stdout fmt
@@ -1313,12 +1340,13 @@ let flush_pending_focus () =
 
 (* ---------- dom-op dispatch ---------- *)
 
-let file_json ?relative path =
+let file_json ?relative ?(sqlite_snapshot = false) path =
   let stat = Unix.stat path in
   [ ("path", `String path)
   ; ("name", `String (Filename.basename path))
   ; ("size", `Float (float_of_int stat.Unix.st_size))
   ; ("last-modified", `Float (stat.Unix.st_mtime *. 1000.)) ]
+  @ (if sqlite_snapshot then [ ("sqlite-snapshot", `Bool true) ] else [])
   @ (match relative with
      | Some relative -> [ ("relative-path", `String relative) ]
      | None -> [])
@@ -1400,7 +1428,9 @@ let rec files_below ?(db_graph = false) root dir errors acc =
             if (if db_graph then relative <> "db.sqlite"
                   && not (String.starts_with ~prefix:"assets/" relative)
                 else ignored_import_file relative) then acc
-            else `Assoc (file_json ~relative path) :: acc
+            else
+              let sqlite_snapshot = db_graph && relative = "db.sqlite" in
+              `Assoc (file_json ~relative ~sqlite_snapshot path) :: acc
           | _ -> acc
         with Unix.Unix_error _ ->
           errors := path :: !errors;
@@ -1781,11 +1811,13 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
                    if directory then List.rev (files_below ~db_graph path path errors [])
                    else
                      try
-                       let primary = `Assoc (file_json path) in
+                       let sqlite_snapshot =
+                         db_backup && String.lowercase_ascii (Filename.extension path) = ".sqlite"
+                       in
+                       let primary = `Assoc (file_json ~sqlite_snapshot path) in
                        let parent = Filename.dirname path in
                        let assets = Filename.concat parent "assets" in
-                       if db_backup && String.lowercase_ascii (Filename.extension path) = ".sqlite"
-                       then
+                       if sqlite_snapshot then
                          (match (Unix.lstat assets).Unix.st_kind with
                           | Unix.S_DIR ->
                               primary :: List.rev (files_below ~db_graph:true parent assets errors [])
@@ -2049,6 +2081,96 @@ type credential_operation = Get | Set of string | Delete | Add of string
 external credential_call : int -> string -> string -> string -> bool -> int * string option
   = "logseq_native_credential"
 
+let basic_credentials_file () =
+  Filename.concat (Platform_native.app_support_dir ()) "credentials-basic-text.json"
+
+let basic_credentials_lock_file () = basic_credentials_file () ^ ".lock"
+
+let basic_credential_key service account =
+  string_of_int (String.length service) ^ "\n" ^ service ^ "\n" ^ account
+
+let read_basic_credentials_unlocked () =
+  let items = Hashtbl.create 8 in
+  let path = basic_credentials_file () in
+  (match Unix.openfile path [ Unix.O_RDONLY ] 0 with
+   | exception Unix.Unix_error (Unix.ENOENT, _, _) -> ()
+   | descriptor ->
+       let channel = Unix.in_channel_of_descr descriptor in
+       let json = Fun.protect ~finally:(fun () -> close_in_noerr channel)
+         (fun () -> J.from_channel channel) in
+       (match json with
+        | `Assoc fields ->
+            (match List.assoc_opt "items" fields with
+             | Some (`Assoc entries) ->
+                 List.iter
+                   (fun (key, value) ->
+                      match value with
+                      | `String encoded ->
+                          Hashtbl.replace items key (Transit.base64_decode encoded)
+                      | _ -> invalid_arg "Invalid basic credential item encoding")
+                   entries
+             | _ -> invalid_arg "Invalid basic credential store encoding")
+        | _ -> invalid_arg "Invalid basic credential store encoding"));
+  items
+
+let write_basic_credentials_unlocked items =
+  let entries = Hashtbl.fold
+    (fun key value acc -> (key, `String (b64_of_string value)) :: acc)
+    items [] in
+  let json = `Assoc [ "version", `Int 1; "items", `Assoc entries ] in
+  Platform_native.write_atomic_file
+    (basic_credentials_file ()) "credentials-basic-text-" (J.to_string json)
+
+let basic_credential_call code service account input =
+  Platform_native.with_file_lock (basic_credentials_lock_file ()) (fun () ->
+    let items = read_basic_credentials_unlocked () in
+    let key = basic_credential_key service account in
+    match code with
+    | 0 ->
+        (match Hashtbl.find_opt items key with
+         | Some value -> 0, Some value
+         | None -> 1, None)
+    | 1 ->
+        Hashtbl.replace items key input;
+        write_basic_credentials_unlocked items;
+        0, None
+    | 2 ->
+        if Hashtbl.mem items key then begin
+          Hashtbl.remove items key;
+          write_basic_credentials_unlocked items;
+          0, None
+        end else 1, None
+    | 3 ->
+        if Hashtbl.mem items key then 3, None
+        else begin
+          Hashtbl.replace items key input;
+          write_basic_credentials_unlocked items;
+          0, None
+        end
+    | _ -> invalid_arg "Unknown native credential operation")
+
+let basic_credential_call_safe code service account input =
+  try basic_credential_call code service account input
+  with _ ->
+    filelog "basic-text credential fallback failed";
+    3, None
+
+let delete_credential_status native_status fallback_status =
+  let operation_error status = status <> 0 && status <> 1 && status <> 4 in
+  if operation_error native_status || operation_error fallback_status then 3
+  else if native_status = 0 || fallback_status = 0 then 0
+  else if native_status = 4 && fallback_status = 4 then 4
+  else 1
+
+let credential_call_with_basic_fallback code service account input interactive =
+  let status, value = credential_call code service account input interactive in
+  if Platform_native.native_system <> "Linux" then status, value
+  else if code = 2 then
+    let fallback_status, _ = basic_credential_call_safe code service account input in
+    delete_credential_status status fallback_status, None
+  else if status = 4 then basic_credential_call_safe code service account input
+  else status, value
+
 let keychain payload =
   let json = J.from_string payload in
   let required key = match J.Util.member key json with
@@ -2065,7 +2187,7 @@ let keychain payload =
   let code, input = match operation with
     | Get -> 0,"" | Set value -> 1,value | Delete -> 2,"" | Add value -> 3,value in
   let interactive = J.Util.member "interactive" json |> J.Util.to_bool in
-  let status, value = credential_call code service account input interactive in
+  let status, value = credential_call_with_basic_fallback code service account input interactive in
   let status = match status with
     | 0 -> "ok" | 1 -> "not-found" | 2 -> "invalid-data"
     | 3 -> "error" | 4 -> "unsupported"
@@ -2203,6 +2325,42 @@ let handle ?(keyboard_focus = false) (envelope : string) =
 
 let name_of req =
   try String.sub req 0 (String.index req '\n') with _ -> "?"
+
+(* Only the noninteractive credential read can run before the window exists. *)
+let restore_session () =
+  let prefix = "keychain\n" in
+  let startup_read request =
+    String.starts_with ~prefix request &&
+    let offset = String.length prefix in
+    let json = J.from_string (String.sub request offset (String.length request - offset)) in
+    J.Util.member "operation" json = `String "get" &&
+    J.Util.member "interactive" json = `Bool false
+  in
+  List.iter (fun request -> handle request) (Bridge.take_matching_requests startup_read)
+
+let start_accessory initialize =
+  (* The database event stream outlives startup. Hand the ordered
+     batches to the SDL thread without joining the stream's domain. *)
+  let result = Event.new_channel () in
+  let handoff = ref false in
+  let run () =
+    let initial = initialize () in
+    restore_session ();
+    let batches = ref [initial] in
+    while not !handoff do
+      Host.await_task ();
+      batches := Native_embed.pump () :: !batches
+    done;
+    List.concat (List.rev !batches)
+  in
+  ignore (Domain.spawn (fun () ->
+    let outcome = try Ok (run ()) with exn -> Error (exn, Printexc.get_raw_backtrace ()) in
+    Event.sync (Event.send result outcome)));
+  fun () ->
+    Host.enqueue (fun () -> handoff := true);
+    match Event.sync (Event.receive result) with
+    | Ok patches -> patches
+    | Error (exn, bt) -> Printexc.raise_with_backtrace exn bt
 
 let drain () =
   List.iter

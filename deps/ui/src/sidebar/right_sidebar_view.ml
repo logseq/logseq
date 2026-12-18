@@ -580,31 +580,35 @@ let help_menu ~close ~open_handbook ~open_bug_report () =
 (* Shortcut reference shares rich rendering and the interactive Keymap with
    Settings; the enclosing sidebar is its only scrolling surface. *)
 let shortcut_help () =
-  let body_color="var(--lx-gray-12, var(--ls-primary-text-color))" in
+  let open Ui_components in
   let table_view ~key title trailing rows =
-    let cell ~header ~right children =
-      table_cell ~padding:6 ~min_width:0 ~grow:1.
-        ~font_size:"16px" ~line_height:"24px" ~font_weight:(if header then 700 else 400)
-        ~border_width:1 ~border_color:"var(--ls-border-color)"
-        ?background:(if header then Some "var(--lx-gray-03, var(--ls-tertiary-background-color))" else None)
-        ~text_alignment:(if right then `end_ else `start) children in
-    table ~key ~margin_vertical:8 ~corner_radius:4
-      ~style_class:"cp__shortcut-reference-table"
-      (table_row [cell ~header:true ~right:false [text ~value:title []];
-                  cell ~header:true ~right:true [trailing]] ::
-       List.mapi (fun i (left,right) ->
-         table_row ~key:(string_of_int i)
-           ?background:(if i mod 2=0 then Some "var(--lx-gray-02, var(--ls-secondary-background-color))" else None)
-           [cell ~header:false ~right:false [left];cell ~header:false ~right:true [right]]) rows) in
-  let code=Render_inline.code_span in
+    let cell ~header ~right child =
+      table_cell ~padding_horizontal:10 ~padding_vertical:7 ~min_width:0 ~grow:1.
+        ~font_size:(if header then "0.8125rem" else "0.875rem") ~line_height:"1.25rem"
+        ~font_weight:(if header && not right then 600 else 400)
+        ~foreground:(if header && right then control_secondary else control_foreground)
+        ~border_width:0 ~background:"transparent"
+        ~text_alignment:(if right then `end_ else `start) [child] in
+    let pair ~key ~header (left,right) =
+      table_row ~key ~background:"transparent"
+        [cell ~header ~right:false left;cell ~header ~right:true right] in
+    Settings_controls.group ~key ~padding:0
+      [table ~min_width:0 ~margin:0 ~border_width:0 ~style_class:"cp__shortcut-reference-table"
+         (pair ~key:"header" ~header:true (text ~value:title [],trailing) ::
+          List.mapi (fun i -> pair ~key:(string_of_int i) ~header:false) rows)] in
+  let keycap = Settings_shortcuts.reference_keycap in
+  let gesture key = text ~font_size:"0.8125rem" ~foreground:control_secondary ~value:(t key) [] in
   let triggers =
-    [t "help/slash-autocomplete",code "/";
-     t "help/search",Settings_page.keymap_binding ~key:"search-shortcut"
-       {Keymap_data.kind="combo";data="mod+k";keys=Keymap_record.keycaps "mod+k"};
-     t "help/reference-autocomplete",code "[[]]";
-     t "help/block-reference",code "(())";
-     t "help/open-link-in-sidebar",code (t "help/open-link-in-sidebar-action");
-     t "help/context-menu",code (t "help/context-menu-action")] in
+    [t "help/slash-autocomplete",keycap "/";
+     t "help/search",row ~main:`end_ [Settings_shortcuts.shortcut_hint
+       ~render:Settings_shortcuts.reference_binding ~key:"search-shortcut" "go/search"];
+     t "help/reference-autocomplete",keycap "[[]]";
+     t "help/block-reference",keycap "(())";
+     t "help/open-link-in-sidebar",gesture "help/open-link-in-sidebar-action";
+     t "help/context-menu",gesture "help/context-menu-action"] in
+  let mono="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" in
+  let code value = text ~as_:`Code ~font_family:mono ~font_size:"0.8125rem"
+    ~line_height:"1.125rem" ~padding:0 ~background:"transparent" ~foreground:control_secondary ~value [] in
   let syntax =
     ["**" ^ t "format/bold" ^ "**";
      "_" ^ t "format/italics" ^ "_";
@@ -620,22 +624,24 @@ let shortcut_help () =
      text [Render_inline.external_link ~label:link_label "https://www.example.com"
        [row ~display:`contents [text ~value:link_label []]]]] in
   let example="(println \"Hello world!\")" in
-  let mono="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace" in
-  let pre ?style_class ?white_space children =
-    text ~as_:`Pre ?style_class ?white_space ~padding:0 ~margin:0
-      ~background:"transparent" ~font_family:mono ~font_size:"0.9em" ~line_height:"1.45em" children in
-  let raw_block=pre [text ~value:("```clojure\n  " ^ example ^ "\n```") []] in
-  let preview_block=pre ~style_class:"code" ~white_space:`pre_wrap
-    [text ~as_:`Code ~font_family:mono ~font_size:"0.85em" ~padding:6
+  let pre ?style_class children =
+    text ~as_:`Pre ?style_class ~white_space:`pre_wrap ~padding:0 ~margin:0
+      ~background:"transparent" ~font_family:mono ~font_size:"0.8125rem" ~line_height:"1.125rem" children in
+  let raw_block=pre
+    [text ~foreground:control_secondary ~value:("```clojure\n  " ^ example ^ "\n```") []] in
+  let preview_block=pre ~style_class:"code"
+    [text ~as_:`Code ~font_family:mono ~font_size:"0.8125rem" ~padding:0
       ~data_attrs:["data-lang","clojure"] ~value:example []] in
   let image_url="https://asset.logseq.com/static/img/logo.png" in
   let syntax=syntax @ [raw_block,preview_block;
     code ("![image](" ^ image_url ^ ")"),
     row ~main:`end_ [image ~url:image_url ~alt:(t "ui/image") ~width:32 ~height:32 []]] in
-  Ui_components.with_props
-    [Ui_components.Prop.font_size "16px";Ui_components.Prop.line_height "24px"]
-    (column ~key:"shortcut-help" ~min_width:0 ~margin_left:12 ~margin_top:(-8) ~padding_horizontal:8
-      ~foreground:body_color ~style_class:"cp__shortcut-page"
+  scoped (fun ctx ->
+    with_props [Prop.font_family (Settings_state.interface_font_family
+                  ~apple:(Lui_ui.host ctx = Lui_protocol.SwiftUIHost) ());
+                Prop.font_size "0.875rem";Prop.line_height "1.25rem"]
+    (column ~key:"shortcut-help" ~min_width:0 ~padding_horizontal:10 ~gap:14
+      ~foreground:control_foreground ~style_class:"cp__shortcut-page"
       [table_view ~key:"shortcut-triggers" (t "help.shortcuts/triggers")
         (text ~value:(t "help.shortcuts/shortcut-column") [])
         (List.map (fun (label,value) -> text ~value:label [],value) triggers);
@@ -643,7 +649,7 @@ let shortcut_help () =
          (Ui_components.with_props [Ui_components.Prop.white_space `nowrap]
            (link ~url:"https://www.markdownguide.org/basic-syntax"
              ~text:(t "help/learn-more" ^ {js| →|js}) [])) syntax;
-       Settings_page.keymap_pane ~embedded:true ()])
+       Settings_shortcuts.keymap_pane ~placement:`Sidebar ()]))
 
 (* cljs sidebar-page-properties: ghost toggle + db-properties-cp +
    hr.my-4. collapsed? = (not class?) — class pages start expanded.
@@ -815,7 +821,7 @@ let sidebar_item ?search ~blocks st idx (it : Sidebar_state.item) =
         "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)" ]
     (column ~key:("item-" ^ it.key) ~corner_radius:6 ~margin_bottom:8
     ~min_height:(if it.collapsed then 32 else 100)
-    ~background:"var(--ls-sidebar-panel-background, var(--lx-gray-02, var(--color-level-1)))"
+    ~background:Ui_components.sidebar_panel_background
     ~style_class:
       ("sidebar-item content color-level item-type-"
        ^ it.kind
@@ -856,7 +862,7 @@ let plugin_surface_panel ?(fill = false) ?(frameless = false) surface_s =
     ?grow:(if fill then Some 1. else None)
     ?min_width:(if fill then Some 0 else None)
     ?min_height:(if fill then Some 0 else None)
-    ~background:"var(--ls-sidebar-panel-background, var(--lx-gray-02, var(--color-level-1)))"
+    ~background:Ui_components.sidebar_panel_background
     ~style_class:"sidebar-item content color-level item-type-plugin"
     ~accessibility_identifier:("sbi-plugin-" ^ key)
     ((if frameless then []

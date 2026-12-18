@@ -92,7 +92,7 @@ entity or `null`. They do not flatten descendants or follow visible UI order.
 | `Editor.prependBlockInPage(page, content, opts?)`         | `graph_write`               | First direct child of an explicit existing page; UUID-only receipt                            |
 | `Editor.appendBlockInPage(page, content, opts?)`          | `graph_write`               | Last direct child of an explicit existing page; UUID-only receipt                             |
 | `Editor.updateBlock(identity, content, opts?)`            | `graph_write`               | Replace a nonediting block title and patch plugin-owned properties                            |
-| `Editor.upsertBlockProperty(identity, key, value, opts?)` | `graph_write`               | Plugin-owned scalar property                                                                  |
+| `Editor.upsertBlockProperty(identity, key, value, opts?)` | `graph_write`               | Plugin-owned property value                                                                  |
 | `Editor.removeBlockProperty(identity, key)`               | `graph_write`               | Remove a plugin-owned property value                                                          |
 | `Editor.removeBlock(identity)`                            | `graph_write`               | Remove a nonediting block subtree through the outliner                                        |
 | `Editor.moveBlock(source, target, opts?)`                 | `graph_write`               | Move before, after, or into a target                                                          |
@@ -216,11 +216,59 @@ properties. Use `getPage` with `graph_read` for the full page entity.
   them only inside `plugin.property.<plugin-id>/<key>`, never a built-in or another
   plugin namespace. Reads expose readable colon-prefixed property idents and
   merge class defaults, so removing an own value can reveal a class default.
-- Property values are finite numbers, booleans or strings. Null is
-  `Invalid_request`; arrays/objects are `Unsupported`. The host creates scalar
-  number/checkbox/default properties. Existing incompatible types or cardinality
-  are `Unsupported`; this slice does not change schemas. Upsert options
-  `reset`/`entityId` may be omitted or false; true is `Unsupported`.
+- Simple property upserts accept finite numbers, booleans or strings. The
+  host creates scalar number, checkbox or default properties as needed.
+  For a declared multi-value property pass an array of up to 32 values.
+  Use `{ reset: true }` to replace all values and `{ entityId: true }` for
+  numeric entity references on node properties. These extended writes
+  also require `graph_read`.
+
+## Native tags, property definitions and transactions
+
+`graph_read` enables `Editor.getAllTags`, `getTag`, `getTagsByName`,
+`getTagObjects`, `getAllProperties` and `getProperty`. The following
+operations require both `graph_read` and `graph_write` in a command or event.
+
+```ts
+const tag = await logseq.Editor.createTag('Project')
+await logseq.Editor.addBlockTag(blockUuid, tag.uuid)
+await logseq.Editor.upsertProperty('score', { type: 'number', cardinality: 'one' })
+await logseq.Editor.addTagProperty(tag.uuid, 'score')
+await logseq.Editor.upsertBlockProperty(blockUuid, 'score', 3)
+```
+
+Tag membership lives in `:block/tags`. The block title stays plain.
+`createTag` reuses a matching tag and accepts `uuid` and `tagProperties`
+(name and optional schema). Initial tag properties are created (when missing)
+and linked in the same host request, one bounded schema operation instead of
+an upsert/add round trip per property. Use `removeBlockTag`, `addTagExtends`,
+`removeTagExtends` and `removeTagProperty` to edit relationships. Built-in tag definitions are
+protected. Property mutations, including `setPropertyNodeTags`,
+`addPropertyValueChoices` and `removeProperty`, are scoped to the plugin.
+`upsertProperty` accepts type, cardinality, hide and public fields and
+an optional third argument with the display name.
+
+With `graph_read` and `db_query`, register listeners in `ready` or a
+callback. Both hooks return synchronous unsubscribe functions.
+
+```ts
+const stop = logseq.DB.onChanged(({ blocks, txData, txMeta, deletedBlockUuids, truncated }) => {
+  if (truncated) return refreshFromGraph()
+  for (const [entityId, attribute, value, tx, added] of txData) {
+    if (attribute === ':block/tags') console.log(entityId, value, tx, added)
+  }
+})
+const stopBlock = logseq.DB.onBlockChanged(blockUuid, (block, txData, txMeta) => {
+  console.log(block.title, txMeta?.outlinerOp)
+})
+```
+
+Each published worker transaction carries a block projection, deleted UUIDs,
+datoms and renderer transaction metadata. The block hook matches a surviving
+block by UUID. Use the global hook for deletions and oversized transactions.
+Above 512 datoms or the host message budget, the global hook receives
+`truncated: true` with empty lists so the listener can query current state.
+`App.onGraphChanged` remains a throttled invalidation signal.
 
 ## Network
 
@@ -306,10 +354,8 @@ an optional entity and an optional `(entity * entity list) list`, respectively.
 The native bridge retains graph-write operations 11–22 and uses slots 23–24
 for these reads without renumbering existing operations.
 
-Not implemented by this target: batch insertion and unlisted block/page options,
-settings, subscriptions, plugin installation/discovery,
-toolbar/panel/custom renderers, timers/files/Git, and browser or OS
-window APIs. DOM, CSS injection, WebView, iframe, and ReactDOM fallbacks are not
+This target excludes unlisted block/page options, direct timers, filesystem
+and Git access, and browser or OS window APIs. DOM, CSS injection, WebView, iframe, and ReactDOM fallbacks are not
 part of the portable target. Unsupported calls must not be interpreted as
 successful no-ops. DB evaluator CPU budgets and true query cancellation remain
 deferred; bridge deadlines do not cancel the worker evaluator.

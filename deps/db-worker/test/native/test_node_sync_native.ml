@@ -2,11 +2,8 @@
    src/test/frontend/worker/node_sync_test.cljs (2 deftests).
 
    Divergences:
-   - resolve-ws-token-cli-owner-source-reads-state-token-test: the cljs
-     asserts 0 calls to the :thread-api/ensure-id&access-token
-     main-thread function. The OCaml resolve_ws_token short-circuits on
-     cli_node_owner before any refresh code runs, so the "no refresh"
-     property is proven by the state token coming straight back.
+   - The CLI keeps a valid token. Expired CLI credentials are tested with
+     the HTTP adapter in test_db_sync_native.ml.
    - connect-uses-platform-websocket-adapter-test: cljs rebinds
      platform/websocket-connect and attach-ws-handlers!. The OCaml seam
      is Sync_client.websocket_connect_fn; attach-ws-handlers is a no-op
@@ -60,15 +57,16 @@ let with_env name value f =
 
 (* (deftest resolve-ws-token-cli-owner-source-reads-state-token-test ...) *)
 let test_resolve_ws_token_cli_owner_source_reads_state_token () =
+  let valid_token = "e30.eyJleHAiOjQxMDI0NDQ4MDB9.sig" in
   with_env "LOGSEQ_OWNER_SOURCE" "cli" (fun () ->
-      with_state "auth/id-token" (Some (Wire.String "state-token"))
+      with_state "auth/id-token" (Some (Wire.String valid_token))
         (fun () ->
           check "state token returned"
             (await (Sync_client.resolve_ws_token ())
-             = Some "state-token");
+             = Some valid_token);
           check "state token kept"
             (Worker_state.state_get "auth/id-token"
-             = Some (Wire.String "state-token"))))
+             = Some (Wire.String valid_token))))
 
 (* (deftest connect-uses-platform-websocket-adapter-test ...) *)
 let test_connect_uses_platform_websocket_adapter () =
@@ -77,7 +75,7 @@ let test_connect_uses_platform_websocket_adapter () =
   Fun.protect
     ~finally:(fun () -> Sync_client.websocket_connect_fn := prev_fn)
     (fun () ->
-      with_state "auth/id-token" (Some (Wire.String "token-123"))
+      with_state "auth/id-token" (Some (Wire.String "stale-token"))
         (fun () ->
           Sync_client.websocket_connect_fn :=
             (fun ~url ~on_event:_ ->
@@ -89,7 +87,7 @@ let test_connect_uses_platform_websocket_adapter () =
           let client = Sync_state.new_client test_repo in
           let _connected_task =
             Sync_client.connect test_repo client
-              "wss://example.com/sync/graph-1" None
+              "wss://example.com/sync/graph-1" (Some "token-123")
           in
           check "websocket-connect got tokened url"
             (!ws_calls

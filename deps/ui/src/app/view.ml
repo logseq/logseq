@@ -39,6 +39,21 @@ let with_shell shell _context model_source _send : t =
 
 let view context model send = with_shell Chrome.shell context model send
 
+let settings context model send =
+  let shell ms =
+    Lui_elements.scoped (fun ctx ->
+      Dialogs_state.ensure ctx;
+      ignore (Sidebar_state.ensure ms);
+      Ui_components.with_props [Ui_components.Prop.height_viewport 1.]
+        (stack ~key:"settings-window"
+           [ reactive ~equal:(fun (a : Model.t) b -> a.phase = b.phase)
+               (fun (m : Model.t) -> match m.phase with
+                | Booting | Ready -> Settings_page.window ms
+                | Failed message -> text ~value:message []) ms
+           ; Chrome.overlays ms ]))
+  in
+  with_shell shell context model send
+
 let quick_capture context model send =
   let shell model_source =
     Lui_elements.scoped (fun ctx ->

@@ -46,11 +46,20 @@ let substring_finder s =
         Hashtbl.replace searches pat (i, found);
         found
 
-let bracket s =
-  text ~style_class:"bracket" ~foreground:"muted-foreground"
-    ?data_attrs:(if Platform.desktop then None
-                 else Some [ "style", "opacity:0.3;display:inline-flex" ])
-    ~value:s []
+(* Keep the bracket marker for web themes and for editable native blocks,
+   where accessibility uses it to recognize a single link. Native table
+   captions have no block editor and need only the text and its ink. *)
+let reference_brackets =
+  let pair style_class =
+    let make value =
+      text ?style_class ~foreground:"muted-foreground"
+        ?data_attrs:(if Platform.desktop then None
+                     else Some [ "style", "opacity:0.3;display:inline-flex" ])
+        ~value [] in
+    make "[[", make "]]" in
+  let marked = pair (Some "bracket") and plain = pair None in
+  fun context ~table ->
+    if table && Lui_ui.host context = Lui_protocol.GenericHost then plain else marked
 
 let show_brackets model =
   match Wire.get model.Model.graph_config "ui/show-brackets?" with
@@ -58,11 +67,11 @@ let show_brackets model =
   | Some (Wire.Bool show) -> show
   | Some _ -> invalid_arg "Expected boolean graph config: ui/show-brackets?"
 
-let bracket_if_shown model_source s =
+let bracket_if_shown model_source bracket =
   if_ ~test:(reactive
     (fun model -> show_brackets model)
     model_source)
-    (bracket s)
+    bracket
 
 let native_inline_parent context = function
   | Some parent ->
@@ -92,6 +101,8 @@ let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
     | Lui_protocol.SwiftUIHost ->
         Runtime.nav_hash ("#/page/" ^ Ui_services.uri_encode_component target)
     | _ -> "#" in
+  let native = Lui_ui.host context = Lui_protocol.GenericHost in
+  let link_target = if native then None else Some `self_ in
   let txt =
     match label with
     | Some l when String.trim l <> "" -> l
@@ -128,15 +139,15 @@ let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
         ; Ui_components.Prop.line_height "1.42857" ] element
     else
       Ui_components.with_props
-        [ ( Ui_components.Prop.hover_foreground
-              "var(--lx-accent-11, var(--ls-link-text-hover-color))" )
-        ; Ui_components.Prop.position `relative ]
+        ([ Ui_components.Prop.hover_foreground
+             "var(--lx-accent-11, var(--ls-link-text-hover-color))" ]
+         @ if native then [] else [ Ui_components.Prop.position `relative ])
   in
   (match uuid_sig with
   | None ->
       (* cljs anchors carry the label as a bare text child *)
       hover
-        (link ~url:(url name) ~target:`self_ ~style_class:cls
+        (link ~url:(url name) ?target:link_target ~style_class:cls
            ~data_attrs:(base @ tag_style)
            ~foreground:fg ~text:txt [])
   | Some u_sig ->
@@ -144,7 +155,7 @@ let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
          attrs apply is replace-semantic so emit the whole set *)
       hover
         (link ~url:(reactive (fun uuid -> url (if uuid = "" then name else uuid)) u_sig)
-           ~target:`self_ ~style_class:cls ~text:txt
+           ?target:link_target ~style_class:cls ~text:txt
            ~foreground:fg
            ~data_attrs:
           (reactive
@@ -415,14 +426,15 @@ let uuid_meta_state context uuid ~fallback ?(miss = None) () =
 (* name-based ref -> resolved entity uuid via thread-api/pull (empty string
    until the pull returns; cljs resolves through a react subscription) *)
 let name_uuid_state context name =
-  let st = Signal.state context.Lui_ui.ui_scheduler "" in
-  let sync = ref true in
+  let initial = ref "" and state = ref None in
+  let resolve u =
+    match !state with Some st -> Runtime.signal_set st u | None -> initial := u
+  in
   Render_state.with_repo (fun repo ->
       let cache = repo_cache repo in
       let key = String.lowercase_ascii name in
       match Hashtbl.find_opt cache.c_name_uuid key with
-      | Some u ->
-          if !sync then Signal.set st u else Runtime.signal_set st u
+      | Some u -> resolve u
       | None ->
           (* The route page is already in hand. [[Hub]] on a Hub
              backlink must not each pay a thread-api/pull before the
@@ -437,7 +449,7 @@ let name_uuid_state context name =
                    Hashtbl.replace cache.c_name_uuid key u;
                    Hashtbl.replace cache.c_uuid_meta u
                      (plain_ref_meta p.Model.page_title true false);
-                   if !sync then Signal.set st u else Runtime.signal_set st u
+                   resolve u
                | None -> ())
            | _ -> ());
           if not !seeded then
@@ -452,10 +464,11 @@ let name_uuid_state context name =
                 (match Wire.map_get_uuid w "block/uuid" with
                  | Some u ->
                      Hashtbl.replace cache.c_name_uuid key u;
-                     Runtime.signal_set st u
+                     resolve u
                  | None -> if w = Wire.Nil then remember_missing cache generation key);
                 Js.Promise.resolve ())));
-  sync := false;
+  let st = Signal.state context.Lui_ui.ui_scheduler !initial in
+  state := Some st;
   st
 
 let link_hover_serial = ref 0
@@ -2037,7 +2050,7 @@ type span_tok = { tok_start : int; tok_stop : int; tok_spec : run_spec }
 let footnote_anchor ~back name =
   let encoded = Ui_services.uri_encode_component name in
   let own, target = if back then "fn.", "fnr." else "fnr.", "fn." in
-  let marker = if back then {js|\u21a9\ufe0e|js} else "" in
+  let marker = if back then {js|↩︎|js} else "" in
   let anchor = link ~url:"#" ~target:`self_
     ~accessibility_identifier:(own ^ encoded)
     ~data_attrs:[(if back then "data-footnote-back" else "data-footnote-ref"), name]
@@ -2536,10 +2549,11 @@ and page_ref ?(tag = false) ?label ~refs ~self ?(table = false) name =
       Lui_elements.mount context ?parent (page_link ~tag:true ~uuid_sig ~preview:true name)
     else
       let model_source = Runtime.model_signal () in
+      let left, right = reference_brackets context ~table in
       let children =
-        [ bracket_if_shown model_source "[["
+        [ bracket_if_shown model_source left
         ; page_link ~tag:false ?label ~uuid_sig ~preview:true name
-        ; bracket_if_shown model_source "]]" ]
+        ; bracket_if_shown model_source right ]
       in
       Lui_elements.mount context ?parent
         (if native_inline_parent context parent then D.fragment children
@@ -2625,10 +2639,11 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
                            (if is_math then [ katex_el ~block:false ~display:false (first_line title) ]
                             else parse ~refs:child_refs ~self:uuid ~table (first_line title)) ]))
         in
+        let left, right = reference_brackets context ~table in
         let children =
-          [ bracket_if_shown model_source "[["
+          [ bracket_if_shown model_source left
           ; reference_link
-          ; bracket_if_shown model_source "]]" ]
+          ; bracket_if_shown model_source right ]
         in
         Lui_elements.custom (fun context parent ->
           Lui_elements.mount context ?parent

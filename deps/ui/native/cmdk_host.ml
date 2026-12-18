@@ -350,6 +350,7 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; settings_toggle_document = Settings_state.toggle_document_mode
   ; settings_toggle_recent = Settings_state.toggle_recent
   ; settings_toggle_theme = (fun () -> Settings_view.toggle_theme ())
+  ; config_bool = (fun name default -> Settings_state.config_bool name ~default)
   ; config_toggle = (fun name default -> Settings_state.config_toggle name ~default)
   ; sidebar_add_search =
       (fun q ->

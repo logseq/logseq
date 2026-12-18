@@ -3,13 +3,13 @@
    writes. Byte-compatible: string values stay strings; binaries use
    cljs's custom {"~#uint8array":[byte ints]} tag. *)
 
-let kv_path () =
-  let dir =
-    match Runtime_env.env "LOGSEQ_WORKER_KV_DIR" with
-    | Some d when d <> "" -> d
-    | _ -> "./.worker-kv"
-  in
-  Filename.concat dir "kv-store.json"
+let kv_dir () =
+  match Runtime_env.env "LOGSEQ_WORKER_KV_DIR" with
+  | Some d when d <> "" -> d
+  | _ -> "./.worker-kv"
+
+let kv_path () = Filename.concat (kv_dir ()) "kv-store.json"
+let kv_lock_path () = Filename.concat (kv_dir ()) ".kv-store-write.sqlite"
 
 let load_kv path =
   try
@@ -31,6 +31,19 @@ let load_kv path =
          | _ -> Db_worker_effect.error (Failure "Invalid native KV store"))
   with exn -> Db_worker_effect.error exn
 
+(* Native filesystem operations are synchronous. SQLite serializes the
+   read/replace across threads and processes, including the Node daemon. *)
+let with_kv_write_lock f =
+  let lock_path = kv_lock_path () in
+  Db_worker_effect.bind (File_sys.mkdir_p (Filename.dirname lock_path)) (fun () ->
+      try
+        let db = Sqlite.open_db ~path:lock_path in
+        Fun.protect ~finally:(fun () -> Sqlite.close db) (fun () ->
+            Sqlite.exec db ~sql:"pragma busy_timeout = 10000" ~bind:[||];
+            Sqlite.exec db ~sql:"begin immediate" ~bind:[||];
+            f ())
+      with exn -> Db_worker_effect.error exn)
+
 let write_private_atomic path text =
   let dir = Filename.dirname path in
   Db_worker_effect.bind (File_sys.mkdir_p dir) (fun () ->
@@ -50,14 +63,15 @@ let write_private_atomic path text =
 
 let write_kv key value_opt =
   let path = kv_path () in
-  Db_worker_effect.bind (load_kv path) (fun m ->
-      let m =
-        match value_opt with
-        | Some v -> (key, v) :: List.remove_assoc key m
-        | None -> List.remove_assoc key m
-      in
-      let wire = Wire.Map (List.map (fun (k, v) -> Wire.String k, v) m) in
-      write_private_atomic path (Transit_codec.to_string wire))
+  with_kv_write_lock (fun () ->
+      Db_worker_effect.bind (load_kv path) (fun m ->
+          let m =
+            match value_opt with
+            | Some v -> (key, v) :: List.remove_assoc key m
+            | None -> List.remove_assoc key m
+          in
+          let wire = Wire.Map (List.map (fun (k, v) -> Wire.String k, v) m) in
+          write_private_atomic path (Transit_codec.to_string wire)))
 
 (* cljs kv-transit-writer "uint8array" handler — Uint8Array <-> vector
    of byte ints under a custom transit tag. *)
@@ -107,18 +121,20 @@ let b64_encode s =
    "b64:" strings — the kv layer (sync_crypt kv_get_impl) decodes them
    back to Wire.Binary. *)
 let get key =
-  Db_worker_effect.map
-    (fun m ->
-      match List.assoc_opt key m with
-      | Some v ->
-          (match Wire.as_string v with
-           | Some s -> Some s
-           | None ->
-               (match bytes_of_tagged v with
-                | Some b -> Some ("b64:" ^ b64_encode b)
-                | None -> None))
-      | None -> None)
-    (load_kv (kv_path ()))
+  Db_worker_effect.catch
+    (Db_worker_effect.map
+       (fun m ->
+         match List.assoc_opt key m with
+         | Some v ->
+             (match Wire.as_string v with
+              | Some s -> Some s
+              | None ->
+                  (match bytes_of_tagged v with
+                   | Some b -> Some ("b64:" ^ b64_encode b)
+                   | None -> None))
+         | None -> None)
+       (load_kv (kv_path ())))
+    (fun _ -> Db_worker_effect.pure None)
 
 let set key value = write_kv key (Some (Wire.String value))
 let delete key = write_kv key None

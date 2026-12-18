@@ -858,21 +858,28 @@ let positive_query_views (h : (_, _) Shared_scenarios_views.host) ~finish =
         h.after 40 (fun () ->
           check "An empty List query clears prior results"
             (Views_head.count_of (Views_state.get (inst ()))=0);
-          Hashtbl.replace query_err uuid "search unavailable";
-          Views_view.refresh (inst ());
+          Hashtbl.replace query_rows uuid [parent_uuid;child_uuid];
+          Worker_events.dispatch "thread-api/search-index-build-progress"
+            (W.Array [W.String (Runtime.repo ()); W.Map
+              [kw "stage", kw "search-index"; kw "status", kw "completed";
+               kw "build-id", W.String "cold-build"; kw "progress", W.Int 100]]);
           h.after 40 (fun () ->
-            check "A rejected List query exposes the error without stale rows"
-              (let state=Views_state.get (inst ()) in
-               state.Views_state.query_error=Some "search unavailable"
-               && Views_head.count_of state=0);
-            dispose reloaded;
-            List.iter (Hashtbl.remove titles) [parent_uuid;child_uuid];
-            Hashtbl.remove flat_children parent_uuid;
-            Hashtbl.remove view_flags uuid; Hashtbl.remove view_data_overrides uuid;
-            Hashtbl.remove query_src uuid; Hashtbl.remove query_rows uuid;
-            Hashtbl.remove query_err uuid;
-            Runtime.worker:=previous_worker; Runtime.read_model:=previous_model;
-            Runtime.app_flush:=previous_flush; finish ())))))
+            check_rows reloaded "Index completion repopulates a mounted empty full-text query";
+            Hashtbl.replace query_err uuid "search unavailable";
+            Views_view.refresh (inst ());
+            h.after 40 (fun () ->
+              check "A rejected List query exposes the error without stale rows"
+                (let state=Views_state.get (inst ()) in
+                 state.Views_state.query_error=Some "search unavailable"
+                 && Views_head.count_of state=0);
+              dispose reloaded;
+              List.iter (Hashtbl.remove titles) [parent_uuid;child_uuid];
+              Hashtbl.remove flat_children parent_uuid;
+              Hashtbl.remove view_flags uuid; Hashtbl.remove view_data_overrides uuid;
+              Hashtbl.remove query_src uuid; Hashtbl.remove query_rows uuid;
+              Hashtbl.remove query_err uuid;
+              Runtime.worker:=previous_worker; Runtime.read_model:=previous_model;
+              Runtime.app_flush:=previous_flush; finish ()))))))
 
 let reference_filter_removal (h : (_, _) Shared_scenarios_views.host) ~finish =
   let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
@@ -939,7 +946,7 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
   Editor_state.last_edit_input_ms := 0.;
   Editor_state.last_ui_input_ms := 0.;
   let uuid = "configured-journal-marker" in
-  let query = Edn.parse {|{:title "Journal default" :query [:find (pull ?b [*]) :in $ ?today :where [?b :block/title "Journal marker"]] :inputs [:today] :collapsed? false}|} in
+  let query = Edn.parse {|{:title "Journal default" :query [:find (pull ?b [*]) :in $ ?today :where [?b :block/title "Journal marker"]] :inputs [:today] :collapsed? true}|} in
   let config = W.Map [kw "default-queries",W.Map [kw "journals",W.Array [query]]] in
   let model = {Model.initial with repo=Some "configured-journals";graph_config=config} in
   let page = {(Test_check.page []) with Model.page_uuid=Some "journal-owner";
@@ -995,7 +1002,7 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
     check "Input during a running journal query defers result publication" (header mounted=None);
     after_idle (fun () ->
     S.flush mounted;
-    check "Configured journal queries load collapsed, overriding configured collapsed=false"
+    check "Configured journal queries honor collapsed=true"
       (header mounted<>None && not (marker mounted)
        && List.exists (fun n -> M.string_prop n "text"=Some "Journal default") (M.all_nodes mounted.S.tree));
     check "Configured journal queries use datalog and the owning journal date context"
@@ -1065,11 +1072,14 @@ let configured_journal_queries (h : (_, _) Shared_scenarios_views.host) ~before_
             M.string_prop n "text"=Some "Journal query failed") (M.all_nodes mounted.S.tree));
         ignore (Lui_app.dispose mounted.S.app);
         Hashtbl.remove query_err ""; Hashtbl.replace query_rows "" [uuid];
-        let fresh = mount page in
+        let expanded = match query with
+          | W.Map fields -> W.Map ((kw "collapsed?", W.Bool false) :: List.remove_assoc (kw "collapsed?") fields)
+          | _ -> assert false in
+        let fresh = mount ~query:expanded page in
         h.after 30 (fun () ->
           S.flush fresh;
-          check "Reloading today's configured query restores its heading and initial collapse"
-            (header fresh<>None && not (marker fresh));
+          check "Reloading today's configured query honors collapsed=false"
+            (header fresh<>None && marker fresh);
           ignore (Lui_app.dispose fresh.S.app);
           let old = mount {page with Model.page_journal_day=Some 20000101} in
           check "Configured queries are not mounted for older journals" (header old=None);

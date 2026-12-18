@@ -319,9 +319,7 @@ let children_container ?on_toggle ~library uuid
       ; content ])))
 
 let heading_attrs (b : Model.block) =
-  match block_heading_lvl b with
-  | Some n -> [ ("data-has-heading", string_of_int n) ]
-  | _ -> []
+  Option.map (fun n -> [ "data-has-heading", string_of_int n ]) (block_heading_lvl b)
 
 (* -- control wrap: collapse arrow + bullet -- *)
 
@@ -752,16 +750,10 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
   (row ~key:("ctrlw-" ^ uuid) ~height:24 ~cross:`center
     ?margin_top:native_heading_offset ?margin_bottom:(Option.map Int.neg native_heading_offset)
     ~style_class:"block-control-wrap"
-    ~data_attrs:
-      (heading_attrs
-      @ [ ( "style"
-          , "position:relative"
-            ^
-            match heading with
-            | Some 1 -> ";top:1rem"
-            | Some 2 -> ";top:0.625rem"
-            | _ -> "" )
-        ])
+    ~data_attrs:(match heading, native_heading_offset with
+      | Some 1, None -> ("style", "top:1rem") :: heading_attrs
+      | Some 2, None -> ("style", "top:0.625rem") :: heading_attrs
+      | _ -> heading_attrs)
     [ threading_elbow
     ; (if b.Model.block_is_page then Logseq_el.fragment []
        else
@@ -779,15 +771,8 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
     ; (if Ui_services.env_native_block_controls () && not order_list then
          visible_bullet
        else
-         row ~key:("blw-" ^ uuid) ~style_class:"bullet-link-wrap" ~cross:`center
-           ~margin_left:(if order_list then -3 else 0)
-           ~foreground:"var(--ls-primary-text-color)"
-           ~data_attrs:
-             [ ( "style"
-               , "display:inline-flex;align-items:center;line-height:1;\
-                  vertical-align:middle" )
-             ]
-           [ visible_bullet ])
+         Ui_components.bullet_link_wrap ~key:("blw-" ^ uuid)
+           ~margin_left:(if order_list then -3 else 0) [ visible_bullet ])
     ]))
 
 (* -- content vs editor -- *)
@@ -847,12 +832,19 @@ let content_el ?page_title ?query_function ?highlight ~mirror ~live ~scope ~edit
        Render.title_block ~self:uuid ~annot:true ?query_function ?highlight
          ~editable ~resolved:resolved_title b
      in
-     let head content =
-       [ row ~key:("bci-" ^ uuid) ~main:`space_between
-           [ Ui_components.with_props [ Ui_components.Prop.flex_wrap `wrap ]
+     let head ?(inline = false) content =
+       [ Lui_elements.scoped (fun ctx ->
+           let native = inline && Lui_ui.host ctx = Lui_protocol.GenericHost in
+           let head_wrap =
+             Ui_components.with_props [ Ui_components.Prop.flex_wrap `wrap ]
                (row ~key:("bh-" ^ uuid) ~style_class:"block-head-wrap"
-                  ~main:`space_between ~cross:`center ~grow:1.
-                  ~data_attrs:[ ("style", "width:100%") ] content) ] ]
+                  ~main:`space_between ~cross:`center
+                  ?grow:(if native then None else Some 1.)
+                  ?data_attrs:(if native then None else Some [ ("style", "width:100%") ])
+                  content)
+           in
+           if native then head_wrap
+           else row ~key:("bci-" ^ uuid) ~main:`space_between [ head_wrap ]) ]
      in
      if b.Model.block_is_query && not (Ui_services.env_publishing ()) then
        head (Query_builder.block_el uuid b
@@ -860,15 +852,20 @@ let content_el ?page_title ?query_function ?highlight ~mirror ~live ~scope ~edit
                    [ Render.practice_el ~eid:b.Model.block_db_id ] else []))
      else
        match Render.title_outer_kind b with
-       | Some `inline when not b.Model.block_is_query && not (Render.is_cards_block b)
-                           && b.Model.block_ls_type <> Some "annotation"
-                           && Option.is_none highlight
-                           && Option.is_some (Render_inline.plain_text ~allow_newlines:true resolved_title) ->
-           title ()
        | Some `inline ->
-           head [ row ~key:("bt-" ^ uuid)
-                    ?cross:(if Render.is_cards_block b then Some `center else None)
-                    ~grow:(if block_heading_lvl b <> None then 1. else 0.) (title ()) ]
+           let cards = Render.is_cards_block b in
+           let simple =
+             not b.Model.block_is_query && not cards
+             && b.Model.block_ls_type <> Some "annotation"
+             && Option.is_none highlight
+           in
+           if simple && Option.is_some (Render_inline.plain_text ~allow_newlines:true resolved_title)
+           then title ()
+           else
+             head ~inline:simple
+               [ row ~key:("bt-" ^ uuid)
+                   ?cross:(if cards then Some `center else None)
+                   ~grow:(if block_heading_lvl b <> None then 1. else 0.) (title ()) ]
        | Some `block ->
            head [ column ~key:("bt-" ^ uuid) ~grow:1. ~min_width:0 ~cross:`stretch (title ()) ]
        | Some `flex ->
@@ -1033,17 +1030,20 @@ let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
            ; ("data-tag-title", tag)
            ; ("data-tag-priv", string_of_bool priv) ]
          [ prefix
-         ; Ui_components.tag_link_appearance @@ Ui_components.with_props
-             [ Ui_components.Prop.font_size "0.875rem"
-             ; Ui_components.Prop.font_weight 400
-             ; Ui_components.Prop.position `relative ]
-             (link ~key:("ta-" ^ key) ~url:"#" ~target:`self_ ~style_class:"tag"
-                ~data_attrs:
-                  [ ("tabindex", "0"); ("draggable", string_of_bool (not publishing))
-                  ; ("data-uuid", tuuid); ("data-ref", String.lowercase_ascii tag) ]
-                [ text ~key:"ts" ~value:tag ~white_space:`nowrap ~max_width:160
-                    ~text_overflow:`ellipsis ~overflow:`hidden
-                    ~foreground:Ui_components.tag_link_foreground [] ]) ]) in
+         ; Lui_elements.scoped (fun context ->
+             let native = Lui_ui.host context = Lui_protocol.GenericHost in
+             Ui_components.tag_link_appearance @@ Ui_components.with_props
+               ([ Ui_components.Prop.font_size "0.875rem"
+                ; Ui_components.Prop.font_weight 400 ]
+                @ if native then [] else [ Ui_components.Prop.position `relative ])
+               (link ~key:("ta-" ^ key) ~url:"#"
+                  ?target:(if native then None else Some `self_) ~style_class:"tag"
+                  ~data_attrs:
+                    [ ("tabindex", "0"); ("draggable", string_of_bool (not publishing))
+                    ; ("data-uuid", tuuid); ("data-ref", String.lowercase_ascii tag) ]
+                  [ text ~key:"ts" ~value:tag ~white_space:`nowrap ~max_width:160
+                      ~text_overflow:`ellipsis ~overflow:`hidden
+                      ~foreground:Ui_components.tag_link_foreground [] ])) ]) in
   if not removable then chip ~padding_left:(if priv then 4 else 8) hash
   else
     Lui_elements.scoped (fun context ->
@@ -1130,9 +1130,7 @@ let content_wrap key (b : Model.block) children =
     (row ~key:("cew-" ^ key) ~grow:1. ~min_width:0 ~gap:4 ~flex_wrap:`wrap
        ~margin_vertical:(if quote then 8 else 0)
        ~style_class:"block-content-or-editor-wrap"
-       ~data_attrs:(match b.block_display_type with
-         | Some dt -> [ ("data-node-type", dt) ]
-         | None -> [])
+       ?data_attrs:(Option.map (fun dt -> [ "data-node-type", dt ]) b.block_display_type)
        ((if quote then
            [ Ui_components.with_props
                [ Ui_components.Prop.position `absolute
@@ -1290,7 +1288,8 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
     && not b.Model.block_is_query
     && not (Render.is_cards_block b)
     && Render.title_outer_kind b = Some `inline
-    && Render_inline.plain_text ~allow_newlines:true resolved_title <> None
+    && (Lui_ui.host ctx = Lui_protocol.GenericHost
+        || Render_inline.plain_text ~allow_newlines:true resolved_title <> None)
   in
   let block_line =
     let extras = match extras with None -> []
@@ -1353,10 +1352,7 @@ and row_main ?page_title ?extras ?inherited_query ?(wide_order_gutter = false)
         ?on_pointer_leave:(Option.map (fun hover -> fun _ ->
           Signal.set hover false;
           Runtime.flush ()) row_hover)
-        ~data_attrs:
-          ((match block_heading_lvl b with
-            | Some lvl -> [ ("data-has-heading", string_of_int lvl) ]
-            | None -> []))
+        ?data_attrs:(heading_attrs b)
         [ control_wrap ?hover:row_hover ~editing ?threading ?active_chain ~wide_order_gutter
             ~flat ~depth ~scope ~collapse_scope:scope ~library uuid b
         ; column ~key:("col-" ^ key) ~grow:1. ~min_width:0
@@ -1726,7 +1722,7 @@ and block_row_static_view ~depth ~library ~siblings ~wide_order_gutter
         ?on_pointer_leave:(Option.map (fun hover -> fun _ ->
           Signal.set hover false;
           Runtime.flush ()) row_hover)
-        ~data_attrs:(heading_attrs b)
+        ?data_attrs:(heading_attrs b)
         [ control_wrap ?hover:row_hover ~editing ~on_toggle ~siblings ~wide_order_gutter
             ~depth ~scope:collapse_scope ~collapse_scope ~library uuid b
         ; column ~key:("col-" ^ key) ~grow:1. ~min_width:0

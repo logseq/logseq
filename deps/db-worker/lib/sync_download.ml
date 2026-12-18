@@ -767,15 +767,20 @@ let fetch_snapshot_receipts ~base ~graph_id ~through ids =
         let url = Printf.sprintf "%s/sync/%s/tx/receipts?through=%d%s" base graph_id through
             (String.concat "" (List.map (fun id -> "&tx-id=" ^ Sync_transport.uri_encode id) batch)) in
         Sync_util.fetch_json url () >>= fun page ->
-        let open Db_sync_coerce in
-        if req page "through" as_journal_position <> through then failwith "Invalid receipt position for snapshot repair";
+        let page = Db_sync_coerce.tx_receipts_page page in
+        if page.Db_sync_coerce.receipts_through <> through then
+          failwith "Invalid receipt position for snapshot repair";
         let requested = Sync_state.SSet.of_list batch in
-        let acc = List.fold_left (fun acc receipt ->
-            let id = req receipt "tx-id" as_uuid in
-            let t = req receipt "t" as_journal_position in
-            if t = 0 || t > through || not (Sync_state.SSet.mem id requested) then
-              failwith "Invalid snapshot repair receipt";
-            (id, t) :: acc) acc (req page "receipts" as_seq) in
+        let acc =
+          List.fold_left
+            (fun acc receipt ->
+               let id = receipt.Db_sync_coerce.receipt_tx_id in
+               let t = receipt.Db_sync_coerce.receipt_position in
+               if t = 0 || t > through || not (Sync_state.SSet.mem id requested) then
+                 failwith "Invalid snapshot repair receipt";
+               (id, t) :: acc)
+            acc page.Db_sync_coerce.receipts_entries
+        in
         fetch acc rest
   in
   fetch [] ids
@@ -1075,4 +1080,6 @@ let repair_graph ?through ?(is_current = fun () -> true) repo =
   download_snapshot ~repair:basis ~fresh:false repo graph_id graph_e2ee
 
 (* sync-deps: platform streaming http transport *)
-let () = Sync_deps.http_send_stream := Some Http_bytes.send_stream
+
+let init () =
+  Sync_deps.http_send_stream := Some Http_bytes.send_stream

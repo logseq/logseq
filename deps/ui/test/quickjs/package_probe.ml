@@ -249,6 +249,14 @@ let run command_source read_source url_base =
     (Plugin_packages.install_files ~theme_text:(Some theme_document)
        ~manifest_text:theme_manifest ~main_text:""
      = Ok "night-owl-test");
+  (* The sibling Settings process installed and selected this package.
+     The main window only has the on-disk preference and its old catalog. *)
+  Hashtbl.remove Plugin_packages.packages "night-owl-test";
+  Plugin_packages.write_active_theme_pref (Some "night-owl-test");
+  Plugin_packages.refresh_active_theme ();
+  check "external activation discovers and applies the installed theme"
+    (Ui_theme.active_theme_id () = Some "night-owl-test"
+     && Plugin_packages.active_theme_pref () = Some "night-owl-test");
   check "theme autoload clean" (task (Plugin_packages.autoload ()) = []);
   (match Plugin_packages.find "night-owl-test" with
    | Some package ->

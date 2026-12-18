@@ -8,6 +8,7 @@
   "private": false,
   "scripts": {
     "build:quickjs": "webpack --config webpack.config.quickjs.js",
+    "typecheck:quickjs": "tsc -p tsconfig.quickjs.json",
     "build:user": "webpack --mode production",
     "dev:user": "pnpm build:user -- --mode development --watch",
     "build:core": "webpack --config webpack.config.core.js --mode production",

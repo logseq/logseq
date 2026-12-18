@@ -347,6 +347,8 @@ external decode_uri : string -> string = "decodeURIComponent"
 
 let legacy_graph_dir_pattern = Js.Re.fromString "[+](?:[+]|3A[+])"
 
+let discoverable_graph_name _ = true
+
 let decode_graph_dir_name name =
   match Js.Re.exec ~str:name legacy_graph_dir_pattern with
   | Some _ -> None

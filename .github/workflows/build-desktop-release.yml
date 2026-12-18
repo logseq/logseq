@@ -1,1089 +1,687 @@
-# Electron desktop releases.
-
 name: Build-Desktop-Release
 
 on:
   workflow_dispatch:
     inputs:
       build-target:
-        description: 'Build Target (Release Type)'
+        description: Native release channel
         type: choice
         required: true
-        options:
-          # NOTE: For now, we only have beta channel to be released on GitHub
-          # - stable
-          - beta
-          - nightly
-          - non-release
-        default: "non-release"
-      git-ref:
-        description: "Release Git Ref (Which branch or tag to build?)"
-        required: true
-        default: "master"
+        options: [non-release, nightly, beta, stable]
+        default: non-release
       is-draft:
-        description: 'Draft Release? (Beta only, Nightly will always be a non-draft)'
+        description: Keep the release and update feeds unpublished until approved
         type: boolean
-        required: true
         default: true
-      is-pre-release:
-        description: 'Pre Release? (labeled as "PreRelease")'
-        type: boolean
-        required: true
-        default: true
-      enable-file-sync-production:
-        description: 'File sync production mode'
-        type: boolean
-        required: true
-        default: true
-      enable-plugins:
-        description: 'Build with plugin system support'
-        type: boolean
-        required: true
-        default: true
-      publish-linux-stores:
-        description: 'Publish Flathub and Snap'
-        type: boolean
-        required: true
-        default: false
-  # schedule: # Every workday at the 2 P.M. (UTC) we run a scheduled nightly build
-  #   - cron: '0 14 * * MON-FRI'
+      only:
+        description: Limit a non-release build to one runner or the WebView2 package
+        type: choice
+        options: [all, macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm, windows-2025, webview]
+        default: all
+      frontend-run:
+        description: WebView2-only build source run for web-frontend
+        type: string
+      windows-run:
+        description: WebView2-only build source run for desktop-windows-2025
+        type: string
+  release:
+    types: [published]
+
+permissions:
+  contents: read
 
 env:
-  NODE_VERSION: '24'
-  OCAML_VERSION: '5.5.1'
+  OCAML_VERSION: '5.5.2'
 
 jobs:
-  build-ui:
-    runs-on: ubuntu-22.04
+  prepare:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      build: ${{ steps.meta.outputs.build }}
+      channel: ${{ steps.meta.outputs.channel }}
+      lui: ${{ steps.meta.outputs.lui }}
+      pins: ${{ steps.meta.outputs.pins }}
+      runners: ${{ steps.meta.outputs.runners }}
+      fingerprint: ${{ steps.meta.outputs.fingerprint }}
+      sign: ${{ steps.meta.outputs.sign }}
     steps:
-      - name: Check build options
-        if: ${{ github.event_name == 'workflow_dispatch' && (github.event.inputs.build-target == 'nightly' || github.event.inputs.build-target == 'beta' || github.event.inputs.build-target == 'stable') && github.event.inputs.git-ref != 'master' }}
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test toolchain selection
+        run: python3 -B .github/scripts/test_desktop_toolchain.py
+      - id: meta
+        env:
+          TARGET: ${{ inputs.build-target }}
+          ONLY: ${{ inputs.only }}
+          FRONTEND_RUN: ${{ inputs.frontend-run }}
+          WINDOWS_RUN: ${{ inputs.windows-run }}
         run: |
-          echo "::error title=CheckFail::Nightly, Beta and Stable Release MUST be built from master"
-          exit 1
-
-      - name: Check out Git repository
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.inputs.git-ref }}
-
-      - name: Install Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10.33.0
-
-      - name: Get pnpm store directory path
-        id: pnpm-store-dir-path
-        run: echo "dir=$(pnpm store path --silent)" >> $GITHUB_OUTPUT
-
-      - name: Cache pnpm store directory
-        uses: actions/cache@v4
-        id: pnpm-cache
-        with:
-          path: ${{ steps.pnpm-store-dir-path.outputs.dir }}
-          key: ${{ runner.os }}-pnpm-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-pnpm-
-
-      - name: Set up OCaml
-        uses: ocaml/setup-ocaml@v3
-        with:
-          ocaml-compiler: ${{ env.OCAML_VERSION }}
-          dune-cache: true
-
-      - name: Restore opam switch cache
-        id: opam-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.opam
-          key: ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-${{ github.job }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/*.opam', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/*.opam', 'cli/*.opam') }}
-          restore-keys: |
-            ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-${{ github.job }}-
-
-      - name: Disable opam sandboxing
-        run: |
-          opam option --global 'wrap-build-commands=[]'
-          opam option --global 'wrap-install-commands=[]'
-          opam option --global 'wrap-remove-commands=[]'
-
-      - name: Fetch OCaml deps
-        working-directory: cli
-        run: opam install . --deps-only --with-test --yes
-
-      - name: Fetch db-worker OCaml deps
-        working-directory: deps/db-worker
-        run: sh scripts/install-opam-deps.sh
-
-      - name: Fetch db-worker pnpm deps
-        working-directory: deps/db-worker
-        run: pnpm install
-
-      - name: Fetch ui OCaml deps
-        working-directory: deps/ui
-        run: sh scripts/install-opam-deps.sh
-
-      - name: Save opam switch cache
-        uses: actions/cache/save@v4
-        if: steps.opam-cache.outputs.cache-hit != 'true'
-        with:
-          path: ~/.opam
-          key: ${{ steps.opam-cache.outputs.cache-primary-key }}
-
-      - name: Fetch CLI pnpm deps
-        run: pnpm --dir cli install --frozen-lockfile --ignore-workspace
-
-      - name: Retrieve tag version
-        id: ref
-        run: |
-          pkgver=$(node ./scripts/get-pkg-version.js "${{ github.event.inputs.build-target }}")
-          echo "version=$pkgver" >> $GITHUB_OUTPUT
-
-      - name: Do Not Overwrite Existing Release
-        if: ${{ github.event.inputs.build-target == 'beta' || github.event.inputs.build-target == 'stable' }}
-        run: |
-          if curl -f "https://api.github.com/repos/${{ github.repository }}/releases/tags/${{ steps.ref.outputs.version }}" &>/dev/null; then
-            echo "::error title=CheckFail::Release already exists"
-            exit 1
+          set -euo pipefail
+          runners='["macos-15","macos-15-intel","ubuntu-24.04","ubuntu-24.04-arm","windows-2025"]'
+          if [[ "$ONLY" == webview ]]; then
+            [[ "$FRONTEND_RUN" =~ ^[0-9]+$ && "$WINDOWS_RUN" =~ ^[0-9]+$ ]]
+          elif [[ "$ONLY" != all ]]; then
+            runners=$(jq -ce --arg os "$ONLY" 'map(select(. == $os)) | select(length == 1)' <<< "$runners")
           fi
+          echo "runners=$runners" >> "$GITHUB_OUTPUT"
+          # Code signing applies to trusted desktop builds independently of publication.
+          sign=false
+          if [[ "$GITHUB_REPOSITORY" == logseq/logseq &&
+                ( "$GITHUB_REF" == refs/heads/master || "$GITHUB_REF" == refs/heads/refactor/lui ) ]]; then
+            sign=true
+          fi
+          echo "sign=$sign" >> "$GITHUB_OUTPUT"
+          if [[ "$TARGET" != non-release ]]; then
+            [[ "$ONLY" == all && "$sign" == true ]]
+          fi
+          # Resolve each branch once so every package uses the same worker and UI dependencies.
+          grep -hEo 'git\+https://github\.com/[^"[:space:]]+#[a-zA-Z0-9._/-]+' \
+            deps/{ui,db-worker}/scripts/install-opam-deps.sh | sort -u | while IFS= read -r pin; do
+            source_ref="${pin#git+https://github.com/}"
+            repo="${source_ref%%#*}"
+            ref="${source_ref##*#}"
+            sha="$ref"
+            if [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+              sha=$(git ls-remote --exit-code "https://github.com/$repo" "refs/heads/$ref" | cut -f1)
+            fi
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+            echo "$repo $ref $sha"
+          done > pins.txt
+          sort -o pins.txt pins.txt
+          cat pins.txt
+          echo "fingerprint=$(sha256sum pins.txt | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+          pins=$(base64 < pins.txt | tr -d '\n')
+          echo "pins=$pins" >> "$GITHUB_OUTPUT"
+          version=$(node -p 'require("./resources/package.json").version')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          build=$(date +%s)
+          lui=$(sed -n 's/.*lui\.git#\([0-9a-f]\{40\}\).*/\1/p' deps/ui/scripts/install-opam-deps.sh | head -1)
+          test -n "$lui"
+          {
+            echo "lui=$lui"
+            echo "build=$build"
+            echo "tag=native-$TARGET-$version-$build"
+            if [[ "$TARGET" == non-release ]]; then TARGET=beta; fi
+            echo "channel=$TARGET"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Update Nightly APP Version
-        if: ${{ github.event.inputs.build-target == 'nightly' || github.event_name == 'schedule' }}
-        run: |
-          node -e 'const fs = require("fs"); const p = "resources/package.json"; const pkg = JSON.parse(fs.readFileSync(p, "utf8")); pkg.version = process.argv[1]; fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + "\n");' "${{ steps.ref.outputs.version }}"
-
-      - name: Set Build Environment Variables (only when workflow_dispatch)
-        if: ${{ github.event_name == 'workflow_dispatch' }}
-        # if scheduled, use default settings
-        run: |
-          echo "ENABLE_PLUGINS=${{ github.event_name == 'schedule' || github.event.inputs.enable-plugins == 'true' }}" >> $GITHUB_ENV
-          echo "ENABLE_FILE_SYNC_PRODUCTION=${{ github.event_name == 'schedule' || github.event.inputs.enable-file-sync-production == 'true' }}" >> $GITHUB_ENV
-
-      - name: Compile UI
-        run: |
-          pnpm install --frozen-lockfile
-          gulp build
-          pnpm ui:build
-          pnpm electron:build
-          opam exec -- pnpm cli:release
-          pnpm db-worker:build
-          pnpm db-worker-node:bundle
-          pnpm desktop:prepare-runtime-js
-        env:
-          LOGSEQ_SENTRY_DSN: ${{ secrets.LOGSEQ_SENTRY_DSN }}
-          LOGSEQ_POSTHOG_TOKEN: ${{ secrets.LOGSEQ_POSTHOG_TOKEN }}
-
-      - name: Verify bundled db-worker-node runtime
-        run: |
-          test -f ./dist/db-worker-node.js
-          test -f ./dist/db-worker-node-assets.json
-
-      - name: Verify bundled CLI
-        run: |
-          test -f ./static/js/logseq-cli.js
-          node ./static/js/logseq-cli.js --help >/tmp/logseq-cli-help.txt
-          grep -E "USAGE|Usage|COMMANDS|Commands" /tmp/logseq-cli-help.txt >/dev/null
-
-      - name: Verify desktop runtime script locations
-        run: |
-          test -f ./static/electron.js
-          test -f ./static/js/db-worker-node.js
-          test -f ./static/js/logseq-cli.js
-          test -f ./static/.agents/skills/logseq-cli/SKILL.md
-
-      - name: Update APP Version
-        run: |
-          sed -i 's/"version": "0.0.1"/"version": "${{ steps.ref.outputs.version }}"/g' ./package.json
-        working-directory: ./static
-
-      - name: Display Package.json
-        run: cat ./package.json
-        working-directory: ./static
-
-      - name: Save VERSION file
-        run: echo "${{ steps.ref.outputs.version }}" > ./VERSION
-        working-directory: ./static
-
-      - name: List Files
-        run: ls -al
-        working-directory: ./static
-
-      - name: Upload Sentry Sourcemaps (beta only)
-        # if: ${{ github.repository == 'logseq/logseq' && github.event_name == 'workflow_dispatch' && github.event.inputs.build-target == 'beta' }}
-        run: |
-          curl -sL https://sentry.io/get-cli/ | SENTRY_CLI_VERSION=2.58.4 bash
-          release_name="logseq@${{ steps.ref.outputs.version }}"
-          sentry-cli releases new "${release_name}"
-          sentry-cli releases files "${release_name}" upload-sourcemaps --ext map --ext js ./static/js --url-prefix '~/static/js'
-          sentry-cli releases finalize "${release_name}"
-        env:
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-          SENTRY_ORG: logseq
-          SENTRY_PROJECT: logseq
-
-      - name: Cache Static File
-        uses: actions/upload-artifact@v4
-        with:
-          name: static
-          path: |
-            static
-            deps/graph-lifecycle
-            sidecar
-          include-hidden-files: true
-
-  build-db-worker-native:
+  build:
+    needs: prepare
+    permissions:
+      contents: read
+      actions: read
+    if: inputs.only != 'webview'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: linux-x64
-            runs-on: ubuntu-22.04
-          - name: linux-arm64
-            runs-on: ubuntu-24.04-arm
-          - name: macos-x64
-            runs-on: macos-15-intel
-          - name: macos-arm64
-            runs-on: macos-14
-          - name: windows-x64
-            runs-on: windows-latest
-    runs-on: ${{ matrix.runs-on }}
+        os: ${{ fromJSON(needs.prepare.outputs.runners) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env:
+      LOGSEQ_NATIVE_BUILD: ${{ needs.prepare.outputs.build }}
+      LOGSEQ_NATIVE_CHANNEL: ${{ needs.prepare.outputs.channel }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      DIST: deps/ui/_build/native-experimental
+    defaults:
+      run:
+        shell: bash
     steps:
-      - name: Check out Git repository
-        uses: actions/checkout@v4
+      - name: Identify runner architecture
+        run: echo "ARCH=$(echo "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
+      - name: Enable Windows symlinks and long paths
+        if: runner.os == 'Windows'
+        run: |
+          git config --global core.symlinks true
+          git config --global core.longpaths true
+      - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.git-ref }}
-          sparse-checkout: deps/db-worker
-
-      - name: Set up OCaml
-        uses: ocaml/setup-ocaml@v3
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: logseq/lui
+          ref: ${{ needs.prepare.outputs.lui }}
+          path: .release-lui
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: ${{ matrix.os == 'ubuntu-24.04' && 'pnpm' || '' }}
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            deps/db-worker/pnpm-lock.yaml
+            deps/ui/pnpm-lock.yaml
+            libs/pnpm-lock.yaml
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: maxim-lobanov/setup-xcode@v1
+        if: runner.os == 'macOS'
+        with:
+          xcode-version: '26.3'
+      - name: Restore pinned SDL3
+        if: runner.os == 'Linux' || matrix.os == 'macos-15-intel'
+        uses: actions/cache/restore@v4
+        id: sdl
+        with:
+          path: ${{ runner.temp }}/sdl3
+          key: sdl3-${{ runner.os == 'Linux' && 'ubuntu' || 'intel' }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.release-lui/tooling/install_sdl3.py') }}
+      - name: macOS libraries
+        if: runner.os == 'macOS'
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+          brew install pkg-config sqlite3 gmp libffi dylibbundler webp
+          if [[ "$RUNNER_ARCH" == ARM64 ]]; then
+            brew install sdl3
+            echo "SDL3_LIBRARY=$(brew --prefix sdl3)/lib/libSDL3.dylib" >> "$GITHUB_ENV"
+          fi
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config patchelf libsqlite3-dev libffi-dev libgmp-dev libpango1.0-dev libcairo2-dev libfontconfig1-dev libjpeg-dev libpng-dev liblcms2-dev libwebp-dev libgdk-pixbuf-2.0-0 libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libasound2-dev libpulse-dev libudev-dev
+          echo "OCAMLPARAM=_,cclib=-L$(dirname "$(cc -print-file-name=librt.a)")" >> "$GITHUB_ENV"
+      - name: Build pinned SDL3
+        if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.sdl.outputs.cache-hit != 'true'
+        run: python3 .release-lui/tooling/install_sdl3.py "$RUNNER_TEMP/sdl3"
+      - name: Configure pinned SDL3
+        if: runner.os == 'Linux' || matrix.os == 'macos-15-intel'
+        run: |
+          lib=libSDL3.so.0
+          if [[ "$RUNNER_OS" == macOS ]]; then lib=libSDL3.dylib; fi
+          test -f "$RUNNER_TEMP/sdl3/lib/$lib"
+          {
+            echo "SDL3_LIBRARY=$RUNNER_TEMP/sdl3/lib/$lib"
+            echo "PKG_CONFIG_PATH=$RUNNER_TEMP/sdl3/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+            if [[ "$RUNNER_OS" == Linux ]]; then echo "LD_LIBRARY_PATH=$RUNNER_TEMP/sdl3/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi
+          } >> "$GITHUB_ENV"
+      - name: Save pinned SDL3
+        if: (runner.os == 'Linux' || matrix.os == 'macos-15-intel') && steps.sdl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/sdl3
+          key: ${{ steps.sdl.outputs.cache-primary-key }}
+      - name: Install Windows build libraries
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          path-type: inherit
+          install: mingw-w64-x86_64-libwebp mingw-w64-x86_64-pkgconf
+      - name: Locate Windows libraries
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          echo "LIBWEBP_DIR=$(cygpath -m /mingw64)" >> "$GITHUB_ENV"
+          cygpath -m /mingw64/bin >> "$GITHUB_PATH"
+      - name: Windows SDKs
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = (Get-Command python.exe).Source
+          $python3 = Join-Path (Split-Path $python) 'python3.exe'
+          if (!(Test-Path $python3)) { New-Item -ItemType HardLink -Path $python3 -Target $python }
+          $sdl = "SDL3-devel-3.4.18-mingw.tar.gz"
+          Invoke-WebRequest "https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/$sdl" -OutFile $sdl
+          if ((Get-FileHash $sdl).Hash -ne "049b9dd711e3fb3f8d84feb998dfec54a75e17cf539c4a80ff4d058d839771cf") { throw 'Invalid SDL3 archive' }
+          python -m tarfile -e $sdl "$env:RUNNER_TEMP"
+          $sdk = Join-Path $env:RUNNER_TEMP 'SDL3-3.4.18\x86_64-w64-mingw32'
+          if (!(Test-Path "$sdk\bin\SDL3.dll")) { throw 'Missing SDL3 runtime' }
+          "SDL3_DIR=$sdk" >> $env:GITHUB_ENV
+      - name: Select opam cache
+        id: switch
+        env:
+          PINS: ${{ needs.prepare.outputs.pins }}
+          PIN_HASH: ${{ needs.prepare.outputs.fingerprint }}
+          RECIPES: ${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
+        run: |
+          test -n "$PINS"
+          echo "$PINS" | base64 --decode > release-pins.txt
+          # Both installers run two directories below the checkout. A relative
+          # path works in Git Bash and in the Cygwin shell selected by opam.
+          echo "OPAM_PIN_LOCK=../../release-pins.txt" >> "$GITHUB_ENV"
+          bash .github/scripts/desktop-cache-key.sh >> "$GITHUB_OUTPUT"
+      - name: Restore OCaml dependencies
+        id: deps
+        uses: ./.github/actions/restore-desktop-switch
+        with:
+          root: ${{ steps.switch.outputs.root }}
+          prefix: ${{ steps.switch.outputs.prefix }}
+          key: ${{ steps.switch.outputs.key }}
+          restore-keys: ${{ steps.switch.outputs.restore }}
+      - uses: ocaml/setup-ocaml@v3
+        if: runner.os == 'Windows' && !steps.deps.outputs.cache-matched-key
         with:
           ocaml-compiler: ${{ env.OCAML_VERSION }}
-
-      - name: Restore opam switch cache
-        id: opam-cache
+          windows-compiler: mingw
+          windows-environment: cygwin
+          opam-pin: false
+      - name: Install pinned opam and select local switch
+        if: runner.os != 'Windows' || steps.deps.outputs.cache-matched-key
+        env:
+          CACHE_HIT: ${{ steps.deps.outputs.cache-matched-key != '' }}
+        run: bash .github/scripts/desktop-opam.sh
+      - name: Make the OCaml tools independent of the Dune sandbox PATH
+        if: runner.os == 'Windows' && !steps.deps.outputs.cache-matched-key
+        shell: pwsh
+        run: |
+          # The virtual-library inspection action runs ocamlobjinfo without
+          # the switch PATH. Keep its imported libzstd beside the compiler.
+          $bin = (opam var bin).Trim()
+          $zstd = (opam exec -- where.exe libzstd.dll | Select-Object -First 1)
+          if (!$zstd) { throw 'Missing OCaml compression runtime' }
+          if ((Split-Path $zstd) -ne $bin) { Copy-Item $zstd $bin }
+          $env:PATH = "$env:SystemRoot\System32"
+          & "$bin\ocamlobjinfo.opt.exe" -help
+      - name: Install native theme generator dependencies
+        if: matrix.os != 'ubuntu-24.04'
+        run: pnpm install --dev --ignore-scripts --frozen-lockfile
+      - name: Install JavaScript dependencies for the WebView2 frontend
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          pnpm install --frozen-lockfile
+          for dir in deps/db-worker deps/ui libs; do pnpm --dir "$dir" install --ignore-workspace --frozen-lockfile; done
+      - name: Install worker dependencies
+        id: worker
+        if: steps.deps.outputs.cache-hit != 'true' && !startsWith(steps.deps.outputs.cache-matched-key, 'worker-')
+        working-directory: deps/db-worker
+        env:
+          OPAM_INSTALL_LOCKED_PINS: '1'
+        run: sh scripts/install-opam-deps.sh
+      - name: Select native pkg-config after Cygwin installs its own pkgconf
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Native pkg-config understands drive letters and semicolon-separated SDK paths.
+          $bin = (opam var bin).Trim()
+          Copy-Item "$env:LIBWEBP_DIR/bin/pkg-config.exe" "$bin/pkg-config.exe" -Force
+          "$bin" >> $env:GITHUB_PATH
+      - name: Check Windows SDK discovery
+        if: runner.os == 'Windows'
+        working-directory: deps/ui
+        run: |
+          python3 --version
+          dir=$(python3 ocaml_host/build.py --windows-sdl-pkg-config-path)
+          export PKG_CONFIG_PATH="$dir;$LIBWEBP_DIR/lib/pkgconfig"
+          opam exec -- pkg-config --print-errors --modversion sdl3 libwebp
+          test -d "$(opam var root | tr -d '\r')/.cygwin/root/usr/x86_64-w64-mingw32/sys-root/mingw/bin"
+      - name: Install UI dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        working-directory: deps/ui
+        env:
+          OPAM_INSTALL_LOCKED_PINS: '1'
+        run: sh scripts/install-opam-deps.sh
+      - name: Preserve completed Windows worker dependencies on UI setup failure
+        if: failure() && runner.os == 'Windows' && steps.worker.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: &switch-paths |
+            ${{ steps.switch.outputs.root }}
+            _opam
+          key: worker-${{ steps.switch.outputs.key }}
+      - name: Validate and prune the switch
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          opam exec -- ocamlfind query lui.host
+          opam clean --all-switches --download-cache --logs --repo-cache --unused-repositories
+      - name: Persist slow desktop toolchains
+        if: steps.deps.outputs.persist == 'true'
+        uses: ./.github/actions/save-desktop-switch
+        with:
+          key: ${{ steps.switch.outputs.key }}
+      - name: Cache OCaml dependencies before building
+        if: "!steps.switch.outputs.prefix && steps.deps.outputs.cache-hit != 'true'"
+        uses: actions/cache/save@v4
+        with:
+          path: *switch-paths
+          key: ${{ steps.switch.outputs.key }}
+      - name: Restore Dune compilation cache
+        id: dune
         uses: actions/cache/restore@v4
         with:
-          path: ~/.opam
-          key: ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-${{ github.job }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/*.opam', 'cli/*.opam') }}
-          restore-keys: |
-            ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-${{ github.job }}-
-
-      - name: Fetch db-worker OCaml deps
-        working-directory: deps/db-worker
-        shell: bash
-        run: sh scripts/install-opam-deps.sh
-
-      - name: Save opam switch cache
+          path: ${{ runner.temp }}/desktop-dune
+          key: desktop-dune-${{ steps.switch.outputs.key }}-${{ hashFiles('deps/ui/ocaml_host/dune', 'deps/ui/native/dune', 'deps/db-worker/bin/dune') }}
+      - name: Import Developer ID
+        if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
+        uses: apple-actions/import-codesign-certs@v3
+        with:
+          p12-file-base64: ${{ secrets.APPLE_CERTIFICATES_P12 }}
+          p12-password: ${{ secrets.APPLE_CERTIFICATES_P12_PASSWORD }}
+      - name: Select Developer ID Application
+        if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
+        env:
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          test -n "$TEAM_ID"
+          identity=$(security find-identity -v -p codesigning |
+            awk -v team="$TEAM_ID" '/Developer ID Application:/ && index($0, "(" team ")") {print $2; exit}')
+          [[ "$identity" =~ ^[[:xdigit:]]{40}$ ]] || { echo "Missing Developer ID Application for the configured team" >&2; exit 1; }
+          echo "LOGSEQ_MACOS_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+      - name: Check Intel Objective-C structure returns
+        if: matrix.os == 'macos-15-intel'
+        run: |
+          # Check the actual return convention, including local aliases for NSRect.
+          ir="$RUNNER_TEMP/host-intel.ll"
+          read -ra flags <<< "$(pkg-config --cflags sdl3 libwebp)"
+          xcrun clang -O1 -S -emit-llvm -I"$(opam exec -- ocamlc -where)" \
+            "${flags[@]}" deps/ui/ocaml_host/ocaml_host_stubs.c -o "$ir"
+          if grep -E '@objc_msgSend\(.*sret\(' "$ir"; then
+            echo "Intel Objective-C structure returns require objc_msgSend_stret" >&2
+            exit 1
+          fi
+      - name: Build Native application and SQLite worker
+        env:
+          DUNE_CACHE: enabled
+          DUNE_CACHE_STORAGE_MODE: copy
+          DUNE_CACHE_ROOT: ${{ runner.temp }}/desktop-dune
+        run: |
+          mkdir -p builds
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python deps/ui/ocaml_host/build.py --build-root "$RUNNER_TEMP/native-build"
+          else
+            python3 deps/ui/ocaml_host/build.py
+          fi
+          opam exec -- dune cache trim --size=150MB
+      - name: Save Dune compilation cache
+        if: steps.dune.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
-        if: steps.opam-cache.outputs.cache-hit != 'true'
         with:
-          path: ~/.opam
-          key: ${{ steps.opam-cache.outputs.cache-primary-key }}
-
-      - name: Build native db-worker-node
-        working-directory: deps/db-worker
-        shell: bash
-        run: sh scripts/build-native.sh
-
-      - name: Test native platform capabilities
-        if: matrix.name == 'macos-arm64'
-        working-directory: deps/db-worker
-        shell: bash
-        run: |
-          opam exec -- dune exec test/test_platform_native.exe
-          opam exec -- dune exec test/test_vector_native.exe
-
-      # The daemon loads libsqlite3-0.dll at runtime; it must sit beside
-      # main.exe in the packaged resources dir (Windows DLL search order
-      # checks the exe directory first). install-opam-deps.sh swaps in the
-      # upstream full-featured DLL (JSON1 + FTS5) at the same path.
-      - name: Stage windows db-worker-bin
-        if: matrix.name == 'windows-x64'
-        shell: bash
-        run: |
-          mkdir -p deps/db-worker/dist-bin
-          cp deps/db-worker/_build/default/bin/main.exe deps/db-worker/dist-bin/
-          cp "$(opam var root)/.cygwin/root/usr/x86_64-w64-mingw32/sys-root/mingw/bin/libsqlite3-0.dll" deps/db-worker/dist-bin/
-
-      - name: Stage macOS arm64 vector backend
-        if: matrix.name == 'macos-arm64'
-        shell: bash
-        run: |
-          mkdir -p deps/db-worker/dist-bin
-          cp deps/db-worker/_build/default/bin/main.exe deps/db-worker/dist-bin/
-
-      - name: Upload native db-worker binary (macOS arm64)
-        if: matrix.name == 'macos-arm64'
-        uses: actions/upload-artifact@v4
-        with:
-          name: db-worker-bin-${{ matrix.name }}
-          path: deps/db-worker/dist-bin/
-
-      - name: Upload native db-worker binary
-        if: matrix.name != 'windows-x64' && matrix.name != 'macos-arm64'
-        uses: actions/upload-artifact@v4
-        with:
-          name: db-worker-bin-${{ matrix.name }}
-          path: deps/db-worker/_build/default/bin/main.exe
-
-      - name: Upload native db-worker binary (windows)
-        if: matrix.name == 'windows-x64'
-        uses: actions/upload-artifact@v4
-        with:
-          name: db-worker-bin-${{ matrix.name }}
-          path: deps/db-worker/dist-bin/
-
-  build-linux-x64:
-    runs-on: ubuntu-22.04
-    needs: [ build-ui, build-db-worker-native ]
-    steps:
-      - name: Download The Static Asset
-        uses: actions/download-artifact@v4
-        with:
-          name: static
-          path: .
-
-      - name: Download native db-worker-node binary
-        uses: actions/download-artifact@v4
-        with:
-          name: db-worker-bin-linux-x64
-          path: static/db-worker-bin
-
-      - name: Mark db-worker binary executable
-        run: chmod +x static/db-worker-bin/main.exe
-
-      - name: Retrieve tag version
-        id: ref
-        run: |
-          pkgver=$(cat ./static/VERSION)
-          echo "version=$pkgver" >> $GITHUB_OUTPUT
-
-      - name: Install Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10.33.0
-
-      # - name: Cache Node Modules
-      #   uses: actions/cache@v4
-      #   with:
-      #     path: |
-      #       **/node_modules
-      #     key: ${{ runner.os }}-node-modules
-
-      - name: Build/Release Electron App
-        run: pnpm install --frozen-lockfile && pnpm electron:make
-        working-directory: ./static
-
-      - name: Verify packaged embedding sidecar
-        run: test -f static/dist/linux-unpacked/resources/sidecar/embedding_server.py
-
-      - name: Save artifacts
-        run: |
-          mkdir -p builds
-          # NOTE: save VERSION file to builds directory
-          cp static/VERSION               ./builds/VERSION
-          mv static/dist/*.AppImage       ./builds/
-          shopt -s nullglob
-          blockmaps=(static/dist/*.blockmap)
-          if [ ${#blockmaps[@]} -gt 0 ]; then
-            mv static/dist/*.blockmap     ./builds/
-          fi
-          mv static/dist/latest-linux.yml ./builds/latest-linux.yml
-          mv static/dist/*.zip            ./builds/Logseq-linux-x86_64-${{ steps.ref.outputs.version }}.zip
-
-      - name: Upload Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: logseq-linux-x64-builds
-          path: builds
-
-  build-linux-arm64:
-    runs-on: ubuntu-22.04
-    needs: [ build-ui, build-db-worker-native ]
-    steps:
-      - name: Download The Static Asset
-        uses: actions/download-artifact@v4
-        with:
-          name: static
-          path: .
-
-      - name: Download native db-worker-node binary
-        uses: actions/download-artifact@v4
-        with:
-          name: db-worker-bin-linux-arm64
-          path: static/db-worker-bin
-
-      - name: Mark db-worker binary executable
-        run: chmod +x static/db-worker-bin/main.exe
-
-      - name: Retrieve tag version
-        id: ref
-        run: |
-          pkgver=$(cat ./static/VERSION)
-          echo "version=$pkgver" >> $GITHUB_OUTPUT
-
-      - name: Install Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10.33.0
-
-      - name: Fetch deps
+          path: ${{ runner.temp }}/desktop-dune
+          key: ${{ steps.dune.outputs.cache-primary-key }}
+      - name: Test native database snapshots and Markdown Mirror
+        id: mirror
+        if: runner.os == 'macOS'
         env:
-          npm_config_arch: arm64
-          npm_config_target_platform: linux
+          LOGSEQ_BOOT_TRACE: '1'
         run: |
-          pnpm install --frozen-lockfile
-        working-directory: ./static
-
-      - name: Build/Release Electron App
-        run: pnpm electron:make-linux-arm64
-        working-directory: ./static
-
-      - name: Verify packaged embedding sidecar
-        run: test -f static/dist/linux-arm64-unpacked/resources/sidecar/embedding_server.py
-
-      - name: Save artifacts
+          export LOGSEQ_NATIVE_HOST_BIN="$PWD/$DIST/LogseqNative.app/Contents/MacOS/LogseqNative"
+          export LOGSEQ_DB_WORKER_BIN="$PWD/$DIST/LogseqNative.app/Contents/Resources/logseq-db-worker"
+          export LOGSEQ_NATIVE_E2E_SYNC_URL=http://127.0.0.1:0
+          node --test ocaml-e2e/native/test_markdown_mirror.cjs
+      - name: Report native crash on macOS
+        if: failure() && steps.mirror.outcome == 'failure'
         run: |
-          mkdir -p builds
-          # NOTE: save VERSION file to builds directory
-          cp static/VERSION                     ./builds/VERSION
-          mv static/dist/*.AppImage             ./builds/Logseq-linux-arm64-${{ steps.ref.outputs.version }}.AppImage
-          shopt -s nullglob
-          blockmaps=(static/dist/*.blockmap)
-          if [ ${#blockmaps[@]} -gt 0 ]; then
-            mv static/dist/*.blockmap           ./builds/
-          fi
-          mv static/dist/latest-linux-arm64.yml ./builds/latest-linux-arm64.yml
-          mv static/dist/*.zip                  ./builds/Logseq-linux-arm64-${{ steps.ref.outputs.version }}.zip
-
-      - name: Upload Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: logseq-linux-arm64-builds
-          path: builds
-
-  build-windows-x64:
-    runs-on: windows-latest
-    needs: [ build-ui, build-db-worker-native ]
-    steps:
-      - name: Download The Static Asset
-        uses: actions/download-artifact@v4
-        with:
-          name: static
-          path: .
-
-      - name: Download native db-worker-node binary
-        uses: actions/download-artifact@v4
-        with:
-          name: db-worker-bin-windows-x64
-          path: static/db-worker-bin
-
-      - name: Retrieve tag version
-        id: ref
-        run: echo "version=$(cat ./static/VERSION)" >> $env:GITHUB_OUTPUT
-
-      - name: Install Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10.33.0
-
-      # - name: Cache Node Modules
-      #   uses: actions/cache@v4
-      #   with:
-      #    path: |
-      #      **/node_modules
-      #    key: ${{ runner.os }}-node-modules
-
-      - name: Deps Electron app
-        run: pnpm install --frozen-lockfile
-        working-directory: ./static
-
-      - name: Build/Release Electron app
-        shell: pwsh
+          sleep 5
+          for report in "$HOME"/Library/Logs/DiagnosticReports/{LogseqNative,logseq-db-worker}*.ips; do
+            if [[ -f "$report" ]]; then
+              tail -n +2 "$report" | jq '{procName, exception, termination, asi, frames: .threads[.faultingThread].frames[:24]}'
+            fi
+          done
+      - name: Generate LUI Web frontend for Windows on Arm
+        if: matrix.os == 'ubuntu-24.04'
         run: |
-          $signCfg = @'
-          {
-            "extends": "./electron-builder.yml",
-            "win": {
-              "azureSignOptions": {
-                "publisherName": "Logseq, Inc.",
-                "endpoint": "https://eus.codesigning.azure.net/",
-                "certificateProfileName": "Logseq",
-                "codeSigningAccountName": "logseqwin"
-              }
-            }
-          }
-          '@
-          $signCfgPath = Join-Path $PWD "electron-builder.sign-win.json"
-          $signCfg | Out-File -FilePath $signCfgPath -Encoding utf8NoBOM
-          pnpm exec electron-builder --config $signCfgPath --publish never
-        working-directory: ./static
-        env:
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-
-      - name: Verify packaged embedding sidecar
+          pnpm gulp:build
+          pnpm css:build
+          (cd deps/db-worker && opam exec -- dune build js_api)
+          (cd deps/ui && opam exec -- dune build js_app && ../../node_modules/.bin/vite build --mode desktop)
+          python3 deps/ui/desktop/build.py --lui-source .release-lui --output web-stage --stage-only
+          tar -czf web-frontend.tar.gz -C web-stage frontend
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-24.04'
+        with:
+          name: web-frontend
+          path: web-frontend.tar.gz
+          if-no-files-found: error
+      - name: Archive Linux bundle
+        if: runner.os == 'Linux'
         run: |
-          if (-not (Test-Path "static/dist/win-unpacked/resources/sidecar/embedding_server.py")) { exit 1 }
-
-      - name: Save Artifact
-        run: |
-          mkdir builds
-          mv static\dist\*-nsis.exe   builds\Logseq-win-x64-${{ steps.ref.outputs.version }}-nsis.exe
-          mv static\dist\*.blockmap   builds\
-          mv static\dist\latest.yml   builds\latest-x64.yml
-          mv static\dist\*.zip        builds\Logseq-win-x64-${{ steps.ref.outputs.version }}.zip
-
-      - name: Upload Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: logseq-win-x64-builds
-          path: builds
-
-  build-windows-arm64:
-    runs-on: windows-latest
-    needs: [ build-ui, build-db-worker-native ]
-    steps:
-      - name: Download The Static Asset
-        uses: actions/download-artifact@v4
-        with:
-          name: static
-          path: .
-
-      # Upstream OCaml has no Windows ARM64 native toolchain yet (dra27's
-      # windows-on-arm64 is unmerged), so the arm64 package ships the x64
-      # binary — Windows ARM64 runs it under emulation, and the daemon is a
-      # spawned process independent of the Electron host's architecture.
-      - name: Download native db-worker-node binary (x64, runs under emulation)
-        uses: actions/download-artifact@v4
-        with:
-          name: db-worker-bin-windows-x64
-          path: static/db-worker-bin
-
-      - name: Retrieve tag version
-        id: ref
-        run: echo "version=$(cat ./static/VERSION)" >> $env:GITHUB_OUTPUT
-
-      - name: Install Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10.33.0
-
-      # - name: Cache Node Modules
-      #   uses: actions/cache@v4
-      #   with:
-      #    path: |
-      #      **/node_modules
-      #    key: ${{ runner.os }}-node-modules
-
-      - name: Deps Electron app
-        run: pnpm install --frozen-lockfile
-        working-directory: ./static
-
-      - name: Build/Release Electron app
-        shell: pwsh
-        run: |
-          $signCfg = @'
-          {
-            "extends": "./electron-builder.yml",
-            "win": {
-              "azureSignOptions": {
-                "publisherName": "Logseq, Inc.",
-                "endpoint": "https://eus.codesigning.azure.net/",
-                "certificateProfileName": "Logseq",
-                "codeSigningAccountName": "logseqwin"
-              }
-            }
-          }
-          '@
-          $signCfgPath = Join-Path $PWD "electron-builder.sign-win.json"
-          $signCfg | Out-File -FilePath $signCfgPath -Encoding utf8NoBOM
-          pnpm exec electron-builder --config $signCfgPath --win nsis zip --arm64 --publish never
-        working-directory: ./static
-        env:
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-
-      - name: Verify packaged embedding sidecar
-        run: |
-          if (-not (Test-Path "static/dist/win-arm64-unpacked/resources/sidecar/embedding_server.py")) { exit 1 }
-
-      - name: Save Artifact
-        run: |
-          mkdir builds
-          mv static\dist\*-nsis.exe   builds\Logseq-win-arm64-${{ steps.ref.outputs.version }}-nsis.exe
-          mv static\dist\*.blockmap   builds\
-          mv static\dist\latest.yml   builds\latest-arm64.yml
-          mv static\dist\*.zip        builds\Logseq-win-arm64-${{ steps.ref.outputs.version }}.zip
-
-      - name: Upload Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: logseq-win-arm64-builds
-          path: builds
-
-  build-macos-x64:
-    needs: [ build-ui, build-db-worker-native ]
-    runs-on: macos-15-intel
-    steps:
-      - name: Download The Static Asset
-        uses: actions/download-artifact@v4
-        with:
-          name: static
-          path: .
-
-      - name: Download native db-worker-node binary
-        uses: actions/download-artifact@v4
-        with:
-          name: db-worker-bin-macos-x64
-          path: static/db-worker-bin
-
-      - name: Mark db-worker binary executable
-        run: chmod +x static/db-worker-bin/main.exe
-
-      - name: Retrieve tag version
-        id: ref
-        run: |
-          pkgver=$(cat ./static/VERSION)
-          echo "version=$pkgver" >> $GITHUB_OUTPUT
-
-      - name: List Static Files
-        run: ls -al ./static
-
-      - name: Install Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10.33.0
-
-      - name: Install Python
-        uses: actions/setup-python@v4
-        with:
-          python-version: '3.11'
-
-      - name: Get pnpm store directory path
-        id: pnpm-store-dir-path
-        run: echo "dir=$(pnpm store path --silent)" >> $GITHUB_OUTPUT
-      - name: Cache pnpm store directory
-        uses: actions/cache@v4
-        id: pnpm-cache
-        with:
-          path: ${{ steps.pnpm-store-dir-path.outputs.dir }}
-          key: ${{ runner.os }}-pnpm-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-pnpm-
-
-      - name: Signing By Apple Developer ID
-        if: ${{ github.repository == 'logseq/logseq' }}
-        uses: apple-actions/import-codesign-certs@v1
-        with:
-          p12-file-base64: ${{ secrets.APPLE_CERTIFICATES_P12 }}
-          p12-password: ${{ secrets.APPLE_CERTIFICATES_P12_PASSWORD }}
-
-      # - name: Cache Node Modules
-      #   uses: actions/cache@v4
-      #   with:
-      #     path: |
-      #       **/node_modules
-      #     key: ${{ runner.os }}-node-modules
-
-      - name: Build/Release Electron App for x64
-        run: pnpm install --frozen-lockfile && pnpm rebuild:all && pnpm electron:make
-        working-directory: ./static
+          env -u LD_LIBRARY_PATH ldd "$DIST/logseq-native/bin/LogseqNative" | tee "$RUNNER_TEMP/deps"
+          if grep -q 'not found' "$RUNNER_TEMP/deps"; then exit 1; fi
+          tar -czf "builds/Logseq-linux-$ARCH-$TAG.tar.gz" -C "$DIST" logseq-native
+      - name: Notarize and staple macOS application
+        if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID_EMAIL }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-
-      - name: Verify packaged embedding sidecar
-        run: test -f static/dist/mac/Logseq.app/Contents/Resources/sidecar/embedding_server.py
-
-      - name: Save x64 artifacts
+          APPLE_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          mkdir -p builds
-          cp static/VERSION              ./builds/VERSION
-          mv static/dist/*.dmg           ./builds/Logseq-darwin-x64-${{ steps.ref.outputs.version }}.dmg
-          mv static/dist/*.zip           ./builds/Logseq-darwin-x64-${{ steps.ref.outputs.version }}.zip
-          mv static/dist/*.blockmap      ./builds/
-          mv static/dist/latest-mac.yml  ./builds/latest-x64-mac.yml
-
-      - name: Upload Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: logseq-darwin-x64-builds
-          path: builds
-
-  build-macos-arm64:
-    needs: [ build-ui, build-db-worker-native ]
-    runs-on: macos-15
-    steps:
-      - name: Download The Static Asset
-        uses: actions/download-artifact@v4
-        with:
-          name: static
-          path: .
-
-      - name: Download native db-worker-node binary
-        uses: actions/download-artifact@v4
-        with:
-          name: db-worker-bin-macos-arm64
-          path: static/db-worker-bin
-
-      - name: Mark db-worker binary executable
-        run: chmod +x static/db-worker-bin/main.exe
-
-      - name: Retrieve tag version
-        id: ref
+          app="$DIST/LogseqNative.app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notary.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notary.zip" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$TEAM_ID" --wait --output-format json |
+            tee "$RUNNER_TEMP/notary.json"
+          jq -e '.status == "Accepted"' "$RUNNER_TEMP/notary.json"
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute "$app"
+      - name: Archive macOS application
+        if: runner.os == 'macOS'
         run: |
-          pkgver=$(cat ./static/VERSION)
-          echo "version=$pkgver" >> $GITHUB_OUTPUT
-
-      - name: Install Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10.33.0
-
-      - name: Get pnpm store directory path
-        id: pnpm-store-dir-path
-        run: echo "dir=$(pnpm store path --silent)" >> $GITHUB_OUTPUT
-      - name: Cache pnpm store directory
-        uses: actions/cache@v4
-        id: pnpm-cache
-        with:
-          path: ${{ steps.pnpm-store-dir-path.outputs.dir }}
-          key: ${{ runner.os }}-arm64-pnpm-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-arm64-pnpm-
-
-      - name: Install Python
-        uses: actions/setup-python@v4
-        with:
-          python-version: '3.11'
-
-      - name: Signing By Apple Developer ID
-        if: ${{ github.repository == 'logseq/logseq' }}
-        uses: apple-actions/import-codesign-certs@v1
-        with:
-          p12-file-base64: ${{ secrets.APPLE_CERTIFICATES_P12 }}
-          p12-password: ${{ secrets.APPLE_CERTIFICATES_P12_PASSWORD }}
-
-      # - name: Cache Node Modules
-      #   uses: actions/cache@v4
-      #   with:
-      #     path: |
-      #       **/node_modules
-      #     key: ${{ runner.os }}-node-modules
-
-      - name: Fetch deps
-        run: pnpm install --frozen-lockfile --config.supportedArchitectures.os=darwin --config.supportedArchitectures.cpu=arm64 && pnpm rebuild:all
-        working-directory: ./static
-
-      - name: Build/Release Electron App for arm64
-        run: pnpm electron:make-macos-arm64
-        working-directory: ./static
+          app="$DIST/LogseqNative.app"
+          codesign --verify --deep --strict "$app"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "builds/Logseq-darwin-$ARCH-$TAG.zip"
+      - name: Sign Sparkle archive and feed
+        if: runner.os == 'macOS' && inputs.build-target != 'non-release'
         env:
-          APPLE_ID: ${{ secrets.APPLE_ID_EMAIL }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-
-      - name: Verify packaged embedding sidecar
-        run: test -f static/dist/mac-arm64/Logseq.app/Contents/Resources/sidecar/embedding_server.py
-
-      - name: Save arm64 artifacts
+          LOGSEQ_NATIVE_SPARKLE_PRIVATE_KEY: ${{ secrets.LOGSEQ_NATIVE_SPARKLE_PRIVATE_KEY }}
         run: |
-          mkdir -p builds
-          cp static/VERSION              ./builds/VERSION
-          mv static/dist/*.dmg           ./builds/Logseq-darwin-arm64-${{ steps.ref.outputs.version }}.dmg
-          mv static/dist/*.zip           ./builds/Logseq-darwin-arm64-${{ steps.ref.outputs.version }}.zip
-          mv static/dist/*.blockmap      ./builds/
-          mv static/dist/latest-mac.yml  ./builds/latest-arm64-mac.yml
-
-      - name: Upload Artifact
-        uses: actions/upload-artifact@v4
+          test -n "$LOGSEQ_NATIVE_SPARKLE_PRIVATE_KEY"
+          python3 deps/ui/ocaml_host/sign_appcast.py "$DIST/LogseqNative.app" "builds/Logseq-darwin-$ARCH-$TAG.zip" "$TAG"
+      - name: Sign native Windows binaries
+        if: runner.os == 'Windows' && needs.prepare.outputs.sign == 'true'
+        uses: azure/artifact-signing-action@v2
         with:
-          name: logseq-darwin-arm64-builds
-          path: builds
-
-  nightly-release:
-    if: ${{ github.event_name == 'schedule' || github.event.inputs.build-target == 'nightly' }}
-    needs: [ build-macos-x64, build-macos-arm64, build-linux-x64, build-linux-arm64, build-windows-x64, build-windows-arm64 ]
-    runs-on: ubuntu-22.04
-    steps:
-      - name: Download MacOS x64 Artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: logseq-darwin-x64-builds
-          path: ./
-
-      - name: Download MacOS arm64 Artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: logseq-darwin-arm64-builds
-          path: ./
-
-      - name: Download The Linux x64 Artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: logseq-linux-x64-builds
-          path: ./
-
-      - name: Download The Linux arm64 Artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: logseq-linux-arm64-builds
-          path: ./
-
-      - name: Download The Windows Artifact x64
-        uses: actions/download-artifact@v4
-        with:
-          name: logseq-win-x64-builds
-          path: ./
-
-      - name: Download The Windows Artifact arm64
-        uses: actions/download-artifact@v4
-        with:
-          name: logseq-win-arm64-builds
-          path: ./
-
-      - name: Generate SHA256 checksums
-        run: |
-          sha256sum *-darwin-* > SHA256SUMS.txt
-          sha256sum *-win-* >> SHA256SUMS.txt
-          sha256sum *-linux-* >> SHA256SUMS.txt
-          cat SHA256SUMS.txt
-
-      - name: List files
-        run: ls -rl
-
-      - name: Update Nightly Release
-        uses: andelf/nightly-release@5834076edc55cc05975561c9722043f072ac5c26 # main
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: nightly
-          name: 'Desktop app Nightly Release $$'
-          draft: false
-          prerelease: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.is-pre-release) || (github.event_name == 'schedule')}}
-          body: |
-            This is a nightly release of the Logseq desktop app.
-            It's unstable compared to the official releases, **use it with caution**!
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: logseqwin
+          certificate-profile-name: Logseq
           files: |
-            ./SHA256SUMS.txt
-            ./*.zip
-            ./*.dmg
-            ./*.exe
-            ./*.yml
-            ./*.blockmap
-            ./*.AppImage
+            ${{ github.workspace }}\deps\ui\_build\native-experimental\logseq-native\bin\LogseqNative.exe
+            ${{ github.workspace }}\deps\ui\_build\native-experimental\logseq-native\bin\logseq-db-worker.exe
+          file-digest: SHA256
+      - name: Verify native Windows signatures
+        if: runner.os == 'Windows' && needs.prepare.outputs.sign == 'true'
+        shell: pwsh
+        run: ./.github/scripts/verify-desktop-signatures.ps1 "$env:DIST/logseq-native/bin" LogseqNative.exe
+      - name: Archive Windows bundle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "$env:DIST/logseq-native" -DestinationPath "builds/Logseq-win-x64-$env:TAG.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.os }}
+          path: builds/
+          if-no-files-found: error
+
+
+  webview:
+    needs: [prepare, build]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      ((inputs.only == 'all' && needs.build.result == 'success') ||
+       (inputs.only == 'webview' && inputs.build-target == 'non-release'))
+    permissions:
+      contents: read
+      actions: read
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - run: |
+          git config --global core.symlinks true
+          git config --global core.longpaths true
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: logseq/lui
+          ref: ${{ needs.prepare.outputs.lui }}
+          path: .release-lui
+          persist-credentials: false
+      - name: Check the source of reused WebView2 inputs before signing
+        if: inputs.only == 'webview' && needs.prepare.outputs.sign == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FRONTEND_RUN: ${{ inputs.frontend-run }}
+          WINDOWS_RUN: ${{ inputs.windows-run }}
+        run: |
+          for run in "$FRONTEND_RUN" "$WINDOWS_RUN"; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" |
+              jq -e --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" '
+                .head_repository.full_name == $repo and .head_branch == $branch and
+                .event == "workflow_dispatch" and .path == ".github/workflows/build-desktop-release.yml"'
+          done
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-frontend
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.only == 'webview' && inputs.frontend-run || github.run_id }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-windows-2025
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.only == 'webview' && inputs.windows-run || github.run_id }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Restore WebView2 host toolchain
+        id: web-deps
+        uses: ./.github/actions/restore-desktop-switch
+        with:
+          root: C:/.opam
+          prefix: desktop-web-windows-2025-${{ runner.arch }}-${{ env.OCAML_VERSION }}-
+          key: &web-key desktop-web-windows-2025-${{ runner.arch }}-${{ env.OCAML_VERSION }}-${{ hashFiles('.release-lui/platform/desktop/lui-desktop.opam') }}
+      - uses: ocaml/setup-ocaml@v3
+        if: "!steps.web-deps.outputs.cache-matched-key"
+        with:
+          ocaml-compiler: ${{ env.OCAML_VERSION }}
+          windows-compiler: mingw
+          windows-environment: cygwin
+          opam-pin: false
+      - name: Select cached WebView2 switch
+        if: steps.web-deps.outputs.cache-matched-key
+        shell: bash
+        env:
+          CACHE_HIT: 'true'
+        run: bash .github/scripts/desktop-opam.sh
+      - name: Prepare WebView2 and MinGW
+        run: |
+          Invoke-WebRequest 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.1150.38/microsoft.web.webview2.1.0.1150.38.nupkg' -OutFile wv.zip
+          if ((Get-FileHash wv.zip).Hash -ne "921c004bd1764b585496b2eb3eec0a59a9a98e698246f1d9a3f1c08d1d84ebd5") { throw 'Invalid WebView2 archive' }
+          Expand-Archive wv.zip "$env:RUNNER_TEMP\wv"
+          $cyg = Join-Path (opam var root) '.cygwin'
+          if (!(Test-Path "$cyg\root\bin\x86_64-w64-mingw32-g++.exe")) {
+            $setup = Start-Process "$cyg\setup-x86_64.exe" -Wait -PassThru -ArgumentList @(
+              '--quiet-mode', '--no-shortcuts', '--no-startmenu', '--no-desktop', '--root', "$cyg\root",
+              '--packages', 'mingw64-x86_64-gcc-g++'
+            )
+            if ($setup.ExitCode) { throw 'Failed to install MinGW C++' }
+          }
+          "$cyg\root\bin" >> $env:GITHUB_PATH
+          "$cyg\root\usr\x86_64-w64-mingw32\sys-root\mingw\bin" >> $env:GITHUB_PATH
+      - name: Install WebView2 host dependencies
+        if: steps.web-deps.outputs.cache-hit != 'true'
+        run: |
+          opam install -y ./.release-lui/platform/desktop/lui-desktop.opam --deps-only
+          if ($LASTEXITCODE) { throw 'Failed to install LUI host dependencies' }
+          opam install -y ctypes-foreign re
+      - name: Persist WebView2 host toolchain
+        if: steps.web-deps.outputs.persist == 'true'
+        uses: ./.github/actions/save-desktop-switch
+        with:
+          key: *web-key
+      - name: Assemble LUI Web for Windows 11 on Arm under x64 emulation
+        run: |
+          tar -xzf web-frontend.tar.gz
+          Expand-Archive 'Logseq-win-x64-*.zip' native
+          python deps/ui/desktop/build.py --lui-source .release-lui --frontend frontend --output web-dist --webview2-headers "$env:RUNNER_TEMP\wv\build\native\include" --native-bin native/logseq-native/bin
+      - name: Sign LUI WebView2 host
+        if: needs.prepare.outputs.sign == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: logseqwin
+          certificate-profile-name: Logseq
+          # The worker was already signed by the native Windows job.
+          files: ${{ github.workspace }}\web-dist\LogseqWeb\app.exe
+          file-digest: SHA256
+      - name: Verify WebView2 host and worker signatures
+        if: needs.prepare.outputs.sign == 'true'
+        run: ./.github/scripts/verify-desktop-signatures.ps1 web-dist/LogseqWeb app.exe
+      - run: Compress-Archive -Path web-dist/LogseqWeb -DestinationPath "Logseq-WebView2-Windows-on-Arm-x64-$env:TAG.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-webview
+          path: Logseq-WebView2-*.zip
+          if-no-files-found: error
 
   release:
-    if: ${{ github.event_name == 'workflow_dispatch' && (github.event.inputs.build-target == 'beta' || github.event.inputs.build-target == 'stable') }}
-    needs: [ build-macos-x64, build-macos-arm64, build-linux-x64, build-linux-arm64, build-windows-x64, build-windows-arm64 ]
-    runs-on: ubuntu-22.04
-    outputs:
-      version: ${{ steps.ref.outputs.version }}
+    needs: [prepare, build, webview]
+    if: inputs.build-target != 'non-release'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      CHANNEL: ${{ needs.prepare.outputs.channel }}
+      DRAFT: ${{ inputs.is-draft }}
     steps:
-      - name: Download MacOS x64 Artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          name: logseq-darwin-x64-builds
-          path: ./
-
-      - name: Download MacOS arm64 Artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: logseq-darwin-arm64-builds
-          path: ./
-
-      - name: Download The Linux x64 Artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: logseq-linux-x64-builds
-          path: ./
-
-      - name: Download The Linux arm64 Artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: logseq-linux-arm64-builds
-          path: ./
-
-      - name: Download The Windows Artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: logseq-win-x64-builds
-          path: ./
-
-      - name: Download The Windows Artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: logseq-win-arm64-builds
-          path: ./
-
-      - name: List files
-        run: ls -rl
-
-      - name: Retrieve tag version
-        id: ref
+          pattern: desktop-*
+          merge-multiple: true
+          path: builds
+      - name: Create versioned Native release
         run: |
-          pkgver=$(cat VERSION)
-          echo "version=$pkgver" >> $GITHUB_OUTPUT
+          set -euo pipefail
+          args=()
+          if [[ "$CHANNEL" != stable ]]; then args+=(--prerelease --latest=false); fi
+          if [[ "$DRAFT" == true ]]; then args+=(--draft); fi
+          cat > notes.md <<'NOTES'
+          Native builds for macOS (Apple silicon and Intel), Linux (ARM64 and x64) and Windows (x64).
+          macOS includes signed automatic updates. Install other platform updates manually.
+          Windows 11 on Arm users can try the separate LUI WebView2 package. It needs the WebView2 Runtime and x64 emulation for the host and SQLite worker.
+          The build runs the database and Markdown Mirror smoke test on macOS. Linux, Windows and Windows on Arm require runtime validation.
+          NOTES
+          gh release create "$TAG" builds/* --target "$GITHUB_SHA" --title "Logseq Native $TAG" --notes-file notes.md "${args[@]}"
 
-      - name: Generate SHA256 checksums
-        run: |
-          sha256sum *-darwin-* > SHA256SUMS.txt
-          sha256sum *-win-* >> SHA256SUMS.txt
-          sha256sum *-linux-* >> SHA256SUMS.txt
-          cat SHA256SUMS.txt
-
-      - name: Create Release Draft
-        uses: softprops/action-gh-release@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: ${{ steps.ref.outputs.version }}
-          name: ${{ github.event.inputs.build-target == 'beta' && format('Desktop APP {0} (Beta Testing)', steps.ref.outputs.version) || format('Desktop APP {0}', steps.ref.outputs.version) }}
-          body: "TODO: Fill this changelog. Sorry for the inconvenience!"
-          draft: ${{ github.event.inputs.is-draft }}
-          prerelease: ${{ github.event.inputs.is-pre-release }}
-          files: |
-            ./VERSION
-            ./SHA256SUMS.txt
-            ./*.zip
-            ./*.dmg
-            ./*.exe
-            ./*.yml
-            ./*.blockmap
-            ./*.AppImage
-
-  trigger-flathub-release:
-    runs-on: ubuntu-22.04
-    needs: [ release ]
-    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.publish-linux-stores == 'true' && (github.event.inputs.build-target == 'beta' || github.event.inputs.build-target == 'stable') }}
+  publish-feed:
+    needs: [prepare, release]
+    if: >-
+      always() && github.repository == 'logseq/logseq' &&
+      ((github.event_name == 'workflow_dispatch' && needs.release.result == 'success' && !inputs.is-draft) ||
+       (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'native-')))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: native-appcast
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event.release.tag_name || needs.prepare.outputs.tag }}
     steps:
-      - name: Trigger Flathub release
+      - name: Promote published appcasts without rolling back an existing feed
         run: |
-          if [ -z "${FLATHUB_WORKFLOW_TOKEN:-}" ]; then
-            echo "::error title=CheckFail::FLATHUB_WORKFLOW_TOKEN is required to trigger Flathub release"
-            exit 1
-          fi
-
-          if [ "${BUILD_TARGET}" = "stable" ]; then
-            flathub_ref=master
+          set -euo pipefail
+          [[ "$TAG" =~ ^native-(beta|stable|nightly)-[0-9]+\.[0-9]+\.[0-9]+-([0-9]+)$ ]] || exit 0
+          channel="native-${BASH_REMATCH[1]}"
+          build="${BASH_REMATCH[2]}"
+          gh release download "$TAG" -p 'appcast-*.xml'
+          if gh release view "$channel" > /dev/null; then
+            gh release download "$channel" -p 'appcast-*.xml' -D previous
           else
-            flathub_ref=beta
+            gh release create "$channel" appcast-{arm64,x64}.xml --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Logseq $channel update feeds" --notes "Signed macOS update feeds for Logseq Native."
+            exit 0
           fi
-
-          payload=$(jq -n \
-            --arg ref "$flathub_ref" \
-            --arg version "$VERSION" \
-            '{ref: $ref, inputs: {force: true, version: $version}}')
-
-          response=$(mktemp)
-          status=$(curl -sS -o "$response" -w "%{http_code}" -X POST \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${FLATHUB_WORKFLOW_TOKEN}" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            https://api.github.com/repos/flathub/com.logseq.Logseq/actions/workflows/update.yml/dispatches \
-            -d "$payload") || status=000
-
-          echo "Flathub dispatch returned HTTP ${status}"
-          if [ -s "$response" ]; then
-            cat "$response"
-          fi
-
-          if [ "$status" != "204" ]; then
-            echo "::error title=FlathubDispatchFailed::Failed to trigger Flathub release workflow"
-            exit 1
-          fi
-        env:
-          BUILD_TARGET: ${{ github.event.inputs.build-target }}
-          VERSION: ${{ needs.release.outputs.version }}
-          FLATHUB_WORKFLOW_TOKEN: ${{ secrets.FLATHUB_WORKFLOW_TOKEN }}
-
-  publish-linux-snap:
-    runs-on: ubuntu-22.04
-    needs: [ release ]
-    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.publish-linux-stores == 'true' && (github.event.inputs.build-target == 'beta' || github.event.inputs.build-target == 'stable') }}
-    steps:
-      - name: Download The Static Asset
-        uses: actions/download-artifact@v4
-        with:
-          name: static
-          path: .
-
-      - name: Install Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ env.NODE_VERSION }}
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10.33.0
-
-      - name: Publish Snap
-        run: |
-          if [ -z "${SNAPCRAFT_STORE_CREDENTIALS:-}" ]; then
-            echo "::error title=CheckFail::SNAPCRAFT_STORE_CREDENTIALS is required to publish snap"
-            exit 1
-          fi
-
-          if [ "${BUILD_TARGET}" = "stable" ]; then
-            snap_grade=stable
-            snap_channel=stable
-          else
-            snap_grade=devel
-            snap_channel=beta
-          fi
-
-          printf '%s\n' \
-            'extends: ./electron-builder.yml' \
-            'snap:' \
-            "  grade: ${snap_grade}" \
-            '  publish:' \
-            '    provider: snapStore' \
-            '    channels:' \
-            "      - ${snap_channel}" \
-            > electron-builder.snap.yml
-
-          pnpm install --frozen-lockfile
-          pnpm electron:publish-snap -- --config electron-builder.snap.yml
-        working-directory: ./static
-        env:
-          BUILD_TARGET: ${{ github.event.inputs.build-target }}
-          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+          for arch in arm64 x64; do
+            file="appcast-$arch.xml"
+            old=$(python3 -c 'import sys,xml.etree.ElementTree as x; print(int(x.parse(sys.argv[1]).findtext(".//{*}version")))' "previous/$file")
+            if (( build > old )); then gh release upload "$channel" "$file" --clobber; fi
+          done

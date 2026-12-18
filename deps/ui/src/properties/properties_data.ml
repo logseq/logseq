@@ -398,28 +398,37 @@ let reorder_closed_value ~ident ~source ~target ~after =
     [repo (); W.Keyword ident; W.Uuid source; W.Uuid target; W.Bool after]
 
 (* cljs db-async/<get-property-node-selector-data {property block} *)
-let node_selector_data ~choices_only ~property_id ~block =
+let node_selector_data ?node_limit ~choices_only ~property_id ~block () =
   invoke "get-property-node-selector-data"
     [ repo ()
     ; W.Map
-        [ (W.Keyword "property", W.Int property_id)
-        ; (W.Keyword "block", block)
-        ; (W.Keyword "node-choices-only?", W.Bool choices_only)
-        ]
+        ([ (W.Keyword "property", W.Int property_id)
+         ; (W.Keyword "block", block)
+         ; (W.Keyword "node-choices-only?", W.Bool choices_only)
+         ]
+         @ (match node_limit with
+            | Some limit -> [ W.Keyword "node-limit", W.Int limit ]
+            | None -> []))
     ]
 
-(* cljs search/block-search — returns a bare array of result maps
-   ({db/id, block/uuid, block/title, page?, ...}) *)
-let search_blocks q =
+(* cljs search/block-search node-picker options — returns a bare array of
+   result maps ({db/id, block/uuid, block/title, page?, ...}). *)
+let search_blocks ?(limit = 20) ?node_class_ids q =
   invoke "search-blocks"
     [ repo ()
     ; W.String q
     ; W.Map
-        [ (W.Keyword "limit", W.Int 20)
-        ; (W.Keyword "search-limit", W.Int 100)
-        ; (W.Keyword "enable-snippet?", W.Bool false)
-        ; (W.Keyword "built-in?", W.Bool false)
-        ]
+        ([ (W.Keyword "limit", W.Int limit)
+         ; (W.Keyword "enable-snippet?", W.Bool false)
+         ; (W.Keyword "include-breadcrumb?", W.Bool true)
+         ; (W.Keyword "built-in?", W.Bool false)
+         ; (W.Keyword "node-picker?", W.Bool true)
+         ]
+         @ (match node_class_ids with
+            | Some ids ->
+                [ W.Keyword "node-class-ids"
+                , W.Array (List.map (fun id -> W.Int id) ids) ]
+            | None -> []))
     ]
 
 let all_properties block =

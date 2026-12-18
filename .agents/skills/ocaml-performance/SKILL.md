@@ -1,9 +1,27 @@
 ---
 name: ocaml-performance
-description: Performance rules and profiling workflow for the OCaml db-worker (deps/db-worker) — quadratic `List` patterns that blow up on datom/tx-scale data, storage-backed index costs (Aevt vs Avet, entity materialization, whole-index walks), and how to CPU-profile the node daemon. Use when writing, reviewing, or debugging OCaml code in deps/db-worker or logseq/lg, especially when something is slow but "looked fine" in cljs.
+description: Profile and tune OCaml performance in Logseq. Use for Native UI and LUI allocation hotspots, patch operations, Gc.Memprof and Memtrace analysis, or db-worker and logseq/lg performance issues involving lists, indexes and Node CPU profiles.
 ---
 
-# OCaml performance (deps/db-worker)
+# OCaml performance
+
+## Native UI and LUI
+
+Start with the user action that is slow or allocates heavily. Read the
+[Native profiling workflow](references/native-allocations.md) for capture
+commands, ranking scripts and regression checks.
+
+- Measure cumulative allocation deltas without a profiler. Separately sample
+  the same interaction to rank functions by allocated bytes. Patch counts,
+  retained heap, RSS and CPU time answer different questions.
+- Investigate the largest actionable cost first. Check the underlying algorithm
+  before removing UI elements or sharing state. A large patch count can coexist
+  with a larger allocation hotspot in text shaping, layout or painting.
+- Change one thing, repeat the measurement and compare behavior. Discard
+  experiments that improve a proxy while regressing the target metric or UX.
+  Rank the remaining costs again after each verified change.
+
+## OCaml db-worker
 
 cljs datascript keeps every index in memory, so patterns that look free there
 (`List.exists` dedup, `entity` per row, `d/datoms` full scans) become real

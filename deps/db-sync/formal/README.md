@@ -1,6 +1,6 @@
 # RTC verification
 
-The [refactor/lui CI workflow](../../../.github/workflows/refactor-lui.yml) runs the [Lean and Veil jobs](../../../.github/workflows/rtc-verification.yml) in parallel with the app builds. Each job checks every file in its directory. To run the same checks locally, install Elan and run the following commands from the Logseq repository root.
+The [refactor/lui CI workflow](../../../.github/workflows/refactor-lui.yml) runs the [Lean and Veil jobs](../../../.github/workflows/rtc-verification.yml) in parallel with the app builds. Both jobs check RTC and [outliner](../../outliner/formal) files. To run the same checks locally, install Elan and run the following commands from the Logseq repository root.
 
 The standalone proofs use Lean 4.19.0.
 

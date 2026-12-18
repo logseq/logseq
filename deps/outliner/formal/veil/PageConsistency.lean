@@ -1,24 +1,15 @@
 import Veil
 
-/- Run with Veil v4.35.0: copy to the root of a built Veil checkout and run
-   `lake env lean PageConsistency.lean` there.
-
-   Audit of cross-page move page reassignment in
+/- Audit of cross-page move page reassignment in
    deps/outliner/src/logseq/outliner/core.cljs (move-block) and the OCaml
    port in deps/db-worker/lib/outliner_core.ml.
 
    Model: two pages P0 P1. Blocks carry a permanent isPage flag; page blocks
-   are their own page, content blocks belong to exactly one page. The
-   implementation, when a move crosses pages, reassigns :block/page of every
-   non-page descendant returned by get-block-full-children-ids — which walks
-   the :block/parent chain transitively THROUGH nested pages, while the
-   reassignment only skips the nested page entities themselves, not the
-   nested page's own content.
-
-   Invariant: every non-page block's page equals the page at the root of its
-   parent chain. The `skipNestedContent` interpretation models a corrected
-   reassignment that stops at nested pages; the other documents the current
-   behavior. -/
+   are their own page, content blocks belong to exactly one page.
+   Assume the destination resolves to its containing page. Check the stored
+   page against the nearest page ancestor after moving a content subtree.
+   With skipNestedContent, get-block-content-children-ids stops at nested
+   pages. The negative control reproduces the old full walk (#15099). -/
 veil module PageConsistency
 
 type blk
@@ -64,9 +55,6 @@ def chainPageOpt {α : Type} [DecidableEq α] (parentOf : α → α) (isPage : �
       if p = b then none
       else chainPageOpt parentOf isPage p fuel
 
-def chainPage {α : Type} [DecidableEq α] (parentOf : α → α) (isPage : α → Bool) (b : α) (fallback : α) (fuel : Nat) : α :=
-  (chainPageOpt parentOf isPage b fuel).getD fallback
-
 def descendants {α : Type} [DecidableEq α] (parentOf : α → α) (isPage : α → Bool) (skipNested : Bool) (b : α) (candidates : List α) (fuel : Nat) : List α :=
   if skipNested then
     -- corrected walk: descend through content children only, never into a
@@ -89,7 +77,7 @@ action insertContent (t : blk) {
   live := b :: live
   parentOf b := t
   isPage b := false
-  pageOf b := chainPage parentOf isPage t t fuel
+  pageOf b := pageOf t
 }
 
 -- A nested page appearing inside another page's tree: the page entity is a
@@ -103,20 +91,18 @@ action insertNestedPage (t : blk) {
   pageOf b := b
 }
 
--- The implementation's cross-page move, faithful to move-block: when the
--- move crosses pages, reassign :block/page of every non-page descendant
--- from get-block-full-children-ids, skipping only page entities themselves.
 action moveBlock (b t : blk) (sibling : Bool) {
   require b ∈ live
   require t ∈ live
   require b ≠ root0
   require b ≠ root1
   require t ≠ b
+  require sibling = false ∨ parentOf t ≠ t
   require !(isPage b)
   require !(isAncestor parentOf b t fuel)
   let newParent := if sibling then parentOf t else t
-  let tp := chainPage parentOf isPage newParent newParent fuel
-  let sp := chainPage parentOf isPage (parentOf b) (parentOf b) fuel
+  let tp := pageOf newParent
+  let sp := pageOf b
   let ls := live
   parentOf b := newParent
   let kids := descendants parentOf isPage skipNestedContent b ls fuel
@@ -135,7 +121,6 @@ safety [page_matches_chain] B ∈ live → !(isPage B) →
 set_option veil.violationIsError false in
 #model_check interpreted { blk := Fin 6 } { root0 := 0, root1 := 1, skipNestedContent := false } (sequential := true)
 
-set_option veil.violationIsError false in
 #model_check interpreted { blk := Fin 6 } { root0 := 0, root1 := 1, skipNestedContent := true } (sequential := true)
 
 end PageConsistency

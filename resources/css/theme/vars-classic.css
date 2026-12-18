@@ -106,7 +106,7 @@ html[data-theme=dark][data-color=logseq] {
   --ls-active-secondary-color: #d0e8e8;
   --ls-block-properties-background-color: #06323e;
   --ls-page-properties-background-color: #06323e;
-  --ls-block-ref-link-text-color: #377f91;
+  --ls-block-ref-link-text-color: var(--ls-link-text-color);
   --ls-border-color: #0e5263;
   --ls-secondary-border-color: #126277;
   --ls-tertiary-border-color: rgba(0, 2, 0, 0.1);
@@ -114,7 +114,7 @@ html[data-theme=dark][data-color=logseq] {
   --ls-menu-hover-color: var(--ls-secondary-background-color);
   --ls-primary-text-color: #a4b5b6;
   --ls-secondary-text-color: #dfdfdf;
-  --ls-title-text-color: #93a1a1;
+  --ls-title-text-color: #dfdfdf;
   --ls-link-text-color: rgb(138, 187, 187);
   --ls-link-text-hover-color: var(--ls-active-secondary-color);
   --ls-link-ref-text-color: var(--ls-link-text-color);

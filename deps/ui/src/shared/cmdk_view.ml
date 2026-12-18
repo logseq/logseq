@@ -133,13 +133,18 @@ let compact_el svs key keys =
            ~value:(print_shortcut_key svs k))
        keys)
 
+(* Commands_data.display joins alternative bindings with " | " and
+   leaves the key token "," intact (mod+,).  Split alternatives on the
+   display separator rather than commas so comma-key bindings stay one
+   combo and never become an empty keycap. *)
+let shortcut_alternatives (binding : string) =
+  String.split_on_char '|' binding
+  |> List.map String.trim
+  |> List.filter (fun b -> b <> "")
+
 let shui_shortcut svs (binding : string) =
-  let bindings =
-    String.split_on_char ',' binding
-    |> List.map String.trim
-    |> List.filter (fun b -> b <> "")
-  in
-  column ~key:"sc"
+  let alternatives = shortcut_alternatives binding in
+  row ~key:"sc" ~cross:`center ~gap:4
     (List.concat
        (List.mapi
           (fun bi b ->
@@ -158,10 +163,13 @@ let shui_shortcut svs (binding : string) =
                  | Sc_combo _ :: _ -> [ combo_el svs "combo" keys ]
                  | _ -> [ separate_el svs "sep" keys ])
             in
-            [ row ~key:(Printf.sprintf "b%d" bi)
-               
-                body ])
-          bindings))
+            (if bi = 0 then []
+             else
+               [ text ~key:(Printf.sprintf "sep%d" bi) ~value:"|"
+                   ~font_size:"var(--lx-text-header)" ~line_height:"16px"
+                   ~foreground:"var(--lx-gray-11, var(--rx-gray-11))" [] ])
+            @ body)
+          alternatives))
 
 (* cljs hints render each binding as one combo — a single boxed keycap
    group with separators between keys *)
@@ -977,9 +985,13 @@ let render ~(services : Svs.t) (_ms : 'a Signal.signal) : t =
   (* The keyed box gives the conditional its own reconcile-stable parent:
      spliced directly under #app-container its dynamic segment goes stale
      after navigation and later mounts emit an inconsistent op batch *)
-  (box ~key:"cmdk_view"
-    [ if_
-        ~test:
-          (reactive (fun (v : S.view) -> v.S.open_)
-             (Signal.value (st.S.vs)))
-        (modal_shell services st) ]))
+  (Ui_components.with_props
+    (* Cmd+K is a global transient surface: native paint, hit testing and
+       modal focus ownership all read this typed stacking contract. *)
+    [ Ui_components.Prop.z_index 99999 ]
+    (box ~key:"cmdk_view"
+      [ if_
+          ~test:
+            (reactive (fun (v : S.view) -> v.S.open_)
+               (Signal.value (st.S.vs)))
+          (modal_shell services st) ])))
