@@ -133,6 +133,11 @@ let set ?(dismiss = true) f =
 
 let is_open name = List.mem name (value ()).dialogs
 
+let is_top name =
+  match List.rev (value ()).order with
+  | Named top :: _ -> top = name
+  | _ -> false
+
 let open_ name =
   if name = "settings" && Settings_state.open_detached () then ()
   else if not (is_open name) then
