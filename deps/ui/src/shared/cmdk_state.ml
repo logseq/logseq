@@ -615,14 +615,15 @@ let item_of_row w i : item =
 
 let wmap kvs = Wire.Map (List.map (fun (k, v) -> (Wire.kw k, v)) kvs)
 
-let search_opts ?page ?(code_only = false) ~dev move_mode nodes_limit =
+let search_opts ?page ?(code_only = false) ?(exact_built_in_properties = false)
+    ~dev move_mode nodes_limit =
   wmap
     ([ ("limit", Wire.Int (if code_only then 20 else nodes_limit))
      ; ("search-limit", Wire.Int (if code_only then 300 else 100))
      ; ("enable-snippet?", Wire.Bool true)
      ; ("include-breadcrumb?", Wire.Bool true)
      ; ("include-matched-count?", Wire.Bool true)
-     ; ("exact-built-in-properties?", Wire.Bool true) ]
+     ; ("exact-built-in-properties?", Wire.Bool exact_built_in_properties) ]
     @ (match page with
        | Some uuid -> ["page", Wire.String uuid]
        | None -> ["built-in?", Wire.Bool true; "dev?", Wire.Bool dev])
@@ -643,7 +644,8 @@ let search_rows ?page ?(code_only = false) (svs : Svs.t) repo q move_mode nodes_
   let* w =
     svs.Svs.invoke "thread-api/search-blocks"
       [ Wire.String repo; Wire.String q
-      ; search_opts ?page ~code_only ~dev:(svs.Svs.dev_build ()) move_mode nodes_limit ]
+      ; search_opts ?page ~code_only ~exact_built_in_properties:true
+          ~dev:(svs.Svs.dev_build ()) move_mode nodes_limit ]
   in
   let rows, total =
     match w with
