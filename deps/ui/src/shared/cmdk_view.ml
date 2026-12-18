@@ -977,9 +977,13 @@ let render ~(services : Svs.t) (_ms : 'a Signal.signal) : t =
   (* The keyed box gives the conditional its own reconcile-stable parent:
      spliced directly under #app-container its dynamic segment goes stale
      after navigation and later mounts emit an inconsistent op batch *)
-  (box ~key:"cmdk_view"
-    [ if_
-        ~test:
-          (reactive (fun (v : S.view) -> v.S.open_)
-             (Signal.value (st.S.vs)))
-        (modal_shell services st) ]))
+  (Ui_components.with_props
+    (* Cmd+K is a global transient surface: native paint, hit testing and
+       modal focus ownership all read this typed stacking contract. *)
+    [ Ui_components.Prop.z_index 99999 ]
+    (box ~key:"cmdk_view"
+      [ if_
+          ~test:
+            (reactive (fun (v : S.view) -> v.S.open_)
+               (Signal.value (st.S.vs)))
+          (modal_shell services st) ])))
