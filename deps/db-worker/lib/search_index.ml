@@ -1100,7 +1100,7 @@ let block_to_index ?(include_vector_title = false) (block : Ev.node) : index_ite
 (* ---- pull search-result blocks ---- *)
 
 let search_result_pull_selector =
-  "[:db/id :block/uuid :block/title {:block/page [:block/uuid :block/name :block/title]} {:block/parent [:db/id :block/uuid :block/title :logseq.property/built-in? :logseq.property/hide? :logseq.property/deleted-at]} {:block/tags [:db/id :db/ident :block/title :logseq.property/icon]} {:block/alias [:block/uuid :block/title]} {:block/_alias [:block/uuid :block/title]} :logseq.property/icon :logseq.property.node/display-type :logseq.property/hide? :logseq.property/deleted-at :logseq.property/built-in?]"
+  "[:db/id :block/uuid :block/title {:block/page [:block/uuid :block/name :block/title]} {:block/parent [:db/id :block/uuid :block/title :logseq.property/built-in? :logseq.property/hide? :logseq.property/deleted-at]} {:block/tags [:db/id :db/ident :block/title :logseq.property/icon]} {:block/alias [:block/uuid :block/title]} {:block/_alias [:block/uuid :block/title]} :logseq.property/icon :logseq.property.node/display-type :logseq.property/hide? :logseq.property/deleted-at :logseq.property/built-in? :logseq.property/public?]"
 
 let pull_search_result_blocks (db : db) (results : result list) :
     (string, Ev.node) Hashtbl.t =
@@ -1479,6 +1479,7 @@ let search_result_to_block_result ~(conn : conn) ~(q : string)
         @ (match block_page with Some p -> [ ("block/page", Uuid p) ] | None -> [])
         @ (match parent_id with Some i -> [ ("block/parent", Int64 (Int64.of_int i)) ] | None -> [])
         @ (match tags with [] -> [] | ts -> [ ("block/tags", List ts) ])
+        @ (if Ev.built_in block then [ ("logseq.property/built-in?", Bool true) ] else [])
         @ (match icon with Some v -> [ ("logseq.property/icon", v) ] | None -> [])
         @ (match alias with
            | Some (u, t) ->

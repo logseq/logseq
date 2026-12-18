@@ -582,6 +582,20 @@ let test_search_indexes_hide_by_default_properties () =
        (Printf.sprintf
           "[{:block/uuid #uuid \"%s\" :db/ident :logseq.property/type :block/title \"Property type\" :block/tags [[:block/uuid #uuid \"%s\"]] :logseq.property/built-in? true}]"
           pt_uuid prop_tag_uuid));
+  let deadline_uuid = test_uuid_string 913 in
+  ignore
+    (transact_conn_string conn
+       (Printf.sprintf
+          "[{:block/uuid #uuid \"%s\" :block/title \"Deadline\" :block/tags [[:block/uuid #uuid \"%s\"]] :logseq.property/built-in? true :logseq.property/public? true}]"
+          deadline_uuid prop_tag_uuid));
+  let sdb = open_search_db () in
+  Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+      ignore (index_conn_blocks conn sdb);
+      let rows = run_search conn sdb "Deadline" ~opts:(opts ~built_in:true ()) () |> outcome_rows in
+      check "search returns public built-in properties with their built-in marker"
+        (List.exists (fun row ->
+             br_uuid row "block/uuid" = Some deadline_uuid
+             && br_get row "logseq.property/built-in?" = Some (Bool true)) rows));
   let db = Datascript.db conn in
   let keywords = Datascript.entity db (Ident "user.property/keywords") in
   let author = Datascript.entity db (Ident "user.property/author") in

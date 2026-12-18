@@ -698,7 +698,7 @@ let keep_cmdk_row q w =
     in
     let is_prop = row_has_tag w "logseq.class/Property" in
     if built_in && is_prop then
-      match str_field w "block/title" with
+      match str_field w "block.temp/original-title" with
       | Some t -> String.lowercase_ascii (String.trim t) = q
       | None -> false
     else true
