@@ -2198,9 +2198,10 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
     : search_outcome =
   let node_picker = opts.opt_node_picker and node_class_ids = opts.opt_node_class_ids in
   let db_ctx = Datascript.db conn in
-  let tag_q = tag_title_query q0 in
+  let input = if opts.opt_exact_built_in_properties then String.trim q0 else q0 in
+  let tag_q = tag_title_query input in
   let tag_title = tag_q <> None in
-  let q = Option.value tag_q ~default:q0 in
+  let q = Option.value tag_q ~default:input in
   if is_blank q then Rows []
   else begin
     let db =
@@ -2226,7 +2227,7 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
     in
     let combined =
       let exact_built_in_title =
-        if opts.opt_exact_built_in_properties then Some (normalize_title q0)
+        if opts.opt_exact_built_in_properties then Some (String.lowercase_ascii input)
         else None
       in
       combine_results ~vector_results:vector_result ~q ?exact_built_in_title db_ctx candidates
