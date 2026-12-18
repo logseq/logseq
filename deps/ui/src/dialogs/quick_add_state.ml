@@ -21,13 +21,24 @@ let ensure ctx = mount ctx !latest
 
 let value () = !latest
 
-let set f =
-  latest := f !latest;
+let publish state =
+  latest := state;
   match !st with
   | Some s ->
       Signal.update s (fun _ -> !latest);
       Runtime.flush ()
   | None -> ()
+
+(* A text save queued before a local move must not fetch the old hierarchy
+   while that move is waiting for the save. Worker reads never supersede
+   other queued saves, only local changes to the draft do. *)
+let local_revision = ref 0
+let revision () = !local_revision
+
+let set f =
+  let state = f !latest in
+  incr local_revision;
+  publish state
 
 let reset () = set (fun _ -> empty)
 
@@ -45,7 +56,7 @@ let refresh ?(current = fun () -> true) () =
       in
       if request = !latest_request && current () && Runtime.repo () = repo && !latest == before then begin
         let blocks = Model.merge_blocks before.blocks (Decode.blocks_of_wire w) in
-        if not (List.equal ( == ) before.blocks blocks) then set (fun s -> { s with blocks })
+        if not (List.equal ( == ) before.blocks blocks) then publish { before with blocks }
       end;
       Js.Promise.resolve ()
   | _ -> Js.Promise.resolve ()
