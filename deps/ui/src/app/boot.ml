@@ -147,6 +147,7 @@ let run ?(window = Main) () =
   Worker_client.notify_worker_failure :=
     (fun () -> Toast.error (I18n.t "storage/db-worker-crashed-error"));
   w.on_message <- Worker_events.dispatch;
+  Quick_add_state.standalone := (match window with Quick_capture _ -> true | _ -> false);
   Worker_events.init ();
   Runtime.worker := Some w;
   (if Ui_services.env_publishing () then !published_boot () else

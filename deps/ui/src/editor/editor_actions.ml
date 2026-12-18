@@ -2418,7 +2418,7 @@ let delete_selected_uuids ~edit_previous ~selected ~scope ~before uuids =
           match Option.bind prev S.find with
           | Some b when not (List.mem (Option.get b.Model.block_uuid) uuids) ->
               let* buffer = Ops.title_for_edit (String.trim b.Model.block_title) in
-              Js.Promise.resolve (Some (Option.get b.block_uuid, buffer))
+              Js.Promise.resolve (Some (Option.get b.block_uuid, String.length buffer))
           | _ -> Js.Promise.resolve None
         in
         let page_title =
@@ -2430,12 +2430,31 @@ let delete_selected_uuids ~edit_previous ~selected ~scope ~before uuids =
                | _ -> None)
           | _ -> None
         in
+        (* Keep an editable destination even when the entire capture is
+           deleted. Insert the blank row in the deletion's undo group. *)
+        let destination, ops =
+          let delete = Ops.delete_blocks uuids in
+          if scope <> "quick-add" || previous <> None then previous, [delete]
+          else
+            let draft = Quick_add_state.value () in
+            let remaining = List.find_map (fun (block : Model.block) ->
+              match block.block_uuid with
+              | Some uuid when not (S.String_set.mem uuid selected) -> Some uuid
+              | _ -> None) draft.blocks in
+            match remaining, draft.page_uuid with
+            | Some uuid, _ -> Some (uuid, 0), [delete]
+            | None, Some page ->
+                let uuid = Ui_services.env_random_uuid () in
+                Some (uuid, 0), [delete; Ops.insert_blocks
+                  [Ops.block_map ~title:"" uuid] page ~sibling:false]
+            | None, None -> None, [delete]
+        in
         let after =
-          match previous with
-          | Some (uuid, buffer) -> Wire.Map
+          match destination with
+          | Some (uuid, caret) -> Wire.Map
               [ Wire.Keyword "block-uuid", Wire.Uuid uuid
               ; Wire.Keyword "scope", Wire.String scope
-              ; Wire.Keyword "caret", Wire.Int (String.length buffer)
+              ; Wire.Keyword "caret", Wire.Int caret
               ; Wire.Keyword "anchor", Wire.Nil ]
           | None -> Wire.Map
               ([ Wire.Keyword "scope", Wire.String scope
@@ -2448,7 +2467,7 @@ let delete_selected_uuids ~edit_previous ~selected ~scope ~before uuids =
         if not (current ()) then Js.Promise.resolve ()
         else
           let* response = Ops.apply_result ~current
-              ~opts:(Ops.history_opts ~before ~after ()) [Ops.delete_blocks uuids] in
+              ~opts:(Ops.history_opts ~before ~after ()) ops in
           match response with
           | None -> Js.Promise.resolve ()
           | Some _ when not (current ()) -> Js.Promise.resolve ()
@@ -2466,8 +2485,9 @@ let delete_selected_uuids ~edit_previous ~selected ~scope ~before uuids =
                     selected = S.String_set.empty
                   ; anchor = None
                   ; action_bar = false });
-                match previous with
-                | Some (uuid, _) when edit_previous -> enter_edit ~scope uuid (-1)
+                match destination with
+                | Some (uuid, caret) when edit_previous ->
+                    enter_edit ~scope uuid (if scope = "quick-add" then caret else -1)
                 | Some _ -> ()
                 | None ->
                     Option.iter

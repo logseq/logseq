@@ -16,6 +16,7 @@ include State_cell.Make (struct
   let name = "quick-add"
 end)
 
+let standalone = ref false
 let ensure ctx = mount ctx !latest
 
 let value () = !latest
@@ -30,20 +31,21 @@ let set f =
 
 let reset () = set (fun _ -> empty)
 
-(* re-pull the page's block tree after an outliner op — the dialog list is
-   outside .page-blocks-inner, so refresh_page does not cover it *)
+(* A later transaction can finish fetching before an earlier one. Only the
+   newest request for the still-mounted draft may publish its snapshot. *)
+let latest_request = ref 0
 let refresh ?(current = fun () -> true) () =
   match (Runtime.model ()).Model.repo, !latest.page_uuid with
   | Some repo, Some puuid when current () ->
-      let before = !latest in
+      incr latest_request;
+      let request = !latest_request and before = !latest in
       let* w =
         Runtime.invoke3 "thread-api/get-page-blocks-tree"
           (Wire.String repo) (Wire.Uuid puuid) Wire.Nil
       in
-      if current () && Runtime.repo () = repo && !latest == before then
-        set (fun s ->
-            { s with blocks = Decode.blocks_of_wire w });
+      if request = !latest_request && current () && Runtime.repo () = repo && !latest == before then begin
+        let blocks = Model.merge_blocks before.blocks (Decode.blocks_of_wire w) in
+        if not (List.equal ( == ) before.blocks blocks) then set (fun s -> { s with blocks })
+      end;
       Js.Promise.resolve ()
   | _ -> Js.Promise.resolve ()
-
-let reload () = ignore (refresh ())

@@ -65,8 +65,6 @@ let insert ?target_id title =
           if Option.is_none result || not (current ()) then Js.Promise.resolve ()
           else begin
             S.set (fun st -> { st with S.editing = None });
-            if Dialogs_state.ready () && Dialogs_state.is_open "quick-add" then
-              Quick_add_state.reload ();
             Ops.refresh_via_delta ?owner result
           end
          | _ -> Js.Promise.resolve ())

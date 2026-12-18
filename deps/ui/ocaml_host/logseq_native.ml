@@ -5860,7 +5860,16 @@ let () =
   let capture_service = if mac_main_window then Some (Capture_service.install ()) else None in
   let capture_dialog_seen = ref false in
   let capture_visible = ref false in
-  let present_capture () =
+  let show_capture () =
+    capture_visible := true;
+    Host_requests.ensure_ed_focus ();
+    focused_text_input (Ui.focused ui);
+    Daemon_client.boot_mark "show quick capture";
+    Sdl.show_window !win;
+    present_accessory (Sdl.get_window_id !win);
+    Daemon_client.boot_mark "quick capture shown"
+  in
+  let update_capture () =
     if capture_window then begin
       let opened = Dialogs_state.is_open "quick-add" in
       if opened then capture_dialog_seen := true
@@ -5872,17 +5881,8 @@ let () =
          && Ui.open_menu ui = 0 && (current_ime ()).Lui_ime.marked_text = ""
          && Lui_store.kind store (Ui.focused ui) = "extension:logseq-editor"
       then Native_embed.with_entry_lock Editor_actions.quick_add_blocks_to_today
-      else if not offscreen_test && not !quit_preparing && (not !capture_visible || shortcut)
-         && (opened || match (Runtime.model ()).Model.phase with Model.Failed _ -> true | _ -> false)
-      then begin
-        capture_visible := true;
-        Host_requests.ensure_ed_focus ();
-        focused_text_input (Ui.focused ui);
-        Daemon_client.boot_mark "show quick capture";
-        Sdl.show_window !win;
-        present_accessory (Sdl.get_window_id !win);
-        Daemon_client.boot_mark "quick capture shown"
-      end
+      else if shortcut && !capture_visible && not !quit_preparing && opened then
+        show_capture ()
     end
   in
   let native_popup_seen = ref 0 in
@@ -7252,7 +7252,6 @@ let () =
      and the first frame paints with an empty registry. *)
   Host_requests.drain ();
   Daemon_client.boot_mark "icons drained";
-  present_capture ();
   log "logseq_native: %dx%d drawable (scale %.2f), renderer=%s, icons=%d"
     dw dh scale (!renderer_cell).Lui_host.name (Host_icons.count ());
   let frame = ref 0 in
@@ -7482,7 +7481,7 @@ let () =
   let fit_capture () =
     let open Sdl3.Categories.Video in
     match Lui_store.find_identifier store "quick-add" with
-    | None -> ()
+    | None -> false
     | Some editor ->
       let scroll = Option.get (Lui_store.parent store editor) in
       let viewport = engine_rect scroll in
@@ -7496,9 +7495,17 @@ let () =
       let top, target = Host_interaction.capture_frame ~minimum:height
         ~usable_y:(read Sdl3.T.Rect.y_) ~usable_height:(read Sdl3.T.Rect.h_)
         ~y ~height:h ~backing:!backing_scale ~viewport ~content_top ~content_bottom in
-      if target <> h then begin
+      if target = h then false
+      else begin
+        (* The caret may have been revealed in the old, smaller viewport.
+           Clamp its offset before painting at the new size. *)
+        let overflow = content_bottom -. viewport.y -. viewport.h
+          -. float (target - h) *. !backing_scale in
+        Ui.set_scroll_cap ui scroll overflow;
         sdl_ok (Window.set_size !win w target);
-        if top <> y then sdl_ok (Window.set_position !win x top)
+        if top <> y then sdl_ok (Window.set_position !win x top);
+        apply_actions (handle_input (Input.Resize (w, target)));
+        true
       end
   in
   let paint_frame () =
@@ -7620,7 +7627,15 @@ let () =
     Host_requests.flush_pending_focus ();
     let a11y_started = perf_s () in
     let layout_current = painted_layout = layout_key () in
-    if capture_window && layout_current && metrics.layout_count > layout_before then fit_capture ();
+    (* A restored draft can already fill the panel. Keep the initial
+       frame hidden until its drawable matches the measured content. *)
+    let first_capture = capture_window && not offscreen_test && not !capture_visible
+      && not !quit_preparing && (!capture_dialog_seen ||
+        match (Runtime.model ()).Model.phase with Model.Failed _ -> true | _ -> false) in
+    if capture_window && (metrics.layout_count > layout_before || first_capture) then begin
+      if fit_capture () || not layout_current then host_req_repaint := true
+      else if first_capture then show_capture ()
+    end;
     if Host_platform.Accessibility.active linux_a11y then begin
       let id = Ui.focused ui in
       let protocol_bounds bounds =
@@ -8037,7 +8052,7 @@ let () =
        for a remounted ed-sink with no batch pending to re-arm it *)
     let webview_focused = Host_webviews.has_keyboard_focus webviews in
     if not webview_focused && not (Keyboard_capture.active ()) then Host_requests.ensure_ed_focus ();
-    present_capture ();
+    update_capture ();
     let a11y_started = perf_s () in
     let native_has_focus = !window_has_focus && not webview_focused in
     let keyboard_focus = if native_has_focus then Ui.focused ui else 0 in
@@ -8173,7 +8188,8 @@ let () =
       end else false in
     (* Offscreen fixtures still need real layout and presentation for hit
        testing and the control socket's idle barrier. *)
-    let can_present = offscreen_test || Native_window.presentable (Sdl.get_window_id !win) in
+    let can_present = offscreen_test || (capture_window && not !capture_visible)
+      || Native_window.presentable (Sdl.get_window_id !win) in
     let image_dirty = ref false in
     let image_now = perf_s () in
     let lazy_deadline = match !resume_media with

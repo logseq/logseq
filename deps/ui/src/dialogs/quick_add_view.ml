@@ -106,32 +106,24 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
   in
   let editor =
     box ~key:"qa-c" ~style_class:"ls-qa-content"
-          ?margin_left:(if in_window then Some (-10) else None)
           ~data_attrs:(if in_window then [] else [("style", "margin-left:-1.5rem")])
           ~accessibility_identifier:"quick-add"
-          [ reactive ~equal:( == )
-              (fun blocks ->
-                column ~key:"qa-list"
-                  ~style_class:"page-blocks-inner"
-                  ~data_attrs:[("data-cid", "quick-add")]
-                  (List.map (Tree.block_row ~scope:"quick-add") blocks
-                   @ [ (* cljs quick_add page-blocks mounts
-                          page-blocks-cp, which carries add-button *)
-                       Add_button.el ~scope:"quick-add"
-                         ~previous_blank:(reactive
-                           (Add_button.previous_blank ~scope:"quick-add" blocks)
-                           (Editor_state.collapse_sig ()))
-                         ?puuid:
-                           (Quick_add_state.value ()).Quick_add_state.page_uuid
-                         ~flags:(fun ctx ->
-                           Signal.constant ctx.Lui_ui.ui_scheduler
-                             (blocks <> [], false)) ()
-                     ]))
-              blocks_sig ]
+          [ column ~key:"qa-list" ~style_class:"page-blocks-inner"
+              ~data_attrs:[("data-cid", "quick-add")]
+              [ keyed ~source:blocks_sig ~key:Tree.block_key ~cmp:String.compare
+                  ~mount:(Tree.block_row_sig ~scope:"quick-add")
+              ; reactive ~equal:(fun a b -> a.Quick_add_state.page_uuid = b.page_uuid)
+                  (fun (state : Quick_add_state.t) ->
+                    Add_button.el ~scope:"quick-add" ?puuid:state.page_uuid
+                      ~previous_blank:(reactive (Add_button.previous_blank ~scope:"quick-add")
+                        blocks_sig (Editor_state.collapse_sig ()))
+                      ~flags:(fun ctx -> Logseq_el.own ctx
+                        (Signal.map (fun blocks -> blocks <> [], false) blocks_sig)) ())
+                  (Quick_add_state.signal ()) ] ]
   in
   let editor =
     if in_window then
-      Ui_components.with_props [Ui_components.Prop.padding_right capture_inset]
+      Ui_components.with_props [Ui_components.Prop.padding_left 4; Ui_components.Prop.padding_right capture_inset]
         (scroll ~key:"qa-scroll" ~grow:1. ~min_height:0
            ~orientation:`vertical ~padding_vertical:9 [editor])
     else editor
