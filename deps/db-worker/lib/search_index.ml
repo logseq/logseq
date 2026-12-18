@@ -2028,8 +2028,8 @@ let scoped_row_batches search_db condition pattern batch_size =
   in
   after_rowid 0L
 
-let has_like_metacharacter =
-  String.exists (function '%' | '_' | '\\' -> true | _ -> false)
+let like_metacharacter = function '%' | '_' | '\\' -> true | _ -> false
+let has_like_metacharacter = String.exists like_metacharacter
 
 let scoped_node_rows search_db normalized ~exact_only ~literal batch_size =
   let cleaned = Fz.clean_str normalized in
@@ -2044,15 +2044,22 @@ let scoped_node_rows search_db normalized ~exact_only ~literal batch_size =
       |> List.to_seq
     in
     let broad =
-      if String.uppercase_ascii cleaned <> Unicode.uppercase cleaned then
+      if literal then
+        (* SQLite cannot fold the other character reliably (e.g. Ƒ to f).
+           Narrow by punctuation, then check the normalized title before limiting. *)
+        let punctuation =
+          String.to_seq normalized |> Seq.filter like_metacharacter |> String.of_seq
+        in
+        scoped_row_batches search_db "title like ? escape '\\'"
+          ("%" ^ like_escape punctuation ^ "%") batch_size
+      else if String.uppercase_ascii cleaned <> Unicode.uppercase cleaned then
         scoped_row_batches search_db "title glob ?" "*[^ -~]*" batch_size
         |> Seq.filter (fun row ->
                Array.length row >= 3
                && Fz.score cleaned (bind_text row.(2)) > 0.)
       else
         scoped_row_batches search_db "title like ? escape '\\'"
-          (if literal then "%" ^ like_escape normalized ^ "%"
-           else fuzzy_like_pattern cleaned) batch_size
+          (fuzzy_like_pattern cleaned) batch_size
     in
     Seq.append exact (Seq.append prefix broad)
 
@@ -2098,7 +2105,6 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
   in
   let visible row =
     Array.length row >= 3
-    (* Small scopes and Unicode case variants can bypass the LIKE filter. *)
     && (not literal
         || Ns_util.str_contains (Fz.search_normalize true (bind_text row.(2))) normalized)
     && (not exact_only
