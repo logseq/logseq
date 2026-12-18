@@ -73,7 +73,6 @@ type vstate =
   ; table_resize : table_resize option
   ; hidden : Sset.t
   ; hidden_explicit : bool
-  ; node_page : bool (* tag/property table: auto-hide empty property columns *)
   ; ordered : string list
   ; pinned : Sset.t
   ; sized : int Smap.t
@@ -185,7 +184,6 @@ let empty_vstate () : vstate =
   ; table_resize = None
   ; hidden = Sset.empty
   ; hidden_explicit = false
-  ; node_page = false
   ; ordered = []
   ; pinned = Sset.empty
   ; sized = Smap.empty
@@ -229,11 +227,6 @@ let fresh_collapse_scope () =
 
 let make_with_state ?staging_current ~sched ~kind ~feature ~owner state : inst =
   incr next_id;
-  let state =
-    match kind with
-    | KTagPage _ | KPropertyPage _ -> { state with node_page = true }
-    | _ -> state
-  in
   { id = !next_id
   ; collapse_scope = fresh_collapse_scope ()
   ; virtualize = true
@@ -606,75 +599,25 @@ let apply_view_entity s (v : Views_wire.view_ent) : vstate =
 let display_title (v : Views_wire.view_ent) =
   if String.trim v.vtitle = "" then (I18n.t "view/new-view") else v.vtitle
 
-let rec value_empty = function
-  | W.Nil -> true
-  | W.String s -> String.trim s = ""
-  | W.Set l | W.List l | W.Array l -> List.for_all value_empty l
-  | W.Keyword "logseq.property/empty-placeholder" -> true
-  | W.Map _ as m ->
-      W.get m "db/ident" = Some (W.Keyword "logseq.property/empty-placeholder")
-  | _ -> false
-
-let property_value blk ident =
-  match W.get blk ident with
-  | Some value -> value
-  | None -> (
-      match W.get blk "block/properties" with
-      | Some props -> Option.value (W.get props ident) ~default:W.Nil
-      | None -> W.Nil)
-
-(* Tag/property tables often expose every class property, including
-   properties with no value anywhere in a complete flat result. Hide
-   those by default so the useful columns can keep a readable width.
-   Never guess from a partial window, and materialize the auto-hidden
-   set through the normal Fields toggle on first interaction. *)
-let auto_hidden_empty_columns (s : vstate) =
-  if not s.node_page || s.hidden_explicit then Sset.empty
-  else
-    match s.data with
-    | Views_wire.VFlat { rows; count; _ }
-      when rows <> []
-           && List.length rows = count
-           && List.for_all (fun uuid -> Hashtbl.mem s.blocks uuid) rows ->
-        List.fold_left
-          (fun hidden c ->
-            if c.c_disable_hide || c.c_prop = None then hidden
-            else
-              let has_value =
-                List.exists
-                  (fun uuid ->
-                    match Hashtbl.find_opt s.blocks uuid with
-                    | None -> true
-                    | Some blk ->
-                        not (value_empty (property_value blk c.c_id)))
-                  rows
-              in
-              if has_value then hidden else Sset.add c.c_id hidden)
-          Sset.empty s.columns
-    | _ -> Sset.empty
-
 (* Imported query tables used ordered-columns for their selected result
    properties. Until a visibility toggle materializes hidden-columns,
    columns outside that ordered set are hidden, except the selection and
    timestamp columns. *)
 let effective_hidden (s : vstate) =
-  let base =
-    if s.hidden_explicit || s.ordered = [] then s.hidden
-    else
-      let ordered =
-        List.fold_left (fun acc id -> Sset.add id acc) Sset.empty s.ordered
-      in
-      List.fold_left
-        (fun hidden c ->
-          if c.c_id <> "select"
-             && c.c_id <> "block/created-at"
-             && c.c_id <> "block/updated-at"
-             && not (Sset.mem c.c_id ordered)
-          then Sset.add c.c_id hidden
-          else hidden)
-        s.hidden s.columns
-  in
-  Sset.union base (auto_hidden_empty_columns s)
+  if s.hidden_explicit || s.ordered = [] then s.hidden
+  else
+    let ordered =
+      List.fold_left (fun acc id -> Sset.add id acc) Sset.empty s.ordered
+    in
+    List.fold_left
+      (fun hidden c ->
+        if c.c_id <> "select"
+           && c.c_id <> "block/created-at"
+           && c.c_id <> "block/updated-at"
+           && not (Sset.mem c.c_id ordered)
+        then Sset.add c.c_id hidden
+        else hidden)
+      s.hidden s.columns
 
 (* persisted write helpers *)
 let write_sorting ?current s after =
