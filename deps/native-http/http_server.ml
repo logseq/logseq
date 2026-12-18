@@ -492,11 +492,11 @@ let accept_loop (server : server) (listen_fd : Unix.file_descr) : unit =
       match server.srv_listen with
       | Some fd when fd == listen_fd -> (
           match
-            (try Some (Unix.accept listen_fd) with Unix.Unix_error _ -> None)
+            (try Some (Unix.accept ~cloexec:true listen_fd) with Unix.Unix_error _ -> None)
           with
           | Some (client_fd, _addr) ->
               (try Unix.clear_nonblock client_fd with Unix.Unix_error _ -> ());
-              (match (try Some (Unix.dup client_fd) with Unix.Unix_error _ -> None) with
+              (match (try Some (Unix.dup ~cloexec:true client_fd) with Unix.Unix_error _ -> None) with
                | None ->
                    (try Unix.close client_fd with Unix.Unix_error _ -> ());
                    None
