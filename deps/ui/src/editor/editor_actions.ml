@@ -3132,7 +3132,7 @@ let paste_clipboard_text uuid =
   | Some _ ->
       let current = paste_context_current () in
       Ui_task.bind (Ui_services.clipboard_read_text ()) (fun text ->
-          (if current () then
+          (if text <> "" && current () then
              match edit_model uuid with
              | Some m ->
                  let lo, hi = sel_span_of m in
