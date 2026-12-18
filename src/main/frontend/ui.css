@@ -59,9 +59,10 @@
    reads first: each row keeps its lightness but takes the hue of the
    surface under it (gray on a gray popover, teal on the teal theme) at
    80%. Menus only once a row is highlighted, so a menu opened by mouse
-   doesn't start out looking disabled. */
+   doesn't start out looking disabled. Not the Omnibox's results list:
+   it mutes its own rows (cmdk.css). (`:where`, so it weighs no more.) */
 #ui__ac .menu-link:not(.chosen),
-:is([role="menu"], [role="listbox"]):has([data-highlighted])
+:is([role="menu"], [role="listbox"]):where(:not(.cmdk-results-list)):has([data-highlighted])
   :is([role^="menuitem"], [role="option"]):not([data-highlighted], [data-disabled], [data-state="open"]) {
   mix-blend-mode: luminosity;
   opacity: 0.8;
@@ -75,7 +76,7 @@
    they're muted: high contrast keeps every row as it is (below). */
 @media not all and (prefers-contrast: more) {
   #ui__ac .menu-link:not(.chosen) :is([class~="text-gray-11"], .cp__cmdk-tag-picker-count, .ls-property-type-option-desc),
-  :is([role="menu"], [role="listbox"]):has([data-highlighted])
+  :is([role="menu"], [role="listbox"]):where(:not(.cmdk-results-list)):has([data-highlighted])
     :is([role^="menuitem"], [role="option"]):not([data-highlighted], [data-disabled], [data-state="open"])
     :is([class~="text-gray-11"], .cp__cmdk-tag-picker-count, .ls-property-type-option-desc) {
     color: color-mix(in srgb, var(--lx-gray-12, currentColor) 40%, var(--lx-gray-11, currentColor));
@@ -107,7 +108,7 @@
 
 @media (prefers-contrast: more), (forced-colors: active) {
   #ui__ac .menu-link:not(.chosen),
-  :is([role="menu"], [role="listbox"]):has([data-highlighted])
+  :is([role="menu"], [role="listbox"]):where(:not(.cmdk-results-list)):has([data-highlighted])
     :is([role^="menuitem"], [role="option"]):not([data-highlighted], [data-disabled], [data-state="open"]) {
     mix-blend-mode: normal;
     opacity: 1;
