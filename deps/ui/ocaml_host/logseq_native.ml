@@ -1532,10 +1532,14 @@ let () =
   Native_code_backend.set_loader (fun () -> Code_editor_loader.load ~exe_dir);
   let bundled = Filename.concat exe_dir "../Resources/fonts" in
   let in_tree = Filename.concat exe_dir "../../../assets/fonts" in
-  (if Host_platform.is_macos then [bundled; in_tree]
-   else [bundled; in_tree; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts"])
-  |> List.filter Sys.file_exists
-  |> Host_platform.register_font_directories;
+  let accessory = capture_window || Settings_window.accessory in
+  let register_fonts () =
+    (if Host_platform.is_macos then [bundled; in_tree]
+     else [bundled; in_tree; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts"])
+    |> List.filter Sys.file_exists
+    |> Host_platform.register_font_directories
+  in
+  if not accessory then register_fonts ();
   Platform.text_width_hook := (fun ~font_family ~font_size labels ->
     let size =
       Option.bind (Theme_vars.resolve_value font_size) Text_engine.parse_len
@@ -1570,21 +1574,26 @@ let () =
   Lazy_children.enable_windowed_rows ();
   Pdf.needs_password := Host_pdf.needs_password;
   Pdf.forget_unlocked := Host_pdf.forget_unlocked;
-  let init_d =
-    Domain.spawn
-      (fun () ->
-        Virt_list.enable_table_windows ();
-        Native_embed.initialize ?prefers_dark ~window ~defer_boot:Settings_window.standby Host_platform.platform_code 0
-          {|{"paintsCaret":true}|})
+  let initialize () =
+    if accessory then register_fonts ();
+    Virt_list.enable_table_windows ();
+    Native_embed.initialize ?prefers_dark ~window Host_platform.platform_code 0
+      {|{"paintsCaret":true}|}
   in
-  if capture_window || offscreen_test || Settings_window.standby then
+  let initial_patches =
+    if accessory then Host_requests.start_accessory initialize
+    else
+      let domain = Domain.spawn initialize in
+      fun () -> Domain.join domain
+  in
+  if accessory || offscreen_test then
     sdl_ok (Sdl3.Sdl.Hint.set "SDL_MAC_BACKGROUND_APP" "1");
   if Sys.win32 && Sys.getenv_opt "SDL_IME_IMPLEMENTED_UI" = None then
     (* Request SDL preedit events for the self-drawn editor and let Windows
        display its candidate list. SDL reads the hint during initialization. *)
     sdl_ok (Sdl3.Sdl.Hint.set "SDL_IME_IMPLEMENTED_UI" "composition");
   if not linux then init_sdl ();
-  if capture_window || Settings_window.standby then prepare_accessory ();
+  if accessory then prepare_accessory ();
   Daemon_client.boot_mark "sdl init";
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.context_major_version 3);
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.context_minor_version 3);
@@ -1595,7 +1604,7 @@ let () =
   let flags gl =
     let base = Sdl.Window.(resizable + high_pixel_density) in
     let base = if capture_window then Sdl.Window.(base + borderless + hidden)
-               else if Sys.win32 || offscreen_test || Settings_window.standby then Sdl.Window.(base + hidden) else base in
+               else if Sys.win32 || offscreen_test || Settings_window.accessory then Sdl.Window.(base + hidden) else base in
     if gl then Sdl.Window.(base + opengl) else base
   in
   let win =
@@ -1650,6 +1659,7 @@ let () =
         None
     end else None
   in
+  if capture_window then style_quick_capture (Sdl.get_window_id !win);
   if Settings_window.is_child then Sdl.set_window_minimum_size !win ~w:700 ~h:360;
   (match position_override with
    | Some (x, y) ->
@@ -1721,7 +1731,7 @@ let () =
      a one-shot focus request in the frame loop covers the case where a
      foreign app was still coming to the front while we created it. *)
   if not capture_window then begin
-    if not (offscreen_test || Settings_window.standby) then begin
+    if not (offscreen_test || Settings_window.accessory) then begin
       Sdl.raise_window !win;
       native_activate ()
     end;
@@ -5849,7 +5859,7 @@ let () =
   let window_has_focus = ref false in
   let raise_window () =
     if not offscreen_test then begin
-      if Settings_window.standby then begin
+      if Settings_window.accessory then begin
         Daemon_client.boot_mark "show settings";
         Sdl.show_window !win;
         Daemon_client.boot_mark "settings shown";
@@ -5865,9 +5875,7 @@ let () =
     let repo = if !window_has_focus then (Runtime.model ()).Model.repo else None in
     if repo <> !last_focused_repo then begin
       last_focused_repo := repo;
-      Option.iter (fun repo ->
-        Platform_native.local_storage_set "ls-last-repo" repo;
-        Settings_window.prepare ~activate:raise_window ~prepare_pipe:prepare_capture_pipe repo) repo
+      Option.iter (Platform_native.local_storage_set "ls-last-repo") repo
     end
   in
   let capture_child = ref None in
@@ -5904,7 +5912,6 @@ let () =
           match Platform_native.local_storage_get "ls-last-repo" with
           | Some _ as recent -> recent
           | None -> local_repo) in
-    reap_capture_child ();
     Option.iter (fun repo ->
       match !capture_child with
       | Some ({repo = existing; control = Some pipe; _} as child) when existing = repo ->
@@ -5920,10 +5927,10 @@ let () =
           pending_capture_repo := None;
           spawn_capture_child repo) repo
   in
-  let continue_capture_switch () =
-    if not !quit_preparing && Option.is_some !pending_capture_repo then begin
+  let poll_capture_child () =
+    if Option.is_some !capture_child then begin
       reap_capture_child ();
-      if Option.is_none !capture_child then begin
+      if not !quit_preparing && Option.is_none !capture_child then begin
         let repo = !pending_capture_repo in
         pending_capture_repo := None;
         Option.iter spawn_capture_child repo
@@ -6018,6 +6025,25 @@ let () =
   in
   let capture_dialog_seen = ref false in
   let capture_visible = ref false in
+  let present_capture () =
+    if capture_window then begin
+      let opened = Dialogs_state.is_open "quick-add" in
+      if opened then capture_dialog_seen := true
+      else if !capture_dialog_seen then request_quit ();
+      let raise_requested = Atomic.exchange capture_raise_requested false in
+      if not offscreen_test && not !quit_preparing && (not !capture_visible || raise_requested)
+         && (opened || match (Runtime.model ()).Model.phase with Model.Failed _ -> true | _ -> false)
+      then begin
+        capture_visible := true;
+        Host_requests.ensure_ed_focus ();
+        focused_text_input (Ui.focused ui);
+        Daemon_client.boot_mark "show quick capture";
+        Sdl.show_window !win;
+        present_accessory (Sdl.get_window_id !win);
+        Daemon_client.boot_mark "quick capture shown"
+      end
+    end
+  in
   let native_popup_seen = ref 0 in
   let present_native_popup_menu ~use_native_popup_menus =
     if use_native_popup_menus && !window_has_focus then begin
@@ -6442,7 +6468,7 @@ let () =
   ignore (Lui_shell.set_window_title "Logseq");
   (* The selected platform and generic host profile drive the app's
      shortcuts, app-icons push and host-gated views. *)
-  let init_patches = Domain.join init_d in
+  let init_patches = initial_patches () in
   let start_updater () =
     if Host_platform.is_macos && not capture_window && test_control = None then
       match Native_window.updater_start () with
@@ -6452,10 +6478,10 @@ let () =
           Settings_page.install_updater ~automatic:(mode = 2)
             ~check:Native_window.updater_check ~set_auto:Native_window.updater_auto
   in
-  if not Settings_window.standby then start_updater ();
+  start_updater ();
   if not capture_window then
     Settings_window.install ~prepare_pipe:prepare_capture_pipe ~raise_window ~quit:request_quit
-      ~control:desktop_server_control ~start_updater;
+      ~control:desktop_server_control;
   if Settings_window.is_child then ignore (Lui_shell.set_window_title (I18n.t "nav/settings"));
   let use_native_popup_menus =
     Native_embed.with_entry_lock Ui_services.env_component_menus in
@@ -7391,6 +7417,7 @@ let () =
      and the first frame paints with an empty registry. *)
   Host_requests.drain ();
   Daemon_client.boot_mark "icons drained";
+  present_capture ();
   log "logseq_native: %dx%d drawable (scale %.2f), renderer=%s, icons=%d"
     dw dh scale (!renderer_cell).Lui_host.name (Host_icons.count ());
   let frame = ref 0 in
@@ -7554,7 +7581,7 @@ let () =
     | Some ("" | "0") | None -> false
     | Some _ -> true
   in
-  let raises_left = ref (if capture_window || offscreen_test || Settings_window.standby then 0 else 3) in
+  let raises_left = ref (if accessory || offscreen_test then 0 else 3) in
   (* (focused id, caret, shadow, rect x/y/w) of the last caret push.
      Unchanged frames skip Input.Caret so a focused field does not
      dirty the painter every tick. *)
@@ -7955,7 +7982,7 @@ let () =
     Lui_shell.pump ();
     poll_network t0;
     if Atomic.exchange capture_close_requested false then request_quit ();
-    (try continue_capture_switch () with Unix.Unix_error (error, operation, _) ->
+    (try poll_capture_child () with Unix.Unix_error (error, operation, _) ->
       warn "Quick capture launch failed: %s: %s" operation (Unix.error_message error));
     (* See the raise_window note above: re-raise briefly after boot so a
        racing frontmost app cannot permanently steal input routing. *)
@@ -7982,21 +8009,7 @@ let () =
        List.iter (Lui_host.note_paint host) ids;
        host_req_repaint := true);
     if drain_events ~open_link_block_menu () > 0 then last_busy := t0;
-    if capture_window then begin
-      let opened = Dialogs_state.is_open "quick-add" in
-      if opened then capture_dialog_seen := true
-      else if !capture_dialog_seen then request_quit ();
-      let raise_requested = Atomic.exchange capture_raise_requested false in
-      if not !quit_preparing && (not !capture_visible || raise_requested)
-         && (opened || match (Runtime.model ()).Model.phase with Model.Failed _ -> true | _ -> false)
-      then begin
-        capture_visible := true;
-        Sdl.show_window !win;
-        Sdl.raise_window !win;
-        style_quick_capture (Sdl.get_window_id !win);
-        present_accessory (Sdl.get_window_id !win)
-      end
-    end else if global_capture then record_focused_graph ();
+    if global_capture then record_focused_graph ();
     (match !window_request, windowed_nodes store with
      | Some (list, offset), Some ((id, _) as nodes) when id = list ->
          emit_window_request nodes (Some offset)
@@ -8166,6 +8179,7 @@ let () =
        for a remounted ed-sink with no batch pending to re-arm it *)
     let webview_focused = Host_webviews.has_keyboard_focus webviews in
     if not webview_focused && not (Keyboard_capture.active ()) then Host_requests.ensure_ed_focus ();
+    present_capture ();
     let a11y_started = perf_s () in
     let native_has_focus = !window_has_focus && not webview_focused in
     let keyboard_focus = if native_has_focus then Ui.focused ui else 0 in

@@ -61,6 +61,18 @@ const state = await until('the isolated window', async () => {
 await request('wait');
 
 if (quickCapture) {
+  const draft = await until('the quick capture editor to have focus without a click', async () => {
+    const {editing} = await request('state');
+    const {nodes} = await request('tree', {target: {kind: 'extension:logseq-editor'}});
+    return editing?.scope === 'quick-add' && nodes.some(node => node.focused) && editing;
+  });
+  const marker = 'λ';
+  await request('type', {text: marker});
+  await until('the first quick capture input', async () =>
+    (await request('state')).editing?.text === draft.text + marker);
+  await request('key', {key: 'Backspace'});
+  await until('the original draft', async () =>
+    (await request('state')).editing?.text === draft.text);
   const submit = {identifier: 'quick-add-submit'};
   const [{rect, label}] = await nodes(submit);
   assert.equal(label, 'Add to today');
