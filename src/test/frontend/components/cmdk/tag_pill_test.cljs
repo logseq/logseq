@@ -327,3 +327,83 @@
       (#'tag-pill/decline! ctx)
       (type! ctx "eded #essay" false)
       (is (tag-pill/list-offers-convert? ctx essay)))))
+
+(defn- key-down
+  "A keydown of `k` that records whether it was stopped."
+  [k & {:keys [shift? meta? ctrl? repeat? composing?]}]
+  (let [^js e #js {:key k
+                   :shiftKey (boolean shift?)
+                   :metaKey (boolean meta?)
+                   :ctrlKey (boolean ctrl?)
+                   :altKey false
+                   :repeat (boolean repeat?)
+                   :isComposing (boolean composing?)
+                   :keyCode (if composing? 229 13)
+                   :stopped false}]
+    (set! (.-preventDefault e) #(set! (.-stopped e) true))
+    (set! (.-stopPropagation e) (fn []))
+    e))
+
+(deftest enter-is-never-the-omniboxs-while-the-picker-shows
+  (load-graph!)
+  (let [ctx (picker-ctx)
+        ctx (assoc ctx :set-input! #(reset! (:*input ctx) %))
+        ;; [whether the picker took it, whether it was stopped]
+        enter! (fn [& opts]
+                 (let [^js e (apply key-down "Enter" opts)]
+                   [(tag-pill/keydown! ctx e) (.-stopped e)]))]
+    (doseq [[state value after]
+            [["a tag typed out in full: its row is chosen, ↵ adds it" "Plan #Reading" "Plan #Reading "]
+             ["a tag part typed: ↵ adds the chosen one" "Plan #rea" "Plan #Reading "]
+             ["a new tag: ↵ makes it" "Plan #Zzq" "Plan #Zzq "]
+             ["a built-in tag's message, no row: ↵ keeps the text, as Esc" "Plan #Journal" "Plan #Journal"]]]
+      (testing state
+        (type! ctx value true)
+        (is (:popover? (tag-pill/model ctx)))
+        (is (= [true true] (enter!)) "the picker's ↵, the Omnibox's never sees it")
+        (is (= after @(:*input ctx)))
+        (is (not @(:*open? ctx)) "the picker is closed")
+        (is (not (tag-pill/picking? ctx)) "the Omnibox is back, its ↵ button too")
+        (is (= [false false] (enter!)) "the next ↵ is the Omnibox's")))
+    (testing "the footer says so: ↵ keeps the text where no row is chosen"
+      (type! ctx "Plan #Journal" true)
+      (is (not (tag-pill/picks-on-enter? ctx)))
+      (is (= ["{1} keep as text"] (footer-keys ctx)))
+      (type! ctx "Plan #Reading" true)
+      (is (tag-pill/picks-on-enter? ctx))
+      (is (= ["{1} add" "{1} keep as text"] (footer-keys ctx))))
+    (testing "⇧↵ and ⌘↵ alike: the chosen row is picked, a message closes, the Omnibox's sidebar keys wait for the next"
+      (doseq [mods [[:shift? true] [:meta? true] [:ctrl? true]]]
+        (type! ctx "Plan #Reading" true)
+        (is (= [true true] (apply enter! mods)) (str mods))
+        (is (= "Plan #Reading " @(:*input ctx)))
+        (type! ctx "Plan #Journal" true)
+        (is (= [true true] (apply enter! mods)) (str mods))
+        (is (= "Plan #Journal" @(:*input ctx)))
+        (is (not @(:*open? ctx)))
+        (is (= [false false] (apply enter! mods)) (str mods))))
+    (testing "a ↵ held on from the picker's (key repeat) is its too; a fresh ↵ is the Omnibox's"
+      (type! ctx "Plan #Reading" true)
+      (is (= [true true] (enter!)))
+      (is (= [true true] (enter! :repeat? true)))
+      (is (= [true true] (enter! :repeat? true)))
+      (is (= "Plan #Reading " @(:*input ctx)))
+      (is (= [false false] (enter!)))
+      (is (= [false false] (enter! :repeat? true)) "held on from the Omnibox's, the Omnibox's"))
+    (testing "closed, its copy still fading out where it was: ↵ is the picker's and changes nothing; once it's gone, the Omnibox's"
+      (type! ctx "Plan #Reading " false)
+      (reset! (:*exiting ctx) #js {})
+      (is (= [true true] (enter!)))
+      (is (= "Plan #Reading " @(:*input ctx)))
+      (reset! (:*exiting ctx) nil)
+      (is (= [false false] (enter!))))
+    (testing "an IME's ↵ commits its composition: neither taken nor stopped, the picker left as it was"
+      (type! ctx "Plan #rea" true)
+      (is (= [false false] (enter! :composing? true)))
+      (is (= "Plan #rea" @(:*input ctx)))
+      (is @(:*open? ctx)))
+    (testing "nothing of the picker on screen (a `#` with no name yet): ↵ is the Omnibox's, as its ↵ button says"
+      (type! ctx "Plan #" true)
+      (is (not (:popover? (tag-pill/model ctx))))
+      (is (= [false false] (enter!)))
+      (is (not @(:*open? ctx))))))

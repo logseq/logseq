@@ -32,6 +32,14 @@
 (def ^:private highlighted-row "[data-cmdk-item][data-highlighted]")
 (def ^:private create-dialog "div[role='dialog'].ls-dialog-cmdk")
 
+(defn- picker-gone!
+  "The picker closed and its copy faded out where it was: until then a ↵
+  is still the picker's (it runs no Omnibox row in the keystroke that
+  closes it, nor while it's to be seen)."
+  []
+  (w/wait-for-not-visible picker)
+  (assert/assert-have-count "[data-cmdk-tag-picker-exit]" 0))
+
 (defn- cmdk-item
   "Omnibox result row whose text contains `text`."
   [text]
@@ -102,6 +110,7 @@
 
     (testing "↵ on the create row creates page `Badabing` tagged #Lecture"
       (assert/assert-is-visible (loc/filter highlighted-row :has-text "Create page called 'Badabing'"))
+      (picker-gone!)
       (k/enter)
       ;; the Omnibox morphs into the new page
       (w/wait-for (create-dialog-title "Badabing"))
@@ -158,6 +167,7 @@
       (assert/assert-is-visible (loc/filter highlighted-row :has-text "Create as #Reading")))
 
     (testing "↵ tags the page with Reading"
+      (picker-gone!)
       (k/enter)
       (w/wait-for (create-dialog-title "Margins"))
       (is (contains? (tag-object-titles "Reading") "Margins"))
@@ -506,6 +516,7 @@
     (assert-input-value "Footer keys #Qwzx ")
     (assert/assert-is-visible (loc/filter new-tag-pill :has-text "#Qwzx"))
     (.hasText (assert/assert-that (w/-query status)) "New tag Qwzx added")
+    (picker-gone!)
     (k/enter)
     (w/wait-for (create-dialog-title "Footer keys"))
     (is (contains? (tag-object-titles "Qwzx") "Footer keys"))
@@ -569,6 +580,7 @@
         (assert/assert-is-visible (cmdk-item "Add #Lecture to this page")))
 
       (testing "↓ ↵ adds the tag to that page"
+        (picker-gone!)
         (k/arrow-down)
         (assert/assert-is-visible (loc/filter highlighted-row :has-text "Add #Lecture to this page"))
         (k/enter)
@@ -1704,6 +1716,7 @@
 
   (testing "the next ↵ is the Omnibox's: it creates the page, tagged"
     (assert/assert-is-visible (loc/filter highlighted-row :has-text "Create page called 'Exact930'"))
+    (picker-gone!)
     (k/enter)
     (w/wait-for (create-dialog-title "Exact930"))
     (is (contains? (tag-object-titles "Fieldnotes") "Exact930"))
@@ -1723,3 +1736,145 @@
     (is (nil? (ls-api-call! :editor.getPage "Exact931")))
     (assert-recedes false))
   (close-omnibox!))
+
+(defn- assert-first-enter-ran-no-omnibox-row
+  "After the picker's ↵: the Omnibox is still up, no page `title` was made
+  and no tag page opened (a built-in's Configure), the list is back."
+  [title]
+  (assert/assert-is-visible input)
+  (util/wait-timeout 500)
+  (assert/assert-is-visible input)
+  (assert/assert-have-count (str create-dialog " div[data-testid='page title']") 0)
+  (when title
+    (is (nil? (ls-api-call! :editor.getPage title)) (str "no page " title)))
+  (assert-recedes false))
+
+(deftest no-enter-runs-an-omnibox-row-while-the-picker-shows
+  ;; names of their own: tests here share one graph
+  (ensure-tag! "Pumice")
+  (when-not (ls-api-call! :editor.getPage "Basalt")
+    (ls-api-call! :editor.createPage "Basalt" nil {:redirect false}))
+  ;; Every state the picker shows in. (No row is ever unchosen: with rows,
+  ;; one is chosen. Without rows and without a built-in's message, it
+  ;; doesn't show: ↵ is the Omnibox's then, as its ↵ button says.)
+  (doseq [{:keys [state typed says after page tag]}
+          [{:state "an existing tag typed out in full: its row is chosen, and ↵ adds it"
+            :typed "Est930 #Pumice" :says "↵ add · Esc keep as text"
+            :after "Est930 #Pumice " :page "Est930" :tag "Pumice"}
+           {:state "an existing tag part typed: its row is chosen, its completion grey, and ↵ adds it"
+            :typed "Est931 #Pum" :says "↑ ↓ choose · ↵ Tab add · Esc keep as text"
+            :after "Est931 #Pumice " :page "Est931" :tag "Pumice"}
+           {:state "a new tag: New tag is chosen, and ↵ makes it"
+            :typed "Est932 #Vellum" :says "↵ create · Esc keep as text"
+            :after "Est932 #Vellum " :page "Est932" :tag "Vellum"}
+           {:state "a page that can be a tag: Convert is chosen, and ↵ converts it"
+            :typed "Est933 #Basalt" :says "↵ convert · Esc keep as text"
+            :after "Est933 #Basalt " :page "Est933" :tag "Basalt"}
+           {:state "a built-in tag: its message alone, no row, and ↵ keeps the text, as Esc"
+            :typed "#Journal" :says "↵ Esc keep as text"
+            :after "#Journal" :page "Journal"}]]
+    (testing state
+      (open-omnibox!)
+      (type-in-omnibox! typed)
+      (w/wait-for picker)
+      (is (= says (footer-says)))
+      (assert-recedes true)
+
+      (testing "— the first ↵ is the picker's: it runs no Omnibox row, and the picker closes, the Omnibox back"
+        (k/enter)
+        (w/wait-for-not-visible picker)
+        (assert-input-value after)
+        (assert-first-enter-ran-no-omnibox-row (when tag page)))
+
+      (testing "— the next ↵ is the Omnibox's"
+        (picker-gone!)
+        (k/enter)
+        (w/wait-for (create-dialog-title page))
+        (if tag
+          (is (contains? (tag-object-titles tag) page) (str page " tagged " tag))
+          (is (some? (ls-api-call! :editor.getTag page)) "Configure opens the tag"))
+        (k/esc)
+        (w/wait-for-not-visible create-dialog)))))
+
+(defn- enter-down!
+  "A synthetic ↵ keydown on the input, `init` (JS) added to its init. True
+   when nothing prevented its default."
+  [init]
+  (w/eval-js (str "document.querySelector('.cp__cmdk-search-input').dispatchEvent("
+                  "new KeyboardEvent('keydown', Object.assign("
+                  "{key: 'Enter', code: 'Enter', bubbles: true, cancelable: true}, "
+                  init ")))")))
+
+(deftest enter-held-modified-or-while-the-picker-fades-is-still-the-pickers
+  (ensure-tag! "Pumice")
+  (testing "⇧↵ and ⌘↵ (Ctrl↵) do as ↵ does: the message closes, the text kept, nothing opens in the sidebar"
+    (doseq [chord ["Shift+Enter" "Control+Enter" "Meta+Enter" "Alt+Enter"]]
+      (open-omnibox!)
+      (type-in-omnibox! "#Journal")
+      (w/wait-for picker)
+      (k/press chord)
+      (w/wait-for-not-visible picker)
+      (assert-input-value "#Journal")
+      (assert-first-enter-ran-no-omnibox-row nil)
+      (assert/assert-is-hidden "#right-sidebar .cp__cmdk-search-input")
+      (close-omnibox!)))
+
+  (testing "⇧↵ on a chosen tag adds it, as ↵ does, and makes no page"
+    (open-omnibox!)
+    (type-in-omnibox! "Est934 #Pumice")
+    (w/wait-for picker)
+    (k/press "Shift+Enter")
+    (w/wait-for-not-visible picker)
+    (assert-input-value "Est934 #Pumice ")
+    (assert-first-enter-ran-no-omnibox-row "Est934")
+    (close-omnibox!))
+
+  (testing "a ↵ held on from the picker's (key repeat) is the picker's too: no page; let go, the next ↵ is the Omnibox's"
+    (open-omnibox!)
+    (type-in-omnibox! "Est935 #Pumice")
+    (w/wait-for picker)
+    (let [keyboard (.keyboard (w/get-page))]
+      (.down keyboard "Enter")
+      (picker-gone!)
+      ;; repeats (Playwright sends a key already down as a repeat)
+      (.down keyboard "Enter")
+      (.down keyboard "Enter")
+      (.up keyboard "Enter"))
+    (assert-input-value "Est935 #Pumice ")
+    (assert-first-enter-ran-no-omnibox-row "Est935")
+    (k/enter)
+    (w/wait-for (create-dialog-title "Est935"))
+    (k/esc)
+    (w/wait-for-not-visible create-dialog))
+
+  (testing "closed (Esc), its copy still fading out: ↵ is the picker's and does nothing; once it's gone, the Omnibox's"
+    (open-omnibox!)
+    (type-in-omnibox! "Est936 #Pumice")
+    (w/wait-for picker)
+    ;; a slow fade, to press ↵ in it
+    (w/eval-js "(() => { const s = document.createElement('style'); s.id = 'slow-picker-exit'; s.textContent = '[data-cmdk-tag-picker-exit] { animation-duration: 10s !important; }'; document.head.appendChild(s); })()")
+    (k/esc)
+    (w/wait-for-not-visible picker)
+    (assert/assert-have-count "[data-cmdk-tag-picker-exit]" 1)
+    (k/enter)
+    (assert-input-value "Est936 #Pumice")
+    (assert-first-enter-ran-no-omnibox-row "Est936")
+    (assert/assert-have-count "[data-cmdk-tag-picker-exit]" 1)
+    (w/eval-js "document.getElementById('slow-picker-exit').remove()")
+    (picker-gone!)
+    (k/enter)
+    (w/wait-for (create-dialog-title "Est936"))
+    (is (contains? (tag-object-titles "Pumice") "Est936"))
+    (k/esc)
+    (w/wait-for-not-visible create-dialog))
+
+  (testing "an IME's ↵ commits its composition: the picker leaves it alone (not prevented) and stays, and no row runs"
+    (open-omnibox!)
+    (type-in-omnibox! "Est937 #Pum")
+    (w/wait-for picker)
+    (is (true? (enter-down! "{isComposing: true}")) "left to the IME")
+    (util/wait-timeout 300)
+    (assert/assert-is-visible picker)
+    (assert-input-value "Est937 #Pum")
+    (is (nil? (ls-api-call! :editor.getPage "Est937")))
+    (close-omnibox!)))

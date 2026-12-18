@@ -2139,7 +2139,9 @@
         as-keydown? (or (= keyname "ArrowDown") (and ctrl? (= keyname "n")))
         as-keyup? (or (= keyname "ArrowUp") (and ctrl? (= keyname "p")))
         ;; The tag picker goes first: while its popover is open it owns ↑↓
-        ;; ↵ ⇥ (and Esc closes only it); ⇥ swaps a typo; ←/→ step over pills.
+        ;; ⇥ (and Esc closes only it), and ↵ (⇧↵ ⌘↵ too) while any of it is
+        ;; to be seen, so no ↵ runs a row here in the keystroke it picks or
+        ;; closes; ⇥ swaps a typo; ←/→ step over pills.
         tag-ctx (::tag-ctx state)
         tag-handled? (tag-pill/keydown! tag-ctx e)]
     (when (and (or as-keydown? as-keyup?) (not tag-handled?) (not composing?))

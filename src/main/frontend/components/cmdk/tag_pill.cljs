@@ -53,6 +53,9 @@
      ;; where it was (see `stash-exit!`)
      :*exit (atom nil)
      :*exiting (atom nil)
+     ;; whether the last ↵ pressed was the picker's: a ↵ held on from it
+     ;; (key repeat) is too, never the Omnibox's
+     :*enter-held? (atom false)
      :*composing? (atom false)
      :*caret (atom 0)
      :*idx (atom 0)
@@ -439,17 +442,14 @@
   [ctx]
   (:popover? (model ctx)))
 
-(defn- picks-on-enter?*
-  [{:keys [chosen]}]
-  (some? chosen))
-
 (defn picks-on-enter?
   "Whether ↵ picks in the picker: a row is chosen, the token's own tag too
    when it's typed out in full (↵ then writes it as a pill and closes the
-   picker; the next ↵ is the Omnibox's). Without rows (a built-in tag's
-   message) ↵ runs the Omnibox's row."
+   picker; the next ↵ is the Omnibox's). With no row (a built-in tag's
+   message) ↵ keeps the text as typed instead, as Esc does: while the picker
+   shows, ↵ is never the Omnibox's (see `keydown!`)."
   [ctx]
-  (picks-on-enter?* (model ctx)))
+  (some? (:chosen (model ctx))))
 
 ;; The Omnibox marks its list and footer as behind the picker while it picks
 ;; and on until the popover is gone; cmdk.css dims them only while the
@@ -571,6 +571,13 @@
                                  (common-util/page-name-sanity-lc (:block/title %)))
                               (:rows (model ctx))))]
     (swap! (:*declined ctx) into names)))
+
+(defn- keep-as-text!
+  "Esc's \"keep as text\" (↵'s too, with no row chosen): the picker closes
+   and the token stays as typed."
+  [ctx]
+  (decline! ctx)
+  (close! ctx))
 
 (defn- forget-declined!
   "Keep a turned-down Convert only while a `#name` in `value` names it: a
@@ -791,17 +798,52 @@
   [^js el]
   (= "rtl" (.-direction (js/getComputedStyle el))))
 
+(defn- picker-on-screen?
+  "Whether the picker is still to be seen once closed: its popover not yet
+   gone (it leaves in a later commit than the close), or its copy fading
+   out where it was (see `fade-out-exit!`)."
+  [ctx]
+  (boolean
+   (or @(:*exiting ctx)
+       (some-> (input-el ctx) .-ownerDocument (.getElementById (:listbox-id ctx))))))
+
+(defn- enter!
+  "↵, with any modifier, while the picker is to be seen in any state: up
+   (rows, or a built-in tag's message alone), still coming up, or going
+   (its popover not yet gone, its copy fading out); and a ↵ held on from
+   one it took. It's never the Omnibox's in the same keystroke: a chosen
+   row is ↵'s (a tag is added, New tag or Convert makes one), and with
+   none ↵ keeps the text as typed, as Esc does. Either way the picker
+   closes, the Omnibox's ↵ button comes back, and the next ↵ is the
+   Omnibox's. With nothing of the picker on screen (a `#` with no name
+   yet, a name with nothing to list) ↵ is the Omnibox's, as its button
+   says. An IME's ↵ never gets here (see `keydown!`). Returns whether it
+   took `e`."
+  [ctx ^js e {:keys [active chosen popover?]}]
+  (let [*held (:*enter-held? ctx)]
+    (cond
+      chosen
+      (do (util/stop e) (reset! *held true) (choose! ctx chosen) true)
+
+      (or popover? (picker-on-screen? ctx) (and (.-repeat e) @*held))
+      (do (util/stop e) (reset! *held true) (keep-as-text! ctx) true)
+
+      :else
+      (do (reset! *held false)
+          (when active (close! ctx))
+          false))))
+
 (defn keydown!
   "Keys the tag picker owns. Returns true when it handled `e`; the Omnibox
    then leaves the key alone. While the picker shows, ↑↓ move its
-   highlight, ↵ picks (the token's own tag too, when it's typed out in
-   full: never the Omnibox's row in the same keystroke), ⇥ and → take the
-   tag its grey
-   completion shows, as ↵ does (→ only once, held or not, and not right
-   to left); with no completion showing they are the browser's (→ moves
-   the caret, ⇥ the focus). ⇧↵ and ⌘↵ close it and fall through. ⇥ also
-   swaps a \"Did you mean\" suggestion from in or right after the misspelt
-   tag. ←/→ step over pills."
+   highlight, ↵ (⇧↵ and ⌘↵ alike) picks the chosen row or, with none,
+   keeps the text as Esc does: never the Omnibox's in the same keystroke
+   (see `enter!`). ⇥ and → take the tag its grey completion shows, as ↵
+   does (→ only once, held or not, and not right to left); with no
+   completion showing they are the browser's (→ moves the caret, ⇥ the
+   focus). ⇥ also swaps a \"Did you mean\" suggestion from in or right
+   after the misspelt tag. ←/→ step over pills. While an IME composes,
+   every key is its own (↵ commits the composition)."
   [ctx ^js e]
   (let [k (.-key e)
         ctrl? (.-ctrlKey e)
@@ -825,17 +867,10 @@
             (scroll-chosen-into-view! ctx next-idx)))
         true)
 
-      ;; ⇧↵ and ⌘↵ keep their Omnibox meaning (open in the sidebar).
-      (and active (= k "Enter") (not plain?))
-      (do (close! ctx) false)
-
-      ;; A chosen row is ↵'s, the token's own tag typed out in full too: it
-      ;; goes into a pill and the picker closes; the Omnibox's row is the
-      ;; next ↵'s, its button back by then.
-      (and active (= k "Enter"))
-      (if chosen
-        (do (util/stop e) (choose! ctx chosen) true)
-        (do (close! ctx) false))
+      ;; ↵ while the picker is to be seen is its own, in any state and
+      ;; with any modifier (⇧↵ and ⌘↵ open in the sidebar once it's gone).
+      (= k "Enter")
+      (enter! ctx e m)
 
       ;; Inline completion, as in an address bar: ⇥ and → take the tag the
       ;; grey completion shows (so an existing one, with nothing after the
@@ -860,7 +895,7 @@
       ;; The popover normally takes Esc itself (Radix, before this runs);
       ;; this covers an Esc that reaches us while it is still opening.
       (and (= k "Escape") @(:*open? ctx) (not (shui/popup-escape-handled? e)))
-      (do (util/stop e) (decline! ctx) (close! ctx) true)
+      (do (util/stop e) (keep-as-text! ctx) true)
 
       (and (not active) (= k "ArrowRight"))
       (boolean (skip-token! ctx e :right))
@@ -1176,29 +1211,29 @@
      [:span.cp__cmdk-tag-picker-count n])])
 
 (defn- key-hints
-  "The keys the picker answers to now, as [template keycap] pairs: ↑↓ with
-   rows to move through; for a chosen tag ↵ adds it (typed out in full
-   too), and ⇥ too while its grey completion shows (so not then: there's
-   nothing left to complete); for New tag or Convert only ↵, which makes
-   the tag; and Esc, which closes it and keeps the token as typed.
-   (→ is ⇥'s twin, unsaid.)"
-  [{:keys [rows chosen ghost] :as m}]
-  (let [enter? (picks-on-enter?* m)]
-    (cond-> []
-      (< 1 (count rows))
-      (conj [(t :cmdk.tag-picker/key-choose) (shui/shortcut ["up" "down"])])
+  "The keys the picker answers to now, as [template keycap] pairs, so no
+   key does what this doesn't say: ↑↓ with rows to move through; for a
+   chosen tag ↵ adds it (typed out in full too), and ⇥ too while its grey
+   completion shows (so not then: there's nothing left to complete); for
+   New tag or Convert only ↵, which makes the tag; and Esc, which closes it
+   and keeps the token as typed, as ↵ does with no row chosen (a built-in
+   tag's message). (→ is ⇥'s twin, unsaid.)"
+  [{:keys [rows chosen ghost]}]
+  (cond-> []
+    (< 1 (count rows))
+    (conj [(t :cmdk.tag-picker/key-choose) (shui/shortcut ["up" "down"])])
 
-      (and enter? (tag-row? chosen))
-      (conj [(t :cmdk.tag-picker/key-add) (shui/shortcut (if ghost ["return" "tab"] "return"))])
+    (and chosen (tag-row? chosen))
+    (conj [(t :cmdk.tag-picker/key-add) (shui/shortcut (if ghost ["return" "tab"] "return"))])
 
-      (:new-tag? chosen)
-      (conj [(t :cmdk.tag-picker/key-create) (shui/shortcut "return")])
+    (:new-tag? chosen)
+    (conj [(t :cmdk.tag-picker/key-create) (shui/shortcut "return")])
 
-      (:convert-page-to-tag? chosen)
-      (conj [(t :cmdk.tag-picker/key-convert) (shui/shortcut "return")])
+    (:convert-page-to-tag? chosen)
+    (conj [(t :cmdk.tag-picker/key-convert) (shui/shortcut "return")])
 
-      true
-      (conj [(t :cmdk.tag-picker/key-keep) (shui/shortcut "esc")]))))
+    true
+    (conj [(t :cmdk.tag-picker/key-keep) (shui/shortcut (if chosen "esc" ["return" "esc"]))])))
 
 (defn- picker-footer
   "One line under the rows saying what the keys do, in the editor's `#`
@@ -1321,7 +1356,8 @@
         :empty-placeholder (when reserved
                              [:div.cp__cmdk-tag-picker-empty
                               (t :class.validation/cant-set-tag-built-in (:block/title reserved))])})]
-     (when (seq rows)
+     ;; the keys, a built-in's message too: ↵ there keeps the text, as Esc
+     (when (or (seq rows) reserved)
        (picker-footer m'))]))
 
 (defn- set-input-aria!
