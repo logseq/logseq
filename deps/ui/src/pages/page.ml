@@ -22,6 +22,26 @@ let dom = Logseq_el.el
 
 (* --- shared pieces ------------------------------------------------ *)
 
+let graph_target_query () =
+  [ "graph-repo"; "graph-id" ]
+  |> List.filter_map (fun name ->
+      match Ui_services.nav_hash_query_param name with
+      | Some value when value <> "" ->
+          Some (name ^ "=" ^ Ui_services.uri_encode_component value)
+      | _ -> None)
+
+let all_graphs_hash () =
+  let base = Runtime.nav_hash "#/graphs" in
+  (* A boot failure happens before the failed graph can publish its uuid
+     to Runtime.nav_hash. Preserve the launch target explicitly so Retry
+     after visiting the graph picker retries that graph instead of the
+     last previously opened one. *)
+  if String.index_opt base '?' <> None then base
+  else
+    match graph_target_query () with
+    | [] -> base
+    | query -> base ^ "?" ^ String.concat "&" query
+
 let boot_failure_view message =
   column ~key:"boot-failed" ~style_class:"page" ~gap:16 ~padding:32
     ~data_attrs:[ ("role", "alert") ]
@@ -33,7 +53,7 @@ let boot_failure_view message =
         ; Ui_components.button ~key:"boot-failed-graphs" ~variant:`outline
             ~size:`sm ~text:(I18n.t "graph/all-graphs")
             ~on_press:(fun _ ->
-              Ui_services.nav_set_hash (Runtime.nav_hash "#/graphs"))
+              Ui_services.nav_set_hash (all_graphs_hash ()))
             [] ] ]
 
 let boot_failure_banner message =
