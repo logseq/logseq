@@ -39,10 +39,18 @@ test('native snapshots and Markdown Mirror survive restart', () => withHost(asyn
       const { page } = await send('state');
       return page?.title === 'Dec ' + day + 'th, 2026' && page;
     });
-    await delay(300);
-    if (!(await send('state')).editing) await click({ parentBlockUuid: page.uuid });
-    await until(async () => (await send('state')).editing);
-    await delay(180);
+    const insert = { parentBlockUuid: page.uuid };
+    await until(() => visible(insert));
+    if (!(await send('state')).editing) await click(insert);
+    // The editing session starts before the worker inserts the block and
+    // the native editor can receive text input.
+    await until(async () => {
+      const { page: current, editing } = await send('state');
+      if (!editing || current?.uuid !== page.uuid ||
+          !current.blocks.some(block => block.uuid === editing.uuid)) return false;
+      const { nodes } = await send('tree', { target: { kind: 'extension:logseq-editor' }, visible: false });
+      return nodes.some(node => node.focused);
+    });
     await send('type', { text: 'mirror text ' + day });
     await until(async () => (await send('state')).editing?.text === 'mirror text ' + day);
     await send('key', { key: 'Escape', modifiers: [] });
