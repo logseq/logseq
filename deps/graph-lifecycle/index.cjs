@@ -172,7 +172,9 @@ async function createGraph(storage, repo, exclusive = false) {
       if (exclusive) fail('Graph already exists', 'graph-already-exists');
       return current.generation;
     }
-    if (current.deletion && !current.deletion.moved && fs.existsSync(ctx.graphDir))
+    // Removing an absent graph completes without moving a directory. A
+    // download can subsequently claim that name with an exclusive mkdir.
+    if (current.phase !== 'deleted' && current.deletion && !current.deletion.moved && fs.existsSync(ctx.graphDir))
       fail('Graph deletion must finish before recreation');
     await stopUnderLease(ctx, current, true);
     const handle = acquireOwnership(ctx);
