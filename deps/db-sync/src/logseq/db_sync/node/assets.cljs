@@ -67,6 +67,12 @@
        :delete (fn [key]
                  (let [file-path (node-path/join base-dir key)
                        meta-file (meta-path file-path)]
-                   (p/let [_ (.rm (.-promises fs) file-path #js {:force true})
-                           _ (.rm (.-promises fs) meta-file #js {:force true})]
-                     #js {:ok true})))})
+                   (-> (p/let [_ (.rm (.-promises fs) file-path #js {:force true})
+                               _ (.rm (.-promises fs) meta-file #js {:force true})]
+                         #js {:ok true})
+                       (p/catch (fn [error]
+                                  ;; An escaped alias may exceed the filesystem's
+                                  ;; filename limit even when the raw name fits.
+                                  (if (= "ENAMETOOLONG" (.-code error))
+                                    #js {:ok true}
+                                    (throw error)))))))})
