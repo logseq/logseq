@@ -66,6 +66,8 @@ typedef struct {
   int (*item_get_locked)(void *);
   void *(*item_get_secret)(void *);
   int (*item_delete)(void *, void *, void **);
+  void *(*collection_for_alias)(void *, const char *, int32_t, void *, void **);
+  int (*collection_get_locked)(void *);
   void *(*bus_get_sync)(int32_t, void *, void **);
 } logseq_secret_api;
 
@@ -79,6 +81,7 @@ typedef struct {
 #define LOGSEQ_SECRET_SEARCH_ALL 2
 #define LOGSEQ_SECRET_SEARCH_UNLOCK 4
 #define LOGSEQ_SECRET_SEARCH_LOAD_SECRETS 8
+#define LOGSEQ_SECRET_COLLECTION_NONE 0
 #define LOGSEQ_G_DBUS_ERROR_SERVICE_UNKNOWN 2
 #define LOGSEQ_G_DBUS_ERROR_NAME_HAS_NO_OWNER 3
 #define LOGSEQ_G_DBUS_ERROR_NO_SERVER 11
@@ -145,6 +148,10 @@ static int logseq_secret_init(void) {
     logseq_secret_symbol(logseq_secret.libsecret, "secret_item_get_secret", &ok);
   logseq_secret.item_delete =
     logseq_secret_symbol(logseq_secret.libsecret, "secret_item_delete_sync", &ok);
+  logseq_secret.collection_for_alias =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_collection_for_alias_sync", &ok);
+  logseq_secret.collection_get_locked =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_collection_get_locked", &ok);
   if (!ok || !dbus_error_quark) {
     logseq_secret.state = LOGSEQ_SECRET_UNSUPPORTED;
     return logseq_secret.state;
@@ -242,11 +249,34 @@ static int logseq_secret_copy_value(void *value,
   return 0;
 }
 
+static int logseq_secret_default_collection_locked(void *service, int *locked) {
+  void *error = NULL;
+  void *collection = logseq_secret.collection_for_alias(service, "default",
+    LOGSEQ_SECRET_COLLECTION_NONE, NULL, &error);
+  if (!collection) {
+    if (error) return logseq_secret_error_status(error);
+    return 4;
+  }
+  *locked = logseq_secret.collection_get_locked(collection);
+  logseq_secret.object_unref(collection);
+  return 0;
+}
+
 static int logseq_secret_write(const char *service_name, const char *account,
-                               const unsigned char *input, size_t input_size) {
+                               const unsigned char *input, size_t input_size,
+                               int interactive) {
   int status = 0;
   void *service = logseq_secret_open_service(&status);
   if (!service) return status;
+  if (!interactive) {
+    int locked = 0;
+    status = logseq_secret_default_collection_locked(service, &locked);
+    if (status == 0 && locked) status = 5;
+    if (status != 0) {
+      logseq_secret.object_unref(service);
+      return status;
+    }
+  }
   void *attributes = logseq_secret_attributes(service_name, account);
   if (!attributes) {
     logseq_secret.object_unref(service);
@@ -362,7 +392,8 @@ static int logseq_secret_read_noninteractive(const char *service_name,
   return result;
 }
 
-static int logseq_secret_delete(const char *service_name, const char *account) {
+static int logseq_secret_delete(const char *service_name, const char *account,
+                                int interactive) {
   int status = 0;
   void *service = logseq_secret_open_service(&status);
   if (!service) return status;
@@ -374,7 +405,9 @@ static int logseq_secret_delete(const char *service_name, const char *account) {
   void *error = NULL;
   logseq_glist *items = logseq_secret.service_search(service,
     logseq_secret.schema, attributes,
-    LOGSEQ_SECRET_SEARCH_ALL | LOGSEQ_SECRET_SEARCH_UNLOCK,
+    interactive
+      ? LOGSEQ_SECRET_SEARCH_ALL | LOGSEQ_SECRET_SEARCH_UNLOCK
+      : LOGSEQ_SECRET_SEARCH_ALL,
     NULL, &error);
   logseq_secret.object_unref(service);
   int result = 3;
@@ -418,9 +451,9 @@ static int logseq_linux_credential_operation(int operation,
       : logseq_secret_read_noninteractive(service, account, output, output_size, &found);
     if (result == 0 && !found) result = 1;
   } else if (operation == 1) {
-    result = logseq_secret_write(service, account, input, input_size);
+    result = logseq_secret_write(service, account, input, input_size, interactive);
   } else if (operation == 2) {
-    result = logseq_secret_delete(service, account);
+    result = logseq_secret_delete(service, account, interactive);
   }
   pthread_mutex_unlock(&logseq_secret_mutex);
   return result;
