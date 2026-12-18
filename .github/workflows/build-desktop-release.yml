@@ -574,15 +574,19 @@ jobs:
           if ((Get-FileHash wv.zip).Hash -ne "921c004bd1764b585496b2eb3eec0a59a9a98e698246f1d9a3f1c08d1d84ebd5") { throw 'Invalid WebView2 archive' }
           Expand-Archive wv.zip "$env:RUNNER_TEMP\wv"
           $cyg = Join-Path (opam var root) '.cygwin'
-          if (!(Test-Path "$cyg\root\bin\x86_64-w64-mingw32-g++.exe")) {
+          $mingw = "$cyg\root\usr\x86_64-w64-mingw32\sys-root\mingw"
+          # setup-ocaml can restore a compiler linked against zstd without
+          # restoring the corresponding MinGW development files.
+          if (!(Test-Path "$cyg\root\bin\x86_64-w64-mingw32-g++.exe") -or !(Test-Path "$mingw\lib\libzstd*.a")) {
             $setup = Start-Process "$cyg\setup-x86_64.exe" -Wait -PassThru -ArgumentList @(
               '--quiet-mode', '--no-shortcuts', '--no-startmenu', '--no-desktop', '--root', "$cyg\root",
-              '--packages', 'mingw64-x86_64-gcc-g++'
+              '--packages', 'mingw64-x86_64-gcc-g++,mingw64-x86_64-zstd'
             )
-            if ($setup.ExitCode) { throw 'Failed to install MinGW C++' }
+            if ($setup.ExitCode) { throw 'Failed to install MinGW C++ and zstd' }
           }
+          if (!(Test-Path "$mingw\lib\libzstd*.a")) { throw 'Missing MinGW zstd library' }
           "$cyg\root\bin" >> $env:GITHUB_PATH
-          "$cyg\root\usr\x86_64-w64-mingw32\sys-root\mingw\bin" >> $env:GITHUB_PATH
+          "$mingw\bin" >> $env:GITHUB_PATH
       - name: Install WebView2 host dependencies
         if: steps.web-deps.outputs.cache-hit != 'true'
         run: |
