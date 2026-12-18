@@ -163,14 +163,11 @@ let json_stringify (j : Js.Json.t) : string = Js.Json.stringify j
    graph creation/import; open and prewarm paths never recreate a deleted
    graph as a side effect. *)
 let run_lifecycle_create_graph (repo : string) : unit =
-  let entry = encode_graph repo in
-  if Option.is_none (listed_graph_name entry) then
-    failwith "Graph name is reserved or hidden";
   mkdir_p (root_dir ());
   let bin = daemon_bin () in
   let log_path =
     Filename.concat (root_dir ())
-      ("db-worker-lifecycle-" ^ entry ^ ".log")
+      ("db-worker-lifecycle-" ^ encode_graph repo ^ ".log")
   in
   let devnull =
     Unix.openfile (if Sys.win32 then "NUL" else "/dev/null") [ Unix.O_RDONLY ] 0
@@ -626,6 +623,8 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
               resolve (Wire.Array (list_repo_names ())))
       | [ Wire.String "createGraph"; Wire.String repo ] ->
           boot_mark ("ipc createGraph " ^ repo);
+          if Option.is_none (listed_graph_name (encode_graph repo)) then
+            failwith "Graph name is reserved or hidden";
           run_lifecycle_create_graph repo;
           Host.enqueue (fun () -> resolve Wire.Nil)
       | [ Wire.String "db-worker-runtime"; Wire.String repo; options ] ->
