@@ -227,37 +227,6 @@ let resolve_custom_query_input (db : db) (input : Wire.t)
         ; current_page_fn = (fun () -> current_page_title)
         }
 
-(* add-query-rules — returns rewritten query forms, the rules-input
-   forms to feed %, and whether rules are required *)
-let add_query_rules (query : query_form list) (user_rules : query_form list)
-    : query_form list * query_form list * bool =
-  let sections = Db_query_dsl.query_map_sections query in
-  let section k =
-    Option.value
-      (Option.map snd (List.find_opt (fun (k', _) -> k' = Some k) sections))
-      ~default:[]
-  in
-  let where = section "where" and in_ = section "in" in
-  let rules_found =
-    Db_query_dsl.find_rules_in_where where
-      (List.map fst Db_query_dsl.db_query_dsl_rules)
-  in
-  let built_in = Db_query_dsl.extract_rules rules_found in
-  let rules_input =
-    Db_query_dsl.distinct_preserve_order (user_rules @ built_in)
-  in
-  let has_pct = List.exists (function QueryFormSymbol "%" -> true | _ -> false) in_ in
-  let rules_required = rules_input <> [] || has_pct in
-  let query_with_rules =
-    if rules_required && not has_pct then
-      if List.exists (fun (k, _) -> k = Some "in") sections then
-        Db_query_dsl.add_to_end_of_query_section query "in" [ QueryFormSymbol "%" ]
-      else
-        query @ [ QueryFormKeyword "in"; QueryFormSymbol "$"; QueryFormSymbol "%" ]
-    else query
-  in
-  (query_with_rules, rules_input, rules_required)
-
 (* execute-custom-query — db query-m context *)
 let execute_custom_query (db : db) (query_m : Wire.t)
     (ctx : (Wire.t * Wire.t) list) : Wire.t Db_worker_effect.t =
@@ -295,12 +264,6 @@ let execute_custom_query (db : db) (query_m : Wire.t)
       | Some (Wire.Array xs) -> List.map form_of_wire xs
       | _ -> []
     in
-    let query_with_rules, rules_input, rules_required =
-      add_query_rules query_forms user_rules
-    in
-    let resolved_query =
-      List.map resolve_page_ref_equality query_with_rules
-    in
     let inputs =
       match Wire.get "inputs" query_m with
       | Some (Wire.Array xs) -> xs
@@ -309,12 +272,10 @@ let execute_custom_query (db : db) (query_m : Wire.t)
     let resolved_inputs =
       List.map (fun i -> result_arg (resolve_custom_query_input db i ctx)) inputs
     in
-    let query_args =
-      resolved_inputs
-      @ (if rules_required then
-           [ Db_query_dsl.parse_rules_input rules_input ]
-         else [])
+    let query_with_rules, query_args =
+      Db_query_dsl.prepare_custom_query query_forms user_rules resolved_inputs
     in
+    let resolved_query = List.map resolve_page_ref_equality query_with_rules in
     let query_edn = Ds_wire.edn_of_query_form (QueryFormVector resolved_query) in
     let output = Ds_timed.q_return_map_string ~caller:__FUNCTION__ db query_edn ~inputs:query_args in
     Db_worker_effect.pure (Ds_wire.wire_of_query_output output)
