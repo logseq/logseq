@@ -3692,16 +3692,20 @@ let () =
         0,
         [| "\"status\":\"ok\"" |] );
     |];
-  let sync_remote_graph_transit =
-    "[[\"^ \",\"~:graph-name\",\"alpha\",\"~:graph-id\",\"~u" ^ sync_graph_id
-    ^ "\",\"~:graph-e2ee?\",false]]"
+  let sync_remote_graph_transit graph_id =
+    "[\"^ \",\"~:graph-name\",\"alpha\",\"~:graph-id\",\"~u" ^ graph_id
+    ^ "\",\"~:graph-e2ee?\",false]"
   in
-  let sync_invoke_response download_requests body =
+  let sync_invoke_response ?(graph_ids = [ sync_graph_id ]) download_requests
+      body =
     if Js.String.includes ~search:"thread-api/set-db-sync-config" body then
       Some "true"
     else if
       Js.String.includes ~search:"thread-api/db-sync-list-remote-graphs" body
-    then Some sync_remote_graph_transit
+    then
+      Some
+        ("[" ^ String.concat "," (List.map sync_remote_graph_transit graph_ids)
+       ^ "]")
     else if Js.String.includes ~search:"thread-api/q" body then Some "0"
     else if
       Js.String.includes ~search:"thread-api/db-sync-download-graph-by-id" body
@@ -3712,6 +3716,31 @@ let () =
       fail_test ("unexpected invoke body: " ^ body);
       None)
   in
+  test_promise "sync download rejects an ambiguous remote graph name" (fun () ->
+      let root = temp_dir "logseq-cli-download-ambiguous-" in
+      let download_requests = ref 0 in
+      let graph_ids =
+        [ sync_graph_id; "22222222-2222-2222-2222-222222222222" ]
+      in
+      let server =
+        invoke_server (fun body ->
+            Option.get (sync_invoke_response ~graph_ids download_requests body))
+      in
+      with_server server (fun base_url ->
+          let* output =
+            run_cli_p
+              ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [|
+                "--root-dir"; root; "--graph"; "alpha"; "--output"; "json";
+                "sync"; "download";
+              |]
+          in
+          remove_tree root;
+          assert_true "download exit" (output.code = 1) output.stdout;
+          expect_named_contains "ambiguous name" output.stdout "ambiguous";
+          assert_true "no download" (!download_requests = 0)
+            "download started for an ambiguous graph";
+          Js.Promise.resolve pass));
   Array.iter
     (fun tag ->
       test_promise ("sync download rejects async " ^ tag) (fun () ->
