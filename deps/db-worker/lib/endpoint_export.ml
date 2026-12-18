@@ -122,6 +122,13 @@ let export_blocks_as_format args =
   | Some conn ->
       (match Worker_export.export_format_of_value format_type_v with
        | Some format_type ->
+           let options_v =
+             match format_type with
+             | Worker_export.Format_html ->
+                 Clj_value.map_assoc options_v "graph-name"
+                   (String (Common_config.strip_leading_db_version_prefix repo))
+             | _ -> options_v
+           in
            Db_worker_effect.pure
              (Wire.String
                 (Worker_export.export_blocks_as_format

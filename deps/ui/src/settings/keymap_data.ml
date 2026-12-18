@@ -565,7 +565,9 @@ let query_items ~query ~label =
       (None, [], [])
       (current_items ())
   in
-  List.rev (flush category rows result)
+  let matched = List.rev (flush category rows result) in
+  if query = "" then matched
+  else unique_rows matched |> List.map (fun row -> Shortcut row)
 
 let count ?(query = "") ?(label = fun row -> row.label) filter =
   query_items ~query ~label |> unique_rows

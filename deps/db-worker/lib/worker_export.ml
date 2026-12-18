@@ -163,6 +163,7 @@ let resolve_export_selection db (root_block_uuids_or_page_uuid : value)
   let title =
     match root_block_uuids_or_page_uuid, first_block with
     | Uuid _, Some e -> Option.value ~default:Nil (Ldb.value e "block/title")
+    | _, Some e when single_page -> Option.value ~default:Nil (Ldb.value e "block/title")
     | _ -> String "untitled"
   in
   { root_block_uuids; blocks; all_pages; single_page; format; title }
