@@ -736,6 +736,7 @@ let test_node_picker_large_scope () =
     let title =
       if i < 230 || i = 635 then "Landing"
       else if i < 335 then "Landing " ^ string_of_int (i - 230)
+      else if i = 634 then "Final Ƒ%"
       else if i = 636 then "Locator Needle"
       else if i = 637 then "Москва"
       else if i = 638 then "Plan 😀 now"
@@ -759,7 +760,8 @@ let test_node_picker_large_scope () =
       [20;100];
     List.iter (fun (q, title) ->
       check_list ("large scope " ^ q) [title] (result_titles (search q 20)) Fun.id)
-      ["lcndle", "Locator Needle"; "landing 104", "Landing 104"; "мо", "Москва"; "😀_", "Plan 😀_ now"; "#landing", "Landing"];
+      ["lcndle", "Locator Needle"; "landing 104", "Landing 104"; "мо", "Москва";
+       "😀_", "Plan 😀_ now"; "Ƒ%", "Final Ƒ%"; "#landing", "Landing"];
     check "empty normalized query has no results" (search "/" 20 = []))
 
 let test_node_picker_ranks_multiword () =
