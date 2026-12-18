@@ -2162,21 +2162,30 @@ let keyword_candidates graph_db search_db q tag_title limit limit_p opts node_pi
         ~limit:match_limit ~use_namespace_last_part:(Ns_util.namespace_page (Some q))
     else []
   in
+  let literal_only = Option.fold ~none:false ~some:has_like_metacharacter short_literal in
   let non_match_result =
     match short_literal with
     | Some literal when (not opts.opt_page_only) && (not tag_title) ->
-        let input = "%" ^ ws_to_pct (like_escape literal) ^ "%" in
-        search_blocks_aux search_db ~sql:non_match_sql ~q ~input ~page:opts.opt_page
-          ~limit:limit_p
+        let lookup term =
+          let input = "%" ^ ws_to_pct (like_escape term) ^ "%" in
+          search_blocks_aux search_db ~sql:non_match_sql ~q ~input ~page:opts.opt_page
+            ~limit:limit_p
+        in
+        let rows = lookup literal in
+        if not literal_only then rows
+        else
+          (* The index preserves case. Also match the form produced by
+             lowercasing before accent removal when LIKE cannot fold it. *)
+          let folded = Fz.search_normalize true q in
+          if folded = String.lowercase_ascii literal then rows
+          else rows @ lookup folded
     | _ -> []
   in
   let skip_fuzzy =
     enough_exact_title || tag_title
     (* Keep short LIKE metacharacter queries literal. Fuzzy cleaning
        drops underscores, and inserted wildcards break adjacency. *)
-    || Option.fold ~none:false
-         ~some:(String.exists (function '%' | '_' | '\\' -> true | _ -> false))
-         short_literal
+    || literal_only
     || (multi_term_query q && matched_result <> [])
   in
   let fuzzy_result =
