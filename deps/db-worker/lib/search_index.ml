@@ -2113,8 +2113,11 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
 
 let keyword_candidates graph_db search_db q tag_title limit limit_p opts node_picker =
   let match_input = get_match_input q in
-  let non_match_input =
-    if has_trigram q then None else Some ("%" ^ ws_to_pct (like_escape q) ^ "%")
+  let short_literal =
+    if has_trigram q then None
+    else
+      let indexed = sanitize q in
+      if is_blank indexed then None else Some indexed
   in
   let page_prefix_result =
     if opts.opt_page <> None || tag_title || opts.opt_code_only then []
@@ -2152,8 +2155,9 @@ let keyword_candidates graph_db search_db q tag_title limit limit_p opts node_pi
     else []
   in
   let non_match_result =
-    match non_match_input with
-    | Some input when (not opts.opt_page_only) && (not tag_title) ->
+    match short_literal with
+    | Some literal when (not opts.opt_page_only) && (not tag_title) ->
+        let input = "%" ^ ws_to_pct (like_escape literal) ^ "%" in
         search_blocks_aux search_db ~sql:non_match_sql ~q ~input ~page:opts.opt_page
           ~limit:limit_p
     | _ -> []
@@ -2162,8 +2166,9 @@ let keyword_candidates graph_db search_db q tag_title limit limit_p opts node_pi
     enough_exact_title || tag_title
     (* Keep short LIKE metacharacter queries literal. Fuzzy cleaning
        drops underscores, and inserted wildcards break adjacency. *)
-    || (Option.is_some non_match_input
-        && String.exists (function '%' | '_' | '\\' -> true | _ -> false) q)
+    || Option.fold ~none:false
+         ~some:(String.exists (function '%' | '_' | '\\' -> true | _ -> false))
+         short_literal
     || (multi_term_query q && matched_result <> [])
   in
   let fuzzy_result =

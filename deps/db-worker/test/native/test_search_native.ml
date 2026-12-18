@@ -791,7 +791,7 @@ let test_search_blocks_preserves_mixed_chinese_preview () =
     (Search_fuzzy.utf16_length "中文😀" = 4)
 
 let test_short_block_search () =
-  let title = "安排会议时间 x😀😀y a_b 会_ 50% c\\d" in
+  let title = "安排会议时间 x😀😀y a_b 会_ Café% c\\d" in
   let conn, sdb = graph_with_blocks [ "target"; "axb 500 cxd" ] in
   Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
       let block = Option.get (T.find_block_by_content (Datascript.db conn) "target") in
@@ -801,7 +801,7 @@ let test_short_block_search () =
         (fun query ->
            let rows = run_search conn sdb query ~opts:(opts ~enable_snippet:false ()) () in
            check_list ("short search " ^ query) [ title ] (result_titles (outcome_rows rows)) Fun.id)
-        [ "会"; "会议"; "会议时"; "会时"; "😀"; "😀😀"; "_"; "%"; "\\"; "a_"; "会_" ])
+        [ "会"; "会议"; "会议时"; "会时"; "😀"; "😀😀"; "_"; "%"; "\\"; "a_"; "会_"; "é%" ])
 
 let test_search_blocks_fuzzy_matches_from_search_db () =
   let conn, sdb = graph_with_blocks [ "New Project" ] in
