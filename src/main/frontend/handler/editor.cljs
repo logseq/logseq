@@ -833,18 +833,27 @@
              {:outliner-op :cycle-todos}
              (db-based-cycle-todo! block))))))))
 
+(defn- blank-library-entry?
+  [config block value]
+  (and (:library? config)
+       (string/blank? value)
+       (string/blank? (:block/title block))
+       (= "" (:block/name block))))
+
 (defn delete-block-aux!
   ([block]
    (delete-block-aux! block nil))
   ([block edit-block-f]
    (when block
-     (let [blocks (block-handler/get-top-level-blocks [block])]
+     (let [blocks (block-handler/get-top-level-blocks [block])
+           [_ _ config] (state/get-editor-args)
+           discard? (blank-library-entry? config block (:block/title block))]
        (ui-outliner-tx/transact!
         (cond-> (merge {:outliner-op :delete-blocks}
                        (block-handler/outliner-tx-meta block))
           edit-block-f
           (assoc :editor/edit-block-fn (fn [_rows] (edit-block-f))))
-        (outliner-op/delete-blocks! blocks {}))))))
+        (outliner-op/delete-blocks! blocks (if discard? {:discard-empty-library-page? true} {})))))))
 
 (defn- previous-block-edit
   [block value container-id node]
@@ -2539,8 +2548,14 @@
   (when-not (auto-complete?)
     (let [{:keys [block config value]} state]
       (when block
-        (if-not (string/blank? value)
+        (cond
+          (blank-library-entry? config block value)
+          (escape-editing)
+
+          (not (string/blank? value))
           (insert-new-block! state value nil)
+
+          :else
           (let [repo (state/get-current-repo)
                 top-level? (last-top-level-child? config block)
                 ordered? (own-order-number-list? (latest-renderer-block block))]
@@ -4364,12 +4379,21 @@
 (defn escape-editing
   [& {:keys [select? save-block? editing-another-block?]
       :or {save-block? true}}]
-  (let [input-id (state/get-edit-input-id)]
+  (let [input-id (state/get-edit-input-id)
+        [_ _ config] (state/get-editor-args)
+        block (state/get-edit-block)
+        discard? (and save-block? (:library? config)
+                      (not (state/editor-in-composition?))
+                      (blank-library-entry? config block (or (editor-input-value input-id)
+                                                             (state/get-edit-content))))]
     (p/do!
-     (when save-block? (save-current-block!))
+     (when save-block?
+       (if discard?
+         (delete-block-aux! block)
+         (save-current-block!)))
      ;; a click during the save opened another editor: it stays open
      (when (still-editing? input-id)
-       (if select?
+       (if (and select? (not discard?))
          (when-let [node (some-> (state/get-input) (util/rec-get-node "ls-block"))]
            (state/exit-editing-and-set-selected-blocks! [node]))
          (when-not editing-another-block?
