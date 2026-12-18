@@ -3433,6 +3433,9 @@
             :role "listbox"
             :id (::listbox-id state)
             :aria-label (t :cmdk/results-label)
+            ;; Opted out of the app's shared row mute (ui.css) on purpose:
+            ;; these rows mute themselves (cmdk.css).
+            :data-row-mute "off"
             :ref #(let [*ref (::scroll-container-ref state)]
                     (ui/paint-fade-surface! %)
                     (when-not @*ref (reset! *ref %)))

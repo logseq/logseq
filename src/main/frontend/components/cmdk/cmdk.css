@@ -188,7 +188,8 @@
 
 /* The rows around the highlighted result step back (the surface's hue,
    80%), as in the app's other lists (ui.css). The row keeps an inline
-   opacity, so its contents carry the mute. */
+   opacity, so its contents carry the mute. The list opts out of the
+   shared rule (`data-row-mute="off"`), so the two never stack. */
 .cmdk-results-list:has([data-highlighted]) [data-cmdk-item]:not([data-highlighted]) > * {
   mix-blend-mode: luminosity;
   opacity: 0.8;
