@@ -526,7 +526,17 @@ let run path =
   let runner = task (Plugin_host.load_command_plugin ~renderers:[":linkpreview"] ~id ~grants ~source) |> success in
 
   let surfaces = Plugin_host.portable_surfaces () in
-  check "one surface registered" (List.length surfaces = 1);
+  check "four surfaces registered" (List.length surfaces = 4);
+  check "surface registration order"
+    (List.map
+       (fun surface -> Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor)
+       surfaces
+     = [ "main"; "growth"; "churn"; "late-panel" ]);
+  (* the growth panel re-rendered 40 structurally different trees; hoarding the
+     path-keyed callback slots would be ~6500 live entries against a bounded
+     table, so the runtime would already have retired with Resource_limit *)
+  check "released callback slots stay bounded"
+    (Plugin_runner.callback_count runner.Plugin_host.runner < 512);
   let surface = List.hd surfaces in
   check "surface id" (surface.Plugin_host.surface_id = "ui-probe");
   check "surface key" (Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor = "main");
@@ -553,6 +563,17 @@ let run path =
     match node with
     | Plugin_ui.Column column -> column.children
     | _ -> failwith "root is not a column" in
+  let surface_of key =
+    match List.find_opt
+            (fun surface ->
+               Plugin_protocol.surface_key surface.Plugin_host.surface_descriptor = key)
+            (Plugin_host.portable_surfaces ()) with
+    | Some surface -> surface
+    | None -> failwith ("missing surface " ^ key) in
+  let surface_text surface =
+    match surface.Plugin_host.surface_tree with
+    | Some node -> find_text node
+    | None -> None in
 
   (* the trailing event field reflects host-fired change events, which
      are timing-dependent in the probe harness — strip it for stable
@@ -629,6 +650,14 @@ let run path =
   fire nav_slot Json.Null;
   check "host info projection round-trips"
     (text_is "count:11 text:g:testgraph enabled:false label:set" (tree_of ()));
+  let late_surface = surface_of "late-panel" in
+  check "registerPanel accepts the panel descriptor vocabulary"
+    (Plugin_protocol.surface_kind_of late_surface.Plugin_host.surface_descriptor = Plugin_protocol.Panel
+     && Plugin_protocol.surface_chrome_of late_surface.Plugin_host.surface_descriptor
+        = Plugin_protocol.Frameless
+     && Plugin_protocol.surface_width_of late_surface.Plugin_host.surface_descriptor = Some 0.5
+     && Plugin_protocol.surface_height_of late_surface.Plugin_host.surface_descriptor = Some 0.5);
+  check "registerPanel binds its view" (surface_text late_surface = Some "first");
   check "journal navigation recorded"
     (List.mem (Plugin_protocol.Navigate_journal "2026-12-03", false) !navigated);
   check "sidebar page navigation recorded"
@@ -810,6 +839,9 @@ let run path =
   spin (fun () -> text_is "count:20 text:shortcut enabled:false label:host" (tree_of ()));
   check "ctrl+alt+a plugin shortcut invokes contribution"
     (text_is "count:20 text:shortcut enabled:false label:host" (tree_of ()));
+  spin (fun () -> surface_text (surface_of "late-panel") = Some "second");
+  check "registerPanel view re-renders on state write"
+    (surface_text (surface_of "late-panel") = Some "second");
   spin (fun () -> not (Plugin_runner.invoking runner.Plugin_host.runner));
 
 
@@ -880,8 +912,69 @@ let run path =
    | None -> ()
    | Some error -> failwith ("network probe server: " ^ error));
 
+  (* Layout-switch regression: toggling between two layouts of 128 replaced
+     controls allocates 128 slots and drops the other 128 in the same
+     invocation. Releases must travel as one bounded request, and the dropped
+     slots must really come back once the panel returns to its bare shape. *)
+  let churn_node () =
+    match (surface_of "churn").Plugin_host.surface_tree with
+    | Some node -> node
+    | None -> failwith "churn surface has no tree" in
+  let churn_slot =
+    match churn_node () with
+    | Plugin_ui.Column column -> (
+        match column.children.(0) with
+        | Plugin_ui.Button button -> button.on_press
+        | _ -> failwith "churn header is not a button")
+    | _ -> failwith "churn root is not a column" in
+  let churn_children () =
+    match churn_node () with
+    | Plugin_ui.Column column -> Array.length column.children
+    | _ -> -1 in
+  let callbacks_before = Plugin_runner.callback_count runner.Plugin_host.runner in
+  fire churn_slot Json.Null;
+  check "flat layout has header plus 128 controls" (churn_children () = 129);
+  check "first layout switch keeps the runtime open"
+    (Plugin_runner.current runner.Plugin_host.runner
+     && Option.is_none (Plugin_runner.last_error runner.Plugin_host.runner));
+  check "flat layout allocated its controls"
+    (Plugin_runner.callback_count runner.Plugin_host.runner = callbacks_before + 128);
+  fire churn_slot Json.Null;
+  check "nested layout wraps the controls" (churn_children () = 2);
+  check "second layout switch keeps the runtime open"
+    (Plugin_runner.current runner.Plugin_host.runner
+     && Option.is_none (Plugin_runner.last_error runner.Plugin_host.runner));
+  check "nested layout reclaimed the flat controls"
+    (Plugin_runner.callback_count runner.Plugin_host.runner = callbacks_before + 128);
+  fire churn_slot Json.Null;
+  check "bare layout restored" (churn_children () = 1);
+  check "obsolete layout slots reclaimed"
+    (Plugin_runner.callback_count runner.Plugin_host.runner <= callbacks_before);
+
   Plugin_host.unload_command_plugin runner;
   check "unload removes surfaces" (Plugin_host.portable_surfaces () = []);
+
+  (* A runnable invocation that spans more than one QuickJS poll slice must
+     hand control back to the native mailbox between slices. Each slice is a
+     32-job poll; this activation chains 96 microtasks, so it needs three.
+     Rescheduling within the current drain would let one Host.drain finish it
+     all and starve the native pump's frame flush. *)
+  let slice_id = success (plugin_id "runner-slice-probe") in
+  let slice_source =
+    {|export function run() {
+        let chain = Promise.resolve();
+        for (let i = 0; i < 96; i++) chain = chain.then(() => {});
+        return chain.then(() => []);
+      }|} in
+  let loading =
+    observe (Plugin_host.load_command_plugin ~renderers:[] ~id:slice_id
+      ~grants:[Editor_command] ~source:slice_source) in
+  Host.drain ();
+  check "multi-slice activation yields the mailbox between slices" (Option.is_none !loading);
+  (match await loading with
+   | Ok plugin -> Plugin_host.unload_command_plugin plugin
+   | Error error -> failwith ("slice probe load: " ^ error_name error));
+
   progressive_stream_probe ();
   print_endline "ui probe ok"
 

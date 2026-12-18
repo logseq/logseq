@@ -100,7 +100,11 @@ let run path =
       [Wire.kw "db/ident", Wire.kw "plugin.property.command-probe/protected";
        Wire.kw "logseq.property/type", Wire.kw "default"];
     special_page "portable journal" "113" "logseq.class/Journal"
-      [Wire.kw "block/journal-day", Wire.Int 20200101]]; Wire.Nil; Wire.Nil]);
+      [Wire.kw "block/journal-day", Wire.Int 20200101];
+    special_page "builtin tag" "116" "logseq.class/Tag"
+      [Wire.kw "db/ident", Wire.kw "user.class/builtin-tag";
+       Wire.kw "logseq.property.class/extends", Wire.Set [Wire.kw "logseq.class/Root"];
+       Wire.kw "logseq.property/built-in?", Wire.Bool true]]; Wire.Nil; Wire.Nil]);
   ignore (invoke "thread-api/transact" [Wire.String repo; Wire.Array [
     special_page "portable url" "114" "logseq.class/Property"
       [Wire.kw "db/ident", Wire.kw "plugin.property.command-probe/url";

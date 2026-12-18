@@ -209,7 +209,7 @@ let register_db_sync_prepare_user_rsa_keys () =
   Dispatcher.register "thread-api/db-sync-prepare-user-rsa-keys" (function
     | [Wire.Map app_state; Wire.Map _ as config] ->
         run (fun () ->
-          Sync_auth.merge_app_state app_state;
+          Sync_client.merge_app_state app_state;
           Worker_state.set_db_sync_config (Sync_state.non_auth_db_sync_config config);
           bind (Endpoint_user.ensure_id_and_access_token ()) (fun () ->
             map (fun pair ->

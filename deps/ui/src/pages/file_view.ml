@@ -93,8 +93,16 @@ let controller ~repo ~path : t =
     end
   in
   let commit_current () =
-    commit_content (Signal.get (Signal.value draft_st))
+    commit_content (Runtime.signal_get draft_st)
   in
+  if Lui_ui.host ctx = Lui_protocol.GenericHost then
+    Editor_state.on_window_close ~scope (fun () ->
+      commit_current ();
+      let serial = !save_serial in
+      !writes |> Js.Promise.then_ (fun () ->
+        if serial = !save_serial && !last_saved = Runtime.signal_get draft_st then
+          Js.Promise.resolve ()
+        else Js.Promise.reject (Failure "Graph file draft was not saved")));
   let save_status () =
     reactive
       (fun status ->

@@ -1434,14 +1434,12 @@ let () =
          (Sys.Signal_handle (fun _ -> Atomic.set dump_tree_flag true))
    with _ -> ());
   if !debug then begin
-    let log_path =
-      match Sys.getenv_opt "LOGSEQ_NATIVE_DEBUG_LOG" with
-      | Some p when p <> "" -> p
-      | _ -> Filename.concat (Filename.get_temp_dir_name ()) "logseq_native_host.log"
-    in
-    match open_out_gen [Open_creat; Open_append] 0o644 log_path with
-    | oc -> log_oc := Some oc
-    | exception _ -> ()
+    match Host_requests.debug_log_path () with
+    | Some log_path -> (
+        match open_out_gen [Open_creat; Open_append] 0o600 log_path with
+        | oc -> log_oc := Some oc
+        | exception _ -> ())
+    | None -> ()
   end;
   Printf.eprintf "Logseq OCaml native backend (experimental)\n%!";
   let app_name =
@@ -4808,13 +4806,7 @@ let () =
         | "c" -> Some `Copy
         | "x" -> Some `Cut
         | "v" -> Some `Paste
-        | "Insert" when windows_clipboard_insert ->
-            (* Ctrl+Insert copies a selection without copying a block reference
-               at a collapsed caret. *)
-            if Option.exists (fun editing -> Edit_model.has_selection editing.Editor_state.model)
-                 (Editor_state.editing ())
-            then Some `Copy
-            else None
+        | "Insert" when windows_clipboard_insert -> Some `Copy
         | _ -> None
       else if windows_clipboard_insert && mods.Input.shift
               && not (mods.Input.ctrl || mods.Input.meta)
@@ -4876,8 +4868,8 @@ let () =
            scroll_by_key (vertical_scroll_ancestor target) step
          | _ -> ());
         if before_default then on_component_input ();
-        (* A Windows key binding can cancel the default paste on keydown. *)
-        Sys.win32 && prevented && (windows_clipboard_insert || clipboard_action = Some `Paste)
+        (* A key binding can cancel the default paste on any platform. *)
+        prevented && (windows_clipboard_insert || clipboard_action = Some `Paste)
       end
       else if before_default || check_clipboard_keydown || activate_external_link
               || windows_shift_delete then begin
@@ -4909,13 +4901,24 @@ let () =
         emit_dom (if down then "keydown" else "keyup") target fields;
         false
       end in
-      (* Dispatch a clipboard event so the document handlers receive the
-         same OS clipboard data as they would from a browser. *)
       if not prevented then
-        (match clipboard_action with
-         | Some `Copy -> emit_dom "copy" target []
-         | Some `Cut -> emit_dom "cut" target []
-         | Some `Paste ->
+        let standalone =
+          match clipboard_action with
+          | Some action when block_editor && target = Ui.focused ui ->
+              Native_embed.standalone_clipboard target action
+                ~read:Lui_shell.clipboard_read ~write:Lui_shell.clipboard_write
+          | _ -> None
+        in
+        (match standalone, clipboard_action with
+         | Some patches, _ -> apply_patches patches
+         | None, Some `Copy ->
+             (* Ctrl+Insert at a collapsed caret must not copy a block reference. *)
+             if not windows_clipboard_insert ||
+                Option.exists (fun editing -> Edit_model.has_selection editing.Editor_state.model)
+                  (Editor_state.editing ())
+             then emit_dom "copy" target []
+         | None, Some `Cut -> emit_dom "cut" target []
+         | None, Some `Paste ->
              let text =
                Option.value (Lui_shell.clipboard_read ()) ~default:""
              in
@@ -4957,7 +4960,7 @@ let () =
                  then clipboard_files () else []
                in
                emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
-         | None -> ())
+         | None, None -> ())
     end
     )
   in

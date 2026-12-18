@@ -251,8 +251,9 @@ let last_visit_page (asset : Model.pdf_asset) : int option Js.Promise.t =
    {highlights extra}. *)
 let load_hls_data (asset : Model.pdf_asset)
     : (Model.hl list * int option * string) Js.Promise.t =
+  let scale = Pdf_state.stored_scale ~repo:(repo ()) asset.pdf_block_uuid in
   match asset.Model.pdf_block_db_id with
-  | None -> Js.Promise.resolve ([], None, "auto")
+  | None -> Js.Promise.resolve ([], None, scale)
   | Some ref_id ->
       let hls_p =
         (let* rows =
@@ -278,7 +279,7 @@ let load_hls_data (asset : Model.pdf_asset)
                Js.Promise.resolve [])
       in
       let* hls, page = Js.Promise.all2 (hls_p, last_visit_page asset) in
-      Js.Promise.resolve (hls, page, Pdf_state.stored_scale ref_id)
+      Js.Promise.resolve (hls, page, scale)
 
 (* cljs db-based-ensure-ref-block! — annotation ref block under the pdf
    asset block, created on demand when the hl is first referenced *)

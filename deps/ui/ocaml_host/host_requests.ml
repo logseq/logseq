@@ -34,16 +34,36 @@ let open_native_window executable args =
   with Unix.Unix_error (error, operation, _) ->
     log "open native window failed: %s: %s" operation (Unix.error_message error)
 
-(* Bundle launches have no reachable stderr — mirror a diagnostic line
-   into the shared host log the same way logseq_native.filelog does. *)
+(* Bundle launches have no reachable stderr — mirror diagnostics into a
+   per-process host log the same way logseq_native.filelog does. *)
+let default_debug_log_path =
+  let path = ref None in
+  fun () ->
+    match !path with
+    | Some p -> Some p
+    | None ->
+        let created =
+          try Some (Filename.temp_file "logseq_native_host-" ".log") with _ -> None
+        in
+        (match created with
+         | Some _ -> path := created
+         | None -> ());
+        created
+
+let debug_log_path () =
+  match Sys.getenv_opt "LOGSEQ_NATIVE_DEBUG_LOG" with
+  | Some p when p <> "" -> Some p
+  | _ -> default_debug_log_path ()
+
 let filelog fmt =
-  match
-    (try
-       Some
-         (open_out_gen [ Open_append; Open_creat ] 0o644
-            "/tmp/logseq_native_host.log")
-     with _ -> None)
-  with
+  let log_oc =
+    match debug_log_path () with
+    | Some path -> (
+        try Some (open_out_gen [ Open_append; Open_creat ] 0o600 path)
+        with _ -> None)
+    | None -> None
+  in
+  match log_oc with
   | Some oc ->
     Printf.kfprintf (fun oc -> close_out oc) oc (fmt ^^ "\n")
   | None -> Printf.ifprintf stdout fmt
@@ -1313,12 +1333,13 @@ let flush_pending_focus () =
 
 (* ---------- dom-op dispatch ---------- *)
 
-let file_json ?relative path =
+let file_json ?relative ?(sqlite_snapshot = false) path =
   let stat = Unix.stat path in
   [ ("path", `String path)
   ; ("name", `String (Filename.basename path))
   ; ("size", `Float (float_of_int stat.Unix.st_size))
   ; ("last-modified", `Float (stat.Unix.st_mtime *. 1000.)) ]
+  @ (if sqlite_snapshot then [ ("sqlite-snapshot", `Bool true) ] else [])
   @ (match relative with
      | Some relative -> [ ("relative-path", `String relative) ]
      | None -> [])
@@ -1400,7 +1421,9 @@ let rec files_below ?(db_graph = false) root dir errors acc =
             if (if db_graph then relative <> "db.sqlite"
                   && not (String.starts_with ~prefix:"assets/" relative)
                 else ignored_import_file relative) then acc
-            else `Assoc (file_json ~relative path) :: acc
+            else
+              let sqlite_snapshot = db_graph && relative = "db.sqlite" in
+              `Assoc (file_json ~relative ~sqlite_snapshot path) :: acc
           | _ -> acc
         with Unix.Unix_error _ ->
           errors := path :: !errors;
@@ -1781,11 +1804,13 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
                    if directory then List.rev (files_below ~db_graph path path errors [])
                    else
                      try
-                       let primary = `Assoc (file_json path) in
+                       let sqlite_snapshot =
+                         db_backup && String.lowercase_ascii (Filename.extension path) = ".sqlite"
+                       in
+                       let primary = `Assoc (file_json ~sqlite_snapshot path) in
                        let parent = Filename.dirname path in
                        let assets = Filename.concat parent "assets" in
-                       if db_backup && String.lowercase_ascii (Filename.extension path) = ".sqlite"
-                       then
+                       if sqlite_snapshot then
                          (match (Unix.lstat assets).Unix.st_kind with
                           | Unix.S_DIR ->
                               primary :: List.rev (files_below ~db_graph:true parent assets errors [])

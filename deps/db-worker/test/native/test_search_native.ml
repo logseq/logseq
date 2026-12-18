@@ -144,6 +144,7 @@ let opts ?(limit = 100) ?enable_snippet ?include_breadcrumb ?built_in
   ; opt_enable_snippet = get true enable_snippet
   ; opt_include_breadcrumb = get false include_breadcrumb
   ; opt_built_in = get false built_in
+  ; opt_exact_built_in_properties = false
   ; opt_include_matched_count = get false include_matched_count
   ; opt_code_only = get false code_only
   ; opt_page_only = get false page_only
@@ -562,7 +563,9 @@ let test_search_indexes_hide_by_default_properties () =
                   pg_title = Some "Hidden page"
                 ; pg_properties = []
                 ; pg_extra = [ ("logseq.property/hide?", T.Bool true) ] }
-            ; blocks = [] } ]
+            ; blocks = [] }
+        ; T.{ page = { default_page with pg_title = Some "Notes" }
+            ; blocks = [ { default_block with b_title = Some "See Tag Properties here" } ] } ]
       ()
   in
   let tag_uuid = test_uuid_string 910 and prop_tag_uuid = test_uuid_string 911
@@ -582,6 +585,30 @@ let test_search_indexes_hide_by_default_properties () =
        (Printf.sprintf
           "[{:block/uuid #uuid \"%s\" :db/ident :logseq.property/type :block/title \"Property type\" :block/tags [[:block/uuid #uuid \"%s\"]] :logseq.property/built-in? true}]"
           pt_uuid prop_tag_uuid));
+  let property_uuid = test_uuid_string 913 in
+  ignore
+    (transact_conn_string conn
+       (Printf.sprintf
+          "[{:block/uuid #uuid \"%s\" :block/title \"Tag Properties\" :block/tags [[:block/uuid #uuid \"%s\"]] :logseq.property/built-in? true :logseq.property/public? true}]"
+          property_uuid prop_tag_uuid));
+  let sdb = open_search_db () in
+  Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+      ignore (index_conn_blocks conn sdb);
+      let search q =
+        run_search conn sdb q
+          ~opts:{ (opts ~built_in:true ~limit:1 ~search_limit:100 ~include_matched_count:true ()) with
+                  opt_exact_built_in_properties = true } ()
+      in
+      check "partial built-in matches do not consume the Cmd+K limit or count"
+        (match search "Tag Prop" with
+         | Search_index.Rows_with_count ([ row ], 1) ->
+             br_string row "block.temp/original-title" = Some "See Tag Properties here"
+         | _ -> false);
+      let rows = outcome_rows (search "Tag Properties ") in
+      check "pasted Cmd+K query with trailing space returns the public built-in property"
+        (List.exists (fun row ->
+             br_uuid row "block/uuid" = Some property_uuid
+             && br_get row "logseq.property/built-in?" = Some (Bool true)) rows));
   let db = Datascript.db conn in
   let keywords = Datascript.entity db (Ident "user.property/keywords") in
   let author = Datascript.entity db (Ident "user.property/author") in
@@ -736,8 +763,11 @@ let test_node_picker_large_scope () =
     let title =
       if i < 230 || i = 635 then "Landing"
       else if i < 335 then "Landing " ^ string_of_int (i - 230)
+      else if i = 634 then "Final Ƒ%"
       else if i = 636 then "Locator Needle"
       else if i = 637 then "Москва"
+      else if i = 638 then "Plan 😀 now"
+      else if i = 639 then "Plan 😀_ now"
       else "Filler " ^ string_of_int i in
     Printf.sprintf
       "{:block/uuid #uuid %S :block/title \"%s\" :block/page %d %s %s}"
@@ -757,7 +787,8 @@ let test_node_picker_large_scope () =
       [20;100];
     List.iter (fun (q, title) ->
       check_list ("large scope " ^ q) [title] (result_titles (search q 20)) Fun.id)
-      ["lcndle", "Locator Needle"; "landing 104", "Landing 104"; "мо", "Москва"; "#landing", "Landing"];
+      ["lcndle", "Locator Needle"; "landing 104", "Landing 104"; "мо", "Москва";
+       "😀_", "Plan 😀_ now"; "Ƒ%", "Final Ƒ%"; "#landing", "Landing"];
     check "empty normalized query has no results" (search "/" 20 = []))
 
 let test_node_picker_ranks_multiword () =
@@ -789,6 +820,19 @@ let test_search_blocks_preserves_mixed_chinese_preview () =
     [ ""; "中文"; "café"; "😀中文𠮷" ];
   check "fuzzy UTF-16 length includes surrogate pairs"
     (Search_fuzzy.utf16_length "中文😀" = 4)
+
+let test_short_block_search () =
+  let title = "安排会议时间 x😀😀y a_b 会_ Café% rate f% today c\\d" in
+  let conn, sdb = graph_with_blocks [ "target"; "axb 500 cxd" ] in
+  Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+      let block = Option.get (T.find_block_by_content (Datascript.db conn) "target") in
+      ignore (Datascript.transact_conn conn [ Add (Entity_id block.id, "block/title", String title) ]);
+      ignore (index_conn_blocks conn sdb);
+      List.iter
+        (fun query ->
+           let rows = run_search conn sdb query ~opts:(opts ~enable_snippet:false ()) () in
+           check_list ("short search " ^ query) [ title ] (result_titles (outcome_rows rows)) Fun.id)
+        [ "会"; "会议"; "会议时"; "会时"; "😀"; "😀😀"; "_"; "%"; "\\"; "a_"; "会_"; "é%"; "Ƒ%" ])
 
 let test_search_blocks_fuzzy_matches_from_search_db () =
   let conn, sdb = graph_with_blocks [ "New Project" ] in
@@ -924,7 +968,7 @@ let test_search_blocks_skips_fts_for_enough_exact_title_hits () =
     (List.for_all (fun r -> br_string r "block/title" = Some "Block") rows)
 
 let test_search_blocks_normalizes_tag_title_query () =
-  let conn, sdb = graph_with_blocks [] in
+  let conn, sdb = graph_with_blocks [ "#Movies tonight" ] in
   (* add a page "Movies" *)
   let db0 = Datascript.db conn in
   ignore
@@ -942,7 +986,13 @@ let test_search_blocks_normalizes_tag_title_query () =
   in
   let rows = outcome_rows res in
   check "tag title query returns Movies"
-    (result_titles rows = [ "Movies" ])
+    (result_titles rows = [ "Movies" ]);
+  let palette_opts =
+    { (opts ~built_in:true ~enable_snippet:false ()) with opt_exact_built_in_properties = true }
+  in
+  let hits = run_search conn sdb "#Movies " ~opts:palette_opts () |> outcome_rows in
+  check "a space after a hashtag keeps Cmd+K in full-text search"
+    (List.mem "#Movies tonight" (result_titles hits))
 
 let test_search_blocks_skips_direct_page_scan_after_exact_title () =
   let conn =
@@ -1527,29 +1577,54 @@ let test_sync_indice_reindexes_descendant_pages () =
        (Printf.sprintf
           "[{:block/uuid #uuid \"%s\" :db/ident :logseq.class/Page :block/title \"Page\"}
             {:block/uuid #uuid \"%s\" :block/title \"Parent A\" :block/name \"parent a\" :block/tags [[:block/uuid #uuid \"%s\"]]}
-            {:block/uuid #uuid \"%s\" :block/title \"Parent B\" :block/name \"parent b\" :block/tags [[:block/uuid #uuid \"%s\"]]}
+            {:block/uuid #uuid \"%s\" :block/title \"Orchid\" :block/name \"orchid\" :block/tags [[:block/uuid #uuid \"%s\"]]}
             {:block/uuid #uuid \"%s\" :block/title \"Child Page\" :block/name \"child page\" :block/tags [[:block/uuid #uuid \"%s\"]] :block/parent [:block/uuid #uuid \"%s\"] :block/order \"a\"}
             {:block/uuid #uuid \"%s\" :block/title \"Grand Page\" :block/name \"grand page\" :block/tags [[:block/uuid #uuid \"%s\"]] :block/parent [:block/uuid #uuid \"%s\"] :block/order \"a\"}]"
           tag pa tag pb tag ch tag pa gc tag ch));
+  let sdb = open_search_db () in
+  ignore (index_conn_blocks conn sdb);
+  let apply report =
+    let delta = Option.get (sync_result report) in
+    Search_index.delete_blocks sdb delta.blocks_to_remove;
+    Search_index.upsert_blocks sdb delta.blocks_to_add;
+    delta.blocks_to_add
+  in
+  let finds_grandchild query =
+    run_search conn sdb query () |> outcome_rows
+    |> List.exists (fun row -> br_uuid row "block/uuid" = Some gc)
+  in
+  let rename title =
+    Printf.sprintf
+      "[[:db/add [:block/uuid #uuid \"%s\"] :block/title %S]
+        [:db/add [:block/uuid #uuid \"%s\"] :block/name %S]]"
+      pb title pb (String.lowercase_ascii title)
+    |> transact_conn_string conn |> apply |> ignore
+  in
   let report =
     transact_conn_string conn
       (Printf.sprintf
          "[[:db/add [:block/uuid #uuid \"%s\"] :block/parent [:block/uuid #uuid \"%s\"]]]"
          ch pb)
   in
-  match sync_result report with
-  | None -> check "sync result produced" false
-  | Some { Search_index.blocks_to_add; _ } ->
-      let titles = List.map (fun (it : Search_index.index_item) -> it.item_title) blocks_to_add in
-      check "descendant page reindexed [child]"
-        (List.exists (fun t -> str_contains t "Child Page") titles);
-      check "descendant page reindexed [grandchild]"
-        (List.exists (fun t -> str_contains t "Grand Page") titles);
-      check "all vector-title = title"
-        (List.for_all
-           (fun (it : Search_index.index_item) ->
-              it.item_vector_title = Some it.item_title)
-           blocks_to_add)
+  let blocks_to_add = apply report in
+  let titles = List.map (fun (it : Search_index.index_item) -> it.item_title) blocks_to_add in
+  check "descendant page reindexed [child]"
+    (List.exists (fun t -> str_contains t "Child Page") titles);
+  check "descendant page reindexed [grandchild]"
+    (List.exists (fun t -> str_contains t "Grand Page") titles);
+  check "all vector-title = title"
+    (List.for_all
+       (fun (it : Search_index.index_item) ->
+          it.item_vector_title = Some it.item_title)
+       blocks_to_add);
+  check "moved grandchild matches Orchid" (finds_grandchild "orchid");
+  rename "Quartz";
+  check "grandchild matches renamed namespace" (finds_grandchild "quartz");
+  check "grandchild drops old namespace" (not (finds_grandchild "orchid"));
+  rename "Orchid";
+  check "grandchild matches restored namespace" (finds_grandchild "orchid");
+  check "grandchild drops temporary namespace" (not (finds_grandchild "quartz"));
+  Sqlite.close sdb
 
 let test_sync_indice_skips_vector_title_when_disabled () =
   let conn =
@@ -2437,6 +2512,7 @@ let () =
   test_search_blocks_escapes_quotes_for_fts ();
   test_search_blocks_dangling_boolean ();
   test_search_blocks_large_graph_no_rank_scan ();
+  test_short_block_search ();
   test_search_blocks_fuzzy_matches_from_search_db ();
   test_search_blocks_fuzzy_matches_sanitized_umlaut ();
   test_search_blocks_fuzzy_prioritizes_page_candidates ();

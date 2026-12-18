@@ -27,3 +27,6 @@ val surfaces : t -> (Plugin_protocol.surface_descriptor * Plugin_ui.node option)
 val chrome : t -> Plugin_protocol.chrome_descriptor list
 val close : t -> unit
 val last_error : t -> Plugin_protocol.error option
+
+(** Live host callbacks the plugin still holds, for diagnostics and probes. *)
+val callback_count : t -> int

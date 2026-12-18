@@ -403,9 +403,13 @@ let initialize_db ~ensure_open ~before_restore args =
                    (Sync_journal_store.pending_bootstrap_outbox db))
                ops;
              let storage = Graph_store.storage db in
-             (* cljs get-storage-conn always uses db-schema/schema *)
              let conn =
-               Common_sqlite.get_storage_conn storage (Db_schema.schema ())
+               match Wire.get "import-type" opts with
+               | Some (Wire.Keyword "sqlite-db") ->
+                   (match Common_sqlite.restore_storage_conn storage with
+                    | Some conn -> conn
+                    | None -> failwith "SQLite import is missing its DataScript root")
+               | _ -> Common_sqlite.get_storage_conn storage (Db_schema.schema ())
              in
              (* cljs <create-or-open-db!: the datascript conn is registered
                 before the initial transact so sync bookkeeping (local-tx

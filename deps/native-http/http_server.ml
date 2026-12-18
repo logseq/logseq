@@ -8,7 +8,7 @@ let set_error_logger logger = Atomic.set error_logger logger
 let log_error exn = (Atomic.get error_logger) (Printexc.to_string exn)
 
 type res =
-  { res_fd : Unix.file_descr
+  { res_conn : conn
   ; res_mu : Mutex.t
   ; mutable res_head_sent : bool
   ; mutable res_chunked : bool
@@ -16,7 +16,7 @@ type res =
   ; mutable res_close : bool
   }
 
-type req =
+and req =
   { req_method_ : string
   ; req_url_ : string
   ; req_headers_ : (string * string) list
@@ -26,8 +26,12 @@ type req =
 
 and conn =
   { conn_fd : Unix.file_descr
+  ; conn_write_fd : Unix.file_descr
   ; conn_mu : Mutex.t
   ; mutable conn_closed : bool
+  ; mutable conn_fd_closed : bool
+  ; mutable conn_writers : int
+  ; mutable conn_write_fd_closed : bool
   ; conn_on_close : (unit -> unit) list ref
   ; conn_server : server
   }
@@ -236,6 +240,39 @@ let status_reason = function
   | 503 -> "Service Unavailable"
   | code -> string_of_int code
 
+let close_write_fd_locked (conn : conn) : unit =
+  if conn.conn_closed && conn.conn_writers = 0 && not conn.conn_write_fd_closed then begin
+    conn.conn_write_fd_closed <- true;
+    try Unix.close conn.conn_write_fd with Unix.Unix_error _ -> ()
+  end
+
+let finish_write (conn : conn) : unit =
+  Mutex.lock conn.conn_mu;
+  conn.conn_writers <- conn.conn_writers - 1;
+  close_write_fd_locked conn;
+  Mutex.unlock conn.conn_mu
+
+let write_conn (conn : conn) (data : string) : unit =
+  if String.length data > 0 then begin
+    Mutex.lock conn.conn_mu;
+    let can_write = not conn.conn_closed && not conn.conn_write_fd_closed in
+    if can_write then conn.conn_writers <- conn.conn_writers + 1;
+    Mutex.unlock conn.conn_mu;
+    if can_write then begin
+      (try write_all conn.conn_write_fd data
+       with exn ->
+         finish_write conn;
+         raise exn);
+      finish_write conn
+    end
+  end
+
+let conn_is_closed (conn : conn) : bool =
+  Mutex.lock conn.conn_mu;
+  let closed = conn.conn_closed in
+  Mutex.unlock conn.conn_mu;
+  closed
+
 let write_simple_response conn status body =
   let extra_headers =
     String.concat ""
@@ -243,13 +280,20 @@ let write_simple_response conn status body =
          (fun (name, value) -> name ^ ": " ^ value ^ "\r\n")
          conn.conn_server.srv_error_headers)
   in
-  write_all conn.conn_fd
+  write_conn conn
     (Printf.sprintf
        "HTTP/1.1 %d %s\r\n%sContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
        status (status_reason status) extra_headers (String.length body) body)
 
 let res_send_raw (res : res) (data : string) : unit =
-  if String.length data > 0 then write_all res.res_fd data
+  write_conn res.res_conn data
+
+let shutdown_conn (conn : conn) : unit =
+  Mutex.lock conn.conn_mu;
+  if not conn.conn_fd_closed then
+    (try Unix.shutdown conn.conn_fd Unix.SHUTDOWN_ALL
+     with Unix.Unix_error _ -> ());
+  Mutex.unlock conn.conn_mu
 
 let write_head (res : res) ~status ~headers : unit =
   Mutex.lock res.res_mu;
@@ -295,9 +339,7 @@ let res_end (res : res) : unit =
      if not res.res_ended then begin
        res.res_ended <- true;
        if res.res_chunked then res_send_raw res "0\r\n\r\n";
-       if res.res_close then
-         try Unix.shutdown res.res_fd Unix.SHUTDOWN_ALL
-         with Unix.Unix_error _ -> ()
+       if res.res_close then shutdown_conn res.res_conn
      end
    with exn ->
      Mutex.unlock res.res_mu;
@@ -320,12 +362,14 @@ let conn_fire_close (conn : conn) : unit =
 
 let conn_close (conn : conn) : unit =
   Mutex.lock conn.conn_mu;
-  if not conn.conn_closed then begin
-    conn.conn_closed <- true;
+  conn.conn_closed <- true;
+  if not conn.conn_fd_closed then begin
+    conn.conn_fd_closed <- true;
     (try Unix.shutdown conn.conn_fd Unix.SHUTDOWN_ALL
      with Unix.Unix_error _ -> ());
     try Unix.close conn.conn_fd with Unix.Unix_error _ -> ()
   end;
+  close_write_fd_locked conn;
   Mutex.unlock conn.conn_mu;
   let srv = conn.conn_server in
   Mutex.lock srv.srv_mu;
@@ -337,6 +381,8 @@ let serve_connection (conn : conn) : unit =
   if not Sys.win32 then ignore (Thread.sigmask Unix.SIG_BLOCK [ Sys.sigpipe ]);
   let r = reader_of_fd conn.conn_fd in
   let rec loop () =
+    if conn_is_closed conn then conn_close conn
+    else
     match reader_line r with
     | None -> conn_close conn
     | Some "" -> loop ()
@@ -361,7 +407,7 @@ let serve_connection (conn : conn) : unit =
                       }
                     in
                     let res =
-                      { res_fd = conn.conn_fd
+                      { res_conn = conn
                       ; res_mu = Mutex.create ()
                       ; res_head_sent = false
                       ; res_chunked = false
@@ -373,6 +419,8 @@ let serve_connection (conn : conn) : unit =
                            | _ -> false)
                       }
                     in
+                    if conn_is_closed conn then conn_close conn
+                    else
                     (try conn.conn_server.srv_handler req res
                      with exn ->
                        (try if not res.res_head_sent then write_head res ~status:500 ~headers:[]
@@ -380,13 +428,13 @@ let serve_connection (conn : conn) : unit =
                        (try res_end res with _ -> ());
                        log_error exn);
                     if res.res_ended && not res.res_close then loop ()
-                    else if conn.conn_closed then ()
+                    else if conn.conn_closed then conn_close conn
                     else if res.res_ended && res.res_close then conn_close conn
                     else
                       let rec wait_end () =
                         if res.res_ended then
                           if res.res_close then conn_close conn else loop ()
-                        else if conn.conn_closed then ()
+                        else if conn.conn_closed then conn_close conn
                         else
                           match
                             (try Unix.select [ conn.conn_fd ] [] [] 5.0
@@ -406,6 +454,9 @@ let create ?max_body_bytes ?(error_headers = []) (handler : req -> res -> unit) 
   (match max_body_bytes with
    | Some max_bytes when max_bytes <= 0 -> invalid_arg "max_body_bytes must be positive"
    | _ -> ());
+  (* Streaming responses can be written by application threads. Report a
+     disconnected peer as EPIPE instead of terminating the whole process. *)
+  if not Sys.win32 then Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
   { srv_handler = handler
   ; srv_max_body_bytes = max_body_bytes
   ; srv_error_headers = error_headers
@@ -441,20 +492,29 @@ let accept_loop (server : server) (listen_fd : Unix.file_descr) : unit =
       match server.srv_listen with
       | Some fd when fd == listen_fd -> (
           match
-            (try Some (Unix.accept listen_fd) with Unix.Unix_error _ -> None)
+            (try Some (Unix.accept ~cloexec:true listen_fd) with Unix.Unix_error _ -> None)
           with
           | Some (client_fd, _addr) ->
               (try Unix.clear_nonblock client_fd with Unix.Unix_error _ -> ());
-              let conn =
-                { conn_fd = client_fd
-                ; conn_mu = Mutex.create ()
-                ; conn_closed = false
-                ; conn_on_close = ref []
-                ; conn_server = server
-                }
-              in
-              server.srv_conns := conn :: !(server.srv_conns);
-              Some conn
+              (match (try Some (Unix.dup ~cloexec:true client_fd) with Unix.Unix_error _ -> None) with
+               | None ->
+                   (try Unix.close client_fd with Unix.Unix_error _ -> ());
+                   None
+               | Some write_fd ->
+                   let conn =
+                     { conn_fd = client_fd
+                     ; conn_write_fd = write_fd
+                     ; conn_mu = Mutex.create ()
+                     ; conn_closed = false
+                     ; conn_fd_closed = false
+                     ; conn_writers = 0
+                     ; conn_write_fd_closed = false
+                     ; conn_on_close = ref []
+                     ; conn_server = server
+                     }
+                   in
+                   server.srv_conns := conn :: !(server.srv_conns);
+                   Some conn)
           | None -> None)
       | _ -> None
     in
@@ -511,4 +571,16 @@ let close (server : server) : unit =
        (try Unix.close fd with Unix.Unix_error _ -> ())
    | None -> ());
   Mutex.unlock server.srv_mu;
-  List.iter conn_close conns
+  (* Only the connection thread closes the accepted read descriptor. The
+     reserved write descriptor is reference-counted so close cannot reuse it
+     while an application thread is writing a streaming response. *)
+  List.iter
+    (fun conn ->
+      Mutex.lock conn.conn_mu;
+      conn.conn_closed <- true;
+      if not conn.conn_fd_closed then
+        (try Unix.shutdown conn.conn_fd Unix.SHUTDOWN_ALL
+         with Unix.Unix_error _ -> ());
+      close_write_fd_locked conn;
+      Mutex.unlock conn.conn_mu)
+    conns

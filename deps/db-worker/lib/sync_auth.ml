@@ -105,7 +105,18 @@ let field_value fields key =
   | Some Wire.Nil | None -> None
   | Some v -> Some v
 
+let desktop_session () = state_string "auth/desktop-session"
+
 let merge_app_state fields =
+  (* CLI reads can republish the same credentials through a shared daemon.
+     Only replacing or clearing the refresh token relinquishes ownership. *)
+  let fields =
+    if List.exists (fun (key, _) -> field_key_name key = Some "auth/refresh-token") fields
+       && field_value fields "auth/refresh-token" <> state_value "auth/refresh-token"
+       && field_value fields "auth/desktop-session" = None
+    then (Wire.Keyword "auth/desktop-session", Wire.Nil) :: fields
+    else fields
+  in
   let same_session =
     match field_value fields "auth/refresh-token" with
     | Some (Wire.String refresh) when refresh <> "" ->

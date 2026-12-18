@@ -859,6 +859,34 @@ let editor_model ?sink block_id =
     | Some editor -> Some (editor.read_model ())
     | None -> Editor_actions.edit_model block_id)
 
+(* A standalone sink owns the shortcut even when the clipboard or selection
+   is empty. Only a missing sink should fall through to document handlers. *)
+let standalone_clipboard sink action ~read ~write =
+  with_entry_lock (fun () ->
+    Option.map (fun (editor : Edit_view.standalone_editor) ->
+      (match action with
+       | `Paste ->
+         (match read () with
+          | Some text when text <> "" -> editor.input (Edit_input.Insert text)
+          | _ -> ())
+       | `Copy | `Cut ->
+         let model = editor.read_model () in
+         Option.iter (fun (lo, hi) ->
+           (* Cut must copy the full range that splice will remove. *)
+           let lo, hi =
+             if action = `Cut then
+               Edit_model.snap_ref model lo ~forward:false,
+               Edit_model.snap_ref model hi ~forward:true
+             else lo, hi
+           in
+           let copied = write (String.sub model.source lo (hi - lo)) in
+           if action = `Cut && copied then
+             editor.input (Edit_input.Delete Del_selection))
+           (Edit_model.selection_range model));
+      Option.iter (fun app -> ignore (Lui_app.flush app)) !current_app;
+      take_patches_dbg "standalone-clipboard")
+      (Edit_view.standalone_editor sink))
+
 let open_link_block_menu ~scope ~block_id ~ax ~atop ~abot =
   with_entry_lock (fun () ->
     (match !current_app, !(Popups_state.active) with
@@ -921,12 +949,19 @@ let pump () =
 
 let prepare_window_close () =
   let open Promise_ext in
+  let* () = Pdf.await_writes () in
   let* () = Worker_client.await_idle () in
   !(Editor_state.close_property_editor) ();
   let* () = Worker_client.await_idle () in
   (* Use the navigation barrier so input queued behind structural operations
      and saves still preparing their worker requests are also drained. *)
-  Editor_actions.after_pending_input ~dismiss_drafts:false Worker_client.await_idle
+  let* () =
+    Editor_actions.after_pending_input ~dismiss_drafts:false (fun () ->
+      let* () = !(Editor_state.commit_route_draft) () in
+      Worker_client.await_idle ())
+  in
+  (* The window can accept another annotation while editor saves drain. *)
+  Pdf.await_writes ()
 
 let enqueue_platform_event name payload =
   Host.enqueue (fun () -> Platform.emit_event name payload)

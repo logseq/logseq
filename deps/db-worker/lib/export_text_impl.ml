@@ -11,9 +11,9 @@ module CV = Clj_value
 (* indent-with-2-spaces *)
 let indent_with_2_spaces ~(st : state) (level : int) : simple_ast =
   match st.export_options.indent_style with
-  | "dashes" -> indent level 2
-  | "spaces" | "no-indent" -> indent level 0
-  | style ->
+  | Indent_dashes -> indent level 2
+  | Indent_spaces | Indent_no_indent -> indent level 0
+  | Unknown_indent_style style ->
       invalid_arg ("unknown indent-style: " ^ style)
 
 let remove_nil (xs : simple_ast option list) : simple_ast list =
@@ -23,7 +23,7 @@ let remove_nil (xs : simple_ast option list) : simple_ast list =
 let block_heading_prefix ~(st : state) (ast_content : value)
     : simple_ast list =
   let level = mint ast_content "level" |> Option.value ~default:0 in
-  let dashes = st.export_options.indent_style = "dashes" in
+  let dashes = st.export_options.indent_style = Indent_dashes in
   let heading =
     if dashes then [ indent (level - 1) 0; raw_text "-" ]
     else [ indent (level - 1) 0 ]
@@ -51,9 +51,10 @@ let heading_continuation_indent ~(st : state) (ast_content : value)
     : simple_ast =
   let level = mint ast_content "level" |> Option.value ~default:0 in
   match st.export_options.indent_style with
-  | "dashes" -> indent (level - 1) 2
-  | "spaces" | "no-indent" -> indent (level - 1) 0
-  | style -> invalid_arg ("unknown indent-style: " ^ style)
+  | Indent_dashes -> indent (level - 1) 2
+  | Indent_spaces | Indent_no_indent -> indent (level - 1) 0
+  | Unknown_indent_style style ->
+      invalid_arg ("unknown indent-style: " ^ style)
 
 let rec block_heading ~(st : state) (ast_content : value) : simple_ast list =
   let newline_after_block = st.export_options.newline_after_block in
@@ -220,7 +221,7 @@ and block_src ~(st : state) (ast_content : value) (meta : block_meta)
     List.map (function String s -> s | _ -> "") (mcoll ast_content "lines")
   in
   let lines =
-    if st.export_options.indent_style = "no-indent" then
+    if st.export_options.indent_style = Indent_no_indent then
       remove_max_prefix_spaces lines
     else lines
   in
@@ -518,7 +519,7 @@ and inline_emphasis ~(st : state) (emphasis : value) : simple_ast list =
 and inline_break_line ~(st : state) () : simple_ast option list =
   [ Some
       (raw_text
-         (if st.export_options.indent_style = "no-indent" then "\n"
+         (if st.export_options.indent_style = Indent_no_indent then "\n"
           else "  \n"))
   ; (if st.indent_after_break_line then
        let current_level = st.current_level in
@@ -626,7 +627,8 @@ let export_helper ~(resolvers : resolvers) ~(content : string)
   let other_options = mget options "other-options" in
   let export_options =
     { indent_style =
-        Option.value ~default:"dashes" (mstr options "indent-style")
+        indent_style_of_string
+          (Option.value ~default:"dashes" (mstr options "indent-style"))
     ; remove_emphasis = List.mem "emphasis" remove_options
     ; remove_page_ref_brackets = List.mem "page-ref" remove_options
     ; remove_tags = List.mem "tag" remove_options
@@ -648,7 +650,7 @@ let export_helper ~(resolvers : resolvers) ~(content : string)
     | _ -> ast
   in
   let ast =
-    if export_options.indent_style = "no-indent" then
+    if export_options.indent_style = Indent_no_indent then
       List.map replace_heading_with_paragraph ast
     else ast
   in
@@ -661,7 +663,7 @@ let export_helper ~(resolvers : resolvers) ~(content : string)
         (if export_options.remove_emphasis then [ remove_emphasis ] else [])
         @ (if export_options.remove_tags then [ remove_tags ] else [])
     ; coll_fns =
-        (if export_options.indent_style = "no-indent" then
+        (if export_options.indent_style = Indent_no_indent then
            [ remove_prefix_spaces_in_plain ]
          else []) }
   in

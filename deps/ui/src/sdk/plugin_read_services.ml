@@ -521,17 +521,56 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
         apply_one (if add then "set-block-property" else "delete-property-value")
           [target; Wire.kw attr; Wire.Int value] in
       let* ops, inserted = match mutation with
-        | Create_tag (name, custom) ->
+        | Create_tag (name, custom, properties) ->
             let* existing = find_tag repo (Page_name name) in
             guard ();
-            if existing <> Wire.Nil then Js.Promise.resolve ([], Inserted (uuid existing))
-            else
-              let* fresh = fresh_uuid custom in
-              let options = Wire.Map [
-                Wire.kw "class?", Wire.Bool true;
-                Wire.kw "uuid", Wire.Uuid fresh;
-                Wire.kw "class-ident-namespace", Wire.kw ("plugin.class." ^ plugin_id_value id)] in
-              Js.Promise.resolve ([op "create-page" [Wire.String name; options]], Inserted fresh)
+            let* tag_uuid, create_ops =
+              if existing <> Wire.Nil then
+                let tag_uuid = uuid existing in
+                (* Reusing a tag must not become a way around addTagProperty's
+                   built-in protection when this call also links properties. *)
+                let* () =
+                  if properties = [] then Js.Promise.resolve ()
+                  else
+                    let* _ = editable_tag (Uuid tag_uuid) in
+                    Js.Promise.resolve () in
+                Js.Promise.resolve (tag_uuid, [])
+              else
+                let* fresh = fresh_uuid custom in
+                let options = Wire.Map [
+                  Wire.kw "class?", Wire.Bool true;
+                  Wire.kw "uuid", Wire.Uuid fresh;
+                  Wire.kw "class-ident-namespace", Wire.kw ("plugin.class." ^ plugin_id_value id)] in
+                Js.Promise.resolve (fresh, [op "create-page" [Wire.String name; options]]) in
+            (* tagProperties are applied in the same request: definitions for
+               missing properties, then the class-property links; no per-property
+               plugin <-> host round trips. *)
+            let* property_ops =
+              match properties with
+              | [] -> Js.Promise.resolve []
+              | _ ->
+                  let idents = List.map (fun (key, _) -> property_ident key) properties in
+                  let* existing_props =
+                    Sdk_util.get_many_for_repo repo (List.map (fun ident -> Wire.kw ident) idents)
+                  in
+                  guard ();
+                  if List.length existing_props <> List.length properties then
+                    stop Runtime_failure;
+                  let definitions =
+                    List.filter_map (fun ((key, schema), existing) ->
+                      match existing with
+                      | Some _ -> None
+                      | None -> Some (op "upsert-property" [
+                          Wire.kw (property_ident key);
+                          property_schema_wire schema;
+                          Wire.Map [] ]))
+                      (List.combine properties existing_props) in
+                  let relations =
+                    List.map (fun (key, _) ->
+                      op "class-add-property" [Wire.Uuid tag_uuid; Wire.kw (property_ident key)])
+                      properties in
+                  Js.Promise.resolve (definitions @ relations) in
+            Js.Promise.resolve (create_ops @ property_ops, Inserted tag_uuid)
         | Block_tag (target, identity, add) ->
             let* block, block_uuid = get target in
             let* cls = tag identity in

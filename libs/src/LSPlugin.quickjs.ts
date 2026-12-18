@@ -100,6 +100,21 @@ export interface NetworkStreamHandle {
   cancel(): Promise<void>
 }
 
+/* The portable console surface the SDK installs. Declared here so plugin
+   sources typecheck without the DOM lib, which would also hand them browser
+   globals this runtime deliberately does not provide. */
+export interface QuickjsConsole {
+  log(...values: unknown[]): void
+  info(...values: unknown[]): void
+  warn(...values: unknown[]): void
+  error(...values: unknown[]): void
+  debug(...values: unknown[]): void
+}
+
+declare global {
+  const console: QuickjsConsole
+}
+
 const capabilityNames = [
   'editor_read',
   'editor_command',
@@ -234,6 +249,7 @@ export interface QuickjsHost {
   allocateCallback(
     handler: (host: QuickjsHost, args: Data) => Promise<EditorCommandProgram>
   ): Promise<{ slot: number }>
+  releaseCallbacks(slots: number[]): Promise<void>
   registerSurface(descriptor: UiSurfaceDescriptor): Promise<void>
   setUiTree(key: string, tree: Data): Promise<void>
   setSurfaceVisible(key: string, visible: boolean): Promise<void>
@@ -450,6 +466,9 @@ function data(value: unknown): Data {
       for (const key of Object.keys(descriptors)) {
         const descriptor = descriptors[key]
         if (!('value' in descriptor)) failure('Invalid_request')
+        /* An explicitly undefined property is an omitted optional field, not
+           a value: callers routinely forward `{ before: maybe }`. */
+        if (descriptor.value === undefined) continue
         result[string(key)] = visit(descriptor.value, depth + 1)
       }
       return result
@@ -752,22 +771,65 @@ function ready(
   )
 }
 
+/* Console output is diagnostics, never a control path. A plugin that logs in a
+   loop, logs a value too large for the bridge to carry, or logs malformed
+   Unicode must not fail its own invocation — least of all retire the runtime
+   through the terminal Resource_limit class. Overflow is dropped and reported
+   to the host once, at flush time. */
+const diagnosticEntryLimit = 32
+const diagnosticByteLimit = 8192
+/* Per-entry share, so one oversized value cannot starve the rest of the
+   invocation's output. */
+const diagnosticEntryByteLimit = 2048
+let diagnosticDropped = 0
+
+function diagnosticValue(value: unknown): string {
+  if (value instanceof Error) {
+    const message = Object.getOwnPropertyDescriptor(value, 'message')
+    if (!message || !('value' in message) || typeof message.value !== 'string')
+      return 'Error'
+    return message.value
+  }
+  if (typeof value === 'string') return value
+  try {
+    return JSON.stringify(data(value))
+  } catch (error) {
+    if (error instanceof PluginError) return `<${error.code}>`
+    throw error
+  }
+}
+
+/* UTF-8 byte bound without splitting a code point; lone surrogates are dropped
+   because the bridge rejects them outright. */
+function diagnosticText(text: string, limit: number): string {
+  let size = 0
+  let out = ''
+  for (const char of text) {
+    const code = char.codePointAt(0)!
+    if (code >= 0xd800 && code <= 0xdfff) continue
+    const width = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4
+    if (size + width > limit) break
+    out += char
+    size += width
+  }
+  return out
+}
+
 function diagnostic(level: LogLevel, values: unknown[]): void {
-  const text = values
-    .map((value) => {
-      if (value instanceof Error) {
-        const message = Object.getOwnPropertyDescriptor(value, 'message')
-        if (!message) return 'Error'
-        if (!('value' in message) || typeof message.value !== 'string')
-          failure('Invalid_request')
-        return message.value
-      }
-      return typeof value === 'string' ? value : JSON.stringify(data(value))
-    })
-    .join(' ')
-  diagnosticBytes += bytes(text)
-  if (diagnosticBytes > 8192 || diagnostics.length >= 32)
-    failure('Resource_limit')
+  if (diagnostics.length >= diagnosticEntryLimit) {
+    diagnosticDropped++
+    return
+  }
+  const text = diagnosticText(
+    values.map(diagnosticValue).join(' '),
+    diagnosticEntryByteLimit
+  )
+  const size = bytes(text)
+  if (diagnosticBytes + size > diagnosticByteLimit) {
+    diagnosticDropped++
+    return
+  }
+  diagnosticBytes += size
   diagnostics.push({ level, text })
 }
 
@@ -785,15 +847,15 @@ function datascriptQuery<T = Data>(
 /* Legacy simple queries (the {{query ...}} language) are evaluated by the
    graph worker. Portable DB.q deliberately means raw DataScript, so this is
    the narrow compatibility capability for plugins whose source format is the
-   simple-query DSL; it is not a general query expansion. */
-function querySimple<T = Data>(request: {
-  text: string
-  sourceBlockUuid?: string
-  cursor?: string
-  limit?: number
-}): Promise<T | null> {
+   simple-query DSL; it is not a general query expansion. The legacy pagination
+   arguments (sourceBlockUuid, cursor, limit) are host-side graph state the
+   portable boundary does not carry, so they are rejected instead of silently
+   ignored. */
+function querySimple<T = Data>(request: { text: string }): Promise<T | null> {
   const copy = data(request) as Record<string, unknown>
-  if (!copy || typeof copy.text !== 'string' || !copy.text.length) failure('Invalid_request')
+  if (!copy || typeof copy.text !== 'string' || !copy.text.length)
+    failure('Invalid_request')
+  for (const key of Object.keys(copy)) if (key !== 'text') failure('Unsupported')
   return call((host) => host.querySimple(copy as Data)) as Promise<T | null>
 }
 
@@ -804,6 +866,18 @@ function querySimple<T = Data>(request: {
    that looks up the current handler for its slot key at event time. */
 const uiHandlers = new Map<string, UiEventHandler>()
 const uiSlots = new Map<string, Promise<number>>()
+/* Keys of the last tree the host accepted for each surface. Only committed
+   keys live here: a render allocates provisionally and a rejected render hands
+   those slots back without disturbing the tree that is still visible. */
+const surfaceSlots = new Map<string, Set<string>>()
+
+/* Length-prefixed parts: declarative keys are plugin-controlled strings, so a
+   separator-joined path could alias (`['a/b']` and `['a','b']`). */
+function slotKey(path: string[]): string {
+  let key = ''
+  for (const part of path) key += `${part.length}:${part}`
+  return key
+}
 
 function allocateUiCallback(fn: UiEventHandler): Promise<number> {
   return call((host) =>
@@ -832,24 +906,82 @@ function allocateUiCallback(fn: UiEventHandler): Promise<number> {
    controls that are still visible. Slot keys are namespaced by surface
    key, so identical paths in different panels stay independent. */
 function slotFor(
-  slotKey: string,
+  path: string[],
   fn: UiEventHandler,
   pending: Map<string, UiEventHandler>
 ): Promise<number> {
-  pending.set(slotKey, fn)
-  let slot = uiSlots.get(slotKey)
+  const key = slotKey(path)
+  pending.set(key, fn)
+  let slot = uiSlots.get(key)
   if (!slot) {
     slot = allocateUiCallback((args) => {
-      const current = uiHandlers.get(slotKey)
+      const current = uiHandlers.get(key)
       if (current) return current(args) as never
     })
-    uiSlots.set(slotKey, slot)
+    uiSlots.set(key, slot)
   }
   return slot
 }
 
-function commitHandlers(pending: Map<string, UiEventHandler>): void {
+/* Detach one handler key and return the slot allocation to hand back, or null
+   when the key had none. */
+function detachSlot(key: string): Promise<number> | null {
+  uiHandlers.delete(key)
+  const slot = uiSlots.get(key)
+  if (!slot) return null
+  uiSlots.delete(key)
+  return slot
+}
+
+/* One bounded release request per render: replacing N controls must not issue
+   N host calls, or a layout switch of 128 controls would exceed the host call
+   budget and retire the runtime. The host reuses released slots, so the table
+   stays bounded only if they come back. */
+function releaseSlots(slots: Promise<number>[]): void {
+  if (slots.length === 0) return
+  void Promise.all(slots)
+    .then((values) => call((host) => host.releaseCallbacks(values)))
+    .catch((error: unknown) =>
+      diagnostic('warn', [
+        'released callback slots not returned to the host',
+        error instanceof Error ? error : String(error),
+      ])
+    )
+}
+
+/* A render that never reached the host left its provisional slots bound to
+   controls nothing points at. Committed keys belong to the visible tree and
+   stay; everything allocated for the rejected render goes back. */
+function rollbackHandlers(
+  surface: string,
+  pending: Map<string, UiEventHandler>
+): void {
+  const committed = surfaceSlots.get(surface)
+  const released: Promise<number>[] = []
+  for (const key of pending.keys()) {
+    if (!committed || !committed.has(key)) {
+      const slot = detachSlot(key)
+      if (slot) released.push(slot)
+    }
+  }
+  releaseSlots(released)
+}
+
+function commitHandlers(
+  surface: string,
+  pending: Map<string, UiEventHandler>
+): void {
+  const released: Promise<number>[] = []
+  for (const key of [...(surfaceSlots.get(surface) ?? [])]) {
+    if (!pending.has(key)) {
+      const slot = detachSlot(key)
+      if (slot) released.push(slot)
+    }
+  }
   for (const [key, fn] of pending) uiHandlers.set(key, fn)
+  if (pending.size === 0) surfaceSlots.delete(surface)
+  else surfaceSlots.set(surface, new Set(pending.keys()))
+  releaseSlots(released)
 }
 
 async function serializeUiTree(
@@ -866,7 +998,7 @@ async function serializeUiTree(
   )
     return await serializeUiTree((node as StateRef<unknown>).value, depth, path, pending)
   if (typeof node === 'function')
-    return { slot: await slotFor(path.join('/'), node as UiEventHandler, pending) }
+    return { slot: await slotFor(path, node as UiEventHandler, pending) }
   if (node === null || typeof node === 'boolean') return node as Data
   if (typeof node === 'string') {
     if (bytes(node) > 65536) failure('Resource_limit')
@@ -890,12 +1022,10 @@ async function serializeUiTree(
     const out: { [key: string]: Data } = Object.create(null)
     for (const key of Object.keys(node as object)) {
       if (bytes(key) > 128) failure('Resource_limit')
-      out[key] = await serializeUiTree(
-        (node as { [key: string]: unknown })[key],
-        depth + 1,
-        [...path, key],
-        pending
-      )
+      /* Optional props authored as undefined are omitted, matching data(). */
+      const value = (node as { [key: string]: unknown })[key]
+      if (value === undefined) continue
+      out[key] = await serializeUiTree(value, depth + 1, [...path, key], pending)
     }
     return out
   }
@@ -912,30 +1042,60 @@ export interface StateRef<T> {
 
 const panelBindings = new Map<string, () => unknown>()
 let renderQueued = false
+/* Set when a state write lands during a pass: the pass re-runs instead of a
+   second pass racing it. Two passes in flight could deliver an older tree after
+   a newer one and leave the host showing stale content. */
+let renderDirty = false
+/* A state write outside a host invocation has no turn to serialize in: the
+   runtime only executes while the host drives it. Remember the write and push
+   it at the end of the next invocation instead of dropping the render. */
+let renderDeferred = false
 
 function scheduleRender(): void {
-  if (renderQueued || panelBindings.size === 0) return
+  if (panelBindings.size === 0) return
+  if (!activeHost) {
+    renderDeferred = true
+    return
+  }
+  renderDirty = true
+  if (renderQueued) return
   renderQueued = true
-  const task = Promise.resolve().then(async () => {
-    renderQueued = false
+  track(Promise.resolve().then(runRender))
+}
+
+/* Serialize and publish one surface tree. Bindings commit only after the host
+   accepts the tree; a rejected render hands its provisional slots back, so
+   initial, explicit and reactive updates share one cleanup path. */
+async function publishTree(
+  surface: string,
+  build: () => unknown | Promise<unknown>
+): Promise<void> {
+  const pending = new Map<string, UiEventHandler>()
+  try {
+    const tree = await serializeUiTree(await build(), 0, [surface], pending)
+    await call((host) => host.setUiTree(surface, tree))
+    commitHandlers(surface, pending)
+  } catch (error) {
+    rollbackHandlers(surface, pending)
+    throw error
+  }
+}
+
+/* One pass at a time, repeated until the tree stops changing. */
+async function runRender(): Promise<void> {
+  while (renderDirty) {
+    renderDirty = false
     for (const [key, view] of panelBindings) {
       try {
-        const pending = new Map<string, UiEventHandler>()
-        const tree = await serializeUiTree(await view(), 0, [key], pending)
-        await call((host) => host.setUiTree(key, tree))
-        commitHandlers(pending)
+        await publishTree(key, view)
       } catch (error) {
-        if (error instanceof PluginError && error.code === 'Invalid_request') {
-          // no active invocation — state written outside a host context
-          return
-        }
-        diagnostic('error', [
-          error instanceof Error ? error : String(error),
-        ])
+        /* A rejected render (malformed tree, host-side rejection) must be
+           visible: the surface keeps showing the previous tree. */
+        diagnostic('error', [error instanceof Error ? error : String(error)])
       }
     }
-  })
-  track(task)
+  }
+  renderQueued = false
 }
 
 const stateRefs = new WeakSet<object>()
@@ -969,11 +1129,10 @@ function surfaceKey(value: string): string {
    StateRef values anywhere — the serializer unwraps them. */
 type UiProps = Record<string, unknown>
 
-function checkedKeys(props: UiProps, allowed: string[], kind: string): void {
+function checkedKeys(props: UiProps, allowed: string[]): void {
   for (const key of Object.keys(props)) {
     if (!allowed.includes(key)) failure('Invalid_request')
   }
-  if (typeof kind !== 'string') failure('Invalid_request')
 }
 
 function frozenNode(kind: string, props: UiProps): UiTree {
@@ -985,7 +1144,7 @@ export const ui = surface({
     props: string | { content: unknown; size?: unknown; weight?: unknown; lineHeight?: unknown; color?: unknown; mono?: unknown; align?: unknown }
   ): UiTree {
     if (typeof props === 'string') return frozenNode('text', { content: props })
-    checkedKeys(props as UiProps, ['content', 'size', 'weight', 'lineHeight', 'color', 'mono', 'align'], 'text')
+    checkedKeys(props as UiProps, ['content', 'size', 'weight', 'lineHeight', 'color', 'mono', 'align'])
     return frozenNode('text', props as UiProps)
   },
   button(props: {
@@ -995,7 +1154,7 @@ export const ui = surface({
     icon?: unknown
     children?: unknown[]
   }): UiTree {
-    checkedKeys(props as UiProps, ['label', 'onPress', 'variant', 'icon', 'children'], 'button')
+    checkedKeys(props as UiProps, ['label', 'onPress', 'variant', 'icon', 'children'])
     if (typeof props.onPress !== 'function') failure('Invalid_request')
     /* state refs unwrap at serialization time, so only validate plain
        strings here; resolved values are still validated host-side */
@@ -1012,7 +1171,7 @@ export const ui = surface({
     onChange: UiEventHandler
     onSubmit?: UiEventHandler
   }): UiTree {
-    checkedKeys(props as UiProps, ['value', 'placeholder', 'onChange', 'onSubmit'], 'input')
+    checkedKeys(props as UiProps, ['value', 'placeholder', 'onChange', 'onSubmit'])
     if (typeof props.onChange !== 'function') failure('Invalid_request')
     return frozenNode('text-input', props as UiProps)
   },
@@ -1021,28 +1180,28 @@ export const ui = surface({
     label: unknown
     onToggle: UiEventHandler
   }): UiTree {
-    checkedKeys(props as UiProps, ['checked', 'label', 'onToggle'], 'checkbox')
+    checkedKeys(props as UiProps, ['checked', 'label', 'onToggle'])
     if (typeof props.onToggle !== 'function') failure('Invalid_request')
     return frozenNode('checkbox', props as UiProps)
   },
   link(props: { label: unknown; url: unknown }): UiTree {
-    checkedKeys(props as UiProps, ['label', 'url'], 'link')
+    checkedKeys(props as UiProps, ['label', 'url'])
     return frozenNode('link', props as UiProps)
   },
   column(props: { gap?: unknown; padding?: unknown; paddingHorizontal?: unknown; paddingVertical?: unknown; main?: unknown; cross?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; width?: unknown; maxWidth?: unknown; height?: unknown; widthViewport?: unknown; heightViewport?: unknown; shrink?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('column', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth', 'height', 'widthViewport', 'heightViewport', 'shrink', 'children'], 'column')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth', 'height', 'widthViewport', 'heightViewport', 'shrink', 'children'])
     return frozenNode('column', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
   row(props: { gap?: unknown; padding?: unknown; paddingHorizontal?: unknown; paddingVertical?: unknown; main?: unknown; cross?: unknown; background?: unknown; borderColor?: unknown; borderWidth?: unknown; cornerRadius?: unknown; shadow?: unknown; width?: unknown; maxWidth?: unknown; height?: unknown; widthViewport?: unknown; heightViewport?: unknown; shrink?: unknown; flexWrap?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('row', { children: props })
-    checkedKeys(props as UiProps, ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth', 'height', 'widthViewport', 'heightViewport', 'shrink', 'flexWrap', 'children'], 'row')
+    checkedKeys(props as UiProps, ['gap', 'padding', 'paddingHorizontal', 'paddingVertical', 'main', 'cross', 'background', 'borderColor', 'borderWidth', 'cornerRadius', 'shadow', 'width', 'maxWidth', 'height', 'widthViewport', 'heightViewport', 'shrink', 'flexWrap', 'children'])
     if (props && typeof props === 'object' && 'flexWrap' in props && typeof (props as UiProps).flexWrap !== 'boolean' && !(stateRefs.has((props as UiProps).flexWrap as object))) failure('Invalid_request')
     return frozenNode('row', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
   grid(props: { columns: unknown; gap?: unknown; padding?: unknown } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('grid', { columns: 1, children: props })
-    checkedKeys(props as UiProps, ['columns', 'gap', 'padding', 'children'], 'grid')
+    checkedKeys(props as UiProps, ['columns', 'gap', 'padding', 'children'])
     const columns = (props as UiProps).columns
     if (
       typeof columns !== 'number' &&
@@ -1059,7 +1218,7 @@ export const ui = surface({
     stroke?: unknown
     strokeWidth?: unknown
   }): UiTree {
-    checkedKeys(props as UiProps, ['diameter', 'fill', 'stroke', 'strokeWidth'], 'circle')
+    checkedKeys(props as UiProps, ['diameter', 'fill', 'stroke', 'strokeWidth'])
     return frozenNode('circle', props as UiProps)
   },
   /* normalized 0..1 scalar input; callers map it into their own units. */
@@ -1068,7 +1227,7 @@ export const ui = surface({
     label: unknown
     onChange: UiEventHandler
   }): UiTree {
-    checkedKeys(props as UiProps, ['value', 'label', 'onChange'], 'slider')
+    checkedKeys(props as UiProps, ['value', 'label', 'onChange'])
     if (typeof props.onChange !== 'function') failure('Invalid_request')
     return frozenNode('slider', props as UiProps)
   },
@@ -1076,11 +1235,11 @@ export const ui = surface({
      floating children in ui.align to choose an edge or corner. */
   overlay(props: { alignment?: unknown; children?: unknown[] } | unknown[], children?: unknown[]): UiTree {
     if (Array.isArray(props)) return frozenNode('overlay', { children: props })
-    checkedKeys(props as UiProps, ['alignment', 'children'], 'overlay')
+    checkedKeys(props as UiProps, ['alignment', 'children'])
     return frozenNode('overlay', { ...(props as UiProps), children: children ?? (props as UiProps).children })
   },
   align(props: { alignment: unknown; child: unknown }): UiTree {
-    checkedKeys(props as UiProps, ['alignment', 'child'], 'align')
+    checkedKeys(props as UiProps, ['alignment', 'child'])
     return frozenNode('align', props as UiProps)
   },
   /* pointer-enter/leave wrapper for hover-reveal chrome. The callback
@@ -1090,12 +1249,18 @@ export const ui = surface({
     opacity?: unknown
     onHover: UiEventHandler
   }): UiTree {
-    checkedKeys(props as UiProps, ['child', 'opacity', 'onHover'], 'hoverable')
+    checkedKeys(props as UiProps, ['child', 'opacity', 'onHover'])
     if (typeof props.onHover !== 'function') failure('Invalid_request')
     return frozenNode('hoverable', props as UiProps)
   },
   scroll(child: unknown, orientation?: unknown): UiTree {
-    if (orientation !== undefined && orientation !== 'vertical' && orientation !== 'horizontal') failure('Invalid_request')
+    if (
+      orientation !== undefined &&
+      orientation !== 'vertical' &&
+      orientation !== 'horizontal' &&
+      !(orientation !== null && typeof orientation === 'object' && stateRefs.has(orientation as object))
+    )
+      failure('Invalid_request')
     return frozenNode('scroll', orientation === undefined ? { child } : { child, orientation })
   },
   divider(): UiTree {
@@ -1127,7 +1292,7 @@ export const ui = surface({
     children?: unknown[]
   ): UiTree {
     if (Array.isArray(props)) return frozenNode('canvas', { children: props })
-    checkedKeys(props as UiProps, ['children', 'background', 'offsetX', 'offsetY', 'scale', 'panEnabled', 'cursor', 'onPointer', 'onWheel', 'onViewport', 'onMeasure'], 'canvas')
+    checkedKeys(props as UiProps, ['children', 'background', 'offsetX', 'offsetY', 'scale', 'panEnabled', 'cursor', 'onPointer', 'onWheel', 'onViewport', 'onMeasure'])
     if (
       (props.onViewport !== undefined && typeof props.onViewport !== 'function') ||
       (props.onPointer !== undefined && typeof props.onPointer !== 'function') ||
@@ -1151,7 +1316,7 @@ export const ui = surface({
     measure?: boolean
     child: unknown
   }): UiCanvasChild {
-    checkedKeys(props as UiProps, ['key', 'x', 'y', 'measure', 'child'], 'positioned')
+    checkedKeys(props as UiProps, ['key', 'x', 'y', 'measure', 'child'])
     if (props.measure !== undefined && typeof props.measure !== 'boolean')
       failure('Invalid_request')
     return Object.freeze({ type: 'node', ...(props as UiProps) }) as UiCanvasChild
@@ -1166,9 +1331,7 @@ export const ui = surface({
   }): UiCanvasChild {
     checkedKeys(
       props as UiProps,
-      ['key', 'x', 'y', 'commands', 'stroke', 'strokeWidth'],
-      'path'
-    )
+      ['key', 'x', 'y', 'commands', 'stroke', 'strokeWidth'])
     return Object.freeze({ type: 'path', ...(props as UiProps) }) as UiCanvasChild
   },
   /* raster/vector image. url is http(s), or asset:<path> for a file in
@@ -1185,7 +1348,7 @@ export const ui = surface({
     maxWidth?: unknown
     maxHeight?: unknown
   }): UiTree {
-    checkedKeys(props as UiProps, ['url', 'alt', 'width', 'height', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight'], 'image')
+    checkedKeys(props as UiProps, ['url', 'alt', 'width', 'height', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight'])
     return frozenNode('image', props as UiProps)
   },
   /* embedded remote audio/video playback. The host owns the platform
@@ -1197,14 +1360,14 @@ export const ui = surface({
     width?: unknown
     height?: unknown
   }): UiTree {
-    checkedKeys(props as UiProps, ['kind', 'url', 'width', 'height'], 'media')
+    checkedKeys(props as UiProps, ['kind', 'url', 'width', 'height'])
     if (props.kind !== 'audio' && props.kind !== 'video') failure('Invalid_request')
     return frozenNode('media', props as UiProps)
   },
   /* host-typeset KaTeX math. display=true uses displayMode; the host
      owns platform rendering and may fall back to source text. */
   math(props: { tex: unknown; display?: unknown; color?: unknown; fontSize?: unknown }): UiTree {
-    checkedKeys(props as UiProps, ['tex', 'display', 'color', 'fontSize'], 'math')
+    checkedKeys(props as UiProps, ['tex', 'display', 'color', 'fontSize'])
     return frozenNode('math', props as UiProps)
   },
   /* Inline rich-text flow: mixed emphasis, internal/external links and
@@ -1212,7 +1375,7 @@ export const ui = surface({
      vocabulary, unlike adjacent text/link nodes which are discrete blocks. */
   richText(props: { runs: readonly UiInlineRun[] } | readonly UiInlineRun[]): UiTree {
     if (Array.isArray(props)) return frozenNode('rich-text', { runs: props })
-    checkedKeys(props as UiProps, ['runs'], 'rich-text')
+    checkedKeys(props as UiProps, ['runs'])
     return frozenNode('rich-text', props as UiProps)
   },
   /* Generic drag vocabulary. dropTarget only registers geometry/identity;
@@ -1221,7 +1384,7 @@ export const ui = surface({
      Plugins compose these primitives for kanban reorder, palettes, resize
      handles, or any other drag interaction — the host has no domain model. */
   dropTarget(props: { key: unknown; group: unknown; child: unknown }): UiTree {
-    checkedKeys(props as UiProps, ['key', 'group', 'child'], 'drop-target')
+    checkedKeys(props as UiProps, ['key', 'group', 'child'])
     return frozenNode('drop-target', props as UiProps)
   },
   dragSource(props: {
@@ -1237,9 +1400,7 @@ export const ui = surface({
   }): UiTree {
     checkedKeys(
       props as UiProps,
-      ['key', 'group', 'activationDelayMs', 'activationTolerancePx', 'child', 'onDragStart', 'onDragOver', 'onDrop', 'onDragCancel'],
-      'drag-source'
-    )
+      ['key', 'group', 'activationDelayMs', 'activationTolerancePx', 'child', 'onDragStart', 'onDragOver', 'onDrop', 'onDragCancel'])
     for (const callback of [props.onDragStart, props.onDragOver, props.onDrop, props.onDragCancel]) {
       if (callback !== undefined && typeof callback !== 'function') failure('Invalid_request')
     }
@@ -1249,7 +1410,7 @@ export const ui = surface({
      block with the sidebar machinery — plugins never reimplement block
      rendering */
   block(props: { uuid: unknown; editable?: unknown }): UiTree {
-    checkedKeys(props as UiProps, ['uuid', 'editable'], 'block')
+    checkedKeys(props as UiProps, ['uuid', 'editable'])
     return frozenNode('block', props as UiProps)
   },
 })
@@ -1360,6 +1521,9 @@ const eventSubscribed: Record<EventKind, boolean> = {
   'macro-render': false,
 }
 
+/* A rejected subscription must leave no trace: the handler would otherwise
+   stay bound, and a later retry for the same kind would subscribe once but
+   dispatch every event to both the failed and the successful handler. */
 function onHostEvent(
   kind: EventKind,
   handler: (payload: Record<string, unknown>) => unknown
@@ -1375,9 +1539,16 @@ function onHostEvent(
         return []
       })
     )
-  ).then(() => {
-    eventSubscribed[kind] = true
-  })
+  ).then(
+    () => {
+      eventSubscribed[kind] = true
+    },
+    (error: unknown) => {
+      const index = eventHandlers[kind].indexOf(handler)
+      if (index >= 0) eventHandlers[kind].splice(index, 1)
+      throw error
+    }
+  )
 }
 
 
@@ -1390,26 +1561,8 @@ const forbiddenNetworkHeaders = new Set([
   'proxy-authorization',
 ])
 
-function omitUndefinedNetworkOptions(value: unknown): unknown {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
-  const copy = Object.create(Object.getPrototypeOf(value))
-  for (const key of Reflect.ownKeys(value)) {
-    const descriptor = Object.getOwnPropertyDescriptor(value, key)
-    if (!descriptor) continue
-    if (
-      typeof key === 'string' &&
-      (key === 'method' || key === 'headers' || key === 'body') &&
-      'value' in descriptor &&
-      descriptor.value === undefined
-    )
-      continue
-    Object.defineProperty(copy, key, descriptor)
-  }
-  return copy
-}
-
 function networkRequest(value: unknown): Data {
-  const copy = data(omitUndefinedNetworkOptions(value))
+  const copy = data(value)
   if (!copy || typeof copy !== 'object' || Array.isArray(copy))
     failure('Invalid_request')
   const input = copy as Record<string, unknown>
@@ -1555,19 +1708,26 @@ async function dispatchNetworkStreamEvent(
 
 function ensureNetworkEvents(): Promise<void> {
   if (!networkEventsReady) {
-    networkEventsReady = onHostEvent('network', (payload) =>
+    /* A transient subscription failure (stale context, retired invocation)
+       must not cache a rejected promise and disable streaming for the rest of
+       the session. */
+    const attempt = onHostEvent('network', (payload) =>
       dispatchNetworkStreamEvent(payload)
     )
+    networkEventsReady = attempt
+    void attempt.catch(() => {
+      if (networkEventsReady === attempt) networkEventsReady = null
+    })
   }
   return networkEventsReady
 }
 
-async function registerSurfaceWithKind(
+/* One descriptor vocabulary for every surface entry point: registerPanel,
+   panel and popup accept the same fields, limits and lifecycle. */
+function surfaceDescriptor(
   kind: 'panel' | 'popup',
-  descriptor: UiSurfaceDescriptor,
-  view: () => unknown
-): Promise<void> {
-  if (typeof view !== 'function') failure('Invalid_request')
+  descriptor: UiSurfaceDescriptor
+): UiSurfaceDescriptor {
   const copy = data(descriptor)
   const allowedKeys = ['key', 'title', 'width', 'height', 'chrome']
   if (
@@ -1588,8 +1748,7 @@ async function registerSurfaceWithKind(
     failure('Invalid_request')
   if (bytes(copy.key) > 64 || bytes(copy.title) > 128)
     failure('Resource_limit')
-  const key = copy.key as string
-  const surface = { key, title: copy.title as string, kind } as {
+  const surface = { key: copy.key, title: copy.title, kind } as {
     key: string
     title: string
     kind: string
@@ -1600,12 +1759,22 @@ async function registerSurfaceWithKind(
   if (typeof copy.width === 'number') surface.width = copy.width
   if (typeof copy.height === 'number') surface.height = copy.height
   if (typeof copy.chrome === 'string') surface.chrome = copy.chrome
-  await call((host) => host.registerSurface(surface as unknown as UiSurfaceDescriptor))
+  return surface as unknown as UiSurfaceDescriptor
+}
+
+async function registerSurfaceWithKind(
+  kind: 'panel' | 'popup',
+  descriptor: UiSurfaceDescriptor,
+  view?: () => unknown
+): Promise<void> {
+  if (view !== undefined && typeof view !== 'function')
+    failure('Invalid_request')
+  const surface = surfaceDescriptor(kind, descriptor)
+  const key = surface.key
+  await call((host) => host.registerSurface(surface))
+  if (view === undefined) return
+  await publishTree(key, view)
   panelBindings.set(key, view)
-  const pending = new Map<string, UiEventHandler>()
-  const tree = await serializeUiTree(await view(), 0, [key], pending)
-  await call((host) => host.setUiTree(key, tree))
-  commitHandlers(pending)
 }
 
 function graphSchema<T>(method: string, ...args: unknown[]): Promise<T> {
@@ -1650,19 +1819,20 @@ export const logseq = surface({
       tagProperties?: Array<{ name: string; schema?: Partial<PropertySchema> }>
     } = {}) {
       const { tagProperties, ...options } = opts
-      if (tagProperties !== undefined) {
-        if (!Array.isArray(tagProperties)) failure('Invalid_request')
-        if (tagProperties.length > 32) failure('Resource_limit')
-        for (const prop of tagProperties) propertyKey(prop.name)
+      if (tagProperties === undefined) {
+        return graphSchema<PageEntity>('createTag', name, options)
       }
-      const tag = await graphSchema<PageEntity>('createTag', name, options)
-      for (const prop of tagProperties ?? []) {
-        if (!(await logseq.Editor.getProperty(prop.name))) {
-          await logseq.Editor.upsertProperty(prop.name, prop.schema)
-        }
-        await logseq.Editor.addTagProperty(tag.uuid, prop.name)
+      const specs = data(tagProperties)
+      if (!Array.isArray(specs)) failure('Invalid_request')
+      if (specs.length > 32) failure('Resource_limit')
+      for (const prop of specs) {
+        if (!prop || typeof prop !== 'object' || Array.isArray(prop))
+          failure('Invalid_request')
+        propertyKey(prop.name as string)
       }
-      return tag
+      /* tagProperties definitions and links travel in the same host request:
+         the old loop spent up to three round trips per property. */
+      return graphSchema<PageEntity>('createTagWithProperties', name, options, specs)
     },
     upsertProperty(key: string, schema: Partial<PropertySchema> = {}, opts: { name?: string } = {}) {
       return graphSchema<PageEntity>('upsertProperty', key, schema, opts)
@@ -2102,36 +2272,24 @@ export const logseq = surface({
       const copy = data(value) as Record<string, unknown>
       return typeof copy.key === 'string' ? copy.key : ''
     },
-    registerPanel(descriptor: UiSurfaceDescriptor): Promise<void> {
-      if (!activating) return Promise.reject(new PluginError('Unsupported'))
-      const copy = data(descriptor)
-      if (
-        !copy ||
-        typeof copy !== 'object' ||
-        Array.isArray(copy) ||
-        Object.keys(copy).length !== 2 ||
-        typeof copy.key !== 'string' ||
-        typeof copy.title !== 'string' ||
-        !/^[a-zA-Z0-9_.-]+$/.test(copy.key) ||
-        !copy.title.length
-      )
-        failure('Invalid_request')
-      if (bytes(copy.key) > 64 || bytes(copy.title) > 128)
-        failure('Resource_limit')
-      const surface = { key: copy.key, title: copy.title }
-      return call((host) => host.registerSurface(surface))
+    /* Legacy panel entry point, unified with panel/popup: the same
+       descriptor vocabulary and lifecycle. Passing a view binds it like
+       panel(); omitting it leaves the surface for explicit setTree pushes. */
+    registerPanel(
+      descriptor: UiSurfaceDescriptor,
+      view?: () => unknown
+    ): Promise<void> {
+      return registerSurfaceWithKind('panel', descriptor, view)
     },
     async setTree(key: string, tree: UiTree): Promise<void> {
       const surface = surfaceKey(key)
-      const pending = new Map<string, UiEventHandler>()
-      const serialized = await serializeUiTree(tree, 0, [surface], pending)
-      await call((host) => host.setUiTree(surface, serialized))
-      commitHandlers(pending)
+      await publishTree(surface, () => tree)
     },
     async panel(
       descriptor: UiSurfaceDescriptor,
       view: () => unknown
     ): Promise<void> {
+      if (typeof view !== 'function') failure('Invalid_request')
       return registerSurfaceWithKind('panel', descriptor, view)
     },
     /* a popup surface floats anchored below the toolbar instead of
@@ -2142,6 +2300,7 @@ export const logseq = surface({
       descriptor: UiSurfaceDescriptor,
       view: () => unknown
     ): Promise<void> {
+      if (typeof view !== 'function') failure('Invalid_request')
       return registerSurfaceWithKind('popup', descriptor, view)
     },
     /* plugin-controlled popup visibility: close after selection, open
@@ -2368,6 +2527,10 @@ async function withHost<T>(
   activeHost = host
   try {
     const result = await action()
+    if (renderDeferred) {
+      renderDeferred = false
+      scheduleRender()
+    }
     await drainHostContinuations()
     return result
   } finally {
@@ -2376,8 +2539,20 @@ async function withHost<T>(
         const entry = diagnostics.shift()!
         await call((current) => current.log(entry.level, entry.text))
       }
-      diagnosticBytes = 0
+      if (diagnosticDropped) {
+        const dropped = diagnosticDropped
+        diagnosticDropped = 0
+        await call((current) =>
+          current.log('warn', `${dropped} diagnostic messages dropped`)
+        )
+      }
+    } catch {
+      /* Diagnostics are best effort: a rejected host log must not replace the
+         invocation's own result or error. */
     } finally {
+      diagnostics.length = 0
+      diagnosticBytes = 0
+      diagnosticDropped = 0
       activeHost = null
     }
   }

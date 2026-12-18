@@ -30,6 +30,8 @@ let on_index_progress repo (payload : Wire.t) =
     | _ -> ""
   in
   let status = str "status" in
+  let stage = str "stage" in
+  let previous = (Runtime.model ()).Model.index_build in
   let build_id =
     match Wire.get payload "build-id" with
     | Some (Wire.String s) -> Some s
@@ -37,13 +39,13 @@ let on_index_progress repo (payload : Wire.t) =
   in
   let notify_completion =
     status = "completed"
-    && (Runtime.model ()).Model.index_build.ib_notify_repo = Some repo
+    && previous.ib_notify_repo = Some repo
   in
   Runtime.send
     (Action.Search_index_progress
        { Model.ip_repo = repo
        ; ip_status = status
-       ; ip_stage = str "stage"
+       ; ip_stage = stage
        ; ip_progress =
            Option.value (Wire.map_get_int payload "progress") ~default:0
        ; ip_build_id = build_id
@@ -53,6 +55,12 @@ let on_index_progress repo (payload : Wire.t) =
     Toast.show ~kind:"success" (I18n.t "search/indices-rebuilt-success");
   match status, build_id with
   | "completed", Some bid ->
+      (* Index writes do not advance the graph basis. Idle also follows
+         failed builds, so only a successful FTS completion invalidates rows. *)
+      if stage = "search-index" && Runtime.repo () = repo
+         && not (previous.ib_repo = repo && previous.ib_build_id = build_id
+                 && previous.ib_status = "completed")
+      then !Runtime.refresh_full_text_queries ();
       ignore
         (Ui_services.timers_timeout
            (fun () ->
@@ -80,6 +88,11 @@ let dispatch kind payload =
           Toast.show ?key:t.Model.toast_key ?duration:t.toast_duration ~kind:t.toast_kind
             t.toast_text
       | None -> ())
+  | "daemon-stream-restored" ->
+      if payload = Wire.String (Runtime.repo ()) then begin
+        Subs.on_stream_restored ();
+        !Runtime.rtc_stream_restored ()
+      end
   | "sync-db-changes" ->
       Subs.on_db_changes payload;
       if Ui_services.env_native_block_controls () then Asset_dom.retry_pending ()

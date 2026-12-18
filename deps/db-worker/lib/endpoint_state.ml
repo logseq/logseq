@@ -14,7 +14,7 @@ let register_sync_app_state () =
   Dispatcher.register "thread-api/sync-app-state" (fun args ->
       (match args with
        | (Wire.Map fields as m) :: _ ->
-           Sync_auth.merge_app_state fields;
+           Sync_client.merge_app_state fields;
            (match Wire.get "git/current-repo" m with
             | Some Wire.Nil ->
                 Worker_log.error

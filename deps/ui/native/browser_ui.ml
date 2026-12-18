@@ -129,6 +129,48 @@ let file_name (f : Js.Json.t) : string =
 let file_size (f : Js.Json.t) : float =
   Option.value (Dom_ext.num_prop "size" f) ~default:0.
 
+(* A standalone WAL-mode backup on read-only media cannot create its sidecars.
+   SQLite's immutable mode ignores locks and journals, so only use it after
+   SQLITE_READONLY_DIRECTORY and reject any sidecar or concurrent change. *)
+let copy_standalone_backup path copy =
+  let path = Unix.realpath path in
+  let check_source () =
+    List.iter (fun suffix ->
+      match Unix.lstat (path ^ suffix) with
+      | exception Unix.Unix_error (Unix.ENOENT, _, _) -> ()
+      | _ -> raise (Sqlite3.SqliteError "READONLY"))
+      ["-wal"; "-shm"; "-journal"];
+    let stat = Unix.stat path in
+    stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime, stat.st_ctime
+  in
+  let before = check_source () in
+  let open Sqlite3 in
+  let& src = db_open ~mode:`READONLY ~uri:true
+      (Platform_native.resource_url path ^ "?immutable=1") in
+  copy src;
+  if check_source () <> before then raise (SqliteError "BUSY")
+
+(* Recovery must include committed WAL pages or fail if the writer excludes readers. *)
+let sqlite_snapshot path =
+  let open Sqlite3 in
+  let copy target src =
+    let& dst = db_open ~mode:`NO_CREATE target in
+    let backup = Backup.init ~src ~src_name:"main" ~dst ~dst_name:"main" in
+    let result =
+      Fun.protect ~finally:(fun () -> Rc.check (Backup.finish backup))
+        (fun () -> Backup.step backup (-1))
+    in
+    if result <> Rc.DONE then raise (SqliteError (Rc.to_string result))
+  in
+  let target = Filename.temp_file "logseq-recovery-" ".sqlite" in
+  Fun.protect ~finally:(fun () -> Sys.remove target) (fun () ->
+    let& src = db_open ~mode:`READONLY path in
+    (match exec src "PRAGMA schema_version" with
+     | Rc.READONLY when extended_errcode_int src = 1544 ->
+         copy_standalone_backup path (copy target)
+     | rc -> Rc.check rc; copy target src);
+    In_channel.with_open_bin target In_channel.input_all)
+
 let file_buffer (f : Js.Json.t) : Js.Typed_array.Uint8Array.t Js.Promise.t =
   try
     let data =
@@ -137,6 +179,8 @@ let file_buffer (f : Js.Json.t) : Js.Typed_array.Uint8Array.t Js.Promise.t =
       | None, Some data -> Transit.base64_decode data
       | None, None ->
           (match Dom_ext.str_prop "path" f with
+           | Some path when Dom_ext.bool_prop "sqlite-snapshot" f = Some true ->
+               sqlite_snapshot path
            | Some path ->
                let fd = Unix.openfile path [Unix.O_RDONLY; Unix.O_NONBLOCK] 0 in
                let ic = Unix.in_channel_of_descr fd in

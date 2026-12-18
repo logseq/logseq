@@ -62,8 +62,14 @@ type resolvers =
   }
 
 (* cljs *state* :export-options submap. *)
+type indent_style =
+  | Indent_dashes
+  | Indent_spaces
+  | Indent_no_indent
+  | Unknown_indent_style of string
+
 type export_options =
-  { indent_style : string
+  { indent_style : indent_style
   ; remove_page_ref_brackets : bool
   ; remove_emphasis : bool
   ; remove_tags : bool
@@ -88,8 +94,14 @@ type state =
   ; export_options : export_options
   }
 
+let indent_style_of_string = function
+  | "dashes" -> Indent_dashes
+  | "spaces" -> Indent_spaces
+  | "no-indent" -> Indent_no_indent
+  | style -> Unknown_indent_style style
+
 let default_export_options =
-  { indent_style = "dashes"
+  { indent_style = Indent_dashes
   ; remove_page_ref_brackets = false
   ; remove_emphasis = false
   ; remove_tags = false

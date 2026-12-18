@@ -239,7 +239,7 @@ let clipboard_write ~(fmt : S.fmt) (s : string) : unit Js.Promise.t =
   | S.Html ->
       Subs_state.promise_of_task
         (Platform.clipboard_write_rich_text ~text:s ~html:s)
-  | _ -> Host.clipboard_write s; Js.Promise.resolve ()
+  | _ -> Subs_state.promise_of_task (Platform.clipboard_write_text s)
 
 let copied_flash (st : S.t Signal.state) p =
   (let* _ = p in

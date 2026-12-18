@@ -68,13 +68,21 @@ val stop_graph_runtime :
   owner_source:string ->
   (unit, lifecycle_error) result Cli_effect.t
 
+val with_rollback :
+  succeeded:('a -> bool) ->
+  rollback:(unit -> unit Cli_effect.t) ->
+  (unit -> 'a Cli_effect.t) ->
+  'a Cli_effect.t
+
 val delete_graph :
+  generation:string option ->
   root_dir:string ->
   repo:string ->
   on_removed:(unit -> (unit, lifecycle_error) result Cli_effect.t) ->
   (bool, lifecycle_error) result Cli_effect.t
 
 val create_graph :
+  exclusive:bool ->
   root_dir:string ->
   repo:string ->
   (string, lifecycle_error) result Cli_effect.t

@@ -5,6 +5,7 @@ void logseq.ready(async () => {
     { key: 'enabled', type: 'boolean', title: 'Enabled', default: true },
     { key: 'label', type: 'string', title: 'Label', default: 'def' },
   ])
+  const latePanel = logseq.state('first')
   await logseq.App.registerToolbarItem(
     { key: 'probe-toolbar', label: 'Probe toolbar', icon: 'calendar' },
     () => {
@@ -27,6 +28,7 @@ void logseq.ready(async () => {
     { key: 'probe-shortcut', label: 'Probe shortcut', binding: 'ctrl+alt+a' },
     () => {
       text.value = 'shortcut'
+      latePanel.value = 'second'
     }
   )
   const events = logseq.state('none')
@@ -70,7 +72,13 @@ void logseq.ready(async () => {
     const args = Array.isArray(payload.arguments) ? payload.arguments.map(String) : []
     if (!slot || !args[0]?.startsWith(':linkpreview')) return
     await logseq.UI.setTree(slot, ui.row({ width: 400, height: 80 }, [
-      ui.image({ url: 'https://example.com/cover.png', alt: 'cover', width: 16, height: 16 }),
+      ui.image({
+        url: 'https://example.com/cover.png',
+        alt: 'cover',
+        width: 16,
+        height: 16,
+        minWidth: undefined,
+      }),
       ui.text('macro:' + String(args[1] ?? '')),
     ]) as never)
   })
@@ -213,4 +221,66 @@ void logseq.ready(async () => {
   })
 
   await logseq.Editor.setBulletThreading({ enabled: true, width: 2, color: '#ff8800' })
+
+  /* Slot bookkeeping regression: a view whose shape changes allocates a
+     path-keyed callback slot per new path, and the host's callback table is
+     bounded. Shrinking from 40 rows to 1 must hand the 39 unused slots back;
+     without that the second growth would need 79 live entries instead of 40.
+     Row counts stay well under the per-invocation host-call budget. */
+  const rows = logseq.state(40)
+  await logseq.UI.panel({ key: 'growth', title: 'Growth probe' }, () =>
+    ui.column(
+      Array.from({ length: rows.value }, (_, index) =>
+        ui.button({ label: 'row ' + String(index), onPress: () => {} })
+      )
+    ) as never
+  )
+  for (const count of [1, 40]) {
+    rows.value = count
+    await logseq.Settings.all()
+  }
+
+  /* Layout-switch regression: a panel that toggles between two layouts of 128
+     replaced controls must hand the obsolete slots back in one bounded release
+     request. One allocation per control plus the tree push plus one release
+     stays inside the 256-call host budget; a release call per old slot would
+     retire the runtime with Resource_limit. */
+  const layout = logseq.state<'bare' | 'flat' | 'nested'>('bare')
+  const flat = () =>
+    Array.from({ length: 128 }, (_, index) =>
+      ui.button({ label: 'flat ' + String(index), onPress: () => {} })
+    )
+  const nested = () =>
+    Array.from({ length: 128 }, (_, index) =>
+      ui.button({ label: 'nested ' + String(index), onPress: () => {} })
+    )
+  await logseq.UI.panel({ key: 'churn', title: 'Churn probe' }, () => {
+    const body =
+      layout.value === 'flat'
+        ? flat()
+        : layout.value === 'nested'
+          ? [ui.column(nested())]
+          : []
+    return ui.column([
+      ui.button({
+        label: 'switch layout',
+        onPress: () => {
+          layout.value =
+            layout.value === 'bare'
+              ? 'flat'
+              : layout.value === 'flat'
+                ? 'nested'
+                : 'bare'
+        },
+      }),
+      ...body,
+    ]) as never
+  })
+
+  /* registerPanel shares panel's descriptor vocabulary and publishes its view
+     through the same reactive bindings instead of requiring manual setTree. */
+  await logseq.UI.registerPanel(
+    { key: 'late-panel', title: 'Late panel', width: 0.5, height: 0.5, chrome: 'frameless' },
+    () => logseq.ui.text(latePanel.value)
+  )
 })

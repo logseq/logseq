@@ -878,6 +878,7 @@
  :graph.validation/config-unused-in-db-graphs-warning "在 DB 图谱中不会使用。"
  :graph.validation/invalid-blocks-detected "验证发现 {1} 个无效块。这些块可能存在问题。正在尝试修复无效块。请再次运行验证以检查它们是否已被修复。"
  :graph.validation/name-reserved-characters-warning "知识库名称不能包含以下保留字符："
+ :graph.validation/name-reserved-error "请换一个知识库名称。名称不能以“.”或“logseq_db_”开头，也不能使用保留名称“backup”或“Unlinked graphs”。"
  :graph.validation/reserved-character-asterisk "星号"
  :graph.validation/reserved-character-backslash "反斜杠"
  :graph.validation/reserved-character-colon "冒号"
