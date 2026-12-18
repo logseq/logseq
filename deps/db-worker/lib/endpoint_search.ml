@@ -180,9 +180,11 @@ let apply_search_dirty_ids repo search_db conn ids =
 
 let drain_search_dirty repo build_id search_db conn =
   let items_by_id = Hashtbl.create 31 in
+  let drained_ids = ref Search_dirty_set.empty in
   let rec loop () =
     match take_search_dirty repo build_id with
     | Dirty_ids ids ->
+        drained_ids := Search_dirty_set.union ids !drained_ids;
         let indexed = apply_search_dirty_ids repo search_db conn ids in
         List.iter
           (fun (item : Search_index.index_item) ->
@@ -196,7 +198,8 @@ let drain_search_dirty repo build_id search_db conn =
     | Dirty_build_inactive -> ()
   in
   loop ();
-  Hashtbl.fold (fun _ item acc -> item :: acc) items_by_id []
+  ( !drained_ids
+  , Hashtbl.fold (fun _ item acc -> item :: acc) items_by_id [] )
 
 (* clear-search-index-builds! — cljs calls this from close-db-aux!. *)
 let clear_search_index_builds repo =
@@ -667,22 +670,26 @@ let lt_build_blocks_index repo search_db (conn : conn) build_id : unit E.t =
     match remaining with
     | [] -> begin
         ensure_active_search_index_build repo build_id;
-        let dirty_indexed = drain_search_dirty repo build_id search_db conn in
+        let dirty_ids, dirty_indexed =
+          drain_search_dirty repo build_id search_db conn
+        in
         let vector_blocks =
           if include_vector_title then
-            match dirty_indexed with
-            | [] -> List.rev indexed_blocks_rev
-            | _ ->
-                let merged = Hashtbl.create (max 1 total) in
-                List.iter
-                  (fun (item : Search_index.index_item) ->
+            if Search_dirty_set.is_empty dirty_ids then
+              List.rev indexed_blocks_rev
+            else begin
+              let merged = Hashtbl.create (max 1 total) in
+              List.iter
+                (fun (item : Search_index.index_item) ->
+                   if not (Search_dirty_set.mem item.item_id dirty_ids) then
                      Hashtbl.replace merged item.item_id item)
-                  (List.rev indexed_blocks_rev);
-                List.iter
-                  (fun (item : Search_index.index_item) ->
-                     Hashtbl.replace merged item.item_id item)
-                  dirty_indexed;
-                Hashtbl.fold (fun _ item acc -> item :: acc) merged []
+                (List.rev indexed_blocks_rev);
+              List.iter
+                (fun (item : Search_index.index_item) ->
+                   Hashtbl.replace merged item.item_id item)
+                dirty_indexed;
+              Hashtbl.fold (fun _ item acc -> item :: acc) merged []
+            end
           else []
         in
         schedule_vector_index_rebuild repo build_id vector_blocks;
