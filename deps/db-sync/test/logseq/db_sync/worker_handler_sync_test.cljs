@@ -13,6 +13,7 @@
             [logseq.db-sync.test-sql :as test-sql]
             [logseq.db-sync.worker.http :as http]
             [logseq.db-sync.worker.handler.sync :as sync-handler]
+            [logseq.db-sync.worker.handler.ws :as ws-handler]
             [logseq.db-sync.worker.handler.semantic :as semantic-handler]
             [logseq.db-sync.worker.asset-link :as asset-link]
             [logseq.db-sync.worker.ws :as ws]
@@ -3899,7 +3900,9 @@
                   block-id (random-uuid)
                   _ (d/transact! conn [{:block/uuid block-id
                                         :block/name "encrypted-name"
-                                        :block/title "encrypted-title"}])
+                                        :block/title "encrypted-title"
+                                        :logseq.property.sync/large-title-object
+                                        {:asset-uuid (str (random-uuid)) :asset-type "txt"}}])
                   old-digest (storage/get-checksum sql)
                   journal (storage/fetch-tx-since sql 0)
                   self #js {:sql sql :env #js {"DB" #js {}}}
@@ -3937,6 +3940,45 @@
                         (is (= (:checksum pull) (storage/get-checksum sql)
                                (sync-checksum/recompute-checksum @restored)))
                         (is (= "encrypted-title" (:block/title (d/entity @restored [:block/uuid block-id]))))))))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
+
+(deftest plaintext-offloaded-title-retains-upload-checksum-test
+  (async done
+    (-> (with-memory-sql-async
+          (fn [sql]
+            (let [conn (storage/open-conn sql)
+                  id (random-uuid)
+                  _ (d/transact! conn [{:db/id -1 :block/uuid (random-uuid) :block/name "page"}
+                                       {:block/uuid id :block/page -1 :block/parent -1
+                                        :block/title (apply str (repeat 4097 "x"))}])
+                  digest (sync-checksum/recompute-checksum @conn)
+                  _ (d/transact! conn [{:block/uuid id :block/title ""
+                                        :logseq.property.sync/large-title-object
+                                        {:asset-uuid (str (random-uuid)) :asset-type "txt"}}])
+                  {:keys [metadata-rows node-addresses]} (storage/snapshot-index sql)
+                  rows (into metadata-rows (storage/snapshot-node-rows sql node-addresses))
+                  frame (#'sync-handler/frame-bytes (snapshot/encode-rows rows))
+                  upload (js/Request. (str "http://localhost/sync/graph-1/snapshot/upload"
+                                            "?reset=true&finished=true&checksum=" digest)
+                                      #js {:method "POST" :body frame})
+                  received (atom nil)
+                  socket #js {:readyState 1 :send #(reset! received (js/JSON.parse %))}
+                  self #js {:sql sql :env #js {"DB" #js {}} :graph-id "graph-1"}]
+              (is (not= digest (sync-checksum/recompute-checksum @conn)))
+              (p/with-redefs [sync-handler/<set-graph-ready-for-use! (fn [& _] (p/resolved true))
+                              index/<graph-sync-settings (fn [_ _] (p/resolved {:graph-ready-for-use? true
+                                                                               :graph-e2ee? false}))]
+                (p/let [response (sync-handler/handle-http self upload)
+                        _ (ws-handler/handle-ws-message! self socket (protocol/encode-message {:type "hello" :client "test"}))
+                        stream (sync-handler/handle-http #js {:sql sql}
+                                                         (js/Request. "http://localhost/sync/graph-1/snapshot/stream"))
+                        _ (.arrayBuffer stream)]
+                  (is (= 200 (.-status response) (.-status stream)))
+                  (is (= 0 (aget @received "t") (storage/get-t sql)))
+                  (is (not (storage/verified-checksum? sql)))
+                  (is (= digest (aget @received "checksum") (.get (.-headers stream) "x-snapshot-checksum")
+                         (storage/get-checksum sql))))))))
         (p/catch (fn [error] (is false (str error))))
         (p/finally done))))
 

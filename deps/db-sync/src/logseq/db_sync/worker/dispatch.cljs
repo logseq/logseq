@@ -28,17 +28,15 @@
   (let [^js namespace (.-LOGSEQ_SYNC_DO env)
         do-id (.idFromName namespace graph-id)
         stub (.get namespace do-id)]
-    (if (common/upgrade-request? request)
-      (.fetch stub request)
-      (do
-        (.set (.-searchParams new-url) "graph-id" graph-id)
-        (let [rewritten (platform/request (.toString new-url) request)
-              headers (.-headers rewritten)
-              actor (some-> request auth/token-from-request auth/unsafe-jwt-claims (aget "sub"))]
-          (.delete headers "x-logseq-sync-account")
-          (when (string? actor)
-            (.set headers "x-logseq-sync-account" actor))
-          (.fetch stub rewritten))))))
+    ;; Bind both HTTP and WebSocket admission to the graph selected by the router.
+    (.set (.-searchParams new-url) "graph-id" graph-id)
+    (let [rewritten (platform/request (.toString new-url) request)
+          headers (.-headers rewritten)
+          actor (some-> request auth/token-from-request auth/unsafe-jwt-claims (aget "sub"))]
+      (.delete headers "x-logseq-sync-account")
+      (when (string? actor)
+        (.set headers "x-logseq-sync-account" actor))
+      (.fetch stub rewritten))))
 
 (defn- scopes [claims]
   (-> (or (some-> claims (aget "scope")) "")

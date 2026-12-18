@@ -72,7 +72,7 @@
   (storage/get-checksum (.-sql self)))
 
 (defn snapshot-upload-finished? [^js self]
-  (not= "true" (snapshot-upload-phase self)))
+  (and (some? (.-sql self)) (not= "true" (snapshot-upload-phase self))))
 
 (defn- maybe-collect-index-rows! [^js self t]
   (let [previous-t (or (.-last-kvs-collection-t self) 0)
@@ -124,8 +124,9 @@
   (let [sql (.-sql self)
         phase (snapshot-upload-phase self)
         head (storage/get-t sql)
+        stored-checksum (storage/get-checksum sql)
         has-history? (or (pos? head)
-                         (some? (storage/get-checksum sql))
+                         (some? stored-checksum)
                          (and (= "false" phase) (storage/snapshot-index-complete? sql)))
         verify-checksum? (and has-history? (not (storage/verified-checksum? sql)))]
     (if-not (or expected-e2ee? verify-checksum?)
@@ -135,8 +136,15 @@
         (let [conn (.-conn self)
               before @conn
               current-e2ee? (ldb/get-graph-rtc-e2ee? before)
+              e2ee? (or expected-e2ee? current-e2ee?)
               change-mode? (and expected-e2ee? (not current-e2ee?))]
-          (if (or verify-checksum? (and has-history? change-mode?))
+          (cond
+            ;; Plaintext clients hash the original title before replacing it with an asset reference.
+            (and stored-checksum (not e2ee?)
+                 (seq (d/datoms before :aevt :logseq.property.sync/large-title-object)))
+            (p/resolved true)
+
+            (or verify-checksum? (and has-history? change-mode?))
             ;; Revalidate digests inherited from older snapshots once.
             ;; The bounded scan releases weakly held index nodes between turns.
             (let [validation (js/AbortController.)
@@ -144,7 +152,7 @@
                   release! (retain-graph-reader! self)]
               (set! (.-admission-checksum-validation self) validation)
               (-> (p/let [checksum (sync-checksum/<recompute-checksum-in-mode
-                                    before (or expected-e2ee? current-e2ee?) signal)]
+                                    before e2ee? signal)]
                     (if (and checksum
                              (not (.-aborted signal))
                              (identical? conn (.-conn self))
@@ -157,6 +165,8 @@
                   (p/finally (fn []
                                (set! (.-admission-checksum-validation self) nil)
                                (release!)))))
+
+            :else
             (do
               (when change-mode? (store-verified-graph! sql conn true nil))
               (p/resolved true))))))))
@@ -245,10 +255,9 @@
           graph-id)))))
 
 (defn graph-id-from-request [request]
-  (let [header-id (.get (.-headers request) "x-graph-id")
-        url (js/URL. (.-url request))
+  (let [url (js/URL. (.-url request))
         param-id (.get (.-searchParams url) "graph-id")
-        graph-id (or header-id param-id (graph-id-from-sync-path url))]
+        graph-id (or param-id (graph-id-from-sync-path url))]
     (when (seq graph-id)
       graph-id)))
 
