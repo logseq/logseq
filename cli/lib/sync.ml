@@ -460,7 +460,7 @@ let status_last_error status =
   | Some value when not (Edn_util.is_null value) -> Some value
   | _ -> None
 
-let invoke_global_config ?(create_empty_db = false) config =
+let invoke_global_config config =
   match (config.Cli_config.base_url, config.repo) with
   | Some base_url, _ ->
       Cli_effect.pure
@@ -470,7 +470,8 @@ let invoke_global_config ?(create_empty_db = false) config =
              timeout_span = config.timeout_span;
              profile_session = config.profile_session;
            })
-  | None, Some repo -> Server_runtime.ensure_server config repo ~create_empty_db
+  | None, Some repo ->
+      Server_runtime.ensure_server config repo ~create_empty_db:false
   | None, None -> Cli_effect.pure (Error (Error.missing_graph ()))
 
 let graphs_value graphs =
@@ -1104,77 +1105,96 @@ let invoke_download_graph mode _config invoke_config repo graph_id graph_e2ee
       | Some subscription -> subscription.Transport.close ()
       | None -> Cli_effect.pure ())
 
-let execute_download_with_remote mode config repo graph progress
-    progress_explicit e2ee_password remote_graph =
-  match remote_graph_id remote_graph with
-  | None ->
-      Cli_effect.pure
-        (Cli_result.error ~command:Command_id.Sync_download mode
-           (remote_graph_not_found graph))
-  | Some graph_id -> (
-      let graph_e2ee = remote_graph_e2ee remote_graph in
-      Server_runtime.ensure_server config repo ~create_empty_db:true
+let check_download_access config invoke_config repo graph e2ee_password =
+  prepare_worker_runtime invoke_config config >>= fun _ ->
+  Transport.thread_api_db_sync_list_remote_graphs invoke_config
+  >>= fun graphs ->
+  let download_info remote =
+    Option.map
+      (fun id -> (id, remote_graph_e2ee remote))
+      (remote_graph_id remote)
+  in
+  match Option.bind (find_remote_graph graph graphs) download_info with
+  | Some (graph_id, graph_e2ee) ->
+      ensure_e2ee_password_available config invoke_config repo e2ee_password
+        graph_e2ee
+      |> Cli_effect.map (Result.map (fun () -> (graph_id, graph_e2ee)))
+  | None -> Cli_effect.pure (Error (remote_graph_not_found graph))
+
+let preflight_download config repo graph e2ee_password =
+  match config.Cli_config.base_url with
+  | Some _ -> (
+      invoke_global_config config >>= function
+      | Error err -> Cli_effect.pure (Error err)
+      | Ok worker ->
+          check_download_access config worker repo graph e2ee_password)
+  | None -> (
+      (* Account requests need a worker, but must not publish the target graph. *)
+      let scratch =
+        Cli_primitive.create_repo
+          ("download-" ^ Cli_platform.Crypto.random_base64url 16)
+      in
+      Server_runtime.ensure_server config scratch ~create_empty_db:true
       >>= function
-      | Error err ->
-          Cli_effect.pure
-            (Cli_result.error ~command:Command_id.Sync_download mode err)
-      | Ok invoke_config -> (
-          let download_invoke_config =
-            sync_download_invoke_config invoke_config
-          in
-          prepare_worker_runtime invoke_config config >>= fun _ ->
-          ensure_e2ee_password_available config invoke_config repo e2ee_password
-            graph_e2ee
-          >>= function
-          | Error err ->
-              Cli_effect.pure
-                (Cli_result.error ~command:Command_id.Sync_download mode err)
-          | Ok () -> (
-              ensure_empty_download_db invoke_config repo >>= function
-              | Error err ->
-                  Cli_effect.pure
-                    (Cli_result.error ~command:Command_id.Sync_download mode err)
-              | Ok () ->
-                  let progress_enabled =
-                    download_progress_enabled config ~progress
-                      ~progress_explicit
-                  in
-                  maybe_connect_download_progress config download_invoke_config
-                    ~enabled:progress_enabled ~graph_id
-                  >>= fun subscription ->
-                  invoke_download_graph mode config download_invoke_config repo
-                    graph_id graph_e2ee subscription)))
+      | Error err -> Cli_effect.pure (Error err)
+      | Ok worker ->
+          Cli_effect.finally
+            (check_download_access config worker repo graph e2ee_password)
+            (fun () ->
+              Server_runtime.stop_server config scratch >>= function
+              | Ok _ -> Cli_effect.pure ()
+              | Error err -> Cli_effect.error (Failure err.message)))
+
+let create_download_target config repo graph =
+  let graphs = Server_runtime.graphs_dir config in
+  Cli_unix.mkdir_p graphs;
+  let dir = Filename.concat graphs (Graph_dir.graph_dir_name_of_repo repo) in
+  (* A competing creator can win while the remote checks are in flight. *)
+  match Cli_unix.mkdir_exclusive dir 0o700 with
+  | Already_exists ->
+      Cli_effect.pure
+        (Error
+           (Error.make Error.Graph_exists ("graph already exists: " ^ graph)))
+  | Created -> (
+      Server_runtime.create_graph config repo >>= function
+      | Error err -> Cli_effect.pure (Error err)
+      | Ok generation ->
+          Server_runtime.ensure_server
+            { config with graph_generation = Some generation }
+            repo ~create_empty_db:true)
 
 let execute_download mode config repo graph progress progress_explicit
     e2ee_password =
-  let graph_name = graph_string graph in
+  let graph = graph_string graph in
+  let fail err =
+    Cli_effect.pure
+      (Cli_result.error ~command:Command_id.Sync_download mode err)
+  in
   resolve_runtime_auth_if_available config >>= function
-  | Error err ->
-      Cli_effect.pure
-        (Cli_result.error ~command:Command_id.Sync_download mode err)
+  | Error err -> fail err
   | Ok config -> (
-      ( Server_runtime.create_graph config repo >>= function
-        | Error err -> Cli_effect.pure (Error err)
-        | Ok generation ->
-            invoke_global_config
-              { config with graph_generation = Some generation }
-              ~create_empty_db:true )
-      >>= function
-      | Error err ->
-          Cli_effect.pure
-            (Cli_result.error ~command:Command_id.Sync_download mode err)
-      | Ok global_config -> (
-          prepare_worker_runtime global_config config >>= fun _ ->
-          Transport.thread_api_db_sync_list_remote_graphs global_config
-          >>= fun remote_graphs ->
-          match find_remote_graph graph_name remote_graphs with
-          | None ->
-              Cli_effect.pure
-                (Cli_result.error ~command:Command_id.Sync_download mode
-                   (remote_graph_not_found graph_name))
-          | Some remote_graph ->
-              execute_download_with_remote mode config repo graph_name progress
-                progress_explicit e2ee_password remote_graph))
+      preflight_download config repo graph e2ee_password >>= function
+      | Error err -> fail err
+      | Ok (graph_id, graph_e2ee) -> (
+          create_download_target config repo graph >>= function
+          | Error err -> fail err
+          | Ok invoke_config -> (
+              prepare_worker_runtime invoke_config config >>= fun _ ->
+              ensure_empty_download_db invoke_config repo >>= function
+              | Error err -> fail err
+              | Ok () ->
+                  let download_config =
+                    sync_download_invoke_config invoke_config
+                  in
+                  let enabled =
+                    download_progress_enabled config ~progress
+                      ~progress_explicit
+                  in
+                  maybe_connect_download_progress config download_config
+                    ~enabled ~graph_id
+                  >>= fun subscription ->
+                  invoke_download_graph mode config download_config repo
+                    graph_id graph_e2ee subscription)))
 
 let validate_asset repo graph asset =
   match Edn_util.as_map asset with

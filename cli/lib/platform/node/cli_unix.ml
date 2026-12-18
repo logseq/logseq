@@ -97,22 +97,23 @@ module Lifecycle = struct
     task
 end
 
-let start_graph_runtime ~root_dir ~repo ~script ~owner_source ~create_empty_db
+let start_worker storage ~repo ~script ~owner_source ~create_empty_db
     ~generation =
-  let storage = Lifecycle.storage root_dir in
   Lifecycle.start
     (Lifecycle.start_options ?generation ~storage ~repo ~script
        ~owner:owner_source ~createEmpty:create_empty_db
        ~revision:Lifecycle.revision
        ~env:
          (Js.Dict.fromList
-            [ "LOGSEQ_BUILD_REVISION", Lifecycle.revision
-            ; "LOGSEQ_BUILD_TIME", Lifecycle.build_time ])
+            [
+              ("LOGSEQ_BUILD_REVISION", Lifecycle.revision);
+              ("LOGSEQ_BUILD_TIME", Lifecycle.build_time);
+            ])
        ())
   |> Lifecycle.of_promise
   |> Cli_effect.map (Result.map Js.Json.stringify)
 
-let stop_graph_runtime ~root_dir ~repo ~owner_source =
+let stop_worker ~root_dir ~repo ~owner_source =
   let storage = Lifecycle.storage root_dir in
   Lifecycle.retire storage Lifecycle.revision repo
   |> Js.Promise.then_ (fun retired ->
@@ -332,6 +333,52 @@ let copy_file source destination =
 let remove_tree path =
   run_unit "rm" path (fun () ->
       Fs.rm_sync path (Fs.rm_options ~recursive:true ~force:true ()))
+
+(* A download preflight needs the account's normal KV root but a private
+   graph store. Only the process that created it can stop this worker. *)
+let preflight_stores = Hashtbl.create 1
+
+let stop_preflight root_dir repo owner_source dir storage =
+  Lifecycle.stop storage repo owner_source
+  |> Lifecycle.of_promise
+  |> Cli_effect.map (function
+    | Error err when err.code <> "server-not-found" -> Error err
+    | _ ->
+        Hashtbl.remove preflight_stores (root_dir, repo);
+        remove_tree dir;
+        Ok ())
+
+let stop_graph_runtime ~root_dir ~repo ~owner_source =
+  match Hashtbl.find_opt preflight_stores (root_dir, repo) with
+  | None -> stop_worker ~root_dir ~repo ~owner_source
+  | Some (dir, storage) -> stop_preflight root_dir repo owner_source dir storage
+
+let start_graph_runtime ~root_dir ~repo ~script ~owner_source ~create_empty_db
+    ~generation =
+  let start storage generation =
+    start_worker storage ~repo ~script ~owner_source ~create_empty_db
+      ~generation
+  in
+  match (create_empty_db, generation) with
+  | true, None -> (
+      let open Cli_effect.Infix in
+      mkdir_p root_dir;
+      let dir = Filename.concat root_dir ("." ^ repo) in
+      mkdir dir 0o700;
+      let storage =
+        Lifecycle.resolve_storage root_dir (Filename.concat dir "graphs")
+      in
+      Hashtbl.add preflight_stores (root_dir, repo) (dir, storage);
+      ( Lifecycle.create storage repo |> Lifecycle.of_promise >>= function
+        | Error err -> Cli_effect.pure (Error err)
+        | Ok generation -> start storage (Some generation) )
+      >>= function
+      | Ok _ as result -> Cli_effect.pure result
+      | Error err -> (
+          stop_preflight root_dir repo owner_source dir storage >>= function
+          | Error cleanup -> Cli_effect.pure (Error cleanup)
+          | Ok () -> Cli_effect.pure (Error err)))
+  | _ -> start (Lifecycle.storage root_dir) generation
 
 let rename source destination =
   run_unit "rename" source (fun () -> Node.Fs.renameSync source destination)
