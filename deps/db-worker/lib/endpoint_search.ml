@@ -54,10 +54,161 @@ let node_runtime () = Runtime_env.kind () = Runtime_env.Node
 
 let is_blank s = Unicode.trim s = ""
 
+(* Dirty tracking is per graph and lock-free. While a full rebuild is
+   active, listener changes still write the current index (preserving the
+   existing cancellation behavior), and are also accumulated because a later
+   batch from the rebuild snapshot can overwrite them. The rebuild drains
+   each graph's dirty UUIDs against a fresh DataScript snapshot before it
+   marks the index complete. Atomic compare-and-set is needed because native
+   rebuilds and listener callbacks run on different threads. *)
+module Search_dirty_set = Set.Make (String)
+module Search_dirty_map = Map.Make (String)
+
+type search_dirty_build =
+  { dirty_build_id : string
+  ; dirty_ids : Search_dirty_set.t
+  }
+
+let search_dirty_builds = Atomic.make Search_dirty_map.empty
+
+let update_search_dirty_builds f =
+  let rec loop () =
+    let current = Atomic.get search_dirty_builds in
+    match f current with
+    | `No_update result -> result
+    | `Update (updated, result) ->
+        if Atomic.compare_and_set search_dirty_builds current updated then
+          result
+        else loop ()
+  in
+  loop ()
+
+let begin_search_dirty_build repo build_id =
+  update_search_dirty_builds (fun current ->
+      `Update
+        ( Search_dirty_map.add repo
+            { dirty_build_id = build_id; dirty_ids = Search_dirty_set.empty }
+            current
+        , () ))
+
+let mark_search_dirty repo ids =
+  match ids with
+  | [] -> false
+  | _ ->
+      update_search_dirty_builds (fun current ->
+          match Search_dirty_map.find_opt repo current with
+          | Some build ->
+              let dirty_ids =
+                List.fold_left
+                  (fun acc id -> Search_dirty_set.add id acc)
+                  build.dirty_ids ids
+              in
+              `Update
+                ( Search_dirty_map.add repo { build with dirty_ids } current
+                , true )
+          | None -> `No_update false)
+
+let clear_search_dirty_build repo build_id =
+  update_search_dirty_builds (fun current ->
+      match Search_dirty_map.find_opt repo current with
+      | Some build when build.dirty_build_id = build_id ->
+          `Update (Search_dirty_map.remove repo current, ())
+      | _ -> `No_update ())
+
+type search_dirty_take =
+  | Dirty_ids of Search_dirty_set.t
+  | Dirty_build_clean
+  | Dirty_build_inactive
+
+let take_search_dirty repo build_id =
+  update_search_dirty_builds (fun current ->
+      match Search_dirty_map.find_opt repo current with
+      | Some build when build.dirty_build_id = build_id ->
+          if Search_dirty_set.is_empty build.dirty_ids then
+            `No_update Dirty_build_clean
+          else
+            `Update
+              ( Search_dirty_map.add repo
+                  { build with dirty_ids = Search_dirty_set.empty }
+                  current
+              , Dirty_ids build.dirty_ids )
+      | _ -> `No_update Dirty_build_inactive)
+
+type search_dirty_finish =
+  | Dirty_finish_done
+  | Dirty_finish_pending
+  | Dirty_finish_inactive
+
+let finish_search_dirty_build repo build_id =
+  update_search_dirty_builds (fun current ->
+      match Search_dirty_map.find_opt repo current with
+      | Some build when build.dirty_build_id = build_id ->
+          if Search_dirty_set.is_empty build.dirty_ids then
+            `Update (Search_dirty_map.remove repo current, Dirty_finish_done)
+          else `No_update Dirty_finish_pending
+      | _ -> `No_update Dirty_finish_inactive)
+
+let block_eid_of_uuid db uuid =
+  match Seq.uncons (datoms db Avet ~a:"block/uuid" ~v:(Uuid uuid) ()) with
+  | Some (d, _) -> Some d.e
+  | None -> None
+
+let apply_search_dirty_ids repo search_db conn ids =
+  let id_list = Search_dirty_set.elements ids in
+  match id_list with
+  | [] -> []
+  | _ ->
+      let current_db = Datascript.db conn in
+      let include_vector_title =
+        Option.is_some (Worker_state.vector_index repo)
+      in
+      let eids = List.filter_map (block_eid_of_uuid current_db) id_list in
+      let indexed =
+        Search_index.index_batch current_db ~include_vector_title eids
+      in
+      let indexed_ids = Hashtbl.create (List.length indexed) in
+      List.iter
+        (fun (item : Search_index.index_item) ->
+           Hashtbl.replace indexed_ids item.item_id ())
+        indexed;
+      let missing =
+        List.filter (fun id -> not (Hashtbl.mem indexed_ids id)) id_list
+      in
+      if missing <> [] then Search_index.delete_blocks search_db missing;
+      if indexed <> [] then Search_index.upsert_blocks search_db indexed;
+      indexed
+
+let drain_search_dirty repo build_id search_db conn =
+  let items_by_id = Hashtbl.create 31 in
+  let drained_ids = ref Search_dirty_set.empty in
+  let rec loop () =
+    match take_search_dirty repo build_id with
+    | Dirty_ids ids ->
+        drained_ids := Search_dirty_set.union ids !drained_ids;
+        let indexed = apply_search_dirty_ids repo search_db conn ids in
+        List.iter
+          (fun (item : Search_index.index_item) ->
+             Hashtbl.replace items_by_id item.item_id item)
+          indexed;
+        loop ()
+    | Dirty_build_clean -> (
+        match finish_search_dirty_build repo build_id with
+        | Dirty_finish_done | Dirty_finish_inactive -> ()
+        | Dirty_finish_pending -> loop ())
+    | Dirty_build_inactive -> ()
+  in
+  loop ();
+  ( !drained_ids
+  , Hashtbl.fold (fun _ item acc -> item :: acc) items_by_id [] )
+
 (* clear-search-index-builds! — cljs calls this from close-db-aux!. *)
 let clear_search_index_builds repo =
   Worker_state.clear_search_index_build_id repo;
-  Worker_state.clear_vector_index_rebuild_id repo
+  Worker_state.clear_vector_index_rebuild_id repo;
+  update_search_dirty_builds (fun current ->
+      if Search_dirty_map.mem repo current then
+        `Update (Search_dirty_map.remove repo current, ())
+      else `No_update ())
 
 (* ---- get-search-db ---- *)
 
@@ -560,7 +711,34 @@ let lt_build_blocks_index repo search_db (conn : conn) build_id : unit E.t =
     match remaining with
     | [] -> begin
         ensure_active_search_index_build repo build_id;
-        schedule_vector_index_rebuild repo build_id (List.rev indexed_blocks_rev);
+        let drain_conn =
+          match Worker_state.datascript_conn repo with
+          | Some current -> current
+          | None -> conn
+        in
+        let dirty_ids, dirty_indexed =
+          drain_search_dirty repo build_id search_db drain_conn
+        in
+        let vector_blocks =
+          if include_vector_title then
+            if Search_dirty_set.is_empty dirty_ids then
+              List.rev indexed_blocks_rev
+            else begin
+              let merged = Hashtbl.create (max 1 total) in
+              List.iter
+                (fun (item : Search_index.index_item) ->
+                   if not (Search_dirty_set.mem item.item_id dirty_ids) then
+                     Hashtbl.replace merged item.item_id item)
+                (List.rev indexed_blocks_rev);
+              List.iter
+                (fun (item : Search_index.index_item) ->
+                   Hashtbl.replace merged item.item_id item)
+                dirty_indexed;
+              Hashtbl.fold (fun _ item acc -> item :: acc) merged []
+            end
+          else []
+        in
+        schedule_vector_index_rebuild repo build_id vector_blocks;
         Sqlite.exec search_db
           ~sql:(Printf.sprintf "PRAGMA user_version = %d" search_db_version)
           ~bind:[||];
@@ -843,6 +1021,7 @@ let search_build_blocks_indice_in_worker args : Wire.t E.t =
               | None -> E.pure Wire.nil
               | Some conn ->
                   let build_id = start_search_index_build repo in
+                  begin_search_dirty_build repo build_id;
                   let run () =
                     E.bind (E.sleep 0.) (fun () ->
                         E.finally
@@ -857,6 +1036,7 @@ let search_build_blocks_indice_in_worker args : Wire.t E.t =
                                        ; ("error", Printexc.to_string exn) ]);
                                 E.pure ()))
                           (fun () ->
+                             clear_search_dirty_build repo build_id;
                              if Worker_state.search_index_build_id repo
                                 = Some build_id
                              then
@@ -971,6 +1151,14 @@ let search_listener repo (r : tx_report) : unit =
           match Search_index.sync_search_indice ~include_vector_title r with
           | None -> Db_worker_effect.pure ()
           | Some { Search_index.blocks_to_remove; blocks_to_add } ->
+              let dirty_ids =
+                List.sort_uniq compare
+                  (blocks_to_remove
+                  @ List.map
+                      (fun (item : Search_index.index_item) -> item.item_id)
+                      blocks_to_add)
+              in
+              ignore (mark_search_dirty repo dirty_ids);
               Db_worker_effect.catch
                 (Db_worker_effect.bind
                    (search_delete_blocks

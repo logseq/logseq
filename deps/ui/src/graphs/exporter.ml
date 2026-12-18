@@ -167,14 +167,38 @@ let export_zip () =
        Toast.error (T.t "export/zip-error");
        Js.Promise.resolve ())
 
-let export_edn () =
-  let graph = repo () in
-  let* validation = Runtime.invoke1 "thread-api/validate-db" (Wire.String graph) in
+let validation_has_errors validation =
   match Wire.get validation "errors" with
   | Some errors when errors <> Wire.Nil && errors <> Wire.Array []
-                    && errors <> Wire.List [] && errors <> Wire.Map [] ->
-      Js.Promise.reject (Failure "Graph validation failed")
-  | _ ->
+                    && errors <> Wire.List [] && errors <> Wire.Map [] -> true
+  | _ -> false
+
+let repair_graph_before_export graph =
+  ignore
+    ((let* repair = Runtime.invoke1 "thread-api/validate-db" (Wire.String graph) in
+      if validation_has_errors repair then Toast.error (T.t "export/validation-repair-failed")
+      else Toast.success (T.t "export/validation-repair-success");
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+         Ui_services.log_error ("Graph validation repair failed", error);
+         Toast.error (T.t "export/validation-repair-failed");
+         Js.Promise.resolve ()))
+
+let export_edn () =
+  let graph = repo () in
+  let* validation =
+    Runtime.invoke2 "thread-api/validate-db" (Wire.String graph)
+      (Wire.Map [ Wire.kw "fix", Wire.Bool false ])
+  in
+  if validation_has_errors validation then begin
+    Dialogs_state.ask
+      ~title:(T.t "export/validation-repair-title")
+      ~desc:(T.t "export/validation-repair-required")
+      ~confirm_label:(T.t "export/validation-repair-action")
+      ~on_confirm:(fun () -> repair_graph_before_export graph)
+      ();
+    Js.Promise.resolve ()
+  end else
   let* w =
     Runtime.invoke2 "thread-api/export-edn" (Wire.String graph)
       (Wire.Map

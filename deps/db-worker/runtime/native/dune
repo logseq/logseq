@@ -4,7 +4,8 @@
  (modes native byte)
  (foreign_stubs
   (language c)
-  (names node_process_stubs file_stat_stubs))
+  (names node_process_stubs file_stat_stubs secret_store_stubs))
+ (c_library_flags (:standard (:include secret_link_flags.sexp)))
  (libraries
   mldoc
   angstrom
@@ -44,3 +45,13 @@
   (select eio_run.ml from
    (eio_windows -> eio_run.eio_windows.ml)
    (eio_posix -> eio_run.eio_posix.ml))))
+
+(rule
+ (target secret_link_flags.sexp)
+ (enabled_if (= %{system} linux))
+ (action (write-file %{target} "(-ldl)")))
+
+(rule
+ (target secret_link_flags.sexp)
+ (enabled_if (<> %{system} linux))
+ (action (write-file %{target} "()")))

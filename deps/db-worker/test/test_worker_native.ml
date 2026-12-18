@@ -261,6 +261,80 @@ let search_build_memory_tests () =
           (!build_peak < 4 * 1024 * 1024)))
     [ 0; 8000 ]
 
+let search_dirty_rebuild_test () =
+  let open Datascript in
+  let repo = "search-dirty-rebuild" in
+  let uuid = "00000000-0000-4000-8000-000000000101" in
+  let conn = conn_from_db (empty_db ~schema:(Db_schema.schema ()) ()) in
+  ignore (transact_conn conn
+    [ Entity { db_id = Some (Entity_id 1); attrs =
+        [ "block/uuid", One_value (Uuid uuid)
+        ; "block/title", One_value (String "stale title") ] } ]);
+  let sql = Sqlite.open_db ~path:":memory:" in
+  Search_index.create_tables_and_triggers sql;
+  let started = ref false in
+  let build_error = ref None in
+  let set_idle idle =
+    Worker_state.update_thread_atom "thread-atom/search-input-idle-status"
+      (Wire.Map
+         [ ( Wire.Keyword repo
+           , Wire.Map
+               [ Wire.Keyword "ts", Wire.Float (Time.epoch_ms_to_float (Time.now ()))
+               ; Wire.Keyword "idle?", Wire.Bool idle ] ) ])
+  in
+  Common_util.protect
+    ~finally:(fun () ->
+      Broadcast.set_post_fn (fun ~kind:_ ~payload:_ -> ());
+      Worker_state.update_thread_atom "thread-atom/search-input-idle-status" Wire.Nil;
+      Endpoint_search.clear_search_index_builds repo;
+      Sqlite.close sql)
+    (fun () ->
+      Broadcast.set_post_fn (fun ~kind ~payload ->
+        if kind = "thread-api/search-index-build-progress" then
+          match Transit_codec.of_string payload with
+          | Wire.Array [ _; Wire.Array [ _; progress ] ] ->
+              if Wire.get "progress" progress = Some (Wire.Int 0) then
+                started := true
+          | _ -> ());
+      set_idle false;
+      let build_id = Endpoint_search.start_search_index_build repo in
+      Endpoint_search.begin_search_dirty_build repo build_id;
+      let builder =
+        Thread.create
+          (fun () ->
+             try await (Endpoint_search.lt_build_blocks_index repo sql conn build_id)
+             with e -> build_error := Some (Printexc.to_string e))
+          ()
+      in
+      let rec wait_started remaining =
+        if !started then true
+        else if remaining <= 0 then false
+        else begin
+          Unix.sleepf 0.01;
+          wait_started (remaining - 1)
+        end
+      in
+      let observed_start = wait_started 200 in
+      check "dirty rebuild reaches idle wait after capturing its snapshot" observed_start;
+      if observed_start then begin
+        ignore (transact_conn conn
+          [ Add (Entity_id 1, "block/title", String "fresh title") ]);
+        check "rebuild change is recorded as dirty"
+          (Endpoint_search.mark_search_dirty repo [ uuid ]);
+        set_idle true
+      end
+      else set_idle true;
+      Thread.join builder;
+      check "dirty rebuild finishes" (!build_error = None);
+      check "dirty state is closed after rebuild"
+        (not (Endpoint_search.mark_search_dirty repo [ uuid ]));
+      let rows =
+        Sqlite.query sql ~sql:"SELECT title FROM blocks WHERE id = ?"
+          ~bind:[| Sqlite.Text uuid |]
+      in
+      check "dirty rebuild indexes the fresh title"
+        (rows = [ [| Sqlite.Text "fresh title" |] ]))
+
 let graph_store_memory_tests () =
   let open Datascript in
   let path = Filename.temp_file "graph_store_memory" ".sqlite" in
@@ -587,6 +661,7 @@ let () =
   let _worker_db_dir = setup () in
   search_normalization_memory_tests ();
   search_build_memory_tests ();
+  search_dirty_rebuild_test ();
   graph_store_durability_tests ();
   graph_store_batch_listener_tests ();
   graph_store_memory_tests ();
