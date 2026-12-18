@@ -262,6 +262,13 @@ static int logseq_secret_default_collection_locked(void *service, int *locked) {
   return 0;
 }
 
+static int logseq_secret_require_unlocked_default(void *service) {
+  int locked = 0;
+  int status = logseq_secret_default_collection_locked(service, &locked);
+  if (status == 0 && locked) return 5;
+  return status;
+}
+
 static int logseq_secret_write(const char *service_name, const char *account,
                                const unsigned char *input, size_t input_size,
                                int interactive) {
@@ -269,9 +276,7 @@ static int logseq_secret_write(const char *service_name, const char *account,
   void *service = logseq_secret_open_service(&status);
   if (!service) return status;
   if (!interactive) {
-    int locked = 0;
-    status = logseq_secret_default_collection_locked(service, &locked);
-    if (status == 0 && locked) status = 5;
+    status = logseq_secret_require_unlocked_default(service);
     if (status != 0) {
       logseq_secret.object_unref(service);
       return status;
@@ -347,6 +352,11 @@ static int logseq_secret_read_noninteractive(const char *service_name,
   int status = 0;
   void *service = logseq_secret_open_service(&status);
   if (!service) return status;
+  status = logseq_secret_require_unlocked_default(service);
+  if (status != 0) {
+    logseq_secret.object_unref(service);
+    return status;
+  }
   void *attributes = logseq_secret_attributes(service_name, account);
   if (!attributes) {
     logseq_secret.object_unref(service);
@@ -397,6 +407,13 @@ static int logseq_secret_delete(const char *service_name, const char *account,
   int status = 0;
   void *service = logseq_secret_open_service(&status);
   if (!service) return status;
+  if (!interactive) {
+    status = logseq_secret_require_unlocked_default(service);
+    if (status != 0) {
+      logseq_secret.object_unref(service);
+      return status;
+    }
+  }
   void *attributes = logseq_secret_attributes(service_name, account);
   if (!attributes) {
     logseq_secret.object_unref(service);
