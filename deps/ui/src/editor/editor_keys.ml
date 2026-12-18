@@ -1540,10 +1540,13 @@ type vertical_retry =
 let pending_vertical : vertical_retry option ref = ref None
 
 let quick_add_key_event (key : Edit_model.key_event) =
-  not key.Edit_model.synthetic
-  && Keymap_data.matches_key "editor/quick-add"
-    ~key:(shortcut_key_str key.Edit_model.key) ~meta:key.Edit_model.meta
-    ~ctrl:key.Edit_model.ctrl ~shift:key.Edit_model.shift ~alt:key.Edit_model.alt
+  let matches id =
+    Keymap_data.matches_key id ~key:(shortcut_key_str key.key) ~meta:key.meta
+      ~ctrl:key.ctrl ~shift:key.shift ~alt:key.alt in
+  not key.synthetic &&
+  (matches "editor/quick-add" ||
+   (Keymap_data.quick_capture_enabled () && matches Keymap_data.quick_capture_id &&
+    Option.exists (fun (editing : S.editing) -> editing.scope = "quick-add") (S.editing ())))
 
 let same_vertical_session p e =
   e.S.uuid = p.vr_uuid && e.S.scope = p.vr_scope && e.S.epoch == p.vr_epoch

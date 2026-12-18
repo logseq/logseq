@@ -3774,7 +3774,7 @@ let () =
     end
   in
   let capture_close_requested = Atomic.make false in
-  let capture_raise_requested = Atomic.make false in
+  let capture_shortcut_requested = Atomic.make false in
   if capture_window && Array.mem "--capture-parent-pipe" Sys.argv then
     ignore (Thread.create (fun () ->
       (* EOF requests the same save-and-close path as closing the window. *)
@@ -3782,7 +3782,7 @@ let () =
       let rec wait () =
         match Unix.read Unix.stdin byte 0 1 with
         | 0 -> Atomic.set capture_close_requested true; Bridge.wakeup ()
-        | _ -> Atomic.set capture_raise_requested true; Bridge.wakeup (); wait ()
+        | _ -> Atomic.set capture_shortcut_requested true; Bridge.wakeup (); wait ()
         | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
         | exception Unix.Unix_error (error, operation, _) ->
             warn "Quick capture control failed: %s: %s" operation (Unix.error_message error)
@@ -5864,9 +5864,15 @@ let () =
     if capture_window then begin
       let opened = Dialogs_state.is_open "quick-add" in
       if opened then capture_dialog_seen := true
-      else if !capture_dialog_seen && not !Boot.switching_capture then request_quit ();
-      let raise_requested = Atomic.exchange capture_raise_requested false in
-      if not offscreen_test && not !quit_preparing && (not !capture_visible || raise_requested)
+      else if !capture_dialog_seen then request_quit ();
+      let shortcut = Atomic.exchange capture_shortcut_requested false in
+      (* Carbon consumes the global chord before SDL. Only submit when
+         the user was already typing in this window. *)
+      if shortcut && !capture_visible && !window_has_focus && opened && not !quit_preparing
+         && Ui.open_menu ui = 0 && (current_ime ()).Lui_ime.marked_text = ""
+         && Lui_store.kind store (Ui.focused ui) = "extension:logseq-editor"
+      then Native_embed.with_entry_lock Editor_actions.quick_add_blocks_to_today
+      else if not offscreen_test && not !quit_preparing && (not !capture_visible || shortcut)
          && (opened || match (Runtime.model ()).Model.phase with Model.Failed _ -> true | _ -> false)
       then begin
         capture_visible := true;

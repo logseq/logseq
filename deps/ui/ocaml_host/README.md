@@ -45,7 +45,9 @@ of the editor. Change, disable, or reset **Global Quick Add** in
 Use the graph menu at the top of Quick Add to switch between local graphs.
 Each graph keeps its own draft. Quick Add remembers the last destination
 independently of the main window. **Add to today** submits the blocks to
-that graph's journal. Launching the native executable with `--quick-capture`
+that graph's journal. Press the same shortcut again while editing in the
+foreground panel to submit. From another app, the shortcut brings the panel
+forward without submitting. Launching the native executable with `--quick-capture`
 also opens the panel directly.
 
 ## Native code blocks

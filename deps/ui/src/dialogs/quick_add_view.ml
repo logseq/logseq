@@ -8,7 +8,7 @@ module U = I18n
 
 let capture_inset = 20
 
-let destination ctx ms graph =
+let destination ctx ms graph ~set_busy =
   let opened = Signal.state ctx.Lui_ui.ui_scheduler false in
   let toggle active = Runtime.signal_set opened active in
   let menu (model : Model.t) =
@@ -18,7 +18,7 @@ let destination ctx ms graph =
          Ui_components.dropdown_menu_item ~key:repo ~text:(Graphs_ops.short_name repo)
            ~selected:(model.repo = Some repo) ~selection_placement:`leading
            ~padding_horizontal:8 ~padding_vertical:5 ~min_height:30 ~corner_radius:4
-           ~on_press:(fun _ -> toggle false; Boot.switch_capture repo) [])
+           ~on_press:(fun _ -> toggle false; Boot.switch_capture ~set_busy repo) [])
          model.repos)
   in
   let glyph name = icon ~name:(`app name) ~width:14 ~height:14
@@ -49,7 +49,15 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
           last.Model.block_uuid
     | [] -> ()
   in
-  ignore (Ui_effect.timeout ~scope:ctx.Lui_ui.ui_scope 0 focus_last_block);
+  let focus () = ignore (Ui_effect.timeout ~scope:ctx.Lui_ui.ui_scope 0 focus_last_block) in
+  let switching = Signal.state ctx.ui_scheduler false in
+  let set_busy busy =
+    if Ui_effect.alive ctx.ui_scope then begin
+      Runtime.signal_set switching busy;
+      if not busy then focus ()
+    end
+  in
+  focus ();
   let unregister =
     Editor_state.register_block_source ~scope:"quick-add" ~kind:Editor_state.Outliner
       ~publish_blocks:(fun blocks ->
@@ -83,7 +91,7 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
         ~data_attrs:[("data-window-titlebar", "true")]
         [ title
         ; row ~gap:12 ~cross:`center
-            [ destination ctx ms graph
+            [ destination ctx ms graph ~set_busy
             ; Ui_components.with_props
                 [ Ui_components.Prop.focus_shadow "none"
                 ; Ui_components.Prop.focus_within_background "var(--lx-gray-04, hsl(var(--muted)))" ]
@@ -144,7 +152,7 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
             let tooltip =
               if Platform.desktop && Keymap_data.quick_capture_enabled ()
                  && Keymap_data.bindings Keymap_data.quick_capture_id <> [] then
-                ("data-tooltip", U.t "command.window/quick-capture")
+                ("data-tooltip", U.t "editor.quick-add/add-to-today")
                 :: Keymap_data.tooltip_attrs Keymap_data.quick_capture_id
               else []
             in
@@ -162,5 +170,7 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
       (if in_window then [header; divider "qa-header-rule"; editor; divider "qa-footer-rule"; footer]
        else [header; editor; footer])
   in
-  if in_window then Ui_components.with_props [Ui_components.Prop.height_viewport 1.] panel
+  if in_window then
+    Ui_components.with_props [Ui_components.Prop.height_viewport 1.]
+      (box ~key:"qa-window" ~inert:(reactive Fun.id (Signal.value switching)) [panel])
   else panel)
