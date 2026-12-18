@@ -66,7 +66,7 @@ module Lifecycle = struct
     delete_result Js.Promise.t = "deleteGraph"
   [@@mel.module "@logseq/graph-lifecycle"]
 
-  external create : storage -> string -> string Js.Promise.t = "createGraph"
+  external create : storage -> string -> bool -> string Js.Promise.t = "createGraph"
   [@@mel.module "@logseq/graph-lifecycle"]
 
   external existed : delete_result -> bool = "existed" [@@mel.get]
@@ -145,8 +145,9 @@ let delete_graph ~root_dir ~repo ~on_removed =
   |> Lifecycle.of_promise
   |> Cli_effect.map (Result.map Lifecycle.existed)
 
-let create_graph ~root_dir ~repo =
-  Lifecycle.create (Lifecycle.storage root_dir) repo |> Lifecycle.of_promise
+let create_graph ~exclusive ~root_dir ~repo =
+  Lifecycle.create (Lifecycle.storage root_dir) repo exclusive
+  |> Lifecycle.of_promise
 
 exception Cli_unix_error of error * string * string
 
@@ -372,7 +373,7 @@ let start_graph_runtime ~root_dir ~repo ~script ~owner_source ~create_empty_db
         Lifecycle.resolve_storage root_dir (Filename.concat dir "graphs")
       in
       let startup =
-        Lifecycle.create storage repo |> Lifecycle.of_promise >>= function
+        Lifecycle.create storage repo false |> Lifecycle.of_promise >>= function
         | Error err -> Cli_effect.pure (Error err)
         | Ok generation -> start storage (Some generation)
       in

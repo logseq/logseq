@@ -1146,22 +1146,16 @@ let preflight_download config repo graph e2ee_password =
               | Error err -> Cli_effect.error (Failure err.message)))
 
 let create_download_target config repo graph =
-  let graphs = Server_runtime.graphs_dir config in
-  Cli_unix.mkdir_p graphs;
-  let dir = Filename.concat graphs (Graph_dir.graph_dir_name_of_repo repo) in
-  (* A competing creator can win while the remote checks are in flight. *)
-  match Cli_unix.mkdir_exclusive dir 0o700 with
-  | Already_exists ->
+  Server_runtime.create_graph ~exclusive:true config repo >>= function
+  | Error { code = Error.Graph_exists; _ } ->
       Cli_effect.pure
         (Error
            (Error.make Error.Graph_exists ("graph already exists: " ^ graph)))
-  | Created -> (
-      Server_runtime.create_graph config repo >>= function
-      | Error err -> Cli_effect.pure (Error err)
-      | Ok generation ->
-          Server_runtime.ensure_server
-            { config with graph_generation = Some generation }
-            repo ~create_empty_db:true)
+  | Error err -> Cli_effect.pure (Error err)
+  | Ok generation ->
+      Server_runtime.ensure_server
+        { config with graph_generation = Some generation }
+        repo ~create_empty_db:true
 
 let execute_download mode config repo graph progress progress_explicit
     e2ee_password =
