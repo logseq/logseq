@@ -37,6 +37,15 @@
                    (p/let [_ (.rm (.-promises fs) staging-path #js {:force true})]
                      (throw error)))))))
 
+(defn delete-graph-assets!
+  "Remove the filesystem prefix make-bucket writes for `graph-id`.
+  Keys are `<graph-id>/...` under `<data-dir>/assets`, not the encoded sqlite dir name."
+  [data-dir graph-id]
+  (let [graph-assets-dir (node-path/join data-dir "assets" graph-id)]
+    (when (.existsSync fs graph-assets-dir)
+      (.rmSync fs graph-assets-dir #js {:recursive true
+                                       :force true}))))
+
 (defn make-bucket [base-dir]
   (ensure-dir! base-dir)
   #js {:get (fn [key]
