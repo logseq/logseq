@@ -335,3 +335,15 @@
                        (mapv #(.-event_id %) (array-seq (.all (.prepare sqlite "SELECT event_id FROM discussion_push_outbox")))))))))
           (p/catch (fn [error] (is false (str error))))
           (p/finally (fn [] (.close sqlite) (done)))))))
+
+(deftest existing-socket-reconnects-instead-of-reading-unfinished-snapshot-test
+  (let [sql (test-sql/make-sql)
+        self #js {:sql sql :schema-ready true}]
+    (storage/set-meta! sql :snapshot-uploading? true)
+    (doseq [message [{:type "hello" :client "test"} {:type "pull" :since 0}]]
+      (let [closed (atom nil)
+            socket #js {:readyState 1
+                        :close (fn [code _reason] (reset! closed code))
+                        :send (fn [_message] (is false "Unexpected sync response"))}]
+        (ws-handler/handle-ws-message! self socket (protocol/encode-message message))
+        (is (= 1013 @closed))))))

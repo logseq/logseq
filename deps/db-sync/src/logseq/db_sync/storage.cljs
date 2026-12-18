@@ -57,12 +57,34 @@
        " join json_each(kvs.addresses) as child"
        ") select addr from reachable"))
 
+(defn- index-address [value]
+  ;; OCaml DataScript writes decimal strings. CLJS DataScript writes integers.
+  (let [addr (if (and (string? value) (re-matches #"[1-9][0-9]*" value))
+               (js/Number value)
+               value)]
+    (when (and (js/Number.isSafeInteger addr) (pos? addr))
+      addr)))
+
 (defn- index-roots [metadata-content]
   (when metadata-content
     (let [{:keys [eavt aevt avet]} (common/read-transit metadata-content)
-          roots [eavt aevt avet]]
-      (when (every? pos-int? roots)
+          roots (mapv index-address [eavt aevt avet])]
+      (when (every? some? roots)
         (js/JSON.stringify (to-array roots))))))
+
+(defn snapshot-index-complete?
+  "Check the stored root and every reachable index address without decoding the nodes."
+  [sql]
+  (let [content (some-> (select-one sql "select content from kvs where addr = 0")
+                        (aget "content"))
+        roots (try (index-roots content)
+                   (catch :default _ nil))]
+    (and (some? roots)
+         (nil? (select-one sql
+                           (str "select reachable.addr from (" reachable-index-addresses-sql ") as reachable"
+                                " left join kvs as node on node.addr = reachable.addr"
+                                " where node.content is null limit 1")
+                           roots)))))
 
 (defn snapshot-index
   "Capture DataScript's mutable metadata rows and the immutable node addresses they reference."
@@ -135,6 +157,17 @@
                     (binding [*in-sql-transaction?* true]
                       (f))))))
 
+(defn verified-checksum? [sql]
+  (and (= "1" (get-meta sql :checksum-format))
+       (string? (get-checksum sql))))
+
+(defn set-verified-checksum! [sql checksum]
+  (with-sql-transaction!
+    sql
+    (fn []
+      (set-checksum! sql checksum)
+      (set-meta! sql :checksum-format 1))))
+
 (defn set-initial-checksum! [sql checksum]
   (with-sql-transaction!
     sql
@@ -178,6 +211,24 @@
                    created-at
                    (outliner-op->sql outliner-op)
                    (when tx-id (str tx-id))))
+
+(defn fetch-tx-receipts [sql through tx-ids]
+  (if (zero? through)
+    []
+    ;; Build the covering index on demand. Snapshot repair needs receipt
+    ;; positions without reading or decoding any journal payloads.
+    (do
+      (common/sql-exec sql "create index if not exists tx_log_receipts on tx_log(tx_id, t) where tx_id is not null")
+      (into []
+            (keep (fn [row]
+                    (when-some [t (aget row "t")]
+                      {:tx-id (aget row "tx_id") :t t})))
+            (common/get-sql-rows
+             (common/sql-exec sql
+                              (str "select ids.value as tx_id, ("
+                                   "select max(t) from tx_log where tx_id = ids.value and t <= ?"
+                                   ") as t from json_each(?) as ids")
+                              through (js/JSON.stringify (clj->js tx-ids))))))))
 
 (defn fetch-tx-since [sql since-t]
   (let [rows (common/get-sql-rows
