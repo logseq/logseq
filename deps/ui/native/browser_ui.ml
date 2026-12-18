@@ -129,6 +129,24 @@ let file_name (f : Js.Json.t) : string =
 let file_size (f : Js.Json.t) : float =
   Option.value (Dom_ext.num_prop "size" f) ~default:0.
 
+(* Recovery must include committed WAL pages even when the writer is still open. *)
+let sqlite_snapshot path =
+  let open Sqlite3 in
+  let copy target =
+    let& src = db_open ~mode:`READONLY path in
+    let& dst = db_open ~mode:`NO_CREATE target in
+    let backup = Backup.init ~src ~src_name:"main" ~dst ~dst_name:"main" in
+    let result =
+      Fun.protect ~finally:(fun () -> Rc.check (Backup.finish backup))
+        (fun () -> Backup.step backup (-1))
+    in
+    if result <> Rc.DONE then raise (SqliteError (Rc.to_string result))
+  in
+  let target = Filename.temp_file "logseq-recovery-" ".sqlite" in
+  Fun.protect ~finally:(fun () -> Sys.remove target) (fun () ->
+    copy target;
+    In_channel.with_open_bin target In_channel.input_all)
+
 let file_buffer (f : Js.Json.t) : Js.Typed_array.Uint8Array.t Js.Promise.t =
   try
     let data =
@@ -137,6 +155,8 @@ let file_buffer (f : Js.Json.t) : Js.Typed_array.Uint8Array.t Js.Promise.t =
       | None, Some data -> Transit.base64_decode data
       | None, None ->
           (match Dom_ext.str_prop "path" f with
+           | Some path when Dom_ext.bool_prop "sqlite-snapshot" f = Some true ->
+               sqlite_snapshot path
            | Some path ->
                let fd = Unix.openfile path [Unix.O_RDONLY; Unix.O_NONBLOCK] 0 in
                let ic = Unix.in_channel_of_descr fd in
