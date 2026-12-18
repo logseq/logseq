@@ -2645,11 +2645,8 @@ let prepare_configured ?(lease = fun () -> true) t ac =
                 if not (current ()) || Option.is_none result then Js.Promise.resolve () else
                 let* () = Outliner_ops.refresh_via_delta ~owner result in
                 let* () = Outliner_ops.require_refresh_success owner in
-                if current () then begin
+                if current () then
                   Properties_state.refresh_entity ac.auuid;
-                  if Dialogs_state.ready () && Dialogs_state.is_open "quick-add" then
-                    Quick_add_state.reload ()
-                end;
                 run rest
       in
       Editor_sink.focus_input ac.auuid;

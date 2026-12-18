@@ -1059,7 +1059,10 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
   let owner = refresh_owner_for owner in
   let context = Runtime.model () in
   let current () = refresh_current ?owner context in
-  match context.Model.repo, context.Model.route_page with
+  if !Quick_add_state.standalone then (
+    let* () = Quick_add_state.refresh ~current () in
+    if current () then after () else Js.Promise.resolve ())
+  else match context.Model.repo, context.Model.route_page with
   | Some repo, Some page -> (
       let reserved =
         match owner with
@@ -1242,9 +1245,8 @@ let submit_result ?(invoke3 = Runtime.invoke3) ?current ?(capture_history = true
         if current () then begin
           (* Master outliner pipeline clears :editor/start-pos after each tx. *)
           S.clear_editor_start_pos ();
-          (match Wire.get r "delta" with
-           | Some d -> Page_delta.stash_deferred d
-           | None -> ())
+          if not !Quick_add_state.standalone then
+            Option.iter Page_delta.stash_deferred (Wire.get r "delta")
         end;
         Js.Promise.resolve (if current () then Some r else None)
       in
@@ -1906,7 +1908,7 @@ let splice_journals_for ?owner ?(strict = false) ~props (deltas : Wire.t list) :
 
 let splice_journals ?strict deltas = splice_journals_for ?strict ~props:false deltas
 
-let refresh_via_delta ?owner (resp : Wire.t option) : unit Js.Promise.t =
+let refresh_route_via_delta ?owner (resp : Wire.t option) : unit Js.Promise.t =
   let owner = refresh_owner_for owner in
   let context = Runtime.model () in
   let current () = refresh_current ?owner context in
@@ -1973,13 +1975,36 @@ let refresh_via_delta ?owner (resp : Wire.t option) : unit Js.Promise.t =
         Js.Promise.resolve ())
   | _ -> refresh_page_then ?owner (fun () -> Js.Promise.resolve ())
 
+(* Quick Add owns a separate tree. Reconcile it before restoring focus,
+   including operations such as selection deletion that bypass apply_and_refresh.
+   A standalone capture has no underlying journal route to reload. *)
+let refresh_via_delta ?owner resp =
+  if not (Dialogs_state.ready () && Dialogs_state.is_open "quick-add") then
+    refresh_route_via_delta ?owner resp
+  else
+    let context = Runtime.model () in
+    let current () = refresh_current ?owner context && Dialogs_state.is_open "quick-add" in
+    let* () = Quick_add_state.refresh ~current () in
+    let* () =
+      if not (current ()) then Js.Promise.resolve () else
+      let delta = Option.bind resp (fun r -> Wire.get r "delta") in
+      Option.iter (fun d -> S.prune_overrides (Page_delta.delta_uuids d)) delta;
+      let affected = Option.fold ~none:[] ~some:Page_delta.delta_affected delta in
+      Subs_state.promise_of_task (Runtime.hooks.refresh_property_areas_affected affected)
+    in
+    if !Quick_add_state.standalone || not (refresh_current ?owner context)
+    then Js.Promise.resolve ()
+    else refresh_route_via_delta ?owner resp
+
 let save_committed ?(after = fun () -> ()) save =
   let owner = Option.map refresh_owner save.origin in
   let* result = save_pending_result save in
   match result, owner with
   | Some _, Some owner when save_editor_current save
       && refresh_current ~owner save.context ->
-      let* () = refresh_via_delta ~owner result in
+      (* save_pending_result already reconciled the draft, even if focus moved. *)
+      let* () = if !Quick_add_state.standalone then Js.Promise.resolve ()
+        else refresh_route_via_delta ~owner result in
       let* () = require_refresh_success owner in
       if refresh_current ~owner save.context && save_editor_matches save then after ();
       Js.Promise.resolve ()
@@ -1990,13 +2015,7 @@ let apply_and_refresh ?opts ops =
   let owner = refresh_owner_for None in
   let current () = refresh_current ?owner context in
   let* resp = apply_result_for ~current context ?opts ops in
-  if not (current ()) then Js.Promise.resolve () else begin
-  (* the quick-add dialog's block list lives outside
-            .page-blocks-inner; a page refresh alone won't repaint it *)
-  if Dialogs_state.ready () && Dialogs_state.is_open "quick-add" then
-    Quick_add_state.reload ();
-  refresh_via_delta ?owner resp
-  end
+  if current () then refresh_via_delta ?owner resp else Js.Promise.resolve ()
 
 let apply_and_refresh_deferred ?opts ops =
   let context = Runtime.model () in
@@ -2004,7 +2023,8 @@ let apply_and_refresh_deferred ?opts ops =
   let current () = refresh_current ?owner context in
   let* resp = apply_result_for ~current context ?opts ops in
   if not (current ()) then Js.Promise.resolve () else
-  if S.ready () && S.editing () <> None then (
+  if !Quick_add_state.standalone then refresh_via_delta ?owner resp
+  else if S.ready () && S.editing () <> None then (
     (* the deferred refresh would drop the op's delta — queue it so the
        next refresh/broadcast merges the saves it carries *)
     (match Option.bind resp (fun r -> Wire.get r "delta") with

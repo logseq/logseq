@@ -429,13 +429,14 @@ let capture_frame () =
       ~y ~height ~backing:2. ~viewport ~content_top:116.
       ~content_bottom:(116. +. float lines *. 48.) in
   check "Short captures keep their initial frame" (size ~y:300 ~height:220 ~lines:1 = (300,220));
-  check "A wrapping draft grows the panel" (size ~y:300 ~height:220 ~lines:6 = (280,260));
-  check "Layout stabilizes after growth" (size ~y:280 ~height:260 ~lines:6 = (280,260));
+  check "A wrapping draft grows downward from the anchored top"
+    (size ~y:300 ~height:220 ~lines:6 = (300,260));
+  check "Layout stabilizes after growth" (size ~y:300 ~height:260 ~lines:6 = (300,260));
   check "Large captures stop at 80 percent of the usable display"
-    (size ~y:300 ~height:220 ~lines:80 = (50,720));
-  check "The panel stays within the active screen"
-    (size ~y:670 ~height:220 ~lines:80 = (204,720));
-  check "Deleting lines returns to the compact panel" (size ~y:50 ~height:720 ~lines:1 = (300,220))
+    (size ~y:100 ~height:220 ~lines:80 = (100,720));
+  check "The panel moves up only enough to stay within the active screen"
+    (size ~y:800 ~height:220 ~lines:6 = (664,260));
+  check "Deleting lines keeps the anchored top" (size ~y:204 ~height:720 ~lines:1 = (204,220))
 
 let scroll_end () =
   let viewport = Lui_scene.rect 40. 100. 200. 300. in

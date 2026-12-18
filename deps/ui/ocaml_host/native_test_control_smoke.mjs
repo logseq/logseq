@@ -82,6 +82,47 @@ if (quickCapture) {
     await request('key', {key: 'Backspace'});
     await until('the compact panel to return', async () =>
       (await request('state')).editing?.text === '' && (await footer()) === initial);
+
+    const key = (key, ...modifiers) => request('key', {key, modifiers});
+    const row = uuid => nodes({identifier: `ls-block-${uuid}`});
+    const first = (await row(draft.uuid))[0];
+    assert(first.rect.x > 0, 'The disclosure control needs room on the left');
+    await request('type', {text: 'First'});
+    await key('Return');
+    const second = await until('a second draft block', async () => {
+      const {editing} = await request('state');
+      return editing && editing.uuid !== draft.uuid && editing;
+    });
+    await request('type', {text: 'Second'});
+    for (const label of ['Todo', 'Doing', 'Done']) {
+      await key('Return', 'Meta');
+      await until(`task status ${label}`, async () => (await nodes({kind: 'button', label})).length);
+      assert.equal((await request('state')).editing?.text, 'Second');
+    }
+    await key('Return');
+    const third = await until('a third draft block', async () => {
+      const {editing} = await request('state');
+      return editing && editing.uuid !== second.uuid && editing;
+    });
+    await key('Escape');
+    await key('Up', 'Shift');
+    await until('two selected draft blocks', async () => (await request('state')).selected.length === 2);
+    await key('Backspace');
+    await until('deletion and previous editor focus', async () =>
+      (await request('state')).editing?.uuid === draft.uuid &&
+      !(await row(second.uuid)).length && !(await row(third.uuid)).length);
+    assert.equal((await row(draft.uuid))[0].id, first.id);
+    await key('Escape');
+    await key('Backspace');
+    await until('a fresh editor after deleting the last block', async () => {
+      const {editing} = await request('state');
+      return editing && editing.text === '' && editing.uuid !== draft.uuid && !(await row(draft.uuid)).length;
+    });
+    await key('z', 'Meta');
+    await until('undo restores the draft', async () => (await row(draft.uuid)).length);
+    await key('z', 'Meta', 'Shift');
+    await until('redo restores the blank editor', async () =>
+      (await request('state')).editing?.text === '' && !(await row(draft.uuid)).length);
   }
   await request('click', {target: {identifier: 'quick-add-graph'}});
   const graph = {kind: 'menu-item', text: 'Demo'};

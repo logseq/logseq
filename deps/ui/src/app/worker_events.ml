@@ -206,7 +206,9 @@ let init () =
      to read every edge between worker events and the UI *)
   Subs_state.i18n := I18n.t;
   Subs.install_hooks
-    { Subs.reload = Router.reload
+    { Subs.reload = (fun () ->
+        if !Quick_add_state.standalone then ignore (Quick_add_state.refresh ())
+        else Router.reload ())
     ; refresh_page_side = (fun p -> !Runtime.refresh_page_side p)
     ; prune_overrides = Editor_state.prune_overrides
     ; invalidate_pull_uuids =
