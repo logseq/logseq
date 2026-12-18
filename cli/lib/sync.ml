@@ -524,10 +524,7 @@ let remote_graph_values value =
   if Edn_util.is_null value then Vec.empty
   else Option.value (Edn_util.as_seq value) ~default:(Vec.singleton value)
 
-let remote_graph_name value =
-  match Edn_util.get value "graph-name" with
-  | Some value -> value_string value
-  | None -> None
+let remote_graph_name value = Edn_util.get_string value "graph-name"
 
 let remote_graph_id value =
   match Edn_util.get value "graph-id" with
