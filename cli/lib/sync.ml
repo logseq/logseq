@@ -997,18 +997,21 @@ let execute_remote_graphs mode config =
           ))
 
 let execute_grant_access mode config repo graph_id email =
+  let command = Command_id.Sync_grant_access in
   Server_runtime.ensure_server config repo ~create_empty_db:false >>= function
-  | Error err ->
-      Cli_effect.pure
-        (Cli_result.error ~command:Command_id.Sync_grant_access mode err)
+  | Error err -> Cli_effect.pure (Cli_result.error ~command mode err)
   | Ok invoke_config ->
       prepare_worker_runtime invoke_config config >>= fun _ ->
       Transport.thread_api_db_sync_grant_graph_access invoke_config ~repo
         ~graph_id ~email
       >>= fun result ->
       Cli_effect.pure
-        (Cli_result.ok ~command:Command_id.Sync_grant_access mode
-           (Raw (result_value result)))
+        (match tagged_error_value result with
+        | Some value ->
+            Cli_result.error ~command mode
+              (worker_error ~code:Error.Exception
+                 ~default_message:"sync grant-access failed" value)
+        | None -> Cli_result.ok ~command mode (Raw (result_value result)))
 
 let verify_e2ee_password_if_provided config invoke_config e2ee_password =
   match e2ee_password with
