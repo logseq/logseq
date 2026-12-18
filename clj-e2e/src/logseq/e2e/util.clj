@@ -11,6 +11,7 @@
             Locator$PressSequentiallyOptions
             Locator$FilterOptions
             Locator$ClickOptions
+            Locator$FocusOptions
             Page$GetByTextOptions
             TimeoutError]
            [com.microsoft.playwright.options
@@ -68,9 +69,16 @@
                         (.setDelay (Locator$PressSequentiallyOptions.) delay))))
 
 (defn exit-edit
+  "Esc out of the editor and wait until it's gone. An editor already on its
+   way out (an Esc that closed a popup ends editing a moment later) can be
+   detached while it's focused: then there's nothing to Esc, only to wait."
   []
-  (when (get-editor)
-    (k/esc))
+  (when (w/visible? editor-q)
+    (try
+      (.focus (w/-query editor-q) (.setTimeout (Locator$FocusOptions.) 1000))
+      (catch TimeoutError _e nil))
+    (when (w/visible? editor-q)
+      (k/esc)))
   (assert/assert-non-editor-mode))
 
 (defn double-esc
