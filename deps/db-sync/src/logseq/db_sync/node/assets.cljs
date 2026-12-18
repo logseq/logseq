@@ -67,6 +67,6 @@
        :delete (fn [key]
                  (let [file-path (node-path/join base-dir key)
                        meta-file (meta-path file-path)]
-                   (p/let [_ (p/catch (.unlink (.-promises fs) file-path) (fn [_] nil))
-                           _ (p/catch (.unlink (.-promises fs) meta-file) (fn [_] nil))]
+                   (p/let [_ (.rm (.-promises fs) file-path #js {:force true})
+                           _ (.rm (.-promises fs) meta-file #js {:force true})]
                      #js {:ok true})))})
