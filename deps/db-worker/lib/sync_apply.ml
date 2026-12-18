@@ -2463,8 +2463,11 @@ and persist_local_tx ?(after_commit = fun notify -> notify ()) repo (tx_report :
       Sync_client_op.record_history repo ~tx_id ~source
         (List.rev_append (history_anchors tx_report)
            (history_keys tx_report.db_before Watch (List.rev_append normalized reversed)))
-    else
-      Sync_client_op.invalidate_local_history repo (history_keys tx_report.db_before Incoming normalized);
+    else if
+      List.assoc_opt "db-sync/history-transparent?" tx_meta <> Some (Bool true)
+    then
+      Sync_client_op.invalidate_local_history repo
+        (history_keys tx_report.db_before Incoming normalized);
     after_commit (fun () ->
         if user_action then History_stack.record_transaction repo tx_id tx_meta;
         if result.should_inc_pending then begin

@@ -5164,19 +5164,39 @@ let () =
     if not (Atomic.get renderer_reload_pending) then begin
       Atomic.set renderer_reload_pending true;
       Host.enqueue (fun () ->
+        let boot_failed =
+          (* Host.enqueue callbacks already run on the application entry
+             thread while it owns the application lock. *)
+          match !Native_embed.current_app with
+          | Some app -> (
+              match (Lui_app.model app).Model.phase with
+              | Model.Failed _ -> true
+              | _ -> false)
+          | None -> false
+        in
+        (* A boot failure has no live editor or admitted worker writes to
+           flush. Waiting for normal window-close preparation in that state
+           would make Retry depend on the same worker startup that just
+           failed, so the recovery action itself would never run. *)
+        let preparation =
+          if boot_failed then Js.Promise.resolve ()
+          else Native_embed.prepare_window_close ()
+        in
         ignore
           (Js.Promise.then_
              (fun () ->
                 if not (launch_renderer_restart ()) then
                   Atomic.set renderer_reload_pending false;
                 Js.Promise.resolve ())
-             (Native_embed.prepare_window_close ())
+             preparation
            |> Js.Promise.catch (fun error ->
                 Atomic.set renderer_reload_pending false;
                 warn "renderer reload preparation failed: %s" (Printexc.to_string error);
                 Js.Promise.resolve ())))
     end
   in
+  Platform_native.document_restart := Some restart_renderer;
+
   let menu_command tag =
     dbg "menu-command %d" tag;
     match tag with
@@ -7370,7 +7390,7 @@ let () =
           | [], None -> `Page
         in
         (match render_pdf target ~page_size:Dom_ext.A4_pdf with
-         | Some bytes ->
+         | Some (bytes, _preview_png) ->
              Some (`Assoc [
                "bytes", `Int (String.length bytes);
                "data-b64", `String (Platform_native.base64_encode bytes) ])

@@ -10,6 +10,12 @@ type fmt =
   | Pdf
   | Edn
 
+type pdf_status =
+  | Pdf_idle
+  | Pdf_loading
+  | Pdf_ready
+  | Pdf_error
+
 type t =
   { page_uuid : string option
   ; page_db_id : int option
@@ -30,6 +36,8 @@ type t =
   ; png_ready : bool
   ; png_bytes : string option
   ; pdf_bytes : string option
+  ; pdf_status : pdf_status
+  ; pdf_preview_url : string option
   }
 
 let get = (fun k -> Ui_services.storage_get k)
@@ -85,6 +93,8 @@ let defaults () =
   ; png_ready = false
   ; png_bytes = None
   ; pdf_bytes = None
+  ; pdf_status = Pdf_idle
+  ; pdf_preview_url = None
   }
 
 let persist st =
@@ -164,5 +174,7 @@ let open_ ctx =
           ; png_transparent = false
           ; png_ready = false
           ; png_bytes = None
-          ; pdf_bytes = None });
+          ; pdf_bytes = None
+          ; pdf_status = Pdf_idle
+          ; pdf_preview_url = None });
       Runtime.flush ()

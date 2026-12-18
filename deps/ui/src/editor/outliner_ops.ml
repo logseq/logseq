@@ -1433,12 +1433,12 @@ let apply_result ?current ?flush_save ?opts ops =
   apply_result_for ~current context ?flush_save ?opts ops
 
 (* Derived metadata must not consume the editor cursor or flush a draft. *)
-let apply_maintenance ops =
+let apply_maintenance ?(options = Wire.Map []) ops =
   match (Runtime.model ()).Model.repo with
   | None -> Js.Promise.resolve ()
   | Some repo ->
       let* result = Outliner_request.submit ~origin:Maintenance Runtime.invoke3
-          (Wire.String repo) (Wire.Array ops) (Wire.Map []) in
+          (Wire.String repo) (Wire.Array ops) options in
       check_loader_result result;
       Js.Promise.resolve ()
 
