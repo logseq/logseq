@@ -8324,6 +8324,37 @@ let with_remote_upload f =
           Hashtbl.replace Sync_apply.repo_latest_remote_tx test_repo 0;
           f display confirmed server client sent parent child1 child2 child3))
 
+let test_desktop_logout () =
+  with_remote_upload (fun display _ _ client _ _ child _ _ ->
+      let login owner =
+        Sync_auth.merge_app_state
+          ((kw "auth/id-token", Wire.String "id")
+           :: (kw "auth/access-token", Wire.String "access")
+           :: (kw "auth/refresh-token", Wire.String "refresh") :: owner)
+      in
+      let logout session =
+        await_task (Dispatcher.invoke "thread-api/db-sync-logout" [Wire.String session])
+      in
+      let desktop = [kw "auth/desktop-session", Wire.String "current"] in
+      login desktop;
+      login [];
+      check "CLI credentials supersede desktop ownership"
+        (logout "current" = Wire.Bool false && Sync_auth.state_string "auth/id-token" = Some "id");
+      login desktop;
+      Sync_state.db_sync_client := Some client;
+      raw_transact_string display
+        [db_add (Wire.Int child.id) "block/title" (Wire.String "offline edit")];
+      let pending = Sync_client_op.get_pending_local_tx_ids test_repo () in
+      check "late logout preserves the new login"
+        (logout "previous" = Wire.Bool false && Option.is_some !Sync_state.db_sync_client);
+      check "matching logout stops sync and clears credentials"
+        (logout "current" = Wire.Bool true && Option.is_none !Sync_state.db_sync_client
+         && List.for_all (fun key -> Sync_auth.state_string key = None)
+              ["auth/id-token"; "auth/access-token"; "auth/refresh-token"]);
+      check "retry preserves unsent changes"
+        (logout "current" = Wire.Bool false && pending <> []
+         && Sync_client_op.get_pending_local_tx_ids test_repo () = pending))
+
 let test_tx_reject_preserves_an_edit_when_the_confirmed_base_diverges () =
   with_remote_upload (fun display confirmed server client _sent _parent child _c2 _c3 ->
       let uuid = ent_block_uuid child in
@@ -19877,6 +19908,7 @@ let () =
             `Quick test_resolve_ws_token_no_main_thread_fallback
         ; Alcotest.test_case "refresh-only-config-preserves-same-session-tokens"
             `Quick test_refresh_only_config_preserves_same_session_tokens
+        ; Alcotest.test_case "desktop logout" `Quick test_desktop_logout
         ; Alcotest.test_case "cli reconnect refresh lifecycle" `Quick test_cli_reconnect_refresh_lifecycle
         ; Alcotest.test_case "refresh-session-change-rejects-token-write"
             `Quick test_refresh_session_change_rejects_token_write

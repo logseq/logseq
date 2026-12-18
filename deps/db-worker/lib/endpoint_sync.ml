@@ -63,6 +63,20 @@ let register_db_sync_stop () =
   Dispatcher.register "thread-api/db-sync-stop" (fun _ ->
        Sync_client.stop () >>= fun () -> pure_nil)
 
+(* Compare and invalidate in one worker turn, before yielding to another
+   login. A non-match is an acknowledged no-op, including on retry. *)
+let register_db_sync_logout () =
+  Dispatcher.register "thread-api/db-sync-logout" (function
+    | [Wire.String session] when session <> "" ->
+        let matches = Sync_auth.desktop_session () = Some session in
+        if matches then
+          Sync_client.merge_app_state
+            [ Wire.Keyword "auth/id-token", Wire.Nil
+            ; Wire.Keyword "auth/access-token", Wire.Nil
+            ; Wire.Keyword "auth/refresh-token", Wire.Nil ];
+        Db_worker_effect.pure (Wire.Bool matches)
+    | _ -> invalid_arg "db-sync-logout: expected desktop session")
+
 let register_db_sync_update_presence () =
   Dispatcher.register "thread-api/db-sync-update-presence" (fun args ->
        (* cljs update-presence! forwards editing-block-uuid verbatim —
@@ -96,7 +110,7 @@ let register_db_sync_list_remote_graphs () =
        (match args with
         | [] -> Db_worker_effect.pure ()
         | [Wire.Map app_state; Wire.Map _ as config] ->
-            Sync_auth.merge_app_state app_state;
+            Sync_client.merge_app_state app_state;
             Worker_state.set_db_sync_config (Sync_state.non_auth_db_sync_config config);
             Endpoint_user.ensure_id_and_access_token ()
         | _ -> invalid_arg "db-sync-list-remote-graphs: expected app state and config")
@@ -303,6 +317,7 @@ let init () =
   register_get_db_sync_config ();
   register_db_sync_status ();
   register_db_sync_stop ();
+  register_db_sync_logout ();
   register_db_sync_update_presence ();
   register_db_sync_request_asset_download ();
   register_db_sync_download_missing_assets ();

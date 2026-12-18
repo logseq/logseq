@@ -231,12 +231,24 @@ let restore_saved_auth () =
     | Keychain_access_cancelled -> Js.Promise.resolve (Ok false)
     | error -> auth_storage_failure error)
 
+(* Keep overlapping keychain operations from deleting a newer login. *)
+let with_auth_write action write =
+  let pending = Daemon_client.auth_write in
+  if Option.is_some !pending then Js.Promise.reject (Failure "Authentication change in progress")
+  else begin
+    pending := Some action;
+    Js.Promise.chain (Js.Promise.then_ write (Js.Promise.resolve ()))
+      (fun () -> pending := None; Js.Promise.resolve ())
+      (fun error -> pending := None; Js.Promise.reject error)
+  end
+
 let save_auth_tokens id access refresh =
-  let tokens = auth_tokens_of_json (auth_json
-    [ "id-token", id; "access-token", access; "refresh-token", refresh ]) in
-  let* _ = write_saved_auth tokens in
-  finish_saved_auth_write tokens;
-  Js.Promise.resolve ()
+  with_auth_write `Login (fun () ->
+      let tokens = auth_tokens_of_json (auth_json
+        [ "id-token", id; "access-token", access; "refresh-token", refresh ]) in
+      let* _ = write_saved_auth tokens in
+      finish_saved_auth_write tokens;
+      Js.Promise.resolve ())
 
 let delete_saved_auth () =
   if Sys.win32 then
@@ -253,15 +265,21 @@ let delete_saved_auth () =
       ~account:auth_account ()
 
 let clear_auth_tokens () =
-  let* () = Js.Promise.resolve () in
-  auth_managed := true;
-  save_state_strict ();
-  let* _ = secret_operation ~operation:"delete" ~service:keychain_service
-      ~account:"logseq-encrypted-password" () in
-  let* _ = delete_saved_auth () in
-  saved_auth_recovery := None;
-  auth_tokens := [];
-  Js.Promise.resolve ()
+  with_auth_write `Logout (fun () ->
+      (* Keep the saved session available for retry if any worker is unreachable. *)
+      let* () =
+        match Daemon_client.desktop_session () with
+        | None -> Js.Promise.resolve ()
+        | Some session -> Daemon_client.logout session
+      in
+      auth_managed := true;
+      save_state_strict ();
+      let* _ = secret_operation ~operation:"delete" ~service:keychain_service
+          ~account:"logseq-encrypted-password" () in
+      let* _ = delete_saved_auth () in
+      saved_auth_recovery := None;
+      auth_tokens := [];
+      Js.Promise.resolve ())
 
 (* Native resources are local UTF-8 files and finish loading before any
    view is constructed. Parsing and locale caching remain shared. *)

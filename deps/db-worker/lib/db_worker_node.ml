@@ -328,6 +328,7 @@ let non_repo_methods =
   ; "thread-api/set-db-sync-config"
   ; "thread-api/get-db-sync-config"
   ; "thread-api/db-sync-stop"
+  ; "thread-api/db-sync-logout"
   ; "thread-api/db-sync-list-remote-graphs"
   ; "thread-api/db-sync-update-presence"
   ; "thread-api/db-sync-ensure-user-rsa-keys"

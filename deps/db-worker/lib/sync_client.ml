@@ -492,10 +492,20 @@ let stop_for_repo repo =
   | Some client when Graph_dir.same_repo client.repo repo -> stop_current ()
   | _ -> ()
 
-let stop () : unit Db_worker_effect.t =
+let cancel_sync () =
   start_inflight_target := None;
-  stop_current ();
+  stop_current ()
+
+let stop () : unit Db_worker_effect.t =
+  cancel_sync ();
   Db_worker_effect.pure ()
+
+(* A reused daemon must not keep a socket authenticated by a superseded
+   desktop session once its credentials belong to another caller. *)
+let merge_app_state fields =
+  let owner = Sync_auth.desktop_session () in
+  Sync_auth.merge_app_state fields;
+  if Option.is_some owner && owner <> Sync_auth.desktop_session () then cancel_sync ()
 
 let list_remote_graphs () : Wire.t list Db_worker_effect.t =
   Sync_upload.list_remote_graphs ()
