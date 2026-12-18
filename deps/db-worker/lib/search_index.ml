@@ -1812,10 +1812,12 @@ let get_affected_blocks (r : tx_report) : (entity list * entity list) option =
     let page_hierarchy_eids =
       List.filter_map
         (fun (d : datom) ->
-           if List.mem d.a [ "block/parent"; "block/page" ]
-              && not (List.mem d.e block_page_eids)
-           then Some d.e
-           else None)
+           match d.a with
+           (* Descendant titles include the namespace path. A rename retracts
+              the old value, whereas initial page creation only adds one. *)
+           | "block/title" | "block/name" when not d.added -> Some d.e
+           | "block/parent" when not (List.mem d.e block_page_eids) -> Some d.e
+           | _ -> None)
         datoms'
     in
     let uniq = List.sort_uniq compare in

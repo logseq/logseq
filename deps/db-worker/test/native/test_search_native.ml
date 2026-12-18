@@ -1577,29 +1577,54 @@ let test_sync_indice_reindexes_descendant_pages () =
        (Printf.sprintf
           "[{:block/uuid #uuid \"%s\" :db/ident :logseq.class/Page :block/title \"Page\"}
             {:block/uuid #uuid \"%s\" :block/title \"Parent A\" :block/name \"parent a\" :block/tags [[:block/uuid #uuid \"%s\"]]}
-            {:block/uuid #uuid \"%s\" :block/title \"Parent B\" :block/name \"parent b\" :block/tags [[:block/uuid #uuid \"%s\"]]}
+            {:block/uuid #uuid \"%s\" :block/title \"Orchid\" :block/name \"orchid\" :block/tags [[:block/uuid #uuid \"%s\"]]}
             {:block/uuid #uuid \"%s\" :block/title \"Child Page\" :block/name \"child page\" :block/tags [[:block/uuid #uuid \"%s\"]] :block/parent [:block/uuid #uuid \"%s\"] :block/order \"a\"}
             {:block/uuid #uuid \"%s\" :block/title \"Grand Page\" :block/name \"grand page\" :block/tags [[:block/uuid #uuid \"%s\"]] :block/parent [:block/uuid #uuid \"%s\"] :block/order \"a\"}]"
           tag pa tag pb tag ch tag pa gc tag ch));
+  let sdb = open_search_db () in
+  ignore (index_conn_blocks conn sdb);
+  let apply report =
+    let delta = Option.get (sync_result report) in
+    Search_index.delete_blocks sdb delta.blocks_to_remove;
+    Search_index.upsert_blocks sdb delta.blocks_to_add;
+    delta.blocks_to_add
+  in
+  let finds_grandchild query =
+    run_search conn sdb query () |> outcome_rows
+    |> List.exists (fun row -> br_uuid row "block/uuid" = Some gc)
+  in
+  let rename title =
+    Printf.sprintf
+      "[[:db/add [:block/uuid #uuid \"%s\"] :block/title %S]
+        [:db/add [:block/uuid #uuid \"%s\"] :block/name %S]]"
+      pb title pb (String.lowercase_ascii title)
+    |> transact_conn_string conn |> apply |> ignore
+  in
   let report =
     transact_conn_string conn
       (Printf.sprintf
          "[[:db/add [:block/uuid #uuid \"%s\"] :block/parent [:block/uuid #uuid \"%s\"]]]"
          ch pb)
   in
-  match sync_result report with
-  | None -> check "sync result produced" false
-  | Some { Search_index.blocks_to_add; _ } ->
-      let titles = List.map (fun (it : Search_index.index_item) -> it.item_title) blocks_to_add in
-      check "descendant page reindexed [child]"
-        (List.exists (fun t -> str_contains t "Child Page") titles);
-      check "descendant page reindexed [grandchild]"
-        (List.exists (fun t -> str_contains t "Grand Page") titles);
-      check "all vector-title = title"
-        (List.for_all
-           (fun (it : Search_index.index_item) ->
-              it.item_vector_title = Some it.item_title)
-           blocks_to_add)
+  let blocks_to_add = apply report in
+  let titles = List.map (fun (it : Search_index.index_item) -> it.item_title) blocks_to_add in
+  check "descendant page reindexed [child]"
+    (List.exists (fun t -> str_contains t "Child Page") titles);
+  check "descendant page reindexed [grandchild]"
+    (List.exists (fun t -> str_contains t "Grand Page") titles);
+  check "all vector-title = title"
+    (List.for_all
+       (fun (it : Search_index.index_item) ->
+          it.item_vector_title = Some it.item_title)
+       blocks_to_add);
+  check "moved grandchild matches Orchid" (finds_grandchild "orchid");
+  rename "Quartz";
+  check "grandchild matches renamed namespace" (finds_grandchild "quartz");
+  check "grandchild drops old namespace" (not (finds_grandchild "orchid"));
+  rename "Orchid";
+  check "grandchild matches restored namespace" (finds_grandchild "orchid");
+  check "grandchild drops temporary namespace" (not (finds_grandchild "quartz"));
+  Sqlite.close sdb
 
 let test_sync_indice_skips_vector_title_when_disabled () =
   let conn =
