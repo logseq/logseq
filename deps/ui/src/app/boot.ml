@@ -78,6 +78,59 @@ let published_boot : (unit -> unit Js.Promise.t) ref =
 
 let boot_mark = Graph.boot_mark
 
+let load_capture repo =
+  let* opened = Editor_actions.load_quick_add repo in
+  if opened then begin
+    if Ui_services.storage_get "ls-quick-capture-repo" <> Some repo then
+      Ui_services.storage_set "ls-quick-capture-repo" repo;
+    Js.Promise.resolve ()
+  end
+  else Js.Promise.reject (Failure "Quick add page is unavailable")
+
+(* Keep the current editor mounted until all pending input has been saved.
+   Never show a previous graph's blocks against a new worker connection. *)
+let switching_capture = ref false
+
+let switch_capture repo =
+  let previous = Runtime.repo () in
+  if repo <> previous && not !switching_capture && not !Editor_actions.quick_add_submitting then begin
+    switching_capture := true;
+    let open_capture target =
+      let* config = Graph.open_graph ~drain:false target in
+      let* () = ensure_today_journal target in
+      Worker_events.reset_rtc ();
+      Runtime.send (Action.Boot_graph_ready (target, config));
+      load_capture target
+    in
+    let change () =
+      let* repos = Graph.list_graphs () in
+      Runtime.send (Action.Repos_loaded repos);
+      if not (List.mem repo repos) then Js.Promise.reject (Failure "Window graph is unavailable")
+      else Editor_actions.after_pending_input (fun () ->
+        if not (Dialogs_state.is_open "quick-add") then Js.Promise.resolve ()
+        else begin
+          Dialogs_state.close_named "quick-add";
+          Quick_add_state.reset ();
+          open_capture repo
+        end)
+    in
+    ignore (change ()
+      |> Js.Promise.catch (fun error ->
+        Ui_services.log_error ("Quick capture graph switch failed", error);
+        if Dialogs_state.is_open "quick-add" then begin
+          Toast.error (I18n.t "ui/save-changes-error");
+          Js.Promise.resolve ()
+        end else begin
+          Toast.error (I18n.t "graph/load-error");
+          open_capture previous
+        end)
+      |> Js.Promise.then_ (fun () -> switching_capture := false; Js.Promise.resolve ())
+      |> Js.Promise.catch (fun error ->
+        switching_capture := false;
+        Ui_services.log_error ("Quick capture graph restore failed", error);
+        Js.Promise.resolve ()))
+  end
+
 type window = Main | Quick_capture of string | Settings of string
 
 let run ?(window = Main) () =
@@ -128,10 +181,7 @@ let run ?(window = Main) () =
   Runtime.send (Action.Boot_graph_ready (repo,config));
   match window with
   | Settings _ -> Js.Promise.resolve ()
-  | Quick_capture _ ->
-    let* opened = Editor_actions.load_quick_add repo in
-    if opened then Js.Promise.resolve ()
-    else Js.Promise.reject (Failure "Quick add page is unavailable")
+  | Quick_capture _ -> load_capture repo
   | Main ->
   (* initial route resolution (deep link or home) *)
   Router.resolve_initial ~config ~on_ready:(fun () ->

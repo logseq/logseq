@@ -88,6 +88,7 @@ let forward () =
    Consumed once; a plain open always lands on general like cljs's
    :ui/settings-open? = true *)
 let pending_tab : string option ref = ref None
+let prepare_window = ref (fun () -> ())
 let open_window : (string option -> unit) option ref = ref None
 
 let navigate_file (file : [ `Config | `Css ]) =

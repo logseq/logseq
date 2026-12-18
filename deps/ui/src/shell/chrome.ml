@@ -73,12 +73,13 @@ let dots_button : t =
          clamp), flush under the trigger. Press again closes — the
          trigger is the popover's layer-owned element so its presses
          never count as outside-dismiss. *)
-      if (Runtime.model ()).Model.page_menu = None then
+      if (Runtime.model ()).Model.page_menu = None then begin
+        !Settings_state.prepare_window ();
         (* The app menu anchors by the toolbar target identifier, so the
            DOM rectangle is web-only legacy state. Native has no DOM query
            layer; using zero coordinates keeps one portable code path. *)
         Runtime.send (Action.Page_menu_set (Some (0., 0., 0., true, None)))
-      else Runtime.send (Action.Page_menu_set None))
+      end else Runtime.send (Action.Page_menu_set None))
     []
   ))
 

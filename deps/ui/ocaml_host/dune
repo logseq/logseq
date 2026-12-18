@@ -114,9 +114,16 @@
    (logseq_native_code_dynlink -> code_editor_loader.macos.ml)
    (logseq_native_code_runtime -> code_editor_loader.static.ml))))
 
+(rule
+ (target LogseqCapture)
+ (enabled_if (= %{system} macosx))
+ (action
+  (run cc -Os -fblocks -framework Carbon -framework CoreFoundation
+   %{dep:capture_listener.c} -o %{target})))
+
 (executable
  (name logseq_native)
- (modules logseq_native host_test_control theme_scene settings_window)
+ (modules logseq_native host_test_control theme_scene settings_window capture_service)
  (libraries logseq_native_host_services logseq_ui_native logseq_ocaml_host_platform logseq_native_entry logseq_native_interaction logseq_renderer_metrics
    logseq_native_code_loader
    lui
@@ -146,7 +153,7 @@
    yojson
    unix
    threads.posix)
- (link_deps (glob_files ../native/code_editor/logseq_code_editor.cmxs))
+ (link_deps (glob_files ../native/code_editor/logseq_code_editor.cmxs) (glob_files LogseqCapture))
  (modes native)
  (enabled_if (or (= %{system} macosx) (= %{system} linux) (= %{os_type} Win32))))
 

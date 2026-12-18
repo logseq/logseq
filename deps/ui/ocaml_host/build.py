@@ -489,7 +489,9 @@ def build(output, lui_source=None, build_root=None, identity=None):
             metadata["CFBundleIconFile"] = "logseq.icns"
             metadata["LUIBackendStability"] = "experimental"
             (contents / "Info.plist").write_bytes(plistlib.dumps(metadata))
-            for binary in [host, worker]:
+            capture = binaries / "LogseqCapture"
+            shutil.copy2(host_build / "default/ocaml_host/LogseqCapture", capture)
+            for binary in [host, worker, capture]:
                 binary.chmod(binary.stat().st_mode | 0o200)
                 run("strip", "-S", binary)
             dependencies = subprocess.check_output(["otool", "-L", host], text=True)
@@ -527,7 +529,7 @@ def build(output, lui_source=None, build_root=None, identity=None):
             options = ["--timestamp", "--options", "runtime"] if identity else ["--timestamp=none"]
             sign = ["codesign", "--force", *options, "--sign", identity or "-"]
             bundle_sparkle(frameworks, resources, sign)
-            for binary in [worker, code_editor, *frameworks.glob("*.dylib")]:
+            for binary in [worker, capture, code_editor, *frameworks.glob("*.dylib")]:
                 if not binary.is_symlink():
                     run(*sign, binary)
             run(*sign, staged)

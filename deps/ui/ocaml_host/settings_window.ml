@@ -1,7 +1,7 @@
-(* The parent owns the listener and global hotkey. Only switch values
+(* The parent owns the desktop server. Only switch values
    and commands cross the pipe. Preferences stay in the locked profile. *)
 
-type child = { pid : int; repo : string; control : Unix.file_descr }
+type child = { pid : int; repo : string; control : Unix.file_descr; mutable expiry : int option }
 let current : child option ref = ref None
 
 let repo =
@@ -55,8 +55,13 @@ let report_recording ~focused =
     notify ("recording:" ^ string_of_bool active)
   end
 
+let cancel_expiry child =
+  Option.iter Host.clear_timeout child.expiry;
+  child.expiry <- None
+
 let disconnect child =
   if !current = Some child then begin
+    cancel_expiry child;
     current := None;
     recording := false;
     Unix.close child.control
@@ -98,7 +103,7 @@ let spawn ~activate ~prepare_pipe repo =
           ["--settings-window"; repo])
     with error -> Unix.close notifications; Unix.close control; raise error
   in
-  let child = {pid; repo; control} in
+  let child = {pid; repo; control; expiry = None} in
   current := Some child;
   read_lines (Unix.in_channel_of_descr notifications)
     ~line:(function
@@ -128,6 +133,7 @@ let spawn ~activate ~prepare_pipe repo =
 let show ~activate ~prepare_pipe tab =
   let graph = Runtime.repo () in
   let request child =
+    cancel_expiry child;
     send child (switch_state ((server ()).server_get_state ()));
     send child (Option.value tab ~default:"")
   in
@@ -137,7 +143,7 @@ let show ~activate ~prepare_pipe tab =
       (try request child with Unix.Unix_error (Unix.EPIPE, _, _) -> close (); launch ())
   | _ -> close (); launch ()
 
-let install ~prepare_pipe ~raise_window ~quit ~control =
+let install ~accessory_enabled ~prepare_pipe ~raise_window ~quit ~control =
   Keymap_data.update_storage := (fun compute ->
     let result = Platform_native.update_shortcuts compute in
     if not is_child then update_window "@shortcuts";
@@ -174,5 +180,16 @@ let install ~prepare_pipe ~raise_window ~quit ~control =
   end else begin
     let _unsubscribe = (server ()).server_subscribe
       (fun state -> update_window (switch_state state)) in
+    (* Give the menu-to-click interval to AppKit. Expire the unused
+       window even if the user leaves the menu open. *)
+    if accessory_enabled then
+      Settings_state.prepare_window := (fun () ->
+        let repo = Runtime.repo () in
+        if repo <> "" && Option.is_none !current then
+          try
+            let child = spawn ~activate:raise_window ~prepare_pipe repo in
+            child.expiry <- Some (Host.set_timeout (fun () -> disconnect child) 4000)
+          with Unix.Unix_error (error, op, _) ->
+            Printf.eprintf "Settings preparation failed in %s: %s\n%!" op (Unix.error_message error));
     Settings_state.open_window := Some (show ~activate:raise_window ~prepare_pipe)
   end

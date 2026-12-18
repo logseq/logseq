@@ -73,6 +73,12 @@ if (quickCapture) {
   await request('key', {key: 'Backspace'});
   await until('the original draft', async () =>
     (await request('state')).editing?.text === draft.text);
+  await request('click', {target: {identifier: 'quick-add-graph'}});
+  const graph = {kind: 'menu-item', text: 'Demo'};
+  await until('the local graph menu', async () => (await nodes(graph)).length);
+  await request('click', {target: graph});
+  await until('the graph menu to close', async () => !(await nodes(graph)).length);
+  assert.equal((await request('state')).repo, 'logseq_db_Demo');
   const submit = {identifier: 'quick-add-submit'};
   const [{rect, label}] = await nodes(submit);
   assert.equal(label, 'Add to today');

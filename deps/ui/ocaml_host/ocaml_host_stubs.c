@@ -874,15 +874,7 @@ static void *logseq_cocoa_window(SDL_Window *window) {
 }
 #endif
 
-/* Register a single chord with the macOS hot-key dispatcher. The handler
-   only enqueues an SDL event, leaving graph and editor state on the UI thread. */
 #if defined(__APPLE__)
-static EventHotKeyRef quick_capture_key;
-static EventHandlerRef quick_capture_handler;
-static const UInt32 quick_capture_event = 0x4c535143;
-static UInt32 quick_capture_id;
-static bool quick_capture_held;
-
 /* The native recorder reports the unshifted key at each SDL scancode. */
 static int quick_capture_keycode(const char *key) {
   static const int letters[] = {
@@ -922,28 +914,6 @@ static int quick_capture_keycode(const char *key) {
   return -1;
 }
 
-static OSStatus quick_capture_pressed(EventHandlerCallRef next, EventRef event,
-                                      void *context) {
-  (void)next;
-  (void)context;
-  EventHotKeyID key = {0};
-  if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID,
-                        NULL, sizeof(key), NULL, &key) != noErr ||
-      key.signature != quick_capture_event || key.id != quick_capture_id)
-    return eventNotHandledErr;
-  /* Launch on the first key-down and suppress repeats until key-up. */
-  if (GetEventKind(event) == kEventHotKeyReleased) {
-    quick_capture_held = false;
-    return noErr;
-  }
-  if (quick_capture_held) return noErr;
-  quick_capture_held = true;
-  SDL_Event request = {0};
-  request.type = SDL_EVENT_USER;
-  request.user.code = (Sint32)quick_capture_event;
-  SDL_PushEvent(&request);
-  return noErr;
-}
 #endif
 
 CAMLprim value logseq_native_supports_quick_capture_key(value key_v) {
@@ -955,49 +925,29 @@ CAMLprim value logseq_native_supports_quick_capture_key(value key_v) {
 #endif
 }
 
-CAMLprim value logseq_native_register_quick_capture(value modifiers_v, value key_v) {
+/* One launch-session port per profile. The listener accepts only a
+   chord, never a path, graph name or command to execute. */
+CAMLprim value logseq_native_configure_capture(value name_v, value modifiers_v, value key_v) {
 #if defined(__APPLE__)
-  int keycode = quick_capture_keycode(String_val(key_v));
-  if (keycode < 0) return Val_false;
   int mask = Int_val(modifiers_v);
-  UInt32 modifiers = ((mask & 1) ? cmdKey : 0) | ((mask & 2) ? controlKey : 0) |
-                     ((mask & 4) ? optionKey : 0) | ((mask & 8) ? shiftKey : 0);
-  if (!quick_capture_handler) {
-    const EventTypeSpec events[] = {
-      {kEventClassKeyboard, kEventHotKeyPressed},
-      {kEventClassKeyboard, kEventHotKeyReleased}
-    };
-    if (InstallApplicationEventHandler(quick_capture_pressed, 2, events, NULL,
-                                       &quick_capture_handler) != noErr)
-      return Val_false;
-  }
-  EventHotKeyRef replacement = NULL;
-  EventHotKeyID identifier = {quick_capture_event, quick_capture_id + 1};
-  if (RegisterEventHotKey((UInt32)keycode, modifiers, identifier,
-                          GetApplicationEventTarget(), kEventHotKeyExclusive,
-                          &replacement) != noErr)
-    return Val_false;
-  if (quick_capture_key) UnregisterEventHotKey(quick_capture_key);
-  quick_capture_key = replacement;
-  quick_capture_id = identifier.id;
-  quick_capture_held = false;
-  return Val_true;
+  int code = mask > 0 ? quick_capture_keycode(String_val(key_v)) : 0;
+  if (code < 0) return Val_int(0);
+  CFStringRef name = CFStringCreateWithCString(NULL, String_val(name_v), kCFStringEncodingUTF8);
+  CFMessagePortRef port = CFMessagePortCreateRemote(NULL, name);
+  CFRelease(name);
+  if (!port) return Val_int(-1);
+  CFDataRef result = NULL;
+  SInt32 request = mask > 0 ? (mask << 8) | code : mask;
+  SInt32 status = CFMessagePortSendRequest(port, request, NULL, 0.1, 0.1,
+                                          kCFRunLoopDefaultMode, &result);
+  CFRelease(port);
+  bool ok = status == kCFMessagePortSuccess && result && CFDataGetLength(result) == 1 &&
+            *CFDataGetBytePtr(result);
+  if (result) CFRelease(result);
+  return Val_int(ok);
 #else
-  (void)modifiers_v;
-  (void)key_v;
-  return Val_false;
+  return Val_int(-1);
 #endif
-}
-
-CAMLprim value logseq_native_unregister_quick_capture(value unit_v) {
-  (void)unit_v;
-#if defined(__APPLE__)
-  if (quick_capture_key) UnregisterEventHotKey(quick_capture_key);
-  if (quick_capture_handler) RemoveEventHandler(quick_capture_handler);
-  quick_capture_key = NULL;
-  quick_capture_handler = NULL;
-#endif
-  return Val_unit;
 }
 
 CAMLprim value logseq_native_prepare_accessory(value unit_v) {
