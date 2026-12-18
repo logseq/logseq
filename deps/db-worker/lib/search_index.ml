@@ -2028,7 +2028,10 @@ let scoped_row_batches search_db condition pattern batch_size =
   in
   after_rowid 0L
 
-let scoped_node_rows search_db normalized exact_only batch_size =
+let has_like_metacharacter =
+  String.exists (function '%' | '_' | '\\' -> true | _ -> false)
+
+let scoped_node_rows search_db normalized ~exact_only ~literal batch_size =
   let cleaned = Fz.clean_str normalized in
   let exact = scoped_row_batches search_db "title = ? collate nocase" normalized batch_size in
   if exact_only then exact
@@ -2048,14 +2051,16 @@ let scoped_node_rows search_db normalized exact_only batch_size =
                && Fz.score cleaned (bind_text row.(2)) > 0.)
       else
         scoped_row_batches search_db "title like ? escape '\\'"
-          (fuzzy_like_pattern cleaned) batch_size
+          (if literal then "%" ^ like_escape normalized ^ "%"
+           else fuzzy_like_pattern cleaned) batch_size
     in
     Seq.append exact (Seq.append prefix broad)
 
 let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
   let normalized = Fz.search_normalize true q in
   let batch_size = fuzzy_candidate_limit limit in
-  let exact_only = tag_title || is_blank (Fz.clean_str normalized) in
+  let literal = has_like_metacharacter normalized && not (has_trigram q) in
+  let exact_only = tag_title || (not literal && is_blank (Fz.clean_str normalized)) in
   let ids =
     Db_class.class_object_ids_for_classes graph_db class_ids
       (fuzzy_search_max_candidate_limit + 1)
@@ -2080,7 +2085,7 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
                   ^ String.concat "," (List.map (fun _ -> "?") uuids) ^ ")")
             ~bind:(Array.of_list (List.map (fun u -> Sqlite.Text u) uuids))
           |> List.to_seq
-    else scoped_node_rows search_db normalized exact_only batch_size
+    else scoped_node_rows search_db normalized ~exact_only ~literal batch_size
   in
   let in_scope block_id =
     small
@@ -2093,6 +2098,9 @@ let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
   in
   let visible row =
     Array.length row >= 3
+    (* Small scopes and Unicode case variants can bypass the LIKE filter. *)
+    && (not literal
+        || Ns_util.str_contains (Fz.search_normalize true (bind_text row.(2))) normalized)
     && (not exact_only
         || normalized = Unicode.lowercase (bind_text row.(2)))
     &&
