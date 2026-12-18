@@ -543,7 +543,30 @@ let () =
 
 let config_changed = ref (fun () -> ())
 
-let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_code (payload : string) =
+let load_dictionary () =
+  (match (I18n.init ()).Js.Promise.state with
+   | Js.Promise.Resolved () -> ()
+   | Js.Promise.Rejected error -> raise error
+   | Js.Promise.Pending -> failwith "Native dictionary loading must finish before view construction")
+
+let boot (window : Boot.window) =
+  let t2 = perf_ms () in
+  Graph.boot_trace := Daemon_client.boot_trace;
+  ignore
+    (Js.Promise.then_
+       (fun () ->
+         (* The attached graph worker can load the cloud list for this account. *)
+         (match window with
+          | Main ->
+              if Runtime.repo () <> "" then Graphs_ops.ensure_remote_graphs ();
+              maybe_autoload_plugins ()
+          | Settings _ -> maybe_autoload_plugins (); Settings_state.poke ()
+          | Quick_capture _ -> ());
+         Js.Promise.resolve ())
+       (Boot.run ~window ()));
+  perf_mark "init.boot" t2
+
+let initialize_unlocked ?(defer_boot = false) ?prefers_dark ?(window = Boot.Main) platform_code host_code (payload : string) =
   let fields =
     match Yojson.Safe.from_string payload with
     | `Assoc fields -> List.sort (fun (a, _) (b, _) -> String.compare a b) fields
@@ -563,12 +586,9 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
   in
   Printexc.record_backtrace true;
   Option.iter Host.set_dark prefers_dark;
-  Daemon_client.start_prewarm ();
+  if not defer_boot then Daemon_client.start_prewarm ();
   Platform.install_ui_services ~paints_caret ~assert_owner:assert_entry_owner ~request_flush:Runtime.flush ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
-  (match (I18n.init ()).Js.Promise.state with
-   | Js.Promise.Resolved () -> ()
-   | Js.Promise.Rejected error -> raise error
-   | Js.Promise.Pending -> failwith "Native dictionary loading must finish before view construction");
+  load_dictionary ();
   Keyboard_capture.install ();
   plugins_booted := (match window with Quick_capture _ -> true | _ -> false);
   Queue.clear pending_batches;
@@ -601,7 +621,8 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
   let app =
     let view = match window with
       | Quick_capture _ -> View.quick_capture
-      | Settings _ -> View.settings
+      | Settings _ -> fun context model send ->
+          Chrome.localized (fun () -> View.settings context model send)
       | Main -> View.view in
     Lui_app.create_with_extensions ~virtual_capabilities backend registry Model.initial
       Update.apply view
@@ -688,6 +709,7 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
   (* Platform's request channel ("<op>\n<payload>") shares the same wire
      as Host's — clipboard-write, ui-state, etc. *)
   Platform.host_request := platform_request;
+  if defer_boot then Boot.apply_storage_env ();
   let t0 = perf_ms () in
   ignore (Lui_app.start app);
   ignore (Lui_app.flush app);
@@ -703,26 +725,12 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
   Router.init ();
   Rtc_flows.init ();
   perf_mark "init.installs" t1;
-  let t2 = perf_ms () in
-  Graph.boot_trace := Daemon_client.boot_trace;
-  ignore
-    (Js.Promise.then_
-       (fun () ->
-         (* The attached graph worker can load the cloud list for this account. *)
-         (match window with
-          | Main ->
-              if Runtime.repo () <> "" then Graphs_ops.ensure_remote_graphs ();
-              maybe_autoload_plugins ()
-          | Settings _ -> maybe_autoload_plugins (); Settings_state.poke ()
-          | Quick_capture _ -> ());
-         Js.Promise.resolve ())
-       (Boot.run ~window ()));
-  perf_mark "init.boot" t2;
+  if not defer_boot then boot window;
   take_patches ()
 
-let initialize ?prefers_dark ?(window = Boot.Main) platform_code host_code payload =
+let initialize ?defer_boot ?prefers_dark ?(window = Boot.Main) platform_code host_code payload =
   with_entry_lock (fun () ->
-    initialize_unlocked ?prefers_dark ~window platform_code host_code payload)
+    initialize_unlocked ?defer_boot ?prefers_dark ~window platform_code host_code payload)
 
 (* NOTE: never Queue.clear pending_batches at entry — a systhread yield
    inside drain/dispatch (blocking daemon IO) can let another entry emit

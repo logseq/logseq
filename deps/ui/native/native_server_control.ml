@@ -157,6 +157,19 @@ let set_feature_enabled t enabled =
   Mutex.unlock t.mutex;
   publish t
 
+let set_mcp_enabled t enabled =
+  if enabled && not (get_state t).server_feature_enabled then set_feature_enabled t true;
+  match set_config t {empty_patch with patch_mcp_enabled = Some enabled} with
+  | Ok () when (get_state t).server_status = "running" -> restart t
+  | result -> result
+
+(* Only the two switch values cross the Settings pipe. Server credentials
+   and listener lifecycle stay with the owning window. *)
+let receive_switches t ~http ~mcp =
+  Mutex.protect t.mutex (fun () ->
+    t.state <- {t.state with server_feature_enabled = http; server_mcp_enabled = mcp});
+  publish t
+
 let init invoke =
   match !control with
   | Some t -> t
@@ -176,7 +189,8 @@ let init invoke =
         ; server_stop = (fun () -> stop t)
         ; server_restart = (fun () -> restart t)
         ; server_set_config = (fun patch -> set_config t patch)
-        ; server_set_feature_enabled = (fun enabled -> set_feature_enabled t enabled)
+        ; server_set_feature_enabled = set_feature_enabled t
+        ; server_set_mcp_enabled = set_mcp_enabled t
         };
       t
 

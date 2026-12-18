@@ -5,6 +5,7 @@ type control
 val empty_patch : Ui_services.server_config_patch
 val init : Native_api_dispatcher.invoke -> control
 val autostart : control -> unit
+val receive_switches : control -> http:bool -> mcp:bool -> unit
 val shutdown : unit -> unit
 
 (** Test/control surface; the public UI consumes the Ui_services hook. *)

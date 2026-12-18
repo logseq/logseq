@@ -53,9 +53,9 @@ let dialog_spec name =
       ; Ui_components.Prop.overflow `hidden
       ; Ui_components.Prop.accessibility_label (I18n.t "nav/plugins") ]
   | "plugin-logs" -> 24, (fun viewport -> Float.min 800. (viewport *. 0.9)), []
-  | "sync-server" -> 24, (fun _ -> 672.),
+  | "sync-server" -> 20, (fun _ -> 500.),
       [Ui_components.Prop.accessibility_label (Settings_url_view.sync_title ())]
-  | "publish-server" -> 24, (fun _ -> 672.),
+  | "publish-server" -> 20, (fun _ -> 500.),
       [Ui_components.Prop.accessibility_label (Settings_url_view.publish_title ())]
   | "server-tokens" -> 24, (fun _ -> 640.),
       [Ui_components.Prop.accessibility_label (I18n.t "server.token/title")]

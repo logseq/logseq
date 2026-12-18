@@ -5,7 +5,6 @@ module T = I18n
 module S = Settings_state
 module C = Settings_controls
 
-let secondary_text = "var(--ls-secondary-text-color, hsl(var(--muted-foreground)))"
 let nav_gap = 2
 let sidebar_width = 214
 let titlebar_height = Ui_components.window_header_height
@@ -111,14 +110,14 @@ let search_settings ~updates items (ctx : Lui_ui.ui_context) =
         ~on_press:(fun _ -> visit entry)
         [ text ~value:label ~font_size:"0.875rem" ~min_width:0 []
         ; text ~value:(if target = "" then "" else tab_title items tab)
-            ~font_size:"0.75rem" ~foreground:secondary_text [] ]
+            ~font_size:"0.75rem" ~foreground:Ui_components.control_secondary [] ]
     in
     column ~key:"search-results" ~padding:16 ~gap:6 ~min_width:0
       (heading ~level:`h2 ~font_size:"1.125rem" ~font_weight:600
          ~value:(T.t "settings/search-results") [] ::
        match matches value with
        | [] -> [text ~value:(T.tf "settings/search-empty" [String.trim value])
-                   ~foreground:secondary_text []]
+                   ~foreground:Ui_components.control_secondary []]
        | items -> List.map render items)
   in
   field, query, clear, results

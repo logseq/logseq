@@ -152,31 +152,66 @@ let faded_link ?key ~url ~text () =
 let native_buttons = Sys.backend_type = Sys.Native
 let web_button_default value = if native_buttons then None else Some value
 
+let sidebar_panel_background = "var(--ls-sidebar-panel-background, var(--lx-gray-02, var(--color-level-1)))"
+let control_foreground = "hsl(var(--foreground) / 0.82)"
+let control_secondary = "hsl(var(--foreground) / 0.66)"
+
+(* Neutral states keep accents available for persistent selection. *)
+let row_hover = "hsl(var(--foreground) / 0.065)"
+let control_hover = "var(--lx-gray-04, hsl(var(--muted)))"
+let control_pressed = "var(--lx-gray-06, hsl(var(--secondary)))"
+
+let choice_feedback =
+  with_props [Prop.cursor `pointer;
+    Prop.hover_shadow "0 0 0 2px hsl(var(--foreground) / 0.24)";
+    Prop.pressed_shadow "0 0 0 2px hsl(var(--foreground) / 0.42)"]
+
+let row_feedback =
+  with_props [Prop.cursor `pointer; Prop.hover_background row_hover;
+    Prop.pressed_background control_pressed]
+
+let select_feedback ?disabled_signal element =
+  let hover = "hsl(var(--foreground) / 0.32)" in
+  let feedback =
+    match disabled_signal with
+    | None -> with_props [Prop.hover_background control_hover; Prop.hover_border hover]
+    | Some disabled ->
+        fun field ->
+          Ui_parts.string_prop P.HoverBackground
+            ~value:(reactive (fun off -> if off then "hsl(var(--background))" else control_hover) disabled)
+            (Ui_parts.string_prop P.HoverBorder
+               ~value:(reactive (fun off -> if off then "hsl(var(--border))" else hover) disabled) field)
+  in
+  feedback (with_props [Prop.cursor `pointer; Prop.hover_foreground "hsl(var(--foreground))";
+    Prop.pressed_background control_pressed; Prop.disabled_opacity 0.5] element)
+
 let button_focus = Slot_style.make ~focus_shadow:"none" ()
 
 let button_template =
-  let typography font_size line_height =
+  let typography font_size line_height font_weight =
     let font = Slot_style.typography ?user_select:(web_button_default `none)
-        ~font_size ~line_height ~font_weight:500 () in
+        ~font_size ~line_height ~font_weight () in
     Slot_style.merge font (Slot_style.text_flow ~white_space:`nowrap ()) in
-  let regular = typography "0.875rem" "1.25rem" and large = typography "1rem" "1.5rem" in
+  let regular = typography "0.875rem" "1.25rem" 500
+  and small = typography "0.8125rem" "1.125rem" 400
+  and large = typography "1rem" "1.5rem" 500 in
   let template base ink hover hover_ink pressed =
     let interaction = Slot_style.make ~cursor:`pointer ~hover_background:hover
         ~hover_foreground:hover_ink ~disabled_opacity:0.5 ~pressed_opacity:pressed () in
     let style text =
       base, ink, Slot_style.merge (Slot_style.merge interaction text) button_focus in
-    let normal = style regular and big = style large in
+    let normal = style regular and compact = style small and big = style large in
     let bare = base, ink, Slot_style.merge interaction button_focus in
     fun ~textless size ->
-      if textless then bare else if size = `lg then big else normal in
+      if textless then bare else match size with `sm -> compact | `lg -> big | _ -> normal in
   let primary = template "hsl(var(--primary) / 0.9)" "hsl(var(--primary-foreground))"
       "hsl(var(--primary))" "hsl(var(--primary-foreground))" 0.9 in
   let destructive = template "hsl(var(--destructive) / 0.9)" "hsl(var(--destructive-foreground))"
       "hsl(var(--destructive))" "hsl(var(--destructive-foreground))" 0.9 in
   let secondary = template "hsl(var(--secondary) / 0.7)" "hsl(var(--secondary-foreground))"
       "hsl(var(--secondary))" "hsl(var(--secondary-foreground))" 0.8 in
-  let outline = template "hsl(var(--background))" "inherit"
-      "hsl(var(--accent))" "hsl(var(--accent-foreground))" 0.8 in
+  let outline = template "hsl(var(--background))" control_foreground
+      "var(--lx-gray-03, hsl(var(--muted)))" "hsl(var(--foreground))" 1. in
   let ghost = template "transparent" "inherit"
       "hsl(var(--secondary) / 0.7)" "hsl(var(--secondary-foreground))" 0.8 in
   function
@@ -186,7 +221,7 @@ let button_template =
   | `outline -> outline
   | `ghost -> ghost
 
-let button_recipe ~has_text make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_horizontal
+let button_recipe ?(press_feedback = Fun.id) ~has_text make ?style ?key ?gap ?main ?cross ?grow ?padding ?padding_horizontal
     ?padding_vertical ?margin ?margin_horizontal ?margin_vertical ?margin_top ?margin_right ?margin_bottom ?margin_left
     ?background ?foreground ?border_color ?border_width ?corner_radius ?width ?height ?min_width
     ?max_width ?min_height ?max_height ?container_relative_frame ?container_relative_frame_inset ?accessibility_identifier ?accessibility_identifier_signal ?foreground_signal
@@ -198,6 +233,9 @@ let button_recipe ~has_text make ?style ?key ?gap ?main ?cross ?grow ?padding ?p
      child may display a label later and needs the full text defaults. *)
   let textless = native_buttons && not has_text && children = [] in
   let base, ink, defaults = button_template variant ~textless size in
+  let neutral = variant = `outline || variant = `ghost in
+  let ink = if neutral && not has_text && children = [] then control_secondary else ink in
+  let press_feedback = if neutral && Option.is_none style then press_feedback else Fun.id in
   let h, ph, pv = match size with
     | `default -> 40,16,8
     | `sm -> 28,12,4
@@ -234,17 +272,20 @@ let button_recipe ~has_text make ?style ?key ?gap ?main ?cross ?grow ?padding ?p
     ?variant:(Some variant) ?text_alignment
     ?selected ?selected_signal ?autofocus ?disabled ?disabled_signal ?on_navigate ?on_press ?on_long_press ?on_press_detail ?on_pointer_down
     ?on_pointer_up ?on_context_menu ?tooltip ?tooltip_signal ?shortcut_hint ?shortcut_hint_signal ?transition children
+  |> press_feedback
+
+let neutral_press = with_props [Prop.pressed_background control_pressed]
 
 let button ~text ?text_signal ?icon ?icon_signal ?icon_placement ?label ?size =
   let size = Option.value size ~default:`default in
-  button_recipe ~has_text:(text <> "" || Option.is_some text_signal)
+  button_recipe ~press_feedback:neutral_press ~has_text:(text <> "" || Option.is_some text_signal)
     (Lui_elements.button ?on_frame:None ~text ?text_signal ?icon ?icon_signal ?icon_placement
        ?label ?size:(web_button_default size))
     ~size:(size :> control_size)
 
 let icon_button ~icon ?icon_signal ?icon_placement ~label ?size =
   let size = Option.value size ~default:`default in
-  button_recipe ~has_text:false
+  button_recipe ~press_feedback:neutral_press ~has_text:false
     (Lui_elements.icon_button ?on_frame:None ~icon ?icon_signal ?icon_placement
        ~label ?size:(web_button_default size)) ~size
 
@@ -889,12 +930,12 @@ let form_row ~key ~label ?(label_extra = []) ?(detail = []) ?binding_hint
            (Option.to_list binding_hint @ [control]) ])))
 
 let form_label ~key ~text () : t =
-  with_props [Prop.font_size "0.875rem"; Prop.font_weight 500; Prop.line_height "1.25rem"]
+  with_props [Prop.font_size "0.875rem"; Prop.font_weight 400; Prop.line_height "1.25rem"]
     (label ~key ~min_width:0 ~value:text [])
 
 let form_desc ~key ~value : t =
   text ~key ~font_size:"0.8125rem" ~line_height:"1.125rem" ~min_width:0 ~value
-    ~foreground:"var(--ls-secondary-text-color, hsl(var(--muted-foreground)))" []
+    ~foreground:control_secondary []
 
 (* The field paints first; its hit-transparent leading icon paints above the
    surface. Typed edge padding keeps text, caret, and pointer coordinates in
@@ -967,7 +1008,9 @@ let nav_item ~key ?icon_background ~data_id ~icon:icon_ ~text:label ~selected_si
     ~on_press () : t =
   with_props
     [
-      Prop.hover_background "var(--lx-nav-active)";
+      Prop.hover_background row_hover;
+      Prop.pressed_background control_pressed;
+      Prop.cursor `pointer;
       Prop.font_size "0.875rem";
       Prop.line_height "1.25rem";
       Prop.font_weight 400;
@@ -1083,7 +1126,8 @@ let plugin_card ~key ?(classes = "") child : t =
 let option_card ~key ~thumbnail ~label ?identifier
     ?on_navigate ?(width = 92) ?(height = 63) ?disabled
     ~selected_signal:selected ~on_press () : t =
-  with_props
+  let feedback = if disabled = Some true then Fun.id else choice_feedback in
+  feedback @@ with_props
     [ Prop.height_auto; Prop.hover_opacity 1.; Prop.cursor `pointer
     ; Prop.focus_shadow "0 0 0 2px hsl(var(--background)), 0 0 0 4px hsl(var(--ring))"
     ; Prop.hover_background "transparent"; Prop.selected_background "transparent" ]

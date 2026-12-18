@@ -1128,7 +1128,7 @@ let item_enum pid key s cur' =
       (box ~key:"fc"
          [ box ~key:"w" ~style_class:"wrap" ~grow:1. ~min_width:0
              ( html_desc key desc
-             @ [ select ~key:"s" ~text:cur
+             @ [ Ui_components.select_feedback @@ select ~key:"s" ~text:cur
                    (List.map
                       (fun c ->
                         menu_item ~key:c ~text:c ~selected:(c = cur)

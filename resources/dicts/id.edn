@@ -1657,6 +1657,7 @@
  :settings.advanced/disable-sentry "Kirim data penggunaan dan diagnosa ke Logseq"
  :settings.advanced/disable-sentry-desc "Logseq tidak akan pernah mengumpulkan database grafik lokal Anda atau menjual data Anda."
  :settings.advanced/network-proxy "Proxy jaringan"
+ :settings.advanced/server-url-warning "Token autentikasi Logseq Anda akan dikirim ke server ini, jadi gunakan hanya URL yang tepercaya."
 
  :settings.ai/enable-mcp-server "Aktifkan server MCP"
  :settings.ai/enable-mcp-server-desc "Aktifkan server MCP untuk integrasi AI"
@@ -1716,7 +1717,7 @@
  :settings.sync-server/reset "Reset ke default"
  :settings.sync-server/save-success "URL server sinkronisasi disimpan."
  :settings.sync-server/url "URL Server Sinkronisasi"
- :settings.sync-server/url-desc "Tetapkan URL server sinkronisasi HTTPS kustom untuk sinkronisasi self-hosted. Token autentikasi Logseq Anda akan dikirim ke server ini, jadi gunakan hanya URL yang tepercaya. Biarkan kosong untuk menggunakan Logseq Sync resmi."
+ :settings.sync-server/url-desc "Tetapkan URL server sinkronisasi HTTPS kustom untuk sinkronisasi self-hosted. Biarkan kosong untuk menggunakan Logseq Sync resmi."
  :settings.sync-server/url-invalid-error "URL harus diawali dengan https:// atau http://"
 
  :shell/input-command-title "Masukkan perintah"

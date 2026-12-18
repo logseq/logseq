@@ -1398,12 +1398,6 @@ select.form-select {
   display: none;
 }
 
-.ls-dialog-title-lg {
-  font-size: 1.5rem;
-  font-weight: 700;
-  margin: 0 0 0.5rem;
-}
-
 .ls-pad {
   padding: 0.5rem;
 }
@@ -1904,30 +1898,11 @@ html[data-theme=light] {
   box-shadow: none;
 }
 
-/* file page (#/file/<path>) — cljs file.cljs mounts CodeMirror inside
-   .extensions__code; the lang badge is absolutely pinned top-right
-   (extensions/code.css) so the wrapper needs position:relative, and the
-   title matches master's h1.title sizing */
-.ls-file-page .extensions__code {
-  position: relative;
-}
-.ls-file-page .extensions__code-lang {
-  position: absolute;
-  top: 0;
-  right: 0;
-  width: fit-content;
-  padding: 4px 6px;
-  line-height: 1em;
-  font-size: 0.875rem;
-  opacity: 0.8;
-  z-index: 1;
-  background: var(--ls-secondary-background-color);
-}
 .ls-file-page .page-title {
   font-size: var(--ls-page-title-size, 32px);
   font-weight: 500;
   line-height: 1.38;
-  margin: 0.2em 0;
+  margin: 0.2em 0 0;
 }
 
 /* menu labels must size to content and only shrink into ellipsis when

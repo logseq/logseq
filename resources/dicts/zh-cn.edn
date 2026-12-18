@@ -1868,6 +1868,7 @@
  :settings.advanced/disable-sentry "向 Logseq 提供使用情况和诊断信息"
  :settings.advanced/disable-sentry-desc "Logseq 从来不会收集或出售你的图谱数据。"
  :settings.advanced/network-proxy "网络代理"
+ :settings.advanced/server-url-warning "你的 Logseq 身份验证令牌会发送到该服务器，因此只应使用可信的 URL。"
 
  :settings.ai/enable-mcp-server "MCP 服务器"
  :settings.ai/enable-mcp-server-desc "允许本地 AI 应用连接 Logseq。启用 MCP 时也会启用 HTTP API 服务器。"
@@ -1952,13 +1953,13 @@
  :settings.sync-server/reset "恢复默认值"
  :settings.sync-server/save-success "已保存同步服务器 URL。"
  :settings.sync-server/url "同步服务器 URL"
- :settings.sync-server/url-desc "为自托管同步设置自定义 HTTPS 同步服务器 URL。你的 Logseq 身份验证令牌会发送到该服务器，因此只应使用可信的 URL。留空则使用官方 Logseq Sync。"
+ :settings.sync-server/url-desc "为自托管同步设置自定义 HTTPS 同步服务器 URL。留空则使用官方 Logseq Sync。"
  :settings.sync-server/url-invalid-error "URL 必须以 https:// 或 http:// 开头"
 
  :settings-page/publish-server-url "发布服务器 URL"
  :settings-page/publish-server-url-cleared "发布服务器 URL 已清除。将使用官方的 Logseq Publish。"
  :settings-page/publish-server-url-default "Logseq Publish"
- :settings-page/publish-server-url-desc "为自托管单页发布设置自定义的 HTTPS 发布服务器 URL。您的 Logseq 身份验证令牌将被发送到该服务器，因此请务必使用受信任的 URL。留空则使用官方的 Logseq Publish 服务。"
+ :settings-page/publish-server-url-desc "为自托管单页发布设置自定义的 HTTPS 发布服务器 URL。留空则使用官方的 Logseq Publish 服务。"
  :settings-page/publish-server-url-reset "重置为默认值"
  :settings-page/publish-server-url-saved "发布服务器 URL 已保存。"
 

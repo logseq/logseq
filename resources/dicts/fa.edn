@@ -1548,6 +1548,7 @@
  :settings.advanced/disable-sentry "غیرفعال‌سازی Sentry"
  :settings.advanced/disable-sentry-desc "غیرفعال‌سازی گزارش خرابی"
  :settings.advanced/network-proxy "پروکسی شبکه"
+ :settings.advanced/server-url-warning "توکن‌های احراز هویت Logseq شما به این سرور ارسال می‌شوند، پس فقط از URL قابل اعتماد استفاده کنید."
 
  :settings.ai/enable-mcp-server "فعال‌سازی سرور MCP"
  :settings.ai/enable-mcp-server-desc "فعال‌سازی سرور MCP برای ادغام هوش مصنوعی"
@@ -1607,7 +1608,7 @@
  :settings.sync-server/reset "بازنشانی به پیش‌فرض"
  :settings.sync-server/save-success "URL سرور همگام‌سازی ذخیره شد."
  :settings.sync-server/url "URL سرور همگام‌سازی"
- :settings.sync-server/url-desc "برای همگام‌سازی خودمیزبان، یک URL سفارشی HTTPS برای سرور همگام‌سازی تنظیم کنید. توکن‌های احراز هویت Logseq شما به این سرور ارسال می‌شوند، پس فقط از URL قابل اعتماد استفاده کنید. برای استفاده از Logseq Sync رسمی، این بخش را خالی بگذارید."
+ :settings.sync-server/url-desc "برای همگام‌سازی خودمیزبان، یک URL سفارشی HTTPS برای سرور همگام‌سازی تنظیم کنید. برای استفاده از Logseq Sync رسمی، این بخش را خالی بگذارید."
  :settings.sync-server/url-invalid-error "URL باید با https:// یا http:// شروع شود"
 
  :shell/input-command-title "ورود دستور"

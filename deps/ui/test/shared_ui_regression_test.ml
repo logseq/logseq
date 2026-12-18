@@ -1898,7 +1898,9 @@ let button_style_overrides ~registry ~profile =
        && M.string_prop custom "border-color" = Some "red"
        && Hashtbl.find_opt custom.M.props "pressed-opacity" = Some (P.FloatValue 0.2));
     check "small ghost button retains its own defaults after a custom button"
-      (M.string_prop plain "font-size" = Some "0.875rem"
+      (M.string_prop plain "font-size" = Some "0.8125rem"
+       && M.string_prop plain "pressed-background" = Some Ui_components.control_pressed
+       && M.string_prop (button "Outline") "hover-background" = Some "var(--lx-gray-03, hsl(var(--muted)))"
        && M.string_prop plain "hover-background" = Some "hsl(var(--secondary) / 0.7)"
        && Hashtbl.find_opt plain.M.props "pressed-opacity" = Some (P.FloatValue 0.8)
        && Hashtbl.find_opt plain.M.props "border-width" = Some (P.IntValue 0)
@@ -5614,7 +5616,13 @@ let run_views ~registry ~profile ~finish =
   in
   let language = mount language_view in
   let trigger = List.find (fun n -> n.M.kind = "select") (nodes language) in
+  check "the language picker distinguishes hover, press and rest"
+    (M.string_prop trigger "hover-background" = Some Ui_components.control_hover
+     && M.string_prop trigger "pressed-background" = Some Ui_components.control_pressed
+     && M.string_prop trigger "hover-border" <> M.string_prop trigger "border-color");
   S.press language trigger.M.id;
+  check "an expanded language picker keeps its active surface when the pointer leaves"
+    (M.string_prop trigger "background" = Some Ui_components.control_hover);
   check "settings language picker opens"
     (List.exists (fun n -> n.M.kind = "dropdown-menu") (nodes language));
   let options = List.filter (fun n -> n.M.kind = "menu-item") (nodes language) in
@@ -5865,12 +5873,22 @@ let run_views ~registry ~profile ~finish =
     ignore (Lui_app.dispose header.S.app);keys in
   check "search tooltip emits decoded shortcut glyphs"
     (header_keys ()=Some {js|⌘ K|js});
+  let help = mount (fun _ -> Right_sidebar_view.shortcut_help ()) in
+  let help_has_f8 () =
+    S.flush help;
+    let rec contains_f8 node =
+      M.string_prop node "text" = Some "F8" ||
+      List.exists contains_f8 (M.children help.S.tree node.M.id) in
+    List.exists (fun n -> n.M.kind = "table" && contains_f8 n) (nodes help) in
   let stored_search_shortcut = Ui_services.storage_get "ls-shortcuts" in
   Ui_services.storage_set "ls-shortcuts" "{:go/search [\"f8\"]}";
   Keymap_data.reload_shortcuts ();
+  check "shortcut reference shows the current search binding" (help_has_f8 ());
   check "search tooltip follows the configured binding" (header_keys ()=Some "F8");
   Ui_services.storage_set "ls-shortcuts" "{:go/search false}";
   Keymap_data.reload_shortcuts ();
+  check "shortcut reference removes the disabled binding" (not (help_has_f8 ()));
+  ignore (Lui_app.dispose help.S.app);
   check "disabled search binding has no shortcut keycaps" (header_keys ()=None);
   restore_storage "ls-shortcuts" stored_search_shortcut;
   Keymap_data.reload_shortcuts ();
@@ -6133,12 +6151,19 @@ let run_views ~registry ~profile ~finish =
   Ui_services.storage_remove storage_key;
   let editor = mount (fun ms -> Settings_url_view.url_editor_body
       ~key:"parity-url" ~storage_key ~title:"Server" ~desc:"Address"
-      ~placeholder:"https://example.com" ~saved_msg:"Saved" ~cleared_msg:"Cleared"
+      ~reset_label:"settings.sync-server/reset" ~placeholder:"https://example.com" ~saved_msg:"Saved" ~cleared_msg:"Cleared"
       ~on_saved:(fun () -> ()) ms) in
   let reset_buttons () = List.filter (fun n -> M.string_prop n "text" = Some (I18n.t "settings.sync-server/reset")) (nodes editor) in
   check "empty URL editor hides Reset" (reset_buttons () = []);
   let input = List.find (fun n -> n.M.kind = "input") (nodes editor) in
+  let invalid_visible () = List.exists (fun n ->
+      M.string_prop n "text" = Some (I18n.t "settings.sync-server/url-invalid-error")) (nodes editor) in
+  S.text_changed editor input.M.id "invalid";
+  S.submit editor input.M.id;
+  check "invalid URL shows an inline error without modifying storage"
+    (invalid_visible () && Ui_services.storage_get storage_key = None);
   S.text_changed editor input.M.id "https://example.com";
+  check "editing clears the URL error" (not (invalid_visible ()));
   eqi "typing a URL reveals Reset" 1 (List.length (reset_buttons ()));
   check "URL input text follows the edit state"
     (M.string_prop input "text" = Some "https://example.com");
@@ -7414,6 +7439,20 @@ let run_views ~registry ~profile ~finish =
   check "shortcut ownership excludes mutually exclusive navigation and popup contexts"
     (Keymap_data.conflicting_rows "ui/toggle-left-sidebar" "enter" = []);
   let before_reassign = Ui_services.storage_get "ls-shortcuts" in
+  let chord = if Ui_services.env_is_mac () then "Cmd+C Command+S" else "Control+C Control+S" in
+  check "typed aliases are normalized in every stroke of a chord"
+    (Keymap_data.query_items ~query:chord ~label:(fun row -> row.label)
+     |> Keymap_data.unique_rows
+     |> List.exists (fun row -> Keymap_data.command_id row.Keymap_data.title = "search/re-index"));
+  Ui_services.storage_set "ls-shortcuts"
+    "{:ui/toggle-right-sidebar [\"ctrl+shift+f10\"] :ui/toggle-help [\"f8\"]}";
+  ignore (Keymap_data.reassign_binding "ui/toggle-left-sidebar" "ctrl+shift+f10");
+  check "a stale shortcut editor preserves other edits and sees the latest conflicting owner"
+    (Keymap_data.bindings "ui/toggle-help" = ["f8"]
+     && Keymap_data.bindings "ui/toggle-right-sidebar" = []
+     && List.mem "ctrl+shift+f10" (Keymap_data.bindings "ui/toggle-left-sidebar"));
+  restore_storage "ls-shortcuts" before_reassign;
+  Keymap_data.reload_shortcuts ();
   Keymap_data.save_shortcuts
     [ "ui/toggle-right-sidebar", Some (Keymap_data.Binds ["ctrl+shift+f10"; "t r"])
     ; "ui/toggle-help", Some (Keymap_data.Binds ["ctrl+shift+f10 x"])

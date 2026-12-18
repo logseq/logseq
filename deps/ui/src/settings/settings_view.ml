@@ -223,6 +223,20 @@ let theme_modes_ul ~st =
     ~cross:`center ~min_height:85 ~min_width:0 ~flex_wrap:`wrap
     (List.mapi item modes)
 
+let select_trigger ?key ?width ?(height = C.field_height) ?container_relative_frame
+    ?text ?text_signal ?disabled_signal ~label ~opened () =
+  let expanded = Signal.value opened in
+  Ui_components.select_feedback ?disabled_signal @@
+  Ui_components.with_props
+    [Ui_components.Prop.font_size "0.875rem"; Ui_components.Prop.line_height "1.25rem"] @@
+  Ui_parts.string_prop Lui_protocol.BorderColorValue
+    ~value:(reactive (fun active -> if active then "hsl(var(--ring))" else "hsl(var(--border))") expanded)
+    (select ?key ~label ?text ?text_signal ?disabled_signal ?container_relative_frame
+       ?width ~height ~corner_radius:6 ~border_width:1
+       ~background:(reactive (fun active ->
+         if active then Ui_components.control_hover else "hsl(var(--background))") expanded)
+       ~on_press:(fun _ -> Runtime.signal_set opened (not (Runtime.signal_get opened))) [])
+
 (* shui select trigger + chevron; the popover mounts as a sibling so
    position:fixed anchors it under the trigger on both platforms *)
 let lang_trigger ~(ctx : Lui_ui.ui_context) ~key ~(height : int) ~st =
@@ -234,18 +248,9 @@ let lang_trigger ~(ctx : Lui_ui.ui_context) ~key ~(height : int) ~st =
     (Lui_elements.box ~key:(key ^ "-w")
       ~style_class:"ls-select-wrap" ~width:C.field_width ~height
       ~max_width:320 ~corner_radius:6
-      [ Ui_components.with_props
-          [Ui_components.Prop.font_size "0.875rem"; Ui_components.Prop.line_height "1.25rem"]
-          (Lui_elements.select ~key:(key ^ "-s") ~label:(T.t "settings.general/language")
-          ~text_signal:(Signal.value st)
-          ~container_relative_frame:`horizontal
-          ~width:C.field_width ~height ~corner_radius:6
-          ~background:"hsl(var(--background))"
-          ~border_width:1 ~border_color:"hsl(var(--border))"
-          ~on_press:(fun _ev ->
-            Signal.set mst (not (Runtime.signal_get mst));
-            Runtime.flush ())
-          [])
+      [ select_trigger ~key:(key ^ "-s") ~label:(T.t "settings.general/language")
+          ~text_signal:(Signal.value st) ~container_relative_frame:`horizontal
+          ~width:C.field_width ~height ~opened:mst ()
       ; reactive ~equal:( == ) (fun open_ ->
             if open_ then lang_menu ~scope:ctx.ui_scope ~key st mst
             else spacer ~key:(key ^ "-lm-x") [])

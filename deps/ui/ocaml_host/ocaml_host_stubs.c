@@ -988,7 +988,7 @@ CAMLprim value logseq_native_unregister_quick_capture(value unit_v) {
   return Val_unit;
 }
 
-CAMLprim value logseq_native_prepare_quick_capture(value unit_v) {
+CAMLprim value logseq_native_prepare_accessory(value unit_v) {
   (void)unit_v;
 #if defined(__APPLE__)
   /* Changing activation policy after showing a window can hand focus
@@ -997,18 +997,16 @@ CAMLprim value logseq_native_prepare_quick_capture(value unit_v) {
       objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
   if (!((BOOL (*)(id, SEL, long))objc_msgSend)(
           app, sel_registerName("setActivationPolicy:"), 1L /* Accessory */))
-    caml_failwith("Quick capture requires accessory activation");
+    caml_failwith("Auxiliary windows require accessory activation");
   ((void (*)(id, SEL))objc_msgSend)(app, sel_registerName("finishLaunching"));
 #endif
   return Val_unit;
 }
 
-CAMLprim value logseq_native_show_quick_capture(value window_v) {
+CAMLprim value logseq_native_style_quick_capture(value window_v) {
 #if defined(__APPLE__)
   id window = (id)logseq_cocoa_window(SDL_GetWindowFromID(Int_val(window_v)));
   if (!window) caml_invalid_argument("Quick capture requires a Cocoa window");
-  id app = ((id (*)(Class, SEL))objc_msgSend)(
-      objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
   id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
   void (*set_flag)(id, SEL, BOOL) = (void (*)(id, SEL, BOOL))objc_msgSend;
   set_flag(window, sel_registerName("setOpaque:"), NO);
@@ -1028,6 +1026,18 @@ CAMLprim value logseq_native_show_quick_capture(value window_v) {
   ((void (*)(id, SEL, unsigned long))objc_msgSend)(
       window, sel_registerName("setCollectionBehavior:"),
       move_to_active_space | full_screen_auxiliary);
+#else
+  (void)window_v;
+#endif
+  return Val_unit;
+}
+
+CAMLprim value logseq_native_present_accessory(value window_v) {
+#if defined(__APPLE__)
+  id window = (id)logseq_cocoa_window(SDL_GetWindowFromID(Int_val(window_v)));
+  if (!window) caml_invalid_argument("Missing auxiliary window");
+  id app = ((id (*)(Class, SEL))objc_msgSend)(
+      objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
   /* The application receiving the global shortcut cannot rely on the
      foreground application yielding activation. */
   ((void (*)(id, SEL, BOOL))objc_msgSend)(
@@ -2923,6 +2933,10 @@ CAMLprim value logseq_native_software_begin(value id_v, value dimensions) {
     surface = calloc(1, sizeof(*surface));
     if (!surface) caml_raise_out_of_memory();
     id native_window = (id)logseq_cocoa_window(SDL_GetWindowFromID(Int_val(id_v)));
+    /* AppKit scales each IOSurface span independently during orderFront.
+       Fractional edges expose seams between adjacent raster bands. */
+    ((void (*)(id, SEL, long))objc_msgSend)(
+        native_window, sel_registerName("setAnimationBehavior:"), 2L /* NSWindowAnimationBehaviorNone */);
     id content = ((id (*)(id, SEL))objc_msgSend)(native_window, sel_registerName("contentView"));
     CGRect bounds = logseq_get_rect(content, "bounds");
     id view = ((id (*)(Class, SEL))objc_msgSend)(logseq_software_class(), sel_registerName("alloc"));

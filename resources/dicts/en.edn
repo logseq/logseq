@@ -1875,6 +1875,7 @@
  :settings.advanced/disable-sentry "Send usage data and diagnostics to Logseq"
  :settings.advanced/disable-sentry-desc "Logseq will never collect your local graph database or sell your data."
  :settings.advanced/network-proxy "Network proxy"
+ :settings.advanced/server-url-warning "Only use a server you trust. Logseq sends your authentication tokens to this server."
 
  :settings.ai/enable-mcp-server "MCP Server"
  :settings.ai/enable-mcp-server-desc "Connect local AI apps to Logseq. Enabling MCP also enables the HTTP API server."
@@ -1959,13 +1960,13 @@
  :settings.sync-server/reset "Reset to default"
  :settings.sync-server/save-success "Sync server URL saved."
  :settings.sync-server/url "Sync Server URL"
- :settings.sync-server/url-desc "Set a custom HTTPS sync server URL for self-hosted sync. Your Logseq authentication tokens will be sent to this server, so only use a trusted URL. Leave empty to use the official Logseq Sync."
+ :settings.sync-server/url-desc "Enter the HTTPS URL of your sync server. Leave it blank to use Logseq Sync."
  :settings.sync-server/url-invalid-error "URL must start with https:// or http://"
 
  :settings-page/publish-server-url "Publish Server URL"
  :settings-page/publish-server-url-cleared "Publish server URL cleared. Using official Logseq Publish."
  :settings-page/publish-server-url-default "Logseq Publish"
- :settings-page/publish-server-url-desc "Set a custom HTTPS publish server URL for self-hosted single-page publishing. Your Logseq authentication tokens will be sent to this server, so only use a trusted URL. Leave empty to use the official Logseq Publish service."
+ :settings-page/publish-server-url-desc "Enter the HTTPS URL of your server for single-page publishing. Leave it blank to use Logseq Publish."
  :settings-page/publish-server-url-reset "Reset to default"
  :settings-page/publish-server-url-saved "Publish server URL saved."
 

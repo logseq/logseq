@@ -693,7 +693,7 @@ let shell_contents (ms : Model.t Signal.signal) : t =
 
 (* Reconcile the mounted interface after dictionary loading while retaining
    the reducer, graph worker, editor sessions and dock state. *)
-let shell (ms : Model.t Signal.signal) : t =
+let localized contents : t =
  Lui_elements.scoped (fun context ->
   let revision = Signal.state context.Lui_ui.ui_scheduler 0 in
   let refresh () =
@@ -706,7 +706,9 @@ let shell (ms : Model.t Signal.signal) : t =
     match !Platform_native.document_refresh with
     | Some current when current == refresh -> Platform_native.document_refresh := None
     | _ -> ());
-  let body =
+  reactive (fun _ -> contents ()) (Signal.value revision))
+
+let shell (ms : Model.t Signal.signal) : t =
     Ui_parts.class_signal ms
       (fun (m : Model.t) ->
         "theme-container-inner"
@@ -717,6 +719,4 @@ let shell (ms : Model.t Signal.signal) : t =
       (Ui_components.with_props
          [ Ui_components.Prop.height_viewport 1. ]
          (stack ~key:"wrapper" ~accessibility_identifier:"app-container-wrapper"
-            [ reactive (fun _ -> shell_contents ms) (Signal.value revision) ]))
-  in
-  body)
+            [ localized (fun () -> shell_contents ms) ]))

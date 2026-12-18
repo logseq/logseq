@@ -92,6 +92,13 @@ if (settings) {
   assert.equal(y, await center({label: 'Previous settings page'}));
   assert.equal(y, await center({label: 'Next settings page'}));
   assert.equal((await nodes({kind: 'dialog'})).length, 0);
+  await request('click', {target: {kind: 'select', text: 'English'}});
+  await request('click', {target: {text: 'Français'}});
+  await until('French Settings', async () => (await nodes({kind: 'heading', text: 'Général'})).length);
+  await request('click', {target: {kind: 'select', text: 'Français'}});
+  await request('key', {key: 'Up'});
+  await request('key', {key: 'Return'});
+  await until('English Settings', async () => (await nodes(heading)).length);
   if (!(await nodes({text: 'Manage themes'})).length) {
     await request('scroll', {x: 500, y: 250, dy: -5});
     await request('wait');
@@ -144,10 +151,11 @@ const firstBlock = await until('the first journal block', async () => {
   const { journals } = await request('state');
   return journals.find(page => page.uuid === journal.uuid)?.blocks[0];
 });
-const target = { identifier: `block-content-${firstBlock.uuid}` };
-await until('the journal block to be visible', async () =>
-  (await request('tree', { target, visible: true })).nodes.length === 1);
-await request('click', { target });
+if ((await request('state')).editing?.uuid !== firstBlock.uuid) {
+  const target = { identifier: `block-content-${firstBlock.uuid}` };
+  await until('the journal block to be visible', async () => (await nodes(target)).length === 1);
+  await request('click', { target });
+}
 const editor = await until('the block editor to receive focus', async () => {
   const { editing } = await request('state');
   if (editing?.uuid !== firstBlock.uuid) return false;
@@ -171,3 +179,13 @@ const saved = await until('the edited title in the journal model', async () => {
   return !state.editing && block?.title === marker && block;
 });
 console.log(JSON.stringify({ block: saved.uuid, title: saved.title, caret: typed.caret }));
+
+for (const name of ['config.edn', 'custom.css', 'config.edn']) {
+  const file = 'logseq/' + name;
+  await request('navigate', {path: '#/file/' + encodeURIComponent(file)});
+  const heading = await until(file, async () => (await nodes({kind: 'heading', text: file}))[0]);
+  const field = await until('file editor', async () => (await nodes({identifier: 'ls-file-editor'}))[0]);
+  assert.equal(field.rect.x, heading.rect.x);
+  assert.ok(field.rect.y > heading.rect.y + heading.rect.height);
+  assert.deepEqual(await nodes({kind: 'text', text: name.split('.').at(-1)}), []);
+}

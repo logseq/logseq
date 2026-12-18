@@ -318,9 +318,9 @@ let unmigrated_legacy_tokens () =
 let preferences_changed = ref (fun () -> ())
 
 let update_preferences update =
-  with_state_lock (fun () ->
+  let result = with_state_lock (fun () ->
       reload_state_unlocked ();
-      update ();
+      let result = update () in
       (* Keep embedded legacy credentials untouched. Before credential
          storage is resolved on a fresh profile, creating ui-state.json
          would also hide an eligible CLI sign-in on the next launch. *)
@@ -329,8 +329,16 @@ let update_preferences update =
            || (not !auth_managed && not (state_exists ())) then
           deferred_preferences_file ()
         else state_file () in
-      write_state_unlocked path);
-  !preferences_changed ()
+      write_state_unlocked path;
+      result) in
+  !preferences_changed ();
+  result
+
+let update_shortcuts compute =
+  update_preferences (fun () ->
+    let data, snapshot = compute () in
+    Hashtbl.replace ls "ls-shortcuts" data;
+    snapshot)
 
 let local_storage_set k v =
   if is_auth_token k then invalid_arg "Authentication requires OS keychain storage";
