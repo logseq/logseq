@@ -670,8 +670,13 @@ let lt_build_blocks_index repo search_db (conn : conn) build_id : unit E.t =
     match remaining with
     | [] -> begin
         ensure_active_search_index_build repo build_id;
+        let drain_conn =
+          match Worker_state.datascript_conn repo with
+          | Some current -> current
+          | None -> conn
+        in
         let dirty_ids, dirty_indexed =
-          drain_search_dirty repo build_id search_db conn
+          drain_search_dirty repo build_id search_db drain_conn
         in
         let vector_blocks =
           if include_vector_title then
