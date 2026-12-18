@@ -18,20 +18,20 @@ async function until(read) {
 
 test('native snapshots and Markdown Mirror survive restart', () => withHost(async fixture => {
   const send = (op, args = {}) => request(fixture, op, args);
-  const tree = async () => (await send('tree', { visible: true })).nodes;
+  const visible = async target => (await send('tree', { target, visible: true })).nodes.length;
   const click = target => send('click', { target });
   const graph = join(dirname(fixture.socketPath), 'graphs', 'Demo');
   const snapshots = () => existsSync(join(graph, 'backup')) &&
     readdirSync(join(graph, 'backup')).filter(name => !name.startsWith('.'));
   const mirror = join(graph, 'mirror', 'markdown');
   const journal = day => join(mirror, 'journals', '2026_12_' + day + '.md');
-  async function features() {
+  const features = { identifier: 'features' };
+  const mirrorSwitch = { kind: 'switch', label: 'Markdown Mirror' };
+  async function openFeatures() {
     await send('navigate', { path: '#/settings' });
-    const tab = await until(async () => (await tree()).find(n => n.text === 'Features'));
-    await click({ id: tab.id });
-    const title = await until(async () => (await tree()).find(n => n.text === 'Markdown Mirror'));
-    const mid = n => n.rect.y + n.rect.height / 2;
-    return (await tree()).find(n => n.kind === 'switch' && Math.abs(mid(n) - mid(title)) < 10);
+    await until(() => visible(features));
+    await click(features);
+    await until(() => visible(mirrorSwitch));
   }
   async function edit(day) {
     await send('navigate', { path: '#/page/Dec%20' + day + 'th%2C%202026' });
@@ -54,20 +54,20 @@ test('native snapshots and Markdown Mirror survive restart', () => withHost(asyn
   assert.equal(first.length, 1);
   const db = join(graph, 'backup', first[0], 'db.sqlite');
   assert.equal(execFileSync('sqlite3', [db, 'pragma quick_check;'], { encoding: 'utf8' }).trim(), 'ok');
-  const enable = await features();
-  await click({ id: enable.id });
+  await openFeatures();
+  await click(mirrorSwitch);
   await delay(550); // Allow the configuration transaction to reach the worker.
   await edit(10);
   await until(() => existsSync(journal(10)) && readFileSync(journal(10), 'utf8').includes('mirror text 10'));
-  await features();
+  await openFeatures();
   await click({ identifier: 'markdown-mirror-regenerate' });
   await until(() => existsSync(join(mirror, 'pages', 'Contents.md')));
   await fixture.restart();
   await edit(11);
   await until(() => existsSync(journal(11)) && readFileSync(journal(11), 'utf8').includes('mirror text 11'));
   assert.deepEqual(snapshots(), first);
-  const disable = await features();
-  await click({ id: disable.id });
+  await openFeatures();
+  await click(mirrorSwitch);
   await delay(550); // Allow the configuration transaction to reach the worker.
   await edit(12);
   await delay(1500);
