@@ -291,3 +291,40 @@
 
       (testing "back on a drawn row, the input names it again"
         (assert-highlight-is-the-selected-option)))))
+
+;; ---------------------------------------------------------------------------
+;; The app's shared row mute (ui.css) leaves the Omnibox alone
+;;
+;; Every other list and menu mutes the rows around the highlighted one with
+;; a shared rule that sets `opacity` and `mix-blend-mode` on the row itself.
+;; The Omnibox opts out of it on purpose (`data-row-mute="off"`): its rows
+;; mute their own contents (cmdk.css), and the two must never stack. So the
+;; rows themselves keep the un-muted values while one row is highlighted.
+;; ---------------------------------------------------------------------------
+
+(defn- option-row-styles
+  "The computed opacity and mix-blend-mode of each option row of the
+   Omnibox's list (the row element itself, not its contents), and whether
+   it is the highlighted one."
+  []
+  (vec (w/eval-js
+        (str "[...document.querySelectorAll('" scroll-container " [role=option]')].map(row => {
+                const s = getComputedStyle(row);
+                return {id: row.id, highlighted: row.hasAttribute('data-highlighted'),
+                        opacity: s.opacity, blend: s.mixBlendMode};
+              })"))))
+
+(deftest cmdk-rows-are-not-muted-by-the-shared-rule
+  (testing "with a row highlighted, the rows around it aren't muted by ui.css's shared row mute"
+    (setup-search "cmdkmute" 6)
+    (dotimes [_ 2] (k/arrow-down))
+    (util/wait-timeout 300)
+    (let [rows (option-row-styles)
+          highlighted (filter #(get % "highlighted") rows)
+          others (remove #(get % "highlighted") rows)]
+      (is (= 1 (count highlighted)) "one row is highlighted")
+      (is (<= 5 (count others)) "with several rows around it")
+      (doseq [row others]
+        (is (= {"opacity" "1" "blend" "normal"}
+               (select-keys row ["opacity" "blend"]))
+            (str "row " (get row "id") " isn't muted (no 80% opacity, no luminosity blend)"))))))
