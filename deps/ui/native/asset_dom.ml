@@ -481,6 +481,9 @@ let measure_asset_image measurement =
   if width > 0. && height > 0. then begin
     ignore
       (Outliner_ops.apply_maintenance
+         ~options:
+           (W.Map
+              [ W.Keyword "db-sync/history-transparent?", W.Bool true ])
          [ Outliner_ops.set_block_property measurement.measure_uuid
              "logseq.property.asset/width" (W.Int (int_of_float width))
          ; Outliner_ops.set_block_property measurement.measure_uuid
@@ -1572,28 +1575,50 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
                ~selector:".asset-container img"
                ~clicked:!clicked ~source ~alt:file in
            let width, height = image_block_dimensions b in
-           Ui_parts.pressable
-             ~on_press:(fun _ -> open_ ())
-             (Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
-                ~on_navigation_key:(fun nav ->
-                  match nav.Lui_elements.key with
-                  | "Enter" | " " -> open_ ()
-                  | _ -> ())
-                [ (Lui_elements.custom (fun context parent ->
-                    let node =
-                      Lui_elements.mount context ?parent
-                        (Lui_elements.image ~url:source
-                           ~accessibility_identifier:("asset-img-" ^ uuid)
-                           ~alt:file ~width ~height ~loading:`lazy_ [])
-                    in
-                    (match b.Model.block_asset_width, b.Model.block_asset_height with
-                     | None, _ | _, None ->
-                         register_asset_measurement node uuid source;
-                         Signal.on_dispose context.Lui_ui.ui_scope
-                           (fun () -> finish_asset_measurement node)
-                     | _ -> ());
-                    clicked := Some node;
-                    node)) ])
+           let image_node =
+             Lui_elements.custom (fun context parent ->
+               let node =
+                 Lui_elements.mount context ?parent
+                   (Lui_elements.image ~url:source
+                      ~accessibility_identifier:("asset-img-" ^ uuid)
+                      ~alt:file ~width ~height ~loading:`lazy_ [])
+               in
+               (match b.Model.block_asset_width, b.Model.block_asset_height with
+                | None, _ | _, None ->
+                    register_asset_measurement node uuid source;
+                    Signal.on_dispose context.Lui_ui.ui_scope
+                      (fun () -> finish_asset_measurement node)
+                | _ -> ());
+               clicked := Some node;
+               node)
+           in
+           let open_key nav =
+             match nav.Lui_elements.key with
+             | "Enter" | " " -> open_ ()
+             | _ -> ()
+           in
+           let container =
+             if width < 32 || height < 32 then
+               Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
+                 ~min_height:32 ~cross:`center ~gap:8
+                 ~on_navigation_key:open_key
+                 [ Lui_elements.row ~key:("asset-lb-frame-" ^ uuid)
+                     ~min_width:32 ~min_height:32 ~main:`center ~cross:`center
+                     ~background:"var(--lx-gray-02, var(--rx-gray-02))"
+                     ~border_width:1
+                     ~border_color:"var(--lx-gray-06, var(--rx-gray-06))"
+                     ~corner_radius:6
+                     [ image_node ]
+                 ; Lui_elements.text ~key:("asset-lb-name-" ^ uuid)
+                     ~value:(if b.Model.block_title = "" then file else b.Model.block_title)
+                     ~font_size:"0.8125rem"
+                     ~foreground:"var(--lx-gray-11, var(--rx-gray-11))" [] ]
+             else
+               Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
+                 ~on_navigation_key:open_key
+                 [ image_node ]
+           in
+           Ui_parts.pressable ~on_press:(fun _ -> open_ ()) container
          end
          else if audio_extension ext || video_extension ext then
            let source = media_playback_source source in

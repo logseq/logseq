@@ -495,6 +495,9 @@ let measure_on_load uuid (b : Model.block) =
       | Some img when B.el_nat_width img > 0. && B.el_nat_height img > 0. ->
           ignore
             (Outliner_ops.apply_maintenance
+               ~options:
+                 (W.Map
+                    [ W.Keyword "db-sync/history-transparent?", W.Bool true ])
                [ Outliner_ops.set_block_property uuid
                    "logseq.property.asset/width"
                    (W.Int (int_of_float (B.el_nat_width img)))

@@ -22,6 +22,29 @@ let dom = Logseq_el.el
 
 (* --- shared pieces ------------------------------------------------ *)
 
+let boot_failure_view message =
+  column ~key:"boot-failed" ~style_class:"page" ~gap:16 ~padding:32
+    ~data_attrs:[ ("role", "alert") ]
+    [ text ~key:"boot-failed-message" ~value:message []
+    ; row ~key:"boot-failed-actions" ~gap:8
+        [ Ui_components.button ~key:"boot-failed-retry" ~variant:`primary
+            ~size:`sm ~text:(I18n.t "graph/retry")
+            ~on_press:(fun _ -> Ui_services.doc_restart ()) []
+        ; Ui_components.button ~key:"boot-failed-graphs" ~variant:`outline
+            ~size:`sm ~text:(I18n.t "graph/all-graphs")
+            ~on_press:(fun _ ->
+              Ui_services.nav_set_hash (Runtime.nav_hash "#/graphs"))
+            [] ] ]
+
+let boot_failure_banner message =
+  row ~key:"boot-failed-banner" ~padding:12 ~margin_bottom:16
+    ~background:"var(--lx-red-02, var(--rx-red-02))"
+    ~border_width:1
+    ~border_color:"var(--lx-red-06, var(--rx-red-06))"
+    ~corner_radius:6
+    ~data_attrs:[ ("role", "alert") ]
+    [ text ~key:"boot-failed-banner-message" ~value:message [] ]
+
 (* crumbs navigate in-app like the old ~url links *)
 let nav_crumb hash _ : unit =
   Ui_services.nav_set_hash (Runtime.nav_hash hash)
@@ -1563,10 +1586,10 @@ let region (ms : Model.t Signal.signal) : t =
           && a.unlinked_open = b.unlinked_open)
     (fun (m : Model.t) ->
       match m.phase, m.route with
-      | Model.Failed message, _ ->
-          column ~key:"boot-failed" ~style_class:"page"
-            ~data_attrs:[ ("role", "alert") ]
-            [ text ~key:"boot-failed-message" ~value:message [] ]
+      | Model.Failed message, Model.All_graphs ->
+          column ~key:"boot-failed-graphs" ~style_class:"page"
+            [ boot_failure_banner message; Graphs_view.view ms ]
+      | Model.Failed message, _ -> boot_failure_view message
       | Model.Ready, (Model.Journals | Model.Home) ->
           (* cljs container.cljs: journals render inside a plain
              route-root div *)

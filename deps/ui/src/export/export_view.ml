@@ -119,7 +119,7 @@ let fmt_btn ctx key label fmt =
 let copy_save_row ctx =
   let waiting (st : S.t) = match st.fmt with
     | S.Png -> st.png = None && not st.png_ready
-    | S.Pdf -> st.pdf_bytes = None
+    | S.Pdf -> st.pdf_status <> S.Pdf_ready
     | _ -> st.content = None in
   row ~key:"export-btns" ~gap:24 ~style_class:"export-btns" ~margin_top:4
     [ shown ctx (fun st -> st.S.fmt <> S.Pdf)
@@ -213,6 +213,45 @@ let png_preview ctx =
              (Signal.map (fun (st : S.t) -> not st.S.png_ready) (st_sig ctx)))
         (icon ~key:"png-loading" ~name:(`app "loader-2") []) ]
 
+let pdf_ready_visual (st : S.t) =
+  match st.S.pdf_preview_url with
+  | Some url ->
+      image ~key:"export-preview-pdf-img"
+        ~accessibility_identifier:"export-pdf-preview"
+        ~alt:(I18n.t "export/preview-alt")
+        ~url ~max_height:304 []
+  | None -> icon ~key:"pdf-ready" ~name:(`app "file-type-pdf") []
+
+let pdf_preview ctx =
+  box ~key:"export-preview-pdf" ~height:384 ~main:`center ~cross:`center
+    [ reactive
+        (fun (st : S.t) ->
+          match st.S.pdf_status with
+          | S.Pdf_loading ->
+              column ~key:"pdf-loading" ~gap:12 ~cross:`center
+                [ icon ~key:"pdf-loading-icon" ~name:(`app "loader-2") []
+                ; text ~key:"pdf-loading-text"
+                    ~value:(I18n.t "export/pdf-generating") [] ]
+          | S.Pdf_error ->
+              column ~key:"pdf-error" ~gap:12 ~cross:`center
+                [ icon ~key:"pdf-error-icon" ~name:(`app "file-type-pdf") []
+                ; text ~key:"pdf-error-text"
+                    ~value:(I18n.t "export/pdf-failed") []
+                ; Ui_components.button ~key:"pdf-retry" ~variant:`outline
+                    ~size:`sm ~text:(I18n.t "ui/retry")
+                    ~on_press:(fun _ -> P.regen (S.st ctx)) [] ]
+          | S.Pdf_ready ->
+              column ~key:"pdf-ready" ~gap:8 ~cross:`center
+                [ pdf_ready_visual st
+                ; text ~key:"pdf-ready-text"
+                    ~font_size:"0.8125rem"
+                    ~foreground:"var(--lx-gray-11, var(--rx-gray-11))"
+                    ~value:(I18n.t "export/pdf-ready") [] ]
+          | S.Pdf_idle ->
+              column ~key:"pdf-idle" ~gap:12 ~cross:`center
+                [ icon ~key:"pdf-idle-icon" ~name:(`app "file-type-pdf") [] ])
+        (st_sig ctx) ]
+
 let lower_options ctx =
   (* The unavailable options retain their slots, keeping the centered
      dialog and the format tabs in place while a preview is generated. *)
@@ -252,9 +291,7 @@ let body (_ms : Model.t Signal.signal) : t =
               (fun fmt ->
                 match fmt with
                 | S.Png -> png_preview ctx
-                | S.Pdf ->
-                    box ~key:"export-preview-pdf" ~height:384 ~main:`center ~cross:`center
-                      [ icon ~key:"pdf-ready" ~name:(`app "file-type-pdf") [] ]
+                | S.Pdf -> pdf_preview ctx
                 | _ ->
                     (* readonly preview textarea — the kind has no
                        ~readonly prop; the displayed text is regenerated

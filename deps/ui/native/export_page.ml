@@ -164,7 +164,26 @@ let export_png (st : S.t Signal.state) =
 
 let pdf_export_supported = Platform.is_mac ()
 
+let write_pdf_preview_png payload =
+  let path =
+    Printf.sprintf "%s/logseq-export-preview-%d.pdf.png"
+      (Filename.get_temp_dir_name ()) (Unix.getpid ())
+  in
+  let fd =
+    Unix.openfile path [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] 0o600
+  in
+  let oc = Unix.out_channel_of_descr fd in
+  output_string oc payload;
+  close_out oc;
+  "file://" ^ path
+
 let export_pdf (st : S.t Signal.state) ~current (cur : S.t) =
+  S.mutate st (fun s ->
+      { s with
+        pdf_bytes = None
+      ; pdf_status = S.Pdf_loading
+      ; pdf_preview_url = None });
+  Runtime.flush ();
   let target : Dom_ext.export_target =
     match cur.S.block_uuids with
     | [ u ] -> `Block u
@@ -177,11 +196,21 @@ let export_pdf (st : S.t Signal.state) ~current (cur : S.t) =
   !Dom_ext.request_pdf_export target ~page_size:Dom_ext.A4_pdf ~current
     ~complete:(fun result ->
       if current () then match result with
-      | Ok (Some bytes) ->
-          S.mutate st (fun s -> { s with pdf_bytes = Some bytes });
+      | Ok (Some (payload, preview_png)) ->
+          let pdf_preview_url = Option.map write_pdf_preview_png preview_png in
+          S.mutate st (fun s ->
+              { s with
+                pdf_bytes = Some payload
+              ; pdf_status = S.Pdf_ready
+              ; pdf_preview_url });
           Runtime.flush ()
-      | Ok None -> Toast.error (I18n.t1 "file/format-not-supported" "PDF")
+      | Ok None ->
+          S.mutate st (fun s -> { s with pdf_status = S.Pdf_error });
+          Runtime.flush ();
+          Toast.error (I18n.t1 "file/format-not-supported" "PDF")
       | Error error ->
+          S.mutate st (fun s -> { s with pdf_status = S.Pdf_error });
+          Runtime.flush ();
           Ui_services.log_error ("Page export failed", error);
           Toast.error (I18n.t1 "ui/error-boundary-error" "page-export:failed"))
 
@@ -224,7 +253,13 @@ let regen (st : S.t Signal.state) =
       |> ignore
 
 let set_fmt (st : S.t Signal.state) fmt =
-  S.mutate st (fun s -> { s with fmt; copied = false; pdf_bytes = None });
+  S.mutate st (fun s ->
+      { s with
+        fmt
+      ; copied = false
+      ; pdf_bytes = None
+      ; pdf_status = S.Pdf_idle
+      ; pdf_preview_url = None });
   Runtime.flush ();
   regen st
 

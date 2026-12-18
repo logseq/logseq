@@ -357,7 +357,12 @@ let navigate_journal ?(drain = true) repo =
       if drain then Editor_actions.after_pending_input commit else commit ()
     end
   in
-  if drain then Editor_actions.after_pending_input open_target else open_target ()
+  let run = if drain then Editor_actions.after_pending_input open_target else open_target () in
+  run
+  |> Js.Promise.catch (fun error ->
+      Ui_services.log_error ("Graph open failed", error);
+      Toast.error (T.t "graph/load-error");
+      Js.Promise.resolve ())
 
 (* -- create -- *)
 

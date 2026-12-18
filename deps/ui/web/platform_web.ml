@@ -228,6 +228,7 @@ let install ~request_flush ~dom ~timers ~files =
         ; rm_data = body_rm_data
         ; set_title = Platform.set_document_title
         ; reload = Platform.location_reload
+        ; restart = Platform.location_reload
         }
     ; time =
         { now = Js.Date.now
