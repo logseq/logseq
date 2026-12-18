@@ -3703,3 +3703,40 @@
                   dom/attr (constantly nil)]
       (is (nil? (#'editor/select-parent-block-node page-child parent-uuid))
           "keeps the current selection when the parent is only drawn in another view"))))
+
+(deftest empty-library-entry-does-not-leave-an-untitled-page
+  (async done
+    (let [db-conn (conn/get-db test-helper/test-db false)
+          library (ldb/get-library-page @db-conn)
+          config {:library? true :page library}
+          new-entry (fn [] {:block/uuid (random-uuid) :block/title ""})
+          first-entry (new-entry)
+          second-entry (new-entry)
+          edited-entry (new-entry)
+          lookup #(d/entity @db-conn [:block/uuid (:block/uuid %)])
+          input #js {:value "" :selectionStart 0 :selectionEnd 0}]
+      (-> (p/with-redefs [db-transact/apply-outliner-ops
+                          (fn [_ ops opts] (outliner-op/apply-ops! db-conn ops opts))
+                          state/get-edit-input-id (constantly "library-input")
+                          gdom/getElement (constantly input)
+                          state/get-editor-args (constantly [nil nil config])
+                          state/get-edit-block (fn [] (lookup first-entry))]
+            (p/let [_ (editor/outliner-insert-block! config library first-entry
+                                                     {:keep-uuid? true :skip-save-current-block? true})
+                    block (lookup first-entry)
+                    _ (is (ldb/page? block))
+                    _ (#'editor/keydown-new-block {:block block :config config :value "" :node input})
+                    _ (is (nil? (lookup first-entry)) "Enter exits the empty entry")
+                    _ (editor/outliner-insert-block! config library second-entry
+                                                     {:keep-uuid? true :skip-save-current-block? true})
+                    _ (editor/delete-block-aux! (lookup second-entry))
+                    _ (is (nil? (lookup second-entry)) "Backspace removes the empty entry")
+                    _ (editor/outliner-insert-block! config library edited-entry
+                                                     {:keep-uuid? true :skip-save-current-block? true})
+                    stale (lookup edited-entry)
+                    _ (d/transact! db-conn [{:db/id (:db/id stale) :block/title "Saved" :block/name "saved"}])
+                    _ (editor/delete-block-aux! stale)]
+              (is (= (:db/id library) (:db/id (:block/parent (lookup edited-entry))))
+                  "A stale discard cannot remove or detach a page that has since been named")))
+          (p/catch #(is false (str %)))
+          (p/finally done)))))
