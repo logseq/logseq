@@ -3,8 +3,13 @@ set -euo pipefail
 
 # Keep the two roots separate. Windows uses a short C: root and a D: checkout.
 root="$HOME/.opam"
-if [[ "$RUNNER_OS" == Windows ]]; then root=/c/.opam; fi
 archive="$RUNNER_TEMP/desktop-switch"
+if [[ "$RUNNER_OS" == Windows ]]; then
+  # setup-ocaml puts Cygwin ahead of Git Bash on a fresh runner. Their
+  # Unix drive prefixes differ, even for the same Windows directory.
+  root=$(cygpath -u 'C:\.opam')
+  archive=$(cygpath -u "$archive")
+fi
 mkdir -p "$archive"
 transfer() {
   local dir=$1 file="$archive/$2.tar.zst"
