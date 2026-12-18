@@ -362,7 +362,11 @@ let navigate_journal ?(drain = true) repo =
   |> Js.Promise.catch (fun error ->
       Ui_services.log_error ("Graph open failed", error);
       Toast.error (T.t "graph/load-error");
-      Js.Promise.resolve ())
+      (* Callers use this promise to decide whether download/import/upload
+         succeeded. Surface the failure in the UI, but keep the rejection
+         intact instead of letting those callers continue as if the graph
+         had opened. *)
+      Js.Promise.reject (Failure "Graph open failed"))
 
 (* -- create -- *)
 
