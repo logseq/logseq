@@ -738,6 +738,8 @@ let test_node_picker_large_scope () =
       else if i < 335 then "Landing " ^ string_of_int (i - 230)
       else if i = 636 then "Locator Needle"
       else if i = 637 then "Москва"
+      else if i = 638 then "Plan 😀 now"
+      else if i = 639 then "Plan 😀_ now"
       else "Filler " ^ string_of_int i in
     Printf.sprintf
       "{:block/uuid #uuid %S :block/title \"%s\" :block/page %d %s %s}"
@@ -757,7 +759,7 @@ let test_node_picker_large_scope () =
       [20;100];
     List.iter (fun (q, title) ->
       check_list ("large scope " ^ q) [title] (result_titles (search q 20)) Fun.id)
-      ["lcndle", "Locator Needle"; "landing 104", "Landing 104"; "мо", "Москва"; "#landing", "Landing"];
+      ["lcndle", "Locator Needle"; "landing 104", "Landing 104"; "мо", "Москва"; "😀_", "Plan 😀_ now"; "#landing", "Landing"];
     check "empty normalized query has no results" (search "/" 20 = []))
 
 let test_node_picker_ranks_multiword () =
