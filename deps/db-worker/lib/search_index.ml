@@ -2158,6 +2158,22 @@ let keyword_candidates graph_db search_db q tag_title limit limit_p opts node_pi
     else []
   in
   let enough_exact_title = List.length exact_title_result >= limit_p in
+  (* Whitespace affects tag and phrase searches. Only the palette's exact
+     built-in property match ignores it, independently of fuzzy fallback. *)
+  let property_result =
+    if not opts.opt_exact_built_in_properties || opts.opt_page <> None || opts.opt_code_only
+    then []
+    else
+      let title = String.trim q in
+      if title = q then []
+      else
+        search_blocks_exact_title_aux search_db ~q:title ~page:None ~limit:limit_p
+        |> List.filter (fun r ->
+             match find_datom graph_db Avet ~a:"block/uuid" ~v:(Uuid r.id) () with
+             | Some d -> truthy_datom graph_db d.e "logseq.property/built-in?"
+                         && has_tag_datom graph_db d.e "logseq.class/Property"
+             | None -> false)
+  in
   let select = "select id, page, title, rank from blocks_fts where " in
   let pg_sql = if opts.opt_page <> None then "page = ? and" else "" in
   let match_sql =
@@ -2209,7 +2225,7 @@ let keyword_candidates graph_db search_db q tag_title limit limit_p opts node_pi
     if skip_fuzzy then []
     else search_blocks_fuzzy_aux search_db ~q ~page:opts.opt_page ~limit
   in
-  page_prefix_result @ exact_title_result @ fuzzy_result @ matched_result
+  property_result @ page_prefix_result @ exact_title_result @ fuzzy_result @ matched_result
   @ non_match_result
 
 let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
@@ -2217,10 +2233,9 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
     : search_outcome =
   let node_picker = opts.opt_node_picker and node_class_ids = opts.opt_node_class_ids in
   let db_ctx = Datascript.db conn in
-  let input = if opts.opt_exact_built_in_properties then String.trim q0 else q0 in
-  let tag_q = tag_title_query input in
+  let tag_q = tag_title_query q0 in
   let tag_title = tag_q <> None in
-  let q = Option.value tag_q ~default:input in
+  let q = Option.value tag_q ~default:q0 in
   if is_blank q then Rows []
   else begin
     let db =
@@ -2246,7 +2261,7 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
     in
     let combined =
       let exact_built_in_title =
-        if opts.opt_exact_built_in_properties then Some (String.lowercase_ascii input)
+        if opts.opt_exact_built_in_properties then Some (normalize_title q0)
         else None
       in
       combine_results ~vector_results:vector_result ~q ?exact_built_in_title db_ctx candidates

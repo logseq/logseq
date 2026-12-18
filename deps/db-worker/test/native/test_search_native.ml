@@ -968,7 +968,7 @@ let test_search_blocks_skips_fts_for_enough_exact_title_hits () =
     (List.for_all (fun r -> br_string r "block/title" = Some "Block") rows)
 
 let test_search_blocks_normalizes_tag_title_query () =
-  let conn, sdb = graph_with_blocks [] in
+  let conn, sdb = graph_with_blocks [ "#Movies tonight" ] in
   (* add a page "Movies" *)
   let db0 = Datascript.db conn in
   ignore
@@ -986,7 +986,13 @@ let test_search_blocks_normalizes_tag_title_query () =
   in
   let rows = outcome_rows res in
   check "tag title query returns Movies"
-    (result_titles rows = [ "Movies" ])
+    (result_titles rows = [ "Movies" ]);
+  let palette_opts =
+    { (opts ~built_in:true ~enable_snippet:false ()) with opt_exact_built_in_properties = true }
+  in
+  let hits = run_search conn sdb "#Movies " ~opts:palette_opts () |> outcome_rows in
+  check "a space after a hashtag keeps Cmd+K in full-text search"
+    (List.mem "#Movies tonight" (result_titles hits))
 
 let test_search_blocks_skips_direct_page_scan_after_exact_title () =
   let conn =
