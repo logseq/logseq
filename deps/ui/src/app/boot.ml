@@ -119,14 +119,15 @@ let switch_capture ~set_busy repo =
           Toast.error (I18n.t "graph/load-error");
           open_capture previous
           |> Js.Promise.catch (fun restore_error ->
+            Ui_services.log_error ("Quick capture graph restore failed", restore_error);
             Dialogs_state.close_named "quick-add";
-            Js.Promise.reject restore_error)))
+            Js.Promise.resolve ())))
     in
     ignore (change ()
       |> Js.Promise.then_ (fun () -> busy false; Js.Promise.resolve ())
       |> Js.Promise.catch (fun error ->
         busy false;
-        Ui_services.log_error ("Quick capture draft save or restore failed", error);
+        Ui_services.log_error ("Quick capture draft save failed", error);
         Toast.error (I18n.t "ui/save-changes-error");
         Js.Promise.resolve ()))
   end
