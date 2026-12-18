@@ -43,7 +43,7 @@ let target ?property_id ?(enabled = true) ~key ~owner:target_owner ~activate chi
       [ child
       ; reactive (fun assignments ->
           match List.assoc_opt id assignments with
-          | None -> Logseq_el.nothing
+          | None -> Logseq_el.fragment []
           | Some hint ->
               text ~style_class:"jtrigger-id" ~value:hint
                 ~font_size:"0.875rem" ~padding_horizontal:4

@@ -816,7 +816,13 @@ let rtc_of_wire (w : Wire.t) : Model.rtc =
            List.filter_map
              (fun f ->
                match Wire.get f "file" with
-               | Some (Wire.String s) -> Some s
+               | Some (Wire.String file) ->
+                   Some
+                     { Model.rmf_file = file
+                     ; rmf_asset_type = Wire.map_get_string f "asset-type"
+                     ; rmf_block_uuid = Wire.map_get_uuid f "block/uuid"
+                     ; rmf_block_title = Wire.map_get_string f "block/title"
+                     }
                | _ -> None)
              xs
        | _ -> [])

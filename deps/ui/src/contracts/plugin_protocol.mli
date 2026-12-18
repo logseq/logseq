@@ -22,7 +22,31 @@ type property_set
 type batch_block
 type page_edge = Prepend | Append
 type move_position = Move_before | Move_after | Move_into
+type schema_read =
+  | All_tags | All_properties | Tags_by_name of string
+  | Find_tag of identity | Tag_objects of identity | Find_property of string
+type property_schema = {
+  property_type : string option;
+  cardinality : string option;
+  hide : bool option;
+  public : bool option;
+}
 type mutation =
+  | Create_tag of string * string option * (property_key * property_schema) list
+  | Block_tag of identity * identity * bool
+  | Tag_extends of identity * identity * bool
+  | Tag_property of identity * identity * bool
+  | Property_classes of identity * identity list
+  | Property_choices of identity * identity list
+  | Define_property of property_key * property_schema * string option
+  | Delete_property of property_key
+  | Assign_property of {
+      target : identity;
+      key : property_key;
+      values : property_value list;
+      reset : bool;
+      entity_id : bool;
+    }
   | Insert_block of identity * string * insert_options
   | Patch_block_properties of identity * property_patch
   | Create_block_with_properties of identity * string * insert_options * property_set
@@ -66,7 +90,7 @@ type popup_anchor =
   ; anchor_width : float
   ; anchor_height : float
   }
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render
+type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render | Event_db_changed
 type navigation_target =
   | Navigate_page of identity
   | Navigate_block of identity
@@ -97,6 +121,7 @@ type request =
   | Get_block_properties of identity
   | Get_page_blocks_tree of identity
   | Get_block_children of identity
+  | Schema_read of schema_read
   | Mutate of mutation
   | Datascript_query of query
   | Simple_query of query
@@ -182,6 +207,17 @@ val max_nodes : int
 val max_depth : int
 val max_calls : int
 val max_activation_calls : int
+val max_callback_slots : int
+
+type host_method = {
+  host_method_name : string;
+  host_method_operation : int;
+  host_method_arguments : int;
+  host_method_callback_argument : int;
+  host_method_entry_only : bool;
+}
+val host_methods : host_method list
+val host_method_operation : string -> int
 val max_network_url_bytes : int
 val max_network_header_count : int
 val max_network_header_name_bytes : int

@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-formal=$(cd "$(dirname "$0")" && pwd)
+rtc=$(cd "$(dirname "$0")" && pwd)
+outliner=$(cd "$rtc/../../outliner/formal" && pwd)
 case "${1:-}" in
   Lean)
     run=(env ELAN_TOOLCHAIN=leanprover/lean4:v4.19.0)
     "${run[@]}" lean --version
-    files=("$formal"/*.lean)
+    files=("$rtc"/*.lean "$outliner"/*.lean)
     ;;
   Veil)
     cd "${2:?Expected a Veil checkout}"
     lake build Veil
-    files=("$formal"/veil/*.lean)
+    files=("$rtc"/veil/*.lean "$outliner"/veil/*.lean)
     run=(lake env)
     ;;
   *)

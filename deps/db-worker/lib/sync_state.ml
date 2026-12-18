@@ -76,6 +76,20 @@ let same_ws_endpoint (a : ws_endpoint) (b : ws_endpoint) : bool =
   | Fake_ws x, Fake_ws y -> x == y
   | _ -> false
 
+type ws_state =
+  | Ws_inactive
+  | Ws_connecting
+  | Ws_open
+  | Ws_closed
+  | Ws_stopped
+
+let string_of_ws_state = function
+  | Ws_inactive -> "inactive"
+  | Ws_connecting -> "connecting"
+  | Ws_open -> "open"
+  | Ws_closed -> "closed"
+  | Ws_stopped -> "stopped"
+
 type journal_request_kind = Hello | Pull of int
 
 type journal_request =
@@ -97,10 +111,18 @@ type client =
   ; stale_kill_timer : Timers.timer option ref
   ; last_ws_message_ts : Time.monotonic_ms ref
   ; online_users : Wire.t list ref
-  ; ws_state : string ref (* "inactive" | "connecting" | "open" | "closed" | "stopped" *)
+  ; ws_state : ws_state ref
   ; conn_gen : int ref (* connection generation — bumped on stop/connect;
                           ws event handlers ignore events from an older
                           generation (cljs detach-ws-handlers! before close) *)
+  }
+
+(* A snapshot is the endpoint and generation captured when an asynchronous
+   operation starts. Both must still match when it finishes; checking only
+   one half can admit work from a stale socket or an unrelated reconnect. *)
+type connection_snapshot =
+  { snapshot_generation : int
+  ; snapshot_endpoint : ws_endpoint option
   }
 
 let new_client repo : client =
@@ -117,9 +139,26 @@ let new_client repo : client =
   ; stale_kill_timer = ref None
   ; last_ws_message_ts = ref (Time.monotonic_now ())
   ; online_users = ref []
-  ; ws_state = ref "closed"
+  ; ws_state = ref Ws_closed
   ; conn_gen = ref 0
   }
+
+let capture_connection_snapshot (client : client) : connection_snapshot =
+  with_graph_access (fun () ->
+      { snapshot_generation = !(client.conn_gen)
+      ; snapshot_endpoint = client.ws
+      })
+
+let connection_snapshot_for_endpoint (client : client) endpoint : connection_snapshot =
+  with_graph_access (fun () ->
+      { snapshot_generation = !(client.conn_gen)
+      ; snapshot_endpoint = Some endpoint
+      })
+
+let connection_snapshot_current (client : client) (snapshot : connection_snapshot) =
+  with_graph_access (fun () ->
+      !(client.conn_gen) = snapshot.snapshot_generation
+      && Option.equal same_ws_endpoint snapshot.snapshot_endpoint client.ws)
 
 let awaiting_hello (client : client) =
   match !(client.pending_journal_request) with

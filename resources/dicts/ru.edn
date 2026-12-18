@@ -1548,6 +1548,7 @@
  :settings.advanced/disable-sentry "Отправлять данные использования и диагностики в Logseq"
  :settings.advanced/disable-sentry-desc "Logseq никогда не будет собирать вашу локальную базу данных графов или продавать ваши данные"
  :settings.advanced/network-proxy "Прокси-сервер"
+ :settings.advanced/server-url-warning "Ваши токены аутентификации Logseq будут отправляться на этот сервер, поэтому используйте только доверенный URL."
 
  :settings.ai/enable-mcp-server "Включить сервер MCP"
  :settings.ai/enable-mcp-server-desc "Включить сервер MCP для интеграции с ИИ"
@@ -1607,7 +1608,7 @@
  :settings.sync-server/reset "Сбросить по умолчанию"
  :settings.sync-server/save-success "URL сервера синхронизации сохранён."
  :settings.sync-server/url "URL сервера синхронизации"
- :settings.sync-server/url-desc "Укажите пользовательский HTTPS URL сервера синхронизации для self-hosted режима. Ваши токены аутентификации Logseq будут отправляться на этот сервер, поэтому используйте только доверенный URL. Оставьте поле пустым, чтобы использовать официальный Logseq Sync."
+ :settings.sync-server/url-desc "Укажите пользовательский HTTPS URL сервера синхронизации для self-hosted режима. Оставьте поле пустым, чтобы использовать официальный Logseq Sync."
  :settings.sync-server/url-invalid-error "URL должен начинаться с https:// или http://"
 
  :shell/input-command-title "Введите команду"
@@ -1809,7 +1810,6 @@
  :window/minimize "Свернуть"
  :window/restore "Восстановить"
 
- :youtube/embed-first-reminder-mobile "Сначала встройте видео YouTube, а затем используйте этот значок.\nПомните: вы можете вставить исходный URL YouTube как встроенное видео на мобильное устройство."
  :youtube/player-not-ready "Проигрыватель YouTube еще не готов."
  :youtube/timestamps-not-available-mobile "Временные метки YouTube еще не доступны на мобильных устройствах."
 

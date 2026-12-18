@@ -78,6 +78,7 @@ val thread_api_db_sync_download_graph_by_id :
   repo:Cli_primitive.repo ->
   graph_id:Cli_primitive.uuid ->
   graph_e2ee:bool ->
+  schema_version:string option ->
   Melange_edn_melange.any Cli_effect.t
 
 val thread_api_db_sync_ensure_user_rsa_keys :

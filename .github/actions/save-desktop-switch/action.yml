@@ -1,0 +1,21 @@
+name: Save desktop OCaml switch
+description: Retain the compiler and installed packages independently of repository cache eviction.
+inputs:
+  key:
+    description: Full dependency key
+    required: true
+  family:
+    description: Compiler and SDK compatibility fingerprint
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: bash .github/scripts/desktop-switch-archive.sh save
+    - uses: actions/upload-artifact@v4
+      with:
+        name: toolchain-${{ inputs.family }}${{ inputs.key }}
+        path: ${{ runner.temp }}/desktop-switch/*.tar.zst
+        compression-level: 0
+        retention-days: 14
+        if-no-files-found: error

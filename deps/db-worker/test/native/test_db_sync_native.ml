@@ -747,7 +747,7 @@ let requested_tx_ids (client : Sync_state.client) =
 
 let mk_client ?(graph_id = Some "graph-1") ?(ws : Sync_state.ws_endpoint option)
     ?(upload_ids = []) ?(pending_pull_since = None) ?(online_users = [])
-    ?(ws_state = "open") ?(repo = test_repo) () : Sync_state.client =
+    ?(ws_state = Sync_state.Ws_open) ?(repo = test_repo) () : Sync_state.client =
   let c = Sync_state.new_client repo in
   c.graph_id <- graph_id;
   c.ws <- ws;
@@ -1032,11 +1032,9 @@ let confirm_prepared_fragments tx_entries =
    cljs also asserts the main-thread ensure-id&access-token path is NOT
    called; worker-state/*main-thread is a node-host stub here, so that
    counter is dropped. *)
-let test_resolve_ws_token_refreshes () =
+let test_resolve_ws_token_refreshes owner () =
   preserve_state (fun () ->
-      (* cljs runs these under the browser owner: only a cli/node owner
-         skips the refresh fetch *)
-      Unix.putenv "LOGSEQ_OWNER_SOURCE" "browser";
+      Unix.putenv "LOGSEQ_OWNER_SOURCE" owner;
       Worker_state.set_db_sync_config
         (wire_map
            [ ( "feature-flags"
@@ -1109,14 +1107,168 @@ let test_resolve_ws_token_no_main_thread_fallback () =
              (Worker_state.state_get "auth/id-token"
               = Some (Wire.String "fresh-worker-token-2"))))
 
+let test_refresh_only_config_preserves_same_session_tokens () =
+  preserve_state (fun () ->
+      Worker_state.merge_state
+        (wire_map
+           [ "auth/refresh-token", Wire.String "same-refresh"
+           ; "auth/oauth-token-url", Wire.String "https://auth.example.com/oauth2/token"
+           ; "auth/oauth-domain", Wire.String "auth.example.com"
+           ; "auth/oauth-client-id", Wire.String "worker-client-id"
+           ; "auth/id-token", Wire.String "existing-id-token"
+           ; "auth/access-token", Wire.String "existing-access-token" ]);
+      Sync_auth.merge_app_state
+        [ kw "auth/refresh-token", Wire.String "same-refresh"
+        ; kw "auth/oauth-token-url", Wire.String "https://auth.example.com/oauth2/token"
+        ; kw "auth/oauth-domain", Wire.String "auth.example.com"
+        ; kw "auth/oauth-client-id", Wire.String "worker-client-id"
+        ; kw "auth/id-token", Wire.Nil
+        ; kw "auth/access-token", Wire.Nil ];
+      check "same-session id token preserved"
+        (Worker_state.state_get "auth/id-token"
+         = Some (Wire.String "existing-id-token"));
+      check "same-session access token preserved"
+        (Worker_state.state_get "auth/access-token"
+         = Some (Wire.String "existing-access-token"));
+      Sync_auth.merge_app_state
+        [ kw "auth/refresh-token", Wire.String "replacement-refresh"
+        ; kw "auth/oauth-token-url", Wire.String "https://auth.example.com/oauth2/token"
+        ; kw "auth/oauth-domain", Wire.String "auth.example.com"
+        ; kw "auth/oauth-client-id", Wire.String "worker-client-id"
+        ; kw "auth/id-token", Wire.Nil
+        ; kw "auth/access-token", Wire.Nil ];
+      check "replacement login clears id token"
+        (Worker_state.state_get "auth/id-token" = Some Wire.Nil);
+      check "replacement login clears access token"
+        (Worker_state.state_get "auth/access-token" = Some Wire.Nil))
+
+let test_refresh_session_change_rejects_token_write () =
+  preserve_state (fun () ->
+      Unix.putenv "LOGSEQ_OWNER_SOURCE" "cli";
+      Worker_state.set_db_sync_config
+        (wire_map
+           [ "feature-flags", wire_map [ "worker-auth-refresh?", Wire.Bool true ] ]);
+      Worker_state.merge_state
+        (wire_map
+           [ "auth/id-token", Wire.String "expired-token"
+           ; "auth/refresh-token", Wire.String "refresh-token"
+           ; "auth/oauth-token-url", Wire.String "https://auth.example.com/oauth2/token"
+           ; "auth/oauth-client-id", Wire.String "worker-client-id" ]);
+      Sync_util.auth_token_fn := (fun () -> Some "expired-token");
+      Sync_auth.id_token_expired_fn := (fun _ -> true);
+      with_http_send
+        (fun (_ : Native_test_hooks.http_req) ->
+           (* Replace credentials while the completion waits for graph access. *)
+           let previous = !Sync_state.graph_access in
+           Sync_state.graph_access := { run = (fun f ->
+             Sync_state.graph_access := previous;
+             Worker_state.merge_state
+               (wire_map [ "auth/refresh-token", Wire.String "replacement-refresh" ]);
+             f ()) };
+           Db_worker_effect.pure
+             { Native_test_hooks.status = 200
+             ; headers = []
+             ; body = {|{"id_token":"stale-token","access_token":"stale-access"}|} })
+        (fun () ->
+           let raised =
+             try
+               ignore (await_task (Sync_auth.resolve_ws_token ()));
+               false
+             with
+             | Dispatcher.Exn_info (msg, fields) ->
+               check "session change error"
+                 (msg = "worker auth changed during refresh"
+                  && Wire.get "code" (Wire.Map fields)
+                     = Some (Wire.Keyword "auth-session-changed"));
+               true
+             | _ -> false
+           in
+           check "session change raised" raised;
+           check "stale id token not written"
+             (Worker_state.state_get "auth/id-token"
+              = Some (Wire.String "expired-token"))))
+
+let test_cancelled_refresh_returns_no_token_and_writes_nothing () =
+  preserve_state (fun () ->
+      Unix.putenv "LOGSEQ_OWNER_SOURCE" "cli";
+      Worker_state.set_db_sync_config
+        (wire_map
+           [ "feature-flags", wire_map [ "worker-auth-refresh?", Wire.Bool true ] ]);
+      Worker_state.merge_state
+        (wire_map
+           [ "auth/id-token", Wire.String "expired-token"
+           ; "auth/refresh-token", Wire.String "refresh-token"
+           ; "auth/oauth-token-url", Wire.String "https://auth.example.com/oauth2/token"
+           ; "auth/oauth-client-id", Wire.String "worker-client-id" ]);
+      Sync_util.auth_token_fn := (fun () -> Some "expired-token");
+      Sync_auth.id_token_expired_fn := (fun _ -> true);
+      with_http_send
+        (fun (_ : Native_test_hooks.http_req) ->
+           Db_worker_effect.pure
+             { Native_test_hooks.status = 200
+             ; headers = []
+             ; body = {|{"id_token":"late-token","access_token":"late-access"}|} })
+        (fun () ->
+           let token =
+             await_task (Sync_auth.resolve_ws_token_guarded (fun () -> false))
+           in
+           check "cancelled refresh has no token" (token = None);
+           check "cancelled id token not written"
+             (Worker_state.state_get "auth/id-token"
+              = Some (Wire.String "expired-token"))))
+
+let test_cli_reconnect_refresh_lifecycle () =
+  preserve_state (fun () ->
+    Unix.putenv "LOGSEQ_OWNER_SOURCE" "cli";
+    let client = mk_client () in
+    Sync_state.db_sync_client := Some client;
+    Sync_util.auth_token_fn := (fun () -> Some "expired-token");
+    Sync_auth.id_token_expired_fn := (fun _ -> true);
+    Worker_state.merge_state (wire_map
+      ["auth/id-token", Wire.String "expired-token"; "auth/refresh-token", Wire.Nil]);
+    let response, finish = Db_worker_effect.wait () in
+    let requests = ref 0 in
+    with_http_send (fun _ -> incr requests; response) (fun () ->
+      with_timeout_capture (fun timer _ ->
+        Sync_client.schedule_reconnect test_repo client "wss://sync.test/graph" "closed";
+        let fire () =
+          let callback = Option.get !timer in
+          timer := None;
+          callback () in
+        fire ();
+        check "missing CLI refresh settings schedule another reconnect"
+          (Option.is_some !timer && !requests = 0);
+        Worker_state.merge_state (wire_map
+          ["auth/refresh-token", Wire.String "refresh-token";
+           "auth/oauth-token-url", Wire.String "https://auth.example.com/oauth2/token";
+           "auth/oauth-client-id", Wire.String "worker-client-id"]);
+        fire ();
+        check "reconnect awaits refresh" (!requests = 1 && Option.is_none client.ws);
+        await_task (Sync_client.stop ());
+        Db_worker_effect.wakeup finish
+          { Native_test_hooks.status = 200; headers = [];
+            body = {|{"id_token":"late-token","access_token":"late-access"}|} };
+        check "stop fences the pending response"
+          (Option.is_none client.ws && Option.is_none !timer
+           && Worker_state.state_get "auth/id-token" = Some (Wire.String "expired-token")))))
+
 let test_update_online_users_dedupes () =
   preserve_state (fun () ->
-      let client = mk_client ~online_users:[] ~ws_state:"open" () in
+      let client = mk_client ~online_users:[] ~ws_state:Sync_state.Ws_open () in
       with_broadcast_capture (fun broadcasts ->
           let users =
-            [ wire_map
-                [ "user-id", Wire.String "u1"
-                ; "username", Wire.String "Alice" ] ]
+            match
+              Db_sync_coerce.ws_server_message
+                (wire_map
+                   [ "type", Wire.String "online-users"
+                   ; "online-users",
+                     Wire.Array
+                       [ wire_map
+                           [ "user-id", Wire.String "u1"
+                           ; "username", Wire.String "Alice" ] ] ])
+            with
+            | Db_sync_coerce.Online_users { online_user_entries } -> online_user_entries
+            | _ -> failwith "expected online-users"
           in
           Sync_client.update_online_users client users;
           Sync_client.update_online_users client users;
@@ -1139,7 +1291,7 @@ let test_update_online_users_dedupes () =
 let test_presence_message_ignores_source_client () =
   preserve_state (fun () ->
       let client = mk_client ~online_users:(online_users_alice_bob ())
-          ~ws_state:"open" () in
+          ~ws_state:Sync_state.Ws_open () in
       (* cljs with-redefs [worker-state/get-id-token (fn [] "token")
          worker-util/parse-jwt (fn [_] {:sub "u1"})] *)
       set_id_token "token";
@@ -1163,7 +1315,7 @@ let test_presence_message_ignores_source_client () =
 let test_presence_message_updates_other_user () =
   preserve_state (fun () ->
       let client = mk_client ~online_users:(online_users_alice_bob ())
-          ~ws_state:"open" () in
+          ~ws_state:Sync_state.Ws_open () in
       set_id_token "token";
       Sync_util.parse_jwt_fn :=
         (fun _ -> Some (wire_map [ "sub", Wire.String "u1" ]));
@@ -1188,7 +1340,7 @@ let test_presence_message_updates_other_user () =
 let test_presence_message_without_editing_block_clears () =
   preserve_state (fun () ->
       let client = mk_client ~online_users:(online_users_alice_bob ())
-          ~ws_state:"open" () in
+          ~ws_state:Sync_state.Ws_open () in
       set_id_token "token";
       Sync_util.parse_jwt_fn :=
         (fun _ -> Some (wire_map [ "sub", Wire.String "u1" ]));
@@ -1263,16 +1415,16 @@ let test_coerce_ws_server_message_accepts_legacy_tx_reject_shape () =
               , Wire.Array
                   [ wire_map [ "uuid", Wire.String success_tx_id ] ] ]))
   in
-  check "type" (Wire.get "type" coerced = Some (Wire.String "tx/reject"));
-  check "error-detail"
-    (Wire.get "error-detail" coerced
-     = Some (Wire.String "legacy server detail"));
-  check "failed-tx-id"
-    (wire_string_opt (Wire.get "failed-tx-id" coerced) = Some failed_tx_id);
-  check "success-tx-ids"
-    (match Wire.get "success-tx-ids" coerced with
-     | Some (Wire.Array [ w ]) -> wire_string_opt (Some w) = Some success_tx_id
-     | _ -> false)
+  match coerced with
+  | Db_sync_coerce.Tx_reject reject ->
+      check "error-detail"
+        (reject.Db_sync_coerce.tx_reject_error_detail
+         = Some "legacy server detail");
+      check "failed-tx-id"
+        (reject.Db_sync_coerce.tx_reject_failed_tx_id = Some failed_tx_id);
+      check "success-tx-ids"
+        (reject.Db_sync_coerce.tx_reject_success_tx_ids = Some [ success_tx_id ])
+  | _ -> Alcotest.fail "expected tx/reject"
 
 (* (deftest flush-pending-honors-stop-upload-debug-flag-test ...) *)
 let test_flush_pending_honors_stop_upload_debug_flag () =
@@ -4636,6 +4788,35 @@ let test_process_asset_op_drops_update_when_required_asset_attributes_are_blank
                      , One_value (String "") ) ] } ]);
       with_datascript_conns conn (Some ops) (fun () ->
           check_asset_op_dropped (process_pending_asset_op asset_uuid)))
+
+(* cljs process-asset-op-settles-external-attachment-without-local-file-test *)
+let test_process_asset_op_settles_external_attachment_without_local_file () =
+  preserve_state (fun () ->
+      let conn, ops, _p, _c1, _c2, _c3 = setup_parent_child () in
+      let asset_uuid = fresh_uuid () in
+      ignore
+        (Datascript.transact_conn conn
+           [ Datascript.Entity
+               { db_id = None
+               ; attrs =
+                   [ "block/uuid", One_value (Uuid asset_uuid)
+                   ; "block/title", One_value (String "external.pdf")
+                   ; "logseq.property.asset/type", One_value (String "pdf")
+                   ; "logseq.property.asset/checksum", One_value (String "sha-256-value")
+                   ; "logseq.property.asset/external-url"
+                   , One_value (String "file:///outside/external.pdf") ] } ]);
+      with_datascript_conns conn (Some ops) (fun () ->
+          let prev_upload = !(Sync_assets.upload_remote_asset_fn) in
+          let upload_calls = ref 0 in
+          Fun.protect
+            ~finally:(fun () -> Sync_assets.upload_remote_asset_fn := prev_upload)
+            (fun () ->
+               Sync_assets.upload_remote_asset_fn :=
+                 (fun _repo _graph_id _asset_uuid _asset_type _checksum ->
+                    incr upload_calls;
+                    Db_worker_effect.error (Failure "external assets must not upload local files"));
+               check_asset_op_dropped (process_pending_asset_op asset_uuid);
+               check "no local upload attempted" (!upload_calls = 0))))
 
 (* cljs process-asset-ops-retries-missing-file-without-blocking-later-ops-test *)
 let test_process_asset_ops_retries_missing_file_without_blocking_later_ops
@@ -8142,6 +8323,40 @@ let with_remote_upload f =
           let client, sent = sent_client () in
           Hashtbl.replace Sync_apply.repo_latest_remote_tx test_repo 0;
           f display confirmed server client sent parent child1 child2 child3))
+
+let test_desktop_logout () =
+  with_remote_upload (fun display _ _ client _ _ child _ _ ->
+      let login refresh owner =
+        Sync_client.merge_app_state
+          ((kw "auth/id-token", Wire.String "id")
+           :: (kw "auth/access-token", Wire.String "access")
+           :: (kw "auth/refresh-token", Wire.String refresh) :: owner)
+      in
+      let logout session =
+        await_task (Dispatcher.invoke "thread-api/db-sync-logout" [Wire.String session])
+      in
+      let desktop = [kw "auth/desktop-session", Wire.String "current"] in
+      login "refresh" desktop;
+      login "other" [];
+      check "CLI credentials supersede desktop ownership"
+        (logout "current" = Wire.Bool false && Sync_auth.state_string "auth/id-token" = Some "id");
+      login "refresh" desktop;
+      Sync_state.db_sync_client := Some client;
+      login "refresh" [];
+      check "CLI listing with the same session preserves desktop sync"
+        (Option.is_some !Sync_state.db_sync_client);
+      raw_transact_string display
+        [db_add (Wire.Int child.id) "block/title" (Wire.String "offline edit")];
+      let pending = Sync_client_op.get_pending_local_tx_ids test_repo () in
+      check "late logout preserves the new login"
+        (logout "previous" = Wire.Bool false && Option.is_some !Sync_state.db_sync_client);
+      check "matching logout stops sync and clears credentials"
+        (logout "current" = Wire.Bool true && Option.is_none !Sync_state.db_sync_client
+         && List.for_all (fun key -> Sync_auth.state_string key = None)
+              ["auth/id-token"; "auth/access-token"; "auth/refresh-token"]);
+      check "retry preserves unsent changes"
+        (logout "current" = Wire.Bool false && pending <> []
+         && Sync_client_op.get_pending_local_tx_ids test_repo () = pending))
 
 let test_tx_reject_preserves_an_edit_when_the_confirmed_base_diverges () =
   with_remote_upload (fun display confirmed server client _sent _parent child _c2 _c3 ->
@@ -16675,7 +16890,10 @@ let test_checksum_follows_tag_eligibility_after_ident_change () =
 let test_changed_discards_previous_revision_checksum () =
   preserve_state (fun () ->
       let update fields =
-        ignore (Sync_handle_message.update_latest_remote_state test_repo (wire_map fields))
+        let message =
+          Option.get (Sync_transport.coerce_ws_server_message (wire_map fields))
+        in
+        ignore (Sync_handle_message.update_latest_remote_state test_repo message)
       in
       update [ "type", Wire.String "hello"; "t", Wire.Int 10;
                "checksum", Wire.String "0123456789abcdef" ];
@@ -16683,7 +16901,7 @@ let test_changed_discards_previous_revision_checksum () =
       check "watermark moves to 11" (Sync_apply.latest_remote_tx test_repo = Some 11);
       check "v10 checksum is absent at v11" (Sync_apply.latest_remote_checksum test_repo = None);
       update [ "type", Wire.String "pull/ok"; "t", Wire.Int 11;
-               "checksum", Wire.String "fedcba9876543210" ];
+               "checksum", Wire.String "fedcba9876543210"; "txs", Wire.Array [] ];
       update [ "type", Wire.String "changed"; "t", Wire.Int 11 ];
       check "same-watermark notification preserves the paired checksum"
         (Sync_apply.latest_remote_checksum test_repo = Some "fedcba9876543210"))
@@ -18763,7 +18981,7 @@ let test_reopen_after_migration_outbox_write_fails () =
           raw_transact_string conn
             [ db_add (ident heading) "logseq.property/built-in?" (Wire.Bool false)
             ; db_add (ident "logseq.kv/schema-version") "kv/value"
-                (Wire.kw_map [ "major", Wire.Int 65; "minor", Wire.Int 38 ]) ];
+                (Wire.kw_map [ "major", Wire.Int 65; "minor", Wire.Int 39 ]) ];
           Sync_upload.set_graph_sync_metadata repo graph_id false;
           Sync_client_op.update_graph_uuid repo (Some graph_id);
           Sync_client_op.update_local_tx repo 1;
@@ -18825,7 +19043,7 @@ let test_three_clients_catch_up_to_split_migration ~e2ee () =
           raw_transact_string conn
             [ db_add (ident heading) "logseq.property/built-in?" (Wire.Bool false)
             ; db_add (ident "logseq.kv/schema-version") "kv/value"
-                (Wire.kw_map [ "major", Wire.Int 65; "minor", Wire.Int 38 ]) ];
+                (Wire.kw_map [ "major", Wire.Int 65; "minor", Wire.Int 39 ]) ];
           Sync_upload.set_graph_sync_metadata writer graph_id e2ee;
           ignore (Sync_apply.mark_pending_txs_false ~rebuild:false writer
                     (Sync_client_op.get_pending_local_tx_ids writer ()));
@@ -20709,10 +20927,20 @@ let () =
             (test_upload_rebase_releases_temporary_db `Exception) ] )
     ; ( "db-sync"
       , [ Alcotest.test_case "resolve-ws-token-refreshes-when-token-expired"
-            `Quick test_resolve_ws_token_refreshes
+            `Quick (test_resolve_ws_token_refreshes "browser")
+        ; Alcotest.test_case "cli-refreshes-expired-token-before-reconnecting"
+            `Quick (test_resolve_ws_token_refreshes "cli")
         ; Alcotest.test_case
             "resolve-ws-token-no-main-thread-fallback"
             `Quick test_resolve_ws_token_no_main_thread_fallback
+        ; Alcotest.test_case "refresh-only-config-preserves-same-session-tokens"
+            `Quick test_refresh_only_config_preserves_same_session_tokens
+        ; Alcotest.test_case "desktop logout" `Quick test_desktop_logout
+        ; Alcotest.test_case "cli reconnect refresh lifecycle" `Quick test_cli_reconnect_refresh_lifecycle
+        ; Alcotest.test_case "refresh-session-change-rejects-token-write"
+            `Quick test_refresh_session_change_rejects_token_write
+        ; Alcotest.test_case "cancelled-refresh-returns-no-token-and-writes-nothing"
+            `Quick test_cancelled_refresh_returns_no_token_and_writes_nothing
         ; Alcotest.test_case "update-online-users-dedupes-identical-messages"
             `Quick test_update_online_users_dedupes
         ; Alcotest.test_case "presence-message-ignores-source-client"
@@ -20981,6 +21209,10 @@ let () =
             "process-asset-op-drops-update-when-required-asset-attributes-are-blank"
             `Quick
             test_process_asset_op_drops_update_when_required_asset_attributes_are_blank
+        ; Alcotest.test_case
+            "process-asset-op-settles-external-attachment-without-local-file"
+            `Quick
+            test_process_asset_op_settles_external_attachment_without_local_file
         ; Alcotest.test_case
             "process-asset-ops-retries-missing-file-without-blocking-later-ops"
             `Quick

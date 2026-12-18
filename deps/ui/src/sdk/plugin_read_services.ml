@@ -1,7 +1,7 @@
 open Plugin_protocol
 
 exception Rejected of error
-type write_result = Applied | Inserted of string | Created_block of string
+type write_result = Defined of string | Applied | Inserted of string | Created_block of string
   | Created_blocks of string list | Page_identity of string | Created | Renamed
 
 let check_wire value =
@@ -50,6 +50,60 @@ let checked_json convert value =
   match validate_value json with
   | Ok () -> json
   | Error error -> raise (Rejected error)
+
+let property_prefix id = "plugin.property." ^ plugin_id_value id ^ "/"
+
+let property_name id key =
+  if String.contains key '/' then
+    if String.starts_with ~prefix:":" key then String.sub key 1 (String.length key - 1)
+    else key
+  else property_prefix id ^ key
+
+let find_tag repo identity =
+  let open Promise_ext in
+  let lookup = Sdk_util.get_by_id_for_repo repo in
+  let* value = match identity with
+    | Uuid uuid -> lookup (Wire.Uuid uuid)
+    | Entity_id eid -> lookup (Wire.Int eid)
+    | Page_name name when String.contains name '/' ->
+        lookup (Wire.kw (Sdk_util.trim_leading name))
+    | Page_name name ->
+        let* tags = Runtime.invoke2 "thread-api/get-tags-by-name"
+          (Wire.String repo) (Wire.String name) in
+        (match Wire.elems tags with
+         | tag :: _ -> (match Sdk_util.block_uuid_of tag with
+             | Some uuid -> lookup (Wire.Uuid uuid)
+             | None -> Js.Promise.resolve Wire.Nil)
+         | [] -> Js.Promise.resolve Wire.Nil) in
+  Js.Promise.resolve (if Sdk_util.is_class_entity value then value else Wire.Nil)
+
+let read_schema repo id request =
+  let open Promise_ext in
+  let graph = Wire.String repo in
+  match request with
+  | All_tags -> Runtime.invoke2 "thread-api/get-all-classes" graph
+      (Wire.Map [Wire.kw "except-root-class?", Wire.Bool true])
+  | All_properties -> Runtime.invoke2 "thread-api/get-all-properties" graph (Wire.Map [])
+  | Tags_by_name name -> Runtime.invoke2 "thread-api/get-tags-by-name" graph (Wire.String name)
+  | Find_tag tag -> find_tag repo tag
+  | Find_property name ->
+      let* prop = Sdk_util.get_by_id_for_repo repo (Wire.kw (property_name id name)) in
+      Js.Promise.resolve (match prop, Wire.get prop "logseq.property/type" with
+        | Wire.Map fields, Some kind -> Wire.Map ((Wire.kw "type", kind) :: fields)
+        | _ -> Wire.Nil)
+  | Tag_objects tag ->
+      let* value = find_tag repo tag in
+      match Wire.map_get_int value "db/id" with
+      | Some eid -> Runtime.invoke2 "thread-api/get-class-objects" graph (Wire.Int eid)
+      | None -> Js.Promise.resolve Wire.Nil
+
+let property_schema_wire schema =
+  let opt key f value = Option.map (fun v -> Wire.kw key, f v) value in
+  Wire.Map (List.filter_map Fun.id [
+    opt "logseq.property/type" Wire.kw schema.property_type;
+    opt "db/cardinality" (fun card -> Wire.kw ("db.cardinality/" ^ card)) schema.cardinality;
+    opt "logseq.property/hide?" (fun b -> Wire.Bool b) schema.hide;
+    opt "logseq.property/public?" (fun b -> Wire.Bool b) schema.public])
 
 let capture_editor_impl ?selected_override ?editing_transform ~id () =
   let snapshot = Runtime.model () in
@@ -298,7 +352,7 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
         | Number_value number -> Wire.Float number, "number"
         | Checkbox_value flag -> Wire.Bool flag, "checkbox" in
       let property_ident key =
-        "plugin.property." ^ plugin_id_value id ^ "/" ^ property_key_value key in
+        property_prefix id ^ property_key_value key in
       let property_plan requests =
         let expected = Hashtbl.create max_calls in
         let keys = ref [] and count = ref 0 in
@@ -327,8 +381,10 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
                   Wire.kw "db/cardinality", Wire.kw "db.cardinality/one"];
                 Wire.Map [Wire.kw "property-name", Wire.String (property_key_value key)]]])
           | Some property_type, Some property ->
-              if Wire.get property "logseq.property/type" <> Some (Wire.kw property_type)
-                 || Wire.get property "db/cardinality" <> Some (Wire.kw "db.cardinality/one")
+              let compatible = match property_type, Wire.get property "logseq.property/type" with
+                | "default", Some (Wire.Keyword ("string" | "url" | "json")) -> true
+                | _, declared -> declared = Some (Wire.kw property_type) in
+              if not compatible || Wire.get property "db/cardinality" <> Some (Wire.kw "db.cardinality/one")
               then stop Unsupported;
               None) (List.combine keys existing) in
         let assignments = List.concat_map (fun (uuid, changes) ->
@@ -435,7 +491,159 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
              | Ok value -> Js.Promise.resolve (Page (Some value))
              | Error error -> stop error)
         | _ -> stop Runtime_failure in
+      let op name args = Wire.Array [Wire.kw name; Wire.Array args] in
+      let apply_one name args = Js.Promise.resolve ([op name args], Applied) in
+      let require = function Some x -> x | None -> stop Invalid_request in
+      let eid block = require (Wire.map_get_int block "db/id") in
+      let uuid block = require (Sdk_util.block_uuid_of block) in
+      let tag identity =
+        let* block = find_tag repo identity in
+        guard ();
+        if block = Wire.Nil then stop Invalid_request;
+        Js.Promise.resolve block in
+      let property identity =
+        let* block = match identity with
+          | Page_name key -> Sdk_util.get_by_id_for_repo repo (Wire.kw (property_name id key))
+          | _ -> let* block, _ = get identity in Js.Promise.resolve block in
+        guard ();
+        if Wire.get block "logseq.property/type" = None then stop Invalid_request;
+        let ident = match Wire.get block "db/ident" with
+          | Some (Wire.Keyword key) -> key
+          | _ -> stop Invalid_request in
+        if not (String.starts_with ~prefix:(property_prefix id) ident) then stop Permission_denied;
+        Js.Promise.resolve (block, ident) in
+      let editable_tag identity =
+        let* block = tag identity in
+        if Wire.get block "logseq.property/built-in?" = Some (Wire.Bool true)
+        then stop Unsupported;
+        Js.Promise.resolve (Wire.Uuid (uuid block)) in
+      let relation add target attr value =
+        apply_one (if add then "set-block-property" else "delete-property-value")
+          [target; Wire.kw attr; Wire.Int value] in
       let* ops, inserted = match mutation with
+        | Create_tag (name, custom, properties) ->
+            let* existing = find_tag repo (Page_name name) in
+            guard ();
+            let* tag_uuid, create_ops =
+              if existing <> Wire.Nil then
+                let tag_uuid = uuid existing in
+                (* Reusing a tag must not become a way around addTagProperty's
+                   built-in protection when this call also links properties. *)
+                let* () =
+                  if properties = [] then Js.Promise.resolve ()
+                  else
+                    let* _ = editable_tag (Uuid tag_uuid) in
+                    Js.Promise.resolve () in
+                Js.Promise.resolve (tag_uuid, [])
+              else
+                let* fresh = fresh_uuid custom in
+                let options = Wire.Map [
+                  Wire.kw "class?", Wire.Bool true;
+                  Wire.kw "uuid", Wire.Uuid fresh;
+                  Wire.kw "class-ident-namespace", Wire.kw ("plugin.class." ^ plugin_id_value id)] in
+                Js.Promise.resolve (fresh, [op "create-page" [Wire.String name; options]]) in
+            (* tagProperties are applied in the same request: definitions for
+               missing properties, then the class-property links; no per-property
+               plugin <-> host round trips. *)
+            let* property_ops =
+              match properties with
+              | [] -> Js.Promise.resolve []
+              | _ ->
+                  let idents = List.map (fun (key, _) -> property_ident key) properties in
+                  let* existing_props =
+                    Sdk_util.get_many_for_repo repo (List.map (fun ident -> Wire.kw ident) idents)
+                  in
+                  guard ();
+                  if List.length existing_props <> List.length properties then
+                    stop Runtime_failure;
+                  let definitions =
+                    List.filter_map (fun ((key, schema), existing) ->
+                      match existing with
+                      | Some _ -> None
+                      | None -> Some (op "upsert-property" [
+                          Wire.kw (property_ident key);
+                          property_schema_wire schema;
+                          Wire.Map [] ]))
+                      (List.combine properties existing_props) in
+                  let relations =
+                    List.map (fun (key, _) ->
+                      op "class-add-property" [Wire.Uuid tag_uuid; Wire.kw (property_ident key)])
+                      properties in
+                  Js.Promise.resolve (definitions @ relations) in
+            Js.Promise.resolve (create_ops @ property_ops, Inserted tag_uuid)
+        | Block_tag (target, identity, add) ->
+            let* block, block_uuid = get target in
+            let* cls = tag identity in
+            if Wire.get cls "logseq.property/built-in?" = Some (Wire.Bool true)
+              && Wire.get cls "logseq.property/public?" <> Some (Wire.Bool true)
+            then stop Unsupported;
+            let tid = eid cls in
+            let* () = if not add then Js.Promise.resolve () else
+              let* verdict = Runtime.invoke3 "thread-api/validate-block-tag"
+                (Wire.String repo) (Wire.Int (eid block)) (Wire.Int tid) in
+              if Wire.get verdict "valid?" <> Some (Wire.Bool true) then stop Invalid_request;
+              Js.Promise.resolve () in
+            relation add (Wire.Uuid block_uuid) "block/tags" tid
+        | Tag_extends (child, parent, add) ->
+            let* target = editable_tag child in
+            let* parent = tag parent in
+            relation add target "logseq.property.class/extends" (eid parent)
+        | Tag_property (identity, key, add) ->
+            let* target = editable_tag identity in
+            let* _, ident = property key in
+            apply_one (if add then "class-add-property" else "class-remove-property")
+              [target; Wire.kw ident]
+        | Property_classes (key, classes) ->
+            let* prop, _ = property key in
+            let rec resolve acc = function
+              | [] -> Js.Promise.resolve (List.rev acc)
+              | identity :: rest ->
+                  let* cls = tag identity in resolve (Wire.Int (eid cls) :: acc) rest in
+            let* ids = resolve [] classes in
+            apply_one "set-block-property" [Wire.Uuid (uuid prop);
+              Wire.kw "logseq.property/classes"; Wire.Array ids]
+        | Property_choices (key, choices) ->
+            let* _, ident = property key in
+            let rec resolve acc = function
+              | [] -> Js.Promise.resolve (List.rev acc)
+              | identity :: rest ->
+                  let* _, uuid = get identity in resolve (Wire.Uuid uuid :: acc) rest in
+            let* ids = resolve [] choices in
+            apply_one "add-existing-values-to-closed-values" [Wire.kw ident; Wire.Array ids]
+        | Define_property (key, schema, title) ->
+            let ident = property_ident key in
+            (* The worker supplies defaults for new properties and preserves
+               omitted attributes on updates. *)
+            let options = Wire.Map (match title with
+              | Some name -> [Wire.kw "property-name", Wire.String name]
+              | None -> []) in
+            Js.Promise.resolve ([op "upsert-property"
+              [Wire.kw ident; property_schema_wire schema; options]], Defined ident)
+        | Assign_property {target; key; values; reset; entity_id} ->
+            let* _, block_uuid = get target in
+            let name = property_key_value key in
+            let* prop, ident = property (Page_name name) in
+            let many = Wire.get prop "db/cardinality" = Some (Wire.kw "db.cardinality/many") in
+            if not many && List.length values <> 1 then stop Invalid_request;
+            let convert value = match Wire.get prop "logseq.property/type", value with
+              | Some (Wire.Keyword "node"), Number_value n when entity_id && Float.floor n = n
+                  && n > 0. && n <= 2147483647. -> Wire.Int (int_of_float n)
+              | _, _ when entity_id -> stop Invalid_request
+              | Some (Wire.Keyword ("default" | "string" | "url" | "json")), Text_value _
+              | Some (Wire.Keyword "number"), Number_value _
+              | Some (Wire.Keyword "checkbox"), Checkbox_value _ -> fst (property_value value)
+              | _ -> stop Unsupported in
+            let args = [Wire.Uuid block_uuid; Wire.kw ident] in
+            let assignments = List.map (fun value ->
+              op "set-block-property" (args @ [convert value])) values in
+            let operations = if reset && many then
+                op "remove-block-property" args :: assignments
+              else assignments in
+            Js.Promise.resolve (operations, Applied)
+        | Delete_property key ->
+            let* prop, _ = property (Page_name (property_key_value key)) in
+            let* () = protect (uuid prop) in
+            apply_one "delete-page" [Wire.Uuid (uuid prop); Wire.Map []]
         | Insert_block (identity, text, options) ->
             let* uuid, op = single_insert identity text options in
             Js.Promise.resolve ([op], Inserted uuid)
@@ -581,6 +789,11 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
                 | _ -> stop Runtime_failure) blocks uuids
           | _ -> stop Runtime_failure in
       match inserted with
+      | Defined ident ->
+          let* prop = Sdk_util.get_by_id_for_repo repo (Wire.kw ident) in
+          guard ();
+          if prop = Wire.Nil then stop Runtime_failure;
+          Js.Promise.resolve (Query_result (checked_json Sdk_convert.result_json_of_wire prop))
       | Applied -> Js.Promise.resolve Mutation_applied
       | Created_block uuid -> confirm_created [uuid]; Js.Promise.resolve (Block_created uuid)
       | Created_blocks uuids -> confirm_created uuids; Js.Promise.resolve (Blocks_created uuids)
@@ -941,6 +1154,10 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
     page_blocks_tree;
     block_children;
     query;
+    schema_read = (fun request -> match snapshot.Model.repo with
+      | None -> immediate (fun () -> Error Invalid_request)
+      | Some repo -> await (fun () -> read_schema repo id request)
+          (fun value -> Ok (checked_json Sdk_convert.result_json_of_wire value)));
     simple_query;
     log = (fun level text -> immediate (fun () ->
       let message = "[plugin:" ^ plugin_id_value id ^ "] " ^ text in

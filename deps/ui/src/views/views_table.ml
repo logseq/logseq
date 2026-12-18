@@ -119,15 +119,69 @@ let column_width (s : V.vstate) (c : V.column) =
   if c.V.c_id = "id" then 48
   else Option.value (V.Smap.find_opt c.V.c_id s.V.sized) ~default:(column_size c)
 
+let bind_width ~width_signal elem =
+  Ui_parts.int_prop L.WidthValue ~value_signal:width_signal
+    (Ui_parts.int_prop L.MinWidth ~value_signal:width_signal elem)
+
+let is_node_table (inst : V.inst) =
+  match inst.V.kind with
+  | V.KTagPage _ | V.KPropertyPage _ -> true
+  | _ -> false
+
+(* Tag and property views can grow many property columns.  Their default
+   columns share the available width by grow weight instead of imposing
+   fixed pixel widths that clip the trailing columns; explicitly resized
+   columns keep their pixel width and grow weight zero. *)
+let column_layout_width (inst : V.inst) (s : V.vstate) (c : V.column) =
+  if is_node_table inst && c.V.c_id <> "select" then
+    match V.Smap.find_opt c.V.c_id s.V.sized with
+    | Some width -> width
+    | None -> 0
+  else column_width s c
+
+let node_column_weight (c : V.column) =
+  match c.V.c_id with
+  | "block/title" -> 300
+  | "block/created-at" | "block/updated-at" -> 260
+  | _ -> if c.V.c_type = "datetime" then 260 else 165
+
+let node_column_min_width (c : V.column) =
+  match c.V.c_id with
+  | "block/title" -> 180
+  | "block/created-at" | "block/updated-at" -> 150
+  | _ -> if c.V.c_type = "datetime" then 150 else 110
+
+let column_layout_min_width (inst : V.inst) (s : V.vstate) (c : V.column) =
+  if is_node_table inst && c.V.c_id <> "select" then
+    match V.Smap.find_opt c.V.c_id s.V.sized with
+    | Some width -> width
+    | None -> node_column_min_width c
+  else column_layout_width inst s c
+
+let bind_column_layout inst c ~width_signal elem =
+  let min_width_signal =
+    Signal.map (fun s -> column_layout_min_width inst s c) (sig_of inst) in
+  let elem =
+    Ui_parts.int_prop L.WidthValue ~value_signal:width_signal
+      (Ui_parts.int_prop L.MinWidth ~value_signal:min_width_signal elem)
+  in
+  if is_node_table inst && c.V.c_id <> "select" then
+    Ui_parts.float_prop L.GrowValue
+      ~value:(float_of_int (node_column_weight c))
+      elem
+  else elem
+
 let with_column_width inst c elem =
-  Ui_parts.int_prop L.WidthValue
-    ~value:(reactive (fun s -> column_width s c) (sig_of inst))
-    (Ui_parts.int_prop L.MinWidth
-       ~value:(reactive (fun s -> column_width s c) (sig_of inst)) elem)
+  bind_width ~width:(reactive (fun s -> column_width s c) (sig_of inst)) elem
+
+let with_header_column_width inst c elem =
+  bind_column_layout inst c
+    ~width_signal:(reactive (fun s -> column_layout_width inst s c) (sig_of inst))
+    elem
 
 let inner_cell children =
   Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
-    (row ~cross:`center ~height:32 ~padding_horizontal:8 ~min_width:0 children)
+    (row ~cross:`center ~grow:1. ~height:32 ~padding_horizontal:8 ~min_width:0 children)
 
 let created_column () : V.column =
   builtin_column "block/created-at" (I.t "page/created-at") "datetime" ()
@@ -395,19 +449,10 @@ let select_row_control ?hovered ?rows inst item : t =
     | Some hovered ->
         Logseq_el.own ctx (Signal.map2 (fun hovered selected -> hovered || selected) hovered shown)
     | None -> shown in
-  let checkbox =
-    checkbox_control ~jtrigger:true ~id ~aria_label:(I.t "view.table/select-row")
+  checkbox_control ~jtrigger:true ~id ~aria_label:(I.t "view.table/select-row")
       ~visible ~shown ~mixed:(Signal.constant ctx.ui_scheduler false)
       ~on_toggle:(fun checked shift ->
-        select_row ?rows inst ~uuid:(fst (Signal.get item)) ~checked ~shift) in
-  ((* cljs label.jtrigger[data-table-row-select] — e2e clicks it
-       through row.locator("[data-table-row-select]") *)
-   Ui_components.with_props [ Ui_components.Prop.cursor `pointer ]
-     (row ~cross:`center ~main:`center ~width:32 ~height:32
-       ~min_width:0
-       ~style_class:"jtrigger"
-       ~data_attrs:[ ("data-table-row-select", "true") ]
-       [ checkbox ])))
+        select_row ?rows inst ~uuid:(fst (Signal.get item)) ~checked ~shift))
 
 let select_cell ?hovered ?rows inst ~row_uuid ~blk : t =
  Lui_elements.scoped (fun ctx ->
@@ -418,12 +463,11 @@ let open_row_sidebar row_uuid =
     (Json.Object [ ("uuid", Json.String row_uuid) ])
 
 let page_title_cell anchor =
-  inner_cell
-    [ Ui_components.with_props
-        [ Ui_components.Prop.white_space `nowrap
-        ; Ui_components.Prop.overflow `hidden
-        ; Ui_components.Prop.text_overflow `ellipsis ]
-        anchor ]
+  Ui_components.with_props
+    [ Ui_components.Prop.white_space `nowrap
+    ; Ui_components.Prop.overflow `hidden
+    ; Ui_components.Prop.text_overflow `ellipsis ]
+    anchor
 
 let block_title_cell inst item (c : V.column) : t =
   Lui_elements.scoped (fun context ->
@@ -439,53 +483,53 @@ let block_title_cell inst item (c : V.column) : t =
       ~background:"var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
       ~label:title_ ~on_press:(fun _ -> on_press ()) []
   in
-  (* Actions overlay the title's trailing edge and share its hover owner.
-     Their retained nodes remain available for keyboard navigation. *)
-  (inner_cell
-    [ Ui_components.with_props
-        [Ui_components.Prop.position `relative;Ui_components.Prop.overflow `hidden]
-          (row ~cross:`center ~grow:1. ~min_width:0 ~height:32
-             ~on_pointer_enter:(fun _ -> hover true)
-             ~on_pointer_leave:(fun _ -> hover false)
-             ~accessibility_identifier:(reactive anchor item) ~data_attrs:["tabindex","0"]
-             ~style_class:"table-block-title"
-             [ (* Keep the caption and overlay actions as sibling hit regions. *)
-               Ui_parts.pressable ~on_press:(fun _ ->
-                 (* Prefer the displayed cell title so enter_edit
-                    lands the caret at end (master), not at 0 when
-                    the row wire's block/title is empty/stale. *)
-                 let ((row_uuid, blk) as current) = Signal.get item in
-                 let title = caption current in
-                 Table_title_editor.show ~anchor:(anchor current) ~column_width:(column_width (V.get inst) c)
-                   {(Decode.block_of_wire blk) with
-                     Model.block_uuid = Some row_uuid
-                   ; block_title =
-                       if title <> "" then title
-                       else (Decode.block_of_wire blk).Model.block_title})
-                 (row ~grow:1. ~min_width:0 ~height:32 ~cross:`center
-                   [ reactive (fun ((row_uuid, _) as current) ->
-                       Lui_elements.scoped (fun ctx ->
-                         let title = Editor_state.title_signal ctx (Some row_uuid) (caption current) in
-                         if (V.get inst).V.asset_class then
-                           text ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
-                             ~value:(reactive Fun.id title) []
-                         else reactive (fun value ->
-                           paragraph ~as_:`Span ~truncate:true ~grow:1.
-                             (Render_inline.parse ~self:row_uuid ~table:true value)) title)) item ])
-             ; Ui_parts.float_prop L.Opacity
-                 ~value:(reactive (fun on -> if on then 1. else 0.) (Signal.value hovered))
-                 (Ui_components.with_props
-                   [Ui_components.Prop.position `absolute;Ui_components.Prop.inset_right (-4.);
-                    Ui_components.Prop.inset_top 4.]
-                   (row ~cross:`center ~gap:0 ~height:24 ~style_class:"ls-title-ghosts"
-                      ~transition:"opacity 100ms cubic-bezier(0.4, 0, 1, 1)"
-                      [ ghost "arrow-right" (I.t "ui/open") (fun () ->
-                          Runtime.mark_nav ();
-                          Platform.set_location_hash
-                            ("#/page/" ^ Ui_services.uri_encode_component (uuid ())))
-                      ; ghost "layout-sidebar-right" (I.t "sidebar.right/open")
-                          (fun () -> open_row_sidebar (uuid ())) ]))
-             ]) ]))
+  let edit _ =
+    let ((row_uuid, blk) as current) = Signal.get item in
+    let block = Decode.block_of_wire blk in
+    (* Use the displayed caption for the initial caret position. *)
+    let title = caption current in
+    Table_title_editor.show ~anchor:(anchor current) ~column_width:(column_width (V.get inst) c)
+      { block with Model.block_uuid = Some row_uuid
+      ; block_title = if title <> "" then title else block.Model.block_title }
+  in
+  let content =
+    reactive (fun ((row_uuid, _) as current) ->
+      Lui_elements.scoped (fun ctx ->
+        let title = Editor_state.title_signal ctx (Some row_uuid) (caption current) in
+        if (V.get inst).V.asset_class then
+          text ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
+            ~value:(reactive Fun.id title) []
+        else reactive (fun value ->
+          paragraph ~as_:`Span ~truncate:true ~grow:1.
+            (Render_inline.parse ~self:row_uuid ~table:true value)) title)) item in
+  (* Native dispatches to the deepest press target. Web button clicks
+     bubble, so only the caption should handle editing there. *)
+  let press = Ui_parts.pressable ~on_press:edit in
+  let bind_edit, caption_view =
+    if Platform.desktop then press, content
+    else Fun.id, press (row ~grow:1. ~min_width:0 ~height:32 ~cross:`center [content]) in
+  Ui_components.with_props
+    [Ui_components.Prop.position `relative;Ui_components.Prop.overflow `hidden]
+    (bind_edit @@ row ~cross:`center ~grow:1. ~min_width:0 ~height:32 ~max_height:32
+       ~on_pointer_enter:(fun _ -> hover true)
+       ~on_pointer_leave:(fun _ -> hover false)
+       ~accessibility_identifier:(reactive anchor item) ~data_attrs:["tabindex","0"]
+       ~style_class:"table-block-title"
+       [ caption_view
+       ; Ui_parts.float_prop L.Opacity
+           ~value:(reactive (fun on -> if on then 1. else 0.) (Signal.value hovered))
+           (Ui_components.with_props
+             [Ui_components.Prop.position `absolute;Ui_components.Prop.inset_right (-4.);
+              Ui_components.Prop.inset_top 4.]
+             (row ~cross:`center ~gap:0 ~height:24 ~style_class:"ls-title-ghosts"
+                ~transition:"opacity 100ms cubic-bezier(0.4, 0, 1, 1)"
+                [ ghost "arrow-right" (I.t "ui/open") (fun () ->
+                    Runtime.mark_nav ();
+                    Platform.set_location_hash
+                      ("#/page/" ^ Ui_services.uri_encode_component (uuid ())))
+                ; ghost "layout-sidebar-right" (I.t "sidebar.right/open")
+                    (fun () -> open_row_sidebar (uuid ())) ]))
+       ]))
 
 let title_cell inst ~row_uuid ~blk (c : V.column) : t =
   let title = Wr.prop_text (cell_value blk c) in
@@ -526,15 +570,14 @@ let prop_cell ~blk (c : V.column) : t =
   | W.Map _ as v when Wr.ref_uuid v <> None ->
       let t_ = Option.value (Wr.ref_title v) ~default:"" in
       let href = Option.value (Wr.ref_uuid v) ~default:t_ in
-      inner_cell
-        [ Ui_components.with_props
-            [ Ui_components.Prop.position `relative ]
-            (link ~style_class:"page-ref" ~text:t_
-               ~data_attrs:
-                 [ ("data-uuid", href); ("tabindex", "0")
-                 ; ("draggable", "true")
-                 ; ("data-ref", String.lowercase_ascii t_) ]
-               []) ]
+      Ui_components.with_props
+        [ Ui_components.Prop.position `relative ]
+        (link ~style_class:"page-ref" ~text:t_
+           ~data_attrs:
+             [ ("data-uuid", href); ("tabindex", "0")
+             ; ("draggable", "true")
+             ; ("data-ref", String.lowercase_ascii t_) ]
+           [])
   | W.Array xs when c.V.c_many ->
       (* cljs pv: .property-value-inner > .multi-values > select-items;
          the implicit Page class is hidden *)
@@ -582,16 +625,17 @@ let prop_cell ~blk (c : V.column) : t =
                         []) ])
           items
       in
-      inner_cell
-        [ box ~style_class:"property-value-inner" ~min_width:0
-            [ Ui_components.with_props
-                [ Ui_components.Prop.cursor `pointer ]
-                (row ~cross:`center ~grow:1. ~gap:4 ~min_width:0
-                   ~style_class:"jtrigger multi-values"
-                   (Properties_value.table_ref_values item_els)) ] ]
+      box ~style_class:"property-value-inner" ~min_width:0
+        [ Ui_components.with_props
+            [ Ui_components.Prop.cursor `pointer ]
+            (row ~cross:`center ~grow:1. ~gap:4 ~min_width:0
+               ~style_class:"jtrigger multi-values"
+               (Properties_value.table_ref_values item_els)) ]
   | W.Bool b when c.V.c_type = "checkbox" ->
-      inner_cell [ Ui_components.checkbox ~checked:b ~disabled:true [] ]
-  | v -> inner_cell [ text ~value:(fmt_cell_value c v) [] ]
+      Ui_components.checkbox ~checked:b ~disabled:true []
+  | v ->
+      text ~value:(fmt_cell_value c v) ~white_space:`nowrap
+        ~overflow:`hidden ~text_overflow:`ellipsis []
 
 let cell_id inst ~group_key row_uuid column =
   let group = match group_key with Some key -> key ^ "-" | None -> "" in
@@ -672,7 +716,9 @@ let cell_content inst ~row_uuid ~blk (c : V.column) : t =
                  ; is_page = is_page_row blk
                  ; class_schema = false; read_only = false }
                in
-               inner_cell [ Properties_value.view ~table_view:true ~hover:None pctx row ]
+               let value = Properties_value.view ~table_view:true ~hover:None pctx row in
+               (* Read-only inline fragments need a parent even in a recycled cell. *)
+               if Properties_value.read_only_in_table p then inner_cell [value] else value
            | None -> (
                match cell_value blk c with
                | W.Array xs
@@ -704,20 +750,39 @@ let cell_content inst ~row_uuid ~blk (c : V.column) : t =
                      ; is_page = is_page_row blk
                      ; class_schema = false; read_only = false }
                    in
-                   let value_view =
-                     Properties_value.view ~table_view:true ~hover:None pctx value_row
-                   in
-                   inner_cell
-                     [ Ui_components.with_props
-                         [ Ui_components.Prop.cursor `pointer
-                         ; Ui_components.Prop.hover_background
-                             "var(--lx-gray-02,var(--ls-secondary-background-color,var(--rx-gray-02)))" ]
-                         (row ~grow:1. ~min_width:0 ~height:(if values = [] then 24 else 20) ~cross:`center
-                            ~corner_radius:4 ~transition:"background-color 300ms"
-                            ~style_class:"property-value-inner" [ value_view ]) ]
+                   Properties_value.node_view ~positioned:false ~jump_target:false
+                     ~surface:`Tag_cell pctx value_row
                | _ -> prop_cell ~blk c))
 
-let item_cell ?shown ~reuse ~group_key inst item (c : V.column) : t =
+(* The focus and navigation target also owns the content padding.
+   File previews use the entire width up to the one-pixel separator. *)
+let cell_props =
+  let open Ui_components.Prop in
+  let clipped = [overflow `hidden] in
+  let select = cursor `pointer :: clipped in
+  let bordered =
+    shadow "inset -1px 0 0 hsl(var(--border))"
+    :: focus_shadow "inset 0 0 0 2px hsl(var(--ring))" :: clipped in
+  let full_width = padding_right 1 :: bordered in
+  let value = padding_left 8 :: padding_right 9 :: bordered in
+  fun (c : V.column) -> match c.c_id with
+    | "select" -> select
+    | "file" -> full_width
+    | "block/title" -> value
+    | _ when Option.exists Properties_value.read_only_in_table c.c_prop -> full_width
+    | _ -> value
+
+let row_selection ctx inst item =
+  Lui_ui.map2 ctx (fun (uuid, _) state -> V.table_row_selected state uuid) item (sig_of inst)
+
+(* All value cells in a row share the same two keyboard navigation states.
+   Share the encoded signal so selection changes encode no new strings. *)
+let cell_attributes =
+  let active = L.data_attrs_encode ["tabindex", "0"; "data-table-keyboard-nav", "true"] in
+  let inactive = L.data_attrs_encode ["tabindex", "-1"] in
+  fun ctx selected -> Lui_ui.map ctx (fun on -> if on then active else inactive) selected
+
+let item_cell ?shown ?in_row ~reuse ~group_key inst item (c : V.column) : t =
  Lui_elements.scoped (fun ctx ->
   let content_of (row_uuid, blk) = cell_content inst ~row_uuid ~blk c in
   let content =
@@ -729,35 +794,42 @@ let item_cell ?shown ~reuse ~group_key inst item (c : V.column) : t =
       | "block/title" -> block_title_cell inst item c
       | ("block.temp/refs-count" | "block/created-at" | "block/updated-at")
         when c.V.c_prop = None ->
-          inner_cell [ text ~value:(reactive (fun (_, blk) ->
-            fmt_cell_value c (cell_value blk c)) item) [] ]
+          text ~value:(reactive (fun (_, blk) ->
+            fmt_cell_value c (cell_value blk c)) item)
+            ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis []
       | _ -> reactive content_of item in
   let content = match shown with
     | None -> content
     | Some visible -> reactive (fun show -> if show then content else Logseq_el.nothing) visible in
-  let focus = Logseq_el.own ctx (Signal.map2 (fun (uuid, _) s ->
-    s.V.table_cell_focus = Some (group_key, uuid, c.V.c_id)) item (sig_of inst)) in
-  (with_column_width inst c
-    (Ui_components.with_props
-       ([ Ui_components.Prop.overflow `hidden ]
-        @ (if c.V.c_id = "select" then []
-           else
-             [ Ui_components.Prop.shadow "inset -1px 0 0 hsl(var(--border))"
-             ; Ui_components.Prop.focus_shadow "inset 0 0 0 2px hsl(var(--ring))"
-             ; Ui_components.Prop.padding_right 1 ]))
-       (Ui_parts.class_signal focus
-          (fun selected -> if selected then "ls-table-cell selected" else "ls-table-cell")
-          (box ~height:32
-             ~accessibility_identifier:(reactive (fun (uuid, _) ->
-               cell_id inst ~group_key uuid c.V.c_id) item)
-             ~data_attrs:(reactive (fun (uuid, _) state ->
-               if c.V.c_id <> "select" && V.table_row_selected state uuid then
-                 ["tabindex", "0"; "data-table-keyboard-nav", "true"]
-               else ["tabindex", "-1"]) item (sig_of inst))
-             ~on_navigation_key:(fun event ->
-               table_cell_navigation inst ~group_key ~row_uuid:(fst (Signal.get item))
-                 ~column:c.V.c_id event)
-             [ content ])))))
+  (* The row supplies a 32-point content band to both pinned and free
+     cells. Standalone cells need their own height and selection scope. *)
+  let size, height, attrs = match in_row with
+    | Some (width_signal, attrs) ->
+        bind_column_layout inst c ~width_signal, None, attrs
+    | None -> with_column_width inst c, Some 32, cell_attributes ctx (row_selection ctx inst item) in
+  let select = c.V.c_id = "select" in
+  let data_attrs =
+    if select then Some ["tabindex", "-1"; "data-table-row-select", "true"] else None in
+  let cell =
+    row ?height ~cross:(if c.V.c_id = "file" then `start else `center)
+      ~accessibility_identifier:(reactive (fun (uuid, _) ->
+        cell_id inst ~group_key uuid c.V.c_id) item)
+      ?data_attrs
+      ~on_navigation_key:(fun event ->
+        table_cell_navigation inst ~group_key ~row_uuid:(fst (Signal.get item))
+          ~column:c.V.c_id event)
+      [ content ] in
+  let cell = if select then cell else Ui_parts.string_prop L.DataAttrs ~value_signal:attrs cell in
+  (* Native paints keyboard focus from the typed focus shadow. Only the
+     web cell needs the DOM class that tracks the navigation target. *)
+  let cell =
+    if Platform.desktop then cell
+    else if select then Ui_parts.string_prop L.StyleClass ~value:"ls-table-cell jtrigger" cell
+    else Ui_parts.string_prop L.StyleClass
+      ~value:(reactive (fun (uuid, _) state ->
+        if state.V.table_cell_focus = Some (group_key, uuid, c.V.c_id)
+        then "ls-table-cell selected" else "ls-table-cell") item (sig_of inst)) cell in
+  size (Ui_components.with_props (cell_props c) cell))
 
 (* ---------- header ---------- *)
 
@@ -1014,7 +1086,6 @@ let resize_handle inst (c : V.column) : t =
   node)
 
 let header_cell ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) : t =
-  with_column_width inst c
   (if Ui_services.env_publishing () then
     box [ text ~value:c.V.c_name [] ]
    else
@@ -1409,10 +1480,13 @@ let table_row_navigation inst ~group_key ~row_uuid ~columns = function
    outline rows use). *)
 let table_row_height = 33
 
-let row_el ?(shown = fun _ -> None) ?(reuse = false) ~group_key inst (cols : V.column list) item : t =
+let row_el ?(shown = fun _ -> None) ?(reuse = false) ~group_key inst columns item : t =
  Lui_elements.scoped (fun ctx ->
   let row_uuid, _ = Signal.get item in
-  let cell c = item_cell ?shown:(shown c) ~reuse ~group_key inst item c in
+  let sel_sig = row_selection ctx inst item in
+  let attrs = cell_attributes ctx sel_sig in
+  let cell (c, width) =
+    item_cell ?shown:(shown c) ~in_row:(width, attrs) ~reuse ~group_key inst item c in
   let row_background selected =
     if selected then "hsl(var(--muted))"
     else
@@ -1430,14 +1504,34 @@ let row_el ?(shown = fun _ -> None) ?(reuse = false) ~group_key inst (cols : V.c
       element
   in
   let pinned, free =
-    List.partition (fun c -> is_pinned (V.get inst) c) cols
+    List.partition (fun (c, _) -> is_pinned (V.get inst) c) columns
   in
-  let sel_sig =
-    Logseq_el.own ctx
-      (Signal.map2
-         (fun (uuid, _) (s : V.vstate) -> V.table_row_selected s uuid)
-         item (sig_of inst))
+  (* Only pinned cells need sticky positioning. A single native pinned cell
+     can carry the same positioning directly; web keeps the shared wrapper
+     queried by the DOM scroll-into-view path. *)
+  let sticky_background =
+    "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))" in
+  let sticky_props =
+    [ Ui_components.Prop.position `sticky
+    ; Ui_components.Prop.inset_left 0.
+    ; Ui_components.Prop.z_index 8 ]
   in
+  let pinned_cells =
+    match pinned with
+    | [ only ] when Platform.desktop ->
+        Ui_parts.string_prop L.StyleClass ~value:"sticky-columns"
+          (Ui_components.with_props
+             (Ui_components.Prop.background sticky_background :: sticky_props)
+             (cell only))
+    | _ ->
+        Ui_components.with_props sticky_props
+          (row ~style_class:"sticky-columns"
+             ~background:sticky_background
+             (List.map cell pinned)) in
+  let add_property_spacer =
+    if is_node_table inst && Option.is_some (show_add_property inst) then
+      [ box ~key:"add-property-spacer" ~grow:1. ~min_width:160 [] ]
+    else [] in
   (Ui_parts.class_signal sel_sig
         (fun sel ->
           "ls-table-row ls-block" ^ if sel then " selected" else "")
@@ -1449,27 +1543,18 @@ let row_el ?(shown = fun _ -> None) ?(reuse = false) ~group_key inst (cols : V.c
                  ~hover_background:
                    (reactive (fun selected -> row_hover_background selected) sel_sig)
               (row ?key:(if reuse then None else Some ("ls-tr-" ^ row_uuid)) ~cross:`stretch
+                 ~container_relative_frame:`horizontal
                  ~height:table_row_height ~min_height:table_row_height
                  ~on_navigation_key:(fun event ->
                    table_row_navigation inst ~group_key ~row_uuid:(fst (Signal.get item))
-                     ~columns:(pinned @ free) event)
+                     ~columns:(List.map fst (pinned @ free)) event)
                  ~max_height:table_row_height ~transition:"background-color 150ms"
                  ~accessibility_identifier:(reactive (fun (uuid, _) -> "ls-block-" ^ uuid) item)
                  ~data_attrs:(reactive (fun (row_uuid, _) selected ->
                    [ ("data-blockid", row_uuid); ("data-id", row_uuid)
                    ; ("tabindex", "0"); ("data-table-keyboard-nav", string_of_bool selected) ])
                    item sel_sig)
-                 [ (* cljs: .sticky-columns holds pinned cells, sibling
-                      row holds the unpinned ones *)
-                   Ui_components.with_props
-                     [ Ui_components.Prop.position `sticky
-                     ; Ui_components.Prop.inset_left 0.
-                     ; Ui_components.Prop.z_index 8 ]
-                     (row ~style_class:"sticky-columns"
-                        ~background:
-                          "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
-                        (List.map cell pinned))
-                 ; row ~grow:1. (List.map cell free) ])))))
+                 (pinned_cells :: (List.map cell free @ add_property_spacer)))))))
 
 (* Lists shorter than their initial viewport already fit in the eager
    window. Paginated streams always need a viewport for the end signal. *)
@@ -1482,10 +1567,14 @@ let virtualize_rows inst ~more count =
 let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false) ?group_key
     inst cols uuids : t =
  Lui_elements.custom (fun ctx parent ->
+  (* The stream owns each column's live width. Recycled cells borrow it
+     for both dimensions and release only their own bindings. *)
+  let columns = List.map (fun c ->
+    c, Lui_ui.map ctx (fun state -> column_layout_width inst state c) (sig_of inst)) cols in
   let render_item ?shown ?reuse item =
     Ui_components.with_props
       (if clip_rows then [ Ui_components.Prop.overflow `hidden ] else [])
-      (row_el ?shown ?reuse ~group_key inst cols item) in
+      (row_el ?shown ?reuse ~group_key inst columns item) in
   let render_row item : t =
     Lui_elements.scoped (fun ctx -> (render_item (Signal.constant ctx.ui_scheduler item)))
   in
@@ -1926,9 +2015,12 @@ let table_header ?rows ?group_key inst cols : t =
           ~start_drag:(start_column_drag group c)
           ~drag_pointer
     in
-    if is_select c then
-      box ~accessibility_identifier:"Select" [ cell ]
-    else box [ cell ]
+    let wrapper =
+      if is_select c then
+        box ~accessibility_identifier:"Select" [ cell ]
+      else box [ cell ]
+    in
+    with_header_column_width inst c wrapper
   in
   let pinned, free =
     List.partition (fun c -> is_pinned (V.get inst) c) cols
@@ -1993,6 +2085,7 @@ let table_header ?rows ?group_key inst cols : t =
     ; Ui_components.Prop.shadow
         "inset 0 1px 0 hsl(var(--border)), inset 0 -1px 0 hsl(var(--border))" ]
   (row ~style_class:"ls-table-header" ~cross:`center ~height:34
+    ~container_relative_frame:`horizontal
     ~background:
       "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
     ((match selection with
@@ -2054,25 +2147,26 @@ let table_el ?(paginate = false) inst (s : V.vstate) : t =
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.line_height "1.25rem" ]
         (scroll ~orientation:`horizontal ~grow:1.
-        ~style_class:"ls-table-rows content"
-        [ Ui_components.with_props
-            [ Ui_components.Prop.position `relative
-            ; Ui_components.Prop.padding_bottom
-                (if inst.V.kind = V.KAllPages then 0 else 38) ]
-            (column
-            [ overlay [ table_header inst cols ]
-            ; (* cljs Virtuoso mounts the rows under
-                 [data-testid=virtuoso-item-list] inside two bare wrapper
-                 divs; each row sits in a bare item div *)
-              box
-                [ box
+        ~style_class:"ls-table-rows content force-visible-scrollbar visible-scrollbar"
+        [ box ~container_relative_frame:`horizontal
+            [ Ui_components.with_props
+                [ Ui_components.Prop.position `relative
+                ; Ui_components.Prop.padding_bottom
+                    (if inst.V.kind = V.KAllPages then 0 else 38) ]
+                (column
+                [ overlay [ table_header inst cols ]
+                ; (* cljs Virtuoso mounts the rows under
+                     [data-testid=virtuoso-item-list] inside two bare wrapper
+                     divs; each row sits in a bare item div *)
+                  box
                     [ box
-                        ~accessibility_identifier:"virtuoso-item-list"
-                        ~data_attrs:
-                          [ ("data-testid", "virtuoso-item-list") ]
-                        [ row_stream ~paginate ~live_rows:(retains_flat_table inst s)
-                            inst cols (all_row_uuids s) ] ] ]
-            ; add_row_footer inst ]) ]) ]
+                        [ box
+                            ~accessibility_identifier:"virtuoso-item-list"
+                            ~data_attrs:
+                              [ ("data-testid", "virtuoso-item-list") ]
+                            [ row_stream ~paginate ~live_rows:(retains_flat_table inst s)
+                                inst cols (all_row_uuids s) ] ] ]
+                ; add_row_footer inst ]) ] ]) ]
 
 (* cljs renders a full inner view-table per group — its own column
    header row plus the group's rows *)
@@ -2085,18 +2179,19 @@ let grouped_table ?(paginate = false) ~group_key inst ~rows : t =
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.line_height "1.25rem" ]
         (scroll ~orientation:`horizontal
-        ~style_class:"ls-table-rows content"
-        [ Ui_components.with_props
-            [ Ui_components.Prop.position `relative
-            ; Ui_components.Prop.padding_bottom 38 ]
-            (column ~min_width:0
-            [ overlay [ table_header ~rows ~group_key inst cols ]
-            ; box ~accessibility_identifier:"virtuoso-item-list"
-                ~data_attrs:[ ("data-testid", "virtuoso-item-list") ]
-                [ row_stream ~paginate ~clip_rows:false ~group_key inst cols rows ]
-            ])
-        ]
-    )]))
+        ~style_class:"ls-table-rows content force-visible-scrollbar visible-scrollbar"
+        [ box ~container_relative_frame:`horizontal
+            [ Ui_components.with_props
+                [ Ui_components.Prop.position `relative
+                ; Ui_components.Prop.padding_bottom 38 ]
+                (column ~min_width:0
+                [ overlay [ table_header ~rows ~group_key inst cols ]
+                ; box ~accessibility_identifier:"virtuoso-item-list"
+                    ~data_attrs:[ ("data-testid", "virtuoso-item-list") ]
+                    [ row_stream ~paginate ~clip_rows:false ~group_key inst cols rows ]
+                ]) ] ]
+        )
+    ]))
 
 (* ---------- list + gallery ---------- *)
 
@@ -2107,6 +2202,8 @@ let grouped_table ?(paginate = false) ~group_key inst ~rows : t =
    refs, tag chips, positioned pills + properties panel, children).
    The row's preview W.t decodes through the standard block decoder;
    property/pill areas self-resolve live by uuid. *)
+let list_row_scope inst uuid = inst.V.collapse_scope ^ ":" ^ uuid
+
 let list_row_el inst ~row_uuid ~blk : t =
   let b = Decode.block_of_wire blk in
   let b =
@@ -2138,7 +2235,7 @@ let list_row_el inst ~row_uuid ~blk : t =
     | _ -> None
   in
   !Render_state.block_row_static ?highlight
-    ~collapse_scope:(inst.V.collapse_scope ^ ":" ^ row_uuid) ~persist_collapse b
+    ~collapse_scope:(list_row_scope inst row_uuid) ~persist_collapse b
 
 let row_title s u =
   match Hashtbl.find_opt s.V.blocks u with
@@ -2428,9 +2525,22 @@ let ref_vlist inst ~paginate ~item_extent (rows : t list) : t =
         (V.ops ()).V.o_load_more inst);
   node)
 
+let grouped_ref_height = 44
+let flat_ref_height = 36
+
 let block_line inst (s : V.vstate) u : t =
   match Hashtbl.find_opt s.V.blocks u with
-  | Some blk -> box ~margin_left:(-8) [list_row_el inst ~row_uuid:u ~blk]
+  | Some blk ->
+      let wrap child = box ~margin_left:(-8) [child] in
+      let render () = list_row_el inst ~row_uuid:u ~blk in
+      (* The projected footer shares its parent's viewport. Keep the row
+         wrapper in place and defer decoding the reference until prepaint. *)
+      if inst.V.kind = V.KLinkedRefs && not inst.V.virtualize then
+        let estimate = match s.V.data with
+          | Wr.VGrouped _ | Wr.VGroupedList _ -> grouped_ref_height
+          | _ -> flat_ref_height in
+        Virt_list.deferred_row ~scope:(list_row_scope inst u) ~estimate ~wrap render
+      else wrap (render ())
   | None -> box ~key:("miss-" ^ u) []
 
 let group_breadcrumb inst uuid : t =
@@ -2588,7 +2698,7 @@ let render_list ?list_row_prefix inst s : t =
   let virtualize_groups () = virtualize_rows inst ~more (Wr.row_count s.V.data) in
   match s.V.data with
   | Wr.VGrouped gs when ref_view inst ->
-      ref_vlist inst ~paginate:more ~item_extent:44.
+      ref_vlist inst ~paginate:more ~item_extent:(float grouped_ref_height)
         (ref_grouped_lines inst s gs)
   | Wr.VGrouped gs when virtualize_groups () ->
       grouped_list ?list_row_prefix inst s
@@ -2611,7 +2721,7 @@ let render_list ?list_row_prefix inst s : t =
                     [ list_stream ?list_row_prefix ~paginate:(more && i = last) inst g.Wr.grows ]))
            gs)
   | Wr.VGroupedList gs when ref_view inst ->
-      ref_vlist inst ~paginate:more ~item_extent:44.
+      ref_vlist inst ~paginate:more ~item_extent:(float grouped_ref_height)
         (ref_grouped_list_lines inst s gs)
   | Wr.VGroupedList gs when virtualize_groups () ->
       grouped_list ?list_row_prefix inst s
@@ -2639,7 +2749,7 @@ let render_list ?list_row_prefix inst s : t =
                        g.Wr.glparts)))
            gs)
   | _ when ref_view inst ->
-      ref_vlist inst ~paginate:more ~item_extent:36.
+      ref_vlist inst ~paginate:more ~item_extent:(float flat_ref_height)
         (List.map (block_line inst s) (all_row_uuids s))
   | _ -> list_stream ?list_row_prefix ~paginate:more inst (all_row_uuids s)
 
@@ -2782,7 +2892,10 @@ let gallery_card ?rows inst ~width ~height ~config (row_uuid, blk) : t =
             ; Ui_components.Prop.inset_top 6.
             ; Ui_components.Prop.inset_right 6. ]
             (box ~width:32 ~height:32
-               [select_cell ~hovered:(Signal.value hovered) ?rows inst ~row_uuid ~blk]) in
+               [Ui_components.with_props [ Ui_components.Prop.cursor `pointer ]
+                  (row ~cross:`center ~main:`center ~width:32 ~height:32 ~min_width:0
+                     ~style_class:"jtrigger" ~data_attrs:["data-table-row-select","true"]
+                     [select_cell ~hovered:(Signal.value hovered) ?rows inst ~row_uuid ~blk])]) in
         Ui_components.with_props [Ui_components.Prop.overflow `hidden]
         (column ~min_height:0 ~min_width:0
           [ column ~height:media_height ~main:`end_ ~cross:`center ~min_width:0

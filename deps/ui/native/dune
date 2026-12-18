@@ -153,7 +153,7 @@
 (rule
  (copy ../src/editor/outliner_ops.ml outliner_ops.ml))
 (rule
- (copy ../src/export/export_formats.ml export_formats.ml))
+ (copy ../src/export/export_filename.ml export_filename.ml))
 (rule
  (copy ../src/export/export_state.ml export_state.ml))
 (rule
@@ -265,7 +265,15 @@
 (rule
  (copy ../src/settings/keymap_record.ml keymap_record.ml))
 (rule
+ (copy ../src/settings/settings_appearance.ml settings_appearance.ml))
+(rule
+ (copy ../src/settings/settings_navigation.ml settings_navigation.ml))
+(rule
+ (copy ../src/settings/settings_shortcuts.ml settings_shortcuts.ml))
+(rule
  (copy ../src/settings/settings_page.ml settings_page.ml))
+(rule
+ (copy ../src/settings/settings_server_view.ml settings_server_view.ml))
 (rule
  (copy ../src/settings/settings_state.ml settings_state.ml))
 (rule
@@ -331,11 +339,12 @@
    melange-transit-native
    melange-edn-core
    melange-edn-native
+   sqlite3
    yojson
    ptime
    uri
    unix
    threads.posix
-   digestif str markup mtime.clock.os)
+   digestif str markup mtime.clock.os mcp-kit logseq-native-http)
  (preprocess
   (pps lui.ppx)))

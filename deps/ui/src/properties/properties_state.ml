@@ -310,6 +310,21 @@ type area_data =
   ; bidi : W.t list
   }
 
+let panel_row_height = 28
+let page_panel_margin = 16
+let block_panel_margin = 2
+let collapsed_pills_height = 32
+let visible_pill row = D.row_ident row <> Some "logseq.property/icon"
+
+let panel_height ~margin (data : area_data) =
+  match data.rows with
+  | [] -> 0
+  | rows -> margin + List.length rows * panel_row_height
+
+let block_properties_height data =
+  panel_height ~margin:block_panel_margin data
+  + if List.exists visible_pill data.below then collapsed_pills_height else 0
+
 let empty_area_data =
   { left = []; right = []; below = []; rows = []; hidden = []
   ; class_rows = []; bidi = [] }

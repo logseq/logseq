@@ -31,7 +31,31 @@ type property_set = (property_key * property_value) list
 type batch_block = { content : string; properties : property_set; children : batch_block list }
 type page_edge = Prepend | Append
 type move_position = Move_before | Move_after | Move_into
+type schema_read =
+  | All_tags | All_properties | Tags_by_name of string
+  | Find_tag of identity | Tag_objects of identity | Find_property of string
+type property_schema = {
+  property_type : string option;
+  cardinality : string option;
+  hide : bool option;
+  public : bool option;
+}
 type mutation =
+  | Create_tag of string * string option * (property_key * property_schema) list
+  | Block_tag of identity * identity * bool
+  | Tag_extends of identity * identity * bool
+  | Tag_property of identity * identity * bool
+  | Property_classes of identity * identity list
+  | Property_choices of identity * identity list
+  | Define_property of property_key * property_schema * string option
+  | Delete_property of property_key
+  | Assign_property of {
+      target : identity;
+      key : property_key;
+      values : property_value list;
+      reset : bool;
+      entity_id : bool;
+    }
   | Insert_block of identity * string * insert_options
   | Patch_block_properties of identity * property_patch
   | Create_block_with_properties of identity * string * insert_options * property_set
@@ -99,7 +123,7 @@ type popup_anchor = {
   anchor_width : float;
   anchor_height : float;
 }
-type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render
+type event_kind = Event_settings_changed | Event_theme_changed | Event_graph_changed | Event_key | Event_network | Event_link_hover | Event_macro_render | Event_db_changed
 
 type bullet_threading_config =
   { threading_enabled : bool
@@ -127,6 +151,7 @@ type request =
   | Get_block_properties of identity
   | Get_page_blocks_tree of identity
   | Get_block_children of identity
+  | Schema_read of schema_read
   | Mutate of mutation
   | Datascript_query of query
   | Simple_query of query
@@ -217,6 +242,99 @@ let max_calls = 32
    requests. Must match MAX_CALLS in quickjs_stub.c — the stub rejects
    bridge creation otherwise. *)
 let max_activation_calls = 256
+(* Must match MAX_CALLBACKS in quickjs_stub.c; the C side exports its value
+   and the bridge asserts agreement at module initialization. *)
+let max_callback_slots = 1024
+
+(* Single declaration of the JavaScript host surface: method name, wire
+   operation, argument count, callback argument position (-1 when none) and
+   whether it is only callable from the plugin entry slot. The native stub
+   builds its host object from this list, so the JS name table and the
+   operation numbers cannot drift from the decoder below. *)
+type host_method = {
+  host_method_name : string;
+  host_method_operation : int;
+  host_method_arguments : int;
+  host_method_callback_argument : int;
+  host_method_entry_only : bool;
+}
+
+let host_method ?(callback_argument = -1) ?(entry_only = false) name operation arguments =
+  { host_method_name = name
+  ; host_method_operation = operation
+  ; host_method_arguments = arguments
+  ; host_method_callback_argument = callback_argument
+  ; host_method_entry_only = entry_only }
+
+let host_methods = [
+  host_method "getEditingContext" 0 0;
+  host_method "getPluginInfo" 1 0;
+  host_method "getEditingState" 2 0;
+  host_method "getCurrentBlock" 3 0;
+  host_method "getCurrentPage" 4 0;
+  host_method "getBlock" 5 1;
+  host_method "getPage" 6 1;
+  host_method "datascriptQuery" 7 2;
+  host_method "querySimple" 60 1;
+  host_method "log" 8 2;
+  host_method ~callback_argument:1 ~entry_only:true "registerEditorCommand" 9 2;
+  host_method "getSiblingBlock" 10 2;
+  host_method "getBlockProperties" 11 1;
+  host_method "insertBlock" 12 3;
+  host_method "updateBlock" 13 3;
+  host_method "upsertBlockProperty" 14 3;
+  host_method "removeBlockProperty" 15 2;
+  host_method "getPageBlocksTree" 16 1;
+  host_method "getBlockChildren" 17 1;
+  host_method "removeBlock" 18 1;
+  host_method "moveBlock" 19 3;
+  host_method "createPage" 20 2;
+  host_method "renamePage" 21 2;
+  host_method "deletePage" 22 1;
+  host_method "getBlockTree" 23 1;
+  host_method "getPageLinkedReferences" 24 1;
+  host_method "patchBlockProperties" 25 2;
+  host_method "createBlockWithProperties" 26 4;
+  host_method "getCurrentPageBlocksTree" 27 0;
+  host_method "getSelectedBlocks" 28 0;
+  host_method "getBlockProperty" 29 2;
+  host_method "getPageProperties" 30 1;
+  host_method "getTodayPage" 31 0;
+  host_method "getAllPages" 32 0;
+  host_method "insertBatchBlock" 33 3;
+  host_method "insertPageBlock" 34 4;
+  host_method ~callback_argument:0 "allocateCallback" 35 1;
+  host_method "registerSurface" 36 1;
+  host_method "setUiTree" 37 2;
+  host_method "useSettingsSchema" 38 1;
+  host_method "getSettings" 39 0;
+  host_method "updateSetting" 40 2;
+  host_method "navigate" 41 1;
+  host_method "openInSidebar" 42 1;
+  host_method "getHostInfo" 43 0;
+  host_method ~callback_argument:1 "registerChrome" 44 2;
+  host_method ~callback_argument:1 "subscribeEvent" 45 2;
+  host_method "setSurfaceVisible" 46 2;
+  host_method "setBulletThreading" 47 1;
+  host_method "navigateBack" 48 0;
+  host_method "navigateForward" 49 0;
+  host_method "exportSurfacePng" 54 2;
+  host_method "exportSurfaceSvg" 55 2;
+  host_method "networkFetch" 56 1;
+  host_method "networkFetchStream" 57 1;
+  host_method "setSurfaceAnchor" 58 2;
+  host_method "networkCancelStream" 59 1;
+  host_method "writeClipboardText" 61 1;
+  host_method "showToast" 62 2;
+  host_method "graphSchema" 63 1;
+  host_method "releaseCallbacks" 64 1;
+]
+
+let host_method_operation name =
+  match List.find_opt
+          (fun method_ -> method_.host_method_name = name) host_methods with
+  | Some method_ -> method_.host_method_operation
+  | None -> invalid_arg ("Unknown QuickJS host method: " ^ name)
 (* asset payloads bypass the generic message budget: a whiteboard scene
    is a single large JSON document. The cap is on the wire string —
    base64 payloads included — and is deliberately generous; the host
@@ -754,7 +872,7 @@ let plugin_id id =
 
 let callback_id ~owner = { owner; slot = 0 }
 let command_callback_id ~owner ~slot =
-  if slot < 1 || slot > 1024 then Error Invalid_request
+  if slot < 1 || slot > max_callback_slots then Error Invalid_request
   else Ok { owner; slot }
 let callback_slot callback = callback.slot
 let valid_surface_key key =
@@ -1243,6 +1361,7 @@ let navigation_target value =
 let event_kind_of_string = function
   | "settings" -> Ok Event_settings_changed
   | "theme" -> Ok Event_theme_changed
+  | "db" -> Ok Event_db_changed
   | "graph" -> Ok Event_graph_changed
   | "key" -> Ok Event_key
   | "network" -> Ok Event_network
@@ -1296,12 +1415,128 @@ let decode_popup_anchor = function
        | _ -> Error Invalid_request)
   | _ -> Error Invalid_request
 
+let decode_property_schema fields =
+  let rec parse schema = function
+    | [] -> Ok schema
+    | ("type", Json.String kind) :: rest
+      when List.mem kind ["default"; "number"; "date"; "datetime"; "checkbox";
+        "url"; "node"; "asset"; "json"; "string"] ->
+        parse {schema with property_type = Some kind} rest
+    | ("cardinality", Json.String (("one" | "many") as value)) :: rest ->
+        parse {schema with cardinality = Some value} rest
+    | ("hide", Json.Bool flag) :: rest -> parse {schema with hide = Some flag} rest
+    | ("public", Json.Bool flag) :: rest -> parse {schema with public = Some flag} rest
+    | _ -> Error Invalid_request in
+  parse {property_type = None; cardinality = None; hide = None; public = None} fields
+
+let decode_create_tag_opts = function
+  | Json.Object [] -> Ok None
+  | Json.Object ["uuid", Json.String uuid] ->
+      let* _ = editing_context ~block_uuid:uuid ~text:"" in Ok (Some uuid)
+  | _ -> Error Invalid_request
+
+let default_property_schema =
+  { property_type = None; cardinality = None; hide = None; public = None }
+
+let decode_tag_properties = function
+  | Json.Array specs when Array.length specs > max_calls -> Error Resource_limit
+  | Json.Array specs ->
+      let rec loop index seen acc =
+        if index = Array.length specs then Ok (List.rev acc)
+        else
+          match specs.(index) with
+          | Json.Object fields ->
+              if List.exists (fun (key, _) -> key <> "name" && key <> "schema") fields then
+                Error Invalid_request
+              else
+                let* name = match List.assoc_opt "name" fields with
+                  | Some (Json.String name) -> property_key name
+                  | _ -> Error Invalid_request in
+                if List.mem name seen then Error Invalid_request
+                else
+                  let* schema = match List.assoc_opt "schema" fields with
+                    | None -> Ok default_property_schema
+                    | Some (Json.Object schema_fields) -> decode_property_schema schema_fields
+                    | Some _ -> Error Invalid_request in
+                  loop (index + 1) (name :: seen) ((name, schema) :: acc)
+          | _ -> Error Invalid_request
+      in
+      loop 0 [] []
+  | _ -> Error Invalid_request
+
+(* Only these schema operations cross the portable boundary. Never forward
+   arbitrary SDK names, attributes or outliner operations from guest code. *)
+let decode_schema = function
+  | [|Json.String "getAllTags"|] -> Ok (Schema_read All_tags)
+  | [|Json.String "getAllProperties"|] -> Ok (Schema_read All_properties)
+  | [|Json.String "getTagsByName"; Json.String name|] ->
+      let* name = page_title name in Ok (Schema_read (Tags_by_name name))
+  | [|Json.String "getProperty"; Json.String key|] ->
+      let* key = page_title key in Ok (Schema_read (Find_property key))
+  | [|Json.String "getTag"; tag|] ->
+      let* tag = decode_identity ~page:true tag in Ok (Schema_read (Find_tag tag))
+  | [|Json.String "getTagObjects"; tag|] ->
+      let* tag = decode_identity ~page:true tag in Ok (Schema_read (Tag_objects tag))
+  | [|Json.String "createTag"; Json.String name; opts|] ->
+      let* name = page_title name in
+      let* uuid = decode_create_tag_opts opts in
+      Ok (Mutate (Create_tag (name, uuid, [])))
+  | [|Json.String "createTagWithProperties"; Json.String name; opts; specs|] ->
+      let* name = page_title name in
+      let* uuid = decode_create_tag_opts opts in
+      let* properties = decode_tag_properties specs in
+      Ok (Mutate (Create_tag (name, uuid, properties)))
+  | [|Json.String "upsertProperty"; Json.String name; Json.Object fields; opts|] ->
+      let* key = property_key name in
+      let* schema = decode_property_schema fields in
+      let* title = match opts with
+        | Json.Object [] -> Ok None
+        | Json.Object ["name", Json.String title] -> Result.map Option.some (page_title title)
+        | _ -> Error Invalid_request in
+      Ok (Mutate (Define_property (key, schema, title)))
+  | [|Json.String "assignProperty"; target; Json.String key; Json.Array values;
+      Json.Bool reset; Json.Bool entity_id|] ->
+      let* target = decode_identity ~page:false target in
+      let* key = property_key key in
+      let rec decode acc = function
+        | [] -> Ok (List.rev acc)
+        | value :: rest ->
+            let* scalar = decode_property_value value in decode (scalar :: acc) rest in
+      if Array.length values > max_calls then Error Resource_limit else
+      let* values = decode [] (Array.to_list values) in
+      Ok (Mutate (Assign_property {target; key; values; reset; entity_id}))
+  | [|Json.String "removeProperty"; Json.String name|] ->
+      let* key = property_key name in Ok (Mutate (Delete_property key))
+  | [|Json.String (("setPropertyNodeTags" | "addPropertyValueChoices") as method_); prop; Json.Array values|] ->
+      let* prop = decode_identity ~page:true prop in
+      let rec collect acc = function
+        | [] -> Ok (List.rev acc)
+        | value :: rest ->
+            let* id = decode_identity ~page:false value in collect (id :: acc) rest in
+      if Array.length values > max_calls then Error Resource_limit else
+      let* ids = collect [] (Array.to_list values) in
+      Ok (Mutate (if method_ = "setPropertyNodeTags" then Property_classes (prop, ids)
+                  else Property_choices (prop, ids)))
+  | [|Json.String method_; left; right|] ->
+      let* left = decode_identity ~page:true left in
+      let* right = decode_identity ~page:true right in
+      (match method_ with
+       | "addBlockTag" | "removeBlockTag" ->
+           Ok (Mutate (Block_tag (left, right, method_ = "addBlockTag")))
+       | "addTagExtends" | "removeTagExtends" ->
+           Ok (Mutate (Tag_extends (left, right, method_ = "addTagExtends")))
+       | "addTagProperty" | "removeTagProperty" ->
+           Ok (Mutate (Tag_property (left, right, method_ = "addTagProperty")))
+       | _ -> Error Invalid_request)
+  | _ -> Error Invalid_request
+
 let decode_request ~operation value =
   if operation = 50 then decode_asset_write value
   else if operation = 51 || operation = 52 || operation = 53 then decode_asset_request operation value
   else
   let* () = validate_value value in
   match operation, value with
+  | 63, Json.Array [|Json.Array args|] -> decode_schema args
   | 0, Json.Array [||] -> Ok Get_editing_context
   | 1, Json.Array [||] -> Ok Get_plugin_info
   | 2, Json.Array [||] -> Ok Get_editing_state
@@ -1338,10 +1573,14 @@ let decode_request ~operation value =
   | 7, Json.Array [|Json.String text; Json.Array inputs|] ->
       let* query = query ~text ~inputs in Ok (Datascript_query query)
   | 60, Json.Array [|Json.Object fields|] -> (
-      match List.assoc_opt "text" fields with
-      | Some (Json.String text) ->
+      (* The legacy pagination arguments (sourceBlockUuid, cursor, limit) are
+         host graph state this boundary does not carry: reject them instead of
+         silently returning an unpaginated result. *)
+      match fields with
+      | [ "text", Json.String text ] ->
           let* query = query ~text ~inputs:[||] in Ok (Simple_query query)
-      | _ -> Error Invalid_request)
+      | [ "text", _ ] -> Error Invalid_request
+      | _ -> Error Unsupported)
   | 27, Json.Array [||] -> Ok Get_current_page_blocks_tree
   | 28, Json.Array [||] -> Ok Get_selected_blocks
   | 29, Json.Array [|value; Json.String key|] ->

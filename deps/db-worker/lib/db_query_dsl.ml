@@ -526,6 +526,33 @@ let add_to_end_of_query_section (q : query_form list) (query_kw : string)
       key_el @ v @ (match k with Some name when name = query_kw -> elems | _ -> []))
     sections
 
+let prepare_custom_query query user_rules inputs =
+  let sections = query_map_sections query in
+  let section key = Option.value (List.assoc_opt (Some key) sections) ~default:[] in
+  let names = find_rules_in_where (section "where") (List.map fst db_query_dsl_rules) in
+  let rules = distinct_preserve_order (user_rules @ extract_rules names) in
+  (* DataScript binds sources separately. Every other :in form consumes
+     one argument, including tuple and collection bindings. *)
+  let rec rules_index index = function
+    | [] -> None
+    | QueryFormSymbol "%" :: _ -> Some index
+    | QueryFormSymbol s :: rest when Parser.is_query_source_symbol s ->
+        rules_index index rest
+    | _ :: rest -> rules_index (index + 1) rest
+  in
+  match rules_index 0 (section "in") with
+  | Some index ->
+      let args = List.take index inputs @ (parse_rules_input rules :: List.drop index inputs) in
+      (query, args)
+  | None when rules = [] -> (query, inputs)
+  | None ->
+      let query_with_rules =
+        if List.mem_assoc (Some "in") sections then
+          add_to_end_of_query_section query "in" [ sym "%" ]
+        else query @ [ kw "in"; sym "$"; sym "%" ]
+      in
+      (query_with_rules, inputs @ [ parse_rules_input rules ])
+
 (* ============ db-property helpers ============ *)
 
 let logseq_property_namespaces =

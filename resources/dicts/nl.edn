@@ -1548,6 +1548,7 @@
  :settings.advanced/disable-sentry "Gebruiksgegevens en diagnostiek naar Logseq sturen"
  :settings.advanced/disable-sentry-desc "Crashrapportage uitschakelen"
  :settings.advanced/network-proxy "Netwerk proxy"
+ :settings.advanced/server-url-warning "Je Logseq-authenticatietokens worden naar deze server gestuurd, dus gebruik alleen een vertrouwde URL."
 
  :settings.ai/enable-mcp-server "MCP-server inschakelen"
  :settings.ai/enable-mcp-server-desc "MCP-server inschakelen voor AI-integratie"
@@ -1607,7 +1608,7 @@
  :settings.sync-server/reset "Standaard herstellen"
  :settings.sync-server/save-success "De URL van de synchronisatieserver is opgeslagen."
  :settings.sync-server/url "URL van de synchronisatieserver"
- :settings.sync-server/url-desc "Stel een aangepaste HTTPS-URL in voor een zelfgehoste synchronisatieserver. Je Logseq-authenticatietokens worden naar deze server gestuurd, dus gebruik alleen een vertrouwde URL. Laat dit leeg om de officiële Logseq Sync te gebruiken."
+ :settings.sync-server/url-desc "Stel een aangepaste HTTPS-URL in voor een zelfgehoste synchronisatieserver. Laat dit leeg om de officiële Logseq Sync te gebruiken."
  :settings.sync-server/url-invalid-error "URL moet beginnen met https:// of http://"
 
  :shell/input-command-title "Opdracht invoeren"
@@ -1809,7 +1810,6 @@
  :window/minimize "Minimaliseren"
  :window/restore "Herstellen"
 
- :youtube/embed-first-reminder-mobile "Voeg eerst een YouTube-video in en gebruik vervolgens dit pictogram.\nOnthoud: U kunt een rauwe YouTube-URL op mobiel als ingebedde video plakken."
  :youtube/player-not-ready "YouTube-speler is nog niet klaar."
  :youtube/timestamps-not-available-mobile "YouTube-tijdstempels zijn op mobiel nog niet beschikbaar."
 

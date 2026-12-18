@@ -324,6 +324,21 @@ let hidden_class_object_eid db (eid : entity_id) (idx : class_object_hidden_inde
     && hidden_by_ancestor db eid ~hide_eids:idx.hide_eids
          ~deleted_eids:idx.deleted_eids
 
+(* Share visibility checks across classes, stopping at the requested window. *)
+let class_object_ids_for_classes db class_ids limit =
+  let hidden = class_object_hidden_index db in
+  let seen = Hashtbl.create 31 in
+  List.to_seq class_ids
+  |> Seq.flat_map (fun id -> datoms db Avet ~a:"block/tags" ~v:(Ref id) ())
+  |> Seq.filter_map (fun (d : datom) ->
+       if Hashtbl.mem seen d.e then None
+       else begin
+         Hashtbl.add seen d.e ();
+         if hidden_class_object_eid db d.e hidden then None else Some d.e
+       end)
+  |> Seq.take (max 0 limit)
+  |> List.of_seq
+
 (* db-class/filter-visible-class-object-ids *)
 let filter_visible_class_object_ids db (eids : entity_id list) : entity_id list =
   let idx = class_object_hidden_index db in

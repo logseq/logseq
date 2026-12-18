@@ -5,6 +5,8 @@
    native OCaml db-worker over IPC + HTTP/SSE. *)
 
 open Promise_ext
+let supports_markdown_mirror = Lui_web_desktop.available
+
 type message_handler = string -> Wire.t -> unit
 
 type t =
@@ -146,6 +148,11 @@ let notify_worker_failure = ref (fun () -> ())
 
 type publishing_api
 
+
+let db_worker_url : unit -> string =
+  [%mel.raw
+    "function () { var m = window.__LOGSEQ_CACHE_MANIFEST__ || {}; var params = []; if (m.worker) params.push('v=' + m.worker); if (m.sqliteWasm) params.push('wasm=' + m.sqliteWasm); return 'js/db-worker.js' + (params.length ? '?' + params.join('&') : '') }"]
+
 external load_publishing_api : string -> publishing_api = "require"
 
 external publishing_open : publishing_api -> string -> string -> unit Js.Promise.t = "open"
@@ -173,7 +180,7 @@ let scan_read_import_file : (string -> Wire.t Js.Promise.t) option ref = ref Non
 let invoke_desktop invoke name args =
   if name <> "thread-api/scan-file-graph" then invoke name args
   else
-    let worker = Comlink.new_module_worker "js/db-worker.js" (Comlink.module_worker_opts ()) in
+    let worker = Comlink.new_module_worker (db_worker_url ()) (Comlink.module_worker_opts ()) in
     let failure = Js.Promise.make (fun ~resolve:_ ~reject ->
         let fail _ = reject (Failure "Directory scan worker failed") [@u] in
         Comlink.set_onerror worker fail;
@@ -294,7 +301,7 @@ let create () =
   else
     let worker =
       Comlink.new_module_worker
-        "js/db-worker.js"
+        (db_worker_url ())
         (Comlink.module_worker_opts ())
     in
     set_worker_fs worker;

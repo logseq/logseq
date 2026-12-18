@@ -496,6 +496,18 @@ let measure_width width = if Float.is_finite width && width > 0. then width else
 let scroll_extent (viewport : Lui_scene.rect) ~right ~bottom =
   max 0. (right -. viewport.x -. viewport.w),
   max 0. (bottom -. viewport.y -. viewport.h)
+(* Layout bounds are backing pixels. SDL window and display bounds are
+   points on macOS. Resize downward from the existing top so editing does
+   not move the title or text; only bottom overflow moves the panel up. *)
+let capture_frame ~minimum ~usable_y ~usable_height ~y ~height ~backing
+    ~(viewport : Lui_scene.rect) ~content_top ~content_bottom =
+  let padding = content_top -. viewport.y in
+  let content = content_bottom -. viewport.y +. padding in
+  let delta = int_of_float (ceil ((content -. viewport.h) /. backing)) in
+  let target = min (usable_height * 4 / 5) (max minimum (height + delta)) in
+  let top = max usable_y (min y (usable_y + usable_height - target)) in
+  top, target
+
 let rect_approaches_viewport ~width ~height (r : Lui_scene.rect) =
   (* Zero-area elements still count when their position is inside the
      preload band: an image without dimensions or alt text otherwise cannot

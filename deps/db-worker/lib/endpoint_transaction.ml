@@ -140,8 +140,6 @@ let transact args : Wire.t Db_worker_effect.t =
        ; ("error", Printexc.to_string e) ];
      raise e)
 
-let () = Dispatcher.register "thread-api/transact" transact
-
 (* shared-service broadcast :notification [message type clear? uid
    timeout {:i18n-key :i18n-args}] *)
 let broadcast_notification (payload : Wire.t) =
@@ -344,4 +342,6 @@ let apply_outliner_ops args : Wire.t Db_worker_effect.t =
           raise e
       | None -> raise e))
 
-let () = Dispatcher.register "thread-api/apply-outliner-ops" apply_outliner_ops
+let init () =
+  Dispatcher.register "thread-api/transact" transact;
+  Dispatcher.register "thread-api/apply-outliner-ops" apply_outliner_ops

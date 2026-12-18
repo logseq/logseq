@@ -313,20 +313,30 @@ let () =
     check "no embedding model is advertised" (Embedding.model_id () = None);
     check "vector indexes are unavailable"
       (await (Vector_index.open_index ~path:"/unused" ~dimension:384) = None));
-  test "native credentials require the secure host" (fun () ->
+  test "native secrets fall back to kv without secret service" (fun () ->
     let directory = Filename.temp_file "worker-secret-boundary-" "" in
     Sys.remove directory;
     Unix.mkdir directory 0o700;
+    let previous_kv = Sys.getenv_opt "LOGSEQ_WORKER_KV_DIR" in
+    let previous_bus = Sys.getenv_opt "DBUS_SESSION_BUS_ADDRESS" in
     Unix.putenv "LOGSEQ_WORKER_KV_DIR" directory;
+    Unix.putenv "DBUS_SESSION_BUS_ADDRESS" "";
     let kv_file = Filename.concat directory "kv-store.json" in
     Fun.protect ~finally:(fun () ->
+      (match previous_kv with
+       | Some value -> Unix.putenv "LOGSEQ_WORKER_KV_DIR" value
+       | None -> Unix.putenv "LOGSEQ_WORKER_KV_DIR" "");
+      (match previous_bus with
+       | Some value -> Unix.putenv "DBUS_SESSION_BUS_ADDRESS" value
+       | None -> Unix.putenv "DBUS_SESSION_BUS_ADDRESS" "");
       if Sys.file_exists kv_file then Sys.remove kv_file;
+      let lock_file = Filename.concat directory ".kv-store-write.sqlite" in
+      if Sys.file_exists lock_file then Sys.remove lock_file;
       Unix.rmdir directory) (fun () ->
-      let rejected run = try run (); false with Failure _ -> true in
-      let denied =
-        [ rejected (fun () -> await (Secret_store.save ~key:"synthetic-key" "synthetic-value"));
-          rejected (fun () -> ignore (await (Secret_store.read ~key:"synthetic-key")));
-          rejected (fun () -> await (Secret_store.delete ~key:"synthetic-key")) ] in
-      check "native secret operations fail closed without creating a KV file"
-        (List.for_all Fun.id denied && not (Sys.file_exists kv_file))));
+      await (Secret_store.save ~key:"synthetic-key" "synthetic-value");
+      check "fallback read returns the saved secret"
+        (await (Secret_store.read ~key:"synthetic-key") = Some "synthetic-value");
+      await (Secret_store.delete ~key:"synthetic-key");
+      check "fallback delete removes the secret"
+        (await (Secret_store.read ~key:"synthetic-key") = None)));
   if !failures <> 0 then exit 1

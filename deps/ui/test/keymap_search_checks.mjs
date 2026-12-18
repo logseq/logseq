@@ -29,7 +29,6 @@ export function assertKeymapSearch(state, {query, inputId, focused = false}) {
       'Undo', 'Outdent block', 'Move cursor down / Select down',
       'Move cursor left / Open selected block at beginning',
       'Move cursor right / Open selected block at end', 'Follow link under cursor',
-      'Outdent block', 'Zoom out editing block / Backwards otherwise',
       'Move cursor to the end of a block', 'PDF: Close current pdf doc',
       'PDF: Search text of current pdf doc', 'PDF: Next page of current pdf doc',
       'PDF: Previous page of current pdf doc',

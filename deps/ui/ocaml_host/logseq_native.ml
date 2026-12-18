@@ -35,33 +35,19 @@ external native_titlebar_insets : int -> int -> float * float * float
 external native_menu_theme : bool -> unit = "logseq_native_menu_theme"
 external native_push_pinch : int -> int -> float -> unit = "logseq_native_push_pinch"
 external native_window_always_on_top : int -> bool -> unit = "logseq_native_window_always_on_top"
-external supports_quick_capture_key : string -> bool = "logseq_native_supports_quick_capture_key"
-external register_quick_capture : int -> string -> bool = "logseq_native_register_quick_capture"
-external unregister_quick_capture : unit -> unit = "logseq_native_unregister_quick_capture"
-external prepare_quick_capture : unit -> unit = "logseq_native_prepare_quick_capture"
-external show_quick_capture : int -> unit = "logseq_native_show_quick_capture"
+external prepare_accessory : unit -> unit = "logseq_native_prepare_accessory"
+external present_accessory : int -> unit = "logseq_native_present_accessory"
+external style_quick_capture : int -> unit = "logseq_native_style_quick_capture"
 external prepare_capture_pipe : Unix.file_descr -> unit = "logseq_native_prepare_capture_pipe"
 
-let quick_capture_event = 0x4c535143
-
-type capture_child =
-  { pid : int
-  ; repo : string
-  ; mutable control : Unix.file_descr option
-  }
-
-let request_capture_close child =
-  let control = child.control in
-  child.control <- None;
-  Option.iter Unix.close control
-
 let quick_capture_repo =
+  if Host_platform.is_macos && Array.mem "--quick-capture" Sys.argv then Capture_service.launch_editor ();
   let rec find i =
     if i >= Array.length Sys.argv then None
     else if Sys.argv.(i) <> "--quick-capture" then find (i + 1)
-    else if not Host_platform.is_macos || i + 1 >= Array.length Sys.argv
-            || Sys.argv.(i + 1) = "" then
-      invalid_arg "Quick capture requires a macOS host and a graph"
+    else if not Host_platform.is_macos then invalid_arg "Quick capture requires macOS"
+    else if i + 1 = Array.length Sys.argv then Some (Capture_service.preferred_repo ())
+    else if Sys.argv.(i + 1) = "" then invalid_arg "Empty capture graph"
     else Some Sys.argv.(i + 1)
   in
   find 1
@@ -81,6 +67,18 @@ external native_app_op : int -> unit = "logseq_native_app_op"
 
 let log fmt = Printf.printf (fmt ^^ "\n%!")
 let warn fmt = Printf.eprintf (fmt ^^ "\n%!")
+
+let desktop_server_control =
+  Native_server_control.init (fun method_name args ->
+      Native_api_runtime.invoke_on_main method_name args)
+
+let start_desktop_api_server_if_configured () =
+  Native_server_control.autostart desktop_server_control;
+  let state = Native_server_control.get_state desktop_server_control in
+  match state.server_status, state.server_error with
+  | "running", _ -> log "logseq_native: API server listening on %s:%d" state.server_host state.server_port
+  | "error", Some error -> warn "logseq_native: API server failed to start: %s" error
+  | _ -> ()
 
 let sdl_ok = function
   | Ok v -> v
@@ -1314,6 +1312,9 @@ let () =
     Host_test_control.start
       ~supported:(Host_platform.platform_code = 4 || Host_platform.is_macos)
   in
+  (* The macOS socket driver supplies its own SDL events. Keep its window
+     offscreen so AppKit never routes desktop input into the fixture. *)
+  let offscreen_test = Host_platform.is_macos && Option.is_some test_control in
   let test_events = Queue.create () in
   Ui_dom_native.install_raw_inflater Host_requests.inflate_zip_entry;
   if Host_image.supports_publish_variants then
@@ -1419,14 +1420,12 @@ let () =
          (Sys.Signal_handle (fun _ -> Atomic.set dump_tree_flag true))
    with _ -> ());
   if !debug then begin
-    let log_path =
-      match Sys.getenv_opt "LOGSEQ_NATIVE_DEBUG_LOG" with
-      | Some p when p <> "" -> p
-      | _ -> Filename.concat (Filename.get_temp_dir_name ()) "logseq_native_host.log"
-    in
-    match open_out_gen [Open_creat; Open_append] 0o644 log_path with
-    | oc -> log_oc := Some oc
-    | exception _ -> ()
+    match Host_requests.debug_log_path () with
+    | Some log_path -> (
+        match open_out_gen [Open_creat; Open_append] 0o600 log_path with
+        | oc -> log_oc := Some oc
+        | exception _ -> ())
+    | None -> ()
   end;
   Printf.eprintf "Logseq OCaml native backend (experimental)\n%!";
   let app_name =
@@ -1459,17 +1458,19 @@ let () =
     | Some x, Some y -> Some (x, y)
     | _ -> None
   in
+  let window = match quick_capture_repo, Settings_window.repo with
+    | Some repo, None -> Boot.Quick_capture repo
+    | None, Some repo -> Boot.Settings repo
+    | None, None -> Boot.Main
+    | Some _, Some _ -> invalid_arg "A window cannot be both Settings and Quick Capture"
+  in
   let capture_window = Option.is_some quick_capture_repo in
-  let global_capture = Host_platform.is_macos && not capture_window in
-  let capture_hotkey = Atomic.make None in
-  if global_capture then begin
-    Keymap_data.quick_capture_support := Some supports_quick_capture_key;
-    Keymap_data.on_shortcuts_changed := (fun () ->
-      Atomic.set capture_hotkey (Keymap_data.effective_quick_capture_hotkey ());
-      Bridge.wakeup ())
-  end;
-  let width = Option.value width_override ~default:(if capture_window then 570 else 1440)
-  and height = Option.value height_override ~default:(if capture_window then 220 else 900) in
+  let mac_main_window = Host_platform.is_macos && not capture_window &&
+    not Settings_window.is_child && not offscreen_test in
+  if Host_platform.is_macos then
+    Keymap_data.quick_capture_support := Some Capture_service.supports_key;
+  let width = Option.value width_override ~default:(if capture_window then 570 else if Settings_window.is_child then 820 else 1440)
+  and height = Option.value height_override ~default:(if capture_window then 220 else if Settings_window.is_child then 660 else 900) in
   let env = match Sys.getenv_opt "LUI_GPU" with
     | Some value -> value
     | None -> if Host_platform.is_macos then "cocoa" else if Sys.win32 then "cpu" else "" in
@@ -1510,10 +1511,14 @@ let () =
   Native_code_backend.set_loader (fun () -> Code_editor_loader.load ~exe_dir);
   let bundled = Filename.concat exe_dir "../Resources/fonts" in
   let in_tree = Filename.concat exe_dir "../../../assets/fonts" in
-  (if Host_platform.is_macos then [bundled; in_tree]
-   else [bundled; in_tree; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts"])
-  |> List.filter Sys.file_exists
-  |> Host_platform.register_font_directories;
+  let accessory = capture_window || Settings_window.accessory in
+  let register_fonts () =
+    (if Host_platform.is_macos then [bundled; in_tree]
+     else [bundled; in_tree; Filename.concat (Sys.getcwd ()) "deps/ui/assets/fonts"])
+    |> List.filter Sys.file_exists
+    |> Host_platform.register_font_directories
+  in
+  if not accessory then register_fonts ();
   Platform.text_width_hook := (fun ~font_family ~font_size labels ->
     let size =
       Option.bind (Theme_vars.resolve_value font_size) Text_engine.parse_len
@@ -1548,21 +1553,26 @@ let () =
   Lazy_children.enable_windowed_rows ();
   Pdf.needs_password := Host_pdf.needs_password;
   Pdf.forget_unlocked := Host_pdf.forget_unlocked;
-  let init_d =
-    Domain.spawn
-      (fun () ->
-        Virt_list.enable_table_windows ();
-        Native_embed.initialize ?prefers_dark ?quick_capture_repo Host_platform.platform_code 0
-          {|{"paintsCaret":true}|})
+  let initialize () =
+    if accessory then register_fonts ();
+    Virt_list.enable_table_windows ();
+    Native_embed.initialize ?prefers_dark ~window Host_platform.platform_code 0
+      {|{"paintsCaret":true}|}
   in
-  if capture_window then
+  let initial_patches =
+    if accessory then Host_requests.start_accessory initialize
+    else
+      let domain = Domain.spawn initialize in
+      fun () -> Domain.join domain
+  in
+  if accessory || offscreen_test then
     sdl_ok (Sdl3.Sdl.Hint.set "SDL_MAC_BACKGROUND_APP" "1");
   if Sys.win32 && Sys.getenv_opt "SDL_IME_IMPLEMENTED_UI" = None then
     (* Request SDL preedit events for the self-drawn editor and let Windows
        display its candidate list. SDL reads the hint during initialization. *)
     sdl_ok (Sdl3.Sdl.Hint.set "SDL_IME_IMPLEMENTED_UI" "composition");
   if not linux then init_sdl ();
-  if capture_window then prepare_quick_capture ();
+  if accessory then prepare_accessory ();
   Daemon_client.boot_mark "sdl init";
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.context_major_version 3);
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.context_minor_version 3);
@@ -1573,7 +1583,7 @@ let () =
   let flags gl =
     let base = Sdl.Window.(resizable + high_pixel_density) in
     let base = if capture_window then Sdl.Window.(base + borderless + hidden)
-               else if Sys.win32 then Sdl.Window.(base + hidden) else base in
+               else if Sys.win32 || offscreen_test || Settings_window.accessory then Sdl.Window.(base + hidden) else base in
     if gl then Sdl.Window.(base + opengl) else base
   in
   let win =
@@ -1628,6 +1638,8 @@ let () =
         None
     end else None
   in
+  if capture_window then style_quick_capture (Sdl.get_window_id !win);
+  if Settings_window.is_child then Sdl.set_window_minimum_size !win ~w:700 ~h:360;
   (match position_override with
    | Some (x, y) ->
        let open Sdl3.Categories.Video in
@@ -1698,8 +1710,10 @@ let () =
      a one-shot focus request in the frame loop covers the case where a
      foreign app was still coming to the front while we created it. *)
   if not capture_window then begin
-    Sdl.raise_window !win;
-    native_activate ();
+    if not (offscreen_test || Settings_window.accessory) then begin
+      Sdl.raise_window !win;
+      native_activate ()
+    end;
     native_titlebar_blend ()
   end;
   if Host_platform.is_macos then
@@ -2319,20 +2333,23 @@ let () =
   let restore_outline_scroll store =
     let anchor = !outline_scroll_anchor in
     outline_scroll_anchor := None;
-    Option.iter (fun (scroll, row, old_y, scale) ->
-      if scale = !scale_cell && Lui_store.mem store row && Lui_store.mem store scroll then begin
-        let rect = engine_rect row in
-        let drift = rect.Lui_scene.y -. old_y in
-        if rect.h > 0. && Float.abs drift >= 0.5 then begin
-          let offset = Ui.scroll_offset ui scroll in
-          if offset > 0. then begin
-            update_scroll_caps scroll;
-            outline_scroll_actions := Ui.scroll_to ui store scroll (offset +. drift);
-            if Sys.getenv_opt "LOGSEQ_DEBUG_WINDOW" <> None then
-              Printf.eprintf "[outline-anchor] t=%.3f drift=%.1f applied=%.1f\n%!"
-                (Unix.gettimeofday ()) (drift /. scale)
-                ((Ui.scroll_offset ui scroll -. offset) /. scale)
-          end
+    Option.iter (fun (scroll, node, scale, anchor) ->
+      if scale = !scale_cell && Lui_store.mem store node && Lui_store.mem store scroll then begin
+        let rect = engine_rect node in
+        let offset = Ui.scroll_offset ui scroll in
+        let target = match anchor with
+          | `Row old_y -> offset +. (rect.Lui_scene.y -. old_y)
+          | `End last when last = offset ->
+              update_scroll_caps scroll;
+              Ui.scroll_cap ui scroll
+          | `End _ -> offset in
+        if rect.h > 0. && offset > 0. && Float.abs (target -. offset) >= 0.5 then begin
+          (match anchor with `Row _ -> update_scroll_caps scroll | `End _ -> ());
+          outline_scroll_actions := Ui.scroll_to ui store scroll target;
+          if Sys.getenv_opt "LOGSEQ_DEBUG_WINDOW" <> None then
+            Printf.eprintf "[outline-anchor] t=%.3f drift=%.1f applied=%.1f\n%!"
+              (Unix.gettimeofday ()) ((target -. offset) /. scale)
+              ((Ui.scroll_offset ui scroll -. offset) /. scale)
         end
       end) anchor in
   let restore_dpi_scroll store =
@@ -2381,9 +2398,9 @@ let () =
     | None -> Lui_paint.state_neutral in
   let interaction_state id =
     if not !painting then read_interaction_state id
-    else match Hashtbl.find_opt paint_states id with
-      | Some state -> state
-      | None ->
+    else match Hashtbl.find paint_states id with
+      | state -> state
+      | exception Not_found ->
           let state = read_interaction_state id in
           Hashtbl.add paint_states id state;
           state in
@@ -3757,7 +3774,7 @@ let () =
     end
   in
   let capture_close_requested = Atomic.make false in
-  let capture_raise_requested = Atomic.make false in
+  let capture_shortcut_requested = Atomic.make false in
   if capture_window && Array.mem "--capture-parent-pipe" Sys.argv then
     ignore (Thread.create (fun () ->
       (* EOF requests the same save-and-close path as closing the window. *)
@@ -3765,7 +3782,7 @@ let () =
       let rec wait () =
         match Unix.read Unix.stdin byte 0 1 with
         | 0 -> Atomic.set capture_close_requested true; Bridge.wakeup ()
-        | _ -> Atomic.set capture_raise_requested true; Bridge.wakeup (); wait ()
+        | _ -> Atomic.set capture_shortcut_requested true; Bridge.wakeup (); wait ()
         | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
         | exception Unix.Unix_error (error, operation, _) ->
             warn "Quick capture control failed: %s: %s" operation (Unix.error_message error)
@@ -4627,10 +4644,14 @@ let () =
         | Some "cp__cmdk-search-only-clear" -> key = Input.Return
         | _ -> false)
   in
-  let keymap_search_escape key =
-    key = Input.Escape
-    && Lui_query.data_attr store (dom_key_target ()) "data-keymap-search"
-       = Some "true"
+  let search_field_key key =
+    match key with
+    | Input.Escape | Input.Return ->
+        (match Lui_query.data_attr store (dom_key_target ()) "data-search-keys" with
+         | Some "escape" -> key = Input.Escape
+         | Some "escape-enter" -> true
+         | _ -> false)
+    | _ -> false
   in
   let rec in_handbook_popup ?(depth = 0) node =
     node <> 0 && depth <= 64
@@ -4664,7 +4685,7 @@ let () =
        panel targets own staged Escape in their shared handlers before the
        native input or overlay default. *)
     else if cmdk_activation key || sidebar_search_keydown key mods
-            || focused_editor_escape key mods || keymap_search_escape key
+            || focused_editor_escape key mods || search_field_key key
             || handbook_escape key || move_block_key key mods then true
     else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
        || block_context_menu_editable_focus ()
@@ -4788,13 +4809,7 @@ let () =
         | "c" -> Some `Copy
         | "x" -> Some `Cut
         | "v" -> Some `Paste
-        | "Insert" when windows_clipboard_insert ->
-            (* Ctrl+Insert copies a selection without copying a block reference
-               at a collapsed caret. *)
-            if Option.exists (fun editing -> Edit_model.has_selection editing.Editor_state.model)
-                 (Editor_state.editing ())
-            then Some `Copy
-            else None
+        | "Insert" when windows_clipboard_insert -> Some `Copy
         | _ -> None
       else if windows_clipboard_insert && mods.Input.shift
               && not (mods.Input.ctrl || mods.Input.meta)
@@ -4856,8 +4871,8 @@ let () =
            scroll_by_key (vertical_scroll_ancestor target) step
          | _ -> ());
         if before_default then on_component_input ();
-        (* A Windows key binding can cancel the default paste on keydown. *)
-        Sys.win32 && prevented && (windows_clipboard_insert || clipboard_action = Some `Paste)
+        (* A key binding can cancel the default paste on any platform. *)
+        prevented && (windows_clipboard_insert || clipboard_action = Some `Paste)
       end
       else if before_default || check_clipboard_keydown || activate_external_link
               || windows_shift_delete then begin
@@ -4889,13 +4904,24 @@ let () =
         emit_dom (if down then "keydown" else "keyup") target fields;
         false
       end in
-      (* Dispatch a clipboard event so the document handlers receive the
-         same OS clipboard data as they would from a browser. *)
       if not prevented then
-        (match clipboard_action with
-         | Some `Copy -> emit_dom "copy" target []
-         | Some `Cut -> emit_dom "cut" target []
-         | Some `Paste ->
+        let standalone =
+          match clipboard_action with
+          | Some action when block_editor && target = Ui.focused ui ->
+              Native_embed.standalone_clipboard target action
+                ~read:Lui_shell.clipboard_read ~write:Lui_shell.clipboard_write
+          | _ -> None
+        in
+        (match standalone, clipboard_action with
+         | Some patches, _ -> apply_patches patches
+         | None, Some `Copy ->
+             (* Ctrl+Insert at a collapsed caret must not copy a block reference. *)
+             if not windows_clipboard_insert ||
+                Option.exists (fun editing -> Edit_model.has_selection editing.Editor_state.model)
+                  (Editor_state.editing ())
+             then emit_dom "copy" target []
+         | None, Some `Cut -> emit_dom "cut" target []
+         | None, Some `Paste ->
              let text =
                Option.value (Lui_shell.clipboard_read ()) ~default:""
              in
@@ -4937,7 +4963,7 @@ let () =
                  then clipboard_files () else []
                in
                emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
-         | None -> ())
+         | None, None -> ())
     end
     )
   in
@@ -5810,167 +5836,55 @@ let () =
   in
   let pending_composition_cancel = ref None in
   let window_has_focus = ref false in
-  let last_focused_repo = ref None in
-  let record_capture_graph () =
-    let repo = if !window_has_focus then (Runtime.model ()).Model.repo else None in
-    if repo <> !last_focused_repo then begin
-      last_focused_repo := repo;
-      Option.iter (fun repo -> Platform_native.local_storage_set "ls-last-repo" repo) repo
-    end
-  in
-  let capture_child = ref None in
-  let pending_capture_repo = ref None in
-  let reap_capture_child () =
-      match !capture_child with
-      | Some child ->
-          (match Unix.waitpid [Unix.WNOHANG] child.pid with
-           | 0, _ -> ()
-           | _, status ->
-               request_capture_close child;
-               capture_child := None;
-               if status <> Unix.WEXITED 0 && Option.is_some !pending_capture_repo then begin
-                 pending_capture_repo := None;
-                 warn "Quick capture exited before confirming the graph switch"
-               end)
-      | None -> ()
-  in
-  let spawn_capture_child repo =
-    (* Share the graph daemon, but keep each window's input FIFO private. *)
-    let env = Unix.environment () |> Array.to_list
-      |> List.filter (fun value ->
-        not (String.starts_with ~prefix:"LOGSEQ_NATIVE_INPUT_FIFO=" value))
-      |> Array.of_list in
-    let child_input, control = Unix.pipe ~cloexec:true () in
-    let pid =
-      try Fun.protect ~finally:(fun () -> Unix.close child_input) (fun () ->
-        prepare_capture_pipe control;
-        Host_requests.spawn_native_window ~env ~stdin:child_input Sys.executable_name
-          ["--quick-capture"; repo; "--capture-parent-pipe"])
-      with error -> Unix.close control; raise error in
-    capture_child := Some {pid; repo; control = Some control}
-  in
-  let open_capture_window () =
-    let local_repo = (Runtime.model ()).Model.repo in
-    let repo = if !window_has_focus then local_repo else
-        Platform_native.with_state_lock (fun () ->
-          Platform_native.reload_state_unlocked ();
-          match Platform_native.local_storage_get "ls-last-repo" with
-          | Some _ as recent -> recent
-          | None -> local_repo) in
-    reap_capture_child ();
-    Option.iter (fun repo ->
-      match !capture_child with
-      | Some ({repo = existing; control = Some pipe; _} as child) when existing = repo ->
-          (* The accessory window must claim keyboard focus in its own process. *)
-          (try ignore (Unix.write_substring pipe "!" 0 1) with
-           | Unix.Unix_error (Unix.EPIPE, _, _) ->
-             pending_capture_repo := Some repo;
-             request_capture_close child)
-      | Some child ->
-          pending_capture_repo := Some repo;
-          request_capture_close child
-      | None ->
-          pending_capture_repo := None;
-          spawn_capture_child repo) repo
-  in
-  let continue_capture_switch () =
-    if not !quit_preparing && Option.is_some !pending_capture_repo then begin
-      reap_capture_child ();
-      if Option.is_none !capture_child then begin
-        let repo = !pending_capture_repo in
-        pending_capture_repo := None;
-        Option.iter spawn_capture_child repo
+  let raise_window () =
+    if not offscreen_test then begin
+      if Settings_window.accessory then begin
+        Daemon_client.boot_mark "show settings";
+        Sdl.show_window !win;
+        Daemon_client.boot_mark "settings shown";
+        present_accessory (Sdl.get_window_id !win)
+      end else begin
+        Sdl.raise_window !win;
+        native_activate ()
       end
     end
   in
-  let capture_registered = ref None in
-  let capture_last_working = ref None in
-  (* A single window per profile owns the system registration. The shared
-     preference file lets another window change the binding or take over. *)
-  let capture_lock = if global_capture then begin
-      let directory = Platform_native.app_support_dir () in
-      Platform_native.mkdir_p directory;
-      Some (Unix.openfile (Filename.concat directory "quick-capture.lock")
-        [Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC] 0o600)
-    end else None in
-  let owns_capture_lock = ref false in
-  let capture_preferences = ref None in
-  let next_capture_poll = ref 0. in
-  let capture_failure = ref None in
-  let sync_capture_hotkey now =
-    Option.iter (fun descriptor ->
-      let poll = now >= !next_capture_poll in
-      if poll then begin
-        next_capture_poll := now +. 0.5;
-        if not !owns_capture_lock then begin
-          match Unix.lockf descriptor Unix.F_TLOCK 0 with
-          | () -> owns_capture_lock := true
-          | exception Unix.Unix_error ((Unix.EACCES | Unix.EAGAIN), _, _) -> ()
-        end;
-        let stamp path =
-          match Unix.stat path with
-          | state -> Some state.Unix.st_ino
-          | exception Unix.Unix_error (Unix.ENOENT, _, _) -> None in
-        let preferences = Some (stamp (Platform_native.state_file ()),
-                               stamp (Platform_native.deferred_preferences_file ())) in
-        if preferences <> !capture_preferences then begin
-          capture_preferences := preferences;
-          Native_embed.with_entry_lock (fun () ->
-            Platform_native.with_state_lock Platform_native.reload_state_unlocked;
-            Keymap_data.reload_shortcuts ();
-            Atomic.set capture_hotkey (Keymap_data.effective_quick_capture_hotkey ()))
-        end
-      end;
-      if !owns_capture_lock then begin
-        let desired = Atomic.get capture_hotkey in
-        if !window_has_focus && Keyboard_capture.active () then begin
-          (* Let the recorder receive the existing global chord. Keep its
-             last successful registration for the end of the recording. *)
-          if Option.is_some !capture_registered then begin
-            unregister_quick_capture ();
-            capture_registered := None
-          end
-        end else match desired with
-        | None ->
-            if Option.is_some !capture_registered then unregister_quick_capture ();
-            capture_registered := None;
-            capture_last_working := None;
-            if Option.is_some !capture_failure then
-              Host.enqueue Settings_state.clear_quick_capture_failure;
-            capture_failure := None
-        | Some ({Keymap_data.modifiers; key} as target)
-            when desired <> !capture_registered &&
-                 (poll || !capture_failure <> desired) ->
-            if register_quick_capture modifiers key then begin
-              capture_registered := desired;
-              capture_last_working := desired;
-              capture_failure := None;
-              Host.enqueue Settings_state.clear_quick_capture_failure;
-              Daemon_client.boot_mark "Quick capture hotkey registered"
-            end else begin
-              (* Registration leaves an active binding intact. If the
-                 recorder suspended that binding, restore it now. *)
-              (match !capture_registered, !capture_last_working with
-               | None, (Some {Keymap_data.modifiers; key} as previous) ->
-                   if register_quick_capture modifiers key then capture_registered := previous
-               | _ -> ());
-              if !capture_failure <> desired then begin
-                capture_failure := desired;
-                warn "Unable to register the macOS Quick Capture hotkey";
-                Host.enqueue (fun () ->
-                  Toast.error (I18n.t "keymap/global-shortcut-unavailable");
-                  Settings_state.note_quick_capture_failure target)
-              end
-            end
-        | Some _ ->
-            if Option.is_some !capture_failure && desired = !capture_registered then begin
-              capture_failure := None;
-              Host.enqueue Settings_state.clear_quick_capture_failure
-            end
-      end) capture_lock
+  let last_focused_repo = ref None in
+  let record_focused_graph () =
+    let repo = if !window_has_focus then (Runtime.model ()).Model.repo else None in
+    if repo <> !last_focused_repo then begin
+      last_focused_repo := repo;
+      Option.iter (Platform_native.local_storage_set "ls-last-repo") repo
+    end
   in
+  let capture_service = if mac_main_window then Some (Capture_service.install ()) else None in
   let capture_dialog_seen = ref false in
   let capture_visible = ref false in
+  let show_capture () =
+    capture_visible := true;
+    Host_requests.ensure_ed_focus ();
+    focused_text_input (Ui.focused ui);
+    Daemon_client.boot_mark "show quick capture";
+    Sdl.show_window !win;
+    present_accessory (Sdl.get_window_id !win);
+    Daemon_client.boot_mark "quick capture shown"
+  in
+  let update_capture () =
+    if capture_window then begin
+      let opened = Dialogs_state.is_open "quick-add" in
+      if opened then capture_dialog_seen := true
+      else if !capture_dialog_seen then request_quit ();
+      let shortcut = Atomic.exchange capture_shortcut_requested false in
+      (* Carbon consumes the chord before SDL. The foreground panel owns
+         it even when blocks are selected and no editor has focus. *)
+      if shortcut && !capture_visible && !window_has_focus && opened && not !quit_preparing
+         && Ui.open_menu ui = 0 && (current_ime ()).Lui_ime.marked_text = ""
+         && Dialogs_state.is_top "quick-add"
+      then Native_embed.with_entry_lock Editor_actions.quick_add_blocks_to_today
+      else if shortcut && !capture_visible && not !quit_preparing && opened then
+        show_capture ()
+    end
+  in
   let native_popup_seen = ref 0 in
   let present_native_popup_menu ~use_native_popup_menus =
     if use_native_popup_menus && !window_has_focus then begin
@@ -6041,12 +5955,6 @@ let () =
         (match event.kind with
          | Sdl.Event.User code when code = Bridge.wakeup_event_code ->
              Bridge.note_wakeup_event_consumed ()
-         | Sdl.Event.User code when code = quick_capture_event
-             && Option.is_some !capture_registered
-             && not (!window_has_focus && Keyboard_capture.active ()) ->
-             (try open_capture_window () with
-              | Unix.Unix_error (error, operation, _) ->
-                  warn "Quick capture launch failed: %s: %s" operation (Unix.error_message error))
          | _ -> ());
         (match event.kind with
          | Sdl.Event.Other kind when linux && kind = Sdl3.Sdl.event_system_theme_changed ->
@@ -6395,7 +6303,21 @@ let () =
   ignore (Lui_shell.set_window_title "Logseq");
   (* The selected platform and generic host profile drive the app's
      shortcuts, app-icons push and host-gated views. *)
-  let init_patches = Domain.join init_d in
+  let init_patches = initial_patches () in
+  let start_updater () =
+    if Host_platform.is_macos && not capture_window && test_control = None then
+      match Native_window.updater_start () with
+      | 0 -> ()
+      | mode ->
+          Daemon_client.boot_mark "Sparkle started";
+          Settings_page.install_updater ~automatic:(mode = 2)
+            ~check:Native_window.updater_check ~set_auto:Native_window.updater_auto
+  in
+  start_updater ();
+  if not capture_window then
+    Settings_window.install ~accessory_enabled:mac_main_window ~prepare_pipe:prepare_capture_pipe ~raise_window ~quit:request_quit
+      ~control:desktop_server_control;
+  if Settings_window.is_child then ignore (Lui_shell.set_window_title (I18n.t "nav/settings"));
   let use_native_popup_menus =
     Native_embed.with_entry_lock Ui_services.env_component_menus in
   Daemon_client.boot_mark "app initialized";
@@ -7299,6 +7221,7 @@ let () =
       repaint = (fun () -> host_req_repaint := true) };
   publish_native_performance ();
   Daemon_client.boot_mark "requests installed";
+  if window = Boot.Main then start_desktop_api_server_if_configured ();
   (* appearance + window-size environment push — the app's
      prefers_dark and inner_width/inner_height resolve against these. *)
   Option.iter
@@ -7471,8 +7394,18 @@ let () =
               | Js.Promise.Rejected error ->
                   test_invoke := None;
                   fail "invoke_failed" (Printexc.to_string error)))
-    | Wait (after_frame, _) ->
+    | Wait (after_frame, cmdk_query, _) ->
+        (* The palette can render local actions and become idle before the
+           debounced worker query replaces the result groups. *)
+        let results_ready query =
+          Native_embed.with_entry_lock (fun () ->
+            Option.exists (fun st ->
+              let view = Cmdk_state.get st in
+              view.open_ && view.input = query && view.results_query = query)
+              !Cmdk_state.latest_t)
+        in
         if idle && Option.fold ~none:true ~some:(fun after -> !frame > after) after_frame
+           && Option.fold ~none:true ~some:results_ready cmdk_query
         then Some input_reply
         else None in
   let mem_mark = ref 0. in
@@ -7482,7 +7415,7 @@ let () =
     | Some ("" | "0") | None -> false
     | Some _ -> true
   in
-  let raises_left = ref (if capture_window then 0 else 3) in
+  let raises_left = ref (if accessory || offscreen_test then 0 else 3) in
   (* (focused id, caret, shadow, rect x/y/w) of the last caret push.
      Unchanged frames skip Input.Caret so a focused field does not
      dirty the painter every tick. *)
@@ -7511,6 +7444,7 @@ let () =
      geometry-only marks, preserving the retained painter's translation
      fast path. *)
   let note_scroll_geometry_moves () =
+    let reached_end = ref false in
     Host_interaction.Node_ids.iter
       (fun id ->
         if Lui_store.mem store id && Ui.scrollable store id then begin
@@ -7532,6 +7466,7 @@ let () =
               (* A wheel step clipped by the end of a journal batch can
                  be very short even when the gesture is still fast. *)
               let clipped = snd current >= Ui.scroll_cap ui id in
+              if clipped && snd current > snd previous then reached_end := true;
               fast_journals := Outline_motion.fast_step ~distance ~height ~clipped ~previous:!fast_journals
             end;
             Lui_host.note_paint host id;
@@ -7540,7 +7475,38 @@ let () =
           end;
           Hashtbl.replace painted_scroll_offsets id current
         end)
-      geometry_nodes.scrollables
+      geometry_nodes.scrollables;
+    !reached_end
+  in
+  let fit_capture () =
+    let open Sdl3.Categories.Video in
+    match Lui_store.find_identifier store "quick-add" with
+    | None -> false
+    | Some editor ->
+      let scroll = Option.get (Lui_store.parent store editor) in
+      let viewport = engine_rect scroll in
+      let content_top = (engine_rect editor).Lui_scene.y in
+      let _, _, _, content_bottom = content_box scroll in
+      let bounds = Sdl3.T.Rect.create () in
+      sdl_ok (Display.get_usable_bounds (Window.get_display_for !win) (Ctypes.addr bounds));
+      let read = Sdl3.T.Rect.get bounds in
+      let x,y = sdl_ok (Sdl.get_window_position !win) in
+      let w,h = Sdl.get_window_size !win in
+      let top, target = Host_interaction.capture_frame ~minimum:height
+        ~usable_y:(read Sdl3.T.Rect.y_) ~usable_height:(read Sdl3.T.Rect.h_)
+        ~y ~height:h ~backing:!backing_scale ~viewport ~content_top ~content_bottom in
+      if target = h then false
+      else begin
+        (* The caret may have been revealed in the old, smaller viewport.
+           Clamp its offset before painting at the new size. *)
+        let overflow = content_bottom -. viewport.y -. viewport.h
+          -. float (target - h) *. !backing_scale in
+        Ui.set_scroll_cap ui scroll overflow;
+        sdl_ok (Window.set_size !win w target);
+        if top <> y then sdl_ok (Window.set_position !win x top);
+        apply_actions (handle_input (Input.Resize (w, target)));
+        true
+      end
   in
   let paint_frame () =
     host_req_repaint := false;
@@ -7550,7 +7516,18 @@ let () =
     let layout_before = metrics.layout_count in
     let windowed = sync_windowed_scroll () in
     Host_interaction.prepare_paint ui host;
-    note_scroll_geometry_moves ();
+    let reached_end = note_scroll_geometry_moves () in
+    let at_end = reached_end && Native_embed.with_entry_lock (fun () ->
+      match Runtime.route () with
+      | Model.Page _ | Model.Block_zoom _ -> true
+      | _ -> false) in
+    (* The outline can first replace its trailing gap with the footer,
+       then measure the references on a second prepaint pass. Carry its
+       end request across both passes unless the user has moved away. *)
+    let keep_end = at_end || match !outline_scroll_anchor with
+      | Some (scroll, _, scale, `End offset) ->
+          scale = !scale_cell && scroll = main_scroller_id () && offset = Ui.scroll_offset ui scroll
+      | _ -> false in
     let sync_view_rows () =
       let pinned = Hashtbl.mem (viewport_pins ()) in
       let patches = Native_embed.with_entry_lock (fun () ->
@@ -7559,6 +7536,10 @@ let () =
           Native_embed.flush ();
           Native_embed.take_patches_dbg "view rows"
         end else []) in
+      if keep_end && patches <> [] then begin
+        let scroll = main_scroller_id () in
+        outline_scroll_anchor := Some (scroll, scroll, !scale_cell, `End (Ui.scroll_offset ui scroll))
+      end;
       apply_patches patches in
     if Virt_list.has_view_rows () then sync_view_rows ();
     vertical_wheel := false;
@@ -7622,9 +7603,12 @@ let () =
       let fast = !fast_journals && (match Runtime.route () with
         | Model.Home | Model.Journals -> true
         | _ -> false) in
-      Lazy_children.update_windows ~fast ~height:(float !win_h) ~top ~pinned
-        ~anchor:(fun row -> Option.iter (fun id ->
-          outline_scroll_anchor := Some (id, row, (engine_rect row).Lui_scene.y, !scale_cell)) scroll)
+      Lazy_children.update_windows ~at_end ~fast ~height:(float !win_h) ~top ~pinned
+        ~anchor:(fun target -> Option.iter (fun id ->
+          let node, anchor = match target with
+            | `Row row -> row, `Row (engine_rect row).Lui_scene.y
+            | `End list -> list, `End (Ui.scroll_offset ui id) in
+          outline_scroll_anchor := Some (id, node, !scale_cell, anchor)) scroll)
         ~rect_of:(fun id -> Option.map (fun (r : Lui_scene.rect) ->
           r.y /. !scale_cell, r.w /. !scale_cell, r.h /. !scale_cell)
           (shifted_layout_rect id))
@@ -7643,6 +7627,15 @@ let () =
     Host_requests.flush_pending_focus ();
     let a11y_started = perf_s () in
     let layout_current = painted_layout = layout_key () in
+    (* A restored draft can already fill the panel. Keep the initial
+       frame hidden until its drawable matches the measured content. *)
+    let first_capture = capture_window && not offscreen_test && not !capture_visible
+      && not !quit_preparing && (!capture_dialog_seen ||
+        match (Runtime.model ()).Model.phase with Model.Failed _ -> true | _ -> false) in
+    if capture_window && (metrics.layout_count > layout_before || first_capture) then begin
+      if fit_capture () || not layout_current then host_req_repaint := true
+      else if first_capture then show_capture ()
+    end;
     if Host_platform.Accessibility.active linux_a11y then begin
       let id = Ui.focused ui in
       let protocol_bounds bounds =
@@ -7862,9 +7855,6 @@ let () =
     Lui_shell.pump ();
     poll_network t0;
     if Atomic.exchange capture_close_requested false then request_quit ();
-    (try continue_capture_switch () with Unix.Unix_error (error, operation, _) ->
-      warn "Quick capture launch failed: %s: %s" operation (Unix.error_message error));
-    sync_capture_hotkey t0;
     (* See the raise_window note above: re-raise briefly after boot so a
        racing frontmost app cannot permanently steal input routing. *)
     (* First raise_window call blocks ~70ms on macOS; defer the
@@ -7890,20 +7880,7 @@ let () =
        List.iter (Lui_host.note_paint host) ids;
        host_req_repaint := true);
     if drain_events ~open_link_block_menu () > 0 then last_busy := t0;
-    if capture_window then begin
-      let opened = Dialogs_state.is_open "quick-add" in
-      if opened then capture_dialog_seen := true
-      else if !capture_dialog_seen then request_quit ();
-      let raise_requested = Atomic.exchange capture_raise_requested false in
-      if not !quit_preparing && (not !capture_visible || raise_requested)
-         && (opened || match (Runtime.model ()).Model.phase with Model.Failed _ -> true | _ -> false)
-      then begin
-        capture_visible := true;
-        Sdl.show_window !win;
-        Sdl.raise_window !win;
-        show_quick_capture (Sdl.get_window_id !win)
-      end
-    end else if Host_platform.is_macos then record_capture_graph ();
+    if mac_main_window then record_focused_graph ();
     (match !window_request, windowed_nodes store with
      | Some (list, offset), Some ((id, _) as nodes) when id = list ->
          emit_window_request nodes (Some offset)
@@ -8044,6 +8021,10 @@ let () =
      | None -> ());
     metrics.pump_ms <- (perf_s () -. pump_started) *. 1000.;
     if had_mailbox then Renderer_metrics.record_phase metrics Mailbox metrics.pump_ms;
+    if Settings_window.is_child then Settings_window.report_recording ~focused:!window_has_focus;
+    Option.iter (fun (update, _) ->
+      update ~recording:(!Settings_window.recording || (!window_has_focus && Keyboard_capture.active ())) t0)
+      capture_service;
     if !frame < 3 then Daemon_client.boot_mark "pumps drained";
     (* platform_request envelopes the app emitted are serviced here. *)
     let requests_started = perf_s () in
@@ -8071,6 +8052,7 @@ let () =
        for a remounted ed-sink with no batch pending to re-arm it *)
     let webview_focused = Host_webviews.has_keyboard_focus webviews in
     if not webview_focused && not (Keyboard_capture.active ()) then Host_requests.ensure_ed_focus ();
+    update_capture ();
     let a11y_started = perf_s () in
     let native_has_focus = !window_has_focus && not webview_focused in
     let keyboard_focus = if native_has_focus then Ui.focused ui else 0 in
@@ -8204,7 +8186,10 @@ let () =
         caret_blink_deadline := now +. 0.5;
         true
       end else false in
-    let can_present = Native_window.presentable (Sdl.get_window_id !win) in
+    (* Offscreen fixtures still need real layout and presentation for hit
+       testing and the control socket's idle barrier. *)
+    let can_present = offscreen_test || (capture_window && not !capture_visible)
+      || Native_window.presentable (Sdl.get_window_id !win) in
     let image_dirty = ref false in
     let image_now = perf_s () in
     let lazy_deadline = match !resume_media with
@@ -8456,8 +8441,7 @@ let () =
           if Float.is_finite deadline then
             min timeout (max 1 (int_of_float (ceil (deadline -. now *. 1000.))))
           else timeout in
-        let timeout = if Option.is_some !pending_capture_repo then min timeout 50
-          else if global_capture then min timeout 500 else timeout in
+        let timeout = if mac_main_window then min timeout 500 else timeout in
         ignore (wait_event_timeout timeout)
     | None when not frame_vsync ->
         frame_deadline := Renderer_metrics.next_deadline ~previous:!frame_deadline ~now;
@@ -8479,16 +8463,15 @@ let () =
     if Host_platform.is_macos then Native_window.with_autorelease_pool run_frame
     else run_frame ()
   done);
+  Native_server_control.shutdown ();
   Host_platform.Accessibility.dispose linux_a11y;
   Host_webviews.destroy_all webviews;
   Host_media.close_http_videos ();
   Host_images.dispose images;
   Host_media.windows_media_shutdown ();
   Option.iter close_out metrics_log;
-  Option.iter request_capture_close !capture_child;
-  Option.iter (fun descriptor ->
-    unregister_quick_capture ();
-    Unix.close descriptor) capture_lock;
+  Settings_window.close ();
+  Option.iter (fun (_, close) -> close ()) capture_service;
   Native_window.dispose !win;
   Option.iter Lui_raster.Tile_renderer.release cocoa_tiles;
   Logseq_codemirror.dispose_mounted ();

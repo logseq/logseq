@@ -1,0 +1,60 @@
+name: Restore desktop OCaml switch
+description: Prefer a same-branch toolchain artifact on slow runners, then the shared Actions cache.
+inputs:
+  key:
+    description: Full dependency key
+    required: true
+  prefix:
+    description: Compatible artifact prefix for slow runners
+    default: ''
+  family:
+    description: Compiler and SDK compatibility fingerprint
+    default: ''
+  root:
+    description: Global opam root
+    required: true
+  restore-keys:
+    description: Compatible cache keys
+    default: ''
+outputs:
+  cache-matched-key:
+    description: Key of the restored switch
+    value: ${{ steps.find.outputs.key || steps.cache.outputs.cache-matched-key }}
+  cache-hit:
+    description: Exact dependency match
+    value: ${{ steps.find.outputs.key == inputs.key || steps.cache.outputs.cache-hit == 'true' }}
+  persist:
+    description: Archive the prepared switch for the next dispatch
+    value: ${{ inputs.prefix != '' && steps.find.outputs.key != inputs.key }}
+runs:
+  using: composite
+  steps:
+    - id: find
+      if: inputs.prefix != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SWITCH_FAMILY: ${{ inputs.family }}
+        SWITCH_KEY: ${{ inputs.key }}
+        SWITCH_PREFIX: ${{ inputs.prefix }}
+      run: python .github/scripts/desktop_toolchain.py
+    - if: steps.find.outputs.artifact
+      uses: actions/download-artifact@v4
+      with:
+        artifact-ids: ${{ steps.find.outputs.artifact }}
+        run-id: ${{ steps.find.outputs.run }}
+        github-token: ${{ github.token }}
+        path: ${{ runner.temp }}/desktop-switch
+        merge-multiple: true
+    - if: steps.find.outputs.artifact
+      shell: bash
+      run: bash .github/scripts/desktop-switch-archive.sh restore
+    - id: cache
+      if: "!steps.find.outputs.artifact"
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ${{ inputs.root }}
+          _opam
+        key: ${{ inputs.key }}
+        restore-keys: ${{ inputs.restore-keys }}

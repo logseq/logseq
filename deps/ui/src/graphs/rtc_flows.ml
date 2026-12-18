@@ -479,27 +479,26 @@ let on_visible () =
 (* cljs network-online? watch -> :network-online&rtc-not-running *)
 let on_online () = if Ui_services.env_online () then emit None
 
-(* cljs logout watch -> <rtc-stop! *)
-let notify_logout () = Rtc_ops.stop ()
-
-(* cljs user.cljs logout — clear tokens, push the empty auth state to
-   the worker and stop sync (<rtc-stop!) *)
 let sign_out () =
   let open Promise_ext in
   let* () = Platform.clear_auth_tokens () in
-  ignore
-    (Runtime.invoke1 "thread-api/sync-app-state"
-       (Wire.Map
-          [ (Wire.kw "auth/id-token", Wire.String "")
-          ; (Wire.kw "auth/access-token", Wire.String "")
-          ; (Wire.kw "auth/refresh-token", Wire.String "")
-          ]));
+  (* Native clear already invalidated the matching session on all workers.
+     An unconditional stop here could stop a concurrent login. *)
+  if not Platform.desktop then
+    ignore
+      (Runtime.invoke1 "thread-api/sync-app-state"
+         (Wire.Map
+            [ (Wire.kw "auth/id-token", Wire.String "")
+            ; (Wire.kw "auth/access-token", Wire.String "")
+            ; (Wire.kw "auth/refresh-token", Wire.String "")
+            ]));
   bump_auth ();
-  notify_logout ();
+  if not Platform.desktop then Rtc_ops.stop ();
   Js.Promise.resolve ()
 
 let () =
   Runtime.rtc_log_handler := on_log;
+  Runtime.rtc_stream_restored := (fun () -> emit None);
   Runtime.hooks.rtc_graph_ready <- notify_repo_switch
 
 let init () =

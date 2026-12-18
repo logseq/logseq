@@ -30,13 +30,18 @@ let of_event ev = normalize (Option.value ~default:"" ev.Ui_services.key)
 
 (* Match the shared shortcut labels in logseq.shui.shortcut. *)
 let display_label ~mac key =
+  let key =
+    if key = {js|⌘|js} then "cmd"
+    else if key = {js|⌃|js} then "ctrl"
+    else if key = {js|⌥|js} then "alt"
+    else key in
   match String.lowercase_ascii key with
-  | "cmd" | "command" | "mod" | "⌘" -> if mac then {js|⌘|js} else "Ctrl"
+  | "cmd" | "command" | "mod" -> if mac then {js|⌘|js} else "Ctrl"
   | "meta" -> if mac then {js|⌘|js} else {js|⊞|js}
-  | "ctrl" | "control" | "⌃" -> "Ctrl"
-  | "alt" | "option" | "opt" | "⌥" -> if mac then {js|⌥|js} else "Alt"
-  | "shift" | "⇧" -> {js|⇧|js}
-  | "enter" | "return" | "⏎" -> {js|⏎|js}
+  | "ctrl" | "control" -> "Ctrl"
+  | "alt" | "option" | "opt" -> if mac then {js|⌥|js} else "Alt"
+  | "shift" -> {js|⇧|js}
+  | "enter" | "return" -> {js|⏎|js}
   | "space" | " " -> "Space"
   | "backspace" -> {js|⌫|js}
   | "delete" -> "Delete"
@@ -53,7 +58,7 @@ let display_label ~mac key =
   | "equals" -> "="
   | "single-quote" -> "'"
   | "backslash" -> "\\"
-  | "comma" -> ","
+  | "comma" | "," -> ","
   | "period" -> "."
   | "slash" -> "/"
   | "grave-accent" -> "`"

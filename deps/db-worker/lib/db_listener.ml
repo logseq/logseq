@@ -297,9 +297,16 @@ let main_thread_sync_result (repo : string) (conn : conn)
       renderer_route_candidates processed.db_after
         render_result.hooks_blocks
     in
+    (* Render replacements include unchanged parents and omit retractions.
+       Preserve the transaction itself for DB subscriptions. Large imports
+       still publish their regular render delta without a second full copy. *)
+    let tx_data =
+      if List.compare_length_with processed.tx_data 512 > 0 then Wire.Nil
+      else Wire.Array (Db_normalize.wire_of_datoms processed.tx_data) in
     let payload =
       Wire.Map
         ([ Wire.keyword "repo", Wire.String repo
+         ; Wire.keyword "tx-data", tx_data
          ; Wire.keyword "tx-meta", renderer_tx_meta r.tx_meta
          ; Wire.keyword "delta", delta ]
          @ Wire.as_map route)
@@ -549,7 +556,7 @@ let listen_db_checksum repo conn =
                 !update_checksum repo r)))
 
 (* built-in deferred listeners — mirror queues jobs with debounce *)
-let () =
+let register_markdown_mirror_listener () =
   register "markdown-mirror" (fun repo r ->
       Db_worker_effect.async (fun () ->
           Db_worker_effect.map (fun _ -> ())
@@ -570,4 +577,7 @@ let capture_error (api : string) (payload : Wire.t) (extra : Wire.t) : unit =
                 ; Wire.keyword "extra", extra ] ]))
 
 (* sync-deps: capture-error reporting *)
-let () = Sync_deps.capture_error := Some capture_error
+
+let init () =
+  register_markdown_mirror_listener ();
+  Sync_deps.capture_error := Some capture_error

@@ -1,12 +1,20 @@
 open Plugin_protocol
 
 type handle
-type event = Waiting | Host_request of int * int * Json.t | Finished of Json.t | Failed of int
+(* [Waiting] and [Jobs] are immediates in the C poll result and must stay in
+   this order. [Jobs] means the engine holds jobs a later turn can run, so the
+   owner should pump again as soon as it yields instead of sleeping. *)
+type event = Waiting | Jobs | Host_request of int * int * Json.t | Finished of Json.t | Failed of int
 external native_create : int array -> handle = "logseq_quickjs_create"
 external native_load : handle -> string -> int = "logseq_quickjs_load"
 external native_start : handle -> int -> int = "logseq_quickjs_start"
 external native_start_event : handle -> int -> Json.t -> int = "logseq_quickjs_start_event"
 external native_has_callback : handle -> int -> bool = "logseq_quickjs_has_callback"
+external native_release_callback : handle -> int -> unit = "logseq_quickjs_release_callback"
+external native_callback_count : handle -> int = "logseq_quickjs_callback_count"
+external native_max_callbacks : unit -> int = "logseq_quickjs_max_callbacks"
+external native_max_calls : unit -> int = "logseq_quickjs_max_calls"
+external native_add_method : handle -> string -> int array -> unit = "logseq_quickjs_add_method"
 external native_poll : handle -> event = "logseq_quickjs_poll"
 external native_complete : handle -> int -> bool -> Json.t -> unit = "logseq_quickjs_complete"
 external native_stop : handle -> unit = "logseq_quickjs_stop"
@@ -26,7 +34,18 @@ type t = {
   mutable closed : bool;
   mutable loaded : bool;
   mutable active : call option;
+  (* Owner hook invoked when a host reply settles a pending request: the
+     activation cannot advance on its own after that, so the owner must pump
+     rather than wait for its backstop turn. *)
+  mutable wake : unit -> unit;
 }
+
+let max_callback_slots = native_max_callbacks ()
+let () =
+  if max_callback_slots <> Plugin_protocol.max_callback_slots then
+    invalid_arg "QuickJS MAX_CALLBACKS disagrees with Plugin_protocol.max_callback_slots";
+  if native_max_calls () <> Plugin_protocol.max_activation_calls then
+    invalid_arg "QuickJS MAX_CALLS disagrees with Plugin_protocol.max_activation_calls"
 
 let next_owner = ref 0
 let create broker session =
@@ -36,10 +55,24 @@ let create broker session =
     let handle = native_create
       [|24 * 1024 * 1024; 512 * 1024; 256 * 1024; max_message_bytes;
         max_string_bytes; max_nodes; max_depth; max_activation_calls|] in
+    List.iter (fun method_ ->
+      native_add_method handle
+        method_.Plugin_protocol.host_method_name
+        [| method_.Plugin_protocol.host_method_operation;
+           method_.Plugin_protocol.host_method_arguments;
+           method_.Plugin_protocol.host_method_callback_argument;
+           (if method_.Plugin_protocol.host_method_entry_only then 1 else 0) |])
+      Plugin_protocol.host_methods;
     incr next_owner;
     Ok { handle; broker; session; owner = !next_owner;
-         closed = false; loaded = false; active = None }
+         closed = false; loaded = false; active = None; wake = (fun () -> ()) }
     with Failure _ -> Error Resource_limit
+
+let set_wake t wake = t.wake <- wake
+
+(** Live host callbacks the plugin still holds. Slot bookkeeping is bounded, so
+    callers can assert that a surface re-render handed its unused slots back. *)
+let callback_count t = native_callback_count t.handle
 
 let is_active t call =
   match t.active with Some active -> active == call | None -> false
@@ -112,6 +145,9 @@ let invoke_command t invocation callback = invoke ~read_only:false t invocation 
 
 let event_callback t slot =
   if t.closed then Error Cancelled
+  (* An unknown slot, or one the plugin already handed back after replacing the
+     control, is not callable: the host must never reach into a released hole. *)
+  else if not (native_has_callback t.handle slot) then Error Invalid_request
   else command_callback_id ~owner:t.owner ~slot
 
 let invoke_event t invocation callback args =
@@ -121,35 +157,67 @@ let invoke_read_only t invocation callback =
   Ui_task.bind (invoke ~read_only:true t invocation callback)
     (fun result -> Ui_task.resolve (Result.map (fun _ -> ()) result))
 
+(* Special host requests whose callback/resource handling lives in the runtime
+   rather than the broker decoder. The numbers come from the shared host method
+   table, never from literals here. *)
+let register_editor_command_op = host_method_operation "registerEditorCommand"
+let register_chrome_op = host_method_operation "registerChrome"
+let subscribe_event_op = host_method_operation "subscribeEvent"
+let allocate_callback_op = host_method_operation "allocateCallback"
+let release_callbacks_op = host_method_operation "releaseCallbacks"
+
 let serve t call request operation payload =
-  let valid_slot payload_slot =
+  let valid_slot_number payload_slot =
     Float.is_finite payload_slot && Float.floor payload_slot = payload_slot
-    && payload_slot >= 1. && payload_slot <= 1024.
-    && native_has_callback t.handle (int_of_float payload_slot)
+    && payload_slot >= 1. && payload_slot <= float_of_int max_callback_slots
   in
+  let valid_slot payload_slot =
+    valid_slot_number payload_slot && native_has_callback t.handle (int_of_float payload_slot)
+  in
+  (* Released callback slots are a host resource the plugin owns, not a broker
+     request: no capability gate applies, and the runtime must keep its free
+     list in step with the JavaScript side. One bounded request carries every
+     slot a render dropped, so replacing N controls does not spend N host-call
+     budget entries; releasing the same slot twice is a no-op. *)
+  if operation = release_callbacks_op then begin
+    let complete ok payload = native_complete t.handle request ok payload in
+    (match payload with
+     | Json.Array [|Json.Array slots|] when Array.length slots <= max_callback_slots ->
+         let valid = Array.for_all (function
+           | Json.Number slot -> valid_slot_number slot
+           | _ -> false) slots in
+         if valid then begin
+           Array.iter (function
+             | Json.Number slot -> native_release_callback t.handle (int_of_float slot)
+             | _ -> ()) slots;
+           complete true Json.Null
+         end else complete false (Json.String (error_name Invalid_request))
+     | _ -> complete false (Json.String (error_name Invalid_request)));
+    t.wake ()
+  end else
   let decoded =
-    if operation = 9 then
+    if operation = register_editor_command_op then
       match payload with
       | Json.Array [|descriptor; Json.Number slot|] when valid_slot slot ->
           Result.bind (command_descriptor descriptor) (fun descriptor ->
             Result.map (fun callback -> Register_editor_command (descriptor, callback))
               (command_callback_id ~owner:t.owner ~slot:(int_of_float slot)))
       | _ -> Error Invalid_request
-    else if operation = 44 then
+    else if operation = register_chrome_op then
       match payload with
       | Json.Array [|descriptor; Json.Number slot|] when valid_slot slot ->
           Result.bind (chrome_descriptor descriptor) (fun descriptor ->
             Result.map (fun callback -> Register_chrome (descriptor, callback))
               (command_callback_id ~owner:t.owner ~slot:(int_of_float slot)))
       | _ -> Error Invalid_request
-    else if operation = 45 then
+    else if operation = subscribe_event_op then
       match payload with
       | Json.Array [|Json.String name; Json.Number slot|] when valid_slot slot ->
           Result.bind (event_kind_of_string name) (fun kind ->
             Result.map (fun callback -> Subscribe_event (kind, callback))
               (command_callback_id ~owner:t.owner ~slot:(int_of_float slot)))
       | _ -> Error Invalid_request
-    else if operation = 35 then
+    else if operation = allocate_callback_op then
       match payload with
       | Json.Array [|Json.Number slot|] when valid_slot slot -> (
           match command_callback_id ~owner:t.owner ~slot:(int_of_float slot) with
@@ -169,7 +237,8 @@ let serve t call request operation payload =
           let success, value = match result with
             | Ok reply -> true, reply_value reply
             | Error error -> false, Json.String (error_name error) in
-          native_complete t.handle request success value
+          native_complete t.handle request success value;
+          t.wake ()
     end;
     Ui_task.resolve ()) in
   let job = Ui_task.catch job (fun error ->
@@ -179,17 +248,19 @@ let serve t call request operation payload =
 
 let pump t =
   match t.active with
-  | None -> ()
+  | None -> false
   | Some call ->
         match Plugin_broker.check t.broker t.session call.invocation with
-        | Error error -> finish t call (Error error)
+        | Error error -> finish t call (Error error); false
         | Ok () ->
             match native_poll t.handle with
-            | Waiting -> ()
-            | Host_request (request, operation, payload) -> serve t call request operation payload
+            | Waiting -> false
+            | Jobs -> true
+            | Host_request (request, operation, payload) ->
+                serve t call request operation payload; false
             | Finished value ->
                 let result = Result.bind (decode_program value) (fun program ->
                   if call.read_only && actions program <> [] then Error Permission_denied
                   else Plugin_broker.accept_program t.broker t.session call.invocation program) in
-                finish t call result
-            | Failed code -> finish t call (Error (error_of_code code))
+                finish t call result; false
+            | Failed code -> finish t call (Error (error_of_code code)); false

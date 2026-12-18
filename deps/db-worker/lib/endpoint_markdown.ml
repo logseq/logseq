@@ -16,13 +16,9 @@ let set_enabled args =
   Markdown_mirror.set_enabled repo enabled;
   Db_worker_effect.pure Wire.nil
 
-let () = Dispatcher.register "thread-api/markdown-mirror-set-enabled" set_enabled
-
 let flush args =
   let repo = require_repo args in
   Markdown_mirror.flush_repo repo Markdown_mirror.default_opts
-
-let () = Dispatcher.register "thread-api/markdown-mirror-flush" flush
 
 let regenerate args =
   let repo = require_repo args in
@@ -31,4 +27,7 @@ let regenerate args =
   | Some conn -> Markdown_mirror.mirror_repo repo (Datascript.db conn)
                    Markdown_mirror.default_opts
 
-let () = Dispatcher.register "thread-api/markdown-mirror-regenerate" regenerate
+let init () =
+  Dispatcher.register "thread-api/markdown-mirror-set-enabled" set_enabled;
+  Dispatcher.register "thread-api/markdown-mirror-flush" flush;
+  Dispatcher.register "thread-api/markdown-mirror-regenerate" regenerate

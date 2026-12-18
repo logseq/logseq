@@ -198,7 +198,7 @@ let dir_picker_supported () : bool =
 let truncate_old_versions_js : Js.Json.t -> unit Js.Promise.t =
   [%mel.raw
     "async function (dir) { const names = []; for await (const e of \
-     dir.values()) if (e.kind === 'file') names.push(e.name); for \
+     dir.values()) if (e.kind === 'file' && /^[0-9]+\\.db\\.sqlite$/.test(e.name)) names.push(e.name); for \
      (const n of names.sort().reverse().slice(12)) await \
      dir.removeEntry(n); }"]
 

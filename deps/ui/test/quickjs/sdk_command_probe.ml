@@ -68,7 +68,9 @@ let run path =
   let worker = Worker_client.create () in
   Runtime.worker := Some worker;
   let invoke name args = promise (Worker_client.invoke worker name args) in
-  ignore (invoke "thread-api/create-or-open-db" [Wire.String repo; Wire.Map []]);
+  ignore (invoke "thread-api/create-or-open-db" [
+    Wire.String repo;
+    Wire.Map [Wire.kw "config", Wire.String "{:feature/enable-git-auto-commit? false}"]]);
   let page = Wire.Map [
     Wire.kw "block/name", Wire.String "quickjs command probe";
     Wire.kw "block/title", Wire.String "quickjs command probe";
@@ -98,7 +100,11 @@ let run path =
       [Wire.kw "db/ident", Wire.kw "plugin.property.command-probe/protected";
        Wire.kw "logseq.property/type", Wire.kw "default"];
     special_page "portable journal" "113" "logseq.class/Journal"
-      [Wire.kw "block/journal-day", Wire.Int 20200101]]; Wire.Nil; Wire.Nil]);
+      [Wire.kw "block/journal-day", Wire.Int 20200101];
+    special_page "builtin tag" "116" "logseq.class/Tag"
+      [Wire.kw "db/ident", Wire.kw "user.class/builtin-tag";
+       Wire.kw "logseq.property.class/extends", Wire.Set [Wire.kw "logseq.class/Root"];
+       Wire.kw "logseq.property/built-in?", Wire.Bool true]]; Wire.Nil; Wire.Nil]);
   ignore (invoke "thread-api/transact" [Wire.String repo; Wire.Array [
     special_page "portable url" "114" "logseq.class/Property"
       [Wire.kw "db/ident", Wire.kw "plugin.property.command-probe/url";
@@ -144,7 +150,7 @@ let run path =
     List.find (fun handle -> command_key (command_metadata handle) = key)
       (Plugin_host.portable_commands ()) in
   let runner = load () in
-  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 20);
+  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 22);
   let run_preserving_editor key =
     let text = "/" ^ key in
     let ac = editing text in
@@ -152,6 +158,17 @@ let run path =
      | Ok () -> ()
      | Error error -> failwith (key ^ ": " ^ error_name error));
     check (key ^ " preserves the active editor") (buffer () = text) in
+  let reports = Queue.create () in
+  worker.on_message <- (fun kind payload ->
+    if kind = "sync-db-changes" then Queue.add payload reports);
+  run_preserving_editor "schema-test";
+  worker.on_message <- (fun _ _ -> ());
+  check "received worker transactions" (not (Queue.is_empty reports));
+  Queue.iter Plugin_host.fire_db_hooks reports;
+  let delivered = ref false in
+  ignore (Host.set_timeout (fun () -> delivered := true) 0);
+  spin (fun () -> !delivered && not (Plugin_runner.invoking runner.Plugin_host.runner));
+  run_preserving_editor "schema-check";
   List.iter run_preserving_editor
     ["portable-batch-seed"; "portable-batch"; "portable-batch-order"; "portable-batch-verify"];
   let ac = editing "/delete-special-pages" in

@@ -661,7 +661,7 @@ let api_get_page_data db (title : string) : Wire.t =
         ]
   | None -> Wire.nil
 
-let () =
+let register_cli_endpoints () =
   Read_query.register "thread-api/cli-list-properties" (fun args ->
       with_conn args (fun db -> Db_worker_effect.pure (cli_list_properties db (arg args 1))));
   Read_query.register "thread-api/cli-list-tags" (fun args ->
@@ -691,4 +691,17 @@ let () =
             | Some (Wire.Array xs | Wire.List xs) -> xs
             | _ -> []
           in
-          Db_worker_effect.pure (Api_tools.build_upsert_nodes_edn db ops)))
+          Db_worker_effect.pure (Api_tools.build_upsert_nodes_edn db ops)));
+  Dispatcher.register "thread-api/api-build-insert-block-tree" (fun args ->
+      with_conn args (fun db ->
+          Db_worker_effect.pure
+            (Api_tools.build_insert_block_tree db
+               (Option.value (arg args 1) ~default:Wire.Nil))));
+  Dispatcher.register "thread-api/api-build-move-blocks" (fun args ->
+      with_conn args (fun db ->
+          Db_worker_effect.pure
+            (Api_tools.build_move_blocks db
+               (Option.value (arg args 1) ~default:Wire.Nil))))
+
+let init () =
+  register_cli_endpoints ()

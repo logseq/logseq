@@ -33,6 +33,7 @@ type editor =
   ; active : unit -> bool
   ; ref_title : string -> string option
   ; property_title : string -> string option
+  ; task_label : string -> string
   ; remember_ref : string -> string -> unit
   ; save : clause -> unit
   }
@@ -290,13 +291,30 @@ let disp_args inst args =
       | None -> d)
     args
 
+let task_labels properties =
+  let labels = lazy (
+    let labels = Hashtbl.create 8 in
+    Option.bind (Hashtbl.find_opt properties "logseq.property/status")
+      (fun property -> W.get property "property/closed-values")
+    |> Option.iter (fun choices ->
+         List.iter (fun choice ->
+           Option.iter (fun title ->
+             Hashtbl.replace labels title (Properties_data.ref_title choice))
+             (W.map_get_string choice "block/title"))
+           (W.elems choices));
+    labels)
+  in
+  fun title -> Option.value ~default:title (Hashtbl.find_opt (Lazy.force labels) title)
+
 let clause_label inst (c : clause) : string =
   match c with
   | CText s -> I.builder_search s
   | CInvalid message -> message
   | CItem (f, args) -> (
       match f, disp_args inst args with
-      | ("task" | "priority"), vs -> f ^ ": " ^ String.concat " | " vs
+      | "task", vs ->
+          I.t "class.built-in/task" ^ ": " ^ String.concat " | " (List.map inst.task_label vs)
+      | "priority", vs -> f ^ ": " ^ String.concat " | " vs
       | ("property" | "private-property"), k :: vs -> (
           let title =
             match inst.property_title k with
@@ -428,17 +446,16 @@ let closed_value_multi inst ~tree ~loc ~anchor ident name =
   Db.get_closed_values ident (fun cvs -> if inst.active () then
       let items =
         List.filter_map
-          (fun cv -> W.map_get_string cv "block/title")
+          (fun cv ->
+            Option.map (fun title ->
+              { P.si_label = Properties_data.ref_title cv; si_value = title; si_extra = None })
+              (W.map_get_string cv "block/title"))
           cvs
       in
       ignore
         (P.show_select ~anchor ~placeholder:(I.t "select/default-select-multiple") ~multiple:true
          ~wrap_cls:"query-builder-picker"
-           ~items:
-             (P.fixed_items (List.map
-                (fun t ->
-                  { P.si_label = t; si_value = t; si_extra = None })
-                items))
+           ~items:(P.fixed_items items)
            ~on_apply:(fun vs ->
              if vs <> [] then begin
                let args =
@@ -830,6 +847,7 @@ let editor_of_inst inst ~active =
     ; disabled = false
     ; active
     ; ref_title = (fun uuid -> Hashtbl.find_opt (V.get inst).V.ref_titles uuid)
+    ; task_label = task_labels (V.get inst).V.all_props
     ; property_title = (fun ident ->
         Option.map
           (fun p ->

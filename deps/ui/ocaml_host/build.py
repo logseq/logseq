@@ -24,6 +24,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 PDFIUM_RELEASE = "chromium/8179"
 PDFIUM_LINUX_ARCHIVES = {
+    "aarch64": ("pdfium-linux-arm64.tgz", "18bb6d568257b28d14f6c3b8bfb48caf73d4615b319ca4d43b424c2a03431d9f"),
     "x86_64": ("pdfium-linux-x64.tgz", "b4766a6bf2856efbcc6c3cc7d6ae9022bdc6bb36ddc1acdd92d1f1873f773f4b"),
 }
 PDFIUM_WINDOWS_ARCHIVES = {
@@ -123,6 +124,49 @@ def download_archive(url, archive, digest):
     elif hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
         raise ValueError(f"Archive checksum mismatch for {archive}")
     return archive
+
+
+SPARKLE_VERSION = "2.11.0"
+SPARKLE_SHA256 = "34940e60a4f8a0b1c3bcbb8a6ecc15a0708b55d0b667e9a3bfc732df354bb89e"
+
+
+def sparkle_sdk():
+    name = f"Sparkle-{SPARKLE_VERSION}.tar.xz"
+    url = f"https://github.com/sparkle-project/Sparkle/releases/download/{SPARKLE_VERSION}/{name}"
+    directory = HERE.parent / "_build/sparkle" / SPARKLE_VERSION
+    archive = download_archive(url, directory / name, SPARKLE_SHA256)
+    run("tar", "-xf", archive, "-C", directory, "Sparkle.framework", "LICENSE", "bin")
+    return directory
+
+
+def configure_updates(metadata):
+    arch = {"arm64": "arm64", "x86_64": "x64"}[platform.machine()]
+    channel = os.environ.get("LOGSEQ_NATIVE_CHANNEL", "beta")
+    if channel not in ("nightly", "beta", "stable"):
+        raise ValueError("Unknown native update channel")
+    version = json.loads((ROOT / "resources/package.json").read_text())["version"]
+    metadata.update(
+        CFBundleShortVersionString=version,
+        CFBundleVersion=str(int(os.environ.get("LOGSEQ_NATIVE_BUILD", time.time()))),
+        SUFeedURL=f"https://github.com/logseq/logseq/releases/download/native-{channel}/appcast-{arch}.xml",
+        SUPublicEDKey="U56j34XLppE737k67mE9M2ax/oIdGqvohLlVl5dF0Tk=",
+        SURequireSignedFeed=True,
+        SURequireFeedBundleIdentifier=True,
+        SUVerifyUpdateBeforeExtraction=True,
+        SUEnableAutomaticChecks=True,
+        SUAutomaticallyUpdate=False,
+    )
+
+
+def bundle_sparkle(frameworks, resources, sign):
+    sdk = sparkle_sdk()
+    target = frameworks / "Sparkle.framework"
+    shutil.copytree(sdk / "Sparkle.framework", target, symlinks=True)
+    shutil.copy2(sdk / "LICENSE", resources / "Sparkle-LICENSE.txt")
+    version = target / "Versions/B"
+    for helper in ["XPCServices/Downloader.xpc", "XPCServices/Installer.xpc", "Autoupdate", "Updater.app"]:
+        run(*sign, version / helper)
+    run(*sign, target)
 
 
 def pdfium_archive(archives):
@@ -404,6 +448,9 @@ def build(output, lui_source=None, build_root=None, identity=None):
             bundle_pdfium(PDFIUM_LINUX_ARCHIVES, "lib/libpdfium.so", staged / "lib", resources)
             bundle_little_cms(staged / "lib", resources, build_environment)
             bundle_linux_webp(staged / "lib", resources, build_environment)
+            sdl = Path(subprocess.check_output(
+                ["pkg-config", "--variable=libdir", "sdl3"], text=True, env=build_environment).strip())
+            shutil.copy2(sdl / "libSDL3.so.0", staged / "lib/libSDL3.so.0")
             host.chmod(host.stat().st_mode | 0o200)
             run("patchelf", "--add-rpath", "$ORIGIN/../lib", host, env=build_environment)
             shutil.copy2(HERE / "README-linux.md", staged / "README.md")
@@ -438,17 +485,30 @@ def build(output, lui_source=None, build_root=None, identity=None):
             shutil.copy2(webp_prefix / "COPYING", resources / "libwebp-LICENSE.txt")
             shutil.copy2(ROOT / "resources/icons/logseq.icns", resources / "logseq.icns")
             metadata = plistlib.loads((HERE / "Info.plist").read_bytes())
+            configure_updates(metadata)
             metadata["CFBundleIconFile"] = "logseq.icns"
             metadata["LUIBackendStability"] = "experimental"
             (contents / "Info.plist").write_bytes(plistlib.dumps(metadata))
-            for binary in [host, worker]:
+            # Launch Services treats every process in Contents/MacOS as
+            # the main app. Both capture processes can outlive that app.
+            helpers = contents / "Helpers"
+            helpers.mkdir()
+            capture = helpers / "LogseqCapture"
+            shutil.copy2(host_build / "default/ocaml_host/LogseqCapture", capture)
+            for binary in [host, worker, capture]:
                 binary.chmod(binary.stat().st_mode | 0o200)
                 run("strip", "-S", binary)
             dependencies = subprocess.check_output(["otool", "-L", host], text=True)
             if "libSDL3" not in dependencies:
                 raise ValueError("The native host must link SDL3 so its runtime can be bundled")
-            run("dylibbundler", "-b", "-cd", "-x", host, "-x", worker,
-                "-d", contents / "Frameworks", "-p", "@executable_path/../Frameworks/")
+            # CMake builds of SDL3 use an @rpath install name. Give the bundler
+            # the same library directory as the linker and abort on any prompt.
+            sdl_libdir = subprocess.check_output(
+                ["pkg-config", "--variable=libdir", "sdl3"],
+                text=True, env=build_environment).strip()
+            run("dylibbundler", "-b", "-cd", "-x", host, "-x", worker, "-s", sdl_libdir,
+                "-d", contents / "Frameworks", "-p", "@executable_path/../Frameworks/",
+                input=b"quit\n")
             frameworks = contents / "Frameworks"
             code_editor_source = host_build / "default/native/code_editor/logseq_code_editor.cmxs"
             code_editor = frameworks / code_editor_source.name
@@ -470,8 +530,14 @@ def build(output, lui_source=None, build_root=None, identity=None):
                     dependency = line.strip().split(" (", 1)[0]
                     if not dependency.startswith(("/System/Library/", "/usr/lib/", "@")):
                         raise ValueError(f"Unbundled runtime dependency: {dependency}")
-            sign = ["codesign", "--force", "--timestamp=none", "--sign", identity or "-"]
-            for binary in [worker, code_editor, *frameworks.glob("*.dylib")]:
+            options = ["--timestamp", "--options", "runtime"] if identity else ["--timestamp=none"]
+            sign = ["codesign", "--force", *options, "--sign", identity or "-"]
+            bundle_sparkle(frameworks, resources, sign)
+            # A symlink resolves back into the main bundle when reopening
+            # from the Dock. Sign a standalone entry with the same rpaths.
+            editor = helpers / "LogseqQuickAdd"
+            shutil.copy2(host, editor)
+            for binary in [worker, capture, editor, code_editor, *frameworks.glob("*.dylib")]:
                 if not binary.is_symlink():
                     run(*sign, binary)
             run(*sign, staged)

@@ -626,11 +626,14 @@ let is_title_flow store id =
   && inline_span_kind (Lui_store.kind store id)
 
 let is_flow_root store id =
-  Lui_store.string_prop store id "style-class" = Some "ed-line"
-  || Lui_store.string_prop store id "style-class" = Some "markdown-table-cell-text"
-  || Lui_store.string_prop store id "style-class" = Some "property-value-title"
+  let style_class = Lui_store.string_prop store id "style-class" in
+  style_class = Some "ed-line"
+  || style_class = Some "markdown-table-cell-text"
+  || style_class = Some "property-value-title"
   || num_prop store id "line-clamp" <> None
-  || (is_title_flow store id && contains_shaped_inline store id)
+  || (style_class = Some "block-title-wrap"
+      && inline_span_kind (Lui_store.kind store id)
+      && contains_shaped_inline store id)
 
 let inline_object_ascent height (metrics : Lui_text.metrics) =
   Float.max 0. (Float.min height ((height +. metrics.ascent -. metrics.descent) /. 2.))
@@ -769,9 +772,25 @@ let flow_body t id =
       let range_table=Hashtbl.create (List.length ranges) in
       List.iter (fun range -> Hashtbl.add range_table range.range_node
         range.range_projection) ranges;
+      let pieces = !pieces in
+      let flow_pieces =
+        match pieces with
+        | [] -> [||]
+        | first :: _ ->
+          let count = List.length pieces in
+          let array = Array.make count first in
+          let rec fill index = function
+            | [] -> ()
+            | piece :: rest ->
+              array.(index) <- piece;
+              fill (index - 1) rest
+          in
+          fill (count - 1) pieces;
+          array
+      in
       Some {flow_spans=List.rev_map (fun (range,style) -> {Lui_text.text;range;style}) !spans;
         flow_ranges=ranges;flow_range_table=range_table;
-        flow_pieces=Array.of_list (List.rev !pieces);flow_objects=List.rev !objects;title_layout=None} in
+        flow_pieces;flow_objects=List.rev !objects;title_layout=None} in
     (match previous,body with
      | Some (_,_,Some old),Some body when old.flow_spans<>body.flow_spans ->
        Lui_text.Cache.clear (layout_cache t id)
@@ -809,11 +828,14 @@ let shaped_flow t id offered =
       | true, Some minimum, Some (source, height, adjusted)
         when source == layout && height = minimum -> adjusted
       | true, Some minimum, _ ->
-          (* The outline's line height is a minimum. Tall inline math
-             expands its own line without expanding other wrapped lines. *)
+          (* Match the editor's centered line box. Adding all the extra
+             height to leading would leave the baseline at the top.
+             Tall inline objects still expand only their own line. *)
           let lines = Array.map (fun (line : Lui_text.line_layout) ->
             let shaped = line.ll_line in
-            { shaped with leading = shaped.leading +. Float.max 0. (minimum -. line.ll_height) })
+            let half = (minimum -. line.ll_height) /. 2. in
+            if half <= 0. then shaped
+            else { shaped with ascent = shaped.ascent +. half; descent = shaped.descent +. half })
             layout.lay_lines
           in
           let adjusted =

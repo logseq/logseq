@@ -1,6 +1,8 @@
 (* frontend.worker.sync.presence — sync-counts, rtc-state payload,
    online-user bookkeeping. *)
 
+module Sync_msg = Db_sync_coerce
+
 let current_client repo : Sync_state.client option =
   match !Sync_state.db_sync_client with
   | Some c when c.Sync_state.repo = repo -> Some c
@@ -41,8 +43,8 @@ let sync_counts ~get_missing_asset_upload_files ~latest_remote_tx
         | Some c -> !(c.Sync_state.ws_state)
         | None ->
             (match ws_url with
-             | Some (Wire.String s) when s <> "" -> "stopped"
-             | _ -> "inactive")
+             | Some (Wire.String s) when s <> "" -> Sync_state.Ws_stopped
+             | _ -> Sync_state.Ws_inactive)
       in
       let last_error =
         match client with
@@ -62,56 +64,50 @@ let sync_counts ~get_missing_asset_upload_files ~latest_remote_tx
            ; Wire.Keyword "remote-tx", int_or_nil remote_tx
            ; Wire.Keyword "local-checksum", str_or_nil local_checksum
            ; Wire.Keyword "remote-checksum", str_or_nil remote_checksum
-           ; Wire.Keyword "ws-state", Wire.Keyword ws_state
+           ; ( Wire.Keyword "ws-state"
+             , Wire.Keyword (Sync_state.string_of_ws_state ws_state) )
            ; Wire.Keyword "last-error", last_error ])
 
-let normalize_online_users (users : Wire.t list) : Wire.t list =
+let normalize_online_users (users : Sync_msg.user_presence_message list)
+    : Wire.t list =
   (* Different sessions can report the same user. An idle session must
      not hide the editing block from an active session in the snapshot. *)
   let editing_blocks = Hashtbl.create 8 in
   List.iter
     (fun u ->
-      match Wire.get "user-id" u, Wire.get "editing-block-uuid" u with
-      | Some (Wire.String id), Some (Wire.String uuid)
-        when uuid <> "" && not (Hashtbl.mem editing_blocks id) ->
-          Hashtbl.add editing_blocks id uuid
+      let user_id = u.Sync_msg.user_presence_user_id in
+      match u.Sync_msg.user_presence_editing_block_uuid with
+      | Some uuid when uuid <> "" && not (Hashtbl.mem editing_blocks user_id) ->
+          Hashtbl.add editing_blocks user_id uuid
       | _ -> ())
     users;
   users
-  |> List.filter_map (fun u ->
-         match Wire.get "user-id" u with
-         | Some (Wire.String user_id) ->
-             (* cljs (or username name user-id) — first truthy, any type *)
-             let truthy = function
-               | Some (Wire.Nil) | None -> false
-               | Some (Wire.Bool false) -> false
-               | Some _ -> true
-             in
-             let display_name =
-               let username = Wire.get "username" u
-               and name = Wire.get "name" u in
-               if truthy username then Option.get username
-               else if truthy name then Option.get name
-               else Wire.String user_id
-             in
-             let base =
-               [ Wire.Keyword "user/uuid", Wire.String user_id
-               ; Wire.Keyword "user/name", display_name ]
-             in
-             let base =
-               match Wire.get "email" u with
-               | Some (Wire.String e) ->
-                   base @ [ (Wire.Keyword "user/email", Wire.String e) ]
-               | _ -> base
-             in
-             let fields =
-               match Hashtbl.find_opt editing_blocks user_id with
-               | Some uuid ->
-                   (Wire.Keyword "user/editing-block-uuid", Wire.String uuid) :: base
-               | _ -> base
-             in
-             Some (Wire.Map fields)
-         | _ -> None)
+  |> List.map (fun u ->
+         let user_id = u.Sync_msg.user_presence_user_id in
+         let display_name =
+           match
+             u.Sync_msg.user_presence_username, u.Sync_msg.user_presence_name
+           with
+           | Some username, _ -> username
+           | None, Some name -> name
+           | None, None -> user_id
+         in
+         let base =
+           [ Wire.Keyword "user/uuid", Wire.String user_id
+           ; Wire.Keyword "user/name", Wire.String display_name ]
+         in
+         let base =
+           match u.Sync_msg.user_presence_email with
+           | Some email -> base @ [ (Wire.Keyword "user/email", Wire.String email) ]
+           | None -> base
+         in
+         let fields =
+           match Hashtbl.find_opt editing_blocks user_id with
+           | Some uuid ->
+               (Wire.Keyword "user/editing-block-uuid", Wire.String uuid) :: base
+           | None -> base
+         in
+         Wire.Map fields)
   |> Sync_state.distinct_by (fun u ->
          match Wire.get "user/uuid" u with
          | Some (Wire.String s) -> s
@@ -132,9 +128,12 @@ let rtc_state_payload ~sync_counts (client : Sync_state.client) : Wire.t =
   in
   let ws_state = !(client.Sync_state.ws_state) in
   Wire.Map
-    [ Wire.Keyword "rtc-state"
-    , Wire.Map [ (Wire.Keyword "ws-state", Wire.Keyword ws_state) ]
-    ; Wire.Keyword "rtc-lock", Wire.Bool (ws_state = "open")
+    [ Wire.Keyword "repo", Wire.String client.repo
+    ; Wire.Keyword "rtc-state"
+    , Wire.Map
+        [ ( Wire.Keyword "ws-state"
+          , Wire.Keyword (Sync_state.string_of_ws_state ws_state) ) ]
+    ; Wire.Keyword "rtc-lock", Wire.Bool (ws_state = Sync_state.Ws_open)
     ; Wire.Keyword "online-users", Wire.Array !(client.online_users)
     ; Wire.Keyword "unpushed-block-update-count"
     , (match get "pending-local" with Wire.Int n -> Wire.Int n | _ -> Wire.Int 0)
@@ -159,7 +158,7 @@ let set_ws_state ~broadcast (client : Sync_state.client) ws_state =
   broadcast client
 
 let update_online_users ~broadcast (client : Sync_state.client)
-    (users : Wire.t list) =
+    (users : Sync_msg.user_presence_message list) =
   let users' = normalize_online_users users in
   if users' <> !(client.online_users) then begin
     client.online_users := users';

@@ -1,9 +1,8 @@
 # OCaml native host (experimental)
 
-**Status: experimental.** This optional self-drawn host does not replace the
-WebView desktop or Electron paths. LUI mobile backends remain maintained.
-Its native renderer comes from the pinned LUI SDK. The host links the current `logseq_ui_native` application
-library directly; it does not restore an older copy of the application logic.
+The desktop release workflow packages this self-drawn host using the pinned LUI SDK
+and the current `logseq_ui_native` application library. Windows 11 on Arm has a
+separate LUI WebView2 package. Both use the native SQLite worker.
 
 The application name and bundle identifier explicitly identify this backend
 as experimental. Only the native SQLite database worker is shipped; SQLite WASM
@@ -38,12 +37,25 @@ payloads are invalid; rebuild the launcher and OCaml entry together.
 
 ## Quick capture on macOS
 
-With Logseq running, press Command–Shift–L from any app to open Quick Add
-in a floating window. In **Settings → Keymap**, find **Global Quick Add**
-to change, disable, or reset the shortcut. The panel shows the graph from the last
-active Logseq window. Use Command–E or **Add to today** to submit the
-blocks to its journal. Closing the panel leaves edits in that graph's
-Quick Add draft.
+Open the installed app once, then press Command–Shift–L from any app,
+even after quitting Logseq. For the default profile in /Applications or
+~/Applications, macOS launchd starts the shortcut listener at sign-in
+and restarts it after termination. The shortcut is unavailable briefly
+during recovery or if macOS blocks background activity. The editor runs
+only while the panel is open. The database worker has its own lifetime.
+Change, disable, or reset **Global Quick Add** in **Settings → Shortcuts**.
+Disabling it stops the listener and removes the login job. Development
+builds and custom profiles register the shortcut for the current session.
+
+Use the graph menu at the top of Quick Add to switch between local graphs.
+Each graph keeps its own draft. Quick Add remembers the last destination
+independently of the main window. **Add to today** submits the blocks to
+that graph's journal. Press the same shortcut again in the foreground panel
+to submit the entire draft, even with blocks selected. From another app,
+the shortcut brings the panel forward without submitting. Launching the
+native executable with `--quick-capture`
+also opens the panel directly. The panel grows to 80% of the current
+display's usable height, then scrolls the editor.
 
 ## Native code blocks
 
@@ -73,6 +85,50 @@ an ellipsis, and the gutter keeps the original line numbers. Copy and save
 use the full source. Fold state lasts for the mounted editor. Other
 CodeMirror view decorations still require native rendering support.
 
+## Desktop releases
+
+Run **Build-Desktop-Release** on the desired branch. On `master` and
+`refactor/lui` in logseq/logseq, even the default `non-release` target
+signs and notarizes macOS apps and signs Windows executables. It uploads
+CI artifacts without publishing a release or signing a Sparkle feed.
+Other branches and forks can build unsigned test artifacts only.
+For a WebView2-only signed build, reuse desktop runs from the same branch
+with an already signed Windows worker. Choose `nightly`, `beta`, or
+`stable` on an official branch for a release.
+The workflow starts in draft mode. Each release uses its own
+`native-<channel>-<version>-<build>` tag and the selected commit.
+
+- macOS ships signed and notarized ZIPs for arm64 and x64. The bundle
+  checks for updates with Sparkle and asks before installing. Local builds
+  use the beta channel by default. Settings offers a manual check under
+  General and automatic checks under Advanced.
+- Linux ships x64 and arm64 tarballs. Windows ships an x64 ZIP.
+  These packages require manual upgrades.
+- The Windows on Arm ZIP launches `LogseqWeb/app.exe` with Microsoft
+  Edge WebView2. Both the host and worker are x64 binaries and require
+  Windows 11 x64 emulation. Validate this build on Windows on Arm.
+  The WebView host supports Markdown Mirror. The scheduled native snapshot
+  service runs only in the self-drawn host.
+
+The release job reuses the Apple and Azure signing credentials and reads
+`LOGSEQ_NATIVE_SPARKLE_PRIVATE_KEY` only in the macOS signing step.
+The signer verifies the archive against the public key in the app, then
+signs the architecture-specific appcast. A public release promotes the
+feeds to the rolling `native-<channel>` tag. Publishing a draft through
+GitHub requires the workflow on the default branch to handle the
+`release.published` event. Direct publication promotes the feeds in the
+same run. Draft and non-release builds never advance the feed.
+
+## Local graph data
+
+The self-drawn host asks the running SQLite worker for a snapshot on
+graph open and then hourly. A recent snapshot defers the next run to
+its original deadline. The graph's `backup/` directory retains the newest
+12 automatic database snapshots and preserves manual backups. Copy assets
+separately. Enable Markdown Mirror in Settings under Features to write
+changed pages under `mirror/markdown/`. Use Regenerate to export existing
+pages. Changes to these files do not flow back into SQLite.
+
 ## Build
 
 Use OCaml 5.5.2 and the LUI revision pinned by the repository installer.
@@ -98,8 +154,12 @@ active opam switch. Build metadata records the application revision and whether 
 plus the SDK revision and checkout state when a local SDK is supplied. Generated packages live in `deps/ui/_build/native-experimental`.
 The macOS builder embeds SDL3 directly in `Contents/Frameworks`, checks that
 no SDL2 or development-machine dependencies remain, and signs the bundle.
-End users do not need to install SDL3. Credential requests use the macOS Keychain; Linux
-currently reports credential storage as unsupported instead of leaving promises pending.
+End users do not need to install SDL3. Credential requests use the macOS Keychain and the
+Windows Credential Manager. Linux loads libsecret at runtime and uses the Secret Service
+when it is available through the process session bus. When libsecret, the session bus,
+or a Secret Service is unavailable, Linux stores credentials in the mode-0600
+`credentials-basic-text.json` file under the UI state directory; that fallback is
+plaintext-equivalent and is not OS encryption.
 
 On macOS, use `--identity` or set `LOGSEQ_MACOS_SIGNING_IDENTITY` to a local
 code signing identity. Use the same identity for each installed build so that
@@ -250,6 +310,23 @@ caret offset, closes the editor and waits for the block title to appear
 in the journal model. Close the app and stop its disposable DB worker
 before removing the test directory.
 
+To test an auxiliary window, start the isolated host directly with
+`--settings-window logseq_db_Demo` or `--quick-capture logseq_db_Demo`.
+Keep the Settings host's standard input open to simulate the parent
+window. Pass `--settings` or `--quick-capture` after the socket path in
+the smoke command. The Settings checks also run at the minimum window
+size with `LOGSEQ_WIDTH=700 LOGSEQ_HEIGHT=360`. On macOS the checks
+cover recording a global shortcut and showing it on hover in Quick Add.
+
+Run `python3 deps/ui/ocaml_host/native_relaunch_smoke.py /path/to/LogseqNative.app`
+to exercise Launch Services after quitting the main application, with the
+shortcut listener alone and with a Quick Add panel open. The test uses a
+temporary, separately signed bundle and disposable profile.
+Run the same command with `--managed` to test recovery after forced
+termination and removal of the login job on disable. This mode registers
+a temporary per-user launchd job and sends Control–Option–Shift–9
+using CoreGraphics. It requires permission to post keyboard events.
+
 The experimental macOS editor lane uses the same protocol and directory
 checks. On macOS, resolve `/tmp` to its canonical path before passing a
 fixture directory to the host. See the
@@ -267,20 +344,22 @@ carries `"v":1` and `"op"`. Replies are
 
 | Operation | Request fields | Result |
 | --- | --- | --- |
-| `tree` | Optional `target` and `visible` boolean | `frame` and `nodes` in retained preorder. Nodes report `id`, `parent`, `kind`, `identifier`, `label`, `text`, `parentBlockUuid`, `focused`, and `rect`. |
+| `tree` | Optional `target` and `visible` boolean | `frame` and `nodes` in retained preorder. Nodes report `id`, `parent`, `kind`, `identifier`, `label`, `text`, `parentBlockUuid`, `cmdkItemKey`, `focused`, and `rect`. |
 | `state` | None | `frame`, `phase`, `repo`, `route` path, current `page`, loaded `journals`, `rightSidebarOpen`, selected block UUIDs in `selected`, `editing`, and RTC sync state when the worker has broadcast it. Pages carry `uuid`, `title` and recursive `blocks`. Blocks carry `uuid`, `title` and `children`. RTC state carries `localTx`, `remoteTx`, `pendingLocal`, `pendingServer`, and `pendingAsset`. |
 | `navigate` | `path` such as `#/graphs` | `frame` at enqueue. This test-only navigation shortcut updates the same in-memory hash route used by product navigation. |
 | `click`, `activate` | `target` | `frame` at enqueue. Both send a primary click at the visible center of a unique node in the current hit path. |
 | `type` | `text` with committed UTF-8 text | `frame` at enqueue. |
 | `key` | SDL scancode name in `key`, optional `modifiers` array of `Ctrl`, `Shift`, `Alt`, `Meta` | `frame` at enqueue. Examples of key names include `Return`, `Escape`, `Left` and `A`. |
-| `wait` | Optional `afterFrame` and `timeoutMs` (default 5000, maximum 10000) | `frame` after the host has rendered and the event and render loop has been quiet for at least 50 ms. If supplied, `afterFrame` requires a strictly newer frame. |
+| `wait` | Optional `afterFrame`, `cmdkQuery` and `timeoutMs` (default 5000, maximum 10000) | `frame` after the host has rendered and the event and render loop has been quiet for at least 50 ms. `afterFrame` requires a strictly newer frame. `cmdkQuery` requires both the open command palette input and the query that produced its result groups to match the supplied text. |
 | `export-pdf` | None | `bytes` and base64 `data-b64` for the current page exported through the product PDF exporter. |
 | `invoke` | `name`, optional structured `args` array | Worker invoke result as lossless JSON `wire` plus a `transit` string. JSON objects `{ "kw": "..." }`, `{ "uuid": "..." }`, `{ "list": [...] }`, `{ "set": [...] }`, and `{ "map": [[key, value], ...] }` select non-string wire variants. |
 
 A target is an object with exact-match fields drawn from `id`, `kind`,
-`identifier`, `label`, `text` and `parentBlockUuid`. All supplied fields
+`identifier`, `label`, `text`, `parentBlockUuid` and `cmdkItemKey`. All supplied fields
 must match. Identifiers and labels are the retained accessibility properties.
 `parentBlockUuid` identifies the parent of a journal's add-block control.
+`cmdkItemKey` selects the command palette row by its item key, even if the
+row was remounted when search results arrived.
 Node IDs are valid only for the current mount. A `rect` gives the
 viewport- and scroll-clipped bounds in window-relative device pixels
 (`x`, `y`, `width`, `height`), or null for a node without visible
@@ -384,7 +463,9 @@ For a macOS Logseq bundle, copy [Info.plist](Info.plist) into
 `Contents/Resources/logseq-db-worker`, and fonts under
 `Contents/Resources/fonts`. Copy the existing `resources/img/{light,dark,system}-theme.png` files to
 `Contents/Resources/img/` for the Settings theme thumbnails. Keep the native
-libraries from the tested build.
+libraries from the tested build. The signed shortcut listener and Quick Add
+editor belong in `Contents/Helpers`. Putting either under `Contents/MacOS`
+can route Dock launches to that process after the main window quits.
 
 The Linux builder downloads the pinned pdfium-binaries `chromium/8179` archive
 (checksum-verified, cached under `deps/ui/_build/pdfium`) and installs

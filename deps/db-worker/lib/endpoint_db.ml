@@ -150,8 +150,6 @@ let q args =
                         , [ Wire.Keyword "error", Wire.Keyword "parser/query" ] ))))
         | _ -> invalid_arg "q expects an inputs vector"))
 
-let () = Read_query.register "thread-api/q" q
-
 (* :thread-api/datoms [repo & args] -> (apply d/datoms @conn args)
    cljs returns [e a v tx added] tuples. *)
 let datoms args =
@@ -205,8 +203,6 @@ let datoms args =
        in
        Db_worker_effect.pure (Wire.Array rows))
 
-let () = Read_query.register "thread-api/datoms" datoms
-
 (* :thread-api/pull [repo selector id] *)
 let pull args =
   let repo = require_repo args in
@@ -237,8 +233,6 @@ let pull args =
         | Wire.Array [ Wire.Keyword "block/name" ] -> Db_worker_effect.pure Wire.nil
         | _ -> pull_by (Ds_wire.entity_ref_of_transit id_t)))
 
-let () = Read_query.register "thread-api/pull" pull
-
 (* :thread-api/pull-many [repo selector ids] *)
 let pull_many args =
   let repo = require_repo args in
@@ -251,8 +245,6 @@ let pull_many args =
        Db_worker_effect.pure
          (Wire.Array
             (List.map (function Some p -> Ds_wire.transit_of_pulled p | None -> Wire.nil) pulled)))
-
-let () = Read_query.register "thread-api/pull-many" pull_many
 
 (* :thread-api/transact lives in endpoint_transaction.ml *)
 
@@ -269,8 +261,6 @@ let entity args =
             Db_worker_effect.pure
               (Wire.Tagged ("datascript/Entity", Ds_wire.entity_map_wire e))))
 
-let () = Read_query.register "thread-api/entity" entity
-
 (* :thread-api/db [repo] -> tagged datascript/DB *)
 let db args =
   let repo = require_repo args in
@@ -278,4 +268,10 @@ let db args =
    | None -> Db_worker_effect.pure Wire.nil
    | Some conn -> Db_worker_effect.pure (Ds_wire.transit_of_serializable_db (Datascript.serializable (Datascript.db conn))))
 
-let () = Dispatcher.register "thread-api/db" db
+let init () =
+  Read_query.register "thread-api/q" q;
+  Read_query.register "thread-api/datoms" datoms;
+  Read_query.register "thread-api/pull" pull;
+  Read_query.register "thread-api/pull-many" pull_many;
+  Read_query.register "thread-api/entity" entity;
+  Dispatcher.register "thread-api/db" db

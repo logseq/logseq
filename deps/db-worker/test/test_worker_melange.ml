@@ -144,6 +144,7 @@ let () =
 
 let () =
   Fest.Promise.test "graph replacement waits for a browser asset write already in progress" (fun () ->
+    Worker_core.init ();
     let repo = "logseq_db_asset-handoff" in
     let before = "0180a55d-0000-7000-0000-000000000010" in
     let after = "0180a55d-0000-7000-0000-000000000011" in
@@ -324,6 +325,37 @@ let sqlite_transaction_cases =
 
 let () =
   List.iter (fun (name, f) -> Fest.test name f) sqlite_transaction_cases;
+
+  Fest.Promise.test "node kv write waits for the shared sqlite lock" (fun () ->
+      let directory = mkdtemp (Filename.concat (tmpdir ()) "kv-lock-") in
+      let cleanup () =
+        if Node.Fs.existsSync directory then begin
+          Array.iter
+            (fun entry -> Node.Fs.unlinkSync (Filename.concat directory entry))
+            (Node.Fs.readdirSync directory);
+          Node.Fs.rmdirSync directory
+        end
+      in
+      set_env "LOGSEQ_WORKER_KV_DIR" directory;
+      let lock_db =
+        Sqlite.open_db ~path:(Filename.concat directory ".kv-store-write.sqlite")
+      in
+      Sqlite.exec lock_db ~sql:"begin immediate" ~bind:[||];
+      let write = Idb.set "first" "a" in
+      let pending_while_locked = Db_worker_effect.is_pending write in
+      (try Sqlite.exec lock_db ~sql:"rollback" ~bind:[||] with _ -> ());
+      Sqlite.close lock_db;
+      promise_finally
+        (promise_of_task
+           (Db_worker_effect.bind write (fun () ->
+                Db_worker_effect.map
+                  (fun value ->
+                    Fest.expect |> Fest.equal pending_while_locked true;
+                    Fest.expect |> Fest.equal value (Some "a"))
+                  (Idb.get "first"))))
+        (fun [@u] () ->
+          set_env "LOGSEQ_WORKER_KV_DIR" "";
+          cleanup ()));
 
   Fest.test "storage addresses decode persisted JSON arrays" (fun () ->
       List.iter

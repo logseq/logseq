@@ -56,8 +56,6 @@
 open Datascript
 open Test_shared
 
-(* Endpoint modules self-register via top-level Dispatcher.register
-   effects; force module init before invoking by name. *)
 let () = Worker_core.init ()
 
 (* ---------- deps/db/test/logseq/db_test.cljs ---------- *)
@@ -1275,9 +1273,6 @@ let test_transact_new_graph_refs_skips_pipeline_test () =
   Db_tx.transact_pipeline_fn := saved
 
 (* ---------- property/class/validate test helpers ---------- *)
-
-(* Force Endpoint_property module init so its Dispatcher.register effects run *)
-let () = ignore Endpoint_property.get_property_node_selector_data
 
 let str_contains (s : string) (sub : string) : bool =
   let ls = String.length s and lsub = String.length sub in
@@ -2961,6 +2956,184 @@ let test_add_existing_generated_value_to_closed_values_reparents_to_property () 
          (ent_uuid (db_of conn) value_uuid <> None)
    | None -> check "add-existing-generated-value reparented" false)
 
+(* Regression for master 188f9bc911: every same-text copy converts to one
+   choice, holders are repointed, and duplicate value blocks do not survive. *)
+let test_add_existing_values_to_closed_values_converts_every_copy () =
+  let conn =
+    Db_test_util.create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { Db_test_util.page =
+              Db_test_util.{ default_page with pg_title = Some "page1" };
+            Db_test_util.blocks =
+              [ Db_test_util.{ default_block with b_title = Some "b1";
+                                b_properties = [ "note", Db_test_util.Str "same" ] };
+                Db_test_util.{ default_block with b_title = Some "b2";
+                                b_properties = [ "note", Db_test_util.Str "same" ] } ] } ]
+      ()
+  in
+  let value_of title =
+    match Db_test_util.find_block_by_content (db_of conn) title with
+    | Some b -> (
+        match prop_value_ents b "user.property/note" with
+        | [ pv ] -> pv
+        | _ -> failwith (title ^ " note value missing"))
+    | None -> failwith (title ^ " missing")
+  in
+  let first = value_of "b1" and second = value_of "b2" in
+  Outliner_property.add_existing_values_to_closed_values conn
+    "user.property/note" [ uuid_of first ];
+  check "same-text copies become one choice"
+    (closed_values_content (db_of conn) "user.property/note" = [ "same" ]);
+  let holder_ids title =
+    match Db_test_util.find_block_by_content (db_of conn) title with
+    | Some b -> List.map (fun (e : entity) -> e.id) (prop_value_ents b "user.property/note")
+    | None -> []
+  in
+  check "every holder repoints to the canonical choice"
+    (holder_ids "b1" = [ first.id ] && holder_ids "b2" = [ first.id ]);
+  check "duplicate value copy is retracted"
+    (Ldb.ent_of_id (db_of conn) second.id = None)
+
+(* Regression for master 188f9bc911: picking another node's open text
+   value copies the value instead of sharing the other node's block. *)
+let test_batch_set_property_with_another_node_text_value_copies_it () =
+  let conn =
+    Db_test_util.create_conn_with_blocks
+      ~properties:
+        [ "note", Db_test_util.{ default_property with p_cardinality_many = true } ]
+      ~pages_and_blocks:
+        [ { Db_test_util.page =
+              Db_test_util.{ default_page with pg_title = Some "page1" };
+            Db_test_util.blocks =
+              [ Db_test_util.{ default_block with b_title = Some "b1";
+                                b_properties = [ "note", Db_test_util.Str "shared label" ] };
+                Db_test_util.{ default_block with b_title = Some "b2" } ] } ]
+      ()
+  in
+  let source_value =
+    match Db_test_util.find_block_by_content (db_of conn) "b1" with
+    | Some b -> (
+        match prop_value_ents b "user.property/note" with
+        | [ pv ] -> pv
+        | _ -> failwith "source value missing")
+    | None -> failwith "b1 missing"
+  in
+  let target_uuid =
+    match Db_test_util.find_block_by_content (db_of conn) "b2" with
+    | Some b -> uuid_of b
+    | None -> failwith "b2 missing"
+  in
+  Outliner_property.batch_set_property conn [ Wire.Uuid target_uuid ]
+    "user.property/note" (Wire.Int source_value.id) ();
+  match Db_test_util.find_block_by_content (db_of conn) "b2" with
+  | Some b2 -> (
+      match prop_value_ents b2 "user.property/note" with
+      | [ copied ] ->
+          check "picked text value is copied"
+            (copied.id <> source_value.id
+             && prop_value_content copied = "shared label");
+          check "copied value is owned by the target"
+            (match Ldb.ref_ent copied "block/parent" with
+             | Some parent -> parent.id = b2.id
+             | None -> false)
+      | _ -> check "picked text value is copied" false)
+  | None -> check "picked text value is copied" false
+
+(* Regression for master 98c290685a: dropping beside a cardinality-one
+   property value inserts ordinary content under the value's owner instead
+   of turning the dropped block into an invisible extra property value. *)
+let test_sibling_drop_on_single_value_moves_to_owner_outline () =
+  let conn =
+    Db_test_util.create_conn_with_blocks
+      ~properties:[ "text", Db_test_util.{ default_property with p_type = "default" } ]
+      ~pages_and_blocks:
+        [ { Db_test_util.page =
+              Db_test_util.{ default_page with pg_title = Some "page1" };
+            Db_test_util.blocks =
+              [ Db_test_util.{ default_block with b_title = Some "owner";
+                                b_properties = [ "text", Db_test_util.Str "owner value" ] };
+                Db_test_util.{ default_block with b_title = Some "moving" } ] } ]
+      ()
+  in
+  let owner =
+    match Db_test_util.find_block_by_content (db_of conn) "owner" with
+    | Some b -> b
+    | None -> failwith "owner missing"
+  in
+  let moving =
+    match Db_test_util.find_block_by_content (db_of conn) "moving" with
+    | Some b -> b
+    | None -> failwith "moving missing"
+  in
+  let value =
+    match prop_value_ents owner "user.property/text" with
+    | [ v ] -> v
+    | _ -> failwith "owner text value missing"
+  in
+  Outliner_core.move_blocks_conn conn [ moving ] value
+    { Outliner_core.default_insert_opts with sibling = true } [];
+  let moved =
+    match Ldb.ent_of_id (db_of conn) moving.id with
+    | Some b -> b
+    | None -> failwith "moving missing after move"
+  in
+  check "single-value sibling drop lands under owner"
+    (match Ldb.ref_ent moved "block/parent" with
+     | Some parent -> parent.id = owner.id
+     | None -> false);
+  check "single-value sibling drop is ordinary outline content"
+    (Ldb.value moved "logseq.property/created-from-property" = None)
+
+(* Regression for master 188f9bc911: closed choices reject non-choice
+   input without clearing the existing value. *)
+let test_batch_tag_replacement_validates_each_tag () =
+  let conn = Db_test_util.create_conn_with_blocks ~pages_and_blocks:
+    [Db_test_util.{ page = { default_page with pg_title = Some "Notes" };
+                    blocks = [{ default_block with b_title = Some "target" }] }] () in
+  let block = Option.get (Db_test_util.find_block_by_content (db_of conn) "target") in
+  let validate tags = Outliner_property.validate_batch_set_property conn
+      [block.id] "block/tags" tags in
+  let task = Wire.Array [Wire.Keyword "db/ident"; Wire.Keyword "logseq.class/Task"] in
+  validate task;
+  validate (Wire.Array [task]);
+  check "batch replacement rejects a non-tag after a valid tag"
+    (try validate (Wire.Array [task; Wire.Keyword "logseq.property/status"]); false
+     with Outliner_validate.Notification _ -> true)
+
+let test_set_block_property_with_no_matching_choice_is_refused () =
+  let conn =
+    Db_test_util.create_conn_with_blocks
+      ~properties:
+        [ "choice", Db_test_util.{ default_property with
+            p_closed_values =
+              [ { Db_test_util.cv_value = "Alpha"; cv_uuid = None; cv_ident = None;
+                  cv_icon = None; cv_properties = [] } ] } ]
+      ~pages_and_blocks:
+        [ { Db_test_util.page =
+              Db_test_util.{ default_page with pg_title = Some "page1" };
+            Db_test_util.blocks =
+              [ Db_test_util.{ default_block with b_title = Some "b1" } ] } ]
+      ()
+  in
+  let block_uuid =
+    match Db_test_util.find_block_by_content (db_of conn) "b1" with
+    | Some b -> uuid_of b
+    | None -> failwith "b1 missing"
+  in
+  Outliner_property.set_block_property conn (block_uuid_ref block_uuid)
+    "user.property/choice" (Wire.String "Alpha");
+  throws_with "non-choice value is refused"
+    "not a choice"
+    (fun () ->
+       Outliner_property.set_block_property conn (block_uuid_ref block_uuid)
+         "user.property/choice" (Wire.String "Beta"));
+  match Db_test_util.find_block_by_content (db_of conn) "b1" with
+  | Some b ->
+      check "refused choice leaves existing value"
+        (List.map prop_value_content (prop_value_ents b "user.property/choice")
+         = [ "Alpha" ])
+  | None -> check "refused choice leaves existing value" false
+
 (* (deftest upsert-closed-value! ...) *)
 let test_upsert_closed_value () =
   let cv_uuid = "aaaaaaaa-0000-4000-8000-00000000c001" in
@@ -3727,6 +3900,12 @@ let test_get_property_node_selector_data_prepares_worker_owned_db_data_test () =
                     "block/title", Wire.String "Topic" ] ] ];
         "block", kw_map [ "db/id", Wire.Int page_a_id ] ]
   in
+  let limited = Endpoint_property.property_node_selector_data db
+    (Wire.Map ((kw "node-limit", Wire.Int 1) :: Wire.as_map option)) in
+  check "limited selector exposes the current block"
+    (Wire.get "db/id" (Wire.get_exn "block" limited) = Some (Wire.Int page_a_id));
+  check "limited selector respects its bound"
+    (List.length (Wire.as_seq (Wire.get_exn "initial-choices" limited)) <= 1);
   let res =
     await
       (Dispatcher.invoke "thread-api/get-property-node-selector-data"
@@ -4012,6 +4191,11 @@ let endpoint_cases : unit Alcotest.test_case list =
     Alcotest.test_case "batch-remove-property" `Quick test_batch_remove_property;
     Alcotest.test_case "batch-remove-property-rejects-private-built-in-entity" `Quick test_batch_remove_property_rejects_private_built_in_entity;
     Alcotest.test_case "add-existing-values-to-closed-values" `Quick test_add_existing_values_to_closed_values;
+    Alcotest.test_case "add-existing-values-to-closed-values-converts-every-copy" `Quick test_add_existing_values_to_closed_values_converts_every_copy;
+    Alcotest.test_case "batch-set-property-with-another-node-text-value-copies-it" `Quick test_batch_set_property_with_another_node_text_value_copies_it;
+    Alcotest.test_case "batch tag replacement validates every tag" `Quick test_batch_tag_replacement_validates_each_tag;
+    Alcotest.test_case "set-block-property-with-no-matching-choice-is-refused" `Quick test_set_block_property_with_no_matching_choice_is_refused;
+    Alcotest.test_case "sibling-drop-on-single-value-moves-to-owner-outline" `Quick test_sibling_drop_on_single_value_moves_to_owner_outline;
     Alcotest.test_case "add-existing-generated-value-to-closed-values-reparents-to-property" `Quick test_add_existing_generated_value_to_closed_values_reparents_to_property;
     Alcotest.test_case "upsert-closed-value" `Quick test_upsert_closed_value;
     Alcotest.test_case "reorder-property-closed-value" `Quick test_reorder_property_closed_value;
@@ -4109,10 +4293,10 @@ let test_migrate_65_35_removes_file_graph_attributes () =
   check "migration is idempotent"
     (Db_migrate.migrate ~target_version:(Db_schema.parse_schema_version (String "65.35")) conn = None)
 
-let test_migrate_repairs_journals () =
+let test_migrate_repairs_journals ~minor () =
   let conn = Db_test_util.create_conn () in
   ignore (Datascript.transact_conn_string conn
-    "[{:db/ident :logseq.kv/schema-version :kv/value {:major 65 :minor 36}}
+    (Printf.sprintf "[{:db/ident :logseq.kv/schema-version :kv/value {:major 65 :minor %d}}
       {:db/ident :logseq.class/Journal :logseq.property.journal/title-format \"dd.MM.yyyy\"}
       {:block/uuid #uuid \"11111111-1111-1111-1111-111111111111\"
        :block/title \"2024-01-01\" :block/name \"2024-01-01\"
@@ -4123,13 +4307,14 @@ let test_migrate_repairs_journals () =
        :block/journal-day 20240102 :block/tags :logseq.class/Journal}
       {:block/uuid #uuid \"33333333-3333-3333-3333-333333333333\"
        :block/title \"02.01.2024\" :block/name \"02.01.2024\"
-       :block/tags :logseq.class/Page}]");
-  check "migration runs on a graph at 65.36" (Db_migrate.migrate conn <> None);
+       :block/tags :logseq.class/Page}]" minor));
+  check "migration runs on an older graph" (Db_migrate.migrate conn <> None);
   let db = Datascript.db conn in
   let version = Option.get (Datascript.entity db (Ident "logseq.kv/schema-version")) in
-  check "migration advances to 65.39"
+  check "migration preserves the configured formatter" (Ldb.journal_title_format db = "dd.MM.yyyy");
+  check "migration advances to 65.40"
     (Option.map Db_schema.parse_schema_version (Ldb.value version "kv/value")
-     = Some (Db_schema.parse_schema_version (String "65.39")));
+     = Some (Db_schema.parse_schema_version (String "65.40")));
   let check_page uuid title name =
     let page = Option.get (Datascript.entity db (Lookup_ref ("block/uuid", Uuid uuid))) in
     check ("retains correct journal title and name for " ^ uuid)
@@ -4146,7 +4331,8 @@ let test_migrate_repairs_journals () =
   check "the journal remains addressable by its day"
     (uuid (Ldb.get_journal_page_by_day db 20240102)
      = Some "22222222-2222-2222-2222-222222222222");
-  check "missing journal created-at is backfilled from updated-at"
+  if minor < 39 then
+    check "missing journal created-at is backfilled from updated-at"
     (Option.bind (Ldb.get_journal_page_by_day db 20240101)
         (fun journal -> Ldb.value journal "block/created-at")
      = Some (Int64 1704100000000L));
@@ -4189,7 +4375,8 @@ let () =
     ; "render-affected-keys", Test_render_affected_keys_native.cases
     ; "master-migrations",
       [ Alcotest.test_case "migrate-65-35-removes-file-graph-attributes" `Quick test_migrate_65_35_removes_file_graph_attributes
-      ; Alcotest.test_case "migrate-repairs-journals" `Quick test_migrate_repairs_journals ]
+      ; Alcotest.test_case "migrate-repairs-journals" `Quick (test_migrate_repairs_journals ~minor:36)
+      ; Alcotest.test_case "repair stale journal names from 65.39" `Quick (test_migrate_repairs_journals ~minor:39) ]
     ; "db-worker", Test_db_worker_native.cases
     ; "platform", Test_platform_native.cases
     ; "search-benchmark", Test_search_benchmark_native.cases

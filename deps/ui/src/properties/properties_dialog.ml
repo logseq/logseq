@@ -345,7 +345,7 @@ and on_type_chosen d name ty =
    switches to the anchored popover spec (32px input + 32px rows) —
    master's mod+p picker is that compact dropdown, not the roomier
    centered-card variant *)
-let async_select ~placeholder ?(compact = false) ?(presentation = Sel.Standard) ?(multiple_choices = false) ?(clear_input_on_choice = false) ?(new_case_sensitive = false) ?new_option ?on_search ?selected_keys ?mixed_keys ?extra_items ?(search_delay_ms = 0)
+let async_select ~placeholder ?(compact = false) ?(presentation = Sel.Standard) ?(multiple_choices = false) ?(clear_input_on_choice = false) ?(new_case_sensitive = false) ?new_option ?on_search ?on_load_more ?selected_keys ?mixed_keys ?extra_items ?(search_delay_ms = 0)
     fetch : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
@@ -370,7 +370,7 @@ let async_select ~placeholder ?(compact = false) ?(presentation = Sel.Standard) 
   run ();
   let load_sig = Signal.value load_st in
   Sel.view ~placeholder ~compact ~presentation ~multiple_choices
-    ~clear_input_on_choice ~new_case_sensitive ?new_option ?on_search
+    ~clear_input_on_choice ~new_case_sensitive ?new_option ?on_search ?on_load_more
     ?selected_keys ?mixed_keys ?extra_items ~search_delay_ms
     ~items_st:
       (Logseq_el.own context
@@ -819,7 +819,7 @@ let value_edit_view d prop : t =
          let* eligible = eligible_for closed (owners d) in
          Js.Promise.resolve (value_items ~closed_values:eligible ~on_pick prop [])))
     else if List.mem ty [ "node"; "page"; "class"; "property"; "asset" ] then
-      let _, initial, on_search =
+      let _, initial, on_search, on_load_more =
         V.node_items_source ~block_uuid:d.d_target.uuid ~prop
           ~on_pick
       in
@@ -831,7 +831,7 @@ let value_edit_view d prop : t =
           first_fetch := false;
           initial)
         else
-          let _, items, _ =
+          let _, items, _, _ =
             V.node_items_source ~block_uuid:d.d_target.uuid ~prop ~on_pick
           in
           items
@@ -844,7 +844,7 @@ let value_edit_view d prop : t =
          ~mixed_keys:(Signal.value mixed)
          ~extra_items:(Signal.value created)
          ?new_option:on_new
-         ~on_search:(Some on_search) fetch)
+         ?on_load_more ~on_search:(Some on_search) fetch)
     else
       Lui_elements.mount context ?parent (async_select ~placeholder ~compact:(d.d_placement <> Centered) ~selected_keys:(Signal.value selected)
          ~mixed_keys:(Signal.value mixed)

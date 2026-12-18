@@ -36,8 +36,8 @@
      computed without unbounded iteration) is asserted.
    - ensure-built-in-data-live-repair-assigns-canonical-revision: cljs
      registers worker-pipeline/transact-pipeline explicitly; OCaml
-     Worker_pipeline only registers itself at module init when the
-     module is linked, so the test installs
+     Worker_pipeline is initialized by the full worker composition, so
+     this standalone test installs
      Db_tx.transact_pipeline_fn := Some Worker_pipeline.transact_pipeline
      under try/finally restore (mirroring the cljs registration).
    - cljs entity-map fixtures asserting {:kv/value {:major .. :minor ..}}

@@ -69,6 +69,8 @@ module Z = struct
   external describe : schema -> string -> schema = "describe"
     [@@mel.send]
   external passthrough : schema -> schema = "passthrough" [@@mel.send]
+  external lazy_ : (unit -> schema) -> schema = "lazy"
+    [@@mel.module "zod/v3"]
 end
 
 external console_error : 'a array -> unit = "error"
@@ -189,6 +191,55 @@ let api_upsert_nodes call_api args =
        [| arg args "operations"
         ; js_obj [ ("dry-run", arg args "dry-run") ]
        |])
+
+let dry_run_options args =
+  match Js.Undefined.toOption (get_index args "dry-run") with
+  | Some value -> js_obj ["dry-run", value]
+  | None -> js_obj []
+
+let api_insert_block_tree call_api args =
+  call_api "logseq.cli.insertBlockTree"
+    (Js.Json.array
+       [| js_obj
+            [ ("targetId", arg args "targetId")
+            ; ("position", arg args "position")
+            ; ("blocks", arg args "blocks")
+            ]
+        ; dry_run_options args
+       |])
+
+let api_move_blocks call_api args =
+  call_api "logseq.cli.moveBlocks"
+    (Js.Json.array
+       [| js_obj
+            [ ("blockIds", arg args "blockIds")
+            ; ("targetId", arg args "targetId")
+            ; ("position", arg args "position")
+            ]
+        ; dry_run_options args
+       |])
+
+(* The schema converter detects recursive types by identity. *)
+let block_node_schema () =
+  let rec node = lazy (
+       Z.object_
+         (js_obj
+            [ ( "title"
+              , Z.describe (Z.string ())
+                  "Block content. [[Page name]] links a page and creates it if missing; [[uuid]] links an existing node. #tags are kept as text." )
+            ; ( "uuid"
+              , Z.describe (Z.optional (Z.string ()))
+                  "Optional new uuid for the block" )
+            ; ( "children"
+              , Z.describe
+                  (Z.optional (Z.array (Z.lazy_ (fun () -> Lazy.force node))))
+                  "Child blocks" )
+            ])) in
+  Lazy.force node
+
+let dry_run_schema () =
+  Z.describe (Z.optional (Z.boolean ()))
+    "Validate and build the change without writing it"
 
 type call_api = string -> Js.Json.t -> Js.Json.t Js.Promise.t
 
@@ -337,6 +388,50 @@ let api_tools : (string * tool_fn * Js.Json.t) list =
                     "Pretend to do batch update. Does everything \
                      except actually commit change to db e.g. \
                      validation." )
+              ] )
+        ] )
+  ; ( "insertBlockTree"
+    , api_insert_block_tree
+    , js_obj
+        [ ("title", Js.Json.string "Insert Block Tree")
+        ; ( "description"
+          , Js.Json.string
+              "Inserts blocks, each with optional nested children, at a position relative to a target block or page, in one change.
+               Look up uuids with getPage first. Names aren't accepted as ids.
+               * position - Where the blocks go relative to targetId:
+               * append (default) / prepend - as the last / first children of the target block or page
+               * before / after - as siblings right before / after the target block (not valid for a page)
+               Returns the created blocks as a tree with their uuids, so later calls can target them." )
+        ; ( "inputSchema"
+          , js_obj
+              [ ( "targetId"
+                , Z.describe (Z.string ()) "uuid of the target block or page" )
+              ; ( "position"
+                , Z.optional (Z.enum_ [| "append"; "prepend"; "before"; "after" |]) )
+              ; ("blocks", Z.array (block_node_schema ()))
+              ; ("dry-run", dry_run_schema ())
+              ] )
+        ] )
+  ; ( "moveBlocks"
+    , api_move_blocks
+    , js_obj
+        [ ("title", Js.Json.string "Move Blocks")
+        ; ( "description"
+          , Js.Json.string
+              "Moves existing blocks, together with their children, to a position relative to a target block or page, in one change.
+               Look up uuids with getPage first. The moved blocks keep their current order in the outline.
+               * position - before / after: siblings right before / after the target block (not valid for a page);
+               first-child / last-child: first / last children of the target block or page.
+               A block can't be moved into its own children, and pages can't be moved." )
+        ; ( "inputSchema"
+          , js_obj
+              [ ( "blockIds"
+                , Z.describe (Z.array (Z.string ())) "uuids of the blocks to move" )
+              ; ( "targetId"
+                , Z.describe (Z.string ()) "uuid of the target block or page" )
+              ; ( "position"
+                , Z.enum_ [| "before"; "after"; "first-child"; "last-child" |] )
+              ; ("dry-run", dry_run_schema ())
               ] )
         ] )
   ; ( "searchBlocks"

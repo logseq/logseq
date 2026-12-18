@@ -159,7 +159,7 @@ and apply_pending () : unit Ui_task.t =
   (* unioned affected-keys of the batch; [] = unknown/no info -> sync
      subs run unfiltered *)
   let affected =
-    if deltas = [] then []
+    if unknown || deltas = [] then []
     else List.concat_map Page_delta.delta_affected deltas
   in
   let finish ~resync () =
@@ -379,6 +379,16 @@ and apply_pending () : unit Ui_task.t =
         finish ~resync:true ();
         Ui_task.resolve ())
 
+let invalidate_all h =
+  pending_unknown_delta := true;
+  h.invalidate_pull_caches ()
+
+(* A stream gap needs the delta-less reload path without a synthetic
+   transaction reaching plugin hooks. *)
+let on_stream_restored () =
+  invalidate_all (hooks_or_fail ());
+  schedule_reload ()
+
 (* "sync-db-changes" entry point — the worker broadcast lands here from
    Worker_events.dispatch with the whole tx report *)
 let on_db_changes (payload : Wire.t) =
@@ -388,9 +398,7 @@ let on_db_changes (payload : Wire.t) =
    | Some delta ->
        pending_deltas := delta :: !pending_deltas;
        h.invalidate_pull_uuids (Page_delta.delta_uuids delta)
-   | None ->
-       pending_unknown_delta := true;
-       h.invalidate_pull_caches ());
+   | None -> invalidate_all h);
   (match
      Option.bind (Wire.get payload "tx-meta")
        (fun tm -> Wire.get tm "outliner-op")

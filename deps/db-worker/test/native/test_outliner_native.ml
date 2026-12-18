@@ -3803,6 +3803,60 @@ let ordered_child_titles (block : entity) : string list =
   Ldb.sort_by_order (Ldb.ref_ents block "block/_parent")
   |> List.filter_map ent_title
 
+(* Replay the selections from the Outdent Veil model in both modes. *)
+let test_outdent_selection_order () =
+  let block title children =
+    { default_block with b_title = Some title; b_children = children }
+  in
+  let run logical selection lifted remaining first second =
+    let inner =
+      [ block "9" []; block "3" [ block "7" [] ]; block "4" [ block "8" [] ]; block "5" [] ]
+    in
+    let conn = create_conn_with_blocks
+        ~pages_and_blocks:
+          [ { page = { default_page with pg_title = Some "Outline" }
+            ; blocks = [ block "1" [ block "2" inner ]; block "6" [] ] } ] ()
+    in
+    let selected = List.map (find_block conn) selection in
+    Outliner_core.indent_outdent_blocks_conn conn selected false ~logical_outdenting:logical [];
+    let children title = ordered_child_titles (find_block conn title) in
+    let expect label =
+      let mode = if logical then "logical" else "direct" in
+      Alcotest.(check (list string)) (String.concat " " (mode :: label :: selection))
+    in
+    expect "page" [ "1"; "6" ] (ordered_child_titles (Option.get (find_page conn "Outline")));
+    expect "lifted" ("2" :: lifted) (children "1");
+    expect "remaining" ("9" :: remaining) (children "2");
+    expect "first children" ("7" :: first) (children "3");
+    expect "second children" ("8" :: second) (children "4")
+  in
+  List.iter
+    (fun logical ->
+       let check_case = run logical in
+       check_case [ "3"; "6" ] [] [ "3"; "4"; "5" ] [] [];
+       check_case [ "3"; "4"; "5"; "6" ] [ "3"; "4"; "5" ] [] [] [];
+       check_case [ "3" ] [ "3" ] (if logical then [ "4"; "5" ] else [])
+         (if logical then [] else [ "4"; "5" ]) [];
+       check_case [ "3"; "4" ] [ "3"; "4" ] (if logical then [ "5" ] else [])
+         [] (if logical then [] else [ "5" ]))
+    [ false; true ]
+
+(* Placing a beside a1 would make a its own parent in TreeIntegrity.moveBlock. *)
+let test_move_beside_direct_child () =
+  let conn = nested_outline_conn () in
+  let move_after_a1 title =
+    move_blocks_bang conn [ find_block conn title ] (find_block conn "a1")
+      ~opts:{ Outliner_core.default_insert_opts with sibling = true } ()
+  in
+  let page_children () = ordered_child_titles (Option.get (find_page conn "page1")) in
+  let children () = ordered_child_titles (find_block conn "a") in
+  move_after_a1 "a";
+  Alcotest.(check (list string)) "parent stays on page" [ "a"; "b"; "c" ] (page_children ());
+  Alcotest.(check (list string)) "children stay put" [ "a1"; "a2" ] (children ());
+  move_after_a1 "b";
+  Alcotest.(check (list string)) "unrelated block leaves page level" [ "a"; "c" ] (page_children ());
+  Alcotest.(check (list string)) "sibling move succeeds" [ "a1"; "b"; "a2" ] (children ())
+
 (* cljs moves-keep-selected-descendants-under-their-ancestor — a selected
    descendant covered by a selected ancestor is not a move root. *)
 let test_moves_keep_selected_descendants_under_their_ancestor () =
@@ -3958,6 +4012,8 @@ let core_cases : unit Alcotest.test_case list =
     Alcotest.test_case "test-delete-page-with-outliner-core" `Quick test_delete_page_with_outliner_core;
     Alcotest.test_case "delete-blocks-page-ancestor-keeps-nested-root" `Quick test_delete_blocks_page_ancestor_keeps_nested_root;
     Alcotest.test_case "moves-keep-selected-descendants" `Quick test_moves_keep_selected_descendants_under_their_ancestor;
+    Alcotest.test_case "move-beside-direct-child" `Quick test_move_beside_direct_child;
+    Alcotest.test_case "outdent-selection-order" `Quick test_outdent_selection_order;
     Alcotest.test_case "move-root-across-journals-then-delete-target" `Quick test_move_root_across_journals_then_delete_target;
     Alcotest.test_case "move-blocks-up-down-click-order" `Quick test_move_blocks_up_down_click_order;
     Alcotest.test_case "move-nested-pages-up-down-click-order" `Quick test_move_nested_pages_up_down_click_order;

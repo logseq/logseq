@@ -1059,7 +1059,10 @@ let refresh_page_then ?owner after : unit Js.Promise.t =
   let owner = refresh_owner_for owner in
   let context = Runtime.model () in
   let current () = refresh_current ?owner context in
-  match context.Model.repo, context.Model.route_page with
+  if !Quick_add_state.standalone then (
+    let* () = Quick_add_state.refresh ~current () in
+    if current () then after () else Js.Promise.resolve ())
+  else match context.Model.repo, context.Model.route_page with
   | Some repo, Some page -> (
       let reserved =
         match owner with
@@ -1173,6 +1176,7 @@ type queued_save =
   ; source : bool
   ; opts : Wire.t
   ; revision : int
+  ; quick_add_revision : int
   ; editor : S.editing option
   }
 let pending_save : queued_save option ref = ref None
@@ -1242,9 +1246,8 @@ let submit_result ?(invoke3 = Runtime.invoke3) ?current ?(capture_history = true
         if current () then begin
           (* Master outliner pipeline clears :editor/start-pos after each tx. *)
           S.clear_editor_start_pos ();
-          (match Wire.get r "delta" with
-           | Some d -> Page_delta.stash_deferred d
-           | None -> ())
+          if not !Quick_add_state.standalone then
+            Option.iter Page_delta.stash_deferred (Wire.get r "delta")
         end;
         Js.Promise.resolve (if current () then Some r else None)
       in
@@ -1291,7 +1294,8 @@ let accept_save ?opts uuid title =
   in
   incr autosave_revision;
   let save =
-    { context; origin; uuid; title; source; opts; revision = !autosave_revision; editor }
+    { context; origin; uuid; title; source; opts; revision = !autosave_revision; editor
+    ; quick_add_revision = Quick_add_state.revision () }
   in
   Hashtbl.replace autosave_revisions (context.repo, uuid) save.revision;
   save
@@ -1360,6 +1364,7 @@ let save_pending_result ?current ?(refresh_quick_add = true) save =
       (* CodeMirror already owns the accepted source buffer; a full
          quick-add reload would remount the editor and drop focus. *)
       | true, Some _, Some editor when refresh_quick_add && editor.S.scope = "quick-add"
+           && save.quick_add_revision = Quick_add_state.revision ()
            && save.context.repo = (Runtime.model ()).Model.repo
            && not (code_block save.uuid)
            && Dialogs_state.is_open "quick-add" ->
@@ -1906,7 +1911,7 @@ let splice_journals_for ?owner ?(strict = false) ~props (deltas : Wire.t list) :
 
 let splice_journals ?strict deltas = splice_journals_for ?strict ~props:false deltas
 
-let refresh_via_delta ?owner (resp : Wire.t option) : unit Js.Promise.t =
+let refresh_route_via_delta ?owner (resp : Wire.t option) : unit Js.Promise.t =
   let owner = refresh_owner_for owner in
   let context = Runtime.model () in
   let current () = refresh_current ?owner context in
@@ -1973,13 +1978,36 @@ let refresh_via_delta ?owner (resp : Wire.t option) : unit Js.Promise.t =
         Js.Promise.resolve ())
   | _ -> refresh_page_then ?owner (fun () -> Js.Promise.resolve ())
 
+(* Quick Add owns a separate tree. Reconcile it before restoring focus,
+   including operations such as selection deletion that bypass apply_and_refresh.
+   A standalone capture has no underlying journal route to reload. *)
+let refresh_via_delta ?owner resp =
+  if not (Dialogs_state.ready () && Dialogs_state.is_open "quick-add") then
+    refresh_route_via_delta ?owner resp
+  else
+    let context = Runtime.model () in
+    let current () = refresh_current ?owner context && Dialogs_state.is_open "quick-add" in
+    let* () = Quick_add_state.refresh ~current () in
+    let* () =
+      if not (current ()) then Js.Promise.resolve () else
+      let delta = Option.bind resp (fun r -> Wire.get r "delta") in
+      Option.iter (fun d -> S.prune_overrides (Page_delta.delta_uuids d)) delta;
+      let affected = Option.fold ~none:[] ~some:Page_delta.delta_affected delta in
+      Subs_state.promise_of_task (Runtime.hooks.refresh_property_areas_affected affected)
+    in
+    if !Quick_add_state.standalone || not (refresh_current ?owner context)
+    then Js.Promise.resolve ()
+    else refresh_route_via_delta ?owner resp
+
 let save_committed ?(after = fun () -> ()) save =
   let owner = Option.map refresh_owner save.origin in
   let* result = save_pending_result save in
   match result, owner with
   | Some _, Some owner when save_editor_current save
       && refresh_current ~owner save.context ->
-      let* () = refresh_via_delta ~owner result in
+      (* save_pending_result already reconciled the draft, even if focus moved. *)
+      let* () = if !Quick_add_state.standalone then Js.Promise.resolve ()
+        else refresh_route_via_delta ~owner result in
       let* () = require_refresh_success owner in
       if refresh_current ~owner save.context && save_editor_matches save then after ();
       Js.Promise.resolve ()
@@ -1990,13 +2018,7 @@ let apply_and_refresh ?opts ops =
   let owner = refresh_owner_for None in
   let current () = refresh_current ?owner context in
   let* resp = apply_result_for ~current context ?opts ops in
-  if not (current ()) then Js.Promise.resolve () else begin
-  (* the quick-add dialog's block list lives outside
-            .page-blocks-inner; a page refresh alone won't repaint it *)
-  if Dialogs_state.ready () && Dialogs_state.is_open "quick-add" then
-    Quick_add_state.reload ();
-  refresh_via_delta ?owner resp
-  end
+  if current () then refresh_via_delta ?owner resp else Js.Promise.resolve ()
 
 let apply_and_refresh_deferred ?opts ops =
   let context = Runtime.model () in
@@ -2004,7 +2026,8 @@ let apply_and_refresh_deferred ?opts ops =
   let current () = refresh_current ?owner context in
   let* resp = apply_result_for ~current context ?opts ops in
   if not (current ()) then Js.Promise.resolve () else
-  if S.ready () && S.editing () <> None then (
+  if !Quick_add_state.standalone then refresh_via_delta ?owner resp
+  else if S.ready () && S.editing () <> None then (
     (* the deferred refresh would drop the op's delta — queue it so the
        next refresh/broadcast merges the saves it carries *)
     (match Option.bind resp (fun r -> Wire.get r "delta") with
@@ -2053,7 +2076,7 @@ let schedule_save uuid title =
     match !pending_save with
     | Some current when current == save ->
         if context_current context
-           && (!S.structure_pending
+           && (S.structure_pending ()
                || !autocomplete_owns_save_block save.uuid)
         then pending_save_ready := Some save_when_ready
         else begin
@@ -2067,7 +2090,7 @@ let schedule_save uuid title =
 
 
 let resume_pending_save () =
-  if not !S.structure_pending then
+  if not (S.structure_pending ()) then
     match !pending_save_ready with
     | Some save -> pending_save_ready := None; save ()
     | None -> ()
@@ -2175,24 +2198,35 @@ let apply_and_refresh_result ?opts ops =
 
 
 
+let fetch_block_for_editor_resync repo uuid =
+  let* result = Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
+    (Wire.Array [Wire.Map
+      [Wire.kw "id", Wire.Uuid uuid;
+       Wire.kw "opts", Wire.Map [Wire.kw "children?", Wire.Bool false]]])
+  in
+  check_loader_result result;
+  Js.Promise.resolve
+    (List.find_map (fun pair ->
+       match Wire.block_of_pair pair with
+       | Some (Wire.Map _ as block)
+         when Wire.map_get_uuid block "block/uuid" = Some uuid ->
+           Some (Decode.block_of_wire block)
+       | _ -> None) (Wire.elems result))
+
 let block_for_editor_resync (context : Model.t) (e : S.editing) =
   match e.scope, context.repo with
   | "quick-add", Some repo ->
       (* The dialog keeps its own block snapshot. It can still contain
          the pre-save title when autosave advances the editor's base. *)
-      let* result = Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo)
-        (Wire.Array [Wire.Map
-          [Wire.kw "id", Wire.Uuid e.uuid;
-           Wire.kw "opts", Wire.Map [Wire.kw "children?", Wire.Bool false]]])
-      in
-      check_loader_result result;
-      Js.Promise.resolve
-        (List.find_map (fun pair ->
-           match Wire.block_of_pair pair with
-           | Some (Wire.Map _ as block)
-             when Wire.map_get_uuid block "block/uuid" = Some e.uuid ->
-               Some (Decode.block_of_wire block)
-           | _ -> None) (Wire.elems result))
+      fetch_block_for_editor_resync repo e.uuid
+  | scope, Some repo
+    when Option.exists (fun source -> source.S.source_kind = S.Field_editor)
+           (S.block_source scope) ->
+      (* Field-editor snapshots are presentation data, not a live canonical
+         block source. A filtered table row can even disappear while its
+         popup editor remains open, so resync must read the worker's current
+         block instead of rewinding the edit to the stale opening snapshot. *)
+      fetch_block_for_editor_resync repo e.uuid
   | _ ->
       (* External editors can outlive their debounced property data. *)
       let* () =

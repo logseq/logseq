@@ -300,6 +300,28 @@ let journal_title_format db : string =
        | _ -> "MMM do, yyyy")
   | None -> "MMM do, yyyy"
 
+let journal_title_updates db ids =
+  let formatter = journal_title_format db in
+  Seq.flat_map (fun id ->
+    match ent_of_id db id with
+    | Some page when is_journal page ->
+        (match int_value page "block/journal-day" with
+         | None -> Seq.empty
+         | Some day ->
+             let title = journal_title_of_day day formatter in
+             [ "block/title", title; "block/name", page_name_sanity_lc title ]
+             |> List.to_seq
+             |> Seq.filter_map (fun (attr, text) ->
+                  if value page attr = Some (String text) then None
+                  else Some (Add (Entity_id id, attr, String text))))
+    | _ -> Seq.empty) ids
+  |> List.of_seq
+
+let all_journal_title_updates db =
+  datoms db Avet ~a:"block/journal-day" ()
+  |> Seq.map (fun (d : datom) -> d.e)
+  |> journal_title_updates db
+
 (* entity-plus/lookup-kv-then-entity :block/raw-title — journal pages
    get their formatted journal title; everything else falls back to
    :block/title. *)

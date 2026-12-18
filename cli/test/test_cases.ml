@@ -3641,16 +3641,85 @@ let () =
             Js.Promise.resolve pass)));
 
   let sync_graph_id = "11111111-1111-1111-1111-111111111111" in
-  let sync_remote_graph_transit =
-    "[[\"^ \",\"~:graph-name\",\"alpha\",\"~:graph-id\",\"~u" ^ sync_graph_id
-    ^ "\",\"~:graph-e2ee?\",false]]"
+  Array.iter
+    (fun (label, response, options, exit_code, expected) ->
+      test_promise ("sync grant-access " ^ label) (fun () ->
+          let root = temp_dir "logseq-cli-grant-" in
+          let server =
+            invoke_server (fun body ->
+                if Js.String.includes ~search:"db-sync-grant-graph-access" body
+                then response
+                else "null")
+          in
+          with_server server (fun base_url ->
+              let* output =
+                run_cli_p
+                  ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+                  (Array.append options
+                     [|
+                       "--root-dir";
+                       root;
+                       "--graph";
+                       "alpha";
+                       "sync";
+                       "grant-access";
+                       "--graph-id";
+                       sync_graph_id;
+                       "--email";
+                       "user@example.com";
+                     |])
+              in
+              remove_tree root;
+              assert_true "grant exit" (output.code = exit_code)
+                (Printf.sprintf "expected exit %d, got %d: %s %s" exit_code
+                   output.code output.stdout output.stderr);
+              Array.iter (expect_named_contains label output.stdout) expected;
+              Js.Promise.resolve pass)))
+    [|
+      ( "reports error in human output",
+        {|["~#error",["^ ","~:message","Missing public key"]]|},
+        [||],
+        1,
+        [| "Missing public key" |] );
+      ( "reports js/Error in JSON",
+        {|["~#js/Error",["^ ","~:message","Graph encryption key grant incomplete"]]|},
+        [| "--output"; "json" |],
+        1,
+        [| "\"status\":\"error\""; "Graph encryption key grant incomplete" |] );
+      ( "succeeds on nil",
+        "null",
+        [| "--output"; "json" |],
+        0,
+        [| "\"status\":\"ok\"" |] );
+    |];
+  let sync_remote_graph_transit graph_id =
+    "[\"^ \",\"~:graph-name\",\"alpha\",\"~:graph-id\",\"~u" ^ graph_id
+    ^ "\",\"~:graph-e2ee?\",false,\"~:schema-version\",\"65.40\"]"
   in
-  let sync_invoke_response download_requests body =
+  let invoke_args body =
+    match Json_util.object_of_json_string body with
+    | Some object_ -> (
+        match
+          Option.bind (Js.Dict.get object_ "argsTransit") Js.Json.decodeString
+        with
+        | Some args -> Transit_melange.Transit.Json.(of_string args |> to_edn)
+        | None ->
+            fail_test ("missing invoke argsTransit: " ^ body);
+            Edn_util.vector_vec Vec.empty)
+    | None ->
+        fail_test ("invalid invoke JSON body: " ^ body);
+        Edn_util.vector_vec Vec.empty
+  in
+  let sync_invoke_response ?(graph_ids = [ sync_graph_id ]) download_requests
+      body =
     if Js.String.includes ~search:"thread-api/set-db-sync-config" body then
       Some "true"
     else if
       Js.String.includes ~search:"thread-api/db-sync-list-remote-graphs" body
-    then Some sync_remote_graph_transit
+    then
+      Some
+        ("[" ^ String.concat "," (List.map sync_remote_graph_transit graph_ids)
+       ^ "]")
     else if Js.String.includes ~search:"thread-api/q" body then Some "0"
     else if
       Js.String.includes ~search:"thread-api/db-sync-download-graph-by-id" body
@@ -3661,6 +3730,72 @@ let () =
       fail_test ("unexpected invoke body: " ^ body);
       None)
   in
+  test_promise "sync download rejects an ambiguous remote graph name" (fun () ->
+      let root = temp_dir "logseq-cli-download-ambiguous-" in
+      let download_requests = ref 0 in
+      let graph_ids =
+        [ sync_graph_id; "22222222-2222-2222-2222-222222222222" ]
+      in
+      let server =
+        invoke_server (fun body ->
+            Option.get (sync_invoke_response ~graph_ids download_requests body))
+      in
+      with_server server (fun base_url ->
+          let* output =
+            run_cli_p
+              ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [|
+                "--root-dir"; root; "--graph"; "alpha"; "--output"; "json";
+                "sync"; "download";
+              |]
+          in
+          remove_tree root;
+          assert_true "download exit" (output.code = 1) output.stdout;
+          expect_named_contains "ambiguous name" output.stdout "ambiguous";
+          assert_true "no download" (!download_requests = 0)
+            "download started for an ambiguous graph";
+          Js.Promise.resolve pass));
+  test_promise "sync download sends the remote schema version" (fun () ->
+      let root = temp_dir "logseq-cli-download-schema-" in
+      let download_requests = ref 0 in
+      let download_body = ref None in
+      let server =
+        invoke_server (fun body ->
+            if
+              Js.String.includes
+                ~search:"thread-api/db-sync-download-graph-by-id" body
+            then download_body := Some body;
+            Option.get (sync_invoke_response download_requests body))
+      in
+      with_server server (fun base_url ->
+          let* output =
+            run_cli_p
+              ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [|
+                "--root-dir"; root; "--graph"; "alpha"; "--output"; "json";
+                "sync"; "download";
+              |]
+          in
+          remove_tree root;
+          ignore (expect_cli_exit_zero "sync download" output);
+          match !download_body with
+          | None ->
+              fail_test "missing download request";
+              Js.Promise.resolve pass
+          | Some body ->
+              let args_option = Edn_util.as_seq (invoke_args body) in
+              assert_true "invoke args vector" (Option.is_some args_option)
+                "download invoke arguments must be a vector";
+              let args = Option.get args_option in
+              assert_true "download arg count" (Vec.length args = 5)
+                "download must include the schema-version argument";
+              assert_true "fresh download flag"
+                (Edn_util.as_bool (Vec.nth args 3) = Some false)
+                "download must pass fresh=false before the schema version";
+              assert_true "remote schema version"
+                (Edn_util.as_string (Vec.nth args 4) = Some "65.40")
+                "download must pass the remote schema version";
+              Js.Promise.resolve pass));
   Array.iter
     (fun tag ->
       test_promise ("sync download rejects async " ^ tag) (fun () ->
@@ -4095,6 +4230,29 @@ let () =
               ("unexpected sync ensure-keys method order: "
               ^ Vec.string_concat " -> " !method_names)));
 
+  test_promise "sync status leaves worker credentials untouched" (fun () ->
+      let root = temp_dir "logseq-cli-sync-status-" in
+      let auth_updated = ref false in
+      let server =
+        invoke_server (fun body ->
+            if Js.String.includes ~search:"thread-api/sync-app-state" body then
+              auth_updated := true;
+            "[\"^ \",\"~:ws-state\",\"~:open\"]")
+      in
+      with_server server (fun base_url ->
+          write_file (Node.Path.join [| root; "cli.edn" |])
+            "{:refresh-token \"session\"}\n";
+          let* result =
+            run_cli_p
+              ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [| "--root-dir"; root; "--graph"; "alpha"; "sync"; "status" |]
+          in
+          remove_tree root;
+          ignore (expect_cli_exit_zero "sync status" result);
+          assert_true "sync status" (not !auth_updated)
+            "status must not overwrite refreshed tokens";
+          Js.Promise.resolve pass));
+
   test_promise "sync ensure-keys resolves auth file before uploading keys"
     (fun () ->
       let root = temp_dir "logseq-cli-sync-ensure-keys-auth-" in
@@ -4109,7 +4267,10 @@ let () =
       with_server server (fun base_url ->
           write_file auth_path
             "{\"provider\":\"cognito\",\"id-token\":\"id-token\",\"access-token\":\"access-token\",\"refresh-token\":\"refresh-token\",\"expires-at\":4102444800000}\n";
-          write_file config_path (Printf.sprintf "{:auth-path %S}\n" auth_path);
+          write_file config_path
+            (Printf.sprintf
+               "{:auth-path %S :oauth-token-endpoint %S :oauth-client-id %S}\n"
+               auth_path "https://auth.example.test/renew" "sync-client");
           let env = [| ("LOGSEQ_CLI_BASE_URL", base_url) |] in
           let* result =
             run_cli_p ~env
@@ -4132,7 +4293,12 @@ let () =
               (fun body ->
                 Js.String.includes ~search:"thread-api/sync-app-state" body
                 && Js.String.includes ~search:"auth/id-token" body
-                && Js.String.includes ~search:"id-token" body)
+                && Js.String.includes ~search:"id-token" body
+                && Js.String.includes ~search:"auth/refresh-token" body
+                && Js.String.includes ~search:"auth/oauth-token-url" body
+                && Js.String.includes ~search:"https://auth.example.test/renew" body
+                && Js.String.includes ~search:"auth/oauth-client-id" body
+                && Js.String.includes ~search:"sync-client" body)
               !invoke_calls
           then Js.Promise.resolve pass
           else fail_promise "missing sync-app-state auth payload"));

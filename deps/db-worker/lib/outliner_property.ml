@@ -937,15 +937,12 @@ let update_property conn (db_ident : string) (property : entity)
              (Wire.Map
                 (List.map (fun (k, v) -> (Wire.Keyword k, v)) attrs)) ])
     @
-    (let schema_nonempty =
-       match schema with Wire.Map (_ :: _) -> true | _ -> false
-     in
-     let type_changed =
-       ent_property_type property
-       <>
-       (match Cljs_map.get schema "logseq.property/type" with
-        | Some (Wire.Keyword t) -> Some t
-        | _ -> None)
+    (* A metadata-only patch must leave the stored DataScript schema
+       intact, including the cardinality of existing multi-value fields. *)
+    (let type_changed =
+       match Cljs_map.get schema "logseq.property/type" with
+       | Some (Wire.Keyword t) -> ent_property_type property <> Some t
+       | _ -> false
      in
      let cardinality_changed =
        match Cljs_map.get schema "db/cardinality" with
@@ -965,11 +962,11 @@ let update_property conn (db_ident : string) (property : entity)
        Cljs_map.get schema "logseq.property/type" = Some (Wire.keyword "default")
        && not (ent_ref_type property)
      in
-     let has_closed_values = closed_values_of property <> [] in
-     if
-       schema_nonempty
-       && (type_changed || cardinality_changed || default_ref_missing
-           || has_closed_values)
+     let schema_supplied =
+       Cljs_map.get schema "logseq.property/type" <> None
+       || Cljs_map.get schema "db/cardinality" <> None in
+     if type_changed || cardinality_changed || default_ref_missing
+        || (schema_supplied && closed_values_of property <> [])
      then update_datascript_schema property schema
      else [])
   in
@@ -1077,6 +1074,141 @@ let entity_of_eid db (eid : Wire.t) : entity option =
        | rv -> entity db (Lookup_ref (a, rv)))
   | _ -> entity_of_wire db eid
 
+let entity_ref_ids (e : entity) (property_id : string) : entity_id list =
+  List.filter_map (function Ref id -> Some id | _ -> None)
+    (Ldb.values e property_id)
+
+(* All ref attrs that can own an incoming reference. Dynamic property
+   schemas store :db/valueType on their ident entities; static db attrs
+   come from Db_schema. *)
+let ref_attrs_for_cleanup db : attr list =
+  let dynamic =
+    List.of_seq (datoms db Aevt ~a:"db/valueType" ~v:(Keyword "db.type/ref") ())
+    |> List.filter_map (fun (d : datom) ->
+         match Ldb.ent_of_id db d.e with
+         | Some e -> Ldb.ident_of e
+         | None -> None)
+  in
+  List.sort_uniq String.compare (Db_schema.ref_type_attributes @ dynamic)
+
+(* retract-value-blocks-tx — only retract leaf value blocks with no
+   incoming references outside the nodes releasing them. Child blocks,
+   node-property wrappers, history records and cross-property links all
+   keep the value alive. *)
+let retract_value_blocks_tx db (values : entity list) ~(releasing_attr : attr)
+    ~(releasing_ids : entity_id list) : Wire.t list =
+  let attrs = ref_attrs_for_cleanup db in
+  let referenced id =
+    List.exists
+      (fun attr ->
+         let refs = List.of_seq (datoms db Avet ~a:attr ~v:(Ref id) ()) in
+         if attr = releasing_attr then
+           List.exists (fun (d : datom) -> not (List.mem d.e releasing_ids)) refs
+         else refs <> [])
+      attrs
+  in
+  List.filter_map
+    (fun (value : entity) ->
+       let id = value.id in
+       let node_wrapper_target =
+         match Ldb.value value "block/uuid" with
+         | Some (Uuid uuid) ->
+             List.exists
+               (fun (d : datom) ->
+                  match Ldb.ent_of_id db d.e with
+                  | Some wrapper -> (
+                      match Ldb.ref_ent wrapper "logseq.property/created-from-property" with
+                      | Some property -> ent_property_type property = Some "node"
+                      | None -> false)
+                  | None -> false)
+               (List.of_seq (datoms db Avet ~a:"block/title" ~v:(String uuid) ()))
+         | _ -> false
+       in
+       if referenced id || node_wrapper_target then None
+       else Some (Wire.Array [ Wire.keyword "db/retractEntity"; Wire.Int id ]))
+    values
+
+(* released-value-blocks-tx — open values created by this property that
+   are no longer held after this write. Choices, pages and the configured
+   default are owned by the property and stay. *)
+let released_value_blocks_tx db (property : entity) (value_ids : entity_id list)
+    (releasing_ids : entity_id list) : Wire.t list =
+  let default_id =
+    match Ldb.ref_ent property "logseq.property/default-value" with
+    | Some e -> Some e.id
+    | None -> None
+  in
+  let values =
+    value_ids
+    |> List.sort_uniq compare
+    |> List.filter_map (Ldb.ent_of_id db)
+    |> List.filter (fun value ->
+         match Ldb.ref_ent value "logseq.property/created-from-property" with
+         | Some source ->
+             source.id = property.id
+             && not (Ldb.is_page value)
+             && not (Ldb.closed_value value)
+             && Some value.id <> default_id
+         | None -> false)
+  in
+  match Ldb.ident_of property with
+  | Some ident -> retract_value_blocks_tx db values ~releasing_attr:ident ~releasing_ids
+  | None -> []
+
+let throw_error_no_matching_choice (value : Wire.t) : 'a =
+  let shown = Ds_wire.edn_of_transit value in
+  raise
+    (Outliner_validate.Notification
+       (Wire.Map
+          [ (Wire.keyword "error", Wire.keyword "value-invalid")
+          ; (Wire.keyword "value", value)
+          ; (Wire.keyword "type", Wire.keyword "notification")
+          ; (Wire.keyword "payload",
+             Wire.Map
+               [ (Wire.keyword "message",
+                  Wire.String ("\"" ^ shown ^ "\" is not a choice for this property."))
+               ; (Wire.keyword "i18n-key", Wire.keyword "property.choice/not-allowed")
+               ; (Wire.keyword "i18n-args", Wire.Array [ Wire.String shown ])
+               ; (Wire.keyword "type", Wire.keyword "warning") ]) ]))
+
+let validate_choice_ids db (property : entity) (value : Wire.t) : unit =
+  let property_type = Option.value (ent_property_type property) ~default:"" in
+  let all_choices =
+    List.of_seq
+      (datoms db Avet ~a:"block/closed-value-property" ~v:(Ref property.id) ())
+    |> List.filter_map (fun (d : datom) -> Ldb.ent_of_id db d.e)
+  in
+  if List.mem property_type Db_schema.closed_value_property_types && all_choices <> [] then
+    let active_ids =
+      List.filter_map
+        (fun choice -> if Ldb.recycled choice then None else Some choice.id)
+        all_choices
+    in
+    let ids =
+      match value with
+      | Wire.Array vs | Wire.List vs | Wire.Set vs -> vs
+      | v -> [ v ]
+    in
+    List.iter
+      (fun item ->
+         match item with
+         | Wire.Int id when not (List.mem id active_ids) ->
+             let value_block = Ldb.ent_of_id db id in
+             let empty_placeholder =
+               match value_block with
+               | Some e -> Ldb.ident_of e = Some "logseq.property/empty-placeholder"
+               | None -> false
+             in
+             let recycled =
+               match value_block with
+               | Some e -> Ldb.recycled e
+               | None -> false
+             in
+             if (not empty_placeholder) && (active_ids <> [] || recycled) then
+               ignore (throw_error_no_matching_choice item)
+         | _ -> ())
+      ids
+
 (* raw-set-block-property! *)
 let raw_set_block_property conn (block : entity) (property : entity)
     (new_value : Wire.t) : unit =
@@ -1091,6 +1223,24 @@ let raw_set_block_property conn (block : entity) (property : entity)
     | None -> failwith "property has no db/ident"
   in
   let tx_data = build_property_value_tx_data conn block property_id new_value in
+  let replaces =
+    (not (ent_many property))
+    || (match new_value with Wire.Array _ | Wire.List _ -> true | _ -> false)
+  in
+  let tx_data =
+    if not replaces then tx_data
+    else
+      let old_ids = entity_ref_ids block property_id in
+      let new_ids =
+        match new_value with
+        | Wire.Array vs | Wire.List vs | Wire.Set vs ->
+            List.filter_map (function Wire.Int id -> Some id | _ -> None) vs
+        | Wire.Int id -> [ id ]
+        | _ -> []
+      in
+      let stale = List.filter (fun id -> not (List.mem id new_ids)) old_ids in
+      tx_data @ released_value_blocks_tx (Datascript.db conn) property stale [ block.id ]
+  in
   Db_transact.transact conn tx_data
     [ ("outliner-op", Keyword "save-block") ]
   |> ignore
@@ -1255,7 +1405,7 @@ let find_or_create_property_value conn (property_id : string) (v : Wire.t)
     in
     (match found with
      | Some item -> item.id
-     | None -> failwith ("No matching closed value for " ^ vstr))
+     | None -> throw_error_no_matching_choice v)
   else if
     default_or_url
     && property_id <> "logseq.property/order-list-type"
@@ -1285,22 +1435,112 @@ let find_or_create_property_value conn (property_id : string) (v : Wire.t)
          | Some e -> e.id
          | None -> failwith "value block not created")
 
+(* open-text-value — a text/URL value block that can represent one
+   picker label. Value blocks are owned by their parent node; choices and
+   orphaned blocks are not open picker values. *)
+let open_text_value db (property_id : string) (id : entity_id) : entity option =
+  if id <= 0 then None
+  else
+    match Ldb.ent_of_id db id with
+    | Some value -> (
+        match Ldb.ref_ent value "logseq.property/created-from-property" with
+        | Some property
+          when Ldb.ident_of property = Some property_id
+               && List.mem
+                    (Option.value (ent_property_type property) ~default:"")
+                    [ "default"; "url" ]
+               && not (Ldb.closed_value value)
+               && Ldb.ref_ent value "block/parent" <> None ->
+            Some value
+        | _ -> None)
+    | None -> None
+
+let distinct_text_values db (property_id : string) (values : Wire.t list) : Wire.t list =
+  let key_of = function
+    | Wire.Int id -> (
+        match open_text_value db property_id id with
+        | Some value -> (
+            match Ldb.string_value value "block/title" with
+            | Some title -> (true, title)
+            | None -> (false, string_of_int id))
+        | None -> (false, string_of_int id))
+    | v -> (false, Ds_wire.edn_of_transit v)
+  in
+  let rec go seen acc = function
+    | [] -> List.rev acc
+    | v :: rest ->
+        let key = key_of v in
+        if List.mem key seen then go seen acc rest
+        else go (key :: seen) (v :: acc) rest
+  in
+  go [] [] values
+
+(* matching-text-id — the picker lists one id per label while every
+   cardinality-many node owns its copy. *)
+let matching_text_id (block : entity) (property_id : string) (picked : entity)
+    : entity_id option =
+  match Ldb.ref_ent picked "logseq.property/created-from-property" with
+  | Some property when ent_many property ->
+      let picked_title = Ldb.string_value picked "block/title" in
+      List.find_map
+        (fun value ->
+           match Ldb.ref_ent value "block/parent" with
+           | Some parent
+             when parent.id = block.id
+                  && Ldb.string_value value "block/title" = picked_title ->
+               Some value.id
+           | _ -> None)
+        (Ldb.ref_ents block property_id)
+  | _ -> None
+
 (* convert-ref-property-value *)
-let convert_ref_property_value conn (property_id : string) (v : Wire.t)
+let rec convert_ref_property_value conn (property_id : string) (v : Wire.t)
     (property_type : string) ~(entity_id : bool option)
     (block_id : Wire.t option) : Wire.t =
   let db = Datascript.db conn in
   let number_property = property_type = "number" in
+  let picked =
+    match block_id, v with
+    | Some _, Wire.Int id when List.mem property_type [ "default"; "url" ] ->
+        open_text_value db property_id id
+    | _ -> None
+  in
+  match picked with
+  | Some picked -> (
+      match Option.bind block_id (entity_of_wire db) with
+      | Some block -> (
+          match Ldb.ref_ent picked "block/parent" with
+          | Some parent when parent.id = block.id -> v
+          | Some parent -> (
+              match matching_text_id block property_id picked with
+              | Some id -> Wire.Int id
+              | None -> (
+                  match Ldb.ref_ent picked "logseq.property/created-from-property" with
+                  | Some property when parent.id = property.id -> v
+                  | _ -> (
+                      match Ldb.string_value picked "block/title" with
+                      | Some title ->
+                          Wire.Int
+                            (find_or_create_property_value conn property_id
+                               (Wire.String title) block_id)
+                      | None -> v)))
+          | None -> v)
+      | None -> v)
+  | None ->
   match v with
   | Wire.Keyword k when property_type <> "keyword" ->
       Wire.Int (db_ident_to_eid db k)
-  | Wire.Array _ | Wire.List _ | Wire.Set _
-    when (match v with
-          | Wire.Array vs | Wire.List vs | Wire.Set vs ->
-              List.for_all (function Wire.Int _ -> true | _ -> false) vs
-          | _ -> false)
+  | Wire.Array vs | Wire.List vs | Wire.Set vs
+    when List.for_all (function Wire.Int _ -> true | _ -> false) vs
          && not number_property ->
-      v
+      if block_id <> None && List.mem property_type [ "default"; "url" ] then
+        Wire.Array
+          (List.map
+             (fun id ->
+                convert_ref_property_value conn property_id id property_type
+                  ~entity_id:None block_id)
+             (distinct_text_values db property_id vs))
+      else v
   | Wire.Int id when
       (not number_property)
       ||
@@ -1496,82 +1736,63 @@ let batch_remove_property conn (block_ids : Wire.t list) (property_id : string)
   else begin
     let block_eids = List.map to_eid block_ids in
     let blocks = List.filter_map (entity_of_eid db) block_eids in
-    let block_id_set = List.map (fun (b : entity) -> b.id) blocks in
     validate_batch_deletion_of_property db blocks property_id;
     if blocks <> [] then
-      if entity db (Ident property_id) <> None then begin
-          (* cljs: (get block property-id) on a cardinality/many attr yields
-             a set — (sequential? value) fails, so entities is nil; only a
-             single entity value reaches deleting-entities. *)
-          let many_attr = Ldb.many_attr db property_id in
+      match entity db (Ident property_id) with
+      | Some property ->
+          let ids = List.map (fun (b : entity) -> b.id) blocks in
+          let values =
+            List.concat_map (fun block -> entity_ref_ids block property_id) blocks
+          in
+          (* A missing value would display the default again; retain an
+             explicit empty placeholder when the property has one. *)
+          let cleared =
+            match Ldb.ref_ent property "logseq.property/default-value" with
+            | Some _ ->
+                List.concat_map
+                  (fun block ->
+                     if entity_ref_ids block property_id <> [] then
+                       [ Wire.Array
+                           [ Wire.keyword "db/add"; Wire.Int block.id
+                           ; Wire.keyword property_id
+                           ; Wire.keyword "logseq.property/empty-placeholder" ] ]
+                     else [])
+                  blocks
+            | None -> []
+          in
           let txs =
-            List.concat_map
-              (fun block ->
-                 let value_ents =
-                   match Ldb.values block property_id with
-                   | [ Ref id ] when not many_attr ->
-                       (match Ldb.ent_of_id db id with
-                        | Some e -> [ e ]
-                        | None -> [])
-                   | _ -> []
-                 in
-                 let deleting_entities =
-                   List.filter
-                     (fun (v : entity) ->
-                        let referrers =
-                          Ds_timed.q_string ~caller:__FUNCTION__ db
-                            ~inputs:
-                              [ Arg_scalar (Result_value (Keyword property_id))
-                              ; Arg_scalar (Result_entity v.id) ]
-                            "[:find [?e ...] :in $ ?property-id ?value-id \
-                             :where [?e ?property-id ?value-id]]"
-                          |> List.filter_map (function
-                               | [ Result_entity id ] -> Some id
-                               | _ -> None)
-                        in
-                        Option.is_some
-                          (Ldb.value v "logseq.property/created-from-property")
-                        && (not (Ldb.is_page v)) && (not (Ldb.closed_value v))
-                        && List.for_all (fun r -> List.mem r block_id_set) referrers)
-                     value_ents
-                 in
-                 let retract_blocks_tx =
-                   if deleting_entities <> [] then
-                     Outliner_blocks.delete_blocks db deleting_entities
-                   else []
-                 in
-                 [ Wire.Array
-                     [ Wire.keyword "db/retract"; Wire.Int block.id; Wire.keyword property_id ] ]
-                 @ retract_blocks_tx)
-              blocks
+            List.map
+              (fun id ->
+                 Wire.Array [ Wire.keyword "db/retract"; Wire.Int id; Wire.keyword property_id ])
+              ids
+            @ cleared
+            @ released_value_blocks_tx db property values ids
           in
           if txs <> [] then
             Db_transact.transact conn txs
               [ ("outliner-op", Keyword "batch-remove-property") ]
             |> ignore
-          end
+      | None -> ()
   end
 
 (* validate-batch-set-property *)
 let validate_batch_set_property conn (block_eids : entity_id list)
     (property_id : string) (v : Wire.t) : unit =
   let db = Datascript.db conn in
-  Outliner_validate.disallow_editing_private_built_in_nodes
-    (List.filter_map (Ldb.ent_of_id db) block_eids);
-  if property_id = "block/tags" then
-    ((* cljs validate-tags-property: disallow-tagging inspects block-eids
-        regardless of v's shape; the tag-value checks see (d/entity db v)
-        which is nil for colls/unresolvable v and skips them. *)
-     Outliner_validate.disallow_tagging_a_built_in_entity db block_eids;
-     match entity_of_wire db v with
-     | Some tag ->
-         Outliner_validate.disallow_node_cant_tag_with_private_tags db
-           block_eids tag.id;
-         Outliner_validate.validate_block_can_tag_with_page_tag db block_eids
-           tag.id;
-         Outliner_validate.disallow_node_cant_tag_with_built_in_non_tags db
-           tag.id
-     | None -> ());
+  let blocks = List.filter_map (Ldb.ent_of_id db) block_eids in
+  Outliner_validate.disallow_editing_private_built_in_nodes blocks;
+  if property_id = "block/tags" then begin
+    let tags = match v with
+      | (Wire.Array tags | Wire.List tags | Wire.Set tags) when not (single_entity_ref v) ->
+          validate_batch_deletion_of_property db blocks property_id;
+          tags
+      | _ -> [v]
+    in
+    List.iter (fun value ->
+      match entity_of_wire db value with
+      | Some tag -> Outliner_validate.validate_tags_property db block_eids tag.id
+      | None -> Outliner_validate.disallow_tagging_a_built_in_entity db block_eids) tags
+  end;
   if property_id = "logseq.property.class/extends" then
     List.iter
       (fun parent_id ->
@@ -1755,6 +1976,17 @@ let batch_set_property conn (block_ids : Wire.t list) (property_id : string)
       else v
     in
     if v' = Wire.Nil then failwith "Property value must be not nil";
+    validate_choice_ids db property (if default_url_not_closed then v else v');
+    let released_candidates = ref [] in
+    let replacing_block_ids = ref [] in
+    let set_ids = ref [] in
+    let wire_ref_ids value =
+      match value with
+      | Wire.Array vs | Wire.List vs | Wire.Set vs ->
+          List.filter_map (function Wire.Int id -> Some id | _ -> None) vs
+      | Wire.Int id -> [ id ]
+      | _ -> []
+    in
     let txs =
       List.concat_map
         (fun eid ->
@@ -1772,6 +2004,17 @@ let batch_set_property conn (block_ids : Wire.t list) (property_id : string)
                      ~many ~entity_id:None ~block_id:(Some (Wire.Int block.id))
                  else v'
                in
+               if ref_ then begin
+                 set_ids := wire_ref_ids v' @ !set_ids;
+                 let replaces =
+                   (not many)
+                   || (match v' with Wire.Array _ | Wire.List _ -> true | _ -> false)
+                 in
+                 if replaces then begin
+                   released_candidates := entity_ref_ids block property_id @ !released_candidates;
+                   replacing_block_ids := block.id :: !replacing_block_ids
+                 end
+               end;
                throw_error_if_self_value block v' ref_;
                throw_error_if_invalid_property_value (Datascript.db conn)
                  property (Ds_wire.value_of_transit v');
@@ -1792,6 +2035,17 @@ let batch_set_property conn (block_ids : Wire.t list) (property_id : string)
            | None -> [])
         block_eids
     in
+    let released_tx =
+      if ref_ then
+        let stale =
+          List.filter
+            (fun id -> not (List.mem id !set_ids))
+            !released_candidates
+        in
+        released_value_blocks_tx db property stale !replacing_block_ids
+      else []
+    in
+    let txs = txs @ released_tx in
     if txs <> [] then
       Db_transact.transact conn txs
         [ ("outliner-op", Keyword "batch-set-property") ]
@@ -1918,6 +2172,9 @@ let set_block_property conn (block_eid : Wire.t) (property_id : string)
        let block = entity_of_eid db block_eid' in
        let db_attribute = Db_schema.db_schema_attr property_id in
        let property = entity db (Ident property_id) in
+       (match block, property with
+        | Some _, Some _ -> ()
+        | _ -> failwith "Set block property failed: block or property doesn't exist");
        let property_type =
          match property with
          | Some p -> Option.value (ent_property_type p) ~default:"default"
@@ -1932,9 +2189,9 @@ let set_block_property conn (block_eid : Wire.t) (property_id : string)
              ~entity_id:None (Some block_eid')
          else v
        in
-       (match block, property with
-        | Some _, Some _ -> ()
-        | _ -> failwith "Set block property failed: block or property doesn't exist");
+       (match property with
+        | Some property when v' <> Wire.Nil -> validate_choice_ids db property v'
+        | _ -> ());
        if v' = Wire.Nil then remove_block_property conn block_eid' property_id
        else begin
          let block = Option.get block in
@@ -2147,6 +2404,7 @@ let match_value_of (v : value) : value =
 let batch_delete_property_value conn (block_eids : Wire.t list)
     (property_id : string) (property_value : Wire.t) : unit =
   let block_eids = List.map to_eid block_eids in
+  let picked = entity_of_wire (Datascript.db conn) property_value in
   Db_transact.batch_transact_with_temp_conn conn
     [ ("outliner-op", Keyword "batch-delete-property-value") ]
     (fun conn ->
@@ -2203,7 +2461,7 @@ let batch_delete_property_value conn (block_eids : Wire.t list)
                         (* cljs match-id — the first value equal to
                            property-value, or (for :node properties) whose
                            hidden value block resolves to it *)
-                        let matched =
+                        let direct_match =
                           List.find_opt
                             (fun v ->
                                let v_id = match_value_of v in
@@ -2219,17 +2477,39 @@ let batch_delete_property_value conn (block_eids : Wire.t list)
                                     | _ -> false)))
                             current_val
                         in
+                        let matched =
+                          match direct_match with
+                          | Some _ -> direct_match
+                          | None -> (
+                              match picked with
+                              | Some picked -> (
+                                  match matching_text_id block property_id picked with
+                                  | Some id ->
+                                      List.find_opt (fun v -> v = Ref id) current_val
+                                  | None -> None)
+                              | None -> None)
+                        in
                         (match matched with
                          | Some _ when List.length current_val = 1 ->
                              remove_block_property conn (Wire.Int block.id)
                                property_id
                          | Some v ->
+                             let retracted_id =
+                               match v with Ref id -> Some id | _ -> None
+                             in
+                             let cleanup =
+                               match retracted_id with
+                               | Some id ->
+                                   released_value_blocks_tx db property [ id ] [ block.id ]
+                               | None -> []
+                             in
                              Db_transact.transact conn
-                               [ Wire.Array
-                                   [ Wire.keyword "db/retract"; Wire.Int block.id
-                                   ; Wire.keyword property_id
-                                   ; Ds_wire.transit_of_value
-                                       (match_value_of v) ] ]
+                               (Wire.Array
+                                  [ Wire.keyword "db/retract"; Wire.Int block.id
+                                  ; Wire.keyword property_id
+                                  ; Ds_wire.transit_of_value
+                                      (match_value_of v) ]
+                                :: cleanup)
                                [ ("outliner-op", Keyword "save-block") ]
                              |> ignore
                          | None -> ())
@@ -2359,6 +2639,150 @@ let build_closed_value_tx db (property : entity) (resolved_value : Wire.t)
            ; Wire.keyword "logseq.property/choice-classes"; scoped_class_id ] ]
      else [])
 
+let notification_warning ~message ~i18n_key : 'a =
+  raise
+    (Outliner_validate.Notification
+       (Wire.Map
+          [ (Wire.keyword "type", Wire.keyword "notification")
+          ; (Wire.keyword "payload",
+             Wire.Map
+               [ (Wire.keyword "message", Wire.String message)
+               ; (Wire.keyword "i18n-key", Wire.keyword i18n_key)
+               ; (Wire.keyword "type", Wire.keyword "warning") ]) ]))
+
+(* held-open-values — only values still held through the property need
+   conversion; history alone is not a holder. *)
+let held_open_values db (property : entity) : entity list =
+  match Ldb.ident_of property with
+  | None -> []
+  | Some ident ->
+      List.of_seq
+        (datoms db Avet ~a:"logseq.property/created-from-property" ~v:(Ref property.id) ())
+      |> List.filter_map (fun (d : datom) -> Ldb.ent_of_id db d.e)
+      |> List.filter (fun value ->
+           (not (Ldb.closed_value value))
+           && (not (Ldb.is_page value))
+           && Seq.uncons (datoms db Avet ~a:ident ~v:(Ref value.id) ()) <> None)
+
+let content_key (e : entity) : value option = Db_property.property_value_content e
+module Choice_content = Map.Make (struct
+  type t = value
+  let compare = Datascript.Util.compare_value
+end)
+
+(* promote-values-to-choices! — every distinct current value becomes a
+   choice; duplicate open copies are repointed to the matching choice and
+   then retracted once holders and history no longer reference them. *)
+let promote_values_to_choices conn (property : entity) ~(held : entity list)
+    ~(candidates : entity list) : unit =
+  let db = Datascript.db conn in
+  let existing_choices = closed_values_of property in
+  let by_content = ref Choice_content.empty in
+  let choice_ids = Hashtbl.create 31 in
+  let index value =
+    Hashtbl.replace choice_ids value.id ();
+    Option.iter (fun content ->
+      if not (Choice_content.mem content !by_content) then
+        by_content := Choice_content.add content value !by_content) (content_key value)
+  in
+  let choice_of value =
+    Option.bind (content_key value) (fun content -> Choice_content.find_opt content !by_content)
+  in
+  List.iter index existing_choices;
+  let values = List.filter (fun value ->
+    if Ldb.recycled value || Option.is_some (choice_of value) then false
+    else (index value; true)) candidates in
+  if List.exists Ldb.recycled held then
+    notification_warning
+      ~message:"Restore or permanently delete blocks with this property in the recycle bin before adding choices."
+      ~i18n_key:"property.choice/recycled-values";
+  if List.exists (fun value -> choice_of value = None) held then
+    notification_warning
+      ~message:"Include all current property values when converting them to choices."
+      ~i18n_key:"property.choice/incomplete-values";
+  if
+    List.exists
+      (fun value ->
+         Seq.uncons (datoms db Avet ~a:"block/parent" ~v:(Ref value.id) ()) <> None)
+      (values @ held)
+  then
+    notification_warning
+      ~message:"Move child blocks out of property values before converting them to choices."
+      ~i18n_key:"property.choice/has-children";
+  let copies =
+    List.filter_map
+      (fun value ->
+         if Hashtbl.mem choice_ids value.id then None
+         else Option.map (fun choice -> (value, choice)) (choice_of value))
+      held
+  in
+  if values <> [] || copies <> [] then begin
+    let property_tx =
+      Wire.Map
+        [ (Wire.keyword "db/id", Wire.Int property.id)
+        ; (Wire.keyword "block/updated-at",
+           Ds_wire.wire_int64 (Time.epoch_ms_to_int64 (Time.now ()))) ]
+    in
+    let value_tx =
+      List.map
+        (fun (value : entity) ->
+           Wire.Map
+             [ (Wire.keyword "db/id", Wire.Int value.id)
+             ; (Wire.keyword "block/closed-value-property", Wire.Int property.id)
+             ; (Wire.keyword "block/parent", Wire.Int property.id)
+             ; (Wire.keyword "block/page", Wire.Int property.id) ])
+        values
+    in
+    let repoint_tx =
+      match Ldb.ident_of property with
+      | None -> []
+      | Some ident ->
+          List.concat_map
+            (fun ((value : entity), (choice : entity)) ->
+               let holder_tx =
+                 List.of_seq (datoms db Avet ~a:ident ~v:(Ref value.id) ())
+                 |> List.concat_map (fun (d : datom) ->
+                      [ Wire.Array
+                          [ Wire.keyword "db/retract"; Wire.Int d.e; Wire.keyword ident
+                          ; Wire.Int value.id ]
+                      ; Wire.Array
+                          [ Wire.keyword "db/add"; Wire.Int d.e; Wire.keyword ident
+                          ; Wire.Int choice.id ] ])
+               in
+               let history_tx =
+                 List.of_seq
+                   (datoms db Avet ~a:"logseq.property.history/ref-value" ~v:(Ref value.id) ())
+                 |> List.map (fun (d : datom) ->
+                      Wire.Array
+                        [ Wire.keyword "db/add"; Wire.Int d.e
+                        ; Wire.keyword "logseq.property.history/ref-value"; Wire.Int choice.id ])
+               in
+               holder_tx @ history_tx)
+            copies
+    in
+    Db_transact.transact conn ((property_tx :: value_tx) @ repoint_tx)
+      [ ("outliner-op", Keyword "add-existing-values-to-closed-values") ]
+    |> ignore;
+    if copies <> [] then
+      let db_after = Datascript.db conn in
+      let copy_entities = List.map fst copies in
+      Db_transact.transact conn
+        (retract_value_blocks_tx db_after copy_entities
+           ~releasing_attr:(Option.value (Ldb.ident_of property) ~default:"")
+           ~releasing_ids:[])
+        [ ("outliner-op", Keyword "add-existing-values-to-closed-values") ]
+      |> ignore
+  end
+
+let non_choice_values_to_choices conn (property_id : string) : unit =
+  let db = Datascript.db conn in
+  match entity db (Ident property_id) with
+  | Some property ->
+      let held = held_open_values db property in
+      if held <> [] then
+        promote_values_to_choices conn property ~held ~candidates:held
+  | None -> ()
+
 (* upsert-closed-value! *)
 let upsert_closed_value conn (property_id : string)
     ~(id : string option) ~(value : Wire.t) ~(description : string option)
@@ -2455,6 +2879,7 @@ let upsert_closed_value conn (property_id : string)
               [ ("outliner-op", Keyword "upsert-closed-value") ]
               (fun conn ->
                  Db_transact.transact conn tx_data [] |> ignore;
+                 non_choice_values_to_choices conn property_id;
                  match description with
                  | Some desc when Unicode.trim desc <> "" ->
                      let existing_desc =
@@ -2505,38 +2930,14 @@ let add_existing_values_to_closed_values conn (property_id : string)
   match entity db (Ident property_id) with
   | Some property ->
       let values' = List.filter (fun s -> Unicode.trim s <> "") values in
-      (match values' with
-       | [] -> ()
-       | _ ->
-           let ents =
-             List.filter_map
-               (fun u -> entity db (Lookup_ref ("block/uuid", Uuid u)))
-               values'
-           in
-           if ents <> [] then begin
-             let property_db_id = property.id in
-             let value_tx =
-               List.map
-                 (fun (v : entity) ->
-                    Wire.Map
-                      [ (Wire.keyword "db/id", Wire.Int v.id)
-                      ; (Wire.keyword "block/closed-value-property",
-                         Wire.Int property_db_id)
-                      ; (Wire.keyword "block/parent", Wire.Int property_db_id)
-                      ; (Wire.keyword "block/page", Wire.Int property_db_id) ])
-                 ents
-             in
-             let property_tx =
-               Wire.Map
-                 [ (Wire.keyword "db/id", Wire.Int property_db_id)
-                 ; (Wire.keyword "block/updated-at",
-                    Ds_wire.wire_int64 (Time.epoch_ms_to_int64 (Time.now ()))) ]
-             in
-             Db_transact.transact conn (property_tx :: value_tx)
-               [ ("outliner-op",
-                  Keyword "add-existing-values-to-closed-values") ]
-             |> ignore
-           end)
+      if values' <> [] then
+        let candidates =
+          List.filter_map
+            (fun u -> entity db (Lookup_ref ("block/uuid", Uuid u)))
+            values'
+        in
+        promote_values_to_choices conn property
+          ~held:(held_open_values db property) ~candidates
   | None -> ()
 
 (* delete-closed-value! *)

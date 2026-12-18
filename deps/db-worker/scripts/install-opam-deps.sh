@@ -5,10 +5,15 @@
 # because dune regenerates that file from dune-project
 # (generate_opam_files) and the runtest diff check rejects hand edits.
 set -eu
+# Native Windows opam cannot resolve Cygwin's absolute /cygdrive paths.
+(
+  CDPATH='' cd -- "$(dirname -- "$0")/.."
+  opam pin add -y -n logseq-native-http ../native-http
+)
 # Native Windows builds compile inside the opam root. Keep it short enough
 # that package build paths stay within the Win32 MAX_PATH limit.
 if [ "${OS:-}" = "Windows_NT" ] || uname -s 2>/dev/null | grep -qiE 'mingw|msys|cygwin_nt'; then
-  opam_root=$(opam var root)
+  opam_root=$(opam var root | tr -d '\r')
   case "$opam_root" in
     /*) opam_root=$(cygpath -w "$opam_root" 2>/dev/null || printf '%s' "$opam_root") ;;
   esac
@@ -69,6 +74,9 @@ pin_datascript datascript-ocaml-native.dev
 # Native DataScript uses strong references for restored index nodes.
 # Pin the bounded LRU implementation so a graph scan cannot retain every node.
 pin_git persistent_sorted_set_ocaml git+https://github.com/logseq/persistent-sorted-set-ocaml.git#22c94d410ab97a5ca04fa67d7857d3d07ab02f1f
+# Pin the revision whose opam metadata no longer conflicts with dune 3.25;
+# the 0.2.0 release is unbuildable in a fresh current switch.
+pin_git melange-fest git+https://github.com/ahrefs/melange-fest.git#d12e265cd22e9b2d6c3f56e118853239b226a3bb
 pin_git melange-edn-core git+https://github.com/logseq/melange-edn.git#main
 pin_git melange-edn-melange git+https://github.com/logseq/melange-edn.git#main
 pin_git melange-edn-native git+https://github.com/logseq/melange-edn.git#main
@@ -93,6 +101,10 @@ else
   opam upgrade -y datascript_ocaml datascript-ocaml-melange datascript-ocaml-native persistent_sorted_set_ocaml melange-edn-core melange-edn-melange melange-edn-native melange-transit-core melange-transit-melange melange-transit-native rrbvec angstrom xmlm mldoc
 fi
 opam install . --deps-only --with-test --yes
+# Path pins keep the same package version, so a restored cached switch would
+# otherwise keep the previously compiled transport. Reinstall it after the
+# dependency solve so dependents always compile against this checkout.
+opam reinstall -y logseq-native-http
 
 # Windows: the libsqlite3-0.dll bundled with the opam cygwin sysroot is
 # built without JSON1/FTS5 (blocks_fts + json_each fail), so swap in the
@@ -102,12 +114,15 @@ opam install . --deps-only --with-test --yes
 if [ "${OS:-}" = "Windows_NT" ] || uname -s 2>/dev/null | grep -qiE 'mingw|msys|cygwin_nt'; then
   SQLITE_ZIP=sqlite-dll-win-x64-3500400.zip
   SQLITE_SHA256=56b8751cdbf6dcd8ac9a35508039e456692a402bc5ddf576c2b0eddb0fed8536
-  SQLITE_BIN="$(opam var root)/.cygwin/root/usr/x86_64-w64-mingw32/sys-root/mingw/bin"
+  SQLITE_BIN="$opam_root/.cygwin/root/usr/x86_64-w64-mingw32/sys-root/mingw/bin"
   if [ -d "$SQLITE_BIN" ]; then
     SQLITE_TMP="$(mktemp -d)"
-    curl -fsSL -o "$SQLITE_TMP/$SQLITE_ZIP" "https://sqlite.org/2025/$SQLITE_ZIP"
-    echo "$SQLITE_SHA256  $SQLITE_TMP/$SQLITE_ZIP" | sha256sum -c -
-    (cd "$SQLITE_TMP" && python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall()' "$SQLITE_ZIP")
+    (
+      cd "$SQLITE_TMP"
+      curl -fsSL -o "$SQLITE_ZIP" "https://sqlite.org/2025/$SQLITE_ZIP"
+      echo "$SQLITE_SHA256  $SQLITE_ZIP" | sha256sum -c -
+      python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall()' "$SQLITE_ZIP"
+    )
     cp "$SQLITE_TMP/sqlite3.dll" "$SQLITE_BIN/libsqlite3-0.dll"
     rm -rf "$SQLITE_TMP"
   fi

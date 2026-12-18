@@ -1,0 +1,67 @@
+import unittest
+
+from desktop_toolchain import select_toolchain
+
+REPO = "logseq/logseq"
+BRANCH = "master"
+PREFIX = "toolchain-win-5.5.2-"
+KEY = PREFIX + "hash"
+WORKFLOW = ".github/workflows/build-desktop-release.yml"
+
+
+def make_run(run_id=1, sha="sha", **overrides):
+    data = {"id": run_id, "head_sha": sha, "event": "workflow_dispatch",
+            "path": WORKFLOW, "head_repository": {"full_name": REPO},
+            "head_branch": BRANCH}
+    data.update(overrides)
+    return data
+
+
+def make_artifact(name=KEY, run_id=1, sha="sha", expired=False, **overrides):
+    data = {"id": run_id * 10, "name": name, "expired": expired,
+            "workflow_run": {"id": run_id, "head_sha": sha}}
+    data.update(overrides)
+    return data
+
+
+class SelectToolchainTest(unittest.TestCase):
+    def select(self, artifacts, runs):
+        return select_toolchain(artifacts, runs, repo=REPO, branch=BRANCH,
+                                prefix=PREFIX, key=KEY)
+
+    def test_exact_key_wins_over_newer_prefix_match(self):
+        exact_run = make_run(1, "exact-sha")
+        newer_run = make_run(2, "newer-sha")
+        exact = make_artifact(KEY, 1, "exact-sha")
+        newer = make_artifact(PREFIX + "other", 2, "newer-sha")
+        self.assertEqual(self.select([newer, exact], [exact_run, newer_run]), exact)
+
+    def test_latest_prefix_match_when_key_is_absent(self):
+        older_run = make_run(1, "older-sha")
+        newer_run = make_run(2, "newer-sha")
+        older = make_artifact(PREFIX + "older", 1, "older-sha")
+        newer = make_artifact(PREFIX + "newer", 2, "newer-sha")
+        self.assertEqual(self.select([newer, older], [older_run, newer_run]), newer)
+
+    def test_rejects_ineligible_runs_artifacts_and_platforms(self):
+        cases = {
+            "cross-branch": ({"head_branch": "other"}, {}),
+            "unknown run": ({"id": 2}, {}),
+            "missing repository": ({"head_repository": None}, {}),
+            "fork": ({"head_repository": {"full_name": "fork/logseq"}}, {}),
+            "pull_request": ({"event": "pull_request"}, {}),
+            "different workflow": ({"path": ".github/workflows/build-desktop.yml"}, {}),
+            "mismatched run id": ({"id": 99}, {}),
+            "mismatched sha": ({"head_sha": "other-sha"}, {}),
+            "expired": ({}, {"expired": True}),
+            "incompatible platform": ({}, {"name": "toolchain-mac-5.5.2-hash"}),
+        }
+        for case, (run_overrides, artifact_overrides) in cases.items():
+            with self.subTest(case):
+                artifact = make_artifact(**artifact_overrides)
+                run = make_run(**run_overrides)
+                self.assertIsNone(self.select([artifact], [run]))
+
+
+if __name__ == "__main__":
+    unittest.main()

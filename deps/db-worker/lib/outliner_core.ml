@@ -1248,6 +1248,30 @@ let remove_disallowed_inline_classes (db : db) (block : Block_map.t) : Block_map
       end
       else block
 
+(* DataScript transacts nested maps. A resolved ref can carry a display
+   title or stale attributes that must never be written back to its
+   target. Positive ids are enough to reference those entities; lookup
+   refs and not-yet-allocated refs stay unchanged. *)
+let block_with_ref_ids (block : Block_map.t) : Block_map.t =
+  let collapse_ref (v : value) : value =
+    match v with
+    | Map _ -> (
+        match Block_map.entity_ref_of_value v with
+        | Some (Entity_id id) when id > 0 -> Ref id
+        | _ -> v)
+    | Ref_to (Entity_id id) when id > 0 -> Ref id
+    | Int64 id -> (
+        match Datascript.Util.int64_to_int id with
+        | Some id when id > 0 -> Ref id
+        | _ -> v)
+    | _ -> v
+  in
+  match mget block "block/refs" with
+  | Some (Vector vs) -> Block_map.put block "block/refs" (Vector (List.map collapse_ref vs))
+  | Some (List vs) -> Block_map.put block "block/refs" (Vector (List.map collapse_ref vs))
+  | Some (Set vs) -> Block_map.put block "block/refs" (Vector (List.map collapse_ref vs))
+  | _ -> block
+
 (* ---------- db-schema/retract-attributes ---------- *)
 
 let retract_attributes = [ "block/warning" ]
@@ -1391,7 +1415,7 @@ let save_in_txs ?(orphan_cleanup = Immediate)
            (remove_tags_when_title_changed e (mget_str m "block/title"))
    | None -> ());
   (* An inverse save can explicitly restore a tag removed from the title. *)
-  txs_push txs_state [ Block_map.to_tx_op db m ];
+  txs_push txs_state [ Block_map.to_tx_op db (block_with_ref_ids m) ];
   (match mget m "block/tags" with
    | Some (Vector vs) | Some (List vs) | Some (Set vs) ->
        txs_push txs_state (add_missing_tag_idents db vs)
@@ -2905,7 +2929,7 @@ let insert_blocks (db : db) (blocks : Block_map.t list) (target_block : Block_ma
                     && not (Block_map.mem (List.hd blocks') list_attr)
                    then [ RetractAttr (Entity_id target_block.id, list_attr) ] else [])
                 @ uuids_tx
-                @ List.map (fun m -> Entity (Block_map.to_tx_entity db m)) tx
+                @ List.map (fun m -> Entity (Block_map.to_tx_entity db (block_with_ref_ids m))) tx
                 @ property_values_tx
                 @ page_updated_txs
               in
@@ -3137,7 +3161,13 @@ let delete_blocks (db : db) (blocks : Block_map.t list) : tx_result =
                                             "logseq.property/empty-placeholder")
                                    ; attrs = [] } ) ] })
                  in
-                 txs_push txs_state tx_data
+                 txs_push txs_state tx_data;
+                 (* Unlinking is not enough: the old value still has
+                    :logseq.property/created-from-property, so it would stay
+                    invisible in the outline. *)
+                 (match Ldb.uuid_value start_block "block/uuid" with
+                  | Some uuid -> del_in_txs db txs_state uuid
+                  | None -> ())
              | None -> ())
          | None -> ()
        else
@@ -3183,6 +3213,15 @@ let move_to_original_position db (blocks : entity list) (target_block : entity)
          match Ldb.get_first_child db target_block.id with
          | Some fc -> fc.id = block.id
          | None -> false)
+      &&
+      let rec consecutive = function
+        | prev :: (block :: _ as rest) ->
+            (match Ldb.get_left_sibling block with
+             | Some left -> left.id = prev.id && consecutive rest
+             | None -> false)
+        | _ -> true
+      in
+      consecutive blocks
   | [] -> false
 
 (* cljs move-block-property-tx — split out of move-block for
@@ -3235,8 +3274,10 @@ let move_block (db : db) (block : entity) (target_block : entity) (sibling : boo
   in
   let restore_from_property =
     match target_from_property with
-    | Some p -> Some p
-    | None -> explicit_restore_from_property
+    | Some p
+      when Ldb.value p "db/cardinality" = Some (Keyword "db.cardinality/many") ->
+        Some p
+    | _ -> explicit_restore_from_property
   in
   let new_parent =
     if sibling then Ldb.ref_ent target_block "block/parent"
@@ -3343,6 +3384,23 @@ let move_block (db : db) (block : entity) (target_block : entity) (sibling : boo
     in
     tx_data @ children_page_tx @ property_tx @ page_updated_txs
 
+(* move-destination — a drop below a single value belongs at the start
+   of the owner's ordinary outline rather than becoming another value. *)
+let move_destination (target_block : entity) (sibling : bool)
+    (created_from_property : value option) : entity * bool =
+  let property =
+    if sibling then Ldb.ref_ent target_block "logseq.property/created-from-property"
+    else None
+  in
+  match property with
+  | Some p
+    when Ldb.value p "db/cardinality" <> Some (Keyword "db.cardinality/many")
+         && created_from_property = None -> (
+      match Ldb.ref_ent target_block "block/parent" with
+      | Some parent -> (parent, false)
+      | None -> (target_block, sibling))
+  | _ -> (target_block, sibling)
+
 (* ldb/transact! alias for worker path *)
 let ldb_transact (conn : conn) (tx_ops : tx_op list) (tx_meta : tx_meta) : unit =
   ignore (Db_tx.transact ~tx_meta conn tx_ops)
@@ -3372,16 +3430,16 @@ let transact_move_blocks (conn : conn) (blocks : entity list)
       List.iteri
         (fun idx block ->
           let first_block = idx = 0 in
-          let sibling' = if first_block then sibling else true in
-          let target =
-            if first_block then target_block
+          let target, sibling' =
+            if first_block then move_destination target_block sibling created_from_property
             else
-              match List.nth_opt blocks (idx - 1) with
-              | Some prev -> (
-                  match Ldb.ent_of_id (Conn.db temp) prev.id with
-                  | Some e -> e
-                  | None -> target_block)
-              | None -> target_block
+              ( (match List.nth_opt blocks (idx - 1) with
+                 | Some prev -> (
+                     match Ldb.ent_of_id (Conn.db temp) prev.id with
+                     | Some e -> e
+                     | None -> target_block)
+                 | None -> target_block)
+              , true )
           in
           match Ldb.ent_of_id (Conn.db temp) block.id with
           | Some b ->
@@ -3498,6 +3556,88 @@ let move_opts_map (opts : insert_opts) : value =
        ; Some (Keyword "sibling?", Bool opts.sibling)
        ; Some (Keyword "up?", Bool opts.up)
        ; Some (Keyword "indent?", Bool opts.indent) ])
+
+let move_allowed_at (blocks : entity list) (target_block : entity)
+    (sibling : bool) : bool =
+  List.for_all (fun b -> move_source_allowed_for_comments b sibling) blocks
+  && move_target_allowed_for_comments target_block sibling
+  && not (leaf_property_value_forbidden_target target_block sibling)
+
+(* cljs outliner-core/move-allowed? — preflight the same target
+   normalization and structural skips move-blocks applies silently. *)
+let move_allowed (db : db) (blocks : entity list) (target_block : entity)
+    (opts : insert_opts) : bool =
+  let blocks' =
+    List.filter_map (fun (b : entity) -> Ldb.ent_of_id db b.id) blocks
+  in
+  let opts = { opts with outliner_op = Some "move-blocks" } in
+  match get_target_block db (List.map Block_map.of_entity blocks') target_block opts with
+  | None -> false
+  | Some (target', sibling) ->
+      move_allowed_at blocks' target' sibling
+      &&
+      let roots =
+        filter_top_level_blocks db (List.map Block_map.of_entity blocks')
+      in
+      List.length roots <= 1
+      || Ldb.get_non_consecutive_blocks db roots = []
+      || List.for_all (fun b -> outline_order_path b <> None) roots
+
+(* cljs outliner-core/insert-allowed? *)
+let insert_allowed (db : db) (target_block : entity) (opts : insert_opts)
+    : bool =
+  let opts = { opts with outliner_op = Some "insert-blocks" } in
+  match get_target_block db [] target_block opts with
+  | None -> false
+  | Some (target', sibling) ->
+      not (leaf_property_value_forbidden_target target' sibling)
+
+(* cljs outliner-core/resolve-position. "before" and "last-child" skip
+   moving ids because those blocks leave their place in the transaction. *)
+let resolve_position (db : db) (target_block : entity) (position : string)
+    ?(moving_ids : entity_id list = []) () : (entity * insert_opts) option =
+  let target =
+    match Ldb.ent_of_id db target_block.id with
+    | Some e -> e
+    | None -> target_block
+  in
+  let parent = Ldb.ref_ent target "block/parent" in
+  let sibling_target =
+    parent <> None
+    && not (Ldb.is_page target)
+    && not (Option.is_some (Ldb.value target "logseq.property/created-from-property"))
+    && not (Option.is_some (Ldb.value target "block/closed-value-property"))
+  in
+  let moving id = List.mem id moving_ids in
+  let after_last_staying destination children =
+    match List.rev (List.filter (fun (c : entity) -> not (moving c.id)) children) with
+    | anchor :: _ -> Some (anchor, { default_insert_opts with sibling = true })
+    | [] -> Some (destination, { default_insert_opts with sibling = false; top = true })
+  in
+  match position with
+  | "before" ->
+      if not sibling_target then None
+      else
+        (match parent with
+         | Some parent ->
+             let rec take_before acc = function
+               | child :: rest when child.id <> target.id -> take_before (child :: acc) rest
+               | _ -> List.rev acc
+             in
+             after_last_staying parent
+               (take_before [] (Ldb.get_children parent))
+         | None -> None)
+  | "after" ->
+      if sibling_target then
+        Some (target, { default_insert_opts with sibling = true })
+      else None
+  | "first-child" ->
+      Some (target, { default_insert_opts with sibling = false; top = true })
+  | "last-child" ->
+      (match Ldb.get_children target with
+       | [] -> Some (target, { default_insert_opts with sibling = false; bottom = true })
+       | children -> after_last_staying target children)
+  | _ -> None
 
 let move_blocks (conn : conn) (blocks : entity list) (target_block : entity)
     (opts : insert_opts) (opts_map : value) : tx_result option =

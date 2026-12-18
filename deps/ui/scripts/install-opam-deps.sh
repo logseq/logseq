@@ -2,6 +2,11 @@
 # Minimal OCaml dependencies for the Web UI and native application library.
 # Run after deps/db-worker/scripts/install-opam-deps.sh in the selected switch.
 set -eu
+# Native Windows opam cannot resolve Cygwin's absolute /cygdrive paths.
+(
+  CDPATH='' cd -- "$(dirname -- "$0")/.."
+  opam pin add -y -n logseq-native-http ../native-http
+)
 # Native Windows builds compile inside the opam root. Keep it short enough
 # that package build paths stay within the Win32 MAX_PATH limit.
 if [ "${OS:-}" = "Windows_NT" ] || uname -s 2>/dev/null | grep -qiE 'mingw|msys|cygwin_nt'; then
@@ -50,9 +55,9 @@ pin_git() {
 if [ -n "${LUI_SOURCE:-}" ]; then
   opam pin add --kind=git -y -n lui "$LUI_SOURCE"
 else
-opam pin add -y -n lui git+https://github.com/logseq/lui.git#7811196d5ada1270028e8cde90285f9dda14424c
+opam pin add -y -n lui git+https://github.com/logseq/lui.git#8dd8dcc2b1ede210641a0ded1f1a8345de406913
 fi
-codemirror_source=git+https://github.com/logseq/codemirror-ml.git#bce56058be7d02fecc77a2feec49f4f3197e930e
+codemirror_source=git+https://github.com/logseq/codemirror-ml.git#181d18aff8a761926e67b13aa6d1dcac0a478b32
 pin_git codemirror-ml "$codemirror_source"
 pin_git logseq-native-modes "$codemirror_source" --subpath=integrations/logseq-native-modes
 opam pin add -y -n ocaml-signal git+https://github.com/logseq/ocaml-signal.git#02e18cdc5e0ad672aa223f638eaa3ba52fc9421e
@@ -69,7 +74,11 @@ else
   opam update lui ocaml-signal rrbvec melange-transit-core melange-transit-melange melange-transit-native melange-edn-core melange-edn-melange melange-edn-native
   opam upgrade -y lui ocaml-signal rrbvec melange-transit-core melange-transit-melange melange-transit-native melange-edn-core melange-edn-melange melange-edn-native
 fi
-opam install -y lui codemirror-ml logseq-native-modes ocaml-signal rrbvec melange-webapi melange-fetch \
+opam install -y logseq-native-http mcp-kit.0.2.0 lui codemirror-ml logseq-native-modes ocaml-signal rrbvec melange-webapi melange-fetch \
   melange-transit-core melange-transit-melange melange-transit-native \
   melange-edn-core melange-edn-melange melange-edn-native \
   yojson ptime uri digestif mtime markup
+# Path pins keep the same package version, so a restored cached switch would
+# otherwise keep the previously compiled transport. Reinstall it after the
+# dependency solve so dependents always compile against this checkout.
+opam reinstall -y logseq-native-http

@@ -67,6 +67,7 @@ val delete_graph :
   bool Error.build_result Cli_effect.t
 
 val create_graph :
+  ?exclusive:bool ->
   Cli_config.t -> Cli_primitive.repo -> string Error.build_result Cli_effect.t
 
 val list_servers : Cli_config.t -> server Rrbvec.t Cli_effect.t

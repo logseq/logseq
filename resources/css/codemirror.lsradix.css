@@ -169,11 +169,11 @@ http://ethanschoonover.com/lsradix/img/lsradix-palette.png
 .cm-s-lsradix .cm-matchingBracket { color: var(--rx-grass-11, #859900); }
 .cm-s-lsradix .cm-nonmatchingBracket { color: var(--rx-red-11, #dc322f); }
 
-.cm-s-lsradix.cm-s-dark .cm-selectionBackground,
+.cm-s-lsradix.cm-s-dark.cm-editor > .cm-scroller > .cm-selectionLayer .cm-selectionBackground,
 .cm-s-lsradix.cm-s-dark .cm-content ::selection {
   background: var(--lx-gray-06, rgb(4 38 47 / 99%));
 }
-.cm-s-lsradix.cm-s-light .cm-selectionBackground,
+.cm-s-lsradix.cm-s-light.cm-editor > .cm-scroller > .cm-selectionLayer .cm-selectionBackground,
 .cm-s-lsradix.cm-s-light .cm-content ::selection {
   background: var(--lx-gray-06, #eee8d5);
 }

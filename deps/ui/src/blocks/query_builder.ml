@@ -8,7 +8,7 @@ module W = Wire
 type state =
   { tree : B.clause
   ; refs : (string, string) Hashtbl.t
-  ; properties : (string, string) Hashtbl.t
+  ; properties : (string, W.t) Hashtbl.t
   ; saving : bool
   }
 
@@ -56,14 +56,11 @@ let block_el uuid (b : Model.block) : Lui_elements.t =
     end
   in
   Views_db.get_all_properties ~remove_non_queryable:true (fun properties ->
-      let titles = Hashtbl.create (List.length properties) in
+      let by_ident = Hashtbl.create (List.length properties) in
       List.iter (fun p ->
-          match W.get p "db/ident", W.map_get_string p "block/title" with
-          | Some ident, Some title ->
-              Option.iter (fun ident -> Hashtbl.replace titles ident title)
-                (Views_wire.ident_of_value ident)
-          | _ -> ()) properties;
-      update (fun s -> { s with properties = titles }));
+          Option.bind (W.get p "db/ident") Views_wire.ident_of_value
+          |> Option.iter (fun ident -> Hashtbl.replace by_ident ident p)) properties;
+      update (fun s -> { s with properties = by_ident }));
   Views_db.pull_many
     "[:block/uuid {:block/refs [:block/uuid :block/title]}]" [ uuid ]
     (fun blocks ->
@@ -86,7 +83,9 @@ let block_el uuid (b : Model.block) : Lui_elements.t =
              let current = Signal.get source in
              not current.saving && current.tree == state.tree)
          ; ref_title = (fun uuid -> Hashtbl.find_opt state.refs uuid)
-         ; property_title = (fun ident -> Hashtbl.find_opt state.properties ident)
+         ; task_label = B.task_labels state.properties
+         ; property_title = (fun ident ->
+             Option.bind (Hashtbl.find_opt state.properties ident) Views_wire.ref_title)
          ; remember_ref = (fun uuid title ->
              update (fun s ->
                  let refs = Hashtbl.copy s.refs in

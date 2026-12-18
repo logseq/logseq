@@ -168,17 +168,24 @@ async function createGraph(storage, repo, exclusive = false) {
   const ctx = context(storage, repo);
   return withLease(ctx, 'create', async () => {
     const current = state(ctx);
-    if (current.phase === 'available' && fs.existsSync(ctx.graphDir)) {
+    if (fs.existsSync(ctx.graphDir)) {
       if (exclusive) fail('Graph already exists', 'graph-already-exists');
-      return current.generation;
+      if (current.phase === 'available') return current.generation;
+      if (current.deletion && !current.deletion.moved)
+        fail('Graph deletion must finish before recreation');
     }
-    if (current.deletion && !current.deletion.moved && fs.existsSync(ctx.graphDir))
-      fail('Graph deletion must finish before recreation');
     await stopUnderLease(ctx, current, true);
     const handle = acquireOwnership(ctx);
     try {
-      fs.mkdirSync(ctx.graphDir, { recursive: true });
+      // A creator outside the lifecycle protocol can still win during stop.
+      try {
+        fs.mkdirSync(ctx.graphDir, exclusive ? { mode: 0o700 } : { recursive: true });
+      } catch (error) {
+        if (exclusive && error.code === 'EEXIST') fail('Graph already exists', 'graph-already-exists');
+        throw error;
+      }
       const next = { generation: id(), phase: 'available', workers: [], owner: current.owner };
+      if (exclusive) next.exclusiveDirectory = directoryIdentity(ctx.graphDir);
       writeJSON(ctx.stateFile, next);
       return next.generation;
     } finally { handle.release(); }
@@ -740,8 +747,11 @@ async function deleteGraph(storage, repo, commit, generation) {
       fail('Graph generation changed', 'graph-not-exists');
     if (observed?.deletion && observed.deletion.id !== current.deletion?.id)
       fail('Graph deletion operation changed', 'graph-not-exists');
+    const claimed = generation && current.exclusiveDirectory;
+    if (claimed && current.phase === 'available' && !sameDirectory(claimed, directoryIdentity(ctx.graphDir)))
+      fail('Graph directory identity changed', 'graph-not-exists');
     if (current.phase === 'deleted') {
-      removeMistakenPrefixedAssetDir(ctx);
+      if (!claimed) removeMistakenPrefixedAssetDir(ctx);
       return { existed: false, destination: null };
     }
     if (!current.deletion) current.deletion = { id: id(), generation: current.generation, moved: false };
@@ -766,6 +776,8 @@ async function deleteGraph(storage, repo, commit, generation) {
           fail('Graph directory identity changed', 'graph-not-exists');
       } else {
         const source = directoryIdentity(ctx.graphDir);
+        if (claimed && !sameDirectory(claimed, source))
+          fail('Graph directory identity changed', 'graph-directory-replaced');
         operation.existed = !!source;
         if (source) {
           if (!operation.destination) {
@@ -786,14 +798,24 @@ async function deleteGraph(storage, repo, commit, generation) {
         const result = await commit();
         if (!result.ok) fail(result.error);
       }
-      removeMistakenPrefixedAssetDir(ctx);
+      if (!claimed) removeMistakenPrefixedAssetDir(ctx);
       current.phase = 'deleted';
       delete current.error;
       writeJSON(ctx.stateFile, current);
       return { existed: operation.existed, destination: operation.destination || null };
     } catch (error) {
-      current.phase = 'deletion-failed';
-      current.error = String(error.message || error);
+      if (claimed && error.code === 'graph-directory-replaced' && !operation.moved && !operation.destination) {
+        // The owned target disappeared before any mutation. Do not claim the
+        // replacement under the stale exclusive generation; a later open or
+        // create can adopt it as a fresh graph generation.
+        current.phase = 'absent';
+        delete current.deletion;
+        delete current.exclusiveDirectory;
+        delete current.error;
+      } else {
+        current.phase = 'deletion-failed';
+        current.error = String(error.message || error);
+      }
       writeJSON(ctx.stateFile, current);
       throw error;
     } finally { if (mutationOwnership) mutationOwnership.release(); }
@@ -844,6 +866,10 @@ async function startGraph({ storage, repo, script, binary, owner = 'cli', create
       // node runtime (process.execPath, ELECTRON_RUN_AS_NODE).
       const env = { ...process.env, ...extraEnv };
       if (!binary) env.ELECTRON_RUN_AS_NODE = '1';
+      // process.env also handles case-insensitive lookups on Windows.
+      if (!binary && process.env.NODE_USE_SYSTEM_CA === undefined && env.NODE_USE_SYSTEM_CA === undefined) {
+        env.NODE_USE_SYSTEM_CA = '1';
+      }
       if (owner === 'electron' && !extraArgs.includes('--embedding-endpoint')) delete env.LOGSEQ_EMBEDDINGS_URL;
       if (binary && !fs.existsSync(binary)) {
         fail(`db-worker-node native binary not found: ${binary}. Build with \`pnpm db-worker-node:native\`.`, 'server-start-failed');

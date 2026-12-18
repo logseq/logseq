@@ -78,16 +78,56 @@ let clear_missing_asset_upload_file repo asset_id =
       else Hashtbl.replace repo_missing_asset_upload_files repo files'
   | None -> ()
 
-(* get-missing-asset-upload-files — vec of {:asset-id :asset-type :file}
-   maps sorted by :file, matching the cljs wire payload. *)
+let external_asset_entity ent =
+  match Ldb.value ent "logseq.property.asset/external-url" with
+  | Some (String url) -> url <> ""
+  | Some Nil | Some (Bool false) | None -> false
+  | Some _ -> true
+
+(* get-missing-asset-upload-files — external-url assets are omitted. Rows
+   for the still-current asset type also carry :block/uuid and :block/title
+   so the UI can identify and remove the stale asset block. *)
 let get_missing_asset_upload_files repo : Wire.t list =
   match Hashtbl.find_opt repo_missing_asset_upload_files repo with
   | None -> []
   | Some files ->
-      List.sort
-        (fun a b ->
-          compare (Wire.get "file" a) (Wire.get "file" b))
-        files
+      let conn = Worker_state.datascript_conn repo in
+      files
+      |> List.filter_map (fun file ->
+             match Wire.get "asset-id" file with
+             | Some (Wire.String asset_id) ->
+                 let ent =
+                   Option.bind conn (fun conn ->
+                       entity (Conn.db conn)
+                         (Lookup_ref ("block/uuid", Uuid asset_id)))
+                 in
+                 (match ent with
+                  | Some ent when external_asset_entity ent -> None
+                  | _ ->
+                      let same_type =
+                        match ent, Wire.get "asset-type" file with
+                        | Some ent, Some (Wire.String asset_type) ->
+                            Ldb.value ent "logseq.property.asset/type"
+                            = Some (String asset_type)
+                        | _ -> false
+                      in
+                      (match file, same_type, ent with
+                       | Wire.Map kvs, true, Some ent ->
+                           let title =
+                             match Ldb.value ent "block/title" with
+                             | Some (String title) -> title
+                             | _ -> ""
+                           in
+                           Some
+                             (Wire.Map
+                                (kvs
+                                 @ [ Wire.Keyword "block/uuid", Wire.Uuid asset_id
+                                   ; Wire.Keyword "block/title", Wire.String title ]))
+                       | _ -> Some file))
+             | _ -> Some file)
+      |> List.sort
+           (fun a b ->
+             compare (Wire.get "file" a) (Wire.get "file" b))
 
 let clear_missing_asset_upload_files repo =
   Hashtbl.remove repo_missing_asset_upload_files repo
@@ -358,6 +398,8 @@ let process_asset_op repo graph_id db (asset_op : Sync_client_op.queued_asset_op
           | _ -> 0
         in
         (match (ent, asset_type, checksum) with
+         | Some ent, _, _ when external_asset_entity ent ->
+             complete ()
          | None, _, _ ->
              drop "missing-asset-entity"
          | _, None, _ | _, Some "", _ ->

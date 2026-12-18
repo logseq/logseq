@@ -51,6 +51,9 @@
    (bash "case '%{system}' in macosx) printf '(-x objective-c -fobjc-arc)';; *) printf '()';; esac"))))
 
 (rule
+ (copy host_updater.m host_updater.c))
+
+(rule
  (copy host_http_video.m host_http_video.c))
 
 (rule
@@ -111,9 +114,16 @@
    (logseq_native_code_dynlink -> code_editor_loader.macos.ml)
    (logseq_native_code_runtime -> code_editor_loader.static.ml))))
 
+(rule
+ (target LogseqCapture)
+ (enabled_if (= %{system} macosx))
+ (action
+  (run cc -Os -fblocks -framework Carbon -framework CoreFoundation
+   %{dep:capture_listener.c} -o %{target})))
+
 (executable
  (name logseq_native)
- (modules logseq_native host_test_control theme_scene)
+ (modules logseq_native host_test_control theme_scene settings_window capture_service capture_login)
  (libraries logseq_native_host_services logseq_ui_native logseq_ocaml_host_platform logseq_native_entry logseq_native_interaction logseq_renderer_metrics
    logseq_native_code_loader
    lui
@@ -143,7 +153,7 @@
    yojson
    unix
    threads.posix)
- (link_deps (glob_files ../native/code_editor/logseq_code_editor.cmxs))
+ (link_deps (glob_files ../native/code_editor/logseq_code_editor.cmxs) (glob_files LogseqCapture))
  (modes native)
  (enabled_if (or (= %{system} macosx) (= %{system} linux) (= %{os_type} Win32))))
 
@@ -172,6 +182,11 @@
    logseq_native_code_runtime))
 
 (test
+ (name native_desktop_server_test)
+ (modules native_desktop_server_test)
+ (libraries logseq_ui_native str unix threads.posix yojson))
+
+(test
  (name native_fetch_test)
  (modules native_fetch_test)
  (action
@@ -198,7 +213,7 @@
   (flags (:standard (:include host_c_flags.sexp))))
  (foreign_stubs
   (language c)
-  (names host_http_video host_avif host_webview_playback)
+  (names host_updater host_http_video host_avif host_webview_playback)
   (flags (:standard (:include host_video_flags.sexp)))))
 
 (test

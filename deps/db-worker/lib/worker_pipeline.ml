@@ -1128,6 +1128,18 @@ let ensure_journal_page_protected_attrs_not_updated (report : tx_report)
 
 (* ---------- compute-extra-tx-data ---------- *)
 
+let journal_title_updates (report : tx_report) =
+  let changed, ids = List.fold_left (fun ((changed, ids) as acc) (d : datom) ->
+    match d.a with
+    | "logseq.property.journal/title-format" -> true, ids
+    | "block/journal-day" when d.added -> changed, d.e :: ids
+    | "logseq.property/deleted-at" when not d.added -> changed, d.e :: ids
+    | _ -> acc) (false, []) report.tx_data in
+  if changed && Ldb.journal_title_format report.db_before <> Ldb.journal_title_format report.db_after
+  then Ldb.all_journal_title_updates report.db_after
+  else if ids = [] then []
+  else Ldb.journal_title_updates report.db_after (List.to_seq (List.sort_uniq Int.compare ids))
+
 let compute_extra_tx_data (report : tx_report) : tx_op list =
   let db = report.db_after in
   let tx_meta = report.tx_meta in
@@ -1188,7 +1200,7 @@ let compute_extra_tx_data (report : tx_report) : tx_op list =
       report.tx_data tx_meta
   in
   before_template_tx_data @ insert_templates_tx @ created_by_tx
-  @ fix_page_tags_tx_data @ fix_inline_page_tx_data
+  @ fix_page_tags_tx_data @ fix_inline_page_tx_data @ journal_title_updates report
 
 (* ---------- projected reference datoms ---------- *)
 
@@ -1568,5 +1580,5 @@ let invoke_hooks (_conn : conn) (tx_report : tx_report)
 
 (* ---------- wiring ---------- *)
 
-let () =
+let init () =
   Db_tx.transact_pipeline_fn := Some transact_pipeline

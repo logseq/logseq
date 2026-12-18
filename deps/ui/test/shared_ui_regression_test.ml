@@ -100,9 +100,9 @@ let localization () =
              ~kind:Views_state.KAllPages ~feature:"locale-columns" ~owner:Wire.Nil) [];
         Lui_elements.column
           (Page_menu.global_items ()
-           @ List.mapi (fun i item -> Settings_page.nav_item ~key:("locale-nav-"^string_of_int i) item)
+           @ List.mapi (fun i item -> Settings_navigation.nav_item ~clear:ignore ~key:("locale-nav-"^string_of_int i) item)
                (Settings_page.nav_items ())
-           @ [Settings_page.general_pane ~modal:false context;
+           @ [Settings_page.general_pane context;
               Chrome.dots_button; Chrome.skip_to_main; Chrome.not_found_page;
               Settings_url_view.sync_body model;
               Page.library_add_pages_button "locale-library";Cmdk_view.badge_el services "locale-badge"]
@@ -1068,9 +1068,9 @@ let keymap_recording_workflow ~registry ~profile ~finish =
     Keymap_data.command_id r.title = id)
     (Keymap_data.unique_rows (Keymap_data.current_items ())) in
   let view ctx _ _ =
-    let st = Signal.state ctx.Lui_ui.ui_scheduler (Settings_page.initial_keymap ()) in
-    let editing = Signal.state ctx.ui_scheduler (Some id) in
-    Settings_page.keymap_row st editing ~key:"recorder-fixture" ~anchor:"recorder-fixture" row in
+    let st = Signal.state ctx.Lui_ui.ui_scheduler (Settings_shortcuts.initial_keymap ()) in
+    let editing = Signal.state ctx.ui_scheduler (Some (id, "recorder-fixture")) in
+    Settings_shortcuts.keymap_row st editing ~key:"recorder-fixture" ~anchor:"recorder-fixture" row in
   let session = S.mount ~registry ~profile ~initial:Model.initial
     ~reducer:(fun m () -> m) ~view () in
   Runtime.app_flush := (fun () -> S.flush session);
@@ -1842,7 +1842,77 @@ let property_panel_navigation ~registry ~profile =
     (Property_navigation.stops ctx.jump_owner = [] &&
      List.for_all (function Field f -> field_owner f.scope = None | _ -> true) stops)
 
+let jump_hint_lifetime ~registry ~profile =
+  let previous = !Jump_state.st in
+  Jump_state.st := None;
+  let owner = Jump_state.owner ~scope:"main" ~container:"jump-hint-test" in
+  let session = S.mount ~registry ~profile ~initial:Model.initial
+      ~reducer:(fun model () -> model)
+      ~view:(fun _ _ _ ->
+        Jump_state.target ~key:"field" ~owner ~activate:ignore
+          (Lui_elements.button ~text:"Field" [])) () in
+  Fun.protect ~finally:(fun () ->
+    Jump_state.exit ();
+    ignore (Lui_app.dispose session.S.app);
+    Jump_state.st := previous)
+    (fun () ->
+      let children () =
+        let overlay = List.find (fun n -> n.M.kind = "overlay") (nodes session) in
+        M.children session.S.tree overlay.M.id in
+      let button = List.find (fun n -> n.M.kind = "button") (children ()) in
+      let inactive () =
+        check "inactive jump target contains only the original button"
+          (List.map (fun n -> n.M.id) (children ()) = [button.M.id]) in
+      inactive ();
+      for _ = 1 to 2 do
+        Jump_state.start ~owner:(Some owner) ~rank:(fun _ -> 0) ~clear_selection:ignore ();
+        S.flush session;
+        check "jump mode places the first shortcut after its stable target"
+          (match children () with
+           | [target; hint] -> target.M.id = button.M.id && class_has hint "jtrigger-id"
+               && M.string_prop hint "text" = Some "a"
+           | _ -> false);
+        Jump_state.exit ();
+        S.flush session;
+        inactive ()
+      done)
+
+let button_style_overrides ~registry ~profile =
+  let view _ _ _ =
+    let open Lui_elements in
+    column [
+      Ui_components.button ~text:"Custom" ~variant:`ghost ~size:`lg
+        ~border_color:"red" ~style:(Slot_style.make ~hover_background:"transparent"
+          ~focus_shadow:"none" ~pressed_opacity:0.2 ()) [];
+      Ui_components.button ~text:"Plain" ~variant:`ghost ~size:`sm [];
+      Ui_components.button ~text:"Outline" ~variant:`outline [];
+      Ui_components.button ~text:"Border" ~variant:`ghost ~border_width:2 [] ] in
+  let session = S.mount ~registry ~profile ~initial:Model.initial
+      ~reducer:(fun model () -> model) ~view () in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose session.S.app)) (fun () ->
+    let button label = List.find (fun n -> M.string_prop n "text" = Some label) (nodes session) in
+    let custom = button "Custom" and plain = button "Plain" in
+    check "large button keeps its local color, typography and hover overrides"
+      (M.string_prop custom "font-size" = Some "1rem"
+       && M.string_prop custom "hover-background" = Some "transparent"
+       && M.string_prop custom "border-color" = Some "red"
+       && Hashtbl.find_opt custom.M.props "pressed-opacity" = Some (P.FloatValue 0.2));
+    check "small ghost button retains its own defaults after a custom button"
+      (M.string_prop plain "font-size" = Some "0.8125rem"
+       && M.string_prop plain "pressed-background" = Some Ui_components.control_pressed
+       && M.string_prop (button "Outline") "hover-background" = Some "var(--lx-gray-03, hsl(var(--muted)))"
+       && M.string_prop plain "hover-background" = Some "hsl(var(--secondary) / 0.7)"
+       && Hashtbl.find_opt plain.M.props "pressed-opacity" = Some (P.FloatValue 0.8)
+       && Hashtbl.find_opt plain.M.props "border-width" = Some (P.IntValue 0)
+       && M.string_prop plain "border-color" = None);
+    List.iter (fun label ->
+      check (label ^ " receives the theme border color")
+        (M.string_prop (button label) "border-color" = Some "hsl(var(--border))"))
+      ["Outline"; "Border"])
+
 let run_views ~registry ~profile ~finish =
+  button_style_overrides ~registry ~profile;
+  jump_hint_lifetime ~registry ~profile;
   hidden_property_scope ();
   let finish () = bottom_pills_commit ~profile ~finish in
   bottom_pills ~profile;
@@ -2221,6 +2291,26 @@ let run_views ~registry ~profile ~finish =
        && M.string_prop node "alt" = Some "Fixture")
       (nodes native_inline_image));
   ignore (Lui_app.dispose native_inline_image.S.app);
+  let in_app_links host =
+    let session = S.mount ~registry ~profile:host ~initial:Model.initial
+      ~reducer:(fun model () -> model) ~view:(fun context _ _ ->
+      Lui_elements.column
+        [ Render_inline.page_link ~tag:false
+            ~uuid_sig:(Signal.constant context.Lui_ui.ui_scheduler "") "Fixture page"
+        ; Tree.tag_chip ~key:"chip" ~editable:true ~owner_uuid:"" ~tag:"Project" ~tuuid:"tag-id"
+            ~ident:"" ~dbid:0 ]) () in
+    let links = List.filter_map (fun node ->
+      if node.M.kind <> "link" then None
+      else Some (M.string_prop node "style-class", M.string_prop node "target",
+                 M.string_prop node "position")) (nodes session) in
+    ignore (Lui_app.dispose session.S.app);
+    links
+  in
+  check "Generic native page and tag links omit the web-only target and relative position"
+    (in_app_links (Lui_protocol.profile Lui_protocol.LinuxOS Lui_protocol.GenericHost) = [Some "page-ref", None, None; Some "tag", None, None]
+     && in_app_links Logseq_el.web_profile
+        = [Some "page-ref", Some "_self", Some "relative";
+           Some "tag", Some "_self", Some "relative"]);
   let install_file_host : (string -> unit Js.Promise.t) -> (unit -> unit) =
     [%mel.raw {|function (openPath) {
       const previous = window.apis;
@@ -2356,7 +2446,7 @@ let run_views ~registry ~profile ~finish =
   let neutral_controls = mount (fun _ -> Lui_elements.scoped (fun context ->
     let sched = context.Lui_ui.ui_scheduler in
     let keymap = Signal.state sched
-      {Settings_page.km_query="";km_filter=Keymap_data.All;km_collapsed=[];
+      {Settings_shortcuts.km_query="";km_filter=Keymap_data.All;km_collapsed=[];
        km_keys=[];km_recording=false;km_committed=false;km_revision=0;
        km_list_rev=0} in
     let created = Views_state.make ~sched ~kind:Views_state.KAllPages
@@ -2368,7 +2458,7 @@ let run_views ~registry ~profile ~finish =
     let table = {created with Views_state.st=Signal.state sched selected} in
     (Lui_elements.column
       [Right_sidebar_view.topbar_btn "contents" (I18n.t "page/contents") (fun () -> ());
-       Settings_page.keymap_controls ~identifier:"test-keymap-controls" keymap;
+       Settings_shortcuts.keymap_controls ~identifier:"test-keymap-controls" keymap;
        Views_table.action_bar table]))) in
   let neutral_buttons = List.filter (fun n -> n.M.kind="button") (nodes neutral_controls) in
   check "neutral control fixture renders sidebar, keymap and selection actions"
@@ -3564,7 +3654,7 @@ let run_views ~registry ~profile ~finish =
     let source_view = ref false and source_restored = ref false in
     let completed = ref 0 and failures = ref 0 in
     let observe_structure () =
-      Option.iter (fun (_, completion) -> ignore (completion
+      Option.iter (fun operation -> ignore (operation.Editor_state.structure_completion
         |> Js.Promise.then_ (fun () -> incr completed; Js.Promise.resolve ())
         |> Js.Promise.catch (fun _ -> incr failures; Js.Promise.resolve ())))
         !Editor_actions.structure_owner in
@@ -4251,6 +4341,31 @@ let run_views ~registry ~profile ~finish =
         Runtime.worker:=previous_worker;
         done_ ()) 0)) 0)
   in
+  let node_picker_pagination_check done_ =
+    let chosen = ref [] and loads = ref 0 in
+    let row index =
+      let key = string_of_int index in
+      Properties_select.item ~key key (fun () -> chosen := index :: !chosen) in
+    let first = List.init 20 row in
+    let picker = mount (fun _ -> Properties_select.view ~placeholder:"Search"
+      ~presentation:Properties_select.Node_picker ~multiple_choices:true
+      ~clear_input_on_choice:true
+      ~on_load_more:(fun _ ->
+        incr loads;
+        Js.Promise.resolve (List.rev first @ List.init 80 (fun i -> row (20 + i))))
+      first) in
+    let input = List.find (fun n -> n.M.kind="text-field") (nodes picker) in
+    for _ = 1 to 19 do S.dispatch picker (P.NavigateNext input.M.id) done;
+    ignore (Js.Global.setTimeout ~f:(fun () ->
+      S.flush picker;
+      S.submit picker input.M.id;
+      S.dispatch picker (P.NavigateNext input.M.id);
+      S.submit picker input.M.id;
+      check "Loading more nodes preserves the active result and lets Enter choose the next page"
+        (!loads = 1 && !chosen = [20;19]);
+      ignore (Lui_app.dispose picker.S.app);
+      done_ ()) 0)
+  in
   let property_picker_check done_ =
     List.iter (fun (value, title) ->
       eqs "Closed property content uses its typed value when untitled" title
@@ -4404,7 +4519,7 @@ let run_views ~registry ~profile ~finish =
           Properties_state.view_overlays_state := previous_overlays;
           Runtime.worker := previous_worker;
           Runtime.read_model := previous_model;
-          numeric_choices_menu_check done_
+          node_picker_pagination_check (fun () -> numeric_choices_menu_check done_)
       | (ty, many, closed, in_panel) :: rest ->
           let ident = "fixture/" ^ ty in
           let chosen = ref [80] in
@@ -5501,7 +5616,13 @@ let run_views ~registry ~profile ~finish =
   in
   let language = mount language_view in
   let trigger = List.find (fun n -> n.M.kind = "select") (nodes language) in
+  check "the language picker distinguishes hover, press and rest"
+    (M.string_prop trigger "hover-background" = Some Ui_components.control_hover
+     && M.string_prop trigger "pressed-background" = Some Ui_components.control_pressed
+     && M.string_prop trigger "hover-border" <> M.string_prop trigger "border-color");
   S.press language trigger.M.id;
+  check "an expanded language picker keeps its active surface when the pointer leaves"
+    (M.string_prop trigger "background" = Some Ui_components.control_hover);
   check "settings language picker opens"
     (List.exists (fun n -> n.M.kind = "dropdown-menu") (nodes language));
   let options = List.filter (fun n -> n.M.kind = "menu-item") (nodes language) in
@@ -5697,9 +5818,9 @@ let run_views ~registry ~profile ~finish =
       [1;2;3]);
   let keymap_state = ref None in
   let keymap = mount (fun _ -> Lui_elements.scoped (fun context ->
-    let state = Signal.state context.Lui_ui.ui_scheduler (Settings_page.initial_keymap ()) in
+    let state = Signal.state context.Lui_ui.ui_scheduler (Settings_shortcuts.initial_keymap ()) in
     keymap_state := Some state;
-    (Settings_page.keymap_pane ~state ()))) in
+    (Settings_shortcuts.keymap_pane ~state ()))) in
   check "keycap modifier glyphs are ready for the host text runtime"
     (Keymap_record.keycaps "meta+shift+k" =
       [{js|⌘|js};{js|⇧|js};"K"]);
@@ -5752,12 +5873,22 @@ let run_views ~registry ~profile ~finish =
     ignore (Lui_app.dispose header.S.app);keys in
   check "search tooltip emits decoded shortcut glyphs"
     (header_keys ()=Some {js|⌘ K|js});
+  let help = mount (fun _ -> Right_sidebar_view.shortcut_help ()) in
+  let help_has_f8 () =
+    S.flush help;
+    let rec contains_f8 node =
+      M.string_prop node "text" = Some "F8" ||
+      List.exists contains_f8 (M.children help.S.tree node.M.id) in
+    List.exists (fun n -> n.M.kind = "table" && contains_f8 n) (nodes help) in
   let stored_search_shortcut = Ui_services.storage_get "ls-shortcuts" in
   Ui_services.storage_set "ls-shortcuts" "{:go/search [\"f8\"]}";
   Keymap_data.reload_shortcuts ();
+  check "shortcut reference shows the current search binding" (help_has_f8 ());
   check "search tooltip follows the configured binding" (header_keys ()=Some "F8");
   Ui_services.storage_set "ls-shortcuts" "{:go/search false}";
   Keymap_data.reload_shortcuts ();
+  check "shortcut reference removes the disabled binding" (not (help_has_f8 ()));
+  ignore (Lui_app.dispose help.S.app);
   check "disabled search binding has no shortcut keycaps" (header_keys ()=None);
   restore_storage "ls-shortcuts" stored_search_shortcut;
   Keymap_data.reload_shortcuts ();
@@ -5881,7 +6012,7 @@ let run_views ~registry ~profile ~finish =
        (fun n ->
          M.string_prop n "text" = Some (I18n.t "keymap/no-matching-shortcuts"))
        (keymap_nodes ()));
-  Settings_page.keymap_escape (Option.get !keymap_state);
+  Settings_shortcuts.keymap_escape (Option.get !keymap_state);
   S.flush keymap;
   check "Escape clears shortcut search without replacing its owner"
     (M.string_prop input "text" = Some ""
@@ -5890,7 +6021,7 @@ let run_views ~registry ~profile ~finish =
   check "whitespace query restores categories and hides clear"
     (category_headers () <> [] && clear_buttons () = []);
   let key_search = List.find (fun n ->
-      M.string_prop n "text" = Some (I18n.t "keymap/search-by-keys")) (keymap_nodes ()) in
+      M.string_prop n "accessibility-label" = Some (I18n.t "keymap/search-by-keys")) (keymap_nodes ()) in
   let row_ids () = List.map (fun n -> n.M.id) (keymap_rows ()) |> List.sort Int.compare in
   let grouped_row_ids = row_ids () in
   S.press keymap key_search.M.id;
@@ -5961,7 +6092,7 @@ let run_views ~registry ~profile ~finish =
    | _ -> ());
   ignore (Lui_app.dispose keymap.S.app);
   check "recorder disposal releases keyboard capture" (not (Keyboard_capture.active ()));
-  let reopened_keymap = mount (fun _ -> Settings_page.keymap_pane ()) in
+  let reopened_keymap = mount (fun _ -> Settings_shortcuts.keymap_pane ()) in
   eqi "remounting Keymap restores every command" all_rows
     (List.length (List.filter (fun n -> class_has n "shortcut-row") (nodes reopened_keymap)));
   eqi "remounting Keymap retains every empty heading" (List.length categories)
@@ -5970,7 +6101,7 @@ let run_views ~registry ~profile ~finish =
   let previous_shortcuts = Ui_services.storage_get "ls-shortcuts" in
   Ui_services.storage_set "ls-shortcuts"
     "{:ui/toggle-left-sidebar [\"f8\"]}";
-  let configured_keymap = mount (fun _ -> Settings_page.keymap_pane ()) in
+  let configured_keymap = mount (fun _ -> Settings_shortcuts.keymap_pane ()) in
   let configured_nodes () = nodes configured_keymap in
   let configured_binding () =
     List.find_opt (fun n -> M.string_prop n "text" = Some "F8")
@@ -6013,19 +6144,26 @@ let run_views ~registry ~profile ~finish =
     (command_binding ());
   ignore (Lui_app.dispose configured_keymap.S.app);
   restore_storage "ls-shortcuts" previous_shortcuts;
-  let restored_keymap = mount (fun _ -> Settings_page.keymap_pane ()) in
+  let restored_keymap = mount (fun _ -> Settings_shortcuts.keymap_pane ()) in
   ignore (Lui_app.dispose restored_keymap.S.app);
   let storage_key = "parity-server-url" in
   let previous_url = Ui_services.storage_get storage_key in
   Ui_services.storage_remove storage_key;
   let editor = mount (fun ms -> Settings_url_view.url_editor_body
       ~key:"parity-url" ~storage_key ~title:"Server" ~desc:"Address"
-      ~placeholder:"https://example.com" ~saved_msg:"Saved" ~cleared_msg:"Cleared"
+      ~reset_label:"settings.sync-server/reset" ~placeholder:"https://example.com" ~saved_msg:"Saved" ~cleared_msg:"Cleared"
       ~on_saved:(fun () -> ()) ms) in
   let reset_buttons () = List.filter (fun n -> M.string_prop n "text" = Some (I18n.t "settings.sync-server/reset")) (nodes editor) in
   check "empty URL editor hides Reset" (reset_buttons () = []);
   let input = List.find (fun n -> n.M.kind = "input") (nodes editor) in
+  let invalid_visible () = List.exists (fun n ->
+      M.string_prop n "text" = Some (I18n.t "settings.sync-server/url-invalid-error")) (nodes editor) in
+  S.text_changed editor input.M.id "invalid";
+  S.submit editor input.M.id;
+  check "invalid URL shows an inline error without modifying storage"
+    (invalid_visible () && Ui_services.storage_get storage_key = None);
   S.text_changed editor input.M.id "https://example.com";
+  check "editing clears the URL error" (not (invalid_visible ()));
   eqi "typing a URL reveals Reset" 1 (List.length (reset_buttons ()));
   check "URL input text follows the edit state"
     (M.string_prop input "text" = Some "https://example.com");
@@ -6219,6 +6357,8 @@ let run_views ~registry ~profile ~finish =
          Page.fold_arrow ~on_click:(fun () -> incr fold_presses) "page-fold-fixture";
          Views_table.with_column_width inst (Views_table.created_column ())
            (Lui_elements.column ~accessibility_identifier:"table-width-fixture" []);
+         Views_table.row_stream inst
+           [Views_table.created_column (); Views_table.updated_column ()] ["width-a"; "width-b"];
          Views_table.table_el inst initial;
          Views_table.grouped_table ~group_key:"g0" inst ~rows:[];
          (Lui_elements.scoped (fun context ->
@@ -6281,6 +6421,23 @@ let run_views ~registry ~profile ~finish =
   check "The final table column retains both its own width and minimum"
     (Hashtbl.find_opt cell.M.props "min-width"=Some (P.IntValue 160)
      && Hashtbl.find_opt cell.M.props "width"=Some (P.IntValue 160));
+  let width_cell row column =
+    let id = Views_table.cell_id inst ~group_key:None row column in
+    List.find (fun n -> M.string_prop n "accessibility-identifier" = Some id) (nodes sorting) in
+  let created_cells = List.map (fun row -> row, width_cell row "block/created-at") ["width-a"; "width-b"] in
+  let has_width node width =
+    List.for_all (fun key -> Hashtbl.find_opt node.M.props key = Some (P.IntValue width))
+      ["width"; "min-width"] in
+  let resize width =
+    Views_state.update inst (fun s ->
+      {s with sized=Views_state.Smap.add "block/created-at" width s.sized});
+    S.flush sorting;
+    List.for_all (fun (row, original) ->
+      let current = width_cell row "block/created-at" in
+      current.M.id = original.M.id && has_width current width
+      && has_width (width_cell row "block/updated-at") 160) created_cells in
+  check "Resizing a column updates all its rows in place and leaves the adjacent column alone"
+    (resize 224 && resize 160);
   let header = List.find (fun n -> class_has n "ls-table-header") (nodes sorting) in
   let parent node = List.find (fun n -> Some n.M.id=node.M.parent) (nodes sorting) in
   check "The real empty-table header overlay fills a column parent instead of shrink-to-fit"
@@ -6312,6 +6469,29 @@ let run_views ~registry ~profile ~finish =
   let journal = List.find (fun n -> M.string_prop n "text"=Some "group-journal-fixture") (nodes sorting) in
   let attr node key = List.assoc_opt key (P.data_attrs_decode
     (Option.value (M.string_prop node "data-attrs") ~default:"")) in
+  let row_tab_stops uuid enabled =
+    List.for_all (fun column ->
+      let cell = width_cell uuid column in
+      attr cell "tabindex" = Some (if enabled then "0" else "-1")
+      && attr cell "data-table-keyboard-nav" = (if enabled then Some "true" else None))
+      ["block/created-at"; "block/updated-at"] in
+  let select_row uuid =
+    Views_state.update inst (fun state ->
+      Views_state.table_select_row (Views_state.table_clear_selection state)
+        ~rows:["width-a";"width-b"] ~uuid ~checked:true ~shift:false);
+    S.flush sorting in
+  select_row "width-a";
+  check "Selection adds tab stops to every cell of just the selected row"
+    (row_tab_stops "width-a" true && row_tab_stops "width-b" false);
+  select_row "width-b";
+  check "Moving selection clears the previous row's tab stops"
+    (row_tab_stops "width-a" false && row_tab_stops "width-b" true);
+  Views_state.update inst Views_state.table_clear_selection;
+  S.flush sorting;
+  check "Clearing selection removes all cell tab stops without replacing the cells"
+    (List.for_all (fun (uuid, original) ->
+       row_tab_stops uuid false && (width_cell uuid "block/created-at").M.id = original.M.id)
+       created_cells);
   check "Entity table group headings use the navigating page-reference target and link color"
     (class_has journal "page-ref"
      && attr journal "data-uuid"=Some "group-journal-fixture"
@@ -7208,13 +7388,28 @@ let run_views ~registry ~profile ~finish =
      && List.exists (fun n -> M.string_prop n "text"=Some "H") (nodes shortcut)
      && not (List.exists (fun n -> M.string_prop n "text"=Some {js|⌘|js}) (nodes shortcut)));
   ignore (Lui_app.dispose shortcut.S.app);
+  let multi_binding = {(highlight : Cmdk_state.item) with isc="t s | ⌘+,"} in
+  let multi_shortcut = mount (fun _ -> Lui_elements.scoped (fun context ->
+    Cmdk_view.shortcut_slot services
+      (Signal.constant context.Lui_ui.ui_scheduler multi_binding))) in
+  let multi_texts =
+    List.filter_map (fun n -> M.string_prop n "text") (nodes multi_shortcut) in
+  let kbd_count =
+    List.length
+      (List.filter (fun n -> n.M.kind = "kbd") (nodes multi_shortcut)) in
+  check "Alternative bindings keep the comma key as a single combo"
+    (List.mem "T" multi_texts && List.mem "S" multi_texts
+     && List.mem "|" multi_texts && List.mem "," multi_texts
+     && not (List.mem "" multi_texts)
+     && kbd_count = 4);
+  ignore (Lui_app.dispose multi_shortcut.S.app);
   stroke "t"; stroke "h";
   check "The displayed recent-highlight chord dispatches its actual command once"
     (!highlight_toggles=1);
   let previous_shortcuts = Ui_services.storage_get "ls-shortcuts" in
   Ui_services.storage_set "ls-shortcuts"
     "{:ui/toggle-left-sidebar [\"f8\"]}";
-  let binding_settings = mount (fun _ -> Settings_page.keymap_pane ()) in
+  let binding_settings = mount (fun _ -> Settings_shortcuts.keymap_pane ()) in
   let refresh_bindings () =
     let refresh = List.find (fun n ->
       M.string_prop n "accessibility-label" = Some (I18n.t "keymap/refresh-all"))
@@ -7244,6 +7439,20 @@ let run_views ~registry ~profile ~finish =
   check "shortcut ownership excludes mutually exclusive navigation and popup contexts"
     (Keymap_data.conflicting_rows "ui/toggle-left-sidebar" "enter" = []);
   let before_reassign = Ui_services.storage_get "ls-shortcuts" in
+  let chord = if Ui_services.env_is_mac () then "Cmd+C Command+S" else "Control+C Control+S" in
+  check "typed aliases are normalized in every stroke of a chord"
+    (Keymap_data.query_items ~query:chord ~label:(fun row -> row.label)
+     |> Keymap_data.unique_rows
+     |> List.exists (fun row -> Keymap_data.command_id row.Keymap_data.title = "search/re-index"));
+  Ui_services.storage_set "ls-shortcuts"
+    "{:ui/toggle-right-sidebar [\"ctrl+shift+f10\"] :ui/toggle-help [\"f8\"]}";
+  ignore (Keymap_data.reassign_binding "ui/toggle-left-sidebar" "ctrl+shift+f10");
+  check "a stale shortcut editor preserves other edits and sees the latest conflicting owner"
+    (Keymap_data.bindings "ui/toggle-help" = ["f8"]
+     && Keymap_data.bindings "ui/toggle-right-sidebar" = []
+     && List.mem "ctrl+shift+f10" (Keymap_data.bindings "ui/toggle-left-sidebar"));
+  restore_storage "ls-shortcuts" before_reassign;
+  Keymap_data.reload_shortcuts ();
   Keymap_data.save_shortcuts
     [ "ui/toggle-right-sidebar", Some (Keymap_data.Binds ["ctrl+shift+f10"; "t r"])
     ; "ui/toggle-help", Some (Keymap_data.Binds ["ctrl+shift+f10 x"])
@@ -7289,7 +7498,7 @@ let run_views ~registry ~profile ~finish =
     (before_stale_prefix + 1) !shortcut_actions;
   ignore (Lui_app.dispose binding_settings.S.app);
   restore_storage "ls-shortcuts" previous_shortcuts;
-  let restored_bindings = mount (fun _ -> Settings_page.keymap_pane ()) in
+  let restored_bindings = mount (fun _ -> Settings_shortcuts.keymap_pane ()) in
   ignore (Lui_app.dispose restored_bindings.S.app);
   let toggle_search () =
     ignore ((Option.get !handlers).Cmdk_services.key

@@ -130,14 +130,20 @@ let create_main_window ?(url = main_window_entry)
        Js.Dict.set response "cancel" (Js.Json.boolean false);
        Js.Dict.set response "requestHeaders" (Js.Json.object_ headers);
        (callback (Js.Json.object_ response) [@u]));
-  (* Keep spellcheck disabled until ready-to-show on Linux to avoid the
-     Electron 40+ cached dictionary initialization race (#50327). *)
-  Browser_window.once win "ready-to-show"
-    (fun [@u] () ->
-       ignore
-         (Electron_spell_check.apply_window_spellcheck win
-            ready_spell_check_enabled);
-       Browser_window.show win);
+  (* Some X11 window managers cannot paint an unmapped window. Restore
+     spellcheck only when the first of these signals shows the window. *)
+  let shown = ref false in
+  let show () =
+    if not !shown && not (Browser_window.is_destroyed win) then begin
+      shown := true;
+      ignore (Electron_spell_check.apply_window_spellcheck win ready_spell_check_enabled);
+      Browser_window.show win
+    end
+  in
+  let timer = Js.Global.setTimeout ~f:show 3000 in
+  let ready = fun [@u] () -> Js.Global.clearTimeout timer; show () in
+  Browser_window.once win "ready-to-show" ready;
+  Web_contents.once (Browser_window.web_contents win) "did-finish-load" ready;
   ignore (Browser_window.load_url win url None);
   Js.Promise.resolve win
 

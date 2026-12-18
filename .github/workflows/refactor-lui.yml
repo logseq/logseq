@@ -13,7 +13,7 @@ env:
 
 jobs:
   rtc:
-    name: RTC verification
+    name: RTC and outliner verification
     uses: ./.github/workflows/rtc-verification.yml
 
   ubuntu:
@@ -160,7 +160,7 @@ jobs:
           path: |
             ~/.opam
             _opam
-          key: ${{ runner.os }}-opam-rlui-${{ env.OCAML_VERSION }}-${{ steps.lui.outputs.commit }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
+          key: ${{ runner.os }}-opam-rlui-${{ env.OCAML_VERSION }}-${{ steps.lui.outputs.commit }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
           restore-keys: |
             ${{ runner.os }}-opam-rlui-${{ env.OCAML_VERSION }}-
 
@@ -201,8 +201,9 @@ jobs:
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: true
 
+      # Restore keys can provide a reusable but stale switch. Always run the
+      # idempotent dependency install so newly declared packages are present.
       - name: opam deps (db-worker + ui)
-        if: steps.opam-cache.outputs.cache-hit != 'true'
         run: |
           (cd deps/db-worker && sh scripts/install-opam-deps.sh)
           (cd deps/ui && sh scripts/install-opam-deps.sh)
@@ -240,9 +241,10 @@ jobs:
           path: |
             deps/db-worker/_build
             deps/ui/_build
-          key: ${{ runner.os }}-${{ runner.arch }}-rlui-build-${{ env.OCAML_VERSION }}-${{ steps.lui.outputs.commit }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ github.sha }}
+          # Dune checks source changes on every build. Keep one incremental
+          # baseline per toolchain so pushes do not evict the opam switches.
+          key: ${{ runner.os }}-${{ runner.arch }}-rlui-build-${{ env.OCAML_VERSION }}-${{ steps.lui.outputs.commit }}-${{ steps.opam-pins.outputs.fingerprint }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-rlui-build-${{ env.OCAML_VERSION }}-${{ steps.lui.outputs.commit }}-${{ steps.opam-pins.outputs.fingerprint }}-
             ${{ runner.os }}-${{ runner.arch }}-rlui-build-${{ env.OCAML_VERSION }}-
 
       - name: Build deps/db-worker
@@ -262,7 +264,7 @@ jobs:
       - &quickjs
         name: QuickJS SDK contract
         run: |
-          (cd libs && pnpm exec tsc --ignoreConfig --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --lib ES2022 src/LSPlugin.quickjs.ts src/LSPlugin.quickjs-entry.ts)
+          pnpm --dir libs run typecheck:quickjs
           sh deps/ui/scripts/check-quickjs-sdk.sh
 
       - name: Prune non-incremental native artifacts
@@ -271,14 +273,7 @@ jobs:
       - &save-build
         name: Save incremental build cache
         uses: actions/cache/save@v4
-        # A compatible PR restore already provides an incremental baseline.
-        # Avoid storing another large archive that competes with opam switches.
-        if: >-
-          steps.build-cache.outputs.cache-hit != 'true' &&
-          (github.event_name != 'pull_request' ||
-           !startsWith(steps.build-cache.outputs.cache-matched-key,
-             format('{0}-{1}-rlui-build-{2}-{3}-{4}-', runner.os, runner.arch, env.OCAML_VERSION,
-               steps.lui.outputs.commit, steps.opam-pins.outputs.fingerprint)))
+        if: steps.build-cache.outputs.cache-hit != 'true'
         with:
           path: |
             deps/db-worker/_build
@@ -294,12 +289,18 @@ jobs:
       - name: Web bundle (vite)
         run: pnpm ui:build
 
+      - name: Cache-safe asset contract
+        run: node deps/ui/scripts/test-cache-safe-assets.mjs
+
       - name: Build ocaml-e2e shared runners
         working-directory: ocaml-e2e
         run: opam exec -- dune build @test/test_node @native/test_native
 
       - name: Install Playwright browser
         run: pnpm exec playwright install --with-deps chromium
+
+      - name: CodeMirror ML browser contract
+        run: node deps/ui/scripts/test-codemirror-ml-web.mjs
 
       - name: Serve app build for shared E2E
         run: |
@@ -450,7 +451,7 @@ jobs:
           path: |
             ~/.opam
             _opam
-          key: ${{ runner.os }}-${{ runner.arch }}-opam-rlui-v2-${{ env.OCAML_VERSION }}-${{ steps.opam-compat.outputs.fingerprint }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-opam-rlui-v2-${{ env.OCAML_VERSION }}-${{ steps.opam-compat.outputs.fingerprint }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-opam-rlui-v2-${{ env.OCAML_VERSION }}-${{ steps.opam-compat.outputs.fingerprint }}-
 
@@ -460,8 +461,9 @@ jobs:
 
       - *root-deps
 
+      # Restore keys can provide a reusable but stale switch. Always run the
+      # idempotent dependency install so newly declared packages are present.
       - name: opam deps (db-worker + ui)
-        if: steps.opam-cache.outputs.cache-hit != 'true'
         env:
           OPAM_INSTALL_LOCKED_PINS: '1'
         run: |
@@ -504,7 +506,7 @@ jobs:
           LOGSEQ_NATIVE_HOST_BIN="$PWD/deps/ui/_build/native-experimental/LogseqNative.app/Contents/MacOS/LogseqNative" \
           LOGSEQ_DB_WORKER_BIN="$PWD/deps/ui/_build/native-experimental/LogseqNative.app/Contents/Resources/logseq-db-worker" \
           LUI_GPU=metal node --test \
-            --test-name-pattern='^(shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start)|native-code-block-opens-editor)$' \
+            --test-name-pattern='^(shared-(insert-edit-and-readback|enter-creates-sibling-blocks|backspace-merges-at-block-start|search-opens-created-page|saved-page-survives-restart|page-reference-appears-in-linked-references)|native-(code-block-opens-editor|search-result-keys))$' \
             ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
 
       - name: Archive native application

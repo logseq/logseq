@@ -62,8 +62,14 @@ type resolvers =
   }
 
 (* cljs *state* :export-options submap. *)
+type indent_style =
+  | Indent_dashes
+  | Indent_spaces
+  | Indent_no_indent
+  | Unknown_indent_style of string
+
 type export_options =
-  { indent_style : string
+  { indent_style : indent_style
   ; remove_page_ref_brackets : bool
   ; remove_emphasis : bool
   ; remove_tags : bool
@@ -88,8 +94,14 @@ type state =
   ; export_options : export_options
   }
 
+let indent_style_of_string = function
+  | "dashes" -> Indent_dashes
+  | "spaces" -> Indent_spaces
+  | "no-indent" -> Indent_no_indent
+  | style -> Unknown_indent_style style
+
 let default_export_options =
-  { indent_style = "dashes"
+  { indent_style = Indent_dashes
   ; remove_page_ref_brackets = false
   ; remove_emphasis = false
   ; remove_tags = false
@@ -673,6 +685,27 @@ let normalize_property_drawer ~(content : string) (pair : value) : block_ast =
 
 let properties_block_ast (a : block_ast) : bool =
   fst (pair_of a) = "Properties"
+
+(* Structured export parses one logical block at a time. Heading-looking
+   lines in that content are continuation markup, not database children, so
+   keep their text inline without treating markdown heading size as literal
+   text. *)
+let flatten_content_heading (heading_ast : block_ast) : block_ast =
+  let t, c = pair_of heading_ast in
+  if t <> "Heading" then heading_ast
+  else
+    let title = mcoll c "title" in
+    let title =
+      match mstr c "priority" with
+      | Some p -> Vector [ String "Plain"; String (priority_to_string p ^ " ") ] :: title
+      | None -> title
+    in
+    let title =
+      match mstr c "marker" with
+      | Some m -> Vector [ String "Plain"; String (m ^ " ") ] :: title
+      | None -> title
+    in
+    { node = Vector [ String "Paragraph"; Vector title ]; meta = heading_ast.meta }
 
 (* replace-Heading-with-Paragraph — no-indent mode; heading title gets
    [size# marker priority] Plain prefixes; meta {:origin-ast heading}. *)

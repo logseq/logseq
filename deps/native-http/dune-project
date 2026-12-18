@@ -1,0 +1,17 @@
+(lang dune 3.23)
+(name logseq-native-http)
+(generate_opam_files true)
+(source (github logseq/logseq))
+(authors "Logseq contributors")
+(maintainers https://github.com/logseq/issues)
+(license AGPL-3.0-or-later)
+(homepage https://logseq.com)
+(documentation https://docs.logseq.com)
+
+(package
+ (name logseq-native-http)
+ (synopsis "Shared threaded HTTP/1.1 server for Logseq native processes")
+ (description "Small threaded POSIX HTTP server shared by the native desktop UI and db-worker daemon.")
+ (depends
+  (ocaml (>= 5.1.1))
+  dune))

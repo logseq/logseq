@@ -139,14 +139,14 @@ let with_client_revision schema_key (body : Wire.t) : Wire.t =
   else body
 
 let coerce_http_request schema_key (body : Wire.t) : Wire.t option =
-  match Hashtbl.find_opt Db_sync_coerce.http_request_coercers schema_key with
+  match Db_sync_coerce.http_request_coercer schema_key with
   | Some coercer ->
       coerce coercer (with_client_revision schema_key body)
         ~context:[ "schema", schema_key; "dir", "request" ]
   | None -> Some body
 
 let coerce_http_response schema_key (body : Wire.t) : Wire.t option =
-  match Hashtbl.find_opt Db_sync_coerce.http_response_coercers schema_key with
+  match Db_sync_coerce.http_response_coercer schema_key with
   | Some coercer ->
       coerce coercer body
         ~context:[ "schema", schema_key; "dir", "response" ]
@@ -222,7 +222,6 @@ let fetch_json url ?(meth = "GET") ?(headers = []) ?body ?response_schema
         ~error_schema ()
 
 (* sync-deps: platform JSON fetch *)
-let () = Sync_deps.fetch_json := Some fetch_json_default
 
 (* worker-common/parse-jwt — decode the payload segment *)
 let b64_alphabet =
@@ -302,3 +301,6 @@ let jwt_exp token : float option =
        | Some w -> Wire.as_float w
        | None -> None)
   | None -> None
+
+let init () =
+  Sync_deps.fetch_json := Some fetch_json_default

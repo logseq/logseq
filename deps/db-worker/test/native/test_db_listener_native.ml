@@ -83,9 +83,7 @@ let create_conn () : conn =
   in
   conn_from_db db
 
-(* force Render_snapshot module init — its let () registers
-   Sync_deps.canonical_blocks_fn which canonical_replacements needs *)
-let _init_canonical_blocks = Render_snapshot.canonical_blocks
+let () = Render_snapshot.init ()
 
 let uuid_lit u = Printf.sprintf "#uuid \"%s\"" u
 

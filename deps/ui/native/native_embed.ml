@@ -541,7 +541,32 @@ let () =
      dispatch through the global key handler — both consumers are live *)
   Plugin_broker.chrome_wired := true
 
-let initialize_unlocked ?prefers_dark ?quick_capture_repo platform_code host_code (payload : string) =
+let config_changed = ref (fun () -> ())
+
+let load_dictionary () =
+  (match (I18n.init ()).Js.Promise.state with
+   | Js.Promise.Resolved () -> ()
+   | Js.Promise.Rejected error -> raise error
+   | Js.Promise.Pending -> failwith "Native dictionary loading must finish before view construction")
+
+let boot (window : Boot.window) =
+  let t2 = perf_ms () in
+  Graph.boot_trace := Daemon_client.boot_trace;
+  ignore
+    (Js.Promise.then_
+       (fun () ->
+         (* The attached graph worker can load the cloud list for this account. *)
+         (match window with
+          | Main ->
+              if Runtime.repo () <> "" then Graphs_ops.ensure_remote_graphs ();
+              maybe_autoload_plugins ()
+          | Settings _ -> maybe_autoload_plugins (); Settings_state.poke ()
+          | Quick_capture _ -> ());
+         Js.Promise.resolve ())
+       (Boot.run ~window ()));
+  perf_mark "init.boot" t2
+
+let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_code (payload : string) =
   let fields =
     match Yojson.Safe.from_string payload with
     | `Assoc fields -> List.sort (fun (a, _) (b, _) -> String.compare a b) fields
@@ -561,14 +586,11 @@ let initialize_unlocked ?prefers_dark ?quick_capture_repo platform_code host_cod
   in
   Printexc.record_backtrace true;
   Option.iter Host.set_dark prefers_dark;
-  Daemon_client.start_prewarm ();
+  Daemon_client.start_prewarm (match window with Main -> None | Quick_capture repo | Settings repo -> Some repo);
   Platform.install_ui_services ~paints_caret ~assert_owner:assert_entry_owner ~request_flush:Runtime.flush ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
-  (match (I18n.init ()).Js.Promise.state with
-   | Js.Promise.Resolved () -> ()
-   | Js.Promise.Rejected error -> raise error
-   | Js.Promise.Pending -> failwith "Native dictionary loading must finish before view construction");
+  load_dictionary ();
   Keyboard_capture.install ();
-  plugins_booted := Option.is_some quick_capture_repo;
+  plugins_booted := (match window with Quick_capture _ -> true | _ -> false);
   Queue.clear pending_batches;
   let os =
     match platform_code with
@@ -597,7 +619,11 @@ let initialize_unlocked ?prefers_dark ?quick_capture_repo platform_code host_cod
   Logseq_katex.register registry;
   Logseq_editor.register registry;
   let app =
-    let view = if quick_capture_repo = None then View.view else View.quick_capture in
+    let view = match window with
+      | Quick_capture _ -> View.quick_capture
+      | Settings _ -> fun context model send ->
+          Chrome.localized (fun () -> View.settings context model send)
+      | Main -> View.view in
     Lui_app.create_with_extensions ~virtual_capabilities backend registry Model.initial
       Update.apply view
   in
@@ -656,6 +682,12 @@ let initialize_unlocked ?prefers_dark ?quick_capture_repo platform_code host_cod
   Runtime.app_send :=
     (fun action ->
       let changed = Lui_app.send app action in
+      Sdk_config.sync_markdown_mirror action;
+      (match action with
+       | Action.Boot_graph_ready (repo, _) when window = Main -> Native_backup.start repo
+       | Action.Graph_config_loaded _ -> !config_changed ()
+       | Action.Graph_closed -> Native_backup.stop ()
+       | _ -> ());
       if not (Runtime.flush_is_deferred ()) then flush_app ();
       changed);
   Runtime.read_model := (fun () -> Lui_app.model app);
@@ -692,24 +724,12 @@ let initialize_unlocked ?prefers_dark ?quick_capture_repo platform_code host_cod
   Router.init ();
   Rtc_flows.init ();
   perf_mark "init.installs" t1;
-  let t2 = perf_ms () in
-  Graph.boot_trace := Daemon_client.boot_trace;
-  ignore
-    (Js.Promise.then_
-       (fun () ->
-         (* The attached graph worker can load the cloud list for this account. *)
-         if quick_capture_repo = None then begin
-           if Runtime.repo () <> "" then Graphs_ops.ensure_remote_graphs ();
-           maybe_autoload_plugins ()
-         end;
-         Js.Promise.resolve ())
-       (Boot.run ?quick_capture_repo ()));
-  perf_mark "init.boot" t2;
+  boot window;
   take_patches ()
 
-let initialize ?prefers_dark ?quick_capture_repo platform_code host_code payload =
+let initialize ?prefers_dark ?(window = Boot.Main) platform_code host_code payload =
   with_entry_lock (fun () ->
-    initialize_unlocked ?prefers_dark ?quick_capture_repo platform_code host_code payload)
+    initialize_unlocked ?prefers_dark ~window platform_code host_code payload)
 
 (* NOTE: never Queue.clear pending_batches at entry — a systhread yield
    inside drain/dispatch (blocking daemon IO) can let another entry emit
@@ -854,6 +874,34 @@ let editor_model ?sink block_id =
     | Some editor -> Some (editor.read_model ())
     | None -> Editor_actions.edit_model block_id)
 
+(* A standalone sink owns the shortcut even when the clipboard or selection
+   is empty. Only a missing sink should fall through to document handlers. *)
+let standalone_clipboard sink action ~read ~write =
+  with_entry_lock (fun () ->
+    Option.map (fun (editor : Edit_view.standalone_editor) ->
+      (match action with
+       | `Paste ->
+         (match read () with
+          | Some text when text <> "" -> editor.input (Edit_input.Insert text)
+          | _ -> ())
+       | `Copy | `Cut ->
+         let model = editor.read_model () in
+         Option.iter (fun (lo, hi) ->
+           (* Cut must copy the full range that splice will remove. *)
+           let lo, hi =
+             if action = `Cut then
+               Edit_model.snap_ref model lo ~forward:false,
+               Edit_model.snap_ref model hi ~forward:true
+             else lo, hi
+           in
+           let copied = write (String.sub model.source lo (hi - lo)) in
+           if action = `Cut && copied then
+             editor.input (Edit_input.Delete Del_selection))
+           (Edit_model.selection_range model));
+      Option.iter (fun app -> ignore (Lui_app.flush app)) !current_app;
+      take_patches_dbg "standalone-clipboard")
+      (Edit_view.standalone_editor sink))
+
 let open_link_block_menu ~scope ~block_id ~ax ~atop ~abot =
   with_entry_lock (fun () ->
     (match !current_app, !(Popups_state.active) with
@@ -916,12 +964,19 @@ let pump () =
 
 let prepare_window_close () =
   let open Promise_ext in
+  let* () = Pdf.await_writes () in
   let* () = Worker_client.await_idle () in
   !(Editor_state.close_property_editor) ();
   let* () = Worker_client.await_idle () in
   (* Use the navigation barrier so input queued behind structural operations
      and saves still preparing their worker requests are also drained. *)
-  Editor_actions.after_pending_input ~dismiss_drafts:false Worker_client.await_idle
+  let* () =
+    Editor_actions.after_pending_input ~dismiss_drafts:false (fun () ->
+      let* () = !(Editor_state.commit_route_draft) () in
+      Worker_client.await_idle ())
+  in
+  (* The window can accept another annotation while editor saves drain. *)
+  Pdf.await_writes ()
 
 let enqueue_platform_event name payload =
   Host.enqueue (fun () -> Platform.emit_event name payload)
@@ -1084,6 +1139,7 @@ let dispose () =
   (* daemons deliberately outlive the app — they keep the repo admitted
      and the graph open so the next launch attaches instantly *)
   with_entry_lock (fun () ->
+    Native_backup.stop ();
     Editor_actions.cancel_clipboard_actions ();
     Platform.cancel_clipboard_writes ();
     Platform.cancel_keychain_requests ();

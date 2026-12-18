@@ -1128,7 +1128,7 @@ let item_enum pid key s cur' =
       (box ~key:"fc"
          [ box ~key:"w" ~style_class:"wrap" ~grow:1. ~min_width:0
              ( html_desc key desc
-             @ [ select ~key:"s" ~text:cur
+             @ [ Ui_components.select_feedback @@ select ~key:"s" ~text:cur
                    (List.map
                       (fun c ->
                         menu_item ~key:c ~text:c ~selected:(c = cur)
@@ -1177,7 +1177,7 @@ let code_mode_wrap owner pid code_mode =
             ~text:(t "ui/reset")
             ~on_press:(fun _ -> Plugin_host.bump ())
             []
-        ; Ui_components.button ~variant:`primary ~key:"save" ~style_class:"ui__button is-small"
+        ; Ui_components.button ~variant:`primary ~size:`sm ~key:"save" ~style_class:"ui__button is-small"
             ~text:(t "ui/save")
             ~on_press:(fun _ ->
               match set_json_exn (Runtime.signal_get code_txt) with
