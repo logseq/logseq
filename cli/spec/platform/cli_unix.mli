@@ -75,6 +75,7 @@ val delete_graph :
   (bool, lifecycle_error) result Cli_effect.t
 
 val create_graph :
+  exclusive:bool ->
   root_dir:string ->
   repo:string ->
   (string, lifecycle_error) result Cli_effect.t

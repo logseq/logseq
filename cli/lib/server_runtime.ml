@@ -223,6 +223,7 @@ let resolve_script_path config =
 let lifecycle_error (err : Cli_unix.lifecycle_error) =
   let code =
     match err.code with
+    | "graph-already-exists" -> Error.Graph_exists
     | "graph-not-exists" -> Error.Graph_not_exists
     | "server-not-found" -> Error.Server_not_found
     | "server-owned-by-other" -> Error.Server_owned_by_other
@@ -331,8 +332,8 @@ let delete_graph config repo ~on_removed =
                 })))
   |> Cli_effect.map (Result.map_error lifecycle_error)
 
-let create_graph config repo =
-  Cli_unix.create_graph ~root_dir:(resolve_root_dir config)
+let create_graph ?(exclusive = false) config repo =
+  Cli_unix.create_graph ~exclusive ~root_dir:(resolve_root_dir config)
     ~repo:(Cli_primitive.string_of_repo repo)
   |> Cli_effect.map (Result.map_error lifecycle_error)
 

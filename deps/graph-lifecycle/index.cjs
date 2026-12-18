@@ -168,18 +168,22 @@ async function createGraph(storage, repo, exclusive = false) {
   const ctx = context(storage, repo);
   return withLease(ctx, 'create', async () => {
     const current = state(ctx);
-    if (current.phase === 'available' && fs.existsSync(ctx.graphDir)) {
+    if (fs.existsSync(ctx.graphDir)) {
       if (exclusive) fail('Graph already exists', 'graph-already-exists');
-      return current.generation;
+      if (current.phase === 'available') return current.generation;
+      if (current.deletion && !current.deletion.moved)
+        fail('Graph deletion must finish before recreation');
     }
-    // Removing an absent graph completes without moving a directory. A
-    // download can subsequently claim that name with an exclusive mkdir.
-    if (current.phase !== 'deleted' && current.deletion && !current.deletion.moved && fs.existsSync(ctx.graphDir))
-      fail('Graph deletion must finish before recreation');
     await stopUnderLease(ctx, current, true);
     const handle = acquireOwnership(ctx);
     try {
-      fs.mkdirSync(ctx.graphDir, { recursive: true });
+      // A creator outside the lifecycle protocol can still win during stop.
+      try {
+        fs.mkdirSync(ctx.graphDir, exclusive ? { mode: 0o700 } : { recursive: true });
+      } catch (error) {
+        if (exclusive && error.code === 'EEXIST') fail('Graph already exists', 'graph-already-exists');
+        throw error;
+      }
       const next = { generation: id(), phase: 'available', workers: [], owner: current.owner };
       writeJSON(ctx.stateFile, next);
       return next.generation;
