@@ -252,6 +252,7 @@ jobs:
         uses: ./.github/actions/restore-desktop-switch
         with:
           root: ${{ steps.switch.outputs.root }}
+          family: ${{ steps.switch.outputs.family }}
           prefix: ${{ steps.switch.outputs.prefix }}
           key: ${{ steps.switch.outputs.key }}
           restore-keys: ${{ steps.switch.outputs.restore }}
@@ -330,11 +331,6 @@ jobs:
         run: |
           opam exec -- ocamlfind query lui.host
           opam clean --all-switches --download-cache --logs --repo-cache --unused-repositories
-      - name: Persist slow desktop toolchains
-        if: steps.deps.outputs.persist == 'true'
-        uses: ./.github/actions/save-desktop-switch
-        with:
-          key: ${{ steps.switch.outputs.key }}
       - name: Cache OCaml dependencies before building
         if: "!steps.switch.outputs.prefix && steps.deps.outputs.cache-hit != 'true'"
         uses: actions/cache/save@v4
@@ -347,6 +343,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/desktop-dune
           key: desktop-dune-${{ steps.switch.outputs.key }}-${{ hashFiles('deps/ui/ocaml_host/dune', 'deps/ui/native/dune', 'deps/db-worker/bin/dune') }}
+          restore-keys: ${{ steps.switch.outputs.prefix && format('desktop-dune-{0}', steps.switch.outputs.prefix) || '' }}
       - name: Import Developer ID
         if: runner.os == 'macOS' && needs.prepare.outputs.sign == 'true'
         uses: apple-actions/import-codesign-certs@v3
@@ -388,6 +385,12 @@ jobs:
             python3 deps/ui/ocaml_host/build.py
           fi
           opam exec -- dune cache trim --size=150MB
+      - name: Persist validated desktop toolchains
+        if: steps.deps.outputs.persist == 'true'
+        uses: ./.github/actions/save-desktop-switch
+        with:
+          key: ${{ steps.switch.outputs.key }}
+          family: ${{ steps.switch.outputs.family }}
       - name: Save Dune compilation cache
         if: steps.dune.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -586,16 +589,16 @@ jobs:
           opam install -y ./.release-lui/platform/desktop/lui-desktop.opam --deps-only
           if ($LASTEXITCODE) { throw 'Failed to install LUI host dependencies' }
           opam install -y ctypes-foreign re
-      - name: Persist WebView2 host toolchain
-        if: steps.web-deps.outputs.persist == 'true'
-        uses: ./.github/actions/save-desktop-switch
-        with:
-          key: *web-key
       - name: Assemble LUI Web for Windows 11 on Arm under x64 emulation
         run: |
           tar -xzf web-frontend.tar.gz
           Expand-Archive 'Logseq-win-x64-*.zip' native
           python deps/ui/desktop/build.py --lui-source .release-lui --frontend frontend --output web-dist --webview2-headers "$env:RUNNER_TEMP\wv\build\native\include" --native-bin native/logseq-native/bin
+      - name: Persist validated WebView2 host toolchain
+        if: steps.web-deps.outputs.persist == 'true'
+        uses: ./.github/actions/save-desktop-switch
+        with:
+          key: *web-key
       - name: Sign LUI WebView2 host
         if: needs.prepare.outputs.sign == 'true'
         uses: azure/artifact-signing-action@v2

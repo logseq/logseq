@@ -7,6 +7,9 @@ inputs:
   prefix:
     description: Compatible artifact prefix for slow runners
     default: ''
+  family:
+    description: Compiler and SDK compatibility fingerprint
+    default: ''
   root:
     description: Global opam root
     required: true
@@ -31,6 +34,7 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        SWITCH_FAMILY: ${{ inputs.family }}
         SWITCH_KEY: ${{ inputs.key }}
         SWITCH_PREFIX: ${{ inputs.prefix }}
       run: python .github/scripts/desktop_toolchain.py

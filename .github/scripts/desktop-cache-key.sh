@@ -29,7 +29,25 @@ case "$RUNNER_OS-$RUNNER_ARCH" in
     prefix="desktop-opam-v1-$ImageOS-$RUNNER_ARCH-$OCAML_VERSION-"
     key="$prefix$PIN_HASH-$RECIPES"
     if [[ "$RUNNER_OS" == Windows || "$RUNNER_OS" == macOS ]]; then
+      # Allow revision bumps, but never carry removed pins or a different
+      # compiler, SDK or installation recipe into the next switch.
+      compatibility=$(
+        {
+          printf '%s\n' "$prefix"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cat "$SDL3_DIR/include/SDL3/SDL_version.h" "$LIBWEBP_DIR/lib/pkgconfig/libwebp.pc"
+          else
+            xcodebuild -version
+            xcrun --show-sdk-version
+            pkg-config --modversion sdl3 libwebp
+          fi
+          sed -E 's/#[0-9a-f]{40}([^0-9a-f]|$)/#<commit>\1/g; s/^(DATASCRIPT_SHA=)[0-9a-f]{40}$/\1<commit>/' \
+            deps/db-worker/dune-project deps/db-worker/logseq-db-worker.opam deps/ui/dune-project \
+            deps/db-worker/scripts/install-opam-deps.sh deps/ui/scripts/install-opam-deps.sh
+        } | python3 -c 'import hashlib, sys; sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:24])'
+      )
       echo "prefix=$prefix"
+      echo "family=$compatibility-"
     fi
     if [[ "$RUNNER_OS" == Windows ]]; then
       root=C:/.opam
