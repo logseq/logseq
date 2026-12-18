@@ -621,7 +621,8 @@ let search_opts ?page ?(code_only = false) ~dev move_mode nodes_limit =
      ; ("search-limit", Wire.Int (if code_only then 300 else 100))
      ; ("enable-snippet?", Wire.Bool true)
      ; ("include-breadcrumb?", Wire.Bool true)
-     ; ("include-matched-count?", Wire.Bool true) ]
+     ; ("include-matched-count?", Wire.Bool true)
+     ; ("exact-built-in-properties?", Wire.Bool true) ]
     @ (match page with
        | Some uuid -> ["page", Wire.String uuid]
        | None -> ["built-in?", Wire.Bool true; "dev?", Wire.Bool dev])

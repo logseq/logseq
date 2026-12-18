@@ -601,6 +601,7 @@ let decode_search_opts (t : Wire.t) : Search_index.search_opts =
       List.map (fun id -> Option.get (Wire.as_int id)) (Wire.as_seq ids))
       (Wire.get "node-class-ids" t)
   ; opt_built_in = bool "built-in?"
+  ; opt_exact_built_in_properties = bool "exact-built-in-properties?"
   ; opt_library_page_search = bool "library-page-search?"
   ; opt_include_breadcrumb = bool "include-breadcrumb?"
   ; opt_include_matched_count = bool "include-matched-count?"
