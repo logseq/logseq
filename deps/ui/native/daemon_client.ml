@@ -893,8 +893,19 @@ let post_invoke base name args =
    graph switch. Only a definitively dead process is safe to skip on a
    failed probe. Never attach, spawn, or shut down a worker here. *)
 let process_exited pid =
-  (* OCaml on Windows uses process handles rather than numeric PIDs. *)
-  if Sys.win32 then false
+  if Sys.win32 then begin
+    (* As in Node_process.kill0_win32, tasklist emits a quoted CSV row
+       for a live PID and a localized message for an empty result. *)
+    let cmd = Printf.sprintf "tasklist /FI \"PID eq %d\" /FO CSV /NH" pid in
+    try
+      let ic = Unix.open_process_in cmd in
+      match In_channel.input_all ic with
+      | output ->
+          let row = String.trim output in
+          Unix.close_process_in ic = Unix.WEXITED 0 && row <> "" && row.[0] <> '"'
+      | exception _ -> ignore (Unix.close_process_in ic); false
+    with Unix.Unix_error _ | Sys_error _ -> false
+  end
   else
     try Unix.kill pid 0; false with
     | Unix.Unix_error (Unix.ESRCH, _, _) -> true
