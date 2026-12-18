@@ -43,7 +43,8 @@ jobs:
       channel: ${{ steps.meta.outputs.channel }}
       lui: ${{ steps.meta.outputs.lui }}
       pins: ${{ steps.meta.outputs.pins }}
-      runners: ${{ steps.meta.outputs.runners }}
+      web-inputs: ${{ steps.meta.outputs.web-inputs }}
+      native-only: ${{ steps.meta.outputs.native-only }}
       fingerprint: ${{ steps.meta.outputs.fingerprint }}
       sign: ${{ steps.meta.outputs.sign }}
     steps:
@@ -60,13 +61,19 @@ jobs:
           WINDOWS_RUN: ${{ inputs.windows-run }}
         run: |
           set -euo pipefail
-          runners='["macos-15","macos-15-intel","ubuntu-24.04","ubuntu-24.04-arm","windows-2025"]'
+          # WebView2 needs the Linux x64 frontend and the signed Windows worker.
+          select_runners() {
+            jq -cn --arg os "$ONLY" --args '$ARGS.positional | map(select($os == "all" or . == $os))' "$@"
+          }
+          web_inputs=$(select_runners ubuntu-24.04 windows-2025)
+          native_only=$(select_runners macos-15 macos-15-intel ubuntu-24.04-arm)
           if [[ "$ONLY" == webview ]]; then
             [[ "$FRONTEND_RUN" =~ ^[0-9]+$ && "$WINDOWS_RUN" =~ ^[0-9]+$ ]]
-          elif [[ "$ONLY" != all ]]; then
-            runners=$(jq -ce --arg os "$ONLY" 'map(select(. == $os)) | select(length == 1)' <<< "$runners")
+          else
+            [[ "$web_inputs" != '[]' || "$native_only" != '[]' ]]
           fi
-          echo "runners=$runners" >> "$GITHUB_OUTPUT"
+          echo "web-inputs=$web_inputs" >> "$GITHUB_OUTPUT"
+          echo "native-only=$native_only" >> "$GITHUB_OUTPUT"
           # Code signing applies to trusted desktop builds independently of publication.
           sign=false
           if [[ "$GITHUB_REPOSITORY" == logseq/logseq &&
@@ -110,26 +117,26 @@ jobs:
 
   build:
     needs: prepare
-    permissions:
+    permissions: &build-permissions
       contents: read
       actions: read
-    if: inputs.only != 'webview'
+    if: needs.prepare.outputs.web-inputs != '[]'
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.prepare.outputs.runners) }}
+        os: ${{ fromJSON(needs.prepare.outputs.web-inputs) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
-    env:
+    env: &build-env
       LOGSEQ_NATIVE_BUILD: ${{ needs.prepare.outputs.build }}
       LOGSEQ_NATIVE_CHANNEL: ${{ needs.prepare.outputs.channel }}
       TAG: ${{ needs.prepare.outputs.tag }}
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       DIST: deps/ui/_build/native-experimental
-    defaults:
+    defaults: &build-defaults
       run:
         shell: bash
-    steps:
+    steps: &build-steps
       - name: Identify runner architecture
         run: echo "ARCH=$(echo "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
       - name: Enable Windows symlinks and long paths
@@ -495,6 +502,20 @@ jobs:
           if-no-files-found: error
 
 
+  native-only:
+    needs: prepare
+    permissions: *build-permissions
+    if: needs.prepare.outputs.native-only != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.prepare.outputs.native-only) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env: *build-env
+    defaults: *build-defaults
+    steps: *build-steps
+
   webview:
     needs: [prepare, build]
     if: >-
@@ -634,7 +655,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [prepare, build, webview]
+    needs: [prepare, build, native-only, webview]
     if: inputs.build-target != 'non-release'
     runs-on: ubuntu-24.04
     permissions:
