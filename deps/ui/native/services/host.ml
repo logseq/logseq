@@ -6,6 +6,11 @@
 
 let queue : (unit -> unit) Queue.t = Queue.create ()
 let lock = Mutex.create ()
+let available = Condition.create ()
+
+let await_task () =
+  Mutex.protect lock (fun () ->
+    while Queue.is_empty queue do Condition.wait available lock done)
 
 (* set by native_embed to the wakeup closure the host gives us *)
 let wakeup_cb : (unit -> unit) ref = ref (fun () -> ())
@@ -15,6 +20,7 @@ let set_wakeup f = wakeup_cb := f
 let enqueue (fn : unit -> unit) : unit =
   Mutex.lock lock;
   Queue.push fn queue;
+  Condition.signal available;
   Mutex.unlock lock;
   !wakeup_cb ()
 
@@ -125,6 +131,7 @@ let timer_loop () =
     if ready <> [] then begin
       Mutex.lock lock;
       List.iter (fun id -> Queue.push (run_timer id) queue) ready;
+      Condition.signal available;
       Mutex.unlock lock;
       !wakeup_cb ()
     end;

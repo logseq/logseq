@@ -19,8 +19,7 @@ type platform =
        drain resolves immediately. *)
     drain_writes : unit -> unit E.t
   ; owner_source : string
-  ; embedding_endpoint : string option
-  ; embedding_model_id : string option
+  ; embedding_config_fingerprint : string
   }
 
 type daemon =
@@ -328,6 +327,7 @@ let non_repo_methods =
   ; "thread-api/set-db-sync-config"
   ; "thread-api/get-db-sync-config"
   ; "thread-api/db-sync-stop"
+  ; "thread-api/db-sync-logout"
   ; "thread-api/db-sync-list-remote-graphs"
   ; "thread-api/db-sync-update-presence"
   ; "thread-api/db-sync-ensure-user-rsa-keys"
@@ -338,6 +338,7 @@ let non_repo_methods =
   ; "thread-api/update-thread-atom"
   ; "thread-api/mobile-logs"
   ; "thread-api/get-user-rsa-key-pair"
+  ; "thread-api/reveal-user-rsa-private-key"
   ; "thread-api/init-user-rsa-key-pair"
   ; "thread-api/reset-user-rsa-key-pair"
   ; "thread-api/change-e2ee-password"
@@ -431,11 +432,12 @@ let invoke_error_message (error : exn) (kvs : (Wire.t * Wire.t) list) : string =
   | Some m -> m
   | None ->
       (match error with
-       | Dispatcher.Exn_info (msg, _) -> msg
+       | Dispatcher.Exn_info (msg, _) | Datascript.Query_timeout msg -> msg
        | _ -> Printexc.to_string error)
 
 let exn_data (e : exn) : (Wire.t * Wire.t) list =
   match e with
+  | Datascript.Query_timeout _ -> [ Wire.Keyword "code", Wire.Keyword "query/timeout" ]
   | Dispatcher.Exn_info (_, kvs) -> kvs
   | Outliner_validate.Notification (Wire.Map kvs) -> kvs
   | _ -> []
@@ -564,10 +566,28 @@ let handle_invoke (proxy : proxy) (bound_repo : string)
 
 let handle_shutdown (stop_fn : unit -> unit) (res : Http_server.res) : unit =
   stopping := true;
-  send_json res 200 (smap [ "ok", Wire.Bool true ]);
   ignore
     (Timers.set_timeout 10 (fun () ->
-         stop_fn ()))
+         stop_fn ()));
+  send_json res 200 (smap [ "ok", Wire.Bool true ])
+
+let non_blank_env name =
+  match Runtime_env.env name with
+  | Some value when String.trim value <> "" -> Some value
+  | _ -> None
+
+(* The health fingerprint is derived inside the daemon from the effective
+   embedding environment after command-line endpoint/model arguments have
+   been applied. It intentionally contains no endpoint or model text. *)
+let embedding_config_fingerprint () : string E.t =
+  let endpoint, model =
+    match non_blank_env "LOGSEQ_EMBEDDINGS_URL", Embedding.model_id () with
+    | Some endpoint, Some model -> (endpoint, model)
+    | _ -> ("", "")
+  in
+  Crypto.sha256_hex
+    (Printf.sprintf "%d:%s%d:%s" (String.length endpoint) endpoint
+       (String.length model) model)
 
 (* health-payload — cljs port is an atom (IDeref) or a number. *)
 let health_payload ~(bound_repo : string) ~(host : string)
@@ -612,6 +632,11 @@ let health_payload ~(bound_repo : string) ~(host : string)
        | None -> Wire.Nil)
     ; "root-dir", Wire.String root_dir
     ; "storage", storage_w
+    ; "embedding-config-fingerprint",
+      (match !platform_ref with
+       | Some { embedding_config_fingerprint; _ } ->
+           Wire.String embedding_config_fingerprint
+       | _ -> Wire.Nil)
     ; "revision", Wire.String (Common_version.revision ()) ]
 
 (* handle-request! — the cljs router; [url] is the raw req.url (the
@@ -727,7 +752,7 @@ let show_help () : unit =
   !log_fn
     ("  " ^ Cli_style.bold "--version" ^ "            (print build metadata and exit)");
   !log_fn
-    "  logs: <root-dir>/graphs/<graph-dir>/db-worker-node-YYYYMMDD.log (retains 7)"
+    "  logs: <root-dir>/graphs/<graph-dir>/log/{db-worker-node,slow-queries}-YYYYMMDD.log (retains 7 each)"
 
 let startup_db_opts ~(create_empty_db : bool) : Wire.t =
   if create_empty_db then
@@ -943,11 +968,15 @@ let start_daemon (opts : daemon_opts) : daemon E.t =
              Node_process.set_env "LOGSEQ_WORKER_DB_DIR" storage.graphs_dir;
              Node_process.set_env "LOGSEQ_WORKER_KV_DIR" root_dir;
              let proxy_cell : proxy option ref = ref None in
-             let setup_and_serve () : daemon E.t =
+             let setup_and_serve ~(fingerprint : string) () : daemon E.t =
                E.bind
-                 (Db_worker_log.install ~root_dir ~storage:(Some storage)
-                    ~repo ~log_level:opts.opt_log_level)
-                 (fun _file_path ->
+                 (E.catch
+                    (E.map ignore (Db_worker_log.install ~root_dir ~storage:(Some storage)
+                                     ~repo ~log_level:opts.opt_log_level))
+                    (fun _ ->
+                       Worker_log.warn "db-worker-log-unavailable" [];
+                       E.pure ()))
+                 (fun () ->
                     mark "log install";
                     Worker_log.info "db-worker-node-version"
                       [ "build-time", Common_version.build_time ()
@@ -963,8 +992,7 @@ let start_daemon (opts : daemon_opts) : daemon E.t =
                       ; storage
                       ; drain_writes = (fun () -> E.pure ())
                       ; owner_source
-                      ; embedding_endpoint = opts.opt_embedding_endpoint
-                      ; embedding_model_id = opts.opt_embedding_model_id }
+                      ; embedding_config_fingerprint = fingerprint }
                     in
                     platform_ref := Some platform;
                     Broadcast.set_post_fn (fun ~kind ~payload ->
@@ -1031,7 +1059,16 @@ let start_daemon (opts : daemon_opts) : daemon E.t =
                      with _ -> ());
                     E.error error)
              in
-             E.catch (setup_and_serve ()) abort_startup))
+             (match opts.opt_embedding_endpoint with
+              | Some endpoint -> Node_process.set_env "LOGSEQ_EMBEDDINGS_URL" endpoint
+              | None -> ());
+             (match opts.opt_embedding_model_id with
+              | Some model -> Node_process.set_env "LOGSEQ_EMBEDDING_MODEL" model
+              | None -> ());
+             E.catch
+               (E.bind (embedding_config_fingerprint ()) (fun fingerprint ->
+                    setup_and_serve ~fingerprint ()))
+               abort_startup))
 
 (* ---- entrypoint ---- *)
 

@@ -23,16 +23,9 @@ let readonly_block_target target =
   | None -> false
 
 let block_edit_exclusions_except_links =
-  "button, input, audio, video, details, summary, \
-   sup.fn, [contenteditable=true], .cloze, \
-   .cloze-revealed, .query-table, .image-resize, \
-   .view-action-type, .ui-fenced-code-editor, \
-   .block-editor, .prefix-link, .asset-container, .is-pdf, \
-   .video-embed-shell, .video-embed-frame, \
-   .video-embed-resize-handle, .ls-comment-row, \
-   [data-pressable]"
+  Editor_selectors.block_edit_exclusions_except_links
 
-let block_edit_exclusions = "a, " ^ block_edit_exclusions_except_links
+let block_edit_exclusions = Editor_selectors.block_edit_exclusions
 
 let ( let* ) p f = Js.Promise.then_ f p
 
@@ -79,6 +72,12 @@ let table_horizontal_navigation_key ev =
   && (ev_key ev = "ArrowLeft" || ev_key ev = "ArrowRight")
   && Option.exists
        (fun target -> target.Ui_services.attr "data-table-keyboard-nav" = Some "true")
+       ev.Ui_services.target
+
+let property_navigation_key ev =
+  not (mods ev || ev.Ui_services.alt)
+  && List.mem (ev_key ev) ["ArrowUp"; "ArrowDown"; "ArrowLeft"; "ArrowRight"; "Enter"; " "]
+  && Option.exists (fun target -> Option.is_some (target.Ui_services.attr "data-property-nav"))
        ev.Ui_services.target
 
 let input_composing ev =
@@ -557,9 +556,12 @@ let insert_link_model (m : Edit_model.t) =
 
 (* up/down inside the editing model: alt/meta+shift moves the block, mod
    collapses, boundary arrows leave the buffer *)
-let move_block_chord ~shift ~alt ~meta ~ctrl =
-  shift && not ctrl
-  && if Ui_services.env_is_mac () then meta && not alt else alt && not meta
+let move_block_chord ~key ~shift ~alt ~meta ~ctrl =
+  match key with
+  | "ArrowUp" | "ArrowDown" ->
+      let id = if key = "ArrowUp" then "editor/move-block-up" else "editor/move-block-down" in
+      Keymap_data.matches_key id ~key ~meta ~ctrl ~shift ~alt
+  | _ -> false
 
 type vertical_outcome =
   | Vertical_inside
@@ -570,18 +572,7 @@ type vertical_outcome =
 let edit_arrows ~route ~conduit uuid (kev : Edit_model.key_event)
     (m : Edit_model.t) =
   let up = kev.Edit_model.key = "ArrowUp" in
-  let mac_doc_selection_chord =
-    Ui_services.env_is_mac () && kev.shift && kev.meta
-    && not (kev.alt || kev.ctrl)
-  in
-  if mac_doc_selection_chord then
-    (* Inside a text caret, macOS cmd+shift+up/down extends the text
-       selection to the document boundary. Block movement remains the
-       same chord outside editing, where there is no text-selection
-       conflict. *)
-    Edit_input.handle ~route ~conduit m (Edit_input.Key (kev, false)),
-    Vertical_inside
-  else if move_block_chord ~shift:kev.shift ~alt:kev.alt ~meta:kev.meta ~ctrl:kev.ctrl then (
+  if move_block_chord ~key:kev.key ~shift:kev.shift ~alt:kev.alt ~meta:kev.meta ~ctrl:kev.ctrl then (
     A.move_blocks_up_down ~uuid up;
     Edit_model.clear_vertical_goal m, Vertical_inside)
   else if kev.meta || kev.ctrl then (
@@ -817,15 +808,6 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
             Ui_services.clipboard_copy
               (Printf.sprintf "{{embed ((%s))}}" uuid);
             m
-        | "e" when meta ->
-            A.quick_add ();
-            m
-        | "p" when (meta || ctrl) && not shift ->
-            (* cljs :editor/add-property mod+p — the new-property dialog
-               on the editing block *)
-            Popups_state.emit_cmd "add-property"
-              [ "block", Json.String uuid ];
-            m
         | "." when (meta || ctrl) && zoom_in_binding_live () ->
             (* editor/zoom-in: mod+. and mod+shift+. both zoom — on
                non-mac ctrl is the primary modifier and does not fold
@@ -894,7 +876,7 @@ let chord_table () =
        (fun (row : Keymap_data.row) ->
           let cid = Keymap_data.command_id row.title in
           match Keymap_data.handler row, Keymap_data.effective_shortcut cid with
-          | ("auto-complete" | "pdf"), _ -> []
+          | ("auto-complete" | "pdf" | "system-global"), _ -> []
           | _, Commands_data.Binds bs ->
               List.map
                 (fun b ->
@@ -1082,7 +1064,10 @@ let title_tab_traversal ev =
    while editing, non-editor commands still fire (global-prevent-default)
    except the non-editing-only set *)
 let chord_may_run ~target ~control ~title_tab editing cid =
-  if editing && (cid = "editor/copy" || cid = "editor/cut") then false
+  if (cid = "go/backward" || cid = "go/forward")
+     && closest ".CodeMirror, .code-editor" target <> None
+  then false
+  else if editing && (cid = "editor/copy" || cid = "editor/cut") then false
   else if cid = "editor/indent" || cid = "editor/outdent" then
     not control && (S.editing () <> None || !S.pending_focus <> None
                     || (S.selection_active () && not title_tab))
@@ -1173,7 +1158,7 @@ let on_global_key ev =
     ev.Ui_services.stop_immediate ())
   else if ev.Ui_services.default_prevented || input_composing ev
      || closest ".pswp" ev.Ui_services.target <> None
-     || control_owned_key ev || table_horizontal_navigation_key ev
+     || control_owned_key ev || table_horizontal_navigation_key ev || property_navigation_key ev
   then cancel_pending_chord ()
   (* the open cmdk palette owns every key *)
   else if not (ac_popup_open ()) then
@@ -1195,16 +1180,8 @@ let on_global_key ev =
           in
           let control = control_target ev in
           let title_tab = title_tab_traversal ev in
-          let mac_doc_selection_chord =
-            Ui_services.env_is_mac () && ev.Ui_services.shift
-            && ev.Ui_services.meta && not (ev.Ui_services.alt || ev.Ui_services.ctrl)
-            && (ev_key ev = "ArrowUp" || ev_key ev = "ArrowDown")
-          in
           let tbl = List.filter (fun (binding, cid) ->
             (is_prefix cand binding || is_prefix single binding)
-            && not
-                 (mac_doc_selection_chord && editing
-                  && (cid = "editor/move-block-up" || cid = "editor/move-block-down"))
             && chord_may_run ~target:ev.Ui_services.target ~control
                  ~title_tab:(title_tab && binding = single) editing cid) tbl in
           let tbl = if palette_open () then
@@ -1231,7 +1208,7 @@ let on_global_key ev =
               else if (cid = "editor/indent" || cid = "editor/outdent")
                       && A.split_input_pending ()
               then
-                A.enqueue_after_structure ~wake:false (fun () ->
+                A.enqueue_after_structure (fun () ->
                   Cmdk_state.dispatch_id cid)
               else if not
                 (cid = "ui/toggle-settings" && stroke = "mod+,"
@@ -1317,23 +1294,20 @@ let blocked_default ~control ev =
           && not (contains (Keymap_data.effective_shortcut cid))
           && chord_may_run ~target:ev.Ui_services.target ~control ~title_tab editing cid)
 
+let quick_add_shortcut ~key ~meta ~ctrl ~shift ~alt =
+  let matches id = Keymap_data.matches_key id ~key ~meta ~ctrl ~shift ~alt in
+  matches "editor/quick-add" ||
+  (Keymap_data.quick_capture_enabled () && matches Keymap_data.quick_capture_id &&
+   Dialogs_state.ready () && Dialogs_state.is_top "quick-add")
+
 let on_normal_key ev =
   let key = ev_key ev in
   let shift = shift_held ev
   and alt = ev.Ui_services.alt
   and meta = ev.Ui_services.meta in
   let selected () = S.selection_active () in
-  let move = move_block_chord ~shift ~alt ~meta ~ctrl:ev.Ui_services.ctrl in
+  let move = move_block_chord ~key ~shift ~alt ~meta ~ctrl:ev.Ui_services.ctrl in
   match key with
-  | "p" when meta && not shift && selected () ->
-      (* cljs :editor/add-property mod+p — the new-property dialog on the
-         first selected block *)
-      ev.Ui_services.prevent_default ();
-      (match A.selected_uuids () with
-       | u :: _ ->
-           Popups_state.emit_cmd "add-property"
-             [ "block", Json.String u ]
-       | [] -> ())
   | "Backspace" | "Delete" when selected () ->
       ev.Ui_services.prevent_default ();
       A.delete_selection ()
@@ -1385,7 +1359,7 @@ let on_normal_key ev =
       A.indent_or_outdent ~indent:(not shift)
   | "Enter" when mods ev ->
       ev.Ui_services.prevent_default ();
-      List.iter Editor_commands.cycle_todo (A.selected_uuids ())
+      Editor_cmds.cycle_todos (A.selected_uuids ())
   | "Enter" when shift && selected () ->
       (* cljs shift+enter = open-selected-blocks-in-sidebar *)
       ev.Ui_services.prevent_default ();
@@ -1452,10 +1426,6 @@ let on_normal_key ev =
       | "y" when mods ev ->
           ev.Ui_services.prevent_default ();
           A.redo ()
-      | "e" when mods ev ->
-          (* cljs mod+e quick-add also fires outside edit mode *)
-          ev.Ui_services.prevent_default ();
-          A.quick_add ()
       | "c" when ev.Ui_services.meta ->
           (* editor/copy and copy-text share the text-copy path *)
           ev.Ui_services.prevent_default ();
@@ -1463,6 +1433,10 @@ let on_normal_key ev =
       | "x" when ev.Ui_services.meta && not shift ->
           ev.Ui_services.prevent_default ();
           run_cid "editor/cut"
+      | _ when quick_add_shortcut ~key:(shortcut_key ev) ~meta
+                 ~ctrl:ev.Ui_services.ctrl ~shift ~alt ->
+          ev.Ui_services.prevent_default ();
+          A.quick_add ()
       | _ -> ())
 
 (* a key whose target is this block's conduit input — the sink's own
@@ -1569,6 +1543,11 @@ type vertical_retry =
   }
 
 let pending_vertical : vertical_retry option ref = ref None
+
+let quick_add_key_event (key : Edit_model.key_event) =
+  not key.synthetic &&
+  quick_add_shortcut ~key:(shortcut_key_str key.key) ~meta:key.meta
+    ~ctrl:key.ctrl ~shift:key.shift ~alt:key.alt
 
 let same_vertical_session p e =
   e.S.uuid = p.vr_uuid && e.S.scope = p.vr_scope && e.S.epoch == p.vr_epoch
@@ -1747,6 +1726,18 @@ and cancel_pending_vertical () =
    Logseq keymap owns the commands first, Edit_input handles the rest,
    and buffer changes schedule the debounced save plus popup matching *)
 and apply_input ?frame ?(vertical_retry = false) uuid ev =
+  let quick_add_key =
+    match ev with
+    | Edit_input.Key (key, _) -> quick_add_key_event key
+    | _ -> false
+  in
+  if quick_add_key then
+    (* Match the physical key before platform editing normalization rewrites
+       it (for example Ctrl+Left into Alt+Left for word movement). The
+       document chord layer yields while autocomplete is open, and the same
+       stroke submits Quick Add from its dialog. *)
+    A.quick_add ()
+  else
   let ev =
     match ev with
     | Edit_input.Key (key, repeat)
@@ -1866,7 +1857,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
   Option.iter
     (fun frame -> Edit_view.notify_caret_input uuid (Signal.value frame) ev)
     caret_frame;
-  let local = !S.structure_pending && !S.optimistic_split_ready
+  let local = S.structure_pending () && A.optimistic_split_input_ready ()
               && !S.pending_edit_real = 0
               && local_input_during_split uuid ev in
   let context = Runtime.repo (), Runtime.route () in
@@ -1918,7 +1909,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
         | _ -> true)
     | _ -> true
   in
-  if !S.structure_pending && must_wait ev
+  if S.structure_pending () && must_wait ev
   then enqueue ~real:true (fun e -> apply_input ~vertical_retry ?frame:!S.active_frame e.S.uuid ev)
   else match S.editing () with
   | Some e when e.S.uuid = uuid -> (
@@ -2082,7 +2073,7 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
       (match ev, S.editing () with
        | Edit_input.Key
            ({ Edit_model.key = "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
-            ; meta = false; ctrl = false; alt = false; shift = false }, _), Some current
+            ; meta = false; ctrl = false; alt = false; shift = false; _ }, _), Some current
          when current.S.epoch == e.S.epoch ->
            S.note_editor_start_pos_from_arrow current.S.model.Edit_model.caret;
            S.record_history_start ~force:true current
@@ -2171,9 +2162,11 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
   end
 
 let () =
+  A.drain_navigation_input := cancel_pending_vertical;
   S.surface_input := (fun frame uuid input -> apply_input ~frame uuid input);
   Editor_sink.key_passthrough := (fun uuid key ->
-    key = "Tab" && S.editing_uuid () = Some uuid && ac_popup_open ())
+    key = "Tab" && S.editing_uuid () = Some uuid && ac_popup_open ());
+  Editor_sink.key_prevent_default := quick_add_key_event
 
 (* translate a DOM keydown into the Edit_input event the conduit would
    have emitted for it *)
@@ -2192,7 +2185,7 @@ let dispatch_command cid =
   in
   let input key = Option.iter (fun editing ->
       apply_input ?frame:!S.active_frame editing.S.uuid
-        (Edit_input.Key (Edit_model.key_ev key, false))) (S.editing ())
+        (Edit_input.Key (Edit_model.key_ev ~synthetic:true key, false))) (S.editing ())
   in
   match S.editing (), cid with
   | _, "editor/copy-page-url" ->
@@ -2280,8 +2273,8 @@ let dispatch_command cid =
   | _, "editor/highlight" -> update (fun model -> wrap_model model "==")
   | Some _, "editor/insert-youtube-timestamp" ->
       (match !(Runtime.video_timestamp) () with
-       | Runtime.No_video -> ()
-       | Runtime.Player_pending -> Toast.warning (I18n.t "youtube/player-not-ready")
+       | Runtime.No_video | Runtime.Player_pending ->
+           Toast.warning (I18n.t "youtube/player-not-ready")
        | Runtime.Playback_time seconds ->
            update (fun model -> Edit_model.insert_text model
              (Printf.sprintf "{{youtube-timestamp %d}} " seconds)))
@@ -2311,6 +2304,7 @@ let pending_event ev : Edit_input.event option =
     ; alt = ev.Ui_services.alt
     ; meta = ev.Ui_services.meta
     ; ctrl = ev.Ui_services.ctrl
+    ; synthetic = false
     }
   in
   match kev.key with
@@ -2398,153 +2392,70 @@ let queue_racing_key ev uuid =
   in
   S.pending_focus_actions := action :: !S.pending_focus_actions
 
-(* Native gestures use the host's hit-tested document targets, not DOM
-   sensors. Web keeps Block_dnd's dnd-kit owner. A release commits once;
-   its follow-up click is consumed without replaying the bullet action. *)
-module Drag = Block_drag
-
-let drag_state = ref Drag.empty
 let pending_drag_move : Ui_services.ev option ref = ref None
-
-let drag_context () = Runtime.repo (), Runtime.route ()
-
-let publish_drag () =
-  if S.ready () then begin
-    let next = Option.map (fun (source, target) -> { S.source; target })
-      (Drag.preview !drag_state) in
-    if next <> S.drag () then S.set_drag next
-  end
 
 let drag_cancel () =
   pending_drag_move := None;
-  drag_state := Drag.cancel !drag_state;
-  publish_drag ()
+  Block_drag_session.cancel ()
 
 let drag_reset () =
   pending_drag_move := None;
-  drag_state := Drag.empty;
-  publish_drag ()
+  Block_drag_session.reset ()
 
 let arm_drag (ev : Ui_services.ev) =
-  match ev.Ui_services.target, closest ".bullet-container" ev.Ui_services.target with
-  | Some hit, Some el -> (
-      match el.Ui_services.attr "data-blockid" with
-      | Some u when S.find u <> None ->
-          pending_drag_move := None;
-          let source = S.drag_owner ~scope:(A.scope_of_el hit) u in
-          drag_state := Drag.arm ~context:(drag_context ()) ~source
-            ~x:ev.Ui_services.x ~y:ev.Ui_services.y
-      | _ -> ())
+  match ev.target, closest ".bullet-container" ev.target with
+  | Some hit, Some el ->
+      (match el.Ui_services.attr "data-blockid" with
+       | Some u when S.find u <> None ->
+           let source = S.drag_owner ~scope:(A.scope_of_el hit) u in
+           Block_drag_session.arm ~source ~x:ev.x ~y:ev.y
+       | _ -> ())
   | _ -> ()
 
-let native_drag_target ev (src : S.drag_owner) =
-  if readonly_block_target ev.Ui_services.target then None, false
+let native_drag_target (ev : Ui_services.ev) source =
+  if readonly_block_target ev.target then None, false
   else
-    match ev.Ui_services.target, closest ".ls-block" ev.Ui_services.target with
-    | Some hit, Some el -> (
-        match el.Ui_services.attr "data-blockid" with
-        | Some t when A.can_drop_dragged_block src.S.uuid t ->
-            let pending = el.Ui_services.rect_pending () in
-            let row_left, top, width, height = el.Ui_services.rect () in
-            let content =
-              el.Ui_services.query_all ".block-content"
-              |> List.find_opt (fun content ->
-                   content.Ui_services.attr "data-blockid" = Some t)
-            in
-            let content_pending =
-              match content with
-              | Some content -> content.Ui_services.rect_pending ()
-              | None -> false
-            in
-            if pending || content_pending || width <= 0. || height <= 0.
-            then None, pending || content_pending
-            else
-              let left =
-                (* Match the web path: indentation starts at the text
-                   content, not at the row's bullet gutter. *)
-                match content with
-                | Some content ->
-                    let content_left, _, _, _ = content.Ui_services.rect () in
-                    content_left
-                | None -> row_left
-              in
-              (* Native closest returns a shallow ancestor. The original
-                 hit still owns the complete data-cid container chain. *)
-              let scope = A.scope_of_el hit in
-              let first =
-                match S.find_parent_in_scope ~scope t with
-                | Some (_, idx) -> idx = 0
-                | None -> false
-              in
-              Some (S.drag_owner ~scope t, Drag.zone ~first ~left ~top
-                ~x:ev.Ui_services.x ~y:ev.Ui_services.y), false
-        | _ -> None, false)
+    match ev.target, closest ".ls-block" ev.target with
+    | Some hit, Some row ->
+        Block_drag_session.target_at ~source ~hit ~row ~x:ev.x ~y:ev.y
     | _ -> None, false
 
-let native_drag_ready () =
-  S.ready () && not (Ui_services.env_publishing ())
-  && Option.fold ~none:false ~some:(fun (source : S.drag_owner) -> S.find source.S.uuid <> None)
-       (Drag.source !drag_state)
+let move_native_drag (ev : Ui_services.ev) =
+  Option.iter (fun source ->
+    let target, pending = native_drag_target ev source in
+    Block_drag_session.move ~x:ev.x ~y:ev.y ~target;
+    pending_drag_move :=
+      if pending && Block_drag_session.preview () <> None then Some ev else None)
+    (Block_drag_session.source ())
 
-let move_native_drag ev =
-  match Drag.source !drag_state with
-  | None -> ()
-  | Some source ->
-      let was_active = Drag.preview !drag_state <> None in
-      let target, pending = native_drag_target ev source in
-      drag_state := Drag.move ~context:(drag_context ())
-        ~x:ev.Ui_services.x ~y:ev.Ui_services.y
-        ~target !drag_state;
-      pending_drag_move :=
-        if pending && Drag.preview !drag_state <> None then Some ev else None;
-      if not was_active && Drag.preview !drag_state <> None then
-        A.begin_block_drag ~scope:source.S.scope source.S.uuid;
-      publish_drag ()
-
-let on_native_pointermove ev =
-  if not (native_drag_ready ()) || ev.Ui_services.buttons land 1 = 0 then
-    drag_cancel ()
+let on_native_pointermove (ev : Ui_services.ev) =
+  if not (Block_drag_session.ready ()) || ev.buttons land 1 = 0 then drag_cancel ()
   else move_native_drag ev
 
 let on_native_node_rect () =
-  match Drag.preview !drag_state, !pending_drag_move with
-  | Some (_, None), Some ev ->
-      if native_drag_ready () then move_native_drag ev else drag_cancel ()
+  match Block_drag_session.preview (), !pending_drag_move with
+  | Some _, Some ev ->
+      if Block_drag_session.ready () then move_native_drag ev else drag_cancel ()
   | _ -> ()
 
-let on_native_pointerup ev =
-  if ev.Ui_services.button = 0 then begin
+let on_native_pointerup (ev : Ui_services.ev) =
+  if ev.button = 0 then begin
     pending_drag_move := None;
-    if not (native_drag_ready ()) then drag_cancel ()
+    if not (Block_drag_session.ready ()) then drag_cancel ()
     else
-      match Drag.source !drag_state with
-      | None -> ()
-      | Some source ->
-          let target, pending = native_drag_target ev source in
-          let target =
-            match target, pending, Drag.preview !drag_state with
-            | None, true, Some (_, preview_target) -> preview_target
-            | _ -> target
-          in
-          let next, drop = Drag.release ~context:(drag_context ())
-            ~target !drag_state in
-          drag_state := next;
-          publish_drag ();
-          Option.iter (fun ((source : S.drag_owner), (target : S.drag_owner), zone) ->
-            A.drop_dragged_block ~alt:ev.Ui_services.alt ~scope:target.S.scope
-              source.S.uuid target.S.uuid (Drag.zone_name zone)) drop
+      Option.iter (fun source ->
+        let target, _ = native_drag_target ev source in
+        Block_drag_session.drop ~alt:ev.alt target)
+        (Block_drag_session.source ())
   end
 
 let consume_drag_click () =
   pending_drag_move := None;
-  let next, suppress = Drag.consume_click !drag_state in
-  drag_state := next;
-  publish_drag ();
-  suppress
+  Block_drag_session.consume_click ()
 
 let on_keydown ev =
   if Ui_services.env_native_drag () && ev_key ev = "Escape" then drag_cancel ();
-  if table_horizontal_navigation_key ev then () else
+  if table_horizontal_navigation_key ev || property_navigation_key ev then () else
   let control = control_target ev in
   if blocked_default ~control ev then begin
     ev.Ui_services.prevent_default ();
@@ -2739,7 +2650,7 @@ let on_paste ev =
       let saved = { ev with Ui_services.clipboard_get =
           (function "text/plain" -> text | "text/html" -> html
             | "application/logseq" -> logseq | _ -> "") } in
-      if !S.structure_pending then (
+      if S.structure_pending () then (
         ev.Ui_services.prevent_default ();
         ev.Ui_services.stop_immediate ();
         let context = Runtime.repo (), Runtime.route () in

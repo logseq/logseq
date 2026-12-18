@@ -1,0 +1,284 @@
+module Http_server = Logseq_native_http.Http_server
+
+type stream =
+  { stream_id : int
+  ; close : unit -> unit
+  }
+
+type t =
+  { invoke : Native_api_dispatcher.invoke
+  ; lock : Mutex.t
+  ; mutable server : Http_server.server option
+  ; mutable transport : Native_mcp_transport.t option
+  ; mutable bound_port : int option
+  ; mutable config : Native_server_config.config
+  ; mutable next_stream_id : int
+  ; streams : (string, stream list) Hashtbl.t
+  }
+
+let create invoke =
+  { invoke; lock = Mutex.create (); server = None; transport = None; bound_port = None
+  ; config = Native_server_config.default; next_stream_id = 0; streams = Hashtbl.create 8
+  }
+
+let current_config t =
+  Mutex.lock t.lock;
+  let config = t.config in
+  Mutex.unlock t.lock;
+  config
+
+let update_config t config =
+  Mutex.lock t.lock;
+  t.config <- config;
+  Mutex.unlock t.lock
+
+let index_html config =
+  Printf.sprintf
+    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Logseq API Server</title></head><body><h1>Logseq API Server</h1><p>POST JSON to <code>http://%s:%d/api</code> with <code>{\"method\":\"logseq.cli.listPages\",\"args\":[{}]}</code>.</p><p>The MCP Streamable HTTP endpoint is <code>http://%s:%d/mcp</code>.</p><p>Endpoints except this page require <code>Authorization: Bearer &lt;token&gt;</code>.</p></body></html>"
+    config.Native_server_config.host config.port config.host config.port
+
+let cors_headers =
+  [ "Access-Control-Allow-Origin", "*"
+  ; "Access-Control-Expose-Headers", "mcp-session-id"
+  ]
+
+let preflight_headers =
+  cors_headers
+  @ [ "Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS"
+    ; "Access-Control-Allow-Headers", "authorization, content-type, mcp-session-id, mcp-protocol-version"
+    ]
+
+let has_header headers name =
+  List.exists (fun (key, _) -> String.equal (String.lowercase_ascii key) name) headers
+
+let finish_headers headers = cors_headers @ headers
+
+let write_final res ~status ~headers ~body =
+  let headers =
+    if has_header headers "content-length" then headers
+    else headers @ [ "Content-Length", string_of_int (String.length body) ]
+  in
+  Http_server.write_head res ~status ~headers:(finish_headers headers);
+  if String.length body > 0 then Http_server.write res body;
+  Http_server.res_end res
+
+let write_empty res ~status ~headers =
+  write_final res ~status ~headers ~body:""
+
+let write_json ?(status = 200) ?(headers = []) res body =
+  write_final res ~status ~headers:(("Content-Type", "application/json") :: headers) ~body
+
+let write_json_error ?(status = 500) res message =
+  write_json ~status res (Native_json.stringify_js (Native_json.error_json message))
+
+let write_transport_response res (response : Native_mcp_transport.response) =
+  match response.body with
+  | Native_mcp_transport.Empty -> write_empty res ~status:response.status ~headers:response.headers
+  | Native_mcp_transport.Json body ->
+      write_final res ~status:response.status ~headers:response.headers ~body
+  | Native_mcp_transport.Text body ->
+      write_final res ~status:response.status ~headers:response.headers ~body
+  | Native_mcp_transport.Sse_messages messages ->
+      Http_server.write_head res ~status:response.status ~headers:(finish_headers response.headers);
+      List.iter
+        (fun message ->
+          Http_server.write res ("event: message\ndata: " ^ message ^ "\n\n"))
+        messages;
+      Http_server.res_end res
+  | Native_mcp_transport.Open_sse_stream ->
+      Http_server.write_head res ~status:response.status ~headers:(finish_headers response.headers)
+
+let remove_stream t session_id stream_id =
+  Mutex.lock t.lock;
+  let streams =
+    match Hashtbl.find_opt t.streams session_id with
+    | Some streams -> List.filter (fun stream -> stream.stream_id <> stream_id) streams
+    | None -> []
+  in
+  if streams = [] then Hashtbl.remove t.streams session_id
+  else Hashtbl.replace t.streams session_id streams;
+  Mutex.unlock t.lock
+
+let register_stream t req res session_id =
+  Mutex.lock t.lock;
+  t.next_stream_id <- t.next_stream_id + 1;
+  let stream_id = t.next_stream_id in
+  Mutex.unlock t.lock;
+  let close () =
+    try Http_server.res_end res with _ -> ()
+  in
+  let stream = { stream_id; close } in
+  Mutex.lock t.lock;
+  let existing = Option.value (Hashtbl.find_opt t.streams session_id) ~default:[] in
+  Hashtbl.replace t.streams session_id (stream :: existing);
+  Mutex.unlock t.lock;
+  Http_server.on_close req (fun () -> remove_stream t session_id stream_id)
+
+let close_streams t session_id =
+  Mutex.lock t.lock;
+  let streams = Option.value (Hashtbl.find_opt t.streams session_id) ~default:[] in
+  Hashtbl.remove t.streams session_id;
+  Mutex.unlock t.lock;
+  List.iter (fun stream -> stream.close ()) streams
+
+let request_session_id req =
+  Http_server.header_lookup (Http_server.req_headers req) "mcp-session-id"
+
+let path_of_url url =
+  match String.index_opt url '?' with
+  | Some index -> String.sub url 0 index
+  | None -> url
+
+let error_message = function
+  | Native_api_dispatcher.Missing_method -> 400, ":method of body is missing!"
+  | Native_api_dispatcher.Unknown_method method_ -> 500, "Unknown desktop API method: " ^ method_
+  | Native_api_dispatcher.Invalid_arguments -> 400, ":args of body must be an array!"
+  | Native_api_dispatcher.Invocation_error message -> 500, message
+
+let json_body_error body =
+  match Native_json.field "error" body with
+  | Some Js.Json.JNull | None -> false
+  | Some _ -> true
+
+let handle_api invoke req res =
+  match
+    (try Some (Native_json.js_of_yojson (Yojson.Safe.from_string (Http_server.req_body req)))
+     with Yojson.Json_error _ -> None)
+  with
+  | None -> write_json_error ~status:400 res "Body{:method :args} is required!"
+  | Some body -> (
+      match Native_json.string_field "method" body with
+      | None -> write_json_error ~status:400 res ":method of body is missing!"
+      | Some method_ ->
+          let args =
+            match Native_json.field "args" body with
+            | Some args -> args
+            | None -> Js.Json.JNull
+          in
+          (match Native_api_dispatcher.invoke invoke ~method_ ~args with
+           | Ok result ->
+               let status = if json_body_error result then 500 else 200 in
+               write_json ~status res (Native_json.stringify_js result)
+           | Error error ->
+               let status, message = error_message error in
+               write_json_error ~status res message))
+
+let authorized config req =
+  Native_server_config.validate_auth_token ~tokens:config.Native_server_config.tokens
+    (Http_server.header_lookup (Http_server.req_headers req) "authorization")
+
+let route t req res =
+  let config = current_config t in
+  let method_ = String.uppercase_ascii (Http_server.req_method req) in
+  let path = path_of_url (Http_server.req_url req) in
+  if method_ = "OPTIONS" then
+    write_empty res ~status:204 ~headers:preflight_headers
+  else if path = "/" && method_ = "GET" then
+    write_final res ~status:200
+      ~headers:[ "Content-Type", "text/html; charset=utf-8" ]
+      ~body:(index_html config)
+  else if not (authorized config req) then
+    write_json_error ~status:401 res "Access Denied!"
+  else if path = "/api" && method_ = "POST" then handle_api t.invoke req res
+  else if path = "/mcp" && config.Native_server_config.mcp_enabled then
+    match method_ with
+    | "POST" -> (
+        Mutex.lock t.lock;
+        let transport = t.transport in
+        Mutex.unlock t.lock;
+        match transport with
+        | Some transport ->
+            write_transport_response res
+              (Native_mcp_transport.handle_post transport
+                 ~headers:(Http_server.req_headers req)
+                 ~body:(Http_server.req_body req))
+        | None -> write_json_error ~status:503 res "MCP server is not running")
+    | "GET" -> (
+        Mutex.lock t.lock;
+        let transport = t.transport in
+        Mutex.unlock t.lock;
+        match transport with
+        | Some transport ->
+            let response =
+              Native_mcp_transport.handle_get transport
+                ~headers:(Http_server.req_headers req)
+            in
+            (match response.body, request_session_id req with
+             | Native_mcp_transport.Open_sse_stream, Some session_id when response.status = 200 ->
+                 register_stream t req res session_id
+             | _ -> ());
+            write_transport_response res response
+        | None -> write_json_error ~status:503 res "MCP server is not running")
+    | "DELETE" -> (
+        Mutex.lock t.lock;
+        let transport = t.transport in
+        Mutex.unlock t.lock;
+        match transport with
+        | Some transport ->
+            let session_id = request_session_id req in
+            let response =
+              Native_mcp_transport.handle_delete transport
+                ~headers:(Http_server.req_headers req)
+            in
+            (match session_id with
+             | Some session_id when response.status = 200 -> close_streams t session_id
+             | _ -> ());
+            write_transport_response res response
+        | None -> write_json_error ~status:503 res "MCP server is not running")
+    | _ -> write_json_error ~status:405 res "Method not allowed"
+  else write_json_error ~status:404 res "Not found"
+
+let rec start t config =
+  stop t;
+  let max_body_bytes = 1024 * 1024 in
+  update_config t config;
+  let server =
+    Http_server.create ~max_body_bytes ~error_headers:cors_headers
+      (fun req res -> route t req res)
+  in
+  match Http_server.listen server ~port:config.Native_server_config.port ~host:config.host with
+  | Error exn ->
+      Http_server.close server;
+      Error (Printexc.to_string exn)
+  | Ok port ->
+      let mcp_server = Native_mcp_tools.create_server t.invoke in
+      let transport = Native_mcp_transport.create ~server:mcp_server ~host:config.host ~port in
+      Mutex.lock t.lock;
+      t.server <- Some server;
+      t.transport <- Some transport;
+      t.bound_port <- Some port;
+      Mutex.unlock t.lock;
+      Ok port
+
+and stop t =
+  Mutex.lock t.lock;
+  let server = t.server in
+  t.server <- None;
+  t.transport <- None;
+  t.bound_port <- None;
+  Mutex.unlock t.lock;
+  match server with
+  | Some server -> Http_server.close server
+  | None -> ()
+
+let restart t config = start t config
+
+let is_running t =
+  Mutex.lock t.lock;
+  let running = t.server <> None in
+  Mutex.unlock t.lock;
+  running
+
+let port t =
+  Mutex.lock t.lock;
+  let port = t.bound_port in
+  Mutex.unlock t.lock;
+  port
+
+let session_count t =
+  Mutex.lock t.lock;
+  let transport = t.transport in
+  Mutex.unlock t.lock;
+  match transport with
+  | Some transport -> Native_mcp_transport.session_count transport
+  | None -> 0

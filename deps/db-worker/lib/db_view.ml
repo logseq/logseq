@@ -538,11 +538,19 @@ type linked_reference_result =
      nil-able (get-ref-pages-count ...) result *)
   ; ref_pages_count : (string option * int) list option option }
 
+let linked_reference_ids db id entity =
+  let ids = dedupe_ids (id :: get_block_alias db id) in
+  let class_ids =
+    match entity with
+    | Some e when Ldb.is_class e -> id :: Db_class.get_structured_children db id
+    | _ -> []
+  in
+  linked_reference_top_block_ids db ids class_ids, class_ids
+
 (* reference/get-linked-references *)
 let get_linked_references db (id : entity_id)
     ?(include_ref_pages_count : bool = true) () : linked_reference_result =
   let entity = Ldb.ent_of_id db id in
-  let ids = dedupe_ids (id :: get_block_alias db id) in
   let includes, excludes =
     match Option.bind entity get_filters with
     | Some (incl, excl) ->
@@ -551,12 +559,7 @@ let get_linked_references db (id : entity_id)
     | None -> ([], [])
   in
   let has_filters = excludes <> [] || includes <> [] in
-  let class_ids =
-    match entity with
-    | Some e when Ldb.is_class e -> id :: Db_class.get_structured_children db id
-    | _ -> []
-  in
-  let full_ref_block_ids = linked_reference_top_block_ids db ids class_ids in
+  let full_ref_block_ids, class_ids = linked_reference_ids db id entity in
   let matched_ref_block_ids =
     if has_filters then
       matched_ref_block_ids_under_top db full_ref_block_ids includes excludes class_ids
@@ -668,9 +671,9 @@ let id_uuid_map_wire (e : entity) : Wire.t =
          | _ -> []) )
 
 (* common-util/distinct-by on the wire-encoded :label *)
-let distinct_by_label (maps : Wire.t list) : Wire.t list =
+let distinct_by_label_seq maps =
   let seen = Hashtbl.create 7 in
-  List.filter
+  Seq.filter
     (fun w ->
        let k =
          match w with
@@ -686,6 +689,8 @@ let distinct_by_label (maps : Wire.t list) : Wire.t list =
          true
        end)
     maps
+
+let distinct_by_label maps = List.of_seq (distinct_by_label_seq (List.to_seq maps))
 
 let exclude_tbl (exclude_ids : entity_id list) =
   let tbl = Hashtbl.create (List.length exclude_ids) in
@@ -861,8 +866,8 @@ let get_view_property_values db (property_ident : attr) ~view_id ~query_entity_i
   |> distinct_by_label
 
 (* view/get-property-values *)
-let get_property_values_impl db (property_ident : attr) ~view_id
-    ~query_entity_ids : Wire.t list =
+let property_values_seq db (property_ident : attr) ~view_id
+    ~query_entity_ids : Wire.t Seq.t =
   let property = Ldb.ent_of_ref db (Ident property_ident) in
   let default_value =
     Option.bind property (fun p -> Ldb.ref_ent p "logseq.property/default-value")
@@ -875,14 +880,14 @@ let get_property_values_impl db (property_ident : attr) ~view_id
   let values =
     match view_id with
     | Some vid ->
-        get_view_property_values db property_ident ~view_id:vid ~query_entity_ids
+        get_view_property_values db property_ident ~view_id:vid ~query_entity_ids |> List.to_seq
     | None ->
-        List.of_seq (datoms db Avet ~a:property_ident ())
-        |> List.map (fun (d : datom) -> d.v)
+        datoms db Avet ~a:property_ident ()
+        |> Seq.map (fun (d : datom) -> d.v)
         (* cljs (distinct ...) — order-preserving first-occurrence dedupe *)
         |> (fun vs ->
               let seen = Hashtbl.create 31 in
-              List.filter
+              Seq.filter
                 (fun v ->
                    if Hashtbl.mem seen v then false
                    else begin
@@ -890,7 +895,7 @@ let get_property_values_impl db (property_ident : attr) ~view_id
                      true
                    end)
                 vs)
-        |> List.filter_map (fun v ->
+        |> Seq.filter_map (fun v ->
                if ref_type then begin
                  match v with
                  | Ref id ->
@@ -935,16 +940,18 @@ let get_property_values_impl db (property_ident : attr) ~view_id
   let values =
     match default_value with
     | Some dv when not (Ldb.recycled dv) ->
-        Wire.Map
+        Seq.cons (Wire.Map
           [ ( Wire.Keyword "label",
               (match Db_property.property_value_content dv with
                | Some value -> Ds_wire.transit_of_value value
                | None -> Wire.Nil) )
-          ; (Wire.Keyword "value", id_uuid_map_wire dv) ]
-        :: values
+          ; (Wire.Keyword "value", id_uuid_map_wire dv) ]) values
     | _ -> values
   in
-  distinct_by_label values
+  distinct_by_label_seq values
+
+let get_property_values_impl db property_ident ~view_id ~query_entity_ids =
+  List.of_seq (property_values_seq db property_ident ~view_id ~query_entity_ids)
 
 (* cljs tests stub db-view/get-property-values via with-redefs; the fn
    ref is the equivalent native seam (sync_crypt convention). *)
@@ -1731,8 +1738,32 @@ let build_fast_filter_pred db (filters : view_filters) (input : string) :
          | _ -> None)
     | _ -> None
 
+type filter_read_cache =
+  { fc_property_entities : (attr, entity option) Hashtbl.t
+  ; fc_empty_id : entity_id option option ref }
+
+let create_filter_read_cache () =
+  { fc_property_entities = Hashtbl.create 7
+  ; fc_empty_id = ref None }
+
+let cached_filter_property_entity cache db ident =
+  match Hashtbl.find_opt cache.fc_property_entities ident with
+  | Some prop_entity -> prop_entity
+  | None ->
+      let prop_entity = Ldb.ent_of_ref db (Ident ident) in
+      Hashtbl.replace cache.fc_property_entities ident prop_entity;
+      prop_entity
+
+let cached_empty_placeholder_id cache db =
+  match !(cache.fc_empty_id) with
+  | Some empty_id -> empty_id
+  | None ->
+      let empty_id = Db_class.ident_eid db "logseq.property/empty-placeholder" in
+      cache.fc_empty_id := Some empty_id;
+      empty_id
+
 (* view/row-matched? — entity-level clause evaluation *)
-let row_matched row_cache db (row : entity) (filters : view_filters) (input : string) : bool =
+let row_matched row_cache filter_cache db (row : entity) (filters : view_filters) (input : string) : bool =
   let title_ok =
     Unicode.trim input = ""
     || (match Db_content.block_title row with
@@ -1747,8 +1778,10 @@ let row_matched row_cache db (row : entity) (filters : view_filters) (input : st
       let raw = row_get ~cache:row_cache row c.f_ident in
       let value' = row_value_list raw in
       let entity_in_values = match value' with Ref _ :: _ -> true | _ -> false in
-      let prop_entity = Ldb.ent_of_ref db (Ident c.f_ident) in
-      let treat_as_entity vid = match_property_value_as_entity db vid prop_entity in
+      let treat_as_entity vid =
+        match_property_value_as_entity db vid
+          (cached_filter_property_entity filter_cache db c.f_ident)
+      in
       let uuid_hit negate =
         let items = match_items c.f_match in
         let found =
@@ -1790,7 +1823,7 @@ let row_matched row_cache db (row : entity) (filters : view_filters) (input : st
                (match Option.bind raw (get_property_value_content db) with
                 | Some pv -> cljs_truthy pv = m
                 | None -> not m)
-           | Keyword "empty" -> empty_value_opt (Db_class.ident_eid db "logseq.property/empty-placeholder") raw
+           | Keyword "empty" -> empty_value_opt (cached_empty_placeholder_id filter_cache db) raw
            | m when is_empty_coll m -> true
            | _ ->
                if entity_in_values then
@@ -1805,7 +1838,7 @@ let row_matched row_cache db (row : entity) (filters : view_filters) (input : st
                (match Option.bind raw (get_property_value_content db) with
                 | Some pv -> cljs_truthy pv <> m
                 | None -> m)
-           | Keyword "empty" -> not (empty_value_opt (Db_class.ident_eid db "logseq.property/empty-placeholder") raw)
+           | Keyword "empty" -> not (empty_value_opt (cached_empty_placeholder_id filter_cache db) raw)
            | m when is_empty_coll m && value' <> [] -> true
            | m when (not (is_empty_coll m)) && value' = [] -> true
            | _ ->
@@ -2402,15 +2435,7 @@ let first_window_feature_row_data db (feat_type : string) (class_id : entity_id 
   | "class-objects" ->
       (match class_id with
        | Some cid ->
-           let class_ids = cid :: Db_class.get_structured_children db cid in
-           let tag_eids =
-             Db_class.filter_visible_class_object_ids db
-               (List.concat_map
-                  (fun id ->
-                     List.map (fun (d : datom) -> d.e)
-                       (List.of_seq (datoms db Avet ~a:"block/tags" ~v:(Ref id) ())))
-                  class_ids)
-           in
+           let tag_eids = Db_class.class_object_eids db cid in
            Some
              ( List.length tag_eids,
                take_sorted_eids db tag_eids sorting row_limit row_offset )
@@ -2682,16 +2707,40 @@ let title_matches_input db (eid : entity_id) (input : string) : bool =
       | Some v -> contains_substring (lowercase (js_str v)) (lowercase input)
       | None -> false)
 
+(* A required time range can prune candidates before ancestor checks
+   and property hydration. For broad ranges, stop at the candidate count
+   and use the original row predicate. Never change the requested sort. *)
+let narrow_by_time db compiled eids =
+  let range = List.find_map (function
+    | { c_op = ("after" | "before") as op; c_timestamp = Some ts;
+        c_schema = { s_ident = ("block/updated-at" | "block/created-at") as a;
+                     s_default_value = None; s_ref = false; _ }; _ } -> Some (a, op, ts)
+    | _ -> None) compiled in
+  match range with
+  | None -> eids
+  | Some (a, op, ts) ->
+      let seek = if op = "after" then seek_datoms else rseek_datoms in
+      let matching = Hashtbl.create 64 in
+      let rec collect remaining ds =
+        match Seq.uncons ds with
+        | Some ((d : datom), rest) when d.a = a ->
+            if remaining = 0 then eids
+            else begin
+              Hashtbl.replace matching d.e ();
+              collect (remaining - 1) rest
+            end
+        | _ -> List.filter (Hashtbl.mem matching) eids
+      in
+      collect (List.length eids)
+        (seek db Avet ~a ~v:(Int64 (Time.epoch_ms_to_int64 ts)) ())
+
 (* view/filter-eids *)
-let filter_eids db (eids : entity_id list) (filters : view_filters) (input : string) :
-    entity_id list =
-  let clauses = filters.vf_clauses in
-  if Unicode.trim input = "" && clauses = [] then eids
+let filter_eids db eids ~or_ compiled input =
+  if Unicode.trim input = "" && compiled = [] then eids
   else begin
-    let compiled = List.map (compile_filter_clause db) clauses in
     let empty_id = Db_class.ident_eid db "logseq.property/empty-placeholder" in
     let check =
-      if filters.vf_or then List.exists else List.for_all
+      if or_ then List.exists else List.for_all
     in
     List.filter
       (fun eid ->
@@ -2715,16 +2764,18 @@ let get_feature_row_data db (feat_type : string) (class_id : entity_id option)
   with
   | Some r -> Some r
   | None ->
+      let compiled = List.map (compile_filter_clause db) filters.vf_clauses in
+      let narrow = if filters.vf_or then Fun.id else narrow_by_time db compiled in
       let eids_opt =
         match feat_type with
-        | "all-pages" -> Some (get_all_page_ids db)
+        | "all-pages" -> Some (narrow (get_all_page_ids db))
         | "class-objects" ->
-            Option.map (Db_class.get_class_object_ids db) class_id
+            Option.map (Db_class.get_class_object_ids ~narrow db) class_id
         | _ -> None
       in
       (match eids_opt with
        | Some eids ->
-           let filtered = filter_eids db eids filters input in
+           let filtered = filter_eids db eids ~or_:filters.vf_or compiled input in
            Some
              ( List.length filtered,
                take_sorted_eids db filtered sorting row_limit row_offset )
@@ -3095,65 +3146,11 @@ let get_query_properties db (query : Wire.t option) (entities : entity list) :
        in
        Some (Wire.Array (List.map (fun a -> Wire.Keyword a) keys)))
 
-(* First [limit] visible linked-reference blocks, plus a raw avet count
-   of external block/refs datoms (aliases included). Same-page exclusion
-   uses a bounded block/page seek; the hidden/page/tags check stops once
-   the window is full. Filters, search, and a missing
-   row-limit stay on get_linked_references so they keep global order. *)
+(* Count the same distinct, visible references as the full query. Tag
+   instances belong to the objects view. Only hydrate the requested rows. *)
 let linked_refs_window db (id : entity_id) ~limit : entity list * int =
-  let entity = Ldb.ent_of_id db id in
-  let ids = dedupe_ids (id :: get_block_alias db id) in
-  let page_ids = Int_set.of_list ids in
-  let class_ids =
-    match entity with
-    | Some e when Ldb.is_class e ->
-        id :: Db_class.get_structured_children db id
-    | _ -> []
-  in
-  let hidden_eid = hidden_eid_pred db in
-  let passes rid =
-    let tags = ref [] and page = ref None in
-    datoms db Eavt ~e:rid ()
-    |> Seq.iter (fun (d : datom) ->
-           if d.a = "block/tags" then
-             match entid d.v with
-             | Some t -> tags := t :: !tags
-             | None -> ()
-           else if d.a = "block/page" && !page = None then page := entid d.v);
-    not
-      ((class_ids <> [] && List.exists (fun t -> List.mem t class_ids) !tags)
-       || hidden_eid (Some rid)
-       || hidden_eid !page)
-  in
-  let total = ref 0 in
-  let taken = ref [] in
-  let ntake = ref 0 in
-  let seen = Hashtbl.create (max 16 (limit * 2)) in
-  List.iter
-    (fun pid ->
-      Seq.iter
-        (fun (d : datom) ->
-          let on_own_page =
-            datoms db Eavt ~e:d.e ~a:"block/page" ()
-            |> Seq.exists (fun (page : datom) ->
-                   match entid page.v with
-                   | Some owner_page_id -> Int_set.mem owner_page_id page_ids
-                   | None -> false)
-          in
-          if not on_own_page then begin
-            incr total;
-            if !ntake < limit && not (Hashtbl.mem seen d.e) then
-              if passes d.e then begin
-                Hashtbl.add seen d.e ();
-                taken := d.e :: !taken;
-                incr ntake
-              end
-              else Hashtbl.add seen d.e ()
-          end)
-        (datoms db Avet ~a:"block/refs" ~v:(Ref pid) ()))
-    ids;
-  let ents = List.filter_map (Ldb.ent_of_id db) (List.rev !taken) in
-  (ents, !total)
+  let visible, _ = linked_reference_ids db id (Ldb.ent_of_id db id) in
+  List.filter_map (Ldb.ent_of_id db) (list_take limit visible), List.length visible
 
 (* view/get-view-data *)
 let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
@@ -3400,7 +3397,8 @@ let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
             | Some p -> List.filter p entities
             | None ->
               let row_cache = create_row_read_cache () in
-              List.filter (fun e -> row_matched row_cache db e filters input) entities
+              let filter_cache = create_filter_read_cache () in
+              List.filter (fun e -> row_matched row_cache filter_cache db e filters input) entities
           else entities
         in
         let nested_list_view =
@@ -3414,6 +3412,7 @@ let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
           feat_type = Some "linked-references" && group_by_page && list_view
           && (not filters.vf_present) && Unicode.trim input = ""
         in
+        let group_empty_id = ref None in
         let group_values (ent : entity) : group_key list =
           let pvalue =
             match group_by_ident with
@@ -3427,7 +3426,14 @@ let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
             | Some v -> [ v ]
             | None -> [ Nil ]
           in
-          let empty_id = Db_class.ident_eid db "logseq.property/empty-placeholder" in
+          let empty_id =
+            match !group_empty_id with
+            | Some empty_id -> empty_id
+            | None ->
+                let empty_id = Db_class.ident_eid db "logseq.property/empty-placeholder" in
+                group_empty_id := Some empty_id;
+                empty_id
+          in
           let items = List.filter (fun value -> not (empty_value_opt empty_id (Some value))) items in
           let items = if items = [] then [Nil] else items in
           List.map

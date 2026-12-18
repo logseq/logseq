@@ -40,7 +40,7 @@ let property_idents (e : entity) : string list =
    property pages. Returns the full (concat ...) list like cljs. *)
 let get_db_public_pages (db : db) : entity_id list =
   let pages =
-    q_string db
+    Ds_timed.q_string ~caller:__FUNCTION__ db
       ~inputs:[ prop_rules () ]
       "[:find [?p ...]
         :in $ %
@@ -82,7 +82,7 @@ let get_db_public_pages (db : db) : entity_id list =
   IntSet.elements pages @ tag_pages @ property_pages
 
 let get_db_public_false_pages (db : db) : IntSet.t =
-  q_string db
+  Ds_timed.q_string ~caller:__FUNCTION__ db
     ~inputs:[ prop_rules () ]
     "[:find [?p ...]
       :in $ %
@@ -100,7 +100,7 @@ let alias_rules () : query_arg =
 let get_aliases_for_page_ids (db : db) (page_ids : entity_id list) : IntSet.t =
   if page_ids = [] then IntSet.empty
   else
-    q_string db
+    Ds_timed.q_string ~caller:__FUNCTION__ db
       ~inputs:
         [ Arg_scalar (Result_value (Set (List.map (fun i -> Int64 (Int64.of_int i)) page_ids)))
         ; alias_rules () ]
@@ -200,7 +200,7 @@ let clean_export (db : db) : db * string list =
   (add_missing_built_in_block_timestamps db', assets)
 
 let get_properties_on_nodes (db : db) (nodes : IntSet.t) : IntSet.t =
-  q_string db
+  Ds_timed.q_string ~caller:__FUNCTION__ db
     ~inputs:
       [ Arg_collection
           (List.map (fun i -> Result_entity i) (IntSet.elements nodes)) ]
@@ -213,7 +213,7 @@ let get_properties_on_nodes (db : db) (nodes : IntSet.t) : IntSet.t =
   |> result_eids |> IntSet.of_list
 
 let get_property_values_on_nodes (db : db) (nodes : IntSet.t) : IntSet.t =
-  q_string db
+  Ds_timed.q_string ~caller:__FUNCTION__ db
     ~inputs:
       [ Arg_collection
           (List.map (fun i -> Result_entity i) (IntSet.elements nodes)) ]

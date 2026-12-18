@@ -1203,9 +1203,6 @@
  :plugin.themes/group "{1} motivy"
  :plugin.themes/light-and-dark "světlé & tmavé motivy"
 
- :profiler/input-fn-placeholder "zadejte název funkce"
- :profiler/unregister "Odregistrovat"
-
  :property/add-choice "Přidat volbu"
  :property/add-choices "Přidat volby"
  :property/add-description "Přidat popis"
@@ -1551,6 +1548,7 @@
  :settings.advanced/disable-sentry "Odesílání dat o používání a diagnostiky do systému Logseq"
  :settings.advanced/disable-sentry-desc "Společnost Logseq nikdy nebude shromažďovat vaši místní databázi grafů ani prodávat vaše data."
  :settings.advanced/network-proxy "Síťový proxy server"
+ :settings.advanced/server-url-warning "Vaše ověřovací tokeny Logseq budou odesílány na tento server, proto používejte pouze důvěryhodnou URL."
 
  :settings.ai/enable-mcp-server "Zapnout server MCP"
  :settings.ai/enable-mcp-server-desc "Zapnout server MCP pro integraci s AI"
@@ -1610,7 +1608,7 @@
  :settings.sync-server/reset "Resetovat na výchozí"
  :settings.sync-server/save-success "URL synchronizačního serveru bylo uloženo."
  :settings.sync-server/url "URL synchronizačního serveru"
- :settings.sync-server/url-desc "Nastavte vlastní URL serveru HTTPS pro samostatně hostovanou synchronizaci. Vaše ověřovací tokeny Logseq budou odesílány na tento server, proto používejte pouze důvěryhodnou URL. Nechte prázdné pro použití oficiálního Logseq Sync."
+ :settings.sync-server/url-desc "Nastavte vlastní URL serveru HTTPS pro samostatně hostovanou synchronizaci. Nechte prázdné pro použití oficiálního Logseq Sync."
  :settings.sync-server/url-invalid-error "URL musí začínat na https:// nebo http://"
 
  :shell/input-command-title "Zadat příkaz"
@@ -1812,7 +1810,6 @@
  :window/minimize "Minimalizovat"
  :window/restore "Obnovit"
 
- :youtube/embed-first-reminder-mobile "Nejprve vložte video z YouTube, pak použijte tuto ikonu.\nPomůcka: Na mobilním zařízení můžete vložit nezpracovanou adresu URL z YouTube jako vložené video."
  :youtube/player-not-ready "Přehrávač YouTube ještě není připraven."
  :youtube/timestamps-not-available-mobile "Časové značky YouTube zatím nejsou na mobilních zařízeních dostupné."
 

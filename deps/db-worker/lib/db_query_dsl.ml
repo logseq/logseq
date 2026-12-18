@@ -526,6 +526,33 @@ let add_to_end_of_query_section (q : query_form list) (query_kw : string)
       key_el @ v @ (match k with Some name when name = query_kw -> elems | _ -> []))
     sections
 
+let prepare_custom_query query user_rules inputs =
+  let sections = query_map_sections query in
+  let section key = Option.value (List.assoc_opt (Some key) sections) ~default:[] in
+  let names = find_rules_in_where (section "where") (List.map fst db_query_dsl_rules) in
+  let rules = distinct_preserve_order (user_rules @ extract_rules names) in
+  (* DataScript binds sources separately. Every other :in form consumes
+     one argument, including tuple and collection bindings. *)
+  let rec rules_index index = function
+    | [] -> None
+    | QueryFormSymbol "%" :: _ -> Some index
+    | QueryFormSymbol s :: rest when Parser.is_query_source_symbol s ->
+        rules_index index rest
+    | _ :: rest -> rules_index (index + 1) rest
+  in
+  match rules_index 0 (section "in") with
+  | Some index ->
+      let args = List.take index inputs @ (parse_rules_input rules :: List.drop index inputs) in
+      (query, args)
+  | None when rules = [] -> (query, inputs)
+  | None ->
+      let query_with_rules =
+        if List.mem_assoc (Some "in") sections then
+          add_to_end_of_query_section query "in" [ sym "%" ]
+        else query @ [ kw "in"; sym "$"; sym "%" ]
+      in
+      (query_with_rules, inputs @ [ parse_rules_input rules ])
+
 (* ============ db-property helpers ============ *)
 
 let logseq_property_namespaces =
@@ -1103,7 +1130,7 @@ let get_structured_children (db : db) (eid : entity_id) : entity_id list =
     ^ "]"
   in
   let rows =
-    Datascript.q_string db
+    Ds_timed.q_string ~caller:__FUNCTION__ db
       "[:find [?c ...] :in $ ?p % :where (class-extends ?p ?c)]"
       ~inputs:
         [ Arg_scalar (Result_entity eid);
@@ -1754,7 +1781,7 @@ let execute_query (db : db) (query_string : string) (opts : exec_opts) : query_r
           else query_star
         in
         let q' = query_wrapper query_star ~blocks:true ~block_attrs_edn:opts.opt_block_attrs in
-        let rows = Datascript.q_string db q' ~inputs:[ parse_rules_input prules ] in
+        let rows = Ds_timed.q_string ~caller:__FUNCTION__ db q' ~inputs:[ parse_rules_input prules ] in
         Some (sample_results (query_result_tuples rows) psample)
     | _ -> None
   else None
@@ -1767,5 +1794,5 @@ let execute_custom_query (db : db) (query_form_edn : string) (opts : exec_opts) 
   match parse db s with
   | Some { pquery = Some query_star; prules; pblocks; _ } ->
       let q' = query_wrapper query_star ~blocks:pblocks ~block_attrs_edn:opts.opt_block_attrs in
-      Some (query_result_tuples (Datascript.q_string db q' ~inputs:[ parse_rules_input prules ]))
+      Some (query_result_tuples (Ds_timed.q_string ~caller:__FUNCTION__ db q' ~inputs:[ parse_rules_input prules ]))
   | _ -> None

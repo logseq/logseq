@@ -3,23 +3,12 @@
 open Fest.Promise
 module Json = Js.Json
 
-external promise_error_message : Js.Promise.error -> string option = "message"
+external promise_error_code : Js.Promise.error -> string option = "code"
 [@@mel.get]
-
-let string_contains haystack needle =
-  let n = String.length needle in
-  let rec found i =
-    i + n > String.length haystack
-    || (String.sub haystack i n = needle || found (i + 1))
-  in
-  found 0
 
 (* The host rejects a click with target_not_found when no visible retained
    node matches at the instant the click is processed. *)
-let is_target_not_found error =
-  match promise_error_message error with
-  | Some message -> string_contains message "target_not_found"
-  | None -> false
+let is_target_not_found error = promise_error_code error = Some "target_not_found"
 
 let obj fields = Json.object_ (Js.Dict.fromList fields)
 
@@ -158,7 +147,43 @@ let click_node fixture description resolve =
   in
   loop ()
 
+let search_result_key ~nodes_only title nodes =
+  let by_id = Hashtbl.create (List.length nodes) in
+  let children = Hashtbl.create 32 in
+  List.iter (fun node ->
+    Hashtbl.add by_id (int node "id") node;
+    match parent_id node with
+    | Some parent when string node "kind" = "text" ->
+        let siblings = Option.value (Hashtbl.find_opt children parent) ~default:[] in
+        Hashtbl.replace children parent (node :: siblings)
+    | _ -> ()) nodes;
+  let parent node = Option.bind (parent_id node) (Hashtbl.find_opt by_id) in
+  let visible node = optional node "rect" <> None in
+  let rec row_key node =
+    match Option.bind (optional node "cmdkItemKey") Json.decodeString with
+    | None -> Option.bind (parent node) row_key
+    (* A recently updated page can match before the query finishes. *)
+    | Some key when visible node && (not nodes_only || String.starts_with ~prefix:"node-" key) ->
+        Some key
+    | Some _ -> None
+  in
+  let text node =
+    Option.bind (optional node "text") Json.decodeString |> Option.value ~default:""
+  in
+  (* Match the whole title, including text split by search highlights. *)
+  let matches node =
+    match Hashtbl.find_opt children (int node "id") with
+    | Some reversed ->
+        String.concat "" (List.rev_map text reversed) = title && List.exists visible reversed
+    | None ->
+        visible node && text node = title
+        && not (Option.exists (fun p -> string p "kind" = "text") (parent node))
+  in
+  List.find_map (fun node ->
+    if string node "kind" = "text" && matches node then row_key node else None) nodes
+
 let of_fixture fixture =
+  let booted = ref false in
   let request op fields = Native_fixture.request fixture op (obj fields) in
   let state () = request "state" [] in
   let wait () =
@@ -181,56 +206,15 @@ let of_fixture fixture =
   let click_target target_fields = click_target fixture target_fields in
   let click field value = click_target [field, value] in
   let click_node description resolve = click_node fixture description resolve in
-  let search_result_node title () =
+  let find_search_result ?(nodes_only=false) title =
+    until ("search result " ^ title) (fun () ->
       let* nodes = tree ~visible:false [] in
-      let by_id = Hashtbl.create (List.length nodes) in
-      let children = Hashtbl.create 32 in
-      List.iter (fun node ->
-        Hashtbl.add by_id (int node "id") node;
-        match parent_id node with
-        | Some parent when string node "kind" = "text" ->
-          let siblings = Option.value (Hashtbl.find_opt children parent) ~default:[] in
-          Hashtbl.replace children parent (node :: siblings)
-        | _ -> ()) nodes;
-      let parent node = Option.bind (parent_id node) (Hashtbl.find_opt by_id) in
-      let rec within kind node =
-        match parent node with
-        | None -> None
-        | Some parent when string parent "kind" = kind -> Some parent
-        | Some parent -> within kind parent
-      in
-      let visible node = optional node "rect" <> None in
-      let text node =
-        Option.bind (optional node "text") Json.decodeString
-        |> Option.value ~default:""
-      in
-      (* Search highlights split a title into siblings. Match their combined
-         text inside the result scroller, then click a visible fragment. *)
-      Js.Promise.resolve (List.find_map (fun node ->
-        if string node "kind" <> "text" then None
-        else
-          match within "scroll" node with
-          | Some scroller when within "dialog" scroller <> None ->
-              (match Hashtbl.find_opt children (int node "id") with
-               | Some reversed_fragments ->
-                   let fragments = List.rev reversed_fragments in
-                   if String.concat "" (List.map text fragments) = title
-                   then List.find_opt visible fragments else None
-               | None ->
-                   let is_fragment =
-                     match parent node with
-                     | Some parent -> string parent "kind" = "text"
-                     | None -> false
-                   in
-                   if not is_fragment && text node = title && visible node
-                   then Some node else None)
-          | _ -> None) nodes)
+      Js.Promise.resolve (search_result_key ~nodes_only title nodes))
   in
-  let find_search_result title =
-    until ("search result " ^ title) (search_result_node title)
-  in
-  let click_search_result title =
-    click_node ("search result " ^ title) (search_result_node title)
+  let click_search_result ?nodes_only title =
+    let* key = find_search_result ?nodes_only title in
+    (* Query completion can remount the row between the tree read and click. *)
+    click_send fixture ["cmdkItemKey", Json.string key]
   in
   let await_editor ?uuid ?after () =
     until "the focused block editor" (fun () ->
@@ -423,13 +407,25 @@ let of_fixture fixture =
     click_unique "link Submit button" ["kind", Json.string "button"; "text", Json.string "Submit"]
   in
   let search title =
-    let* () = click "identifier" (Json.string "search-button") in
+    let button = ["identifier", Json.string "search-button"] in
+    let* () = until "visible search button" (fun () ->
+      let* nodes = tree button in
+      Js.Promise.resolve (match nodes with [] -> None | _ -> Some ())) in
+    let* () = click_send fixture button in
     let* () = await_focused_input ~kind:"input" "search input focus" in
-    type_text title
+    let* _ = request "type" ["text", Json.string title] in
+    let* _ = request "wait" ["cmdkQuery", Json.string title] in
+    Js.Promise.resolve ()
   in
   let run_command title =
     let* () = search title in
     click_search_result title
+  in
+  let search_open title =
+    let* () = search title in
+    let* () = click_search_result ~nodes_only:true title in
+    let* _ = await_page title in
+    Js.Promise.resolve ()
   in
   let wait_for_text text =
     until text (fun () ->
@@ -451,7 +447,7 @@ let of_fixture fixture =
   in
   let search_open_in_right_sidebar title =
     let* () = search title in
-    let* _ = find_search_result title in
+    let* _ = find_search_result ~nodes_only:true title in
     press_key "Shift+Enter"
   in
   let wait_for_right_sidebar_block ~block_text =
@@ -460,12 +456,18 @@ let of_fixture fixture =
     Js.Promise.resolve ()
   in
   let new_page () =
-    let* () = until "native app boot" (fun () ->
-      let* snapshot = state () in
-      match string snapshot "phase", optional snapshot "repo" with
-      | "ready", Some _ -> Js.Promise.resolve (Some ())
-      | "failed", _ -> Js.Exn.raiseError "Native app boot failed"
-      | _ -> Js.Promise.resolve None)
+    let* () =
+      if !booted then Js.Promise.resolve ()
+      else
+        let* () = until "native app boot" (fun () ->
+          let* snapshot = state () in
+          match string snapshot "phase", optional snapshot "repo", string snapshot "journalsStatus" with
+          | "ready", Some _, "loaded" -> Js.Promise.resolve (Some ())
+          | "failed", _, _ -> Js.Exn.raiseError "Native app boot failed"
+          | _ -> Js.Promise.resolve None)
+        in
+        booted := true;
+        Js.Promise.resolve ()
     in
     let title = "page " ^ Native_fixture.random_uuid () in
     let* () = search title in
@@ -608,11 +610,7 @@ let of_fixture fixture =
   ; paste = (fun () -> press_key "ControlOrMeta+V")
   ; undo = (fun () -> press_key "ControlOrMeta+Z")
   ; redo = (fun () -> press_key "ControlOrMeta+Y")
-  ; search_open = (fun title ->
-      let* () = search title in
-      let* () = click_search_result title in
-      let* _ = await_page title in
-      Js.Promise.resolve ())
+  ; search_open
   ; toggle_right_sidebar =
       (fun () -> click "identifier" (Json.string "rs-toggle"))
   ; search_open_in_right_sidebar

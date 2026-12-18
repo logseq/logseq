@@ -1,9 +1,11 @@
 (* Decode host images to owned premultiplied RGBA8 pixels. JPEGs use the
-   platform decoder, including their display orientation. Formats recognized by
-   the shared headless decoder use that decoder; on macOS, otherwise unrecognized
-   formats fall back to ImageIO so platform codecs such as WebP/HEIC/AVIF can
-   decode. No native decoder object is retained. *)
+   platform decoder, including their display orientation. macOS also uses
+   ImageIO for PNG and formats not recognized by the shared decoder. *)
 val decode : bytes -> (Lui_scene.image, string) result
+
+(* A positive limit requests an ImageIO thumbnail for PNG/JPEG. The
+   returned dimensions always describe the oriented original. *)
+val decode_sized : max_edge:int -> bytes -> (Lui_scene.image * (int * int), string) result
 
 type animation
 type animation_info = { width : int; height : int; frames : int; plays : int }

@@ -1203,9 +1203,6 @@
  :plugin.themes/group "Themes ({1})"
  :plugin.themes/light-and-dark "helle & dunkle Themes"
 
- :profiler/input-fn-placeholder "Funktionsnamen hier eingeben"
- :profiler/unregister "Abmelden"
-
  :property/add-choice "Auswahl hinzufügen"
  :property/add-choices "Auswahlen hinzufügen"
  :property/add-description "Beschreibung hinzufügen"
@@ -1551,6 +1548,7 @@
  :settings.advanced/disable-sentry "Nutzungs- und Diagnostik-Daten an Logseq senden"
  :settings.advanced/disable-sentry-desc "Logseq wird niemals Ihre lokale Graphdatenbank sammeln oder Ihre Daten verkaufen."
  :settings.advanced/network-proxy "Netzwerk-Proxy"
+ :settings.advanced/server-url-warning "Ihre Logseq-Authentifizierungstokens werden an diesen Server gesendet, daher sollten Sie nur eine vertrauenswürdige URL verwenden."
 
  :settings.ai/enable-mcp-server "MCP-Server aktivieren"
  :settings.ai/enable-mcp-server-desc "MCP-Server für KI-Integration aktivieren"
@@ -1610,7 +1608,7 @@
  :settings.sync-server/reset "Auf Standard zurücksetzen"
  :settings.sync-server/save-success "Die URL des Sync-Servers wurde gespeichert."
  :settings.sync-server/url "URL des Sync-Servers"
- :settings.sync-server/url-desc "Legen Sie eine benutzerdefinierte HTTPS-URL für einen selbst gehosteten Sync-Server fest. Ihre Logseq-Authentifizierungstokens werden an diesen Server gesendet, daher sollten Sie nur eine vertrauenswürdige URL verwenden. Lassen Sie das Feld leer, um den offiziellen Logseq Sync zu verwenden."
+ :settings.sync-server/url-desc "Legen Sie eine benutzerdefinierte HTTPS-URL für einen selbst gehosteten Sync-Server fest. Lassen Sie das Feld leer, um den offiziellen Logseq Sync zu verwenden."
  :settings.sync-server/url-invalid-error "URL muss mit https:// oder http:// beginnen"
 
  :shell/input-command-title "Befehl eingeben"
@@ -1812,7 +1810,6 @@
  :window/minimize "Minimieren"
  :window/restore "Wiederherstellen"
 
- :youtube/embed-first-reminder-mobile "Bitte betten Sie zunächst ein YouTube-Video ein und verwenden Sie dann dieses Symbol.\nDenken Sie daran: Sie können eine reine YouTube-URL auf dem Mobilgerät als eingebettetes Video einfügen."
  :youtube/player-not-ready "YouTube-Player ist noch nicht bereit."
  :youtube/timestamps-not-available-mobile "YouTube-Zeitstempel sind auf Mobilgeräten noch nicht verfügbar."
 

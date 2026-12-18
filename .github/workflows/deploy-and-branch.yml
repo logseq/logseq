@@ -212,8 +212,8 @@ jobs:
       - name: Build web + workers
         run: |
           pnpm gulp:build
-          pnpm ui:build --mode production
           pnpm db-worker:build
+          pnpm ui:build --mode production
 
           rsync -avz \
             --exclude node_modules \

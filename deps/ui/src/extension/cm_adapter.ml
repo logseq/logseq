@@ -4,11 +4,12 @@
    __lsCm record and the interior DOM materializes once "source-role"
    arrives (the cm constructor emits it last).
 
-   source-role "block" — interior
+   source-role "block" or "query-code" — interior
    <textarea id=edit-block-<uuid> data-lang>; the host is
-   display:contents so the .CodeMirror wrapper fromTextArea inserts
+   display:contents so the CodeMirror root inserted by the adapter
    keeps the flex slot it had as a direct .code-editor child.
-   Code_mirror.mount_async binds the vendored CM5 and owns its lifecycle.
+   Code_mirror.mount_async binds the lazy CM6 editor and owns its lifecycle.
+   Query edits are sent to the query controller through cm-event.
 
    source-role "query" — interior
    <pre class=CodeMirror-line contenteditable role=textbox
@@ -35,6 +36,7 @@ type cm_state =
   { doc : W.Document.t
   ; emit : emit_fn
   ; mutable uuid : string
+  ; mutable instance_key : string
   ; mutable lang : string
   ; mutable value : string
   ; mutable read_only : bool
@@ -77,10 +79,21 @@ let emit_cm st name ?value ?key () =
 
 (* Properties arrive independently; mount once both role and UUID exist.
    The asynchronous core load observes the completed property batch. *)
+let editor_key st =
+  if st.instance_key <> "" then st.instance_key else st.uuid
+
+let code_surface st = st.role = "block" || st.role = "query-code"
+
 let mount_block st =
   match st.line with
-  | Some textarea when st.role = "block" && st.uuid <> "" ->
-      Code_mirror.mount_async st.uuid textarea
+  | Some textarea when code_surface st && st.uuid <> "" ->
+      let query =
+        if st.role = "query-code" then
+          Some ((fun value -> emit_cm st "input" ~value ()),
+                (fun () -> emit_cm st "key" ~key:"Escape" ()))
+        else None
+      in
+      Code_mirror.mount_async ?query ~instance_key:(editor_key st) st.uuid textarea
   | _ -> ()
 
 let build_block el st =
@@ -186,7 +199,7 @@ let build el st =
   else begin
     st.built <- true;
     match st.role with
-    | "block" -> build_block el st
+    | "block" | "query-code" -> build_block el st
     | "query" -> build_query el st
     | role ->
         invalid_arg ("logseq-codemirror: unknown source-role " ^ role)
@@ -199,7 +212,8 @@ let clear el st =
     (fun (target, name, f) -> remove_listener target name f)
     st.listeners;
   st.listeners <- [];
-  if st.role = "block" && st.uuid <> "" then Code_mirror.unmount st.uuid;
+  if code_surface st && st.uuid <> "" then
+    Code_mirror.unmount (editor_key st);
   D.el_replace_children (element_to_json el);
   W.Element.removeAttribute "style" el;
   st.line <- None;
@@ -217,20 +231,21 @@ let set_property el prop value =
       st.uuid <- v;
       if st.role <> "" then build el st;
       match (st.line, st.role) with
-      | Some line, "block" ->
+      | Some line, ("block" | "query-code") ->
           D.el_set_id line ("edit-block-" ^ v);
           mount_block st
       | _ -> ())
   | "lang", StringValue v -> (
       st.lang <- v;
       match (st.line, st.role) with
-      | Some line, "block" ->
+      | Some line, ("block" | "query-code") ->
           D.el_set_attr line "data-lang" v;
-          Code_mirror.set_language st.uuid v
+          Code_mirror.set_language (editor_key st) v
       | _ -> ())
   | "value", StringValue v -> (
       st.value <- v;
-      if st.role = "block" then Code_mirror.set_controlled_value st.uuid v;
+      if code_surface st then
+        Code_mirror.set_controlled_value (editor_key st) v;
       match st.line with
       | Some line when st.role = "query" && st.composing ->
           st.composition_cancelled <- true;
@@ -249,13 +264,13 @@ let set_property el prop value =
   | "read-only", BoolValue b -> (
       st.read_only <- b;
       match st.role with
-      | "block" ->
+      | "block" | "query-code" ->
           (match st.line with
            | Some line ->
                if b then D.el_set_attr line "readonly" ""
                else D.el_remove_attr line "readonly"
            | None -> ());
-          if st.uuid <> "" then Code_mirror.set_read_only st.uuid b
+          if st.uuid <> "" then Code_mirror.set_read_only (editor_key st) b
       | "query" -> (
           match st.line with
           | Some line ->
@@ -263,6 +278,10 @@ let set_property el prop value =
               else D.el_set_attr line "contenteditable" "true"
           | None -> ())
       | _ -> ())
+  | "instance-key", StringValue v ->
+      if st.instance_key <> v then clear el st;
+      st.instance_key <- v;
+      if st.role <> "" then build el st
   | "source-role", StringValue v ->
       if v <> "" then begin
         if st.role <> v then clear el st;
@@ -295,6 +314,7 @@ let adapter : web_extension_adapter =
           { doc = document
           ; emit
           ; uuid = ""
+          ; instance_key = ""
           ; lang = ""
           ; value = ""
           ; read_only = false

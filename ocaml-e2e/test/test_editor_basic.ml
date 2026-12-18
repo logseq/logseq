@@ -564,13 +564,15 @@ let worker_op_logs logs op_names =
 
 let editor_input_state env =
   js_json env
-    "(() => { \
-     const editor = document.querySelector('.editor-wrapper textarea'); \
+    "(async () => { \
+     const uuid = await logseq.api.check_editing(); \
+     const editor = uuid && document.getElementById('edit-block-' + uuid); \
+     const cursor = editor && await logseq.api.get_editing_cursor_position(); \
      return JSON.stringify({ \
-     value: editor?.value ?? null, \
+     value: editor && await logseq.api.get_editing_block_content(), \
      focused: editor === document.activeElement, \
-     selectionStart: editor?.selectionStart ?? null, \
-     selectionEnd: editor?.selectionEnd ?? null, \
+     caret: cursor?.pos, \
+     collapsed: window.getSelection().isCollapsed, \
      blockTitles: Array.from(document.querySelectorAll('.page-blocks-inner .block-title-wrap')) \
      .map((node) => node.textContent.trim()) \
      }); \
@@ -774,6 +776,17 @@ let () =
         (Js.Re.fromString ("^" ^ value ^ "[.]$")) in
     let* () = marker first "1" in
     let* () = marker second "2" in
+    (* Measure the painted number, since the label may reserve a whole column. *)
+    let* gap_em = Pw.eval_js_arg env
+      {|id => {
+          const marker = document.querySelector('#dot-' + id + ' label');
+          const title = document.querySelector('#block-content-' + id + ' .block-title-wrap');
+          const range = document.createRange();
+          range.selectNodeContents(marker);
+          const gap = title.getBoundingClientRect().left - range.getBoundingClientRect().right;
+          return gap / parseFloat(getComputedStyle(title).fontSize);
+        }|} first in
+    Fest.equal (gap_em > 0. && gap_em <= 1.) true Fest.expect;
     let* () = K.press_in_editor env "Tab" in
     let* () = marker second "a" in
     let* () = B.new_block env "third" in
@@ -1042,6 +1055,33 @@ let () =
         let* () = assert_no_stack_overflow env errs in
         Assert.is_visible env "div[data-testid='page title']");
 
+    t "selection-menu-formats-all-and-only-selected-blocks" (fun env ->
+        let* () = B.new_blocks env [ "first"; "second"; "outside" ] in
+        let* () = Util.exit_edit env in
+        let apply action =
+          let* () = Pw.click env ".block-title-wrap:text-is('first')" in
+          let* () = K.esc env in
+          let* () = K.shift_arrow_down env in
+          let* () = Assert.have_count env ".ls-block.selected" 2 in
+          let* () = Pw.click env ".selection-action-bar [aria-label='Show more']" in
+          Pw.click env (".ls-context-menu-content " ^ action)
+        in
+        let* () = apply "[aria-label='Heading 1']" in
+        let* () = Assert.have_count env
+          ".ls-block:has([data-heading='1'])" 2 in
+        let* () = K.esc env in
+        let* () = apply ":text-is('Toggle number list')" in
+        let* () = Assert.have_count env
+          ".ls-block.is-order-list" 2 in
+        let* () = apply "[aria-label='Yellow']" in
+        let* () = Assert.have_count env
+          ".ls-block .block-content-or-editor-wrap[style*='highlight-color-yellow']" 2 in
+        let* () = K.esc env in
+        let* () = apply ":text-is('Rotate the TODO state')" in
+        let* () = Assert.have_count env ".ls-block .ls-icon-todo" 2 in
+        Assert.have_count env
+          ".ls-block[data-block-title='outside']:is(.is-order-list, :has([data-heading], .ls-icon-todo, [style*='highlight-color-yellow']))" 0);
+
     t "block-context-menu-tab-does-not-overflow-test" (fun env ->
         let errs = Queue.create () in
         collect_page_errors env errs;
@@ -1239,22 +1279,14 @@ let () =
         let* _ = Assert.is_visible env ".cp__theme-modes-options" in
         let* ok =
           Pw.eval_js env
-            "(async () => { \
-             const previews = Array.from( \
-             document.querySelectorAll('.cp__theme-modes-options > li > i')); \
-             const urls = previews.map((preview) => { \
-             const match = getComputedStyle(preview).backgroundImage.match(/^url\\([\"']?(.*?)[\"']?\\)$/); \
-             return match?.[1]; \
-             }); \
-             if (urls.length !== 3 || urls.some((url) => !url)) { return false; } \
-             const loaded = await Promise.all(urls.map((url) => new Promise((resolve) => { \
-             const image = new Image(); \
-             image.onload = () => resolve(image.naturalWidth > 0); \
-             image.onerror = () => resolve(false); \
-             image.src = url; \
-             }))); \
-             return loaded.every(Boolean); \
-             })()"
+            {js|(() => {
+              const previews = [...document.querySelectorAll('.cp__theme-modes-options button')];
+              return previews.length === 3 && previews.every(button => {
+                const samples = [...button.querySelectorAll('.lui-row')].filter(row =>
+                  row.offsetHeight === 63 && getComputedStyle(row).backgroundColor !== 'rgba(0, 0, 0, 0)');
+                return samples.reduce((width, row) => width + row.offsetWidth, 0) === 92;
+              });
+            })()|js}
         in
         Fest.deep_equal ok true Fest.expect;
         Js.Promise.resolve ());
@@ -1570,9 +1602,9 @@ let () =
       (fun env ->
         let* () = B.new_block env "rapid enter start" in
         let* () = Keyboard.enter_in_editor env in
-        let* () = Util.type_in_editor env "rapid enter alpha" in
+        let* () = Keyboard.type_in_editor env "rapid enter alpha" in
         let* () = Keyboard.enter_in_editor env in
-        let* () = Util.type_in_editor env "rapid enter beta" in
+        let* () = Keyboard.type_in_editor env "rapid enter beta" in
         let* () = Util.wait_timeout env 800. in
         let* st = editor_input_state env in
         let value =
@@ -1581,11 +1613,8 @@ let () =
         Fest.deep_equal value "rapid enter beta" Fest.expect;
         Fest.deep_equal (Api.get_bool st "focused") (Some true)
           Fest.expect;
-        let ss = Option.value ~default:(-1) (Api.get_int st "selectionStart") in
-        let se = Option.value ~default:(-2) (Api.get_int st "selectionEnd") in
-        Fest.deep_equal (String.length value, ss, se)
-          (String.length value, String.length value, String.length value)
-          Fest.expect;
+        Fest.deep_equal (Api.get_int st "caret") (Some (String.length value)) Fest.expect;
+        Fest.deep_equal (Api.get_bool st "collapsed") (Some true) Fest.expect;
         let* () = Util.exit_edit env in
         let* st' = editor_input_state env in
         let block_titles =
@@ -2619,12 +2648,12 @@ let () =
         let* () = Util.input_command env "Code block" in
         let* _ = Assert.is_visible env ".CodeMirror, .cm-editor" in
         let* code_uuid =
-          Pw.attr env ".ls-block:has(.CodeMirror)" "blockid"
+          Pw.attr env ".ls-block:has(.CodeMirror)" "data-blockid"
         in
         let code_uuid = Option.value ~default:"" code_uuid in
         (* virtualization can remount the code block mid-test; click+type
            only lands if focus actually sits inside CM. Verify, retrying
-           the click until the hidden textarea owns focus. *)
+           the click until CM's editable content owns focus. *)
         let cm_focused env =
           let* (v : Js.Json.t) =
             Pw.eval_js env
@@ -2647,7 +2676,7 @@ let () =
           let* () =
             Pw.click_l
               (Playwright.locator_first
-                 (Pw.q env "pre.CodeMirror-line"))
+                 (Pw.q env ".extensions__code .cm-line"))
           in
           let rec wait n' =
             let* f = cm_focused env in
@@ -3225,8 +3254,7 @@ let () =
     t "node-reference-autocomplete-test" (fun env ->
         let* source_page = Page.get_page_name env in
         let* () = B.new_block env "reference autocomplete unique target" in
-        let* container = Util.get_edit_block_container env in
-        let* target_uuid = Pw.attr_l container "blockid" in
+        let* target_uuid = Util.wait_editing_uuid env in
         let* () = B.new_block env "" in
         let* () =
           Util.press_seq env "[[reference autocomplete unique"
@@ -3270,15 +3298,9 @@ let () =
                (Loc.filter env ".page-reference .page-ref"
                   ~has_text:"reference autocomplete updated target"))
         in
-        let url = Playwright.page_url (Env.page env) in
-        let sub = Option.value ~default:"" target_uuid in
-        let n = String.length sub and h = String.length url in
-        let rec go i =
-          if i + n > h then false
-          else if String.sub url i n = sub then true
-          else go (i + 1)
-        in
-        Fest.deep_equal (n = 0 || go 0) true Fest.expect;
+        let uuid = Option.get target_uuid in
+        let* () = Playwright.page_wait_for_url (Env.page env)
+          ("**" ^ uuid ^ "**") [%mel.obj { timeout = 5000 }] in
         Assert.is_visible_l
           (Loc.filter env ".page-blocks-inner .block-title-wrap"
              ~has_text:"reference autocomplete updated target"));
@@ -3431,6 +3453,40 @@ let () =
           Option.value ~default:999 (Api.get_int heights "scroll")
         in
         Fest.deep_equal (scroll <= client) true Fest.expect;
+        Js.Promise.resolve ());
+
+    t "cross-block-click-persists-page-ref-edit-with-open-popup-test" (fun env ->
+        let check_buffer expected =
+          let* actual = Util.edit_content env in
+          Fest.deep_equal actual expected Fest.expect;
+          Js.Promise.resolve ()
+        in
+        let target = "popup click target" in
+        let source = "Before [[Alpha]] then [[Beta]]" in
+        let* () = B.new_block env target in
+        let* () = B.new_block env "" in
+        let* () = Pw.fill env Util.editor_q source in
+        let* () = check_buffer source in
+        let* () = K.press env "Home" in
+        let* () =
+          Util.repeat_keyboard_in_editor env
+            (String.length "Before [[Alpha") "ArrowRight"
+        in
+        let* () = Util.press_seq env "Extra" in
+        let* _ = Assert.is_visible env "[data-editor-popup-ref='page-search']" in
+        let* () = check_buffer "Before [[AlphaExtra]] then [[Beta]]" in
+        let* () = B.jump_to_block env target in
+        let* () = check_buffer target in
+        let* _ =
+          Assert.is_visible_l
+            (Loc.filter env ".page-reference .page-ref"
+               ~has_text:"AlphaExtra")
+        in
+        let* _ = Assert.is_visible_l
+          (Loc.filter env ".page-reference .page-ref" ~has_text:"Beta") in
+        let* contents = Util.get_page_blocks_contents env in
+        Fest.deep_equal (List.mem "Before [[AlphaExtra]] then [[Beta]]"
+          (Array.to_list contents)) true Fest.expect;
         Js.Promise.resolve ());
 
     t "page-ref-navigate-persists-unsaved-edit-buffer-test" (fun env ->

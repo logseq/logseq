@@ -2,6 +2,6 @@
  (target js_app)
  (modules main icons_ext)
  (module_systems esm)
- (libraries logseq_ui_web_services logseq_ui logseq_subs melange.js)
+ (libraries logseq_ui_web_services logseq_ui logseq_subs melange.js codemirror-ml.regexp.melange codemirror-ml.weak_identity_map_melange codemirror-ml.language_clock_melange)
  (preprocess
   (pps melange.ppx)))

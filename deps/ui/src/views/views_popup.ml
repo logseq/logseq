@@ -1,7 +1,7 @@
 (* Popup surfaces shared by web and native hosts.
 
    The public API stays imperative — show_menu / show_select /
-   show_dialog / show_custom push entries onto the open stack — but
+   show_custom push entries onto the open stack — but
    every entry renders as a LUI popover/dialog through [layer], a view
    the chrome mounts inside .cp__overlays. Retained anchor targets leave
    geometry, collision and scroll tracking to the host. Outside-press
@@ -19,7 +19,7 @@ type menu_item =
   | MCheck of string * bool * (bool -> unit)
   | MCheckGroup of string * string * bool * (bool -> unit)
   | MSub of string * menu_item list
-  | MCustom of Lui_elements.t
+  | MCustom of string * Lui_elements.t
   | MSep
 
 type select_item =
@@ -347,7 +347,7 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
         else
           Menu_item.separator ~key:(Printf.sprintf "%s-sep-%d" scope fidx)
             ~mv:4 ~mh:(-4) ()
-    | MCustom el -> el
+    | MCustom (_, content) -> content
     | MItem (label, on) ->
         cls_of "ui__dropdown-menu-item" fidx
           (Ui_components.menu_item ~key:(item_rid scope fidx)
@@ -403,6 +403,31 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
 let menu_level ~pid ~cls ~register items =
   menu_level_scoped ~scope:(Printf.sprintf "vp%d" pid) ~cls ~register ~on_back:None items
 
+let rec native_menu_items : 'kind.
+    open_form:(t -> unit) -> string -> menu_item list ->
+    ([< `general | `dropdown_menu_item ] as 'kind) el list =
+  fun ~open_form path items ->
+  List.mapi (fun index item ->
+    let key = path ^ "-" ^ string_of_int index in
+    let run f () = close_all (); f () in
+    match item with
+    | MSep -> divider ~key []
+    | MItem (text, on) ->
+        menu_item ~key ~text ~on_press:(run on) []
+    | MCheck (text, checked, on) ->
+        menu_item ~key ~text ~checked
+          ~on_press:(run (fun () -> on (not checked))) []
+    | MCheckGroup (_, text, checked, on) ->
+        menu_item ~key ~text ~checked
+          ~on_press:(run (fun () -> if not checked then on true)) []
+    | MSub (text, [MCustom (_, content)])
+    | MCustom (text, content) ->
+        menu_item ~key ~text
+          ~on_press:(run (fun () -> open_form content)) []
+    | MSub (text, items) ->
+        Ui_components.submenu ~key ~text (native_menu_items ~open_form key items)
+    ) items
+
 let show_menu ~(anchor : U.el) ?(align_end = false) ?(cls_prefix = "")
     ?(toggle = false) items =
   let anchor_target = anchor_identifier anchor in
@@ -413,12 +438,29 @@ let show_menu ~(anchor : U.el) ?(align_end = false) ?(cls_prefix = "")
     ignore
       (push ~anchor:anchor_target
          (Lui_elements.scoped (fun _ ->
-           (anchored_popover ~key:(Printf.sprintf "vp-menu-%d" id) ~role:`menu
-             ~id:(Printf.sprintf "vp-menu-%d" id) ~anchor:(Target anchor_target) ~align_end ~card:true
-             ~cls:(cls_prefix ^ "ui__dropdown-menu-content")
-             ~on_dismiss:(fun _ -> close_entry id)
-             [ menu_level ~pid:id ~cls:cls_prefix
-                 ~register:(register_key id) items ]))))
+           let key = Printf.sprintf "vp-menu-%d" id in
+           if U.env_component_menus () then
+               let open_form content =
+                 let form_id = !next_id + 1 in
+                 let form_key = Printf.sprintf "vp-form-%d" form_id in
+                 ignore (push ~anchor:anchor_target
+                   (anchored_popover ~key:form_key ~id:form_key
+                     ~anchor:(Target anchor_target) ~align_end
+                     ~cls:cls_prefix ~card:true ~on_dismiss:(fun _ -> close_entry form_id)
+                     [content])) in
+               let entries = native_menu_items ~open_form key items in
+               let align = if align_end then `end_ else `start in
+               Ui_components.menu_surface
+                 (popover ~key ~role:`menu ~data_attrs:["data-app-menu", "true"]
+                    ~target:(Anchor {side = `below; source = Target anchor_target;
+                      align; offset = 0.; align_offset = 0.})
+                    ~on_dismiss:(fun _ -> close_entry id) entries)
+           else
+               anchored_popover ~key ~role:`menu
+                 ~id:key ~anchor:(Target anchor_target) ~align_end ~card:true
+                 ~cls:(cls_prefix ^ "ui__dropdown-menu-content")
+                 ~on_dismiss:(fun _ -> close_entry id)
+                 [menu_level ~pid:id ~cls:cls_prefix ~register:(register_key id) items])))
   end
 
 (* ---------- select-style search popup ---------- *)
@@ -627,70 +669,6 @@ let show_code_language_picker_with ~prefer_exact_match ~anchor ~languages ~on_ch
 
 let show_code_language_picker = show_code_language_picker_with ~prefer_exact_match:false
 let show_native_code_language_picker = show_code_language_picker_with ~prefer_exact_match:true
-
-(* ---------- confirm dialog ---------- *)
-
-let show_dialog ~headline ~(body : t list) ~on_confirm ?(confirm_label = (I.t "ui/yes"))
-    ?(wide = false)
-    () =
-  let id = !next_id + 1 in
-  let view = Lui_elements.scoped (fun _ ->
-    let compact =
-      Ui_components.with_props
-        [
-          Ui_components.Prop.height 28;
-          Ui_components.Prop.padding_vertical 4;
-          Ui_components.Prop.padding_horizontal 12;
-        ]
-    in
-    (dialog ?width:(if wide then Some 768 else None)
-      ~key:(Printf.sprintf "vp-dlg-%d" id)
-      ~accessibility_identifier:(Printf.sprintf "vp-dlg-%d" id)
-      ~style_class:"ls-dialog-generic" ~max_width:768 ~padding:24
-      ~data_attrs:[ ("role", "dialog"); ("aria-modal", "true") ]
-      ~on_dismiss:(fun _ -> close_entry id)
-      [
-        column ~gap:0
-          ([
-             row ~key:"head" ~style_class:"ls-dialog-head" ~cross:`center
-               ~gap:16
-               [
-                 row ~style_class:"ls-dialog-head-icon" ~cross:`center
-                   ~main:`center ~width:40 ~height:40 ~corner_radius:9999
-                   ~background:"var(--lx-red-03, rgb(220 60 70 / 0.15))"
-                   [
-                     icon ~key:"ic" ~name:(`app "alert-triangle") ~point_size:18
-                       ~foreground:"var(--lx-red-10, hsl(var(--destructive)))"
-                       [];
-                   ];
-                 heading ~level:`h3 ~accessibility_identifier:"modal-headline"
-                   ~style_class:"ls-dialog-headline" ~grow:1. ~min_width:0
-                   ~font_size:"18px" ~font_weight:500 ~line_height:"24px"
-                   ~white_space:`normal ~value:headline [];
-               ];
-           ]
-          @ body
-          @ [
-              row ~key:"footer" ~style_class:"ls-dialog-footer" ~main:`end_
-                ~gap:16 ~margin_top:24
-                [
-                  compact
-                    (Ui_components.button ~key:"cancel" ~size:`sm
-                       ~variant:`outline ~text:(I.t "ui/cancel") ~on_press:(fun _ ->
-                         close_entry id) []);
-                  compact
-                    (Ui_components.button ~key:"confirm" ~size:`sm
-                       ~variant:`primary ~text:confirm_label
-                       ~on_press:(fun _ ->
-                         close_entry id;
-                         on_confirm ()) []);
-                ];
-            ]);
-        Ui_components.dialog_close ~key:"close" ~label:(I.t "ui/close")
-          ~on_press:(fun _ -> close_entry id);
-      ]))
-  in
-  push view
 
 (* ---------- custom caller-supplied content ---------- *)
 

@@ -146,6 +146,7 @@ type pdf_asset =
 
 type page =
   { page_title : string
+  ; page_navigation_title : string option
   ; page_uuid : string option
   ; page_db_id : int option
   ; page_is_tag : bool
@@ -167,6 +168,7 @@ type page =
   ; page_tag_db_ids : int list (* aligned with page_tags *)
   ; page_tag_icons : icon list (* ordered by tag entity ID *)
   ; page_blocks : block list
+  ; page_outline_pending : bool (* A journal summary has no editable rows yet. *)
   ; page_linked_refs : block list (* linked references, for journal items *)
   ; page_parents : block list (* block-zoom breadcrumb chain, root first *)
   ; page_db_collapsable : bool
@@ -176,6 +178,9 @@ type page =
     (* cljs ldb/recycled? — soft-deleted pages stay on route and show
        :page/moved-to-recycle instead of the outliner *)
   }
+
+let navigation_title page =
+  Option.value page.page_navigation_title ~default:page.page_title
 
 (* Keep explicit icon ownership separate from inherited presentation. *)
 let page_node_icon page =
@@ -198,12 +203,6 @@ type phase =
   | Ready
   | Failed of string
 
-(* modal confirm intent — carried as data so it survives the reducer *)
-type confirm =
-  | Confirm_delete_page of string * string * bool (* uuid, title, permanent? *)
-  | Confirm_convert_tag_to_page of int (* class db/id *)
-  | Confirm_delete_asset of string (* asset block uuid *)
-
 (* rtc-sync-state broadcast projection — the fields the header indicator
    and e2e rtc-tx element need (components/rtc/indicator.cljs) *)
 type rtc_user =
@@ -211,6 +210,13 @@ type rtc_user =
   ; ru_name : string (* user/name *)
   ; ru_email : string option (* user/email *)
   ; ru_editing_block : string option (* user/editing-block-uuid *)
+  }
+
+type rtc_missing_file =
+  { rmf_file : string
+  ; rmf_asset_type : string option
+  ; rmf_block_uuid : string option
+  ; rmf_block_title : string option
   }
 
 type rtc =
@@ -224,7 +230,7 @@ type rtc =
   ; rtc_pending_asset : int
   ; rtc_pending_server : int
   ; rtc_online_users : rtc_user list (* online-users *)
-  ; rtc_missing_files : string list (* missing-asset-upload-files :file *)
+  ; rtc_missing_files : rtc_missing_file list (* missing-asset-upload-files *)
   }
 
 (* :search/index-build — worker search-index progress pushed through the
@@ -296,7 +302,6 @@ type t =
        route like cljs right-sidebar/get-current-page *)
   ; appearance : bool
     (* cljs :ui/toggle-appearance popup anchored to .toolbar-dots-btn *)
-  ; confirm : confirm option
   ; toasts : toast list
   ; toast_next : int
   ; unlinked_open : bool
@@ -343,7 +348,6 @@ let initial =
   ; title_edit_click = None
   ; page_menu = None
   ; appearance = false
-  ; confirm = None
   ; toasts = []
   ; toast_next = 0
   ; unlinked_open = true
@@ -426,15 +430,15 @@ let empty_block ~uuid ~title ~is_page : block =
    list's ancestor spine. Untouched blocks keep their record identity so
    keyed compare / row [==] checks take the fast path. Returns None when
    no list matches — pure search, no allocation *)
-let map_list_where (here : block -> bool) (f : block list -> block list)
+let map_siblings_where (here : block -> bool) f
     (blocks : block list) : block list option =
-  let rec map_list (blocks : block list) : block list option =
-    if List.exists here blocks then Some (f blocks)
+  let rec map_list parent (blocks : block list) : block list option =
+    if List.exists here blocks then Some (f parent blocks)
     else
       let rec seek acc = function
         | [] -> None
         | b :: rest -> (
-            match map_list b.block_children with
+            match map_list (Some b) b.block_children with
             | Some children' ->
                 Some
                   (List.rev_append acc
@@ -443,7 +447,9 @@ let map_list_where (here : block -> bool) (f : block list -> block list)
       in
       seek [] blocks
   in
-  map_list blocks
+  map_list None blocks
+
+let map_list_where here f = map_siblings_where here (fun _ -> f)
 
 let block_has_uuid uuid block =
   match block.block_uuid with
@@ -471,25 +477,100 @@ let block_followed_by page ~before uuid =
    its next sibling (or first child when the op expands into children).
    The worker delta stays authoritative — it lands ~100ms later with the
    same uuid and splices the real record over this placeholder *)
-let split_insert ?(above = false) (page : page) ~uuid ~before ~(new_block : block) ~sibling
-    : page option =
-  let[@tail_mod_cons] rec edit = function
+type order_marker_style = Decimal | Alphabetic | Roman
+
+let order_marker_style = function
+  | None -> Decimal
+  | Some marker when marker = String.lowercase_ascii marker -> Alphabetic
+  | Some _ -> Roman
+
+let format_order_marker style index =
+  match style with
+  | Decimal -> None
+  | Alphabetic ->
+      let rec encode n suffix =
+        if n = 0 then suffix
+        else
+          let n = n - 1 in
+          let letter = String.make 1 (Char.chr (Char.code 'a' + n mod 26)) in
+          encode (n / 26) (letter ^ suffix) in
+      Some (encode index "")
+  | Roman ->
+      let numerals =
+        [1000, "M"; 900, "CM"; 500, "D"; 400, "CD"; 100, "C"; 90, "XC";
+         50, "L"; 40, "XL"; 10, "X"; 9, "IX"; 5, "V"; 4, "IV"; 1, "I"] in
+      let result = Buffer.create 8 in
+      ignore (List.fold_left (fun n (value, symbol) ->
+        for _ = 1 to n / value do Buffer.add_string result symbol done;
+        n mod value) index numerals);
+      Some (Buffer.contents result)
+
+let child_order_marker (parent_type, parent_marker) order_type index =
+  if order_type = None || order_type <> parent_type then None
+  else
+    let style = match order_marker_style parent_marker with
+      | Decimal -> Alphabetic | Alphabetic -> Roman | Roman -> Decimal in
+    format_order_marker style index
+
+let renumber_siblings ?parent blocks =
+  let rec loop previous_type previous_index = function
     | [] -> []
-    | block :: rest when block_has_uuid uuid block ->
-        let block =
-          if block.block_title = before then block
-          else {block with block_title = before} in
-        if above then new_block :: block :: rest
-        else if sibling then block :: new_block :: rest
-        else {block with block_children = new_block :: block.block_children} :: rest
-    | block :: rest -> block :: edit rest
+    | (b :: rest as original) ->
+        let order_type = b.block_order_list in
+        let index =
+          if order_type = previous_type then previous_index + 1 else 1 in
+        let number = Option.map (fun _ -> index) order_type in
+        let marker = match number, parent with
+          | None, _ -> None
+          | Some index, Some p ->
+              child_order_marker (p.block_order_list, p.block_order_marker) order_type index
+          | Some _, None -> b.block_order_marker in
+        let updated =
+          if number = b.block_order_index && marker = b.block_order_marker then b
+          else {b with block_order_index = number; block_order_marker = marker} in
+        let following = loop order_type index rest in
+        if updated == b && following == rest then original else updated :: following
   in
-  Option.map
-    (fun blocks' -> { page with page_blocks = blocks' })
-    (map_list_where (block_has_uuid uuid) edit page.page_blocks)
+  loop None 0 blocks
+
+let split_insert_blocks ?(above = false) ?(inherit_order_list = false)
+    blocks ~uuid ~before ~(new_block : block) ~sibling =
+  let edit parent blocks =
+    let rec splice preceding = function
+      | [] -> blocks
+      | block :: rest when block_has_uuid uuid block ->
+          let block =
+            if block.block_title = before then block
+            else {block with block_title = before} in
+          let new_block =
+            if inherit_order_list then
+              let source = if sibling || above then Some block else List.nth_opt block.block_children 0 in
+              {new_block with
+               block_order_list = Option.bind source (fun b -> b.block_order_list);
+               block_order_marker = Option.bind source (fun b -> b.block_order_marker)}
+            else new_block in
+          let numbered = inherit_order_list && Option.is_some new_block.block_order_list in
+          if sibling || above then
+            let tail = if above then new_block :: block :: rest else block :: new_block :: rest in
+            let updated = List.rev_append preceding tail in
+            if numbered then renumber_siblings ?parent updated else updated
+          else
+            let children = new_block :: block.block_children in
+            let children = if numbered then renumber_siblings ~parent:block children else children in
+            List.rev_append preceding ({block with block_children = children} :: rest)
+      | block :: rest -> splice (block :: preceding) rest
+    in
+    splice [] blocks
+  in
+  map_siblings_where (block_has_uuid uuid) edit blocks
+
+let split_insert ?above ?inherit_order_list page ~uuid ~before ~new_block ~sibling =
+  Option.map (fun blocks -> { page with page_blocks = blocks })
+    (split_insert_blocks ?above ?inherit_order_list page.page_blocks
+       ~uuid ~before ~new_block ~sibling)
 
 (* Remove the row from its sibling list and leave unrelated rows intact. *)
-let delete_block ?before (page : page) uuid : page option =
+let delete_in_blocks ?before (blocks : block list) uuid : block list option =
   let matches = block_has_uuid uuid in
   let removed = ref false in
   let[@tail_mod_cons] rec remove = function
@@ -501,12 +582,16 @@ let delete_block ?before (page : page) uuid : page option =
         if adjacent then (removed := true; rest) else blocks
     | b :: rest -> b :: remove rest
   in
-  match map_list_where matches remove page.page_blocks with
-  | Some blocks when !removed -> Some {page with page_blocks = blocks}
+  match map_list_where matches remove blocks with
+  | Some blocks when !removed -> Some blocks
   | _ -> None
 
+let delete_block ?before (page : page) uuid : page option =
+  Option.map (fun blocks -> {page with page_blocks = blocks})
+    (delete_in_blocks ?before page.page_blocks uuid)
+
 (* Move the selected run beneath its previous sibling before worker refresh. *)
-let indent_blocks (page : page) (uuids : string list) : page option =
+let indent_in_blocks (blocks : block list) (uuids : string list) : block list option =
   let sel = List.sort_uniq compare uuids in
   let is_sel b =
     match b.block_uuid with Some u -> List.mem u sel | None -> false
@@ -540,15 +625,19 @@ let indent_blocks (page : page) (uuids : string list) : page option =
     loop [] blocks
   in
   match
-    map_list_where is_sel absorb_runs page.page_blocks
+    map_list_where is_sel absorb_runs blocks
   with
   | Some blocks' when !changed ->
-      Some { page with page_blocks = blocks' }
+      Some blocks'
   | _ -> None
+
+let indent_blocks (page : page) (uuids : string list) : page option =
+  Option.map (fun blocks -> {page with page_blocks = blocks})
+    (indent_in_blocks page.page_blocks uuids)
 
 (* optimistic outdent: lift selected children out of their parent and
    reinsert them after it *)
-let outdent_blocks ~logical (page : page) (uuids : string list) : page option =
+let outdent_in_blocks ~logical (blocks : block list) (uuids : string list) : block list option =
   let sel = List.sort_uniq compare uuids in
   let is_sel b =
     match b.block_uuid with Some u -> List.mem u sel | None -> false
@@ -598,27 +687,31 @@ let outdent_blocks ~logical (page : page) (uuids : string list) : page option =
   match
     map_list_where
       (fun b -> List.exists is_sel b.block_children)
-      lift page.page_blocks
+      lift blocks
   with
   | Some blocks' when !changed ->
-      Some { page with page_blocks = blocks' }
+      Some blocks'
   | _ -> None
+
+let outdent_blocks ~logical (page : page) (uuids : string list) : page option =
+  Option.map (fun blocks -> {page with page_blocks = blocks})
+    (outdent_in_blocks ~logical page.page_blocks uuids)
 
 (* optimistic reorder for move-up/down: only handles the common case of a
    contiguous run of top-level blocks; anything else is left for the worker
    refresh to reconcile *)
-let move_selected_top_blocks (page : page) (uuids : string list) (up : bool)
-    : page =
+let move_selected_top_in_blocks (blocks : block list) (uuids : string list) (up : bool)
+    : block list =
   let sel = List.sort_uniq compare uuids in
   let idx =
-    List.mapi (fun i b -> (b, i)) page.page_blocks
+    List.mapi (fun i b -> (b, i)) blocks
     |> List.filter_map (fun (b, i) ->
            match b.block_uuid with
            | Some u when List.mem u sel -> Some (i, b)
            | _ -> None)
   in
   match idx with
-  | [] -> page
+  | [] -> blocks
   | _ ->
       let positions = List.map fst idx in
       let contiguous =
@@ -630,14 +723,14 @@ let move_selected_top_blocks (page : page) (uuids : string list) (up : bool)
                  (first + 1, true) rest)
         | [] -> false
       in
-      if not contiguous then page
+      if not contiguous then blocks
       else
         let first = List.hd positions in
         let n = List.length positions in
-        if up && first = 0 then page
-        else if (not up) && first + n >= List.length page.page_blocks then page
+        if up && first = 0 then blocks
+        else if (not up) && first + n >= List.length blocks then blocks
         else
-          let arr = Array.of_list page.page_blocks in
+          let arr = Array.of_list blocks in
           if up then (
             let pivot = arr.(first - 1) in
             Array.blit arr first arr (first - 1) n;
@@ -646,7 +739,12 @@ let move_selected_top_blocks (page : page) (uuids : string list) (up : bool)
             let pivot = arr.(first + n) in
             Array.blit arr first arr (first + 1) n;
             arr.(first) <- pivot);
-          { page with page_blocks = Array.to_list arr }
+          Array.to_list arr
+
+let move_selected_top_blocks (page : page) (uuids : string list) (up : bool)
+    : page =
+  let blocks = move_selected_top_in_blocks page.page_blocks uuids up in
+  if blocks == page.page_blocks then page else {page with page_blocks = blocks}
 
 (* Preserve record identity across refresh decodes: a re-fetched block
    that is structurally unchanged keeps its previous record (and
@@ -656,22 +754,22 @@ let move_selected_top_blocks (page : page) (uuids : string list) (up : bool)
    refresh. Children pair by uuid, not position, so splices still match
    correctly. *)
 let rec merge_blocks (prev : block list) (next : block list) : block list =
-  match prev with
-  | [] -> next
+  match prev, next with
+  | [], _ -> next
+  | _, [] -> []
   | _ ->
-      let table =
-        List.fold_left
-          (fun t (b : block) ->
-            match b.block_uuid with
-            | Some u -> (u, b) :: t
-            | None -> t)
-          [] prev
-      in
+      let table = Hashtbl.create (List.length prev) in
+      List.iter
+        (fun (b : block) ->
+          match b.block_uuid with
+          | Some u -> Hashtbl.replace table u b
+          | None -> ())
+        prev;
       List.map
         (fun (b : block) ->
           match b.block_uuid with
           | Some u -> (
-              match List.assoc_opt u table with
+              match Hashtbl.find_opt table u with
               | Some old -> merge_block old b
               | None -> b)
           | None -> b)

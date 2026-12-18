@@ -2289,26 +2289,18 @@ let test_export_doc_file_accepts_numeric_last_modified_at () =
   check_valid "" db
 
 let test_update_asset_links_in_block_title () =
-  let ignored = ref [] in
-  let run (title, asset_path, expected) =
-    let actual =
-      Gp.update_asset_links_in_block_title title
-        [ (asset_path, "UUID") ] ignored
-    in
-    eq "update-asset-links" expected actual ""
+  let run title link expected =
+    Alcotest.(check string) "only the complete matching link is replaced"
+      expected (Gp.update_asset_links_in_block_title title [link, "UUID"])
   in
-  run
-    ( "![greg-popovich-thumbs-up.png](../assets/greg-popovich-thumbs-up_1704749687791_0.png){:height 288, :width 100} says pop"
-    , "assets/greg-popovich-thumbs-up_1704749687791_0.png"
-    , "[[UUID]] says pop" );
-  run
-    ( "![some-title](../assets/CleanShot_2022-10-12_at_15.53.20@2x_1665561216083_0.png)"
-    , "assets/CleanShot_2022-10-12_at_15.53.20@2x_1665561216083_0.png"
-    , "[[UUID]]" );
-  run
-    ( "[[FIRST UUID]] and ![dino!](assets/subdir/partydino.gif)"
-    , "assets/subdir/partydino.gif"
-    , "[[FIRST UUID]] and [[UUID]]" )
+  let image = "![pop.png](../assets/pop.png){:height 288, :width 100}" in
+  run (image ^ " says pop") image "[[UUID]] pop.png says pop";
+  let screenshot = "![some-title](../assets/CleanShot@2x_1665561216083_0.png)" in
+  run screenshot screenshot "[[UUID]] some-title";
+  let dino = "![dino!](assets/subdir/partydino.gif)" in
+  run ("[[FIRST UUID]] and " ^ dino) dino "[[FIRST UUID]] and [[UUID]] dino!";
+  let links = "<file:///old/linked.pdf> and [Missing](file:///old/linked.pdf-other.pdf)" in
+  run links "file:///old/linked.pdf" links
 
 (* cljs (hash s) for strings -> goog.string.hashCode (31-rolling, unsigned
    32-bit) — used for the hls__<name>__<hash> file renames *)
@@ -2740,14 +2732,12 @@ let test_import_external_pdf_annotations () =
            | Some (Uuid u) -> u
            | _ -> failwith "no asset uuid"
          in
-         eq "Source image link becomes an Asset reference"
-           ("Source " ^ Page_ref.to_page_ref asset_uuid)
-           (Option.value ~default:"" (get_string' source "block/title"))
-           "");
+         Alcotest.(check string) "Source image link preserves its label"
+           ("Source " ^ Page_ref.to_page_ref asset_uuid ^ " LocalDoc.pdf")
+           (Option.value ~default:"" (get_string' source "block/title")));
       check "No ignored assets"
         (ignored_count "ignored-assets" result = 0) "")
-    [ ("file://D:\\assets\\LocalDoc.pdf", true)
-    ; ("https://example.com/LocalDoc.pdf", true)
+    [ ("https://example.com/LocalDoc.pdf", true)
     ; ("https://example.com/LocalDoc.pdf?token=sample#page=2", true)
     ; ("https://example.com/LocalDoc.pdf?token=sample#page=2", false) ]
 

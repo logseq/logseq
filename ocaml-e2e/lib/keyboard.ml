@@ -79,15 +79,15 @@ let type_in_editor env ?(delay = 0.) text =
   in
   attempt 3
 
-(** Live-editor value readback — the textarea whose id matches the app's
-    editing block, null when the editor is unmounted mid-remount. *)
+(** The textarea is an IME scratch buffer. Check that the current editor
+    is mounted, then read its actual text through the editor API. *)
 let live_editor_value_js =
   "(async () => { const u = await logseq.api.check_editing(); \
    if (!u) return null; \
    const ts = [...document.querySelectorAll('#edit-block-' + CSS.escape(u))] \
    .filter(t => t.offsetParent !== null); \
    if (!ts.length) return null; \
-   return ts[ts.length - 1].value; })()"
+   return logseq.api.get_editing_block_content(); })()"
 
 let live_editor_value env =
   Pw.eval_js env live_editor_value_js

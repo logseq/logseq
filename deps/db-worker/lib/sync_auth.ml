@@ -63,29 +63,85 @@ let state_string key : string option =
   | Some (Wire.String s) when s <> "" -> Some s
   | _ -> None
 
+(* cljs worker-state/auth-credentials. Nil and absence are the same lookup
+   result in the cljs state map, so canonicalize both to None here. *)
+type auth_credentials =
+  { refresh_token : Wire.t option
+  ; oauth_token_url : Wire.t option
+  ; oauth_domain : Wire.t option
+  ; oauth_client_id : Wire.t option
+  ; id_token : Wire.t option
+  ; access_token : Wire.t option
+  }
+
+let canonical_state_value = function
+  | Some Wire.Nil | None -> None
+  | Some v -> Some v
+
+let state_value key = canonical_state_value (Worker_state.state_get key)
+
+let auth_credentials () : auth_credentials =
+  { refresh_token = state_value "auth/refresh-token"
+  ; oauth_token_url = state_value "auth/oauth-token-url"
+  ; oauth_domain = state_value "auth/oauth-domain"
+  ; oauth_client_id = state_value "auth/oauth-client-id"
+  ; id_token = state_value "auth/id-token"
+  ; access_token = state_value "auth/access-token"
+  }
+
+let field_key_name = function
+  | Wire.Keyword key | Wire.String key | Wire.Symbol key -> Some key
+  | _ -> None
+
+let field_value fields key =
+  match
+    List.find_map
+      (fun (k, v) ->
+         match field_key_name k with
+         | Some name when name = key -> Some v
+         | _ -> None)
+      fields
+  with
+  | Some Wire.Nil | None -> None
+  | Some v -> Some v
+
+let desktop_session () = state_string "auth/desktop-session"
+
 let merge_app_state fields =
-  let incoming = Wire.Map fields in
-  let same_session =
-    match str_field "auth/refresh-token" incoming with
-    | Some refresh -> state_string "auth/refresh-token" = Some refresh
-    | None -> false
+  (* CLI reads can republish the same credentials through a shared daemon.
+     Only replacing or clearing the refresh token relinquishes ownership. *)
+  let fields =
+    if List.exists (fun (key, _) -> field_key_name key = Some "auth/refresh-token") fields
+       && field_value fields "auth/refresh-token" <> state_value "auth/refresh-token"
+       && field_value fields "auth/desktop-session" = None
+    then (Wire.Keyword "auth/desktop-session", Wire.Nil) :: fields
+    else fields
   in
-  let worker_token_expires_later incoming_token =
-    let worker_expiry = Option.bind (state_string "auth/id-token") Sync_util.jwt_exp in
-    Option.compare Float.compare worker_expiry (Sync_util.jwt_exp incoming_token) > 0
+  let same_session =
+    match field_value fields "auth/refresh-token" with
+    | Some (Wire.String refresh) when refresh <> "" ->
+        List.for_all
+          (fun key -> field_value fields key = state_value key)
+          [ "auth/refresh-token"; "auth/oauth-token-url"
+          ; "auth/oauth-domain"; "auth/oauth-client-id" ]
+    | _ -> false
+  in
+  (* The UI can republish its old login after the worker refreshed the pair. *)
+  let keep_pair =
+    match field_value fields "auth/id-token" with
+    | Some (Wire.String token) ->
+        let worker_expiry = Option.bind (state_string "auth/id-token") Sync_util.jwt_exp in
+        Option.compare Float.compare worker_expiry (Sync_util.jwt_exp token) > 0
+    | _ -> false
   in
   let fields =
-    match str_field "auth/id-token" incoming with
-    | Some id_token when same_session && worker_token_expires_later id_token ->
-        (* The worker renews tokens independently of the UI's stored login.
-           Keep the longer-lived pair when the UI republishes the older login. *)
-        List.filter
-          (function
-            | (Wire.Keyword key | Wire.String key | Wire.Symbol key), _ ->
-                key <> "auth/id-token" && key <> "auth/access-token"
-            | _ -> true)
-          fields
-    | _ -> fields
+    if not same_session then fields
+    else List.filter
+      (fun (k, v) ->
+         match field_key_name k with
+         | Some ("auth/id-token" | "auth/access-token") -> not keep_pair && v <> Wire.Nil
+         | _ -> true)
+      fields
   in
   Worker_state.merge_state (Wire.Map fields)
 
@@ -135,32 +191,48 @@ let refresh_id_and_access_token () : (string option * string option) Db_worker_e
          ; Wire.Keyword "token-url", Wire.String token_url
          ; Wire.Keyword "body", data ])
 
-(* <resolve-ws-token *)
-let resolve_ws_token_impl () : string option Db_worker_effect.t =
+(* <resolve-ws-token — expired tokens refresh in every owner, including the
+   CLI/node owner. [current] lets a start/reconnect cancel a late write after
+   stop or replacement. *)
+let resolve_ws_token_with ~(current : unit -> bool) () :
+    string option Db_worker_effect.t =
   let token = Sync_util.auth_token () in
-  if (not (Sync_util.cli_node_owner ())) && id_token_expired token then
+  if id_token_expired token then begin
+    let credentials = auth_credentials () in
     refresh_id_and_access_token () >>= fun (id_token, access_token) ->
-    (match id_token with
-     | None ->
-         raise
-           (ex "auth-refresh-empty-id-token"
-              "worker auth refresh returned empty id-token" [])
-     | _ -> ());
-    let pairs =
-      (Wire.Keyword "auth/id-token", Wire.String (Option.get id_token))
-      ::
-      (match access_token with
-       | Some a -> [ (Wire.Keyword "auth/access-token", Wire.String a) ]
-       | None -> [])
-    in
-    Worker_state.merge_state (Wire.Map pairs);
-    Db_worker_effect.pure id_token
-  else Db_worker_effect.pure token
+    Sync_state.with_graph_access (fun () ->
+      if not (current ()) then Db_worker_effect.pure None
+      else begin
+        if credentials <> auth_credentials () then
+          raise
+            (ex "auth-session-changed" "worker auth changed during refresh" []);
+        (match id_token with
+         | None ->
+             raise
+               (ex "auth-refresh-empty-id-token"
+                  "worker auth refresh returned empty id-token" [])
+         | _ -> ());
+        let pairs =
+          (Wire.Keyword "auth/id-token", Wire.String (Option.get id_token))
+          ::
+          (match access_token with
+           | Some a -> [ (Wire.Keyword "auth/access-token", Wire.String a) ]
+           | None -> [])
+        in
+        Worker_state.merge_state (Wire.Map pairs);
+        Db_worker_effect.pure id_token
+      end)
+  end else Db_worker_effect.pure token
 
-(* test seam — cljs with-redefs [sync-auth/<resolve-ws-token] *)
+let resolve_ws_token_impl () = resolve_ws_token_with ~current:(fun () -> true) ()
+
+(* test seam — cljs with-redefs [sync-auth/<resolve-ws-token]. The public
+   zero-argument seam stays stable for older call sites; sync lifecycle uses
+   the guarded implementation below. *)
 let resolve_ws_token_fn = ref resolve_ws_token_impl
 
 let resolve_ws_token () = !resolve_ws_token_fn ()
+let resolve_ws_token_guarded current = resolve_ws_token_with ~current ()
 
 let get_user_uuid (id_token : string option) : string option =
   match id_token with

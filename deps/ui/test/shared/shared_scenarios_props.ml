@@ -241,10 +241,10 @@ let graph_switch h =
   h.request_block_data ~uuid:"u-stale";
   h.set_repo "graph-b";
   h.flush_pending ();
-  h.check "batched get-blocks binds live repo"
-    (has_invoke h "get-blocks@graph-b");
+  h.check "batched property request binds live repo"
+    (has_invoke h "get-block-property-areas@graph-b");
   h.check "no stale-repo request fired"
-    (not (has_invoke h "get-blocks@graph-a"))
+    (not (has_invoke h "get-block-property-areas@graph-a"))
 
 let all h =
   scalar_edits h;

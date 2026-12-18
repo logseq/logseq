@@ -93,6 +93,9 @@ let backspace_merges_at_block_start (d : E2e_driver.t) =
       let* () = d.new_blocks [ "alpha"; "beta" ] in
       let* () = d.press_key "Home" in
       let* () = d.press_key "Backspace" in
+      (* Closing the editor takes a save snapshot. Wait for the merge to
+         move editing from the deleted block to its surviving sibling. *)
+      let* () = assert_editing_text_eventually d (Some "alphabeta") in
       let* () = d.exit_edit () in
       let* () = assert_contents_eventually d [ "alphabeta" ] in
       Js.Promise.resolve ())

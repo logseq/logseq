@@ -1,4 +1,4 @@
-external decode_platform : bytes -> int * int * bytes = "logseq_native_decode_platform"
+external decode_platform : bytes -> int -> int * int * bytes * int * int = "logseq_native_decode_platform"
 external publish_variant : mime:string -> size:int -> bytes -> bytes option
   = "logseq_native_publish_image_variant"
 
@@ -7,10 +7,10 @@ external windows_webp_width : bytes -> int = "logseq_native_windows_webp_width"
 let supports_publish_variants =
   Sys.win32 || Host_platform.is_macos || Host_platform.platform_code = 4
 
-let platform_decode encoded =
+let platform_bitmap ~max_edge encoded =
   try
-    let width,height,pixels=decode_platform encoded in
-    Ok (Lui_scene.new_image ~w:width ~h:height pixels)
+    let width,height,pixels,natural_w,natural_h = decode_platform encoded max_edge in
+    Ok (Lui_scene.new_image ~w:width ~h:height pixels, (natural_w, natural_h))
   with Failure message -> Error message
 
 let sniff_webp encoded =
@@ -352,12 +352,150 @@ let sniff_heif encoded =
       compatible 16 (heif_brand major)
 
 
-let decode encoded =
-  match Lui_image.sniff encoded with
-  | Some Lui_image.Jpeg -> platform_decode encoded
-  | Some _ -> Result.map Lui_image.to_scene_image (Lui_image.decode encoded)
-  | None when Host_platform.is_macos || sniff_webp encoded || sniff_heif encoded -> platform_decode encoded
-  | None -> Result.map Lui_image.to_scene_image (Lui_image.decode encoded)
+let sniff_svg encoded =
+  let length = min (Bytes.length encoded) 4096 in
+  let starts index prefix =
+    let n = String.length prefix in
+    index + n <= length && Bytes.sub_string encoded index n = prefix
+  in
+  let find index token =
+    let n = String.length token in
+    let rec scan position =
+      if position + n > length then None
+      else if Bytes.sub_string encoded position n = token then Some (position + n)
+      else scan (position + 1)
+    in
+    scan index
+  in
+  let blank = function ' ' | '\t' | '\r' | '\n' -> true | _ -> false in
+  let rec skip_blank index =
+    if index < length && blank (Bytes.unsafe_get encoded index) then skip_blank (index + 1)
+    else index
+  in
+  let rec prolog index =
+    let index = skip_blank index in
+    if starts index "<?xml" then
+      match find (index + 5) "?>" with Some next -> prolog next | None -> index
+    else if starts index "<!--" then
+      match find (index + 4) "-->" with Some next -> prolog next | None -> index
+    else if starts index "<!DOCTYPE" then
+      match find (index + 9) ">" with Some next -> prolog next | None -> index
+    else index
+  in
+  let index =
+    if length >= 3 && Bytes.get_uint8 encoded 0 = 0xef
+       && Bytes.get_uint8 encoded 1 = 0xbb && Bytes.get_uint8 encoded 2 = 0xbf
+    then 3 else 0
+  in
+  let index = prolog index in
+  if starts index "<svg"
+     && (index + 4 = length
+         || (match Bytes.unsafe_get encoded (index + 4) with
+             | ' ' | '\t' | '\r' | '\n' | '>' | '/' -> true
+             | _ -> false))
+  then Some index
+  else None
+
+let svg_dimensions doc =
+  let intrinsic = Lui_svg.intrinsic_size doc in
+  let positive_finite value = Float.is_finite value && value > 0. in
+  let width, height =
+    match intrinsic with
+    | Some (width, height) when positive_finite width && positive_finite height -> width, height
+    | _ -> (
+      match Lui_svg.view_box doc with
+      | Some (_, _, width, height) when positive_finite width && positive_finite height -> width, height
+      | _ -> 300., 150.)
+  in
+  let max_pixels = max_canvas_bytes / 4 in
+  let max_pixels_float = float_of_int max_pixels in
+  let log_width = Float.log width and log_height = Float.log height in
+  let scale =
+    if log_width +. log_height > Float.log max_pixels_float
+    then Float.exp ((Float.log max_pixels_float -. log_width -. log_height) *. 0.5)
+    else 1.
+  in
+  let dimension value =
+    let scaled = value *. scale in
+    if not (Float.is_finite scaled) || scaled >= max_pixels_float then max_pixels
+    else if scaled <= 1. then 1
+    else int_of_float (Float.round scaled)
+  in
+  let width = min (dimension width) max_pixels
+  and height = min (dimension height) max_pixels in
+  if width * height <= max_pixels then width, height
+  else if width >= height then max 1 (max_pixels / height), height
+  else width, max 1 (max_pixels / width)
+
+let decode_svg encoded =
+  match sniff_svg encoded with
+  | None -> None
+  | Some _index -> (
+    match Lui_svg.parse (Bytes.to_string encoded) with
+    | Error message -> Some (Error message)
+    | Ok doc ->
+        let width, height = svg_dimensions doc in
+        Some (Ok (Lui_svg.to_scene_image ~w:width ~h:height
+          (Lui_svg.rasterize doc ~w:width ~h:height))))
+
+let resize_image ~max_edge (image : Lui_scene.image) =
+  let longest = max image.iw image.ih in
+  if max_edge <= 0 || longest <= max_edge then image
+  else
+    let scale = float max_edge /. float longest in
+    let width = max 1 (int_of_float (float image.iw *. scale +. 0.5)) in
+    let height = max 1 (int_of_float (float image.ih *. scale +. 0.5)) in
+    let pixels = Bytes.make (width * height * 4) '\000' in
+    let x_ratio = float image.iw /. float width in
+    let y_ratio = float image.ih /. float height in
+    let channel x y c = float (Bytes.get_uint8 image.ipix ((y * image.iw + x) * 4 + c)) in
+    for y = 0 to height - 1 do
+      let v = (float y +. 0.5) *. y_ratio -. 0.5 in
+      let y_floor = int_of_float (Float.floor v) in
+      let ty = v -. float y_floor in
+      let top = max 0 (min y_floor (image.ih - 1)) in
+      let bottom = max 0 (min (y_floor + 1) (image.ih - 1)) in
+      for x = 0 to width - 1 do
+        let u = (float x +. 0.5) *. x_ratio -. 0.5 in
+        let x_floor = int_of_float (Float.floor u) in
+        let tx = u -. float x_floor in
+        let left = max 0 (min x_floor (image.iw - 1)) in
+        let right = max 0 (min (x_floor + 1) (image.iw - 1)) in
+        let output = (y * width + x) * 4 in
+        for c = 0 to 3 do
+          let top_value =
+            channel left top c *. (1. -. tx) +. channel right top c *. tx
+          in
+          let bottom_value =
+            channel left bottom c *. (1. -. tx) +. channel right bottom c *. tx
+          in
+          let value = top_value *. (1. -. ty) +. bottom_value *. ty in
+          Bytes.set_uint8 pixels (output + c) (max 0 (min 255 (int_of_float (value +. 0.5))))
+        done
+      done
+    done;
+    Lui_scene.new_image ~w:width ~h:height pixels
+
+let limit_bitmap ~max_edge (image, natural_size) =
+  resize_image ~max_edge image, natural_size
+
+let decode_sized ~max_edge encoded =
+  let full = Result.map (fun (image : Lui_scene.image) -> image, (image.iw, image.ih)) in
+  match decode_svg encoded with
+  | Some result -> Result.map (limit_bitmap ~max_edge) (full result)
+  | None ->
+      match Lui_image.sniff encoded with
+      | Some Lui_image.Jpeg ->
+          Result.map (limit_bitmap ~max_edge) (platform_bitmap ~max_edge encoded)
+      | Some Lui_image.Png when Host_platform.is_macos ->
+          Result.map (limit_bitmap ~max_edge) (platform_bitmap ~max_edge encoded)
+      | None when Host_platform.is_macos || sniff_webp encoded || sniff_heif encoded ->
+          Result.map (limit_bitmap ~max_edge) (platform_bitmap ~max_edge encoded)
+      | _ ->
+          Result.map (limit_bitmap ~max_edge)
+            (full (Result.map Lui_image.to_scene_image (Lui_image.decode encoded)))
+
+let decode encoded = Result.map fst (decode_sized ~max_edge:0 encoded)
 
 let publish_variant_with_width ~mime ~size source =
   Option.bind (publish_variant ~mime ~size source) (fun encoded ->

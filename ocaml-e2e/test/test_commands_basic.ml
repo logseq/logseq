@@ -239,6 +239,26 @@ let () =
     Fest.deep_equal t "block test" Fest.expect;
     Fixtures.validate_graph env)
 
+let assert_command_input_arrow_navigation env command url expected =
+  let* () = Block.new_block env "" in
+  let* () = Util.input_command env command in
+  let* () = Pw.wait_for env ".ls-editor-link-form input" in
+  let* () = Util.press_seq env url in
+  let* () = Keyboard.arrow_left env in
+  let* () = Util.press_seq env "$" in
+  let* () = Keyboard.arrow_right env in
+  let* () = Util.press_seq env "1" in
+  let* () = Keyboard.tab env in
+  let* () = Util.press_seq env "Price 5" in
+  let* () = Keyboard.arrow_left env in
+  let* () = Util.press_seq env "$" in
+  let* () = Keyboard.arrow_right env in
+  let* () = Util.press_seq env "0" in
+  let* () = Keyboard.enter env in
+  let* content = Util.get_edit_content env in
+  Fest.deep_equal content (Some expected) Fest.expect;
+  Fixtures.validate_graph env
+
 let () =
   Fest.Promise.test "link-test" (fun () ->
     let* env = env in
@@ -279,6 +299,21 @@ let () =
     Fest.deep_equal content (Some "![Logseq](https://logseq.com/test.png)")
       Fest.expect;
     Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "link-arrow-navigation-test" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    assert_command_input_arrow_navigation env "link"
+      "https://logseq.com/a" "[Price $50](https://logseq.com/$a1)")
+
+let () =
+  Fest.Promise.test "image-link-arrow-navigation-test" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    assert_command_input_arrow_navigation env "image link"
+      "https://logseq.com/test.png?v=a"
+      "![Price $50](https://logseq.com/test.png?v=$a1)")
 
 let () =
   Fest.Promise.test "underline-test" (fun () ->
@@ -673,9 +708,7 @@ let () =
     in
     let* () = Util.input_command env "advanced query" in
     let* () = Pw.click env ".ls-query-setting" in
-    let* () =
-      Pw.click_l (Playwright.locator_first (Pw.q env "pre.CodeMirror-line"))
-    in
+    let* () = Pw.click env ".ui-fenced-code-editor .cm-content" in
     let* () =
       Util.input env
         "{:query [:find (pull ?b [*])\n\
@@ -683,8 +716,7 @@ let () =
          [?r :block/title \"bar\"]]}"
     in
     let* () = Keyboard.esc env in
-    let* found = Pw.find_one_by_text env "div" "Live query (2)" in
-    Fest.deep_equal (found <> None) true Fest.expect;
+    let* () = Pw.wait_for env ".custom-query-results :text-is('Live query (2)')" in
     Fixtures.validate_graph env)
 
 let () =
@@ -697,16 +729,12 @@ let () =
        rAF workaround in code.cljs exists for exactly this); if it loses,
        `*:focus` stays in the menu search and the expression never reaches
        the code block. Click into the code view itself and type there —
-       CodeMirror when mounted, the raw textarea fallback otherwise. *)
+       CodeMirror's editable content. *)
     let* () = Pw.wait_for env ".extensions__code" in
-    let* cm = Pw.visible env ".extensions__code .CodeMirror" in
-    let* () =
-      if cm then
-        let* () = Pw.click env ".extensions__code .CodeMirror" in
-        Util.press_seq env ~delay:20. "1 + 2"
-      else Pw.fill env ".extensions__code textarea" "1 + 2"
-    in
-    let* () = Pw.wait_for env "div.extensions__code-calc-output-line" in
+    let* () = Pw.wait_for env ".ui-fenced-code-editor .cm-content" in
+    let* () = Pw.click env ".ui-fenced-code-editor .cm-content" in
+    let* () = Util.press_seq env ~delay:20. "1 + 2" in
+    let* () = Pw.wait_for env "div.extensions__code-calc-output-line:text-is(\"3\")" in
     let* t = Util.get_text env "div.extensions__code-calc-output-line" in
     Fest.deep_equal t "3" Fest.expect;
     let* _ = E2e_assert.is_hidden env ".ls-page-blocks .block-tags" in

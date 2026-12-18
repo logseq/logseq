@@ -14,22 +14,21 @@ let start_query_filter env =
   let* () = Util.input_command env "query" in
   let* () = Pw.wait_for env ".cp__query-builder" in
   let* () =
-    Pw.click_l (Util.query_last env "button:text('filter')")
+    Pw.click_l (Util.query_last env ".cp__query-builder .jtrigger")
   in
   Pw.wait_for env ".query-builder-picker .cp__select-input"
 
 let choose_select_item env label =
-  let* () = Pw.wait_for env ".cp__select-input" in
-  let* () = Pw.click env ".cp__select-input" in
+  let* () = Pw.click env ".query-builder-picker .cp__select-input:visible" in
   let* () = Util.input env label in
   Pw.click_l
     (Ls_locator.filter env ~has_text:label
-       ".cp__select-results a.menu-link")
+       ".cp__select-results .ls-view-select-option")
 
 let select_choice_texts env =
   let* texts =
     Playwright.all_text_contents
-      (Pw.q env ".query-builder-picker .cp__select-results a.menu-link")
+      (Pw.q env ".query-builder-picker .cp__select-results .ls-view-select-option")
   in
   Js.Promise.resolve
     (texts |> Array.to_list
@@ -41,14 +40,14 @@ let assert_select_choices env expected =
     Pw.wait_for_l
       (Ls_locator.filter env
          ~has_text:(List.hd expected)
-         ".query-builder-picker .cp__select-results a.menu-link")
+         ".query-builder-picker .cp__select-results .ls-view-select-option")
   in
   let* texts = select_choice_texts env in
   List.iter
     (fun choice ->
       Fest.equal (List.mem choice texts) true Fest.expect)
     expected;
-  Js.Promise.resolve ()
+  Keyboard.esc env
 
 let () =
   Fest.Promise.test "query-builder-task-filter-shows-all-status-choices-test"
@@ -84,9 +83,9 @@ let () =
     let* () =
       Pw.wait_for_l
         (Ls_locator.filter env ~has_text:"Status"
-           ".cp__select-results a.menu-link")
+           ".cp__select-results .ls-view-select-option")
     in
-    let* () = choose_select_item env "Status" in
+    let* () = Pw.click env ".query-builder-picker .ls-view-select-option[aria-label=Status]" in
     let* () = assert_select_choices env status_choices in
     Fixtures.validate_graph env)
 
@@ -117,3 +116,41 @@ let () =
     in
     Fest.equal (Js.Re.test ~str:clause uuid_re) false Fest.expect;
     Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "query-settings-open-while-collapsed-after-reload-test" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* source = Api.ls_api_call env "editor.createPage" [| Api.str "Query settings tasks" |] in
+      let* _ = Api.ls_api_call env "editor.insertBatchBlock"
+          [| Api.str (Option.get (Api.get_string source "uuid"))
+           ; Api.arr [| Api.obj [ "content", Api.str "Example #Task" ] |] |] in
+      let* () = Fixtures.new_logseq_page env in
+      let* () = Block.new_block env "(tags [[Task]])" in
+      let* host_uuid = Util.wait_editing_uuid env in
+      let* () = Util.input_command env "query" in
+      let rows = ".custom-query-results .ls-table-row" in
+      let* () = E2e_assert.have_count env rows 1 in
+      let* _ = Api.ls_api_call env "editor.updateBlock"
+          [| Api.str (Option.get host_uuid); Api.str "Tasks I created" |] in
+      let* _ = E2e_assert.is_visible env ".ls-block[data-block-title='Tasks I created']" in
+      let control = ".ls-block:has(.ls-query-setting) .block-control-wrap .block-control" in
+      let* () = Pw.click env control in
+      let* () = E2e_assert.have_count env ".custom-query-results" 0 in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* () = Pw.click env ".ls-query-setting" in
+      let clause = ".cp__query-builder .query-clause" in
+      let* _ = E2e_assert.is_visible_l (Ls_locator.filter env ~has_text:"#Task" clause) in
+      let* () = E2e_assert.have_count env ".custom-query-results" 0 in
+      let* () = Pw.click env "button[aria-label='Edit query source']" in
+      let* _ = E2e_assert.is_visible env "pre.CodeMirror-line" in
+      let* () = Pw.click env "button[aria-label='Show query builder']" in
+      let* _ = E2e_assert.is_visible env clause in
+      let* () = Pw.click env control in
+      let* () = E2e_assert.have_count env rows 1 in
+      let* _, builder_y = Util.bounding_xy_l (Pw.q env ".cp__query-builder") in
+      let* _, results_y = Util.bounding_xy_l (Pw.q env ".custom-query-results") in
+      Fest.equal (builder_y < results_y) true Fest.expect;
+      let* () = Pw.click env ".ls-query-setting" in
+      let* () = Pw.wait_for_hidden env ".cp__query-builder" in
+      let* () = E2e_assert.have_count env rows 1 in
+      Fixtures.validate_graph env))

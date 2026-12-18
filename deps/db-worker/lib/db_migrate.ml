@@ -62,19 +62,18 @@ let missing_internal_page_parent_orders (db : db) : Wire.t list =
   List.map wire_map (Db_order.missing_internal_page_parent_order_tx db)
 
 let repair_journal_titles_and_names db =
-  let formatter = Ldb.journal_title_format db in
+  List.map Ds_wire.transit_of_tx_op (Ldb.all_journal_title_updates db)
+
+let backfill_journal_created_at db =
   datoms db Avet ~a:"block/journal-day" ()
-  |> Seq.flat_map (fun (d : datom) ->
-         match d.v, Ldb.ent_of_id db d.e with
-         | Int64 day, Some page when Ldb.is_journal page ->
-             let title = Ldb.journal_title_of_day (Int64.to_int day) formatter in
-             [ "block/title", title; "block/name", Ldb.page_name_sanity_lc title ]
-             |> List.to_seq
-             |> Seq.filter_map (fun (attr, value) ->
-                    let v = String value in
-                    if Ldb.value page attr = Some v then None
-                    else Some (Ds_wire.transit_of_tx_op (Add (Entity_id d.e, attr, v))))
-         | _ -> Seq.empty)
+  |> Seq.filter_map (fun (d : datom) ->
+         match Ldb.ent_of_id db d.e with
+         | Some journal when Ldb.is_journal journal && Ldb.value journal "block/created-at" = None ->
+             (match Ldb.value journal "block/updated-at" with
+              | Some (Int64 _ as updated_at) ->
+                  Some (Ds_wire.transit_of_tx_op (Add (Entity_id d.e, "block/created-at", updated_at)))
+              | _ -> None)
+         | _ -> None)
   |> List.of_seq
 
 (* db-migrate/remove-position-property-from-url-properties *)
@@ -104,7 +103,7 @@ let tag_comment_blocks (db : db) : Wire.t list =
   | None -> []
   | Some _ ->
       q_result_ids
-        (q_string db
+        (Ds_timed.q_string ~caller:__FUNCTION__ db
            "[:find [?comment ...]
              :where
                [?comments-area :block/tags :logseq.class/Comments]
@@ -117,7 +116,7 @@ let add_single_block_comment_targets (db : db) : Wire.t list =
   match Ldb.ent_of_ref db (Ident "logseq.class/Comments") with
   | None -> []
   | Some _ ->
-      q_string db
+      Ds_timed.q_string ~caller:__FUNCTION__ db
         "[:find ?comments-area-id ?parent-id
           :where
             [?comments-area-id :block/tags :logseq.class/Comments]
@@ -315,6 +314,10 @@ let schema_version_updates : (string * update_spec) list =
   ; "65.37", update
       ~fix:("repair-journal-titles-and-names", repair_journal_titles_and_names) ()
   ; "65.38", update
+      ~fix:("repair-journal-titles-and-names", repair_journal_titles_and_names) ()
+  ; "65.39", update
+      ~fix:("backfill-journal-created-at", backfill_journal_created_at) ()
+  ; "65.40", update
       ~fix:("repair-journal-titles-and-names", repair_journal_titles_and_names) () ]
 
 (* cljs (sqlite-create-graph/build-db-initial-data config-content) restricted
@@ -438,6 +441,15 @@ let repair_built_in_data ~preserved_properties (conn : conn) : tx_report option 
             | x -> x
   in
   let keep_item (data : Block_map.t) : Block_map.t option =
+    (* Older graphs may have the Journal ident without its seed UUID.
+       Preserve the user's formatter even in that case. *)
+    let data =
+      match Block_map.attr_value data "db/ident" with
+      | Some (Keyword "logseq.class/Journal") ->
+          Block_map.put data "logseq.property.journal/title-format"
+            (String (Ldb.journal_title_format db))
+      | _ -> data
+    in
     let is_kv =
       (* db/ident is stored as a Keyword value, so string_attr misses it *)
       match Block_map.attr_value data "db/ident" with

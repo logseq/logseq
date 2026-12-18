@@ -1,12 +1,6 @@
 (* Read-only publishing data access. The existing rendering/query API runs
    against an in-memory DataScript connection in the page's own thread. *)
 
-let open_db repo transit =
-  let db = Datascript.from_serializable
-      (Ds_wire.serializable_db_of_transit (Transit_codec.of_string transit)) in
-  Worker_state.set_publishing true;
-  Worker_state.set_datascript_conn repo (Datascript.conn_from_db db)
-
 let code_class_for db (opts : Search_index.search_opts) =
   if opts.opt_code_only then Datascript.entity db (Datascript.Ident "logseq.class/Code-block")
   else None
@@ -67,16 +61,16 @@ let search_blocks args =
     else Search_index.Rows items in
   Db_worker_effect.pure (Endpoint_search.outcome_to_wire outcome)
 
-let () =
-  ignore Endpoint_db.q;
-  ignore Endpoint_read.get_page_blocks_tree;
-  ignore Endpoint_block.get_blocks;
-  ignore Endpoint_property.get_display_properties_endpoint;
-  ignore Endpoint_view.get_view_data;
-  ignore Endpoint_query.query_dsl_query;
-  ignore Render_resource.get_render_snapshots;
-  ignore Edn_eval.apply_edn;
-  Dispatcher.register "thread-api/search-blocks" search_blocks;
+let register_publishing_endpoints () =
+  Endpoint_db.init ();
+  Endpoint_read.init ();
+  Endpoint_block.init ();
+  Endpoint_property.init ();
+  Endpoint_view.init ();
+  Endpoint_query.init ();
+  Render_resource.init ();
+  Edn_eval.init ();
+  Read_query.register "thread-api/search-blocks" search_blocks;
   Render_deps.search_blocks_fn := Some (fun ~repo:_ ~db query limit ->
     take limit (matches (Datascript.conn_from_db db) query Search_index.default_opts))
 
@@ -89,7 +83,23 @@ let readable name =
     ; "thread-api/task-spent-time"; "thread-api/favorited-page?" ]
   || (String.length name >= 15 && String.sub name 0 15 = "thread-api/get-")
 
+let initialized = ref false
+
+let init () =
+  if not !initialized then begin
+    register_publishing_endpoints ();
+    initialized := true
+  end
+
+let open_db repo transit =
+  init ();
+  let db = Datascript.from_serializable
+      (Ds_wire.serializable_db_of_transit (Transit_codec.of_string transit)) in
+  Worker_state.set_publishing true;
+  Worker_state.set_datascript_conn repo (Datascript.conn_from_db db)
+
 let invoke_transit name args on_ok on_error =
+  init ();
   if not (readable name) then on_error (Failure ("Publishing is read-only: " ^ name))
   else
     try

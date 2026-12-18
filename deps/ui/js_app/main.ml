@@ -85,9 +85,19 @@ let install_pdf_shortcuts () =
             | "pdf/find" -> Option.iter Pdf_toolbar.toggle_finder !Pdf_toolbar.cur
             | _ -> assert false)
 
+let install_sidebar_cursor () =
+  let set held = Web_dom.body_set_data "sidebar-shift" (string_of_bool held) in
+  let update ev =
+    if Web_dom.ev_key ev = "Shift" then set (Web_dom.ev_shift ev)
+  in
+  Web_dom.el_listen Web_dom.document_el "keydown" update true;
+  Web_dom.el_listen Web_dom.document_el "keyup" update true;
+  add_window_listener "blur" (fun _ -> set false)
+
 let main root =
   Platform_web.install ~request_flush:Runtime.flush ~dom:Ui_dom_web.ops ~timers:Ui_dom_web.timers ~files:Ui_dom_web.files;
   Keyboard_capture.install ();
+  install_sidebar_cursor ();
   install_error_reporting ();
   let registry = Lui_extension.registry () in
   Logseq_emoji.register registry;
@@ -177,6 +187,7 @@ let main root =
         Interaction_perf.time (fun () -> Lui_app.send app action)
       in
       Interaction_perf.note_send sms;
+      Sdk_config.sync_markdown_mirror action;
       if not (Runtime.flush_is_deferred ()) then begin
         let _, fms =
           Interaction_perf.time (fun () ->
@@ -257,6 +268,9 @@ let main root =
          ; Js.Json.null |] in
       Js.Promise.resolve ());
   Sdk_api.install ();
+  if Daemon_client.is_electron () then
+    Daemon_client.install_api_listener
+      (Daemon_client.getf Daemon_client.window_ "apis") Sdk_api.api_methods;
   Webview_host.install ();
   Webview_builtins.register ();
   Properties_view.install ();

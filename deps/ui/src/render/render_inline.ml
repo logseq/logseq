@@ -46,12 +46,20 @@ let substring_finder s =
         Hashtbl.replace searches pat (i, found);
         found
 
-(* .bracket's opacity:0.3 in lui-core.css is stylesheet chrome — the
-   muted-foreground token carries the same soft look to native backends *)
-let bracket s =
-  text ~style_class:"bracket" ~foreground:"muted-foreground"
-    ~data_attrs:[ ("style", "opacity:0.3;display:inline-flex") ]
-    ~value:s []
+(* Keep the bracket marker for web themes and for editable native blocks,
+   where accessibility uses it to recognize a single link. Native table
+   captions have no block editor and need only the text and its ink. *)
+let reference_brackets =
+  let pair style_class =
+    let make value =
+      text ?style_class ~foreground:"muted-foreground"
+        ?data_attrs:(if Platform.desktop then None
+                     else Some [ "style", "opacity:0.3;display:inline-flex" ])
+        ~value [] in
+    make "[[", make "]]" in
+  let marked = pair (Some "bracket") and plain = pair None in
+  fun context ~table ->
+    if table && Lui_ui.host context = Lui_protocol.GenericHost then plain else marked
 
 let show_brackets model =
   match Wire.get model.Model.graph_config "ui/show-brackets?" with
@@ -59,18 +67,22 @@ let show_brackets model =
   | Some (Wire.Bool show) -> show
   | Some _ -> invalid_arg "Expected boolean graph config: ui/show-brackets?"
 
-let bracket_if_shown model_source s =
+let bracket_if_shown model_source bracket =
   if_ ~test:(reactive
     (fun model -> show_brackets model)
     model_source)
-    (bracket s)
+    bracket
 
-(* cljs page-reference wraps the anchor in .preview-ref-link —
-   logseq-span hosts, not text: children of a text node never draw on
-   hosts that treat text as a leaf (native) *)
-let preview_link inner =
-  D.el ~tag:"span"
-    [ D.el ~tag:"span" ~style_class:"preview-ref-link" [ inner ] ]
+let native_inline_parent context = function
+  | Some parent ->
+      Lui_ui.host context = Lui_protocol.GenericHost
+      && (match Lui_runtime.extension_identifier context.Lui_ui.ui_application parent with
+          | Some identifier -> identifier = "logseq-span"
+          | None -> Lui_ui.node_kind context parent = Lui_protocol.Paragraph)
+  | None -> false
+
+let title_span ?key ?(attrs = []) ~style_class children =
+  D.el ?key ~tag:"span" ~style_class ~attrs children
 
 
 (* ---------- emitters ---------- *)
@@ -87,7 +99,7 @@ let page_ref_gesture_press :
     (ctrl:bool -> shift:bool -> meta:bool -> alt:bool -> string -> unit) ref =
   ref (fun ~ctrl:_ ~shift:_ ~meta:_ ~alt:_ _ -> ())
 
-let page_link ~(tag : bool) ?label ?uuid_sig name : t =
+let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
  Lui_elements.scoped (fun context ->
   let name = String.trim name in
   (* SwiftUI Link activation also comes from keyboard/accessibility actions,
@@ -96,12 +108,17 @@ let page_link ~(tag : bool) ?label ?uuid_sig name : t =
     | Lui_protocol.SwiftUIHost ->
         Runtime.nav_hash ("#/page/" ^ Ui_services.uri_encode_component target)
     | _ -> "#" in
+  let native = Lui_ui.host context = Lui_protocol.GenericHost in
+  let link_target = if native then None else Some `self_ in
   let txt =
     match label with
     | Some l when String.trim l <> "" -> l
     | _ -> if tag then "#" ^ name else name
   in
-  let cls = if tag then "tag" else "page-ref" in
+  let cls =
+    (if preview then "preview-ref-link " else "")
+    ^ if tag then "tag" else "page-ref"
+  in
   let fg =
     if tag then Ui_components.tag_link_foreground
     else "var(--lx-accent-11, var(--ls-link-text-color))"
@@ -129,9 +146,9 @@ let page_link ~(tag : bool) ?label ?uuid_sig name : t =
         ; Ui_components.Prop.line_height "1.42857" ] element
     else
       Ui_components.with_props
-        [ ( Ui_components.Prop.hover_foreground
-              "var(--lx-accent-11, var(--ls-link-text-hover-color))" )
-        ; Ui_components.Prop.position `relative ]
+        ([ Ui_components.Prop.hover_foreground
+             "var(--lx-accent-11, var(--ls-link-text-hover-color))" ]
+         @ if native then [] else [ Ui_components.Prop.position `relative ])
   in
   (* native (GenericHost) has no DOM click delegation: the anchor itself
      carries the gesture-aware press handler — modifiers pick the tiling
@@ -160,7 +177,7 @@ let page_link ~(tag : bool) ?label ?uuid_sig name : t =
                ~foreground:fg
                ~on_press_detail:press []
          | None ->
-             link ~url:(url name) ~target:`self_ ~style_class:cls
+             link ~url:(url name) ?target:link_target ~style_class:cls
                ~data_attrs:(base @ tag_style)
                ~foreground:fg ~text:txt [])
   | Some u_sig ->
@@ -180,7 +197,7 @@ let page_link ~(tag : bool) ?label ?uuid_sig name : t =
                ~on_press_detail:press []
          | None ->
              link ~url:(reactive (fun uuid -> url (if uuid = "" then name else uuid)) u_sig)
-               ~target:`self_ ~style_class:cls ~text:txt
+               ?target:link_target ~style_class:cls ~text:txt
                ~foreground:fg
                ~data_attrs:
               (reactive
@@ -193,9 +210,8 @@ let page_link ~(tag : bool) ?label ?uuid_sig name : t =
 (* ---- pull memoization ----
    Every [[name]]/uuid anchor used to fire its own thread-api/pull per
    mount. Memoize name->uuid and uuid->(title, is-page) per repo; the
-   worker's sync-db-changes broadcast drops the caches
-   (worker_events.invalidate_pull_caches). Misses are not cached — a
-   just-created entity resolves on the next broadcast+remount. *)
+   worker's sync-db-changes broadcast invalidates changed UUIDs and all
+   missing names. A missing name has no UUID to match against a delta. *)
 
 type ref_meta =
   { title : string
@@ -263,6 +279,16 @@ type pull_cache =
 
 let pull_caches : (string, pull_cache) Hashtbl.t = Hashtbl.create 4
 
+let name_generation = ref 0
+
+(* A name can be arbitrary inline text. Limit negative entries without
+   evicting resolved anchors or overwriting a locally minted UUID. *)
+let remember_missing cache generation key =
+  if generation = !name_generation && String.length key <= 256
+     && Hashtbl.length cache.c_name_uuid < 4096
+     && not (Hashtbl.mem cache.c_name_uuid key)
+  then Hashtbl.add cache.c_name_uuid key ""
+
 let repo_cache repo =
   match Hashtbl.find_opt pull_caches repo with
   | Some c -> c
@@ -292,6 +318,7 @@ let invalidated_gens = ref Uuid_gens.empty
 let invalidation () = (!reset_gen, !invalidated_gens)
 
 let invalidate_pull_caches () =
+  incr name_generation;
   Hashtbl.reset pull_caches;
   incr reset_gen;
   invalidated_gens := Uuid_gens.empty
@@ -300,28 +327,20 @@ let invalidate_pull_caches () =
    repo cache, so each op re-pulled every [[ref]]/anchor title on the
    page (the N+1 pull storm in the profile) *)
 let invalidate_pull_uuids (uuids : string list) =
-  match uuids with
-  | [] -> ()
-  | _ ->
-      invalidated_gens :=
-        List.fold_left
-          (fun m u ->
-            incr invalidation_gen;
-            Uuid_gens.add u !invalidation_gen m)
-          !invalidated_gens uuids;
-      Hashtbl.iter
-        (fun _repo (c : pull_cache) ->
-          List.iter (Hashtbl.remove c.c_uuid_meta) uuids;
-          (* name entries store the resolved uuid — remove ones whose
-             target entity changed *)
-          let names =
-            Hashtbl.fold
-              (fun name u acc ->
-                if List.mem u uuids then name :: acc else acc)
-              c.c_name_uuid []
-          in
-          List.iter (Hashtbl.remove c.c_name_uuid) names)
-        pull_caches
+  incr name_generation;
+  invalidated_gens :=
+    List.fold_left
+      (fun m u ->
+        incr invalidation_gen;
+        Uuid_gens.add u !invalidation_gen m)
+      !invalidated_gens uuids;
+  Hashtbl.iter
+    (fun _repo c ->
+      List.iter (Hashtbl.remove c.c_uuid_meta) uuids;
+      Hashtbl.filter_map_inplace
+        (fun _ u -> if u = "" || List.mem u uuids then None else Some u)
+        c.c_name_uuid)
+    pull_caches
 
 (* uuids minted by a local title save (the [[name]] -> [[uuid]] rewrite):
    the save's own broadcast invalidates c_uuid_meta before the anchor's
@@ -358,7 +377,7 @@ let prime_pull_meta ~name ~uuid ~entity =
 
 (* batch-fill both caches from a get-blocks response — a page's [[ref]]
    anchors then mount on hits instead of paying a thread-api/pull each *)
-let prime_pull_caches repo (w : Wire.t) =
+let prime_pull_caches ~generation repo (w : Wire.t) =
   let cache = repo_cache repo in
   List.iter
     (fun pair ->
@@ -378,9 +397,10 @@ let prime_pull_caches repo (w : Wire.t) =
          on every mount *)
       (match Wire.get pair "id" with
        | Some (Wire.String s) when not (Wire.is_uuid_string s) ->
-           Hashtbl.replace cache.c_name_uuid
-             (String.lowercase_ascii s)
-             (Option.value uuid ~default:"")
+           let key = String.lowercase_ascii s in
+           (match uuid with
+            | Some u -> Hashtbl.replace cache.c_name_uuid key u
+            | None -> remember_missing cache generation key)
        | _ -> ()))
     (Wire.elems w)
 
@@ -448,14 +468,15 @@ let uuid_meta_state context uuid ~fallback ?(miss = None) () =
 (* name-based ref -> resolved entity uuid via thread-api/pull (empty string
    until the pull returns; cljs resolves through a react subscription) *)
 let name_uuid_state context name =
-  let st = Signal.state context.Lui_ui.ui_scheduler "" in
-  let sync = ref true in
+  let initial = ref "" and state = ref None in
+  let resolve u =
+    match !state with Some st -> Runtime.signal_set st u | None -> initial := u
+  in
   Render_state.with_repo (fun repo ->
       let cache = repo_cache repo in
       let key = String.lowercase_ascii name in
       match Hashtbl.find_opt cache.c_name_uuid key with
-      | Some u ->
-          if !sync then Signal.set st u else Runtime.signal_set st u
+      | Some u -> resolve u
       | None ->
           (* The route page is already in hand. [[Hub]] on a Hub
              backlink must not each pay a thread-api/pull before the
@@ -470,10 +491,11 @@ let name_uuid_state context name =
                    Hashtbl.replace cache.c_name_uuid key u;
                    Hashtbl.replace cache.c_uuid_meta u
                      (plain_ref_meta p.Model.page_title true false);
-                   if !sync then Signal.set st u else Runtime.signal_set st u
+                   resolve u
                | None -> ())
            | _ -> ());
           if not !seeded then
+            let generation = !name_generation in
             ignore
               ((let* w =
                   Runtime.invoke3 "thread-api/pull" (Wire.String repo)
@@ -484,10 +506,11 @@ let name_uuid_state context name =
                 (match Wire.map_get_uuid w "block/uuid" with
                  | Some u ->
                      Hashtbl.replace cache.c_name_uuid key u;
-                     Runtime.signal_set st u
-                 | None -> ());
+                     resolve u
+                 | None -> if w = Wire.Nil then remember_missing cache generation key);
                 Js.Promise.resolve ())));
-  sync := false;
+  let st = Signal.state context.Lui_ui.ui_scheduler !initial in
+  state := Some st;
   st
 
 let link_hover_serial = ref 0
@@ -532,6 +555,8 @@ let external_link ?(label = "") href label_els =
           emit_json phase rect
     in
     link ~url:href ~target:`blank
+      ?foreground:(if local then None else
+        Some "var(--lx-accent-11, var(--ls-link-text-color))")
       ?icon:(if local then Some (`app "file") else None)
       ?on_press:(if local && Daemon_client.is_electron ()
         then Some (fun _ -> Ui_services.env_open_url href) else None)
@@ -580,27 +605,26 @@ let block_ref uuid =
     ~value:""
     [ block_ref_anchor uuid ]
 
-(* cljs .as-plain-image-link / asset-container sizes the image at its
-   natural dimensions, capped by the container. Keep the browser's plain
-   img behavior on web; native uses the image kind so the host's decoded
-   bitmap can provide the same intrinsic measurement. *)
+(* Keep the same outer box before and after decoding. Metadata-free
+   images fit inside the reservation without forcing a new aspect ratio. *)
+let image_box width height =
+  match width, height with
+  | Some w, Some h -> w, h
+  | Some w, None -> w, max 1 (w * 3 / 4)
+  | None, Some h -> max 1 (h * 4 / 3), h
+  | None, None -> 250, 187
+
 let image_el ~src ~alt ~width ~height =
   let src = Platform.media_url src in
-  (* reserve the declared box before the image loads so the page does
-     not reflow: width/height props pin the container, and with only one
-     dimension the aspect ratio still holds the other *)
-  let size_props =
-    (match width with Some w -> [ Ui_components.Prop.width w ] | None -> [])
-    @ (match height with Some h -> [ Ui_components.Prop.height h ] | None -> [])
-  in
  Lui_elements.custom (fun context parent ->
   if Lui_ui.host context = Lui_protocol.GenericHost then
+    let w, h = image_box width height in
     Lui_elements.mount context ?parent (box ~style_class:"asset-container image normalize"
        [ Ui_components.with_props
-           ([Ui_components.Prop.display `inline_flex; Ui_components.Prop.overflow `hidden] @ size_props)
-           (row ~corner_radius:4 ~cross:`start
-              [Ui_components.with_props size_props
-                 (image ~url:src ~alt ~loading:`lazy_ ~referrer_policy:`no_referrer [])]) ])
+           [Ui_components.Prop.display `inline_flex; Ui_components.Prop.overflow `hidden]
+           (row ~corner_radius:4 ~width:w ~height:h ~cross:`center
+              [image ~url:src ~alt ?width ?height ~max_width:w ~max_height:h
+                 ~loading:`lazy_ ~referrer_policy:`no_referrer []]) ])
   else
     Lui_elements.mount context ?parent (D.el ~tag:"div" ~style_class:"asset-container image normalize"
        [ Ui_components.with_props
@@ -608,8 +632,10 @@ let image_el ~src ~alt ~width ~height =
            (row ~corner_radius:4 ~cross:`start
               [D.el ~tag:"img"
                  ~attrs:
-                   [ ("src", src); ("alt", alt); ("loading", "lazy")
-                   ; ("referrerpolicy", "no-referrer") ]
+                   ([ ("src", src); ("alt", alt); ("loading", "lazy")
+                    ; ("referrerpolicy", "no-referrer") ]
+                    @ Option.to_list (Option.map (fun w -> "width", string_of_int w) width)
+                    @ Option.to_list (Option.map (fun h -> "height", string_of_int h) height))
                  []]) ]))
 
 (* cljs asset-link pdf branch: a ![alt](x.pdf) embed renders
@@ -1342,9 +1368,12 @@ let video_embed_parent_width ~uuid ~macro_name ~macro_id ~occurrence =
    .video-embed-resize-handle. The shell is a horizontal flex row; the
    handle's negative left margin overlays it at the frame's trailing
    edge without CSS positioning, so the same geometry works on native. *)
+let video_frame_width width = max 160 (Option.value ~default:560 width)
+let video_frame_height width = width * 9 / 16
+
 let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
     ?width inner =
-  let initial_w = max 160 (Option.value ~default:560 width) in
+  let initial_w = video_frame_width width in
  Lui_elements.scoped (fun context ->
   let width_state = Signal.state context.Lui_ui.ui_scheduler initial_w in
   let width_s = Signal.value width_state in
@@ -1455,7 +1484,7 @@ let video_embed_shell ~macro_name ~macro_id ~uuid ~arguments ~occurrence
                ; ( "height"
                  , Signal.map
                      (fun w ->
-                       Lui_protocol.StringValue (string_of_int ((w * 9) / 16) ^ "px"))
+                       Lui_protocol.StringValue (string_of_int (video_frame_height w) ^ "px"))
                      width_s )
                ]
              [ inner ]
@@ -1912,8 +1941,23 @@ let hiccup_img_el ~cls ~attrs : t =
       | _ -> None
     in
     let media_src = Option.map Platform.media_url raw_src in
-    Lui_elements.mount context ?parent (image ?width ?height ?url:media_src ?alt ?loading ?referrer_policy
-       ~style_class:cls []))
+    let w,h = image_box width height in
+    let img = image ?width ?height ~max_width:w ~max_height:h ?url:media_src ?alt ?loading
+        ?referrer_policy ~style_class:cls [] in
+    Lui_elements.mount context ?parent
+      (if Option.is_some width && Option.is_some height then img
+       else row ~width:w ~height:h ~cross:`center [img]))
+
+let embedded_dimensions tag attrs =
+  let style = Option.value (List.assoc_opt "style" attrs) ~default:"" in
+  let width = hiccup_dimension attrs style "width"
+  and height = hiccup_dimension attrs style "height" in
+  match tag with
+  | "img" -> image_box width height
+  | "audio" | "video" | "iframe" ->
+      Option.value width ~default:300,
+      Option.value height ~default:(if tag = "audio" then 32 else 150)
+  | _ -> invalid_arg "Expected an embedded media tag"
 
 let rec hiccup_node ?(data_attrs = []) spec rest =
   let tag, spec_id, spec_cls = split_tag_spec spec in
@@ -1940,17 +1984,9 @@ let rec hiccup_node ?(data_attrs = []) spec rest =
       (if tag = "img" then hiccup_img_el ~cls ~attrs
        else
          let media_ext_props =
-           if tag <> "audio" && tag <> "video" then []
+           if tag <> "audio" && tag <> "video" && tag <> "iframe" then []
            else begin
-             let style = Option.value (List.assoc_opt "style" attrs) ~default:"" in
-             (* Raw media elements are replaced elements in HTML. The native
-                host has no browser default object size, so without explicit
-                dimensions an audio element collapses to zero height and its
-                controls vanish both interactively and in export. *)
-             let fallback_width, fallback_height =
-               if tag = "audio" then 300, 32 else 300, 150 in
-             let width = Option.value (hiccup_dimension attrs style "width") ~default:fallback_width in
-             let height = Option.value (hiccup_dimension attrs style "height") ~default:fallback_height in
+             let width, height = embedded_dimensions tag attrs in
              [ "width", Lui_protocol.StringValue (Printf.sprintf "%dpx" width)
              ; "height", Lui_protocol.StringValue (Printf.sprintf "%dpx" height) ]
            end
@@ -2057,7 +2093,7 @@ type span_tok = { tok_start : int; tok_stop : int; tok_spec : run_spec }
 let footnote_anchor ~back name =
   let encoded = Ui_services.uri_encode_component name in
   let own, target = if back then "fn.", "fnr." else "fnr.", "fn." in
-  let marker = if back then {js|\u21a9\ufe0e|js} else "" in
+  let marker = if back then {js|↩︎|js} else "" in
   let anchor = link ~url:"#" ~target:`self_
     ~accessibility_identifier:(own ^ encoded)
     ~data_attrs:[(if back then "data-footnote-back" else "data-footnote-ref"), name]
@@ -2320,6 +2356,83 @@ let function_macro_el ?source query_function expression =
             Option.fold ~none:fallback ~some:result_text (value results)) results)
           ~ext_prop_signals [])
 
+let markdown_image s i =
+  if Str_util.starts_at s i "![" then
+    match find_sub s (i + 2) "](" with
+    | j when j >= i + 2 -> (
+        match find_sub s (j + 2) ")" with
+        | k when k > j + 2 ->
+            let alt = sub s (i + 2) (j - i - 2) in
+            let src = sub s (j + 2) (k - j - 2) in
+            (* mldoc image metadata suffix {:height h :width w} — consumed
+               (never literal) and used to reserve the box before load *)
+            let meta, after =
+              if Str_util.starts_at s (k + 1) "{:" then
+                match find_sub s (k + 2) "}" with
+                | m when m > k + 2 -> (Some (sub s (k + 2) (m - k - 2)), m + 1)
+                | _ -> (None, k + 1)
+              else (None, k + 1)
+            in
+            let meta_int key =
+              match meta with
+              | None -> None
+              | Some m ->
+                  let toks =
+                    List.filter (fun t -> String.trim t <> "")
+                      (String.split_on_char ' ' m)
+                  in
+                  let rec scan = function
+                    | k1 :: v :: _ when k1 = ":" ^ key ->
+                        let v = String.trim v in
+                        let v =
+                          if String.length v > 0 && v.[String.length v - 1] = ',' then
+                            String.sub v 0 (String.length v - 1)
+                          else v
+                        in
+                        (match float_of_string_opt v with
+                         | Some f -> Some (int_of_float (Float.round f))
+                         | None -> None)
+                    | _ :: rest -> scan rest
+                    | [] -> None
+                  in
+                  scan toks
+            in
+            Some (src, alt, meta_int "width", meta_int "height", after)
+        | _ -> None)
+    | _ -> None
+  else None
+
+let pdf_source src =
+  Str_util.ends_with
+    (String.lowercase_ascii (src |> String.split_on_char '#' |> List.hd
+      |> String.split_on_char '?' |> List.hd)) ".pdf"
+
+(* Only inspect media-shaped titles. Never mount a player or fetch an
+   image just to compute an offscreen extent. *)
+let media_preview_dimensions title =
+  if Str_util.starts_with title "![" then
+    match markdown_image title 0 with
+    | Some (src, _, width, height, _) when not (pdf_source src) -> Some (image_box width height)
+    | _ -> None
+  else if Str_util.starts_with title "{{" then
+    match video_macros title with
+    | {start=0; arguments; _} :: _ ->
+        let w = video_frame_width (video_width arguments) in
+        Some (w, video_frame_height w + 8)
+    | _ -> None
+  else if Str_util.starts_with title "[:" then
+    match (try Edn.parse title with _ -> Wire.Nil) with
+    | Wire.Array (Wire.Keyword spec :: rest) ->
+        let tag, _, _ = split_tag_spec spec in
+        if List.mem tag ["img"; "iframe"; "audio"; "video"] then
+          let attrs = match rest with
+            | Wire.Map kvs :: _ -> let _, _, attrs = hiccup_attr_map kvs in attrs
+            | _ -> [] in
+          Some (embedded_dimensions tag attrs)
+        else None
+    | _ -> None
+  else None
+
 let rec parse ?(refs = []) ?(self = "") ?(table = false) ?query_function
     ?(display_math_row = `Inline) ?(hard_breaks = false) ?(source_offsets = false) ?highlight s =
   let pieces = parse_phrasing ~refs ~self ~table ~query_function ?highlight s in
@@ -2451,8 +2564,11 @@ and try_bracket ~find ~refs ~self ~table ~query_function s i =
                        (Option.value alias_label ~default:target,
                         target_start, target_end) )
              | None ->
+                 let label_content = parse ~refs ~self ~table ?query_function label in
                  Some
-                   ( external_link ~label url (parse ~refs ~self ~table ?query_function label)
+                   ( (* The link accepts standard children. A transparent row
+                        keeps rich label nodes inside the clickable link. *)
+                     external_link ~label url [row ~display:`contents label_content]
                    , k + 1 - i
                    , Rs_atomic ((if label = "" then url else label), "ed-link") ))
         | _ -> None)
@@ -2473,16 +2589,23 @@ and page_ref ?(tag = false) ?label ~refs ~self ?(table = false) name =
     let st = name_uuid_state context name in
     let uuid_sig = (Signal.value st) in
     if tag then
-      Lui_elements.mount context ?parent (preview_link (page_link ~tag:true ~uuid_sig name))
+      Lui_elements.mount context ?parent (page_link ~tag:true ~uuid_sig ~preview:true name)
     else
       let model_source = Runtime.model_signal () in
-      Lui_elements.mount context ?parent (D.el ~tag:"span" ~style_class:"page-reference"
-        ~attrs_signal_v:
-          (Logseq_el.attrs_signal uuid_sig
-             (fun u -> [ ("data-ref", if u = "" then name else u) ]))
-        [ bracket_if_shown model_source "[["
-        ; preview_link (page_link ~tag:false ?label ~uuid_sig name)
-        ; bracket_if_shown model_source "]]" ]))
+      let left, right = reference_brackets context ~table in
+      let children =
+        [ bracket_if_shown model_source left
+        ; page_link ~tag:false ?label ~uuid_sig ~preview:true name
+        ; bracket_if_shown model_source right ]
+      in
+      Lui_elements.mount context ?parent
+        (if native_inline_parent context parent then D.fragment children
+         else
+           D.el ~tag:"span" ~style_class:"page-reference"
+             ~attrs_signal_v:
+               (Logseq_el.attrs_signal uuid_sig
+                  (fun u -> [ ("data-ref", if u = "" then name else u) ]))
+             children))
 
 (* [[uuid]] — resolved via thread-api/pull.  cljs drops the
    .page-reference chrome when the uuid does not resolve: the row is just
@@ -2537,14 +2660,13 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
           | None -> []
         in
         let reference_link =
-          preview_link
-            (Ui_components.with_props
+          Ui_components.with_props
                [ ( Ui_components.Prop.hover_foreground
                      "var(--lx-accent-11, \
                       var(--ls-link-text-hover-color))" )
                ; Ui_components.Prop.position `relative ]
                (link ~url:"#" ~target:`self_
-                  ~style_class:"page-ref"
+                  ~style_class:"preview-ref-link page-ref"
                   ~foreground:
                     "var(--lx-accent-11, var(--ls-link-text-color))"
                   ~data_attrs:[ ("data-uuid", uuid); ("tabindex", "0")
@@ -2558,24 +2680,29 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
                    | None ->
                        [ row ~display:`contents
                            (if is_math then [ katex_el ~block:false ~display:false (first_line title) ]
-                            else parse ~refs:child_refs ~self:uuid ~table (first_line title)) ])))
+                            else parse ~refs:child_refs ~self:uuid ~table (first_line title)) ]))
         in
+        let left, right = reference_brackets context ~table in
         let children =
-          [ bracket_if_shown model_source "[["
+          [ bracket_if_shown model_source left
           ; reference_link
-          ; bracket_if_shown model_source "]]" ]
+          ; bracket_if_shown model_source right ]
         in
-        D.el ~tag:"span" ~style_class:"page-reference"
-          ~attrs:
-            [ ("data-ref", data_ref)
-            ; ("style", "border-radius:4px;transition:background 0.15s")
-            ]
-          children)
+        Lui_elements.custom (fun context parent ->
+          Lui_elements.mount context ?parent
+            (if native_inline_parent context parent then D.fragment children
+             else
+               D.el ~tag:"span" ~style_class:"page-reference"
+                 ~attrs:
+                   [ ("data-ref", data_ref)
+                   ; ("style", "border-radius:4px;transition:background 0.15s")
+                   ]
+                 children)))
     (Signal.value st)))
 
 (* Table titles display resolved tags as text, like master, while
    inline tags in blocks remain links. *)
-and resolved_tag_ref ~refs ~self ?(table = false) uuid : t =
+and resolved_tag_ref ~refs ~self ?(table = false) ?(preview = false) uuid : t =
  Lui_elements.scoped (fun context ->
   ignore (refs, self);
   let st =
@@ -2586,7 +2713,7 @@ and resolved_tag_ref ~refs ~self ?(table = false) uuid : t =
     text ~value:(reactive (fun meta -> "#" ^ meta.title) title_sig) []
   else Ui_components.tag_link_appearance ~in_block:true (Ui_components.with_props
      [ Ui_components.Prop.position `relative ]
-     (link ~url:"#" ~target:`self_ ~style_class:"tag"
+     (link ~url:"#" ~target:`self_ ~style_class:(if preview then "preview-ref-link tag" else "tag")
     ~data_attrs:
       (reactive
          (fun { title = n; _ } ->
@@ -2850,9 +2977,9 @@ and try_hash ~refs ~self ~table s i =
     | j when j > i + 3 ->
         let inner = sub s (i + 3) (j - i - 3) in
         if Wire.is_uuid_string inner then
-          let tag = resolved_tag_ref ~refs ~self ~table inner in
+          let tag = resolved_tag_ref ~refs ~self ~table ~preview:true inner in
           Some
-            ( (if table then tag else preview_link tag)
+            ( tag
             , j + 2 - i
             , Rs_atomic (inner, "ed-tag ed-tag-ref") )
         else
@@ -2894,9 +3021,9 @@ and try_hash ~refs ~self ~table s i =
         let name = sub raw 0 k in
         let tag =
           if table then text ~value:("#" ^ name) []
-          else preview_link (Lui_elements.scoped (fun context ->
+          else (Lui_elements.scoped (fun context ->
             let st = name_uuid_state context name in
-            page_link ~tag:true ~uuid_sig:(Signal.value st) name))
+            page_link ~tag:true ~uuid_sig:(Signal.value st) ~preview:true name))
         in
         Some (tag, k + 1, Rs_atomic ("#" ^ name, "ed-tag"))
 
@@ -2908,58 +3035,11 @@ and try_paren s i =
 
 (* ![alt](src) *)
 and try_image s i =
-  if Str_util.starts_at s i "![" then
-    match find_sub s (i + 2) "](" with
-    | j when j >= i + 2 -> (
-        match find_sub s (j + 2) ")" with
-        | k when k > j + 2 ->
-            let alt = sub s (i + 2) (j - i - 2) in
-            let src = sub s (j + 2) (k - j - 2) in
-            (* mldoc image metadata suffix {:height h :width w} — consumed
-               (never literal) and used to reserve the box before load *)
-            let meta, after =
-              if Str_util.starts_at s (k + 1) "{:" then
-                match find_sub s (k + 2) "}" with
-                | m when m > k + 2 -> (Some (sub s (k + 2) (m - k - 2)), m + 1)
-                | _ -> (None, k + 1)
-              else (None, k + 1)
-            in
-            let meta_int key =
-              match meta with
-              | None -> None
-              | Some m ->
-                  let toks =
-                    List.filter (fun t -> String.trim t <> "")
-                      (String.split_on_char ' ' m)
-                  in
-                  let rec scan = function
-                    | k1 :: v :: _ when k1 = ":" ^ key ->
-                        let v = String.trim v in
-                        let v =
-                          if String.length v > 0 && v.[String.length v - 1] = ',' then
-                            String.sub v 0 (String.length v - 1)
-                          else v
-                        in
-                        (match float_of_string_opt v with
-                         | Some f -> Some (int_of_float (Float.round f))
-                         | None -> None)
-                    | _ :: rest -> scan rest
-                    | [] -> None
-                  in
-                  scan toks
-            in
-            let el =
-              if
-                Str_util.ends_with
-                  (String.lowercase_ascii (src |> String.split_on_char '#' |> List.hd
-                    |> String.split_on_char '?' |> List.hd)) ".pdf"
-              then pdf_link_el ~src ~alt
-              else image_el ~src ~alt ~width:(meta_int "width") ~height:(meta_int "height")
-            in
-            Some (el, after - i, Rs_atomic (alt, "ed-image"))
-        | _ -> None)
-    | _ -> None
-  else None
+  match markdown_image s i with
+  | None -> None
+  | Some (src, alt, width, height, after) ->
+      let el = if pdf_source src then pdf_link_el ~src ~alt else image_el ~src ~alt ~width ~height in
+      Some (el, after - i, Rs_atomic (alt, "ed-image"))
 
 (* `code` *)
 and try_code s i =
@@ -2973,14 +3053,17 @@ and try_code s i =
 
 (* Markdown bold and italic use the same delimiter scan for * and _. *)
 and try_emphasis ~refs ~self ~table ~query_function marker s i =
+  let word = function 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' -> true | _ -> false in
   let doubled = marker ^ marker in
   let delim, tag, cls =
     if Str_util.starts_at s i doubled then doubled, "b", "ed-bold"
     else marker, "i", "ed-italic"
   in
   let len = String.length delim in
-  match find_sub s (i + len) delim with
-  | j when j > i + len ->
+  if marker = "_" && i > 0 && word s.[i - 1] then None
+  else match find_sub s (i + len) delim with
+  | j when j > i + len
+           && (marker <> "_" || j + len = String.length s || not (word s.[j + len])) ->
       let children = parse_phrasing ~refs ~self ~table ~query_function (sub s (i + len) (j - i - len)) in
       Some (Styled (tag, i + len, children), j + len - i, Rs_wrapped (len, len, true, cls, false))
   | _ -> None

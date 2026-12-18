@@ -25,14 +25,18 @@ let plain_map_wire db (e : entity) : Wire.t =
   Plain_value.with_explicit_ref_fields_recursive
     (Plain_value.entity_forward_map db e)
 
-(* page tags as [{ident, title}] — the UI needs both (ident for
-   class checks, title for data-page-tags) *)
+(* Carry tag identity and icons with the route so a page can render from one snapshot. *)
 let tags_wire (page : entity) : Wire.t =
   Wire.List
     (List.map
        (fun (t : entity) ->
          Wire.Map
-           [ ( Wire.keyword "ident",
+           [ Wire.keyword "db/id", Wire.Int t.id
+           ; Wire.keyword "block/uuid", Ds_wire.transit_of_value
+               (Option.value (Ldb.value t "block/uuid") ~default:Nil)
+           ; Wire.keyword "icon", Ds_wire.transit_of_value
+               (Option.value (Ldb.value t "logseq.property/icon") ~default:Nil)
+           ; ( Wire.keyword "ident",
                match Ldb.ident_of t with
                | Some i -> Wire.String i
                | None -> Wire.nil )
@@ -71,7 +75,9 @@ let get_journal_page_by_day args =
               | None -> Wire.nil)
          | None -> Wire.nil))
 
-let () = Dispatcher.register "thread-api/get-journal-page-by-day" get_journal_page_by_day
+(* A sequential request can seek directly to the previous page boundary.
+   Keep only scalar keys so an old database or lazy scan cannot stay alive. *)
+let journal_cursor = ref None
 
 (* :thread-api/get-latest-journals [repo n ?offset] *)
 let get_latest_journals args =
@@ -80,14 +86,23 @@ let get_latest_journals args =
       let offset =
         Option.value (Option.bind (arg args 2) Wire.as_int) ~default:0
       in
-      let js =
-        Ldb.get_latest_journals db |> Seq.drop offset |> Seq.take n
-        |> List.of_seq
+      let today = Ldb.journal_today () in
+      let pages =
+        match !journal_cursor with
+        | Some (uid, date, next, after)
+          when uid = db.db_uid && date = today && next = offset ->
+            Ldb.get_latest_journals ~today ~after db
+        | _ -> Ldb.get_latest_journals ~today db |> Seq.drop offset
       in
+      let js = pages |> Seq.take n |> List.of_seq in
+      journal_cursor :=
+        (match List.rev js with
+         | last :: _ ->
+             Option.map (fun day -> db.db_uid, today, offset + List.length js, (day, last.id))
+               (Ldb.int64_value last "block/journal-day")
+         | [] -> None);
       Db_worker_effect.pure
         (Wire.Array (List.map (page_summary db) js)))
-
-let () = Dispatcher.register "thread-api/get-latest-journals" get_latest_journals
 
 (* :thread-api/page-exists? [repo page-name tags] *)
 let page_exists args =
@@ -115,8 +130,6 @@ let page_exists args =
             | Some name -> Ldb.page_exists db name tags
             | None -> false)))
 
-let () = Dispatcher.register "thread-api/page-exists?" page_exists
-
 (* :thread-api/get-case-page [repo page-name-or-uuid] *)
 let get_case_page args =
   with_conn args (fun db ->
@@ -125,8 +138,6 @@ let get_case_page args =
         (match Option.bind ref_v (Ldb.get_case_page db) with
          | Some e -> Ds_wire.entity_map_wire e
          | None -> Wire.nil))
-
-let () = Dispatcher.register "thread-api/get-case-page" get_case_page
 
 (* :thread-api/get-tags-by-name [repo name] *)
 let get_tags_by_name args =
@@ -140,8 +151,6 @@ let get_tags_by_name args =
              |> List.filter_map (fun (d : datom) -> Ldb.ent_of_id db d.e)
              |> List.filter Ldb.is_class
              |> fun es -> Wire.Array (List.map Ds_wire.entity_map_wire es)))
-
-let () = Dispatcher.register "thread-api/get-tags-by-name" get_tags_by_name
 
 (* :thread-api/get-block-parent [repo block-uuid] *)
 let get_block_parent args =
@@ -159,8 +168,6 @@ let get_block_parent args =
                    | Some p -> Ds_wire.entity_map_wire p
                    | None -> Wire.nil)
               | None -> Wire.nil)))
-
-let () = Dispatcher.register "thread-api/get-block-parent" get_block_parent
 
 (* handler/page.cljs block-ref-entity *)
 let block_ref_entity db (t : Wire.t) : entity option =
@@ -191,8 +198,6 @@ let get_block_page_info args =
               | None -> Wire.nil)
          | None -> Wire.nil))
 
-let () = Dispatcher.register "thread-api/get-block-page-info" get_block_page_info
-
 (* :thread-api/get-block-immediate-children [repo block-uuid] *)
 let get_block_immediate_children args =
   with_conn args (fun db ->
@@ -212,8 +217,6 @@ let get_block_immediate_children args =
                   Wire.Array (List.map child_wire (Ldb.get_children parent))
               | None -> Wire.Array [])
          | None -> Wire.Array []))
-
-let () = Dispatcher.register "thread-api/get-block-immediate-children" get_block_immediate_children
 
 (* :thread-api/get-block-sibling [repo block-id direction] *)
 let get_block_sibling args =
@@ -241,8 +244,6 @@ let get_block_sibling args =
               | Some s -> plain_map_wire db s
               | None -> Wire.nil)
          | _ -> Wire.nil))
-
-let () = Dispatcher.register "thread-api/get-block-sibling" get_block_sibling
 
 (* :thread-api/get-route-title [repo route-name] *)
 let get_route_title args =
@@ -276,8 +277,6 @@ let get_route_title args =
                   else
                     Wire.nil)))
 
-let () = Dispatcher.register "thread-api/get-route-title" get_route_title
-
 (* :thread-api/get-file-content [repo path] *)
 let get_file_content args =
   with_conn args (fun db ->
@@ -295,8 +294,6 @@ let get_file_content args =
               | None -> Wire.nil)
          | None -> Wire.nil))
 
-let () = Dispatcher.register "thread-api/get-file-content" get_file_content
-
 (* :thread-api/get-key-value [repo key] *)
 let get_key_value args =
   with_conn args (fun db ->
@@ -305,8 +302,6 @@ let get_key_value args =
         (match Option.bind key (Ldb.get_key_value db) with
          | Some v -> Ds_wire.transit_of_value v
          | None -> Wire.nil))
-
-let () = Dispatcher.register "thread-api/get-key-value" get_key_value
 
 (* :thread-api/get-rtc-graph-uuid [repo] *)
 let get_rtc_graph_uuid args =
@@ -320,8 +315,6 @@ let get_rtc_graph_uuid args =
               | None -> Wire.nil)
          | None -> Wire.nil))
 
-let () = Dispatcher.register "thread-api/get-rtc-graph-uuid" get_rtc_graph_uuid
-
 (* :thread-api/get-graph-uuid [repo] *)
 let get_graph_uuid args =
   with_conn args (fun db ->
@@ -329,8 +322,6 @@ let get_graph_uuid args =
         (match Ldb.get_graph_rtc_uuid db, Ldb.get_graph_local_uuid db with
          | Some v, _ | None, Some v -> Ds_wire.transit_of_value v
          | None, None -> Wire.nil))
-
-let () = Dispatcher.register "thread-api/get-graph-uuid" get_graph_uuid
 
 let page_title_identity (page : entity) : Wire.t =
   let fields =
@@ -400,12 +391,25 @@ let get_all_page_titles args =
                 if include_metadata then page_title_metadata page else title)
               pages)))
 
-let () = Dispatcher.register "thread-api/get-all-page-titles" get_all_page_titles
-
 (* handler/graph.cljs favorite-page *)
 let favorites_page_name = "$$$favorites"
 
 let favorite_page db = Ldb.get_page db (String favorites_page_name)
+
+(* Plain entity titles already resolve page references. Navigation also
+   needs readable block references, while routes and SDK users retain
+   the source title and its UUIDs. *)
+let with_navigation_title page key wire =
+  match Wire.get key wire with
+  | Some (Wire.String title) when Db_content.title_has_id_ref (Some title) ->
+      (match Db_content.recur_replace_uuid_in_block_title page with
+       | Some label when label <> title ->
+           Cljs_map.assoc wire "navigation-title" (Wire.String label)
+       | _ -> wire)
+  | _ -> wire
+
+let navigation_page db page =
+  with_navigation_title page "block/title" (plain_map_wire db page)
 
 (* :thread-api/get-favorite-pages [repo] *)
 let get_favorite_pages args =
@@ -418,9 +422,7 @@ let get_favorite_pages args =
              |> List.filter_map (fun block -> Ldb.ref_ent block "block/link")
              |> Delete_blocks.distinct_entities
              |> List.filter (fun e -> not (Ldb.recycled e))
-             |> fun es -> Wire.Array (List.map (plain_map_wire db) es)))
-
-let () = Dispatcher.register "thread-api/get-favorite-pages" get_favorite_pages
+             |> fun es -> Wire.Array (List.map (navigation_page db) es)))
 
 (* :thread-api/favorited-page? [repo page-block-uuid] *)
 let favorited_page args =
@@ -444,8 +446,6 @@ let favorited_page args =
                             | None -> false)
                  | _ -> false)
             | None -> false)))
-
-let () = Dispatcher.register "thread-api/favorited-page?" favorited_page
 
 (* :thread-api/get-recent-pages [repo page-ids] *)
 let get_recent_pages args =
@@ -479,9 +479,7 @@ let get_recent_pages args =
                       match Ldb.raw_title db e with
                       | Some (String s) -> Unicode.trim s = ""
                       | _ -> true))
-            |> List.map (plain_map_wire db))))
-
-let () = Dispatcher.register "thread-api/get-recent-pages" get_recent_pages
+            |> List.map (navigation_page db))))
 
 (* :thread-api/get-block-source [repo id] — :db/id of first
    :block/_alias of the entity. *)
@@ -499,8 +497,6 @@ let get_block_source args =
               | src :: _ -> Wire.Int src.id
               | [] -> Wire.nil)
          | None -> Wire.nil))
-
-let () = Dispatcher.register "thread-api/get-block-source" get_block_source
 
 (* :thread-api/get-block-parents [repo id depth] — parents
    farthest-first, each as entity map + explicit :db/id/:block/title. *)
@@ -547,8 +543,6 @@ let get_block_parents args =
               | _ -> Wire.List [])
          | None -> Wire.List []))
 
-let () = Dispatcher.register "thread-api/get-block-parents" get_block_parents
-
 (* :thread-api/get-alias-source-page [repo page-id] — entity->map of
    the first :block/_alias entity. *)
 let get_alias_source_page args =
@@ -560,8 +554,6 @@ let get_alias_source_page args =
               | Some src -> Ds_wire.entity_map_wire src
               | None -> Wire.nil)
          | None -> Wire.nil))
-
-let () = Dispatcher.register "thread-api/get-alias-source-page" get_alias_source_page
 
 (* :thread-api/get-bidirectional-properties [repo {:keys [target-id]}] *)
 let get_bidirectional_properties args =
@@ -590,8 +582,6 @@ let get_bidirectional_properties args =
                       ])
                   (Ldb.get_bidirectional_properties db target_id))
          | None -> Wire.nil))
-
-let () = Dispatcher.register "thread-api/get-bidirectional-properties" get_bidirectional_properties
 
 (* :thread-api/get-page-route-info [repo page-id-name-or-uuid] *)
 let get_page_route_info args =
@@ -689,10 +679,8 @@ let get_page_route_info args =
                           ]
                     | None -> base
                   in
-                  Wire.Map base)
+                  with_navigation_title page "page-title" (Wire.Map base))
          | None -> Wire.nil))
-
-let () = Dispatcher.register "thread-api/get-page-route-info" get_page_route_info
 
 (* :thread-api/get-block-by-page-name-and-block-route-name
    [repo page-id-name-or-uuid route-name] — {:block/uuid} only. *)
@@ -713,8 +701,8 @@ let get_block_by_page_name_and_block_route_name args =
               | _ -> Wire.nil)
          | _ -> Wire.nil))
 
-let () =
-  Dispatcher.register "thread-api/get-block-by-page-name-and-block-route-name"
+let register_get_block_by_page_name_and_block_route_name () =
+  Read_query.register "thread-api/get-block-by-page-name-and-block-route-name"
     get_block_by_page_name_and_block_route_name
 
 (* :thread-api/get-block-refs — [:db/id? eid] → plain ref block maps *)
@@ -732,8 +720,6 @@ let get_block_refs args =
                   res.Db_reference.ref_blocks)
          | None -> Wire.nil))
 
-let () = Dispatcher.register "thread-api/get-block-refs" get_block_refs
-
 (* :thread-api/get-unlinked-references — [:db/id? eid] → plain block maps
    of unlinked mentions (title contains page title, not in :block/refs) *)
 let get_unlinked_references args =
@@ -747,8 +733,8 @@ let get_unlinked_references args =
                   (Db_view.get_unlinked_references db eid))
          | None -> Wire.nil))
 
-let () =
-  Dispatcher.register "thread-api/get-unlinked-references"
+let register_get_unlinked_references () =
+  Read_query.register "thread-api/get-unlinked-references"
     get_unlinked_references
 
 (* :thread-api/get-unlinked-refs — [:db/id? eid] → plain maps for blocks
@@ -764,9 +750,8 @@ let get_unlinked_refs args =
                   (Db_view.get_unlinked_references db eid))
          | None -> Wire.nil))
 
-let () =
-  Dispatcher.register "thread-api/get-unlinked-refs" get_unlinked_refs
-
+let register_get_unlinked_refs () =
+  Read_query.register "thread-api/get-unlinked-refs" get_unlinked_refs
 
 module IntSet = Set.Make (Int)
 
@@ -892,6 +877,7 @@ let get_page_block_index db (ref_t : Wire.t) (initial_limit : Wire.t) : Wire.t =
         ; gb_root_render_data = false
         ; gb_include_collapsed_children = false
         ; gb_include_property_block = false
+        ; gb_reference_breadcrumb = false
         ; gb_show_empty_and_hidden_properties = false
         ; gb_render_data_only = false
         }
@@ -931,9 +917,31 @@ let page_parent_subtree db (page : entity) (have : entity_id list) :
       acc (Ldb.get_children e)
   in
   let extras = List.rev (walk [] page) in
-  Datascript.pull_many_string db "[*]"
+  Ds_timed.pull_many_string ~caller:__FUNCTION__ db "[*]"
     (List.map (fun (e : entity) -> Entity_id e.id) extras)
   |> List.filter_map (fun x -> x)
+
+(* Read each child once. Its wildcard pull already includes the two
+   exclusion attributes, and the tree builder orders siblings. *)
+let pull_page_subtree db (root_id : entity_id) =
+  let selector = Datascript.parse_pull_pattern_string db "[*]" in
+  let rec loop acc = function
+    | [] -> acc
+    | id :: rest ->
+        match Ds_timed.pull ~caller:__FUNCTION__ db selector (Entity_id id) with
+        | None -> loop acc rest
+        | Some block ->
+            let excluded = id <> root_id &&
+              (List.mem_assoc (Keyword "logseq.property/created-from-property") block.pulled_attrs
+               || List.mem_assoc (Keyword "block/closed-value-property") block.pulled_attrs) in
+            if excluded then loop acc rest
+            else
+              let pending = Seq.fold_left (fun pending (d : datom) ->
+                if d.e = root_id then invalid_arg "Cycle in page outline";
+                d.e :: pending) rest (datoms db Avet ~a:"block/parent" ~v:(Ref id) ()) in
+              loop (block :: acc) pending
+  in
+  loop [] [root_id]
 
 (* :thread-api/get-page-blocks-tree *)
 let get_page_blocks_tree args =
@@ -952,38 +960,30 @@ let get_page_blocks_tree args =
                  get_page_block_index db ref_t w
              | _ -> (
                  match Ldb.get_page db (Ds_wire.value_of_transit ref_t) with
-                 | Some page -> (
+                 | Some page -> Outliner_tree.cached_page_tree db page.id (fun () ->
                      (* the cljs UI renders a page's children by
                         :block/_parent traversal, so include blocks that
                         lost :block/page when tagged #Page (block->page
                         conversion retracts :block/page but keeps
                         :block/parent) *)
                      match Ldb.value page "block/uuid" with
-                     | Some (Uuid u) ->
+                     | Some (Uuid _) ->
                          let perf = Sys.getenv_opt "LOGSEQ_PERF" <> None in
                          let t0 = Time.monotonic_now () in
-                         let entities = Ldb.get_block_and_children db u in
+                         let blocks = pull_page_subtree db page.id in
                          let t1 = Time.monotonic_now () in
-                         let blocks =
-                           entities
-                           |> List.map (fun (e : entity) -> Entity_id e.id)
-                           |> Datascript.pull_many_string db "[*]"
-                           |> List.filter_map (fun x -> x)
-                         in
-                         let t2 = Time.monotonic_now () in
                          let tree =
                            Outliner_tree.page_blocks_vec_tree db blocks page
                          in
-                         let t3 = Time.monotonic_now () in
+                         let t2 = Time.monotonic_now () in
                          if perf then
                            Printf.eprintf
                              "[perf] get-page-blocks-tree entities=%d \
-                              fetch=%.0fms pull=%.0fms tree=%.0fms\n\
+                              pull=%.0fms tree=%.0fms\n\
                               %!"
                              (List.length blocks)
                              (Time.diff_monotonic_ms t0 t1)
-                             (Time.diff_monotonic_ms t1 t2)
-                             (Time.diff_monotonic_ms t2 t3);
+                             (Time.diff_monotonic_ms t1 t2);
                          Wire.Array tree
                      | _ ->
                          let blocks = Ldb.get_page_blocks db page.id in
@@ -999,8 +999,8 @@ let get_page_blocks_tree args =
                  | None -> Wire.nil))
          | None -> Wire.nil))
 
-let () =
-  Dispatcher.register "thread-api/get-page-blocks-tree" get_page_blocks_tree
+let register_get_page_blocks_tree () =
+  Read_query.register "thread-api/get-page-blocks-tree" get_page_blocks_tree
 
 (* :thread-api/ensure-local-graph-uuid [repo] -> existing or newly transacted local uuid *)
 let ensure_local_graph_uuid args =
@@ -1020,8 +1020,6 @@ let ensure_local_graph_uuid args =
                  ~tx_meta:[ "graph-open/ensure-local-graph-uuid?", Bool true ]
                  conn tx_edn);
             Db_worker_effect.pure (Wire.Uuid uuid)))
-
-let () = Dispatcher.register "thread-api/ensure-local-graph-uuid" ensure_local_graph_uuid
 
 (* ---------- favorites + recent + block source (handler/graph.cljs) ---------- *)
 
@@ -1093,7 +1091,7 @@ let unfavorite_page_ops db (page_block_uuid : string) : Wire.t =
             [ Wire.keyword "delete-blocks"
             ; Wire.Array [ Wire.Array uuids; Wire.Map [] ] ] ]
 
-let () =
+let register_set_page_favorite () =
   Dispatcher.register "thread-api/set-page-favorite" (fun args ->
       with_conn args (fun db ->
           let conn =
@@ -1133,7 +1131,7 @@ let () =
                           (Outliner_op.apply_ops conn ops Wire.Nil)));
               Db_worker_effect.pure Wire.Nil))
 
-let () =
+let register_reorder_favorites () =
   Dispatcher.register "thread-api/reorder-favorites" (fun args ->
       with_conn args (fun db ->
           let conn =
@@ -1227,3 +1225,36 @@ let () =
                    ignore
                      (Outliner_op.apply_ops conn (Wire.Array ops) Wire.Nil));
               Db_worker_effect.pure Wire.Nil))
+
+let init () =
+  Read_query.register "thread-api/get-journal-page-by-day" get_journal_page_by_day;
+  Read_query.register "thread-api/get-latest-journals" get_latest_journals;
+  Read_query.register "thread-api/page-exists?" page_exists;
+  Read_query.register "thread-api/get-case-page" get_case_page;
+  Read_query.register "thread-api/get-tags-by-name" get_tags_by_name;
+  Read_query.register "thread-api/get-block-parent" get_block_parent;
+  Read_query.register "thread-api/get-block-page-info" get_block_page_info;
+  Read_query.register "thread-api/get-block-immediate-children" get_block_immediate_children;
+  Read_query.register "thread-api/get-block-sibling" get_block_sibling;
+  Read_query.register "thread-api/get-route-title" get_route_title;
+  Read_query.register "thread-api/get-file-content" get_file_content;
+  Read_query.register "thread-api/get-key-value" get_key_value;
+  Read_query.register "thread-api/get-rtc-graph-uuid" get_rtc_graph_uuid;
+  Read_query.register "thread-api/get-graph-uuid" get_graph_uuid;
+  Read_query.register "thread-api/get-all-page-titles" get_all_page_titles;
+  Read_query.register "thread-api/get-favorite-pages" get_favorite_pages;
+  Read_query.register "thread-api/favorited-page?" favorited_page;
+  Read_query.register "thread-api/get-recent-pages" get_recent_pages;
+  Read_query.register "thread-api/get-block-source" get_block_source;
+  Read_query.register "thread-api/get-block-parents" get_block_parents;
+  Read_query.register "thread-api/get-alias-source-page" get_alias_source_page;
+  Read_query.register "thread-api/get-bidirectional-properties" get_bidirectional_properties;
+  Read_query.register "thread-api/get-page-route-info" get_page_route_info;
+  register_get_block_by_page_name_and_block_route_name ();
+  Read_query.register "thread-api/get-block-refs" get_block_refs;
+  register_get_unlinked_references ();
+  register_get_unlinked_refs ();
+  register_get_page_blocks_tree ();
+  Dispatcher.register "thread-api/ensure-local-graph-uuid" ensure_local_graph_uuid;
+  register_set_page_favorite ();
+  register_reorder_favorites ()

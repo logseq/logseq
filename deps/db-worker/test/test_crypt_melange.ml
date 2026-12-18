@@ -345,6 +345,34 @@ let () =
           |> Fest.ok (exn_message e <> ":public-key is not ISeqable");
           reset_hooks ()));
 
+  Fest.Promise.test "password-change-survives-local-cache-failure" (fun () ->
+      let writes = ref [] in
+      e2ee_base_fn := (fun () -> Some "https://example.org");
+      get_user_rsa_key_pair_raw_fn := (fun _ -> error (Failure "stale cache"));
+      fetch_user_rsa_key_pair_raw_fn := (fun _ ->
+        pure (kwm ["public-key", Wire.String "public";
+                   "encrypted-private-key", Wire.String "current"]));
+      transit_read_fn := (fun value -> Wire.String value);
+      decrypt_private_key_crypt_fn := (fun _ enc ->
+        eq enc (Wire.String "current"); pure (Wire.String "decrypted"));
+      encrypt_private_key_fn := (fun _ _ -> pure (Wire.String "updated"));
+      transit_write_fn := pr_str;
+      upload_user_rsa_key_pair_fn := (fun base public enc ->
+        eq public "public";
+        eq enc (pr_str (Wire.String "updated"));
+        writes := ["upload"];
+        !set_user_rsa_key_pair_to_idb_fn (Some base) (Some "user")
+          (kwm ["public-key", Wire.String public; "encrypted-private-key", Wire.String enc]));
+      set_item_fn := (fun _ _ ->
+        writes := "pair" :: !writes; error (Failure "KV unavailable"));
+      save_e2ee_password_fn := (fun _ ->
+        writes := "secret" :: !writes; error (Failure "secret store unavailable"));
+      promise_of_task (!change_e2ee_password_fn None (Some "user") "old" "new")
+      |> Js.Promise.then_ (fun () ->
+             eq !writes ["secret"; "pair"; "upload"];
+             reset_hooks ();
+             Js.Promise.resolve ()));
+
   Fest.Promise.test "verify-and-save-e2ee-password-from-server-bypasses-cache-test"
     (fun () ->
       let cache_calls = ref 0 in

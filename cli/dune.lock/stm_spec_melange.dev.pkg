@@ -1,0 +1,15 @@
+(version dev)
+
+(build
+ (all_platforms ((dune))))
+
+(depends
+ (all_platforms
+  (ocaml melange)))
+
+(source
+ (fetch
+  (url
+   git+https://github.com/logseq/stm_spec.git#616e92496246592318b08d20d517e55a02fb3f42)))
+
+(dev)

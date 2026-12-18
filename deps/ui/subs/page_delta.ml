@@ -237,37 +237,12 @@ let set_level lvl (b : Model.block) : Model.block =
   if b.Model.block_level = lvl then b
   else { b with Model.block_level = lvl }
 
-(* ordered-list numbering — Decode.assign_order_indices, but on decoded
-   blocks so a patched sibling list can renumber without the wire *)
-let renumber (bs : Model.block list) : Model.block list =
-  let rec go prev_t prev_i acc = function
-    | [] -> List.rev acc
-    | b :: rest ->
-        let idx =
-          match b.Model.block_order_list with
-          | None -> None
-          | Some t -> (
-              match (prev_t, prev_i) with
-              | Some pt, Some i when pt = t -> Some (i + 1)
-              | _ -> Some 1)
-        in
-        let b =
-          if b.Model.block_order_index = idx then b
-          else { b with Model.block_order_index = idx }
-        in
-        go b.Model.block_order_list idx (b :: acc) rest
-  in
-  go None None [] bs
-
-(* assign positional indices on every sibling list in the tree — canon
-   rows carry no index and only membership-patched lists pass through
-   [renumber] inside the splice, so property-only changes (e.g. 'number
-   children') would leave fresh indices unset *)
-let rec renumber_tree (bs : Model.block list) : Model.block list =
-  let bs = renumber bs in
+(* Canonical rows can change list membership or nesting without a child splice. *)
+let rec renumber_tree ?parent (bs : Model.block list) : Model.block list =
+  let bs = Model.renumber_siblings ?parent bs in
   map_share
     (fun (b : Model.block) ->
-      let children' = renumber_tree b.Model.block_children in
+      let children' = renumber_tree ~parent:b b.Model.block_children in
       let embed' = renumber_tree b.Model.block_embed_children in
       let b =
         if children' == b.Model.block_children then b
@@ -286,6 +261,7 @@ type env =
       (** patch parents the splice actually visited — a patch left
           unconsumed means it targeted a subtree outside the model
           (embed page roots, foreign pages) and must refetch *)
+  ; destinations : string SMap.t
   ; mutable failed : bool
   }
 
@@ -334,13 +310,30 @@ let[@tail_mod_cons] rec merge_child_upserts kept upserts =
         old :: merge_child_upserts rest upserts
       else block :: merge_child_upserts kept next
 
-let splice_membership ~incoming env (pt : patch) cur =
+let destinations p =
+  SMap.fold (fun parent patch acc ->
+    List.fold_left (fun acc (uuid, _) -> SMap.add uuid parent acc)
+      acc patch.upsert) p.patches SMap.empty
+
+(* An optimistic indent can pick a different parent from the committed
+   move. The worker removes from the database parent, not necessarily the
+   parent currently on screen. Keep a single occurrence at the destination. *)
+let keep_child env parent (block : Model.block) =
+  match block.block_uuid with
+  | None -> true
+  | Some uuid ->
+      not (SSet.mem uuid env.p.deleted)
+      && match SMap.find_opt uuid env.destinations with
+         | None -> true
+         | Some destination -> parent = destination
+
+let splice_membership ~incoming env parent (pt : patch) cur =
   let upsert_uuids = SSet.of_list (List.map fst pt.upsert) in
   let kept =
     List.filter (fun (block : Model.block) ->
       match block.block_uuid with
       | Some uuid ->
-          not (SSet.mem uuid env.p.deleted || SSet.mem uuid pt.remove
+          keep_child env parent block && not (SSet.mem uuid pt.remove
                || SSet.mem uuid upsert_uuids)
       | None -> true)
       cur
@@ -368,15 +361,17 @@ let splice_membership ~incoming env (pt : patch) cur =
 let rec splice_children ?(links = ISet.empty) ?(incoming = SMap.empty)
     env parent_key (cur : Model.block list) (child_level : int) : Model.block list =
   let cur =
-    match
-      Option.bind parent_key (fun k -> SMap.find_opt k env.p.patches)
-    with
-    | Some pt ->
-        (match parent_key with
-         | Some k -> Hashtbl.replace env.consumed k ()
-         | None -> ());
-        splice_membership ~incoming env pt cur
+    match parent_key with
     | None -> cur
+    | Some parent ->
+        match SMap.find_opt parent env.p.patches with
+        | Some pt ->
+            Hashtbl.replace env.consumed parent ();
+            splice_membership ~incoming env parent pt cur
+        | None when cur = [] || (SMap.is_empty env.destinations && SSet.is_empty env.p.deleted) -> cur
+        | None ->
+            let keep = keep_child env parent in
+            if List.for_all keep cur then cur else List.filter keep cur
   in
   (* content update in place + recurse — map_share keeps list/node
      identity so untouched subtrees survive the rebuild *)
@@ -651,7 +646,7 @@ let materialize_page ?(incoming = SMap.empty) ~strict ~epoch (h : helpers) (page
     in
     List.iter idx page.Model.page_blocks;
     let env =
-      { p; idx_nodes; canon_nodes; consumed = Hashtbl.create 16
+      { p; idx_nodes; canon_nodes; destinations = destinations p; consumed = Hashtbl.create 16
       ; failed = false
       }
     in
@@ -705,7 +700,7 @@ let materialize_page ?(incoming = SMap.empty) ~strict ~epoch (h : helpers) (page
                    journals are never renamed, so only non-journal pages
                    adopt the canon title *)
                 if page'.Model.page_journal_day = None then
-                  { page' with Model.page_title = n.Model.block_title }
+                  { page' with Model.page_title = n.Model.block_title; page_navigation_title = None }
                 else page'
             | _ -> page')
         | None -> page'

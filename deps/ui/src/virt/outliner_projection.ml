@@ -25,6 +25,23 @@ type block_row =
 
 type row = Header of section | Block of block_row | Footer of section
 
+let estimated_block_height = 28.
+
+let estimated_block_height_for (block : Model.block) =
+  let lines = ref 1 in
+  String.iter (fun c -> if c = '\n' then incr lines) block.block_title;
+  if !lines = 1 then estimated_block_height
+  else Float.min 600. (24. *. float_of_int !lines +. 40.)
+
+let estimated_heading_height = 106.
+
+let estimated_row_height = function
+  | Header _ -> estimated_heading_height
+  | Footer _ -> estimated_block_height
+  | Block row -> estimated_block_height_for row.block
+
+let initial_viewport_stop height = if height > 0. then height else 500.
+
 type projection_source =
   { source_scope : string
   ; source_blocks : Model.block list
@@ -39,6 +56,8 @@ type indexed_row = { row : row; chunk : int option }
 type projected_section =
   { section : section
   ; heading : row
+  ; heading_key : string
+  ; footer_key : string
   ; body : body_chunk list
   ; footer : row
   }
@@ -259,7 +278,7 @@ let create_full ?previous ~expanded ~children_of (sections : section list) =
     let body = chunk_body register (blocks ~prefix ~scope:section.scope
       ~depth:0 ~ancestors:[] [] section.page.Model.page_blocks) in
     let footer = project_boundary (Footer section) in
-    {section; heading; body; footer}
+    {section; heading; heading_key=header_key; body; footer; footer_key=key footer}
   in
   let sections = List.map project_section sections in
   make sections (Hashtbl.length rows_by_key) rows_by_key Key_map.empty (List.rev !embedded_sources)
@@ -269,7 +288,7 @@ let same_section a b =
   && a.scope = b.scope && a.is_last = b.is_last
   && a.page.Model.page_uuid = b.page.Model.page_uuid
 
-let splice_root previous ~children_of old_section section =
+let splice_root previous ~expanded ~children_of old_section (section : section) =
   let leaf (block : Model.block) = block.block_link = None && children_of block = [] in
   let insert kept cursor chunks row =
     match chunks with
@@ -303,6 +322,50 @@ let splice_root previous ~children_of old_section section =
     in
     List.rev_append kept rest
   in
+  (* A local indent or outdent preserves preorder. Reuse the index and
+     measured chunks only if the visible keys and the remaining roots
+     agree. Crossing a chunk boundary or an embed uses normal projection. *)
+  let reparent kept cursor chunk rest old_roots new_roots =
+    let scope = section.scope in
+    let exception Reproject in
+    let remaining = ref old_roots and pos = ref cursor and changes = ref [] in
+    let rec visit depth ancestors (block : Model.block) =
+      if block.block_link <> None || !pos = Array.length chunk.entries then raise Reproject;
+      let old = match chunk.entries.(!pos) with
+        | Block row when row.scope = scope && block_identity row.block = block_identity block -> row
+        | _ -> raise Reproject in
+      if old.depth = 0 then remaining := List.tl !remaining;
+      let row = Block {old with block; depth; ancestors} in
+      changes := {row; chunk=Some chunk.id} :: !changes;
+      incr pos;
+      match children_of block with
+      | _ :: _ as children when expanded ~scope block ->
+          List.iter (visit (depth + 1) ({ancestor_block=block; ancestor_scope=scope} :: ancestors)) children
+      | _ -> ()
+    in
+    let rec roots = function
+      | [] -> if !remaining <> [] then raise Reproject
+      | fresh :: tail ->
+          visit 0 [] fresh;
+          match tail, !remaining with
+          | [], [] -> ()
+          | next :: _, old :: _ when next == old ->
+              if not (tail == !remaining || List.equal ( == ) tail !remaining) then raise Reproject
+          | _ -> roots tail
+    in
+    try
+      roots new_roots;
+      (* The old run must also end at a root boundary. *)
+      let next = if !pos < Array.length chunk.entries then Some chunk.entries.(!pos)
+        else Option.map (fun next -> next.entries.(0)) (List.nth_opt rest 0) in
+      match next with
+      | Some (Block {depth; _}) when depth <> 0 -> None
+      | _ ->
+          let entries = Array.copy chunk.entries in
+          List.iteri (fun i slot -> entries.(!pos - i - 1) <- slot.row) !changes;
+          Some (List.rev_append kept ({chunk with entries} :: rest), None, !changes, 0)
+    with Reproject -> None
+  in
   (* The unchanged Model suffix proves that the remaining rows can be
      shared. The cursor walks expanded descendants, even across chunks. *)
   let rec splice kept cursor chunks old_roots new_roots =
@@ -317,7 +380,7 @@ let splice_root previous ~children_of old_section section =
         | _, block :: rest, _ when old_roots == rest && leaf block ->
             let row_key = "block:" ^ repository_key section (scoped_key section.scope (block_identity block)) in
             if contains previous row_key then invalid_arg ("Duplicate projected occurrence: " ^ row_key);
-            let row = Block {block; scope=section.scope; row_key; header_key=key old_section.heading;
+            let row = Block {block; scope=section.scope; row_key; header_key=old_section.heading_key;
               page_uuid=section.page.Model.page_uuid; depth=0; ancestors=[]} in
             let body, slots = insert kept cursor chunks row in
             Some (body, None, slots, 1)
@@ -327,6 +390,8 @@ let splice_root previous ~children_of old_section section =
              | Block row when row.depth = 0 && row.block == block ->
                  Some (delete kept cursor chunk next, Some row.row_key, [], -1)
              | _ -> None)
+        | _ :: _, _ :: _, chunk :: rest ->
+            reparent kept cursor chunk rest old_roots new_roots
         | _ -> None
   and after_descendants kept cursor chunks old_roots new_roots =
     match chunks with
@@ -343,8 +408,8 @@ let splice_root previous ~children_of old_section section =
 
 (* Fold the bounded overlay into a new index without regenerating the
    projected rows or mutating an earlier snapshot. *)
-let compact_index base_index index_changes =
-  if Key_map.cardinal index_changes < 64 then base_index, index_changes
+let compact_index ?(threshold = 64) base_index index_changes =
+  if Key_map.cardinal index_changes < threshold then base_index, index_changes
   else
     let index = Hashtbl.copy base_index in
     Key_map.iter (fun key -> function
@@ -352,8 +417,9 @@ let compact_index base_index index_changes =
       | None -> Hashtbl.remove index key) index_changes;
     index, Key_map.empty
 
-let reuse_root_splice previous ~children_of sections =
+let reuse_sections previous ~expanded ~children_of sections =
   let same_unchanged old fresh = same_section old.section fresh && old.section.page == fresh.page in
+  let update index entry = Key_map.add (key entry.row) (Some entry) index in
   let rec unchanged old fresh = match old, fresh with
     | [], [] -> true
     | prior :: rest, section :: next -> same_unchanged prior section && unchanged rest next
@@ -361,6 +427,24 @@ let reuse_root_splice previous ~children_of sections =
   let rec find kept old fresh = match old, fresh with
     | prior :: rest, section :: next when same_unchanged prior section ->
         find (prior :: kept) rest next
+    | [prior], section :: (_ :: _ as appended)
+      when prior.section.is_last && not section.is_last
+           && prior.section.page == section.page
+           && same_section {prior.section with is_last=false} section ->
+        (* Pagination changes the old footer and adds new sections. Keep
+           the measured body chunks for every journal already loaded. *)
+        let added = create_full ~expanded ~children_of appended in
+        let heading = Header section and footer = Footer section in
+        let index = update (update previous.index_changes {row=heading; chunk=None})
+          {row=footer; chunk=None} in
+        let index = Hashtbl.fold (fun id entry index ->
+          if contains previous id then invalid_arg ("Duplicate projected occurrence: " ^ id);
+          Key_map.add id (Some entry) index) added.base_index index in
+        let threshold = max 64 (Hashtbl.length previous.base_index / 4) in
+        let base_index, index_changes = compact_index ~threshold previous.base_index index in
+        Some (make (List.rev_append kept ({prior with section; heading; footer} :: added.sections))
+          (previous.row_count + added.row_count) base_index index_changes
+          (previous.embedded_sources @ added.embedded_sources))
     | prior :: rest, section :: next when same_section prior.section section && unchanged rest next ->
         Option.map (fun (body, removed, slots, count_change) ->
           let heading = Header section and footer = Footer section in
@@ -369,14 +453,13 @@ let reuse_root_splice previous ~children_of sections =
                 Key_map.add id None previous.index_changes
             | Some id -> Key_map.remove id previous.index_changes
             | None -> previous.index_changes in
-          let update index entry = Key_map.add (key entry.row) (Some entry) index in
           let index_changes = List.fold_left update index_changes slots
             |> fun index -> update (update index {row=heading; chunk=None}) {row=footer; chunk=None} in
           let base_index, index_changes = compact_index previous.base_index index_changes in
-          make (List.rev_append kept ({section; heading; body; footer} :: rest))
+          make (List.rev_append kept ({prior with section; heading; body; footer} :: rest))
             (previous.row_count + count_change) base_index index_changes
             previous.embedded_sources)
-          (splice_root previous ~children_of prior section)
+          (splice_root previous ~expanded ~children_of prior section)
     | _ -> None
   in
   find [] previous.sections sections
@@ -385,11 +468,46 @@ let reuse_root_splice previous ~children_of sections =
    previous projection. The viewport checks its collapse signal. *)
 let create ?previous ?(reuse_roots = false) ~expanded ~children_of sections =
   let reused = if reuse_roots then
-      Option.bind previous (fun previous -> reuse_root_splice previous ~children_of sections)
+      Option.bind previous (fun previous -> reuse_sections previous ~expanded ~children_of sections)
     else None in
   match reused with
   | Some projection -> projection
   | None -> create_full ?previous ~expanded ~children_of sections
+
+let page_prefix ~height (page : Model.page) =
+  let rec prefix remaining visible = function
+    | [] -> remaining, visible
+    | _ when remaining <= 0. -> remaining, visible
+    | block :: siblings ->
+        let block = Editor_state.rendered_block ~scope:"main" block in
+        let remaining = remaining -. estimated_block_height_for block in
+        let visible = block :: visible in
+        let remaining, visible =
+          if block.Model.block_default_collapsed then remaining, visible
+          else prefix remaining visible (Editor_state.children_of block) in
+        prefix remaining visible siblings
+  in
+  let available = height -. estimated_heading_height in
+  let remaining, visible = prefix available [] page.page_blocks in
+  List.rev visible, remaining
+
+let initial_page_window ~height page =
+  let visible, remaining = page_prefix ~height:(initial_viewport_stop height) page in
+  visible, remaining > 0.
+
+let journal_min_height = 500.
+
+(* Spend one viewport across the feed, including short days and their footers. *)
+let initial_journal_window ~height pages =
+  let rec take remaining rows footers = function
+    | page :: rest when remaining > 0. ->
+        let visible, left = page_prefix ~height:remaining page in
+        let footers = if left > 0. then page :: footers else footers in
+        take (min left (remaining -. journal_min_height))
+          (List.rev_append visible rows) footers rest
+    | _ -> List.rev rows, List.rev footers
+  in
+  take (initial_viewport_stop height) [] [] pages
 
 (* Lookup runs for an explicit navigation intent, before DOM polling. Its
    index counts all logical rows, including section boundaries. *)
@@ -407,6 +525,6 @@ let key_for_uuid projection ~scope ~uuid =
   List.find_map (fun section ->
     let row_key = "block:" ^ repository_key section.section identity in
     match row_for_key projection row_key with
-    | Some (Block row) when row.header_key = key section.heading
+    | Some (Block row) when row.header_key = section.heading_key
         && Model.block_has_uuid uuid row.block -> Some row.row_key
     | _ -> None) projection.sections

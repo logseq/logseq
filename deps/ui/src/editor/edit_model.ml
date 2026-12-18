@@ -795,11 +795,12 @@ let display_model m =
    leaves them alone. *)
 
 type key_event =
-  { key : string; shift : bool; alt : bool; meta : bool; ctrl : bool }
+  { key : string; shift : bool; alt : bool; meta : bool; ctrl : bool
+  ; synthetic : bool }
 
 let key_ev ?(shift = false) ?(alt = false) ?(meta = false)
-    ?(ctrl = false) key =
-  { key; shift; alt; meta; ctrl }
+    ?(ctrl = false) ?(synthetic = false) key =
+  { key; shift; alt; meta; ctrl; synthetic }
 
 type delete_kind =
   | D_backward | D_forward

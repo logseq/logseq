@@ -87,6 +87,38 @@
                           (is false (str error))
                           (done)))))))
 
+(deftest verified-id-token-claims-require-verification-with-fallback-enabled-test
+  (async done
+         (let [token "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1MSIsImF1ZCI6ImRlc2t0b3AtY2xpZW50IiwidG9rZW5fdXNlIjoiaWQifQ.signature"
+               request (js/Request. "http://localhost/api/v1/personal-access-tokens"
+                                    #js {:headers #js {"authorization" (str "Bearer " token)}})
+               env #js {"COGNITO_CLIENT_ID" "desktop-client"
+                        "DB_SYNC_ALLOW_UNVERIFIED_JWT_CLAIMS" "true"}]
+           (-> (p/with-redefs [authorization/verify-jwt
+                               (fn [_token _env] (p/rejected (ex-info "jwks" {})))]
+                 (-> (auth/<verified-id-token-claims request env)
+                     (p/then (fn [_] (is false "expected verification failure")))
+                     (p/catch (fn [error] (is (= "jwks" (ex-message error)))))))
+               (p/then (fn [] (done)))))))
+
+(deftest verified-id-token-claims-reject-secondary-client-test
+  (async done
+         (let [request (js/Request. "http://localhost/api/v1/personal-access-tokens"
+                                    #js {:headers #js {"authorization" "Bearer other-client-id-token"}})
+               env #js {"COGNITO_CLIENT_ID" "desktop-client"
+                        "COGNITO_CLIENT_IDS" "other-client"}]
+           (-> (p/with-redefs [authorization/verify-jwt
+                               (fn [_token _env]
+                                 (p/resolved #js {"sub" "owner"
+                                                  "aud" "other-client"
+                                                  "token_use" "id"}))]
+                 (p/let [claims (auth/<verified-id-token-claims request env)]
+                   (is (nil? claims))))
+               (p/then (fn [] (done)))
+               (p/catch (fn [error]
+                          (is false (str error))
+                          (done)))))))
+
 (deftest auth-claims-expired-jwt-short-circuits-verification-test
   (async done
          (let [expired-token "eyJhbGciOiJSUzI1NiJ9.eyJleHAiOjEsInN1YiI6InUxIn0.signature"

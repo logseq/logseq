@@ -33,20 +33,19 @@ val gethostname : unit -> string
 val openfile : string -> open_flag Rrbvec.t -> int -> file_descr
 val close : file_descr -> unit
 
-val create_process_env :
-  string ->
-  string array ->
-  string array ->
-  file_descr ->
-  file_descr ->
-  file_descr ->
-  int
-
 val run_process_capture :
   string -> string Rrbvec.t -> string array -> process_result
 
-val start_process_capture_session_line :
-  string -> string Rrbvec.t -> string array -> process_result
+type process = {
+  write : string -> unit;
+  close_input : unit -> unit;
+  stop : unit -> unit;
+  finished : int Cli_effect.t;
+}
+
+val start_process :
+  cwd:string -> env:string array -> on_stdout:(string -> unit) ->
+  string -> string Rrbvec.t -> process
 
 val kill : int -> int -> unit
 val open_url : string -> bool
@@ -69,13 +68,21 @@ val stop_graph_runtime :
   owner_source:string ->
   (unit, lifecycle_error) result Cli_effect.t
 
+val with_rollback :
+  succeeded:('a -> bool) ->
+  rollback:(unit -> unit Cli_effect.t) ->
+  (unit -> 'a Cli_effect.t) ->
+  'a Cli_effect.t
+
 val delete_graph :
+  generation:string option ->
   root_dir:string ->
   repo:string ->
   on_removed:(unit -> (unit, lifecycle_error) result Cli_effect.t) ->
   (bool, lifecycle_error) result Cli_effect.t
 
 val create_graph :
+  exclusive:bool ->
   root_dir:string ->
   repo:string ->
   (string, lifecycle_error) result Cli_effect.t

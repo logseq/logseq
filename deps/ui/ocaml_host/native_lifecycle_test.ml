@@ -395,7 +395,7 @@ let () = Native_embed.with_entry_lock (fun () ->
     {epoch=0;cx=0.;cy=0.;atop=0.;flip=false;block_id="context-fixture";occurrence_id=None;occurrence_type=None;scope="main";
      multi=false;entries=[Ci_item ("Action",None,"fixture-action")];
      sub_open=(-1);sub_xy=(0.,0.);sub_focus_first=false;highlighted=None;tag=None;
-     math_tex=None} in
+     ref_target=None;math_tex=None} in
   Signal.set context.vs {ac=None;cm=Some cm;pv=None};
   Signal.stabilize scheduler;
   List.iter (fun key ->
@@ -644,3 +644,154 @@ let () = Native_embed.with_entry_lock (fun () ->
         ["success"; "failure"; "source-ABA"; "selection-ABA"; "owner-ABA";
          "mount-ABA"; "route-generation-ABA"; "dispose"; "cancel"]);
   print_endline "native deferred cut source and owner freshness: OK")
+
+let () = Native_embed.with_entry_lock (fun () ->
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=generic_profile ();
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let previous = !Virt_list.table_windows in
+  Virt_list.enable_table_windows ();
+  let app = Lui_app.create backend Model.initial (fun model _ -> model)
+    (fun ctx _ _ ->
+       let items = Signal.constant ctx.Lui_ui.ui_scheduler (List.init 221 string_of_int) in
+       Virt_list.table ~initial_rows:12 ~key_of:Fun.id ~row_height:33 ~items
+         ~on_end:ignore ~render:(fun _ -> failwith "Expected recycled native rows")
+         ~render_live:(fun right value ->
+           Lui_elements.row [Lui_elements.text ~value_signal:value [];
+             Ui_parts.int_prop Lui_protocol.WidthValue ~value_signal:right (Lui_elements.box [])])) in
+  Fun.protect ~finally:(fun () ->
+    Virt_list.table_windows := previous;
+    ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app);
+    let flush () = ignore (Lui_app.flush app) in
+    flush ();
+    let height = 330. in
+    let scroll ?(right = 800) y =
+      let rect_of _ = Some (y, 221. *. 33., right) in
+      let changed = Virt_list.update_view_rows ~rect_of ~height ~pinned:(fun _ -> false) in
+      if changed then flush ();
+      check "Visible table rows must be complete before paint"
+        (not (Virt_list.has_visible_spacer ~height ~rect_of));
+      let rows = List.filter_map (fun id ->
+        Option.map int_of_string (Lui_store.string_prop store id "text"))
+        (Lui_store.preorder store) in
+      let first = max 0 (int_of_float (floor (-.y /. 33.))) in
+      let last = min 221 (int_of_float (ceil ((height -. y) /. 33.))) in
+      check "Table only mounts the viewport and overscan" (List.length rows <= last - first + 5);
+      for index = first to last - 1 do
+        check "A visible row was skipped" (List.mem index rows)
+      done;
+      check "A stationary table never replaces the visible rows"
+        (not (Virt_list.update_view_rows ~rect_of ~height ~pinned:(fun _ -> false)))
+    in
+    scroll 165.;
+    scroll ~right:1200 165.;
+    scroll 165.;
+    check "Scrolling left retains the revealed columns"
+      (List.exists (fun id -> Lui_store.int_prop store id "width" = Some 1200)
+         (Lui_store.preorder store));
+    let offscreen y =
+      let rect_of _ = Some (y, 221. *. 33., 800) in
+      check "Jumping past a table must not recycle rows outside the viewport"
+        (not (Virt_list.update_view_rows ~rect_of ~height ~pinned:(fun _ -> false))) in
+    offscreen (-221. *. 33.);
+    scroll 98.5;
+    scroll (-1848.5);
+    offscreen height;
+    List.iter (fun y -> scroll y) [0.; -33.; -1848.5; -6963.; -2376.; 0.]);
+  check "Disposing a table must remove the viewport subscription"
+    (not (Virt_list.has_view_rows ())))
+
+let () = Native_embed.with_entry_lock (fun () ->
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=generic_profile ();
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let asset ext = Wire.Map [
+    Wire.kw "block/uuid", Wire.Uuid "00000000-0000-0000-0000-000000000090";
+    Wire.kw "block/title", Wire.String "Gallery fixture";
+    Wire.kw "logseq.property.asset/type", Wire.String ext;
+    Wire.kw "logseq.property.asset/external-url", Wire.String "https://example.invalid/fixture"] in
+  let app = Lui_app.create backend Model.initial (fun model _ -> model)
+    (fun _ _ _ -> Lui_elements.column
+      (List.map (fun ext ->
+         Asset_dom.gallery_cover ~width:220 ~height:286 ~captioned:true (asset ext))
+         ["png"; "zip"; "pdf"])) in
+  Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
+    ignore (Lui_app.start app); ignore (Lui_app.flush app);
+    let nodes = Lui_store.preorder store in
+    let image = List.find (fun id -> Lui_store.kind store id = "image") nodes in
+    check "A missing gallery image must not paint a second caption"
+      (Lui_store.string_prop store image "alt" = Some ""
+       && Lui_store.string_prop store image "accessibility-label" = Some "Gallery fixture");
+    let labels = List.filter_map (fun id -> Lui_store.string_prop store id "text") nodes in
+    check "File covers show the format without repeating the caption"
+      (labels = ["ZIP"; "PDF"])))
+
+let () = Native_embed.with_entry_lock (fun () ->
+  let module S = Editor_state in
+  let module V = Views_state in
+  let store = Lui_store.create () in
+  let backend = Lui_protocol.{backend_profile=generic_profile ();
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let previous = !Virt_list.table_windows and editor = !S.st
+  and render = !Render_state.block_row_static in
+  let scope = ref "" and renders = ref 0 in
+  Virt_list.enable_table_windows ();
+  Render_state.block_row_static := (fun ?highlight:_ ~collapse_scope ~persist_collapse:_ block ->
+    incr renders;
+    scope := collapse_scope;
+    Lui_elements.text ~value:block.Model.block_title []);
+  let app = Lui_app.create backend Model.initial (fun model _ -> model)
+    (fun ctx _ _ ->
+      let sched = ctx.Lui_ui.ui_scheduler in
+      S.st := Some (Signal.state sched S.initial);
+      let inst = V.make ~sched ~kind:V.KLinkedRefs ~feature:"linked-references" ~owner:Wire.Nil in
+      let state = V.get inst in
+      Hashtbl.replace state.blocks "ref"
+        (Wire.Map [Wire.kw "block/uuid", Wire.Uuid "ref";
+                   Wire.kw "block/title", Wire.String "Reference body"]);
+      Views_table.block_line {inst with V.virtualize=false} state "ref") in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);
+    S.st := editor;
+    Render_state.block_row_static := render;
+    Virt_list.table_windows := previous) (fun () ->
+    ignore (Lui_app.start app);
+    let flush () = ignore (Lui_app.flush app) in
+    flush ();
+    let scroll ?(pin=false) y =
+      let rect_of _ = Some (y, 73., 800) in
+      if Virt_list.update_view_rows ~rect_of ~height:400. ~pinned:(fun _ -> pin) then flush ();
+      check "A visible reference must mount before paint"
+        (not (Virt_list.has_visible_spacer ~height:400. ~rect_of)) in
+    let present () = List.exists (fun id ->
+        Lui_store.string_prop store id "text" = Some "Reference body") (Lui_store.preorder store) in
+    scroll 1200.;
+    check "Offscreen references should not build block trees" (!renders = 0 && not (present ()));
+    scroll 350.;
+    check "A nearby reference must render" (!renders = 1 && present ());
+    scroll 650.; scroll 350.;
+    check "A short reversal must keep the mounted row" (!renders = 1);
+    scroll ~pin:true 1200.;
+    check "A focused control must retain its reference" (present ());
+    let set_editor state = Signal.set (S.state ()) state; flush () in
+    set_editor {S.initial with selection_scope = !scope; selected=S.String_set.singleton "ref"};
+    scroll 1200.;
+    check "An offscreen selection must retain its source scope" (present ());
+    let editing = S.mk_editing ~uuid:"ref" ~scope:!scope ~buffer:"draft" ~base:"" () in
+    set_editor {S.initial with editing=Some editing};
+    scroll 1200.;
+    check "An active editor must retain its reference" (present ());
+    set_editor S.initial;
+    scroll 1200.;
+    let spacer () = not (present ()) && List.exists (fun id ->
+        Lui_store.int_prop store id "min-height" = Some 73) (Lui_store.preorder store) in
+    check "An evicted reference must retain its measured height" (spacer ());
+    Lazy_children.export_windows_begin ();
+    Fun.protect ~finally:(fun () -> Lazy_children.export_windows_end (); flush ()) (fun () ->
+      flush ();
+      check "PDF export must include offscreen references" (present ()));
+    check "Export must restore the reference spacer" (spacer ());
+    scroll 200.;
+    check "A reference must remount on return" (present ()));
+  print_endline "native linked reference viewport and export: OK")

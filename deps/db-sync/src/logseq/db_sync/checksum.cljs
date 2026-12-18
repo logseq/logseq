@@ -1,7 +1,8 @@
 (ns logseq.db-sync.checksum
   (:require [clojure.set :as set]
             [datascript.core :as d]
-            [logseq.db :as ldb]))
+            [logseq.db :as ldb]
+            [promesa.core :as p]))
 
 (def ^:private fnv-offset 2166136261)
 (def ^:private djb-offset 5381)
@@ -114,10 +115,17 @@
       (conj (lookup-ref db-after [:block/uuid uuid-value])))))
 
 (defn- normalize-checksum-value
-  [db attr value]
+  [db eid attr value]
   (case attr
     :block/parent (get-block-uuid db value)
     :block/page (get-block-uuid db value)
+    :block/title (if (= "" value)
+                   (let [{:keys [asset-type title-checksum]}
+                         (:v (first (d/datoms db :eavt eid :logseq.property.sync/large-title-object)))]
+                     (if (and (= "txt" asset-type) (valid-checksum? title-checksum))
+                       (keyword "logseq.sync.large-title" title-checksum)
+                       value))
+                   value)
     value))
 
 (defn- entity-values
@@ -130,7 +138,7 @@
                   (case attr
                     :block/uuid (assoc acc :block/uuid (:v datom))
                     :block/order (assoc acc :block/order (:v datom))
-                    :block/title (assoc acc :block/title (:v datom))
+                    :block/title (assoc acc :block/title (normalize-checksum-value db eid attr (:v datom)))
                     :block/name (assoc acc :block/name (:v datom))
                     :block/parent (assoc acc :block/parent (get-block-uuid db (:v datom)))
                     :block/page (assoc acc :block/page (get-block-uuid db (:v datom)))
@@ -176,7 +184,7 @@
                    (when (contains? attrs a)
                      [entity-uuid
                       a
-                      (normalize-checksum-value db a v)])))
+                      (normalize-checksum-value db eid a v)])))
            set))))
 
 (defn- tuple-digest
@@ -197,14 +205,6 @@
   [[sum-fnv sum-djb] [fnv djb]]
   [(add-step sum-fnv fnv)
    (add-step sum-djb djb)])
-
-(defn- db-checksum-tuples
-  [db e2ee?]
-  (let [tag-eids (page-tag-eids db)]
-    (->> (d/datoms db :avet :block/uuid)
-         (mapcat (fn [{:keys [e]}]
-                   (when (checksum-eligible-entity? db tag-eids e)
-                     (entity-checksum-tuples db e e2ee?)))))))
 
 (defn- tx-item-eids
   [db-before db-after tx-item]
@@ -399,15 +399,44 @@
         (recur (dec n) (op state digest))
         state))))
 
-(defn recompute-checksum
-  [db]
-  (let [e2ee? (ldb/get-graph-rtc-e2ee? db)
-        tuples (db-checksum-tuples db e2ee?)]
-    (->> tuples
-         (reduce (fn [checksum-state tuple]
-                   (add-digest checksum-state (tuple-digest tuple)))
-                 [0 0])
-         state->checksum)))
+(defn- checksum-entity-step [db e2ee?]
+  (let [tag-eids (page-tag-eids db)]
+    (fn [state {:keys [e]}]
+      (if (checksum-eligible-entity? db tag-eids e)
+        (reduce (fn [acc tuple] (add-digest acc (tuple-digest tuple)))
+                state
+                (entity-checksum-tuples db e e2ee?))
+        state))))
+
+(defn recompute-checksum [db]
+  (state->checksum
+   (reduce (checksum-entity-step db (ldb/get-graph-rtc-e2ee? db))
+           [0 0]
+           (d/datoms db :avet :block/uuid))))
+
+(def ^:private checksum-entities-per-batch 512)
+
+(defn <recompute-checksum-in-mode
+  "Fold the snapshot in bounded batches so index nodes accessed through
+   weak refs can be collected between turns. Return nil if cancelled."
+  [db e2ee? ^js signal]
+  (let [step (checksum-entity-step db e2ee?)]
+    (p/loop [remaining (seq (d/datoms db :avet :block/uuid))
+             state [0 0]]
+      (when-not (.-aborted signal)
+        (let [[remaining state] (loop [remaining remaining
+                                       state state
+                                       budget checksum-entities-per-batch]
+                                  (if (and remaining (pos? budget))
+                                    (recur (next remaining) (step state (first remaining)) (dec budget))
+                                    [remaining state]))]
+          (if remaining
+            (p/let [_ (p/delay 0)]
+              (p/recur remaining state))
+            (state->checksum state)))))))
+
+(defn <recompute-checksum [db signal]
+  (<recompute-checksum-in-mode db (ldb/get-graph-rtc-e2ee? db) signal))
 
 (defn recompute-checksum-diagnostics
   [db]
@@ -448,6 +477,11 @@
 
       (empty? tx-data)
       checksum
+
+      (and (some #(contains? #{nil :db/ident} (tx-item-attr %)) tx-data)
+           (not= (page-tag-eids db-before) (page-tag-eids db-after)))
+      ;; A class identity change affects eligibility even for untouched blocks.
+      (recompute-checksum db-after)
 
       :else
       (let [initial-state (if (valid-checksum? checksum)

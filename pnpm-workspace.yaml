@@ -3,7 +3,6 @@
 shamefullyHoist: true
 
 allowBuilds:
-  '@zvec/zvec': true
   better-sqlite3: true
   electron: true
   keytar: true

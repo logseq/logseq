@@ -3,6 +3,7 @@
             [clojure.string :as string]
             [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]
+            [datascript.storage :as ds-storage]
             [logseq.db :as ldb]
             [logseq.db-sync.common :as common]
             [logseq.db-sync.storage :as storage]
@@ -40,6 +41,51 @@
       (f sql)
       (finally
         (.close sql)))))
+
+(defn- row-content [sql addr]
+  (some-> (first (common/get-sql-rows (common/sql-exec sql "select content from kvs where addr = ?" addr)))
+          (aget "content")))
+
+(defn- root-max-addr [sql]
+  (:max-addr (common/read-transit (row-content sql 0))))
+
+(def ^:private *max-addr @#'ds-storage/*max-addr)
+
+(deftest rows-above-the-roots-max-addr-are-not-reused-after-a-restart
+  (with-memory-sql
+    (fn [sql]
+      (let [conn (storage/open-conn sql)]
+        (d/transact! conn [{:block/uuid (random-uuid) :block/title "first"}])
+        (let [root-max (root-max-addr sql)
+              orphan-addr (inc root-max)
+              orphan "an interrupted store's node row"]
+          (is (number? root-max))
+          ;; a store that wrote a node row above the root's :max-addr and stopped
+          (common/sql-exec sql "insert into kvs (addr, content, addresses) values (?, ?, null)" orphan-addr orphan)
+          ;; a fresh process: the allocator counts from the root's :max-addr
+          (vreset! *max-addr root-max)
+          (let [conn' (storage/open-conn sql)]
+            (testing "the allocator starts above every stored row"
+              (is (>= @*max-addr orphan-addr)))
+            (dotimes [i 20]
+              (d/transact! conn' [{:block/uuid (random-uuid) :block/title (str "later " i)}]))
+            (testing "later stores do not write over the row"
+              (is (= orphan (row-content sql orphan-addr))))))))))
+
+(deftest a-store-writes-all-of-its-rows-or-none
+  (with-memory-sql
+    (fn [sql]
+      (storage/init-schema! sql)
+      (let [writes (atom 0)
+            failing-sql #js {:transaction (.-transaction sql)
+                             :exec (fn [sql-str & args]
+                                     (when (string/starts-with? (string/trim sql-str) "insert into kvs")
+                                       (when (= 2 (swap! writes inc))
+                                         (throw (js/Error. "disk full"))))
+                                     (apply (.-exec sql) sql-str args))}
+            store (storage/new-sqlite-storage failing-sql)]
+        (is (thrown? js/Error (ds-storage/-store store [[5000001 {:keys []}] [5000002 {:keys []}]] nil)))
+        (is (nil? (row-content sql 5000001)) "the first row was rolled back with the failed store")))))
 
 (defn- seeded-rng
   [seed0]
@@ -84,6 +130,23 @@
     (is (= 1 (storage/get-t sql)))
     (storage/set-t! sql 2)
     (is (= 2 (storage/get-t sql)))))
+
+(deftest snapshot-node-page-uses-utf8-and-makes-progress-test
+  (with-memory-sql
+    (fn [sql]
+      (storage/init-schema! sql)
+      (let [first-node [2 "界界" "[]"]
+            oversized [3 "🙂🙂🙂" nil]
+            last-node [7 "x" nil]]
+        (doseq [[addr content addresses] [first-node oversized last-node]]
+          (common/sql-exec sql "insert into kvs(addr, content, addresses) values (?, ?, ?)"
+                           addr content addresses))
+        (is (= [first-node] (storage/snapshot-node-page sql [2 3 7] 8)))
+        (is (= [oversized] (storage/snapshot-node-page sql [3 7] 8)))
+        (is (= [last-node] (storage/snapshot-node-page sql [7] 8)))
+        (is (= [first-node] (storage/snapshot-node-page sql [2 4 7] 1024)))
+        (is (thrown-with-msg? ExceptionInfo #"Missing DataScript snapshot node"
+                              (storage/snapshot-node-page sql [4 7] 1024)))))))
 
 (deftest tx-id-column-migrates-existing-journal-test
   (with-memory-sql

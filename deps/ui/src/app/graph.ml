@@ -104,7 +104,7 @@ let create_graph ?(remote = false) ?(background = false) name =
 let create_today_journal repo =
   let title = Dates.today () in
   let* _ =
-    Runtime.invoke3 "thread-api/apply-outliner-ops"
+    Outliner_request.submit ~origin:Maintenance Runtime.invoke3
       (Wire.String repo)
       (Wire.Array
          [ Wire.Array

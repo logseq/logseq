@@ -35,6 +35,9 @@
 (pin
  (url "git+https://github.com/logseq/rrbvec.git#main")
  (package (name rrbvec)))
+(pin
+ (url "git+https://github.com/logseq/stm_spec.git#616e92496246592318b08d20d517e55a02fb3f42")
+ (package (name stm_spec_melange) (version dev)))
 
 (package
  (name logseq-cli)
@@ -47,6 +50,7 @@
   melange-transit-melange
   melange-edn-melange
   melange-fest
+  stm_spec_melange
   rrbvec
   humanize)
  (tags

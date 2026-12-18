@@ -68,6 +68,25 @@ let caret_of uuid =
 let needs_measured_overlay model =
   not (Ui_services.env_paints_caret ()) || Edit_model.has_selection model
 
+let refresh_editor_frame ?(waiting = false) ?(flush = true) uuid model frame =
+  let needs_overlay = needs_measured_overlay model in
+  let measured =
+    if waiting || not needs_overlay then Edit_input.empty_frame
+    else match Editor_sink.conduit uuid with
+      | Some conduit -> Edit_input.measure conduit model
+      | None -> Edit_input.empty_frame
+  in
+  let has_caret = Option.is_some measured.Edit_input.caret in
+  let has_selection =
+    not (Edit_model.has_selection model) || measured.Edit_input.selection <> []
+  in
+  if (waiting || not needs_overlay || has_caret)
+     && measured <> Runtime.signal_get frame then begin
+    Signal.set frame measured;
+    if flush then Runtime.flush ()
+  end;
+  not waiting && (not needs_overlay || (has_caret && has_selection))
+
 (* ordered selection span — collapsed caret gives (c, c) *)
 let sel_span_of (m : Edit_model.t) =
   match m.anchor with
@@ -319,11 +338,11 @@ and retry_focus () =
        range remounts the row so focus can land *)
     if !focus_attempts = 1 || !focus_attempts mod 10 = 5 then
       (match !S.pending_focus with
-       | Some request ->
+       | Some request when request.S.focus_reveal_row ->
            (* flat stream keys are the block's own uuid — no more
               top-level key like the nested list had *)
            !(S.scroll_key_into_view) request.S.focus_uuid
-       | None -> ());
+       | Some _ | None -> ());
     schedule_focus_retry (retry_delay_ms !focus_attempts)
   end
   else if waiting_for_click then (
@@ -368,30 +387,7 @@ and refresh_overlay ?frame ?model ?(flush = true) uuid =
   match frame, !S.active_frame, S.editing () with
   | Some fr, Some active, Some e when fr == active && e.S.uuid = uuid ->
       let model = Option.value model ~default:e.S.model in
-      let waiting = initial_click_pending uuid in
-      let host_caret_only = not (needs_measured_overlay model) in
-      let measured =
-        if waiting || host_caret_only then Edit_input.empty_frame
-        else match Editor_sink.conduit uuid with
-          | Some conduit -> Edit_input.measure conduit model
-          | None -> Edit_input.empty_frame
-      in
-      let current =
-        match Signal.state_pending fr with Some v -> v | None -> Signal.get_state fr
-      in
-      let selection_missing =
-        (not host_caret_only)
-        && Edit_model.selection_range model <> None
-        && measured.Edit_input.selection = []
-      in
-      if (waiting || host_caret_only || Option.is_some measured.Edit_input.caret)
-         && measured <> current then begin
-        Signal.update fr (fun _ -> measured);
-        if flush then Runtime.flush ()
-      end;
-      not waiting
-      && (host_caret_only
-          || (Option.is_some measured.Edit_input.caret && not selection_missing))
+      refresh_editor_frame ~waiting:(initial_click_pending uuid) ~flush uuid model fr
   | _ -> false
 
 and set_caret uuid pos =
@@ -402,7 +398,7 @@ and set_caret uuid pos =
    one pass per UI flush; the retry loop rides the same entry point *)
 let focus_pending () = apply_focus ()
 
-let make_focus_request ?click ?owner uuid caret =
+let make_focus_request ?click ?owner ?(reveal_row = true) uuid caret =
   let owner = match owner with
     | Some _ -> owner
     | None when S.ready () ->
@@ -412,7 +408,8 @@ let make_focus_request ?click ?owner uuid caret =
     | None -> None
   in
   { S.focus_uuid = uuid; focus_caret = caret; focus_armed_ms = !S.last_edit_input_ms
-  ; focus_input_seq = !S.edit_input_seq; focus_click = click; focus_owner = owner }
+  ; focus_input_seq = !S.edit_input_seq; focus_reveal_row = reveal_row && Option.is_none click
+  ; focus_click = click; focus_owner = owner }
 
 let arm_focus ?(schedule = true) request =
   S.pending_focus := Some request;
@@ -445,7 +442,7 @@ let submit_draft uuid =
       (match e.S.owner with
        | S.Explicit_draft owner when owner#current
            && not (Edit_model.composing e.S.model)
-           && not !S.structure_pending && !S.pending_edit_real = 0
+           && not (S.structure_pending ()) && !S.pending_edit_real = 0
            && !S.pending_focus_actions = [] -> owner#submit e.S.buffer
        | _ -> ())
   | _ -> ()
@@ -471,7 +468,7 @@ type split_batch =
   { owner : Ops.refresh_owner
   ; commits : split_commit Queue.t
   ; mutable running : bool
-  ; mutable awaiting_insert : bool
+  ; mutable input_ready : bool
   ; mutable wake_reconcile : (unit -> unit) option
   ; mutable committed : int
   ; mutable restore : S.editing option
@@ -481,7 +478,7 @@ type split_batch =
 
 let active_split_batch : split_batch option ref = ref None
 (* A retired operation must not release a newer context's input gate. *)
-let structure_owner : (unit ref * unit Js.Promise.t) option ref = ref None
+let structure_owner = S.structure_owner
 
 let split_owned batch =
   match !active_split_batch with Some active -> active == batch | None -> false
@@ -490,28 +487,31 @@ let split_current batch =
   if not (split_owned batch) then (batch.owner.cursor <- None; false)
   else Ops.refresh_current ~owner:batch.owner (Runtime.model ())
 
-let awaiting_insert () =
-  match !active_split_batch with
-  | Some batch -> batch.awaiting_insert && split_current batch
-  | None -> false
-
 let split_input_pending () =
   match !active_split_batch with
   | Some batch -> batch.running && split_current batch
   | None -> false
 
+(* Input may stay local only while the active split batch still owns the
+   optimistic editor. The flag belongs to that batch rather than to the
+   global editing session. *)
+let optimistic_split_input_ready () =
+  match !active_split_batch with
+  | Some batch -> batch.input_ready
+  | None -> false
+
 let wake_split_reconciliation batch =
   Option.iter (fun wake -> wake ()) batch.wake_reconcile
 
-let enqueue_after_structure ?(wake = true) action =
+let enqueue_after_structure action =
   S.enqueue_edit_action ~real:true action;
-  if wake then Option.iter wake_split_reconciliation !active_split_batch
+  Option.iter wake_split_reconciliation !active_split_batch
 
 let retire_split batch =
   batch.owner.cursor <- None;
   if split_owned batch then begin
     active_split_batch := None;
-    S.optimistic_split_ready := false;
+    batch.input_ready <- false;
     S.optimistic_input_replay := []
   end;
   wake_split_reconciliation batch
@@ -537,7 +537,9 @@ let run_structure ?recover ?current_guard ~restore p finish =
     | None -> context = (Runtime.repo (), Runtime.route ())
   in
   let owned () =
-    (match !structure_owner with Some (active, _) -> active == owner | None -> false)
+    (match !structure_owner with
+     | Some active -> active.S.structure_token == owner
+     | None -> false)
     && match current_guard with
     | Some guard -> guard.structure_owned ()
     | None -> true
@@ -554,12 +556,17 @@ let run_structure ?recover ?current_guard ~restore p finish =
   ignore (owner_complete |> Js.Promise.catch (fun error ->
     Ui_services.log_error ("editor structure failed", error);
     Js.Promise.resolve ()));
-  if claimed then begin
-    structure_owner := Some (owner, owner_complete);
-    S.structure_pending := true
-  end;
+  let operation : S.structure_operation =
+    { S.structure_token = owner
+    ; S.structure_completion = owner_complete
+    ; S.structure_phase = S.Structure_committing
+    }
+  in
+  if claimed then structure_owner := Some operation;
   let current () = owned () && context_current () in
-  let release () = if owned () then S.structure_pending := false in
+  let release () =
+    if owned () then operation.S.structure_phase <- S.Structure_finishing
+  in
   let drain () =
     if owned () && (Option.is_none current_guard || current ()) then begin
       Runtime.flush_now ();
@@ -616,6 +623,14 @@ let run_structure ?recover ?current_guard ~restore p finish =
             guard.structure_finish ();
             finished)
   in
+  ignore
+    (complete
+     |> Js.Promise.then_ (fun () ->
+          S.clear_structure_owner operation;
+          Js.Promise.resolve ())
+     |> Js.Promise.catch (fun _ ->
+          S.clear_structure_owner operation;
+          Js.Promise.resolve ()));
   (Option.get !completion) complete
 
 (* Arm the optimistic editor now and again after canonical rows land. *)
@@ -639,15 +654,16 @@ let buffer_needs_save uuid buf =
     | Some e when e.S.uuid = uuid -> Ops.trim_title uuid e.S.base
     | _ -> model_title uuid in
   buf <> saved
+  (* Returning to the base text can still supersede a save in flight. *)
+  || Option.is_some (Ops.pending_autosave_revision uuid)
+  || S.unsaved_title_override uuid (Ops.normalized_title uuid buf)
 
 let commit_result ?(after = fun () -> ()) uuid buf =
   if buffer_needs_save uuid buf then (
     let save = Ops.accept_save uuid buf in
     let title = Ops.normalized_title uuid buf in
-    S.override_title uuid title;
-    Ops.save_committed ~after:(fun () ->
-        S.retire_title_override uuid title;
-        after ()) save)
+    S.override_title ~revision:save.Ops.revision uuid title;
+    Ops.save_committed ~after save)
   else (
     let origin = Runtime.capture_reload_origin () in
     Option.iter Ops.release_save (Ops.take_pending_save_for uuid);
@@ -691,7 +707,12 @@ let scope_of_uuid uuid =
   | Some el -> scope_of_el el
   | None -> "main"
 
+(* Text may be waiting on asynchronous caret geometry. Replay it while
+   the editor that accepted it still owns the buffer. *)
+let drain_navigation_input = ref (fun () -> ())
+
 let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
+  if S.editing_uuid () <> Some uuid then !drain_navigation_input ();
   if Ui_services.env_publishing () then () else
   let context = Runtime.repo (), Runtime.route () in
   let scope = match scope with Some sc -> sc | None -> scope_of_uuid uuid in
@@ -701,6 +722,9 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
         Some (ms, x, y), read_hit
     | _ -> None, None
   in
+  (* A pointer hit already identifies a visible title. Revealing the enclosing
+     virtual row can scroll its query results into view before focus lands. *)
+  let reveal_row = Option.is_none click in
   let rec enter () =
   clear_pending_blur ();
   if (match S.editing () with Some e -> e.S.uuid = uuid && e.S.scope = scope | None -> false)
@@ -709,7 +733,7 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
     S.pending_focus_actions :=
       (fun () -> if context = (Runtime.repo (), Runtime.route ()) then enter ())
       :: !S.pending_focus_actions
-  else if !S.structure_pending then
+  else if S.structure_pending () then
     enqueue_after_structure (fun () ->
       if context = (Runtime.repo (), Runtime.route ()) then
         enter ())
@@ -762,8 +786,9 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
                Printf.eprintf "PERF editing-set src=enter_edit uuid=%s\n%!" uuid);
             let editing = S.mk_editing ~caret ~submit_on_enter ~uuid ~buffer ~scope ~base:buffer () in
             S.history_input_before := None;
+            S.clear_editor_start_pos ();
             arm_focus ~schedule:false
-              (make_focus_request ?click ~owner:(scope, editing.S.epoch) uuid caret);
+              (make_focus_request ?click ~owner:(scope, editing.S.epoch) ~reveal_row uuid caret);
             S.set (fun st ->
                 { st with
                   S.editing = Some editing
@@ -783,7 +808,7 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
                    | Some request when focus_owned request e ->
                        if Option.is_some request.S.focus_click then apply_focus ()
                        else arm_focus request
-                   | None when Option.is_none click -> request_focus uuid e.S.model.Edit_model.caret
+                   | None when reveal_row -> request_focus uuid e.S.model.Edit_model.caret
                    | None -> ()
                    | Some _ -> ())
               | _ -> ())
@@ -791,14 +816,55 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
   | None -> ())
   in enter ()
 
+(* Re-entering a still-live session must not reset its caret, but an
+   explicit caller can still request focus for it. *)
+let focus_or_enter_edit ~scope uuid caret =
+  match S.editing () with
+  | Some e when e.S.uuid = uuid && e.S.scope = scope ->
+      request_focus uuid e.S.model.Edit_model.caret
+  | _ -> enter_edit ~scope uuid caret
+
 (* block that was under edit most recently — cljs keeps state/editing
    until another edit starts; our mousedown-blur commits earlier, so
    context commands (e.g. Add comment via cmdk) still need the block *)
 let last_edit_uuid : string option ref = ref None
 
+let settle_pending_click () =
+  match !S.pending_focus, S.editing () with
+  | Some request, Some editing when focus_owned request editing ->
+      (* An unmount can precede the first layout. Use the current caret
+         if the click can no longer be measured, and keep the keystrokes. *)
+      if not (resolve_initial_click request editing) then request.S.focus_click <- None
+  | _ -> ()
+
+let replay_focus_action action rest =
+  settle_pending_click ();
+  let before = !S.pending_focus_actions in
+  S.pending_focus_actions := List.rev rest;
+  drain_gate := true;
+  match action () with
+  | () ->
+      drain_gate := false;
+      if not (S.structure_pending ()) && List.length !S.pending_focus_actions >= List.length before then
+        failwith "Editor input has not reached its editing session"
+  | exception error ->
+      drain_gate := false;
+      S.pending_focus_actions := before;
+      raise error
+
+let rec drain_exit_input () =
+  !drain_navigation_input ();
+  if not !drain_gate then
+    match List.rev !S.pending_focus_actions with
+    | [] -> ()
+    | action :: rest ->
+        replay_focus_action action rest;
+        drain_exit_input ()
+
 let rec exit_edit ~select =
+  if not (Option.exists initial_click_pending (S.editing_uuid ())) then drain_exit_input ();
   let before = S.editing () in
-  if !S.structure_pending then
+  if S.structure_pending () then
     enqueue_after_structure (fun () ->
       if S.replay_current before (S.editing ()) then exit_edit ~select)
   else if S.ready () then
@@ -861,6 +927,10 @@ let rec exit_edit ~select =
                       (if select then false else st.action_bar)
                   });
               S.notify_edit_exit e.uuid;
+              (* Publish the cleared target before re-entering raw mode; the
+                 same uuid/scope pair would otherwise coalesce and the row
+                 would never observe the raw-mode transition. *)
+              if reenter <> None then Runtime.flush_now ();
               Option.iter (fun u -> enter_edit ~scope:e.scope u (-1)) reenter
           | _ -> ()
         in
@@ -875,6 +945,7 @@ let blur_commit () = exit_edit ~select:false
 (* route change: persist the live buffer without refreshing — the
    navigation itself reloads whatever route is current *)
 let flush_edit () =
+  drain_exit_input ();
   clear_pending_blur ();
   if S.ready () then
     match S.editing () with
@@ -896,7 +967,7 @@ let flush_edit () =
       S.set (fun st -> { st with S.editing = None });
       Option.iter (fun save ->
           match !active_split_batch with
-          | Some batch when batch.running && !S.optimistic_split_ready ->
+          | Some batch when batch.running && batch.input_ready ->
               (* The final row still depends on this batch's accepted inserts. *)
               Queue.add
                 { persist = (fun ~context:_ ~current:_ -> Js.Promise.resolve None)
@@ -911,17 +982,18 @@ let flush_edit () =
 let () = S.close_block_editor := blur_commit
 
 (* Run the context commit in the same turn that observes a clean editor. *)
-let after_pending_input commit =
+let after_pending_input ?(dismiss_drafts = true) commit =
   let context = Runtime.repo (), Runtime.route () in
   let editing = S.editing () in
   let rec drain () =
+    if context = (Runtime.repo (), Runtime.route ()) then !drain_navigation_input ();
     if context <> (Runtime.repo (), Runtime.route ()) then
       Js.Promise.reject (Failure "Editor context changed before input drained")
     else if not (S.replay_current editing (S.editing ())) then
       Js.Promise.reject (Failure "Draft activation changed before input drained")
-    else if !S.structure_pending then
-      let _, complete = Option.get !structure_owner in
-      let* () = complete in
+    else if S.structure_pending () then
+      let operation = Option.get !structure_owner in
+      let* () = operation.S.structure_completion in
       drain ()
     else if not (Queue.is_empty S.pending_edit_actions) then begin
       S.drain_edit_actions ();
@@ -930,33 +1002,25 @@ let after_pending_input commit =
       Js.Promise.reject (Failure "Editor input replay is still active")
     else match List.rev !S.pending_focus_actions with
     | action :: rest ->
-        let before = !S.pending_focus_actions in
-        S.pending_focus_actions := List.rev rest;
-        drain_gate := true;
-        let replay =
-          try action (); drain_gate := false; Ok ()
-          with error ->
-            drain_gate := false;
-            S.pending_focus_actions := before;
-            Error error
-        in
-        (match replay with
-        | Error error -> Js.Promise.reject error
-        | Ok () ->
-        if not !S.structure_pending
-           && List.length !S.pending_focus_actions >= List.length before then
-          Js.Promise.reject (Failure "Editor input has not reached its editing session")
-        else drain ())
+        (match replay_focus_action action rest with
+         | () -> drain ()
+         | exception error -> Js.Promise.reject error)
     | [] ->
         let* () = Ops.flush_pending_save () in
+        (* A blur can unmount the editor before title parsing has even
+           reached the worker. Wait for the origin graph's queue as well. *)
+        if Ops.saves_in_flight (fst context) then begin
+          let* () = Ops.await_saves (fst context) in
+          drain ()
+        end else
         if context <> (Runtime.repo (), Runtime.route ())
            || not (S.replay_current editing (S.editing ()))
-           || !S.structure_pending || not (Queue.is_empty S.pending_edit_actions)
+           || S.structure_pending () || not (Queue.is_empty S.pending_edit_actions)
            || !S.pending_focus_actions <> [] then drain () else
         match S.editing () with
         | Some e when S.is_draft e ->
             clear_pending_blur ();
-            dismiss_draft e;
+            if dismiss_drafts then dismiss_draft e;
             commit ()
         | Some e ->
             let buffer = Ops.trim_title e.S.uuid (live_buffer e.S.uuid) in
@@ -981,6 +1045,7 @@ let after_pending_input commit =
               cancel_pending_focus ();
               Editor_sink.invalidate e.S.uuid;
               S.history_input_before := None;
+              S.clear_editor_start_pos ();
               S.set (fun st -> { st with S.editing = None });
               commit ()
             end
@@ -1042,11 +1107,16 @@ let ordered_block (block : Model.block) = block.block_order_list = Some "number"
 
 let has_own_order_list (block : Model.block) = Option.is_some block.block_order_list
 
+let focused_outliner_root scope =
+  if S.is_page_scope scope then
+    match Runtime.route () with Model.Block_zoom root -> Some root | _ -> None
+  else Option.bind (S.block_source scope) (fun source -> source.S.focused_root)
+
 let can_outdent_empty uuid parent index =
   index = List.length parent.Model.block_children - 1
-  && match Runtime.route () with
-     | Model.Block_zoom root -> uuid <> root && not (Model.block_has_uuid root parent)
-     | _ -> true
+  && match focused_outliner_root (S.interaction_scope ()) with
+     | Some root -> uuid <> root && not (Model.block_has_uuid root parent)
+     | None -> true
 
 (* A trailing empty item under an ordered parent can continue at the parent level. *)
 let drop_own_order_list uuid block buffer parent =
@@ -1092,6 +1162,32 @@ let optimistic_edit ?owner ?(before_publish = fun () -> ())
       in
       loop [] !Runtime.current_journals)
 
+(* Apply the same splice to each mounted copy, staging the new editor
+   exactly once before the first changed outline is published. *)
+let optimistic_structure_edit ?owner ?(before_publish = fun () -> ()) transform =
+  let staged = ref false in
+  let stage () =
+    if not !staged then (staged := true; before_publish ())
+  in
+  let splice root blocks =
+    match transform blocks with
+    | None -> None
+    | Some next ->
+        let projected = S.project_outline root next in
+        match blocks, projected with
+        | [old], [fresh] when old == fresh -> None
+        | _ -> Some projected
+  in
+  Runtime.publish_together (fun () ->
+    let root = focused_outliner_root "main" in
+    optimistic_edit ?owner ~before_publish:stage (fun page ->
+      Option.map (fun blocks -> { page with Model.page_blocks = blocks })
+        (splice root page.Model.page_blocks));
+    S.iter_writable_outlines (fun root blocks publish ->
+      match splice root blocks with
+      | None -> ()
+      | Some next -> stage (); publish next))
+
 (* The worker knows the graph hierarchy, not the UI's focused root. *)
 let within_focused_root ~outdent uuid =
   match Runtime.route () with
@@ -1108,17 +1204,16 @@ let apply_indent_outdent ?parent_original uuids indent =
    | Some e, None -> S.note_editor_start_pos_from_arrow e.S.model.Edit_model.caret
    | _ -> ());
   let opts = Ops.current_history_opts (Wire.Map []) in
-  let* cfg = Sdk_config.read_config (Runtime.repo ()) in
   let logical =
-    match Wire.get cfg "editor/logical-outdenting?" with
+    match Wire.get (Runtime.model ()).Model.graph_config "editor/logical-outdenting?" with
     | None -> false
     | Some (Wire.Bool b) -> b
     | Some _ -> failwith "Logical outdenting configuration must be boolean"
   in
   if parent_original = None then
-    optimistic_edit (fun p ->
-        if indent then Model.indent_blocks p uuids
-        else Model.outdent_blocks ~logical p uuids);
+    optimistic_structure_edit (fun blocks ->
+        if indent then Model.indent_in_blocks blocks uuids
+        else Model.outdent_in_blocks ~logical blocks uuids);
   Ops.apply_and_refresh ~opts
     [ Ops.indent_outdent ?parent_original ~logical uuids indent ]
 
@@ -1151,13 +1246,13 @@ let ltrim s =
    active editor during repeated keys. *)
 let split_batch_for () =
   match !active_split_batch with
-  | Some batch when split_current batch && !S.optimistic_split_ready -> batch
+  | Some batch when split_current batch && batch.input_ready -> batch
   | previous ->
       let entry = Option.get (Runtime.capture_reload_origin ()) in
       Option.iter retire_split previous;
       let batch =
         { owner = Ops.refresh_owner entry; commits = Queue.create (); running = false
-        ; awaiting_insert = false
+        ; input_ready = false
         ; wake_reconcile = None; committed = 0
         ; restore = None; replay_after = 0; last_response = None }
       in
@@ -1171,12 +1266,17 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
   if batch.running then wake_split_reconciliation batch
   else (
     batch.running <- true;
-    if split_current batch then S.optimistic_split_ready := true;
+    if split_current batch then batch.input_ready <- true;
     let current () = split_current batch in
+    let quick_add = restore.S.scope = "quick-add" in
+    let refresh_quick_add () =
+      Quick_add_state.refresh ~current:(fun () ->
+        current () && Dialogs_state.is_open "quick-add") ()
+    in
     let persist_save job =
       match job.save with
       | None -> Js.Promise.resolve ()
-      | Some save -> Ops.save_pending ~current save
+      | Some save -> Ops.save_pending ~current ~refresh_quick_add:(not quick_add) save
     in
     let rec drain_saves () =
       if Queue.is_empty batch.commits then Js.Promise.resolve () else
@@ -1190,9 +1290,11 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
     in
     let reconcile () =
       if not (current ()) then Js.Promise.resolve () else (
-        S.optimistic_split_ready := false;
-        let* () = Ops.refresh_via_delta ~owner:batch.owner batch.last_response in
-        Ops.require_refresh_success batch.owner)
+        batch.input_ready <- false;
+        if quick_add then refresh_quick_add ()
+        else
+          let* () = Ops.refresh_via_delta ~owner:batch.owner batch.last_response in
+          Ops.require_refresh_success batch.owner)
     in
     let rec drain reconcile_delay_ms =
       ignore (current ());
@@ -1227,7 +1329,7 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
     in
     let recover is_current =
       if split_owned batch && is_current then begin
-        S.optimistic_split_ready := false;
+        batch.input_ready <- false;
         (match S.editing () with
          | Some e -> Option.iter Ops.release_save (Ops.take_pending_save_for e.S.uuid)
          | None -> ());
@@ -1246,10 +1348,17 @@ let enqueue_split batch ~context ~save ~restore ~reconcile_delay_ms persist =
       { structure_current = current
       ; structure_owned = (fun () -> split_owned batch)
       ; structure_refresh = (fun () ->
-          batch.owner.outcome <- None;
-          let* () = Ops.refresh_page_then ~owner:batch.owner
-              (fun () -> Js.Promise.resolve ()) in
-          Ops.require_refresh_success batch.owner)
+          if quick_add then refresh_quick_add ()
+          else (
+            batch.owner.outcome <- None;
+            Option.iter (fun editing ->
+              match S.block_source editing.S.scope with
+              | Some { S.publish_blocks = Some _; _ } ->
+                  Runtime.run_sync_subs [Subs_state.watch_key_uuid "entity" editing.S.uuid]
+              | _ -> ()) batch.restore;
+            let* () = Ops.refresh_page_then ~owner:batch.owner
+                (fun () -> Js.Promise.resolve ()) in
+            Ops.require_refresh_success batch.owner))
       ; structure_finish = (fun () -> retire_split batch)
       }
     in
@@ -1265,7 +1374,7 @@ let can_split_optimistically uuid =
   | Some e, Some b when e.S.uuid = uuid ->
       String.trim e.S.buffer <> "" ||
       (let parent = lazy (S.find_parent uuid) in
-       not (drop_own_order_list uuid b e.S.buffer parent)
+       not (ordered_block b || drop_own_order_list uuid b e.S.buffer parent)
        && match Lazy.force parent with
        | Some (Some parent, idx) -> idx <> List.length parent.Model.block_children - 1
        | _ -> true)
@@ -1275,6 +1384,8 @@ let split_at_cursor uuid =
   match (S.editing (), S.find uuid) with
   | Some e, Some b when e.uuid = uuid ->
       let parent = lazy (S.find_parent uuid) in
+      let successor_scope =
+        Option.bind (S.block_source e.scope) (fun source -> source.S.successor_scope) in
       let perf = Sys.getenv_opt "LOGSEQ_PERF" <> None in
       let t_last = ref (if perf then Ui_services.time_now () else 0.) in
       let mark name =
@@ -1287,7 +1398,10 @@ let split_at_cursor uuid =
       mark "entry";
       let buf = e.S.buffer
       and pos, selection_end = sel_span_of e.S.model in
-      if drop_own_order_list uuid b buf parent then (
+      if Option.is_some successor_scope && String.trim buf = "" then
+        exit_edit ~select:false
+      else if (ordered_block b && String.trim buf = "")
+              || drop_own_order_list uuid b buf parent then (
         let remove = Ops.remove_block_property uuid "logseq.property/order-list-type" in
         let apply =
           if buffer_needs_save uuid buf then Ops.apply_parsed_and_refresh ~rest:[remove] [uuid, buf]
@@ -1298,7 +1412,7 @@ let split_at_cursor uuid =
         let pos = max 0 (min pos (String.length buf)) in
         let prefix = String.sub buf 0 pos in
         let suffix = ltrim (String.sub buf selection_end (String.length buf - selection_end)) in
-        let focused_root = Runtime.route () = Model.Block_zoom uuid in
+        let focused_root = focused_outliner_root e.scope = Some uuid in
         let above = not focused_root && String.trim prefix = ""
                     && String.trim suffix <> "" in
         let source = Ops.is_source_block b in
@@ -1309,27 +1423,33 @@ let split_at_cursor uuid =
         let library = library_context () in
         let collapsed_or_leaf =
           b.Model.block_children = [] || S.is_collapsed_in ~scope:e.S.scope uuid in
-        let sibling = not focused_root && (above || library || collapsed_or_leaf) in
-        let insert_target, insert_scope =
+        let sibling = Option.is_some successor_scope
+          || (not focused_root && (above || library || collapsed_or_leaf)) in
+        let insert_target, source_scope =
           if collapsed_or_leaf
           then S.original_owner_in_scope ~scope:e.S.scope uuid
           else uuid, e.S.scope in
+        let insert_scope = match successor_scope with
+          | Some scope -> scope new_uuid
+          | None -> source_scope in
+        let submit_on_enter = Option.is_some successor_scope in
         mark "prelude";
         let opts = Ops.history_opts ~opts:(Ops.op_opts "insert-blocks")
             ~before:(S.consume_history_before_editing e)
             ~after:(S.history_editing
-              (S.mk_editing ~uuid:new_uuid ~buffer:after ~scope:insert_scope ~base:after ())) () in
+              (S.mk_editing ~uuid:new_uuid ~buffer:after ~scope:insert_scope ~base:after
+                 ~submit_on_enter ())) () in
         (* Capture this block's debounce now, before the next editor can
            schedule a save for a UUID the worker has not inserted yet. *)
         let context = Runtime.model () in
         let batch = split_batch_for () in
-        batch.awaiting_insert <- true;
         let save = Ops.take_pending_save () in
-        (* An untouched optimistic blank was inserted by the preceding
-           commit. Extending that run only needs to insert the next row. *)
+        (* Splitting at the end of a clean, unchanged row needs only
+           the insertion. Avoid re-parsing and writing its title. *)
         let native_editor = Ui_services.env_paints_caret () in
-        let insert_only = native_editor && save = None && not source && not library && b.block_db_id = None
-          && b.block_title = "" && e.S.base = "" && buf = "" in
+        let insert_only = native_editor && save = None && not source && not library && not above
+          && before = b.block_title && before = e.S.base && after = ""
+          && Ops.pending_autosave_revision uuid = None in
         let persist ~context ~current =
           (* UI ownership may expire, but accepted edits retain their origin. *)
           let origin_repo = Option.get context.Model.repo in
@@ -1344,30 +1464,28 @@ let split_at_cursor uuid =
           let* response = Ops.submit_result ~current context opts
             (source_ops @ [Ops.insert_blocks [next] insert_target ~sibling]
             @ if above then [ Ops.move_blocks [ insert_target ] new_uuid ~sibling:true ] else []) in
-          batch.awaiting_insert <- false;
           Js.Promise.resolve response
         in
         mark "ops";
         let editing = S.mk_editing ~uuid:new_uuid ~buffer:after ~scope:insert_scope
-            ~base:after () in
+            ~base:after ~submit_on_enter () in
         let set_editor set =
           (* Paint the saved title during the handoff to the new editor. *)
-          S.override_title uuid (Ops.normalized_title uuid before);
+          if not insert_only then S.override_title uuid (Ops.normalized_title uuid before);
           set (fun st -> {st with S.editing = Some editing}) in
         let staged = ref false in
         (* Publish the row splice and its editor handoff in one signal flush. *)
-        optimistic_edit ~owner:batch.owner ~before_publish:(fun () ->
-            if native_editor && split_current batch then begin
-              staged := true;
-              set_editor S.set_silent
-            end) (fun p ->
-            Model.split_insert ~above p ~uuid:insert_target
-              ~before:(if insert_target = uuid then before else
-                (Option.get (S.find insert_target)).Model.block_title)
-              ~new_block:
-                (Model.empty_block ~uuid:new_uuid ~title:after
-                   ~is_page:library)
-              ~sibling);
+        let before_publish () =
+          if native_editor && split_current batch then begin
+            staged := true;
+            set_editor S.set_silent
+          end in
+        let display_before = if insert_target = uuid then before else
+            (Option.get (S.find insert_target)).Model.block_title in
+        let new_block = Model.empty_block ~uuid:new_uuid ~title:after ~is_page:library in
+        optimistic_structure_edit ~owner:batch.owner ~before_publish (fun blocks ->
+          Model.split_insert_blocks ~above ~inherit_order_list:true blocks
+            ~uuid:insert_target ~before:display_before ~new_block ~sibling);
         mark "splice";
         if split_current batch then begin
           if not !staged then set_editor S.set;
@@ -1421,8 +1539,8 @@ let insert_sibling_after ?(after_insert = fun _ -> Js.Promise.resolve ())
         in
         after_insert new_uuid
       in
-      optimistic_edit (fun p ->
-          Model.split_insert p ~uuid ~before:buf
+      optimistic_structure_edit (fun blocks ->
+          Model.split_insert_blocks blocks ~uuid ~before:buf
             ~new_block:
               (Model.empty_block ~uuid:new_uuid ~title:"" ~is_page:library)
             ~sibling);
@@ -1518,7 +1636,7 @@ let with_empty_previous editing (previous : Model.block) previous_uuid f =
 
 let empty_previous_splice editing previous previous_uuid =
   with_empty_previous editing previous previous_uuid (fun page ~before uuid ->
-    Option.map (fun updated -> page, updated) (Model.delete_block ~before page uuid))
+    Option.map ignore (Model.block_followed_by page ~before uuid))
 
 let can_backspace_optimistically uuid =
   match S.editing () with
@@ -1557,14 +1675,14 @@ let merge_prev uuid =
           else if ordered_block b then remove_number e buf
           else if not (boundary_merge_allowed b prev) then ()
           else match empty_previous_splice e prev prev_uuid with
-          | Some (page, updated) ->
+          | Some () ->
             let context = Runtime.model () in
             let batch = split_batch_for () in
             let save = Ops.take_pending_save () in
             let opts = Ops.history_opts ~opts:(Ops.op_opts "delete-blocks")
               ~before:(S.consume_history_before_editing e) ~after:(S.history_cursor ()) () in
-            optimistic_edit ~owner:batch.owner (fun candidate ->
-              if candidate == page then Some updated else None);
+            optimistic_structure_edit ~owner:batch.owner (fun blocks ->
+              Model.delete_in_blocks ~before:uuid blocks prev_uuid);
             (* Reconcile a confirmed blank deletion before the next slower repeat. *)
             enqueue_split batch ~context ~save ~restore:e ~reconcile_delay_ms:16
               (fun ~context ~current ->
@@ -1578,7 +1696,7 @@ let merge_prev uuid =
             let delete = Ops.delete_blocks [prev_uuid] in
             let ops =
               if same_parent uuid prev_uuid then (
-                optimistic_edit (fun p -> Model.delete_block p prev_uuid);
+                optimistic_structure_edit (fun blocks -> Model.delete_in_blocks blocks prev_uuid);
                 [delete])
               else [Ops.move_blocks [uuid] prev_uuid ~sibling:true; delete] in
             if buf <> e.S.model.Edit_model.source then
@@ -1592,6 +1710,30 @@ let merge_prev uuid =
               (Ops.apply_and_refresh
                  ~opts:(Ops.history_opts ~opts:(Ops.op_opts "delete-blocks")
                    ~before:(S.consume_history_before_editing e) ~after:(S.history_cursor ()) ()) ops))
+          | None when buf = "" && b.block_title = "" && e.base = ""
+                      && b.block_children = [] && b.block_link = None
+                      && not (Ops.is_source_block b || Ops.is_source_block prev)
+                      && Ops.pending_autosave_revision uuid = None
+                      && Ops.pending_autosave_revision prev_uuid = None
+                      && e.scope = "main" && Ui_services.env_paints_caret ()
+                      && not (String.contains prev.block_title '[')
+                      && S.title_for prev_uuid prev.block_title = prev.block_title ->
+              (* Backspace on an empty leaf only removes the leaf. Keep
+                 the previous title and hand off focus in the same splice. *)
+              let before = S.consume_history_before_editing e in
+              let operation =
+                let title = prev.block_title in
+                let caret = String.length title in
+                let target = S.mk_editing ~caret ~uuid:prev_uuid ~buffer:title
+                    ~scope:e.scope ~base:title () in
+                let opts = Ops.history_opts ~opts:(Ops.op_opts "delete-blocks")
+                    ~before ~after:(S.history_editing target) () in
+                optimistic_structure_edit ~before_publish:(fun () ->
+                  S.set_silent (fun st -> {st with S.editing = Some target}))
+                  (fun blocks -> Model.delete_in_blocks blocks uuid);
+                request_focus prev_uuid caret;
+                Ops.apply_and_refresh ~opts [Ops.delete_blocks [uuid]] in
+              run_structure ~restore:(Some e) operation (fun () -> ())
           | None -> (
             (* title_for (override ?? model): prev's commit may still be
                in flight — the debounced save's delta only lands with
@@ -1756,20 +1898,25 @@ let selection_projection ~scope =
   let main_scope = match Runtime.route () with Model.Block_zoom uuid -> "zoom-" ^ uuid | _ -> "main" in
   if scope <> main_scope then None else
   let model = Runtime.model () in
-  let pages = match model.Model.route_page with Some page -> [page] | None -> model.journals in
-  let sections = List.mapi (fun index page ->
-    {Outliner_projection.section_key = string_of_int index; repository = model.repo;
-      scope; page; is_last = false}) pages in
-  let projection = Outliner_projection.create ~children_of:S.children_of
-      ~expanded:(fun ~scope block -> not (S.effective_collapsed ~scope block)) sections in
-  Some (List.filter_map (function Outliner_projection.Block row -> Some row | _ -> None)
-      (Outliner_projection.rows projection))
+  let rows = match Outline_viewport_state.current_rows model with
+    | Some rows -> rows
+    | None ->
+        let pages = match model.Model.route_page with Some page -> [page] | None -> model.journals in
+        let sections = List.mapi (fun index page ->
+          {Outliner_projection.section_key = string_of_int index; repository = model.repo;
+            scope; page; is_last = false}) pages in
+        let projection = Outliner_projection.create ~children_of:S.children_of
+            ~expanded:(fun ~scope block -> not (S.effective_collapsed ~scope block)) sections in
+        Outliner_projection.rows projection in
+  Some (List.filter_map (function Outliner_projection.Block row -> Some row | _ -> None) rows)
+
+let flat_uuids_from ~scope = function
+  | Some rows -> List.filter_map (fun row -> row.Outliner_projection.block.Model.block_uuid) rows
+  | None -> List.filter_map (fun b -> b.Model.block_uuid) (S.flat_visible ~scope ())
 
 let flat_uuids () =
   let scope = S.interaction_scope () in
-  match selection_projection ~scope with
-  | Some rows -> List.filter_map (fun row -> row.Outliner_projection.block.Model.block_uuid) rows
-  | None -> List.filter_map (fun b -> b.Model.block_uuid) (S.flat_visible ~scope ())
+  flat_uuids_from ~scope (selection_projection ~scope)
 
 let selection_forest () =
   let model = Runtime.model () in
@@ -1803,22 +1950,26 @@ let selected_snapshot () =
   let selection = S.selected () in
   let seen = ref S.String_set.empty and ordered = ref [] in
   let blocks = ref [] and roots = ref [] in
-  let rec walk under_selected forest =
-    List.iter (fun (b : Model.block) ->
+  let remaining = ref (S.String_set.cardinal selection) in
+  let rec walk under_selected = function
+    | (b : Model.block) :: rest when !remaining > 0 ->
       let selected = match b.block_uuid with
         | Some u -> S.String_set.mem u selection
         | None -> false
       in
       (match b.block_uuid with
        | Some u when selected && not (S.String_set.mem u !seen) ->
+           decr remaining;
            seen := S.String_set.add u !seen;
            ordered := u :: !ordered;
            blocks := b :: !blocks;
            if not under_selected then roots := b :: !roots
        | _ -> ());
-      walk (under_selected || selected) (S.children_of b)) forest
+      if !remaining > 0 then walk (under_selected || selected) (S.children_of b);
+      walk under_selected rest
+    | _ -> ()
   in
-  walk false (selection_forest ());
+  if !remaining > 0 then walk false (selection_forest ());
   let unresolved = S.String_set.diff selection !seen in
   (* Selection membership survives virtualization and transient model reloads. *)
   { selection; scope = S.selection_scope (); roots = List.rev !roots
@@ -1863,8 +2014,7 @@ let anchor_is_page_title anchor =
 (* range anchor..head (inclusive) in visible order; [] when either
    endpoint isn't a visible block (e.g. a journal row's page uuid from a
    co-mounted virt list extending on the same scroller) *)
-let range_between anchor head =
-  let uuids = flat_uuids () in
+let range_between_in uuids anchor head =
   let ia = index_of uuids anchor and ih = index_of uuids head in
   if ia >= 0 && ih >= 0 then
     let lo, hi = (min ia ih, max ia ih) in
@@ -1872,6 +2022,8 @@ let range_between anchor head =
   else if ia < 0 && ih >= 0 && anchor_is_page_title anchor then
     anchor :: List.filteri (fun i _ -> i <= ih) uuids
   else []
+
+let range_between anchor head = range_between_in (flat_uuids ()) anchor head
 
 (* The next keyboard range endpoint is outside the selected row's subtree.
    Returning the remaining siblings lets an exhausted child list ascend. *)
@@ -1889,8 +2041,8 @@ let next_after_subtree ~scope uuid =
   | Some (b :: _) -> Some b
   | Some [] | None -> None
 
-let selection_neighbor ~scope ~selected uuid up =
-  match selection_projection ~scope with
+let selection_neighbor ~scope ~selected projection uuid up =
+  match projection with
   | None -> (if up then S.prev_visible ~scope uuid else next_after_subtree ~scope uuid)
   | Some rows ->
       let matches row = row.Outliner_projection.block.Model.block_uuid = Some uuid in
@@ -1921,7 +2073,12 @@ let extend_selection up =
   match S.anchor () with
   | None -> ()
   | Some anchor -> (
-      let uuids = flat_uuids () in
+      let scope = S.selection_scope () and interaction_scope = S.interaction_scope () in
+      let projection = selection_projection ~scope in
+      let interaction_projection =
+        if S.selection_owner_scope scope = S.selection_owner_scope interaction_scope then projection
+        else selection_projection ~scope:interaction_scope in
+      let uuids = flat_uuids_from ~scope:interaction_scope interaction_projection in
       let visible = S.String_set.of_list uuids in
       let ordered = List.filter
         (fun u -> S.String_set.mem u visible)
@@ -1947,7 +2104,7 @@ let extend_selection up =
              list from the top *)
           match (up, uuids) with
           | false, first :: _ when anchor_is_page_title anchor ->
-              let range = range_between anchor first in
+              let range = range_between_in uuids anchor first in
               S.set (fun st ->
                   { st with
                     S.selected = S.String_set.of_list range
@@ -1962,11 +2119,11 @@ let extend_selection up =
           S.set (fun st ->
               { st with S.selected = S.String_set.remove h sel; action_bar = true })
       | Some h -> (
-          let nbr = selection_neighbor ~scope:(S.selection_scope ()) ~selected:sel h up in
+          let nbr = selection_neighbor ~scope ~selected:sel projection h up in
           match nbr with
           | None ->
               if not up then
-                (match selection_projection ~scope:(S.selection_scope ()) with
+                (match projection with
                  | Some rows ->
                      Option.iter (fun row -> S.set (fun st ->
                        {st with S.selected_footer = row.Outliner_projection.page_uuid}))
@@ -2210,9 +2367,9 @@ let move_blocks_up_down ?uuid up =
       match uuids with
       | [] -> Js.Promise.resolve ()
       | uuids ->
-          optimistic_edit (fun p ->
-              let p' = Model.move_selected_top_blocks p uuids up in
-              if p' == p then None else Some p');
+          optimistic_structure_edit (fun blocks ->
+              let blocks' = Model.move_selected_top_in_blocks blocks uuids up in
+              if blocks' == blocks then None else Some blocks');
           let* saves =
             match uuid with
             | Some uuid ->
@@ -2261,7 +2418,7 @@ let delete_selected_uuids ~edit_previous ~selected ~scope ~before uuids =
           match Option.bind prev S.find with
           | Some b when not (List.mem (Option.get b.Model.block_uuid) uuids) ->
               let* buffer = Ops.title_for_edit (String.trim b.Model.block_title) in
-              Js.Promise.resolve (Some (Option.get b.block_uuid, buffer))
+              Js.Promise.resolve (Some (Option.get b.block_uuid, String.length buffer))
           | _ -> Js.Promise.resolve None
         in
         let page_title =
@@ -2273,12 +2430,31 @@ let delete_selected_uuids ~edit_previous ~selected ~scope ~before uuids =
                | _ -> None)
           | _ -> None
         in
+        (* Keep an editable destination even when the entire capture is
+           deleted. Insert the blank row in the deletion's undo group. *)
+        let destination, ops =
+          let delete = Ops.delete_blocks uuids in
+          if scope <> "quick-add" || previous <> None then previous, [delete]
+          else
+            let draft = Quick_add_state.value () in
+            let remaining = List.find_map (fun (block : Model.block) ->
+              match block.block_uuid with
+              | Some uuid when not (S.String_set.mem uuid selected) -> Some uuid
+              | _ -> None) draft.blocks in
+            match remaining, draft.page_uuid with
+            | Some uuid, _ -> Some (uuid, 0), [delete]
+            | None, Some page ->
+                let uuid = Ui_services.env_random_uuid () in
+                Some (uuid, 0), [delete; Ops.insert_blocks
+                  [Ops.block_map ~title:"" uuid] page ~sibling:false]
+            | None, None -> None, [delete]
+        in
         let after =
-          match previous with
-          | Some (uuid, buffer) -> Wire.Map
+          match destination with
+          | Some (uuid, caret) -> Wire.Map
               [ Wire.Keyword "block-uuid", Wire.Uuid uuid
               ; Wire.Keyword "scope", Wire.String scope
-              ; Wire.Keyword "caret", Wire.Int (String.length buffer)
+              ; Wire.Keyword "caret", Wire.Int caret
               ; Wire.Keyword "anchor", Wire.Nil ]
           | None -> Wire.Map
               ([ Wire.Keyword "scope", Wire.String scope
@@ -2291,7 +2467,7 @@ let delete_selected_uuids ~edit_previous ~selected ~scope ~before uuids =
         if not (current ()) then Js.Promise.resolve ()
         else
           let* response = Ops.apply_result ~current
-              ~opts:(Ops.history_opts ~before ~after ()) [Ops.delete_blocks uuids] in
+              ~opts:(Ops.history_opts ~before ~after ()) ops in
           match response with
           | None -> Js.Promise.resolve ()
           | Some _ when not (current ()) -> Js.Promise.resolve ()
@@ -2309,8 +2485,9 @@ let delete_selected_uuids ~edit_previous ~selected ~scope ~before uuids =
                     selected = S.String_set.empty
                   ; anchor = None
                   ; action_bar = false });
-                match previous with
-                | Some (uuid, _) when edit_previous -> enter_edit ~scope uuid (-1)
+                match destination with
+                | Some (uuid, caret) when edit_previous ->
+                    enter_edit ~scope uuid (if scope = "quick-add" then caret else -1)
                 | Some _ -> ()
                 | None ->
                     Option.iter
@@ -2350,7 +2527,7 @@ let find_outliner_block ~scope uuid =
 type block_drag = {
   source : string;
   scope : string;
-  context : Model.t;
+  origin : string * Model.route;
   selected : S.String_set.t;
   roots : string list;
 }
@@ -2382,7 +2559,8 @@ let begin_block_drag ~scope src =
       (if find_outliner_block ~scope src <> None then [src] else [])
   in
   let roots = List.map (structural_uuid ~scope) roots in
-  block_drag := Some { source = src; scope; context = Runtime.model (); selected; roots };
+  let origin = Runtime.repo (), Runtime.route () in
+  block_drag := Some { source = src; scope; origin; selected; roots };
   flush_edit ();
   clear_selection ()
 
@@ -2391,8 +2569,10 @@ let end_block_drag () = block_drag := None
 let dragged_block_uuids src =
   match !block_drag with
   | Some drag when drag.source = src ->
-      if Ops.context_current drag.context
-         && Option.is_some (S.outliner_blocks_in_scope drag.scope)
+      (* Refreshes republish the current outline even while its pointer
+         is held. Keep the drag as long as its route and source survive. *)
+      if drag.origin = (Runtime.repo (), Runtime.route ())
+         && find_outliner_block ~scope:drag.scope src <> None
       then drag.roots else []
   | _ -> if S.String_set.mem src (S.selected ()) then
     let snapshot = selected_snapshot () in
@@ -2618,9 +2798,9 @@ let block_clipboard ~repo ~cut roots =
         Wire.Map [Wire.kw "indent-style", Wire.String export.indent_style;
                   Wire.kw "remove-options",
                     Wire.Set (List.map Wire.kw export.remove_options)]; config ] in
-  let html = Runtime.invoke "thread-api/export-get-blocks-data"
-      [ Wire.String repo; uuids;
-        Wire.Map [Wire.kw "include-properties?", Wire.Bool true]; config ] in
+  let html = Runtime.invoke "thread-api/export-blocks-as-format"
+      [ Wire.String repo; uuids; Wire.Keyword "html";
+        Wire.Map []; config ] in
   Subs_state.task_of_promise
     (let* entities = entities in
      let* text = text in
@@ -2639,8 +2819,7 @@ let block_clipboard ~repo ~cut roots =
            if Hashtbl.mem seen uuid then false
            else (Hashtbl.add seen uuid (); true)) in
      let text = Option.get (Wire.as_string text) in
-     let html = Export_formats.html ~indent_unit:"\t"
-         (Option.get (Wire.map_get_string html "content")) in
+     let html = Option.get (Wire.as_string html) in
      Js.Promise.resolve
        {Ui_services.text; html; logseq = encode_block_clipboard ~repo ~cut blocks})
 
@@ -2877,11 +3056,32 @@ let outline_serialization_text text =
       Some (String.concat "\n" (List.map bulletize lines))
   | _ -> None
 
+(* Clipboard newline normalization: each CRLF pair is one line ending,
+   a lone CR is a classic-Mac line ending, and existing LF runs are
+   preserved exactly. *)
+let normalize_clipboard_newlines text =
+  if not (String.contains text '\r') then text
+  else
+    let len = String.length text in
+    let out = Buffer.create len in
+    let rec loop i =
+      if i < len then
+        match text.[i] with
+        | '\r' ->
+            Buffer.add_char out '\n';
+            if i + 1 < len && text.[i + 1] = '\n' then loop (i + 2)
+            else loop (i + 1)
+        | c ->
+            Buffer.add_char out c;
+            loop (i + 1)
+    in
+    loop 0;
+    Buffer.contents out
+
 (* the paste payload: html-converted markdown when it yields text, else
    a macro-wrapped url, else the plain text *)
 let paste_source_text ~text ~html =
-  (* cljs string/replace "\r\n" "\n" for Windows clipboards *)
-  let text = String.concat "" (String.split_on_char '\r' text) in
+  let text = normalize_clipboard_newlines text in
   let html_md =
     match String.trim html with
     | "" -> None
@@ -2917,7 +3117,7 @@ let selection_within_link source lo hi =
 let paste_editor_text (model : Edit_model.t) ~text ~html =
   let lo, hi = sel_span_of model in
   let selected = String.sub model.source lo (hi - lo) in
-  let text = String.concat "" (String.split_on_char '\r' text) in
+  let text = normalize_clipboard_newlines text in
   let text_url = is_url text and selected_url = is_url selected in
   if String.trim selected <> "" && (text_url || selected_url) then
     if (text_url && selected_url) || selection_within_link model.source lo hi then text
@@ -2973,7 +3173,8 @@ let paste_clipboard_text uuid =
   | Some _ ->
       let current = paste_context_current () in
       Ui_task.bind (Ui_services.clipboard_read_text ()) (fun text ->
-          (if current () then
+          let text = normalize_clipboard_newlines text in
+          (if text <> "" && current () then
              match edit_model uuid with
              | Some m ->
                  let lo, hi = sel_span_of m in
@@ -3150,7 +3351,7 @@ let paste_into_editor ~clipboard ev =
          instead of creating outliner children. *)
       let text =
         match clipboard with
-        | Some _ -> String.concat "" (String.split_on_char '\r' clip_text)
+        | Some _ -> normalize_clipboard_newlines clip_text
         | None -> paste_editor_text e.S.model ~text:clip_text ~html:clip_html
       in
       if text <> "" then splice_clipboard_text e.uuid text
@@ -3293,7 +3494,7 @@ let () = paste_from_clipboard_hook := paste_from_clipboard
 
 let toggle_collapse_block ~scope ~persist (b : Model.block) =
   match b.Model.block_uuid with
-  | Some uuid when S.children_of b <> [] ->
+  | Some uuid when S.can_fold_block b ->
       if b.Model.block_default_collapsed
          && not (S.is_collapsed_in ~scope uuid)
          && S.effective_collapsed ~scope b
@@ -3321,7 +3522,7 @@ let toggle_collapse ?(scope = "main") uuid =
 
 let set_collapsed ?(scope = "main") uuid collapsed =
   match find_outliner_block ~scope uuid with
-  | Some b when S.children_of b <> [] ->
+  | Some b when S.can_fold_block b ->
       S.set_collapsed ~scope uuid collapsed;
       if not (Ui_services.env_publishing ()) then
         ignore (Ops.apply [ Ops.collapse_expand [ (uuid, collapsed) ] ])
@@ -3560,13 +3761,10 @@ let restore_history result =
           | Some before, Some now -> before.S.uuid = now.S.uuid
               && before.S.scope = now.S.scope && before.S.model == now.S.model
           | _ -> false) in
-  let cursors = match Wire.map_get result "editor-cursors" with
-    | Some (Wire.List xs) | Some (Wire.Array xs) -> xs
-    | _ -> [] in
   let undo = Wire.map_get result "undo?" = Some (Wire.Bool true) in
-  match (if undo then cursors else List.rev cursors) with
-  | [] -> Ops.resync_open_editor ~force:true ()
-  | cursor :: _ ->
+  match Ops.history_cursor result with
+  | None -> Ops.resync_open_editor ~force:true ()
+  | Some cursor ->
       S.history_input_before := None;
       S.click_point := None;
       (match Wire.map_get_uuid cursor "block-uuid" with
@@ -3582,24 +3780,21 @@ let restore_history result =
            let* title = Ops.title_for_edit restored in
            if not (current ()) then Js.Promise.resolve () else
            (* Master restore-cursor!: undo prefers start-pos, redo end-pos. *)
-           let caret =
-             let end_pos = match Wire.map_get cursor "end-pos", Wire.map_get cursor "caret" with
-               | Some (Wire.Int p), _ | _, Some (Wire.Int p) -> p
-               | Some (Wire.Keyword "end"), _ | _, Some (Wire.Keyword "end") ->
-                   String.length title
-               | _ -> invalid_arg "history caret must be an offset or end" in
-             let start_pos = match Wire.map_get cursor "start-pos" with
-               | Some (Wire.Int p) -> Some p
-               | _ -> None in
-             if undo then Option.value start_pos ~default:0 else end_pos in
+           let rec position = function
+             | [] -> invalid_arg "history cursor has no position"
+             | key :: rest ->
+                 match Wire.map_get cursor key with
+                 | Some (Wire.Int offset) -> offset
+                 | Some (Wire.Keyword "end") -> String.length title
+                 | None | Some Wire.Nil -> position rest
+                 | _ -> invalid_arg "history caret must be an offset or end" in
+           let caret = position (if undo then ["start-pos"; "end-pos"; "caret"]
+                                 else ["end-pos"; "start-pos"; "caret"]) in
            let submit_on_enter = match S.editing () with
              | Some e when e.S.uuid = uuid && e.S.scope = scope -> e.S.submit_on_enter
-             | _ -> false in
+             | _ -> Option.fold ~none:false ~some:(fun source ->
+                 source.S.source_kind = S.Field_editor) (S.block_source scope) in
            let e = S.mk_editing ~caret ~submit_on_enter ~uuid ~buffer:title ~scope ~base:title () in
-           let e = match Wire.map_get cursor "anchor" with
-             | Some (Wire.Int anchor) when not undo ->
-                 S.with_model e (Edit_model.select e.S.model ~anchor ~focus:caret)
-             | _ -> e in
            S.clear_editor_start_pos ();
            S.set (fun st -> { st with S.editing = Some e;
              S.selected = S.String_set.empty; anchor = None; action_bar = false });
@@ -3633,7 +3828,7 @@ let run_history operation =
   let context = Runtime.repo (), Runtime.route () in
   let rec run () =
     if context <> (Runtime.repo (), Runtime.route ()) then ()
-    else if !S.structure_pending then
+    else if S.structure_pending () then
       enqueue_after_structure run
     else begin
       let current = Runtime.model () in
@@ -3663,10 +3858,16 @@ let route_of uuid : Edit_input.route =
   let submit_on_enter () = match S.editing () with
     | Some e when e.S.uuid = uuid -> e.S.submit_on_enter
     | _ -> false in
+  let field_can_split () =
+    match S.editing () with
+    | Some e when e.S.uuid = uuid ->
+        Option.exists (fun source -> Option.is_some source.S.successor_scope)
+          (S.block_source e.S.scope)
+    | _ -> false in
   { Edit_input.split_block = (fun () ->
       if Option.is_some (draft ()) then submit_draft uuid
-      else if submit_on_enter () then exit_edit ~select:false
-      else if not (awaiting_insert ()) then split_at_cursor uuid)
+      else if submit_on_enter () && not (field_can_split ()) then exit_edit ~select:false
+      else split_at_cursor uuid)
   ; merge_prev = (fun () -> if Option.is_none (draft ()) then merge_prev uuid)
   ; indent = (fun () -> if Option.is_none (draft ()) then indent_or_outdent ~indent:true)
   ; outdent = (fun () -> if Option.is_none (draft ()) then indent_or_outdent ~indent:false)
@@ -3763,62 +3964,80 @@ type arrow_nav_target =
   | Arrow_nav_block of string
   | Arrow_nav_title of string
 
-let arrow_nav uuid up =
-  let scope =
-    match S.editing () with Some e -> e.scope | None -> "main"
-  in
-  let nb =
-    (if up
-     then S.prev_visible ~scope
-     else S.next_visible ~scope)
-      uuid
-  in
-  match nb with
-  | Some b -> (
-      match b.Model.block_uuid with
-      | Some nu ->
-          save_if_dirty uuid;
-          enter_edit ~scope nu (caret_of uuid);
-          Some (Arrow_nav_block nu)
-      | None -> None)
-  | None ->
-      if up && scope = "main" && page_title_focusable () then (
+(* Move through the rendered properties between the owner and its first
+   child. Horizontal movement reaches here only at an empty selection on
+   a buffer edge. enter_edit saves the old draft and clamps the caret
+   against the resolved title, including expanded page references. *)
+let move_boundary ~horizontal ~up ~caret origin =
+  let module N = Property_navigation in
+  let caret = if horizontal then (if up then max_int else 0) else caret in
+  let edit ~scope ~field uuid =
+    enter_edit ~scope ~submit_on_enter:field uuid caret;
+    Some (Arrow_nav_block uuid) in
+  let title () =
+    if page_title_focusable () then (
+      exit_edit ~select:false;
+      Option.map (fun target -> Arrow_nav_title target) (focus_page_title ()))
+    else None in
+  let visit = function
+    | N.Field {scope; uuid} -> edit ~scope ~field:true uuid
+    | N.Control {id; edit} ->
         exit_edit ~select:false;
-        Option.map (fun target -> Arrow_nav_title target) (focus_page_title ()))
-      else None
+        !(S.close_property_editor) ();
+        Option.iter (fun (el : Ui_services.el) ->
+          el.scroll_into_view_nearest ();
+          if not (edit && Jump_state.activate_property id) then el.focus ())
+          (Ui_services.dom_by_id id);
+        None in
+  let neighbor ~scope uuid =
+    let next = (if up then S.prev_visible else S.next_visible) ~scope uuid in
+    match Option.bind next (fun b -> b.Model.block_uuid) with
+    | Some target ->
+        (match if up then N.edge (Jump_state.owner ~scope ~container:target) ~up else None with
+         | Some stop -> visit stop
+         | None -> edit ~scope ~field:false target)
+    | None when up ->
+        (match Option.bind (N.page scope) (fun owner -> N.edge owner ~up) with
+         | Some stop -> visit stop
+         | None when S.is_page_scope scope -> title ()
+         | None -> None)
+    | None -> None in
+  let leave (owner : N.owner) =
+    let scope = owner.scope in
+    let roots = S.outliner_blocks_in_scope scope in
+    if N.page scope = Some owner then
+      if up then (if S.is_page_scope scope then title () else None)
+      else (match roots with
+        | Some ({Model.block_uuid = Some uuid; _} :: _) -> edit ~scope ~field:false uuid
+        | _ -> None)
+    else match roots with
+      | None -> None
+      | Some _ when up -> edit ~scope ~field:false owner.container
+      | Some _ -> neighbor ~scope owner.container in
+  let adjacent owner matches =
+    match N.adjacent owner ~up matches with
+    | Some (Some stop) -> visit stop
+    | Some None -> leave owner
+    | None -> None in
+  match origin with
+  | `Control (owner, id) -> adjacent owner (function N.Control c -> c.id = id | _ -> false)
+  | `Page owner -> Option.bind (N.edge owner ~up) visit
+  | `Block (scope, uuid) ->
+      match S.block_source scope with
+      | Some {source_kind = S.Field_editor; _} ->
+          Option.bind (N.field_owner scope) (fun owner ->
+            adjacent owner (function N.Field f -> f.scope = scope && f.uuid = uuid | _ -> false))
+      | _ ->
+          match if up then None else N.edge (Jump_state.owner ~scope ~container:uuid) ~up with
+          | Some stop -> visit stop
+          | None -> neighbor ~scope uuid
 
-(* ArrowLeft/Right at a collapsed buffer edge crosses into the adjacent
-   block — master keeps one logical caret across block boundaries:
-   left at the buffer start lands at the previous block's end, right
-   at the buffer end lands at the next block's start. Left with no
-   previous block (first content row) focuses the page title, matching
-   cljs where .ls-page-title is an .ls-block neighbour of the first
-   content block. *)
+let arrow_nav uuid up =
+  move_boundary ~horizontal:false ~up ~caret:(caret_of uuid)
+    (`Block (S.interaction_scope (), uuid))
+
 let arrow_edge uuid up =
-  let scope =
-    match S.editing () with Some e -> e.scope | None -> "main"
-  in
-  let nb =
-    (if up then S.prev_visible ~scope else S.next_visible ~scope) uuid
-  in
-  match nb with
-  | Some b -> (
-      match b.Model.block_uuid with
-      | Some nu ->
-          save_if_dirty uuid;
-          if up then
-            ignore
-              (let* buffer =
-                 Ops.title_on_entry nu (display_title nu)
-               in
-               enter_edit ~scope nu (String.length buffer);
-               Js.Promise.resolve ())
-          else enter_edit ~scope nu 0
-      | None -> ())
-  | None ->
-      if up && scope = "main" && page_title_focusable () then (
-        exit_edit ~select:false;
-        ignore (focus_page_title ()))
+  ignore (move_boundary ~horizontal:true ~up ~caret:0 (`Block (S.interaction_scope (), uuid)))
 
 (* The add-button's owner can be a page or a zoomed block in any scope. *)
 let append_block ?for_page ?(scope = "main") ?(library = false) () =
@@ -3856,7 +4075,7 @@ let append_block ?for_page ?(scope = "main") ?(library = false) () =
                puuid ~sibling:false
            ])
 
-(* ---------- quick add (Meta+e, components/quick_add.cljs) ---------- *)
+(* ---------- quick add (components/quick_add.cljs) ---------- *)
 
 let quick_add_page_title = "Quick add"
 
@@ -3867,66 +4086,45 @@ let fetch_qa_blocks repo puuid =
   in
   Js.Promise.resolve (Decode.blocks_of_wire w)
 
-(* dialog mounted + blocks loaded: open the last block for editing *)
+(* Blocks are loaded before the dialog opens. The view enters the last
+   block only after the modal has mounted: opening a modal deliberately
+   commits whichever editor was active before it. *)
 let quick_add_open_dialog puuid blocks =
   Quick_add_state.set (fun _ ->
       { Quick_add_state.page_uuid = Some puuid; blocks });
-  Dialogs_state.open_ "quick-add";
-  match List.rev blocks with
-  | last :: _ -> (
-      match last.Model.block_uuid with
-      | Some u ->
-          let caret = String.length (String.trim last.Model.block_title) in
-          if S.ready () then enter_edit ~scope:"quick-add" u caret
-          else (
-            S.defer_init (fun st ->
-                { st with
-                  S.editing =
-                    Some
-                      (S.mk_editing ~uuid:u
-                         ~buffer:(String.trim last.Model.block_title)
-                         ~scope:"quick-add"
-                         ~base:(String.trim last.Model.block_title) ())
-                });
-            request_focus u caret)
-      | None -> ())
-  | [] -> ()
+  Dialogs_state.open_ "quick-add"
 
 (* cljs show-quick-add: ensure an empty block exists on the "Quick add"
    page, then open the dialog *)
+let load_quick_add repo =
+  let* page =
+    Runtime.invoke2 "thread-api/get-case-page" (Wire.String repo)
+      (Wire.String quick_add_page_title)
+  in
+  match Option.bind (Decode.page_of_summary page) (fun p -> p.Model.page_uuid) with
+  | None -> Js.Promise.resolve false
+  | Some puuid when Runtime.repo () = repo ->
+      let* blocks = fetch_qa_blocks repo puuid in
+      let* blocks =
+        match blocks with
+        | _ :: _ -> Js.Promise.resolve blocks
+        | [] when Runtime.repo () <> repo -> Js.Promise.resolve []
+        | [] ->
+            let uuid = Ui_services.env_random_uuid () in
+            let* () = Ops.apply ~opts:(Ops.op_opts "insert-blocks")
+              [Ops.insert_blocks [Ops.block_map ~title:"" uuid] puuid ~sibling:false] in
+            fetch_qa_blocks repo puuid
+      in
+      if Runtime.repo () <> repo then Js.Promise.resolve false
+      else begin
+        quick_add_open_dialog puuid blocks;
+        Js.Promise.resolve true
+      end
+  | Some _ -> Js.Promise.resolve false
+
 let open_quick_add () =
-  match (Runtime.model ()).Model.repo with
-  | None -> ()
-  | Some repo ->
-      ignore
-        (let* page_w =
-          Runtime.invoke2 "thread-api/get-case-page" (Wire.String repo)
-            (Wire.String quick_add_page_title)
-        in
-        match Decode.page_of_summary page_w with
-        | None -> Js.Promise.resolve ()
-        | Some page -> (
-            match page.Model.page_uuid with
-            | None -> Js.Promise.resolve ()
-            | Some puuid ->
-                (let* blocks = fetch_qa_blocks repo puuid in
-                match blocks with
-                | _ :: _ ->
-                    quick_add_open_dialog puuid blocks;
-                    Js.Promise.resolve ()
-                | [] ->
-                    let nu = Ui_services.env_random_uuid () in
-                    let* () =
-                      Ops.apply
-                        ~opts:(Ops.op_opts "insert-blocks")
-                        [ Ops.insert_blocks
-                            [ Ops.block_map ~title:"" nu ]
-                            puuid ~sibling:false ]
-                    in
-                    let* blocks = fetch_qa_blocks repo puuid in
-                    quick_add_open_dialog
-                      puuid blocks;
-                    Js.Promise.resolve ())))
+  Option.iter (fun repo -> ignore (load_quick_add repo))
+    (Runtime.model ()).Model.repo
 
 (* move every "Quick add" child to the end of today's journal *)
 let move_qa_blocks_to_today repo uuids =
@@ -3964,22 +4162,34 @@ let move_qa_blocks_to_today repo uuids =
         (I18n.t "journal/add-blocks-to-today-success");
       Js.Promise.resolve ()
 
+let quick_add_busy = ref false
+
 (* cljs quick-add-blocks!: save the live edit, then move everything *)
 let quick_add_blocks_to_today () =
   match (Runtime.model ()).Model.repo with
-  | None -> ()
-  | Some repo ->
-      blur_commit ();
-      let uuids =
-        List.filter_map
-          (fun b -> b.Model.block_uuid)
-          (Quick_add_state.value ()).Quick_add_state.blocks
+  | Some repo when not !quick_add_busy ->
+      quick_add_busy := true;
+      let submit =
+        after_pending_input (fun () ->
+          match List.filter_map (fun b -> b.Model.block_uuid)
+              (Quick_add_state.value ()).Quick_add_state.blocks with
+          | [] ->
+              Dialogs_state.close_named "quick-add";
+              Quick_add_state.reset ();
+              Js.Promise.resolve ()
+          | uuids -> move_qa_blocks_to_today repo uuids)
       in
-      match uuids with
-      | [] ->
-          Dialogs_state.close_named "quick-add";
-          Quick_add_state.reset ()
-      | _ -> ignore (move_qa_blocks_to_today repo uuids)
+      ignore
+        (submit
+         |> Js.Promise.then_ (fun () ->
+              quick_add_busy := false;
+              Js.Promise.resolve ())
+         |> Js.Promise.catch (fun error ->
+              quick_add_busy := false;
+              Ui_services.log_error ("Quick add failed", error);
+              Toast.error (I18n.t "ui/save-changes-error");
+              Js.Promise.resolve ()))
+  | _ -> ()
 
 let quick_add () =
   if Dialogs_state.ready () && Dialogs_state.is_open "quick-add" then
@@ -4120,6 +4330,7 @@ type asset_upload =
   ; upload_edit : S.editing option
   ; upload_sibling : bool
   ; upload_empty : bool
+  ; upload_confirmed : bool
   }
 
 let block_title_empty uuid =
@@ -4157,7 +4368,8 @@ let capture_asset_upload ?drop_target () =
   if Ui_services.env_publishing () then None else
   Option.bind model.Model.repo (fun repo -> Option.map (fun target ->
     {upload_repo = repo; upload_route = Runtime.route (); upload_target = target;
-     upload_edit = edit; upload_sibling = sibling; upload_empty = empty}) target)
+     upload_edit = edit; upload_sibling = sibling; upload_empty = empty;
+     upload_confirmed = false}) target)
 
 let asset_upload_current upload =
   upload.upload_repo = Runtime.repo () && upload.upload_route = Runtime.route ()
@@ -4166,6 +4378,7 @@ let asset_upload_current upload =
      | None, None -> true
      | Some before, Some live when before.S.epoch == live.S.epoch ->
          (match live.S.owner with S.Persisted -> true | S.Explicit_draft owner -> owner#current)
+     | Some _, None -> upload.upload_confirmed
      | _ -> false
 
 let check_asset_upload upload =
@@ -4198,11 +4411,17 @@ let commit_uploaded_assets upload blocks =
 
 let commit_prepared_asset_upload upload write =
   with_asset_upload_save upload (fun save_ops ->
-    (* Choose the file UUID against the same editor snapshot as the save. *)
+    (* The file is written before the worker can reject replacement. Only
+       reuse the UUID of a known empty leaf in the current editor snapshot. *)
     let upload_empty = upload.upload_empty &&
-      (match S.editing () with
-       | Some e -> String.trim e.S.buffer = ""
-       | None -> block_title_empty upload.upload_target) in
+      match S.find upload.upload_target with
+      | Some b when b.block_children = [] && b.block_link = None
+                    && not b.block_is_page && not (preserve_empty_title b) ->
+          let title = match S.editing () with
+            | Some e -> e.S.buffer
+            | None -> b.block_title in
+          String.trim title = ""
+      | _ -> false in
     let upload = { upload with upload_empty } in
     let* blocks = write upload in
     insert_uploaded_assets upload save_ops blocks)

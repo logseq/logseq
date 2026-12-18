@@ -23,7 +23,8 @@ let num_prop name j = Js.Json.decodeNumber (prop name j)
 
 (* ---------- events ---------- *)
 
-let document_el : element = Js.Json.JObject []
+let document_el : element =
+  Js.Json.JObject [ ("#ref", Js.Json.JNumber 0.) ]
 
 let add_document_listener (name : string) (f : event -> unit)
     (capture : bool) : unit =
@@ -456,9 +457,13 @@ let export_png_hook
 
 type export_pdf_page_size = A4_pdf | Letter_pdf
 
-let export_pdf_hook
-    : (export_target -> page_size:export_pdf_page_size -> string option) ref =
-  ref (fun _ ~page_size:_ -> None)
+(* The PDF bytes are paired with a PNG rendering of their first page when
+   the platform can rasterize PDFs. The preview is proof that the exact
+   output bytes are readable, not a separately generated approximation. *)
+let request_pdf_export
+    : (export_target -> page_size:export_pdf_page_size -> current:(unit -> bool)
+        -> complete:(((string * string option) option, exn) result -> unit) -> unit) ref =
+  ref (fun _ ~page_size:_ ~current:_ ~complete -> complete (Ok None))
 
 let doc_elements_provider : (unit -> Js.Json.t list) ref =
   ref (fun () -> [])
@@ -911,21 +916,6 @@ let scroll_row_into_view ~scroller ~row =
     (Js.Json.stringify
        (Js.Json.JObject [("scroller", scroller); ("row", row)]))
 
-(* cljs editor.cljs popup pos: x = caret.left - 20, y = caret line
-   bottom - 3 (cljs uses rect.top + computed lineHeight, which sits
-   ~3px above the caret bottom), plus the caret line top for
-   flip-above math.
-   Textarea event targets carry "caretRect" (the IME caret rect in
-   window top-left space); snapshots without it fall back to the
-   element's bottom-left corner. *)
-let caret_popup_pos el =
-  match prop "caretRect" el with
-  | Js.Json.JObject _ as r ->
-      (rect_left r -. 20., rect_bottom r -. 3., rect_top r)
-  | _ ->
-      let r = bounding_rect el in
-      (rect_left r -. 20., rect_bottom r +. 4., 0.)
-
 let el_remove_attr (el : element) (name : string) : unit =
   Host.dom_op "remove-attr"
     (Js.Json.stringify
@@ -1001,6 +991,12 @@ let el_class_remove (el : element) (c : string) : unit =
 let el_scroll_into_view (el : element) : unit =
   Host.dom_op "scroll-into-view"
     (Js.Json.stringify (Js.Json.JObject [ ("ref", el) ]))
+
+let el_scroll_by (el : element) (dx : float) (dy : float) : unit =
+  Host.dom_op "scroll-by"
+    (Js.Json.stringify
+       (Js.Json.JObject
+          [ ("ref", el); ("dx", Js.Json.JNumber dx); ("dy", Js.Json.JNumber dy) ]))
 
 let el_set_scroll_top (el : element) (v : float) : unit =
   Host.dom_op "set-scroll-top"

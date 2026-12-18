@@ -1,13 +1,6 @@
 (* Thread-api query endpoints ported from
    src/main/frontend/worker/handler/query.cljs.
-
-   Maintainer wiring — Worker_core.init must force-link this module:
-     ignore Endpoint_query.query_dsl_query;
-     ignore Endpoint_query.query_dsl_custom_query;
-     ignore Endpoint_query.task_spent_time;
-     ignore Endpoint_query.resolve_query_inputs;
-     ignore Endpoint_query.query_custom;
-*)
+   Endpoint registration is explicit in init (). *)
 
 open Datascript
 
@@ -234,37 +227,6 @@ let resolve_custom_query_input (db : db) (input : Wire.t)
         ; current_page_fn = (fun () -> current_page_title)
         }
 
-(* add-query-rules — returns rewritten query forms, the rules-input
-   forms to feed %, and whether rules are required *)
-let add_query_rules (query : query_form list) (user_rules : query_form list)
-    : query_form list * query_form list * bool =
-  let sections = Db_query_dsl.query_map_sections query in
-  let section k =
-    Option.value
-      (Option.map snd (List.find_opt (fun (k', _) -> k' = Some k) sections))
-      ~default:[]
-  in
-  let where = section "where" and in_ = section "in" in
-  let rules_found =
-    Db_query_dsl.find_rules_in_where where
-      (List.map fst Db_query_dsl.db_query_dsl_rules)
-  in
-  let built_in = Db_query_dsl.extract_rules rules_found in
-  let rules_input =
-    Db_query_dsl.distinct_preserve_order (user_rules @ built_in)
-  in
-  let has_pct = List.exists (function QueryFormSymbol "%" -> true | _ -> false) in_ in
-  let rules_required = rules_input <> [] || has_pct in
-  let query_with_rules =
-    if rules_required && not has_pct then
-      if List.exists (fun (k, _) -> k = Some "in") sections then
-        Db_query_dsl.add_to_end_of_query_section query "in" [ QueryFormSymbol "%" ]
-      else
-        query @ [ QueryFormKeyword "in"; QueryFormSymbol "$"; QueryFormSymbol "%" ]
-    else query
-  in
-  (query_with_rules, rules_input, rules_required)
-
 (* execute-custom-query — db query-m context *)
 let execute_custom_query (db : db) (query_m : Wire.t)
     (ctx : (Wire.t * Wire.t) list) : Wire.t Db_worker_effect.t =
@@ -302,12 +264,6 @@ let execute_custom_query (db : db) (query_m : Wire.t)
       | Some (Wire.Array xs) -> List.map form_of_wire xs
       | _ -> []
     in
-    let query_with_rules, rules_input, rules_required =
-      add_query_rules query_forms user_rules
-    in
-    let resolved_query =
-      List.map resolve_page_ref_equality query_with_rules
-    in
     let inputs =
       match Wire.get "inputs" query_m with
       | Some (Wire.Array xs) -> xs
@@ -316,14 +272,12 @@ let execute_custom_query (db : db) (query_m : Wire.t)
     let resolved_inputs =
       List.map (fun i -> result_arg (resolve_custom_query_input db i ctx)) inputs
     in
-    let query_args =
-      resolved_inputs
-      @ (if rules_required then
-           [ Db_query_dsl.parse_rules_input rules_input ]
-         else [])
+    let query_with_rules, query_args =
+      Db_query_dsl.prepare_custom_query query_forms user_rules resolved_inputs
     in
+    let resolved_query = List.map resolve_page_ref_equality query_with_rules in
     let query_edn = Ds_wire.edn_of_query_form (QueryFormVector resolved_query) in
-    let output = Datascript.q_return_map_string db query_edn ~inputs:query_args in
+    let output = Ds_timed.q_return_map_string ~caller:__FUNCTION__ db query_edn ~inputs:query_args in
     Db_worker_effect.pure (Ds_wire.wire_of_query_output output)
 
 (* ---------- endpoints ---------- *)
@@ -371,8 +325,6 @@ let query_dsl_query args =
                | None -> Wire.nil)
         | None -> Db_worker_effect.pure Wire.nil))
 
-let () = Dispatcher.register "thread-api/query-dsl-query" query_dsl_query
-
 (* :thread-api/query-dsl-custom-query [repo query-m opts] *)
 let query_dsl_custom_query args =
   let repo = require_repo args in
@@ -416,8 +368,6 @@ let query_dsl_custom_query args =
                | None -> Wire.nil)
         | None -> Db_worker_effect.pure Wire.nil))
 
-let () = Dispatcher.register "thread-api/query-dsl-custom-query" query_dsl_custom_query
-
 (* ---------- task-spent-time ---------- *)
 
 type history_item =
@@ -431,7 +381,7 @@ type history_item =
 (* block-status-history — rows sorted by :block/created-at *)
 let block_status_history (db : db) (block_id : int) : history_item list =
   let rows =
-    Datascript.q_string db
+    Ds_timed.q_string ~caller:__FUNCTION__ db
       "[:find ?history ?created-at ?status :in $ ?block-id :where \
        [?history :logseq.property.history/block ?block-id] \
        [?history :logseq.property.history/property :logseq.property/status] \
@@ -560,8 +510,6 @@ let task_spent_time args =
               task_spent_time_impl (Datascript.db conn) id (Time.now ())
           | None -> Wire.nil))
 
-let () = Dispatcher.register "thread-api/task-spent-time" task_spent_time
-
 (* :thread-api/resolve-query-inputs [repo inputs {:keys [current-page current-page-title today-title]}] *)
 let resolve_query_inputs args =
   let repo = require_repo args in
@@ -609,8 +557,6 @@ let resolve_query_inputs args =
        in
        Db_worker_effect.pure (Wire.Array resolved))
 
-let () = Dispatcher.register "thread-api/resolve-query-inputs" resolve_query_inputs
-
 (* :thread-api/query-custom [repo query-m context] *)
 let query_custom args =
   let repo = require_repo args in
@@ -625,4 +571,9 @@ let query_custom args =
            let query_m = Option.value (arg args 1) ~default:Wire.nil in
            execute_custom_query (Datascript.db conn) query_m ctx)
 
-let () = Dispatcher.register "thread-api/query-custom" query_custom
+let init () =
+  Read_query.register "thread-api/query-dsl-query" query_dsl_query;
+  Read_query.register "thread-api/query-dsl-custom-query" query_dsl_custom_query;
+  Read_query.register "thread-api/task-spent-time" task_spent_time;
+  Read_query.register "thread-api/resolve-query-inputs" resolve_query_inputs;
+  Read_query.register "thread-api/query-custom" query_custom

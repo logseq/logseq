@@ -5,6 +5,7 @@ type ('context, 'block) t
 
 val empty : ('context, 'block) t
 val arm : context:'context -> source:'block -> x:float -> y:float -> ('context, 'block) t
+val activate : context:'context -> source:'block -> ('context, 'block) t
 val source : ('context, 'block) t -> 'block option
 val preview : ('context, 'block) t -> ('block * 'block target option) option
 val move :

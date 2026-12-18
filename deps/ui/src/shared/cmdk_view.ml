@@ -74,47 +74,8 @@ let scroller_class = "cp__cmdk-scroller"
 
 (* -- shui shortcut port (deps/shui/src/logseq/shui/shortcut.cljs) ---- *)
 
-let g_cmd () = {js|⌘|js}
-let g_win () = {js|⊞|js}
-let g_ret () = {js|⏎|js}
-let g_shift () = {js|⇧|js}
-let g_opt () = {js|⌥|js}
-let g_ctrl () = {js|⌃|js}
-let g_up () = {js|↑|js}
-let g_down () = {js|↓|js}
-let g_left () = {js|←|js}
-let g_right () = {js|→|js}
-let g_bs () = {js|⌫|js}
-let g_caps () = {js|⇪|js}
-
-(* cljs print-shortcut-key — logical key -> display glyph/text *)
 let print_shortcut_key (svs : Svs.t) key =
-  let lower = String.lowercase_ascii key in
-  let mac = svs.Svs.is_mac () in
-  let result =
-    if lower = "cmd" || lower = "command" || lower = "mod" || lower = g_cmd ()
-    then (if mac then g_cmd () else "Ctrl")
-    else if lower = "meta" then (if mac then g_cmd () else g_win ())
-    else if lower = "return" || lower = "enter" || lower = g_ret () then g_ret ()
-    else if lower = "shift" || lower = g_shift () then g_shift ()
-    else if
-      lower = "alt" || lower = "option" || lower = "opt" || lower = g_opt ()
-    then (if mac then g_opt () else "Alt")
-    else if lower = "ctrl" || lower = "control" || lower = g_ctrl ()
-    then (if mac then g_ctrl () else "Ctrl")
-    else if lower = "backspace" || lower = "delete" then g_bs ()
-    else if lower = "up" then g_up ()
-    else if lower = "down" then g_down ()
-    else if lower = "left" then g_left ()
-    else if lower = "right" then g_right ()
-    else if lower = "capslock" then g_caps ()
-    else if lower = "space" then "Space"
-    else if lower = "tab" then "Tab"
-    else if lower = "esc" || lower = "escape" then "Esc"
-    else if String.length lower = 1 then String.uppercase_ascii lower
-    else key
-  in
-  result
+  Shortcut_key.display_label ~mac:(svs.Svs.is_mac ()) key
 
 (* shortcut data: "mod shift+k" -> Sc_combo [mod;shift;k]; "g h" ->
    Sc_single g :: Sc_single h *)
@@ -140,42 +101,17 @@ let keycap svs key ~boxed ~glow k =
 
 (* combo: one shared glowing container, separator strips between keys *)
 let combo_el svs key keys =
-  Ui_components.shortcut_combo ~key ~glow:true
-    (List.concat
-       (List.mapi
-          (fun i k ->
-            (if i > 0 then
-               [ Ui_components.keycap_separator
-                   ~key:(Printf.sprintf "sep%d" i) ]
-             else [])
-            @ [ keycap svs ~boxed:false ~glow:false (Printf.sprintf "k%d" i) k ])
-          keys))
+  Ui_components.shortcut_keycaps ~key ~style:`combo
+    (List.map (print_shortcut_key svs) keys)
 
-(* separate: sequential boxed glowing keycaps, 4px gap, no separators *)
 let separate_el svs key keys =
-  Ui_components.shortcut_separate ~key ~glow:false
-    (List.mapi
-       (fun i k ->
-         keycap svs ~boxed:true ~glow:true (Printf.sprintf "k%d" i) k)
-       keys)
+  Ui_components.shortcut_keycaps ~key ~style:`separate
+    (List.map (print_shortcut_key svs) keys)
 
-(* chord: space-separated groups each rendered as a combo with a
-   "then" separator *)
 let chord_el svs key groups =
-  let group_el gi grp =
-    let keys =
-      match grp with Sc_combo ks -> ks | Sc_single k -> [ k ]
-    in
-    Ui_components.shortcut_combo ~key:(Printf.sprintf "g%d" gi) ~glow:true
-      (List.concat
-         (List.mapi
-            (fun ki k ->
-              (if ki > 0 then
-                 [ Ui_components.keycap_separator
-                     ~key:(Printf.sprintf "gs%d" ki) ]
-               else [])
-              @ [ keycap svs ~boxed:false ~glow:false (Printf.sprintf "ck%d" ki) k ])
-            keys))
+  let group_el gi = function
+    | Sc_combo keys -> combo_el svs (Printf.sprintf "g%d" gi) keys
+    | Sc_single key -> combo_el svs (Printf.sprintf "g%d" gi) [key]
   in
   Ui_components.shortcut_chord ~key
     (List.concat
@@ -197,13 +133,18 @@ let compact_el svs key keys =
            ~value:(print_shortcut_key svs k))
        keys)
 
+(* Commands_data.display joins alternative bindings with " | " and
+   leaves the key token "," intact (mod+,).  Split alternatives on the
+   display separator rather than commas so comma-key bindings stay one
+   combo and never become an empty keycap. *)
+let shortcut_alternatives (binding : string) =
+  String.split_on_char '|' binding
+  |> List.map String.trim
+  |> List.filter (fun b -> b <> "")
+
 let shui_shortcut svs (binding : string) =
-  let bindings =
-    String.split_on_char ',' binding
-    |> List.map String.trim
-    |> List.filter (fun b -> b <> "")
-  in
-  column ~key:"sc"
+  let alternatives = shortcut_alternatives binding in
+  row ~key:"sc" ~cross:`center ~gap:4
     (List.concat
        (List.mapi
           (fun bi b ->
@@ -222,10 +163,13 @@ let shui_shortcut svs (binding : string) =
                  | Sc_combo _ :: _ -> [ combo_el svs "combo" keys ]
                  | _ -> [ separate_el svs "sep" keys ])
             in
-            [ row ~key:(Printf.sprintf "b%d" bi)
-               
-                body ])
-          bindings))
+            (if bi = 0 then []
+             else
+               [ text ~key:(Printf.sprintf "sep%d" bi) ~value:"|"
+                   ~font_size:"var(--lx-text-header)" ~line_height:"16px"
+                   ~foreground:"var(--lx-gray-11, var(--rx-gray-11))" [] ])
+            @ body)
+          alternatives))
 
 (* cljs hints render each binding as one combo — a single boxed keycap
    group with separators between keys *)
@@ -1044,9 +988,13 @@ let render ~(services : Svs.t) (_ms : 'a Signal.signal) : t =
   (* The keyed box gives the conditional its own reconcile-stable parent:
      spliced directly under #app-container its dynamic segment goes stale
      after navigation and later mounts emit an inconsistent op batch *)
-  (box ~key:"cmdk_view"
-    [ if_
-        ~test:
-          (reactive (fun (v : S.view) -> v.S.open_)
-             (Signal.value (st.S.vs)))
-        (modal_shell services st) ]))
+  (Ui_components.with_props
+    (* Cmd+K is a global transient surface: native paint, hit testing and
+       modal focus ownership all read this typed stacking contract. *)
+    [ Ui_components.Prop.z_index 99999 ]
+    (box ~key:"cmdk_view"
+      [ if_
+          ~test:
+            (reactive (fun (v : S.view) -> v.S.open_)
+               (Signal.value (st.S.vs)))
+          (modal_shell services st) ])))

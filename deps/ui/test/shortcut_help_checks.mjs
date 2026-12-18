@@ -20,7 +20,7 @@ export function measureShortcutHelp(root) {
       link: row.cells[1].querySelector('a')?.getAttribute('href'),
       image: !!row.cells[1].querySelector('img'),
     })) : [],
-    search: !!page.querySelector('input[placeholder="Search shortcuts..."]'),
+    search: !!page.querySelector('.cp__shortcut-page-x input'),
     keymap: !!page.querySelector('.cp__shortcut-page-x'),
     scrolls: page.querySelectorAll('.lui-scroll').length,
   };
@@ -77,25 +77,30 @@ export function assertCollapsedShortcutHelp(m) {
 // Measured desktop reference: English, classic theme, 1280 by 720 viewport,
 // 246-point left dock and a 512-point right dock.
 export const shortcutHelpDesktopReference = {
-  pageWidth: 480,
-  headerColor: 'rgb(23, 23, 23)',
-  tables: [
-    {width: 464, columns: [259.8046875, 203.1953125], rowHeights: [37, 37, 61, 37, 37, 61, 37]},
-    {width: 464, columns: [316.953125, 146.046875], rowHeights: [37, 37, 37, 37, 37, 37.2265625, 37.2265625, 37, 37, 75.6484375, 85]},
-  ],
+  pageWidth: 492,
+  tableWidth: 472,
+  headerSize: '13px',
+  bodySize: '14px',
+  rowHeight: 34,
 };
 
 export function measureShortcutTableLayout(root) {
   const page = root.querySelector('.cp__shortcut-page');
   return {
     pageWidth: page.getBoundingClientRect().width,
-    headerColor: getComputedStyle(page.querySelectorAll('table')[1].rows[0].cells[0]).color,
+    searchFocused: page.querySelector('.cp__shortcut-page-x input') === root.activeElement,
     tables: Array.from(page.querySelectorAll('table')).map(table => ({
       width: table.getBoundingClientRect().width,
-      columns: Array.from(table.rows[0].cells).map(cell => cell.getBoundingClientRect().width),
-      rowHeights: Array.from(table.rows).map(row => row.getBoundingClientRect().height),
+      headerSize: getComputedStyle(table.rows[0].cells[0]).fontSize,
+      bodySize: getComputedStyle(table.rows[1].cells[0]).fontSize,
+      rows: Array.from(table.rows, row => ({
+        height: row.getBoundingClientRect().height,
+        divider: getComputedStyle(row.cells[0]).borderRightWidth,
+        column: row.cells[1].getBoundingClientRect().left,
+        overflow: Array.from(row.cells).some(cell => cell.scrollWidth > cell.clientWidth + 1),
+      })),
     })),
-    learnMore: page.querySelector('table:nth-of-type(2) a')?.textContent,
+    learnMore: page.querySelectorAll('table')[1].querySelector('a')?.textContent,
     preview: Array.from(page.querySelectorAll('pre code')).map(code => ({
       whiteSpace: getComputedStyle(code.parentElement).whiteSpace,
       highlighted: code.getAttribute('data-highlighted'),
@@ -105,16 +110,18 @@ export function measureShortcutTableLayout(root) {
 
 export function assertShortcutTableLayout(actual, reference) {
   assert.equal(actual.learnMore, 'Learn more →', 'UI literals must remain Unicode text in both renderers');
-  assert.equal(actual.headerColor, reference.headerColor, 'Read-only row hover must preserve readable table text');
+  assert.equal(actual.searchFocused, false, 'The embedded search must leave the reference in view');
   assert.ok(Math.abs(actual.pageWidth - reference.pageWidth) < .1, 'Content must not widen the sidebar');
-  for (const [index, table] of actual.tables.entries()) {
-    const expected = reference.tables[index];
-    assert.ok(Math.abs(table.width - expected.width) < .1, `Table ${index} must fit its content box`);
-    for (const [column, width] of table.columns.entries()) {
-      assert.ok(Math.abs(width - expected.columns[column]) < 1, `Table ${index} column ${column} must use shared intrinsic sizing`);
-    }
-    for (const [row, height] of table.rowHeights.entries()) {
-      assert.ok(Math.abs(height - expected.rowHeights[row]) < 1, `Table ${index} row ${row} must match reference content flow`);
+  for (const table of actual.tables) {
+    assert.ok(Math.abs(table.width - reference.tableWidth) < .1, 'Each group must fit its content box');
+    assert.equal(table.headerSize, reference.headerSize);
+    assert.equal(table.bodySize, reference.bodySize);
+    assert.equal(table.rows[0].height, reference.rowHeight);
+    for (const row of table.rows) {
+      assert.ok(Math.abs(row.column - table.rows[0].column) < 1, 'Preview columns must align');
+      assert.equal(row.divider, '0px');
+      assert.equal(row.overflow, false, 'Long examples must wrap inside their column');
+      assert.ok(row.height >= reference.rowHeight, 'Rows must have room for the label and padding');
     }
   }
   assert.equal(actual.preview.length, 1);

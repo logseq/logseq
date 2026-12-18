@@ -101,6 +101,17 @@ let is_uuid_string s =
   && String.get s 23 = '-'
   && String.for_all is_uuid_char (String.sub s 0 8)
 
+let is_canonical_uuid_string s =
+  let rec check i =
+    i = 36 ||
+    (match i, s.[i] with
+     | (8 | 13 | 18 | 23), '-' -> check (i + 1)
+     | (8 | 13 | 18 | 23), _ -> false
+     | _, ('0' .. '9' | 'a' .. 'f' | 'A' .. 'F') -> check (i + 1)
+     | _ -> false)
+  in
+  String.length s = 36 && check 0
+
 (* ref wire for get-page-blocks-tree / get-page-route-info: Uuid for uuid
    strings, String for page names (Ldb.get_page accepts Uuid/String/Int64
    only — a [:block/uuid u] lookup-ref vector decodes to Vector and

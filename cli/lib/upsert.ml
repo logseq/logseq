@@ -1172,36 +1172,6 @@ let result_ids ids =
            Edn_util.vector_vec (ids |> Vec.map (fun id -> Edn_util.int64 id)) );
        |])
 
-module Node_crypto = struct
-  type hash
-
-  external create_hash : string -> hash = "createHash" [@@mel.module "crypto"]
-  external update_buffer : hash -> Node.Buffer.t -> hash = "update" [@@mel.send]
-  external digest : hash -> string -> string = "digest" [@@mel.send]
-end
-
-let file_sha256 path =
-  try
-    let payload = Cli_unix.read_binary_file path in
-    let hash = Node_crypto.create_hash "sha256" in
-    let payload_buffer =
-      Node.Buffer.fromStringWithEncoding payload ~encoding:`latin1
-    in
-    Some
-      (Node_crypto.digest (Node_crypto.update_buffer hash payload_buffer) "hex")
-  with _ -> None
-
-let file_size path = (Cli_unix.stat path).Cli_unix.st_size
-
-let file_extension path =
-  let base = Filename.basename path in
-  match String.rindex_opt base '.' with
-  | Some index when index + 1 < String.length base ->
-      Some
-        (String.sub base (index + 1) (String.length base - index - 1)
-        |> String.lowercase_ascii)
-  | _ -> None
-
 let rec mkdir_p path =
   if path = "" || path = Filename.dirname path || Cli_unix.file_exists path then
     ()
@@ -1212,13 +1182,6 @@ let rec mkdir_p path =
 let copy_file source destination =
   mkdir_p (Filename.dirname destination);
   Cli_unix.copy_file source destination
-
-let graph_assets_dir config repo =
-  Filename.concat
-    (Filename.concat
-       (Filename.concat config.Cli_config.root_dir "graphs")
-       (Graph_dir.graph_dir_name_of_repo repo))
-    "assets"
 
 let class_query selector class_ident =
   Cli_primitive.make_datascript_query
@@ -2705,7 +2668,7 @@ let ensure_asset_file_metadata path =
               (Vec.of_array [| (kw "path", Edn_util.string path) |]))
          Error.Asset_file_not_found "asset file not found")
   else
-    match file_extension path with
+    match Asset_file.extension path with
     | None ->
         Error
           (Error.make
@@ -2713,58 +2676,7 @@ let ensure_asset_file_metadata path =
                (Edn_util.map_vec
                   (Vec.of_array [| (kw "path", Edn_util.string path) |]))
              Error.Invalid_options "asset path must include a file extension")
-    | Some asset_type -> (
-        match file_sha256 path with
-        | None ->
-            Error
-              (Error.make
-                 ~context:
-                   (Edn_util.map_vec
-                      (Vec.of_array [| (kw "path", Edn_util.string path) |]))
-                 Error.Asset_checksum_failed "asset checksum failed")
-        | Some checksum -> Ok (asset_type, file_size path, checksum))
-
-let ensure_asset_tag_id invoke_config repo =
-  let open Cli_effect in
-  bind
-    (pull_entity_by_lookup invoke_config repo
-       (vector_vec (Vec.of_array [| kw "db/id" |]))
-       (vector_vec (Vec.of_array [| kw "db/ident"; kw "logseq.class/Asset" |])))
-    (fun entity ->
-      match id_of_entity entity with
-      | Some id -> pure (Ok id)
-      | None ->
-          pure
-            (Error (Error.make Error.Asset_tag_not_found "asset tag not found")))
-
-let with_asset_metadata (block : Block.t) asset_tag_id asset_type asset_size
-    asset_checksum =
-  {
-    block with
-    Block.tags = Vec.push_front block.tags (Selector.Tag_id asset_tag_id);
-    properties =
-      Vec.prepend_array block.properties
-        [|
-          {
-            Property.key =
-              Property.Key_ident
-                (Edn_util.keyword_t "logseq.property.asset/type");
-            value = Edn_util.string asset_type;
-          };
-          {
-            key =
-              Property.Key_ident
-                (Edn_util.keyword_t "logseq.property.asset/size");
-            value = Edn_util.int64 (Int64.of_int asset_size);
-          };
-          {
-            key =
-              Property.Key_ident
-                (Edn_util.keyword_t "logseq.property.asset/checksum");
-            value = Edn_util.string asset_checksum;
-          };
-        |];
-  }
+    | Some extension -> Asset_file.describe ~extension path
 
 let result_ids_of_create_result result =
   match Cli_result.data_value result with
@@ -2786,8 +2698,8 @@ let execute_create_asset mode config repo path create_action =
         match ensure_asset_file_metadata path with
         | Error err ->
             pure (Cli_result.error ~command:Command_id.Upsert_asset mode err)
-        | Ok (asset_type, asset_size, asset_checksum) ->
-            bind (ensure_asset_tag_id invoke_config repo) (function
+        | Ok asset ->
+            bind (Asset_file.tag_id invoke_config repo) (function
               | Error err ->
                   pure
                     (Cli_result.error ~command:Command_id.Upsert_asset mode err)
@@ -2808,8 +2720,7 @@ let execute_create_asset mode config repo path create_action =
                                   "created asset block missing uuid"))
                       | Some block_uuid -> (
                           let first =
-                            with_asset_metadata first asset_tag_id asset_type
-                              asset_size asset_checksum
+                            Asset_file.with_metadata first asset_tag_id asset
                           in
                           let create_action =
                             {
@@ -2822,8 +2733,8 @@ let execute_create_asset mode config repo path create_action =
                           in
                           let destination =
                             Filename.concat
-                              (graph_assets_dir config repo)
-                              (block_uuid ^ "." ^ asset_type)
+                              (Asset_file.directory config repo)
+                              (block_uuid ^ "." ^ asset.extension)
                           in
                           try
                             copy_file path destination;

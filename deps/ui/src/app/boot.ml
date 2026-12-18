@@ -18,41 +18,13 @@ let apply_storage_env () =
     | mode -> mode
   in
   Settings_view.apply_theme_dom theme;
-  let accent =
-    (* cljs storage key is (name :ui/radix-color) = "radix-color" *)
-    match Ui_services.storage_get "radix-color" with
-    | Some v -> (
-        let v = Ui_services.storage_unquote v in
-        if String.length v > 0 && String.get v 0 = ':' then
-          String.sub v 1 (String.length v - 1)
-        else v)
-    | None -> "logseq"
-  in
-  Ui_services.doc_set_data "color" accent;
-  (match Ui_services.storage_get "editor-font" with
-   | Some v -> (
-       match Edn.parse (Ui_services.storage_unquote v) with
-       | Wire.Map kvs ->
-           let m = Wire.Map kvs in
-           (match Wire.get m "type" with
-            | Some (Wire.String t) -> Ui_services.doc_set_data "font" t
-            | _ -> ());
-           (match Wire.get m "global" with
-            | Some (Wire.Bool g) ->
-                Ui_services.doc_set_data "font-global"
-                  (if g then "true" else "false")
-            | _ -> ())
-       | _ -> ())
-   | None -> ());
-  let wide =
-    match Ui_services.storage_get "wide-mode" with
-    | Some v -> Ui_services.storage_unquote v = "true" || v = "true"
-    | None -> false
-  in
-  if wide then
-    match Ui_services.dom_query "#app-container-wrapper" with
-    | Some el -> el.Ui_services.add_class "ls-wide-mode"
-    | None -> ()
+  Ui_services.doc_set_data "color" (Settings_state.current_accent ());
+  if Option.is_some (Ui_services.storage_get "editor-font") then begin
+    let font = Settings_state.current_editor_font () in
+    Ui_services.doc_set_data "font" font.ftype;
+    Ui_services.doc_set_data "font-global" (string_of_bool font.fglobal)
+  end;
+  Settings_state.apply_wide_mode (Settings_state.storage_bool "wide-mode" ~default:false)
 
 (* Pick the graph requested by a new native window or a graph-id deep link.
    Then try the last graph in this tab, then the first existing graph. *)
@@ -106,17 +78,76 @@ let published_boot : (unit -> unit Js.Promise.t) ref =
 
 let boot_mark = Graph.boot_mark
 
-let run ?(on_worker_ready = fun () -> ()) () =
+let capture_preference = "ls-quick-capture-repo"
+
+let load_capture repo =
+  let* opened = Editor_actions.load_quick_add repo in
+  if opened then begin
+    if Ui_services.storage_get capture_preference <> Some repo then
+      Ui_services.storage_set capture_preference repo;
+    Js.Promise.resolve ()
+  end
+  else Js.Promise.reject (Failure "Quick add page is unavailable")
+
+(* Keep the panel mounted, but prevent edits until both the worker and
+   the draft belong to the new graph. Restore the old connection on failure. *)
+let switch_capture ~set_busy repo =
+  let previous = Runtime.repo () in
+  if repo <> previous && not !Editor_actions.quick_add_busy then begin
+    let busy value =
+      Editor_actions.quick_add_busy := value;
+      set_busy value
+    in
+    busy true;
+    let open_capture target =
+      let* config = Graph.open_graph ~drain:false target in
+      let* () = ensure_today_journal target in
+      Worker_events.reset_rtc ();
+      Runtime.send (Action.Boot_graph_ready (target, config));
+      load_capture target
+    in
+    let change () =
+      let* repos = Graph.list_graphs () in
+      Runtime.send (Action.Repos_loaded repos);
+      if not (List.mem repo repos) then begin
+        Toast.error (I18n.t "graph/load-error");
+        Js.Promise.resolve ()
+      end else Editor_actions.after_pending_input (fun () ->
+        open_capture repo
+        |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("Quick capture graph switch failed", error);
+          Toast.error (I18n.t "graph/load-error");
+          open_capture previous
+          |> Js.Promise.catch (fun restore_error ->
+            Ui_services.log_error ("Quick capture graph restore failed", restore_error);
+            Dialogs_state.close_named "quick-add";
+            Js.Promise.resolve ())))
+    in
+    ignore (change ()
+      |> Js.Promise.then_ (fun () -> busy false; Js.Promise.resolve ())
+      |> Js.Promise.catch (fun error ->
+        busy false;
+        Ui_services.log_error ("Quick capture draft save failed", error);
+        Toast.error (I18n.t "ui/save-changes-error");
+        Js.Promise.resolve ()))
+  end
+
+type window = Main | Quick_capture of string | Settings of string
+
+let run ?(window = Main) () =
   Editor_actions.after_pending_input (fun () ->
+  let start_sync =
+    if window <> Main then fun () -> ()
+    else if Ui_services.env_native_block_controls () && not (Ui_services.env_publishing ())
+    then Rtc_flows.defer_start () else fun () -> () in
   apply_storage_env ();
-  (* emoji-mart: registers <em-emoji> + SearchIndex *)
-  Emoji_mart.install ();
   (* pdf: Pdf_state.open_request -> mount/teardown the viewer portal *)
   Pdf.install ();
   let w = Worker_client.create () in
   Worker_client.notify_worker_failure :=
     (fun () -> Toast.error (I18n.t "storage/db-worker-crashed-error"));
   w.on_message <- Worker_events.dispatch;
+  Quick_add_state.standalone := (match window with Quick_capture _ -> true | _ -> false);
   Worker_events.init ();
   Runtime.worker := Some w;
   (if Ui_services.env_publishing () then !published_boot () else
@@ -125,13 +156,15 @@ let run ?(on_worker_ready = fun () -> ()) () =
    | Ok () -> ()
    | Error () -> Toast.error (I18n.t "account/restore-error"));
   let* () = Graph.init_worker () in
-  on_worker_ready ();
   let* repos = Graph.list_graphs () in
   boot_mark "list_graphs";
   let* repo =
     Runtime.send (Action.Repos_loaded repos);
     boot_mark "repos_loaded";
-    pick_graph repos
+    match window with
+    | Main -> pick_graph repos
+    | (Quick_capture repo | Settings repo) when List.mem repo repos -> Js.Promise.resolve repo
+    | _ -> Js.Promise.reject (Failure "Window graph is unavailable")
   in
   boot_mark "picked";
   (* pick_graph may have just created the repo (fresh profile -> Demo);
@@ -141,26 +174,33 @@ let run ?(on_worker_ready = fun () -> ()) () =
   boot_mark "opening";
   let* config = Graph.open_graph repo in
   boot_mark "opened";
-  let* repo =
-    Graphs_meta.touch repo;
-    Js.Promise.resolve repo
+  let* () = match window with
+    | Settings _ -> Js.Promise.resolve ()
+    | Main | Quick_capture _ -> Graphs_meta.touch repo; ensure_today_journal repo
   in
-  let* () = ensure_today_journal repo in
   boot_mark "journal";
   Editor_actions.after_pending_input (fun () ->
   Runtime.send (Action.Boot_graph_ready (repo,config));
-  Graph.build_search_index repo;
+  match window with
+  | Settings _ -> Js.Promise.resolve ()
+  | Quick_capture _ -> load_capture repo
+  | Main ->
   (* initial route resolution (deep link or home) *)
-  Router.resolve ();
+  Router.resolve_initial ~config ~on_ready:(fun () ->
+    boot_mark "initial route ready";
+    start_sync ()) ();
   (* the pre-route hash stays "" until the first navigation, and
      set_location_hash refuses to push "" onto the back stack — so the
      very first in-app nav was un-undoable. Seed the home hash so the
      first nav can go back. *)
   if Ui_services.nav_hash () = "" then
     Ui_services.nav_replace_hash "#/";
+  Graph.build_search_index repo;
   boot_mark "route";
-  Js.Promise.resolve ())))
+  Js.Promise.resolve ()
+  )))
   |> Js.Promise.catch (fun err ->
+         start_sync ();
          Ui_services.log_error ("boot failed", err);
          let message = I18n.t "graph/load-error" in
          Editor_actions.after_pending_input (fun () ->

@@ -17,6 +17,12 @@ type response =
 external promise_error_message : Js.Promise.error -> string option = "message"
   [@@mel.get] [@@mel.return { undefined_to_opt }]
 
+external promise_error_cause : Js.Promise.error -> Js.Promise.error option = "cause"
+  [@@mel.get] [@@mel.return null_undefined_to_opt]
+
+external promise_error_code : Js.Promise.error -> string option = "code"
+  [@@mel.get] [@@mel.return null_undefined_to_opt]
+
 let task_of_promise promise =
   let task, resolver = Db_worker_effect.wait () in
   let finish result =
@@ -26,6 +32,13 @@ let task_of_promise promise =
   let on_error error =
     let message =
       Option.value (promise_error_message error) ~default:"JavaScript promise rejected"
+    in
+    let message =
+      match promise_error_cause error with
+      | None -> message
+      | Some cause ->
+          String.concat " " (message :: List.filter_map Fun.id
+            [promise_error_code cause; promise_error_message cause])
     in
     finish (Error message);
     Js.Promise.resolve ()

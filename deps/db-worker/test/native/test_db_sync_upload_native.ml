@@ -61,7 +61,7 @@ let test_snapshot_upload_excludes_local_block_revisions () =
           "[{:block/uuid #uuid \"%s\" :block/title \"first\" :block/tx-id 41}
             {:block/uuid #uuid \"%s\" :block/title \"second\" :block/tx-id 42}]"
           first_uuid second_uuid));
-  let sql =
+  let sql, _snapshot =
     await_task
       (Sync_upload.prepare_upload_temp_sqlite test_repo "graph-id"
          source_conn ~aes_key:Wire.Nil

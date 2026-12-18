@@ -40,8 +40,12 @@ external new_distance : Js.Json.t -> Js.Json.t = "Distance"
 
 (* ---------- manager ---------- *)
 
+external default_preset : Js.Json.t = "defaultPreset" [@@mel.module "@dnd-kit/dom"]
+external preset_plugins : Js.Json.t -> Js.Json.t array = "plugins" [@@mel.get]
+external feedback_plugin : Js.Json.t = "Feedback" [@@mel.module "@dnd-kit/dom"]
+
 external manager_opts :
-  sensors:Js.Json.t array -> unit -> Js.Json.t = "" [@@mel.obj]
+  sensors:Js.Json.t array -> plugins:Js.Json.t array -> unit -> Js.Json.t = "" [@@mel.obj]
 
 external make_manager : Js.Json.t -> manager = "DragDropManager"
   [@@mel.new] [@@mel.module "@dnd-kit/dom"]
@@ -127,6 +131,7 @@ external pos_current : Js.Json.t -> Js.Json.t option = "current"
 (* Coordinates / PointerEvent fields on plain objects *)
 external pt_x : Js.Json.t -> float = "x" [@@mel.get]
 external pt_y : Js.Json.t -> float = "y" [@@mel.get]
+external native_type : Js.Json.t -> string = "type" [@@mel.get]
 external client_y : Js.Json.t -> float = "clientY" [@@mel.get]
 external client_x : Js.Json.t -> float = "clientX" [@@mel.get]
 external page_x : Js.Json.t -> float = "pageX" [@@mel.get]

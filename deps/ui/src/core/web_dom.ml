@@ -594,12 +594,6 @@ let for_each_selector sel f =
     match nl_item nl i with Some el -> f el | None -> ()
   done
 
-(* uuid list of .ls-block.selected blocks, in DOM order *)
-let selected_block_uuids () =
-  query_selector_all_arr ".ls-block.selected"
-  |> Array.to_list
-  |> List.filter_map (fun el -> el_get_attr el "data-blockid")
-
 (* first match in a node_list, descending into each element's subtree *)
 let nl_find els sel =
   let rec go i n =
@@ -1233,13 +1227,6 @@ external set_interval : (unit -> unit) -> int -> int =
 
 external clear_interval : int -> unit = "clearInterval"
   [@@mel.scope "window"]
-
-let truncate_old_versions : dir_handle -> unit Js.Promise.t =
-  [%mel.raw
-    "async function (dir) { const names = []; for await (const e of \
-     dir.values()) if (e.kind === 'file') names.push(e.name); for \
-     (const n of names.sort().reverse().slice(12)) await \
-     dir.removeEntry(n); }"]
 
 let decode_u8 : Js.Typed_array.Uint8Array.t -> string Js.Promise.t =
   [%mel.raw

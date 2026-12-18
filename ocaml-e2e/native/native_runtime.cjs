@@ -42,9 +42,13 @@ function request({ socketPath }, op, fields) {
     socket.once('error', reject);
     socket.once('end', () => {
       try {
+        if (!reply) throw new Error(`Native ${op}: host closed the socket without a response`);
         const response = JSON.parse(reply);
         if (response.v !== 1 || response.ok !== true) {
-          throw new Error(`Native ${op}: ${JSON.stringify(response.error ?? response)}`);
+          const selector = op === 'click' && fields?.target ? ` by ${Object.keys(fields.target).join(', ')}` : '';
+          const error = new Error(`Native ${op}${selector}: ${JSON.stringify(response.error ?? response)}`);
+          error.code = response.error?.code;
+          throw error;
         }
         resolve(response.result);
       } catch (error) {
@@ -241,10 +245,12 @@ async function withHost(run) {
     await stop(host, { group: true });
     rmSync(fixture.socketPath, { force: true });
     await start();
+    // phase=ready precedes the initial home-route load; interacting before
+    // Journal_loaded can race the first navigation commit.
     await waitFor('native app boot after restart', 15_000, async () => {
-      const { phase, repo } = await request(fixture, 'state', {});
+      const { phase, repo, page, journalsStatus } = await request(fixture, 'state', {});
       if (phase === 'failed') throw new Error('Native app boot failed after restart');
-      return phase === 'ready' && repo;
+      return phase === 'ready' && repo && (page || journalsStatus === 'loaded');
     });
   };
   try {
@@ -258,6 +264,9 @@ async function withHost(run) {
     return await run(fixture);
   } catch (error) {
     if (host) {
+      // A socket EOF can arrive just before the child exit event.
+      await Promise.race([host.done, delay(250, undefined, { ref: false })]);
+      if (host.status) console.error(`Native host ${host.child.pid}: ${host.status}`);
       try {
         printLogs(dir);
       } catch (logError) {

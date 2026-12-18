@@ -15,6 +15,7 @@ type t =
                                 linked-references section *)
   | Unlinked_exists of bool
   | Navigate_to of Model.route
+  | Page_route_canonicalized of string
   | Worker_event of string * Wire.t
   | Refresh_page
   | Toggle_left_sidebar
@@ -33,7 +34,6 @@ type t =
     (* coords, with_app_items, menu page uuid; uuid None = resolve
        from the current route like cljs right-sidebar/get-current-page *)
   | Appearance_set of bool
-  | Confirm_set of Model.confirm option
   | Dismiss_all (* Escape / outside click *)
   | Toast_push of Model.toast
   | Toast_dismiss of int
@@ -71,6 +71,7 @@ let tag (a : t) : string =
   | Ref_count_loaded _ -> "ref-count-loaded"
   | Unlinked_exists _ -> "unlinked-exists"
   | Navigate_to _ -> "navigate-to"
+  | Page_route_canonicalized _ -> "page-route-canonicalized"
   | Worker_event (n, _) -> "worker-event:" ^ n
   | Refresh_page -> "refresh-page"
   | Toggle_left_sidebar -> "toggle-left-sidebar"
@@ -82,7 +83,6 @@ let tag (a : t) : string =
   | Title_edit_done -> "title-edit-done"
   | Page_menu_set _ -> "page-menu-set"
   | Appearance_set _ -> "appearance-set"
-  | Confirm_set _ -> "confirm-set"
   | Dismiss_all -> "dismiss-all"
   | Toast_push _ -> "toast-push"
   | Toast_dismiss _ -> "toast-dismiss"

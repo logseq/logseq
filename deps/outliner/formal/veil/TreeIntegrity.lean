@@ -1,9 +1,6 @@
 import Veil
 
-/- Run with Veil v4.35.0: copy to the root of a built Veil checkout and run
-   `lake env lean TreeIntegrity.lean` there.
-
-   Structural audit of the outliner tree operations in
+/- Structural audit of the outliner tree operations in
    deps/outliner/src/logseq/outliner/core.cljs (and the OCaml port in
    deps/db-worker/lib/outliner_core.ml).
 
@@ -87,10 +84,11 @@ action moveBlock (b t : blk) (sibling : Bool) {
   require t ∈ live
   require b ≠ root
   require t ≠ b
+  require sibling = false ∨ t ≠ root
   let newParent := if sibling then parentOf t else t
-  -- the implementation's guard, movable to interpretation: skip when the
-  -- new parent sits inside the moving block's own subtree
-  if !guarded || !(isAncestor root parentOf b newParent fuel) then {
+  -- Check the target itself. For a sibling move beside a direct child,
+  -- newParent = b, so a strict ancestor check on newParent misses the cycle.
+  if !guarded || !(isAncestor root parentOf b t fuel) then {
     parentOf b := newParent
   }
 }
@@ -126,6 +124,7 @@ action outdentBlock (b : blk) {
 }
 
 safety [no_orphans] B ∈ live → reachesRoot root parentOf B fuel
+safety [live_parent] B ∈ live → parentOf B ∈ live
 safety [no_self_parent] B ∈ live → B ≠ root → parentOf B ≠ B
 
 #gen_spec

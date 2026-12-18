@@ -101,6 +101,7 @@ type view_overlay =
   { vo_key : string
   ; vo_view : Lui_elements.t
   ; vo_on_escape : unit -> unit
+  ; vo_transient : bool
   }
 
 (* signal state is created lazily with the mounting context's scheduler —
@@ -118,12 +119,12 @@ let view_overlays_state_of (context : Lui_ui.ui_context) =
 
 let view_overlays (context : Lui_ui.ui_context) =
   (Signal.value (view_overlays_state_of context))
-let push_view_overlay context ~key ~view ~on_escape =
+let push_view_overlay ?(transient = false) context ~key ~view ~on_escape =
   incr overlay_generation;
   let s = view_overlays_state_of context in
   let cur = Runtime.signal_get s in
   let cur = List.filter (fun o -> o.vo_key <> key) cur in
-  Signal.set s (cur @ [ { vo_key = key; vo_view = view; vo_on_escape = on_escape } ])
+  Signal.set s (cur @ [ { vo_key = key; vo_view = view; vo_on_escape = on_escape; vo_transient = transient } ])
 
 let pop_view_overlay context =
   incr overlay_generation;
@@ -147,6 +148,20 @@ let close_all_view_overlays () =
   | Some s -> Runtime.signal_set s []
   | None -> ()
 
+let close_transient_view_overlays () =
+  (* Dismiss anchored pickers and invalidate any pending anchor measurements. *)
+  incr overlay_generation;
+  Option.iter (fun state ->
+    let overlays = Runtime.signal_get state in
+    let retained = List.filter (fun overlay -> not overlay.vo_transient) overlays in
+    if List.length retained <> List.length overlays then Signal.set state retained)
+    !view_overlays_state
+
+let view_overlay_open_key key =
+  Option.fold ~none:false ~some:(fun overlays ->
+    List.exists (fun overlay -> overlay.vo_key = key) (Runtime.signal_get overlays))
+    !view_overlays_state
+
 let view_overlay_open () =
   match !view_overlays_state with
   | Some s -> Runtime.signal_get s <> []
@@ -155,14 +170,14 @@ let view_overlay_open () =
 (* context-free push/remove for imperative openers (click handlers have
    no ui_context): the state exists once the .cp__overlays chrome has
    mounted, which always precedes the first user interaction *)
-let push_view_overlay_ctxfree ~key ~view ~on_escape =
+let push_view_overlay_ctxfree ~transient ~key ~view ~on_escape =
   incr overlay_generation;
   match !view_overlays_state with
   | Some s ->
       let cur = Runtime.signal_get s in
       let cur = List.filter (fun o -> o.vo_key <> key) cur in
       Runtime.signal_set s
-        (cur @ [ { vo_key = key; vo_view = view; vo_on_escape = on_escape } ]);
+        (cur @ [ { vo_key = key; vo_view = view; vo_on_escape = on_escape; vo_transient = transient } ]);
       true
   | None -> false
 
@@ -295,6 +310,21 @@ type area_data =
   ; bidi : W.t list
   }
 
+let panel_row_height = 28
+let page_panel_margin = 16
+let block_panel_margin = 2
+let collapsed_pills_height = 32
+let visible_pill row = D.row_ident row <> Some "logseq.property/icon"
+
+let panel_height ~margin (data : area_data) =
+  match data.rows with
+  | [] -> 0
+  | rows -> margin + List.length rows * panel_row_height
+
+let block_properties_height data =
+  panel_height ~margin:block_panel_margin data
+  + if List.exists visible_pill data.below then collapsed_pills_height else 0
+
 let empty_area_data =
   { left = []; right = []; below = []; rows = []; hidden = []
   ; class_rows = []; bidi = [] }
@@ -306,7 +336,7 @@ type area =
   ; a_state : area_data Signal.state
   ; a_fetch : unit -> unit Js.Promise.t
   ; a_scheduler : Signal.scheduler
-  ; a_primed : bool
+  ; a_initial_load : unit Js.Promise.t option
   }
 
 let areas : (string, area) Hashtbl.t = Hashtbl.create 16
@@ -319,22 +349,48 @@ let guarded (refresh : unit -> unit Js.Promise.t) =
       Js.Promise.resolve ())
     (refresh ())
 
-(* pre-mount data cache: the page/journal load pipeline batch-fetches
-   positioned property rows before publishing, so a row's first frame
-   already carries its chips (task status, priority) instead of
-   mounting empty and popping them in a worker roundtrip later.
-   Consumed once by the first area_state creation for the key. *)
-let primed : (string, bool * area_data) Hashtbl.t = Hashtbl.create 16
+(* Keep the fetched snapshot independent of the mounted row. Virtualized
+   rows can leave the viewport and remount without losing their properties. *)
+type snapshot = { hidden : bool; data : area_data; mutable last_used : int }
+let primed : (string, snapshot) Hashtbl.t = Hashtbl.create 16
+let access = ref 0
+let touch () = incr access; !access
+let primed_repo = ref None
+
+let ensure_primed_repo () =
+  let repo = (Runtime.model ()).Model.repo in
+  if !primed_repo <> repo then begin
+    Hashtbl.clear primed;
+    primed_repo := repo
+  end
 
 let primed_key_uuid key =
-  let prefix = "block:" in
-  let len = String.length prefix in
-  if String.length key >= len && String.sub key 0 len = prefix then
-    String.sub key len (String.length key - len)
-  else key
+  match String.rindex_opt key ':' with
+  | Some i -> String.sub key (i + 1) (String.length key - i - 1)
+  | None -> key
+
+let primed_area key =
+  ensure_primed_repo ();
+  match Hashtbl.find_opt primed key with
+  | Some snapshot when snapshot.hidden = show_empty_enabled (primed_key_uuid key) ->
+      snapshot.last_used <- touch ();
+      Some snapshot.data
+  | _ -> None
 
 let prime_area key data =
-  Hashtbl.replace primed key (show_empty_enabled (primed_key_uuid key), data)
+  ensure_primed_repo ();
+  (* The journal window can reload cold rows before mounting them.
+     Keep recent hits across scroll reversals and avoid a full cache flush. *)
+  let capacity = match (Runtime.model ()).Model.route with
+    | Model.Home | Model.Journals -> 1024
+    | _ -> 8192 in
+  if Hashtbl.length primed >= capacity && not (Hashtbl.mem primed key) then begin
+    let cutoff = !access - capacity / 2 in
+    Hashtbl.filter_map_inplace (fun _ snapshot ->
+      if snapshot.last_used > cutoff then Some snapshot else None) primed
+  end;
+  let hidden = show_empty_enabled (primed_key_uuid key) in
+  Hashtbl.replace primed key { hidden; data; last_used = touch () }
 
 (* cljs properties' drops icon/query/class-properties from the visible
    panel rows *)
@@ -345,6 +401,55 @@ let non_panel_idents =
 let is_panel_row r =
   not
     (List.mem (Option.value ~default:"" (D.row_ident r)) non_panel_idents)
+
+let page_area_key uuid = "page:" ^ uuid
+
+let class_schema_row prop =
+  match D.getk (D.untag prop) "db/ident" with
+  | Some ident ->
+      Some
+        (W.Map
+           [ (W.Keyword "property-id", W.Keyword ident)
+           ; (W.Keyword "property", prop)
+           ; (W.Keyword "schema?", W.Bool true)
+           ; (W.Keyword "value", W.Nil) ])
+  | None -> None
+
+let fetch_page_area ~uuid ~is_tag ~db_id =
+  let owner = D.uuid_ref uuid in
+  let display =
+    D.display_props ~page_title:true ~tag_dialog:false
+      ~show_hidden:(show_empty_enabled uuid) owner
+  in
+  let class_properties =
+    if is_tag then D.class_properties owner else Js.Promise.resolve W.Nil
+  in
+  let bidirectional =
+    match db_id with
+    | Some id -> D.bidirectional id
+    | None -> Js.Promise.resolve W.Nil
+  in
+  let* wire = display in
+  let* class_properties = class_properties in
+  let* bidirectional = bidirectional in
+  let rows, hidden = D.split_display wire in
+  Js.Promise.resolve
+    { empty_area_data with
+      rows = List.filter is_panel_row rows
+    ; hidden
+    ; class_rows = List.filter_map class_schema_row (W.elems class_properties)
+    ; bidi = W.elems bidirectional }
+
+let prepare_page_area (page : Model.page) =
+  match page.page_uuid with
+  | Some uuid when not page.page_recycled ->
+      let key = page_area_key uuid in
+      (match primed_area key with
+       | Some _ -> Js.Promise.resolve (fun () -> ())
+       | None ->
+           let* data = fetch_page_area ~uuid ~is_tag:page.page_is_tag ~db_id:page.page_db_id in
+           Js.Promise.resolve (fun () -> prime_area key data))
+  | _ -> Js.Promise.resolve (fun () -> ())
 
 let area_data_of_block_wire block_w : area_data =
   match block_w with
@@ -359,62 +464,100 @@ let area_data_of_block_wire block_w : area_data =
       let rows, hidden = D.split_display display in
       let rows = List.filter is_panel_row rows in
       let hidden = List.filter is_panel_row hidden in
-      { empty_area_data with left; right; below; rows; hidden }
+      (* The compact batch includes the date owner flag once per block.
+         Keep it on the row so a refresh also updates the mounted date. *)
+      let dates = match W.get block_w "block.temp/owner-repeated?" with
+        | Some (W.Bool _ as repeated) ->
+            List.map (fun row -> match row, D.row_type row with
+              | W.Map fields, ("date" | "datetime") ->
+                  W.Map ((W.Keyword "block.temp/owner-repeated?", repeated) :: fields)
+              | _ -> row)
+        | _ -> Fun.id in
+      { empty_area_data with left = dates left; right = dates right; below = dates below;
+                             rows = dates rows; hidden = dates hidden }
   | _ -> empty_area_data
 
 let prime_empty_block_areas uuids =
   List.iter (fun uuid -> prime_area ("block:" ^ uuid) empty_area_data) uuids
 
-(* pre-mount priming for the load pipeline: one batched get-blocks
-   render-data call for every block about to render, decoded into the
+let block_needs_area (block : Model.block) =
+  block.block_db_collapsable || block.block_tag_ids <> [] || block.block_has_reactions
+
+let block_area_primed uuid = Option.is_some (primed_area ("block:" ^ uuid))
+
+(* pre-mount priming for the load pipeline: one batched property area
+   request for every block about to render, decoded into the
    primed cache so first-frame chips carry their data. *)
-let prime_block_areas uuids : unit Js.Promise.t =
-  match uuids with
+let prime_block_areas ~current uuids : unit Js.Promise.t =
+  let key uuid = "block:" ^ uuid in
+  let missing =
+    List.filter (fun uuid -> Option.is_none (primed_area (key uuid))) uuids
+  in
+  match missing with
   | [] -> Js.Promise.resolve ()
   | _ ->
       let* pairs =
-        D.render_data_batch ~show_hidden_for:show_empty_enabled uuids
+        D.render_data_batch ~show_hidden_for:show_empty_enabled missing
       in
-      List.iter
+      if current () then List.iter
         (fun (uuid, block_w) ->
           match block_w with
           | W.Map _ ->
-              prime_area ("block:" ^ uuid) (area_data_of_block_wire block_w)
+              prime_area (key uuid) (area_data_of_block_wire block_w)
           | _ -> ())
         pairs;
       Js.Promise.resolve ()
 
+let prime_block_tree_areas ~current blocks =
+  let rec collect (plain, rich) (block : Model.block) =
+    let plain, rich = match block.block_uuid with
+      | Some uuid when block_needs_area block -> plain, uuid :: rich
+      | Some uuid -> uuid :: plain, rich
+      | None -> plain, rich in
+    if block.block_default_collapsed then plain, rich
+    else List.fold_left collect (plain, rich) block.block_children in
+  let plain, rich = List.fold_left collect ([], []) blocks in
+  if current () then begin
+    List.iter (fun uuid ->
+      if not (block_area_primed uuid) then prime_area ("block:" ^ uuid) empty_area_data) plain;
+    prime_block_areas ~current rich
+  end else Js.Promise.resolve ()
+
 (* shared per-key data state — created with the mounting context's
    scheduler on first use; the fetch fires once and every refresh()
    republishes into the same signal *)
-let area_state (context : Lui_ui.ui_context) ~key
+let area (context : Lui_ui.ui_context) ~key
     ~(fetch : (area_data -> unit) -> unit Js.Promise.t) :
-    area_data Signal.state =
+    area =
   (* entries are keyed by block/page but the signal belongs to the
      mounting scheduler — multi-boot harnesses (and any future
      multi-scheduler host) must never combine a stale entry's state
      into the new scheduler's reactive graph *)
   let create () =
     let initial, freshly_primed =
-      match Hashtbl.find_opt primed key with
-      | Some (primed_hidden, data)
-        when primed_hidden = show_empty_enabled (primed_key_uuid key) ->
-          Hashtbl.remove primed key;
-          data, true
-      | Some _ ->
-          Hashtbl.remove primed key;
-          empty_area_data, false
+      match primed_area key with
+      | Some data -> data, true
       | None -> empty_area_data, false
     in
     let st = Signal.state context.Lui_ui.ui_scheduler initial in
+    let fetch_generation = ref 0 in
+    let refresh () =
+      incr fetch_generation;
+      let generation = !fetch_generation in
+      let repo = Runtime.repo () in
+      let show_hidden = show_empty_enabled (primed_key_uuid key) in
+      fetch (fun d ->
+        if generation = !fetch_generation && Runtime.repo () = repo
+           && show_empty_enabled (primed_key_uuid key) = show_hidden then begin
+          prime_area key d;
+          if Runtime.signal_get st <> d then Runtime.signal_set st d
+        end)
+    in
     { a_consumers = 0
     ; a_state = st
-    ; a_fetch =
-        (fun () ->
-          fetch (fun d ->
-            if Runtime.signal_get st <> d then Runtime.signal_set st d))
+    ; a_fetch = refresh
     ; a_scheduler = context.Lui_ui.ui_scheduler
-    ; a_primed = freshly_primed
+    ; a_initial_load = if freshly_primed then None else Some (guarded refresh)
     }
   in
   let a =
@@ -435,11 +578,17 @@ let area_state (context : Lui_ui.ui_context) ~key
      signal consumer follows its view scope even when it renders no rows. *)
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
       a.a_consumers <- a.a_consumers - 1;
-      if a.a_consumers = 0 then Hashtbl.remove areas key);
-  if a.a_consumers = 1 && not a.a_primed then ignore (guarded a.a_fetch);
-  a.a_state
+      if a.a_consumers = 0 then
+        match Hashtbl.find_opt areas key with
+        | Some current when current == a -> Hashtbl.remove areas key
+        | _ -> ());
+  a
+
+let area_state context ~key ~fetch =
+  (area context ~key ~fetch).a_state
 
 let refresh_key key =
+  Hashtbl.remove primed key;
   match Hashtbl.find_opt areas key with
   | Some a -> ignore (guarded a.a_fetch)
   | None -> ()
@@ -461,30 +610,26 @@ let drop_title_of (d : area_data) title =
    row immediately; the debounced refresh re-renders the same state *)
 let drop_row ~owner_uuid ~title =
   let suffix = ":" ^ owner_uuid in
+  let owned key = String.ends_with ~suffix key in
+  Hashtbl.filter_map_inplace
+    (fun key snapshot ->
+      Some (if owned key then {snapshot with data=drop_title_of snapshot.data title} else snapshot))
+    primed;
   Hashtbl.iter
     (fun key a ->
-      if
-        String.length key >= String.length suffix
-        && String.sub key (String.length key - String.length suffix)
-             (String.length suffix)
-           = suffix
-      then
+      if owned key then
         Runtime.signal_set a.a_state
           (drop_title_of (Runtime.signal_get a.a_state) title))
     areas
 
-let area_owner key =
-  match String.rindex_opt key ':' with
-  | Some i -> String.sub key (i + 1) (String.length key - i - 1)
-  | None -> key
+let area_owner = primed_key_uuid
 
-let area_displays_value area uuid =
+let area_displays_value data uuid =
   let rec references = function
     | W.Array values | W.List values | W.Set values ->
         List.exists references values
     | value -> D.ref_uuid value = Some uuid
   in
-  let data = Runtime.signal_get area.a_state in
   let row_hit row = references (D.row_effective_value row) in
   List.exists (List.exists row_hit)
     [ data.left; data.right; data.below; data.rows; data.hidden ]
@@ -494,7 +639,7 @@ let area_displays_value area uuid =
 
 (* A backing text value can change without the property owner changing.
    Match entity updates against the displayed references as well. *)
-let area_hit affected key area =
+let area_hit affected key data =
   let uuid =
     area_owner key
   in
@@ -505,14 +650,17 @@ let area_hit affected key area =
         :: _ ->
           true
       | W.Keyword "display-properties" :: W.Uuid u :: _ -> u = uuid
+      | W.Keyword "bidirectional" :: W.Uuid u :: _ -> u = uuid
       | W.Keyword "entity" :: W.Uuid u :: _ ->
-          u = uuid || area_displays_value area u
+          u = uuid || area_displays_value data u
       | _ -> false)
     affected
 
 (* Local editor commands need their own chips immediately. Keep unrelated
    property panels on the coalesced broadcast refresh. *)
 let refresh_entity uuid =
+  Hashtbl.filter_map_inplace
+    (fun key v -> if area_owner key = uuid then None else Some v) primed;
   Hashtbl.iter
     (fun key a -> if area_owner key = uuid then ignore (guarded a.a_fetch))
     areas
@@ -522,6 +670,10 @@ let refresh_entity uuid =
 let pending_affected = ref None
 
 let refresh_affected affected =
+  ensure_primed_repo ();
+  Hashtbl.filter_map_inplace (fun key snapshot ->
+      if affected = [] || area_hit affected key snapshot.data then None else Some snapshot)
+    primed;
   match !pending_affected with
   | Some pending ->
       pending_affected :=
@@ -533,7 +685,7 @@ let refresh_affected affected =
         let changed = Option.get !pending_affected in
         pending_affected := None;
         Hashtbl.iter (fun key a ->
-          if changed = [] || area_hit changed key a then
+          if changed = [] || area_hit changed key (Runtime.signal_get a.a_state) then
             ignore (guarded a.a_fetch)) areas) 150)
 
 let refresh_all () = refresh_affected []
@@ -541,6 +693,7 @@ let refresh_all () = refresh_affected []
 (* immediate rebuild for commit paths (sdk writes) — skips the 150ms
    debounce so callers observe applied property changes *)
 let refresh_all_now () =
+  Hashtbl.clear primed;
   let* _ =
     List.map (fun a -> guarded a.a_fetch) (live_areas ())
     |> Array.of_list
@@ -550,11 +703,37 @@ let refresh_all_now () =
   Runtime.flush_now ();
   Js.Promise.resolve ()
 
+(* immediate targeted rebuild for commit paths. Empty affected keys mean
+   the transaction did not describe its impact, so keep the full refresh. *)
+let refresh_affected_now affected =
+  if affected = [] then refresh_all_now ()
+  else begin
+    ensure_primed_repo ();
+    Hashtbl.filter_map_inplace (fun key snapshot ->
+        if area_hit affected key snapshot.data then None else Some snapshot)
+      primed;
+    let targets =
+      Hashtbl.fold (fun key a acc ->
+          if area_hit affected key (Runtime.signal_get a.a_state) then a :: acc
+          else acc)
+        areas []
+    in
+    let* _ =
+      List.map (fun a -> guarded a.a_fetch) targets
+      |> Array.of_list
+      |> Js.Promise.all
+    in
+    Runtime.flush_now ();
+    Js.Promise.resolve ()
+  end
+
 (* sdk apply_ops awaits this before resolving — avoids a
    properties->sdk dependency cycle *)
 let () =
   Runtime.hooks.refresh_property_areas <-
-    (fun () -> Subs_state.task_of_promise (refresh_all_now ()))
+    (fun () -> Subs_state.task_of_promise (refresh_all_now ()));
+  Runtime.hooks.refresh_property_areas_affected <-
+    (fun affected -> Subs_state.task_of_promise (refresh_affected_now affected))
 
 (* Immediate refresh for flows that must render before the next user
    action (e.g. a pending inline editor must mount before the user can

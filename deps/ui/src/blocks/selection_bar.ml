@@ -71,43 +71,6 @@ let selection_context (model : Model.t) sel =
     model.context_revision,
     resolve_parent model ~scope ~selected:sel )
 
-let with_mounted_anchor sel render : t =
- Lui_elements.scoped (fun ctx ->
-  let mounted = Lazy_children.mounted_uuids ~scope:(S.selection_scope ()) ctx in
-  let anchor_of mounted =
-    List.find_opt (fun uuid -> Lazy_children.Mounted_uuids.mem uuid mounted) sel
-  in
-  (reactive
-     ~equal:(fun left right -> anchor_of left = anchor_of right)
-     (fun mounted -> render (anchor_of mounted))
-     mounted))
-
-let with_cut_eligibility model sel render : t =
- Lui_elements.custom (fun ctx parent ->
-  let ((_, _, _, _, parent_state) as key) = selection_context model sel in
-  match parent_state with
-  | Pending | Invalid _ | Unsupported_scope _ -> Lui_elements.mount ctx ?parent (render None)
-  | Ready uuid ->
-      let load =
-        Ui_effect.load ~sched:ctx.Lui_ui.ui_scheduler ~scope:ctx.Lui_ui.ui_scope
-          (Subs_state.task_of_promise (D.entity_by_uuid uuid))
-      in
-      Lui_elements.mount ctx ?parent (reactive
-         (fun status ->
-           let eligibility =
-             match status with
-             | Ui_effect.Ready entity -> (
-                 match D.untag entity with
-                 | Wire.Map _ as entity when D.entity_id_of entity <> None ->
-                     Some
-                       ( key,
-                         D.getk entity "db/ident" <> Some "logseq.class/Page" )
-                 | _ -> None)
-             | Ui_effect.Loading | Ui_effect.Failed _ -> None
-           in
-           render eligibility)
-         load))
-
 let parent_of (b : Model.block) =
   Option.bind b.Model.block_uuid (fun uuid ->
       Option.bind (S.find_parent uuid) fst)
@@ -285,179 +248,115 @@ let bar_hidden (state : S.t) popup cmdk dialog =
   popup || cmdk || Option.is_some dialog || Option.is_some state.S.editing
   || not state.S.action_bar || S.String_set.is_empty state.S.selected
 
-let same_bar_state (left, lp, lc, ld, lm) (right, rp, rc, rd, rm) =
-  let left_hidden = bar_hidden left lp lc ld in
-  let right_hidden = bar_hidden right rp rc rd in
-  (* An edit advances the context revision even while this branch is empty. *)
-  if left_hidden || right_hidden then left_hidden = right_hidden
-  else
-    S.String_set.equal left.S.selected right.S.selected
-    && left.S.selection_scope = right.S.selection_scope
-    && lm.Model.context_revision = rm.Model.context_revision
-
-let rec view ~model () : t =
- (* mount-order independent: ensure creates the editor state on first
-     use, so the bar works even on pages where it precedes the first
-     block row (gating on S.ready here left it permanently unmounted) *)
+let view ~model () : t =
  Lui_elements.scoped (fun ctx ->
   S.ensure ctx;
-  (node ~model ()))
-
-and node ~model () : t =
- Lui_elements.scoped (fun ctx ->
-  (install_listeners ();
-   let owner_scope = ctx.Lui_ui.ui_scope in
-   let popup =
-     match Popups_state.non_cm_popup_signal () with
-     | Some signal -> signal
-     | None -> Signal.constant ctx.Lui_ui.ui_scheduler false
-   in
-   let cmdk =
-     match Cmdk_state.open_signal () with
-     | Some signal -> signal
-     | None -> Signal.constant ctx.Lui_ui.ui_scheduler false
-   in
-   let dialog = Properties_dialog.state_signal ctx.Lui_ui.ui_scheduler in
-   reactive ~equal:same_bar_state
-     (fun (state : S.t) popup cmdk dialog (model : Model.t) ->
-       if bar_hidden state popup cmdk dialog then Logseq_el.nothing
-       else
-         let sel = Editor_actions.selected_uuids () in
-         match
-           ( sel,
-             resolve_parent model ~scope:state.S.selection_scope ~selected:sel
-           )
-         with
-         | [], _ | _, (Pending | Invalid _ | Unsupported_scope _) ->
-             Logseq_el.nothing
-         | first :: _, Ready _ ->
-             with_mounted_anchor sel (function
-               | None -> Logseq_el.nothing
-               | Some anchor ->
-                   with_cut_eligibility model sel (fun eligibility ->
-                       (* The retained anchor owns scroll/resize positioning and
-                 viewport collision handling on both hosts. *)
-                       popover ~transition:Ui_components.popover_transition
-                         ~key:"sbar" ~target:(Anchor { side = `above; source = Target ("ls-block-" ^ anchor);
-                                       align = `start; offset = 0.; align_offset = 0. }) ~margin_left:(-5) ~padding:0
-                         ~background:"transparent" ~border_width:0 ~corner_radius:0
-                         ~style_class:"selection-action-bar"
-                         ~data_attrs:[ ("data-keep-selection", "true") ]
-                         [ Uc.action_bar_capsule ~key:"sbg"
-                             (Ui_components.with_props
-                                [ Ui_components.Prop.overflow `hidden ]
-                                (row ~key:"sbr" ~gap:0 ~cross:`stretch
-                                   ~corner_radius:6
-                                ((* cljs shui segmented bar: tags/comment/delete/
-                           more are icon-only cells; copy and the
-                           property actions keep their text labels;
-                           adjacent bordered cells overlap *)
-                                 let snapshot = selection_context model sel in
-                                 let sbtn ~key ~label ?icon ?text ~on_press () =
-                                   let text = match text, icon with
-                                     | Some text, _ -> text
-                                     | None, Some _ -> ""
-                                     | None, None -> invalid_arg "selection action requires text or an icon" in
-                                   let children =
-                                     match icon with
-                                     | Some name -> [ Icons.icon ~size:13. name ]
-                                     | None -> []
-                                   in
-                                   Ui_components.with_props
-                                     [ Ui_components.Prop.font_size "12px"
-                                     ; Ui_components.Prop.line_height "16px" ]
-                                     (Ui_components.button ~key ~variant:`ghost
-                                        ~accessibility_identifier:key
-                                        ~size:`sm ~label ~text ~height:32
-                                        ~padding_horizontal:8 ~padding_vertical:0
-                                        ~background:"hsl(var(--background))"
-                                        ~border_color:"hsl(var(--border))"
-                                        ~border_width:1 ~corner_radius:0
-                                        ~on_press:(fun ev ->
-                                          if selection_matches snapshot sel then
-                                            on_press ev)
-                                        children)
-                                 in
-                                 let items =
-                                   [
-                                     sbtn ~key:"sb-tag"
-                                       ~label:(I18n.t "property/set-tags")
-                                       ~icon:"hash"
-                                       ~on_press:(fun _ ->
-                                         open_tags ~scope:owner_scope ~trigger:"sb-tag" sel)
-                                       ();
-                                   ]
-                                   @ (let targets = comment_targets sel in
-                                      if targets = [] then []
-                                      else
-                                        [
-                                          sbtn ~key:"sb-cmt"
-                                            ~label:
-                                              (I18n.t
-                                                 "block.comments/add-comment")
-                                            ~icon:"message-circle"
-                                            ~on_press:(fun _ ->
-                                              Comments.ensure_for targets)
-                                            ();
-                                        ])
-                                   @ [
-                                       sbtn ~key:"sb-cpy"
-                                         ~label:(I18n.t "ui/copy")
-                                         ~text:(I18n.t "ui/copy")
-                                         ~on_press:(fun _ ->
-                                           Editor_actions.copy_selection_text ();
-                                           Editor_actions.clear_selection ())
-                                         ();
-                                       sbtn ~key:"sb-set"
-                                         ~label:(I18n.t "property/set-property")
-                                         ~text:(I18n.t "property/set-property")
-                                         ~on_press:(fun _ ->
-                                           open_prop_dlg ~scope:owner_scope ~trigger:"sb-set" ~remove:false sel)
-                                         ();
-                                       sbtn ~key:"sb-uns"
-                                         ~label:
-                                           (I18n.t "property/unset-property")
-                                         ~text:
-                                           (I18n.t "property/unset-property")
-                                         ~on_press:(fun _ ->
-                                           open_prop_dlg ~scope:owner_scope ~trigger:"sb-uns" ~remove:true sel)
-                                         ();
-                                     ]
-                                   @ (if can_cut sel eligibility then
-                                        [
-                                          sbtn ~key:"sb-del"
-                                            ~label:
-                                              (I18n.t "editor/delete-selection")
-                                            ~icon:"trash"
-                                            ~on_press:(fun _ ->
-                                              Editor_actions.delete_selection ())
-                                            ();
-                                        ]
-                                      else [])
-                                   @ [
-                                       sbtn ~key:"sb-mor"
-                                         ~label:(I18n.t "ui/show-more")
-                                         ~icon:"dots"
-                                         ~on_press:(fun _ ->
-                                           with_selection_anchor ~scope:owner_scope
-                                             ~trigger:"sb-mor" sel (fun (x, y, w, h) ->
-                                               Option.iter (fun st ->
-                                                 let allow_cut = can_cut sel eligibility in
-                                                 Popups_state.open_cm
-                                                   ~scope:(Editor_state.selection_scope ())
-                                                   ~allow_cut ~allow_delete:allow_cut st
-                                                   ~ax:(x +. w /. 2.) ~atop:y ~abot:(y +. h)
-                                                   ~block_id:first ~multi:true)
-                                                 !Popups_state.active))
-                                         ();
-                                     ]
-                                 in
-                                   List.mapi
-                                     (fun i item ->
-                                       Ui_components.with_props
-                                         [ Ui_components.Prop.margin_left
-                                             (if i = 0 then 0 else -1) ]
-                                         item)
-                                     items)));
-                         ])))
-     (S.signal ()) popup cmdk (Signal.value dialog) model))
+  install_listeners ();
+  let owner_scope = ctx.Lui_ui.ui_scope in
+  let transition =
+    if Ui_services.env_native_block_controls () then None
+    else Some Ui_components.popover_transition in
+  let popup = match Popups_state.non_cm_popup_signal () with
+    | Some signal -> signal
+    | None -> Signal.constant ctx.ui_scheduler false in
+  let cmdk = match Cmdk_state.open_signal () with
+    | Some signal -> signal
+    | None -> Signal.constant ctx.ui_scheduler false in
+  let dialog = Properties_dialog.state_signal ctx.ui_scheduler in
+  (* Membership changes update the actions and the anchor in place. A new
+     route, owner or model revision starts a new toolbar lifetime. *)
+  keyed
+    ~source:(reactive (fun (state : S.t) popup cmdk dialog model ->
+      if bar_hidden state popup cmdk dialog then []
+      else
+        let selected = Editor_actions.selected_uuids () in
+        let context = selection_context model selected in
+        let _, _, _, _, parent = context in
+        match selected, parent with
+        | _ :: _, Ready uuid -> [context, uuid, selected]
+        | _ -> [])
+      (S.signal ()) popup cmdk (Signal.value dialog) model)
+    ~key:(fun (context, _, _) -> context)
+    ~cmp:Stdlib.compare
+    ~mount:(fun selection ->
+      Lui_elements.scoped (fun ctx ->
+        let ((_, _, scope, _, _) as context), parent, _ = Signal.get selection in
+        let own signal = Signal.own_signal ctx.ui_scope signal in
+        let mounted = Lazy_children.mounted_uuids ~scope ctx in
+        let anchor = own (Signal.cutoff ( = ) (own (Signal.map2
+          (fun mounted (_, _, selected) ->
+            List.find_opt (fun uuid -> Lazy_children.Mounted_uuids.mem uuid mounted) selected)
+          mounted selection))) in
+        let parent = Ui_effect.load ~sched:ctx.ui_scheduler ~scope:ctx.ui_scope
+          (Subs_state.task_of_promise (D.entity_by_uuid parent)) in
+        let eligibility = function
+          | Ui_effect.Ready entity ->
+              (match D.untag entity with
+               | Wire.Map _ as entity when D.entity_id_of entity <> None ->
+                   Some (context, D.getk entity "db/ident" <> Some "logseq.class/Page")
+               | _ -> None)
+          | Ui_effect.Loading | Ui_effect.Failed _ -> None in
+        let allow_cut (_, _, selected) status = can_cut selected (eligibility status) in
+        let button ~key ~label ?icon ?text ~action () =
+          let text = match text, icon with
+            | Some text, _ -> text
+            | None, Some _ -> ""
+            | None, None -> invalid_arg "selection action requires text or an icon" in
+          let children = match icon with
+            | Some name -> [Icons.icon ~size:13. name]
+            | None -> [] in
+          Ui_components.with_props
+            [ Ui_components.Prop.font_size "12px"
+            ; Ui_components.Prop.line_height "16px"
+            ; Ui_components.Prop.margin_left (if key = "sb-tag" then 0 else -1) ]
+            (Ui_components.button ~key ~variant:`ghost ~accessibility_identifier:key
+               ~size:`sm ~label ~text ~height:32 ~padding_horizontal:8 ~padding_vertical:0
+               ~background:"hsl(var(--background))" ~border_color:"hsl(var(--border))"
+               ~border_width:1 ~corner_radius:0
+               ~on_press:(fun _ ->
+                 let _, _, selected = Signal.get selection in
+                 if selection_matches context selected then action selected)
+               children) in
+        if_ ~test:(reactive Option.is_some anchor)
+          (popover ?transition ~key:"sbar"
+             ~target:(reactive (function
+               | None -> Cover
+               | Some uuid -> Anchor { side = `above; source = Target ("ls-block-" ^ uuid)
+                                     ; align = `start; offset = 0.; align_offset = 0. }) anchor)
+             ~margin_left:(-5) ~padding:0 ~background:"transparent" ~border_width:0 ~corner_radius:0
+             ~style_class:"selection-action-bar" ~data_attrs:["data-keep-selection", "true"]
+             [ Uc.action_bar_capsule ~key:"sbg"
+                 (Ui_components.with_props [Ui_components.Prop.overflow `hidden]
+                    (row ~key:"sbr" ~gap:0 ~cross:`stretch ~corner_radius:6
+                       [ button ~key:"sb-tag" ~label:(I18n.t "property/set-tags") ~icon:"hash"
+                           ~action:(open_tags ~scope:owner_scope ~trigger:"sb-tag") ()
+                       ; if_ ~test:(reactive (fun (_, _, selected) -> comment_targets selected <> []) selection)
+                           (button ~key:"sb-cmt" ~label:(I18n.t "block.comments/add-comment")
+                              ~icon:"message-circle"
+                              ~action:(fun selected -> Comments.ensure_for (comment_targets selected)) ())
+                       ; button ~key:"sb-cpy" ~label:(I18n.t "ui/copy") ~text:(I18n.t "ui/copy")
+                           ~action:(fun _ ->
+                             Editor_actions.copy_selection_text ();
+                             Editor_actions.clear_selection ()) ()
+                       ; button ~key:"sb-set" ~label:(I18n.t "property/set-property")
+                           ~text:(I18n.t "property/set-property")
+                           ~action:(open_prop_dlg ~scope:owner_scope ~trigger:"sb-set" ~remove:false) ()
+                       ; button ~key:"sb-uns" ~label:(I18n.t "property/unset-property")
+                           ~text:(I18n.t "property/unset-property")
+                           ~action:(open_prop_dlg ~scope:owner_scope ~trigger:"sb-uns" ~remove:true) ()
+                       ; if_ ~test:(reactive allow_cut selection parent)
+                           (button ~key:"sb-del" ~label:(I18n.t "editor/delete-selection") ~icon:"trash"
+                              ~action:(fun selected ->
+                                if can_cut selected (eligibility (Signal.get parent)) then
+                                  Editor_actions.delete_selection ()) ())
+                       ; button ~key:"sb-mor" ~label:(I18n.t "ui/show-more") ~icon:"dots"
+                           ~action:(function
+                             | [] -> ()
+                             | first :: _ as selected ->
+                                 with_selection_anchor ~scope:owner_scope ~trigger:"sb-mor" selected
+                                   (fun (x, y, w, h) ->
+                                     Option.iter (fun st ->
+                                       let allow_cut = can_cut selected (eligibility (Signal.get parent)) in
+                                       Popups_state.open_cm ~scope ~allow_cut ~allow_delete:allow_cut st
+                                         ~ax:(x +. w /. 2.) ~atop:y ~abot:(y +. h) ~block_id:first ~multi:true)
+                                       !Popups_state.active)) () ])) ]))))

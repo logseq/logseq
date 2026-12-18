@@ -138,6 +138,7 @@ type focus_request =
   ; mutable focus_caret : int
   ; focus_armed_ms : float
   ; focus_input_seq : int
+  ; focus_reveal_row : bool
   ; mutable focus_click : (float * float * float) option
   ; mutable focus_owner : (string * int ref) option
   }
@@ -172,7 +173,6 @@ let focused_block : string option ref = ref None
    outliner editing record. Track its live source separately so plugin
    editing reads keep the same contract while that editor is mounted. *)
 let standalone_editor : (string * string) option ref = ref None
-let set_standalone_editor v = standalone_editor := v
 let get_standalone_buffer () = Option.map snd !standalone_editor
 let get_standalone_uuid () = Option.map fst !standalone_editor
 
@@ -183,11 +183,31 @@ let pending_focus_actions : (unit -> unit) list ref = ref []
 
 (* Structural edits depend on the preceding worker transaction. Input
    received while it commits is replayed in order against the resulting
-   editing session, including keystrokes aimed at a retired sink. *)
-let structure_pending = ref false
-(* A split has already mounted its next editor. Local input can proceed
-   while its ordered worker commits are pending; other commands still wait. *)
-let optimistic_split_ready = ref false
+   editing session, including keystrokes aimed at a retired sink. The
+   owner remains published while its finish callback drains input, but
+   only the committing phase closes the input gate. *)
+type structure_phase =
+  | Structure_committing
+  | Structure_finishing
+
+type structure_operation =
+  { structure_token : unit ref
+  ; structure_completion : unit Js.Promise.t
+  ; mutable structure_phase : structure_phase
+  }
+
+let structure_owner : structure_operation option ref = ref None
+
+let structure_pending () =
+  match !structure_owner with
+  | Some operation -> operation.structure_phase = Structure_committing
+  | None -> false
+
+let clear_structure_owner operation =
+  match !structure_owner with
+  | Some current when current == operation -> structure_owner := None
+  | _ -> ()
+
 let optimistic_input_seq = ref 0
 let optimistic_input_replay : (int * (unit -> unit)) list ref = ref []
 
@@ -208,7 +228,7 @@ let enqueue_edit_action ~real f =
     pending_edit_actions
 
 let drain_edit_actions () =
-  while not !structure_pending && not (Queue.is_empty pending_edit_actions) do
+  while not (structure_pending ()) && not (Queue.is_empty pending_edit_actions) do
     (Queue.take pending_edit_actions) ()
   done
 
@@ -216,6 +236,18 @@ let drain_edit_actions () =
    defers a sync reload only while the editor is being actively typed in,
    so an idle-but-editing page does not starve remote updates *)
 let last_edit_input_ms : float ref = ref 0.0
+let last_ui_input_ms = ref 0.
+let edit_input_idle_ms = 750.
+let note_ui_input () = last_ui_input_ms := Ui_services.time_now ()
+
+let journal_query_delay_ms () =
+  let last = max !last_ui_input_ms !last_edit_input_ms in
+  let remaining = if last = 0. then 0. else
+    edit_input_idle_ms -. (Ui_services.time_now () -. last) in
+  if remaining > 0. then int_of_float (ceil remaining)
+  else if structure_pending () || !pending_focus_actions <> []
+          || not (Queue.is_empty pending_edit_actions) then 50
+  else 0
 
 (* monotone input counter — wall-clock has ms granularity and two rapid
    keys land in the same tick, so input-quiet checks sequence on this *)
@@ -237,6 +269,17 @@ let clipboard : Ui_services.block_clipboard option ref = ref None
    properties_value binds [close_property_editor] to its commit thunk. *)
 let close_block_editor : (unit -> unit) ref = ref (fun () -> ())
 let close_property_editor : (unit -> unit) ref = ref (fun () -> ())
+
+(* Page titles and graph files own their drafts outside block editing.
+   A native close need not send blur to the mounted route editor. *)
+let commit_route_draft : (unit -> unit Js.Promise.t) ref =
+  ref (fun () -> Js.Promise.resolve ())
+
+let on_window_close ~scope commit =
+  commit_route_draft := commit;
+  Signal.on_dispose scope (fun () ->
+    if !commit_route_draft == commit then
+      commit_route_draft := (fun () -> Js.Promise.resolve ()))
 
 (* Owners release block-attached popups after the live buffer is saved. *)
 let edit_exit_handlers : (string -> unit) list ref = ref []
@@ -419,13 +462,20 @@ type block_source =
   { source_scope : string
   ; source_kind : block_source_kind
   ; source_blocks : unit -> Model.block list
+  ; successor_scope : (string -> string) option
+  ; focused_root : string option
+  ; publish_blocks : (Model.block list -> unit) option
   }
 
 let extra_sources : block_source list ref = ref []
 
-let add_block_source ~scope ~kind source_blocks =
-  extra_sources := { source_scope = scope; source_kind = kind; source_blocks }
-                   :: !extra_sources
+let make_block_source ~scope ~kind ?successor_scope ?focused_root ?publish_blocks source_blocks =
+  { source_scope = scope; source_kind = kind; source_blocks; successor_scope;
+    focused_root; publish_blocks }
+
+let add_block_source ~scope ~kind ?successor_scope ?focused_root ?publish_blocks source_blocks =
+  extra_sources := make_block_source ~scope ~kind ?successor_scope ?focused_root
+      ?publish_blocks source_blocks :: !extra_sources
 
 let block_source scope =
   List.find_opt (fun source -> source.source_scope = scope) !extra_sources
@@ -535,9 +585,8 @@ let anchor () = (selection_state ()).anchor
 let selection_active () = not (String_set.is_empty (selected ()))
 
 (* Master :editor/start-pos — armed by arrow movement and cleared after
-   outliner txs / exit. Undo prefers this over the live end caret. When
-   unset, record 0 so undo matches master's observed caret-at-block-start
-   restore (G2 undo-typing/outdent/status/…). *)
+   outliner txs / exit. Without a recorded movement the pre-mutation
+   model already has the insertion point, including after autosave. *)
 let editor_start_pos : int option ref = ref None
 
 let clear_editor_start_pos () = editor_start_pos := None
@@ -554,7 +603,7 @@ let history_editing (e : editing) =
     [ Wire.Keyword "block-uuid", Wire.Uuid e.uuid
     ; Wire.Keyword "scope", Wire.String e.scope
     ; Wire.Keyword "start-pos",
-        Wire.Int (Option.value !editor_start_pos ~default:0)
+        Wire.Int (Option.value !editor_start_pos ~default:end_pos)
     ; Wire.Keyword "end-pos", Wire.Int end_pos
     ; Wire.Keyword "caret", Wire.Int end_pos
     ; Wire.Keyword "anchor",
@@ -642,6 +691,14 @@ let children_of (b : Model.block) =
       List.filter (fun (c : Model.block) -> c.Model.block_uuid <> Some cover) kids
   | None -> kids
 
+let has_query_body (b : Model.block) =
+  List.mem "logseq.class/Query" b.block_tag_idents
+  || List.mem "logseq.class/Cards" b.block_tag_idents
+
+(* cljs collapsable?: children, db properties or a query/cards body. *)
+let can_fold_block b =
+  children_of b <> [] || b.Model.block_db_collapsable || has_query_body b
+
 let rendered_block ~scope (b : Model.block) =
   match b.block_link, b.block_embed_children with
   | Some _, [target] ->
@@ -676,8 +733,8 @@ let remove_block_source ~scope =
   extra_sources := List.filter (fun source -> source.source_scope <> scope) !extra_sources;
   clear_occurrence_expansion ~scope
 
-let register_block_source ~scope ~kind source =
-  add_block_source ~scope ~kind source;
+let register_block_source ~scope ~kind ?successor_scope ?focused_root ?publish_blocks source =
+  add_block_source ~scope ~kind ?successor_scope ?focused_root ?publish_blocks source;
   fun () ->
     extra_sources := List.filter (fun entry ->
       entry.source_scope <> scope || entry.source_blocks != source) !extra_sources;
@@ -721,6 +778,19 @@ let outliner_blocks_in_scope scope =
       | Some { source_kind = Outliner; source_blocks; _ } -> Some (source_blocks ())
       | Some { source_kind = Field_editor; _ } | None -> None
 
+(* A focused view owns just its root. A sibling inserted from another
+   view belongs to the containing page, outside this projection. *)
+let project_outline root blocks =
+  match root with
+  | None -> blocks
+  | Some uuid -> Option.to_list (find_in blocks uuid)
+
+let iter_writable_outlines f =
+  List.iter (function
+    | {source_kind = Outliner; publish_blocks = Some publish; source_blocks;
+       focused_root; _} -> f focused_root (source_blocks ()) publish
+    | _ -> ()) !extra_sources
+
 let original_owner_in_scope ~scope uuid =
   let found = match journals_in_scope scope with
     | Some journals ->
@@ -756,55 +826,181 @@ let find uuid =
                find_in (Quick_add_state.value ()).Quick_add_state.blocks
                  uuid)
 
+(* One subscription per editor. A keystroke only visits mounted copies of
+   the edited UUID. The editor itself receives a stable focus flag, while
+   other occurrences receive the new title. *)
+type occurrence_registry =
+  { source : editing option Signal.signal
+  ; listeners : (string, (unit -> unit) list) Hashtbl.t
+  ; subscription : Signal.subscription
+  }
+
+let occurrence_registries : occurrence_registry list ref = ref []
+
+let notify_occurrences listeners uuid =
+  Option.iter (List.iter (fun update -> update ())) (Hashtbl.find_opt listeners uuid)
+
+let occurrence_registry () =
+  let source = editing_sig () in
+  match List.find_opt (fun r -> r.source == source) !occurrence_registries with
+  | Some registry -> registry
+  | None ->
+      let listeners = Hashtbl.create 64 in
+      let previous = ref (Signal.get source) in
+      let subscription = Signal.subscribe ~emit_initial:false source (fun next ->
+        let last = !previous in
+        previous := next;
+        match last, next with
+        | Some old, Some current when old.uuid = current.uuid ->
+            if old.scope <> current.scope || old.buffer <> current.buffer then
+              notify_occurrences listeners current.uuid
+        | _ ->
+            Option.iter (fun e -> notify_occurrences listeners e.uuid) last;
+            Option.iter (fun e -> notify_occurrences listeners e.uuid) next) in
+      let registry = {source; listeners; subscription} in
+      occurrence_registries := registry :: !occurrence_registries;
+      registry
+
+let set_standalone_editor next =
+  let previous = !standalone_editor in
+  standalone_editor := next;
+  let notify (uuid, _) =
+    List.iter (fun r -> notify_occurrences r.listeners uuid) !occurrence_registries
+  in
+  if Option.map fst previous <> Option.map fst next then Option.iter notify previous;
+  if previous <> next then Option.iter notify next
+
+let observe_occurrence (ctx : Lui_ui.ui_context) uuid read =
+  ensure ctx;
+  let registry = occurrence_registry () in
+  let listeners = registry.listeners in
+  let value = Signal.state ctx.ui_scheduler (read ()) in
+  let update () =
+    let next = read () in
+    if Runtime.signal_get value <> next then Signal.set value next
+  in
+  let callbacks () = Option.value (Hashtbl.find_opt listeners uuid) ~default:[] in
+  Hashtbl.replace listeners uuid (update :: callbacks ());
+  Signal.on_dispose ctx.ui_scope (fun () ->
+    (match List.filter (fun f -> f != update) (callbacks ()) with
+     | [] -> Hashtbl.remove listeners uuid
+     | rest -> Hashtbl.replace listeners uuid rest);
+    Signal.dispose_signal (Signal.value value);
+    if Hashtbl.length listeners = 0 then begin
+      Signal.dispose_subscription registry.subscription;
+      occurrence_registries := List.filter (fun r -> r != registry) !occurrence_registries
+    end);
+  Signal.value value
+
+let editing_occurrence ctx ~scope uuid =
+  observe_occurrence ctx uuid (fun () ->
+    Option.exists (fun e -> e.uuid = uuid && e.scope = scope) (editing ()))
+
+let live_title ?scope uuid =
+  match editing (), !standalone_editor with
+  | Some e, _ when e.uuid = uuid && scope <> Some e.scope -> Some e.buffer
+  | _, Some (id, title) when id = uuid -> Some title
+  | _ -> None
+
+let mirror_occurrence ctx ?scope uuid =
+  observe_occurrence ctx uuid (fun () -> live_title ?scope uuid)
+
 (* committed edit buffers, applied to rendered titles immediately — the
    page model only catches up once the worker transact+refresh lands, and
    a stale paint between the two shows a blank/reverted title *)
-let display_overrides : (string, string) Hashtbl.t = Hashtbl.create 8
+type title_override =
+  { displayed : string
+  ; revision : int option
+  ; stored : string option
+  }
 
-(* Field-editor rows can outlive the worker snapshot they were built
-   from. Let them latch the exact committed display title when an edit is
-   accepted; the listener registration returns its scoped unhook. *)
-let committed_title_listeners : (int * string * (string -> unit)) list ref = ref []
-let committed_title_listener_seq = ref 0
+let display_overrides : (string, title_override) Hashtbl.t = Hashtbl.create 8
+
+(* Field editors and query rows can outlive their worker snapshot.
+   Index callbacks by block so a commit only touches its mounted copies. *)
+let committed_title_listeners : (string, (string -> unit) list) Hashtbl.t = Hashtbl.create 32
+
+let title_listeners uuid =
+  Option.value (Hashtbl.find_opt committed_title_listeners uuid) ~default:[]
 
 let on_committed_title uuid f =
-  incr committed_title_listener_seq;
-  let id = !committed_title_listener_seq in
-  committed_title_listeners := (id, uuid, f) :: !committed_title_listeners;
+  Hashtbl.replace committed_title_listeners uuid (f :: title_listeners uuid);
   fun () ->
-    committed_title_listeners :=
-      List.filter (fun (id', _, _) -> id' <> id) !committed_title_listeners
+    match List.filter (fun other -> other != f) (title_listeners uuid) with
+    | [] -> Hashtbl.remove committed_title_listeners uuid
+    | remaining -> Hashtbl.replace committed_title_listeners uuid remaining
 
 let notify_committed_title uuid title =
-  List.iter
-    (fun (_, listened_uuid, f) -> if listened_uuid = uuid then f title)
-    !committed_title_listeners
+  List.iter (fun f -> f title) (title_listeners uuid)
 
-let override_title uuid title =
-  Hashtbl.replace display_overrides uuid title;
+(* Keep the accepted title until this particular snapshot is replaced.
+   The page can acknowledge a save before the query has fetched its rows. *)
+let snapshot_mirror (ctx : Lui_ui.ui_context) ~scope uuid =
+  let committed = Signal.state ctx.ui_scheduler None in
+  Signal.on_dispose ctx.ui_scope (on_committed_title uuid (fun title ->
+    Signal.set committed (Some title)));
+  Signal.own_signal ctx.ui_scope (Signal.map2 (fun live saved ->
+    match live with Some _ -> live | None -> saved)
+    (mirror_occurrence ctx ~scope uuid) (Signal.value committed))
+
+let override_title ?revision uuid title =
+  Hashtbl.replace display_overrides uuid { displayed = title; revision; stored = None };
   notify_committed_title uuid title
 
 let retire_title_override uuid title =
-  if Hashtbl.find_opt display_overrides uuid = Some title then
-    Hashtbl.remove display_overrides uuid
+  match Hashtbl.find_opt display_overrides uuid with
+  | Some { displayed; revision = None; _ } when displayed = title ->
+      Hashtbl.remove display_overrides uuid;
+      List.iter (fun r -> notify_occurrences r.listeners uuid) !occurrence_registries
+  | _ -> ()
+
+let settle_title_override uuid ~revision ~displayed ~stored =
+  match Hashtbl.find_opt display_overrides uuid with
+  | Some { revision = Some owner; _ } when owner <= revision ->
+      if Option.exists (fun b -> b.Model.block_title = stored) (find uuid) then
+        Hashtbl.remove display_overrides uuid
+      else Hashtbl.replace display_overrides uuid { displayed; revision = Some revision; stored = Some stored }
+  | _ -> ()
+
+let unsaved_title_override uuid title =
+  match Hashtbl.find_opt display_overrides uuid with
+  | Some { displayed; revision = Some _; stored = None } -> displayed = title
+  | _ -> false
 
 let title_for uuid fallback =
-  Option.value (Hashtbl.find_opt display_overrides uuid) ~default:fallback
+  Option.fold ~none:fallback ~some:(fun value -> value.displayed)
+    (Hashtbl.find_opt display_overrides uuid)
 
-let clear_overrides () = Hashtbl.reset display_overrides
+let title_signal (ctx : Lui_ui.ui_context) uuid title =
+  match uuid with
+  | None -> Signal.constant ctx.ui_scheduler title
+  | Some id ->
+      observe_occurrence ctx id (fun () ->
+        match live_title id with
+        | Some live -> live
+        | None -> title_for id title)
 
-(* drop overrides the model has caught up to: [touched] uuids whose canon
-   row a delta splice just landed (its stored form wins over our
-   normalized paint), blocks that vanished, and rows whose stored title
-   already equals the override. Untouched overrides stay — their commits
-   are still in flight *)
+let clear_overrides ?through () =
+  match through with
+  | None -> Hashtbl.reset display_overrides
+  | Some revision ->
+      Hashtbl.filter_map_inplace (fun _ override ->
+          match override.revision with
+          | Some owner when owner > revision -> Some override
+          | _ -> None)
+        display_overrides
+
+(* Text submissions own their preview until their specific stored title
+   is visible. Earlier deltas can touch the same block during a later edit. *)
 let prune_overrides touched =
-  let dead u t =
-    List.mem u touched
-    ||
-    match find u with
-    | Some b -> b.Model.block_title = t
-    | None -> true
+  let dead u override =
+    match override.revision with
+    | Some _ ->
+        Option.exists (fun title ->
+          Option.exists (fun b -> b.Model.block_title = title) (find u)) override.stored
+    | None ->
+        List.mem u touched ||
+        Option.fold ~none:true ~some:(fun b -> b.Model.block_title = override.displayed) (find u)
   in
   Hashtbl.fold
     (fun u t acc -> if dead u t then u :: acc else acc)

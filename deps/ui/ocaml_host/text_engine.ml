@@ -64,6 +64,7 @@ type flow_body = {
   flow_range_table : (int, flow_projection) Hashtbl.t;
   flow_pieces : flow_piece array;
   flow_objects : flow_range list;
+  mutable title_layout : (Lui_text.layout * float * Lui_text.layout) option;
 }
 
 type flow_surface = {
@@ -75,6 +76,7 @@ type flow_surface = {
 
 type font_cache = {
   fonts : (int, Lui_text.font) Hashtbl.t;
+  font_metrics : (int, Lui_text.metrics) Hashtbl.t;
   mutable font_stamp : (Lui_store.t * int * int) option;
 }
 
@@ -102,6 +104,8 @@ type t = {
   editing_layouts : (int, int * Lui_text.Cache.t) Hashtbl.t;
   mutable layout_revision : int;
   flow_bodies : (int, int * int * flow_body option) Hashtbl.t;
+  flow_placements : (int, Lui_paint.text_placement) Hashtbl.t;
+  mutable flow_placement_stamp : (Lui_store.t * int) option;
   mutable flow_revision : int;
   mutable input_node : int;
   mutable input_session : int;
@@ -112,6 +116,7 @@ type t = {
   mutable input_visible : bool;
   mutable input_next : float option;
   mutable input_pan : float;
+  mutable input_pan_y : float;
   mutable vector_text_capture : bool;
   mutable vector_text_group : int;
   mutable vector_text_events : vector_text_event list;
@@ -119,13 +124,14 @@ type t = {
 
 let create_with_coverage ~coverage ~scene ~scale ~store =
   { scene; scale; store; coverage;
-    slots = Hashtbl.create 512; layouts = Lui_text.Cache.create 2048;
-    font_cache = {fonts=Hashtbl.create 64; font_stamp=None};
+    slots = Hashtbl.create 512; layouts = Lui_text.Cache.create ~max_bytes:4096 384;
+    font_cache = {fonts=Hashtbl.create 64; font_metrics=Hashtbl.create 64; font_stamp=None};
     editing_layouts = Hashtbl.create 4; layout_revision = -1;
-    flow_bodies = Hashtbl.create 4; flow_revision = -1;
+    flow_bodies = Hashtbl.create 4; flow_placements = Hashtbl.create 64;
+    flow_placement_stamp = None; flow_revision = -1;
     input_node = 0; input_session = 0; input_caret = 0; input_anchor = 0;
     input_text = ""; input_ime = Lui_ime.initial; input_visible = false;
-    input_next = None; input_pan = 0.; vector_text_capture = false;
+    input_next = None; input_pan = 0.; input_pan_y = 0.; vector_text_capture = false;
     vector_text_group = 0; vector_text_events = [] }
 
 let create = create_with_coverage ~coverage:(fun () -> Host_platform.Grayscale)
@@ -257,26 +263,56 @@ let inherited_num store id name =
 
 let inherited_weight store id =
   let rec walk id =
-    let from_parent () =
-      match Lui_store.parent store id with
-      | Some pid when pid <> id -> walk pid
-      | _ -> None
-    in
     if Lui_store.bool_prop store id "font-weight-bolder" then
       (* CSS resolves bolder from the inherited weight before matching a face. *)
-      let parent_weight = Option.value ~default:400 (from_parent ()) in
+      let parent_weight =
+        match Lui_store.parent store id with
+        | Some pid when pid <> id -> Option.value ~default:400 (walk pid)
+        | _ -> 400
+      in
       Some (if parent_weight < 350 then 400
             else if parent_weight < 550 then 700
             else max 900 parent_weight)
     else
       match Lui_store.int_prop store id "font-weight" with
       | Some v -> Some v
-      | None -> from_parent ()
+      | None ->
+        (match Lui_store.parent store id with
+         | Some pid when pid <> id -> walk pid
+         | _ -> None)
   in
   walk id
 
 (* Font family tokens use the same theme snapshot as colors and sizes. *)
 let var_fallback s = Theme_vars.resolve_value s
+
+(* Font resolution repeats the same inherited family token for many text
+   nodes in one store revision. Cache the pure theme substitution and the
+   parsed family list; theme generation changes reset the snapshot-dependent
+   entries. The cap keeps pathological distinct tokens bounded without
+   changing resolution semantics. *)
+let resolved_family_cache = Hashtbl.create 16
+let resolved_family_generation = ref (-1)
+let resolved_family_cap = 256
+
+let families_of_string s =
+  let generation = !Theme_vars.generation in
+  if !resolved_family_generation <> generation then begin
+    Hashtbl.reset resolved_family_cache;
+    resolved_family_generation := generation
+  end;
+  match Hashtbl.find_opt resolved_family_cache s with
+  | Some families -> families
+  | None ->
+    let families =
+      match var_fallback s with
+      | Some value -> String.split_on_char ',' value |> List.map String.trim
+      | None -> ["Inter"]
+    in
+    if Hashtbl.length resolved_family_cache >= resolved_family_cap then
+      Hashtbl.reset resolved_family_cache;
+    Hashtbl.add resolved_family_cache s families;
+    families
 
 let inherited_str store id name =
   let rec walk id =
@@ -347,9 +383,7 @@ let font_of store id =
      for families CoreText can't match (i.e. Inter unregistered). *)
   let families =
     match inherited_str store id "font-family" with
-    | Some s -> (match var_fallback s with
-        | Some value -> String.split_on_char ',' value |> List.map String.trim
-        | None -> ["Inter"])
+    | Some s -> families_of_string s
     | None -> ["Inter"]
   in
   let italic =
@@ -377,6 +411,7 @@ let cached_font t store id =
    | Some (previous, rev, gen) when previous == store && rev = revision && gen = theme -> ()
    | _ ->
        Hashtbl.reset cache.fonts;
+       Hashtbl.reset cache.font_metrics;
        cache.font_stamp <- Some (store, revision, theme));
   match Hashtbl.find cache.fonts id with
   | font -> font
@@ -384,6 +419,19 @@ let cached_font t store id =
       let font = font_of store id in
       Hashtbl.add cache.fonts id font;
       font
+
+(* Platform metrics are immutable for a resolved font. Cache them beside
+   the snapshot-scoped font: inline measurement otherwise re-enters the
+   native metrics FFI and allocates a fresh record for every range/pass. *)
+let cached_metrics t store id =
+  let cache = t.font_cache in
+  let font = cached_font t store id in
+  match Hashtbl.find cache.font_metrics id with
+  | metrics -> metrics
+  | exception Not_found ->
+      let metrics = Lui_text.metrics font in
+      Hashtbl.add cache.font_metrics id metrics;
+      metrics
 
 (* Unitless CSS line heights inherit as multipliers; lengths and percentages
    inherit the value computed at the declaring node. Numeric wire values are
@@ -564,38 +612,49 @@ let inline_extension_container_kind kind =
 let inline_container_kind kind =
   inline_span_kind kind || inline_extension_container_kind kind
 
-let rec contains_inline_math store id =
-  match math_image_source store id with
-  | Some (_, false) -> true
-  | _ when inline_container_kind (Lui_store.kind store id) ->
-      List.exists (contains_inline_math store) (Lui_store.child_ids store id)
-  | _ -> false
+let rec contains_shaped_inline store id =
+  let kind = Lui_store.kind store id in
+  kind = "link"
+  || match math_image_source store id with
+     | Some (_, false) -> true
+     | _ when inline_container_kind kind || kind = "row" ->
+         List.exists (contains_shaped_inline store) (Lui_store.child_ids store id)
+     | _ -> false
 
 let is_title_flow store id =
   Lui_store.string_prop store id "style-class" = Some "block-title-wrap"
   && inline_span_kind (Lui_store.kind store id)
 
 let is_flow_root store id =
-  Lui_store.string_prop store id "style-class" = Some "ed-line"
+  let style_class = Lui_store.string_prop store id "style-class" in
+  style_class = Some "ed-line"
+  || style_class = Some "markdown-table-cell-text"
+  || style_class = Some "property-value-title"
   || num_prop store id "line-clamp" <> None
-  || (is_title_flow store id && contains_inline_math store id)
+  || (style_class = Some "block-title-wrap"
+      && inline_span_kind (Lui_store.kind store id)
+      && contains_shaped_inline store id)
 
-let inline_object_ascent store node height (metrics : Lui_text.metrics) =
-  let centered = (height +. metrics.ascent -. metrics.descent) /. 2. in
-  let ascent =
-    match math_image_source store node with
-    | Some (tex, false) ->
-        (match Native_katex.layout ~tex ~display:false with
-         | Ok layout ->
-             let padded_ascent =
-               Native_katex.raster_pad +. layout.height *. Native_katex.raster_unit ()
-             in
-             height *. padded_ascent /.
-               Native_katex.raster_extent (layout.height +. layout.depth)
-         | Error _ -> centered)
-    | _ -> centered
-  in
-  Float.max 0. (Float.min height ascent)
+let inline_object_ascent height (metrics : Lui_text.metrics) =
+  Float.max 0. (Float.min height ((height +. metrics.ascent -. metrics.descent) /. 2.))
+
+(* Text padding is store-local and immutable within a revision. Flow
+   measurement and paint revisit the same inline nodes across several
+   layout/paint passes before the store changes. *)
+let cached_flow_placement t store id =
+  let revision = Lui_store.revision store in
+  (match t.flow_placement_stamp with
+   | Some (previous, previous_revision)
+     when previous == store && previous_revision = revision -> ()
+   | _ ->
+       Hashtbl.reset t.flow_placements;
+       t.flow_placement_stamp <- Some (store, revision));
+  match Hashtbl.find t.flow_placements id with
+  | placement -> placement
+  | exception Not_found ->
+      let placement = Lui_paint.text_placement_of store id in
+      Hashtbl.add t.flow_placements id placement;
+      placement
 
 let flow_body t id =
   let store = t.store () in
@@ -628,9 +687,9 @@ let flow_body t id =
     let rec visit visible node =
       let visible = visible && Lui_store.string_prop store node "display" <> Some "none" in
       let start = Buffer.length buffer in
-      let padding=Lui_paint.text_placement_of store node in
+      let padding=cached_flow_placement t store node in
       let font=cached_font t store node in
-      let metrics=Lui_text.metrics font in
+      let metrics=cached_metrics t store node in
       let atomic =
         if node=id || not visible then None else
         match Lui_store.kind store node,num_prop store node "width",num_prop store node "height" with
@@ -654,7 +713,7 @@ let flow_body t id =
         end in
       match atomic with
       | Some (width,height) ->
-        let ascent = inline_object_ascent store node height metrics in
+        let ascent = inline_object_ascent height metrics in
         let margin side=Option.value (num_prop store node ("margin-"^side))
           ~default:(Option.value (num_prop store node "margin-horizontal")
             ~default:(Option.value (num_prop store node "margin") ~default:0.)) in
@@ -713,15 +772,36 @@ let flow_body t id =
       let range_table=Hashtbl.create (List.length ranges) in
       List.iter (fun range -> Hashtbl.add range_table range.range_node
         range.range_projection) ranges;
+      let pieces = !pieces in
+      let flow_pieces =
+        match pieces with
+        | [] -> [||]
+        | first :: _ ->
+          let count = List.length pieces in
+          let array = Array.make count first in
+          let rec fill index = function
+            | [] -> ()
+            | piece :: rest ->
+              array.(index) <- piece;
+              fill (index - 1) rest
+          in
+          fill (count - 1) pieces;
+          array
+      in
       Some {flow_spans=List.rev_map (fun (range,style) -> {Lui_text.text;range;style}) !spans;
         flow_ranges=ranges;flow_range_table=range_table;
-        flow_pieces=Array.of_list (List.rev !pieces);flow_objects=List.rev !objects} in
+        flow_pieces;flow_objects=List.rev !objects;title_layout=None} in
     (match previous,body with
      | Some (_,_,Some old),Some body when old.flow_spans<>body.flow_spans ->
        Lui_text.Cache.clear (layout_cache t id)
      | _ -> ());
     Hashtbl.replace t.flow_bodies id (revision, !Theme_vars.generation,body);
     body
+
+(* Layout snaps both edges independently, so the paint rectangle can be
+   up to one device pixel narrower than the width used for measurement. *)
+let text_fit_width width =
+  if width > 0. then width +. 1. else width
 
 let shaped_flow t id offered =
   match flow_body t id with
@@ -730,8 +810,11 @@ let shaped_flow t id offered =
     let store=t.store () in
     let title = is_title_flow store id in
     let width=
-      if Float.is_finite offered && offered>0. then
-        (offered +. (if title then 1. else 0.)) /. t.scale ()
+      if inherited_str store id "white-space" = Some "nowrap"
+         && num_prop store id "line-clamp" = None then 0.
+      else if Float.is_finite offered && offered>0. then
+        (if title || Lui_store.string_prop store id "style-class" = Some "property-value-title"
+         then text_fit_width offered else offered) /. t.scale ()
       else 0.
     in
     let line_height = cached_line_height t store id in
@@ -741,16 +824,24 @@ let shaped_flow t id offered =
       ?max_lines:(Option.map int_of_float (num_prop store id "line-clamp"))
       font body.flow_spans in
     let layout =
-      match title, line_height with
-      | true, Some minimum ->
-          (* The outline's line height is a minimum. Tall inline math
-             expands its own line without expanding other wrapped lines. *)
+      match title, line_height, body.title_layout with
+      | true, Some minimum, Some (source, height, adjusted)
+        when source == layout && height = minimum -> adjusted
+      | true, Some minimum, _ ->
+          (* Match the editor's centered line box. Adding all the extra
+             height to leading would leave the baseline at the top.
+             Tall inline objects still expand only their own line. *)
           let lines = Array.map (fun (line : Lui_text.line_layout) ->
             let shaped = line.ll_line in
-            { shaped with leading = shaped.leading +. Float.max 0. (minimum -. line.ll_height) })
+            let half = (minimum -. line.ll_height) /. 2. in
+            if half <= 0. then shaped
+            else { shaped with ascent = shaped.ascent +. half; descent = shaped.descent +. half })
             layout.lay_lines
           in
-          Lui_text.layout_of_lines ~breaks:layout.lay_breaks ~width font layout.lay_text lines
+          let adjusted =
+            Lui_text.layout_of_lines ~breaks:layout.lay_breaks ~width font layout.lay_text lines in
+          body.title_layout <- Some (layout, minimum, adjusted);
+          adjusted
       | _ -> layout
     in
     Some (body,layout)
@@ -764,8 +855,8 @@ let flow_node_rects t layout range =
   let rects=flow_span_rects layout projection.flow_lo projection.flow_hi in
   if projection.flow_lo=projection.flow_hi then rects else
   let store=t.store () in
-  let metrics=Lui_text.metrics (cached_font t store range.range_node) in
-  let padding=Lui_paint.text_placement_of store range.range_node in
+  let metrics=cached_metrics t store range.range_node in
+  let padding=cached_flow_placement t store range.range_node in
   List.map (fun (rect:Lui_text.rect) ->
     let line=Option.get (Array.find_opt (fun (line:Lui_text.line_layout) ->
       abs_float (line.ll_top-.rect.ry)<0.001) layout.Lui_text.lay_lines) in
@@ -776,6 +867,70 @@ let flow_node_rects t layout range =
       {rect with Lui_text.ry=line.ll_baseline-.metrics.ascent-.padding.tp_pad_top;
         rh=metrics.ascent+.metrics.descent+.padding.tp_pad_top+.padding.tp_pad_bottom}) rects
 
+(* Measurement only needs the union of a range's visual fragments. Scanning
+   caret units directly avoids materializing highlight rectangles that paint
+   needs for exact backgrounds and decorations. *)
+let flow_node_bounds t layout range =
+  let projection=range.range_projection in
+  if projection.flow_lo=projection.flow_hi then
+    let rect=Lui_text.caret_rect layout projection.flow_lo in
+    Some (rect.Lui_text.rx,rect.ry,rect.rx+.rect.rw,rect.ry+.rect.rh)
+  else
+    let len=String.length layout.Lui_text.lay_text in
+    let a=projection.flow_lo and b=projection.flow_hi in
+    let lo=min (max (min a b) 0) len and hi=min (max (max a b) 0) len in
+    if lo>=hi then None
+    else
+      let store=t.store () in
+      let metrics=cached_metrics t store range.range_node in
+      let padding=cached_flow_placement t store range.range_node in
+      let x0=ref infinity and y0=ref infinity in
+      let x1=ref neg_infinity and y1=ref neg_infinity in
+      (* Reuse the per-line accumulators across explicit loops: Work/tag
+         pages measure thousands of inline ranges, and allocating fresh
+         refs plus an inner closure for every shaped line dominated this
+         measurement path. *)
+      let covered=ref false in
+      let left=ref infinity and right=ref neg_infinity in
+      let lines=layout.Lui_text.lay_lines in
+      for line_index=0 to Array.length lines-1 do
+        let line=lines.(line_index) in
+        covered:=false;
+        left:=infinity;
+        right:=neg_infinity;
+        let units=line.ll_units in
+        for unit_index=0 to Array.length units-1 do
+          let u=units.(unit_index) in
+          if u.Lui_text.cs < hi && u.ce > lo then begin
+            covered:=true;
+            left:=min !left u.cx0;
+            (* Object width is nonnegative, so max(cx0 + width) is
+               max(cx0) + width. Deferring the addition keeps one float
+               box per covered line instead of one per overlapped unit. *)
+            let edge_base=match range.range_object with
+              | Some _ -> u.cx0
+              | None -> u.cx1 in
+            right:=max !right edge_base
+          end
+        done;
+        if !covered then begin
+          let y,height=match range.range_object with
+            | Some (_,height,ascent) -> line.ll_baseline-.ascent,height
+            | None ->
+              line.ll_baseline-.metrics.ascent-.padding.tp_pad_top,
+              metrics.ascent+.metrics.descent+.padding.tp_pad_top+.padding.tp_pad_bottom
+          in
+          let right=match range.range_object with
+            | Some (width,_,_) -> !right+.width
+            | None -> !right in
+          x0:=min !x0 !left;
+          x1:=max !x1 right;
+          y0:=min !y0 y;
+          y1:=max !y1 (y+.height)
+        end
+      done;
+      if !x0=infinity then None else Some (!x0,!y0,!x1,!y1)
+
 let text_flow t id offered =
   match shaped_flow t id offered with
   | None -> None
@@ -783,19 +938,13 @@ let text_flow t id offered =
     let scale=t.scale () in
     let rects=List.filter_map (fun range ->
       if not range.range_visible then None else
-      let rects=flow_node_rects t layout range in
-      let x,y,right,bottom=List.fold_left (fun (x,y,right,bottom) (r:Lui_text.rect) ->
-        min x r.rx,min y r.ry,max right (r.rx+.r.rw),max bottom (r.ry+.r.rh))
-        (infinity,infinity,neg_infinity,neg_infinity) rects in
-      if rects=[] then None else Some (range.range_node,
-        {Lui_scene.x=x*.scale;y=y*.scale;w=(right-.x)*.scale;h=(bottom-.y)*.scale})) body.flow_ranges in
+      match flow_node_bounds t layout range with
+      | None -> None
+      | Some (x,y,right,bottom) ->
+        Some (range.range_node,
+          {Lui_scene.x=x*.scale;y=y*.scale;w=(right-.x)*.scale;h=(bottom-.y)*.scale})) body.flow_ranges in
     Some {Lui_paint.flow_width=layout.lay_width*.scale;flow_height=layout.lay_height*.scale;
       flow_rects=rects}
-
-(* Layout snaps both edges independently, so the paint rectangle can be
-   up to one device pixel narrower than the width used for measurement. *)
-let text_fit_width width =
-  if width > 0. then width +. 1. else width
 
 let shaped_flow_in_rect t id rect =
   Option.bind (flow_body t id) (fun _ ->
@@ -812,13 +961,22 @@ let flow_surface t id rect =
      surface_ranges=body.flow_range_table})
     (shaped_flow_in_rect t id rect)
 
-let text_layout t id (r : Lui_scene.rect) s =
+(* Building caret units scans all glyphs for each cluster in an unwrapped
+   line. Measurements and inactive code paint only need the shaped lines.
+   Keep the regular cache for short strings and all interactive layouts. *)
+let layout_string t store id ~width ~display_only s =
+  let font = cached_font t store id and line_height = cached_line_height t store id in
+  if display_only && String.length s > 2048 && is_code_editor store id then
+    Lui_text.layout ~breaks:[||] ~width ?line_height font s
+  else
+    Lui_text.Cache.layout (layout_cache t id) ~width ?line_height font s
+
+let text_layout ?(display_only = false) t id (r : Lui_scene.rect) s =
   match flow_surface t id r with
   | Some surface -> surface.surface_layout,surface.surface_x,surface.surface_y
   | None ->
   let scale = t.scale () in
   let store = t.store () in
-  let font = cached_font t store id in
   (* Horizontal placement: the shared placement table decides the kind's
      alignment and content inset; props win over it. *)
   let tp = text_placement_of store id in
@@ -830,14 +988,13 @@ let text_layout t id (r : Lui_scene.rect) s =
   let wrap_w =
     if r.w <= 0. || inherited_str store id "white-space" = Some "nowrap" then 0.
     else match Lui_store.kind store id with
+    | "textarea" when not (is_code_editor store id) -> w' /. scale
     | "text" | "label" | "paragraph" | "heading" | "dialog" | "sheet" | "drawer"
     | "popover" | "alert" ->
       text_fit_width w' /. scale
     | _ -> 0.
   in
-  let cache = layout_cache t id in
-  let layout = Lui_text.Cache.layout cache font s ~width:wrap_w
-    ?line_height:(cached_line_height t store id) in
+  let layout = layout_string t store id ~width:wrap_w ~display_only s in
   (* Vertical centering inside the node's rect, device pixels. *)
   let text_h = layout.lay_height *. scale in
   let y0 =
@@ -1094,13 +1251,15 @@ let text_flow_ops t ctx id (rect:Lui_scene.rect) fg =
     in
     Some ops
 
-let text_ops ?ink_at t id r fg s =
+let text_ops ?ink_at ?positioned t id (r : Lui_scene.rect) fg s =
   let vector_checkpoint = begin_vector_text_group t in
   let scene = t.scene () in
   let scale = t.scale () in
   let store = t.store () in
   let tp = text_placement_of store id in
-  let layout, x0, y0 = text_layout t id r s in
+  let layout, x0, y0 = match positioned with
+    | Some placement -> placement
+    | None -> text_layout t id r s in
   let w' = Float.max 0. (r.w -. ((tp.tp_pad_left +. tp.tp_pad_right) *. scale)) in
   let lines =
     if Lui_store.string_prop store id "text-overflow" = Some "ellipsis"
@@ -1209,8 +1368,7 @@ let measure_text ?(width = 0.) t id s =
       if code || inherited_str store id "white-space" = Some "nowrap" then 0.
       else if Float.is_finite width && width > 0. then width /. scale else 0.
     in
-    let layout = Lui_text.Cache.layout (layout_cache t id) ~width
-      ?line_height:(cached_line_height t store id) (cached_font t store id) s in
+    let layout = layout_string t store id ~width ~display_only:true s in
     let w =
       if width > 0. && Array.length layout.lay_lines > 1
          && Lui_store.kind store id = "text" && not (String.contains s '\n')
@@ -1245,7 +1403,7 @@ type input_layout = {
   from_shown : int -> int;
 }
 
-let input_layout ?folding t id r text =
+let input_layout ?folding ?(display_only = false) t id r text =
   let store = t.store () and scale = t.scale () in
   let secure = Lui_store.kind store id = "secure-field" in
   let shown, to_shown, from_shown =
@@ -1260,7 +1418,7 @@ let input_layout ?folding t id r text =
         Lui_paint.secure_byte_of_masked text
     | None -> text, Fun.id, Fun.id
   in
-  let shaped, origin_x, origin_y = text_layout t id r shown in
+  let shaped, origin_x, origin_y = text_layout ~display_only t id r shown in
   let p = text_placement_of store id in
   let inner =
     rect
@@ -1309,6 +1467,7 @@ let input_selection t g first last =
     (Lui_text.selection_rects g.shaped (g.to_shown first, g.to_shown last))
 
 let input_offset t id = if t.input_node = id then t.input_pan else 0.
+let input_offset_y t id = if t.input_node = id then t.input_pan_y else 0.
 
 let code_accessibility_bounds t id region ~clip ~text ~caret =
   let folding = Logseq_codemirror.folding ~node:id text in
@@ -1342,9 +1501,9 @@ let code_accessibility_bounds t id region ~clip ~text ~caret =
     add caret caret { cursor with x = cursor.x -. pan; w = scale };
     !bounds
 
-let input_hit t g ~pan ~x ~y =
+let input_hit ?(pan_y = 0.) t g ~pan ~x ~y =
   let scale = t.scale () in
-  let y = (y -. g.origin_y) /. scale in
+  let y = (y -. g.origin_y +. pan_y) /. scale in
   let x = (x -. g.origin_x +. pan -. input_line_offset g y scale) /. scale in
   Lui_text.hit_test g.shaped (x, y)
 
@@ -1530,12 +1689,12 @@ let bind_input t ui =
         c_rect =
           (fun offset ->
             let r = input_caret t g offset in
-            (r.x -. input_offset t id, r.y, r.h));
+            (r.x -. input_offset t id, r.y -. input_offset_y t id, r.h));
       });
   Lui_window.Ui.set_hit_text ui (fun _store id text ~lx ~ly ~lw ~lh ->
       let folding = Logseq_codemirror.folding ~node:id text in
       let g = input_layout ?folding t id (rect 0. 0. lw lh) text in
-      g.from_shown (input_hit t g ~pan:(input_offset t id) ~x:lx ~y:ly))
+      g.from_shown (input_hit ~pan_y:(input_offset_y t id) t g ~pan:(input_offset t id) ~x:lx ~y:ly))
 
 let fold_placeholder_at t ~ui id region ~x ~y =
   let active = active_input (t.store ()) ui id in
@@ -1569,6 +1728,7 @@ let tick_input t ui ~now =
     t.input_text <- "";
     t.input_ime <- Lui_ime.initial;
     t.input_pan <- 0.;
+    t.input_pan_y <- 0.;
     if old = 0 then None else Some old
   end
   else
@@ -1588,7 +1748,9 @@ let tick_input t ui ~now =
       id <> t.input_node || session <> t.input_session || caret <> t.input_caret
       || anchor <> t.input_anchor || text != t.input_text || composition_changed
     then begin
-      if id <> t.input_node || session <> t.input_session then t.input_pan <- 0.;
+      if id <> t.input_node || session <> t.input_session then (
+        t.input_pan <- 0.;
+        t.input_pan_y <- 0.);
       t.input_node <- id;
       t.input_session <- session;
       t.input_caret <- caret;
@@ -1648,26 +1810,38 @@ let input_display ui id =
     in
     (display, offset, offset, stop, Some composition, folding)
 
-let pan_input t g caret =
+let pan_input t id g (caret : Lui_scene.rect) =
   let scale = t.scale () in
-  let maximum =
-    Float.max 0. ((g.shaped.lay_width *. scale) +. scale -. g.inner.w)
+  let store = t.store () in
+  let multiline = Lui_store.kind store id = "textarea" && not (is_code_editor store id) in
+  let reveal ~maximum ~current ~origin ~extent ~start ~size =
+    let current = Float.min maximum current in
+    let offset =
+      if start -. current < origin then start -. origin
+      else if start +. size -. current > origin +. extent then
+        start +. size -. origin -. extent
+      else current
+    in
+    Float.max 0. (Float.min maximum offset)
   in
-  let pan = Float.min maximum t.input_pan in
-  let pan =
-    if caret.x -. pan < g.inner.x then caret.x -. g.inner.x
-    else if caret.x +. scale -. pan > g.inner.x +. g.inner.w then
-      caret.x +. scale -. g.inner.x -. g.inner.w
-    else pan
-  in
-  t.input_pan <- Float.max 0. (Float.min maximum pan)
+  if multiline then (
+    t.input_pan <- 0.;
+    t.input_pan_y <- reveal
+      ~maximum:(Float.max 0. (g.shaped.lay_height *. scale -. g.inner.h))
+      ~current:t.input_pan_y ~origin:g.inner.y ~extent:g.inner.h
+      ~start:caret.y ~size:caret.h)
+  else
+    t.input_pan <- reveal
+      ~maximum:(Float.max 0. ((g.shaped.lay_width +. 1.) *. scale -. g.inner.w))
+      ~current:t.input_pan ~origin:g.inner.x ~extent:g.inner.w
+      ~start:caret.x ~size:scale
 
 let input_caret_rect t ui id r =
   let text, offset, _, _, _, folding = input_display ui id in
   let g = input_layout ?folding t id r text in
   let caret = input_caret t g offset in
-  pan_input t g caret;
-  { caret with x = caret.x -. t.input_pan; w = t.scale () }
+  pan_input t id g caret;
+  { caret with x = caret.x -. t.input_pan; y = caret.y -. t.input_pan_y; w = t.scale () }
 
 let input_fill color region =
   Fill
@@ -1826,27 +2000,33 @@ let gutter_ops t ~color_of ~foreground ~folding region g source =
 let control_text_ops t ~ui ~color_of id region foreground text =
   let store = t.store () in
   let code = is_code_editor store id in
-  let paint_text ?composition ?folding region text =
+  let paint_text ?composition ?folding ?positioned region text =
     let ink_at = if code then code_ink ?composition ~color_of ~node:id ~foreground ~folding text
       else None in
     let shown = match folding with
       | None -> text
       | Some folded -> Native_code_folding.text folded in
-    text_ops ?ink_at t id region foreground shown
+    text_ops ?ink_at ?positioned t id region foreground shown
   in
   let paint_gutter ~folding layout source =
     if code then gutter_ops t ~color_of ~foreground ~folding region layout source else []
   in
   if not (active_input store ui id) then
-    if not code then paint_text region text
+    if not code then
+      if Lui_store.kind store id = "textarea" then
+        let inner = Lui_paint.text_flow_content_rect ~scale:(t.scale ()) store id region in
+        Push_clip {crect = inner; cradii = (0., 0., 0., 0.); ccontinuous = false}
+        :: (paint_text region text @ [Pop_clip])
+      else paint_text region text
     else
         let text = Option.value ~default:text (Logseq_codemirror.projected_text id) in
         let folding = Logseq_codemirror.folding ~node:id text in
-        let layout = input_layout ?folding t id region text in
+        let layout = input_layout ?folding ~display_only:true t id region text in
+        let positioned = layout.shaped, layout.origin_x, layout.origin_y in
         let gutter = paint_gutter ~folding layout text in
         gutter @ (Push_clip
           { crect = layout.inner; cradii = (0., 0., 0., 0.); ccontinuous = false }
-          :: (paint_text ?folding region text @ [ Pop_clip ]))
+          :: (paint_text ?folding ~positioned region text @ [ Pop_clip ]))
   else
     let hooks =
       {
@@ -1863,8 +2043,9 @@ let control_text_ops t ~ui ~color_of id region foreground text =
     let display, offset, first, last, composition, folding = input_display ui id in
     let g = input_layout ?folding t id region display in
     let caret = input_caret t g offset in
-    pan_input t g caret;
-    let shift (r : Lui_scene.rect) = { r with x = r.x -. t.input_pan } in
+    pan_input t id g caret;
+    let shift (r : Lui_scene.rect) =
+      { r with x = r.x -. t.input_pan; y = r.y -. t.input_pan_y } in
     let clip =
       if code then g.inner
       else rect_intersect g.inner
@@ -1907,7 +2088,7 @@ let control_text_ops t ~ui ~color_of id region foreground text =
     in
     let gutter = paint_gutter ~folding g display in
     let glyphs =
-      paint_text ?composition ?folding { region with x = region.x -. t.input_pan } ink
+      paint_text ?composition ?folding (shift region) ink
     in
     let selection_ink =
       if code || selected_regions = [] then []

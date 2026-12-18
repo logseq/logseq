@@ -107,8 +107,9 @@ let parse (s : string) : Wire.t =
     else
       match Int64.of_string_opt tok with
       | Some n ->
-          if Int64.abs n <= Int64.of_int max_int then Wire.Int (Int64.to_int n)
-          else Wire.Int64 n
+          (match Datascript.Util.int64_to_int n with
+           | Some i -> Wire.Int i
+           | None -> Wire.Int64 n)
       | None -> fail (Printf.sprintf "invalid number %s" tok)
   and parse_value () : Wire.t =
     skip_ws ();

@@ -41,7 +41,7 @@ let row ~key ~selected ~label ~prefix ~on_press : t =
        ~padding_horizontal:12 ~padding_vertical:6 ~height:36
        [ row ~key:(key ^ "-lab") ~gap:4 ~cross:`center ~grow:1.
            [ text ~key:(key ^ "-pre") ~font_size:"0.75rem"
-               ~style_class:"opacity-60" ~value:(prefix ^ " •") []
+               ~style_class:"opacity-60" ~value:(prefix ^ {js| •|js}) []
            ; text ~key:(key ^ "-name") ~font_size:"0.75rem" ~value:label [] ]
        ; (if selected then
             icon ~key:(key ^ "-chk") ~name:(Icons.name_ref "check")
@@ -67,7 +67,7 @@ let body (_ms : Model.t Signal.signal) : t =
   let default_label =
     let named = tf "plugin.themes/default-name" [ String.capitalize_ascii mode_title ] in
     if named = "" || named = "plugin.themes/default-name" then
-      t "theme/logseq-default" ^ " — " ^ mode
+      t "theme/logseq-default" ^ {js| — |js} ^ mode
     else named
   in
   let default_theme =

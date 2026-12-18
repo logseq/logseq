@@ -42,7 +42,7 @@
  (action
   (with-stdout-to %{target}
    (bash
-    "printf '('; case '%{system}' in macosx) printf ' -cclib -lobjc -cclib -framework -cclib CoreGraphics -cclib -framework -cclib CoreFoundation -cclib -framework -cclib Security -cclib -framework -cclib ImageIO -cclib -framework -cclib QuartzCore -cclib -framework -cclib IOSurface -cclib -framework -cclib Foundation -cclib -framework -cclib AVFoundation -cclib -framework -cclib CoreAudio -cclib -framework -cclib CoreMedia -cclib -framework -cclib CoreVideo -cclib -framework -cclib VideoToolbox';; linux) flags=$(pkg-config --libs fontconfig libjpeg libpng lcms2) || exit; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ' -cclib -ldl';; esac; if [ '%{os_type}' = Win32 ]; then flags=$(pkg-config --libs-only-L --libs-only-l sdl3) || exit; webp_dirs=$(pkg-config --libs-only-L --static libwebpdemux libwebp) || exit; flags=\"$flags $webp_dirs -l:libwebpdemux.a -l:libwebp.a -l:libsharpyuv.a -lole32 -loleaut32 -luuid -lcomctl32 -lmfuuid\"; else flags=$(pkg-config --libs sdl3 libwebpdemux libwebp) || exit; fi; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ')'"))))
+    "printf '('; case '%{system}' in macosx) printf ' -cclib -lobjc -cclib -framework -cclib Carbon -cclib -framework -cclib CoreGraphics -cclib -framework -cclib CoreFoundation -cclib -framework -cclib Security -cclib -framework -cclib ImageIO -cclib -framework -cclib QuartzCore -cclib -framework -cclib IOSurface -cclib -framework -cclib Foundation -cclib -framework -cclib AVFoundation -cclib -framework -cclib CoreAudio -cclib -framework -cclib CoreMedia -cclib -framework -cclib CoreVideo -cclib -framework -cclib VideoToolbox';; linux) flags=$(pkg-config --libs fontconfig libjpeg libpng lcms2) || exit; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ' -cclib -ldl';; esac; if [ '%{os_type}' = Win32 ]; then flags=$(pkg-config --libs-only-L --libs-only-l sdl3) || exit; webp_dirs=$(pkg-config --libs-only-L --static libwebpdemux libwebp) || exit; flags=\"$flags $webp_dirs -l:libwebpdemux.a -l:libwebp.a -l:libsharpyuv.a -lole32 -loleaut32 -luuid -lcomctl32 -lmfuuid -ladvapi32\"; else flags=$(pkg-config --libs sdl3 libwebpdemux libwebp) || exit; fi; for flag in $flags; do printf ' -cclib %s' \"$flag\"; done; printf ')'"))))
 
 (rule
  (target host_video_flags.sexp)
@@ -51,10 +51,16 @@
    (bash "case '%{system}' in macosx) printf '(-x objective-c -fobjc-arc)';; *) printf '()';; esac"))))
 
 (rule
+ (copy host_updater.m host_updater.c))
+
+(rule
  (copy host_http_video.m host_http_video.c))
 
 (rule
  (copy host_avif.m host_avif.c))
+
+(rule
+ (copy host_webview_playback.m host_webview_playback.c))
 
 (rule
  (target host_http_video_test.exe)
@@ -108,9 +114,16 @@
    (logseq_native_code_dynlink -> code_editor_loader.macos.ml)
    (logseq_native_code_runtime -> code_editor_loader.static.ml))))
 
+(rule
+ (target LogseqCapture)
+ (enabled_if (= %{system} macosx))
+ (action
+  (run cc -Os -fblocks -framework Carbon -framework CoreFoundation
+   %{dep:capture_listener.c} -o %{target})))
+
 (executable
  (name logseq_native)
- (modules logseq_native host_test_control theme_scene)
+ (modules logseq_native host_test_control theme_scene settings_window capture_service capture_login)
  (libraries logseq_native_host_services logseq_ui_native logseq_ocaml_host_platform logseq_native_entry logseq_native_interaction logseq_renderer_metrics
    logseq_native_code_loader
    lui
@@ -140,14 +153,14 @@
    yojson
    unix
    threads.posix)
- (link_deps (glob_files ../native/code_editor/logseq_code_editor.cmxs))
+ (link_deps (glob_files ../native/code_editor/logseq_code_editor.cmxs) (glob_files LogseqCapture))
  (modes native)
  (enabled_if (or (= %{system} macosx) (= %{system} linux) (= %{os_type} Win32))))
 
 (library
  (name logseq_native_host_services)
  (wrapped false)
- (modules host_requests theme_vars host_builtin_icons host_icons host_image host_images host_math host_pdf host_pdf_icons host_pdf_viewer host_webviews text_engine host_png host_export_png host_export_svg host_pdf_writer host_export_pdf)
+ (modules host_requests theme_vars host_builtin_icons host_icons host_image host_images host_math host_pdf host_pdf_icons host_pdf_viewer host_video host_webviews text_engine host_png host_export_png host_export_svg host_pdf_writer host_export_pdf)
  (libraries logseq_ui_native logseq_ocaml_host_platform logseq_native_entry
    logseq_native_interaction lui.host lui.window lui.paint lui.scene lui.store
    lui.layout lui.raster lui.text lui.svg lui.theme lui.ime lui.webview lui.resource_loaders imagelib yojson str uucp uri unix threads.posix))
@@ -167,6 +180,11 @@
    (run %{test})))
  (libraries logseq_native_host_services logseq_native_entry logseq_native_interaction
    logseq_native_code_runtime))
+
+(test
+ (name native_desktop_server_test)
+ (modules native_desktop_server_test)
+ (libraries logseq_ui_native str unix threads.posix yojson))
 
 (test
  (name native_fetch_test)
@@ -195,7 +213,7 @@
   (flags (:standard (:include host_c_flags.sexp))))
  (foreign_stubs
   (language c)
-  (names host_http_video host_avif)
+  (names host_updater host_http_video host_avif host_webview_playback)
   (flags (:standard (:include host_video_flags.sexp)))))
 
 (test
@@ -249,3 +267,9 @@
  (name host_images_test)
  (modules host_images_test)
  (libraries logseq_native_host_services lui.resource_loaders imagelib))
+
+(test
+ (name host_webviews_test)
+ (modules host_webviews_test)
+ (build_if (= %{system} macosx))
+ (libraries logseq_native_host_services logseq_native_entry lui.sdl3))

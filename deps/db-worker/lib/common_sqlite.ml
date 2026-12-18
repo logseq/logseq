@@ -2,6 +2,19 @@
    browser and node. *)
 open Datascript
 
+let enable_wal ~manual_checkpoint db =
+  let exec sql = Sqlite.exec db ~sql ~bind:[||] in
+  (* OPFS SAH pools lack shared memory. Lock before the first access
+     to an existing WAL database. Only the graph schedules its own checkpoints. *)
+  exec "pragma locking_mode=exclusive";
+  exec "pragma journal_mode=WAL";
+  if manual_checkpoint then exec "pragma wal_autocheckpoint=0";
+  exec "pragma synchronous=NORMAL";
+  (* Each connection owns a page cache. Limit each to a target of 2 MiB
+     on OPFS because a scan can otherwise grow the shared WASM heap
+     permanently, even after SQLite releases the pages. *)
+  if Sqlite.pooled_runtime () then exec "pragma cache_size=-2048"
+
 (* create-kvs-table! — same SQL lives in Graph_store (byte-compatible
    on-disk format); kept here for API parity with the cljs ns. *)
 let create_kvs_table (db : Sqlite.db) : unit = Graph_store.create_kvs_table db
@@ -18,16 +31,21 @@ let tail_max_tx (tail : datom list list) : int =
       List.fold_left (fun max_tx (d : datom) -> max max_tx d.tx) max_tx datoms)
     0 tail
 
-(* get-storage-conn — (or (d/restore-conn storage)
-   (d/create-conn schema {:storage storage})) *)
-let get_storage_conn (storage : storage) (schema : (attr * schema_attr) list)
-    : conn =
+let restore_storage_conn (storage : storage) : conn option =
   match Datascript.restore_conn storage with
   | Some conn ->
       let max_tx = tail_max_tx (Datascript.Conn.storage_tail conn) in
       (if max_tx > (Datascript.db conn).max_tx then
          Datascript.Conn.update_db conn (fun db -> { db with max_tx }));
-      conn
+      Some conn
+  | None -> None
+
+(* get-storage-conn — (or (d/restore-conn storage)
+   (d/create-conn schema {:storage storage})) *)
+let get_storage_conn (storage : storage) (schema : (attr * schema_attr) list)
+    : conn =
+  match restore_storage_conn storage with
+  | Some conn -> conn
   | None -> Datascript.create_conn ~schema ~storage ()
 
 (* sanitize-db-name *)

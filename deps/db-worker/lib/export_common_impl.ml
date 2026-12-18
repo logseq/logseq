@@ -62,8 +62,14 @@ type resolvers =
   }
 
 (* cljs *state* :export-options submap. *)
+type indent_style =
+  | Indent_dashes
+  | Indent_spaces
+  | Indent_no_indent
+  | Unknown_indent_style of string
+
 type export_options =
-  { indent_style : string
+  { indent_style : indent_style
   ; remove_page_ref_brackets : bool
   ; remove_emphasis : bool
   ; remove_tags : bool
@@ -88,8 +94,14 @@ type state =
   ; export_options : export_options
   }
 
+let indent_style_of_string = function
+  | "dashes" -> Indent_dashes
+  | "spaces" -> Indent_spaces
+  | "no-indent" -> Indent_no_indent
+  | style -> Unknown_indent_style style
+
 let default_export_options =
-  { indent_style = "dashes"
+  { indent_style = Indent_dashes
   ; remove_page_ref_brackets = false
   ; remove_emphasis = false
   ; remove_tags = false
@@ -171,12 +183,22 @@ let str_ends (s : string) (suf : string) : bool =
   n >= m && String.sub s (n - m) m = suf
 
 let split_lines (s : string) : string list =
-  let parts = String.split_on_char '\n' s in
-  List.map
-    (fun l ->
-      let n = String.length l in
-      if n > 0 && l.[n - 1] = '\r' then String.sub l 0 (n - 1) else l)
-    parts
+  let parts =
+    List.map
+      (fun l ->
+        let n = String.length l in
+        if n > 0 && l.[n - 1] = '\r' then String.sub l 0 (n - 1) else l)
+      (String.split_on_char '\n' s)
+  in
+  (* clojure.string/split-lines uses Java String.split semantics: trailing
+     empty fields are discarded, while interior blank lines are kept. *)
+  let rec drop_trailing_empty_rev = function
+    | "" :: rest -> drop_trailing_empty_rev rest
+    | xs -> xs
+  in
+  match parts with
+  | [ "" ] -> parts
+  | _ -> List.rev (drop_trailing_empty_rev (List.rev parts))
 
 (* cljs string/join over mixed values used by raw-text — all args are
    strings in this pipeline. *)
@@ -226,6 +248,13 @@ let repetition_to_string (repetition : value) : string =
       kind ^ ns ^ Unicode.lowercase (String.sub duration 0 1)
   | _ -> ""
 
+let scalar_string (v : value) : string =
+  match v with
+  | String s -> s
+  | Int64 n -> Int64.to_string n
+  | Float f -> Common_util.js_string_of_float f
+  | _ -> ""
+
 (* timestamp-to-string — {:date {:year :month :day} :time {:hour :min}
    :repetition :wday :active} *)
 let timestamp_to_string (ts : value) : string =
@@ -234,7 +263,7 @@ let timestamp_to_string (ts : value) : string =
   let open_, close =
     if CV.truthy (mget ts "active") then ("<", ">") else ("[", "]")
   in
-  let year = mstr date "year" |> Option.value ~default:"" in
+  let year = scalar_string (mget date "year") in
   let month = zero_pad (mget date "month") in
   let day = zero_pad (mget date "day") in
   let wday = mstr ts "wday" |> Option.value ~default:"" in
@@ -619,8 +648,64 @@ let remove_block_ast_pos (pair : value) : block_ast =
   | Vector (b :: _) | List (b :: _) -> { node = b; meta = no_meta }
   | v -> { node = v; meta = no_meta }
 
+let paragraph_plain s = Vector [ String "Plain"; String s ]
+
+(* The hosted cljs worker uses the older npm mldoc parser, where markdown
+   "key:: value" continuation lines stay Paragraph nodes. The newer native
+   mldoc parser classifies them as Property_Drawer. Rebuild those paragraphs
+   from the original source span so DB markdown export follows the hosted
+   parser contract instead of the native parser version. Parse the whole
+   span at once: inline markup such as emphasis may cross line boundaries,
+   and the inline parser already emits Break_Line/Hard_Break_Line nodes. *)
+let paragraph_ast_of_source ~(content : string) ~(start_pos : int)
+    ~(end_pos : int) : block_ast =
+  let len = max 0 (min end_pos (String.length content) - start_pos) in
+  let raw = String.sub content start_pos len in
+  let items =
+    match
+      Gp_mldoc.inline_to_edn raw
+        (Gp_mldoc.db_default_config "markdown")
+    with
+    | [] -> [ paragraph_plain raw ]
+    | items -> items
+  in
+  { node = Vector [ String "Paragraph"; Vector items ]; meta = no_meta }
+
+let normalize_property_drawer ~(content : string) (pair : value) : block_ast =
+  match pair with
+  | Vector [ Vector (String "Property_Drawer" :: _); pos ]
+  | List [ Vector (String "Property_Drawer" :: _); pos ] -> (
+      match
+        (CV.map_get_int pos "start_pos", CV.map_get_int pos "end_pos")
+      with
+      | Some start_pos, Some end_pos when start_pos >= 0 && end_pos >= start_pos ->
+          paragraph_ast_of_source ~content ~start_pos ~end_pos
+      | _ -> remove_block_ast_pos pair)
+  | _ -> remove_block_ast_pos pair
+
 let properties_block_ast (a : block_ast) : bool =
   fst (pair_of a) = "Properties"
+
+(* Structured export parses one logical block at a time. Heading-looking
+   lines in that content are continuation markup, not database children, so
+   keep their text inline without treating markdown heading size as literal
+   text. *)
+let flatten_content_heading (heading_ast : block_ast) : block_ast =
+  let t, c = pair_of heading_ast in
+  if t <> "Heading" then heading_ast
+  else
+    let title = mcoll c "title" in
+    let title =
+      match mstr c "priority" with
+      | Some p -> Vector [ String "Plain"; String (priority_to_string p ^ " ") ] :: title
+      | None -> title
+    in
+    let title =
+      match mstr c "marker" with
+      | Some m -> Vector [ String "Plain"; String (m ^ " ") ] :: title
+      | None -> title
+    in
+    { node = Vector [ String "Paragraph"; Vector title ]; meta = heading_ast.meta }
 
 (* replace-Heading-with-Paragraph — no-indent mode; heading title gets
    [size# marker priority] Plain prefixes; meta {:origin-ast heading}. *)

@@ -222,8 +222,11 @@ let should_run_pipeline (conn : conn) (db : db) (tx_meta : tx_meta) : bool =
         || tx_meta_flag tx_meta "logseq.graph-parser.exporter/new-graph?"
         || tx_meta_flag tx_meta "transact-new-graph-refs?")
 
+let remote_migration tx_meta =
+  tx_meta_flag tx_meta "rtc-tx?" && tx_meta_flag tx_meta "db-migrate?"
+
 let should_validate_pipeline_result (tx_meta : tx_meta) : bool =
-  not (tx_meta_flag tx_meta "fix-db?")
+  not (tx_meta_flag tx_meta "fix-db?" || remote_migration tx_meta)
 
 type before_validation = tx_report -> datom list
 
@@ -314,7 +317,8 @@ let rec transact_sync_ ?(before_validation : before_validation option)
                 { report with db_after = tail.db_after
                 ; tx_data = report.tx_data @ tail.tx_data }
       in
-      throw_if_page_has_block_parent report.db_after report.tx_data;
+      if not (remote_migration tx_meta) then
+        throw_if_page_has_block_parent report.db_after report.tx_data;
       let valid, errors =
         if should_validate_pipeline_result tx_meta then
           match !validate_tx_report_fn with
@@ -507,29 +511,3 @@ let batch_transact ?(tx_meta : tx_meta = [])
            Datascript.store_tail storage []
        | None -> ());
       report
-
-(* Runs [f] and returns the last tx-report committed on [conn] while it
-   ran — [None] when [f] committed nothing. The ported outliner ops
-   discard their transact results; Sync_deps hook adapters whose slot
-   type returns the tx-report recover the commit here (every commit on
-   conn notifies listeners through apply_report, including the final
-   commit of batch_transact_with_temp_conn). *)
-let last_report_during (conn : conn) (f : unit -> 'a) : tx_report option =
-  let last = ref None in
-  let key =
-    listen conn "db-tx/last-report" (fun (r : tx_report) -> last := Some r)
-  in
-  (try
-     let (_ : 'a) = f () in
-     ()
-   with e ->
-     unlisten conn key;
-     raise e);
-  unlisten conn key;
-  !last
-
-(* The empty-report shape [transact] returns for a no-op tx — used by
-   Sync_deps adapters whose op committed nothing. *)
-let empty_report (conn : conn) : tx_report =
-  { db_before = Conn.db conn; db_after = Conn.db conn; tx_data = []
-  ; tempids = []; tx_meta = [] }

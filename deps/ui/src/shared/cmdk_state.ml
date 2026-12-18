@@ -19,7 +19,6 @@ let nav_back_hook : (unit -> unit) ref = ref (fun () -> Ui_services.nav_back ())
 let page_nav_hook : (string -> bool) ref = ref (fun _ -> false)
 let nav_fwd_hook : (unit -> unit) ref = ref (fun () -> Ui_services.nav_forward ())
 
-
 module Find_in_page = struct
   type state =
     { query : string
@@ -169,6 +168,9 @@ let strip_pfts text =
 type view =
   { open_ : bool
   ; input : string
+  ; results_query : string (* query that produced the current result groups —
+                    prior results stay visible while a new search runs,
+                    but only items associated with [input] may activate *)
   ; move_mode : bool
   ; groups : group list
   ; expanded : group_id list (* groups showing their full result set *)
@@ -185,10 +187,6 @@ type view =
   ; tip : int (* 0 = filter-results, 1 = open-sidebar (cljs rand-tip) *)
   ; sidebar : bool (* cljs :sidebar? — drops the hints row and the group
                       show-more link *)
-  ; persist : bool (* default-context search writes the last query.
-                      A command-palette session forces the Commands
-                      filter; persisting that would make the next
-                      Cmd-K open on "Search only: Commands". *)
   }
 
 type t =
@@ -201,14 +199,15 @@ type t =
   ; source_total : int ref
   ; source_query : string ref
   ; composing : bool ref
+  ; searching : (string * int) option ref
+  ; next_search : (unit -> unit) option ref
   }
 
 let initial_view =
-  { open_ = false; input = ""; move_mode = false; groups = []
+  { open_ = false; input = ""; results_query = ""; move_mode = false; groups = []
   ; filter_results = None
   ; expanded = []; hl = -1; mouse = false; filter = None
-  ; recents = []; files = []; edited = false; tip = 0; sidebar = false
-  ; persist = true }
+  ; recents = []; files = []; edited = false; tip = 0; sidebar = false }
 
 let latest_vs : view Signal.signal option ref = ref None
 let latest_t : t option ref = ref None
@@ -242,7 +241,7 @@ let make ?(register = true) scheduler svs : t =
     { vs; req = Ui_effect.request (); reveal_req = Ui_effect.request ()
     ; recents_req = Ui_effect.request ()
     ; svs; source_rows = ref []; source_total = ref 0; source_query = ref ""
-    ; composing = ref false }
+    ; composing = ref false; searching = ref None; next_search = ref None }
   in
   (* the modal palette is the singleton shortcuts dispatch through;
      sidebar cmdk blocks are independent and must not steal the refs *)
@@ -327,11 +326,25 @@ let item_at v i =
   if i >= 0 && i < Array.length xs then Some xs.(i) else None
 
 (* Master keeps the first cached action when explicit highlight is clear.
-   Mouse mode affects its paint, not the default Enter action. *)
+   Mouse mode affects its paint, not the default Enter action. Results
+   retained from an older query stay visible while the new search runs,
+   but Enter must never activate a result produced for a different query:
+   query-bound items (page/block/file/theme) require [results_query = input], while
+   create rows are rebuilt per keystroke and commands/filters act on the
+   current input rather than on query payloads. *)
+let current_item v (it : item) =
+  it.gid = G_create || v.results_query = v.input
+  || match it.act with Set_filter _ | Run _ -> true | _ -> false
+
 let highlighted_item v =
   match item_at v v.hl with
   | Some _ as item -> item
   | None -> item_at v 0
+
+let actionable_highlight v =
+  match highlighted_item v with
+  | Some it when current_item v it -> Some it
+  | _ -> None
 
 (* -- commands -------------------------------------------------------- *)
 
@@ -612,13 +625,22 @@ let item_of_row w i : item =
 
 let wmap kvs = Wire.Map (List.map (fun (k, v) -> (Wire.kw k, v)) kvs)
 
-let search_opts ?page ?(code_only = false) ~dev move_mode nodes_limit =
+let semantic_search_enabled () =
+  match !services_ref with
+  | Some svs -> svs.Svs.config_bool "feature/enable-semantic-search?" false
+  | None -> false
+
+let search_opts ?page ?(code_only = false) ?(exact_built_in_properties = false)
+    ~dev move_mode nodes_limit =
   wmap
     ([ ("limit", Wire.Int (if code_only then 20 else nodes_limit))
      ; ("search-limit", Wire.Int (if code_only then 300 else 100))
      ; ("enable-snippet?", Wire.Bool true)
      ; ("include-breadcrumb?", Wire.Bool true)
-     ; ("include-matched-count?", Wire.Bool true) ]
+     ; ("include-matched-count?", Wire.Bool true)
+     ; ("feature/enable-semantic-search?",
+        Wire.Bool (semantic_search_enabled ()))
+     ; ("exact-built-in-properties?", Wire.Bool exact_built_in_properties) ]
     @ (match page with
        | Some uuid -> ["page", Wire.String uuid]
        | None -> ["built-in?", Wire.Bool true; "dev?", Wire.Bool dev])
@@ -639,7 +661,8 @@ let search_rows ?page ?(code_only = false) (svs : Svs.t) repo q move_mode nodes_
   let* w =
     svs.Svs.invoke "thread-api/search-blocks"
       [ Wire.String repo; Wire.String q
-      ; search_opts ?page ~code_only ~dev:(svs.Svs.dev_build ()) move_mode nodes_limit ]
+      ; search_opts ?page ~code_only ~exact_built_in_properties:true
+          ~dev:(svs.Svs.dev_build ()) move_mode nodes_limit ]
   in
   let rows, total =
     match w with
@@ -695,7 +718,7 @@ let keep_cmdk_row q w =
     in
     let is_prop = row_has_tag w "logseq.class/Property" in
     if built_in && is_prop then
-      match str_field w "block/title" with
+      match str_field w "block.temp/original-title" with
       | Some t -> String.lowercase_ascii (String.trim t) = q
       | None -> false
     else true
@@ -1002,7 +1025,7 @@ let apply_results ?(source_rows = []) ?files ?(keep_highlight = false)
           | None, { gitems = it :: _; _ } :: _ -> it.idx
           | _ -> -1
         in
-        { v with groups; hl; filter_results })
+        { v with groups; hl; filter_results; results_query = q })
 
 (* cljs load-results :initial — recently-updated pages from storage ids *)
 
@@ -1024,6 +1047,7 @@ let page_of_wire w =
 let recents_item_of_wire w =
   match page_of_wire w with
   | Some (uuid, title) ->
+      let title = Option.value (str_field w "navigation-title") ~default:title in
       Some
         { ikey = "recent-" ^ uuid; idx = -1; gid = G_recently_updated
         ; ititle = title; info = None; header = None
@@ -1076,53 +1100,74 @@ let refresh ?(clear = true) st =
   match st.svs.Svs.repo () with
   | None -> ()
   | Some repo ->
-      let blank = query_is_blank v.input in
-      let files =
-        match v.filter with
-        | (None | Some G_files) when not blank ->
-            Ui_task.catch (search_files st.svs repo v.input) (fun e ->
-                st.svs.Svs.console_error "cmdk file search failed" e;
-                Ui_task.resolve [])
-        | _ -> Ui_task.resolve []
+      let current () = Ui_effect.is_current st.req gen && st.svs.Svs.repo () = Some repo in
+      let run_search () =
+        let blank = query_is_blank v.input in
+        let files =
+          match v.filter with
+          | (None | Some G_files) when not blank ->
+              Ui_task.catch (search_files st.svs repo v.input) (fun e ->
+                  st.svs.Svs.console_error "cmdk file search failed" e;
+                  Ui_task.resolve [])
+          | _ -> Ui_task.resolve []
+        in
+        let* (source_rows, total) =
+          if blank then Ui_task.resolve ([], 0)
+          else match v.filter with
+          | Some (G_commands | G_files | G_filters | G_themes) -> Ui_task.resolve ([], 0)
+          | Some G_current_page ->
+              (match st.svs.Svs.route_page_uuid () with
+               | None -> Ui_task.resolve ([], 0)
+               | Some uuid ->
+                   let* node = st.svs.Svs.invoke "thread-api/pull"
+                     [Wire.String repo;
+                      Wire.Array [Wire.kw "block/uuid";
+                        wmap ["block/page", Wire.Array [Wire.kw "block/uuid"]]];
+                      Wire.Array [Wire.kw "block/uuid"; Wire.Uuid uuid]] in
+                   let page = Option.bind (Wire.get node "block/page") (fun page ->
+                     match Wire.as_uuid page with
+                     | Some _ as uuid -> uuid
+                     | None -> Wire.map_get_uuid page "block/uuid") in
+                   let page = match page with
+                     | Some _ -> page
+                     | None -> Wire.map_get_uuid node "block/uuid" in
+                   match page with
+                   | None -> Ui_task.resolve ([], 0)
+                   | Some page when current () ->
+                       search_rows ~page st.svs repo v.input false (current_page_limit v.expanded)
+                   | Some _ -> Ui_task.resolve ([], 0))
+          | Some G_codes -> search_rows ~code_only:true st.svs repo v.input false 20
+          | _ -> search_rows st.svs repo v.input v.move_mode (nodes_limit v.move_mode v.expanded)
+        in
+        let* files = files in
+        if current () then begin
+          let source_rows = List.filter (keep_cmdk_row v.input) source_rows in
+          let rows = List.mapi (fun i row -> item_of_row row i) source_rows in
+          if v.input <> !(st.source_query) then st.svs.Svs.reset_search_scroll ();
+          apply_results ~source_rows ~files st v.input v.move_mode v.expanded rows total
+        end;
+        Ui_task.resolve ()
       in
-      ignore
-        ((let* (source_rows, total) =
-           if blank then Ui_task.resolve ([], 0)
-           else match v.filter with
-           | Some (G_commands | G_files | G_filters | G_themes) -> Ui_task.resolve ([], 0)
-           | Some G_current_page ->
-               (match st.svs.Svs.route_page_uuid () with
-                | None -> Ui_task.resolve ([], 0)
-                | Some uuid ->
-                    let* node = st.svs.Svs.invoke "thread-api/pull"
-                      [Wire.String repo;
-                       Wire.Array [Wire.kw "block/uuid";
-                         wmap ["block/page", Wire.Array [Wire.kw "block/uuid"]]];
-                       Wire.Array [Wire.kw "block/uuid"; Wire.Uuid uuid]] in
-                    let page = Option.bind (Wire.get node "block/page") (fun page ->
-                      match Wire.as_uuid page with
-                      | Some _ as uuid -> uuid
-                      | None -> Wire.map_get_uuid page "block/uuid") in
-                    let page = match page with
-                      | Some _ -> page
-                      | None -> Wire.map_get_uuid node "block/uuid" in
-                    match page with
-                    | None -> Ui_task.resolve ([], 0)
-                    | Some page ->
-                        if Ui_effect.is_current st.req gen && st.svs.Svs.repo () = Some repo then
-                          search_rows ~page st.svs repo v.input false (current_page_limit v.expanded)
-                        else Ui_task.resolve ([], 0))
-           | Some G_codes -> search_rows ~code_only:true st.svs repo v.input false 20
-           | _ -> search_rows st.svs repo v.input v.move_mode (nodes_limit v.move_mode v.expanded)
-         in
-         let* files = files in
-         let source_rows = List.filter (keep_cmdk_row v.input) source_rows in
-         let rows = List.mapi (fun i row -> item_of_row row i) source_rows in
-         if Ui_effect.is_current st.req gen && st.svs.Svs.repo () = Some repo then
-           apply_results ~source_rows ~files st v.input v.move_mode v.expanded rows total;
-         Ui_task.resolve ())  |> fun t -> Ui_task.catch t (fun e ->
-                st.svs.Svs.console_error "cmdk search failed" e;
-                Ui_task.resolve ()));
+      let owner = repo, gen in
+      let start () =
+        if current () then begin
+          st.searching := Some owner;
+          ignore
+            (let* () = Ui_task.catch (run_search ()) (fun e ->
+                 st.svs.Svs.console_error "cmdk search failed" e;
+                 Ui_task.resolve ()) in
+             if !(st.searching) = Some owner then begin
+               st.searching := None;
+               let next = !(st.next_search) in
+               st.next_search := None;
+               Option.iter (fun run -> run ()) next
+             end;
+             Ui_task.resolve ())
+        end
+      in
+      (match !(st.searching) with
+       | Some (graph, _) when graph = repo -> st.next_search := Some start
+       | _ -> st.next_search := None; start ());
       if v.sidebar && v.filter = None then load_recents st repo
 
 (* the create row must not depend on the worker search resolving *)
@@ -1158,17 +1203,18 @@ let upsert_create ?(source_rows = []) v =
              |> List.filter (fun g -> g.gitems <> []) |> renumber
   }
 
+let search_debounce_ms = 75
+
 let on_input st q =
   let gen = Ui_effect.issue st.req in
   ignore (Ui_effect.issue st.reveal_req);
   set_in st (fun v ->
       let v = { v with input = q; edited = true; hl = -1; mouse = false } in
       if v.move_mode then v else upsert_create ~source_rows:!(st.source_rows) v);
-  st.svs.Svs.reset_search_scroll ();
   if not !(st.composing) then
     st.svs.Svs.set_timeout (fun () ->
       if Ui_effect.is_current st.req gen && not !(st.composing) && (get st).open_
-      then refresh ~clear:false st) 300
+      then refresh ~clear:false st) search_debounce_ms
 
 let on_composition st composing =
   if (get st).open_ then (
@@ -1179,12 +1225,9 @@ let on_composition st composing =
 
 (* -- open/close ------------------------------------------------------ *)
 
-(* cljs components/cmdk/state.cljs — the query itself intentionally
-   does NOT persist: every open starts empty, a restored query reads as
-   stale state and risks opening the wrong page *)
-
 let cancel_requests st =
   st.composing := false;
+  st.next_search := None;
   ignore (Ui_effect.issue st.req);
   ignore (Ui_effect.issue st.reveal_req);
   ignore (Ui_effect.issue st.recents_req)
@@ -1199,11 +1242,9 @@ let open_palette ?(move = false) st =
      in one batch, which the store/dom replay cannot survive *)
   let svs = st.svs in
   let tip = if svs.Svs.random () < 0.5 then 0 else 1 in
-  (* every open starts empty — a restored query reads as stale state
-     and risks opening the wrong page *)
   set_in st (fun v ->
           { v with groups = []; hl = -1; recents = []; files = []
-          ; input = ""
+          ; input = (if move then "" else v.input)
           ; move_mode = move
           ; mouse = false
           ; edited = false
@@ -1211,8 +1252,7 @@ let open_palette ?(move = false) st =
           (* cljs move-selected-blocks opens via go-to-search! :nodes,
              which pins the nodes filter — keeps recents/filters out *)
           ; filter = (if move then Some G_nodes else None)
-          ; tip
-          ; persist = true });
+          ; tip });
   set_in st (fun v -> { v with open_ = true });
   let q = (get st).input in
   (* prime synchronously so commands show before the search lands *)
@@ -1221,13 +1261,15 @@ let open_palette ?(move = false) st =
   (match svs.Svs.repo () with
    | Some repo -> load_recents st repo
    | None -> ());
-  (* focus+fill+select on mount — cljs .select the restored query so
-     typing replaces it; the host retries until the modal input exists *)
+  (* focus+fill on mount — the host retries until the modal input exists *)
   svs.Svs.focus_input_init q
 
 let close st =
   cancel_requests st;
-  set_in st (fun v -> { v with open_ = v.sidebar; persist = not v.sidebar })
+  set_in st (fun v ->
+      { v with open_ = v.sidebar
+      ; input = (if v.sidebar then v.input else "")
+      ; filter = (if v.sidebar then v.filter else None) })
 
 let clear_filter st =
   set_in st (fun v -> { v with filter = None });
@@ -1237,7 +1279,7 @@ let clear_filter st =
 let make_sidebar scheduler svs q : t =
   let st = make ~register:false scheduler svs in
   set_in st (fun v -> { v with input = q; edited = true; sidebar = true;
-    open_ = true; persist = false });
+    open_ = true });
   refresh st;
   st
 
@@ -1412,8 +1454,9 @@ let apply_create st op label on_ok =
       st.svs.Svs.exit_edit ();
       ignore
         ((let* w =
-           st.svs.Svs.invoke "thread-api/apply-outliner-ops"
-             [ Wire.String repo; Wire.Array [ op ]; Wire.Map [] ]
+           Outliner_request.submit ~origin:User_edit
+             (fun name graph ops opts -> st.svs.Svs.invoke name [graph; ops; opts])
+             (Wire.String repo) (Wire.Array [op]) (Wire.Map [])
          in
          match created_uuid w with
          | Some uuid -> on_ok repo uuid
@@ -1656,9 +1699,10 @@ let shortcut_action cid : (unit -> unit) option =
   )
 
 let rec run_item st it =
+  let v = get st in
+  if current_item v it then begin
   let reveal_gen = Ui_effect.issue st.reveal_req in
   let repo = st.svs.Svs.repo () in
-  let v = get st in
   (match v.move_mode, it.act with
    | true, (Open_page target | Open_block target) -> run_move st target
    | _ -> (
@@ -1715,6 +1759,7 @@ let rec run_item st it =
        st.svs.Svs.exit_edit ();
        Ui_services.nav_set_hash
          (st.svs.Svs.nav_hash ("#/file/" ^ Ui_services.uri_encode_component path))))
+  end
 
 (* cljs invoke-command: record the invoke in "commands-history" then
    dispatch the shortcut's :f. Many cljs handlers need an editing
@@ -1913,9 +1958,7 @@ and run_command st repo (cid : string) =
       st.svs.Svs.settings_toggle_theme ()
   | "editor/add-property" ->
       close st;
-      (match target_uuids st with
-       | u :: _ -> st.svs.Svs.open_property_dialog (Some u)
-       | [] -> st.svs.Svs.open_property_dialog None)
+      st.svs.Svs.open_property_dialog ()
   (* cljs :editor/new-property {:property-key _} — the named property's
      dedicated picker, not the generic property sheet *)
   | "editor/add-property-deadline" | "editor/add-property-status"
@@ -1939,7 +1982,7 @@ and run_command st repo (cid : string) =
   | "editor/add-comment" -> run_add_comment st repo
   | "go/flashcards" ->
       close st;
-      st.svs.Svs.sidebar_open_cards ()
+      st.svs.Svs.sidebar_toggle_cards ()
   | "editor/toggle-number-list" ->
       close st;
       st.svs.Svs.toggle_own_list (st.svs.Svs.selected_uuids ())
@@ -1967,7 +2010,7 @@ let run_highlighted st =
 
 let copy_highlighted_ref st =
   let v = get st in
-  match highlighted_item v with
+  match actionable_highlight v with
   | Some { act = Open_page uuid | Open_block uuid; _ } ->
       Ui_services.clipboard_copy ("[[" ^ uuid ^ "]]");
       close st;
@@ -1981,7 +2024,7 @@ let open_current_item_link st =
     | Some link -> Ui_services.env_open_url link
     | None -> warn key in
   let v = get st in
-  match st.svs.Svs.repo (), highlighted_item v with
+  match st.svs.Svs.repo (), actionable_highlight v with
   | Some repo, Some { act = Open_page uuid; _ } ->
       ignore (let* result = st.svs.Svs.invoke "thread-api/get-first-url-property-value"
         [Wire.String repo; Wire.Array [Wire.kw "block/uuid"; Wire.Uuid uuid]] in
@@ -2001,7 +2044,7 @@ let open_current_item_link st =
    mode first; everything else dispatches straight through run_command *)
 let open_commands st =
   open_palette st;
-  set_in st (fun v -> {v with filter = Some G_commands; input = ""; persist = false});
+  set_in st (fun v -> {v with filter = Some G_commands; input = ""});
   st.svs.Svs.set_input_value "";
   refresh st
 
@@ -2023,7 +2066,7 @@ let dispatch_id (cid : string) =
    Move destinations still run the move action. *)
 let run_highlighted_sidebar st =
   let v = get st in
-  match highlighted_item v with
+  match actionable_highlight v with
   | Some it -> (
       match it.act with
       | (Open_page uuid | Open_block uuid) when not v.move_mode ->

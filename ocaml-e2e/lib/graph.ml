@@ -105,7 +105,7 @@ let wait_rtc_idle env ~timeout_ms =
          let* () = cloud_idle_dump env in
          Playwright.throw_error e)
 
-let new_graph_helper env graph_name ~enable_sync ~graph_e2ee =
+let new_graph_helper ?(sync_timeout_ms = 300000.) env graph_name ~enable_sync ~graph_e2ee =
   let* () = goto_all_graphs env in
   let* () =
     Pw.click_l
@@ -128,7 +128,7 @@ let new_graph_helper env graph_name ~enable_sync ~graph_e2ee =
   let* () =
     if enable_sync then
       let* () = maybe_input_e2ee_password env in
-      wait_rtc_idle env ~timeout_ms:300000.
+      wait_rtc_idle env ~timeout_ms:sync_timeout_ms
     else Js.Promise.resolve ()
   in
   E2e_assert.graph_loaded env
@@ -136,8 +136,8 @@ let new_graph_helper env graph_name ~enable_sync ~graph_e2ee =
       let* () = cloud_idle_dump env in
       Playwright.throw_error e)
 
-let new_graph env graph_name ~enable_sync ?(graph_e2ee = true) () =
-  let* _ = new_graph_helper env graph_name ~enable_sync ~graph_e2ee in
+let new_graph ?sync_timeout_ms env graph_name ~enable_sync ?(graph_e2ee = true) () =
+  let* _ = new_graph_helper ?sync_timeout_ms env graph_name ~enable_sync ~graph_e2ee in
   Js.Promise.resolve ()
 
 let wait_for_remote_graph env graph_name =

@@ -3,6 +3,7 @@
             [clojure.string :as string]
             [logseq.db-sync.common :as common]
             [logseq.db-sync.index :as index]
+            [logseq.db-sync.node.storage :as node-storage]
             [promesa.core :as p]))
 
 (def ^:private graph-e2ee-migration-sql
@@ -78,41 +79,28 @@
                           (is false (str error))
                           (done)))))))
 
-(deftest index-upsert-persists-graph-e2ee-flag-test
+(deftest snapshot-graph-reservation-is-idempotent-and-owner-scoped-test
   (async done
-         (let [called (atom nil)]
-           (-> (p/with-redefs [common/now-ms (fn [] 1234)
-                               common/<d1-run (fn [_db sql & args]
-                                                (reset! called {:sql sql
-                                                                :args args})
-                                                (p/resolved {:ok true}))]
-                 (index/<index-upsert! :db "graph-1" "Graph 1" "user-1" "65" false))
-               (p/then (fn [_]
-                         (is (string/includes? (:sql @called) "graph_e2ee"))
-                         (is (= ["graph-1" "Graph 1" "user-1" "65" 0 1 1234 1234]
-                                (:args @called)))
-                         (done)))
-               (p/catch (fn [error]
-                          (is false (str error))
-                          (done)))))))
-
-(deftest index-upsert-persists-graph-ready-for-use-flag-test
-  (async done
-         (let [called (atom nil)]
-           (-> (p/with-redefs [common/now-ms (fn [] 1234)
-                               common/<d1-run (fn [_db sql & args]
-                                                (reset! called {:sql sql
-                                                                :args args})
-                                                (p/resolved {:ok true}))]
-                 (index/<index-upsert! :db "graph-1" "Graph 1" "user-1" "65" false false))
-               (p/then (fn [_]
-                         (is (string/includes? (:sql @called) "graph_ready_for_use"))
-                         (is (= ["graph-1" "Graph 1" "user-1" "65" 0 0 1234 1234]
-                                (:args @called)))
-                         (done)))
-               (p/catch (fn [error]
-                          (is false (str error))
-                          (done)))))))
+    (let [raw (new node-storage/sqlite ":memory:" nil)
+          db (#'node-storage/wrap-db raw)]
+      (-> (p/let [_ (index/<index-init! db)
+                  first-create (index/<create-graph! db "graph-1" "Graph" "owner-1" "65" false false)
+                  retry (index/<create-graph! db "graph-1" "Graph" "owner-1" "65" false false)
+                  other-id (index/<create-graph! db "graph-2" "Graph" "owner-1" "65" false false)
+                  other-owner (index/<create-graph! db "graph-1" "Graph" "owner-2" "65" false false)
+                  changed-name (index/<create-graph! db "graph-1" "Other" "owner-1" "65" false false)
+                  changed-e2ee (index/<create-graph! db "graph-1" "Graph" "owner-1" "65" true false)
+                  changed-ready (index/<create-graph! db "graph-1" "Graph" "owner-1" "65" false true)
+                  graphs (index/<index-list db "owner-1")
+                  unrelated (index/<index-list db "owner-2")]
+            (is (= [true true false false false false false]
+                   [first-create retry other-id other-owner changed-name changed-e2ee changed-ready]))
+            (is (= [{:graph-id "graph-1" :graph-name "Graph" :role "manager"
+                     :graph-e2ee? false :graph-ready-for-use? false}]
+                   (mapv #(select-keys % [:graph-id :graph-name :role :graph-e2ee? :graph-ready-for-use?]) graphs)))
+            (is (empty? unrelated)))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally (fn [] (.close raw) (done)))))))
 
 (deftest index-init-runs-graph-e2ee-migration-test
   (async done

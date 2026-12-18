@@ -318,7 +318,7 @@ let test_update () =
     (List.length m4.toasts = 1
     && (List.hd m4.toasts).Model.toast_id = 1);
   let m5 = Update.update m4 Action.Dismiss_all in
-  check "dismiss clears menus" (m5.page_menu = None && m5.confirm = None);
+  check "dismiss clears menus" (m5.page_menu = None);
   (* sidebar toggles *)
   let m6 = Update.update m5 Action.Toggle_left_sidebar in
   check "left toggle" (m6.left_sidebar_open = not m5.left_sidebar_open);
@@ -387,6 +387,29 @@ let test_decode2 () =
    | None -> check "page_of_summary" false);
   check "non-map -> None"
     (Decode.page_of_summary (Wire.String "x") = None);
+  let icon id = Wire.Map [Wire.kw "type", Wire.String "emoji"; Wire.kw "id", Wire.String id] in
+  let tag id title ident = Wire.Map [
+    Wire.kw "db/id", Wire.Int id; Wire.kw "block/uuid", Wire.Uuid ("uuid-" ^ title);
+    Wire.kw "title", Wire.String title; Wire.kw "ident", Wire.String ident;
+    Wire.kw "icon", icon title] in
+  let journal = Wire.Map [
+    Wire.kw "block/title", Wire.String "Stored";
+    Wire.kw "block/raw-title", Wire.String "Formatted";
+    Wire.kw "block/journal-day", Wire.Int 20260927;
+    Wire.kw "icon", icon "calendar";
+    Wire.kw "tags", Wire.List [tag 9 "Journal" "logseq.class/Journal"; tag 1 "Page" "logseq.class/Page"]] in
+  (match Router.journal_summaries (Wire.Array [journal]) with
+   | [page] ->
+       check "Journal summaries preserve the formatted title and current day"
+         (page.page_title = "Formatted" && page.page_journal_day = Some 20260927);
+       check "Journal chips retain their menu identities and exclude the implicit Page class"
+         (page.page_tags = ["Journal"] && page.page_tag_idents = ["logseq.class/Journal"]
+          && page.page_tag_db_ids = [9] && page.page_tag_uuids = ["uuid-Journal"]
+          && page.page_internal && not page.page_recycled);
+       check "Journal summaries carry both the explicit and ordered inherited icons"
+         (page.page_icon = Some (Node_icon.emoji "calendar") &&
+          page.page_tag_icons = List.map Node_icon.emoji ["Page"; "Journal"])
+   | _ -> check "Journal summary decoded" false);
   (* repos: upload-temp filtered, non-Array -> [] *)
   let repos =
     Wire.Array
@@ -535,7 +558,7 @@ let test_update_popups () =
   check "title edit start" m1.Model.editing_title;
   let m2 = Update.update m1 Action.Title_edit_done in
   check "title edit done" (not m2.editing_title);
-  (* page_menu / appearance / confirm are mutually exclusive *)
+  (* page_menu / appearance are mutually exclusive *)
   let m3 =
     Update.update m2 (Action.Page_menu_set (Some (10., 15., 20., true, None)))
   in
@@ -548,16 +571,8 @@ let test_update_popups () =
   in
   check "page_menu clears appearance"
     (m5.page_menu = Some (3., 3., 4., false, None) && not m5.appearance);
-  let m6 =
-    Update.update m5
-      (Action.Confirm_set
-         (Some (Model.Confirm_delete_page ("u", "T", false))))
-  in
-  check "confirm clears both popups"
-    (m6.confirm = Some (Model.Confirm_delete_page ("u", "T", false))
-    && m6.page_menu = None && not m6.appearance);
-  let m7 = Update.update m6 Action.Dismiss_all in
-  check "dismiss_all clears confirm too" (m7.confirm = None)
+  let m6 = Update.update m5 Action.Dismiss_all in
+  check "dismiss_all clears page_menu" (m6.page_menu = None)
 
 let test_update_popups2 () =
   let m7 = Update.update Model.initial Action.Dismiss_all in
@@ -593,7 +608,29 @@ let test_update_popups2 () =
 
 (* ---- Dates ---- *)
 
+let in_every_zone : (string -> unit) -> unit = [%mel.raw {|
+  function (test) {
+    const previous = process.env.TZ;
+    try {
+      for (const zone of Intl.supportedValuesOf("timeZone")) {
+        process.env.TZ = zone;
+        test(zone);
+      }
+    } finally {
+      if (previous === undefined) delete process.env.TZ;
+      else process.env.TZ = previous;
+    }
+  }
+|}]
+
 let test_dates () =
+  in_every_zone (fun zone ->
+    let april = Dates.make ~year:2026 ~month:4 ~day:5 () in
+    let september = Dates.make ~year:2026 ~month:9 ~day:28 () in
+    check ("Local journal dates and calendar weeks in " ^ zone)
+      (Dates.journal_day_of april = 20260405
+       && Dates.journal_title_of april = "Apr 5th, 2026"
+       && Dates.shift_day september 7 = Dates.make ~year:2026 ~month:10 ~day:5 ()));
   eqs "ordinal 1" "st" (Dates.ordinal_suffix 1);
   eqs "ordinal 2" "nd" (Dates.ordinal_suffix 2);
   eqs "ordinal 3" "rd" (Dates.ordinal_suffix 3);
@@ -604,9 +641,7 @@ let test_dates () =
   eqs "ordinal 22" "nd" (Dates.ordinal_suffix 22);
   eqs "ordinal 23" "rd" (Dates.ordinal_suffix 23);
   eqs "ordinal 31" "st" (Dates.ordinal_suffix 31);
-  (* 2026-09-27T12:00Z — noon UTC lands on the same calendar day in all
-     real timezones *)
-  let d = Dates.of_ms 1790510400000. in
+  let d = Dates.make ~year:2026 ~month:9 ~day:27 ~hours:12 () in
   eqs "journal title" "Sep 27th, 2026" (Dates.journal_title_of d);
   eqi "journal day" 20260927 (Dates.journal_day_of d);
   eqi "add_days +1" 20260928
@@ -1022,6 +1057,12 @@ let test_decode4 () =
     (fun xs ->
       String.concat ","
         (List.map (fun o -> Option.value ~default:"_" (Option.map string_of_int o)) xs));
+  let typed_children = List.init 4 (fun _ -> wmap [ol "number"]) @
+    [wmap [ol "number"; "block.temp/order-list-index", Wire.String "e"]] in
+  let parent = Decode.block_of_wire (wmap [ol "number"; "block/children", Wire.Array typed_children]) in
+  check "Nested list snapshots use the same marker format for every sibling"
+    (List.map (fun b -> b.Model.block_order_marker) parent.block_children
+     = List.map (fun label -> Some label) ["a"; "b"; "c"; "d"; "e"]);
   (* block/link {:db/id} stub *)
   let lb =
     Decode.block_of_wire
@@ -1112,6 +1153,18 @@ let test_decode5 () =
                 ; wmap [ ("ident", Wire.String "x") ]
                 ; wmap [ ("title", Wire.String "T2") ] ]) ]))
     (String.concat ",");
+  let route = Option.get (Decode.page_of_route_info (wmap [
+    "page-title", Wire.String "Route";
+    "tags", Wire.Array [
+      wmap ["ident", Wire.String "logseq.class/Page"; "title", Wire.String "Page";
+            "db/id", Wire.Int 1; "block/uuid", Wire.Uuid "page-class";
+            "icon", wmap ["type", Wire.kw "emoji"; "id", Wire.String "e1"]];
+      wmap ["ident", Wire.String "user.class/Team"; "title", Wire.String "Team";
+            "db/id", Wire.Int 2; "block/uuid", Wire.Uuid "team-class"]]])) in
+  check "Route tags keep visible chip identities and implicit inherited icons"
+    (route.page_tags = ["Team"] && route.page_tag_idents = ["user.class/Team"]
+     && route.page_tag_db_ids = [2] && route.page_tag_uuids = ["team-class"]
+     && route.page_tag_icons = [Node_icon.emoji "e1"]);
   check "icon"
     (Node_icon.decode
        (wmap [ ("type", Wire.kw "emoji"); ("id", Wire.String "e1") ])
@@ -1270,6 +1323,24 @@ let test_editor_state () =
     (removed.P.row_count = base.P.row_count
      && P.contains added present && not (P.contains removed present)
      && rows removed = rows base);
+  let journal = List.init 600 (fun i -> block ("root-" ^ string_of_int i) "") in
+  let check_move previous after =
+    let next = project ~previous ~reuse_roots:true after in
+    let expected = project after in
+    check "Reparented journal rows match full projection, including ancestors and key lookups"
+      (P.rows next = P.rows expected && List.for_all (fun row ->
+         P.row_for_key next (P.key row) = Some row) (P.rows expected));
+    next in
+  let before_move = project journal in
+  let indent = Option.get (Model.indent_blocks (page journal) ["root-593"]) in
+  let indented = check_move before_move indent.Model.page_blocks in
+  let outdent = Option.get (Model.outdent_blocks ~logical:false indent ["root-593"]) in
+  let lifted = check_move indented outdent.Model.page_blocks in
+  check "Local reparenting shares the journal index and preserves earlier snapshots"
+    (indented.P.base_index == before_move.base_index && lifted.base_index == before_move.base_index
+     && P.rows before_move = P.rows lifted && P.rows indented <> P.rows lifted);
+  let across = Option.get (Model.indent_blocks (page journal) ["root-64"]) in
+  ignore (check_move before_move across.Model.page_blocks);
   let initial = Option.get (P.key_for_uuid base ~scope:"main" ~uuid:"stable-key") in
   let removed_initial = project ~previous:base ~reuse_roots:true linked_tail in
   check "Deleting an indexed root clears it only in the new snapshot"
@@ -1715,6 +1786,16 @@ let test_cmdk_rows () =
   check "row page item"
     (it.Cmdk_state.iicon = Some (Node_icon.tabler "file") && it.act = Cmdk_state.Open_page "bu"
     && it.ititle = "T" && it.header = None);
+  let property =
+    wmap
+      [ ("logseq.property/built-in?", Wire.Bool true)
+      ; ("block/tags", Wire.List [ Wire.Keyword "logseq.class/Property" ])
+      ; ("block/title", Wire.String (Cmdk_state.pfts_open ^ "Deadline" ^ Cmdk_state.pfts_close))
+      ; ("block.temp/original-title", Wire.String "Deadline") ]
+  in
+  check "Cmd+K keeps only exact matches for highlighted built-in properties"
+    (Cmdk_state.keep_cmdk_row "Deadline" property
+     && not (Cmdk_state.keep_cmdk_row "Dead" property));
   let brow =
     wmap
       [ ("block/uuid", Wire.Uuid "bu2")
@@ -1841,6 +1922,7 @@ let test_cmdk_filter_dispatch ~finish =
   let timers = ref [] and searches = ref [] in
   let scheduler = Signal.scheduler () in
   let settle f = ignore (Ui_services.timers_timeout f 0) in
+  let held_search, release_search, _ = Ui_task.pending () in
   let row uuid = wmap ["block/uuid", Wire.Uuid uuid;
     "block/title", Wire.String uuid; "page?", Wire.Bool false] in
   let services = { (Cmdk_host.services ()) with
@@ -1863,7 +1945,9 @@ let test_cmdk_filter_dispatch ~finish =
               else "global-hit", 100 in
             wmap ["items", Wire.Array [row uuid]; "matched-count", Wire.Int total]
         | _ -> Wire.Array [] in
-      Ui_task.resolve answer) } in
+      if (match name, args with
+        | "thread-api/search-blocks", [_; Wire.String "held"; _] -> true
+        | _ -> false) then held_search else Ui_task.resolve answer) } in
       C.services_ref := Some services;
       let st = C.make ~register:false scheduler services in
       let dispatch_filter gid q =
@@ -1871,7 +1955,7 @@ let test_cmdk_filter_dispatch ~finish =
         C.run_item st (cmdk_item ~act:(C.Set_filter gid) "filter");
         if gid = C.G_current_page || gid = C.G_codes then (
           C.on_input st "needle";
-          List.iter (fun (ms, f) -> if ms = 300 then f ()) (List.rev !timers)) in
+          List.iter (fun (ms, f) -> if ms = C.search_debounce_ms then f ()) (List.rev !timers)) in
       dispatch_filter C.G_current_page "";
       settle (fun () ->
       check "Current-page dispatch resolves a zoom root to its page and retains scoped count"
@@ -1904,13 +1988,28 @@ let test_cmdk_filter_dispatch ~finish =
       C.on_input st "first"; C.on_input st "last";
       check "Input dispatch resets navigation and defers search"
         ((C.get st).hl = -1 && not (C.get st).mouse && !searches = []);
-      List.iter (fun (ms, f) -> if ms = 300 then f ()) (List.rev !timers);
+      List.iter (fun (ms, f) -> if ms = C.search_debounce_ms then f ()) (List.rev !timers);
       settle (fun () ->
       check "Only the latest debounced input produces results"
         (List.map fst !searches = ["last"] && (C.get st).input = "last");
+      let type_and_debounce input =
+        timers := [];
+        C.on_input st input;
+        List.iter (fun (ms, f) -> if ms = C.search_debounce_ms then f ()) !timers in
+      searches := [];
+      type_and_debounce "held";
+      type_and_debounce "intermediate";
+      type_and_debounce "latest";
+      check "Pending search keeps input responsive and replaces queued searches"
+        (List.map fst !searches = ["held"] && (C.get st).input = "latest");
+      release_search (wmap ["items", Wire.Array [row "stale-hit"]; "matched-count", Wire.Int 1]);
+      settle (fun () ->
+      check "Finishing an old search runs only the latest query"
+        (List.map fst !searches = ["latest"; "held"]
+         && !(st.source_query) = "latest");
       C.services_ref := previous_services;
       Signal.stabilize scheduler;
-      finish ()))) )
+      finish ())))) )
 
 let test_cmdk_empty_page_url ~finish =
   let module C = Cmdk_state in
@@ -2015,7 +2114,7 @@ let test_cmdk_block_reveal ~finish =
         let st = C.make ~register:false scheduler services in
         let sidebar = origin_shape = `Sidebar in
         let filter = if sidebar then Some C.G_nodes else None in
-        C.set st {C.initial_view with open_ = true; persist = false; sidebar; filter};
+        C.set st {C.initial_view with open_ = true; sidebar; filter};
         C.run_item st (cmdk_item ~act:(C.Open_block "block-b") "block");
         if sidebar then C.clear_filter st;
         ignore (Ui_services.timers_timeout (fun () ->
@@ -2220,7 +2319,7 @@ let test_cmdk_blank_sidebar_pin () =
         matches_shortcut = (fun _ _ -> false);
         sidebar_add_search = (fun query -> pinned := Some query) } in
     let st = C.make ~register:false (Signal.scheduler ()) services in
-    C.set st { C.initial_view with open_ = true; input; persist = false };
+    C.set st { C.initial_view with open_ = true; input };
     ignore (Cmdk_view.handle_keydown st
       { key = "Enter"; ctrl = false; meta = true; shift = false; alt = false;
         composing = false; query_text_selected = false });
@@ -2237,16 +2336,16 @@ let test_cmdk_whitespace_escape () =
         set_input_value = (fun _ -> ()) } in
     let st = C.make ~register:false (Signal.scheduler ()) services in
     C.set st
-      { C.initial_view with open_ = true; move_mode; input; persist = false;
+      { C.initial_view with open_ = true; move_mode; input;
         filter = (if move_mode then Some C.G_nodes else None) };
     ignore (C.clear_or_close st);
     let v = C.get st in
     (v.open_, v.input)
   in
   check "Cmd+K Escape closes whitespace-only queries in one press"
-    (escape ~move_mode:false "   " = (false, "   ")
-     && escape ~move_mode:false {js| |js} = (false, {js| |js})
-     && escape ~move_mode:true "   " = (false, "   ")
+    (escape ~move_mode:false "   " = (false, "")
+     && escape ~move_mode:false {js| |js} = (false, "")
+     && escape ~move_mode:true "   " = (false, "")
      && escape ~move_mode:false "query" = (true, ""))
 
 let test_cmdk_move_shift_return () =
@@ -3397,27 +3496,15 @@ let test_views_query () =
   (* query_value_block *)
   let parent =
     wmap
-      [ "logseq.property/query", wmap [ "block/uuid", Wire.Uuid "qb" ]
-      ; ( "block/children"
-        , Wire.Array
-            [ wmap [ "block/uuid", Wire.Uuid "qb" ]
-            ; wmap [ "block/uuid", Wire.Uuid "other" ] ] ) ]
+      [ "logseq.property/query", wmap
+          [ "block/uuid", Wire.Uuid "qb"; "block/title", Wire.String "(task Todo)" ] ]
   in
-  check "query value block"
+  check "query source is read through the property even without descendants"
     (match Views_query.query_value_block parent with
-     | Some b -> Wire.map_get_uuid b "block/uuid" = Some "qb"
+     | Some b -> Wire.map_get_string b "block/title" = Some "(task Todo)"
      | None -> false);
   check "query value missing"
-    (Views_query.query_value_block
-       (wmap [ "logseq.property/query", wmap [ "block/uuid", Wire.Uuid "qb" ] ])
-     = None);
-  check "query value bare uuid"
-    (Views_query.query_value_block
-       (wmap
-          [ "logseq.property/query", Wire.Uuid "qb"
-          ; "block/children"
-          , Wire.Array [ wmap [ "block/uuid", Wire.Uuid "qb" ] ] ])
-     <> None)
+    (Views_query.query_value_block (wmap []) = None)
 
 (* ---- views_table ---- *)
 
@@ -3493,7 +3580,39 @@ let test_views_table () =
     (Views_table.sortable col_title
     && not (Views_table.sortable { col_title with c_id = "select" })
     && Views_table.sortable
-         { col_title with c_id = "block.temp/refs-count" })
+         { col_title with c_id = "block.temp/refs-count" });
+  let empty_col =
+    Option.get (Views_table.column_of_property (wmap [ "db/ident", Wire.Keyword "p/y" ]))
+  in
+  let blocks = Hashtbl.create 1 in
+  Hashtbl.add blocks "row1" blk;
+  let state =
+    { (Views_state.empty_vstate ()) with
+      loading = false
+    ; columns = [ col_title; empty_col ]
+    ; blocks
+    ; data = Views_wire.VFlat
+        { rows = [ "row1" ]; count = 1; previews = Hashtbl.create 0; qprops = [] } }
+  in
+  let inst =
+    Views_state.make_with_state ~sched:(Signal.scheduler ())
+      ~kind:(Views_state.KTagPage "tag") ~feature:"class-objects"
+      ~owner:Wire.Nil state
+  in
+  let complete = Views_state.get inst in
+  check "tag tables show empty property columns by default"
+    (Views_table.visible_columns complete = [ col_title; empty_col ]);
+  let hidden =
+    { complete with hidden_explicit = true; hidden = Views_state.Sset.singleton empty_col.c_id }
+  in
+  check "tag tables respect manually hidden empty property columns"
+    (Views_table.visible_columns hidden = [ col_title ]);
+  check "node table columns retain readable minimum widths"
+    (Views_table.column_layout_min_width inst complete
+       (Views_table.title_column ()) = 180
+     && Views_table.column_layout_min_width inst complete
+          (Views_table.created_column ()) = 150
+     && Views_table.column_layout_min_width inst complete empty_col = 110)
 
 (* ---- popups_state ---- *)
 
@@ -3501,7 +3620,7 @@ let ac_it ?group label =
   Popups_state.mk_item ~key:label ~label ?group Popups_state.Noop
 
 let mk_ac kind =
-  { Popups_state.kind; x = 0.; y = 0.; cy = 0.; pos_pending = false
+  { Popups_state.kind; anchor = None; previous_results = None
   ; flip = None; flipx = None; query = ""
   ; tpos = 0; tlen = 0
   ; items = []; chosen = 0; auuid = ""; editor = None; replaced_source = None }
@@ -3601,6 +3720,11 @@ let test_popups_state () =
   check "contains_ci" (I18n.contains_ci "Hello World" "world");
   check "contains_ci miss" (not (I18n.contains_ci "abc" "z"));
   check "contains_ci empty" (I18n.contains_ci "abc" "");
+  check "substring lookup keeps empty search semantics"
+    (I18n.contains "" "" && I18n.contains_ci "Text" "" && I18n.index_ci "Text" "" = None);
+  check "substring lookup preserves case and mixed-language suffixes"
+    (I18n.contains "a中B" "中B" && not (I18n.contains "a中B" "中b")
+     && I18n.index_ci "a中B" "中b" = Some 1 && I18n.index_ci "a中B" "中bb" = None);
   (* with_headers: banner only on group transitions, only when shown *)
   let items =
     [ ac_it ~group:"g1" "Alpha"; ac_it ~group:"g1" "Beta"
@@ -4290,6 +4414,37 @@ let test_cards_state () =
        check "disabled flashcards block the modal entry point"
          (not (Runtime.signal_get cards.Cards_state.open_)))
 
+let test_cards_retry ~finish =
+  let saved = !model_stub and previous_cards = !Cards_state.st_ref
+  and previous_worker = !Runtime.worker in
+  Cards_state.st_ref := None;
+  model_stub := {Model.initial with repo=Some "flashcards-retry-fixture"};
+  let cards = Cards_state.init Signal.(value (state (scheduler ()) Model.initial)) in
+  let fail_decks = ref true in
+  let worker = Fake_worker.install (fun _ _ -> Wire.Array []) in
+  Runtime.worker := Some {worker with invoke_fn=(fun name args ->
+      if name = "thread-api/q" && !fail_decks then
+        Js.Promise.reject (Failure "deck fixture unavailable")
+      else worker.invoke_fn name args)};
+  Cards_state.open_cards None;
+  ignore (Js.Global.setTimeout ~f:(fun () ->
+    check "A rejected deck load leaves Flashcards open with a retry state"
+      (Runtime.signal_get cards.Cards_state.open_
+       && Runtime.signal_get cards.Cards_state.failed
+       && not (Runtime.signal_get cards.Cards_state.loading));
+    fail_decks := false;
+    Cards_state.reload cards;
+    ignore (Js.Global.setTimeout ~f:(fun () ->
+      check "Retry distinguishes an empty deck from a failed load"
+        (not (Runtime.signal_get cards.Cards_state.failed)
+         && not (Runtime.signal_get cards.Cards_state.loading)
+         && Runtime.signal_get cards.Cards_state.all_cards = []);
+      Cards_state.close cards;
+      Cards_state.st_ref := previous_cards;
+      Runtime.worker := previous_worker;
+      model_stub := saved;
+      finish ()) 0)) 0)
+
 let test_graphs_ops () =
   check "invalid_chars"
     (Graphs_ops.invalid_chars "a:b*c+d" = [ ':'; '*'; '+' ]);
@@ -4358,19 +4513,27 @@ let test_update3 () =
   let m2 = Update.update m (Action.Toast_dismiss_key "absent") in
   check "dismiss_key unknown keeps all"
     (List.length m2.Model.toasts = 3);
-  (* Navigate_to resets confirm alongside other page-local state *)
+  (* Navigate_to resets page-local UI state *)
   let dirty =
     { Model.initial with
-      Model.confirm = Some (Model.Confirm_delete_page ("u", "T", false)) }
+      Model.page_menu = Some (1., 2., 3., false, None) }
   in
-  check "navigate clears confirm"
+  check "navigate clears page_menu"
     ((Update.update dirty (Action.Navigate_to Model.All_pages))
-       .Model.confirm
+       .Model.page_menu
      = None)
 
 (* ---- runtime: nav_hash / nav mark / after_page_load ---- *)
 
 let test_runtime_nav () =
+  eqs "Export names strip leading separators and replace unsafe characters"
+    "user_graph_work_db" (Exporter.export_name {|/\user/graph:work\db|});
+  check "Cloud page and block links use web URLs"
+    (Page_ops.cloud_graph ~sync_server:None "graph-id");
+  check "Local UUIDs use desktop links"
+    (not (Page_ops.cloud_graph ~sync_server:None "00000000-1234-4567-8901-000000000001"));
+  check "Self-hosted graphs use desktop links"
+    (not (Page_ops.cloud_graph ~sync_server:(Some "https://example.org") "graph-id"));
   let saved_uuid = !Runtime.current_graph_uuid in
   Runtime.current_graph_uuid := None;
   eqs "nav_hash no uuid" "#/page/u" (Runtime.nav_hash "#/page/u");
@@ -4542,8 +4705,7 @@ let test_selected_uuids () =
     ; block "m" "Last" ]
   in
   let p = page tree in
-  S.extra_sources := [{ S.source_scope = "selection-side";
-    source_kind = S.Outliner; source_blocks = (fun () -> tree) }];
+  S.extra_sources := [S.make_block_source ~scope:"selection-side" ~kind:S.Outliner (fun () -> tree)];
   List.iter (fun (label, model, scope, expected) ->
       model_stub := model;
       S.st := Some (Signal.state sched
@@ -4582,8 +4744,7 @@ let test_scoped_keyboard_selection () =
           "parent" "Parent"; block "sibling" "Next sibling"] in
       model_stub := { Model.initial with route_page = Some
         (page [block "parent" "Main occurrence"; block "main-only" "Main tail"]) };
-      S.extra_sources := [{ S.source_scope = scope; source_kind = S.Outliner;
-        source_blocks = (fun () -> tree) }];
+      S.extra_sources := [S.make_block_source ~scope ~kind:S.Outliner (fun () -> tree)];
       let reset selected anchor =
         S.st := Some (Signal.state (Signal.scheduler ())
           { S.initial with selection_scope = scope;
@@ -4623,8 +4784,8 @@ let test_scoped_keyboard_selection () =
       S.extra_sources := [];
       let register_embed embed =
         let scope = Outliner_projection.embedded_scope ~scope:"main" embed in
-        S.extra_sources := [{S.source_scope = scope; source_kind = S.Outliner;
-          source_blocks = (fun () -> [S.rendered_block ~scope:"main" embed])}] in
+        S.extra_sources := [S.make_block_source ~scope ~kind:S.Outliner
+          (fun () -> [S.rendered_block ~scope:"main" embed])] in
       List.iter (fun embed ->
         model_stub := {Model.initial with route_page = Some
           (page [block "before-embed" "Before"; embed; block "after-embed" "After"])};
@@ -4687,8 +4848,8 @@ let test_scoped_keyboard_selection () =
         (S.is_selected_in_view ~scope:"other-embed" "linked" ("main", S.selected ()));
       check "Empty selection does not highlight an embedded occurrence"
         (not (S.is_selected_in_view ~scope:"other-embed" "linked" ("main", S.String_set.empty)));
-      let embedded scope owner = {S.source_scope = scope; source_kind = S.Outliner;
-        source_blocks = (fun () -> [{linked with Model.block_original = Some ("link", owner)}])} in
+      let embedded scope owner = S.make_block_source ~scope ~kind:S.Outliner
+        (fun () -> [{linked with Model.block_original = Some ("link", owner)}]) in
       S.extra_sources := [embedded "first-embed" "main"; embedded "second-embed" "main";
         embedded "nested-embed" "second-embed"];
       let collapsed = S.collapsed_ui_transform ~scope:"first-embed" "linked" true S.initial in
@@ -5124,16 +5285,18 @@ let test_sdk_write4 () =
      = None);
   (* flatten_batch: preorder fold, children before their siblings' rest,
      reversed acc — callers List.rev *)
+  let parent_uuid = "12345678-1234-4234-8234-123456789000" in
+  let child_uuid = "12345678-1234-4234-8234-123456789001" in
   let tree =
     Wire.Array
       [ wmap
           [ ("content", Wire.String "p")
-          ; ("uuid", Wire.Uuid "pu")
+          ; ("uuid", Wire.Uuid parent_uuid)
           ; ( "children"
             , Wire.Array
                 [ wmap
                     [ ("content", Wire.String "c")
-                    ; ("uuid", Wire.String "cu") ] ] ) ]
+                    ; ("uuid", Wire.String child_uuid) ] ] ) ]
       ]
   in
   let flats =
@@ -5143,7 +5306,7 @@ let test_sdk_write4 () =
   check "flatten_batch shape"
     (match flats with
      | [ (pu, "p", 1, None, _); (cu, "c", 2, Some pu', _) ] ->
-         pu = "pu" && cu = "cu" && pu' = "pu"
+         pu = parent_uuid && cu = child_uuid && pu' = parent_uuid
      | _ -> false)
 
 (* ---- Views_wire decoders ---- *)
@@ -5703,10 +5866,17 @@ let test_pure_helpers () =
 
   (* Icon_picker_names: the compiled-in table is populated *)
   check "icon names populated"
-    (Array.length Icon_picker_names.items > 1000);
+    (Array.length (Icon_picker_names.items ()) > 1000);
   check "icon names are (display, kebab) pairs"
-    (let d, k = Icon_picker_names.items.(0) in
+    (let d, k = (Icon_picker_names.items ()).(0) in
      String.length d > 0 && String.length k > 0);
+  check "stored picker ids resolve to the original registry names"
+    (Array.for_all
+       (fun (display, name) ->
+         Icons.app_ref_of_id (Icon_picker.icon_id display) = `app name)
+       (Icon_picker_names.items ()));
+  check "unlisted icon ids still use kebab case"
+    (Icons.app_ref_of_id "customExtensionIcon" = `app "custom-extension-icon");
 
   (* Version: generated once, populated *)
   check "version app set" (String.length Version.app > 0);
@@ -5727,14 +5897,22 @@ let test_delta_merge_sibling_order () =
   Hashtbl.add idx_nodes "c" old_c;
   List.iter (fun (label, children) ->
     let env : D.env =
-      { p; canon_nodes; idx_nodes; consumed = Hashtbl.create 1; failed = false } in
+      { p; destinations = D.destinations p; canon_nodes; idx_nodes; consumed = Hashtbl.create 1; failed = false } in
     let updated = D.splice_children env (Some "page") children 1 in
     check ("delta merges " ^ label ^ " siblings by patch order and UUID")
       (not env.failed && Hashtbl.mem env.consumed "page"
        && List.map (fun (block : Model.block) -> block.block_uuid, block.block_order) updated
           = [Some "a", Some "a1"; Some "c", Some "z9"; Some "d", Some "a1"; Some "z", Some "z1"]))
     ["sorted", [old_c; deleted; removed; a; d; z];
-     "unsorted", [d; old_c; z; deleted; a; removed]]
+     "unsorted", [d; old_c; z; deleted; a; removed]];
+  let env : D.env = {p; destinations = D.destinations p; canon_nodes; idx_nodes;
+    consumed = Hashtbl.create 1; failed = false} in
+  let misplaced = {a with Model.block_children = [old_c; deleted; d]} in
+  check "A committed move removes the optimistic child under a different parent"
+    (match D.splice_children env (Some "page") [misplaced] 1 with
+     | [parent; moved] -> moved.Model.block_uuid = Some "c"
+         && List.map (fun b -> b.Model.block_uuid) parent.block_children = [Some "d"]
+     | _ -> false)
 
 let test_coalesced_root_insertions () =
   let module D = Page_delta in
@@ -5752,7 +5930,7 @@ let test_coalesced_root_insertions () =
          Wire.kw "upsert", Wire.Array [pair uuid order]]]] in
   let apply old wire =
     let p = Option.get (D.parse wire) in
-    let env : D.env = {p; idx_nodes = Hashtbl.create 8; canon_nodes = Hashtbl.create 8;
+    let env : D.env = {p; destinations = D.destinations p; idx_nodes = Hashtbl.create 8; canon_nodes = Hashtbl.create 8;
       consumed = Hashtbl.create 8; failed = false} in
     List.iter (fun (b : Model.block) -> Hashtbl.add env.idx_nodes (Option.get b.block_uuid) b) old;
     D.SMap.iter (fun uuid wire -> Hashtbl.add env.canon_nodes uuid (Decode.block_of_wire wire)) p.canon;
@@ -5793,7 +5971,7 @@ let test_delta_preserves_embed_children () =
       affected=[];patches=(if membership then D.SMap.singleton "page"
         {D.base_rev=0;remove=D.SSet.empty;upsert=["embed-target","a1"]}
         else D.SMap.empty)} in
-    let env : D.env = {p;canon_nodes;idx_nodes;consumed=Hashtbl.create 1;failed=false} in
+    let env : D.env = {p;destinations=D.destinations p;canon_nodes;idx_nodes;consumed=Hashtbl.create 1;failed=false} in
     let updated = D.splice_children env (Some "page") [old] 1 in
     check ("delta preserves loaded children when an existing UUID becomes an embed: "
       ^ string_of_bool membership)
@@ -5821,7 +5999,7 @@ let test_delta_recursive_embed () =
     let canon_nodes = Hashtbl.create 1 and idx_nodes = Hashtbl.create 1 in
     Hashtbl.add canon_nodes "page-link" canonical;
     Hashtbl.add idx_nodes "source-parent" source;
-    let env : D.env = {p;canon_nodes;idx_nodes;consumed=Hashtbl.create 1;failed=false} in
+    let env : D.env = {p;destinations=D.destinations p;canon_nodes;idx_nodes;consumed=Hashtbl.create 1;failed=false} in
     let updated = D.splice_children env (Some "host")
       [occurrence "first"; occurrence "second"] 1 in
     let valid (outer : Model.block) = match outer.block_embed_children with
@@ -5958,12 +6136,16 @@ let () =
   test_props_value ();
   test_props_value2 ();
   test_scan_gate ();
+  Structure_sync_test.run ();
   (* Drive view tests run their worker-fed assertions on a promise tick;
      the summary + exit must wait for that stage. The parity suite runs
      first: it mounts its own app session and cleans up on its own drain
      stage, so it does not depend on the shared drive mount. *)
+  Ui_dom_web_regression_test.desktop_calls_and_backups ~finish:(fun () ->
+  Ui_dom_web_regression_test.worker_call_lifetime ~finish:(fun () ->
   Ui_dom_web_regression_test.page_rename_route ~finish:(fun () ->
   Theme_web_test.custom_css_graph_switch ~finish:(fun () ->
+  test_cards_retry ~finish:(fun () ->
   test_cmdk_filter_dispatch ~finish:(fun () ->
   test_cmdk_block_reveal ~finish:(fun () ->
   test_cmdk_empty_page_url ~finish:(fun () ->
@@ -5978,4 +6160,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ()))))))))))))
+          test_editor_cmds ())))))))))))))))

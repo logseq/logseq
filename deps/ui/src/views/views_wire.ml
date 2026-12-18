@@ -26,6 +26,18 @@ let ref_id v =
   | W.Map _ -> W.map_get_int v "db/id"
   | _ -> None
 
+(* Each block-ref-counts resource accepts at most 100 UUIDs. A tree can
+   exceed both that limit and the 25-resource limit of a snapshot. *)
+let ref_count_batches items =
+  let rec loop acc = function
+    | [] -> List.rev acc
+    | rest -> loop (List.take 100 rest :: acc) (List.drop 100 rest)
+  in
+  loop [] items
+
+let key_ref_counts uuids =
+  W.Array [ W.kw "block-ref-counts"; W.Array (List.map (fun uuid -> W.Uuid uuid) uuids) ]
+
 (* snapshot: {basis-rev, slots:{key->val}, groups} where slots key is
    [:resource <rk>] and val is {watch, value} *)
 let snapshot_slot_value snap rk =
@@ -80,6 +92,7 @@ type view_ent =
   ; vsorting : W.t option
   ; vfilters : W.t option
   ; vhidden : string list
+  ; vhidden_explicit : bool
   ; vordered : string list
   ; vpinned : string list (* property idents *)
   ; vsized : (string * int) list
@@ -160,6 +173,10 @@ let decode_view_ent (m : W.t) : view_ent option =
             str_list
               (Option.value (W.get m "logseq.property.table/hidden-columns")
                  ~default:W.Nil)
+        ; vhidden_explicit =
+            (match W.get m "logseq.property.table/hidden-columns" with
+             | Some W.Nil | None -> false
+             | Some _ -> true)
         ; vordered =
             str_list
               (Option.value
@@ -216,6 +233,26 @@ let gallery_dimensions view =
     when width > 0 && height > 0 ->
       max 100 (min 1024 width), max 100 (min 1024 height)
   | _ -> 220, 320
+
+let gallery_column_gap = 16
+let gallery_row_gap = 32
+
+let gallery_columns ~width ~card_width =
+  max 1 ((width + gallery_column_gap) / (card_width + gallery_column_gap))
+
+let gallery_image_dimensions ~width ~height ~natural_width ~natural_height =
+  match natural_width, natural_height with
+  | Some w, Some h when w > 0 && h > 0 ->
+      let scale = min 1. (min (float width /. float w) (float height /. float h)) in
+      let scaled x = max 1 (int_of_float (Float.round (float x *. scale))) in
+      scaled w, scaled h
+  | _ -> width, height
+
+let asset_file_label ~title ~uuid ~ext =
+  let name = if title = "" then uuid else title in
+  if ext = "" || (ext = "pdf" && title <> "") ||
+     Filename.check_suffix (String.lowercase_ascii name) ("." ^ String.lowercase_ascii ext)
+  then name else name ^ "." ^ ext
 
 let gallery_asset_ident ~asset_class ~infer ~cover_idents view =
   if asset_class then Some "block/uuid"
@@ -288,6 +325,14 @@ let join_flat_windows data windows =
       in
       VFlat { first with rows; previews }
   | _ -> data
+
+(* A total can be available before the first page of rows. *)
+let has_rows = function
+  | VFlat {rows; _} -> rows <> []
+  | VGrouped groups -> List.exists (fun g -> g.grows <> []) groups
+  | VGroupedList groups ->
+      List.exists (fun g -> List.exists (fun (_, rows) -> rows <> []) g.glparts) groups
+  | VEmpty -> false
 
 let row_count = function
   | VFlat { rows; count; _ } -> max count (List.length rows)
@@ -379,16 +424,17 @@ let slice_view_data (d : view_data) n : view_data =
         in
         VGroupedList (go_groups n [] gs)
 
-type row_window = { rows : string list; headers : string list }
+type row_window = { rows : string list; headers : string list; breadcrumbs : string list }
 
 (* Row uuids with index in [start, stop), plus the group-value and
    breadcrumb uuids of groups that overlap that range. Later groups are
    not walked once [stop] is reached. *)
 let row_window (d : view_data) ~start ~stop : row_window =
-  if stop <= start || start < 0 then { rows = []; headers = [] }
+  if stop <= start || start < 0 then { rows = []; headers = []; breadcrumbs = [] }
   else
     let rows = ref [] in
     let headers = ref [] in
+    let breadcrumbs = ref [] in
     let i = ref 0 in
     let add_header u = headers := u :: !headers in
     let eat_list xs =
@@ -432,14 +478,17 @@ let row_window (d : view_data) ~start ~stop : row_window =
                   if !i < stop then begin
                     let p0 = !i in
                     eat_list rs;
-                    if p0 < stop && !i > start && !i > p0 then add_header bu
+                    if p0 < stop && !i > start && !i > p0 then begin
+                      add_header bu;
+                      breadcrumbs := bu :: !breadcrumbs
+                    end
                   end)
                 g.glparts;
               note_overlap start_i (group_value_uuid g.glv);
               groups rest
         in
         groups gs);
-    { rows = List.rev !rows; headers = List.rev !headers }
+    { rows = List.rev !rows; headers = List.rev !headers; breadcrumbs = List.rev !breadcrumbs }
 
 let query_property_idents (v : W.t) : string list option =
   match W.get v "properties" with

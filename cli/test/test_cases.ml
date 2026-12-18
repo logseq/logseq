@@ -9,6 +9,111 @@ let unicode_text codepoints =
   Vec.string_concat ""
     (Vec.map Js.String.fromCodePoint (Vec.of_array codepoints))
 
+let bot_key =
+  Bot_session.{ graph = "test-graph"; bot_page = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    root = "11111111-1111-4111-8111-111111111111" }
+
+let bot_input revision outline_edn =
+  Bot_session.{ revision; outline_edn; human_blocks = [bot_key.root];
+    legacy_digest = Digest.to_hex (Digest.string outline_edn) }
+
+let bot_thread = "22222222-2222-4222-8222-222222222222"
+
+let bot_result =
+  Bot_session.{ reply = None; memory = []; memory_revision = "memory";
+    response_id = "33333333-3333-4333-8333-333333333333";
+    memory_id = "44444444-4444-4444-8444-444444444444" }
+
+let () =
+  test "Journal bot checkpoints missing startup sessions and runs only new input"
+    (fun () ->
+      let open Bot_session_manager in
+      let original = bot_input 1L "original" in
+      let startup = [ { root = bot_key.root; input = original } ] in
+      let manager =
+        initial { graph = bot_key.graph; bot_page = bot_key.bot_page; startup }
+        |> Result.get_ok
+      in
+      let scanned = step manager (Journal_observed { sequence = 1; roots = startup }) in
+      let session =
+        match scanned.effects with
+        | [ Open_session session ] -> session
+        | _ -> failwith "Expected to look for the startup block's checkpoint"
+      in
+      let opened = step scanned.next (Session_opened { session; result = New }) in
+      let checkpoint =
+        match opened.effects with
+        | [ Dispatch { checkpoint; effects = []; _ } ] -> checkpoint
+        | _ -> failwith "Missing startup checkpoint should be saved without executing"
+      in
+      let follow_up_id = "55555555-5555-4555-8555-555555555555" in
+      let follow_up =
+        { (bot_input 2L "original with follow-up") with
+          human_blocks = [ bot_key.root; follow_up_id ] }
+      in
+      let new_root = "66666666-6666-4666-8666-666666666666" in
+      let new_input = { (bot_input 2L "new request") with human_blocks = [ new_root ] } in
+      let roots = [ { root = bot_key.root; input = follow_up };
+                    { root = new_root; input = new_input } ] in
+      let reopened_scan = step manager (Journal_observed { sequence = 1; roots }) in
+      let open_session s result =
+        step reopened_scan.next (Session_opened { session = s; result })
+      in
+      let expect_start s result expected_input acknowledged =
+        match (open_session s result).effects with
+        | [ Dispatch { effects = [ Bot_session.Start { thread = None; input; _ };
+                                 Bot_session.Acknowledge [ id ] ]; _ } ]
+          when input = expected_input && id = acknowledged -> ()
+        | _ -> fail_test "Expected one turn and a reaction only for the new block"
+      in
+      match reopened_scan.effects with
+      | [ Open_session existing; Open_session added ] ->
+          expect_start existing (Restored { snapshot = checkpoint; outcomes = [] })
+            follow_up follow_up_id;
+          expect_start added New new_input new_root
+      | _ -> fail_test "Expected to open both Journal sessions");
+
+  test "Journal bot resumes edits after restarting without replaying a published turn"
+    (fun () ->
+      let directory = temp_dir "logseq-cli-bot-restart-" in
+      Fun.protect ~finally:(fun () -> remove_tree directory) (fun () ->
+          let store = Bot_store.{ directory } in
+          let open Bot_session in
+          let state = initial (empty bot_key) |> Result.get_ok in
+          let started = step state (Observed (bot_input 1L "original")) in
+          match started.effects with
+          | Start { run; _ } :: _ ->
+              let running = (step started.next (Thread_bound (run, bot_thread))).next in
+              let ready = (step running (Finished { run; applied = 1L; result = bot_result })).next in
+              let published = (step ready (Publication_finished (run, Committed 2L))).next in
+              Bot_store.save store bot_key (snapshot published);
+              let restored = Bot_store.load store bot_key |> Option.get |> initial |> Result.get_ok in
+              (match ((step restored (Observed (bot_input 3L "original"))).effects,
+                      (step restored (Observed (bot_input 4L "edited"))).effects) with
+              | [], [ Start { thread = Some id; _ } ] when id = bot_thread -> ()
+              | _ -> fail_test "Expected no replay and one resumed turn for the edit")
+          | _ -> fail_test "Expected a new turn"));
+
+  test "Journal bot steers an active run and discards an older result"
+    (fun () ->
+      let open Bot_session in
+      let state = initial (empty bot_key) |> Result.get_ok in
+      let started = step state (Observed (bot_input 1L "original")) in
+      match started.effects with
+      | Start { run; turn; _ } :: _ ->
+          let running = (step started.next (Thread_bound (run, bot_thread))).next in
+          let updated = bot_input 2L "original with follow-up" in
+          let steered = step running (Observed updated) in
+          (match steered.effects with
+          | [ Steer { run = active_run; input } ] when active_run = run && input = updated ->
+              let finished = step steered.next (Finished { run; applied = 1L; result = bot_result }) in
+              (match finished.effects with
+              | [ Start { thread = Some id; turn = continued; input; _ } ]
+                when id = bot_thread && continued = turn && input = updated -> ()
+              | _ -> fail_test "Expected the original turn to continue before publishing")
+          | _ -> fail_test "Expected the new input to steer the active run")
+      | _ -> fail_test "Expected a new turn")
+
 let () =
   test "json output renders transit quoted uuid as string" (fun () ->
       let uuid = "11111111-1111-4111-8111-111111111111" in
@@ -3536,16 +3641,85 @@ let () =
             Js.Promise.resolve pass)));
 
   let sync_graph_id = "11111111-1111-1111-1111-111111111111" in
-  let sync_remote_graph_transit =
-    "[[\"^ \",\"~:graph-name\",\"alpha\",\"~:graph-id\",\"~u" ^ sync_graph_id
-    ^ "\",\"~:graph-e2ee?\",false]]"
+  Array.iter
+    (fun (label, response, options, exit_code, expected) ->
+      test_promise ("sync grant-access " ^ label) (fun () ->
+          let root = temp_dir "logseq-cli-grant-" in
+          let server =
+            invoke_server (fun body ->
+                if Js.String.includes ~search:"db-sync-grant-graph-access" body
+                then response
+                else "null")
+          in
+          with_server server (fun base_url ->
+              let* output =
+                run_cli_p
+                  ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+                  (Array.append options
+                     [|
+                       "--root-dir";
+                       root;
+                       "--graph";
+                       "alpha";
+                       "sync";
+                       "grant-access";
+                       "--graph-id";
+                       sync_graph_id;
+                       "--email";
+                       "user@example.com";
+                     |])
+              in
+              remove_tree root;
+              assert_true "grant exit" (output.code = exit_code)
+                (Printf.sprintf "expected exit %d, got %d: %s %s" exit_code
+                   output.code output.stdout output.stderr);
+              Array.iter (expect_named_contains label output.stdout) expected;
+              Js.Promise.resolve pass)))
+    [|
+      ( "reports error in human output",
+        {|["~#error",["^ ","~:message","Missing public key"]]|},
+        [||],
+        1,
+        [| "Missing public key" |] );
+      ( "reports js/Error in JSON",
+        {|["~#js/Error",["^ ","~:message","Graph encryption key grant incomplete"]]|},
+        [| "--output"; "json" |],
+        1,
+        [| "\"status\":\"error\""; "Graph encryption key grant incomplete" |] );
+      ( "succeeds on nil",
+        "null",
+        [| "--output"; "json" |],
+        0,
+        [| "\"status\":\"ok\"" |] );
+    |];
+  let sync_remote_graph_transit graph_id =
+    "[\"^ \",\"~:graph-name\",\"alpha\",\"~:graph-id\",\"~u" ^ graph_id
+    ^ "\",\"~:graph-e2ee?\",false,\"~:schema-version\",\"65.40\"]"
   in
-  let sync_invoke_response download_requests body =
+  let invoke_args body =
+    match Json_util.object_of_json_string body with
+    | Some object_ -> (
+        match
+          Option.bind (Js.Dict.get object_ "argsTransit") Js.Json.decodeString
+        with
+        | Some args -> Transit_melange.Transit.Json.(of_string args |> to_edn)
+        | None ->
+            fail_test ("missing invoke argsTransit: " ^ body);
+            Edn_util.vector_vec Vec.empty)
+    | None ->
+        fail_test ("invalid invoke JSON body: " ^ body);
+        Edn_util.vector_vec Vec.empty
+  in
+  let sync_invoke_response ?(graph_ids = [ sync_graph_id ]) download_requests
+      body =
     if Js.String.includes ~search:"thread-api/set-db-sync-config" body then
       Some "true"
     else if
       Js.String.includes ~search:"thread-api/db-sync-list-remote-graphs" body
-    then Some sync_remote_graph_transit
+    then
+      Some
+        ("[" ^ String.concat "," (List.map sync_remote_graph_transit graph_ids)
+       ^ "]")
     else if Js.String.includes ~search:"thread-api/q" body then Some "0"
     else if
       Js.String.includes ~search:"thread-api/db-sync-download-graph-by-id" body
@@ -3556,6 +3730,72 @@ let () =
       fail_test ("unexpected invoke body: " ^ body);
       None)
   in
+  test_promise "sync download rejects an ambiguous remote graph name" (fun () ->
+      let root = temp_dir "logseq-cli-download-ambiguous-" in
+      let download_requests = ref 0 in
+      let graph_ids =
+        [ sync_graph_id; "22222222-2222-2222-2222-222222222222" ]
+      in
+      let server =
+        invoke_server (fun body ->
+            Option.get (sync_invoke_response ~graph_ids download_requests body))
+      in
+      with_server server (fun base_url ->
+          let* output =
+            run_cli_p
+              ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [|
+                "--root-dir"; root; "--graph"; "alpha"; "--output"; "json";
+                "sync"; "download";
+              |]
+          in
+          remove_tree root;
+          assert_true "download exit" (output.code = 1) output.stdout;
+          expect_named_contains "ambiguous name" output.stdout "ambiguous";
+          assert_true "no download" (!download_requests = 0)
+            "download started for an ambiguous graph";
+          Js.Promise.resolve pass));
+  test_promise "sync download sends the remote schema version" (fun () ->
+      let root = temp_dir "logseq-cli-download-schema-" in
+      let download_requests = ref 0 in
+      let download_body = ref None in
+      let server =
+        invoke_server (fun body ->
+            if
+              Js.String.includes
+                ~search:"thread-api/db-sync-download-graph-by-id" body
+            then download_body := Some body;
+            Option.get (sync_invoke_response download_requests body))
+      in
+      with_server server (fun base_url ->
+          let* output =
+            run_cli_p
+              ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [|
+                "--root-dir"; root; "--graph"; "alpha"; "--output"; "json";
+                "sync"; "download";
+              |]
+          in
+          remove_tree root;
+          ignore (expect_cli_exit_zero "sync download" output);
+          match !download_body with
+          | None ->
+              fail_test "missing download request";
+              Js.Promise.resolve pass
+          | Some body ->
+              let args_option = Edn_util.as_seq (invoke_args body) in
+              assert_true "invoke args vector" (Option.is_some args_option)
+                "download invoke arguments must be a vector";
+              let args = Option.get args_option in
+              assert_true "download arg count" (Vec.length args = 5)
+                "download must include the schema-version argument";
+              assert_true "fresh download flag"
+                (Edn_util.as_bool (Vec.nth args 3) = Some false)
+                "download must pass fresh=false before the schema version";
+              assert_true "remote schema version"
+                (Edn_util.as_string (Vec.nth args 4) = Some "65.40")
+                "download must pass the remote schema version";
+              Js.Promise.resolve pass));
   Array.iter
     (fun tag ->
       test_promise ("sync download rejects async " ^ tag) (fun () ->
@@ -3990,6 +4230,29 @@ let () =
               ("unexpected sync ensure-keys method order: "
               ^ Vec.string_concat " -> " !method_names)));
 
+  test_promise "sync status leaves worker credentials untouched" (fun () ->
+      let root = temp_dir "logseq-cli-sync-status-" in
+      let auth_updated = ref false in
+      let server =
+        invoke_server (fun body ->
+            if Js.String.includes ~search:"thread-api/sync-app-state" body then
+              auth_updated := true;
+            "[\"^ \",\"~:ws-state\",\"~:open\"]")
+      in
+      with_server server (fun base_url ->
+          write_file (Node.Path.join [| root; "cli.edn" |])
+            "{:refresh-token \"session\"}\n";
+          let* result =
+            run_cli_p
+              ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [| "--root-dir"; root; "--graph"; "alpha"; "sync"; "status" |]
+          in
+          remove_tree root;
+          ignore (expect_cli_exit_zero "sync status" result);
+          assert_true "sync status" (not !auth_updated)
+            "status must not overwrite refreshed tokens";
+          Js.Promise.resolve pass));
+
   test_promise "sync ensure-keys resolves auth file before uploading keys"
     (fun () ->
       let root = temp_dir "logseq-cli-sync-ensure-keys-auth-" in
@@ -4004,7 +4267,10 @@ let () =
       with_server server (fun base_url ->
           write_file auth_path
             "{\"provider\":\"cognito\",\"id-token\":\"id-token\",\"access-token\":\"access-token\",\"refresh-token\":\"refresh-token\",\"expires-at\":4102444800000}\n";
-          write_file config_path (Printf.sprintf "{:auth-path %S}\n" auth_path);
+          write_file config_path
+            (Printf.sprintf
+               "{:auth-path %S :oauth-token-endpoint %S :oauth-client-id %S}\n"
+               auth_path "https://auth.example.test/renew" "sync-client");
           let env = [| ("LOGSEQ_CLI_BASE_URL", base_url) |] in
           let* result =
             run_cli_p ~env
@@ -4027,205 +4293,15 @@ let () =
               (fun body ->
                 Js.String.includes ~search:"thread-api/sync-app-state" body
                 && Js.String.includes ~search:"auth/id-token" body
-                && Js.String.includes ~search:"id-token" body)
+                && Js.String.includes ~search:"id-token" body
+                && Js.String.includes ~search:"auth/refresh-token" body
+                && Js.String.includes ~search:"auth/oauth-token-url" body
+                && Js.String.includes ~search:"https://auth.example.test/renew" body
+                && Js.String.includes ~search:"auth/oauth-client-id" body
+                && Js.String.includes ~search:"sync-client" body)
               !invoke_calls
           then Js.Promise.resolve pass
           else fail_promise "missing sync-app-state auth payload"));
-
-  test_promise "agent bridge keeps codex alive and forwards worker env"
-    (fun () ->
-      let tmp = temp_dir "logseq-cli-agent-" in
-      let config_path = Node.Path.join [| tmp; "cli.edn" |] in
-      let codex_bin = Node.Path.join [| tmp; "fake-codex" |] in
-      let marker_path = Node.Path.join [| tmp; "codex-marker.txt" |] in
-      let worker_script = "/tmp/logseq-cli-test-db-worker-node.js" in
-      let agent_name = "agent-a" ^ control_char ^ "lock" in
-      let fake_codex_js =
-        Node.Path.join [| current_dirname; "fake_codex.js" |]
-      in
-      write_file codex_bin
-        ("#!/bin/sh\nexec " ^ Filename.quote Node.Process.argv.(0) ^ " "
-       ^ Filename.quote fake_codex_js ^ " \"$@\"\n");
-      chmod_sync codex_bin 0o755;
-      write_file config_path
-        (edn_map
-           [
-             (edn_keyword "agent-name", edn_string agent_name);
-             (edn_keyword "codex-bin", edn_string codex_bin);
-           ]);
-      let registry_page =
-        "{\"~:db/id\":100,\"~:block/uuid\":\"~uaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"~:block/name\":\"agentbridge\",\"~:block/title\":\"AgentBridge\"}"
-      in
-      let agent_page =
-        "{\"~:db/id\":101,\"~:block/uuid\":\"~ubbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\",\"~:block/name\":\"agent-a\",\"~:block/title\":\"agent-a\"}"
-      in
-      let master_block =
-        "{\"~:db/id\":110,\"~:block/uuid\":\"~ucccccccc-cccc-4ccc-8ccc-cccccccccccc\",\"~:block/title\":\"AgentBridge \
-         master \
-         prompt\",\"~:block/order\":1,\"~:block/_parent\":[{\"~:db/id\":111,\"~:block/title\":\"Graph \
-         master \
-         prompt\",\"~:block/order\":1,\"~:block/tags\":[{\"~:db/ident\":\"~:logseq.class/Code-block\"}]}]}"
-      in
-      let responses =
-        [|
-          registry_page;
-          agent_page;
-          agent_page;
-          master_block;
-          registry_page;
-          "";
-          "";
-        |]
-      in
-      let post_index = ref 0 in
-      let event_response = ref None in
-      let server =
-        create_server (fun[@u] req res ->
-            let body = ref "" in
-            req_set_encoding req "utf8";
-            req_on_data req "data" (fun[@u] chunk -> body := !body ^ chunk);
-            req_on_end req "end" (fun[@u] () ->
-                if req_method req = "GET" && req_url req = "/v1/events" then (
-                  res_write_head res 200
-                    (Js.Dict.fromArray
-                       [| ("Content-Type", "text/event-stream") |]);
-                  res_write res "\n";
-                  event_response := Some res)
-                else if req_method req <> "POST" || req_url req <> "/v1/invoke"
-                then
-                  write_json res 400
-                    (error_response
-                       ("unexpected " ^ req_method req ^ " " ^ req_url req))
-                else if !post_index >= Array.length responses then
-                  write_json res 400
-                    (error_response ("unexpected extra request: " ^ !body))
-                else
-                  let transit = responses.(!post_index) in
-                  incr post_index;
-                  let result_transit =
-                    if transit = "" then "[]" else "[" ^ transit ^ "]"
-                  in
-                  write_json res 200 (json_response result_transit)))
-      in
-      with_server server (fun base_url ->
-          Js.Promise.make (fun ~resolve ~reject ->
-              let child =
-                spawn_cli_async
-                  ~env:
-                    [|
-                      ("LOGSEQ_CLI_BASE_URL", base_url);
-                      ("LOGSEQ_DB_WORKER_NODE_SCRIPT", worker_script);
-                      ("AGENT_BRIDGE_TEST_MARKER", marker_path);
-                    |]
-                  [|
-                    "--root-dir";
-                    tmp;
-                    "--config";
-                    config_path;
-                    "--graph";
-                    "alpha";
-                    "agent";
-                    "bridge";
-                  |]
-              in
-              let stdout = ref "" in
-              let stderr = ref "" in
-              let finished = ref false in
-              stream_set_encoding child##stdout "utf8";
-              stream_set_encoding child##stderr "utf8";
-              stream_on_data child##stdout "data" (fun[@u] chunk ->
-                  stdout := !stdout ^ chunk);
-              stream_on_data child##stderr "data" (fun[@u] chunk ->
-                  stderr := !stderr ^ chunk);
-              child_on_error child "error" (fun[@u] exn -> (reject exn [@u]));
-              let cleanup_and_resolve value =
-                if not !finished then (
-                  finished := true;
-                  child_kill child "SIGTERM";
-                  Option.iter (fun res -> res_end res "") !event_response;
-                  remove_tree tmp;
-                  resolve value [@u])
-              in
-              let cleanup_and_fail message =
-                if not !finished then (
-                  finished := true;
-                  child_kill child "SIGTERM";
-                  Option.iter (fun res -> res_end res "") !event_response;
-                  remove_tree tmp;
-                  reject_with_assertion reject message)
-              in
-              let remaining_attempts = ref 50 in
-              let interval = ref None in
-              let tick () =
-                if Node.Fs.existsSync marker_path then (
-                  Option.iter clear_interval !interval;
-                  let marker = read_file marker_path in
-                  let owner_path =
-                    Node.Path.join
-                      [|
-                        tmp;
-                        "agent-bridge-locks";
-                        encode_uri_component "alpha"
-                        ^ "--"
-                        ^ encode_uri_component agent_name
-                        ^ ".lock";
-                        "owner.edn";
-                      |]
-                  in
-                  if marker <> worker_script then
-                    cleanup_and_fail
-                      ("worker script env was not forwarded: "
-                      ^ Js.Json.stringify (Js.Json.string marker))
-                  else if not (Node.Fs.existsSync owner_path) then
-                    cleanup_and_fail
-                      ("missing agent bridge owner: " ^ owner_path)
-                  else (
-                    ignore
-                      (expect_valid_edn "agent bridge owner"
-                         (read_file owner_path));
-                    if
-                      not
-                        (Js.String.includes
-                           ~search:
-                             "Codex master session started: cli-live-session"
-                           !stdout)
-                    then
-                      cleanup_and_fail
-                        (Printf.sprintf
-                           "master session log missing:\n\
-                            stdout:\n\
-                            %s\n\
-                            stderr:\n\
-                            %s"
-                           !stdout !stderr)
-                    else cleanup_and_resolve pass))
-                else (
-                  decr remaining_attempts;
-                  if !remaining_attempts <= 0 then (
-                    Option.iter clear_interval !interval;
-                    cleanup_and_fail
-                      (Printf.sprintf
-                         "fake codex did not stay alive long enough to write \
-                          marker\n\
-                          stdout:\n\
-                          %s\n\
-                          stderr:\n\
-                          %s"
-                         !stdout !stderr)))
-              in
-              interval := Some (set_interval (fun () -> tick ()) 100);
-              child_on_exit child "exit" (fun[@u] code ->
-                  if (not !finished) && not (Node.Fs.existsSync marker_path)
-                  then (
-                    Option.iter clear_interval !interval;
-                    cleanup_and_fail
-                      (Printf.sprintf
-                         "agent bridge exited before fake codex marker; code=%d\n\
-                          stdout:\n\
-                          %s\n\
-                          stderr:\n\
-                          %s"
-                         code !stdout !stderr))))));
 
   test_promise "fetch timeout exits non-zero with timeout message" (fun () ->
       Js.Promise.make (fun ~resolve ~reject ->

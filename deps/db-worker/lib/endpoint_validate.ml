@@ -1,13 +1,6 @@
 (* Port of the validate endpoints in frontend.worker.handler.export
    (src/main/frontend/worker/handler/export.cljs).
-
-   Endpoints registered at module load:
-     thread-api/validate-db
-     thread-api/recompute-checksum-diagnostics
-   init () wiring: Worker_core.init touches
-     Endpoint_validate.validate_db_endpoint
-     Endpoint_validate.recompute_checksum_diagnostics *)
-
+   Endpoint registration is explicit in init (). *)
 
 let arg args i = List.nth_opt args i
 
@@ -32,8 +25,6 @@ let validate_db_endpoint args =
         | _ -> true
       in
       Db_worker_effect.pure (Worker_db_validate.validate_db ~fix conn)
-
-let () = Dispatcher.register "thread-api/validate-db" validate_db_endpoint
 
 (* cljs checksum-diagnostics helper *)
 let checksum_diagnostics repo =
@@ -72,11 +63,7 @@ let recompute_checksum_diagnostics args =
         | _ -> None
       in
       (match recomputed with
-       | Some (Wire.String checksum)
-         when not (Sync_client_op.checksum_exempted repo) ->
-           (* skip the write-back once exempt writes exist: the stored
-              checksum is a server image (gc'd ghosts stay counted) that
-              a local recompute cannot reproduce *)
+       | Some (Wire.String checksum) ->
            (match Sync_state.client_ops_conn_opt repo with
             | Some _client_ops_conn ->
                 Sync_client_op.update_local_checksum repo checksum
@@ -100,6 +87,10 @@ let recompute_checksum_diagnostics args =
       in
       Db_worker_effect.pure result
 
-let () =
+let register_recompute_checksum_diagnostics () =
   Dispatcher.register "thread-api/recompute-checksum-diagnostics"
     recompute_checksum_diagnostics
+
+let init () =
+  Dispatcher.register "thread-api/validate-db" validate_db_endpoint;
+  register_recompute_checksum_diagnostics ()

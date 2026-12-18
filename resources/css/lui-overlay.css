@@ -515,16 +515,6 @@
   opacity: 0.6;
 }
 
-/* the fade-in is a keyframe animation — animations have no prop */
-.ui__tooltip-content {
-  animation: lui-fade-zoom-in 120ms ease-out;
-}
-
-/* the diamond arrow needs a 45deg transform — transforms have no prop */
-.ui__tooltip-arrow {
-  transform: rotate(45deg);
-}
-
 /* child-brightens-on-parent-hover — a descendant relationship props
    can't express (no group-hover channel) */
 
@@ -1408,12 +1398,6 @@ select.form-select {
   display: none;
 }
 
-.ls-dialog-title-lg {
-  font-size: 1.5rem;
-  font-weight: 700;
-  margin: 0 0 0.5rem;
-}
-
 .ls-pad {
   padding: 0.5rem;
 }
@@ -1645,26 +1629,6 @@ select.form-select {
 .ls-table-rows div[data-viewport-type='window'] {
   min-width: 100%;
   width: auto !important;
-}
-
-/* cljs .ls-table-cell { @apply h-full max-h-[33px] overflow-hidden } —
-   caps row height and clips cell content. Inside .ls-table-rows the
-   content band is 32px (33px box minus the border-b separator). */
-.ls-table-cell {
-  height: 100%;
-  max-height: 33px;
-  overflow: hidden;
-}
-
-.ls-table-rows .ls-table-cell {
-  height: 32px;
-  max-height: 32px;
-}
-
-.ls-table-cell > div {
-  height: 100%;
-  min-width: 0;
-  overflow: hidden;
 }
 
 /* cljs table row selection is bg-muted via :has(.ui__checkbox
@@ -1934,30 +1898,11 @@ html[data-theme=light] {
   box-shadow: none;
 }
 
-/* file page (#/file/<path>) — cljs file.cljs mounts CodeMirror inside
-   .extensions__code; the lang badge is absolutely pinned top-right
-   (extensions/code.css) so the wrapper needs position:relative, and the
-   title matches master's h1.title sizing */
-.ls-file-page .extensions__code {
-  position: relative;
-}
-.ls-file-page .extensions__code-lang {
-  position: absolute;
-  top: 0;
-  right: 0;
-  width: fit-content;
-  padding: 4px 6px;
-  line-height: 1em;
-  font-size: 0.875rem;
-  opacity: 0.8;
-  z-index: 1;
-  background: var(--ls-secondary-background-color);
-}
 .ls-file-page .page-title {
   font-size: var(--ls-page-title-size, 32px);
   font-weight: 500;
   line-height: 1.38;
-  margin: 0.2em 0;
+  margin: 0.2em 0 0;
 }
 
 /* menu labels must size to content and only shrink into ellipsis when

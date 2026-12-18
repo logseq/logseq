@@ -134,15 +134,24 @@ let leave_graph ~uuid : bool Js.Promise.t =
 let uuid_color uuid =
   let h = ref 0 in
   String.iter (fun c -> h := (!h * 31 + Char.code c) land 0xffffff) uuid;
-  Printf.sprintf "hsl(%d,60%%,70%%)" (!h mod 360)
+  Printf.sprintf "hsla(%d,60%%,70%%,0.314)" (!h mod 360)
 
 (* cljs initials: 2 leading graphemes for latin/number-leading names,
    else 1 — covers the account names we render *)
 let initials name =
   let s = String.trim name in
   if s = "" then ""
-  else if String.length s >= 2 then String.uppercase_ascii (String.sub s 0 2)
-  else String.uppercase_ascii s
+  else
+    let first = String.get_utf_8_uchar s 0 in
+    let width = Uchar.utf_decode_length first in
+    let latin_or_digit = match s.[0] with
+      | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' -> true
+      | _ -> false in
+    let width =
+      if latin_or_digit && width < String.length s then
+        width + Uchar.utf_decode_length (String.get_utf_8_uchar s width)
+      else width in
+    String.uppercase_ascii (String.sub s 0 width)
 
 (* cljs email-util defaults to masking unless the graph opts out. *)
 let mask_emails config =
@@ -159,9 +168,11 @@ let avatar_of ms (usig : Model.rtc_user Signal.signal) : t =
       | None -> ""
       | Some email -> if mask_emails m.graph_config then Page_menu.mask_email email else email)
       ms usig)
-    (Lui_elements.avatar ~key:u.ru_uuid ~width:20 ~height:20
-     ~background:(uuid_color u.ru_uuid)
-     ~text:(reactive (fun u -> initials u.Model.ru_name) usig) [])
+    (Ui_components.with_props [Ui_components.Prop.font_size "11px";
+                               Ui_components.Prop.font_weight 600]
+       (Lui_elements.avatar ~key:u.ru_uuid ~width:20 ~height:20
+          ~background:(uuid_color u.ru_uuid)
+          ~text:(reactive (fun u -> initials u.Model.ru_name) usig) []))
 
 (* ---------- members panel (dialog body) ---------- *)
 
@@ -235,9 +246,10 @@ let members_view ms ~in_settings ~repo ~session : t =
     let status_st = Signal.state ctx.ui_scheduler `Loading in
     let email_st = Signal.state ctx.ui_scheduler "" in
     let inviting_st = Signal.state ctx.ui_scheduler false in
-    let invite_disabled = Logseq_el.own ctx
-        (Signal.map2 (fun email inviting -> String.trim email = "" || inviting)
-           (Signal.value email_st) (Signal.value inviting_st)) in
+    (* Master's invite button stays enabled while empty; submit itself is
+       the validation gate, so an empty click is simply a no-op. Disable
+       only while an invitation request is in flight. *)
+    let invite_disabled = Signal.value inviting_st in
     let current () =
       Ui_effect.alive ctx.ui_scope && Runtime.repo () = repo
       && Option.equal ( == ) (Rtc_flows.graph_session ()) (Some session)
@@ -253,26 +265,47 @@ let members_view ms ~in_settings ~repo ~session : t =
       let latest () = Ui_effect.is_current refresh_request ticket in
       Runtime.signal_set status_st
         (if Runtime.signal_get members_st = None then `Loading else `Idle);
+      (* A local-only graph has no remote id: that is a setup state, not
+         a fetch failure, so it resolves instead of rejecting. *)
       let request =
         let* result = Runtime.invoke1 "thread-api/get-rtc-graph-uuid" (Wire.String repo) in
         if not (current () && latest ()) then Js.Promise.reject Ui_task.Cancelled
         else match Wire.as_uuid result with
-        | None -> Js.Promise.reject (Failure "Missing remote graph ID")
+        | None -> Js.Promise.resolve `Local_graph
         | Some uuid ->
             let* members = fetch_members uuid in
-            Js.Promise.resolve (uuid, members)
+            Js.Promise.resolve (`Members (uuid, members))
       in
       run request
         ~ok:(fun result ->
           if latest () then begin
-            Runtime.signal_set members_st (Some result);
-            Runtime.signal_set status_st `Idle
+            match result with
+            | `Members (uuid, members) ->
+                Runtime.signal_set members_st (Some (uuid, members));
+                Runtime.signal_set status_st `Idle
+            | `Local_graph ->
+                Runtime.signal_set members_st None;
+                Runtime.signal_set status_st `Local_graph
           end)
         ~error:(fun error ->
           if latest () then begin
             Ui_services.log_error ("Could not load collaborators", error);
             Runtime.signal_set status_st `Failed
           end)
+    in
+    let start_sync () =
+      (* Same confirm-then-upload flow as the header cloud button, with
+         a members refresh once the upload lands the remote id. *)
+      Dialogs_state.ask
+        ~title:""
+        ~desc:(I18n.t1 "graph/upload-local-confirm-desc" (Graphs_ops.short_name repo))
+        ~on_confirm:(fun () ->
+          ignore
+            ((let* () = Graphs_ops.upload repo in
+              if current () then refresh ();
+              Js.Promise.resolve ())
+             |> Js.Promise.catch (fun _ -> Js.Promise.resolve ())))
+        ()
     in
     let submit uuid =
       let email = String.trim (Runtime.signal_get email_st) in
@@ -305,15 +338,18 @@ let members_view ms ~in_settings ~repo ~session : t =
           column ~gap:4
             (List.map (fun m -> member_row ms ~manager ~uuid m ~current ~refresh) members
              @ if manager then
-                 [ column ~key:"collab-form" ~gap:16 ~margin_top:16
+                 [ row ~key:"collab-form" ~orientation:(if in_settings then `horizontal else `vertical)
+                     ~gap:(if in_settings then 8 else 16) ~margin_top:16 ~cross:(if in_settings then `center else `stretch)
                      [ Ui_components.input ~key:"collab-in" ~style_class:"ui__input"
-                         ?height:(if in_settings then Some 40 else None)
+                         ?grow:(if in_settings then Some 1. else None) ~min_width:0
+                         ?height:(if in_settings then Some Settings_controls.field_height else None)
                          ~text_signal:(Signal.value email_st)
                          ~disabled_signal:(Signal.value inviting_st)
                          ~placeholder:(T.t "collaboration/email-address")
                          ~on_input:(Runtime.signal_set email_st)
                          ~on_submit:(fun _ -> submit uuid) []
                      ; Ui_components.button ~key:"collab-invite-btn" ~variant:`primary
+                         ?size:(if in_settings then Some `sm else None)
                          ~text:(T.t "collaboration/invite")
                          ~disabled_signal:invite_disabled
                          ~on_press:(fun _ -> submit uuid) []
@@ -324,6 +360,12 @@ let members_view ms ~in_settings ~repo ~session : t =
     let status_section = function
       | `Idle -> fragment []
       | `Loading -> text ~value:(T.t "ui/loading") []
+      | `Local_graph ->
+          column ~gap:8
+            [ text ~value:(T.t "collaboration/graph-not-synced") []
+            ; Ui_components.button ~variant:`primary ~text:(T.t "sync/start-sync")
+                ~on_press:(fun _ -> if current () then start_sync ()) []
+            ]
       | `Failed ->
           column ~gap:8
             [ text ~value:(T.t "sync/something-wrong") []
@@ -376,12 +418,12 @@ let widget (ms : Model.t Signal.signal) : t =
          && model.Model.repo <> None
          && (resolved = model.Model.repo || model.Model.rtc <> None)
       then row ~key:"collab" ~gap:4 ~cross:`center
-       [ Ui_components.icon_button ~variant:`ghost ~key:"collab-btn" ~size:`icon
+       [ Ui_components.button ~variant:`ghost ~key:"collab-btn" ~size:`sm ~text:""
            ~style_class:"ui__button as-ghost"
-           ~icon:(`app "user-plus")
-           ~label:"rtc collaborators"
+           ~width:32 ~height:32 ~padding:0 ~main:`center ~cross:`center
+           ~label:(T.t "collaboration/invite")
            ~on_press:(fun _ -> Dialogs_state.open_ "rtc-collaborators")
-           []
+           [Icons.raw ~size:18. "user-plus"]
        ; keyed
            ~source:(reactive (fun (model : Model.t) ->
              match model.rtc with

@@ -117,21 +117,71 @@ let column_size (c : V.column) =
 
 let column_width (s : V.vstate) (c : V.column) =
   if c.V.c_id = "id" then 48
-  else
-    match s.V.table_resize with
-    | Some resize when resize.V.resize_view = s.V.view_uuid &&
-        resize.V.resize_column = c.V.c_id -> resize.V.resize_preview
-    | _ -> Option.value (V.Smap.find_opt c.V.c_id s.V.sized) ~default:(column_size c)
+  else Option.value (V.Smap.find_opt c.V.c_id s.V.sized) ~default:(column_size c)
+
+let bind_width ~width_signal elem =
+  Ui_parts.int_prop L.WidthValue ~value_signal:width_signal
+    (Ui_parts.int_prop L.MinWidth ~value_signal:width_signal elem)
+
+let is_node_table (inst : V.inst) =
+  match inst.V.kind with
+  | V.KTagPage _ | V.KPropertyPage _ -> true
+  | _ -> false
+
+(* Tag and property views can grow many property columns.  Their default
+   columns share the available width by grow weight instead of imposing
+   fixed pixel widths that clip the trailing columns; explicitly resized
+   columns keep their pixel width and grow weight zero. *)
+let column_layout_width (inst : V.inst) (s : V.vstate) (c : V.column) =
+  if is_node_table inst && c.V.c_id <> "select" then
+    match V.Smap.find_opt c.V.c_id s.V.sized with
+    | Some width -> width
+    | None -> 0
+  else column_width s c
+
+let node_column_weight (c : V.column) =
+  match c.V.c_id with
+  | "block/title" -> 300
+  | "block/created-at" | "block/updated-at" -> 260
+  | _ -> if c.V.c_type = "datetime" then 260 else 165
+
+let node_column_min_width (c : V.column) =
+  match c.V.c_id with
+  | "block/title" -> 180
+  | "block/created-at" | "block/updated-at" -> 150
+  | _ -> if c.V.c_type = "datetime" then 150 else 110
+
+let column_layout_min_width (inst : V.inst) (s : V.vstate) (c : V.column) =
+  if is_node_table inst && c.V.c_id <> "select" then
+    match V.Smap.find_opt c.V.c_id s.V.sized with
+    | Some width -> width
+    | None -> node_column_min_width c
+  else column_layout_width inst s c
+
+let bind_column_layout inst c ~width_signal elem =
+  let min_width_signal =
+    Signal.map (fun s -> column_layout_min_width inst s c) (sig_of inst) in
+  let elem =
+    Ui_parts.int_prop L.WidthValue ~value_signal:width_signal
+      (Ui_parts.int_prop L.MinWidth ~value_signal:min_width_signal elem)
+  in
+  if is_node_table inst && c.V.c_id <> "select" then
+    Ui_parts.float_prop L.GrowValue
+      ~value:(float_of_int (node_column_weight c))
+      elem
+  else elem
 
 let with_column_width inst c elem =
-  Ui_parts.int_prop L.WidthValue
-    ~value:(reactive (fun s -> column_width s c) (sig_of inst))
-    (Ui_parts.int_prop L.MinWidth
-       ~value:(reactive (fun s -> column_width s c) (sig_of inst)) elem)
+  bind_width ~width:(reactive (fun s -> column_width s c) (sig_of inst)) elem
+
+let with_header_column_width inst c elem =
+  bind_column_layout inst c
+    ~width_signal:(reactive (fun s -> column_layout_width inst s c) (sig_of inst))
+    elem
 
 let inner_cell children =
   Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
-    (row ~cross:`center ~height:32 ~padding_horizontal:8 ~min_width:0 children)
+    (row ~cross:`center ~grow:1. ~height:32 ~padding_horizontal:8 ~min_width:0 children)
 
 let created_column () : V.column =
   builtin_column "block/created-at" (I.t "page/created-at") "datetime" ()
@@ -176,14 +226,16 @@ let column_of_ident (s : V.vstate) (ident : string) : V.column option =
       Some
         (builtin_column ident
            (I.built_in_display_title ~ident ~fallback ())
-           "datetime" ())
+           "raw-number" ())
   | "logseq.property/type" ->
       (match Hashtbl.find_opt s.V.all_props ident with
        | Some p -> column_of_property p
        | None -> Some (builtin_column ident (I.t "property.built-in/type") "default" ()))
   | _ when
-      String.length ident > 7
-      && String.sub ident 0 7 = "logseq." -> None
+      List.mem ident
+        [ "logseq.property/hide?"; "logseq.property/built-in?"
+        ; "logseq.property.class/properties"; "logseq.property.asset/checksum"
+        ; "logseq.property/created-from-property" ] -> None
   | _ -> (
       match Hashtbl.find_opt s.V.all_props ident with
       | Some p -> column_of_property p
@@ -194,11 +246,14 @@ let column_of_ident (s : V.vstate) (ident : string) : V.column option =
                (I.built_in_display_title ~ident ~fallback ())
                "default" ()))
 
-let sort_query_columns cols =
+let sort_query_columns (s : V.vstate) cols =
   let order (c : V.column) =
     match c.V.c_prop with
     | Some p -> W.get p "block/order"
-    | None -> None
+    | None -> (
+        match Hashtbl.find_opt s.V.all_props c.V.c_id with
+        | Some p -> W.get p "block/order"
+        | None -> None)
   in
   List.stable_sort
     (fun a b ->
@@ -216,9 +271,11 @@ let build_columns ?state (inst : V.inst) (properties : W.t list) : V.column list
   let with_tags =
     if List.exists (fun c -> c.V.c_id = "block/tags") props then props
     else
-      props @
+      (* cljs build-columns conjs the synthetic tags property onto the seq
+         produced by remove, which prepends it before schema properties. *)
       [{ (builtin_column "block/tags" (I.t "property.built-in/tags") "node" ()) with
         V.c_many = true }]
+      @ props
   in
   match inst.V.kind with
   | V.KAllPages ->
@@ -244,7 +301,7 @@ let build_columns ?state (inst : V.inst) (properties : W.t list) : V.column list
   | V.KQuery _ ->
       (* cljs get-query-columns: build-columns over view-data :properties
          (idents); created/updated only when pulled for advanced queries *)
-      let qcols = sort_query_columns (List.filter_map (column_of_ident s) s.V.query_idents) in
+      let qcols = sort_query_columns s (List.filter_map (column_of_ident s) s.V.query_idents) in
       let tail =
         if s.V.is_advanced then []
         else [ (created_column ()); (updated_column ()) ]
@@ -259,16 +316,18 @@ let build_columns ?state (inst : V.inst) (properties : W.t list) : V.column list
          else [])
 
 let visible_columns (s : V.vstate) =
+  let hidden = V.effective_hidden s in
   let cols =
     List.filter
       (fun c ->
         c.V.c_id <> "id" && (not (Ui_services.env_publishing ()) || c.V.c_id <> "select")
-        && (c.V.c_disable_hide || not (V.Sset.mem c.V.c_id s.V.hidden)))
+        && not (V.Sset.mem c.V.c_id hidden))
       s.V.columns
   in
   match s.V.ordered with
   | [] -> cols
   | ord ->
+      let ord = "select" :: List.filter (fun id -> id <> "select") ord in
       let firsts =
         List.filter_map
           (fun id -> List.find_opt (fun c -> c.V.c_id = id) cols)
@@ -276,7 +335,7 @@ let visible_columns (s : V.vstate) =
       in
       firsts
       @ List.filter
-          (fun c -> c.V.c_id = "select" || not (List.mem c.V.c_id ord))
+          (fun c -> not (List.mem c.V.c_id ord))
           cols
 
 (* The rendered row puts the checkbox and pinned property cells first. *)
@@ -390,22 +449,10 @@ let select_row_control ?hovered ?rows inst item : t =
     | Some hovered ->
         Logseq_el.own ctx (Signal.map2 (fun hovered selected -> hovered || selected) hovered shown)
     | None -> shown in
-  let checkbox =
-    checkbox_control ~jtrigger:true ~id ~aria_label:(I.t "view.table/select-row")
+  checkbox_control ~jtrigger:true ~id ~aria_label:(I.t "view.table/select-row")
       ~visible ~shown ~mixed:(Signal.constant ctx.ui_scheduler false)
       ~on_toggle:(fun checked shift ->
-        select_row ?rows inst ~uuid:(fst (Signal.get item)) ~checked ~shift) in
-  (
-  row ~cross:`center
-    [ (* cljs label.jtrigger[data-table-row-select] — e2e clicks it
-         through row.locator("[data-table-row-select]") *)
-      Ui_components.with_props [ Ui_components.Prop.cursor `pointer ]
-      (row ~cross:`center ~main:`center ~width:32 ~height:32
-        ~min_width:0 ~grow:1.
-        ~style_class:"jtrigger"
-        ~data_attrs:[ ("data-table-row-select", "true") ]
-        [ checkbox ])
-    ]))
+        select_row ?rows inst ~uuid:(fst (Signal.get item)) ~checked ~shift))
 
 let select_cell ?hovered ?rows inst ~row_uuid ~blk : t =
  Lui_elements.scoped (fun ctx ->
@@ -416,12 +463,73 @@ let open_row_sidebar row_uuid =
     (Json.Object [ ("uuid", Json.String row_uuid) ])
 
 let page_title_cell anchor =
-  inner_cell
-    [ Ui_components.with_props
-        [ Ui_components.Prop.white_space `nowrap
-        ; Ui_components.Prop.overflow `hidden
-        ; Ui_components.Prop.text_overflow `ellipsis ]
-        anchor ]
+  Ui_components.with_props
+    [ Ui_components.Prop.white_space `nowrap
+    ; Ui_components.Prop.overflow `hidden
+    ; Ui_components.Prop.text_overflow `ellipsis ]
+    anchor
+
+let block_title_cell inst item (c : V.column) : t =
+  Lui_elements.scoped (fun context ->
+  let hovered = Signal.state context.Lui_ui.ui_scheduler false in
+  let anchor (uuid, _) = Printf.sprintf "table-title-%d-%s" inst.V.id uuid in
+  let caption (_, blk) = Wr.prop_text (cell_value blk c) in
+  let uuid () = fst (Signal.get item) in
+  let hover on = Signal.set hovered on; Runtime.flush () in
+  let ghost icon_name title_ on_press =
+    Ui_components.icon_button ~variant:`ghost ~size:`icon ~icon:(Icons.name_ref icon_name)
+      ~width:24 ~height:24 ~padding:4
+      ~foreground:"muted-foreground"
+      ~background:"var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
+      ~label:title_ ~on_press:(fun _ -> on_press ()) []
+  in
+  let edit _ =
+    let ((row_uuid, blk) as current) = Signal.get item in
+    let block = Decode.block_of_wire blk in
+    (* Use the displayed caption for the initial caret position. *)
+    let title = caption current in
+    Table_title_editor.show ~anchor:(anchor current) ~column_width:(column_width (V.get inst) c)
+      { block with Model.block_uuid = Some row_uuid
+      ; block_title = if title <> "" then title else block.Model.block_title }
+  in
+  let content =
+    reactive (fun ((row_uuid, _) as current) ->
+      Lui_elements.scoped (fun ctx ->
+        let title = Editor_state.title_signal ctx (Some row_uuid) (caption current) in
+        if (V.get inst).V.asset_class then
+          text ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis
+            ~value:(reactive Fun.id title) []
+        else reactive (fun value ->
+          paragraph ~as_:`Span ~truncate:true ~grow:1.
+            (Render_inline.parse ~self:row_uuid ~table:true value)) title)) item in
+  (* Native dispatches to the deepest press target. Web button clicks
+     bubble, so only the caption should handle editing there. *)
+  let press = Ui_parts.pressable ~on_press:edit in
+  let bind_edit, caption_view =
+    if Platform.desktop then press, content
+    else Fun.id, press (row ~grow:1. ~min_width:0 ~height:32 ~cross:`center [content]) in
+  Ui_components.with_props
+    [Ui_components.Prop.position `relative;Ui_components.Prop.overflow `hidden]
+    (bind_edit @@ row ~cross:`center ~grow:1. ~min_width:0 ~height:32 ~max_height:32
+       ~on_pointer_enter:(fun _ -> hover true)
+       ~on_pointer_leave:(fun _ -> hover false)
+       ~accessibility_identifier:(reactive anchor item) ~data_attrs:["tabindex","0"]
+       ~style_class:"table-block-title"
+       [ caption_view
+       ; Ui_parts.float_prop L.Opacity
+           ~value:(reactive (fun on -> if on then 1. else 0.) (Signal.value hovered))
+           (Ui_components.with_props
+             [Ui_components.Prop.position `absolute;Ui_components.Prop.inset_right (-4.);
+              Ui_components.Prop.inset_top 4.]
+             (row ~cross:`center ~gap:0 ~height:24 ~style_class:"ls-title-ghosts"
+                ~transition:"opacity 100ms cubic-bezier(0.4, 0, 1, 1)"
+                [ ghost "arrow-right" (I.t "ui/open") (fun () ->
+                    Runtime.mark_nav ();
+                    Platform.set_location_hash
+                      ("#/page/" ^ Ui_services.uri_encode_component (uuid ())))
+                ; ghost "layout-sidebar-right" (I.t "sidebar.right/open")
+                    (fun () -> open_row_sidebar (uuid ())) ]))
+       ]))
 
 let title_cell inst ~row_uuid ~blk (c : V.column) : t =
   let title = Wr.prop_text (cell_value blk c) in
@@ -436,63 +544,18 @@ let title_cell inst ~row_uuid ~blk (c : V.column) : t =
         else title
       in
       page_title_cell
-        (link ~min_width:0 ~style_class:"page-ref" ~text:title
+        (Lui_elements.scoped (fun ctx ->
+          link ~min_width:0 ~style_class:"page-ref"
+          ~text:(reactive Fun.id (Editor_state.title_signal ctx (Some row_uuid) title))
           ~data_attrs:
             ([ ("data-ref", String.lowercase_ascii page_name)
              ; ("tabindex", "0"); ("draggable", "true") ]
              @ if row_uuid <> "" then [ ("data-uuid", row_uuid) ]
                else [])
-          [])
+          []))
   | _ ->
-      Lui_elements.scoped (fun context ->
-      let hovered = Signal.state context.Lui_ui.ui_scheduler false in
-      let anchor = Printf.sprintf "table-title-%d-%s" inst.V.id row_uuid in
-      let hover on = Signal.set hovered on; Runtime.flush () in
-      let ghost icon_name title_ on_press =
-        Ui_components.icon_button ~variant:`ghost ~size:`icon ~icon:(Icons.name_ref icon_name)
-          ~width:24 ~height:24 ~padding:4
-          ~foreground:"muted-foreground"
-          ~background:"var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
-          ~label:title_ ~on_press:(fun _ -> on_press ()) []
-      in
-      (* Actions overlay the title's trailing edge and share its hover owner.
-         Their retained nodes remain available for keyboard navigation. *)
-      (inner_cell
-        [ Ui_components.with_props
-            [Ui_components.Prop.position `relative;Ui_components.Prop.overflow `hidden]
-              (row ~cross:`center ~grow:1. ~min_width:0 ~height:32
-                 ~on_pointer_enter:(fun _ -> hover true)
-                 ~on_pointer_leave:(fun _ -> hover false)
-                 ~accessibility_identifier:anchor ~data_attrs:["tabindex","0"]
-                 ~style_class:"table-block-title"
-                 [ (* Keep the caption and overlay actions as sibling hit regions. *)
-                   Ui_parts.pressable ~on_press:(fun _ ->
-                     (* Prefer the displayed cell title so enter_edit
-                        lands the caret at end (master), not at 0 when
-                        the row wire's block/title is empty/stale. *)
-                     Table_title_editor.show ~anchor ~column_width:(column_width (V.get inst) c)
-                       {(Decode.block_of_wire blk) with
-                         Model.block_uuid = Some row_uuid
-                       ; block_title =
-                           if title <> "" then title
-                           else (Decode.block_of_wire blk).Model.block_title})
-                     (row ~grow:1. ~min_width:0 ~height:32 ~cross:`center
-                       [ paragraph ~as_:`Span ~truncate:true ~grow:1.
-                           (Render_inline.parse ~self:row_uuid ~table:true title) ])
-                 ; Ui_parts.float_prop L.Opacity
-                     ~value:(reactive (fun on -> if on then 1. else 0.) (Signal.value hovered))
-                     (Ui_components.with_props
-                       [Ui_components.Prop.position `absolute;Ui_components.Prop.inset_right (-4.);
-                        Ui_components.Prop.inset_top 4.]
-                       (row ~cross:`center ~gap:0 ~height:24 ~style_class:"ls-title-ghosts"
-                          ~transition:"opacity 100ms cubic-bezier(0.4, 0, 1, 1)"
-                          [ ghost "arrow-right" (I.t "ui/open") (fun () ->
-                              Runtime.mark_nav ();
-                              Platform.set_location_hash
-                                ("#/page/" ^ Ui_services.uri_encode_component row_uuid))
-                          ; ghost "layout-sidebar-right" (I.t "sidebar.right/open")
-                              (fun () -> open_row_sidebar row_uuid) ]))
-                 ]) ]))
+      Lui_elements.scoped (fun ctx ->
+        block_title_cell inst (Signal.constant ctx.ui_scheduler (row_uuid, blk)) c)
 
 let visible_multi_values (c : V.column) xs =
   List.filter
@@ -507,40 +570,32 @@ let prop_cell ~blk (c : V.column) : t =
   | W.Map _ as v when Wr.ref_uuid v <> None ->
       let t_ = Option.value (Wr.ref_title v) ~default:"" in
       let href = Option.value (Wr.ref_uuid v) ~default:t_ in
-      inner_cell
-        [ Ui_components.with_props
-            [ Ui_components.Prop.position `relative ]
-            (link ~style_class:"page-ref" ~text:t_
-               ~data_attrs:
-                 [ ("data-uuid", href); ("tabindex", "0")
-                 ; ("draggable", "true")
-                 ; ("data-ref", String.lowercase_ascii t_) ]
-               []) ]
+      Ui_components.with_props
+        [ Ui_components.Prop.position `relative ]
+        (link ~style_class:"page-ref" ~text:t_
+           ~data_attrs:
+             [ ("data-uuid", href); ("tabindex", "0")
+             ; ("draggable", "true")
+             ; ("data-ref", String.lowercase_ascii t_) ]
+           [])
   | W.Array xs when c.V.c_many ->
       (* cljs pv: .property-value-inner > .multi-values > select-items;
          the implicit Page class is hidden *)
       let items = visible_multi_values c xs in
       let item_els =
-        List.concat
-          (List.mapi
-             (fun i x ->
+        List.map
+          (fun x ->
             let t_ = Wr.prop_text x in
             if c.V.c_id = "block/tags" then
               (* cljs select-item -> page-cp {:tag?}:
                  .block-tag[data-tag-uuid] chip wrapping
                  a.relative.tag[data-ref][data-uuid][draggable] — the
                  delegated context menu reads the chip attrs, click
-                 readers the anchor's; siblings join on a
-                 span.opacity-50.-ml-1 "," separator *)
-              (if i > 0 then
-                 [ box ~margin_left:(-8) ~opacity:0.5 [ text ~value:"," [] ] ]
-               else [])
-              @ [ (let tuuid =
+                 readers the anchor's attrs. *)
+              (let tuuid =
                    Option.value (Wr.ref_uuid x) ~default:""
                  in
-                 row ~cross:`center ~gap:4 ~padding_vertical:2
-                   ~padding_horizontal:6 ~corner_radius:6
-                   ~display:`inline_flex
+                 row ~cross:`center
                    ~style_class:"select-item block-tag"
                    ~data_attrs:
                      ([ ("data-tag-title", t_) ]
@@ -555,10 +610,9 @@ let prop_cell ~blk (c : V.column) : t =
                           @ if tuuid <> ""
                             then [ ("data-uuid", tuuid) ]
                             else [])
-                       [])) ]) ]
+                       [])) ])
             else
-              (if i > 0 then [ text ~value:"," [] ] else [])
-              @ [ box
+              box
                     [ Ui_components.with_props
                         [ Ui_components.Prop.position `relative ]
                         (link ~style_class:"page-ref" ~text:t_
@@ -568,18 +622,20 @@ let prop_cell ~blk (c : V.column) : t =
                            @ (match Wr.ref_uuid x with
                               | Some u -> [ ("data-uuid", u) ]
                               | None -> []))
-                        []) ] ])
-             items)
+                        []) ])
+          items
       in
-      inner_cell
-        [ box ~style_class:"property-value-inner" ~min_width:0
-            [ Ui_components.with_props
-                [ Ui_components.Prop.cursor `pointer ]
-                (row ~cross:`center ~grow:1. ~gap:4 ~min_width:0
-                   ~style_class:"jtrigger multi-values" item_els) ] ]
+      box ~style_class:"property-value-inner" ~min_width:0
+        [ Ui_components.with_props
+            [ Ui_components.Prop.cursor `pointer ]
+            (row ~cross:`center ~grow:1. ~gap:4 ~min_width:0
+               ~style_class:"jtrigger multi-values"
+               (Properties_value.table_ref_values item_els)) ]
   | W.Bool b when c.V.c_type = "checkbox" ->
-      inner_cell [ Ui_components.checkbox ~checked:b ~disabled:true [] ]
-  | v -> inner_cell [ text ~value:(fmt_cell_value c v) [] ]
+      Ui_components.checkbox ~checked:b ~disabled:true []
+  | v ->
+      text ~value:(fmt_cell_value c v) ~white_space:`nowrap
+        ~overflow:`hidden ~text_overflow:`ellipsis []
 
 let cell_id inst ~group_key row_uuid column =
   let group = match group_key with Some key -> key ^ "-" | None -> "" in
@@ -622,11 +678,22 @@ let table_cell_navigation inst ~group_key ~row_uuid ~column = function
        | _ -> ())
   | _ -> ()
 
+let file_cell inst c ~row_uuid blk =
+  let ext = Option.value (W.map_get_string blk "logseq.property.asset/type") ~default:"" in
+  if Asset_dom.is_image ext then
+    reactive ~equal:(fun a b -> column_width a c = column_width b c)
+      (fun s -> Asset_dom.gallery_cover ~width:(max 1 (column_width s c - 1)) ~height:30 blk)
+      (sig_of inst)
+  else
+    let title = Option.value (W.map_get_string blk "block/title") ~default:"" in
+    let label = Wr.asset_file_label ~title ~uuid:row_uuid ~ext in
+    inner_cell [text ~value:label ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis []]
+
 let cell_content inst ~row_uuid ~blk (c : V.column) : t =
   match c.V.c_id with
        | "select" -> select_cell inst ~row_uuid ~blk
        | "block/title" -> title_cell inst ~row_uuid ~blk c
-       | "file" -> Asset_dom.file_cell_el blk
+       | "file" -> file_cell inst c ~row_uuid blk
        | _ -> (
            match c.V.c_prop with
            | Some p ->
@@ -649,7 +716,9 @@ let cell_content inst ~row_uuid ~blk (c : V.column) : t =
                  ; is_page = is_page_row blk
                  ; class_schema = false }
                in
-               inner_cell [ Properties_value.view ~table_view:true ~hover:None pctx row ]
+               let value = Properties_value.view ~table_view:true ~hover:None pctx row in
+               (* Read-only inline fragments need a parent even in a recycled cell. *)
+               if Properties_value.read_only_in_table p then inner_cell [value] else value
            | None -> (
                match cell_value blk c with
                | W.Array xs
@@ -681,62 +750,86 @@ let cell_content inst ~row_uuid ~blk (c : V.column) : t =
                      ; is_page = is_page_row blk
                      ; class_schema = false }
                    in
-                   let value_view =
-                     Properties_value.view ~table_view:true ~hover:None pctx value_row
-                   in
-                   inner_cell
-                     [ Ui_components.with_props
-                         [ Ui_components.Prop.cursor `pointer
-                         ; Ui_components.Prop.hover_background
-                             "var(--lx-gray-02,var(--ls-secondary-background-color,var(--rx-gray-02)))" ]
-                         (row ~grow:1. ~min_width:0 ~height:(if values = [] then 24 else 20) ~cross:`center
-                            ~corner_radius:4 ~transition:"background-color 300ms"
-                            ~style_class:"property-value-inner" [ value_view ]) ]
+                   Properties_value.node_view ~positioned:false ~jump_target:false
+                     ~surface:`Tag_cell pctx value_row
                | _ -> prop_cell ~blk c))
 
-let item_cell ~reuse ~group_key inst item (c : V.column) : t =
+(* The focus and navigation target also owns the content padding.
+   File previews use the entire width up to the one-pixel separator. *)
+let cell_props =
+  let open Ui_components.Prop in
+  let clipped = [overflow `hidden] in
+  let select = cursor `pointer :: clipped in
+  let bordered =
+    shadow "inset -1px 0 0 hsl(var(--border))"
+    :: focus_shadow "inset 0 0 0 2px hsl(var(--ring))" :: clipped in
+  let full_width = padding_right 1 :: bordered in
+  let value = padding_left 8 :: padding_right 9 :: bordered in
+  fun (c : V.column) -> match c.c_id with
+    | "select" -> select
+    | "file" -> full_width
+    | "block/title" -> value
+    | _ when Option.exists Properties_value.read_only_in_table c.c_prop -> full_width
+    | _ -> value
+
+let row_selection ctx inst item =
+  Lui_ui.map2 ctx (fun (uuid, _) state -> V.table_row_selected state uuid) item (sig_of inst)
+
+(* All value cells in a row share the same two keyboard navigation states.
+   Share the encoded signal so selection changes encode no new strings. *)
+let cell_attributes =
+  let active = L.data_attrs_encode ["tabindex", "0"; "data-table-keyboard-nav", "true"] in
+  let inactive = L.data_attrs_encode ["tabindex", "-1"] in
+  fun ctx selected -> Lui_ui.map ctx (fun on -> if on then active else inactive) selected
+
+let item_cell ?shown ?in_row ~reuse ~group_key inst item (c : V.column) : t =
  Lui_elements.scoped (fun ctx ->
   let content_of (row_uuid, blk) = cell_content inst ~row_uuid ~blk c in
   let content =
     if not reuse then content_of (Signal.get item)
     else match c.V.c_id with
       | "select" -> select_row_control inst item
-      | "block/title" ->
-          page_title_cell
-            (link ~min_width:0 ~style_class:"page-ref"
-               ~text:(reactive (fun (_, blk) ->
-                 Wr.prop_text (cell_value blk c)) item)
-               ~data_attrs:(reactive (fun (uuid, _) ->
-                 [ "data-ref", String.lowercase_ascii uuid; "data-uuid", uuid
-                 ; "tabindex", "0"; "draggable", "true" ]) item) [])
+      | "block/title" when inst.V.kind = V.KAllPages ->
+          reactive (fun (row_uuid, blk) -> title_cell inst ~row_uuid ~blk c) item
+      | "block/title" -> block_title_cell inst item c
       | ("block.temp/refs-count" | "block/created-at" | "block/updated-at")
         when c.V.c_prop = None ->
-          inner_cell [ text ~value:(reactive (fun (_, blk) ->
-            fmt_cell_value c (cell_value blk c)) item) [] ]
+          text ~value:(reactive (fun (_, blk) ->
+            fmt_cell_value c (cell_value blk c)) item)
+            ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis []
       | _ -> reactive content_of item in
-  let focus = Logseq_el.own ctx (Signal.map2 (fun (uuid, _) s ->
-    s.V.table_cell_focus = Some (group_key, uuid, c.V.c_id)) item (sig_of inst)) in
-  (with_column_width inst c
-    (Ui_components.with_props
-       ([ Ui_components.Prop.overflow `hidden ]
-        @ (if c.V.c_id = "select" then []
-           else
-             [ Ui_components.Prop.shadow "inset -1px 0 0 hsl(var(--border))"
-             ; Ui_components.Prop.focus_shadow "inset 0 0 0 2px hsl(var(--ring))"
-             ; Ui_components.Prop.padding_right 1 ]))
-       (Ui_parts.class_signal focus
-          (fun selected -> if selected then "ls-table-cell selected" else "ls-table-cell")
-          (box ~height:32
-             ~accessibility_identifier:(reactive (fun (uuid, _) ->
-               cell_id inst ~group_key uuid c.V.c_id) item)
-             ~data_attrs:(reactive (fun (uuid, _) state ->
-               if c.V.c_id <> "select" && V.table_row_selected state uuid then
-                 ["tabindex", "0"; "data-table-keyboard-nav", "true"]
-               else ["tabindex", "-1"]) item (sig_of inst))
-             ~on_navigation_key:(fun event ->
-               table_cell_navigation inst ~group_key ~row_uuid:(fst (Signal.get item))
-                 ~column:c.V.c_id event)
-             [ content ])))))
+  let content = match shown with
+    | None -> content
+    | Some visible -> reactive (fun show -> if show then content else Logseq_el.nothing) visible in
+  (* The row supplies a 32-point content band to both pinned and free
+     cells. Standalone cells need their own height and selection scope. *)
+  let size, height, attrs = match in_row with
+    | Some (width_signal, attrs) ->
+        bind_column_layout inst c ~width_signal, None, attrs
+    | None -> with_column_width inst c, Some 32, cell_attributes ctx (row_selection ctx inst item) in
+  let select = c.V.c_id = "select" in
+  let data_attrs =
+    if select then Some ["tabindex", "-1"; "data-table-row-select", "true"] else None in
+  let cell =
+    row ?height ~cross:(if c.V.c_id = "file" then `start else `center)
+      ~accessibility_identifier:(reactive (fun (uuid, _) ->
+        cell_id inst ~group_key uuid c.V.c_id) item)
+      ?data_attrs
+      ~on_navigation_key:(fun event ->
+        table_cell_navigation inst ~group_key ~row_uuid:(fst (Signal.get item))
+          ~column:c.V.c_id event)
+      [ content ] in
+  let cell = if select then cell else Ui_parts.string_prop L.DataAttrs ~value_signal:attrs cell in
+  (* Native paints keyboard focus from the typed focus shadow. Only the
+     web cell needs the DOM class that tracks the navigation target. *)
+  let cell =
+    if Platform.desktop then cell
+    else if select then Ui_parts.string_prop L.StyleClass ~value:"ls-table-cell jtrigger" cell
+    else Ui_parts.string_prop L.StyleClass
+      ~value:(reactive (fun (uuid, _) state ->
+        if state.V.table_cell_focus = Some (group_key, uuid, c.V.c_id)
+        then "ls-table-cell selected" else "ls-table-cell") item (sig_of inst)) cell in
+  size (Ui_components.with_props (cell_props c) cell))
 
 (* ---------- header ---------- *)
 
@@ -759,7 +852,7 @@ let sortable c =
     (List.mem c.V.c_id
        [ "select"; "id"; "block/page" ])
 
-let header_select_cell ?rows inst : t =
+let header_select_cell ?rows ?(id = "header-checkbox") inst : t =
   let row_uuids s = Option.value rows ~default:(all_row_uuids s) in
   let shown (s : V.vstate) =
     let uuids = row_uuids s in
@@ -772,7 +865,7 @@ let header_select_cell ?rows inst : t =
     not (shown s) && List.exists (V.table_row_selected s) (row_uuids s)
   in
   row ~cross:`center ~main:`center ~width:32 ~height:32
-    [ checkbox_el ~mixed inst ~jtrigger:false ~id:"header-checkbox" ~shown
+    [ checkbox_el ~mixed inst ~jtrigger:false ~id ~shown
         ~aria_label:(I.t "view.table/select-all")
         ~on_toggle:(fun on _shift ->
           V.update inst (fun s ->
@@ -890,22 +983,47 @@ let open_property_menu inst ~anchor (c : V.column) (p : W.t) =
     | V.KTagPage u | V.KPropertyPage u -> u
     | _ -> ""
   in
-  Properties_menu.open_menu ~anchor ~owner_uuid
-    ~owner_id:(Properties_data.entity_id_of p)
-    ~owner_is_tag:
-      (match inst.V.kind with V.KTagPage _ -> true | _ -> false)
-    ~owner_title:c.V.c_name
-    ~refresh:(fun () -> refresh inst)
-    ~more_options:(column_menuitem_els inst c p)
-    ~with_title:false
-    (W.Map
-       [ (W.Keyword "property", p)
-       ; (W.Keyword "property-id", W.Keyword c.V.c_id) ])
+  let open_with_owner owner_id owner_title =
+    Properties_menu.open_menu ~anchor ~owner_uuid
+      ~owner_id
+      ~owner_is_tag:
+        (match inst.V.kind with V.KTagPage _ -> true | _ -> false)
+      ~owner_title
+      ~refresh:(fun () -> refresh inst)
+      ~more_options:(column_menuitem_els inst c p)
+      ~with_title:false
+      (W.Map
+         [ (W.Keyword "property", p)
+         ; (W.Keyword "property-id", W.Keyword c.V.c_id) ])
+  in
+  match inst.V.kind with
+  | V.KTagPage uuid -> (
+      match !Runtime.current_page with
+      | Some page when page.Model.page_uuid = Some uuid ->
+          open_with_owner page.Model.page_db_id page.Model.page_title
+      | _ ->
+          let open Promise_ext in
+          let repo = Runtime.repo () and route = Runtime.route () in
+          ignore
+            ((let* owner = Properties_data.entity_by_uuid uuid in
+              if Runtime.repo () = repo && Runtime.route () = route then begin
+                let owner = Properties_data.untag owner in
+                open_with_owner
+                  (Properties_data.entity_id_of owner)
+                  (Option.value
+                     ~default:"" (Properties_data.entity_title_of owner))
+              end;
+              Js.Promise.resolve ())
+             |> Js.Promise.catch (fun _ ->
+               Ui_services.log_error_message "[views] property owner lookup failed";
+               Js.Promise.resolve ())))
+  | _ -> open_with_owner (Properties_data.entity_id_of p) c.V.c_name
 
 (* open the column menu with the header cell as anchor — the cell carries
    an id so the click handler can resolve the live element *)
-let header_cell_id inst (c : V.column) =
-  "vhc-" ^ string_of_int inst.V.id ^ "-" ^ c.V.c_id
+let header_cell_id ?group_key inst (c : V.column) =
+  let group = match group_key with Some key -> key ^ "-" | None -> "" in
+  "vhc-" ^ string_of_int inst.V.id ^ "-" ^ group ^ c.V.c_id
 
 let resize_handle inst (c : V.column) : t =
  Lui_elements.custom (fun context parent ->
@@ -918,10 +1036,23 @@ let resize_handle inst (c : V.column) : t =
         if commit then V.persist_sized inst
     | _ -> ()
   in
+  let inset_right =
+    D.own context
+      (Signal.map
+         (fun s ->
+            match s.V.table_resize with
+            | Some resize when resize.V.resize_view = s.V.view_uuid
+                && resize.V.resize_column = c.V.c_id ->
+                -1. -. float_of_int (resize.V.resize_preview - resize.V.resize_width)
+            | _ -> -1.)
+         (sig_of inst))
+  in
   let node =
-    Lui_elements.mount context ?parent (Ui_components.with_props
+    Lui_elements.mount context ?parent (Ui_components.with_signal_props
+      [Ui_components.Prop.s_inset_right inset_right]
+      (Ui_components.with_props
       [Ui_components.Prop.position `absolute
-      ;Ui_components.Prop.inset_right (-1.); Ui_components.Prop.inset_top 0.
+      ;Ui_components.Prop.inset_top 0.
       ;Ui_components.Prop.cursor `pointer
       ;Ui_components.Prop.hover_opacity 0.7
       ;Ui_components.Prop.pressed_opacity 1.]
@@ -942,7 +1073,7 @@ let resize_handle inst (c : V.column) : t =
               let owner = Option.get !mounted_node in
               V.update inst (fun s -> V.move_table_resize s ~owner ~x:detail.L.x);
               finish owner true)
-        ~on_pointer_cancel:(fun _ -> finish (Option.get !mounted_node) false) []))
+        ~on_pointer_cancel:(fun _ -> finish (Option.get !mounted_node) false) [])))
   in
   mounted_node := Some node;
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
@@ -954,8 +1085,7 @@ let resize_handle inst (c : V.column) : t =
     | _ -> ());
   node)
 
-let header_cell ?rows inst (c : V.column) : t =
-  with_column_width inst c
+let header_cell ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) : t =
   (if Ui_services.env_publishing () then
     box [ text ~value:c.V.c_name [] ]
    else
@@ -975,12 +1105,12 @@ let header_cell ?rows inst (c : V.column) : t =
       let menu () =
         match c.V.c_prop with
         | Some p -> (
-            match Ui_services.dom_by_id (header_cell_id inst c) with
+            match Ui_services.dom_by_id (header_cell_id ?group_key inst c) with
             | Some anchor -> open_property_menu inst ~anchor c p
             | None -> ())
         | None ->
             if sortable c then
-              match Ui_services.dom_by_id (header_cell_id inst c) with
+              match Ui_services.dom_by_id (header_cell_id ?group_key inst c) with
               | Some anchor ->
                   ignore
                     (P.show_menu ~anchor
@@ -988,23 +1118,32 @@ let header_cell ?rows inst (c : V.column) : t =
                        (sort_menu_items inst c))
               | None -> ()
       in
-      Ui_parts.pressable ~on_press:(fun _ -> menu ())
-        (Ui_components.with_props
-           [ Ui_components.Prop.font_size "0.875rem"
-           ; Ui_components.Prop.line_height "1.25rem"
-           ; Ui_components.Prop.font_weight 500
-           ; Ui_components.Prop.cursor `pointer
-           ; Ui_components.Prop.position `relative
-           ; Ui_components.Prop.padding_right 1
-           ; Ui_components.Prop.shadow "inset -1px 0 0 hsl(var(--border))"
-           ; Ui_components.Prop.hover_background "hsl(var(--muted) / 0.5)" ]
-           (row ~cross:`center ~style_class:"ls-table-header-cell"
-              ~accessibility_identifier:(header_cell_id inst c)
-              ~foreground:fg
-              [ Ui_components.with_props
-                  [ Ui_components.Prop.overflow `hidden ]
-                  (header_button inst c)
-              ; resize_handle inst c ])))
+      let dragged () =
+        match drag_pointer with
+        | Some pointer -> Drag_drop.Pointer.dragged pointer
+        | None -> false
+      in
+      let cell =
+        Ui_parts.pressable ~on_press:(fun _ -> if not (dragged ()) then menu ())
+          (Ui_components.with_props
+             [ Ui_components.Prop.font_size "0.875rem"
+             ; Ui_components.Prop.line_height "1.25rem"
+             ; Ui_components.Prop.font_weight 500
+             ; Ui_components.Prop.cursor `pointer
+             ; Ui_components.Prop.position `relative
+             ; Ui_components.Prop.padding_right 1
+             ; Ui_components.Prop.shadow "inset -1px 0 0 hsl(var(--border))"
+             ; Ui_components.Prop.hover_background "hsl(var(--muted) / 0.5)" ]
+             (row ~cross:`center ~style_class:"ls-table-header-cell"
+                ~accessibility_identifier:(header_cell_id ?group_key inst c)
+                ~foreground:fg
+                ?on_pointer_down:start_drag
+                [ Ui_components.with_props
+                    [ Ui_components.Prop.overflow `hidden ]
+                    (header_button inst c)
+                ; resize_handle inst c ]))
+      in
+      cell)
 
 (* ---------- action bar ---------- *)
 
@@ -1037,7 +1176,7 @@ let with_full_selection inst ~scope action =
       let s = V.get inst in
       if s.V.table_action_pending = Some epoch then
         Signal.set inst.V.st { s with V.table_action_pending = None });
-    (V.ops ()).V.o_full_action_rows inst (function
+    let rows_loaded = function
       | Error _ -> fail ()
       | Ok data when current () ->
           let state = { initial with V.data } in
@@ -1056,7 +1195,9 @@ let with_full_selection inst ~scope action =
                 if current () then action { state with V.blocks } current
               end
             end else finish ())
-      | Ok _ -> finish ())
+      | Ok _ -> finish () in
+    if initial.V.table_select_all then (V.ops ()).V.o_full_action_rows inst rows_loaded
+    else rows_loaded (Ok initial.V.data)
   end
 
 let page_row_uuids (s : V.vstate) =
@@ -1115,22 +1256,13 @@ let delete_selected inst s current () =
             | None -> None)
           pages
       in
-      ignore
-        (P.show_dialog
-           ~wide:true
-           ~headline:(I.t "page.delete/batch-confirm-title")
-           ~body:
-             [ Ui_components.with_props [Ui_components.Prop.padding_top 16]
-                 (scroll ~orientation:`vertical ~max_height:320
-                    [ column ~padding:8 ~gap:4
-                        (List.mapi (fun index name ->
-                          row ~gap:4 [text ~font_size:"14px" ~line_height:"20px"
-                            ~value:(string_of_int (index+1) ^ ".") [];
-                            text ~font_size:"14px" ~line_height:"20px" ~value:name []]) names) ])
-             ; text ~padding_horizontal:8 ~font_size:"12px" ~line_height:"20px"
-                 ~foreground:"hsl(var(--muted-foreground))"
-                 ~value:(I.total (List.length names)) [] ]
-           ~confirm_label:(I.t "ui/yes") ~on_confirm:do_delete ())
+      let details =
+        List.mapi (fun index name -> Printf.sprintf "%d. %s" (index + 1) name) names
+        |> String.concat "\n" in
+      Dialogs_state.ask ~title:(I.t "page.delete/batch-confirm-title")
+        ~warning:(I.t "page.delete/incoming-links-warning")
+        ~desc:(I.total (List.length pages)) ~details ~destructive:true
+        ~on_confirm:do_delete ()
     else do_delete ()
   end in
   match inst.V.kind with
@@ -1189,7 +1321,7 @@ let set_tags_dlg s current =
         Js.Promise.resolve ()) |> Js.Promise.catch (fun _ ->
           if current () then Toast.error (I.t "view/error"); Js.Promise.resolve ()))
 
-let action_bar ?header_inset inst : t =
+let action_bar ?header_inset ?(select_all = false) inst : t =
  Lui_elements.scoped (fun ctx ->
   let scope = ctx.Lui_ui.ui_scope in
   let isig = sig_of inst in
@@ -1238,11 +1370,7 @@ let action_bar ?header_inset inst : t =
     | Some left -> [ position `absolute; inset_left left; inset_top 1.; z_index 9 ]
     | None -> [ margin_left 32; margin_top 1 ]
   in
-  (if_
-    ~test:(reactive (fun s -> selected_row_count s > 0) isig)
-    (Ui_components.with_props placement
-     (box ~key:"tac"
-       [
+  let tools =
          toolbar ~style_class:"table-action-bar" ~orientation:`horizontal
            ~label:(I.t "view.table/selection-actions-label")
            ~gap:0 ~height:32 ~padding:0
@@ -1270,8 +1398,14 @@ let action_bar ?header_inset inst : t =
                   ; property_action ~remove:true (Printf.sprintf "table-%d-unset-property" inst.V.id)
                   ; action ~label:(I.t "ui/delete") ~icon:(`app "trash") ~width:29
                       (fun () -> with_full_selection inst ~scope (fun s current -> delete_selected inst s current ())) ];
-           ];
-       ]))))
+           ] in
+  let content =
+    if select_all then
+      row ~cross:`center
+        [header_select_cell ~id:(Printf.sprintf "gallery-%d-select-all" inst.V.id) inst; tools]
+    else tools in
+  if_ ~test:(reactive (fun s -> selected_row_count s > 0) isig)
+    (Ui_components.with_props placement (box ~key:"tac" [content])))
 
 (* ---------- table ---------- *)
 
@@ -1298,8 +1432,7 @@ let dnd_live n : t =
       ; ("aria-atomic", "true") ]
     []
 
-(* class-objects tables show the add-property column; matching rows get
-   a trailing empty cell *)
+(* class-objects tables show the add-property column in their header. *)
 let show_add_property inst =
   match inst.V.kind with
   | V.KTagPage _ -> !Runtime.current_page
@@ -1347,11 +1480,13 @@ let table_row_navigation inst ~group_key ~row_uuid ~columns = function
    outline rows use). *)
 let table_row_height = 33
 
-let row_el ?(reuse = false) ~group_key inst (cols : V.column list) item : t =
+let row_el ?(shown = fun _ -> None) ?(reuse = false) ~group_key inst columns item : t =
  Lui_elements.scoped (fun ctx ->
   let row_uuid, _ = Signal.get item in
-  let cell c = item_cell ~reuse ~group_key inst item c in
-  let cell_wrap c = box ~height:(table_row_height - 1) [ cell c ] in
+  let sel_sig = row_selection ctx inst item in
+  let attrs = cell_attributes ctx sel_sig in
+  let cell (c, width) =
+    item_cell ?shown:(shown c) ~in_row:(width, attrs) ~reuse ~group_key inst item c in
   let row_background selected =
     if selected then "hsl(var(--muted))"
     else
@@ -1369,14 +1504,34 @@ let row_el ?(reuse = false) ~group_key inst (cols : V.column list) item : t =
       element
   in
   let pinned, free =
-    List.partition (fun c -> is_pinned (V.get inst) c) cols
+    List.partition (fun (c, _) -> is_pinned (V.get inst) c) columns
   in
-  let sel_sig =
-    Logseq_el.own ctx
-      (Signal.map2
-         (fun (uuid, _) (s : V.vstate) -> V.table_row_selected s uuid)
-         item (sig_of inst))
+  (* Only pinned cells need sticky positioning. A single native pinned cell
+     can carry the same positioning directly; web keeps the shared wrapper
+     queried by the DOM scroll-into-view path. *)
+  let sticky_background =
+    "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))" in
+  let sticky_props =
+    [ Ui_components.Prop.position `sticky
+    ; Ui_components.Prop.inset_left 0.
+    ; Ui_components.Prop.z_index 8 ]
   in
+  let pinned_cells =
+    match pinned with
+    | [ only ] when Platform.desktop ->
+        Ui_parts.string_prop L.StyleClass ~value:"sticky-columns"
+          (Ui_components.with_props
+             (Ui_components.Prop.background sticky_background :: sticky_props)
+             (cell only))
+    | _ ->
+        Ui_components.with_props sticky_props
+          (row ~style_class:"sticky-columns"
+             ~background:sticky_background
+             (List.map cell pinned)) in
+  let add_property_spacer =
+    if is_node_table inst && Option.is_some (show_add_property inst) then
+      [ box ~key:"add-property-spacer" ~grow:1. ~min_width:160 [] ]
+    else [] in
   (Ui_parts.class_signal sel_sig
         (fun sel ->
           "ls-table-row ls-block" ^ if sel then " selected" else "")
@@ -1388,47 +1543,38 @@ let row_el ?(reuse = false) ~group_key inst (cols : V.column list) item : t =
                  ~hover_background:
                    (reactive (fun selected -> row_hover_background selected) sel_sig)
               (row ?key:(if reuse then None else Some ("ls-tr-" ^ row_uuid)) ~cross:`stretch
+                 ~container_relative_frame:`horizontal
                  ~height:table_row_height ~min_height:table_row_height
                  ~on_navigation_key:(fun event ->
                    table_row_navigation inst ~group_key ~row_uuid:(fst (Signal.get item))
-                     ~columns:(pinned @ free) event)
+                     ~columns:(List.map fst (pinned @ free)) event)
                  ~max_height:table_row_height ~transition:"background-color 150ms"
                  ~accessibility_identifier:(reactive (fun (uuid, _) -> "ls-block-" ^ uuid) item)
                  ~data_attrs:(reactive (fun (row_uuid, _) selected ->
                    [ ("data-blockid", row_uuid); ("data-id", row_uuid)
                    ; ("tabindex", "0"); ("data-table-keyboard-nav", string_of_bool selected) ])
                    item sel_sig)
-                 [ (* cljs: .sticky-columns holds pinned cells, sibling
-                      row holds the unpinned ones *)
-                   Ui_components.with_props
-                     [ Ui_components.Prop.position `sticky
-                     ; Ui_components.Prop.inset_left 0.
-                     ; Ui_components.Prop.z_index 8 ]
-                     (row ~style_class:"sticky-columns"
-                        ~background:
-                          "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
-                        (List.map cell_wrap pinned))
-                 ; row ~grow:1.
-                     (List.map cell_wrap free
-                      @ (match (if Ui_services.env_publishing () then None else show_add_property inst) with
-                         | Some _ ->
-                             [ box
-                                 [ box ~style_class:"ls-table-cell"
-                                     [ row ~cross:`center ~grow:1. [] ] ] ]
-                         | None -> [])) ])))))
+                 (pinned_cells :: (List.map cell free @ add_property_spacer)))))))
 
-(* rows keyed under a parent — Virt_list for >=64 rows, keyed
-   reconciliation below that. The uuid set comes from the body snapshot
-   (group membership is fixed per rebuild); the item stream keeps block
-   content live from the vstate. [~paginate] forces the virt-end
-   listener for a reference window shorter than the 64-row threshold. *)
+(* Lists shorter than their initial viewport already fit in the eager
+   window. Paginated streams always need a viewport for the end signal. *)
+let initial_rows = 12
+
+let virtualize_rows inst ~more count =
+  inst.V.virtualize && (more ||
+    Virt_list.enabled_min ~virtualize:true ~min:(initial_rows + 1) count)
+
 let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false) ?group_key
     inst cols uuids : t =
  Lui_elements.custom (fun ctx parent ->
-  let render_item ?reuse item =
+  (* The stream owns each column's live width. Recycled cells borrow it
+     for both dimensions and release only their own bindings. *)
+  let columns = List.map (fun c ->
+    c, Lui_ui.map ctx (fun state -> column_layout_width inst state c) (sig_of inst)) cols in
+  let render_item ?shown ?reuse item =
     Ui_components.with_props
       (if clip_rows then [ Ui_components.Prop.overflow `hidden ] else [])
-      (row_el ?reuse ~group_key inst cols item) in
+      (row_el ?shown ?reuse ~group_key inst columns item) in
   let render_row item : t =
     Lui_elements.scoped (fun ctx -> (render_item (Signal.constant ctx.ui_scheduler item)))
   in
@@ -1603,7 +1749,7 @@ let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false) ?gro
   in
   let items = Signal.get items_sig in
   (* a windowed fetch that has more rows server-side still needs the
-     virt-end listener even under the 64-row virtualization threshold *)
+     virt-end listener even under the virtualization threshold *)
   let more_rows =
     paginate
     ||
@@ -1611,30 +1757,270 @@ let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false) ?gro
     | Wr.VFlat { count; _ } -> List.length items < count
     | _ -> false
   in
-  if inst.V.virtualize && (more_rows || Virt_list.enabled ~virtualize:true (List.length items))
+  if virtualize_rows inst ~more:more_rows (List.length items)
   then
-    Lui_elements.mount ctx ?parent (Virt_list.list ~key_of:fst
-      ~estimate_size:(fun _ -> float_of_int table_row_height)
-      ~data_sig:(fun dctx ->
-        Some (Signal.map Array.of_list items_sig
-              |> Signal.own_signal dctx.Lui_ui.ui_scope))
+    (* Share one visibility signal per column across the recycled rows.
+       Cell shells keep their full width, borders and keyboard targets. *)
+    let render_live right =
+      let pinned, free = List.partition (is_pinned (V.get inst)) cols in
+      let visible = Logseq_el.own ctx (Signal.map2 (fun right state ->
+        let width n c = n + column_width state c in
+        let _, ids = List.fold_left (fun (x, ids) c ->
+          width x c, if x < right then V.Sset.add c.V.c_id ids else ids)
+          (List.fold_left width 0 pinned, V.Sset.empty) free in
+        ids) right (sig_of inst)) in
+      let columns = List.map (fun c ->
+        c.V.c_id, Logseq_el.own ctx (Signal.map (V.Sset.mem c.V.c_id) visible)) free in
+      render_item ~shown:(fun c -> List.assoc_opt c.V.c_id columns) ~reuse:true
+    in
+    Lui_elements.mount ctx ?parent (Virt_list.table ~initial_rows ~key_of:fst
+      ~row_height:table_row_height ~items:items_sig
       ~on_end:(fun () -> (V.ops ()).V.o_load_more inst)
-      ~render:render_row
-      (Array.of_list items))
+      ~render_live ~render:render_row)
   else
     Lui_elements.mount ctx ?parent (keyed ~source:items_sig ~key:keyed_row_key ~cmp:String.compare
       ~mount:(fun item_sig ->
         render_row (Signal.get item_sig))))
 
+let move_column_to_target ~source ~target columns =
+  match
+    List.find_index (fun id -> id = source) columns,
+    List.find_index (fun id -> id = target) columns
+  with
+  | Some from, Some onto when from <> onto ->
+      let without = List.filter (fun id -> id <> source) columns in
+      List.take onto without @ [ source ] @ List.drop onto without
+  | _ -> columns
+
+let merge_column_order ~previous ~group ~in_group =
+  let remaining = ref group in
+  let rec loop seen acc = function
+    | [] -> List.rev acc, seen
+    | id :: rest ->
+        if in_group id && List.mem id group then
+          match !remaining with
+          | next :: tail ->
+              remaining := tail;
+              loop (next :: seen) (next :: acc) rest
+          | [] -> loop seen acc rest
+        else if List.mem id seen then loop seen acc rest
+        else loop (id :: seen) (id :: acc) rest
+  in
+  let merged, seen = loop [] [] previous in
+  merged @ List.filter (fun id -> not (List.mem id seen)) !remaining
+
+let nearest_column x rects =
+  Array.fold_left
+    (fun best ((left, _top, width, _height), id) ->
+      if width <= 0. then best
+      else
+        let distance = Float.abs (x -. left -. width /. 2.) in
+        match best with
+        | Some (previous, _) when previous <= distance -> best
+        | _ -> Some (distance, id))
+    None rects
+  |> Option.map snd
+
 (* the header — one static mount per body snapshot; sort arrow is a
    reactive prop off the inst signal *)
-let table_header ?rows inst cols : t =
+let table_header ?rows ?group_key inst cols : t =
+ Lui_elements.scoped (fun ctx ->
+  let scope = ctx.Lui_ui.ui_scope in
+  let drag_pointer = Drag_drop.Pointer.create () in
+  Signal.on_unmount scope (fun () -> Drag_drop.Pointer.cancel drag_pointer);
   let is_select c = c.V.c_id = "select" in
-  let cell_item c =
-    let cell = header_cell ?rows inst c in
-    if is_select c then
-      box ~accessibility_identifier:"Select" [ cell ]
-    else box [ cell ]
+  let start_column_drag group c (detail : pointer_detail) =
+    if detail.button = 0 then Drag_drop.Pointer.reset drag_pointer;
+    if detail.button = 0 && not (is_select c) then begin
+      let drag_columns = List.filter (fun c -> not (is_select c)) group in
+      let ids = List.map (fun c -> c.V.c_id) drag_columns in
+      if List.length ids > 1 && List.mem c.V.c_id ids then begin
+        let source = c.V.c_id in
+        let same_view = V.current_view inst in
+        let reload = Runtime.capture_reload_origin () in
+        let bounds = ref None in
+        let live () =
+          Ui_effect.alive scope && same_view ()
+          && Option.fold ~none:false ~some:Runtime.reload_origin_current reload
+        in
+        let hit x =
+          match !bounds with
+          | Some rects when live () -> nearest_column x rects
+          | _ -> None
+        in
+        let pending_drop = ref None in
+        let apply_drop (event : Ui_services.ev) =
+          match hit event.x with
+          | Some target when target <> source ->
+              let visible_order = move_column_to_target ~source ~target ids in
+              if visible_order <> ids then begin
+                let state = V.get inst in
+                let source_pinned = is_pinned state c in
+                let in_group id =
+                  (id = "select" || id = "id" || V.Sset.mem id state.V.pinned)
+                  = source_pinned
+                in
+                let canonical =
+                  List.filter_map
+                    (fun column ->
+                      if column.V.c_id = "select" then None
+                      else Some column.V.c_id)
+                    (visible_columns state)
+                in
+                let previous =
+                  state.V.ordered
+                  @ List.filter
+                      (fun id -> not (List.mem id state.V.ordered))
+                      canonical
+                in
+                let ordered =
+                  merge_column_order ~previous ~group:visible_order ~in_group
+                in
+                (V.ops ()).V.o_reconfigure inst
+                  (fun s -> { s with V.ordered })
+                  (fun ~current ~previous:_ next after ->
+                    V.write_ordered ~current next after)
+              end
+          | _ -> ()
+        in
+        let measurement_started = ref false in
+        let measurement_generation = ref 0 in
+        let measurements_dirty = ref false in
+        let measure_columns ?(force = false) () =
+          if force || not !measurement_started then begin
+            measurement_started := true;
+            incr measurement_generation;
+            let generation = !measurement_generation in
+            let columns_array = Array.of_list drag_columns in
+            let measurements =
+              Array.of_list
+                (List.map
+                   (fun c -> Ui_services.dom_measure_rect (header_cell_id ?group_key inst c))
+                   drag_columns)
+            in
+            Ui_effect.task ~scope (Ui_task.all measurements)
+              ~ok:(fun rects ->
+                if live () && generation = !measurement_generation then begin
+                  bounds :=
+                    Some
+                      (Array.map2
+                         (fun rect c -> (rect, c.V.c_id))
+                         rects columns_array);
+                  let event = !pending_drop in
+                  pending_drop := None;
+                  Option.iter apply_drop event
+                end)
+              ~error:(fun _ -> ())
+          end
+        in
+        (* Mirror dnd-kit's default horizontal auto-scroll: pointer movement
+           latches scroll intent, then a short interval keeps scrolling while
+           the pointer remains within 20% of either scrollport edge. *)
+        let scroller = ref None in
+        let scroller_rect = ref None in
+        let scroll_timer = ref None in
+        let latest_x = ref detail.x in
+        let previous_x = ref detail.x in
+        let scroll_backward = ref false in
+        let scroll_forward = ref false in
+        let scroll_container () =
+          match !scroller with
+          | Some el when el.Ui_services.connected () -> Some el
+          | _ -> (
+              match Ui_services.dom_by_id (header_cell_id ?group_key inst c) with
+              | Some cell -> (
+                  match cell.Ui_services.closest ".ls-table-rows" with
+                  | Some el ->
+                      scroller := Some el;
+                      Some el
+                  | None -> None)
+              | None -> None)
+        in
+        let stop_auto_scroll () =
+          Option.iter Ui_services.timers_clear_interval !scroll_timer;
+          scroll_timer := None
+        in
+        let auto_scroll_step () =
+          if live () then
+            match scroll_container () with
+            | Some el ->
+                let rect =
+                  match !scroller_rect with
+                  | Some rect -> Some rect
+                  | None ->
+                      let left, _top, width, _height = el.Ui_services.rect () in
+                      if width > 0. then begin
+                        scroller_rect := Some (left, width);
+                        Some (left, width)
+                      end
+                      else None
+                in
+                (match rect with
+                 | Some (left, width) ->
+                     let right = left +. width in
+                     let threshold = width *. 0.2 in
+                     let x = !latest_x in
+                     let acceleration = 10. in
+                     let dx =
+                       if !scroll_forward && x >= right -. threshold then
+                         acceleration *. ((x -. (right -. threshold)) /. threshold)
+                       else if !scroll_backward && x <= left +. threshold then
+                         -. acceleration *. ((left +. threshold -. x) /. threshold)
+                       else 0.
+                     in
+                     if dx <> 0. then begin
+                       measurements_dirty := true;
+                       el.Ui_services.scroll_by dx 0.
+                     end
+                 | None -> ())
+            | None -> ()
+        in
+        let ensure_auto_scroll () =
+          if !scroll_timer = None then
+            scroll_timer := Some (Ui_services.timers_interval auto_scroll_step 5)
+        in
+        let note_move (event : Ui_services.ev) =
+          latest_x := event.x;
+          if event.x > !previous_x then scroll_forward := true
+          else if event.x < !previous_x then scroll_backward := true;
+          previous_x := event.x;
+          ensure_auto_scroll ();
+          measure_columns ()
+        in
+        Drag_drop.Pointer.start drag_pointer ~distance:8. ~x:detail.x ~y:detail.y
+          ~label:c.V.c_name
+          ~move:note_move
+          ~drop:(fun event ->
+            stop_auto_scroll ();
+            if !measurements_dirty then begin
+              measurements_dirty := false;
+              bounds := None;
+              measure_columns ~force:true ()
+            end;
+            match !bounds with
+            | Some _ -> apply_drop event
+            | None when live () -> pending_drop := Some event
+            | None -> ())
+          ~on_cancel:(fun () ->
+            stop_auto_scroll ();
+            pending_drop := None)
+      end
+    end
+  in
+  let cell_item group c =
+    let cell =
+      if is_select c then header_cell ?rows ?group_key inst c
+      else
+        header_cell ?rows ?group_key inst c
+          ~start_drag:(start_column_drag group c)
+          ~drag_pointer
+    in
+    let wrapper =
+      if is_select c then
+        box ~accessibility_identifier:"Select" [ cell ]
+      else box [ cell ]
+    in
+    with_header_column_width inst c wrapper
   in
   let pinned, free =
     List.partition (fun c -> is_pinned (V.get inst) c) cols
@@ -1658,7 +2044,7 @@ let table_header ?rows inst cols : t =
   in
   let free_row =
     let items =
-      List.map cell_item free
+      List.map (cell_item free) free
       @ (match add_property with
          | Some p ->
              let add_property_button =
@@ -1699,17 +2085,18 @@ let table_header ?rows inst cols : t =
     ; Ui_components.Prop.shadow
         "inset 0 1px 0 hsl(var(--border)), inset 0 -1px 0 hsl(var(--border))" ]
   (row ~style_class:"ls-table-header" ~cross:`center ~height:34
+    ~container_relative_frame:`horizontal
     ~background:
       "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
     ((match selection with
       | [] -> []
-      | _ -> [ sticky_group ~left:0. ~layer:10 (List.map cell_item selection) ])
+      | _ -> [ sticky_group ~left:0. ~layer:10 (List.map (cell_item selection) selection) ])
      @ [ sticky_group ~left:selection_width ~layer:8
-           (List.map cell_item pinned @ [ dnd_described "0"; dnd_live "0" ])
+           (List.map (cell_item pinned) pinned @ [ dnd_described "0"; dnd_live "0" ])
        ; free_row
        (* Keep actions ahead of the body in focus order. They scroll with
           the header so narrow panes can reach its trailing actions. *)
-       ; action_bar ~header_inset:selection_width inst ]))
+       ; action_bar ~header_inset:selection_width inst ])))
 
 (* footer add-new-row (cljs: property-objects always; class-objects for
    non-private classes; all-pages/query never) *)
@@ -1749,7 +2136,7 @@ let retains_flat_table inst (s : V.vstate) =
   s.V.display_type = "table" && inst.V.virtualize && V.windowed_objects inst
   && match s.V.data with
      | Wr.VFlat { rows; count; _ } ->
-         Virt_list.enabled ~virtualize:true count || List.length rows < count
+         virtualize_rows inst ~more:(List.length rows < count) count
      | _ -> false
 
 let table_el ?(paginate = false) inst (s : V.vstate) : t =
@@ -1760,25 +2147,26 @@ let table_el ?(paginate = false) inst (s : V.vstate) : t =
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.line_height "1.25rem" ]
         (scroll ~orientation:`horizontal ~grow:1.
-        ~style_class:"ls-table-rows content"
-        [ Ui_components.with_props
-            [ Ui_components.Prop.position `relative
-            ; Ui_components.Prop.padding_bottom
-                (if inst.V.kind = V.KAllPages then 0 else 38) ]
-            (column
-            [ overlay [ table_header inst cols ]
-            ; (* cljs Virtuoso mounts the rows under
-                 [data-testid=virtuoso-item-list] inside two bare wrapper
-                 divs; each row sits in a bare item div *)
-              box
-                [ box
+        ~style_class:"ls-table-rows content force-visible-scrollbar visible-scrollbar"
+        [ box ~container_relative_frame:`horizontal
+            [ Ui_components.with_props
+                [ Ui_components.Prop.position `relative
+                ; Ui_components.Prop.padding_bottom
+                    (if inst.V.kind = V.KAllPages then 0 else 38) ]
+                (column
+                [ overlay [ table_header inst cols ]
+                ; (* cljs Virtuoso mounts the rows under
+                     [data-testid=virtuoso-item-list] inside two bare wrapper
+                     divs; each row sits in a bare item div *)
+                  box
                     [ box
-                        ~accessibility_identifier:"virtuoso-item-list"
-                        ~data_attrs:
-                          [ ("data-testid", "virtuoso-item-list") ]
-                        [ row_stream ~paginate ~live_rows:(retains_flat_table inst s)
-                            inst cols (all_row_uuids s) ] ] ]
-            ; add_row_footer inst ]) ]) ]
+                        [ box
+                            ~accessibility_identifier:"virtuoso-item-list"
+                            ~data_attrs:
+                              [ ("data-testid", "virtuoso-item-list") ]
+                            [ row_stream ~paginate ~live_rows:(retains_flat_table inst s)
+                                inst cols (all_row_uuids s) ] ] ]
+                ; add_row_footer inst ]) ] ]) ]
 
 (* cljs renders a full inner view-table per group — its own column
    header row plus the group's rows *)
@@ -1791,18 +2179,19 @@ let grouped_table ?(paginate = false) ~group_key inst ~rows : t =
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.line_height "1.25rem" ]
         (scroll ~orientation:`horizontal
-        ~style_class:"ls-table-rows content"
-        [ Ui_components.with_props
-            [ Ui_components.Prop.position `relative
-            ; Ui_components.Prop.padding_bottom 38 ]
-            (column ~min_width:0
-            [ overlay [ table_header ~rows inst cols ]
-            ; box ~accessibility_identifier:"virtuoso-item-list"
-                ~data_attrs:[ ("data-testid", "virtuoso-item-list") ]
-                [ row_stream ~paginate ~clip_rows:false ~group_key inst cols rows ]
-            ])
-        ]
-    )]))
+        ~style_class:"ls-table-rows content force-visible-scrollbar visible-scrollbar"
+        [ box ~container_relative_frame:`horizontal
+            [ Ui_components.with_props
+                [ Ui_components.Prop.position `relative
+                ; Ui_components.Prop.padding_bottom 38 ]
+                (column ~min_width:0
+                [ overlay [ table_header ~rows ~group_key inst cols ]
+                ; box ~accessibility_identifier:"virtuoso-item-list"
+                    ~data_attrs:[ ("data-testid", "virtuoso-item-list") ]
+                    [ row_stream ~paginate ~clip_rows:false ~group_key inst cols rows ]
+                ]) ] ]
+        )
+    ]))
 
 (* ---------- list + gallery ---------- *)
 
@@ -1813,6 +2202,8 @@ let grouped_table ?(paginate = false) ~group_key inst ~rows : t =
    refs, tag chips, positioned pills + properties panel, children).
    The row's preview W.t decodes through the standard block decoder;
    property/pill areas self-resolve live by uuid. *)
+let list_row_scope inst uuid = inst.V.collapse_scope ^ ":" ^ uuid
+
 let list_row_el inst ~row_uuid ~blk : t =
   let b = Decode.block_of_wire blk in
   let b =
@@ -1820,6 +2211,7 @@ let list_row_el inst ~row_uuid ~blk : t =
     | Some _ -> b
     | None -> { b with Model.block_uuid = Some row_uuid }
   in
+  let b = Decode.mark_default_collapsed b in
   let persist_collapse =
     match inst.V.kind with
     | V.KLinkedRefs | V.KUnlinkedRefs -> false
@@ -1843,7 +2235,7 @@ let list_row_el inst ~row_uuid ~blk : t =
     | _ -> None
   in
   !Render_state.block_row_static ?highlight
-    ~collapse_scope:(inst.V.collapse_scope ^ ":" ^ row_uuid) ~persist_collapse b
+    ~collapse_scope:(list_row_scope inst row_uuid) ~persist_collapse b
 
 let row_title s u =
   match Hashtbl.find_opt s.V.blocks u with
@@ -1895,6 +2287,11 @@ let result_breadcrumb_row ?property ?shift_activate blocks : t =
       (List.concat (List.mapi (fun i el -> if i = 0 then [el] else [separator; el]) crumbs)))
 
 (* ---------- foldable groups ---------- *)
+
+let ref_view inst =
+  match inst.V.kind with
+  | V.KLinkedRefs | V.KUnlinkedRefs -> true
+  | _ -> false
 
 let foldable inst ~key ~title ~(body : t) : t =
  Lui_elements.scoped (fun ctx ->
@@ -1963,7 +2360,7 @@ let foldable inst ~key ~title ~(body : t) : t =
                        [ Ui_components.Prop.cursor `pointer
                        ; Ui_components.Prop.opacity 0.5
                        ; Ui_components.Prop.hover_opacity 1. ]
-                       (Ui_components.foldable_control
+                       (Ui_components.foldable_control ~retain_scroll_position:(ref_view inst)
                           [ Ui_parts.class_signal
                               (Logseq_el.own ctx
                                  (Signal.map2
@@ -2031,8 +2428,7 @@ let group_title inst s gv =
               | Some t when t <> "" -> t
               | _ -> missing_group ()))
       | W.Nil ->
-          if s.V.group_by = Some "block/page"
-             || (s.V.group_by = None && s.V.display_type = "list") then (I.t "view.table/pages")
+          if V.effective_group_by s = Some "block/page" then (I.t "view.table/pages")
           else missing_group ()
       | v -> Wr.prop_text v)
 
@@ -2046,11 +2442,6 @@ let table_group_heading inst s gv : t =
   | _ -> Lui_elements.mount ctx ?parent (text ~value:title []))
 
 (* ---------- body dispatch ---------- *)
-
-let ref_view inst =
-  match inst.V.kind with
-  | V.KLinkedRefs | V.KUnlinkedRefs -> true
-  | _ -> false
 
 (* Mount only the materialized prefix. The header reads the unwindowed
    vstate, so the count stays the full decoded total. *)
@@ -2084,12 +2475,6 @@ let list_stream ?(paginate = false) ?list_row_prefix inst uuids : t =
          (Signal.value (inst.V.st)))
   in
   let items = Signal.get items_sig in
-  let title_of s (_, blk) =
-    match W.get blk "block/title" with
-    | Some t_ -> Wr.prop_text t_
-    | None -> row_title s ""
-  in
-  let _ = title_of in
   let render (uuid, blk) =
     let block = list_row_el inst ~row_uuid:uuid ~blk in
     match list_row_prefix with
@@ -2103,9 +2488,9 @@ let list_stream ?(paginate = false) ?list_row_prefix inst uuids : t =
     | Wr.VFlat { count; _ } -> List.length items < count
     | _ -> false
   in
-  if inst.V.virtualize && (more_rows || Virt_list.enabled ~virtualize:true (List.length items))
+  if virtualize_rows inst ~more:more_rows (List.length items)
   then
-    Lui_elements.mount ctx ?parent (Virt_list.list ~key_of:fst
+    Lui_elements.mount ctx ?parent (Virt_list.list ~initial_rows ~key_of:fst
       ~data_sig:(fun dctx ->
         Some
           (Signal.map
@@ -2114,7 +2499,7 @@ let list_stream ?(paginate = false) ?list_row_prefix inst uuids : t =
              (Signal.value (inst.V.st))
            |> Signal.own_signal dctx.Lui_ui.ui_scope))
       ~on_end:(fun () -> (V.ops ()).V.o_load_more inst)
-      ~render
+      ~prepaint:true ~render
       (Array.of_list items))
   else
     Lui_elements.mount ctx ?parent (keyed ~source:items_sig ~key:keyed_row_key ~cmp:String.compare
@@ -2140,12 +2525,25 @@ let ref_vlist inst ~paginate ~item_extent (rows : t list) : t =
         (V.ops ()).V.o_load_more inst);
   node)
 
+let grouped_ref_height = 44
+let flat_ref_height = 36
+
 let block_line inst (s : V.vstate) u : t =
   match Hashtbl.find_opt s.V.blocks u with
-  | Some blk -> box ~margin_left:(-8) [list_row_el inst ~row_uuid:u ~blk]
+  | Some blk ->
+      let wrap child = box ~margin_left:(-8) [child] in
+      let render () = list_row_el inst ~row_uuid:u ~blk in
+      (* The projected footer shares its parent's viewport. Keep the row
+         wrapper in place and defer decoding the reference until prepaint. *)
+      if inst.V.kind = V.KLinkedRefs && not inst.V.virtualize then
+        let estimate = match s.V.data with
+          | Wr.VGrouped _ | Wr.VGroupedList _ -> grouped_ref_height
+          | _ -> flat_ref_height in
+        Virt_list.deferred_row ~scope:(list_row_scope inst u) ~estimate ~wrap render
+      else wrap (render ())
   | None -> box ~key:("miss-" ^ u) []
 
-let ref_breadcrumb inst uuid : t =
+let group_breadcrumb inst uuid : t =
  Lui_elements.scoped (fun ctx ->
   let parents = Signal.state ctx.Lui_ui.ui_scheduler [] in
   let current = V.current_view inst in
@@ -2184,9 +2582,20 @@ let ref_breadcrumb inst uuid : t =
   (reactive (fun blocks property -> result_breadcrumb_row ?property blocks)
     (Signal.value parents) (Signal.value property_seg)))
 
+let reference_group_breadcrumb (s : V.vstate) uuid =
+  let parents = match Hashtbl.find_opt s.V.blocks uuid with
+    | Some block ->
+        Option.fold ~none:[] ~some:(fun value -> List.map Decode.block_of_wire (W.elems value))
+          (W.get block "block.temp/reference-breadcrumb")
+    | None -> []
+  in
+  result_breadcrumb_row
+    (match parents with page :: rest when page.Model.block_is_page -> rest | _ -> parents)
+
 let ref_header inst ~key ~first ~title : t =
  Lui_elements.scoped (fun ctx ->
-  let collapsed = V.Sset.mem key (V.get inst).V.collapsed_groups in
+  let collapsed = Logseq_el.own ctx
+    (Signal.map (fun s -> V.Sset.mem key s.V.collapsed_groups) (Signal.value inst.V.st)) in
   let hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
   (row ~key:("h-" ^ key) ~cross:`center ~gap:4
     ~margin_top:(if first then 0 else 4)
@@ -2206,14 +2615,23 @@ let ref_header inst ~key ~first ~title : t =
            [ Ui_components.Prop.cursor `pointer
            ; Ui_components.Prop.hover_opacity 1. ]
            (Ui_parts.float_prop L.Opacity
-              ~value:(reactive (fun h -> if h || collapsed then 0.4 else 0.) (Signal.value hovered))
-              (Ui_components.foldable_control
-                 [icon ~name:(`app (if collapsed then "rotating-arrow" else "rotating-arrow-down"))
+              ~value:(reactive (fun h c -> if h || c then 0.4 else 0.) (Signal.value hovered) collapsed)
+              (Ui_components.foldable_control ~retain_scroll_position:true
+                 [icon ~name:(reactive (fun c ->
+                    `app (if c then "rotating-arrow" else "rotating-arrow-down")) collapsed)
                     ~point_size:16 []])))
     ; title ]))
 
 (* One virtual row per header and per block, so a collapsed group drops
    its blocks and an off-screen group is not laid out. *)
+let ref_group_body inst key s rows =
+  if inst.V.virtualize then
+    if V.Sset.mem key s.V.collapsed_groups then [] else rows ()
+  else
+    [if_ ~test:(reactive (fun state -> not (V.Sset.mem key state.V.collapsed_groups))
+                  (Signal.value inst.V.st))
+       (column ~key:("ref-body-" ^ key) ~gap:4 (rows ()))]
+
 let ref_grouped_lines inst (s : V.vstate) (gs : Wr.vrow_group list) : t list =
   List.concat
     (List.mapi
@@ -2223,8 +2641,7 @@ let ref_grouped_lines inst (s : V.vstate) (gs : Wr.vrow_group list) : t list =
            ref_header inst ~key ~first:(i = 0)
              ~title:(text ~value:(group_title inst s g.Wr.gv) [])
          in
-         if V.Sset.mem key s.V.collapsed_groups then [ header ]
-         else header :: List.map (block_line inst s) g.Wr.grows)
+         header :: ref_group_body inst key s (fun () -> List.map (block_line inst s) g.Wr.grows))
        gs)
 
 let ref_grouped_list_lines inst (s : V.vstate)
@@ -2236,17 +2653,56 @@ let ref_grouped_list_lines inst (s : V.vstate)
         ~title:(if empty_group_value g.Wr.glv then
           text ~font_size:"14px" ~foreground:"hsl(var(--muted-foreground))" ~value:title []
         else table_group_heading inst s g.Wr.glv) in
-    if V.Sset.mem key s.V.collapsed_groups then [header]
-    else header :: List.concat_map
-      (fun (uuid, rows) -> ref_breadcrumb inst uuid :: List.map (block_line inst s) rows) g.Wr.glparts) gs)
+    header :: ref_group_body inst key s (fun () -> List.concat_map
+      (fun (uuid, rows) -> reference_group_breadcrumb s uuid :: List.map (block_line inst s) rows)
+      g.Wr.glparts)) gs)
+
+(* Group boundaries are rows of the same viewport as the blocks. Creating
+   one list per group would eagerly fetch every breadcrumb and preview. *)
+let virtual_rows ~initial ~on_end rows =
+  let data = Array.of_list rows in
+  Virt_list.list ~key_of:(fun (key, _, _) -> key) ~initial_rows:initial
+    ~estimate_size:(fun i -> let _, size, _ = data.(i) in size)
+    ~prepaint:true
+    ~on_end ~render:(fun (_, _, render) -> render ()) data
+
+let grouped_list ?list_row_prefix inst (s : V.vstate) groups =
+  let group i (value, parts) =
+    let key = "g" ^ string_of_int i in
+    let header () =
+      ref_header inst ~key ~first:(i = 0) ~title:(table_group_heading inst s value) in
+    let part j (parent, rows) =
+      let prefix = key ^ "-" ^ string_of_int j ^ "-" in
+      let block uuid =
+        prefix ^ uuid, (if s.V.asset_class then 280. else 44.),
+        (fun () ->
+          let block = block_line inst s uuid in
+          match list_row_prefix with
+          | None -> block
+          | Some render -> column ~min_width:0 [render uuid; block]) in
+      let blocks = List.map block rows in
+      match parent with
+      | None -> blocks
+      | Some uuid -> (prefix ^ "breadcrumb", 24.,
+                        fun () -> group_breadcrumb inst uuid) :: blocks
+    in
+    (key, 44., header) :: (if V.Sset.mem key s.V.collapsed_groups then [] else List.concat (List.mapi part parts))
+  in
+  virtual_rows ~initial:8
+    ~on_end:(fun () -> if more_view_rows inst s then (V.ops ()).V.o_load_more inst)
+    (List.concat (List.mapi group groups))
 
 let render_list ?list_row_prefix inst s : t =
   let more = more_ref_rows inst s in
   let s = windowed inst s in
+  let virtualize_groups () = virtualize_rows inst ~more (Wr.row_count s.V.data) in
   match s.V.data with
   | Wr.VGrouped gs when ref_view inst ->
-      ref_vlist inst ~paginate:more ~item_extent:44.
+      ref_vlist inst ~paginate:more ~item_extent:(float grouped_ref_height)
         (ref_grouped_lines inst s gs)
+  | Wr.VGrouped gs when virtualize_groups () ->
+      grouped_list ?list_row_prefix inst s
+        (List.map (fun g -> g.Wr.gv, [None, g.Wr.grows]) gs)
   | Wr.VGrouped gs ->
       (* cljs grouped list: .flex.flex-col.border-t.pt-2.gap-2 wrapper +
          .group-list-view; each group body sits in div.-ml-2 (list rows
@@ -2265,8 +2721,12 @@ let render_list ?list_row_prefix inst s : t =
                     [ list_stream ?list_row_prefix ~paginate:(more && i = last) inst g.Wr.grows ]))
            gs)
   | Wr.VGroupedList gs when ref_view inst ->
-      ref_vlist inst ~paginate:more ~item_extent:44.
+      ref_vlist inst ~paginate:more ~item_extent:(float grouped_ref_height)
         (ref_grouped_list_lines inst s gs)
+  | Wr.VGroupedList gs when virtualize_groups () ->
+      grouped_list ?list_row_prefix inst s
+        (List.map (fun g -> g.Wr.glv,
+          List.map (fun (uuid, rows) -> Some uuid, rows) g.Wr.glparts) gs)
   | Wr.VGroupedList gs ->
       let last_i = List.length gs - 1 in
       column ~gap:8
@@ -2276,41 +2736,20 @@ let render_list ?list_row_prefix inst s : t =
              let last_j = List.length g.Wr.glparts - 1 in
              foldable inst ~key:("g" ^ string_of_int i)
                ~title:
-                 (box ~margin_top:8 ~margin_bottom:8
-                    [ table_group_heading inst s g.Wr.glv ])
+                 (table_group_heading inst s g.Wr.glv)
                ~body:
-                 (Logseq_el.fragment
+                 (column ~margin_left:(-8)
                     (List.mapi
                        (fun j (buuid, rows) ->
-                         let pname =
-                           match rows with
-                           | u :: _ -> (
-                               match Hashtbl.find_opt s.V.blocks u with
-                               | Some blk ->
-                                   Option.value
-                                     (Decode.block_of_wire blk).Model.block_page_name
-                                     ~default:(row_title s buuid)
-                               | None -> row_title s buuid)
-                           | [] -> row_title s buuid
-                         in
-                         foldable inst
-                           ~key:("g" ^ string_of_int i ^ "-" ^ string_of_int j)
-                           ~title:
-                             (link
-                                ~url:
-                                  ("#/page/"
-                                   ^ Ui_services.uri_encode_component pname)
-                                ~target:`self_ ~style_class:"page-ref"
-                                ~text:pname [])
-                           ~body:
-                             (box ~margin_left:(-8) ~margin_top:4
-                                [ list_stream ?list_row_prefix
-                                    ~paginate:(more && i = last_i && j = last_j)
-                                    inst rows ]))
+                         column ~key:buuid
+                           [group_breadcrumb inst buuid;
+                            list_stream ?list_row_prefix
+                              ~paginate:(more && i = last_i && j = last_j)
+                              inst rows])
                        g.Wr.glparts)))
            gs)
   | _ when ref_view inst ->
-      ref_vlist inst ~paginate:more ~item_extent:36.
+      ref_vlist inst ~paginate:more ~item_extent:(float flat_ref_height)
         (List.map (block_line inst s) (all_row_uuids s))
   | _ -> list_stream ?list_row_prefix ~paginate:more inst (all_row_uuids s)
 
@@ -2338,14 +2777,23 @@ let gallery_remote_url value =
         then Some url else None
     | None -> None) values
 
-let gallery_asset_cover inst ~width ~height value : t =
+let gallery_asset_cover inst ~width ~height ~captioned value : t =
  Lui_elements.custom (fun context parent ->
+  let preview entity =
+    let width, height =
+      match W.map_get_string entity "logseq.property.asset/type" with
+      | Some ext when Asset_dom.is_image ext ->
+          Wr.gallery_image_dimensions ~width ~height
+            ~natural_width:(W.map_get_int entity "logseq.property.asset/width")
+            ~natural_height:(W.map_get_int entity "logseq.property.asset/height")
+      | _ -> width, height in
+    Asset_dom.gallery_cover ~captioned ~width ~height entity in
   let candidates = match value with W.Array xs | W.Set xs -> xs | _ -> [value] in
   let asset = List.find_opt (fun value -> Wr.ref_uuid value <> None) candidates in
   match asset with
   | None -> Lui_elements.mount context ?parent (spacer [])
   | Some entity when W.get entity "logseq.property.asset/type" <> None ->
-      Lui_elements.mount context ?parent (Asset_dom.gallery_cover ~width ~height entity)
+      Lui_elements.mount context ?parent (preview entity)
   | Some entity ->
       let uuid = Option.get (Wr.ref_uuid entity) in
       let resolved = Signal.state context.Lui_ui.ui_scheduler W.Nil in
@@ -2361,73 +2809,42 @@ let gallery_asset_cover inst ~width ~height value : t =
           match List.find_opt (fun entity -> Wr.ref_uuid entity = Some uuid) entities with
           | Some entity -> Runtime.signal_set resolved entity
           | None -> ());
-      Lui_elements.mount context ?parent (box ~width ~height [reactive (fun entity ->
-        Asset_dom.gallery_cover ~width ~height entity) (Signal.value resolved)]))
+      Lui_elements.mount context ?parent
+        (column ~width ~height ~main:`end_ ~cross:`center
+           [reactive preview (Signal.value resolved)]))
 
-let gallery_card ?rows inst (row_uuid, blk) : t =
+let gallery_card ?rows inst ~width ~height ~config (row_uuid, blk) : t =
  Lui_elements.scoped (fun context ->
+  let first_line value = String.trim value |> String.split_on_char '\n' |> List.hd in
+  let caption = Wr.prop_text (cell_value blk (title_column ())) in
+  let title = first_line caption in
+  let open_node () =
+    Runtime.mark_nav ();
+    Platform.set_location_hash ("#/page/" ^ Ui_services.uri_encode_component row_uuid)
+  in
   let hovered = Signal.state context.Lui_ui.ui_scheduler false in
   let set_hover on = Signal.set hovered on; Runtime.flush () in
-  let dimensions (s : V.vstate) = Wr.gallery_dimensions s.V.view_ent in
   let selected (s : V.vstate) = V.table_row_selected s row_uuid in
-  let config_equal (a : V.vstate) (b : V.vstate) =
-    a.V.view_ent = b.V.view_ent && a.V.columns = b.V.columns &&
-    a.V.asset_class = b.V.asset_class in
-  Ui_parts.int_prop L.WidthValue
-    ~value:(reactive (fun s -> fst (dimensions s)) (sig_of inst))
-  (Ui_parts.int_prop L.HeightValue
-    ~value:(reactive (fun s -> snd (dimensions s)) (sig_of inst))
   (Ui_parts.string_prop L.BorderColorValue
     ~value:(reactive (fun s -> if selected s then "hsl(var(--primary))"
-      else "hsl(var(--border))") (sig_of inst))
+      else "transparent") (sig_of inst))
   (Ui_parts.string_prop L.StyleClass
     ~value:(reactive (fun s -> "ls-card-item content" ^
       if selected s then " is-selected" else "") (sig_of inst))
   (Ui_components.with_props
     [ Ui_components.Prop.hover_border "hsl(var(--border))" ]
   (column ~key:row_uuid ~accessibility_identifier:("gallery-card-" ^ row_uuid)
-    ~corner_radius:6 ~border_width:1
+    ~corner_radius:6 ~border_width:1 ~width ~height ~shrink:0.
     ~on_pointer_enter:(fun _ -> set_hover true)
     ~on_pointer_leave:(fun _ -> set_hover false)
-    [ reactive ~equal:config_equal (fun s ->
-        let cover, display = gallery_configuration inst s in
-        let width, height = dimensions s in
-        let media = match cover with
-          | Some ident ->
-              (match List.find_opt (fun c -> c.V.c_id = ident && c.V.c_type = "url") s.V.columns with
-               | Some column ->
-                   (match gallery_remote_url (cell_value blk column) with
-                    | Some url -> [image ~url ~alt:"" ~width
-                        ~height:(max 32 (height * 3 / 5))
-                        ~loading:`lazy_ ~referrer_policy:`no_referrer []]
-                    | None -> [])
-               | None ->
-                   let value = if ident = "block/uuid" then blk
-                     else match List.find_opt (fun c -> c.V.c_id = ident) s.V.columns with
-                       | Some column -> cell_value blk column
-                       | None -> W.Nil in
-                   [gallery_asset_cover inst ~width ~height:(max 32 (height * 3 / 5)) value])
-          | None -> [] in
-        column ~grow:1. ~min_height:0
-          [ Ui_components.with_props [ Ui_components.Prop.position `relative ]
-              (column ~grow:(if media = [] then 0. else 1.) ~min_height:0
-                 (media @ [ Ui_components.with_props
-                     [ Ui_components.Prop.position `absolute
-                     ; Ui_components.Prop.inset_right 8.
-                     ; Ui_components.Prop.inset_top 8. ]
-                     (select_cell ~hovered:(Signal.value hovered) ?rows inst ~row_uuid ~blk) ]))
-          ; column ~padding_horizontal:4 ~padding_vertical:6 ~gap:4 ~min_width:0
-            (List.filter_map (fun ident ->
+    [ (let s, (cover, display) = config in
+        let values = List.filter_map (fun ident ->
               if ident = "block/title" then
-                let title = Wr.prop_text (cell_value blk (title_column ())) in
-                Some (Ui_parts.pressable
-                  ~on_press:(fun _ -> Runtime.mark_nav ();
-                    Platform.set_location_hash
-                      ("#/page/" ^ Ui_services.uri_encode_component row_uuid))
-                  (Ui_components.with_props
-                     [ Ui_components.Prop.overflow `hidden
-                     ; Ui_components.Prop.text_overflow `ellipsis ]
-                     (text ~white_space:`nowrap ~style_class:"ls-gallery-card-title" ~value:title [])))
+                Some (Lui_elements.text ~on_press:(fun _ -> open_node ())
+                  ~font_size:"14px" ~font_weight:500 ~line_height:"20px"
+                  ~white_space:`nowrap ~style_class:"ls-gallery-card-title"
+                  ~overflow:`hidden ~text_overflow:`ellipsis
+                  ~value:(reactive first_line (Editor_state.title_signal context (Some row_uuid) caption)) [])
               else match List.find_opt (fun c -> c.V.c_id = ident) s.V.columns with
                 | Some ({ V.c_prop = Some property; _ } as column) ->
                     let value = cell_value blk column in
@@ -2444,80 +2861,109 @@ let gallery_card ?rows inst (row_uuid, blk) : t =
                         ; block_uuid = row_uuid; block_id = Properties_data.entity_id_of blk
                         ; refresh = (fun () -> refresh inst); is_page = is_page_row blk
                         ; class_schema = false } in
-                      Some (box ~style_class:"ls-gallery-card-property"
+                      Some (box ~height:20 ~min_width:0 ~opacity:0.9 ~style_class:"ls-gallery-card-property"
                         [Properties_value.view ~table_view:true ~hover:None pctx row])
-                | _ -> None) display) ]) (sig_of inst) ]))))))
+                | _ -> None) display in
+        let width = max 1 (width - 2) in
+        let lines = List.length values in
+        let meta_height = 12 + (20 * lines) + (4 * max 0 (lines - 1)) in
+        let media_height = max 1 (height - 2 - meta_height) in
+        let media = match cover with
+          | Some ident ->
+              (match List.find_opt (fun c -> c.V.c_id = ident && c.V.c_type = "url") s.V.columns with
+               | Some column ->
+                   (match gallery_remote_url (cell_value blk column) with
+                    | Some url -> [Ui_components.with_props [Ui_components.Prop.image_fit `fit] (image ~url ~alt:"" ~width
+                        ~height:media_height
+                        ~loading:`lazy_ ~referrer_policy:`no_referrer [])]
+                    | None -> [])
+               | None ->
+                   let value = if ident = "block/uuid" then blk
+                     else match List.find_opt (fun c -> c.V.c_id = ident) s.V.columns with
+                       | Some column -> cell_value blk column
+                       | None -> W.Nil in
+                   let captioned = ident = "block/uuid" && title <> ""
+                     && List.mem "block/title" display in
+                   [gallery_asset_cover inst ~width ~height:media_height ~captioned value])
+          | None -> [] in
+        let select =
+          Ui_components.with_props
+            [ Ui_components.Prop.position `absolute
+            ; Ui_components.Prop.inset_top 6.
+            ; Ui_components.Prop.inset_right 6. ]
+            (box ~width:32 ~height:32
+               [Ui_components.with_props [ Ui_components.Prop.cursor `pointer ]
+                  (row ~cross:`center ~main:`center ~width:32 ~height:32 ~min_width:0
+                     ~style_class:"jtrigger" ~data_attrs:["data-table-row-select","true"]
+                     [select_cell ~hovered:(Signal.value hovered) ?rows inst ~row_uuid ~blk])]) in
+        Ui_components.with_props [Ui_components.Prop.overflow `hidden]
+        (column ~min_height:0 ~min_width:0
+          [ column ~height:media_height ~main:`end_ ~cross:`center ~min_width:0
+              ((if media = [] then
+                  [Ui_components.button ~key:"open-card" ~variant:`ghost ~text:""
+                     ~label:(I.t1 "ui/open-named" title) ~tooltip:"" ~grow:1.
+                     ~on_press:(fun _ -> open_node ()) []]
+                else media) @ [select])
+          ; column ~gap:4 ~padding_horizontal:4 ~padding_vertical:6 ~min_width:0 values ])) ])))))
 
-(* Chunking bounds each virtual item while FlexWrap adapts the cards to
-   the available width. The virtualizer measures each chunk's real height. *)
+(* Virtualize complete rows sized to the pane that owns this view. *)
 let render_gallery inst (s : V.vstate) : t =
- Lui_elements.custom (fun ctx parent ->
-  let rec chunks acc cur k = function
-    | [] ->
-        let acc = if cur = [] then acc else List.rev cur :: acc in
-        List.rev acc
-    | x :: xs when k = 4 -> chunks (List.rev cur :: acc) [ x ] 1 xs
-    | x :: xs -> chunks acc (x :: cur) (k + 1) xs
+ Lui_elements.scoped (fun ctx ->
+  let card_width, card_height = Wr.gallery_dimensions s.V.view_ent in
+  let gallery_width = inst.V.gallery_width in
+  let layout = Logseq_el.own ctx (Signal.map
+    (fun width -> Wr.gallery_columns ~width ~card_width, min card_width width)
+    (Signal.value gallery_width)) in
+  let pending_width = ref None in
+  let measure (frame : Lui_event_payloads.frame) =
+    if frame.width > 0. then begin
+      let width = int_of_float frame.width in
+      match !pending_width with
+      | Some _ -> pending_width := Some width
+      | None when Signal.get_state gallery_width <> width ->
+          (* Updating rows changes the measured element's height. Flush
+             after the resize observer finishes delivering its batch. *)
+          pending_width := Some width;
+          ignore (Ui_effect.timeout ~scope:ctx.ui_scope 0 (fun () ->
+            let latest = !pending_width in
+            pending_width := None;
+            Option.iter (Runtime.signal_set gallery_width) latest))
+      | None -> ()
+    end in
+  let grid_body (columns, width) =
+    if width = 0 then spacer ~height:card_height [] else
+    let ws = windowed inst s in
+    let config = ws, gallery_configuration inst ws in
+    let grid ?rows key items =
+      let rec chunks i acc remaining = match remaining with
+        | [] -> List.rev acc
+        | _ ->
+            let cards = List.take columns remaining in
+            let render () =
+              row ~main:`space_between ~gap:Wr.gallery_column_gap ~min_width:0
+                ~margin_bottom:Wr.gallery_row_gap
+                (List.map (gallery_card ?rows inst ~width ~height:card_height ~config) cards) in
+            chunks (i + 1) ((key ^ "-" ^ string_of_int i,
+              float_of_int (card_height + Wr.gallery_row_gap), render) :: acc)
+              (List.drop columns remaining) in
+      chunks 0 [] items in
+    let group i value rows =
+      let key = "group-" ^ string_of_int i in
+      (key, 40., fun () -> box ~margin_top:8 ~margin_bottom:8 [table_group_heading inst ws value])
+      :: grid ~rows key (List.map (row_item_of ws) rows) in
+    let rows = match ws.V.data with
+      | Wr.VGrouped gs -> List.concat (List.mapi (fun i g -> group i g.Wr.gv g.Wr.grows) gs)
+      | Wr.VGroupedList gs -> List.concat (List.mapi (fun i g ->
+          group i g.Wr.glv (List.concat_map snd g.Wr.glparts)) gs)
+      | _ -> grid "gallery" (flat_items ws) in
+    if inst.V.virtualize then
+      virtual_rows ~initial:2
+        ~on_end:(fun () -> if more_view_rows inst s then (V.ops ()).V.o_load_more inst) rows
+    else column ~min_width:0 (List.map (fun (_, _, render) -> render ()) rows)
   in
-  let ws = windowed inst s in
-  let grid ?rows ~key_prefix items =
-    List.mapi
-      (fun i cards ->
-        row ~key:(key_prefix ^ "-gr" ^ string_of_int i) ~gap:8 ~flex_wrap:`wrap
-          (List.map (gallery_card ?rows inst) cards))
-      (chunks [] [] 0 items)
-  in
-  let paginate = more_view_rows inst s in
-  let load_more_tail =
-    Lui_elements.custom (fun tail_ctx tail_parent ->
-      let key = Lui_ui.owner_name tail_ctx
-        ("gallery-page-" ^ string_of_int inst.V.id ^ "-" ^ string_of_int s.fetch_limit) in
-      Lui_elements.mount tail_ctx ?parent:tail_parent
-        (Lazy_children.lazy_children ~key ~uuid:key ~min_height:1.
-          ~render:(fun () -> Lui_elements.scoped (fun context ->
-            ignore (Lui_ui.after context 0. (fun () -> (V.ops ()).V.o_load_more inst));
-            (spacer ~height:1 [])))))
-  in
-  let gallery_group key gv uuids =
-    column ~key ~gap:0
-      [ box ~margin_top:8 ~margin_bottom:8 [ table_group_heading inst ws gv ]
-      ; column ~gap:8 (grid ~rows:uuids ~key_prefix:(key ^ "-cards") (List.map (row_item_of ws) uuids)) ]
-  in
-  let grouped_groups =
-    match ws.V.data with
-    | Wr.VGrouped gs ->
-        Some (List.mapi (fun i g ->
-          gallery_group ("gg" ^ string_of_int i) g.Wr.gv g.Wr.grows) gs)
-    | Wr.VGroupedList gs ->
-        Some (List.mapi (fun i g ->
-          let uuids = List.concat_map snd g.Wr.glparts in
-          gallery_group ("ggl" ^ string_of_int i) g.Wr.glv uuids) gs)
-    | _ -> None
-  in
-  let body =
-    match grouped_groups with
-    | Some groups ->
-        column ~key:"gal-groups" ~grow:1. ~gap:8
-          ~data_attrs:[ ("style", "border-top:1px solid hsl(var(--border));padding-top:8px") ]
-          (groups @ if paginate then [ load_more_tail ] else [])
-    | None ->
-        let row_els = grid ~key_prefix:"gal" (flat_items ws) in
-        Lui_elements.custom (fun ctx parent ->
-          let attrs =
-            if paginate then ["data-virt-count", string_of_int (List.length row_els)] else [] in
-          let node =
-            Lui_elements.mount ctx ?parent (if inst.V.virtualize then
-               virtual_list ~key:"gal-window" ~grow:1. ~gap:8
-                 ~item_extent:(float_of_int (snd (Wr.gallery_dimensions s.V.view_ent) + 8))
-                 ~overscan:1 ~data_attrs:attrs row_els
-             else column ~key:"gal-window" ~grow:1. ~gap:8 ~data_attrs:attrs row_els) in
-          if paginate && inst.V.virtualize then
-            Platform.register_dom_handler node ~events:"virt-end" (fun _ _ ->
-                (V.ops ()).V.o_load_more inst);
-          node)
-  in
-  Lui_elements.mount ctx ?parent (column ~gap:8 ~min_width:0 ~min_height:0 ~grow:1.
-    [action_bar inst; body]))
+  column ~key:"gallery" ~gap:8 ~min_width:0 ~min_height:0 ~grow:1. ~on_frame:measure
+    [ action_bar ~select_all:true inst
+    ; reactive ~equal:(=) grid_body layout ])
 
 let render_table inst s : t =
   let more = more_ref_rows inst s in
@@ -2576,18 +3022,25 @@ let error_el ~title ~content : t =
     ; text ~value:content [] ]
 
 let result_body ?list_row_prefix inst (s : V.vstate) : t =
-  (* A refetch keeps existing rows on screen. References never show the
-     placeholder: their head and count already identify the pending section. *)
-  let has_data = s.V.data <> Wr.VEmpty in
-  if s.V.view_error <> None then
-    error_el ~title:(I.t "view/error") ~content:(Option.get s.V.view_error)
-  else if s.V.loading && not has_data then box ~key:"ls-view-pending" []
-  else
-    (* master renders no empty-state copy under an empty table *)
+  let render () =
     match s.V.display_type with
     | "list" -> render_list ?list_row_prefix inst s
     | "gallery" -> render_gallery inst s
-    | _ -> render_table inst s
+    | _ -> render_table inst s in
+  let empty = Wr.row_count s.V.data = 0 in
+  let status label extra =
+    row ~key:"view-result-status" ~gap:8 ~cross:`center ~padding:8
+      (text ~value:(I.t label) ~foreground:"hsl(var(--muted-foreground))" [] :: extra) in
+  match s.V.view_error with
+  | Some error -> error_el ~title:(I.t "view/error") ~content:error
+  | None when empty && s.V.loading ->
+      if ref_view inst then Logseq_el.nothing else status "ui/loading" []
+  | None when empty && s.V.filters <> [] ->
+      status "view/no-matching-rows"
+        [Ui_components.button ~variant:`outline ~size:`sm
+          ~text:(I.t "view.filter/clear")
+          ~on_press:(fun _ -> V.set_filters inst [] false) []]
+  | None -> render ()
 
 (* Ordinary content inside a projected row may paginate through the existing
    visibility sensor, but must not create another virtual list or window. *)

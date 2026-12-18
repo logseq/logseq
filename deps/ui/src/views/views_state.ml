@@ -72,6 +72,7 @@ type vstate =
     (* Group key, row UUID, column ID. A row can appear in multiple groups. *)
   ; table_resize : table_resize option
   ; hidden : Sset.t
+  ; hidden_explicit : bool
   ; ordered : string list
   ; pinned : Sset.t
   ; sized : int Smap.t
@@ -95,7 +96,7 @@ type vstate =
         (* logseq.property/query value block uuid — query writes target it *)
   ; query_page_title : string option (* page containing the query block *)
   ; query_has_settings : bool (* owner Model has the built-in Query tag *)
-  ; query_editor_open : bool (* raw-source CodeMirror visible *)
+  ; query_editor_open : bool (* query settings visible *)
   ; props_loaded : bool
   ; all_props : (string, W.t) Hashtbl.t (* ident -> property entity *)
   ; ref_titles : (string, string) Hashtbl.t (* referenced uuid -> title *)
@@ -118,6 +119,11 @@ type vstate =
   ; ref_excludes : (string * string) list
   ; refs_total : int (* [:block-ref-count owner] — the unfiltered total *)
 
+  }
+
+type resource_watch =
+  { rw_keys : W.t list
+  ; rw_all : bool
   }
 
 type query_functions =
@@ -147,8 +153,12 @@ type inst =
            under an older generation is stale (the view already moved
            to a newer context) and must not paint *)
   ; data_context_revision : int ref
+  ; catalog_watch : resource_watch option ref
+  ; resource_watch : resource_watch option ref
+  ; watch_entities : (string, unit) Hashtbl.t
   ; gallery_display_request : Ui_effect.request
   ; gallery_asset_request : Ui_effect.request
+  ; gallery_width : int Signal.state
   }
 
 let empty_vstate () : vstate =
@@ -173,6 +183,7 @@ let empty_vstate () : vstate =
   ; table_cell_focus = None
   ; table_resize = None
   ; hidden = Sset.empty
+  ; hidden_explicit = false
   ; ordered = []
   ; pinned = Sset.empty
   ; sized = Smap.empty
@@ -240,8 +251,12 @@ let make_with_state ?staging_current ~sched ~kind ~feature ~owner state : inst =
        | _ -> None)
   ; reconfigure_request = Ui_effect.request ()
   ; data_context_revision = ref (Runtime.model ()).Model.context_revision
+  ; catalog_watch = ref None
+  ; resource_watch = ref None
+  ; watch_entities = Hashtbl.create 64
   ; gallery_display_request = Ui_effect.request ()
   ; gallery_asset_request = Ui_effect.request ()
+  ; gallery_width = Signal.state sched 0
   }
 
 let make ~sched ~kind ~feature ~owner =
@@ -266,6 +281,43 @@ let current_context () =
   fun () ->
     (Runtime.model ()).Model.context_revision = revision
     && Runtime.repo () = repo && Runtime.route () = route
+
+let make_watch keys all =
+  (* Unknown or intentionally empty dependency sets keep the historical
+     conservative refresh behavior. Empty can mean "not computable" for
+     expensive whole-graph resources such as unlinked references. *)
+  Some { rw_keys = keys; rw_all = all || keys = [] }
+
+let watch_hit watch affected =
+  watch.rw_all
+  || List.exists (fun key -> List.mem key affected) watch.rw_keys
+
+let clear_catalog_watch inst = inst.catalog_watch := None
+let set_catalog_watch inst keys all = inst.catalog_watch := make_watch keys all
+let clear_resource_watch inst =
+  inst.resource_watch := None;
+  Hashtbl.reset inst.watch_entities
+
+let set_resource_watch inst keys all = inst.resource_watch := make_watch keys all
+let watch_entity inst uuid = Hashtbl.replace inst.watch_entities uuid ()
+
+let watch_entities_hit inst affected =
+  List.exists
+    (function
+      | W.Array [ W.Keyword "entity"; W.Uuid uuid ] ->
+          Hashtbl.mem inst.watch_entities uuid
+      | _ -> false)
+    affected
+
+let resource_watch_hit inst affected =
+  affected = []
+  ||
+  match (!(inst.catalog_watch), !(inst.resource_watch)) with
+  | Some catalog, Some resource ->
+      watch_hit catalog affected
+      || watch_hit resource affected
+      || watch_entities_hit inst affected
+  | _ -> true
 
 let get inst : vstate = Runtime.signal_get inst.st
 
@@ -432,6 +484,13 @@ let filters_to_wire filters or_ =
              filters) )
     ]
 
+(* The list default is a query parameter, not a persisted grouping.
+   Carrying it in the view state splits the next table into per-page tables. *)
+let effective_group_by s =
+  match s.group_by with
+  | None when s.display_type = "list" -> Some "block/page"
+  | group -> group
+
 (* view-data context for the [:view-data uuid ctx] resource *)
 let ctx_of ?state inst : W.t =
   let s = match state with Some state -> state | None -> get inst in
@@ -446,16 +505,8 @@ let ctx_of ?state inst : W.t =
     | [] -> base
     | fs -> base @ [ (W.kw "filters", filters_to_wire fs s.filters_or) ]
   in
+  let group_by = effective_group_by s in
   let base =
-    (* cljs effective group-by: stored group-by-property, else block/page
-       for the list display — computed per request, so switching to List
-       View without a stored group still partitions by parent page *)
-    let group_by =
-      match s.group_by with
-      | Some _ -> s.group_by
-      | None when s.display_type = "list" -> Some "block/page"
-      | None -> None
-    in
     match group_by with
     | Some g -> base @ [ (W.kw "group-by-property-ident", W.Keyword g) ]
     | None -> base
@@ -466,7 +517,7 @@ let ctx_of ?state inst : W.t =
        Linked references send a small prefix so the worker does not
        scan every referring block before the first rows paint.
        Unlinked has no server window. *)
-    match inst.feature, s.group_by with
+    match inst.feature, group_by with
     | "all-pages", None
       when s.display_type = "table" && s.view_uuid <> ""
            && Virt_list.table_windows_supported () ->
@@ -476,6 +527,12 @@ let ctx_of ?state inst : W.t =
         in
         base @ [ W.kw "all-pages-table?", W.Bool true
                ; W.kw "initial-row-count", W.Int (min Views_wire.max_row_window (max 32 (n + 4))) ]
+    | "class-objects", None when s.display_type = "table" && Ui_services.env_paints_caret () ->
+        let chrome_height = Outliner_projection.estimated_heading_height +. 66. in
+        let n =
+          (Ui_services.dom_viewport_height () -. chrome_height) /. 33.
+          |> max 1. |> ceil |> int_of_float |> min 1000 in
+        base @ [ (W.kw "initial-row-count", W.Int (max n s.fetch_limit)) ]
     | ("all-pages" | "class-objects"), None ->
         let n =
           Ui_services.dom_viewport_height () /. 33.
@@ -514,11 +571,7 @@ let apply_view_entity s (v : Views_wire.view_ent) : vstate =
     view_uuid = v.vu
   ; view_ent = Some v
   ; display_type
-  ; group_by =
-      (match v.vgroup_by with
-       | Some g -> Some g
-       | None when display_type = "list" -> Some "block/page"
-       | None -> None)
+  ; group_by = v.vgroup_by
   ; sorting =
       (match v.vsorting with
        (* cljs effective-view-sorting: nil, empty or placeholder all fall
@@ -532,6 +585,7 @@ let apply_view_entity s (v : Views_wire.view_ent) : vstate =
   ; filters_or = or_
   ; hidden =
       List.fold_left (fun s x -> Sset.add x s) Sset.empty v.vhidden
+  ; hidden_explicit = v.vhidden_explicit
   ; ordered = v.vordered
   ; sized =
       List.fold_left (fun sizes (id, width) -> Smap.add id width sizes)
@@ -544,6 +598,26 @@ let apply_view_entity s (v : Views_wire.view_ent) : vstate =
 
 let display_title (v : Views_wire.view_ent) =
   if String.trim v.vtitle = "" then (I18n.t "view/new-view") else v.vtitle
+
+(* Imported query tables used ordered-columns for their selected result
+   properties. Until a visibility toggle materializes hidden-columns,
+   columns outside that ordered set are hidden, except the selection and
+   timestamp columns. *)
+let effective_hidden (s : vstate) =
+  if s.hidden_explicit || s.ordered = [] then s.hidden
+  else
+    let ordered =
+      List.fold_left (fun acc id -> Sset.add id acc) Sset.empty s.ordered
+    in
+    List.fold_left
+      (fun hidden c ->
+        if c.c_id <> "select"
+           && c.c_id <> "block/created-at"
+           && c.c_id <> "block/updated-at"
+           && not (Sset.mem c.c_id ordered)
+        then Sset.add c.c_id hidden
+        else hidden)
+      s.hidden s.columns
 
 (* persisted write helpers *)
 let write_sorting ?current s after =
@@ -609,6 +683,15 @@ let persist_hidden inst =
     "logseq.property.table/hidden-columns"
     (W.Array (List.map (fun k -> W.Keyword k) (Sset.elements s.hidden)))
     (fun () -> ())
+
+let write_ordered ?current s after =
+  Views_db.set_view_property ?current s.view_uuid
+    "logseq.property.table/ordered-columns"
+    (W.Array
+       (List.map
+          (fun column -> W.Keyword column)
+          (List.filter (fun column -> column <> "select") s.ordered)))
+    after
 
 let persist_sized inst =
   let s = get inst in
@@ -686,5 +769,10 @@ let ops () =
   match !ops_ref with
   | Some o -> o
   | None -> failwith "views: ops not installed"
+
+let set_filters inst filters filters_or =
+  update inst (fun s -> { s with filters; filters_or });
+  persist_filters inst;
+  (ops ()).o_refresh inst
 
 let install_ops o = ops_ref := Some o

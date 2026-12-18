@@ -146,6 +146,40 @@ let graph_store_durability_tests () =
   Sqlite.close sql;
   Sys.remove path
 
+let graph_store_batch_listener_tests () =
+  let open Datascript in
+  let path = Filename.temp_file "graph_store_batch_listener" ".sqlite" in
+  let sql = Sqlite.open_db ~path in
+  Graph_store.create_kvs_table sql;
+  let conn = Common_sqlite.get_storage_conn (Graph_store.storage sql) [] in
+  let has_value conn value =
+    datoms (db conn) Eavt ~e:1 ~a:"probe/value" ()
+    |> Seq.exists (fun d -> d.v = Int64 value)
+  in
+  let listener_error = Failure "batch listener failed" in
+  ignore
+    (listen conn "batch-listener-failure" (fun report ->
+         if List.assoc_opt "batch-final-tx-report?" report.tx_meta = Some (Bool true) then
+           raise listener_error));
+  let raised =
+    try
+      ignore
+        (Db_tx.batch_transact conn (fun c ->
+           ignore (Db_tx.transact c [ Add (Entity_id 1, "probe/value", Int64 8L) ])));
+      None
+    with e -> Some e
+  in
+  unlisten conn "batch-listener-failure";
+  check "batch final listener error reaches caller"
+    (match raised with Some e -> e == listener_error | None -> false);
+  check "stored batch remains in memory after listener error" (has_value conn 8L);
+  Sqlite.close sql;
+  let sql = Sqlite.open_db ~path in
+  let reopened = Common_sqlite.get_storage_conn (Graph_store.storage sql) [] in
+  check "stored batch survives reopen after listener error" (has_value reopened 8L);
+  Sqlite.close sql;
+  Sys.remove path
+
 let search_normalization_memory_tests () =
   List.iter
     (fun (input, expected) ->
@@ -181,6 +215,18 @@ let search_build_memory_tests () =
       Entity { db_id = Some (Entity_id (i + 1)); attrs =
         [ "block/uuid", One_value (Uuid (Printf.sprintf "00000000-0000-4000-8000-%012d" (i + 1)))
         ; "block/title", One_value (String ("Search row " ^ string_of_int i)) ] })));
+    if count > 0 then
+      (* Put a hidden parent and its child at opposite ends of UUID order.
+         Visibility must survive the yield between indexing batches. *)
+      ignore (transact_conn conn
+        [ Entity { db_id = Some (Entity_id (count + 1)); attrs =
+            [ "block/uuid", One_value (Uuid "00000000-0000-4000-8000-000000000000")
+            ; "block/title", One_value (String "Hidden parent")
+            ; "logseq.property/hide?", One_value (Bool true) ] }
+        ; Entity { db_id = Some (Entity_id (count + 2)); attrs =
+            [ "block/uuid", One_value (Uuid "ffffffff-ffff-4fff-8fff-ffffffffffff")
+            ; "block/title", One_value (String "Hidden child")
+            ; "block/parent", One_value (Ref (count + 1)) ] } ]);
     let sql = Sqlite.open_db ~path:":memory:" in
     Search_index.create_tables_and_triggers sql;
     let retained () = Gc.full_major (); (Gc.quick_stat ()).live_words * (Sys.word_size / 8) in
@@ -207,11 +253,87 @@ let search_build_memory_tests () =
         let rows = Sqlite.query sql ~sql:"SELECT count(*) FROM blocks" ~bind:[||] in
         check "search build indexes every eligible block"
           (rows = [[|Sqlite.Integer (Int64.of_int count)|]]);
+        check "search build excludes hidden ancestors and descendants"
+          (Sqlite.query sql ~sql:"SELECT id FROM blocks WHERE title LIKE 'hidden%'" ~bind:[||] = []);
         Printf.printf "search build retained %d additional bytes at completion for %d blocks\n%!"
           !build_peak count;
         check "search build bounds temporary retained entities and results"
           (!build_peak < 4 * 1024 * 1024)))
     [ 0; 8000 ]
+
+let search_dirty_rebuild_test () =
+  let open Datascript in
+  let repo = "search-dirty-rebuild" in
+  let uuid = "00000000-0000-4000-8000-000000000101" in
+  let conn = conn_from_db (empty_db ~schema:(Db_schema.schema ()) ()) in
+  ignore (transact_conn conn
+    [ Entity { db_id = Some (Entity_id 1); attrs =
+        [ "block/uuid", One_value (Uuid uuid)
+        ; "block/title", One_value (String "stale title") ] } ]);
+  let sql = Sqlite.open_db ~path:":memory:" in
+  Search_index.create_tables_and_triggers sql;
+  let started = ref false in
+  let build_error = ref None in
+  let set_idle idle =
+    Worker_state.update_thread_atom "thread-atom/search-input-idle-status"
+      (Wire.Map
+         [ ( Wire.Keyword repo
+           , Wire.Map
+               [ Wire.Keyword "ts", Wire.Float (Time.epoch_ms_to_float (Time.now ()))
+               ; Wire.Keyword "idle?", Wire.Bool idle ] ) ])
+  in
+  Common_util.protect
+    ~finally:(fun () ->
+      Broadcast.set_post_fn (fun ~kind:_ ~payload:_ -> ());
+      Worker_state.update_thread_atom "thread-atom/search-input-idle-status" Wire.Nil;
+      Endpoint_search.clear_search_index_builds repo;
+      Sqlite.close sql)
+    (fun () ->
+      Broadcast.set_post_fn (fun ~kind ~payload ->
+        if kind = "thread-api/search-index-build-progress" then
+          match Transit_codec.of_string payload with
+          | Wire.Array [ _; Wire.Array [ _; progress ] ] ->
+              if Wire.get "progress" progress = Some (Wire.Int 0) then
+                started := true
+          | _ -> ());
+      set_idle false;
+      let build_id = Endpoint_search.start_search_index_build repo in
+      Endpoint_search.begin_search_dirty_build repo build_id;
+      let builder =
+        Thread.create
+          (fun () ->
+             try await (Endpoint_search.lt_build_blocks_index repo sql conn build_id)
+             with e -> build_error := Some (Printexc.to_string e))
+          ()
+      in
+      let rec wait_started remaining =
+        if !started then true
+        else if remaining <= 0 then false
+        else begin
+          Unix.sleepf 0.01;
+          wait_started (remaining - 1)
+        end
+      in
+      let observed_start = wait_started 200 in
+      check "dirty rebuild reaches idle wait after capturing its snapshot" observed_start;
+      if observed_start then begin
+        ignore (transact_conn conn
+          [ Add (Entity_id 1, "block/title", String "fresh title") ]);
+        check "rebuild change is recorded as dirty"
+          (Endpoint_search.mark_search_dirty repo [ uuid ]);
+        set_idle true
+      end
+      else set_idle true;
+      Thread.join builder;
+      check "dirty rebuild finishes" (!build_error = None);
+      check "dirty state is closed after rebuild"
+        (not (Endpoint_search.mark_search_dirty repo [ uuid ]));
+      let rows =
+        Sqlite.query sql ~sql:"SELECT title FROM blocks WHERE id = ?"
+          ~bind:[| Sqlite.Text uuid |]
+      in
+      check "dirty rebuild indexes the fresh title"
+        (rows = [ [| Sqlite.Text "fresh title" |] ]))
 
 let graph_store_memory_tests () =
   let open Datascript in
@@ -539,7 +661,9 @@ let () =
   let _worker_db_dir = setup () in
   search_normalization_memory_tests ();
   search_build_memory_tests ();
+  search_dirty_rebuild_test ();
   graph_store_durability_tests ();
+  graph_store_batch_listener_tests ();
   graph_store_memory_tests ();
   graph_store_cache_policy_restore_test ();
   graph_close_recovery_tests ();

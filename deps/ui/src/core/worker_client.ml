@@ -5,6 +5,8 @@
    native OCaml db-worker over IPC + HTTP/SSE. *)
 
 open Promise_ext
+let supports_markdown_mirror = Lui_web_desktop.available
+
 type message_handler = string -> Wire.t -> unit
 
 type t =
@@ -119,7 +121,7 @@ let invoke t name args =
       let* _ = t.invoke_fn "thread-api/sync-app-state" [ app_state ] in
       let* _ = t.invoke_fn "thread-api/set-db-sync-config" [ config ] in
       t.invoke_fn "thread-api/db-sync-download-graph-by-id"
-        [ repo; uuid; e2ee; Wire.Bool false; schema ]
+        [ repo; uuid; e2ee; Wire.Bool true; schema ]
   | _ -> t.invoke_fn name args
 
 let invoke1 t name a = invoke t name [ a ]
@@ -145,6 +147,11 @@ let set_worker_fs worker =
 let notify_worker_failure = ref (fun () -> ())
 
 type publishing_api
+
+
+let db_worker_url : unit -> string =
+  [%mel.raw
+    "function () { var m = window.__LOGSEQ_CACHE_MANIFEST__ || {}; var params = []; if (m.worker) params.push('v=' + m.worker); if (m.sqliteWasm) params.push('wasm=' + m.sqliteWasm); return 'js/db-worker.js' + (params.length ? '?' + params.join('&') : '') }"]
 
 external load_publishing_api : string -> publishing_api = "require"
 
@@ -173,7 +180,7 @@ let scan_read_import_file : (string -> Wire.t Js.Promise.t) option ref = ref Non
 let invoke_desktop invoke name args =
   if name <> "thread-api/scan-file-graph" then invoke name args
   else
-    let worker = Comlink.new_module_worker "js/db-worker.js" (Comlink.module_worker_opts ()) in
+    let worker = Comlink.new_module_worker (db_worker_url ()) (Comlink.module_worker_opts ()) in
     let failure = Js.Promise.make (fun ~resolve:_ ~reject ->
         let fail _ = reject (Failure "Directory scan worker failed") [@u] in
         Comlink.set_onerror worker fail;
@@ -235,6 +242,35 @@ let invoke_desktop invoke name args =
     in
     Js.Promise.resolve (Transit.of_string result)
 
+(* A race against a shared worker-lifetime promise would retain one
+   reaction per completed call until the worker crashes. *)
+module Pending_calls = struct
+  type t =
+    { mutable failure : exn option
+    ; mutable next_id : int
+    ; pending : (int, exn -> unit) Hashtbl.t
+    }
+
+  let create () = {failure = None; next_id = 0; pending = Hashtbl.create 16}
+
+  let invoke calls send =
+    match calls.failure with
+    | Some error -> Js.Promise.reject error
+    | None ->
+        let request = send () in
+        let id = calls.next_id in
+        calls.next_id <- id + 1;
+        let failure = Js.Promise.make (fun ~resolve:_ ~reject ->
+          Hashtbl.add calls.pending id (fun error -> reject error [@u])) in
+        finally (Js.Promise.race [|request; failure|])
+          (fun () -> Hashtbl.remove calls.pending id)
+
+  let fail calls error =
+    calls.failure <- Some error;
+    Hashtbl.iter (fun _ reject -> reject error) calls.pending;
+    Hashtbl.clear calls.pending
+end
+
 let create () =
   if Ui_services.env_publishing () then
     { invoke_fn = (fun name args ->
@@ -265,11 +301,12 @@ let create () =
   else
     let worker =
       Comlink.new_module_worker
-        "js/db-worker.js"
+        (db_worker_url ())
         (Comlink.module_worker_opts ())
     in
     set_worker_fs worker;
     let proxy = Comlink.wrap worker in
+    let calls = Pending_calls.create () in
     let kill = ref (fun (_ : exn) -> ()) in
     let dead : string Js.Promise.t =
       Js.Promise.make (fun ~resolve:_ ~reject ->
@@ -279,22 +316,23 @@ let create () =
     let invoke_fn name args =
       let transit_args = Transit.to_string (Wire.Array args) in
       let* result =
-        (Js.Promise.race
-           [| Comlink.remote_invoke proxy name transit_args; dead |])
+        Pending_calls.invoke calls (fun () ->
+          Comlink.remote_invoke proxy name transit_args)
       in
       Js.Promise.resolve (Transit.of_string result)
     in
     let t =
       { invoke_fn; on_message = (fun _ _ -> ()); dead }
     in
-    (* the worker never answers after it dies — [dead] rejects every
-       in-flight call instead of hanging callers *)
+    ignore (dead |> Js.Promise.catch (fun _ -> Js.Promise.resolve ""));
     sink.emit <- (fun kind payload -> t.on_message kind payload);
     Comlink.set_onmessage worker (fun event -> onmessage sink worker event);
     Comlink.set_onerror worker (fun err ->
+        let error = Failure "db-worker crashed" in
+        Pending_calls.fail calls error;
+        !kill error;
         Ui_services.log_error ("db-worker error", err);
-        !notify_worker_failure ();
-        !kill (Failure "db-worker crashed"));
+        !notify_worker_failure ());
     Comlink.set_onmessageerror worker (fun err ->
         Ui_services.log_error ("db-worker messageerror", err);
         !notify_worker_failure ());

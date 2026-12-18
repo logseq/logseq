@@ -64,11 +64,7 @@ let daemon_bin () =
           "../../../../db-worker/_build/default/bin/main.exe"
       (* launched with the repo root as CWD (e.g. dune exec at root) *)
       ; Filename.concat (Sys.getcwd ())
-          "deps/db-worker/_build/default/bin/main.exe"
-      ; Filename.concat (home ())
-          "repos/logseq-rewrite/deps/db-worker/_build/default/bin/main.exe"
-      ; Filename.concat (home ())
-          "repos/logseq/deps/db-worker/_build/default/bin/main.exe" ]
+          "deps/db-worker/_build/default/bin/main.exe" ]
   in
   match List.find_opt Sys.file_exists candidates with
   | Some p -> p
@@ -80,30 +76,26 @@ let daemon_bin () =
 (* ---------- server-list ---------- *)
 
 (* server-list lines: "<pid> <port>" *)
-let read_server_list () : (int * int) list =
+let server_entries ?(on_invalid = ignore) () =
+  let parse line =
+    match String.split_on_char ' ' (String.trim line) |> List.filter ((<>) "") with
+    | [ pid; port ] -> (
+        match int_of_string_opt pid, int_of_string_opt port with
+        | Some pid, Some port when pid > 0 && port > 0 -> Some (pid, port)
+        | _ -> on_invalid (); None)
+    | [] -> None
+    | _ -> on_invalid (); None
+  in
   let path = server_list_path () in
-  if not (Sys.file_exists path) then []
-  else
-    try
-      let ic = open_in_bin path in
-      let rec lines acc =
-        match input_line ic with
-        | line -> lines (line :: acc)
-        | exception End_of_file -> close_in ic; List.rev acc
-        | exception _ -> close_in ic; List.rev acc
-      in
-      lines []
-      |> List.filter_map (fun line ->
-             match
-               String.split_on_char ' ' (String.trim line)
-               |> List.filter (fun s -> s <> "")
-             with
-             | [ pid; port ] -> (
-                 match int_of_string_opt pid, int_of_string_opt port with
-                 | Some pid, Some port -> Some (pid, port)
-                 | _ -> None)
-             | _ -> None)
-    with _ -> []
+  match Unix.openfile path [Unix.O_RDONLY; Unix.O_CLOEXEC] 0 with
+  | exception Unix.Unix_error (Unix.ENOENT, _, _) -> []
+  | fd ->
+      let ic = Unix.in_channel_of_descr fd in
+      Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+          In_channel.input_lines ic |> List.filter_map parse)
+
+let read_server_list () =
+  try server_entries () with _ -> []
 
 let port_for_pid pid =
   match
@@ -115,10 +107,9 @@ let port_for_pid pid =
 (* ---------- graph lifecycle (owner side) ---------- *)
 
 (* The daemon's admission check refuses to start unless the lifecycle
-   state says phase=available and the graph dir exists — the JS side does
-   this via deps/graph-lifecycle createGraph before spawning. Minimal
-   native equivalent of graph_lifecycle.{encode_graph,resolve_storage,
-   context,create_graph} for the single-owner case. *)
+   state says phase=available and the graph dir exists. Creation must go
+   through the canonical lifecycle implementation in the db-worker binary;
+   this host only resolves the same encoded paths used for attachment. *)
 
 let graph_name repo =
   let prefix = "logseq_db_" in
@@ -136,6 +127,13 @@ let graph_name repo =
   name
 
 let encode_graph repo = Graph_dir.encode_graph_dir_name (graph_name repo)
+
+let listed_graph_name entry =
+  if entry = "" || entry.[0] = '.' then None
+  else
+    match Graph_dir.decode_canonical_graph_dir_key entry with
+    | Some ("Unlinked graphs" | "backup") -> None
+    | name -> name
 
 let open_graph_folder repo =
   let dir = Filename.concat (graphs_dir ()) (encode_graph repo) in
@@ -156,41 +154,61 @@ let jobj (kvs : (string * Js.Json.t) list) : Js.Json.t =
 
 let json_stringify (j : Js.Json.t) : string = Js.Json.stringify j
 
-(* createGraph — ensure the graph dir exists and state.json says
-   phase=available so the daemon's admission check passes. *)
-let ensure_graph_created (repo : string) : unit =
-  let enc = encode_graph repo in
-  let graph_dir = Filename.concat (realpath (graphs_dir ())) enc in
-  let dir = Filename.concat (lifecycle_dir ()) enc in
-  let state_file = Filename.concat dir "state.json" in
-  mkdir_p graph_dir;
-  mkdir_p dir;
-  let already =
-    Sys.file_exists graph_dir && Sys.file_exists state_file
-    &&
-      (try
-         match Yojson.Safe.from_file state_file with
-         | `Assoc kvs -> List.assoc_opt "phase" kvs = Some (`String "available")
-         | _ -> false
-       with _ -> false)
+(* Run the canonical graph-lifecycle createGraph implementation once and
+   wait for it. This intentionally costs a short helper process only on
+   graph creation/import; open and prewarm paths never recreate a deleted
+   graph as a side effect. *)
+let run_lifecycle_create_graph (repo : string) : unit =
+  mkdir_p (root_dir ());
+  let bin = daemon_bin () in
+  let log_path =
+    Filename.concat (root_dir ())
+      ("db-worker-lifecycle-" ^ encode_graph repo ^ ".log")
   in
-  if not already then
-    let owner =
-      try
-        match Yojson.Safe.from_file state_file with
-        | `Assoc kvs ->
-            Option.value (List.assoc_opt "owner" kvs) ~default:`Null
-        | _ -> `Null
-      with _ -> `Null
-    in
-    let next =
-      `Assoc
-        [ "generation", `String (Host.random_uuid ())
-        ; "phase", `String "available"
-        ; "workers", `List []
-        ; "owner", owner ]
-    in
-    Yojson.Safe.to_file state_file next
+  let devnull =
+    Unix.openfile (if Sys.win32 then "NUL" else "/dev/null") [ Unix.O_RDONLY ] 0
+  in
+  let log_fd =
+    Unix.openfile log_path
+      [ Unix.O_CREAT; Unix.O_WRONLY; Unix.O_TRUNC ] 0o644
+  in
+  let pid =
+    try
+      Unix.create_process bin
+        [| bin
+         ; "--create-graph"
+         ; "--root-dir"
+         ; root_dir ()
+         ; "--graphs-dir"
+         ; graphs_dir ()
+         ; "--repo"
+         ; repo |]
+        devnull log_fd log_fd
+    with exn ->
+      (try Unix.close devnull with _ -> ());
+      (try Unix.close log_fd with _ -> ());
+      raise exn
+  in
+  Unix.close devnull;
+  Unix.close log_fd;
+  let rec wait () =
+    try Unix.waitpid [] pid
+    with Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
+  in
+  match snd (wait ()) with
+  | Unix.WEXITED 0 -> ()
+  | Unix.WEXITED code ->
+      failwith
+        ("graph lifecycle creation exited with code " ^ string_of_int code
+         ^ "; see " ^ log_path)
+  | Unix.WSIGNALED signal ->
+      failwith
+        ("graph lifecycle creation was killed by signal " ^ string_of_int signal
+         ^ "; see " ^ log_path)
+  | Unix.WSTOPPED signal ->
+      failwith
+        ("graph lifecycle creation stopped on signal " ^ string_of_int signal
+         ^ "; see " ^ log_path)
 
 (* ---------- daemon spawn ---------- *)
 
@@ -218,6 +236,35 @@ let boot_mark msg =
   Printf.eprintf "[boot +%.3fs u=%.3f] %s\n%!"
     (Unix.gettimeofday () -. boot_t0) (Unix.gettimeofday ()) msg
 
+let non_empty_env name =
+  match Sys.getenv_opt name with
+  | Some value when String.trim value <> "" -> Some value
+  | _ -> None
+
+let embedding_config_fingerprint () =
+  let endpoint, model =
+    match non_empty_env "LOGSEQ_EMBEDDINGS_URL" with
+    | Some endpoint ->
+        ( endpoint
+        , Option.value (non_empty_env "LOGSEQ_EMBEDDING_MODEL")
+            ~default:"all-MiniLM-L6-v2" )
+    | None -> ("", "")
+  in
+  (* Length-prefix both fields so concatenation cannot make distinct
+     endpoint/model pairs collide. The hash is only a compatibility token;
+     the endpoint itself is never exposed through healthz. *)
+  sha256_hex
+    (Printf.sprintf "%d:%s%d:%s" (String.length endpoint) endpoint
+       (String.length model) model)
+
+let embedding_daemon_args () =
+  (match non_empty_env "LOGSEQ_EMBEDDINGS_URL" with
+   | Some endpoint -> [ "--embedding-endpoint"; endpoint ]
+   | None -> [])
+  @ (match non_empty_env "LOGSEQ_EMBEDDING_MODEL" with
+     | Some model -> [ "--embedding-model-id"; model ]
+     | None -> [])
+
 (* spawn main.exe for [repo] (canonical "logseq_db_<name>"), wait for it
    to publish its port. Returns base-url. Blocking — caller runs this on
    a systhread. *)
@@ -225,7 +272,6 @@ let spawn_daemon (repo : string) =
   boot_mark ("spawn_daemon " ^ repo);
   mkdir_p (root_dir ());
   mkdir_p (graphs_dir ());
-  ensure_graph_created repo;
   let bin = daemon_bin () in
   let log_path =
     Filename.concat (root_dir ())
@@ -238,16 +284,18 @@ let spawn_daemon (repo : string) =
   let devnull = Unix.openfile (if Sys.win32 then "NUL" else "/dev/null") [ Unix.O_RDONLY ] 0 in
   let process =
     Unix.create_process bin
-      [| bin
-       ; "--root-dir"
-       ; root_dir ()
-       ; "--graphs-dir"
-       ; graphs_dir ()
-       ; "--repo"
-       ; repo
-       ; "--owner-source"
-       ; "electron"
-       ; "--shutdown-on-graph-delete" |]
+      (Array.of_list
+         ([ bin
+          ; "--root-dir"
+          ; root_dir ()
+          ; "--graphs-dir"
+          ; graphs_dir ()
+          ; "--repo"
+          ; repo
+          ; "--owner-source"
+          ; "electron"
+          ; "--shutdown-on-graph-delete" ]
+          @ embedding_daemon_args ()))
       devnull log_fd log_fd
   in
   Unix.close devnull;
@@ -359,53 +407,126 @@ let http_get ~(port : int) ~(path : string) : (int * string) option =
     None
 
 (* /healthz identifies the ready worker and its canonical storage. *)
-let probe_daemon ~(pid : int) ~(port : int) ~key : bool =
-  let root, graphs, lifecycle, repo = key in
+type daemon_probe =
+  | Probe_missing
+  | Probe_reusable
+  | Probe_embedding_mismatch
+
+let daemon_health ~pid ~port =
   match http_get ~port ~path:"/healthz" with
   | Some (status, body) when status >= 200 && status < 300 -> (
       try
-        match Yojson.Safe.from_string body with
-        | `Assoc kvs ->
-            let field name = List.assoc_opt name kvs in
-            field "repo" = Some (`String repo)
-            && field "status" = Some (`String "ready")
-            && field "pid" = Some (`Int pid)
-            && field "port" = Some (`Int port)
-            && (match field "storage" with
-                | Some (`Assoc storage) ->
-                    let path name =
-                      match List.assoc_opt name storage with
-                      | Some (`String p)
-                        when p <> "" && not (Filename.is_relative p) ->
-                          Some (Unix.realpath p)
-                      | _ -> None
-                    in
-                    path "root" = Some root
-                    && path "graphsDir" = Some graphs
-                    && path "lifecycleDir" = Some lifecycle
-                | _ -> false)
-        | _ -> false
-      with _ -> false)
-  | _ -> false
+        let open Yojson.Safe.Util in
+        let health = Yojson.Safe.from_string body in
+        let storage = member "storage" health in
+        let path name =
+          let p = member name storage |> to_string in
+          if p = "" || Filename.is_relative p then invalid_arg "daemon storage";
+          Unix.realpath p
+        in
+        if member "status" health = `String "ready"
+           && member "pid" health = `Int pid && member "port" health = `Int port
+        then
+          let fingerprint =
+            match member "embedding-config-fingerprint" health with
+            | `String fingerprint -> Some fingerprint
+            | _ -> None
+          in
+          Some
+            (( path "root"
+             , path "graphsDir"
+             , path "lifecycleDir"
+             , member "repo" health |> to_string )
+            , fingerprint)
+        else None
+      with _ -> None)
+  | _ -> None
+
+let daemon_identity ~pid ~port =
+  match daemon_health ~pid ~port with
+  | Some (identity, _) -> Some identity
+  | None -> None
+
+let probe_daemon ~pid ~port ~key =
+  match daemon_health ~pid ~port with
+  | Some (identity, fingerprint) when identity = key ->
+      if fingerprint = Some (embedding_config_fingerprint ()) then Probe_reusable
+      else Probe_embedding_mismatch
+  | _ -> Probe_missing
+
+let request_daemon_shutdown ~(port : int) : unit =
+  try
+    let addr =
+      Unix.ADDR_INET (Unix.inet_addr_of_string "127.0.0.1", port)
+    in
+    let ic, oc = Unix.open_connection addr in
+    Printf.fprintf oc
+      "POST /v1/shutdown HTTP/1.0\r\nHost: 127.0.0.1:%d\r\nContent-Length: 0\r\n\r\n"
+      port;
+    flush oc;
+    (try ignore (input_line ic) with _ -> ());
+    (try Unix.close (Unix.descr_of_in_channel ic) with _ -> ())
+  with _ -> ()
+
+let process_alive pid =
+  if Sys.win32 then true
+  else
+    try
+      Unix.kill pid 0;
+      true
+    with _ -> false
+
+(* Embedding settings are process configuration. A live daemon with a
+   different fingerprint cannot be reconfigured safely, so stop it before
+   spawning its replacement. *)
+let recycle_embedding_daemon ~(pid : int) ~(port : int) : unit =
+  boot_mark
+    ("recycle embedding-config daemon pid=" ^ string_of_int pid
+     ^ " port=" ^ string_of_int port);
+  request_daemon_shutdown ~port;
+  let deadline = Unix.gettimeofday () +. 5. in
+  let rec wait_exit () =
+    if process_alive pid && Unix.gettimeofday () < deadline then begin
+      Unix.sleepf 0.01;
+      wait_exit ()
+    end
+  in
+  wait_exit ()
 
 let find_live_daemon key : (int * int * string) option =
   let entries = read_server_list () in
   boot_mark ("probe server-list entries="
     ^ string_of_int (List.length entries));
-  List.find_map
-    (fun (pid, port) ->
-       if probe_daemon ~pid ~port ~key then begin
-         boot_mark
-           ("probe ok pid=" ^ string_of_int pid ^ " port="
-            ^ string_of_int port);
-         Some (pid, port, "http://127.0.0.1:" ^ string_of_int port)
-       end else begin
-         boot_mark
-           ("probe fail pid=" ^ string_of_int pid ^ " port="
-            ^ string_of_int port);
-         None
-       end)
-    entries
+  let mismatched = ref None in
+  let live =
+    List.find_map
+      (fun (pid, port) ->
+         match probe_daemon ~pid ~port ~key with
+         | Probe_reusable ->
+             boot_mark
+               ("probe ok pid=" ^ string_of_int pid ^ " port="
+                ^ string_of_int port);
+             Some (pid, port, "http://127.0.0.1:" ^ string_of_int port)
+         | Probe_embedding_mismatch ->
+             boot_mark
+               ("probe embedding mismatch pid=" ^ string_of_int pid
+                ^ " port=" ^ string_of_int port);
+             if Option.is_none !mismatched then mismatched := Some (pid, port);
+             None
+         | Probe_missing ->
+             boot_mark
+               ("probe fail pid=" ^ string_of_int pid ^ " port="
+                ^ string_of_int port);
+             None)
+      entries
+  in
+  match live with
+  | Some _ -> live
+  | None ->
+      Option.iter
+        (fun (pid, port) -> recycle_embedding_daemon ~pid ~port)
+        !mismatched;
+      None
 
 (* ---------- graph listing ---------- *)
 
@@ -414,17 +535,14 @@ let list_repo_names () : Wire.t list =
   if not (Sys.file_exists dir) then []
   else
     Sys.readdir dir |> Array.to_list
-    |> List.filter (fun name ->
-        let path = Filename.concat dir name in
-        name <> ""
-        && name.[0] <> '.'
-        && Sys.is_directory path
-        && Sys.file_exists (Filename.concat path "db.sqlite"))
     |> List.filter_map (fun entry ->
-        match Graph_dir.decode_canonical_graph_dir_key entry with
-        | Some name when name <> "Unlinked graphs" && name <> "backup" ->
-            Some (Wire.String ("logseq_db_" ^ name))
-        | _ -> None)
+        match listed_graph_name entry with
+        | None -> None
+        | Some name ->
+            let path = Filename.concat dir entry in
+            if Sys.is_directory path && Sys.file_exists (Filename.concat path "db.sqlite")
+            then Some (Wire.String ("logseq_db_" ^ name))
+            else None)
 
 (* ---------- attach + prewarm ---------- *)
 
@@ -451,7 +569,8 @@ let ensure_attached (repo : string) =
   Fun.protect ~finally:(fun () -> Mutex.unlock attach_mu) (fun () ->
       let key = attachment_key repo in
       match Hashtbl.find_opt attached key with
-      | Some (pid, port, base) when probe_daemon ~pid ~port ~key -> base, None
+      | Some (pid, port, base)
+        when probe_daemon ~pid ~port ~key = Probe_reusable -> base, None
       | cached ->
           if Option.is_some cached then Hashtbl.remove attached key;
           let (pid, port, base), spawned =
@@ -501,6 +620,18 @@ let login_agent_label (repo : string) : string =
   "com.logseq.dbworker."
   ^ String.sub (sha256_hex (root_dir () ^ "|" ^ repo)) 0 8
 
+let xml_escape s =
+  let b = Buffer.create (String.length s) in
+  String.iter
+    (fun c ->
+      match c with
+      | '&' -> Buffer.add_string b "&amp;"
+      | '<' -> Buffer.add_string b "&lt;"
+      | '>' -> Buffer.add_string b "&gt;"
+      | _ -> Buffer.add_char b c)
+    s;
+  Buffer.contents b
+
 let ensure_login_daemon (repo : string) : unit =
   if Platform_native.is_mac () then
   match Sys.getenv_opt "LOGSEQ_NO_LOGIN_DAEMON" with
@@ -516,32 +647,21 @@ let ensure_login_daemon (repo : string) : unit =
         let plist_path =
           Filename.concat agents_dir (label ^ ".plist")
         in
-        let xml_escape s =
-          let b = Buffer.create (String.length s) in
-          String.iter
-            (fun c ->
-              match c with
-              | '&' -> Buffer.add_string b "&amp;"
-              | '<' -> Buffer.add_string b "&lt;"
-              | '>' -> Buffer.add_string b "&gt;"
-              | _ -> Buffer.add_char b c)
-            s;
-          Buffer.contents b
-        in
         let args =
           String.concat ""
             (List.map
                (fun a ->
                  "    <string>" ^ xml_escape a ^ "</string>\n")
-               [ daemon_bin ()
-               ; "--root-dir"
-               ; root_dir ()
-               ; "--graphs-dir"
-               ; graphs_dir ()
-               ; "--repo"
-               ; repo
-               ; "--owner-source"
-               ; "electron" ])
+               ([ daemon_bin ()
+                ; "--root-dir"
+                ; root_dir ()
+                ; "--graphs-dir"
+                ; graphs_dir ()
+                ; "--repo"
+                ; repo
+                ; "--owner-source"
+                ; "electron" ]
+                @ embedding_daemon_args ()))
         in
         let plist =
           "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -575,8 +695,8 @@ let ensure_login_daemon (repo : string) : unit =
                 ^ Filename.quote plist_path ^ " >/dev/null 2>&1"))
       with _ -> ())
 
-let prewarm () : unit =
-  match pick_prewarm_repo () with
+let prewarm target : unit =
+  match (match target with Some _ -> target | None -> pick_prewarm_repo ()) with
   | None -> boot_mark "prewarm skipped (no repo)"
   | Some repo ->
       boot_mark ("prewarm " ^ repo);
@@ -590,7 +710,8 @@ let prewarm () : unit =
    embedded runtime startup restores the host signal mask, so neither
    the domain nor its worker process inherits the temporary mask. *)
 let start_prewarm =
-  State_cell.Once.memo (fun () -> ignore (Domain.spawn prewarm))
+  let once = State_cell.Once.make () in
+  fun target -> State_cell.Once.run once (fun () -> ignore (Domain.spawn (fun () -> prewarm target)))
 
 (* ---------- ipc (was window.apis.doAction) ---------- *)
 
@@ -603,6 +724,12 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
           boot_mark "ipc getGraphs";
           Host.enqueue (fun () ->
               resolve (Wire.Array (list_repo_names ())))
+      | [ Wire.String "createGraph"; Wire.String repo ] ->
+          boot_mark ("ipc createGraph " ^ repo);
+          if Option.is_none (listed_graph_name (encode_graph repo)) then
+            failwith "Graph name is reserved or hidden";
+          run_lifecycle_create_graph repo;
+          Host.enqueue (fun () -> resolve Wire.Nil)
       | [ Wire.String "db-worker-runtime"; Wire.String repo; options ] ->
           boot_mark ("ipc db-worker-runtime " ^ repo);
           let background = Wire.get options "background?" = Some (Wire.Bool true) in
@@ -633,20 +760,7 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
 (* ---------- http ---------- *)
 
 (* minimal blocking HTTP over a socket; localhost only *)
-let http_post ~(host : string) ~(port : int) ~(path : string)
-    ~(body : string) : (int * string) =
-  let addr = Unix.ADDR_INET (Unix.inet_addr_of_string host, port) in
-  let ic, oc = Unix.open_connection addr in
-  Unix.set_close_on_exec (Unix.descr_of_in_channel ic);
-  let req =
-    Printf.sprintf
-      "POST %s HTTP/1.1\r\nHost: %s:%d\r\nContent-Type: \
-       application/json\r\nContent-Length: %d\r\nConnection: \
-       close\r\n\r\n%s"
-      path host port (String.length body) body
-  in
-  output_string oc req;
-  flush oc;
+let read_post_response ic =
   (* status line *)
   let status_line = input_line ic in
   let status =
@@ -699,8 +813,28 @@ let http_post ~(host : string) ~(port : int) ~(path : string)
        done
      with End_of_file -> ())
   end;
-  Unix.close (Unix.descr_of_in_channel ic);
   (status, Buffer.contents buf)
+
+let http_post ~timeout ~(host : string) ~(port : int) ~(path : string)
+    ~(body : string) : (int * string) =
+  let addr = Unix.ADDR_INET (Unix.inet_addr_of_string host, port) in
+  let ic, oc = Unix.open_connection addr in
+  let fd = Unix.descr_of_in_channel ic in
+  Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+      Unix.set_close_on_exec fd;
+      Option.iter (fun seconds ->
+          Unix.setsockopt_float fd Unix.SO_RCVTIMEO seconds;
+          Unix.setsockopt_float fd Unix.SO_SNDTIMEO seconds) timeout;
+      let req =
+        Printf.sprintf
+          "POST %s HTTP/1.1\r\nHost: %s:%d\r\nContent-Type: \
+           application/json\r\nContent-Length: %d\r\nConnection: \
+           close\r\n\r\n%s"
+          path host port (String.length body) body
+      in
+      output_string oc req;
+      flush oc;
+      read_post_response ic)
 
 type sse_state =
   { stopped : bool Atomic.t
@@ -755,6 +889,7 @@ type transport =
   ; mutable repo : string
   ; mutable sse : sse_state option
   ; mutable sink : string -> Wire.t -> unit
+  ; mutable write_tail : unit Js.Promise.t
   ; pending : (string * Wire.t list) Queue.t
   ; opening : (string, int) Hashtbl.t
   ; importing : (string, string option) Hashtbl.t
@@ -786,7 +921,7 @@ let host_port base_url =
 let download_error code =
   Wire.Tagged ("error", Wire.Map [ Wire.kw "code", Wire.kw code ])
 
-let post_invoke (base_url : string) (name : string) (args : Wire.t list)
+let post_request ?timeout (base_url : string) (name : string) (args : Wire.t list)
     : Wire.t Js.Promise.t =
   let p, resolve, reject = Js.Promise.pending () in
   let host, port = host_port base_url in
@@ -801,7 +936,7 @@ let post_invoke (base_url : string) (name : string) (args : Wire.t list)
     (Thread.create
        (fun () ->
          try
-           let _status, resp = http_post ~host ~port ~path:"/v1/invoke" ~body in
+           let status, resp = http_post ~timeout ~host ~port ~path:"/v1/invoke" ~body in
            boot_mark ("invoke " ^ name ^ " done");
            let j = Js.Json.parseExn resp in
            let ok =
@@ -809,7 +944,7 @@ let post_invoke (base_url : string) (name : string) (args : Wire.t list)
              | Some v -> Js.Json.decodeBoolean v = Some true
              | None -> false
            in
-           if not ok then
+           if not ok || status < 200 || status >= 300 then
              let field name =
                Option.bind (json_field "error" j)
                  (fun e -> Option.bind (json_field name e) Js.Json.decodeString)
@@ -840,6 +975,124 @@ let post_invoke (base_url : string) (name : string) (args : Wire.t list)
            Host.enqueue (fun () -> reject e))
        ());
   p
+
+(* Stamp only native graph-worker auth publications. A refresh token is
+   stable across worker-side renewal and desktop restarts. Logout sends
+   only its fingerprint, never the credentials, to other daemons. *)
+let desktop_session () =
+  Option.map sha256_hex (Platform_native.local_storage_get "refresh-token")
+
+let auth_write : [ `Login | `Logout ] option ref = ref None
+let auth_posts = Hashtbl.create 4
+let logout_timeout_seconds = 10
+
+let post_invoke base name args =
+  let publish state make_args =
+    match state, Wire.map_get_string state "auth/refresh-token" with
+    | Wire.Map fields, Some refresh when refresh <> "" ->
+        if !auth_write = Some `Logout || Platform_native.local_storage_get "refresh-token" <> Some refresh
+        then Js.Promise.reject (Failure "Desktop session changed")
+        else begin
+          let owner = Wire.kw "auth/desktop-session", Wire.String (sha256_hex refresh) in
+          let request = post_request base name (make_args (Wire.Map (owner :: fields))) in
+          let id = Host.random_uuid () in
+          let finish _ = Hashtbl.remove auth_posts id; Js.Promise.resolve () in
+          let settled = Js.Promise.chain request finish finish in
+          Hashtbl.add auth_posts id settled;
+          request
+        end
+    | _ -> post_request base name args
+  in
+  match name, args with
+  | "thread-api/sync-app-state", [state] -> publish state (fun s -> [s])
+  | "thread-api/ensure-id&access-token", [repo; state] -> publish state (fun s -> [repo; s])
+  | "thread-api/db-sync-list-remote-graphs", [state; config] -> publish state (fun s -> [s; config])
+  | _ -> post_request base name args
+
+(* Scan the registry off the UI thread, including daemons detached by a
+   graph switch. Only a definitively dead process is safe to skip on a
+   failed probe. Never attach, spawn, or shut down a worker here. *)
+let process_exited pid =
+  if Sys.win32 then begin
+    (* As in Node_process.kill0_win32, tasklist emits a quoted CSV row
+       for a live PID and a localized message for an empty result. *)
+    let cmd = Printf.sprintf "tasklist /FI \"PID eq %d\" /FO CSV /NH" pid in
+    try
+      let ic = Unix.open_process_in cmd in
+      match In_channel.input_all ic with
+      | output ->
+          let row = String.trim output in
+          Unix.close_process_in ic = Unix.WEXITED 0 && row <> "" && row.[0] <> '"'
+      | exception _ -> ignore (Unix.close_process_in ic); false
+    with Unix.Unix_error _ | Sys_error _ -> false
+  end
+  else
+    try Unix.kill pid 0; false with
+    | Unix.Unix_error (Unix.ESRCH, _, _) -> true
+    | Unix.Unix_error _ -> false
+
+let logout_targets () =
+  let result, resolve, reject = Js.Promise.pending () in
+  ignore (Thread.create (fun () ->
+    try
+      let root, graphs, lifecycle, _ = attachment_key "" in
+      let complete = ref true in
+      let entries = server_entries ~on_invalid:(fun () -> complete := false) () in
+      let ports = entries |> List.filter_map (fun (pid, port) ->
+        match daemon_identity ~pid ~port with
+        | Some (r, g, l, _) ->
+            if (r, g, l) = (root, graphs, lifecycle) then Some port else None
+        | None ->
+            if not (process_exited pid) then complete := false;
+            None)
+      in
+      Host.enqueue (fun () -> resolve (ports, !complete))
+    with e -> Host.enqueue (fun () -> reject e)) ());
+  result
+
+let logout session =
+  let pending = Hashtbl.to_seq_values auth_posts |> Array.of_seq in
+  (* A publication already sent over a different socket can arrive after
+     logout. Drain these first, but still contact every worker on timeout. *)
+  let deadline, expire, _ = Js.Promise.pending () in
+  let timer = Host.set_timeout (fun () -> expire false) (1000 * logout_timeout_seconds) in
+  let drained = Js.Promise.then_ (fun _ -> Js.Promise.resolve true) (Js.Promise.all pending) in
+  let* settled = Js.Promise.race [|drained; deadline|] in
+  Host.clear_timeout timer;
+  let* ports, complete = logout_targets () in
+  let invalidate port =
+    let base = "http://127.0.0.1:" ^ string_of_int port in
+    (let* ack = post_request ~timeout:(float_of_int logout_timeout_seconds)
+         base "thread-api/db-sync-logout" [Wire.String session] in
+     Js.Promise.resolve (Option.is_some (Wire.as_bool ack)))
+    |> Js.Promise.catch (fun _ -> Js.Promise.resolve false)
+  in
+  let* results = Js.Promise.all (Array.map invalidate (Array.of_list ports)) in
+  if settled && complete && Array.for_all Fun.id results then Js.Promise.resolve ()
+  else Js.Promise.reject (Failure "Incomplete desktop logout")
+
+let ordered_write_method = function
+  | "thread-api/transact" | "thread-api/apply-outliner-ops"
+  | "thread-api/undo-redo-undo" | "thread-api/undo-redo-redo" -> true
+  | _ -> false
+
+(* The browser worker receives postMessage calls in issue order. Native
+   invokes otherwise spawn one HTTP thread per call, so a later write can
+   reach the daemon first and overwrite an earlier edit. Chain the write
+   endpoints whose callers rely on that ordering; reads keep their
+   concurrency, including the daemon's explicit sync-yield reads. *)
+let post_ordered_invoke t base_url name args =
+  if not (ordered_write_method name) then post_invoke base_url name args
+  else begin
+    let result =
+      let* _ = t.write_tail in
+      post_invoke base_url name args
+    in
+    t.write_tail <-
+      (Js.Promise.then_ (fun _ -> Js.Promise.resolve ()) result
+       |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()));
+    result
+  end
 
 (* SSE: lines "data: {json}"; payload is a transit string carrying
    [<kw> ...]. *)
@@ -881,7 +1134,7 @@ let sse_thread ~host ~port ~state ~on_ready ~emit =
              | None -> ())
          | None -> ()))
 
-let subscribe_events base_url ~emit =
+let subscribe_events ?(on_loss = fun _ -> ()) base_url ~emit =
   let host, port = host_port base_url in
   let state = { stopped = Atomic.make false; mutex = Mutex.create (); socket = None } in
   let ready, resolve, reject = Js.Promise.pending () in
@@ -891,17 +1144,11 @@ let subscribe_events base_url ~emit =
       with error ->
         if not (Atomic.get state.stopped) then begin
           prerr_endline ("[daemon] SSE stream ended: " ^ Printexc.to_string error);
-          Host.enqueue (fun () -> reject error)
+          Host.enqueue (fun () ->
+              reject error;
+              if not (Atomic.exchange state.stopped true) then on_loss state)
         end) ());
   state, ready
-
-let attach (t : transport) (repo : string) (base_url : string) : unit =
-  Option.iter stop_events t.sse;
-  t.base_url <- base_url;
-  t.repo <- repo;
-  boot_mark ("sse attach " ^ repo);
-  let state, _ = subscribe_events base_url ~emit:(fun kind payload -> t.sink kind payload) in
-  t.sse <- Some state
 
 let list_graphs t : Wire.t Js.Promise.t =
   let* graphs = ipc [ Wire.String "getGraphs" ] in
@@ -921,8 +1168,14 @@ let flush_pending (t : transport) : unit Js.Promise.t =
     if Queue.is_empty t.pending then Js.Promise.resolve ()
     else
       let name, args = Queue.take t.pending in
-      let* _ = post_invoke t.base_url name args in
-      loop ()
+      (* A login queued before the first attachment can outlive logout. *)
+      match name, args with
+      | "thread-api/sync-app-state", [state]
+        when Wire.map_get_string state "auth/refresh-token"
+             <> Platform_native.local_storage_get "refresh-token" -> loop ()
+      | _ ->
+          let* _ = post_invoke t.base_url name args in
+          loop ()
   in
   loop ()
 
@@ -936,6 +1189,7 @@ let attach_download_worker repo =
   let complete, resolve, reject = Js.Promise.pending () in
   ignore (Thread.create (fun () ->
       try
+        run_lifecycle_create_graph repo;
         let worker = ensure_attached repo in
         Host.enqueue (fun () -> resolve worker)
       with error -> Host.enqueue (fun () -> reject error)) ());
@@ -944,6 +1198,41 @@ let attach_download_worker repo =
 let graph_db_exists repo =
   Filename.concat (Filename.concat (graphs_dir ()) (encode_graph repo)) "db.sqlite"
   |> Sys.file_exists
+
+let rec attach (t : transport) (repo : string) (base_url : string) : unit =
+  let restoring = t.repo = repo in
+  Option.iter stop_events t.sse;
+  t.base_url <- base_url;
+  t.repo <- repo;
+  boot_mark ("sse attach " ^ repo);
+  let state, ready =
+    subscribe_events base_url ~emit:(fun kind payload -> t.sink kind payload)
+      ~on_loss:(reconnect t repo)
+  in
+  t.sse <- Some state;
+  if restoring then
+    ignore (let* () = ready in
+      if not (Atomic.get state.stopped) then
+        t.sink "daemon-stream-restored" (Wire.String repo);
+      Js.Promise.resolve ())
+
+and reconnect t repo lost =
+  (* An explicit open can supersede us during either the delay or the probe. *)
+  let current () = Option.exists (fun state -> state == lost) t.sse in
+  let rec retry () =
+    if current () && graph_db_exists repo then begin
+      let background = Wire.Map [Wire.kw "background?", Wire.Bool true] in
+      ignore
+        (Js.Promise.chain (runtime_base repo background)
+           (fun base ->
+             if current () then attach t repo base;
+             Js.Promise.resolve ())
+           (fun _ ->
+             if current () then ignore (Host.set_timeout retry 5000);
+             Js.Promise.resolve ()))
+    end
+  in
+  ignore (Host.set_timeout retry 1000)
 
 let account_auth_worker = ref None
 let account_auth_lock = Mutex.create ()
@@ -1043,7 +1332,8 @@ let import_db_binary t repo args =
     let background = Wire.Map [Wire.kw "background?", Wire.Bool true] in
     (* Keep the current graph's worker attached until the imported graph opens. *)
     Hashtbl.add t.importing repo None;
-    (let* base = runtime_base repo background in
+    (let* _ = ipc [ Wire.String "createGraph"; Wire.String repo ] in
+     let* base = runtime_base repo background in
      if graph_db_exists repo then failwith ("Import target is already in use: " ^ repo);
      Hashtbl.replace t.importing repo (Some base);
      let* result = post_invoke base "thread-api/import-db-binary" args in
@@ -1074,7 +1364,7 @@ let shutdown_download_worker base exited =
   let host, port = host_port base in
   ignore (Thread.create (fun () ->
       try
-        let status, _ = http_post ~host ~port ~path:"/v1/shutdown" ~body:"" in
+        let status, _ = http_post ~timeout:None ~host ~port ~path:"/v1/shutdown" ~body:"" in
         if status <> 200 then failwith "Download worker shutdown rejected";
         (* Shutdown acknowledges before releasing graph ownership. Keep
            the download reserved until the owned child has exited. *)
@@ -1163,14 +1453,7 @@ let download_remote_graph t repo uuid e2ee app_state config schema =
        | Wire.Tagged (("error" | "js/Error"), _) ->
            let* () = cleanup_failed_worker () in
            Js.Promise.resolve snapshot
-       | _ ->
-           let* assets =
-             post_invoke base "thread-api/db-sync-download-missing-assets"
-               [ Wire.String repo; uuid ]
-           in
-           match assets with
-           | Wire.Tagged (("error" | "js/Error"), _) -> Js.Promise.resolve assets
-           | _ -> Js.Promise.resolve snapshot
+       | _ -> Js.Promise.resolve snapshot
      in
      finish ();
      Js.Promise.resolve result)
@@ -1179,6 +1462,14 @@ let download_remote_graph t repo uuid e2ee app_state config schema =
            finish ();
            Js.Promise.reject error)
   end
+
+let release_runtime_after_writes t repo =
+  let writes = t.write_tail in
+  ignore
+    ((let* _ = writes in
+      let* _ = ipc [ Wire.String "releaseDbWorkerRuntime"; Wire.String repo ] in
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
 
 let invoke (t : transport) (name : string) (args : Wire.t list) :
     Wire.t Js.Promise.t =
@@ -1229,11 +1520,15 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
           (* Only import and rollback use this worker until normal activation.
              Keep the current graph's invokes and event stream attached. *)
           Hashtbl.replace t.importing repo None;
-          let* base = runtime_base repo options in
-          Hashtbl.replace t.importing repo (Some base);
-          post_invoke base name args
+          (let* _ = ipc [ Wire.String "createGraph"; Wire.String repo ] in
+           let* base = runtime_base repo options in
+           Hashtbl.replace t.importing repo (Some base);
+           post_invoke base name args)
+          |> Js.Promise.catch (fun error ->
+                 Hashtbl.remove t.importing repo;
+                 Js.Promise.reject error)
         end
-  | None, "thread-api/create-or-open-db", Wire.String repo :: _ ->
+  | None, "thread-api/create-or-open-db", Wire.String repo :: options :: _ ->
         if Hashtbl.mem t.importing repo then
           Js.Promise.reject (Failure ("Graph import is in progress: " ^ repo))
         else begin
@@ -1245,10 +1540,26 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
             | count -> Hashtbl.replace t.opening repo (count - 1)
           in
           (let* result =
+            (* Plain open passes an empty options map. Creation/import
+               requests carry initial data or config and need lifecycle
+               creation before the daemon can be admitted. *)
+            let creating =
+              Wire.get options "config" <> None
+              || Wire.get options "datoms" <> None
+              || Wire.get options "debug-transit-raw" <> None
+              || Wire.get options "import-type" <> None
+            in
+            let* _ =
+              if creating then ipc [ Wire.String "createGraph"; Wire.String repo ]
+              else Js.Promise.resolve Wire.Nil
+            in
             let* base = runtime_base repo (Wire.Map []) in
-            if base <> t.base_url then begin
+            let subscribed =
+              Option.exists (fun state -> not (Atomic.get state.stopped)) t.sse
+            in
+            if base <> t.base_url || repo <> t.repo || not subscribed then begin
               if t.repo <> "" && t.repo <> repo then
-                ignore (ipc [ Wire.String "releaseDbWorkerRuntime"; Wire.String t.repo ]);
+                release_runtime_after_writes t t.repo;
               attach t repo base
             end;
             let* _ = flush_pending t in
@@ -1293,13 +1604,14 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
       if t.base_url = "" then (
         Queue.add (name, args) t.pending;
         Js.Promise.resolve Wire.Nil)
-      else post_invoke t.base_url name args
+      else post_ordered_invoke t t.base_url name args
 
 let create_transport () : transport =
   { base_url = ""
   ; repo = ""
   ; sse = None
   ; sink = (fun _ _ -> ())
+  ; write_tail = Js.Promise.resolve ()
   ; pending = Queue.create ()
   ; opening = Hashtbl.create 4
   ; importing = Hashtbl.create 4

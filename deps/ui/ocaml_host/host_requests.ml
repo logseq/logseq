@@ -20,28 +20,57 @@ module Lui_shell = Host_platform.Shell
 
 let log fmt = Printf.eprintf (fmt ^^ "\n%!")
 
-let open_native_window_windows executable args =
+let spawn_native_window ?(env = Unix.environment ()) ?stdin ?stdout executable args =
+  let null_path = if Sys.win32 then "NUL" else "/dev/null" in
+  let null = Unix.openfile null_path [Unix.O_RDWR; Unix.O_CLOEXEC] 0 in
+  Fun.protect ~finally:(fun () -> Unix.close null) (fun () ->
+    Unix.create_process_env executable (Array.of_list (executable :: args))
+      env (Option.value stdin ~default:null) (Option.value stdout ~default:null) null)
+
+let spawn_auxiliary_window ~stdin ?stdout args =
+  let env = Unix.environment () |> Array.to_list
+    |> List.filter (fun value ->
+      not (String.starts_with ~prefix:"LOGSEQ_NATIVE_INPUT_FIFO=" value))
+    |> Array.of_list in
+  spawn_native_window ~env ~stdin ?stdout Sys.executable_name args
+
+let open_native_window executable args =
   try
-    let null = Unix.openfile "NUL" [Unix.O_RDWR; Unix.O_CLOEXEC] 0 in
-    let process =
-      Fun.protect ~finally:(fun () -> Unix.close null) (fun () ->
-        Unix.create_process executable (Array.of_list (executable :: args))
-          null null null)
-    in
+    let process = spawn_native_window executable args in
     ignore (Thread.create (fun () -> ignore (Unix.waitpid [] process)) ())
   with Unix.Unix_error (error, operation, _) ->
     log "open native window failed: %s: %s" operation (Unix.error_message error)
 
-(* Bundle launches have no reachable stderr — mirror a diagnostic line
-   into the shared host log the same way logseq_native.filelog does. *)
+(* Bundle launches have no reachable stderr — mirror diagnostics into a
+   per-process host log the same way logseq_native.filelog does. *)
+let default_debug_log_path =
+  let path = ref None in
+  fun () ->
+    match !path with
+    | Some p -> Some p
+    | None ->
+        let created =
+          try Some (Filename.temp_file "logseq_native_host-" ".log") with _ -> None
+        in
+        (match created with
+         | Some _ -> path := created
+         | None -> ());
+        created
+
+let debug_log_path () =
+  match Sys.getenv_opt "LOGSEQ_NATIVE_DEBUG_LOG" with
+  | Some p when p <> "" -> Some p
+  | _ -> default_debug_log_path ()
+
 let filelog fmt =
-  match
-    (try
-       Some
-         (open_out_gen [ Open_append; Open_creat ] 0o644
-            "/tmp/logseq_native_host.log")
-     with _ -> None)
-  with
+  let log_oc =
+    match debug_log_path () with
+    | Some path -> (
+        try Some (open_out_gen [ Open_append; Open_creat ] 0o600 path)
+        with _ -> None)
+    | None -> None
+  in
+  match log_oc with
   | Some oc ->
     Printf.kfprintf (fun oc -> close_out oc) oc (fmt ^^ "\n")
   | None -> Printf.ifprintf stdout fmt
@@ -856,6 +885,7 @@ let reply (name : string) (j : J.t) =
    and returns the picked item tag (-1 on dismiss). The JSON shape
    comes from popups_state's cm_native_spec. *)
 external native_menu_popup : string -> int = "logseq_native_menu_popup"
+external native_menu_selected_modifiers : unit -> int = "logseq_native_menu_selected_modifiers"
 
 let b64_alphabet =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -919,6 +949,8 @@ let rec menu_spec_icons (j : J.t) : J.t =
        | _ -> `Assoc kvs)
   | `List xs -> `List (List.map menu_spec_icons xs)
   | v -> v
+
+let popup_native_menu spec = native_menu_popup (J.to_string (menu_spec_icons spec))
 
 (* ---------- editor input focus ---------- *)
 
@@ -1000,8 +1032,7 @@ let editor_caret_key () =
      | Some bid, Some off when off >= 0 && not (Editor_actions.initial_click_pending bid) -> Some (bid, off)
      | _ -> None)
 
-let editor_ime_preview e sink =
-  let ime = Ui.ime e.ui in
+let editor_ime_preview e sink ime =
   let marked = ime.Lui_ime.marked_text in
   if not Host_platform.is_macos || marked = "" then None
   else
@@ -1022,7 +1053,7 @@ let editor_ime_preview e sink =
 
 (* Window-space device-pixel rect for SDL's IME anchor. The editor
    sink itself is zero-height; the shaped text runs carry the geometry. *)
-let laid_out_editor_caret (e : env) =
+let laid_out_editor_caret ?(ime = Lui_ime.initial) (e : env) =
   let sink = Ui.focused e.ui in
   match Lui_store.parent e.store sink,
         Lui_store.string_prop e.store sink "block-id",
@@ -1033,9 +1064,8 @@ let laid_out_editor_caret (e : env) =
     (match ed_ctx e bid with
      | Some ctx when ctx.sink = sink && Array.length ctx.nodes = Array.length ctx.runs ->
        let anchor =
-         match editor_ime_preview e sink with
+         match editor_ime_preview e sink ime with
          | Some (first, marked) ->
-           let ime = Ui.ime e.ui in
            (* SDL Cocoa reports the AppKit selection as code points. *)
            first + Text_engine.utf8_cursor marked ime.cursor
          | None -> off in
@@ -1045,14 +1075,14 @@ let laid_out_editor_caret (e : env) =
      | _ -> None)
   | _ -> None
 
-let editor_caret_window_rect () = Option.bind !env laid_out_editor_caret
+let editor_caret_window_rect ime = Option.bind !env (laid_out_editor_caret ~ime)
 
-let editor_ime_rects () =
+let editor_ime_rects ime =
   match !env with
   | None -> "", [||]
   | Some e ->
     let sink = Ui.focused e.ui in
-    match Lui_store.string_prop e.store sink "block-id", editor_ime_preview e sink with
+    match Lui_store.string_prop e.store sink "block-id", editor_ime_preview e sink ime with
     | Some bid, Some (first, marked) ->
       (match ed_ctx e bid with
        | Some ctx when ctx.sink = sink && Array.length ctx.nodes = Array.length ctx.runs ->
@@ -1100,7 +1130,7 @@ let editor_ime_rects () =
 (* Draw the model caret using the same current glyph geometry used by
    caret-rect replies. The overlay is appended after the scene's clip
    stack has unwound, so apply the editor's scroll clips here. *)
-let editor_caret_ops ~color =
+let editor_overlay_ops ~ime ~color =
   match !env with
   | None -> []
   | Some e ->
@@ -1111,11 +1141,23 @@ let editor_caret_ops ~color =
       (match ed_ctx e bid with
        | None -> []
        | Some ctx ->
-         let x, y, h = model_caret_rect e ctx off in
          let clip = Host_interaction.clip_to_scroll_ancestors
            ~store:e.store ~rect_of:e.rect_of ctx.sink in
-         Host_interaction.caret_ops ~clip ~scale:(e.scale ()) ~color
-           (Lui_scene.rect (ctx.ox +. x) (ctx.oy +. y) 0. h))
+         let scale = e.scale () in
+         let offset, underline =
+           match editor_ime_preview e sink ime with
+           | None -> off, []
+           | Some (first, marked) ->
+             let regions = selection_rects e ctx (first, first + String.length marked) in
+             let line (r : Lui_scene.rect) =
+               Host_interaction.editor_fill ~clip ~color
+                 (Lui_scene.rect (ctx.ox +. r.x) (ctx.oy +. r.y +. r.h -. scale) r.w scale)
+             in
+             first + Text_engine.utf8_cursor marked ime.cursor, List.concat_map line regions
+         in
+         let x, y, h = model_caret_rect e ctx offset in
+         Host_interaction.caret_ops ~clip ~scale ~color
+           (Lui_scene.rect (ctx.ox +. x) (ctx.oy +. y) 0. h) @ underline)
     | _ -> []
 
 let ensure_ed_focus () =
@@ -1298,12 +1340,13 @@ let flush_pending_focus () =
 
 (* ---------- dom-op dispatch ---------- *)
 
-let file_json ?relative path =
+let file_json ?relative ?(sqlite_snapshot = false) path =
   let stat = Unix.stat path in
   [ ("path", `String path)
   ; ("name", `String (Filename.basename path))
   ; ("size", `Float (float_of_int stat.Unix.st_size))
   ; ("last-modified", `Float (stat.Unix.st_mtime *. 1000.)) ]
+  @ (if sqlite_snapshot then [ ("sqlite-snapshot", `Bool true) ] else [])
   @ (match relative with
      | Some relative -> [ ("relative-path", `String relative) ]
      | None -> [])
@@ -1385,7 +1428,9 @@ let rec files_below ?(db_graph = false) root dir errors acc =
             if (if db_graph then relative <> "db.sqlite"
                   && not (String.starts_with ~prefix:"assets/" relative)
                 else ignored_import_file relative) then acc
-            else `Assoc (file_json ~relative path) :: acc
+            else
+              let sqlite_snapshot = db_graph && relative = "db.sqlite" in
+              `Assoc (file_json ~relative ~sqlite_snapshot path) :: acc
           | _ -> acc
         with Unix.Unix_error _ ->
           errors := path :: !errors;
@@ -1529,6 +1574,19 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
               e.apply_actions (Ui.scroll_by ~axis:Ui.X e.ui e.store scroller dx)
           end
       | _ -> ()) target
+  | "scroll-by" ->
+    (match target with
+     | Some id ->
+       (* Element coordinates cross the host boundary in logical pixels;
+          LUI scroll offsets are device pixels. *)
+       let scale = e.scale () in
+       let dx = jfloat "dx" parsed *. scale
+       and dy = jfloat "dy" parsed *. scale in
+       if dx <> 0. then
+         e.apply_actions (Ui.scroll_by ~axis:Ui.X e.ui e.store id dx);
+       if dy <> 0. then
+         e.apply_actions (Ui.scroll_by e.ui e.store id dy)
+     | None -> ())
   | "set-scroll-top" ->
     (match target with
      | Some id ->
@@ -1544,6 +1602,13 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
      | None -> ())
   | "focus" ->
     (match target with
+     | Some id when List.mem id (Lui_store.root_ids e.store) ->
+       (* The document/body placeholder resolves to the store root for
+          measurement. Focusing it has browser body semantics instead:
+          no native control remains focused. *)
+       Ui.set_focused ~kbd:false e.ui e.store 0;
+       Dom_ext.note_active_node 0;
+       e.focused_text_input 0
      | Some id when id <> 0 ->
        let pill_control = Lui_query.data_attr e.store id "data-bottom-row-nav" = Some "true" in
        let table_cell = Lui_query.data_attr e.store id "data-table-keyboard-nav" = Some "true" in
@@ -1746,11 +1811,13 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
                    if directory then List.rev (files_below ~db_graph path path errors [])
                    else
                      try
-                       let primary = `Assoc (file_json path) in
+                       let sqlite_snapshot =
+                         db_backup && String.lowercase_ascii (Filename.extension path) = ".sqlite"
+                       in
+                       let primary = `Assoc (file_json ~sqlite_snapshot path) in
                        let parent = Filename.dirname path in
                        let assets = Filename.concat parent "assets" in
-                       if db_backup && String.lowercase_ascii (Filename.extension path) = ".sqlite"
-                       then
+                       if sqlite_snapshot then
                          (match (Unix.lstat assets).Unix.st_kind with
                           | Unix.S_DIR ->
                               primary :: List.rev (files_below ~db_graph:true parent assets errors [])
@@ -1883,6 +1950,12 @@ external clipboard_read_sdl : string -> string option
 external clipboard_read_windows_bitmap : unit -> string option
   = "logseq_native_clipboard_read_windows_bitmap"
 
+external clipboard_read_windows_files : unit -> string array
+  = "logseq_native_clipboard_read_windows_files"
+
+let windows_clipboard_paths () =
+  Array.to_list (clipboard_read_windows_files ())
+
 let linux_clipboard_paths () =
   match Option.fold ~none:[] ~some:clipboard_file_paths (clipboard_read_sdl "text/uri-list") with
   | [] ->
@@ -1909,7 +1982,8 @@ external open_confirmed_clipboard_file : string -> Unix.file_descr option
 
 let prepare_confirmed_clipboard_file ~repo path =
   Asset_dom.prepare_path_asset ~repo (fun () ->
-    Option.map Unix.in_channel_of_descr (open_confirmed_clipboard_file path))
+    Option.map Unix.in_channel_of_descr
+      ((if Sys.win32 then Asset_dom.open_regular_file else open_confirmed_clipboard_file) path))
 
 let open_linux_picked_file path =
   match Unix.realpath path with
@@ -1919,7 +1993,7 @@ let open_linux_picked_file path =
 external clipboard_write_png_call : string -> bool
   = "logseq_native_clipboard_write_png"
 
-external clipboard_write_blocks_sdl : string -> string -> string -> bool -> bool
+external clipboard_write_blocks_sdl : string -> string -> string -> bool -> bool -> bool
   = "logseq_native_clipboard_write_blocks_sdl"
 
 let clipboard_write payload =
@@ -1935,6 +2009,8 @@ let clipboard_write payload =
         let id = string_field "request-id" in
         (match keys with
          | ["request-id";"text"] -> id,`Text (string_field "text")
+         | ["html";"request-id";"text"] ->
+             id,`Rich_text (string_field "text", string_field "html")
          | ["html";"logseq";"request-id";"text"]
          | ["html";"logseq";"request-id";"require-rich";"text"] ->
              let require_rich = match List.assoc_opt "require-rich" fields with
@@ -1961,11 +2037,19 @@ let clipboard_write payload =
     match content with
     | `Png data -> clipboard_write_png_call data
     | `Text text -> Lui_shell.clipboard_write text
+    | `Rich_text (text, html) ->
+        if wayland then
+          String.is_valid_utf_8 text && not (String.contains text '\000')
+          && String.is_valid_utf_8 html
+          && clipboard_write_blocks_sdl text html "" false false
+        else
+          Lui_shell.clipboard_write_formats
+            ["text/plain", text; "text/html", html]
     | `Blocks (text, html, logseq, require_rich) ->
         if wayland then
           String.is_valid_utf_8 text && not (String.contains text '\000')
           && String.is_valid_utf_8 html && String.is_valid_utf_8 logseq
-          && clipboard_write_blocks_sdl text html logseq require_rich
+          && clipboard_write_blocks_sdl text html logseq require_rich true
         else
           Lui_shell.clipboard_write_formats
             ["text/plain", text; "text/html", html; "application/logseq", logseq] in
@@ -1997,6 +2081,96 @@ type credential_operation = Get | Set of string | Delete | Add of string
 external credential_call : int -> string -> string -> string -> bool -> int * string option
   = "logseq_native_credential"
 
+let basic_credentials_file () =
+  Filename.concat (Platform_native.app_support_dir ()) "credentials-basic-text.json"
+
+let basic_credentials_lock_file () = basic_credentials_file () ^ ".lock"
+
+let basic_credential_key service account =
+  string_of_int (String.length service) ^ "\n" ^ service ^ "\n" ^ account
+
+let read_basic_credentials_unlocked () =
+  let items = Hashtbl.create 8 in
+  let path = basic_credentials_file () in
+  (match Unix.openfile path [ Unix.O_RDONLY ] 0 with
+   | exception Unix.Unix_error (Unix.ENOENT, _, _) -> ()
+   | descriptor ->
+       let channel = Unix.in_channel_of_descr descriptor in
+       let json = Fun.protect ~finally:(fun () -> close_in_noerr channel)
+         (fun () -> J.from_channel channel) in
+       (match json with
+        | `Assoc fields ->
+            (match List.assoc_opt "items" fields with
+             | Some (`Assoc entries) ->
+                 List.iter
+                   (fun (key, value) ->
+                      match value with
+                      | `String encoded ->
+                          Hashtbl.replace items key (Transit.base64_decode encoded)
+                      | _ -> invalid_arg "Invalid basic credential item encoding")
+                   entries
+             | _ -> invalid_arg "Invalid basic credential store encoding")
+        | _ -> invalid_arg "Invalid basic credential store encoding"));
+  items
+
+let write_basic_credentials_unlocked items =
+  let entries = Hashtbl.fold
+    (fun key value acc -> (key, `String (b64_of_string value)) :: acc)
+    items [] in
+  let json = `Assoc [ "version", `Int 1; "items", `Assoc entries ] in
+  Platform_native.write_atomic_file
+    (basic_credentials_file ()) "credentials-basic-text-" (J.to_string json)
+
+let basic_credential_call code service account input =
+  Platform_native.with_file_lock (basic_credentials_lock_file ()) (fun () ->
+    let items = read_basic_credentials_unlocked () in
+    let key = basic_credential_key service account in
+    match code with
+    | 0 ->
+        (match Hashtbl.find_opt items key with
+         | Some value -> 0, Some value
+         | None -> 1, None)
+    | 1 ->
+        Hashtbl.replace items key input;
+        write_basic_credentials_unlocked items;
+        0, None
+    | 2 ->
+        if Hashtbl.mem items key then begin
+          Hashtbl.remove items key;
+          write_basic_credentials_unlocked items;
+          0, None
+        end else 1, None
+    | 3 ->
+        if Hashtbl.mem items key then 3, None
+        else begin
+          Hashtbl.replace items key input;
+          write_basic_credentials_unlocked items;
+          0, None
+        end
+    | _ -> invalid_arg "Unknown native credential operation")
+
+let basic_credential_call_safe code service account input =
+  try basic_credential_call code service account input
+  with _ ->
+    filelog "basic-text credential fallback failed";
+    3, None
+
+let delete_credential_status native_status fallback_status =
+  let operation_error status = status <> 0 && status <> 1 && status <> 4 in
+  if operation_error native_status || operation_error fallback_status then 3
+  else if native_status = 0 || fallback_status = 0 then 0
+  else if native_status = 4 && fallback_status = 4 then 4
+  else 1
+
+let credential_call_with_basic_fallback code service account input interactive =
+  let status, value = credential_call code service account input interactive in
+  if Platform_native.native_system <> "Linux" then status, value
+  else if code = 2 then
+    let fallback_status, _ = basic_credential_call_safe code service account input in
+    delete_credential_status status fallback_status, None
+  else if status = 4 then basic_credential_call_safe code service account input
+  else status, value
+
 let keychain payload =
   let json = J.from_string payload in
   let required key = match J.Util.member key json with
@@ -2013,7 +2187,7 @@ let keychain payload =
   let code, input = match operation with
     | Get -> 0,"" | Set value -> 1,value | Delete -> 2,"" | Add value -> 3,value in
   let interactive = J.Util.member "interactive" json |> J.Util.to_bool in
-  let status, value = credential_call code service account input interactive in
+  let status, value = credential_call_with_basic_fallback code service account input interactive in
   let status = match status with
     | 0 -> "ok" | 1 -> "not-found" | 2 -> "invalid-data"
     | 3 -> "error" | 4 -> "unsupported"
@@ -2070,18 +2244,7 @@ let handle ?(keyboard_focus = false) (envelope : string) =
                  access, so spawn another host process with the deep-link
                  hash instead of handing the fragment to the system
                  browser. *)
-              let executable = Sys.executable_name in
-              if Sys.win32 then open_native_window_windows executable ["--initial-hash"; url]
-              else begin
-                let command =
-                  Printf.sprintf "%s --initial-hash %s >/dev/null 2>&1 &"
-                    (Filename.quote executable) (Filename.quote url)
-                in
-                match Sys.command command with
-                | 0 -> ()
-                | code ->
-                  filelog "open native window failed: exit=%d hash=%s" code url
-              end
+              open_native_window Sys.executable_name ["--initial-hash"; url]
             end
             else ignore (Lui_shell.open_url url)
           | "ui-state" ->
@@ -2115,9 +2278,7 @@ let handle ?(keyboard_focus = false) (envelope : string) =
           | "native-menu-popup" ->
             (match J.from_string payload with
              | `Assoc _ as spec ->
-               let spec = menu_spec_icons spec in
-               let s = J.to_string spec in
-               let tag = native_menu_popup s in
+               let tag = popup_native_menu spec in
                reply "native-menu-select"
                  (`Assoc [ "detail", `Assoc [ "tag", `Int tag ] ])
              | _ -> ())
@@ -2139,16 +2300,7 @@ let handle ?(keyboard_focus = false) (envelope : string) =
                     @ optional "--pdf-external-url" (jstr_opt "external_url" j)
                     @ optional "--pdf-path" (jstr_opt "path" j)
                   in
-                  if Sys.win32 then open_native_window_windows executable args
-                  else begin
-                    let command =
-                      String.concat " " (List.map Filename.quote (executable :: args))
-                      ^ " >/dev/null 2>&1 &"
-                    in
-                    match Sys.command command with
-                    | 0 -> ()
-                    | code -> filelog "pdf popout failed: exit=%d uuid=%s" code uuid
-                  end
+                  open_native_window executable args
                 | _ -> ())
              | _ -> ())
           | "window-close" -> Lui_sdl3.push_quit_event ()
@@ -2173,6 +2325,42 @@ let handle ?(keyboard_focus = false) (envelope : string) =
 
 let name_of req =
   try String.sub req 0 (String.index req '\n') with _ -> "?"
+
+(* Only the noninteractive credential read can run before the window exists. *)
+let restore_session () =
+  let prefix = "keychain\n" in
+  let startup_read request =
+    String.starts_with ~prefix request &&
+    let offset = String.length prefix in
+    let json = J.from_string (String.sub request offset (String.length request - offset)) in
+    J.Util.member "operation" json = `String "get" &&
+    J.Util.member "interactive" json = `Bool false
+  in
+  List.iter (fun request -> handle request) (Bridge.take_matching_requests startup_read)
+
+let start_accessory initialize =
+  (* The database event stream outlives startup. Hand the ordered
+     batches to the SDL thread without joining the stream's domain. *)
+  let result = Event.new_channel () in
+  let handoff = ref false in
+  let run () =
+    let initial = initialize () in
+    restore_session ();
+    let batches = ref [initial] in
+    while not !handoff do
+      Host.await_task ();
+      batches := Native_embed.pump () :: !batches
+    done;
+    List.concat (List.rev !batches)
+  in
+  ignore (Domain.spawn (fun () ->
+    let outcome = try Ok (run ()) with exn -> Error (exn, Printexc.get_raw_backtrace ()) in
+    Event.sync (Event.send result outcome)));
+  fun () ->
+    Host.enqueue (fun () -> handoff := true);
+    match Event.sync (Event.receive result) with
+    | Ok patches -> patches
+    | Error (exn, bt) -> Printexc.raise_with_backtrace exn bt
 
 let drain () =
   List.iter

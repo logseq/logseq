@@ -7,8 +7,12 @@
 type confirm =
   { title : string
   ; desc : string
+  ; warning : string option
   ; details : string
+  ; destructive : bool
   ; autofocus_confirm : bool
+  ; confirm_label : string
+  ; cancel_label : string
   ; on_confirm : unit -> unit
   }
 
@@ -129,8 +133,14 @@ let set ?(dismiss = true) f =
 
 let is_open name = List.mem name (value ()).dialogs
 
+let is_top name =
+  match List.rev (value ()).order with
+  | Named top :: _ -> top = name
+  | _ -> false
+
 let open_ name =
-  if not (is_open name) then
+  if name = "settings" && Settings_state.open_detached () then ()
+  else if not (is_open name) then
     set (fun d -> { d with dialogs = d.dialogs @ [ name ];
       order = push_layer (Named name) d.order })
 
@@ -180,8 +190,12 @@ let close_all () =
    | None -> ());
   set (fun _ -> initial)
 
-let ask ~title ~desc ?(details = "") ?(autofocus_confirm = true) ~on_confirm () =
-  set (fun d -> { d with confirm = Some { title; desc; details; autofocus_confirm; on_confirm };
+let ask ~title ~desc ?warning ?(details = "") ?(destructive = false)
+    ?autofocus_confirm ?(confirm_label = I18n.t "ui/confirm")
+    ?(cancel_label = I18n.t "ui/cancel") ~on_confirm () =
+  let autofocus_confirm = Option.value autofocus_confirm ~default:(not destructive) in
+  set (fun d -> { d with confirm = Some { title; desc; warning; details;
+      destructive; autofocus_confirm; confirm_label; cancel_label; on_confirm };
     order = push_layer Confirm d.order })
 
 let close_confirm () = set (fun d -> { d with confirm = None })

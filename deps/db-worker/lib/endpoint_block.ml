@@ -114,12 +114,12 @@ let get_block_children db (block : entity) ~(all : bool)
    --------------------------------------------------------------- *)
 
 (* block-property-keys minus block/tags empty *)
-let plain_render_block db (block : entity) : bool =
-  Display_properties.block_property_keys db block
+let plain_render_block ~cache db (block : entity) : bool =
+  Display_properties.block_property_keys ~cache db block
   |> List.filter (fun k -> k <> "block/tags")
   |> ( = ) []
 
-let block_positioned_properties_map db (block : entity) : Wire.t =
+let block_positioned_properties_map ~cache db (block : entity) : Wire.t =
   Wire.Map
     (List.map
        (fun (position, idents) ->
@@ -127,13 +127,10 @@ let block_positioned_properties_map db (block : entity) : Wire.t =
          , Wire.Array
              (List.filter_map
                 (fun ident ->
-                  match entity db (Ident ident) with
-                  | Some p ->
-                      Some (Property_maps.display_property_map db p)
-                  | None -> None)
+                  Display_properties.display_property_map ~cache db ident)
                 idents) ))
        (Render_snapshot.block_positioned_property_idents_by_position
-          ~cache:(Render_snapshot.new_batch_cache ())
+          ~cache
           ~tag_ids:(Render_snapshot.tag_ids_of db block.id)
           ~own_property_ids:
             (Render_snapshot.direct_block_property_ids db block.id)
@@ -153,20 +150,20 @@ let empty_render_display_properties =
     ; (Wire.keyword "description-property", Wire.Nil)
     ; (Wire.keyword "class-properties-property", Wire.Nil) ]
 
-let display_properties_render_ctx db (block : entity)
+let display_properties_render_ctx ~cache db (block : entity)
     ~show_empty_and_hidden_properties : Wire.t =
-  Display_properties.display_properties db block ~gallery_view:false
+  Display_properties.display_properties ~cache db block ~gallery_view:false
     ~page_title:false ~sidebar_properties:false ~tag_dialog:false
     ~publishing:false ~state_hide_empty_properties:false
     ~show_empty_and_hidden_properties
 
-let assoc_base_render_data db (block : entity) (block_map : Wire.t) : Wire.t =
+let assoc_base_render_data ~cache db (block : entity) (block_map : Wire.t) : Wire.t =
   let m =
     Plain_value.assoc "block.temp/reactions" (block_reactions db block.id)
       (Wire.as_map block_map)
   in
   let m =
-    if plain_render_block db block then
+    if plain_render_block ~cache db block then
       m
       |> Plain_value.assoc "block.temp/positioned-properties"
            (Wire.Map [])
@@ -176,19 +173,23 @@ let assoc_base_render_data db (block : entity) (block_map : Wire.t) : Wire.t =
   in
   Wire.Map m
 
-let assoc_render_property_data db (block : entity)
+let render_property_parts ~cache db (block : entity)
+    ~show_empty_and_hidden_properties =
+  let plain = plain_render_block ~cache db block in
+  if plain then Wire.Map [], empty_render_display_properties
+  else
+    block_positioned_properties_map ~cache db block,
+    display_properties_render_ctx ~cache db block ~show_empty_and_hidden_properties
+
+let assoc_render_property_data ~cache db (block : entity)
     ~show_empty_and_hidden_properties (block_map : Wire.t) : Wire.t =
-  let plain = plain_render_block db block in
+  let positioned, display =
+    render_property_parts ~cache db block ~show_empty_and_hidden_properties
+  in
   Wire.Map
     (Wire.as_map block_map
-     |> Plain_value.assoc "block.temp/positioned-properties"
-          (if plain then Wire.Map []
-           else block_positioned_properties_map db block)
-     |> Plain_value.assoc "block.temp/display-properties"
-          (if plain then empty_render_display_properties
-           else
-            display_properties_render_ctx db block
-              ~show_empty_and_hidden_properties)
+     |> Plain_value.assoc "block.temp/positioned-properties" positioned
+     |> Plain_value.assoc "block.temp/display-properties" display
      |> Plain_value.assoc "block.temp/reactions"
           (block_reactions db block.id))
 
@@ -209,14 +210,14 @@ let bidirectional_properties_wire (groups : Ldb.bidirectional_group list) :
                     g.entities) ) ])
        groups)
 
-let assoc_root_render_data db (block : entity)
+let assoc_root_render_data ~cache db (block : entity)
     ~show_empty_and_hidden_properties (block_map : Wire.t) : Wire.t =
   Wire.Map
     (Wire.as_map
-       (assoc_render_property_data db block ~show_empty_and_hidden_properties
+       (assoc_render_property_data ~cache db block ~show_empty_and_hidden_properties
           block_map)
      |> Plain_value.assoc "block.temp/page-display-properties"
-          (Display_properties.display_properties db block
+          (Display_properties.display_properties ~cache db block
              ~gallery_view:false ~page_title:true
              ~sidebar_properties:false ~tag_dialog:false ~publishing:false
              ~state_hide_empty_properties:false
@@ -229,14 +230,19 @@ let assoc_root_render_data db (block : entity)
 (* Render-data priming needs property values, but not titles, ordering,
    list metadata or other derived forward-entity fields. Scan the entity
    slice once and keep only identity plus property attributes. *)
-let render_data_block_map db (block : entity) : Wire.t =
-  let keep a = a = "block/uuid" || Plain_value.db_property_pred a in
+let render_data_block_map
+    ?(keep = fun a -> a = "block/uuid" || Plain_value.db_property_pred a)
+    ?cache
+    db (block : entity) : Wire.t =
+  let to_plain = match cache with
+    | None -> Plain_value.attribute_value_to_plain db
+    | Some cache -> Render_snapshot.property_value_to_plain ~cache db in
   let m =
     Seq.fold_left
       (fun acc (d : datom) ->
         if not (keep d.a) then acc
         else
-          let v = Plain_value.attribute_value_to_plain db d.a d.v in
+          let v = to_plain d.a d.v in
           if Ldb.many_attr db d.a then
             match Plain_value.map_get d.a acc with
             | Some (Wire.Array xs) -> Plain_value.assoc d.a (Wire.Array (v :: xs)) acc
@@ -284,13 +290,15 @@ type gb_opts =
   ; gb_root_render_data : bool
   ; gb_include_collapsed_children : bool
   ; gb_include_property_block : bool
+  ; gb_reference_breadcrumb : bool
   ; gb_show_empty_and_hidden_properties : bool
   ; gb_render_data_only : bool
   }
 
 let bool_opt w = match w with Some (Wire.Bool b) -> Some b | _ -> None
 
-let get_block_and_children db (id_or_page_name : value) (opts : gb_opts) :
+let get_block_and_children ?(cache = Render_snapshot.new_batch_cache ()) db
+    (id_or_page_name : value) (opts : gb_opts) :
     Wire.t =
   match resolve_block_entity db id_or_page_name with
   | None -> Wire.Nil
@@ -333,11 +341,11 @@ let get_block_and_children db (id_or_page_name : value) (opts : gb_opts) :
                let child_map =
                  match opts.gb_render_data with
                  | Some true ->
-                     assoc_render_property_data db child
+                     assoc_render_property_data ~cache db child
                        ~show_empty_and_hidden_properties:
                          opts.gb_show_empty_and_hidden_properties
                        child_map_base
-                 | Some false -> assoc_base_render_data db child child_map_base
+                 | Some false -> assoc_base_render_data ~cache db child child_map_base
                  | None -> child_map_base
                in
                if opts.gb_include_property_block then child_map
@@ -347,7 +355,7 @@ let get_block_and_children db (id_or_page_name : value) (opts : gb_opts) :
                     |> Plain_value.assoc "block.temp/property-keys"
                          (Wire.Array
                             (List.map Wire.keyword
-                               (Display_properties.block_property_keys db
+                               (Display_properties.block_property_keys ~cache db
                                   child)))
                     |> Plain_value.assoc "block.temp/has-children?"
                          (Wire.Bool (block_has_children db child.id)))))
@@ -361,18 +369,18 @@ let get_block_and_children db (id_or_page_name : value) (opts : gb_opts) :
              large pages. *)
           render_data_block_map db block
         else
-          let direct =
-            Property_maps.entity_direct_map db block
-              [ "db/id"; "db/ident"; "block/uuid"; "block/name"; "block/tags" ]
-          in
           let forward =
             Plain_value.entity_forward_map db block
               ~properties:opts.gb_properties
               ~include_derived:(not opts.gb_include_property_block)
+              ~value_to_plain:(Render_snapshot.property_value_to_plain ~cache db)
           in
           let merged =
-            Wire.Map
-              (wire_merge (Wire.as_map direct) (Wire.as_map forward))
+            if opts.gb_properties = [] then forward
+            else
+              let direct = Property_maps.entity_direct_map db block
+                  [ "db/id"; "db/ident"; "block/uuid"; "block/name"; "block/tags" ] in
+              Wire.Map (wire_merge (Wire.as_map direct) (Wire.as_map forward))
           in
           let merged =
             if
@@ -383,7 +391,7 @@ let get_block_and_children db (id_or_page_name : value) (opts : gb_opts) :
               Wire.Map
                 (Plain_value.assoc "block/properties"
                    (Wire.Map
-                      (Display_properties.display_properties_for_block db
+                      (Display_properties.display_properties_for_block ~cache db
                          block))
                    (Wire.as_map merged))
             else merged
@@ -394,23 +402,23 @@ let get_block_and_children db (id_or_page_name : value) (opts : gb_opts) :
               (Plain_value.assoc "block.temp/property-keys"
                  (Wire.Array
                     (List.map Wire.keyword
-                       (Display_properties.block_property_keys db block)))
+                       (Display_properties.block_property_keys ~cache db block)))
                  (Wire.as_map merged))
       in
       let block_map =
         if opts.gb_root_render_data then
-          assoc_root_render_data db block
+          assoc_root_render_data ~cache db block
             ~show_empty_and_hidden_properties:
               opts.gb_show_empty_and_hidden_properties
             block_map_base
         else
           match opts.gb_render_data with
           | Some true ->
-              assoc_render_property_data db block
+              assoc_render_property_data ~cache db block
                 ~show_empty_and_hidden_properties:
                   opts.gb_show_empty_and_hidden_properties
                 block_map_base
-          | Some false -> assoc_base_render_data db block block_map_base
+          | Some false -> assoc_base_render_data ~cache db block block_map_base
           | None -> block_map_base
       in
       let block' =
@@ -441,6 +449,17 @@ let get_block_and_children db (id_or_page_name : value) (opts : gb_opts) :
             Plain_value.assoc "block.temp/has-children?"
               (Wire.Bool (block_has_children db block.id))
               m
+          else m
+        in
+        let m =
+          if opts.gb_reference_breadcrumb then
+            let breadcrumb =
+              Block_breadcrumb.block_breadcrumb ~depth:1000 db (Entity_view.of_entity block)
+              |> List.map (fun attrs ->
+                     Wire.Map (List.map (fun (a, v) ->
+                         Wire.keyword a, Ds_wire.transit_of_value v) attrs))
+            in
+            Plain_value.assoc "block.temp/reference-breadcrumb" (Wire.Array breadcrumb) m
           else m
         in
         Wire.Map m
@@ -648,16 +667,101 @@ let opts_of_wire (opts : Wire.t) : gb_opts =
   ; gb_include_collapsed_children =
       wire_bool "include-collapsed-children?" opts
   ; gb_include_property_block = wire_bool "include-property-block?" opts
+  ; gb_reference_breadcrumb = wire_bool "reference-breadcrumb?" opts
   ; gb_show_empty_and_hidden_properties =
       wire_bool "show-empty-and-hidden-properties?" opts
   ; gb_render_data_only = wire_bool "render-data-only?" opts
   }
+
+(* The page loader needs property rows and positioned values. Share the
+   property definitions across that response instead of sending a copy with
+   every block and every row. *)
+let pack_property_areas db requests =
+  Outliner_tree.with_property_cache db @@ fun cache ->
+  let properties = Hashtbl.create 32 in
+  let pack_property property =
+    match Wire.get "db/ident" property with
+    | Some (Wire.Keyword _ as ident) ->
+        Hashtbl.replace properties ident property;
+        ident
+    | _ -> invalid_arg "Block property area contains a property without an ident"
+  in
+  let map_array f = function
+    | Wire.Array xs -> Wire.Array (List.map f xs)
+    | _ -> invalid_arg "Invalid block property area rows"
+  in
+  let pack_row = function
+    | Wire.Map row ->
+        Wire.Map (List.map (function
+          | Wire.Keyword "property", property ->
+              Wire.keyword "property", pack_property property
+          | field -> field) row)
+    | _ -> invalid_arg "Invalid block property area row"
+  in
+  let pack_block block ~show_empty_and_hidden_properties =
+    let positioned, display =
+      render_property_parts ~cache db block ~show_empty_and_hidden_properties
+    in
+    let positioned_idents = Hashtbl.create 8 in
+    let pack_positioned group =
+      map_array (fun property ->
+          let ident = pack_property property in
+          Hashtbl.replace positioned_idents ident ();
+          ident) group
+    in
+    let groups =
+      List.map (fun (position, group) -> position, pack_positioned group)
+        (Wire.as_map positioned)
+    in
+    let display =
+      Wire.as_map display |> List.filter_map (function
+        | (Wire.Keyword ("full-properties" | "hidden-properties") as key), rows ->
+            Some (key, map_array pack_row rows)
+        | _ -> None)
+    in
+    let values =
+      if Hashtbl.length positioned_idents = 0 then []
+      else
+        render_data_block_map ~cache db block
+          ~keep:(fun key -> Hashtbl.mem positioned_idents (Wire.keyword key))
+        |> Wire.as_map
+        |> List.filter (fun (key, _) -> key <> Wire.keyword "db/id")
+    in
+    Wire.Map
+      ((Wire.keyword "block.temp/positioned-properties", Wire.Map groups)
+       :: (Wire.keyword "block.temp/display-properties", Wire.Map display)
+       :: (Wire.keyword "block.temp/owner-repeated?",
+           Wire.Bool (Ldb.truthy (Ldb.value block "logseq.property.repeat/repeated?")))
+       :: values)
+  in
+  let areas =
+    List.filter_map (fun request ->
+      match Wire.get "id" request, Wire.get "opts" request with
+      | Some (Wire.Uuid uuid as id), Some opts ->
+          let show_empty_and_hidden_properties =
+            wire_bool "show-empty-and-hidden-properties?" opts in
+          Option.map (fun block ->
+            id, Plain_value.with_explicit_ref_fields_recursive
+                  (pack_block block ~show_empty_and_hidden_properties))
+            (resolve_block_entity db (Uuid uuid))
+      | _ -> invalid_arg "Invalid block property area request") requests
+  in
+  let properties =
+    Hashtbl.fold (fun ident property entries ->
+        (ident, Plain_value.with_explicit_ref_fields_recursive property) :: entries)
+      properties []
+    |> List.sort (fun (a, _) (b, _) -> compare a b)
+  in
+  Wire.Map
+    [ Wire.keyword "areas", Wire.Map areas
+    ; Wire.keyword "properties", Wire.Map properties ]
 
 let get_blocks_response repo (requests : Wire.t) : Wire.t option =
   match Worker_state.datascript_conn repo with
   | None -> None
   | Some conn ->
       let db = Datascript.db conn in
+      let cache = Render_snapshot.new_batch_cache () in
       let request_list =
         match requests with
         | Wire.Array xs | Wire.List xs | Wire.Set xs -> xs
@@ -676,7 +780,7 @@ let get_blocks_response repo (requests : Wire.t) : Wire.t option =
               | None -> Nil
             in
             let result =
-              get_block_and_children db id'
+              get_block_and_children ~cache db id'
                 (match opts with
                  | Some o -> opts_of_wire o
                  | None -> opts_of_wire (Wire.Map []))
@@ -759,7 +863,16 @@ let get_blocks args =
      | Some r -> r
      | None -> Wire.nil)
 
-let () = Dispatcher.register "thread-api/get-blocks" get_blocks
+let get_block_property_areas args =
+  let repo = match arg args 0 with
+    | Some (Wire.String repo) -> repo
+    | _ -> invalid_arg "Missing block property area graph" in
+  let requests = match arg args 1 with
+    | Some (Wire.Array requests) -> requests
+    | _ -> invalid_arg "Missing block property area requests" in
+  Db_worker_effect.pure (match Worker_state.datascript_conn repo with
+    | Some conn -> pack_property_areas (Datascript.db conn) requests
+    | None -> Wire.Nil)
 
 (* ---------------------------------------------------------------
    membership machinery (shared with the render-resource engine)
@@ -1438,16 +1551,81 @@ let parse_block args : Wire.t Db_worker_effect.t =
    :block/refs and titles rewrite to [[uuid]].
    --------------------------------------------------------------- *)
 
+(* Extraction runs in DB-graph mode, so a pasted hashtag initially becomes a
+   new class ref. cljs paste-text-parseable extracts without the graph db and
+   therefore demotes that new reference to an ordinary page; only a class that
+   already exists in the graph keeps its class identity. *)
+let demote_new_paste_class_ref db (v : value) : value =
+  match v with
+  | Map pairs ->
+      let value_of_key key =
+        match List.find_opt (fun (k, _) -> k = Keyword key) pairs with
+        | Some (_, v) -> Some v
+        | None -> None
+      in
+      let uuid =
+        match value_of_key "block/uuid" with Some (Uuid u) -> Some u | _ -> None
+      in
+      let is_user_class =
+        match value_of_key "db/ident" with
+        | Some (Keyword ident) -> String.starts_with ~prefix:"user.class/" ident
+        | _ -> false
+      in
+      let already_exists =
+        match uuid with
+        | Some u -> Option.is_some (entity db (Lookup_ref ("block/uuid", Uuid u)))
+        | None -> false
+      in
+      if is_user_class && not already_exists then
+        let existing_page =
+          match value_of_key "block/name" with
+          | Some (String name) -> Ldb.get_page db (String name)
+          | _ -> None
+        in
+        (match existing_page with
+         | Some page ->
+             (* cljs <ref-with-id resolves same-name pages to slim refs before
+                paste insertion. *)
+             let get_string attr = Option.value (Ldb.string_value page attr) ~default:"" in
+             (match Ldb.uuid_value page "block/uuid" with
+              | Some u ->
+                  Map
+                    [ Keyword "block/uuid", Uuid u
+                    ; Keyword "block/title", String (get_string "block/title")
+                    ; Keyword "block/name", String (get_string "block/name") ]
+              | None -> invalid_arg "paste page ref entity missing block/uuid")
+         | None ->
+             Map
+               (List.filter_map
+                  (fun (k, ref_value) ->
+                    match k with
+                    | Keyword "db/ident" | Keyword "logseq.property.class/extends" -> None
+                    | Keyword "block/tags" ->
+                        Some (k, Vector [ Keyword "logseq.class/Page" ])
+                    | _ -> Some (k, ref_value))
+                  pairs))
+      else v
+  | _ -> v
+
 (* per-block tail of paste-text-parseable: no tags on pasted blocks,
    a heading block's title loses its #s, and [[name]] refs rewrite to
    [[uuid]] against the extracted refs *)
-let paste_block_of (bm : Block_map.t) : Block_map.t =
+let paste_block_of db (bm : Block_map.t) : Block_map.t =
   let bm = Block_map.remove_attr (normalize_extracted_block bm) "block/tags" in
-  let refs =
+  let refs, refs_v =
     match Block_map.attr_value bm "block/refs" with
-    | Some v -> Clj_value.coll_items v
-    | None -> []
+    | Some (List xs) ->
+        let xs = List.map (demote_new_paste_class_ref db) xs in
+        (xs, List xs)
+    | Some (Vector xs) ->
+        let xs = List.map (demote_new_paste_class_ref db) xs in
+        (xs, Vector xs)
+    | Some (Set xs) ->
+        let xs = List.map (demote_new_paste_class_ref db) xs in
+        (xs, Set xs)
+    | _ -> ([], List [])
   in
+  let bm = if refs = [] then bm else Block_map.put bm "block/refs" refs_v in
   let bm =
     match Block_map.string_attr bm "block/title" with
     | Some t -> (
@@ -1457,6 +1635,10 @@ let paste_block_of (bm : Block_map.t) : Block_map.t =
               Common_util.clear_markdown_heading t
           | _ -> t
         in
+        let ref_pairs = List.filter_map Db_content.ref_pairs_of_value refs in
+        (* cljs paste-text-parseable first demotes pasted tags to ordinary
+           page-ref ids, then rewrites the remaining named refs. *)
+        let t = Db_content.replace_tags_with_id_refs t ref_pairs in
         Block_map.put bm "block/title"
           (String (Db_content.title_ref_to_id_ref t refs)))
     | None -> bm
@@ -1526,7 +1708,7 @@ let paste_extract_blocks args : Wire.t Db_worker_effect.t =
         Db_worker_effect.pure
           (Wire.Array
              (List.map
-                (fun bm -> Block_map.to_transit (paste_block_of bm))
+                (fun bm -> Block_map.to_transit (paste_block_of db bm))
                 blocks)))
 
 let parse_content_ast args =
@@ -1538,7 +1720,12 @@ let parse_content_ast args =
       Db_worker_effect.pure (Ds_wire.transit_of_value ast)
   | _ -> invalid_arg "parse-content-ast expects repo, markdown/org format and content"
 
-let () = Dispatcher.register "thread-api/parse-content-ast" parse_content_ast
-let () = Dispatcher.register "thread-api/parse-block" parse_block
-let () =
+let register_paste_extract_blocks () =
   Dispatcher.register "thread-api/paste-extract-blocks" paste_extract_blocks
+
+let init () =
+  Read_query.register "thread-api/get-blocks" get_blocks;
+  Read_query.register "thread-api/get-block-property-areas" get_block_property_areas;
+  Dispatcher.register "thread-api/parse-content-ast" parse_content_ast;
+  Dispatcher.register "thread-api/parse-block" parse_block;
+  register_paste_extract_blocks ()

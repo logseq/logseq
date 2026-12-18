@@ -1,5 +1,5 @@
-(* Native Transit codec for deps/ui — transit_json.ml copied verbatim
-   from deps/db-worker/runtime/native (cache-corrected fork of
+(* Native Transit codec for deps/ui — adapted from transit_json.ml
+   in deps/db-worker/runtime/native (cache-corrected fork of
    melange-transit-native so frames round-trip identically to the
    daemon), plus the Wire.t adapter from core/transit.ml. *)
 
@@ -42,7 +42,7 @@ type write_context = {
 }
 
 type cached =
-  | Cached_value of value
+  | Cached_value of Wire.t
   | Cached_tag of string
 
 type read_context = {
@@ -65,20 +65,15 @@ let rec base44_encode index =
   let rest = index / 44 in
   if rest = 0 then String.make 1 digit else base44_encode rest ^ String.make 1 digit
 
-let base44_decode text =
-  let value_of_char char =
-    let rec loop index =
-      if index = String.length base44_digits then
-        decode_error ("invalid Transit cache code: " ^ text)
-      else if Char.equal base44_digits.[index] char then index
-      else loop (index + 1)
-    in
-    loop 0
-  in
+(* The cache alphabet is the contiguous ASCII range '0' through '['.
+   Decode directly after the caret, without copying every cache token. *)
+let cache_index text =
   let value = ref 0 in
-  String.iter
-    (fun char -> value := (!value * 44) + value_of_char char)
-    text;
+  for i = 1 to String.length text - 1 do
+    let digit = Char.code text.[i] - Char.code '0' in
+    if digit < 0 || digit >= 44 then decode_error ("invalid Transit cache code: " ^ text);
+    value := (!value * 44) + digit
+  done;
   !value
 
 let cacheable_token text =
@@ -195,17 +190,6 @@ let json_int64 value =
 let int64_json value =
   if int64_is_safe_integer value then json_int64 value
   else `String ("~i" ^ Int64.to_string value)
-
-let number_value value =
-  match classify_float value with
-  | FP_normal | FP_subnormal | FP_zero when Float.equal value (floor value) ->
-      if value >= min_transit_int_number && value <= max_transit_int_number then
-        Int (int_of_float value)
-      else (
-        let int64 = Int64.of_float value in
-        if Float.equal (Int64.to_float int64) value then Int64 int64
-        else Float value)
-  | FP_normal | FP_subnormal | FP_zero | FP_nan | FP_infinite -> Float value
 
 let dedupe_entries entries =
   let replace key value =
@@ -346,136 +330,151 @@ let yojson_root ?(mode = Normal) value =
 let string_of_value ?mode value = value |> yojson_root ?mode |> Yojson.Safe.to_string
 
 let decode_cache_ref context text =
-  let index_text = String.sub text 1 (String.length text - 1) in
-  let index = base44_decode index_text in
+  let index = cache_index text in
   match Hashtbl.find_opt context.cache index with
   | Some (Cached_value value) -> value
-  | Some (Cached_tag tag) -> String tag
+  | Some (Cached_tag tag) -> Wire.String tag
   | None -> decode_error ("unknown Transit cache code: " ^ text)
 
 let decode_cache_tag_ref context text =
-  let index_text = String.sub text 1 (String.length text - 1) in
-  let index = base44_decode index_text in
+  let index = cache_index text in
   match Hashtbl.find_opt context.cache index with
   | Some (Cached_tag tag) -> Some tag
   | Some (Cached_value _) -> None
   | None -> decode_error ("unknown Transit cache code: " ^ text)
 
-let decode_tagged_string ?(cache_token = true) context text =
+let min_transit_int64 = -2_147_483_648L
+let max_transit_int64 = 2_147_483_647L
+
+let transit_int_wire text =
+  match Int64.of_string_opt text with
+  | Some value
+    when Int64.compare value min_transit_int64 >= 0
+         && Int64.compare value max_transit_int64 <= 0 ->
+      Wire.Int (Int64.to_int value)
+  | Some value -> Wire.Int64 value
+  | None -> decode_error ("invalid Transit integer: " ^ text)
+
+let number_wire value =
+  match classify_float value with
+  | FP_normal | FP_subnormal | FP_zero when Float.equal value (floor value) ->
+      if value >= min_transit_int_number && value <= max_transit_int_number then
+        Wire.Int (int_of_float value)
+      else (
+        let int64 = Int64.of_float value in
+        if Float.equal (Int64.to_float int64) value then Wire.Int64 int64
+        else Wire.Float value)
+  | FP_normal | FP_subnormal | FP_zero | FP_nan | FP_infinite -> Wire.Float value
+
+let decode_tagged_wire_string ?(cache_token = true) context text =
   let len = String.length text in
-  if len = 0 then String text
+  if len = 0 then Wire.String text
   else if
     Char.equal text.[0] '^'
     && len > 1
     && not (Char.equal text.[1] ' ')
   then decode_cache_ref context text
-  else if not (Char.equal text.[0] '~') then String text
+  else if not (Char.equal text.[0] '~') then Wire.String text
   else if len = 1 then decode_error "invalid Transit escape"
   else
     let rep = String.sub text 2 (len - 2) in
     match text.[1] with
-    | '~' | '^' | '`' -> String (String.sub text 1 (len - 1))
-    | '_' -> Null
+    | '~' | '^' | '`' -> Wire.String (String.sub text 1 (len - 1))
+    | '_' -> Wire.Nil
     | '?' -> (
         match rep with
-        | "t" -> Bool true
-        | "f" -> Bool false
+        | "t" -> Wire.Bool true
+        | "f" -> Wire.Bool false
         | _ -> decode_error ("invalid Transit boolean: " ^ text))
     | ':' ->
-        if cache_token then read_cache_value context text (Keyword rep)
-        else Keyword rep
+        if cache_token then read_cache_value context text (Wire.Keyword rep)
+        else Wire.Keyword rep
     | '$' ->
-        if cache_token then read_cache_value context text (Symbol rep)
-        else Symbol rep
-    | 'i' -> transit_int rep
-    | 'n' -> Big_int rep
-    | 'f' -> Big_decimal rep
+        if cache_token then read_cache_value context text (Wire.Symbol rep)
+        else Wire.Symbol rep
+    | 'i' -> transit_int_wire rep
+    | 'n' -> Wire.Big_int rep
+    | 'f' -> Wire.Big_decimal rep
     | 'd' -> (
         match float_of_string_opt rep with
-        | Some value -> Float value
+        | Some value -> Wire.Float value
         | None -> decode_error ("invalid Transit double: " ^ text))
-    | 'b' -> Binary (base64_decode rep)
+    | 'b' -> Wire.Binary (base64_decode rep)
     | 'm' -> (
         match Int64.of_string_opt rep with
-        | Some milliseconds -> Date milliseconds
+        | Some milliseconds -> Wire.Date_ms milliseconds
         | None -> decode_error ("invalid Transit date: " ^ text))
-    | 't' -> Date (milliseconds_of_iso rep)
-    | 'u' -> Uuid rep
-    | 'r' -> Uri rep
-    | 'c' -> String rep
+    | 't' -> Wire.Date_ms (milliseconds_of_iso rep)
+    | 'u' -> Wire.Uuid rep
+    | 'r' -> Wire.Uri rep
+    | 'c' -> Wire.String rep
     | _ -> decode_error ("unsupported Transit tag: " ^ text)
 
-let rec value_of_yojson context = function
-  | `Null -> Null
-  | `Bool value -> Bool value
-  | `Int value -> number_value (Float.of_int value)
-  | `Intlit value -> transit_int value
-  | `Float value -> number_value value
-  | `String text -> decode_tagged_string context text
-  | `List values -> value_of_array context values
+let rec wire_of_yojson context = function
+  | `Null -> Wire.Nil
+  | `Bool value -> Wire.Bool value
+  | `Int value -> number_wire (Float.of_int value)
+  | `Intlit value -> transit_int_wire value
+  | `Float value -> number_wire value
+  | `String text -> decode_tagged_wire_string context text
+  | `List values -> wire_of_array context values
   | `Assoc [ (tag, value) ]
     when String.length tag > 2
          && Char.equal tag.[0] '~'
          && Char.equal tag.[1] '#' ->
-      verbose_tagged_value context tag value
+      verbose_tagged_wire_value context tag value
   | `Assoc entries ->
-      Map
+      Wire.Map
         (List.map
            (fun (key, value) ->
-             let key = decode_map_key context key in
-             let value = value_of_yojson context value in
+             let key = decode_wire_map_key context key in
+             let value = wire_of_yojson context value in
              (key, value))
            entries)
   | `Tuple _ | `Variant _ ->
       decode_error "Transit JSON must be standard JSON"
 
-and value_of_array context = function
-  | [ `String "~#'"; value ] -> value_of_yojson context value
-  | `String "^ " :: values -> map_of_string_key_flat_array context values
+and wire_of_array context = function
+  | [ `String "~#'"; value ] -> wire_of_yojson context value
+  | `String "^ " :: values -> wire_map_of_string_key_flat_array context values
   | [ `String raw_tag; value ] -> (
-      match array_tag context raw_tag with
-      | Some tag -> tagged_array_value context tag value
+      match wire_array_tag context raw_tag with
+      | Some tag -> tagged_wire_array_value context tag value
       | None ->
-          let first = value_of_yojson context (`String raw_tag) in
-          let second = value_of_yojson context value in
-          Array [ first; second ])
-  | values -> Array (List.map (value_of_yojson context) values)
+          let first = wire_of_yojson context (`String raw_tag) in
+          let second = wire_of_yojson context value in
+          Wire.Array [ first; second ])
+  | values -> Wire.Array (List.map (wire_of_yojson context) values)
 
-and tagged_array_value context tag value =
+and tagged_wire_array_value context tag value =
   match tag, value with
-  | "~#set", `List values -> Set (List.map (value_of_yojson context) values)
-  | "~#list", `List values -> List (List.map (value_of_yojson context) values)
-  | "~#cmap", `List values -> map_of_flat_array context values
+  | "~#set", `List values -> Wire.Set (List.map (wire_of_yojson context) values)
+  | "~#list", `List values -> Wire.List (List.map (wire_of_yojson context) values)
+  | "~#cmap", `List values -> wire_map_of_flat_array context values
   | _ ->
-      Tagged (String.sub tag 2 (String.length tag - 2), value_of_yojson context value)
+      Wire.Tagged (String.sub tag 2 (String.length tag - 2), wire_of_yojson context value)
 
-and map_of_flat_array context values =
-  let rec loop acc = function
-    | [] -> Map (List.rev acc)
+and wire_map_of_flat_array context values =
+  wire_map_entries context (wire_of_yojson context) values
+
+and wire_map_of_string_key_flat_array context values =
+  wire_map_entries context (function
+    | `String key -> decode_wire_map_key context key
+    | key -> wire_of_yojson context key) values
+
+and wire_map_entries context decode_key values =
+  (* Cache writes must follow wire order, including keys preceding values. *)
+  let[@tail_mod_cons] rec loop = function
+    | [] -> []
     | key :: value :: rest ->
-        let key = value_of_yojson context key in
-        let value = value_of_yojson context value in
-        loop ((key, value) :: acc) rest
+        let key = decode_key key in
+        let value = wire_of_yojson context value in
+        (key, value) :: loop rest
     | [ _ ] -> decode_error "Transit map expects an even number of entries"
   in
-  loop [] values
+  Wire.Map (loop values)
 
-and map_of_string_key_flat_array context values =
-  let rec loop acc = function
-    | [] -> Map (List.rev acc)
-    | `String key :: value :: rest ->
-        let key = decode_map_key context key in
-        let value = value_of_yojson context value in
-        loop ((key, value) :: acc) rest
-    | key :: value :: rest ->
-        let key = value_of_yojson context key in
-        let value = value_of_yojson context value in
-        loop ((key, value) :: acc) rest
-    | [ _ ] -> decode_error "Transit map expects an even number of entries"
-  in
-  loop [] values
-
-and array_tag context tag =
+and wire_array_tag context tag =
   if String.length tag > 1 && Char.equal tag.[0] '^' then
     decode_cache_tag_ref context tag
   else if
@@ -485,7 +484,7 @@ and array_tag context tag =
   then Some (read_cache_tag context tag)
   else None
 
-and decode_map_key context key =
+and decode_wire_map_key context key =
   let len = String.length key in
   if
     len > 1
@@ -497,24 +496,24 @@ and decode_map_key context key =
     (* a >3-char key starting with '^' is a literal string key, not a
        cache reference (transit-js: isCacheable wins over isCacheCode
        for map keys) *)
-    read_cache_value context key (String key)
+    read_cache_value context key (Wire.String key)
   else
-    let value = decode_tagged_string ~cache_token:false context key in
+    let value = decode_tagged_wire_string ~cache_token:false context key in
     read_cache_value context key value
 
-and verbose_tagged_value context tag value =
+and verbose_tagged_wire_value context tag value =
   match tag, value with
-  | "~#'", value -> value_of_yojson context value
-  | "~#set", `List values -> Set (List.map (value_of_yojson context) values)
-  | "~#list", `List values -> List (List.map (value_of_yojson context) values)
-  | "~#cmap", `List values -> map_of_flat_array context values
+  | "~#'", value -> wire_of_yojson context value
+  | "~#set", `List values -> Wire.Set (List.map (wire_of_yojson context) values)
+  | "~#list", `List values -> Wire.List (List.map (wire_of_yojson context) values)
+  | "~#cmap", `List values -> wire_map_of_flat_array context values
   | _ when String.length tag > 2 ->
-      Tagged (String.sub tag 2 (String.length tag - 2), value_of_yojson context value)
+      Wire.Tagged (String.sub tag 2 (String.length tag - 2), wire_of_yojson context value)
   | _ -> decode_error ("invalid Transit verbose tag: " ^ tag)
 
-let value_of_string text =
+let wire_of_string text =
   protect_decode (fun () ->
-      text |> Yojson.Safe.from_string |> value_of_yojson (make_read_context ()))
+      text |> Yojson.Safe.from_string |> wire_of_yojson (make_read_context ()))
 
 
 (* ---- deps/ui Wire.t adapter (was core/transit.ml) ---- *)
@@ -563,6 +562,6 @@ let rec to_transit (t : Wire.t) : value =
   | Wire.Set xs -> Set (List.map to_transit xs)
   | Wire.Tagged (tag, rep) -> Tagged (tag, to_transit rep)
 
-let of_string s = of_transit (value_of_string s)
+let of_string s = wire_of_string s
 
 let to_string t = string_of_value (to_transit t)

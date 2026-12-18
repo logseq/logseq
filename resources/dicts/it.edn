@@ -1203,9 +1203,6 @@
  :plugin.themes/group "Temi ({1})"
  :plugin.themes/light-and-dark "temi chiari & scuri"
 
- :profiler/input-fn-placeholder "inserisci il nome della funzione qui"
- :profiler/unregister "Annulla registrazione"
-
  :property/add-choice "Aggiungi opzione"
  :property/add-choices "Aggiungi opzioni"
  :property/add-description "Aggiungi descrizione"
@@ -1551,6 +1548,7 @@
  :settings.advanced/disable-sentry "Invia dati di utilizzo e diagnostica a Logseq"
  :settings.advanced/disable-sentry-desc "Logseq non raccoglierà mai il database del grafo locale e non venderà mai i tuoi dati."
  :settings.advanced/network-proxy "Proxy di rete"
+ :settings.advanced/server-url-warning "I tuoi token di autenticazione Logseq verranno inviati a questo server, quindi usa solo un URL affidabile."
 
  :settings.ai/enable-mcp-server "Abilita server MCP"
  :settings.ai/enable-mcp-server-desc "Abilita il server MCP per l'integrazione AI"
@@ -1610,7 +1608,7 @@
  :settings.sync-server/reset "Ripristina predefinito"
  :settings.sync-server/save-success "URL del server di sincronizzazione salvato."
  :settings.sync-server/url "URL del server di sincronizzazione"
- :settings.sync-server/url-desc "Imposta un URL HTTPS personalizzato per un server di sincronizzazione self-hosted. I tuoi token di autenticazione Logseq verranno inviati a questo server, quindi usa solo un URL affidabile. Lascia vuoto per usare Logseq Sync ufficiale."
+ :settings.sync-server/url-desc "Imposta un URL HTTPS personalizzato per un server di sincronizzazione self-hosted. Lascia vuoto per usare Logseq Sync ufficiale."
  :settings.sync-server/url-invalid-error "L'URL deve iniziare con https:// o http://"
 
  :shell/input-command-title "Inserisci comando"
@@ -1812,7 +1810,6 @@
  :window/minimize "Minimizza"
  :window/restore "Ripristina"
 
- :youtube/embed-first-reminder-mobile "Per favore, incrustra prima un video di YouTube, poi usa questa icona.\nRicorda: puoi incollare un URL YouTube diretto come video incorporato su mobile."
  :youtube/player-not-ready "Il player YouTube non è ancora pronto."
  :youtube/timestamps-not-available-mobile "Gli timestamp di YouTube non sono ancora disponibili su mobile."
 

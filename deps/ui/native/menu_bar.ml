@@ -59,4 +59,4 @@ let install () =
       | None ->
           Settings_state.note_menu_open ();
           Dialogs_state.open_ "settings";
-          if Settings_state.ready () then Settings_state.set_tab "general"))
+          if Dialogs_state.is_open "settings" && Settings_state.ready () then Settings_state.set_tab "general"))

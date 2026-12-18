@@ -1203,9 +1203,6 @@
  :plugin.themes/group "Temaer ({1})"
  :plugin.themes/light-and-dark "lyse & mørke temaer"
 
- :profiler/input-fn-placeholder "skriv inn funksjonsnavn her"
- :profiler/unregister "Avregistrer"
-
  :property/add-choice "Legg til valg"
  :property/add-choices "Legg til valg"
  :property/add-description "Legg til beskrivelse"
@@ -1551,6 +1548,7 @@
  :settings.advanced/disable-sentry "Send bruksdata og diagnostikk til Logseq"
  :settings.advanced/disable-sentry-desc "Deaktiver krasjrapportering"
  :settings.advanced/network-proxy "Nettverksproxy"
+ :settings.advanced/server-url-warning "Logseq-autentiseringstokenene dine sendes til denne serveren, så bruk bare en pålitelig URL."
 
  :settings.ai/enable-mcp-server "Aktiver MCP-server"
  :settings.ai/enable-mcp-server-desc "Aktiver MCP-server for AI-integrasjon"
@@ -1610,7 +1608,7 @@
  :settings.sync-server/reset "Tilbakestill til standard"
  :settings.sync-server/save-success "URL-en til synkroniseringsserveren ble lagret."
  :settings.sync-server/url "URL til synkroniseringsserver"
- :settings.sync-server/url-desc "Angi en egendefinert HTTPS-URL for en selvhostet synkroniseringsserver. Logseq-autentiseringstokenene dine sendes til denne serveren, så bruk bare en pålitelig URL. La feltet være tomt for å bruke offisiell Logseq Sync."
+ :settings.sync-server/url-desc "Angi en egendefinert HTTPS-URL for en selvhostet synkroniseringsserver. La feltet være tomt for å bruke offisiell Logseq Sync."
  :settings.sync-server/url-invalid-error "URL må starte med https:// eller http://"
 
  :shell/input-command-title "Skriv inn kommando"
@@ -1812,7 +1810,6 @@
  :window/minimize "Minimer"
  :window/restore "Gjenopprett"
 
- :youtube/embed-first-reminder-mobile "Bygg inn en YouTube-video først, og bruk deretter dette ikonet.\nHusk: Du kan lime inn en vanlig YouTube-URL som innebygd video på mobil."
  :youtube/player-not-ready "YouTube-avspilleren er ikke klar ennå."
  :youtube/timestamps-not-available-mobile "YouTube-tidsstempel er ennå ikke tilgjengelige på mobil."
 

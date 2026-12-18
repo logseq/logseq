@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { createConnection } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const [socketPath] = process.argv.slice(2);
-assert(socketPath, 'Usage: node native_test_control_smoke.mjs /path/to/control.sock');
+const [socketPath, mode] = process.argv.slice(2);
+assert(socketPath, 'Usage: node native_test_control_smoke.mjs /path/to/control.sock [--settings|--quick-capture]');
 
 function request(op, args = {}) {
   return new Promise((resolve, reject) => {
@@ -19,7 +19,7 @@ function request(op, args = {}) {
       try {
         const message = JSON.parse(reply);
         assert.equal(message.v, 1);
-        assert.equal(message.ok, true, JSON.stringify(message.error));
+        assert.equal(message.ok, true, JSON.stringify({op, target: args.target, error: message.error}));
         resolve(message.result);
       } catch (error) {
         reject(error);
@@ -46,16 +46,182 @@ function findBlock(blocks, uuid) {
   }
 }
 
-const state = await until('the isolated journal', async () => {
+const settings = mode === '--settings';
+const quickCapture = mode === '--quick-capture';
+const nodes = async target => (await request('tree', {target, visible: true})).nodes;
+const state = await until('the isolated window', async () => {
   try {
     const state = await request('state');
-    return state.phase === 'ready' && state.journals.length && state;
+    return state.phase === 'ready' && (settings || quickCapture || state.journals.length) && state;
   } catch (error) {
     if (error.code === 'ENOENT') return false;
     throw error;
   }
 });
 await request('wait');
+
+if (quickCapture) {
+  const draft = await until('the quick capture editor to have focus without a click', async () => {
+    const {editing} = await request('state');
+    const {nodes} = await request('tree', {target: {kind: 'extension:logseq-editor'}});
+    return editing?.scope === 'quick-add' && nodes.some(node => node.focused) && editing;
+  });
+  const marker = 'λ';
+  await request('type', {text: marker});
+  await until('the first quick capture input', async () =>
+    (await request('state')).editing?.text === draft.text + marker);
+  await request('key', {key: 'Backspace'});
+  await until('the original draft', async () =>
+    (await request('state')).editing?.text === draft.text);
+  if (process.platform === 'darwin' && !draft.text) {
+    const footer = async () => (await nodes({identifier: 'quick-add-submit'}))[0]?.rect.y;
+    const initial = await footer();
+    await request('type', {text: 'wrapping draft '.repeat(80)});
+    await until('the panel to grow while the footer stays visible', async () => (await footer()) > initial);
+    await request('key', {key: 'a', modifiers: ['Meta']});
+    await request('key', {key: 'Backspace'});
+    await until('the compact panel to return', async () =>
+      (await request('state')).editing?.text === '' && (await footer()) === initial);
+
+    const key = (key, ...modifiers) => request('key', {key, modifiers});
+    const row = uuid => nodes({identifier: `ls-block-${uuid}`});
+    const first = (await row(draft.uuid))[0];
+    assert(first.rect.x > 0, 'The disclosure control needs room on the left');
+    await request('type', {text: 'First'});
+    await key('Return');
+    const second = await until('a second draft block', async () => {
+      const {editing} = await request('state');
+      return editing && editing.uuid !== draft.uuid && editing;
+    });
+    await request('type', {text: 'Second'});
+    await until('the second draft input', async () =>
+      (await request('state')).editing?.text === 'Second');
+    await request('wait');
+    for (const label of ['Todo', 'Doing', 'Done']) {
+      await key('Return', 'Meta');
+      await until(`task status ${label}`, async () => (await nodes({kind: 'button', label})).length);
+      assert.equal((await request('state')).editing?.text, 'Second');
+    }
+    await key('Return');
+    const third = await until('a third draft block', async () => {
+      const {editing} = await request('state');
+      return editing && editing.uuid !== second.uuid && editing;
+    });
+    // Enter publishes the new editor before its structural operation finishes.
+    // Escape selects that row asynchronously once the insertion is committed.
+    const selectRow = async uuid => {
+      await key('Escape');
+      await until('the active draft block to become selected', async () => {
+        const {editing, selected} = await request('state');
+        return !editing && selected.length === 1 && selected[0] === uuid;
+      });
+    };
+    await request('wait');
+    await selectRow(third.uuid);
+    await key('Up', 'Shift');
+    await until('two selected draft blocks', async () => (await request('state')).selected.length === 2);
+    await key('Backspace');
+    await until('deletion and previous editor focus', async () =>
+      (await request('state')).editing?.uuid === draft.uuid &&
+      !(await row(second.uuid)).length && !(await row(third.uuid)).length);
+    assert.equal((await row(draft.uuid))[0].id, first.id);
+    await selectRow(draft.uuid);
+    await key('Backspace');
+    await until('a fresh editor after deleting the last block', async () => {
+      const {editing} = await request('state');
+      return editing && editing.text === '' && editing.uuid !== draft.uuid && !(await row(draft.uuid)).length;
+    });
+    await key('z', 'Meta');
+    await until('undo restores the draft', async () => (await row(draft.uuid)).length);
+    await key('z', 'Meta', 'Shift');
+    await until('redo restores the blank editor', async () =>
+      (await request('state')).editing?.text === '' && !(await row(draft.uuid)).length);
+  }
+  await request('click', {target: {identifier: 'quick-add-graph'}});
+  const graph = {kind: 'menu-item', text: 'Demo'};
+  await until('the local graph menu', async () => (await nodes(graph)).length);
+  await request('click', {target: graph});
+  await until('the graph menu to close', async () => !(await nodes(graph)).length);
+  assert.equal((await request('state')).repo, 'logseq_db_Demo');
+  const submit = {identifier: 'quick-add-submit'};
+  const [{rect, label}] = await nodes(submit);
+  assert.equal(label, 'Add to today');
+  assert.deepEqual(await nodes({kind: 'kbd'}), []);
+  await request('key', {key: 'e', modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control']});
+  await request('wait');
+  assert.equal((await nodes(submit)).length, 1);
+  if (process.platform === 'darwin') {
+    // Tree geometry uses backing pixels. Pointer coordinates use points.
+    const scale = rect.height / 28;
+    await request('scroll', {x: (rect.x + rect.width / 2) / scale,
+      y: (rect.y + rect.height / 2) / scale, dy: 0});
+    await until('the global shortcut tooltip', async () => (await nodes({kind: 'kbd'})).length);
+    assert.deepEqual((await nodes({kind: 'kbd'})).map(n => n.text), ['⌘', '⇧', 'L']);
+  }
+  console.log('Native quick capture button and shortcut passed');
+  process.exit(0);
+}
+
+// Launch the host with --settings-window <repo> and an open parent pipe.
+if (settings) {
+  const field = {identifier: 'settings-search'};
+  const center = async target => {
+    const [{rect}] = await nodes(target);
+    return rect.y + rect.height / 2;
+  };
+  const heading = {kind: 'heading', text: 'General'};
+  const y = await center(heading);
+  assert.equal(y, await center({label: 'Previous settings page'}));
+  assert.equal(y, await center({label: 'Next settings page'}));
+  assert.equal((await nodes({kind: 'dialog'})).length, 0);
+  await request('click', {target: {kind: 'select', text: 'English'}});
+  await request('click', {target: {text: 'Français'}});
+  await until('French Settings', async () => (await nodes({kind: 'heading', text: 'Général'})).length);
+  await request('click', {target: {kind: 'select', text: 'Français'}});
+  await request('key', {key: 'Up'});
+  await request('key', {key: 'Return'});
+  await until('English Settings', async () => (await nodes(heading)).length);
+  if (!(await nodes({text: 'Manage themes'})).length) {
+    await request('scroll', {x: 500, y: 250, dy: -5});
+    await request('wait');
+  }
+  await request('click', {target: {text: 'Manage themes'}});
+  await until('the theme manager in Settings', async () =>
+    (await nodes({kind: 'dialog', label: 'Plugins'})).length === 1);
+  await request('key', {key: 'Escape'});
+  await until('the theme manager to close', async () => !(await nodes({kind: 'dialog'})).length);
+  await request('click', {target: field});
+  await request('type', {text: 'accent'});
+  await request('key', {key: 'Escape'});
+  assert.equal((await nodes(field))[0].text, '');
+  await request('type', {text: 'wide'});
+  await request('key', {key: 'Return'});
+  await until('the matched editor setting', async () => (await nodes({identifier: 'settings-wide'})).length);
+  await request('click', {target: {label: 'Previous settings page'}});
+  assert.equal(await center(heading), y);
+  await request('scroll', {x: 500, y: 250, dy: -300});
+  assert.equal(await center(heading), y, 'The title stays fixed while the article scrolls');
+  const scale = y / 24;
+  for (const identifier of ['editor', 'advanced', 'features', 'developer']) {
+    await request('click', {target: {identifier}});
+    await request('wait');
+    const switches = await nodes({kind: 'switch'});
+    assert.ok(switches.length, identifier);
+    for (const {label, rect} of switches) {
+      assert.ok(label, identifier);
+      assert.equal(rect.width, 32 * scale, label);
+    }
+  }
+  if (process.platform === 'darwin') {
+    await request('click', {target: {identifier: 'keymap'}});
+    await request('click', {target: {text: 'Global Quick Add'}});
+    await until('the shortcut recorder', async () => (await nodes({kind: 'popover'})).length);
+    await request('key', {key: 'Escape'});
+    await until('the recorder to close', async () => !(await nodes({kind: 'popover'})).length);
+  }
+  console.log('Native settings window, nested dialogs, navigation and search passed');
+  process.exit(0);
+}
 
 const journal = state.journals[0];
 if (!journal.blocks.length) {
@@ -67,10 +233,11 @@ const firstBlock = await until('the first journal block', async () => {
   const { journals } = await request('state');
   return journals.find(page => page.uuid === journal.uuid)?.blocks[0];
 });
-const target = { identifier: `block-content-${firstBlock.uuid}` };
-await until('the journal block to be visible', async () =>
-  (await request('tree', { target, visible: true })).nodes.length === 1);
-await request('click', { target });
+if ((await request('state')).editing?.uuid !== firstBlock.uuid) {
+  const target = { identifier: `block-content-${firstBlock.uuid}` };
+  await until('the journal block to be visible', async () => (await nodes(target)).length === 1);
+  await request('click', { target });
+}
 const editor = await until('the block editor to receive focus', async () => {
   const { editing } = await request('state');
   if (editing?.uuid !== firstBlock.uuid) return false;
@@ -94,3 +261,13 @@ const saved = await until('the edited title in the journal model', async () => {
   return !state.editing && block?.title === marker && block;
 });
 console.log(JSON.stringify({ block: saved.uuid, title: saved.title, caret: typed.caret }));
+
+for (const name of ['config.edn', 'custom.css', 'config.edn']) {
+  const file = 'logseq/' + name;
+  await request('navigate', {path: '#/file/' + encodeURIComponent(file)});
+  const heading = await until(file, async () => (await nodes({kind: 'heading', text: file}))[0]);
+  const field = await until('file editor', async () => (await nodes({identifier: 'ls-file-editor'}))[0]);
+  assert.equal(field.rect.x, heading.rect.x);
+  assert.ok(field.rect.y > heading.rect.y + heading.rect.height);
+  assert.deepEqual(await nodes({kind: 'text', text: name.split('.').at(-1)}), []);
+}

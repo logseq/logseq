@@ -8,7 +8,9 @@ open Datascript
 let field k v = (Wire.keyword k, v)
 
 let map_get (k : string) (pairs : (Wire.t * Wire.t) list) : Wire.t option =
-  List.assoc_opt (Wire.keyword k) pairs
+  List.find_map (function
+    | Wire.Keyword key, v when String.equal key k -> Some v
+    | _ -> None) pairs
 
 let has_key k pairs = Option.is_some (map_get k pairs)
 
@@ -16,17 +18,23 @@ let assoc k v pairs = (Wire.keyword k, v) :: List.remove_assoc (Wire.keyword k) 
 
 (* entity-plus/get-block-title: db-graph entities expose titles with
    stored page id-refs rewritten recursively; raw-title remains stored. *)
-let display_title db (e : entity) fallback =
-  if Sqlite_util.db_based_graph db && not (Ldb.is_journal e) then
-    match Ldb.string_value e "block/title" with
-    | Some title ->
+let display_title db (e : entity) ~stored fallback =
+  (* A literal stored title equal to the raw title renders identically
+     across graph types, including already formatted journal titles. *)
+  match stored, fallback with
+  | Some (String text), String raw
+    when text = raw && not (Db_content.title_has_id_ref (Some text)) ->
+      Some text
+  | _ when Sqlite_util.db_based_graph db && not (Ldb.is_journal e) ->
+    (match stored with
+    | Some (String title) ->
         Db_content.recur_replace_uuid_in_block_title
           ~replace_block_refs:false ~title e
-    | None ->
+    | _ ->
         (match fallback with
          | String s -> Some s
-         | _ -> Db_content.block_title e)
-  else Db_content.block_title e
+         | _ -> Db_content.block_title e))
+  | _ -> Db_content.block_title e
 
 (* class-extends-summaries — ancestor class idents for renderer card
    detection (Card + structured children) *)
@@ -46,14 +54,22 @@ let ref_value_summary db (eid : entity_id) : Wire.t =
   | None -> Wire.Map [ field "db/id" (Wire.Int eid) ]
   | Some e ->
       let raw_title = Ldb.raw_title db e in
-      let property_value =
-        match
-          Seq.uncons
-            (datoms db Eavt ~e:e.id ~a:"logseq.property/value" ())
-        with
-        | Some (d, _) -> Some d.v
-        | None -> None
+      (* Read the summary fields in one bounded entity slice. Never
+         retain unrelated attributes such as large block/refs sets. *)
+      let fields =
+        fold_datoms (fun acc (d : datom) ->
+          match d.a with
+          | "block/title" | "block/uuid" | "block/name" | "block/journal-day"
+          | "db/ident" | "logseq.property/value" | "logseq.property/icon"
+          | "logseq.property/choice-checkbox-state" | "logseq.property.asset/type"
+          | "logseq.property.asset/width" | "logseq.property.asset/height"
+          | "logseq.property.asset/resize-metadata" | "logseq.property.asset/external-url" ->
+              d :: acc
+          | _ -> acc) [] db Eavt ~e:e.id ()
+        |> List.rev
       in
+      let get attr = List.find_map (fun (d : datom) ->
+        if String.equal attr d.a then Some d.v else None) fields in
       let tag_idents =
         List.filter_map
           (fun id ->
@@ -63,106 +79,32 @@ let ref_value_summary db (eid : entity_id) : Wire.t =
           (Ldb.ref_ids e "block/tags")
       in
       let m = [ field "db/id" (Wire.Int e.id) ] in
-      let m =
-        match Ldb.ident_of e with
-        | Some i -> assoc "db/ident" (Wire.keyword i) m
-        | None -> m
-      in
-      let m =
-        match tag_idents with
+      let m = match tag_idents with
         | [] -> m
-        | ts -> assoc "block/tags" (Wire.Array ts) m
+        | ts -> field "block/tags" (Wire.Array ts) :: m
       in
-      let m =
-        match Ldb.value e "block/uuid" with
-        | Some v -> assoc "block/uuid" (Ds_wire.transit_of_value v) m
+      let add m attr =
+        match get attr with
+        | Some value -> field attr (Ds_wire.transit_of_value value) :: m
         | None -> m
       in
-      let m =
-        match Ldb.ident_of e with
-        | Some i -> assoc "db/ident" (Wire.keyword i) m
-        | None -> m
-      in
-      let m =
-        match Ldb.value e "logseq.property/icon" with
-        | Some v -> assoc "logseq.property/icon" (Ds_wire.transit_of_value v) m
-        | None -> m
-      in
+      let m = add m "block/uuid" in
       let m =
         match raw_title with
         | Some v ->
-            let display_title = display_title db e v in
-            let m =
-              match display_title with
-              | Some title -> assoc "block/title" (Wire.String title) m
+            let m = match display_title db e ~stored:(get "block/title") v with
+              | Some title -> field "block/title" (Wire.String title) :: m
               | None -> m
             in
             field "block/raw-title" (Ds_wire.transit_of_value v) :: m
         | None -> m
       in
-      let m =
-        match Ldb.value e "block/name" with
-        | Some v -> assoc "block/name" (Ds_wire.transit_of_value v) m
-        | None -> m
-      in
-      let m =
-        match Ldb.value e "block/journal-day" with
-        | Some v -> assoc "block/journal-day" (Ds_wire.transit_of_value v) m
-        | None -> m
-      in
-      let m =
-        match Ldb.value e "logseq.property/icon" with
-        | Some v -> assoc "logseq.property/icon" (Ds_wire.transit_of_value v) m
-        | None -> m
-      in
-      let m =
-        match Ldb.value e "logseq.property/choice-checkbox-state" with
-        | Some v ->
-            field "logseq.property/choice-checkbox-state"
-              (Ds_wire.transit_of_value v)
-            :: m
-        | None -> m
-      in
-      let m =
-        match property_value with
-        | Some v -> assoc "logseq.property/value" (Ds_wire.transit_of_value v) m
-        | None -> m
-      in
-      let m =
-        match Ldb.value e "logseq.property.asset/type" with
-        | Some v -> assoc "logseq.property.asset/type" (Ds_wire.transit_of_value v) m
-        | None -> m
-      in
-      let m =
-        match Ldb.value e "logseq.property.asset/width" with
-        | Some v -> assoc "logseq.property.asset/width" (Ds_wire.transit_of_value v) m
-        | None -> m
-      in
-      let m =
-        match Ldb.value e "logseq.property.asset/height" with
-        | Some v -> assoc "logseq.property.asset/height" (Ds_wire.transit_of_value v) m
-        | None -> m
-      in
-      let m =
-        match Ldb.value e "logseq.property.asset/resize-metadata" with
-        | Some v ->
-            field "logseq.property.asset/resize-metadata"
-              (Ds_wire.transit_of_value v)
-            :: m
-        | None -> m
-      in
-      let m =
-        match Ldb.value e "logseq.property.asset/external-url" with
-        | Some v ->
-            field "logseq.property.asset/external-url"
-              (Ds_wire.transit_of_value v)
-            :: m
-        | None -> m
-      in
-      let m =
-        match Ldb.value e "db/ident" with
-        | Some v -> assoc "db/ident" (Ds_wire.transit_of_value v) m
-        | None -> m
+      let m = List.fold_left add m
+        [ "block/name"; "block/journal-day"; "logseq.property/icon"
+        ; "logseq.property/choice-checkbox-state"; "logseq.property/value"
+        ; "logseq.property.asset/type"; "logseq.property.asset/width"
+        ; "logseq.property.asset/height"; "logseq.property.asset/resize-metadata"
+        ; "logseq.property.asset/external-url"; "db/ident" ]
       in
       let m =
         match class_extends_summaries e with
@@ -198,16 +140,14 @@ let node_property_target_id db (value_id : entity_id) (property_ident : attr)
    exactly like Ref *)
 let attribute_value_to_plain db (a : attr) (v : value) : Wire.t =
   let eid_opt =
-    if Ldb.ref_attr db a then
-      match v with
-      | Ref id -> Some id
-      | Int64 id -> Datascript.Util.int64_to_int id
-      | Float f -> Some (int_of_float f)
-      | _ -> None
-    else None
+    match v with
+    | Ref id -> Some id
+    | Int64 id -> Datascript.Util.int64_to_int id
+    | Float f -> Some (int_of_float f)
+    | _ -> None
   in
   match eid_opt with
-  | Some id ->
+  | Some id when Ldb.ref_attr db a ->
       let property = entity db (Ident a) in
       let ref_id =
         match property with
@@ -217,7 +157,7 @@ let attribute_value_to_plain db (a : attr) (v : value) : Wire.t =
         | _ -> id
       in
       ref_value_summary db ref_id
-  | None -> Ds_wire.transit_of_value v
+  | _ -> Ds_wire.transit_of_value v
 
 (* number->letters / number->roman *)
 let number_to_letters n =
@@ -370,7 +310,7 @@ let db_property_pred (a : attr) : bool =
 
 (* entity-forward-map *)
 let entity_forward_map ?(properties : attr list option)
-    ?(exclude_attrs : attr list option) ?(include_derived : bool option)
+    ?(exclude_attrs : attr list option) ?(include_derived : bool option) ?value_to_plain
     db (e : entity) : Wire.t =
   let include_derived = Option.value include_derived ~default:true in
   let exclude_attrs = Option.value exclude_attrs ~default:[] in
@@ -390,13 +330,13 @@ let entity_forward_map ?(properties : attr list option)
     | Some t -> Some t
     | None -> Ldb.value e "block/name"
   in
-  let list_type = order_list_type e in
   let all_datoms = List.of_seq (datoms db Eavt ~e:e.id ()) in
   let datoms = List.filter (fun (d : datom) -> keep d.a) all_datoms in
+  let value_to_plain = Option.value value_to_plain ~default:(attribute_value_to_plain db) in
   let m =
     List.fold_left
       (fun acc (d : datom) ->
-        let v' = attribute_value_to_plain db d.a d.v in
+        let v' = value_to_plain d.a d.v in
         if Ldb.many_attr db d.a then
           match map_get d.a acc with
           | Some (Wire.Array xs) -> assoc d.a (Wire.Array (xs @ [ v' ])) acc
@@ -424,7 +364,9 @@ let entity_forward_map ?(properties : attr list option)
   let m =
     match raw_title with
     | Some v ->
-        let display_title = display_title db e v in
+        let stored = List.find_map (fun (d : datom) ->
+          if d.a = "block/title" then Some d.v else None) all_datoms in
+        let display_title = display_title db e ~stored v in
         let m =
           match display_title with
           | Some title -> assoc "block/title" (Wire.String title) m
@@ -434,8 +376,8 @@ let entity_forward_map ?(properties : attr list option)
     | None -> m
   in
   let m =
-    match include_derived, list_type with
-    | true, Some lt ->
+    match if include_derived then order_list_type e else None with
+    | Some lt ->
         let idx =
           match order_list_index e lt with
           | Some idx -> idx
@@ -463,101 +405,68 @@ let ref_ident (v : Wire.t) : Wire.t option =
 let ref_title (v : Wire.t) : Wire.t option =
   match v with Wire.Map _ -> map_get "block/title" (Wire.as_map v) | _ -> None
 
-let opt_fields pairs f = List.filter_map f pairs
-
 let with_explicit_ref_fields (pairs : (Wire.t * Wire.t) list)
     : (Wire.t * Wire.t) list =
-  let m = ref pairs in
-  let add k v = m := (Wire.keyword k, v) :: !m in
-  (* cljs assoc's these keys unconditionally — nil values are emitted *)
-  let add_opt k v = add k (Option.value ~default:Wire.Nil v) in
-  let alias_source =
-    match map_get "block/_alias" pairs with
-    | Some (Wire.Array (v :: _)) -> Some v
-    | Some (Wire.List (v :: _)) -> Some v
-    | Some (Wire.Set (v :: _)) -> Some v
-    | _ -> None
+  (* Keep explicit fields supplied by the caller. Each nested map is
+     serialized independently, so never append the original pairs twice. *)
+  let result = ref pairs in
+  let add k v =
+    if not (has_key k !result) then result := field k v :: !result
   in
-  if has_key "block/parent" pairs then begin
-    let p = Option.value (map_get "block/parent" pairs) ~default:Wire.Nil in
-    add_opt "block/parent-id" (ref_db_id p);
-    add_opt "block/parent-uuid" (ref_uuid p)
-  end;
-  if has_key "block/page" pairs then begin
-    let p = Option.value (map_get "block/page" pairs) ~default:Wire.Nil in
-    add_opt "block/page-id" (ref_db_id p);
-    add_opt "block/page-uuid" (ref_uuid p);
-    add_opt "block/page-name" (map_get "block/name" (match p with Wire.Map ps -> ps | _ -> []))
-  end;
-  if has_key "block/link" pairs then
-    add_opt "block/link-id"
-      (ref_db_id (Option.value (map_get "block/link" pairs) ~default:Wire.Nil));
-  if has_key "logseq.property/query" pairs then
-    add_opt "logseq.property/query-id"
-      (ref_db_id
-         (Option.value (map_get "logseq.property/query" pairs) ~default:Wire.Nil));
-  if has_key "logseq.property/view-for" pairs then
-    add_opt "logseq.property/view-for-id"
-      (ref_db_id
-         (Option.value (map_get "logseq.property/view-for" pairs) ~default:Wire.Nil));
-  if has_key "logseq.property.view/type" pairs then begin
-    let v = Option.value (map_get "logseq.property.view/type" pairs) ~default:Wire.Nil in
-    add_opt "logseq.property.view/type-id" (ref_db_id v);
-    add_opt "logseq.property.view/type-ident" (ref_ident v)
-  end;
-  if has_key "logseq.property.view/gallery-asset-property" pairs then
-    add_opt "logseq.property.view/gallery-asset-property-ident"
-      (ref_ident
-         (Option.value
-            (map_get "logseq.property.view/gallery-asset-property" pairs)
-            ~default:Wire.Nil));
-  if has_key "logseq.property/_view-for" pairs then
-    add "logseq.property/views"
-      (Option.value (map_get "logseq.property/_view-for" pairs) ~default:Wire.Nil);
-  if has_key "block/_alias" pairs then begin
-    add_opt "block/alias-source-page-id"
-      (Option.bind alias_source ref_db_id);
-    add_opt "block/alias-source-page-uuid"
-      (Option.bind alias_source ref_uuid);
-    let classp =
-      match alias_source with
-      | Some (Wire.Map sm) ->
-          (match map_get "block/tags" sm with
-           | Some (Wire.Array ts) -> List.mem (Wire.keyword "logseq.class/Tag") ts
-           | Some (Wire.List ts) -> List.mem (Wire.keyword "logseq.class/Tag") ts
-           | _ -> false)
-      | _ -> false
-    in
-    add "block/alias-source-page-class?" (Wire.Bool classp)
-  end;
-  if has_key "logseq.property/_query" pairs then begin
-    (* cljs assoc's (seq v) — the seq itself, or nil when empty. *)
-    let v = Option.value (map_get "logseq.property/_query" pairs) ~default:Wire.Nil in
-    let v' =
-      match v with
-      | Wire.Array (_ :: _) | Wire.List (_ :: _) | Wire.Set (_ :: _) -> v
-      | _ -> Wire.Nil
-    in
-    add "logseq.property/query-block?" v'
-  end;
-  if has_key "logseq.property.comments/_blocks" pairs then
-    add "block/comment-threads"
-      (Option.value
-         (map_get "logseq.property.comments/_blocks" pairs)
-         ~default:Wire.Nil);
-  if has_key "logseq.property/description" pairs then
-    add_opt "logseq.property/description-title"
-      (ref_title
-         (Option.value
-            (map_get "logseq.property/description" pairs)
-            ~default:Wire.Nil));
-  if has_key "logseq.property.recycle/original-page" pairs then
-    add_opt "logseq.property.recycle/original-page-title"
-      (ref_title
-         (Option.value
-            (map_get "logseq.property.recycle/original-page" pairs)
-            ~default:Wire.Nil));
-  pairs @ !m
+  let add_opt k v = add k (Option.value ~default:Wire.Nil v) in
+  List.iter (function
+    | Wire.Keyword "block/parent", p ->
+        add_opt "block/parent-id" (ref_db_id p);
+        add_opt "block/parent-uuid" (ref_uuid p)
+    | Wire.Keyword "block/page", p ->
+        add_opt "block/page-id" (ref_db_id p);
+        add_opt "block/page-uuid" (ref_uuid p);
+        add_opt "block/page-name"
+          (match p with Wire.Map ps -> map_get "block/name" ps | _ -> None)
+    | Wire.Keyword "block/link", v ->
+        add_opt "block/link-id" (ref_db_id v)
+    | Wire.Keyword "logseq.property/query", v ->
+        add_opt "logseq.property/query-id" (ref_db_id v)
+    | Wire.Keyword "logseq.property/view-for", v ->
+        add_opt "logseq.property/view-for-id" (ref_db_id v)
+    | Wire.Keyword "logseq.property.view/type", v ->
+        add_opt "logseq.property.view/type-id" (ref_db_id v);
+        add_opt "logseq.property.view/type-ident" (ref_ident v)
+    | Wire.Keyword "logseq.property.view/gallery-asset-property", v ->
+        add_opt "logseq.property.view/gallery-asset-property-ident" (ref_ident v)
+    | Wire.Keyword "logseq.property/_view-for", v ->
+        add "logseq.property/views" v
+    | Wire.Keyword "block/_alias", v ->
+        let source =
+          match v with
+          | Wire.Array (x :: _) | Wire.List (x :: _) | Wire.Set (x :: _) -> Some x
+          | _ -> None
+        in
+        add_opt "block/alias-source-page-id" (Option.bind source ref_db_id);
+        add_opt "block/alias-source-page-uuid" (Option.bind source ref_uuid);
+        let classp =
+          match source with
+          | Some (Wire.Map sm) ->
+              (match map_get "block/tags" sm with
+               | Some (Wire.Array ts) | Some (Wire.List ts) ->
+                   List.mem (Wire.keyword "logseq.class/Tag") ts
+               | _ -> false)
+          | _ -> false
+        in
+        add "block/alias-source-page-class?" (Wire.Bool classp)
+    | Wire.Keyword "logseq.property/_query", v ->
+        add "logseq.property/query-block?"
+          (match v with
+           | Wire.Array (_ :: _) | Wire.List (_ :: _) | Wire.Set (_ :: _) -> v
+           | _ -> Wire.Nil)
+    | Wire.Keyword "logseq.property.comments/_blocks", v ->
+        add "block/comment-threads" v
+    | Wire.Keyword "logseq.property/description", v ->
+        add_opt "logseq.property/description-title" (ref_title v)
+    | Wire.Keyword "logseq.property.recycle/original-page", v ->
+        add_opt "logseq.property.recycle/original-page-title" (ref_title v)
+    | _ -> ()) pairs;
+  !result
 
 let rec with_explicit_ref_fields_recursive (t : Wire.t) : Wire.t =
   let t =

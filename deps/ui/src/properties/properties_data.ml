@@ -183,12 +183,25 @@ let ref_is_class w =
   match getf w "block/tags" with
   | Some tags ->
       List.exists
-        (fun t ->
-          match getk (untag t) "db/ident" with
-          | Some "logseq.class/Tag" -> true
-          | _ -> false)
+        (function
+          | W.Keyword "logseq.class/Tag" -> true
+          | t -> getk (untag t) "db/ident" = Some "logseq.class/Tag")
         (W.elems tags)
   | None -> false
+
+let ref_is_page w =
+  match getf (untag w) "block/name" with
+  | Some _ -> true
+  | None -> false
+
+let ref_has_tags w =
+  match getf (untag w) "block/tags" with
+  | Some tags -> W.elems tags <> []
+  | None -> false
+
+(* cljs entity/page? || (seq (:block/tags value)) gates the reference
+   page menu in property values. *)
+let ref_has_page_menu w = ref_is_page w || ref_has_tags w
 
 let value_elems w =
   match w with
@@ -274,6 +287,16 @@ let value_empty_p w =
   | W.String s -> String.trim s = ""
   | W.Set l | W.List l | W.Array l -> List.for_all empty_placeholder_p l
   | value -> empty_placeholder_p value
+
+let text_value_blocks value =
+  value_elems value
+  |> List.filter_map (fun value ->
+    if empty_placeholder_p value then None
+    else Option.map (fun uuid -> uuid, value) (ref_uuid value))
+  |> List.stable_sort (fun (a, left) (b, right) ->
+       match gets (untag left) "block/order", gets (untag right) "block/order" with
+       | None, None -> 0
+       | x, y -> compare (x, a) (y, b))
 
 (* ---------- endpoints ---------- *)
 
@@ -370,28 +393,42 @@ let property_values ~property_ident ~block =
 let closed_values property_ref =
   invoke "get-property-closed-values" [ repo (); property_ref ]
 
+let reorder_closed_value ~ident ~source ~target ~after =
+  invoke "reorder-property-closed-value"
+    [repo (); W.Keyword ident; W.Uuid source; W.Uuid target; W.Bool after]
+
 (* cljs db-async/<get-property-node-selector-data {property block} *)
-let node_selector_data ~property_id ~block =
+let node_selector_data ?node_limit ~choices_only ~property_id ~block () =
   invoke "get-property-node-selector-data"
     [ repo ()
     ; W.Map
-        [ (W.Keyword "property", W.Int property_id)
-        ; (W.Keyword "block", block)
-        ]
+        ([ (W.Keyword "property", W.Int property_id)
+         ; (W.Keyword "block", block)
+         ; (W.Keyword "node-choices-only?", W.Bool choices_only)
+         ]
+         @ (match node_limit with
+            | Some limit -> [ W.Keyword "node-limit", W.Int limit ]
+            | None -> []))
     ]
 
-(* cljs search/block-search — returns a bare array of result maps
-   ({db/id, block/uuid, block/title, page?, ...}) *)
-let search_blocks q =
+(* cljs search/block-search node-picker options — returns a bare array of
+   result maps ({db/id, block/uuid, block/title, page?, ...}). *)
+let search_blocks ?(limit = 20) ?node_class_ids q =
   invoke "search-blocks"
     [ repo ()
     ; W.String q
     ; W.Map
-        [ (W.Keyword "limit", W.Int 20)
-        ; (W.Keyword "search-limit", W.Int 100)
-        ; (W.Keyword "enable-snippet?", W.Bool false)
-        ; (W.Keyword "built-in?", W.Bool false)
-        ]
+        ([ (W.Keyword "limit", W.Int limit)
+         ; (W.Keyword "enable-snippet?", W.Bool false)
+         ; (W.Keyword "include-breadcrumb?", W.Bool true)
+         ; (W.Keyword "built-in?", W.Bool false)
+         ; (W.Keyword "node-picker?", W.Bool true)
+         ]
+         @ (match node_class_ids with
+            | Some ids ->
+                [ W.Keyword "node-class-ids"
+                , W.Array (List.map (fun id -> W.Int id) ids) ]
+            | None -> []))
     ]
 
 let all_properties block =
@@ -400,6 +437,17 @@ let all_properties block =
     ; W.Map
         [ (W.Keyword "remove-ui-non-suitable-properties?", W.Bool true)
         ; (W.Keyword "block", block)
+        ]
+    ]
+
+(* cljs property-handler/get-class-property-choices: unlike block/page
+   property pickers, class-schema choices are unscoped by the class block;
+   the UI excludes class/configuration properties itself. *)
+let all_properties_unscoped () =
+  invoke "get-all-properties"
+    [ repo ()
+    ; W.Map
+        [ (W.Keyword "remove-ui-non-suitable-properties?", W.Bool true)
         ]
     ]
 
@@ -428,105 +476,72 @@ let entity ref_wire = invoke "entity" [ repo (); ref_wire ]
 
 let entity_by_uuid uuid = entity (uuid_ref uuid)
 
-(* get-blocks {:render-data? true} -> block wire carrying
-   block.temp/positioned-properties. Every mounted .ls-block properties
-   area calls this — batching callers in the same task into ONE request
-   turns a page load's N+1 roundtrip storm into a single call. *)
-let rd_pending : (string * bool * (W.t -> unit)) list ref = ref []
-let rd_scheduled = ref false
+(* Journal pages arrive in separate batches. Share identical definitions
+   across them, but always use the incoming data when a definition changes. *)
+let shared_definition =
+  let definitions = Hashtbl.create 32 in
+  let owner = ref None in
+  fun ident property ->
+    let repo = (Runtime.model ()).Model.repo in
+    if repo <> !owner then begin
+      Hashtbl.clear definitions;
+      owner := repo
+    end;
+    match Hashtbl.find_opt definitions ident with
+    | Some previous when previous = property -> previous
+    | _ ->
+        if Hashtbl.length definitions >= 256 then Hashtbl.clear definitions;
+        Hashtbl.replace definitions ident property;
+        property
 
-let rd_result_of_pair pair =
-  match getf pair "block" with
-  | Some res -> res
-  | None -> ( match W.elems pair with [ _; res ] -> res | _ -> W.Nil)
+let unpack_property_areas wire =
+  let fields key value =
+    match W.get value key with
+    | Some (W.Map fields) -> fields
+    | _ -> invalid_arg ("Missing property area " ^ key)
+  in
+  let props = Hashtbl.create 32 in
+  List.iter (fun (ident, property) -> Hashtbl.replace props ident (shared_definition ident property))
+    (fields "properties" wire);
+  let property ident =
+    match Hashtbl.find_opt props ident with
+    | Some property -> property
+    | None -> invalid_arg "Missing property area definition"
+  in
+  let rows = function
+    | W.Array rows ->
+        W.Array (List.map (function
+          | W.Map fields -> W.Map (List.map (function
+              | W.Keyword "property", ident -> W.Keyword "property", property ident
+              | field -> field) fields)
+          | _ -> invalid_arg "Invalid property area row") rows)
+    | _ -> invalid_arg "Invalid property area rows"
+  in
+  let positioned = function
+    | W.Array idents -> W.Array (List.map property idents)
+    | _ -> invalid_arg "Invalid positioned property area"
+  in
+  List.map
+    (function
+      | W.Uuid uuid, W.Map area ->
+          uuid, W.Map (List.map (function
+            | (W.Keyword "block.temp/positioned-properties" as key), W.Map groups ->
+                key, W.Map (List.map (fun (position, group) -> position, positioned group) groups)
+            | (W.Keyword "block.temp/display-properties" as key), W.Map groups ->
+                key, W.Map (List.map (fun (section, group) -> section, rows group) groups)
+            | field -> field) area)
+      | _ -> invalid_arg "Invalid block property area")
+    (fields "areas" wire)
 
-let rd_pair_uuid pair =
-  match W.get pair "id" with
-  | Some w -> (
-      match W.as_uuid w with
-      | Some u -> Some u
-      | None -> W.as_string w)
-  | None -> entity_uuid_of (rd_result_of_pair pair)
-
-let rd_flush () =
-  rd_scheduled := false;
-  let pending = List.rev !rd_pending in
-  rd_pending := [];
-  match pending with
-  | [] -> ()
-  | _ -> (
-      try
-        (let* w =
-         invoke "get-blocks"
-           [ repo ()
-           ; W.Array
-               (List.map
-                  (fun (u, show_hidden) ->
-                    W.Map
-                      [ (W.String "id", W.Uuid u)
-                      ; ( W.String "opts"
-                        , W.Map
-                            [ (W.Keyword "render-data?", W.Bool true)
-                            ; (W.Keyword "render-data-only?", W.Bool true)
-                            ; ( W.Keyword "show-empty-and-hidden-properties?"
-                              , W.Bool show_hidden ) ]
-                        ) ])
-                  (let seen = Hashtbl.create (List.length pending) in
-                   List.filter_map
-                     (fun (u, show_hidden, _) ->
-                       if Hashtbl.mem seen u then None
-                       else (
-                         Hashtbl.add seen u ();
-                         Some (u, show_hidden)))
-                     pending))
-           ]
-       in
-       let results =
-         List.filter_map
-           (fun pair ->
-             Option.map
-               (fun u -> (u, rd_result_of_pair pair))
-               (rd_pair_uuid pair))
-           (W.elems w)
-       in
-       List.iter
-         (fun (uuid, _, resolve) ->
-           resolve
-             (Option.value (List.assoc_opt uuid results) ~default:W.Nil))
-         pending;
-       Js.Promise.resolve ())
-       |> Js.Promise.catch (fun _ ->
-              Ui_services.log_error_message "[properties] render-data batch failed";
-              List.iter (fun (_, _, resolve) -> resolve W.Nil) pending;
-              Js.Promise.resolve ())
-       |> ignore
-      with _ ->
-        Ui_services.log_error_message "[properties] render-data batch failed";
-        List.iter (fun (_, _, resolve) -> resolve W.Nil) pending)
-
-let block_render_data ~show_hidden uuid =
-  Js.Promise.make (fun ~resolve ~reject:_ ->
-      rd_pending := (uuid, show_hidden, (fun w -> resolve w [@u])) :: !rd_pending;
-      if not !rd_scheduled then (
-        rd_scheduled := true;
-        ignore (Ui_services.timers_timeout rd_flush 0)))
-
-(* direct batch variant for the load pipeline: one get-blocks
-   render-data call for a known uuid set, resolved as (uuid, wire)
-   pairs. Unlike [block_render_data] this is awaited before publish —
-   no timer deferral. *)
+(* Both route priming and mounted rows use the same compact reply. Each
+   distinct property definition travels only once per batch. *)
 let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t =
   match uuids with
   | [] -> Js.Promise.resolve []
   | _ ->
-      (* the batch is an optimization layered on the fetch-on-mount
-         path: a worker that cannot answer (crashed, mocked, mid-boot)
-         must degrade to the per-row fetch instead of breaking the
-         page load — including a synchronous throw from the invoke
-         itself, which a promise catch cannot see *)
       (try
          (let* w =
-            invoke "get-blocks"
+            invoke "get-block-property-areas"
               [ repo ()
               ; W.Array
                   (List.map
@@ -535,38 +550,54 @@ let render_data_batch ~show_hidden_for uuids : (string * W.t) list Js.Promise.t 
                          [ (W.String "id", W.Uuid u)
                          ; ( W.String "opts"
                            , W.Map
-                               [ (W.Keyword "render-data?", W.Bool true)
-                               ; (W.Keyword "render-data-only?", W.Bool true)
-                               ; ( W.Keyword "show-empty-and-hidden-properties?"
+                               [ ( W.Keyword "show-empty-and-hidden-properties?"
                                  , W.Bool (show_hidden_for u) ) ]
                            ) ])
                      (List.sort_uniq String.compare uuids))
               ]
           in
-          Js.Promise.resolve
-            (List.filter_map
-               (fun pair ->
-                 Option.map
-                   (fun u -> (u, rd_result_of_pair pair))
-                   (rd_pair_uuid pair))
-               (W.elems w)))
+          Js.Promise.resolve (unpack_property_areas w))
          |> Js.Promise.catch (fun e ->
-                Ui_services.log_error ("render-data batch prime failed", e);
+                Ui_services.log_error ("render-data batch failed", e);
                 Js.Promise.resolve [])
        with exn ->
          Ui_services.log_error_message "[properties] render-data batch failed";
          ignore exn;
          Js.Promise.resolve [])
 
-(* exported flush for hosts that drive scheduling deterministically
-   (production callers reach it through the deferred schedule above) *)
+(* Each reply is keyed by UUID. Keep requests with different visibility
+   settings separate, even when a toggle occurs within the same task. *)
+let rd_pending : (string * bool * (W.t -> unit)) list ref = ref []
+
 let flush_render_data () =
-  rd_scheduled := false;
-  rd_flush ()
+  let pending = !rd_pending in
+  rd_pending := [];
+  let fetch show_hidden requests =
+    match requests with
+    | [] -> ()
+    | _ ->
+        let uuids = List.map (fun (uuid, _, _) -> uuid) requests in
+        ignore (
+          let* rows = render_data_batch ~show_hidden_for:(fun _ -> show_hidden) uuids in
+          let results = Hashtbl.of_seq (List.to_seq rows) in
+          List.iter (fun (uuid, _, resolve) ->
+            resolve (Option.value (Hashtbl.find_opt results uuid) ~default:W.Nil))
+            requests;
+          Js.Promise.resolve ())
+  in
+  let expanded, normal = List.partition (fun (_, hidden, _) -> hidden) (List.rev pending) in
+  fetch false normal;
+  fetch true expanded
+
+let block_render_data ~show_hidden uuid =
+  Js.Promise.make (fun ~resolve ~reject:_ ->
+      let schedule = !rd_pending = [] in
+      rd_pending := (uuid, show_hidden, (fun w -> resolve w [@u])) :: !rd_pending;
+      if schedule then ignore (Ui_services.timers_timeout flush_render_data 0))
 
 (* ---------- ops ---------- *)
 
-let apply = Sdk_util.apply_op
+let apply = Sdk_util.apply_op ~origin:User_edit
 
 let set_block_property ~block_uuid ~ident ~value =
   apply "set-block-property"
@@ -713,7 +744,7 @@ let resolve_journal_day day =
     | W.Nil ->
         let title = Dates.journal_title_ymd
           ~y:(day / 10000) ~m:(day mod 10000 / 100) ~d:(day mod 100) in
-        let* _ = Sdk_util.apply_op_for_repo origin_repo "create-page"
+        let* _ = Sdk_util.apply_op_for_repo ~origin:Maintenance origin_repo "create-page"
           [ W.String title; W.Map [] ] in
         read ()
     | _ -> Js.Promise.resolve page

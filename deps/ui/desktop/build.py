@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
@@ -39,7 +40,7 @@ def prepare_frontend(destination):
     for directory in ["css", "js", "img", "icons", "dicts", "templates", "docs"]:
         if (static / directory).is_dir():
             shutil.copytree(static / directory, destination / directory,
-                ignore=shutil.ignore_patterns("*.map", "*.wasm", "db-worker.js", "main.js", "chunks", "assets", "w-*.js"))
+                ignore=shutil.ignore_patterns("*.map", "*.wasm", "db-worker.js", "main*.js", "chunks", "assets", "ui-chunks", "ui-assets", "w-*.js", "pdfjs-*"))
     # System WebViews support WOFF2. Keep a single copy of the legacy
     # icon font instead of shipping its EOT, TTF and WOFF equivalents.
     font_css = destination / "css/tabler-icons.min.css"
@@ -55,7 +56,8 @@ def prepare_frontend(destination):
             (destination / f"css/fonts/tabler-icons.{suffix}").unlink(missing_ok=True)
     shutil.copytree(native_js, destination / "js", dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("*.map"))
-    html = (static / "index.html").read_text()
+    # Desktop WebViews use stable local assets; do not inherit CDN cache rewriting.
+    html = (ROOT / "resources/index.html").read_text()
     scripts = []
 
     def externalize(match):
@@ -85,6 +87,10 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--identity")
     parser.add_argument("--notary-profile")
+    parser.add_argument("--webview2-headers", type=Path)
+    parser.add_argument("--native-bin", type=Path, help="Windows native package bin directory")
+    parser.add_argument("--frontend", type=Path, help="Already staged desktop Web assets")
+    parser.add_argument("--stage-only", action="store_true")
     arguments = parser.parse_args()
     source = arguments.lui_source.resolve()
     if revision(source) != pinned_revision():
@@ -94,15 +100,35 @@ def main():
     output = arguments.output.resolve()
     if output.exists():
         raise ValueError("Choose a new output directory")
-    scripts = prepare_frontend(output / "frontend")
-    app = output / "Logseq.app"
-    run("python3", source / "tooling/desktop.py", "build", "--config", HERE / "components.json",
-        "--frontend", output / "frontend", "--output", app,
+    frontend = arguments.frontend or output / "frontend"
+    scripts = [] if arguments.frontend else prepare_frontend(frontend)
+    if arguments.stage_only:
+        return
+    windows = sys.platform == "win32"
+    extra = []
+    if windows:
+        if not arguments.webview2_headers or not arguments.native_bin:
+            parser.error("Windows requires --native-bin and --webview2-headers")
+        extra = ["--webview2-headers", arguments.webview2_headers,
+                 "--cxx", "x86_64-w64-mingw32-g++", "--ocaml-package", "ctypes-foreign"]
+    output.mkdir(exist_ok=True)
+    config = json.loads((HERE / "components.json").read_text())
+    config["version"] = json.loads((ROOT / "resources/package.json").read_text())["version"]
+    (output / "components.json").write_text(json.dumps(config))
+    app = output / ("LogseqWeb" if windows else "Logseq.app")
+    run(sys.executable, source / "tooling/desktop.py", "build", "--config", output / "components.json", *extra,
+        "--frontend", frontend, "--output", app,
+        "--ocaml-source", (HERE / "windows" if windows else HERE) / "process_id.ml",
         "--ocaml-package", "re",
         "--ocaml-source", ROOT / "deps/db-worker/runtime/native/regexp.ml",
         "--ocaml-source", ROOT / "deps/db-worker/spec/platform/graph_dir.ml",
         "--ocaml-source", HERE.parent / "src/core/desktop_commands.ml",
         "--commands", HERE / "desktop_app.ml")
+    if windows:
+        for name in ["logseq-db-worker.exe", "libffi-6.dll", "libgmp-10.dll", "libsqlite3-0.dll"]:
+            shutil.copy2(arguments.native_bin / name, app / name)
+        print(app)
+        return
     binaries = app / "Contents/MacOS"
     shutil.copy2(ROOT / "resources/icons/logseq.icns", app / "Contents/Resources/logseq.icns")
     info = app / "Contents/Info.plist"

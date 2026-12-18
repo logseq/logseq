@@ -14,6 +14,12 @@ type db_kind =
 
 let sqlite_conns : (string * db_kind, Sqlite.db) Hashtbl.t = Hashtbl.create 7
 
+(* DataScript memoizes entity and reverse lookups until the next transaction.
+   Reading a graph can run for hours without a write. Drop oversized lookup
+   tables between requests, leaving the indexes and pending writes intact. *)
+let trim_scan_memo memo =
+  if Hashtbl.length memo >= 8192 then Hashtbl.reset memo
+
 let datascript_conn repo =
   let conn = Hashtbl.find_opt datascript_conns repo in
   (* Graph_store fences storage after a persistence failure. Check its
@@ -21,7 +27,10 @@ let datascript_conn repo =
      Healthy Graph_store reads hit the committed root cache. *)
   Option.iter
     (fun conn ->
-       match Datascript.storage (Datascript.db conn) with
+       let db = Datascript.db conn in
+       trim_scan_memo db.eavt_entity_memo;
+       trim_scan_memo db.avet_scan_memo;
+       match Datascript.storage db with
        | Some storage -> ignore (storage.storage_restore "0")
        | None -> ())
     conn;
@@ -50,6 +59,10 @@ let repos () =
     (fun (repo, kind) _ acc ->
        if kind = Db && not (List.mem repo acc) then repo :: acc else acc)
     sqlite_conns []
+
+let () =
+  Slow_query.sqlite_conn := sqlite_conn;
+  Slow_query.register_connections datascript_conns
 
 (* cljs close-other-dbs! -> close-db-aux!: the per-repo teardown is
    registered by the lifecycle module (it needs sync/import/search state

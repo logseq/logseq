@@ -682,8 +682,12 @@ type search_opts =
   ; opt_enable_snippet : bool
   ; opt_dev : bool
   ; opt_code_only : bool
+  ; opt_node_class_ids : entity_id list option
+  ; opt_node_picker : bool
+  ; opt_page_ref : bool
   ; opt_page_only : bool
   ; opt_built_in : bool
+  ; opt_exact_built_in_properties : bool
   ; opt_library_page_search : bool
   ; opt_include_breadcrumb : bool
   ; opt_include_matched_count : bool
@@ -695,7 +699,8 @@ type search_opts =
 let default_opts =
   { opt_limit = 100; opt_search_limit = None; opt_page = None
   ; opt_enable_snippet = true; opt_dev = false; opt_code_only = false
-  ; opt_page_only = false; opt_built_in = false
+  ; opt_node_class_ids = None; opt_node_picker = false; opt_page_ref = false
+  ; opt_page_only = false; opt_built_in = false; opt_exact_built_in_properties = false
   ; opt_library_page_search = false; opt_include_breadcrumb = false
   ; opt_include_matched_count = false; opt_enable_semantic_search = false
   ; opt_remove_accents = true
@@ -733,7 +738,7 @@ let search_blocks_aux ?(use_namespace_last_part = false) (db : Sqlite.db) ~sql ~
     List.filter_map
       (fun row ->
          match row with
-         | [| id; page; title; _rank |] ->
+         | [| id; page; title |] | [| id; page; title; _ |] ->
              (match bind_text_opt title with
               | Some t ->
                   Some
@@ -756,17 +761,27 @@ let fuzzy_candidate_limit limit =
   min fuzzy_search_max_candidate_limit
     (max fuzzy_search_min_candidate_limit (fuzzy_search_candidate_multiplier * limit))
 
-(* cljs fuzzy-like-pattern: "%" + string/join("%", map like-escape-char q) + "%" *)
-let fuzzy_like_pattern (q : string) : string =
-  let b = Buffer.create (String.length q * 2 + 2) in
-  Buffer.add_char b '%';
-  String.iter
-    (fun c ->
-       (match c with '%' | '_' | '\\' -> Buffer.add_char b '\\' | _ -> ());
-       Buffer.add_char b c;
-       Buffer.add_char b '%')
-    q;
-  Buffer.contents b
+(* SQLite trigrams count Unicode scalars. Keep UTF-16 pairs together on
+   both native and Melange, independently of the UTF-16 scoring rules. *)
+let low_surrogate u = u >= 0xDC00 && u <= 0xDFFF
+
+let has_trigram s =
+  Array.fold_left (fun n u -> if low_surrogate u then n else n + 1)
+    0 (U16.of_string s) >= 3
+
+let like_escape ?(fuzzy = false) s =
+  let wildcard = Char.code '%' and escape = Char.code '\\' in
+  let prepend u rest =
+    let escaped =
+      if u = wildcard || u = Char.code '_' || u = escape then escape :: u :: rest
+      else u :: rest
+    in
+    if fuzzy && not (low_surrogate u) then wildcard :: escaped else escaped
+  in
+  Array.fold_right prepend (U16.of_string s) (if fuzzy then [ wildcard ] else [])
+  |> Array.of_list |> U16.to_string
+
+let fuzzy_like_pattern q = like_escape ~fuzzy:true q
 
 let exec_rows (db : Sqlite.db) ~sql ~bind = Sqlite.query db ~sql ~bind
 
@@ -774,18 +789,18 @@ let fuzzy_block_rows_to_results (q : string) (rows : Sqlite.row list) : result l
   let scored =
     List.filter_map
       (fun row ->
-         match row with
-         | [| id; page; title |] ->
-             (match bind_text_opt title with
-              | Some t ->
-                  let score = Fz.score q t in
-                  if score > 0. then
-                    Some
-                      (result_of_row ~id:(bind_text id) ?page:(bind_text_opt page)
-                         ~title:t ~keyword_score:score ())
-                  else None
-              | None -> None)
-         | _ -> None)
+         if Array.length row >= 3 then
+           let id = row.(0) and page = row.(1) and title = row.(2) in
+           match bind_text_opt title with
+           | Some t ->
+               let score = Fz.score q t in
+               if score > 0. then
+                 Some
+                   (result_of_row ~id:(bind_text id) ?page:(bind_text_opt page)
+                      ~title:t ~keyword_score:score ())
+               else None
+           | None -> None
+         else None)
       rows
   in
   List.stable_sort
@@ -942,10 +957,16 @@ let node_ref_title_entry ~replace_block_refs (r : Ev.node) =
    resolve to the entity first). *)
 let node_title_ref_nodes (ent : Ev.node) : Ev.node list =
   match ent, Ev.title ent with
-  | Ev.E e, Some t ->
+  | Ev.Batch (db, _, _, read), Some t ->
       List.filter_map
         (fun u ->
-          match Datascript.entity e.db (Lookup_ref ("block/uuid", Uuid u))
+          Option.bind (find_datom db Avet ~a:"block/uuid" ~v:(Uuid u) ())
+            (fun (d : datom) -> read d.e))
+        (Db_content.get_matched_ids t)
+  | Ev.E { db; _ }, Some t ->
+      List.filter_map
+        (fun u ->
+          match Datascript.entity db (Lookup_ref ("block/uuid", Uuid u))
           with
           | Some re -> Some (Ev.of_entity re)
           | None -> None)
@@ -1090,7 +1111,7 @@ let block_to_index ?(include_vector_title = false) (block : Ev.node) : index_ite
 (* ---- pull search-result blocks ---- *)
 
 let search_result_pull_selector =
-  "[:db/id :block/uuid :block/title {:block/page [:block/uuid :block/name :block/title]} {:block/parent [:db/id :block/uuid :block/title :logseq.property/built-in? :logseq.property/hide? :logseq.property/deleted-at]} {:block/tags [:db/id :db/ident :block/title :logseq.property/icon]} {:block/alias [:block/uuid :block/title]} {:block/_alias [:block/uuid :block/title]} :logseq.property/icon :logseq.property.node/display-type :logseq.property/hide? :logseq.property/deleted-at :logseq.property/built-in?]"
+  "[:db/id :block/uuid :block/title {:block/page [:block/uuid :block/name :block/title]} {:block/parent [:db/id :block/uuid :block/title :logseq.property/built-in? :logseq.property/hide? :logseq.property/deleted-at]} {:block/tags [:db/id :db/ident :block/title :logseq.property/icon]} {:block/alias [:block/uuid :block/title]} {:block/_alias [:block/uuid :block/title]} :logseq.property/icon :logseq.property.node/display-type :logseq.property/hide? :logseq.property/deleted-at :logseq.property/built-in? :logseq.property/public?]"
 
 let pull_search_result_blocks (db : db) (results : result list) :
     (string, Ev.node) Hashtbl.t =
@@ -1112,7 +1133,7 @@ let pull_search_result_blocks (db : db) (results : result list) :
                      Hashtbl.replace tbl u (Ev.of_pulled pe)
                  | _ -> ())
             | None -> ())
-         (pull_many_string db search_result_pull_selector refs));
+         (Ds_timed.pull_many_string ~caller:__FUNCTION__ db search_result_pull_selector refs));
   tbl
 
 (* ---- merge / unique / RRF ---- *)
@@ -1226,7 +1247,9 @@ let vector_term_match_score (q : string) (r : result) (block : Ev.node) : float 
 
 (* ---- combine-results ---- *)
 
-let combine_results ?(vector_results = []) ?(q = "") (db : db)
+let normalize_title s = String.lowercase_ascii (String.trim s)
+
+let combine_results ?(vector_results = []) ?(q = "") ?exact_built_in_title (db : db)
     (keyword_results : result list) : result list =
   let use_rrf = vector_results <> [] in
   let fused =
@@ -1245,7 +1268,14 @@ let combine_results ?(vector_results = []) ?(q = "") (db : db)
     List.filter_map
       (fun r ->
          let block = Hashtbl.find_opt block_by_id r.id in
-         let hidden = match block with Some b -> hidden_entity b | None -> false in
+         (* Exclude partial Cmd+K hits before counting and limiting results. *)
+         let hidden =
+           match block, exact_built_in_title with
+           | None, _ -> false
+           | Some b, Some title when Ev.built_in b && Ev.is_property b ->
+               hidden_entity b || Option.map normalize_title (Ev.title b) <> Some title
+           | Some b, _ -> hidden_entity b
+         in
          if hidden then None
          else begin
            let is_page = match block with Some b -> Ev.is_page b | None -> false in
@@ -1444,6 +1474,14 @@ let search_result_to_block_result ~(conn : conn) ~(q : string)
         in
         Some
           (base
+           @ (if opts.opt_page_ref then
+                let target = match Ev.title block with
+                  | Some title when Ev.is_page block &&
+                      (match Ldb.pages_by_name db title with _ :: _ :: _ -> false | _ -> true) ->
+                      String title
+                  | _ -> Uuid (Option.get (Ev.uuid block)) in
+                ["page-ref", target]
+              else [])
            @ (if opts.opt_include_breadcrumb then
              [ ("block.temp/breadcrumb",
                 List
@@ -1461,6 +1499,7 @@ let search_result_to_block_result ~(conn : conn) ~(q : string)
         @ (match block_page with Some p -> [ ("block/page", Uuid p) ] | None -> [])
         @ (match parent_id with Some i -> [ ("block/parent", Int64 (Int64.of_int i)) ] | None -> [])
         @ (match tags with [] -> [] | ts -> [ ("block/tags", List ts) ])
+        @ (if Ev.built_in block then [ ("logseq.property/built-in?", Bool true) ] else [])
         @ (match icon with Some v -> [ ("logseq.property/icon", v) ] | None -> [])
         @ (match alias with
            | Some (u, t) ->
@@ -1633,14 +1672,26 @@ let hidden_entity_datom (db : db) (e : entity_id) : bool =
             | None -> true)
    | [] -> false)
 
-let get_all_block_ids (db : db) : entity_id list =
+let block_candidates (db : db) =
   datoms db Avet ~a:"block/uuid" ()
   |> Seq.filter_map (fun (d : datom) ->
          match d.v with
-         | Uuid _ ->
-             if hidden_entity_datom db d.e then None
-             else Some d.e
+         | Uuid _ -> Some d.e
          | _ -> None)
+
+let index_batch db ~include_vector_title ids =
+  let read = Ev.batch_reader db in
+  List.filter_map
+    (fun id ->
+       match read id with
+       | Some node when not (hidden_entity node) ->
+           block_to_index ~include_vector_title node
+       | _ -> None)
+    ids
+
+let get_all_block_ids db =
+  block_candidates db
+  |> Seq.filter (fun id -> not (hidden_entity_datom db id))
   |> List.of_seq
 
 let get_all_blocks (db : db) : entity list =
@@ -1761,10 +1812,12 @@ let get_affected_blocks (r : tx_report) : (entity list * entity list) option =
     let page_hierarchy_eids =
       List.filter_map
         (fun (d : datom) ->
-           if List.mem d.a [ "block/parent"; "block/page" ]
-              && not (List.mem d.e block_page_eids)
-           then Some d.e
-           else None)
+           match d.a with
+           (* Descendant titles include the namespace path. A rename retracts
+              the old value, whereas initial page creation only adds one. *)
+           | "block/title" | "block/name" when not d.added -> Some d.e
+           | "block/parent" when not (List.mem d.e block_page_eids) -> Some d.e
+           | _ -> None)
         datoms'
     in
     let uniq = List.sort_uniq compare in
@@ -1906,34 +1959,28 @@ let rec take n = function
   | _ when n <= 0 -> []
   | x :: tl -> x :: take (n - 1) tl
 
-let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents =
+let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents
+    ~candidate_limit =
   let prefix = Fz.search_normalize remove_accents (Ldb.page_name_sanity_lc q) in
   if is_blank prefix || limit <= 0 then []
   else
     let indexed_prefix = Fz.search_normalize true prefix in
-    let codepoints =
-      Array.fold_left
-        (fun n unit -> if unit >= 0xDC00 && unit <= 0xDFFF then n else n + 1)
-        0 (Unicode.utf16_units indexed_prefix)
-    in
     let sql, query =
-      if codepoints >= 3 then
+      if has_trigram indexed_prefix then
         "select id from blocks_fts where id = page and title match ?",
         fts_phrase_input indexed_prefix
       else
-        let escaped = Buffer.create (String.length indexed_prefix + 2) in
-        Buffer.add_char escaped '%';
-        String.iter
-          (fun c ->
-             (match c with '%' | '_' | '\\' -> Buffer.add_char escaped '\\' | _ -> ());
-             Buffer.add_char escaped c)
-          indexed_prefix;
-        Buffer.add_char escaped '%';
         (* Trigrams need three code points and LIKE only folds ASCII. *)
         "select id from blocks where id = page and (title like ? escape '\\' or title glob '*[^ -~]*')",
-        Buffer.contents escaped
+        "%" ^ like_escape indexed_prefix ^ "%"
     in
-    exec_rows search_db ~sql ~bind:[| Sqlite.Text query |]
+    let rows =
+      if candidate_limit > 0 then
+        exec_rows search_db ~sql:(sql ^ " order by length(title) limit ?")
+          ~bind:[| Sqlite.Text query; Sqlite.Integer (Int64.of_int candidate_limit) |]
+      else exec_rows search_db ~sql ~bind:[| Sqlite.Text query |]
+    in
+    rows
     |> List.filter_map (function
            | [| Sqlite.Text id |] ->
                Option.bind
@@ -1952,9 +1999,241 @@ let page_name_prefix_results graph_db search_db ~q ~limit ~remove_accents =
     |> List.stable_sort (fun a b -> compare b.keyword_score a.keyword_score)
     |> take limit
 
+(* ---- scoped node-picker candidates ---- *)
+
+let seq_distinct_by key s =
+  let seen = Hashtbl.create 31 in
+  let rec loop s () =
+    match s () with
+    | Seq.Nil -> Seq.Nil
+    | Seq.Cons (x, next) ->
+        let k = key x in
+        if Hashtbl.mem seen k then loop next ()
+        else begin
+          Hashtbl.replace seen k ();
+          Seq.Cons (x, loop next)
+        end
+  in
+  loop s
+
+let scoped_row_batches search_db condition pattern batch_size =
+  let rowid row =
+    if Array.length row >= 4 then
+      match row.(3) with Sqlite.Integer n -> n | _ -> 0L
+    else 0L
+  in
+  let rec after_rowid after () =
+    let batch =
+      exec_rows search_db
+        ~sql:("select id, page, title, rowid from blocks where "
+              ^ condition ^ " and rowid > ? order by rowid limit ?")
+        ~bind:[| Sqlite.Text pattern; Sqlite.Integer after
+               ; Sqlite.Integer (Int64.of_int batch_size) |]
+    in
+    let count = List.length batch in
+    let rows = Array.of_list batch in
+    let rec emit i () =
+      if i < count then Seq.Cons (rows.(i), emit (i + 1))
+      else if count = batch_size && count > 0 then after_rowid (rowid rows.(count - 1)) ()
+      else Seq.Nil
+    in
+    emit 0 ()
+  in
+  after_rowid 0L
+
+let like_metacharacter = function '%' | '_' | '\\' -> true | _ -> false
+let has_like_metacharacter = String.exists like_metacharacter
+
+let scoped_node_rows search_db normalized ~exact_only ~literal batch_size =
+  let cleaned = Fz.clean_str normalized in
+  let exact = scoped_row_batches search_db "title = ? collate nocase" normalized batch_size in
+  if exact_only then exact
+  else
+    let prefix =
+      exec_rows search_db
+        ~sql:"select id, page, title from blocks where title like ? escape '\\' order by title collate nocase limit ?"
+        ~bind:[| Sqlite.Text (like_escape normalized ^ "%")
+               ; Sqlite.Integer (Int64.of_int batch_size) |]
+      |> List.to_seq
+    in
+    let broad =
+      if literal then
+        (* SQLite cannot fold the other character reliably (e.g. Ƒ to f).
+           Narrow by punctuation, then check the normalized title before limiting. *)
+        let punctuation =
+          String.to_seq normalized |> Seq.filter like_metacharacter |> String.of_seq
+        in
+        scoped_row_batches search_db "title like ? escape '\\'"
+          ("%" ^ like_escape punctuation ^ "%") batch_size
+      else if String.uppercase_ascii cleaned <> Unicode.uppercase cleaned then
+        scoped_row_batches search_db "title glob ?" "*[^ -~]*" batch_size
+        |> Seq.filter (fun row ->
+               Array.length row >= 3
+               && Fz.score cleaned (bind_text row.(2)) > 0.)
+      else
+        scoped_row_batches search_db "title like ? escape '\\'"
+          (fuzzy_like_pattern cleaned) batch_size
+    in
+    Seq.append exact (Seq.append prefix broad)
+
+let scoped_node_candidates graph_db search_db q class_ids limit tag_title =
+  let normalized = Fz.search_normalize true q in
+  let batch_size = fuzzy_candidate_limit limit in
+  let literal = has_like_metacharacter normalized && not (has_trigram q) in
+  let exact_only = tag_title || (not literal && is_blank (Fz.clean_str normalized)) in
+  let ids =
+    Db_class.class_object_ids_for_classes graph_db class_ids
+      (fuzzy_search_max_candidate_limit + 1)
+  in
+  let small = List.length ids <= fuzzy_search_max_candidate_limit in
+  let rows =
+    if small then
+      if ids = [] then List.to_seq []
+      else
+        let uuids =
+          List.filter_map
+            (fun id ->
+               match Ldb.ent_of_id graph_db id with
+               | Some e -> Ldb.uuid_value e "block/uuid"
+               | None -> None)
+            ids
+        in
+        if uuids = [] then List.to_seq []
+        else
+          exec_rows search_db
+            ~sql:("select id, page, title from blocks where id in ("
+                  ^ String.concat "," (List.map (fun _ -> "?") uuids) ^ ")")
+            ~bind:(Array.of_list (List.map (fun u -> Sqlite.Text u) uuids))
+          |> List.to_seq
+    else scoped_node_rows search_db normalized ~exact_only ~literal batch_size
+  in
+  let in_scope block_id =
+    small
+    || List.exists
+         (fun (d : datom) ->
+            match d.v with
+            | Ref id -> List.mem id class_ids
+            | _ -> false)
+         (List.of_seq (datoms graph_db Eavt ~e:block_id ~a:"block/tags" ()))
+  in
+  let visible row =
+    Array.length row >= 3
+    && (not literal
+        || Ns_util.str_contains (Fz.search_normalize true (bind_text row.(2))) normalized)
+    && (not exact_only
+        || normalized = Unicode.lowercase (bind_text row.(2)))
+    &&
+    let id = bind_text row.(0) in
+    match Datascript.entity graph_db (Lookup_ref ("block/uuid", Uuid id)) with
+    | Some block ->
+        in_scope block.id
+        && not (Ldb.built_in block)
+        && not (hidden_entity (Ev.of_entity block))
+    | None -> false
+  in
+  rows
+  |> Seq.filter visible
+  |> seq_distinct_by (fun row -> bind_text row.(0))
+  |> Seq.take (if small then List.length ids else batch_size)
+  |> List.of_seq
+  |> fuzzy_block_rows_to_results q
+
+let keyword_candidates graph_db search_db q tag_title limit limit_p opts node_picker =
+  let match_input = get_match_input q in
+  let short_literal =
+    if has_trigram q then None
+    else
+      let indexed = sanitize q in
+      if is_blank indexed then None else Some indexed
+  in
+  let page_prefix_result =
+    if opts.opt_page <> None || tag_title || opts.opt_code_only then []
+    else
+      page_name_prefix_results graph_db search_db ~q ~limit:limit_p
+        ~remove_accents:opts.opt_remove_accents
+        ~candidate_limit:
+          (if node_picker then fuzzy_candidate_limit limit_p else 0)
+  in
+  let exact_title_result =
+    if (not opts.opt_page_only) && (node_picker || exact_title_query q) then
+      search_blocks_exact_title_aux search_db ~q ~page:opts.opt_page ~limit:limit_p
+    else []
+  in
+  let enough_exact_title = List.length exact_title_result >= limit_p in
+  (* Whitespace affects tag and phrase searches. Only the palette's exact
+     built-in property match ignores it, independently of fuzzy fallback. *)
+  let property_result =
+    if not opts.opt_exact_built_in_properties || opts.opt_page <> None || opts.opt_code_only
+    then []
+    else
+      let title = String.trim q in
+      if title = q then []
+      else
+        search_blocks_exact_title_aux search_db ~q:title ~page:None ~limit:limit_p
+        |> List.filter (fun r ->
+             match find_datom graph_db Avet ~a:"block/uuid" ~v:(Uuid r.id) () with
+             | Some d -> truthy_datom graph_db d.e "logseq.property/built-in?"
+                         && has_tag_datom graph_db d.e "logseq.class/Property"
+             | None -> false)
+  in
+  let select = "select id, page, title, rank from blocks_fts where " in
+  let pg_sql = if opts.opt_page <> None then "page = ? and" else "" in
+  let match_sql =
+    if Ns_util.namespace_page (Some q) then
+      select ^ pg_sql ^ " (title match ? or title match ?) limit ?"
+    else select ^ pg_sql ^ " title match ? limit ?"
+  in
+  let non_match_sql =
+    "select id, page, title from blocks where " ^ pg_sql
+    ^ " title like ? escape '\\' limit ?"
+  in
+  let match_limit =
+    if node_picker && multi_term_query q then max 100 limit_p else limit_p
+  in
+  let matched_result =
+    if (not opts.opt_page_only) && (not tag_title) && (not enough_exact_title)
+    then
+      search_blocks_aux search_db ~sql:match_sql ~q ~input:match_input ~page:opts.opt_page
+        ~limit:match_limit ~use_namespace_last_part:(Ns_util.namespace_page (Some q))
+    else []
+  in
+  let literal_only = Option.fold ~none:false ~some:has_like_metacharacter short_literal in
+  let non_match_result =
+    match short_literal with
+    | Some literal when (not opts.opt_page_only) && (not tag_title) ->
+        let lookup term =
+          let input = "%" ^ ws_to_pct (like_escape term) ^ "%" in
+          search_blocks_aux search_db ~sql:non_match_sql ~q ~input ~page:opts.opt_page
+            ~limit:limit_p
+        in
+        let rows = lookup literal in
+        if not literal_only then rows
+        else
+          (* The index preserves case. Also match the form produced by
+             lowercasing before accent removal when LIKE cannot fold it. *)
+          let folded = Fz.search_normalize true q in
+          if folded = String.lowercase_ascii literal then rows
+          else rows @ lookup folded
+    | _ -> []
+  in
+  let skip_fuzzy =
+    enough_exact_title || tag_title
+    (* Keep short LIKE metacharacter queries literal. Fuzzy cleaning
+       drops underscores, and inserted wildcards break adjacency. *)
+    || literal_only
+    || (multi_term_query q && matched_result <> [])
+  in
+  let fuzzy_result =
+    if skip_fuzzy then []
+    else search_blocks_fuzzy_aux search_db ~q ~page:opts.opt_page ~limit
+  in
+  property_result @ page_prefix_result @ exact_title_result @ fuzzy_result @ matched_result
+  @ non_match_result
+
 let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
     ~(vector_index : Vector_index.index option) ~(q0 : string) ~(opts : search_opts)
     : search_outcome =
+  let node_picker = opts.opt_node_picker and node_class_ids = opts.opt_node_class_ids in
   let db_ctx = Datascript.db conn in
   let tag_q = tag_title_query q0 in
   let tag_title = tag_q <> None in
@@ -1966,56 +2245,14 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
       | Some d -> d
       | None -> failwith "search-blocks: search db missing"
     in
-    let match_input = get_match_input q in
-    let non_match_input =
-      if String.length q <= 2 then Some ("%" ^ ws_to_pct q ^ "%") else None
-    in
     let limit = opts.opt_limit in
     let limit_p = Option.value opts.opt_search_limit ~default:limit in
-    let page_prefix_result =
-      if opts.opt_page <> None || tag_title || opts.opt_code_only then []
-      else page_name_prefix_results db_ctx db ~q ~limit:limit_p
-             ~remove_accents:opts.opt_remove_accents
-    in
-    let exact_title_result =
-      if (not opts.opt_page_only) && exact_title_query q then
-        search_blocks_exact_title_aux db ~q ~page:opts.opt_page ~limit:limit_p
-      else []
-    in
-    let enough_exact_title = List.length exact_title_result >= limit_p in
-    let select = "select id, page, title, rank from blocks_fts where " in
-    let pg_sql = if opts.opt_page <> None then "page = ? and" else "" in
-    let match_sql =
-      if Ns_util.namespace_page (Some q) then
-        select ^ pg_sql ^ " (title match ? or title match ?) limit ?"
-      else select ^ pg_sql ^ " title match ? limit ?"
-    in
-    let non_match_sql = select ^ pg_sql ^ " title like ? limit ?" in
-    let matched_result =
-      if (not opts.opt_page_only) && (not tag_title) && (not enough_exact_title)
-      then
-        search_blocks_aux db ~sql:match_sql ~q ~input:match_input ~page:opts.opt_page
-          ~limit:limit_p ~use_namespace_last_part:(Ns_util.namespace_page (Some q))
-      else []
-    in
-    let non_match_result =
-      match non_match_input with
-      | Some input when (not opts.opt_page_only) && (not tag_title) ->
-          search_blocks_aux db ~sql:non_match_sql ~q ~input ~page:opts.opt_page
-            ~limit:limit_p
-          |> List.map (fun r ->
-                 { r with
-                   keyword_score =
-                     Some (Fz.score q (Option.value r.title ~default:"")) })
-      | _ -> []
-    in
-    let skip_fuzzy =
-      enough_exact_title || tag_title
-      || (multi_term_query q && matched_result <> [])
-    in
-    let fuzzy_result =
-      if skip_fuzzy then []
-      else search_blocks_fuzzy_aux db ~q ~page:opts.opt_page ~limit
+    let candidates =
+      match node_class_ids with
+      | Some class_ids ->
+          scoped_node_candidates db_ctx db q class_ids limit tag_title
+      | None ->
+          keyword_candidates db_ctx db q tag_title limit limit_p opts node_picker
     in
     let vector_result =
       match vector_index, opts.opt_page_only, opts.opt_enable_semantic_search with
@@ -2025,9 +2262,27 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
       | _ -> []
     in
     let combined =
-      combine_results ~vector_results:vector_result ~q db_ctx
-        (page_prefix_result @ exact_title_result @ fuzzy_result @ matched_result
-         @ non_match_result)
+      let exact_built_in_title =
+        if opts.opt_exact_built_in_properties then Some (normalize_title q0)
+        else None
+      in
+      combine_results ~vector_results:vector_result ~q ?exact_built_in_title db_ctx candidates
+    in
+    let combined =
+      match node_class_ids, vector_result with
+      | Some class_ids, _ :: _ ->
+          List.filter
+            (fun r ->
+               match r.block with
+               | Some block ->
+                   Ev.ref_nodes block "block/tags"
+                   |> List.exists (fun tag ->
+                          match Ev.db_id tag with
+                          | Some id -> List.mem id class_ids
+                          | None -> false)
+               | None -> false)
+            combined
+      | _ -> combined
     in
     let code_class =
       if opts.opt_code_only then
@@ -2036,24 +2291,28 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
     in
     let matched_count0 =
       if opts.opt_include_matched_count then
-        List.length
-          (List.filter
-             (fun r -> search_result_visible ~conn ~code_class ~opts r)
-             combined)
+        List.fold_left (fun count r ->
+            if search_result_visible ~conn ~code_class ~opts r then count + 1 else count)
+          0 combined
       else 0
     in
+    let seen = Hashtbl.create 16 in
     let results =
       combined
       |> distinct_by (fun r -> r.id)
-      |> List.filter_map (search_result_to_block_result ~conn ~q ~code_class ~opts)
-      |> List.filter (fun br -> br <> [])
-      |> distinct_by (fun br ->
-             match List.assoc_opt "block/uuid" br with
-             | Some (Uuid u) -> u
-             | _ -> "")
+      |> List.to_seq
+      |> Seq.filter_map (search_result_to_block_result ~conn ~q ~code_class ~opts)
+      |> Seq.filter (fun block ->
+           let uuid = match List.assoc_opt "block/uuid" block with
+             | Some (Uuid uuid) -> uuid
+             | _ -> "" in
+           if block = [] || Hashtbl.mem seen uuid then false
+           else (Hashtbl.add seen uuid (); true))
+      |> Seq.take (max 0 limit)
+      |> List.of_seq
     in
     let matched_count = max matched_count0 (List.length results) in
     if opts.opt_include_matched_count then
-      Rows_with_count (take limit results, matched_count)
-    else Rows (take limit results)
+      Rows_with_count (results, matched_count)
+    else Rows results
   end

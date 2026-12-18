@@ -44,19 +44,6 @@ let topbar_btn key label on_click =
     ~on_press:(fun _ -> on_click ()) [])
 
 let topbar st =
-  (* cljs right_sidebar.cljs topbar: Contents / Help, then
-     dev-sidebar-items (rtc, undo-redo, profiler) in developer-mode *)
-  let dev_items =
-    if Settings_state.developer_mode () then
-      [ topbar_btn "rtc" "(Dev) RTC" (fun () ->
-            Sidebar_state.open_sticky_item st "rtc")
-      ; topbar_btn "undo-redo" "(Dev) Undo/Redo" (fun () ->
-            Sidebar_state.open_sticky_item st "undo-redo")
-      ; topbar_btn "profiler" "(Dev) Profiler" (fun () ->
-            Sidebar_state.open_sticky_item st "profiler")
-      ]
-    else []
-  in
   Lui_elements.scoped (fun ctx ->
     (Ui_components.with_props
     [ Ui_components.Prop.inset_top 0.
@@ -78,12 +65,11 @@ let topbar st =
        [ row ~key:"rs-settings" ~gap:4
            ~style_class:"cp__right-sidebar-settings hide-scrollbar"
            ~data_attrs:[ ("style", "margin:0;overflow:auto") ]
-           ([ topbar_btn "contents" (t "page/contents") (fun () ->
-                  Sidebar_state.open_sticky_item st "contents")
-            ; topbar_btn "help" (t "nav/help") (fun () ->
-                  Sidebar_state.open_sticky_item st "help")
-            ]
-           @ dev_items)
+           [ topbar_btn "contents" (t "page/contents") (fun () ->
+                 Sidebar_state.open_sticky_item st "contents")
+           ; topbar_btn "help" (t "nav/help") (fun () ->
+                 Sidebar_state.open_sticky_item st "help")
+           ]
        ])))
 
 (* ---------- item menus ---------- *)
@@ -118,6 +104,7 @@ let item_menu st (it : Sidebar_state.item) =
     match anchor with
     | Sidebar_state.Item_trigger ->
         popover ~key:("imenu-" ^ it.key) ~role:`menu ~min_width:128
+          ~data_attrs:["data-app-menu", "true"]
           ~target:(Anchor { side = `below; source = Target ("sbi-more-" ^ it.key);
             align = `center; offset = 0.; align_offset = 0.5 })
           ~transition:Ui_components.popover_transition
@@ -125,6 +112,7 @@ let item_menu st (it : Sidebar_state.item) =
           ~style_class:"ui__dropdown-menu-content" children
     | Sidebar_state.Item_rect rect ->
         popover ~key:("imenu-" ^ it.key) ~role:`menu ~min_width:128
+          ~data_attrs:["data-app-menu", "true"]
           ~target:(Anchor { side = `below; source = (let x, y, width, height = rect in Rect { x; y; width; height });
             align = `center; offset = 0.; align_offset = 0. })
           ~transition:Ui_components.popover_transition
@@ -220,17 +208,13 @@ let item_title ?search (it : Sidebar_state.item) =
       in
       row ~key:"pt" ~style_class:"page-title" ~cross:`center ~gap:4
         (icon_els
-        @ [ text ~text_overflow:`ellipsis ~value:it.title []
+        @ [ Lui_elements.scoped (fun ctx ->
+              text ~text_overflow:`ellipsis
+                ~value:(reactive Fun.id (Editor_state.title_signal ctx it.uuid it.title)) [])
           ])
   | [], "help" ->
       row ~key:"pt-help" ~cross:`center ~gap:8
         [ icon_ "help"; text ~value:it.title [] ]
-  | [], kind
-    when kind = "rtc" || kind = "undo-redo" || kind = "profiler" ->
-      (* cljs build-sidebar-item: icon + title in .flex.items-center *)
-      let ic = match kind with "undo-redo" -> "rotate-clockwise" | _ -> "cloud" in
-      row ~key:("pt-" ^ kind) ~cross:`center ~gap:8
-        [ icon_ ic; text ~value:it.title [] ]
   | [], "shortcut-settings" ->
       (* cljs: (icon "command") + (t :help.shortcuts/label) *)
       row ~key:"pt-shortcuts" ~cross:`center ~gap:8
@@ -250,7 +234,10 @@ let close_on_middle st key (detail : pointer_detail) =
 let item_drag st (it : Sidebar_state.item) : t =
  Lui_elements.scoped (fun context ->
   let key = it.Sidebar_state.key in
-  let origin = ref None and dragged = ref false in
+  let gesture = ref Drag_drop.empty in
+  let clear_preview () =
+    if Drag_drop.preview !gesture <> None then Drag_drop.Preview.hide () in
+  Signal.on_dispose context.Lui_ui.ui_scope clear_preview;
   let request = Ui_effect.request () in
   let keys () =
     List.map (fun (item : Sidebar_state.item) -> item.key)
@@ -264,8 +251,7 @@ let item_drag st (it : Sidebar_state.item) : t =
       Ui_services.dom_measure_rect ("sbi-" ^ key)) order) in
     Ui_effect.task ~scope:context.Lui_ui.ui_scope (Ui_task.all measurements)
       ~ok:(fun rects ->
-        if current () && Array.exists (fun (left, top, width, height) ->
-          x >= left && x <= left +. width && y >= top && y <= top +. height) rects then begin
+        if current () && Array.exists (Drag_drop.contains ~x ~y) rects then begin
           let gap = ref 0 in
           Array.iter (fun (_, top, _, height) ->
             if y >= top +. height /. 2. then incr gap) rects;
@@ -286,28 +272,30 @@ let item_drag st (it : Sidebar_state.item) : t =
       ~on_pointer_down:(function
         | detail when detail.button = 0 ->
             ignore (Ui_effect.issue request);
-            dragged := false;
-            origin := Some (Runtime.capture_reload_origin (), keys (), detail.x, detail.y)
+            clear_preview ();
+            gesture := Drag_drop.arm ~context:()
+              ~source:(Runtime.capture_reload_origin (), keys ()) ~x:detail.x ~y:detail.y
         | _ -> ())
-      ~on_pointer_move:(function
-        | detail ->
-            (match !origin with
-             | Some (_, _, x, y) when Float.abs (detail.x -. x) +. Float.abs (detail.y -. y) >= 6. ->
-                 dragged := true
-             | _ -> ()))
+      ~on_pointer_move:(fun detail ->
+        let x = detail.x and y = detail.y in
+        gesture := Drag_drop.move ~distance:5. ~context:() ~x ~y ~target:(Some ()) !gesture;
+        if Drag_drop.preview !gesture <> None then
+          Drag_drop.Preview.show ~label:it.title ~x ~y)
       ~on_pointer_up:(fun detail ->
         close_on_middle st key detail;
         if detail.button = 0 then begin
-            let started = !origin in
-            origin := None;
-            (match started with
-             | Some (reload, order, _, _) when !dragged ->
-                 drop ~reload ~order detail.x detail.y
-             | Some _ -> Sidebar_state.toggle_collapsed st key
-             | _ -> ())
+          let started = Drag_drop.source !gesture <> None in
+          clear_preview ();
+          let next, result = Drag_drop.release ~context:() ~target:(Some ()) !gesture in
+          gesture := next;
+          match result with
+          | Some ((reload, order), ()) -> drop ~reload ~order detail.x detail.y
+          | None when started -> Sidebar_state.toggle_collapsed st key
+          | None -> ()
         end)
       ~on_pointer_cancel:(fun _ ->
-        origin := None;
+        clear_preview ();
+        gesture := Drag_drop.cancel !gesture;
         ignore (Ui_effect.issue request))
       [ Ui_components.with_props
           [ Ui_components.Prop.opacity 0.5; Ui_components.Prop.hover_opacity 1. ]
@@ -559,6 +547,7 @@ let help_menu ~close ~open_handbook ~open_bug_report () =
     [Ui_components.Prop.shadow "0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1)"]
     (popover ~key:"help-menu" ~style_class:"cp__sidebar-help-menu-popup"
       ~accessibility_identifier:"help-menu"
+      ~data_attrs:["data-app-menu", "true"]
       ~transition:Ui_components.popover_transition ~role:`dialog
       ~target:(Anchor { side = `above; source = Target "help-menu-trigger";
         align = `end_; offset = 8.; align_offset = 0. })
@@ -591,31 +580,35 @@ let help_menu ~close ~open_handbook ~open_bug_report () =
 (* Shortcut reference shares rich rendering and the interactive Keymap with
    Settings; the enclosing sidebar is its only scrolling surface. *)
 let shortcut_help () =
-  let body_color="var(--lx-gray-12, var(--ls-primary-text-color))" in
+  let open Ui_components in
   let table_view ~key title trailing rows =
-    let cell ~header ~right children =
-      table_cell ~padding:6 ~min_width:0 ~grow:1.
-        ~font_size:"16px" ~line_height:"24px" ~font_weight:(if header then 700 else 400)
-        ~border_width:1 ~border_color:"var(--ls-border-color)"
-        ?background:(if header then Some "var(--lx-gray-03, var(--ls-tertiary-background-color))" else None)
-        ~text_alignment:(if right then `end_ else `start) children in
-    table ~key ~margin_vertical:8 ~corner_radius:4
-      ~style_class:"cp__shortcut-reference-table"
-      (table_row [cell ~header:true ~right:false [text ~value:title []];
-                  cell ~header:true ~right:true [trailing]] ::
-       List.mapi (fun i (left,right) ->
-         table_row ~key:(string_of_int i)
-           ?background:(if i mod 2=0 then Some "var(--lx-gray-02, var(--ls-secondary-background-color))" else None)
-           [cell ~header:false ~right:false [left];cell ~header:false ~right:true [right]]) rows) in
-  let code=Render_inline.code_span in
+    let cell ~header ~right child =
+      table_cell ~padding_horizontal:10 ~padding_vertical:7 ~min_width:0 ~grow:1.
+        ~font_size:(if header then "0.8125rem" else "0.875rem") ~line_height:"1.25rem"
+        ~font_weight:(if header && not right then 600 else 400)
+        ~foreground:(if header && right then control_secondary else control_foreground)
+        ~border_width:0 ~background:"transparent"
+        ~text_alignment:(if right then `end_ else `start) [child] in
+    let pair ~key ~header (left,right) =
+      table_row ~key ~background:"transparent"
+        [cell ~header ~right:false left;cell ~header ~right:true right] in
+    Settings_controls.group ~key ~padding:0
+      [table ~min_width:0 ~margin:0 ~border_width:0 ~style_class:"cp__shortcut-reference-table"
+         (pair ~key:"header" ~header:true (text ~value:title [],trailing) ::
+          List.mapi (fun i -> pair ~key:(string_of_int i) ~header:false) rows)] in
+  let keycap = Settings_shortcuts.reference_keycap in
+  let gesture key = text ~font_size:"0.8125rem" ~foreground:control_secondary ~value:(t key) [] in
   let triggers =
-    [t "help/slash-autocomplete",code "/";
-     t "help/search",Settings_page.keymap_binding ~key:"search-shortcut"
-       {Keymap_data.kind="combo";data="mod+k";keys=Keymap_record.keycaps "mod+k"};
-     t "help/reference-autocomplete",code "[[]]";
-     t "help/block-reference",code "(())";
-     t "help/open-link-in-sidebar",code (t "help/open-link-in-sidebar-action");
-     t "help/context-menu",code (t "help/context-menu-action")] in
+    [t "help/slash-autocomplete",keycap "/";
+     t "help/search",row ~main:`end_ [Settings_shortcuts.shortcut_hint
+       ~render:Settings_shortcuts.reference_binding ~key:"search-shortcut" "go/search"];
+     t "help/reference-autocomplete",keycap "[[]]";
+     t "help/block-reference",keycap "(())";
+     t "help/open-link-in-sidebar",gesture "help/open-link-in-sidebar-action";
+     t "help/context-menu",gesture "help/context-menu-action"] in
+  let mono="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" in
+  let code value = text ~as_:`Code ~font_family:mono ~font_size:"0.8125rem"
+    ~line_height:"1.125rem" ~padding:0 ~background:"transparent" ~foreground:control_secondary ~value [] in
   let syntax =
     ["**" ^ t "format/bold" ^ "**";
      "_" ^ t "format/italics" ^ "_";
@@ -623,26 +616,32 @@ let shortcut_help () =
      "^^" ^ t "format/highlight" ^ "^^";
      t "help/inline-math-example-prefix" ^ " $E = mc^2$"] in
   let example_row raw=code raw,text (Render_inline.parse raw) in
+  let link_label=t "ui/link" in
   let syntax=List.map example_row syntax @
     [code "$$E = mc^2$$",text [Render_inline.katex_el ~block:false ~display:false "E = mc^2"]] @
-    List.map example_row ["`" ^ t "format/code" ^ "`";"[Link](https://www.example.com)"] in
+    List.map example_row ["`" ^ t "format/code" ^ "`"] @
+    [code "[Link](https://www.example.com)",
+     text [Render_inline.external_link ~label:link_label "https://www.example.com"
+       [row ~display:`contents [text ~value:link_label []]]]] in
   let example="(println \"Hello world!\")" in
-  let mono="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace" in
-  let pre ?style_class ?white_space children =
-    text ~as_:`Pre ?style_class ?white_space ~padding:0 ~margin:0
-      ~background:"transparent" ~font_family:mono ~font_size:"0.9em" ~line_height:"1.45em" children in
-  let raw_block=pre [text ~value:("```clojure\n  " ^ example ^ "\n```") []] in
-  let preview_block=pre ~style_class:"code" ~white_space:`pre_wrap
-    [text ~as_:`Code ~font_family:mono ~font_size:"0.85em" ~padding:6
+  let pre ?style_class children =
+    text ~as_:`Pre ?style_class ~white_space:`pre_wrap ~padding:0 ~margin:0
+      ~background:"transparent" ~font_family:mono ~font_size:"0.8125rem" ~line_height:"1.125rem" children in
+  let raw_block=pre
+    [text ~foreground:control_secondary ~value:("```clojure\n  " ^ example ^ "\n```") []] in
+  let preview_block=pre ~style_class:"code"
+    [text ~as_:`Code ~font_family:mono ~font_size:"0.8125rem" ~padding:0
       ~data_attrs:["data-lang","clojure"] ~value:example []] in
   let image_url="https://asset.logseq.com/static/img/logo.png" in
   let syntax=syntax @ [raw_block,preview_block;
     code ("![image](" ^ image_url ^ ")"),
     row ~main:`end_ [image ~url:image_url ~alt:(t "ui/image") ~width:32 ~height:32 []]] in
-  Ui_components.with_props
-    [Ui_components.Prop.font_size "16px";Ui_components.Prop.line_height "24px"]
-    (column ~key:"shortcut-help" ~min_width:0 ~margin_left:12 ~margin_top:(-8) ~padding_horizontal:8
-      ~foreground:body_color ~style_class:"cp__shortcut-page"
+  scoped (fun ctx ->
+    with_props [Prop.font_family (Settings_state.interface_font_family
+                  ~apple:(Lui_ui.host ctx = Lui_protocol.SwiftUIHost) ());
+                Prop.font_size "0.875rem";Prop.line_height "1.25rem"]
+    (column ~key:"shortcut-help" ~min_width:0 ~padding_horizontal:10 ~gap:14
+      ~foreground:control_foreground ~style_class:"cp__shortcut-page"
       [table_view ~key:"shortcut-triggers" (t "help.shortcuts/triggers")
         (text ~value:(t "help.shortcuts/shortcut-column") [])
         (List.map (fun (label,value) -> text ~value:label [],value) triggers);
@@ -650,7 +649,7 @@ let shortcut_help () =
          (Ui_components.with_props [Ui_components.Prop.white_space `nowrap]
            (link ~url:"https://www.markdownguide.org/basic-syntax"
              ~text:(t "help/learn-more" ^ {js| →|js}) [])) syntax;
-       Settings_page.keymap_pane ~embedded:true ()])
+       Settings_shortcuts.keymap_pane ~placement:`Sidebar ()]))
 
 (* cljs sidebar-page-properties: ghost toggle + db-properties-cp +
    hr.my-4. collapsed? = (not class?) — class pages start expanded.
@@ -707,25 +706,13 @@ let object_tabs_host (it : Sidebar_state.item) =
       [ Page.object_tabs_el ~key_prefix:("tabs-" ^ it.key) page ]
   | _ -> []
 
-let item_body ?search st idx (it : Sidebar_state.item) =
+let item_body ?search ~blocks st idx (it : Sidebar_state.item) =
   let n = string_of_int idx in
   let scope = Sidebar_state.item_scope it in
-  (* add-button indent/children flags — same rule the imperative
-     doc-scan read off the DOM: the owner row is the item's own block
-     (a block-kind item, blocks = [owner]) -> indented + children
-     counted inside .block-children; otherwise the top-level rows
-     count *)
-  let indented =
-    match it.Sidebar_state.uuid, it.Sidebar_state.blocks with
-    | Some u, [ b ] -> b.Model.block_uuid = Some u
-    | _ -> false
-  in
-  let has_children =
-    if indented then
-      match it.Sidebar_state.blocks with
-      | [ b ] -> b.Model.block_children <> []
-      | _ -> false
-    else it.Sidebar_state.blocks <> []
+  let flags (rows : Model.block list) =
+    match it.uuid, rows with
+    | Some u, [b] when b.block_uuid = Some u -> b.block_children <> [], true
+    | _ -> rows <> [], false
   in
   (* cljs right_sidebar page items render the full page-inner body:
      .cp__page-inner-wrap > .page-inner > (props + tabs + blocks + refs).
@@ -794,23 +781,16 @@ let item_body ?search st idx (it : Sidebar_state.item) =
                      (box ~key:("pbin-" ^ it.key)
                         ~style_class:"page-blocks-inner"
                      ~data_attrs:[ ("data-cid", scope) ]
-                     (List.map
-                        (Tree.block_row ~scope)
-                        it.blocks
-                      @ [ (Lui_elements.scoped (fun mount_ctx ->
-                            Editor_state.ensure mount_ctx;
-                            let add = Add_button.el ?puuid:it.Sidebar_state.uuid ~scope
-                            ~previous_blank:(reactive
-                              (Add_button.previous_blank ~scope it.blocks)
-                              (Editor_state.collapse_sig ()))
-                            ~library:(match it.Sidebar_state.page with
-                              | Some page -> page.Model.page_is_library
-                              | None -> false)
-                            ~flags:(fun ctx ->
-                              Signal.constant ctx.Lui_ui.ui_scheduler
-                                (has_children, indented)) () in
-                            add))
-                        ]))
+                     [ keyed ~source:blocks ~key:Tree.block_key ~cmp:String.compare
+                         ~mount:(Tree.block_row_sig ~scope)
+                     ; Lui_elements.scoped (fun ctx ->
+                         Editor_state.ensure ctx;
+                         Add_button.el ?puuid:it.uuid ~scope
+                           ~previous_blank:(reactive (Add_button.previous_blank ~scope)
+                             blocks (Editor_state.collapse_sig ()))
+                           ~library:(Option.exists (fun page -> page.Model.page_is_library) it.page)
+                           ~flags:(fun ctx -> Logseq_el.own ctx (Signal.map flags blocks)) ())
+                     ])
                  ]
              ]
             (* linked references sit inside .page-inner in cljs *)
@@ -825,12 +805,21 @@ let item_body ?search st idx (it : Sidebar_state.item) =
     ])
 
 
-let sidebar_item ?search st idx (it : Sidebar_state.item) =
+(* Keep the panel mounted for outline edits. Its keyed rows receive the
+   new block list independently of changes to the header or properties. *)
+let same_panel (i, (a : Sidebar_state.item)) (j, (b : Sidebar_state.item)) =
+  let chrome item =
+    { item with Sidebar_state.blocks = []
+    ; page = Option.map (fun page -> { page with Model.page_blocks = [] }) item.Sidebar_state.page }
+  in
+  i = j && (a == b || chrome a = chrome b)
+
+let sidebar_item ?search ~blocks st idx (it : Sidebar_state.item) =
   Ui_components.with_props
     [ Ui_components.Prop.position `relative ]
     (column ~key:("item-" ^ it.key) ~corner_radius:0 ~margin_bottom:0
     ~min_height:(if it.collapsed then 32 else 100)
-    ~background:"var(--ls-sidebar-panel-background, var(--lx-gray-02, var(--color-level-1)))"
+    ~background:Ui_components.sidebar_panel_background
     ~style_class:
       ("sidebar-item content color-level item-type-"
        ^ it.kind
@@ -842,7 +831,7 @@ let sidebar_item ?search st idx (it : Sidebar_state.item) =
         [ item_header ?search st idx it
         ; Ui_components.with_props
             (if it.collapsed then [Ui_components.Prop.display `none] else [])
-            (item_body ?search st idx it)
+            (item_body ?search ~blocks st idx it)
         ; item_menu_host st it ])
     ])
 
@@ -871,7 +860,7 @@ let plugin_surface_panel ?(fill = false) ?(frameless = false) surface_s =
     ?grow:(if fill then Some 1. else None)
     ?min_width:(if fill then Some 0 else None)
     ?min_height:(if fill then Some 0 else None)
-    ~background:"var(--ls-sidebar-panel-background, var(--lx-gray-02, var(--color-level-1)))"
+    ~background:Ui_components.sidebar_panel_background
     ~style_class:"sidebar-item content color-level item-type-plugin"
     ~accessibility_identifier:("sbi-plugin-" ^ key)
     ((if frameless then []
@@ -1134,7 +1123,10 @@ let inner st ms ~cap_dock_width =
                       ~query:(Logseq_el.own ctx (Signal.map
                         (fun (_, (item : Sidebar_state.item)) -> item.title) entry)) ctx)
                     else None in
-                  (reactive (fun (idx, it) -> sidebar_item ?search st idx it) entry)))
+                  let blocks = Logseq_el.own ctx (Signal.map
+                    (fun (_, (item : Sidebar_state.item)) -> item.blocks) entry) in
+                  reactive ~equal:same_panel
+                    (fun (idx, it) -> sidebar_item ?search ~blocks st idx it) entry))
             ; Lui_elements.scoped (fun ctx -> plugin_surfaces ctx) ]) ]
     ])
 

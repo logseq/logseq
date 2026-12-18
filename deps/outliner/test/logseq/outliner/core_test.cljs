@@ -3,6 +3,7 @@
             [datascript.core :as d]
             [logseq.db :as ldb]
             [logseq.db.common.normalize :as normalize]
+            [logseq.db.frontend.property :as db-property]
             [logseq.db.test.helper :as db-test]
             [logseq.outliner.core :as outliner-core]
             [logseq.outliner.op :as outliner-op]
@@ -511,6 +512,54 @@
         (is (= ["a1" "a2"] (child-titles conn a)))
         (is (= ["a2x"] (child-titles conn a2)))))))
 
+(deftest resolve-position-places-moved-blocks
+  (doseq [[position moved target parent expected]
+          [["before" ["c"] "b" "page1" ["a" "c" "b"]]
+           ["before" ["c"] "a" "page1" ["c" "a" "b"]]
+           ["before" ["c"] "a2" "a" ["a1" "c" "a2"]]
+           ["before" ["a" "b"] "c" "page1" ["a" "b" "c"]]
+           ["after" ["a"] "b" "page1" ["b" "a" "c"]]
+           ["after" ["c"] "a1" "a" ["a1" "c" "a2"]]
+           ["after" ["a2" "b"] "a1" "a" ["a1" "a2" "b"]]
+           ["first-child" ["c"] "a" "a" ["c" "a1" "a2"]]
+           ["last-child" ["c"] "a" "a" ["a1" "a2" "c"]]
+           ["first-child" ["c"] "page1" "page1" ["c" "a" "b"]]
+           ["last-child" ["a"] "page1" "page1" ["b" "c" "a"]]
+           ["last-child" ["a" "c"] "page1" "page1" ["b" "a" "c"]]
+           ["last-child" ["b" "c"] "page1" "page1" ["a" "b" "c"]]
+           ["last-child" ["a1" "a2"] "a" "a" ["a1" "a2"]]
+           ["first-child" ["a" "c"] "page1" "page1" ["a" "c" "b"]]]]
+    (testing (str "move " moved " " position " " target)
+      (let [conn (nested-outline-conn)
+            lookup (fn [title]
+                     (if (= "page1" title)
+                       (db-test/find-page-by-title @conn title)
+                       (db-test/find-block-by-content @conn title)))
+            blocks (mapv lookup moved)
+            [target' opts] (outliner-core/resolve-position @conn (lookup target) position
+                                                           (set (map :db/id blocks)))]
+        (outliner-core/move-blocks! conn blocks target' opts)
+        (is (= expected (child-titles conn (lookup parent))))))))
+
+(deftest resolve-position-rejects-sibling-positions-for-pages
+  (let [conn (nested-outline-conn)
+        page (db-test/find-page-by-title @conn "page1")]
+    (is (nil? (outliner-core/resolve-position @conn page "before")))
+    (is (nil? (outliner-core/resolve-position @conn page "after")))))
+
+(deftest resolve-position-rejects-sibling-positions-for-property-values
+  (let [conn (db-test/create-conn-with-blocks
+              {:properties {:summary {:logseq.property/type :default}}
+               :pages-and-blocks
+               [{:page {:block/title "page1"}
+                 :blocks [{:block/title "note"
+                           :build/properties {:summary "Launch on Friday"}}]}]})
+        note (db-test/find-block-by-content @conn "note")
+        value (:user.property/summary note)]
+    (is (some? (:logseq.property/created-from-property value)))
+    (is (nil? (outliner-core/resolve-position @conn value "before")))
+    (is (nil? (outliner-core/resolve-position @conn value "after")))))
+
 (deftest move-blocks-protects-comment-blocks
   (let [conn (db-test/create-conn-with-blocks
               [{:page {:block/title "page1"}
@@ -540,6 +589,12 @@
                         :block/tags #{-1}}
                        [:db/add (:db/id comments-area) :block/tags :logseq.class/Comments]
                        [:db/add (:db/id tagged-comment) :block/tags :logseq.class/Comment]])
+
+    (testing "move-allowed? tells which moves are skipped"
+      (is (false? (outliner-core/move-allowed? @conn [tagged-comment] target {:sibling? false})))
+      (is (false? (outliner-core/move-allowed? @conn [ordinary] (d/entity @conn (:db/id comments-area))
+                                               {:sibling? false :top? true})))
+      (is (true? (outliner-core/move-allowed? @conn [ordinary] target {:sibling? false}))))
 
     (testing "#Comment blocks cannot be moved after creation"
       (outliner-core/move-blocks! conn [tagged-comment] target {:sibling? false})
@@ -746,24 +801,29 @@
                             :build/tags #{:logseq.class/Asset}
                             :build/properties {:logseq.property.asset/type "pdf"
                                                :logseq.property.asset/checksum "abc"
-                                               :logseq.property.asset/size 42}}
+                                               :logseq.property.asset/size 42
+                                               :logseq.property/order-list-type "number"}}
                            {:block/title "photo"
                             :build/tags #{:logseq.class/Asset}
                             :build/properties {:logseq.property.asset/type "png"
                                                :logseq.property.asset/checksum "img"
                                                :logseq.property.asset/size 10}}]}
                  {:page {:block/title "dest"}
-                  :blocks [{:block/title "target"}]}])
+                  :blocks [{:block/title "target"
+                            :build/properties {:logseq.property/order-list-type "number"}}]}])
           report (db-test/find-block-by-content @conn "report")
           photo (db-test/find-block-by-content @conn "photo")
           target (db-test/find-block-by-content @conn "target")
+          copied-blocks [(assoc (clipboard-asset-block report) :logseq.property/order-list-type "number")
+                         (clipboard-asset-block photo)]
+          list-type-id (:db/id (:logseq.property/order-list-type report))
+          _ (d/transact! conn [[:db/retract (:db/id report) :logseq.property/order-list-type list-type-id]
+                               [:db/add (:db/id photo) :logseq.property/order-list-type list-type-id]])
           _ (outliner-core/insert-blocks!
-             conn
-             [(clipboard-asset-block report)
-              (clipboard-asset-block photo)]
-             target
+             conn copied-blocks target
              {:sibling? true
               :outliner-op :paste
+              :ordered-list? false
               :keep-uuid? false})
           dest-children (->> (:block/_parent (ldb/get-page @conn "dest"))
                              ldb/sort-by-order)
@@ -774,6 +834,8 @@
       (is (= 2 (count (set (map :block/uuid pasted)))))
       (is (= #{(:db/id report) (:db/id photo)}
              (set (map (comp :db/id :block/link) pasted))))
+      (is (= ["number" nil]
+             (mapv (comp db-property/property-value-content :logseq.property/order-list-type) pasted)))
       (is (every? nil? (map :logseq.property.asset/type pasted))))))
 
 (deftest paste-cut-asset-block-reinserts-same-identity

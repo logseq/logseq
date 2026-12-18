@@ -144,7 +144,7 @@ type t =
     (* -- properties --------------------------------------------------------- *)
   ; entity_has_prop : uuid:string -> prop:string -> bool Ui_task.t
   ; open_tag_dialog : uuid:string -> db_id:int -> title:string -> unit
-  ; open_property_dialog : string option -> unit
+  ; open_property_dialog : unit -> unit
   ; open_named_property : uuids:string list -> ident:string -> unit
   ; toggle_hidden_props : unit -> unit
     (* -- pickers ------------------------------------------------------------ *)
@@ -163,6 +163,7 @@ type t =
   ; settings_toggle_document : unit -> unit
   ; settings_toggle_recent : unit -> unit
   ; settings_toggle_theme : unit -> unit
+  ; config_bool : string -> bool -> bool
   ; config_toggle : string -> bool -> unit
     (* -- sidebar --------------------------------------------------------------- *)
   ; sidebar_add_search : string -> unit
@@ -175,7 +176,7 @@ type t =
   ; sidebar_clear : unit -> unit
   ; sidebar_close_top : unit -> unit
   ; sidebar_ensure_contents : unit -> unit
-  ; sidebar_open_cards : unit -> unit
+  ; sidebar_toggle_cards : unit -> unit
   ; sidebar_toggle_favorite : unit -> unit
   ; sidebar_recent_ids : string -> int list (* repo *)
     (* -- editor actions -------------------------------------------------------- *)

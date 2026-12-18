@@ -29,24 +29,23 @@ let name_ref name : Lui_elements.icon = `app (kebab name)
 let name_ref_flip_h name : Lui_elements.icon =
   `app (kebab name ^ Icon_tabler_data.flip_h_suffix)
 
-(* stored icon ids are the display name with spaces stripped (cljs
-   icon-cp), and display order does not always kebab back to the
-   registry name ("24 Hours" -> "hours-24"), so map the id back through
-   the compiled (display, kebab) pair table *)
+(* Only retain ids whose display spelling does not round-trip through
+   kebab, such as "24Hours" -> "hours-24". The last entry wins even
+   when a later spelling no longer needs an alias. *)
 let app_ref_of_id =
-  let table =
+  let aliases =
     lazy
-      (let t = Hashtbl.create (Array.length Icon_picker_names.items) in
+      (let t = Hashtbl.create 1024 in
        Array.iter
          (fun (display, kebab_name) ->
-           Hashtbl.replace t
-             (String.concat "" (String.split_on_char ' ' display))
-             kebab_name)
-         Icon_picker_names.items;
+           let id = String.concat "" (String.split_on_char ' ' display) in
+           if kebab id <> kebab_name then Hashtbl.replace t id kebab_name
+           else Hashtbl.remove t id)
+         (Icon_picker_names.items ());
        t)
   in
   fun id : Lui_elements.icon ->
-    match Hashtbl.find_opt (Lazy.force table) id with
+    match Hashtbl.find_opt (Lazy.force aliases) id with
     | Some kebab_name -> `app kebab_name
     | None -> name_ref id
 
@@ -296,9 +295,9 @@ let status_icons =
     ^ body ^ "</svg>"
   in
   let ring = {|<circle cx="10" cy="10" r="8" stroke-width="2"/>|} in
-  let filled_cutout path =
-    svg ({|<defs><mask id="cutout"><circle cx="10" cy="10" r="9" fill="white" stroke="none"/><path d="|}
-         ^ path ^ {|" stroke="black" stroke-width="1.333"/></mask></defs><circle cx="10" cy="10" r="9" fill="currentColor" stroke="none" mask="url(#cutout)"/>|})
+  let filled_status path =
+    svg ({|<circle cx="10" cy="10" r="9" fill="currentColor" stroke="none"/><path d="|}
+         ^ path ^ {|" fill="none" stroke="white" stroke-width="1.333" stroke-linecap="round" stroke-linejoin="round"/>|})
   in
   [ "todo", svg ring
   ; "backlog", svg {|<circle cx="10" cy="10" r="8" stroke-width="2" stroke-dasharray="4 4"/>|}
@@ -306,8 +305,8 @@ let status_icons =
   ; "in-progress25", svg (ring ^ {|<path d="M10 5A5 5 0 0 1 15 10H10Z" fill="currentColor" stroke="none"/>|})
   ; "in-progress50", svg (ring ^ {|<path d="M10 5A5 5 0 0 1 10 15Z" fill="currentColor" stroke="none"/>|})
   ; "in-progress75", svg (ring ^ {|<path d="M10 5A5 5 0 1 1 5 10H10Z" fill="currentColor" stroke="none"/>|})
-  ; "done", filled_cutout "M6.5 10L9 12.5L14 7.5"
-  ; "in-review", filled_cutout "M14 9.5V11C14 11.3978 13.842 11.7794 13.5607 12.0607C13.2794 12.342 12.8978 12.5 12.5 12.5H8L6 14.5V8C6 7.60218 6.15804 7.22064 6.43934 6.93934C6.72064 6.65804 7.10218 6.5 7.5 6.5H11M12.5 6H14.5M14.5 6V8M14.5 6L12 8.5"
+  ; "done", filled_status "M6.5 10L9 12.5L14 7.5"
+  ; "in-review", filled_status "M14 9.5V11C14 11.3978 13.842 11.7794 13.5607 12.0607C13.2794 12.342 12.8978 12.5 12.5 12.5H8L6 14.5V8C6 7.60218 6.15804 7.22064 6.43934 6.93934C6.72064 6.65804 7.10218 6.5 7.5 6.5H11M12.5 6H14.5M14.5 6V8M14.5 6L12 8.5"
   ]
 ;;
 

@@ -17,9 +17,6 @@ importers:
       '@tanstack/virtual-core':
         specifier: 3.17.11
         version: 3.17.11
-      codemirror:
-        specifier: 5.65.21
-        version: 5.65.21
       comlink:
         specifier: ^4.4.2
         version: 4.4.2
@@ -155,9 +152,6 @@ packages:
 
   '@tanstack/virtual-core@3.17.11':
     resolution: {integrity: sha512-+ILjvtHup6Y2hzQ6YzwMgX1Q+oQpxEGOXCEsCNaPoIP0VxMbizIBTmYTDtkerkIQS8/CbP1BRuyt8V/8BCsy1g==}
-
-  codemirror@5.65.21:
-    resolution: {integrity: sha512-6teYk0bA0nR3QP0ihGMoxuKzpl5W80FpnHpBJpgy66NK3cZv5b/d/HY8PnRvfSsCG1MTfr92u2WUl+wT0E40mQ==}
 
   comlink@4.4.2:
     resolution: {integrity: sha512-OxGdvBmJuNKSCMO4NTl1L47VRp6xn2wG4F/2hYzB6tiCb709otOxtEYCSvK80PtjODfXXZu8ds+Nw5kVCjqd2g==}
@@ -417,8 +411,6 @@ snapshots:
   '@rolldown/pluginutils@1.0.1': {}
 
   '@tanstack/virtual-core@3.17.11': {}
-
-  codemirror@5.65.21: {}
 
   comlink@4.4.2: {}
 

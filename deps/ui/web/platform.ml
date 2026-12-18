@@ -28,6 +28,41 @@ let publishing () = published_db <> None
 let desktop = false
 let global_config_contents () = Js.Promise.resolve None
 
+let measure_text_width : string -> string -> string array -> float option =
+  [%mel.raw {|
+    (function () {
+      let context;
+      return function (family, size, labels) {
+        if (typeof document === "undefined" || !document.body) return;
+        if (!context) {
+          const canvas = document.createElement("canvas");
+          if (!canvas.getContext) return;
+          context = canvas.getContext("2d");
+          if (!context) return;
+        }
+        const style = getComputedStyle(document.body);
+        const resolve = (value, fallback) => {
+          const match = /^var\((--[^)]+)\)$/.exec(value);
+          return match ? style.getPropertyValue(match[1]).trim() || fallback : value;
+        };
+        let fontSize = resolve(size, style.fontSize);
+        if (/^[\d.]+em$/.test(fontSize)) fontSize = parseFloat(fontSize) * parseFloat(style.fontSize) + "px";
+        if (/^[\d.]+rem$/.test(fontSize)) {
+          fontSize = parseFloat(fontSize) * parseFloat(getComputedStyle(document.documentElement).fontSize) + "px";
+        }
+        context.font = "400 " + fontSize + " " + resolve(family, style.fontFamily);
+        let width = 0;
+        for (const label of labels) {
+          width = Math.max(width, context.measureText(label).width);
+        }
+        return width;
+      };
+    })()
+  |}]
+
+let text_width ~font_family ~font_size labels =
+  measure_text_width font_family font_size (Array.of_list labels)
+
 external require_lazy_assets : string -> Js.Json.t = "require"
 external load_dict_chunk : Js.Json.t -> string -> string Js.Promise.t
   = "loadDictFile" [@@mel.send]
@@ -234,18 +269,6 @@ let open_url url =
         Js.Promise.resolve ()))
   | _ -> browser_open_url url
 
-external qs_all_arr : string -> Js.Json.t array = "querySelectorAll"
-  [@@mel.scope "document"]
-
-external get_attribute : Js.Json.t -> string -> string option
-  = "getAttribute" [@@mel.send] [@@mel.return nullable]
-
-(* uuid list of .ls-block.selected blocks, in DOM order *)
-let selected_block_uuids () =
-  qs_all_arr ".ls-block.selected"
-  |> Array.to_list
-  |> List.filter_map (fun el -> get_attribute el "data-blockid")
-
 let on_hash_change f = add_window_listener "hashchange" (fun _ -> f ())
 
 external history_back : unit -> unit = "back" [@@mel.scope "history"]
@@ -323,6 +346,8 @@ let copy_to_clipboard s = ignore (clipboard_write_text s)
 external decode_uri : string -> string = "decodeURIComponent"
 
 let legacy_graph_dir_pattern = Js.Re.fromString "[+](?:[+]|3A[+])"
+
+let discoverable_graph_name _ = true
 
 let decode_graph_dir_name name =
   match Js.Re.exec ~str:name legacy_graph_dir_pattern with

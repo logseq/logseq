@@ -9,6 +9,7 @@ import hashlib
 import platform
 import plistlib
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -23,6 +24,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 PDFIUM_RELEASE = "chromium/8179"
 PDFIUM_LINUX_ARCHIVES = {
+    "aarch64": ("pdfium-linux-arm64.tgz", "18bb6d568257b28d14f6c3b8bfb48caf73d4615b319ca4d43b424c2a03431d9f"),
     "x86_64": ("pdfium-linux-x64.tgz", "b4766a6bf2856efbcc6c3cc7d6ae9022bdc6bb36ddc1acdd92d1f1873f773f4b"),
 }
 PDFIUM_WINDOWS_ARCHIVES = {
@@ -34,6 +36,80 @@ WEBVIEW2_SHA256 = "d035807b2aaba871e8c014759626f566e96934e6ce6f0587056ee81d5228c
 
 def run(*arguments, **kwargs):
     return subprocess.run([str(value) for value in arguments], check=True, **kwargs)
+
+
+def patch_windows_gui_subsystem(path):
+    data = bytearray(path.read_bytes())
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        raise ValueError(f"Invalid Windows executable: {path}")
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    optional = pe + 4 + 20
+    if data[pe:pe + 4] != b"PE\0\0" or optional + 70 > len(data):
+        raise ValueError(f"Invalid Windows PE header: {path}")
+    magic = struct.unpack_from("<H", data, optional)[0]
+    if magic not in (0x10B, 0x20B):
+        raise ValueError(f"Unknown Windows PE optional header: {path}")
+    subsystem = optional + 68
+    if data[subsystem:subsystem + 2] == struct.pack("<H", 3):
+        data[subsystem:subsystem + 2] = struct.pack("<H", 2)
+        path.write_bytes(data)
+
+
+def embed_windows_icon(executable, icon):
+    import ctypes
+    from ctypes import wintypes
+
+    payload = icon.read_bytes()
+    if len(payload) < 6:
+        raise ValueError(f"Invalid Windows icon: {icon}")
+    reserved, kind, count = struct.unpack_from("<HHH", payload, 0)
+    if reserved != 0 or kind != 1 or count < 1:
+        raise ValueError(f"Invalid Windows icon: {icon}")
+    images = []
+    for index in range(count):
+        offset = 6 + index * 16
+        width, height, colors, reserved, planes, bits, size, image_offset = struct.unpack_from(
+            "<BBBBHHII", payload, offset)
+        image = payload[image_offset:image_offset + size]
+        if len(image) != size:
+            raise ValueError(f"Truncated Windows icon image: {icon}")
+        images.append((width, height, colors, reserved, planes, bits, size, image))
+
+    group = bytearray(struct.pack("<HHH", 0, 1, count))
+    for resource_id, (width, height, colors, reserved, planes, bits, size, _) in enumerate(images, 1):
+        group += struct.pack("<BBBBHHIH", width, height, colors, reserved, planes, bits, size,
+                             resource_id)
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.BeginUpdateResourceW.argtypes = [wintypes.LPCWSTR, wintypes.BOOL]
+    kernel32.BeginUpdateResourceW.restype = wintypes.HANDLE
+    kernel32.UpdateResourceW.argtypes = [
+        wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, wintypes.WORD,
+        ctypes.c_void_p, wintypes.DWORD,
+    ]
+    kernel32.UpdateResourceW.restype = wintypes.BOOL
+    kernel32.EndUpdateResourceW.argtypes = [wintypes.HANDLE, wintypes.BOOL]
+    kernel32.EndUpdateResourceW.restype = wintypes.BOOL
+
+    handle = kernel32.BeginUpdateResourceW(str(executable), False)
+    if not handle:
+        raise ctypes.WinError()
+    try:
+        for resource_id, (*_, image) in enumerate(images, 1):
+            buffer = ctypes.create_string_buffer(image, len(image))
+            if not kernel32.UpdateResourceW(handle, ctypes.c_void_p(3), ctypes.c_void_p(resource_id),
+                                            0x409, buffer, len(image)):
+                raise ctypes.WinError()
+        group_payload = bytes(group)
+        buffer = ctypes.create_string_buffer(group_payload, len(group_payload))
+        if not kernel32.UpdateResourceW(handle, ctypes.c_void_p(14), ctypes.c_void_p(1),
+                                        0x409, buffer, len(group_payload)):
+            raise ctypes.WinError()
+    except Exception:
+        kernel32.EndUpdateResourceW(handle, True)
+        raise
+    if not kernel32.EndUpdateResourceW(handle, False):
+        raise ctypes.WinError()
 
 
 def download_archive(url, archive, digest):
@@ -48,6 +124,49 @@ def download_archive(url, archive, digest):
     elif hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
         raise ValueError(f"Archive checksum mismatch for {archive}")
     return archive
+
+
+SPARKLE_VERSION = "2.11.0"
+SPARKLE_SHA256 = "34940e60a4f8a0b1c3bcbb8a6ecc15a0708b55d0b667e9a3bfc732df354bb89e"
+
+
+def sparkle_sdk():
+    name = f"Sparkle-{SPARKLE_VERSION}.tar.xz"
+    url = f"https://github.com/sparkle-project/Sparkle/releases/download/{SPARKLE_VERSION}/{name}"
+    directory = HERE.parent / "_build/sparkle" / SPARKLE_VERSION
+    archive = download_archive(url, directory / name, SPARKLE_SHA256)
+    run("tar", "-xf", archive, "-C", directory, "Sparkle.framework", "LICENSE", "bin")
+    return directory
+
+
+def configure_updates(metadata):
+    arch = {"arm64": "arm64", "x86_64": "x64"}[platform.machine()]
+    channel = os.environ.get("LOGSEQ_NATIVE_CHANNEL", "beta")
+    if channel not in ("nightly", "beta", "stable"):
+        raise ValueError("Unknown native update channel")
+    version = json.loads((ROOT / "resources/package.json").read_text())["version"]
+    metadata.update(
+        CFBundleShortVersionString=version,
+        CFBundleVersion=str(int(os.environ.get("LOGSEQ_NATIVE_BUILD", time.time()))),
+        SUFeedURL=f"https://github.com/logseq/logseq/releases/download/native-{channel}/appcast-{arch}.xml",
+        SUPublicEDKey="U56j34XLppE737k67mE9M2ax/oIdGqvohLlVl5dF0Tk=",
+        SURequireSignedFeed=True,
+        SURequireFeedBundleIdentifier=True,
+        SUVerifyUpdateBeforeExtraction=True,
+        SUEnableAutomaticChecks=True,
+        SUAutomaticallyUpdate=False,
+    )
+
+
+def bundle_sparkle(frameworks, resources, sign):
+    sdk = sparkle_sdk()
+    target = frameworks / "Sparkle.framework"
+    shutil.copytree(sdk / "Sparkle.framework", target, symlinks=True)
+    shutil.copy2(sdk / "LICENSE", resources / "Sparkle-LICENSE.txt")
+    version = target / "Versions/B"
+    for helper in ["XPCServices/Downloader.xpc", "XPCServices/Installer.xpc", "Autoupdate", "Updater.app"]:
+        run(*sign, version / helper)
+    run(*sign, target)
 
 
 def pdfium_archive(archives):
@@ -241,9 +360,11 @@ def restore_windows_symlink_placeholders(originals):
         path.write_bytes(content)
 
 
-def build(output, lui_source=None, build_root=None):
+def build(output, lui_source=None, build_root=None, identity=None):
     if sys.platform not in {"darwin", "linux", "win32"}:
         raise ValueError("The experimental application host supports macOS, Linux and Windows")
+    if identity and sys.platform != "darwin":
+        raise ValueError("A code signing identity is supported only on macOS")
     windows = sys.platform == "win32"
     if build_root is not None:
         build_root = build_root.resolve()
@@ -303,6 +424,12 @@ def build(output, lui_source=None, build_root=None):
             mingw_bin = opam_root / ".cygwin/root/usr/x86_64-w64-mingw32/sys-root/mingw/bin"
             for library in ("libffi-6.dll", "libgmp-10.dll", "libsqlite3-0.dll"):
                 shutil.copy2(mingw_bin / library, binaries)
+            strip = opam_root / ".cygwin/root/bin/x86_64-w64-mingw32-strip.exe"
+            if not strip.is_file():
+                raise ValueError("The Windows release strip tool is missing from the opam MinGW toolchain")
+            run(strip, "--strip-all", host, worker, env=build_environment)
+            patch_windows_gui_subsystem(host)
+            patch_windows_gui_subsystem(worker)
         for path in (HERE.parent / "assets").glob("*.json"):
             shutil.copy2(path, resources / path.name)
         for source, name in [(HERE.parent / "assets/fonts", "fonts"),
@@ -321,6 +448,9 @@ def build(output, lui_source=None, build_root=None):
             bundle_pdfium(PDFIUM_LINUX_ARCHIVES, "lib/libpdfium.so", staged / "lib", resources)
             bundle_little_cms(staged / "lib", resources, build_environment)
             bundle_linux_webp(staged / "lib", resources, build_environment)
+            sdl = Path(subprocess.check_output(
+                ["pkg-config", "--variable=libdir", "sdl3"], text=True, env=build_environment).strip())
+            shutil.copy2(sdl / "libSDL3.so.0", staged / "lib/libSDL3.so.0")
             host.chmod(host.stat().st_mode | 0o200)
             run("patchelf", "--add-rpath", "$ORIGIN/../lib", host, env=build_environment)
             shutil.copy2(HERE / "README-linux.md", staged / "README.md")
@@ -332,6 +462,9 @@ def build(output, lui_source=None, build_root=None):
             libwebp_licenses = resources / "licenses/libwebp"
             libwebp_licenses.mkdir(parents=True)
             shutil.copy2(webp_dir / "share/licenses/libwebp/COPYING", libwebp_licenses)
+            (resources / "icons").mkdir()
+            shutil.copy2(ROOT / "resources/icons/logseq.png", resources / "icons")
+            embed_windows_icon(host, ROOT / "resources/icons/logseq.ico")
             info["webview2_sdk_version"] = WEBVIEW2_SDK
         if sys.platform in {"linux", "win32"}:
             info["pdf_runtime"] = "PDFium"
@@ -350,17 +483,32 @@ def build(output, lui_source=None, build_root=None):
                 ["pkg-config", "--variable=prefix", "libwebp"],
                 text=True, env=build_environment).strip())
             shutil.copy2(webp_prefix / "COPYING", resources / "libwebp-LICENSE.txt")
+            shutil.copy2(ROOT / "resources/icons/logseq.icns", resources / "logseq.icns")
             metadata = plistlib.loads((HERE / "Info.plist").read_bytes())
+            configure_updates(metadata)
+            metadata["CFBundleIconFile"] = "logseq.icns"
             metadata["LUIBackendStability"] = "experimental"
             (contents / "Info.plist").write_bytes(plistlib.dumps(metadata))
-            for binary in [host, worker]:
+            # Launch Services treats every process in Contents/MacOS as
+            # the main app. Both capture processes can outlive that app.
+            helpers = contents / "Helpers"
+            helpers.mkdir()
+            capture = helpers / "LogseqCapture"
+            shutil.copy2(host_build / "default/ocaml_host/LogseqCapture", capture)
+            for binary in [host, worker, capture]:
                 binary.chmod(binary.stat().st_mode | 0o200)
                 run("strip", "-S", binary)
             dependencies = subprocess.check_output(["otool", "-L", host], text=True)
             if "libSDL3" not in dependencies:
                 raise ValueError("The native host must link SDL3 so its runtime can be bundled")
-            run("dylibbundler", "-b", "-cd", "-x", host, "-x", worker,
-                "-d", contents / "Frameworks", "-p", "@executable_path/../Frameworks/")
+            # CMake builds of SDL3 use an @rpath install name. Give the bundler
+            # the same library directory as the linker and abort on any prompt.
+            sdl_libdir = subprocess.check_output(
+                ["pkg-config", "--variable=libdir", "sdl3"],
+                text=True, env=build_environment).strip()
+            run("dylibbundler", "-b", "-cd", "-x", host, "-x", worker, "-s", sdl_libdir,
+                "-d", contents / "Frameworks", "-p", "@executable_path/../Frameworks/",
+                input=b"quit\n")
             frameworks = contents / "Frameworks"
             code_editor_source = host_build / "default/native/code_editor/logseq_code_editor.cmxs"
             code_editor = frameworks / code_editor_source.name
@@ -382,8 +530,17 @@ def build(output, lui_source=None, build_root=None):
                     dependency = line.strip().split(" (", 1)[0]
                     if not dependency.startswith(("/System/Library/", "/usr/lib/", "@")):
                         raise ValueError(f"Unbundled runtime dependency: {dependency}")
-            # The worker lives under Resources, one level below Contents.
-            run("codesign", "--force", "--deep", "--sign", "-", staged)
+            options = ["--timestamp", "--options", "runtime"] if identity else ["--timestamp=none"]
+            sign = ["codesign", "--force", *options, "--sign", identity or "-"]
+            bundle_sparkle(frameworks, resources, sign)
+            # A symlink resolves back into the main bundle when reopening
+            # from the Dock. Sign a standalone entry with the same rpaths.
+            editor = helpers / "LogseqQuickAdd"
+            shutil.copy2(host, editor)
+            for binary in [worker, capture, editor, code_editor, *frameworks.glob("*.dylib")]:
+                if not binary.is_symlink():
+                    run(*sign, binary)
+            run(*sign, staged)
             run("codesign", "--verify", "--deep", "--strict", staged)
         if destination.exists():
             shutil.rmtree(destination)
@@ -397,13 +554,15 @@ def main():
     parser.add_argument("--lui-source", type=Path, help="Build an isolated local LUI SDK without changing opam pins")
     parser.add_argument("--build-root", type=Path, help="Place the Dune build directories under this path")
     parser.add_argument("--output", type=Path, default=HERE.parent / "_build/native-experimental")
+    parser.add_argument("--identity", default=os.environ.get("LOGSEQ_MACOS_SIGNING_IDENTITY"),
+                        help="macOS signing identity (defaults to LOGSEQ_MACOS_SIGNING_IDENTITY)")
     parser.add_argument("--windows-sdl-pkg-config-path", action="store_true",
                         help="Generate the Windows SDL3 pkg-config file and print its directory")
     options = parser.parse_args()
     if options.windows_sdl_pkg_config_path:
         print(windows_sdl_pkg_config(windows_sdl_dir()).as_posix(), end="")
         return
-    build(options.output, options.lui_source, options.build_root)
+    build(options.output, options.lui_source, options.build_root, identity=options.identity)
 
 
 if __name__ == "__main__":

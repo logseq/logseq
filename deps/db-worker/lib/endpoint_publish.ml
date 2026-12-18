@@ -1,9 +1,5 @@
 (* Port of frontend.worker.publish (src/main/frontend/worker/publish.cljs).
-
-   Endpoints registered at module load:
-     thread-api/build-publish-page-payload
-   init () wiring: Worker_core.init touches
-     Endpoint_publish.build_publish_page_payload *)
+   Endpoint registration is explicit in init (). *)
 
 let arg args i = List.nth_opt args i
 
@@ -30,6 +26,9 @@ let build_publish_page_payload args =
           | None -> Db_worker_effect.pure Wire.Nil)
       | None -> Db_worker_effect.pure Wire.Nil)
 
-let () =
+let register_build_publish_page_payload () =
   Dispatcher.register "thread-api/build-publish-page-payload"
     build_publish_page_payload
+
+let init () =
+  register_build_publish_page_payload ()

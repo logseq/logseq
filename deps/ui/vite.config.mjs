@@ -1,5 +1,5 @@
-// Bundles the Melange-emitted ESM tree into static/js/main.js (+ lazy
-// chunks for i18n dicts and CodeMirror modes), loaded by
+// Bundles the Melange-emitted ESM tree into hashed web assets (+ lazy
+// chunks for i18n dicts and the codemirror-ml editor), loaded by
 // resources/index.html as a module script.
 // Build order: `dune build js_api` (in deps/db-worker),
 // `dune build js_app` (in deps/ui), then `vite build`.
@@ -11,25 +11,16 @@
 // vite defaults env.mode to "production" for every build, so the flag is
 // detected on argv, not through ConfigEnv.mode.
 import { execSync } from "node:child_process";
-import { builtinModules, createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readdirSync, rmSync } from "node:fs";
+import { builtinModules } from "node:module";
+import { join, resolve } from "node:path";
 import { defineConfig } from "vite";
 import { browserVectorBackend } from "../db-worker/browser-platform.mjs";
+import { cacheSafeStaticAssets } from "./scripts/cache-static-assets.mjs";
 
 const entry = resolve(
   import.meta.dirname,
   "_build/default/js_app/js_app/js_app/main.js",
-);
-
-// Resolve codemirror the same way the emitted tree's require() calls do,
-// so the lazy mode chunks register onto the same CodeMirror instance.
-const cmModeDir = join(
-  dirname(
-    createRequire(import.meta.url).resolve("codemirror/package.json", {
-      paths: [import.meta.dirname],
-    }),
-  ),
-  "mode",
 );
 
 let revision = "";
@@ -40,6 +31,21 @@ try {
     .toString()
     .trim();
 } catch {}
+
+function cleanGeneratedAssets(outDir) {
+  // Rolldown cannot empty these shared output directories. Hashed web
+  // artifacts are confined to ui-chunks/ui-assets plus main-*.js, so remove stale
+  // copies before every build instead of letting them accumulate.
+  for (const directory of [resolve(outDir, "ui-chunks"), resolve(outDir, "ui-assets")]) {
+    rmSync(directory, { recursive: true, force: true });
+  }
+  if (!existsSync(outDir)) return;
+  for (const entry of readdirSync(outDir, { withFileTypes: true })) {
+    if (/^main-[A-Za-z0-9_-]+\.js(?:\.map)?$/.test(entry.name)) {
+      rmSync(join(outDir, entry.name), { force: true });
+    }
+  }
+}
 
 function cliMode() {
   const args = process.argv.slice(2);
@@ -53,7 +59,15 @@ export default defineConfig(() => {
   const desktop = cliMode() === "desktop";
   const production = desktop || cliMode() === "production";
   return {
-    plugins: [browserVectorBackend(), ...(desktop ? [{
+    plugins: [browserVectorBackend(), {
+      name: "cache-safe-static-assets",
+      outputOptions(options) {
+        if (options.dir) cleanGeneratedAssets(options.dir);
+      },
+      writeBundle(outputOptions, bundle) {
+        if (outputOptions.dir) cacheSafeStaticAssets(outputOptions.dir, bundle);
+      },
+    }, ...(desktop ? [{
       name: "native-desktop-database-contract",
       generateBundle(_options, bundle) {
         for (const [name, output] of Object.entries(bundle)) {
@@ -87,14 +101,9 @@ export default defineConfig(() => {
           replacement: resolve(import.meta.dirname, "shims/printf.js"),
         },
         {
-          // Lazy dict/codemirror-mode chunk loaders (shims/lazy_assets.mjs).
+          // Lazy dict/asset chunk loaders (shims/lazy_assets.mjs).
           find: "lui-shims/lazy-assets",
           replacement: resolve(import.meta.dirname, "shims/lazy_assets.mjs"),
-        },
-        {
-          // import.meta.glob target for CodeMirror modes.
-          find: /^@codemirror-modes/,
-          replacement: cmModeDir,
         },
       ],
     },
@@ -111,7 +120,6 @@ export default defineConfig(() => {
       lib: {
         entry,
         formats: ["es"],
-        fileName: () => "main.js",
       },
       outDir: resolve(import.meta.dirname, desktop ? "../../_build/desktop-web/ui-js" : "../../static/js"),
       emptyOutDir: desktop,
@@ -123,10 +131,13 @@ export default defineConfig(() => {
       sourcemap: production ? "hidden" : true,
       rollupOptions: {
         output: {
-          chunkFileNames: "chunks/[name]-[hash].js",
+          entryFileNames: desktop ? "main.js" : "[name]-[hash].js",
+          chunkFileNames: "ui-chunks/[name]-[hash].js",
+          assetFileNames: "ui-assets/[name]-[hash][ext]",
           // These are application bundles. Vite's ES library default
           // preserves whitespace for downstream library consumers.
-          ...(production ? { minify: true } : {}),
+          // A single wide glyph otherwise widens the entire script source in V8.
+          ...(production ? { minify: { codegen: { asciiOnly: true, removeWhitespace: true } } } : {}),
         },
       },
     },

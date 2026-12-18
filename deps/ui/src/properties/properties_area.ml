@@ -30,23 +30,8 @@ module W = Wire
 (* ---------- row views ---------- *)
 
 type property_drag =
-  { drag_source : string
-  ; drag_target : string option
-  ; drag_order : string list
-  }
-
-let move_property_order ~source ~target idents =
-  match List.find_index ((=) source) idents, List.find_index ((=) target) idents with
-  | Some source_index, Some target_index when source_index <> target_index ->
-      let before = source_index > target_index in
-      let rec insert = function
-        | [] -> []
-        | ident :: rest when ident = target ->
-            if before then source :: ident :: rest else ident :: source :: rest
-        | ident :: rest -> ident :: insert rest
-      in
-      insert (List.filter ((<>) source) idents)
-  | _ -> idents
+  | Inserting of string * Drag_drop.placement
+  | Saving of string list
 
 let property_rows_in_order rows order =
   let by_ident = Hashtbl.create (List.length rows) in
@@ -61,12 +46,13 @@ let property_rows_in_order rows order =
 
 let visible_rows_for_drag rows drag =
   match drag with
-  | Some drag -> property_rows_in_order rows drag.drag_order
-  | None -> rows
+  | Some (Saving order) -> property_rows_in_order rows order
+  | Some (Inserting _) | None -> rows
 
-let commit_property_reorder (ctx : V.ctx) ~property_idents ~active_ident ~over_ident ~direction =
+let commit_property_reorder (ctx : V.ctx) ~property_idents ~active_ident ~over_ident ~direction ~settled =
   let origin_repo = Runtime.repo () in
-  ignore (let* block_id =
+  let finalize () = settled (); Js.Promise.resolve () in
+  ignore ((let* block_id =
     match ctx.block_id with
     | Some id -> Js.Promise.resolve id
     | None ->
@@ -74,12 +60,17 @@ let commit_property_reorder (ctx : V.ctx) ~property_idents ~active_ident ~over_i
         Js.Promise.resolve (Option.get (D.entity_id_of owner))
   in
   if Runtime.repo () <> origin_repo || Ui_services.env_publishing () then
-    Js.Promise.resolve ()
+    finalize ()
   else
-    let* _ = D.reorder_display_property ~block_id ~active_ident
+    let* result = D.reorder_display_property ~block_id ~active_ident
       ~over_ident ~direction ~property_idents in
-    if Runtime.repo () = origin_repo then S.refresh_all ();
-    Js.Promise.resolve ())
+    Outliner_ops.check_loader_result result;
+    let* () =
+      if Runtime.repo () = origin_repo then S.refresh_all_now ()
+      else Js.Promise.resolve () in
+    finalize ()) |> Js.Promise.catch (fun _ ->
+      Ui_services.log_error_message "[properties] display order update failed";
+      finalize ()))
 
 (* cljs property-icon: a type/ident glyph beside .property-k; falls
    back to the bullet dot when nothing applies *)
@@ -153,132 +144,48 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
     | None -> () in
   let active_ident = Option.value (D.row_ident row) ~default:"" in
   let property_idents = List.filter_map D.row_ident reorder_rows in
-  let dragged = ref false in
-  let drag_origin = ref None in
-  let drag_unsubscribes = ref [] in
-  let clear_drag_listeners () =
-    List.iter (fun unsubscribe -> unsubscribe ()) !drag_unsubscribes;
-    drag_unsubscribes := []
-  in
-  let drag_state =
-    match drag_state with
-    | Some st when active_ident <> "" && List.length property_idents > 1 -> Some st
-    | _ -> None
-  in
-  let hit_property x y =
-    (* Master uses dnd-kit's closestCenter collision detection: dropping
-       near a row still selects the nearest sortable row instead of
-       failing a strict rectangle containment test by a fractional pixel. *)
-    Ui_services.dom_query_all "[data-property-panel-row]"
-    |> List.fold_left (fun best el ->
-      if el.Ui_services.attr "data-property-panel-owner" = Some ctx.owner_key
-         && el.Ui_services.attr "data-property-panel-list" = Some drag_list then
-        match el.Ui_services.attr "data-property-panel-row" with
-        | Some ident ->
-            let rx, ry, rw, rh = el.Ui_services.rect () in
-            let dx = x -. (rx +. (rw /. 2.)) in
-            let dy = y -. (ry +. (rh /. 2.)) in
-            let distance = (dx *. dx) +. (dy *. dy) in
-            (match best with
-             | Some (_, best_distance) when best_distance <= distance -> best
-             | _ -> Some (ident, distance))
-        | None -> best
-      else best) None
-    |> Option.map fst
-  in
-  let update_drag x y =
-    match drag_state, hit_property x y with
-    | Some st, Some target when List.mem target property_idents ->
-        let current = Runtime.signal_get st in
-        (* Rows move under the stationary pointer while previewing. Once the
-           source row crosses the pointer, keep the established drop target
-           instead of treating the source hit as a cancellation. *)
-        let keep_target =
-          target = active_ident
-          && (match current with
-              | Some cur ->
-                  cur.drag_source = active_ident && cur.drag_target <> None
-              | None -> false)
-        in
-        if not keep_target then begin
-          let order =
-            if target = active_ident then property_idents
-            else move_property_order ~source:active_ident ~target property_idents
-          in
-          let next =
-            { drag_source = active_ident
-            ; drag_target = Some target
-            ; drag_order = order
-            }
-          in
-          if current <> Some next then
-            Runtime.signal_set st (Some next)
-        end
-    | _ -> ()
-  in
-  let cancel_drag () =
-    dragged := true;
-    drag_origin := None;
-    clear_drag_listeners ();
-    Option.iter (fun st -> Runtime.signal_set st None) drag_state
-  in
-  let finish_drag x y =
-    if !dragged then update_drag x y;
-    let drop =
-      match drag_state, hit_property x y with
-      | Some st, Some _ -> Runtime.signal_get st
-      | _ -> None
-    in
-    (match drag_state, drop with
-     | Some st, Some drop ->
-         Runtime.signal_set st (Some {drop with drag_target = None})
-     | Some st, None -> Runtime.signal_set st None
-     | None, _ -> ());
-    (match drag_state, drop with
-     | Some _, Some {drag_target = Some target; _} when !dragged && target <> active_ident ->
-         let source_index = List.find_index ((=) active_ident) property_idents in
-         let target_index = List.find_index ((=) target) property_idents in
-         (match source_index, target_index with
-          | Some source_index, Some target_index ->
-              let direction = if source_index < target_index then "down" else "up" in
-              commit_property_reorder ctx ~property_idents ~active_ident
-                ~over_ident:target ~direction
-          | _ -> ())
-     | _ -> ());
-    drag_origin := None;
-    clear_drag_listeners ()
-  in
+  let pointer = Drag_drop.Pointer.create () in
   let drag_down (detail : pointer_detail) =
     match drag_state with
-    | Some _ when detail.button = 0 ->
-        clear_drag_listeners ();
-        dragged := false;
-        drag_origin := Some (detail.x, detail.y);
-        let subscribe name handler =
-          (Ui_services.get ()).dom.subscribe_window_event name handler
+    | Some state when detail.button = 0 && active_ident <> ""
+                      && List.length property_idents > 1
+                      && Runtime.signal_get state = None ->
+        let repo = Runtime.repo () in
+        let candidate (event : Ui_services.ev) =
+          if Runtime.repo () <> repo then None
+          else
+            let rows = Ui_services.dom_query_all "[data-property-panel-row]"
+              |> List.filter_map (fun el ->
+                   if el.Ui_services.attr "data-property-panel-owner" = Some ctx.owner_key
+                      && el.Ui_services.attr "data-property-panel-list" = Some drag_list
+                   then Option.map (fun id -> el, id)
+                          (el.Ui_services.attr "data-property-panel-row")
+                   else None) in
+            Option.bind (Drag_drop.hit_row ~slop:6. ~x:event.x ~y:event.y rows)
+              (fun target ->
+                 Drag_drop.reorder ~key:Fun.id ~source:active_ident ~target property_idents
+                 |> Option.map (fun (order, side) -> target, order, side))
         in
-        drag_unsubscribes :=
-          [ subscribe "pointermove" (fun ev ->
-              if ev.Ui_services.buttons land 1 <> 0 then
-                match !drag_origin with
-                | Some (start_x, start_y)
-                  when !dragged
-                       || sqrt (((ev.x -. start_x) *. (ev.x -. start_x))
-                                +. ((ev.y -. start_y) *. (ev.y -. start_y))) >= 8. ->
-                    dragged := true;
-                    update_drag ev.x ev.y
-                | _ -> ()
-              else cancel_drag ())
-          ; subscribe "pointerup" (fun ev ->
-              if ev.Ui_services.button = 0 then finish_drag ev.x ev.y)
-          ; subscribe "pointercancel" (fun _ -> cancel_drag ())
-          ; subscribe "blur" (fun _ -> cancel_drag ())
-          ; subscribe "keydown" (fun ev ->
-              if ev.Ui_services.key = Some "Escape" then cancel_drag ())
-          ]
+        let publish next =
+          if Runtime.signal_get state <> next then Runtime.signal_set state next in
+        Drag_drop.Pointer.start pointer ~distance:5. ~x:detail.x ~y:detail.y ~label:(D.row_title row)
+          ~move:(fun event ->
+            publish (Option.map (fun (target, _, side) -> Inserting (target, side))
+              (candidate event)))
+          ~drop:(fun event ->
+            match candidate event with
+            | Some (target, order, side) ->
+                publish (Some (Saving order));
+                let direction = match side with Drag_drop.Before -> "up" | After -> "down" in
+                commit_property_reorder ctx ~property_idents ~active_ident
+                  ~over_ident:target ~direction ~settled:(fun () ->
+                    if Ui_effect.alive context.Lui_ui.ui_scope
+                       && Runtime.signal_get state = Some (Saving order) then publish None)
+            | None -> publish None)
+          ~on_cancel:(fun () -> publish None)
     | _ -> ()
   in
-  Signal.on_dispose context.Lui_ui.ui_scope cancel_drag;
+  Signal.on_dispose context.Lui_ui.ui_scope (fun () -> Drag_drop.Pointer.cancel pointer);
   Lui_elements.mount context ?parent (Lui_elements.row ~gap:4 ~cross:`center ~min_height:(if icon then 28 else 0) ~min_width:0 ~grow:1.
      ~style_class:"property-key-inner"
      [ (if icon then
@@ -294,9 +201,12 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
                     ~on_chosen:choose_icon
               | None -> ())
             [ property_icon row ]
-        else Logseq_el.nothing)
+        else Logseq_el.fragment [])
      ; Jump_state.target ~key:anchor_id ~owner:ctx.jump_owner ~activate:open_key
-       (Ui_components.with_props [Ui_components.Prop.font_weight (if icon then 500 else 400)]
+       (Ui_components.with_props
+       [Ui_components.Prop.font_size "inherit"; Ui_components.Prop.font_weight 400;
+        Ui_components.Prop.line_height "20px"; Ui_components.Prop.overflow `hidden;
+        Ui_components.Prop.text_overflow `ellipsis]
        (Ui_components.button ~variant:`ghost ~size:`sm ~text_alignment:`start ~grow:1.0
          ?height:(if icon then None else Some 20)
          ~min_width:0
@@ -307,17 +217,18 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
          ~text:(D.row_title row)
          ~accessibility_identifier:anchor_id
          ~on_pointer_down:drag_down
-         ~on_press:(fun _ -> if not !dragged then open_key ())
+         ~on_press:(fun _ -> if not (Drag_drop.Pointer.dragged pointer) then open_key ())
          []))
      ]))
 
 let show_panel_bullet row =
-  D.row_closed_values row <> []
-  || (match D.row_type row with "default" | "url" -> false | _ -> true)
-  || D.value_empty_p (D.row_value row)
+  match D.row_type row with
+  | ("default" | "url") when D.row_closed_values row = [] && not (D.ref_is_page (D.row_value row)) ->
+      if D.row_many row then D.text_value_blocks (D.row_value row) = []
+      else D.value_empty_p (D.row_value row)
+  | _ -> true
 
-let value_cell ~(hover : bool Signal.state option) ctx row : t =
-  let ctx, row =
+let value_binding ctx row =
     if D.row_is_class_schema row then
       (* The key configures the tag's schema. Its value edits the
          description on the property definition. *)
@@ -325,7 +236,8 @@ let value_cell ~(hover : bool Signal.state option) ctx row : t =
       let uuid = Option.get (D.entity_uuid_of property) in
       let ctx =
         { ctx with V.owner_key = ctx.V.owner_key ^ "-" ^ uuid
-        ; block_uuid = uuid; block_id = D.entity_id_of property }
+        ; block_uuid = uuid; block_id = D.entity_id_of property
+        ; class_schema = true }
       in
       let description =
         W.Map
@@ -336,7 +248,25 @@ let value_cell ~(hover : bool Signal.state option) ctx row : t =
       in
       ctx, description
     else ctx, row
-  in
+
+let navigate_value owner id activate (event : Lui_elements.navigation_key) =
+    if not (event.shift || S.overlay_open ()) then
+      match event.key with
+      | "Enter" | " " -> activate ()
+      | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" as key ->
+          ignore (Editor_actions.move_boundary
+            ~horizontal:(key = "ArrowLeft" || key = "ArrowRight")
+            ~up:(key = "ArrowUp" || key = "ArrowLeft") ~caret:0 (`Control (owner, id)))
+      | _ -> ()
+
+let value_cell ~shared_columns ctx row : t =
+ Lui_elements.scoped (fun context ->
+  let ctx, row = value_binding ctx row in
+  let hover = Signal.state context.ui_scheduler false in
+  let focus = Signal.state context.ui_scheduler false in
+  let active = Logseq_el.own context (Signal.map2 ( || ) (Signal.value hover) (Signal.value focus)) in
+  let id = V.navigation_id ctx row in
+  let navigate = navigate_value ctx.jump_owner id (fun () -> ignore (Jump_state.activate_property id)) in
   let centered =
     D.value_empty_p (D.row_value row)
     || (match D.row_type row with
@@ -344,15 +274,19 @@ let value_cell ~(hover : bool Signal.state option) ctx row : t =
         | _ -> false)
   in
   Lui_elements.row ~gap:4 ~cross:(if centered then `center else `start)
-    ~grow:1.0 ~main:`start ~min_width:0 ~min_height:28
+    ~grow:(if shared_columns then 55. else 1.)
+    ?width:(if shared_columns then Some 0 else None)
+    ~main:`start ~min_width:0 ~min_height:28
     ~style_class:"ls-block property-value-container property-value-panel"
+    ~on_navigation_key:navigate ~on_focus_within:(Runtime.signal_set focus)
+    ~accessibility_identifier:id ~data_attrs:["tabindex","-1"; "data-property-nav",id]
     ~transition:Ui_components.block_transition
     ~padding_vertical:0
     ((if show_panel_bullet row then
-        [ Lui_elements.row ~key:"vpb" ~cross:`center ~margin_left:2
+        [ Lui_elements.row ~key:"vpb" ~cross:`center ~shrink:0.
             ~style_class:"property-panel-bullet"
             ~min_height:24 ~opacity:0.6
-            [ Lui_elements.row ~width:16 ~height:24 ~main:`center ~cross:`center
+            [ Lui_elements.row ~width:16 ~min_width:16 ~height:24 ~main:`center ~cross:`center
                 ~style_class:"bullet-container"
                 [ Ui_components.block_bullet ~font_size:14. () ]
             ]
@@ -362,21 +296,31 @@ let value_cell ~(hover : bool Signal.state option) ctx row : t =
            .property-value.property-value-panel-inner (flex flex-1) —
            the class contract is load-bearing for tests, plugins and
            custom CSS *)
-        Lui_elements.row ~grow:1.0 ~min_width:0 ~cross:`start
-          ~style_class:"property-value property-value-panel-inner"
-          [ V.view ~panel_indent:true ~hover ctx row ]
-      ])
+        Properties_popup.with_value_hover ~property_type:(D.row_type row)
+          (Lui_elements.row ~grow:1.0 ~min_width:0 ~min_height:20
+             ~cross:(if centered then `center else `start) ~corner_radius:4
+             ~on_pointer_enter:(fun _ -> Runtime.signal_set hover true)
+             ~on_pointer_leave:(fun _ -> Runtime.signal_set hover false)
+             ~background:(reactive (fun focused ->
+               if focused then "var(--lx-gray-03, var(--ls-secondary-background-color))"
+               else "transparent") (Signal.value focus))
+             ~style_class:"property-value property-value-panel-inner"
+             [ V.view ~panel_indent:true ~panel_active:active ~hover:None ctx row ])
+      ]))
 
-let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?(reorder_rows = []) ?drag_state
+let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ?(reorder_rows = []) ?drag_state
     ?(drag_list = "main") row : t =
- Lui_elements.scoped (fun context ->
-  let sched = context.Lui_ui.ui_scheduler in
-  (* cljs .property-panel-edit-btn reveals while the pointer is over
-     the whole property-pair, so the hover signal lives at row level
-     and value cells read it through [view ?hover] *)
-  let hover = Signal.state sched false in
-  (Ui_components.with_props [Ui_components.Prop.padding_right 12]
-   (Lui_elements.row ~gap:12 ~cross:`start ~grow:1.0 ~min_width:0 ~min_height:28 ~shrink:0.
+  let shared_columns = Option.is_some key_width in
+  let indicators =
+    match drag_state, D.row_ident row with
+    | Some state, Some ident ->
+        Drag_drop.marker ~source:(Signal.value state) (function
+          | Some (Inserting (target, side)) when target = ident -> Some side
+          | _ -> None)
+    | _ -> [] in
+  (Ui_components.with_props
+    [Ui_components.Prop.padding_right 12; Ui_components.Prop.position `relative]
+   (Lui_elements.row ~gap:12 ~cross:`start ~grow:1.0 ~min_width:0 ~min_height:S.panel_row_height ~shrink:0.
     ?key:(D.row_ident row)
     ~style_class:
       ("property-pair property-panel-row"
@@ -391,25 +335,25 @@ let panel_row (ctx : V.ctx) ~owner_is_tag ~owner_title ?(reorder_rows = []) ?dra
        @ (match D.row_ident row with
           | Some ident -> ["data-property-panel-row", ident]
           | None -> []))
-    ~on_pointer_enter:(fun _ ->
-      Signal.set hover true;
-      Runtime.flush ())
-    ~on_pointer_leave:(fun _ ->
-      if Runtime.signal_get hover then (
-        Signal.set hover false;
-        Runtime.flush ()))
-    [ column ~width:150 ~min_width:0 ~max_width:260 ~cross:`stretch ~gap:0
+    ([ (* Share available space 45/55 and give the value column any space
+         left once the key reaches its measured width. Use whole weights so
+         the browser distributes all free space after capping the key. *)
+      column ~shrink:0. ~cross:`stretch ~gap:0 ~min_width:0
+        ?grow:(if shared_columns then Some 45. else None)
+        ?width:(if shared_columns then Some 0 else None)
+        ?max_width:(if shared_columns then None else Some 360)
+        ?max_width_signal:key_width
         ~main:`center ~min_height:28
         ~foreground:"var(--ls-primary-text-color)"
         ~style_class:"property-key-panel"
         [ key_cell ctx ~owner_is_tag ~owner_title ~reorder_rows ?drag_state ~drag_list row ]
-    ; value_cell ~hover:(Some hover) ctx row
-    ])))
+    ; value_cell ~shared_columns ctx row
+    ] @ indicators)))
 
 (* Hidden and class-schema rows are independent sortable lists in master. They
    use the same drag machinery as the main panel without sharing its drop
    target or keyed identity space. *)
-let reorderable_rows_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~drag_list rows : t =
+let reorderable_rows_view (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ~drag_list rows : t =
   if rows = [] then Logseq_el.nothing else
   Lui_elements.scoped (fun context ->
     let drag_state = Signal.state context.Lui_ui.ui_scheduler None in
@@ -422,7 +366,7 @@ let reorderable_rows_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~drag_list ro
     keyed ~source:rows_sig ~key:row_key ~cmp:String.compare
       ~mount:(fun row_sig ->
         let row = Signal.get row_sig in
-        panel_row ctx ~owner_is_tag ~owner_title ~reorder_rows:rows ~drag_state ~drag_list row))
+        panel_row ctx ~owner_is_tag ~owner_title ?key_width ~reorder_rows:rows ~drag_state ~drag_list row))
 
 (* Hidden-row disclosure is per block, matching master's
    *show-hidden-properties-block-ids*. It is independent from the global
@@ -510,14 +454,14 @@ let visible_panel_rows ~show_hidden active (d : S.area_data) =
             (row :: d.rows) in
         rows, []
 
-let panel_aux_children (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle
+let panel_aux_children (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle ~key_width
     ~show_hidden active
     (d : S.area_data) : t list =
   let has_hidden = d.hidden <> [] in
   let _, revealed = visible_panel_rows
       ~show_hidden:(show_hidden && not owner_is_tag) active d in
   (if not owner_is_tag && can_toggle && has_hidden then [ toggle_row ctx ] else [])
-  @ [ reorderable_rows_view ctx ~owner_is_tag ~owner_title ~drag_list:"hidden" revealed ]
+  @ [ reorderable_rows_view ctx ~owner_is_tag ~owner_title ~key_width ~drag_list:"hidden" revealed ]
 
 let panel_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle d : t =
  Lui_elements.scoped (fun context ->
@@ -551,19 +495,45 @@ let panel_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle d : t =
       (fun drag _ -> rows_for_drag drag)
       (Signal.value drag_state) (Signal.value foreign_version)
   in
+  Property_navigation.register ~is_page:ctx.is_page context.ui_scope ctx.jump_owner Panel (fun () ->
+    let active = active_hidden_row ctx (Signal.get editing_sig) d in
+    let _, revealed = visible_panel_rows
+        ~show_hidden:(S.hidden_row_visible ctx.block_uuid && not owner_is_tag) active d in
+    let extra = if owner_is_tag then d.class_rows else revealed in
+    List.concat_map (fun row ->
+      let owner, row = value_binding ctx row in
+      V.navigation_stops owner row) (Signal.get rows_sig @ extra));
   let row_key row = Option.value (D.row_ident row) ~default:"" in
+  let labels = Logseq_el.own context (Signal.map (fun _ ->
+        let shown = S.hidden_row_visible ctx.block_uuid && not owner_is_tag in
+        let active = active_hidden_row ctx (Signal.get editing_sig) d in
+        let rows, revealed = visible_panel_rows ~show_hidden:shown active d in
+        let labels = List.map D.row_title (rows @ revealed) in
+        if can_toggle && not owner_is_tag && d.hidden <> [] then
+          let label = I18n.t (if shown then "property/collapse-hidden-properties"
+            else "property/show-hidden-properties") in
+          label :: labels
+        else labels)
+      (Signal.value foreign_version)) in
+  let labels = Logseq_el.own context (Signal.cutoff ( = ) labels) in
+  let key_width = Logseq_el.own context (Signal.map (fun labels ->
+    let apple = Lui_ui.host context = Lui_protocol.SwiftUIHost in
+    let font_family = Settings_state.application_font_family ~apple () in
+    match Platform.text_width ~font_family ~font_size:"var(--ls-page-text-size)" labels with
+    | Some width -> int_of_float (min 360. (Float.ceil (width +. 22.)))
+    | None -> 360) labels) in
   column ~gap:0 ~min_width:0 ~corner_radius:6 ~style_class:"properties-panel"
     [ keyed ~source:rows_sig ~key:row_key ~cmp:String.compare
         ~mount:(fun row_sig ->
           let row = Signal.get row_sig in
           panel_row ctx ~owner_is_tag ~owner_title
-          ~reorder_rows:d.rows
+          ~key_width ~reorder_rows:d.rows
           ~drag_state row)
     ; reactive
         (fun _ ->
           let editing = Signal.get editing_sig in
           Logseq_el.fragment
-            (panel_aux_children ctx ~owner_is_tag ~owner_title ~can_toggle
+            (panel_aux_children ctx ~owner_is_tag ~owner_title ~can_toggle ~key_width
                ~show_hidden:(S.hidden_row_visible ctx.block_uuid)
                (active_hidden_row ctx editing d) d))
         (Signal.value foreign_version)
@@ -613,6 +583,7 @@ let pill_view ?(expanded = false) ?(truncated = false) (ctx : V.ctx)
 let bottom_pills_expanded = Signal.state_slot "bottom-pills-expanded"
 
 let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
+ let below_rows = List.filter S.visible_pill below_rows in
  if below_rows = [] then Logseq_el.nothing else
  Lui_elements.scoped (fun context ->
   (* The painted block can be reconciled after saving a value. Keep
@@ -620,6 +591,14 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
   let context = Lui_ui.child_context context ("bottom-pills:" ^ ctx.V.owner_key) in
   let expanded = Signal.state_at context.Lui_ui.ui_scheduler context.Lui_ui.ui_state_scope
       bottom_pills_expanded false in
+  let id = "bottom-nav-" ^ ctx.V.owner_key in
+  Property_navigation.register context.ui_scope ctx.jump_owner Pills
+    (fun () -> [Control {id; edit=false}]);
+  let focused = Signal.state context.ui_scheduler false in
+  let navigate = navigate_value ctx.jump_owner id (fun () ->
+    let variant = if Runtime.signal_get expanded then "expanded" else "natural" in
+    let owner = {ctx with V.owner_key = ctx.owner_key ^ ":bottom:" ^ variant} in
+    ignore (Jump_state.activate_property (V.navigation_id owner (List.hd below_rows)))) in
   let restore_control_focus = ref false in
   let control is_expanded =
     let control_id = "bottom-pills-control-" ^ ctx.V.owner_key
@@ -657,6 +636,12 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
   let collapsed () =
     let slot value = Ui_components.with_props [Ui_components.Prop.overflow `hidden]
       (Lui_elements.row ~width:0 ~grow:1. ~min_width:0 [value]) in
+    let truncate index prow =
+      let truncated = pill ~variant:("truncate-" ^ string_of_int index)
+        ~expanded:false ~truncated:true prow in
+      Lui_elements.row ~min_width:0
+        [slot (Ui_parts.float_prop Lui_protocol.ShrinkValue ~value:1.
+           (Ui_components.with_props [Ui_components.Prop.grow 1.] truncated))] in
     let rec fitting index = function
       | [] -> Logseq_el.nothing
       | prow :: rest ->
@@ -666,30 +651,33 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
             | _ -> Lui_elements.row ~cross:`center ~min_width:0
                 [natural; slot (column ~grow:1. ~min_width:0 ~margin_left:8
                   [fitting (index + 1) rest])] in
-          let truncated = pill ~variant:("truncate-" ^ string_of_int index)
-            ~expanded:false ~truncated:true prow in
           view_that_fits ~min_width:0 ~orientation:`horizontal
-            [preferred; Lui_elements.row ~min_width:0
-              [slot (Ui_parts.float_prop Lui_protocol.ShrinkValue ~value:1.
-                 (Ui_components.with_props [Ui_components.Prop.grow 1.] truncated))]] in
+            [preferred; truncate index prow] in
+    (* The outer fit already tried the only pill at its natural width. *)
+    let overflow = match below_rows with
+      | [prow] -> truncate 0 prow
+      | rows -> fitting 0 rows in
     view_that_fits ~min_width:0 ~orientation:`horizontal
       [ strip ~variant:"natural" ~expanded:false below_rows
       ; Lui_elements.row ~gap:6 ~cross:`center ~min_width:0
           [ Ui_components.with_props [Ui_components.Prop.width 0; Ui_components.Prop.grow 1.]
-              (fitting 0 below_rows)
+              overflow
           ; control false ] ] in
   (Ui_components.with_props
     [ Ui_components.Prop.font_size "0.875rem"; Ui_components.Prop.overflow `hidden ]
     (column ~gap:4 ~grow:1.0
        ~min_width:0 ~style_class:"positioned-properties block-below"
     [ Ui_parts.int_prop Lui_protocol.MaxHeight
-        ~value:(reactive (fun expanded -> if expanded then 384 else 32) (Signal.value expanded))
+        ~value:(reactive (fun expanded -> if expanded then 384 else S.collapsed_pills_height) (Signal.value expanded))
       (Ui_parts.string_prop Lui_protocol.DataAttrs
         ~value:(reactive (fun expanded -> Lui_protocol.data_attrs_encode
-          ["data-expanded", string_of_bool expanded;
+          ["data-expanded", string_of_bool expanded; "tabindex","-1"; "data-property-nav", id;
            "data-bottom-properties-row", ctx.V.block_uuid]) (Signal.value expanded))
       (row ~gap:6 ~cross:`center ~grow:1.0
-        ~min_width:0 ~style_class:"bottom-properties-row"
+        ~min_width:0 ~style_class:"bottom-properties-row" ~accessibility_identifier:id
+        ~on_navigation_key:navigate ~on_focus_within:(Runtime.signal_set focused)
+        ~corner_radius:4 ~background:(reactive (fun on ->
+          if on then "var(--lx-gray-03)" else "transparent") (Signal.value focused))
         ~padding_vertical:4
         [ column ~grow:1. ~min_width:0
             [reactive (fun expanded ->
@@ -732,8 +720,7 @@ let new_property_btn (ctx : V.ctx) ~for_class ~owner_title : t =
 
 let block_key uuid = "block:" ^ uuid
 
-(* one get-blocks render-data call supplies the positioned property
-   maps, the display-properties rows, and the block's own attrs.
+(* The property area supplies positioned values and display rows.
    Drop icon/query/class-properties from the panel — master shows the
    icon as the block bullet only, never as an Icon property row. *)
 let block_fetch uuid (publish : S.area_data -> unit) : unit Js.Promise.t =
@@ -741,8 +728,10 @@ let block_fetch uuid (publish : S.area_data -> unit) : unit Js.Promise.t =
   publish (S.area_data_of_block_wire block_w);
   Js.Promise.resolve ()
 
-let block_state (context : Lui_ui.ui_context) uuid =
-  S.area_state context ~key:(block_key uuid) ~fetch:(block_fetch uuid)
+let block_data context uuid =
+  S.area context ~key:(block_key uuid) ~fetch:(block_fetch uuid)
+
+let block_state context uuid = (block_data context uuid).a_state
 
 let block_ctx ~scope ~owner_key uuid key : V.ctx =
   { owner_key
@@ -754,9 +743,8 @@ let block_ctx ~scope ~owner_key uuid key : V.ctx =
   ; class_schema = false
   }
 
-let empty_block_properties () =
-  if Ui_services.env_paints_caret () then Logseq_el.fragment []
-  else Logseq_el.nothing
+(* The reactive child range owns the insertion point even when empty. *)
+let empty_block_properties = Logseq_el.fragment []
 
 (* panel — mounts as the .ls-block-content-indent child of .ls-block;
    empty when there is nothing to show. The block-below pills mount
@@ -773,15 +761,14 @@ let block_area ~scope ~uuid : t =
     (reactive
        (fun (d : S.area_data) ->
           if d.rows = [] && d.hidden = [] then
-            if Ui_services.env_paints_caret () then Logseq_el.fragment []
-            else indent []
+            empty_block_properties
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":panel:" ^ key) uuid key in
             indent
               [ column ~key:("parea-" ^ uuid)
                   ~accessibility_identifier:uuid
                   ~style_class:"ls-properties-area ls-block-properties"
-                  ~margin_top:2 ~margin_left:7
+                  ~margin_top:S.block_panel_margin ~margin_left:7
                   [ panel_view ctx ~owner_is_tag:false
                       ~owner_title:""
                       ~can_toggle:
@@ -800,7 +787,7 @@ let block_below_pills ~scope ~uuid : t =
     (reactive
        (fun (d : S.area_data) ->
           if d.below = [] then
-            empty_block_properties ()
+            empty_block_properties
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":below:" ^ key) uuid key in
             pills_view ctx ~owner_is_tag:false ~owner_title:"" d.below)
@@ -809,7 +796,7 @@ let block_below_pills ~scope ~uuid : t =
 
 (* left chips: .positioned-properties.block-left inline in
    .block-main-content *)
-let block_left_chips ~page_title ~scope ~uuid : t =
+let block_left_chips ~page_title ~first_line ~scope ~uuid : t =
  Lui_elements.scoped (fun context ->
   let key = block_key uuid in
   let st = block_state context uuid in
@@ -818,10 +805,13 @@ let block_left_chips ~page_title ~scope ~uuid : t =
           if d.left = [] then
             (* cljs block-positioned-properties renders nothing when the
                position has no properties *)
-            empty_block_properties ()
+            empty_block_properties
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":left:" ^ key) uuid key in
-            row ~gap:4 ~cross:`center ~margin_top:(if page_title then 15 else 0)
+            let min_height, margin_top = match first_line with
+              | Some (height, offset) -> Some height, offset
+              | None -> None, 15 in
+            row ~gap:4 ~cross:`center ~margin_top ?min_height ~shrink:0.
               ~style_class:"positioned-properties block-left"
               (List.map
                  (fun r ->
@@ -853,7 +843,7 @@ let block_right_chips ~scope ~uuid : t =
     (reactive
        (fun (d : S.area_data) ->
           if d.right = [] then
-            empty_block_properties ()
+            empty_block_properties
           else
             let ctx = block_ctx ~scope ~owner_key:(scope ^ ":right:" ^ key) uuid key in
             row ~gap:2 ~cross:`center
@@ -871,7 +861,7 @@ let block_right_chips ~scope ~uuid : t =
 
 (* ---------- title actions ---------- *)
 
-let page_key uuid = "page:" ^ uuid
+let page_key = S.page_area_key
 
 (* cljs db-page-title-actions: "Add icon" (always) + "Set property"
    ("Add tag property" on tag pages). The icon picker's imperative
@@ -992,7 +982,7 @@ let title_actions ~(hover : bool Signal.state) ?(slots : t list = [])
                             Menu.open_menu ~anchor ~owner_uuid:uuid
                               ~owner_id:p.Model.page_db_id ~owner_is_tag:false
                               ~owner_title:p.Model.page_title
-                              ~refresh:S.refresh_all ~has_owner:false ~anchor_alignment:`center
+                              ~refresh:S.refresh_all ~has_owner:false
                               (W.Map
                                  [ (W.Keyword "property", prop)
                                  ; (W.Keyword "property-id", W.Keyword ident) ]);
@@ -1015,20 +1005,6 @@ let title_actions ~(hover : bool Signal.state) ?(slots : t list = [])
         ] @ slots))))
 
 (* ---------- class schema section (tag pages) ---------- *)
-
-(* class-schema rows: get-class-properties returns property entities
-   (db/ident is a keyword — getk, not map_get_string); each renders as
-   a schema row with a description value cell *)
-let class_schema_row prop =
-  match D.getk (D.untag prop) "db/ident" with
-  | Some ident ->
-      Some
-        (W.Map
-           [ (W.Keyword "property-id", W.Keyword ident)
-           ; (W.Keyword "property", prop)
-           ; (W.Keyword "schema?", W.Bool true)
-           ; (W.Keyword "value", W.Nil) ])
-  | None -> None
 
 let class_section (ctx : V.ctx) ~owner_title (class_rows : W.t list) : t =
   column ~gap:4 ~margin_top:8
@@ -1067,29 +1043,8 @@ let class_section (ctx : V.ctx) ~owner_title (class_rows : W.t list) : t =
    groups live in .page-inner before .ls-page-blocks *)
 let page_fetch ~uuid ~is_tag ~db_id (publish : S.area_data -> unit) :
     unit Js.Promise.t =
-  let* wire =
-    D.display_props ~page_title:true ~tag_dialog:false
-      ~show_hidden:(S.show_empty_enabled uuid) (D.uuid_ref uuid)
-  in
-  let raw_rows, hidden = D.split_display wire in
-  let panel_rows = List.filter S.is_panel_row raw_rows in
-  let* class_rows =
-    if is_tag then
-      let* w = D.class_properties (D.uuid_ref uuid) in
-      Js.Promise.resolve
-        (List.filter_map class_schema_row (W.elems w))
-    else Js.Promise.resolve []
-  in
-  let* bidi =
-    match db_id with
-    | Some id ->
-        let* w = D.bidirectional id in
-        Js.Promise.resolve (W.elems w)
-    | None -> Js.Promise.resolve []
-  in
-  publish
-    { S.empty_area_data with rows = panel_rows; hidden; class_rows
-                           ; bidi };
+  let* data = S.fetch_page_area ~uuid ~is_tag ~db_id in
+  publish data;
   Js.Promise.resolve ()
 
 let page_state context (page : Model.page) =
@@ -1141,7 +1096,7 @@ let page_area ~scope (p : Model.page) : t =
               column ~key:("parea-" ^ uuid)
                 ~accessibility_identifier:uuid
                 ~style_class:"ls-properties-area ls-page-properties"
-                ~margin_top:16
+                ~margin_top:S.page_panel_margin
                 [ panel_view ctx ~owner_is_tag:p.Model.page_is_tag
                     ~owner_title:p.Model.page_title
                     ~can_toggle:(can_toggle_hidden ctx ~below_rows:[])
@@ -1234,7 +1189,7 @@ let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
           if is_tag then
             let* w = D.class_properties (D.uuid_ref uuid) in
             Js.Promise.resolve
-              (List.filter_map class_schema_row (W.elems w))
+              (List.filter_map S.class_schema_row (W.elems w))
           else Js.Promise.resolve []
         in
         let* bidi =

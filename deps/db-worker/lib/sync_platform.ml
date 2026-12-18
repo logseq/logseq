@@ -27,9 +27,11 @@ let platform_env () = !platform_env_fn ()
 let browser_runtime () = String.equal (platform_env ()).runtime "browser"
 let owner_source () = (platform_env ()).owner_source
 
+let desktop_owner () = String.equal (owner_source ()) "electron"
+
 let native_desktop_runtime () =
   Runtime_env.kind () = Runtime_env.Native
-  && String.equal (owner_source ()) "electron"
+  && desktop_owner ()
 
 let interactive_runtime () =
   let env = platform_env () in

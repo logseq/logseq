@@ -2,6 +2,26 @@ open Lui_protocol
 
 let check message condition = if not condition then failwith message
 
+let () =
+  let module Ime = Host_interaction.Editor_ime in
+  let session = Ime.create () in
+  let feed = Ime.feed session ~sink:12 in
+  let current () = Ime.current session ~focused:12 in
+  feed (`Editing ("hen hao", 7, 0));
+  let preview = Option.get (current ()) in
+  check "Block editor exposes Pinyin before the candidate is committed"
+    (preview.marked_text = "hen hao" && preview.cursor = 7);
+  check "Another input must not inherit the block's composition"
+    (Ime.current session ~focused:13 = None);
+  feed (`Commit "很好");
+  check "IME commit clears the preview" (current () = None);
+  feed (`Editing ("hen", 3, 0));
+  feed (`Editing ("", 0, 0));
+  check "Empty preedit clears marked text" (current () = None);
+  feed (`Editing ("hao", 3, 0));
+  feed (`Focus false);
+  check "Losing focus cancels the preview" (current () = None)
+
 let tracked_viewport store =
   let nodes = Host_interaction.geometry_nodes () in
   let apply ops =
@@ -48,6 +68,91 @@ let idle_editor_scan () =
   Lui_store.apply_op store (DropNode 1001);
   check "Removed editor remained cached"
     (Host_interaction.editor_candidate cache store = None)
+
+let () =
+  let store = Lui_store.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (1, DropdownMenu);
+      CreateNode (2, MenuTrigger); SetProp (2, TextValue, StringValue "Color");
+      CreateNode (3, DropdownMenu);
+      CreateNode (4, MenuItem); SetProp (4, TextValue, StringValue "Blue");
+      SetProp (4, Selected, BoolValue true); SetProp (4, Enabled, BoolValue false);
+      SetProp (4, InlineIconName, StringValue "circle");
+      CreateNode (5, MenuItem); SetProp (5, Visible, BoolValue false);
+      InsertChild (1, 2, 0); InsertChild (2, 3, 0);
+      InsertChild (3, 4, 0); InsertChild (3, 5, 1) ];
+  check "The native menu preserves submenu hierarchy, row state, and action id"
+    (Host_interaction.native_menu_spec store 1 ~x:15. ~y:30. = Some
+       (`Assoc ["standard", `Bool true; "cx", `Float 15.; "cy", `Float 30.;
+         "items", `List [`Assoc ["t", `String "sub";
+           "items", `List [`Assoc ["t", `String "item"; "tag", `Int 4;
+             "checked", `Bool true; "label", `String "Blue";
+             "enabled", `Bool false; "icon", `String "circle"]];
+           "label", `String "Color"; "enabled", `Bool true]]]))
+
+let () =
+  let store = Lui_store.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (1, Popover);
+      SetProp (1, DataAttrs, StringValue (data_attrs_encode ["data-app-menu", "true"]));
+      CreateNode (2, MenuItem); SetProp (2, TextValue, StringValue "Action");
+      InsertChild (1, 2, 0) ];
+  check "An app menu in an anchored popover can use the native menu"
+    (Option.is_some (Host_interaction.native_menu_spec store 1 ~x:0. ~y:0.));
+  List.iter (Lui_store.apply_op store)
+    [CreateNode (3, TextField); InsertChild (1, 3, 1)];
+  check "A popup editor must keep its editable field"
+    (Host_interaction.native_menu_spec store 1 ~x:0. ~y:0. = None)
+
+let () =
+  let store = Lui_store.create () in
+  let apply = Lui_store.apply_op store in
+  List.iter apply
+    [ CreateNode (1, Column);
+      CreateNode (2, Popover); InsertChild (1, 2, 0);
+      SetProp (2, AnchorValue, StringValue "below");
+      SetProp (2, AnchorOffset, FloatValue 0.);
+      SetProp (2, AnchorAlignmentOffset, FloatValue (-4.));
+      CreateNode (3, Button);
+      SetProp (3, AccessibilityIdentifier, StringValue "sidebar-actions");
+      CreateNode (4, Popover); InsertChild (1, 4, 1);
+      SetProp (4, AnchorValue, StringValue "below");
+      SetProp (4, AnchorTarget, StringValue "sidebar-actions");
+      SetProp (4, AnchorAlignmentValue, StringValue "center");
+      SetProp (4, AnchorOffset, FloatValue 0.);
+      SetProp (4, AnchorAlignmentOffset, FloatValue 0.5);
+      CreateNode (5, MenuItem);
+      SetProp (5, AccessibilityIdentifier, StringValue "property-position");
+      CreateNode (6, Popover); InsertChild (5, 6, 0);
+      SetProp (6, AnchorValue, StringValue "right");
+      SetProp (6, AnchorTarget, StringValue "property-position");
+      SetProp (6, AnchorOffset, FloatValue (-4.));
+      CreateNode (7, ContextMenu) ];
+  let rect_of = function
+    | 1 -> Some (Lui_scene.rect 32. 110. 160. 32.)
+    | 3 -> Some (Lui_scene.rect 900. 75. 32. 32.)
+    | 5 -> Some (Lui_scene.rect 275. 515. 240. 32.)
+    | _ -> None in
+  let position = Host_interaction.native_menu_position store ~rect_of ~window_scale:1.25 in
+  let anchor x y w h side align offset align_offset =
+    `At_anchor (`Assoc ["x", `Float x; "y", `Float y;
+      "width", `Float w; "height", `Float h; "side", `String side; "align", `String align;
+      "offset", `Float offset; "align_offset", `Float align_offset]) in
+  check "A graph menu uses its already laid-out parent even before its own layout"
+    (position 2 = anchor 40. 137.5 200. 40. "below" "start" 0. (-5.));
+  check "Sidebar actions center on their named trigger at the current zoom"
+    (position 4 = anchor 1125. 93.75 40. 40. "below" "center" 0. 0.625);
+  check "A property submenu opens beside its row"
+    (position 6 = anchor 343.75 643.75 300. 40. "right" "start" (-5.) 0.);
+  let no_layout = Host_interaction.native_menu_position store
+    ~rect_of:(fun _ -> None) ~window_scale:1.25 in
+  check "A missing trigger is never sent to AppKit at the origin"
+    (no_layout 4 = `Awaiting_anchor);
+  apply (RemoveProp (4, AnchorTarget));
+  apply (SetProp (4, AnchorRect, StringValue "900 75 32 32"));
+  check "A sidebar menu with a frozen trigger needs no live layout"
+    (no_layout 4 = position 4);
+  check "Context menus still follow the pointer" (position 7 = `At_point)
 
 let visible_caret () =
   let color = Lui_scene.color 20 30 40 255 in
@@ -317,6 +422,22 @@ let unconstrained_measure () =
     (Hashtbl.find_opt memo (Host_interaction.measure_width nan) = Some (10., 20.));
   check "A positive wrapping width was discarded" (Host_interaction.measure_width 50. = 50.)
 
+let capture_frame () =
+  let size ~y ~height ~lines =
+    let viewport = Lui_scene.rect 0. 98. 1140. (float (height - 98) *. 2.) in
+    Host_interaction.capture_frame ~minimum:220 ~usable_y:24 ~usable_height:900
+      ~y ~height ~backing:2. ~viewport ~content_top:116.
+      ~content_bottom:(116. +. float lines *. 48.) in
+  check "Short captures keep their initial frame" (size ~y:300 ~height:220 ~lines:1 = (300,220));
+  check "A wrapping draft grows downward from the anchored top"
+    (size ~y:300 ~height:220 ~lines:6 = (300,260));
+  check "Layout stabilizes after growth" (size ~y:300 ~height:260 ~lines:6 = (300,260));
+  check "Large captures stop at 80 percent of the usable display"
+    (size ~y:100 ~height:220 ~lines:80 = (100,720));
+  check "The panel moves up only enough to stay within the active screen"
+    (size ~y:800 ~height:220 ~lines:6 = (664,260));
+  check "Deleting lines keeps the anchored top" (size ~y:204 ~height:720 ~lines:1 = (204,220))
+
 let scroll_end () =
   let viewport = Lui_scene.rect 40. 100. 200. 300. in
   let x,y = Host_interaction.scroll_extent viewport ~right:340. ~bottom:900. in
@@ -462,7 +583,7 @@ let () =
       "nested hit geometry", nested_geometry_refresh;
       "incremental hit geometry", incremental_geometry_refresh;
       "overlay text", overlay_glyphs;
-      "unconstrained measure", unconstrained_measure; "scroll end", scroll_end ];
+      "unconstrained measure", unconstrained_measure; "scroll end", scroll_end; "capture frame", capture_frame ];
   List.iter (fun test ->
     try test () with Failure message -> failures := message :: !failures;
       Printf.eprintf "pointer hit: FAIL: %s\n%!" message)
@@ -478,19 +599,22 @@ let () =
     SetExtensionProp (1,"attrs",StringValue "data-lazy-mount");
     SetExtensionProp (2,"data-attrs",StringValue "data-virt-count") ];
   let lazy_fired = Hashtbl.create 2 and virt_end_fired = Hashtbl.create 2 in
-  let emitted = ref [] and bottom = ref 300. in
+  let emitted = ref [] and bottom = ref 300. and y = ref 0. in
   let check_events expected =
     emitted := [];
     Host_interaction.viewport_events viewport ~store ~height:600.
       ~rect_of:(fun id -> if id=1 then Lui_scene.rect 0. 2000. 100. 100.
-        else Lui_scene.rect 0. 0. 100. !bottom)
+        else Lui_scene.rect 0. !y 100. !bottom)
       ~lazy_fired ~virt_end_fired ~emit:(fun name id -> emitted := (name,id)::!emitted);
     check "Pagination must fire independently from lazy-mount markers"
       (List.rev !emitted = expected) in
   check_events ["virt-end",2];
   check_events [];
   bottom := 800.; check_events ["virt-end",2];
-  bottom := 2000.; check_events [];
+  y := -600.; check_events [];
+  bottom := 1000.; check_events ["virt-end",2];
+  y := 0.; bottom := 2000.; check_events [];
+  y := -1500.; check_events ["virt-end",2];
   Hashtbl.replace lazy_fired 1 ();
   apply [DropNode 2; RemoveExtensionProp (1,"attrs")];
   check_events [];
@@ -968,7 +1092,7 @@ let () =
   expect "A split divider has no horizontal resize cursor" (cursor 1="col-resize");
   input (Lui_window.Input.Move (100.,50.));
   expect "A pane inherits a resize cursor outside the divider" (cursor 2="default");
-  expect "A split ancestor hides a button cursor" (cursor 4="pointer");
+  expect "A native button should retain the arrow cursor" (cursor 4="default");
   expect "A split ancestor hides a text cursor" (cursor 5="text");
   input (Lui_window.Input.Button_down (201.,50.,Lui_window.Input.Left,1,Lui_window.Input.mods_none));
   input (Lui_window.Input.Move (300.,50.));
@@ -980,10 +1104,46 @@ let () =
   input (Lui_window.Input.Move (201.,50.));
   expect "Popup content inherits a divider cursor from a background split" (cursor 7="default");
   Lui_store.apply_op store (SetProp (5,Cursor,StringValue "pointer"));
-  expect "An explicit cursor property is ignored" (cursor 5="pointer");
+  expect "An explicit pointer should use the native arrow" (cursor 5="default");
   List.iter prerr_endline (List.rev !failures);
   check "Native split cursor regression" (!failures=[]);
   print_endline "native split resize cursor: OK"
+
+
+let () =
+  let store=Lui_store.create () and rects=Lui_window.Rects.create () in
+  List.iter (Lui_store.apply_op store)
+    [ CreateNode (1,Column); CreateNode (2,Link); CreateNode (3,Text);
+      CreateNode (4,Box); CreateNode (5,Box); CreateNode (6,Box);
+      CreateNode (7,Link); CreateNode (8,Box); CreateNode (9,Box);
+      CreateNode (10,Link); CreateNode (11,Box);
+      SetProp (2,StyleClass,StringValue "page-ref");
+      SetProp (4,StyleClass,StringValue "bullet-container cursor");
+      SetProp (5,StyleClass,StringValue "bullet-container");
+      SetProp (6,StyleClass,StringValue "ls-page-title content title");
+      SetProp (7,StyleClass,StringValue "tag");
+      SetProp (8,StyleClass,StringValue "page-title");
+      SetProp (9,StyleClass,StringValue "journal-title");
+      SetProp (10,StyleClass,StringValue "block-ref");
+      InsertChild (1,2,0); InsertChild (2,3,0); InsertChild (1,4,1);
+      InsertChild (1,5,2); InsertChild (1,6,3); InsertChild (1,7,4);
+      InsertChild (1,8,5); InsertChild (1,9,6); InsertChild (1,10,7);
+      InsertChild (1,11,8) ];
+  let ui=Lui_window.Ui.create () in
+  let cursor ?(shift=false) id=Host_interaction.pointer_cursor ~shift ui store rects id in
+  let failures=ref [] in
+  let expect message value=if not value then failures:=message::!failures in
+  List.iter (fun (id,name) ->
+    expect (name ^ " lost its Shift sidebar cursor") (cursor ~shift:true id="e-resize");
+    expect (name ^ " keeps its Shift cursor after release") (cursor id<>"e-resize"))
+    [2,"page-ref";4,"bullet";6,"main page title";7,"tag";8,"page title";
+     9,"journal title";10,"block ref"];
+  expect "A link child does not inherit the Shift cursor target" (cursor ~shift:true 3="e-resize");
+  expect "A bullet without its interactive cursor class became a Shift target" (cursor ~shift:true 5<>"e-resize");
+  expect "An unrelated node became a Shift cursor target" (cursor ~shift:true 11<>"e-resize");
+  List.iter prerr_endline (List.rev !failures);
+  check "Native Shift sidebar cursor regression" (!failures=[]);
+  print_endline "native Shift sidebar cursor: OK"
 
 
 let () =
@@ -1013,3 +1173,56 @@ let () =
     check "Direct dependent resize leaves an animation fighting the pointer"
       (not (Lui_host.wants_repaint host))) [0.55;0.8;0.65];
   print_endline "native independent sidebar resize: OK"
+
+let () =
+  let open Lui_window.Input in
+  let target ?(mods = mods_none) key =
+    Option.map (Host_interaction.navigation_offset ~offset:800. ~cap:2000.
+      ~height:800. ~scale:2.) (Host_interaction.navigation_step key mods) in
+  List.iter (fun (key, expected) ->
+    check "Navigation uses the focused pane's bounds and scale" (target key = Some expected);
+    check "Modified navigation stays with shortcuts" (target ~mods:{mods_none with meta=true} key = None))
+    [Home, 0.; End, 2000.; Page_up, 100.; Page_down, 1500.; Arrow_up, 720.; Arrow_down, 880.];
+  check "Clamp the final page" (Host_interaction.navigation_offset ~offset:1900. ~cap:2000.
+    ~height:800. ~scale:2. (`Page 1.) = 2000.);
+  check "Horizontal navigation stays with the widget" (target Arrow_left = None);
+  print_endline "native keyboard navigation: OK"
+
+let () =
+  let store = Lui_store.create () in
+  Lui_store.apply_batch store {generation=1;ops=[
+    CreateNode (1,Scroll); CreateNode (2,Column); CreateNode (3,Scroll);
+    CreateNode (4,Scroll); InsertChild (2,3,0); InsertChild (2,4,1)]};
+  let pane ?(overlay=0) ?modal ?(scrollable=fun id -> id=3 || id=4) focused_pane =
+    Host_interaction.navigation_pane store ~overlay ~modal ~focused_pane ~main:(fun () -> 1) ~scrollable in
+  check "Document navigation falls back to main only without a focused pane"
+    (pane 0 = 1 && pane 4 = 4);
+  check "A focused dialog pane wins over the first scroller"
+    (pane ~overlay:2 ~modal:2 4 = 4);
+  check "A modal never pages the background"
+    (pane ~overlay:2 ~modal:2 1 = 3 && pane ~overlay:2 ~modal:2 ~scrollable:(fun _ -> false) 1 = 0);
+  check "Nonmodal popups keep ownership" (pane ~overlay:2 1 = 0);
+  print_endline "native navigation scope: OK"
+
+let () =
+  let store = Lui_store.create () in
+  let nodes = Host_interaction.geometry_nodes () in
+  let apply ops =
+    let batch = { generation=1; ops } in
+    Lui_store.apply_batch store batch;
+    Host_interaction.update_geometry_nodes nodes store batch in
+  let measure width =
+    Host_interaction.frame_changes nodes ~store ~scale:2.
+      ~rect_of:(function
+        | 1 -> Lui_scene.rect 80. 30. 2000. 1600.
+        | 2 -> Lui_scene.rect 88. 70. width 1000.
+        | _ -> failwith "Unexpected frame observer") in
+  apply [CreateNode (1, Column); CreateNode (2, Column); InsertChild (1,2,0);
+         SetProp (2, FrameEnabled, BoolValue true)];
+  check "Gallery receives its logical pane dimensions"
+    (measure 1880. = [FrameChanged (2,4.,20.,940.,500.)]);
+  check "Stable layout never dispatches a repeated frame" (measure 1880. = []);
+  check "Resizing the pane reflows the grid"
+    (measure 900. = [FrameChanged (2,4.,20.,450.,500.)]);
+  apply [DetachSubtree 1];
+  check "Detached views release frame observers" (measure 400. = [])

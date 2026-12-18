@@ -83,6 +83,31 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
      | Some s -> Transit.of_string s
      | None -> Wire.Nil)
 
+external on_ipc : Js.Json.t -> string -> (Js.Json.t -> unit) -> unit =
+  "on" [@@mel.send]
+
+let install_api_listener apis methods =
+  on_ipc apis "invokeLogseqAPI" (fun request ->
+    let id = getf request "syncId" |> Js.Json.decodeNumber |> Option.get |> int_of_float in
+    let invoke () =
+      let method_ = getf request "method" |> Js.Json.decodeString |> Option.get in
+      let name = match String.split_on_char '@' method_ with
+        | ["cli"; ("list_pages" | "get_page_data" | "list_properties" | "list_tags"
+                  | "upsert_nodes" | "insert_block_tree" | "move_blocks" as name)] -> name
+        | ["app"; "search"] -> "search"
+        | _ -> invalid_arg ("Unknown desktop API method: " ^ method_) in
+      let args = getf request "args" |> Js.Json.decodeArray |> Option.get in
+      let arg i = if i < Array.length args then args.(i) else Js.Json.null in
+      List.assoc name methods (arg 0) (arg 1) (arg 2) (arg 3) in
+    let response =
+      (let* () = Js.Promise.resolve () in invoke ())
+      |> Js.Promise.catch (fun error ->
+           Js.Promise.resolve (jobj ["error", Js.Json.string (Js.String.make error)])) in
+    ignore (let* result = response in
+      meth_promise apis "invoke"
+        [| Js.Json.string ("electron.server/sync!" ^ string_of_int id)
+         ; Js.Json.array [| result |] |]))
+
 (* ---------- transport ---------- *)
 
 type transport =

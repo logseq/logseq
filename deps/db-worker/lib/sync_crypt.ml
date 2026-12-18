@@ -406,7 +406,7 @@ let decrypt_text_impl (aes_key : Wire.t) (v : Wire.t) : string t =
 let decrypt_text_if_encrypted_impl (aes_key : Wire.t) (v : Wire.t) :
     string option t =
   match Wire.as_seq v with
-  | _ :: _ :: _ -> map Option.some (decrypt_text_impl aes_key v)
+  | [ Wire.Binary _; Wire.Binary _ ] -> map Option.some (decrypt_text_impl aes_key v)
   | _ -> pure None
 
 let encrypt_text_fn : (Wire.t -> string -> Wire.t t) ref = ref encrypt_text_impl
@@ -609,8 +609,6 @@ let get_graph_id_impl repo : string option =
   | Some _ as r -> r
   | None -> Sync_client_op.get_graph_uuid repo
 
-let get_graph_id_fn : (string -> string option) ref = ref get_graph_id_impl
-
 let get_user_uuid_impl () : string option =
   Sync_auth.get_user_uuid (Sync_util.auth_token ())
 
@@ -640,12 +638,18 @@ let user_rsa_key_pair_valid pair =
        | _ -> false)
   | _ -> false
 
+let cache_write event write =
+  catch (run write) (fun _ ->
+    Worker_log.warn event [];
+    pure ())
+
 let set_user_rsa_key_pair_to_idb_impl base user_id pair =
-  (match base, user_id with
-   | Some b, Some u when user_rsa_key_pair_valid pair ->
-       Db_worker_effect.async (fun () -> set_item (user_rsa_key_pair_idb_key b u) (str (transit_write pair)))
-   | _ -> ());
-  pure pair
+  match base, user_id with
+  | Some b, Some u when user_rsa_key_pair_valid pair ->
+      map (fun () -> pair)
+        (cache_write "db-sync/cache-user-rsa-key-pair-failed" (fun () ->
+           set_item (user_rsa_key_pair_idb_key b u) (str (transit_write pair))))
+  | _ -> pure pair
 
 let set_user_rsa_key_pair_to_idb_fn : (string option -> string option -> Wire.t -> Wire.t t) ref =
   ref set_user_rsa_key_pair_to_idb_impl
@@ -759,6 +763,11 @@ let save_e2ee_password_impl (password : string) : unit t =
           else !secret_save_fn ~key:e2ee_password_secret_key text))
 
 let save_e2ee_password_fn : (string -> unit t) ref = ref save_e2ee_password_impl
+
+(* The server has already committed the new key at this point. *)
+let cache_password_after_upload password =
+  cache_write "db-sync/cache-e2ee-password-after-upload-failed"
+    (fun () -> !save_e2ee_password_fn password)
 
 let read_platform_e2ee_password_text () : string option t =
   catch
@@ -1523,15 +1532,14 @@ let decrypt_text_value_impl aes_key (value : string) : Wire.t t =
       match transit_read_safe value with
       | None -> pure (str value)
       | Some decoded ->
-          bind (!decrypt_text_if_encrypted_fn aes_key decoded) (fun maybe ->
-              let value = match maybe with Some s -> str s | None -> decoded in
-              let value' =
-                match value with
-                | Wire.String s ->
-                    (match transit_read_safe s with Some w -> w | None -> value)
-                | _ -> value
-              in
-              pure value'))
+          map
+            (function
+              (* Older E2EE snapshots could contain literal plaintext.
+                 Only interpret Transit inside an authenticated envelope. *)
+              | None -> str value
+              | Some plaintext ->
+                  Option.value (transit_read_safe plaintext) ~default:(str plaintext))
+            (!decrypt_text_if_encrypted_fn aes_key decoded))
 
 let encrypt_text_value_fn : (Wire.t -> string -> string t) ref =
   ref encrypt_text_value_impl
@@ -1650,36 +1658,27 @@ let decrypt_snapshot_rows_batch_impl aes_key (rows : Wire.t) : Wire.t t =
 let decrypt_snapshot_rows_batch_fn : (Wire.t -> Wire.t -> Wire.t t) ref =
   ref decrypt_snapshot_rows_batch_impl
 
+let transform_snapshot_datom_text transform (datom : Wire.t) =
+  let transform_text attr value replace =
+    match in_encrypt_attr_set attr, Wire.as_string value with
+    | true, Some text -> map replace (transform text)
+    | _ -> pure datom
+  in
+  match datom with
+  | Wire.Map _ ->
+      let attr = Option.value (Wire.get "a" datom) ~default:Wire.Nil in
+      let value = Option.value (Wire.get "v" datom) ~default:Wire.Nil in
+      transform_text attr value (fun value -> wire_assoc "v" value datom)
+  | Wire.Array (e :: attr :: value :: (_ :: _ as tail))
+  | Wire.List (e :: attr :: value :: (_ :: _ as tail)) ->
+      transform_text attr value (fun value -> Wire.Array (e :: attr :: value :: tail))
+  | _ -> pure datom
+
 let decrypt_snapshot_datoms_batch_impl aes_key (datoms : Wire.t) : Wire.t t =
   map
-    (fun r -> Wire.Array r)
-    (all
-       (List.map
-          (fun (datom : Wire.t) ->
-            match datom with
-            | Wire.Map _ ->
-                let a = Option.value (Wire.get "a" datom) ~default:Wire.Nil in
-                (match in_encrypt_attr_set a with
-                 | true ->
-                     let v = Option.value (Wire.get "v" datom) ~default:Wire.Nil in
-                     (match Wire.as_string v with
-                      | Some vs ->
-                          map
-                            (fun v' -> wire_assoc "v" v' datom)
-                            (!decrypt_text_value_fn aes_key vs)
-                      | None -> pure datom)
-                 | false -> pure datom)
-            | Wire.Array xs | Wire.List xs when List.length xs >= 4 -> (
-                let attr = List.nth xs 1 and v = List.nth xs 2 in
-                match in_encrypt_attr_set attr, Wire.as_string v with
-                | true, Some vs ->
-                    map
-                      (fun v' ->
-                         Wire.Array (List.mapi (fun i x -> if i = 2 then v' else x) xs))
-                      (!decrypt_text_value_fn aes_key vs)
-                | _ -> pure datom)
-            | _ -> pure datom)
-          (Wire.as_seq datoms)))
+    (fun items -> Wire.Array items)
+    (all (List.map (transform_snapshot_datom_text (!decrypt_text_value_fn aes_key))
+            (Wire.as_seq datoms)))
 
 let decrypt_snapshot_datoms_batch_fn : (Wire.t -> Wire.t -> Wire.t t) ref =
   ref decrypt_snapshot_datoms_batch_impl
@@ -1696,41 +1695,20 @@ let encrypt_datoms ?progress_f aes_key (datoms : Wire.t) : Wire.t t =
   let batch_size = 5000 in
   let items = Wire.as_seq datoms in
   let total = List.length items in
-  let rec batches acc xs =
-    match xs with
-    | [] -> List.rev acc
-    | _ ->
-        let b, rest = split_at batch_size xs in
-        batches (b :: acc) rest
-  in
-  let rec loop remaining result encrypted_count =
+  let encrypt text = map str (!encrypt_text_value_fn aes_key text) in
+  let rec loop remaining reversed encrypted_count =
     match remaining with
-    | [] -> pure result
-    | batch :: rest ->
+    | [] -> pure (Wire.Array (List.rev reversed))
+    | _ ->
+        let batch, rest = split_at batch_size remaining in
         bind
-          (all
-             (List.map
-                (fun (datom : Wire.t) ->
-                  let a = Option.value (Wire.get "a" datom) ~default:Wire.Nil in
-                  match in_encrypt_attr_set a with
-                  | true ->
-                      let v = Option.value (Wire.get "v" datom) ~default:Wire.Nil in
-                      (match Wire.as_string v with
-                       | Some vs ->
-                           map
-                             (fun v' -> wire_assoc "v" (str v') datom)
-                             (!encrypt_text_value_fn aes_key vs)
-                       | None -> pure datom)
-                  | false -> pure datom)
-                batch))
+          (all (List.map (transform_snapshot_datom_text encrypt) batch))
           (fun encrypted ->
             let encrypted_count' = encrypted_count + List.length batch in
-            (match progress_f with
-             | Some f -> f encrypted_count' total
-             | None -> ());
-            loop rest (result @ encrypted) encrypted_count')
+            Option.iter (fun f -> f encrypted_count' total) progress_f;
+            loop rest (List.rev_append encrypted reversed) encrypted_count')
   in
-  map (fun xs -> Wire.Array xs) (loop (batches [] items) [] 0)
+  loop items [] 0
 
 let encrypt_datoms_fn : (?progress_f:(int -> int -> unit) -> Wire.t -> Wire.t -> Wire.t t) ref =
   ref encrypt_datoms
@@ -1755,7 +1733,7 @@ let change_e2ee_password_impl _refresh_token user_uuid old_password new_password
                 [ ("base", wire_opt str base);
                   ("user-uuid", wire_opt str user_uuid) ]));
       let base = Option.get base in
-      bind (!get_user_rsa_key_pair_raw_fn (Some base)) (fun pair ->
+      bind (!fetch_user_rsa_key_pair_raw_fn base) (fun pair ->
           (match Wire.get "public-key" pair, Wire.get "encrypted-private-key" pair with
            | Some (Wire.String _), Some (Wire.String _) -> ()
            | _ ->
@@ -1773,7 +1751,7 @@ let change_e2ee_password_impl _refresh_token user_uuid old_password new_password
           in
           bind (re_encrypt_private_key enc old_password new_password) (fun enc' ->
               bind (!upload_user_rsa_key_pair_fn base public_key enc') (fun _ ->
-                  !save_e2ee_password_fn new_password))))
+                  cache_password_after_upload new_password))))
 
 let change_e2ee_password_fn :
     (string option -> string option -> string -> string -> unit t) ref =
@@ -1797,10 +1775,13 @@ let init () =
         | Some _ -> true);
   Sync_deps.ensure_graph_aes_key :=
     Some
-      (fun repo ->
+      (fun repo graph_id ->
+        let graph_id = match graph_id with
+          | Some _ -> graph_id
+          | None -> get_graph_id_impl repo in
         map
           (fun o -> Option.value ~default:Wire.Nil o)
-          (!ensure_graph_aes_key_fn repo (!get_graph_id_fn repo)));
+          (!ensure_graph_aes_key_fn repo graph_id));
   Sync_deps.encrypt_tx_data :=
     Some
       (fun key items ->
@@ -1909,7 +1890,6 @@ let reset_hooks () =
   Sync_ui_request.ui_request_fn := Sync_ui_request.ui_request_impl;
   e2ee_base_fn := e2ee_base_impl;
   graph_e2ee_fn := graph_e2ee_impl;
-  get_graph_id_fn := get_graph_id_impl;
   get_user_uuid_fn := get_user_uuid_impl;
   resolve_user_uuid_fn := resolve_user_uuid_impl;
   get_item_fn := get_item_impl;

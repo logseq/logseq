@@ -21,9 +21,17 @@ let repo () =
 let short_repo () =
   let r = repo () in
   let p = "logseq_db_" in
-  if String.length r > String.length p then
+  if String.starts_with ~prefix:p r then
     String.sub r (String.length p) (String.length r - String.length p)
   else r
+
+let export_name graph =
+  let rec start i =
+    if i < String.length graph && (graph.[i] = '/' || graph.[i] = '\\') then start (i + 1)
+    else i in
+  let offset = start 0 in
+  String.sub graph offset (String.length graph - offset)
+  |> String.map (function '/' | '\\' | ':' -> '_' | c -> c)
 
 let secs () = int_of_float (Ui_services.time_now () /. 1000.)
 
@@ -41,14 +49,14 @@ let export_command kind uuid =
           (Wire.String graph)) (function
           | Wire.Binary data ->
               Ui_services.files_download_binary
-                ~filename:(Printf.sprintf "%s_client_ops_%d.sqlite" (short_repo ()) (secs ()))
+                ~filename:(Printf.sprintf "%s_client_ops_%d.sqlite" (export_name (short_repo ())) (secs ()))
                 ~mime:"application/octet-stream" data
           | _ -> Toast.error (T.t "export/error-unexpected"))
     | "dev/recompute-checksum", _ ->
         then_keep (Runtime.invoke1 "thread-api/recompute-checksum-diagnostics"
           (Wire.String graph)) (fun data ->
           Ui_services.files_download_text
-            ~filename:(Printf.sprintf "%s_checksum_%d.edn" (short_repo ()) (secs ()))
+            ~filename:(Printf.sprintf "%s_checksum_%d.edn" (export_name (short_repo ())) (secs ()))
             ~mime:"application/edn" (Edn.to_string data))
     | _ ->
         let target = match kind, uuid with
@@ -138,14 +146,14 @@ let export_binary () =
   | Wire.Binary data ->
       Ui_services.files_download_binary
         ~filename:
-          (Printf.sprintf "%s_%d.sqlite" (short_repo ()) (secs ()))
+          (Printf.sprintf "%s_%d.sqlite" (export_name (short_repo ())) (secs ()))
         ~mime:"application/octet-stream" data;
       Js.Promise.resolve ()
   | _ -> Js.Promise.resolve ()
 
 let export_zip () =
   let graph = repo () in
-  let filename = Printf.sprintf "%s_%d.zip" (short_repo ()) (secs ()) in
+  let filename = Printf.sprintf "%s_%d.zip" (export_name (short_repo ())) (secs ()) in
   (let* w = Runtime.invoke1 "thread-api/export-db-binary" (Wire.String graph) in
    match w with
    | Wire.Binary data ->
@@ -159,14 +167,38 @@ let export_zip () =
        Toast.error (T.t "export/zip-error");
        Js.Promise.resolve ())
 
-let export_edn () =
-  let graph = repo () in
-  let* validation = Runtime.invoke1 "thread-api/validate-db" (Wire.String graph) in
+let validation_has_errors validation =
   match Wire.get validation "errors" with
   | Some errors when errors <> Wire.Nil && errors <> Wire.Array []
-                    && errors <> Wire.List [] && errors <> Wire.Map [] ->
-      Js.Promise.reject (Failure "Graph validation failed")
-  | _ ->
+                    && errors <> Wire.List [] && errors <> Wire.Map [] -> true
+  | _ -> false
+
+let repair_graph_before_export graph =
+  ignore
+    ((let* repair = Runtime.invoke1 "thread-api/validate-db" (Wire.String graph) in
+      if validation_has_errors repair then Toast.error (T.t "export/validation-repair-failed")
+      else Toast.success (T.t "export/validation-repair-success");
+      Js.Promise.resolve ())
+     |> Js.Promise.catch (fun error ->
+         Ui_services.log_error ("Graph validation repair failed", error);
+         Toast.error (T.t "export/validation-repair-failed");
+         Js.Promise.resolve ()))
+
+let export_edn () =
+  let graph = repo () in
+  let* validation =
+    Runtime.invoke2 "thread-api/validate-db" (Wire.String graph)
+      (Wire.Map [ Wire.kw "fix", Wire.Bool false ])
+  in
+  if validation_has_errors validation then begin
+    Dialogs_state.ask
+      ~title:(T.t "export/validation-repair-title")
+      ~desc:(T.t "export/validation-repair-required")
+      ~confirm_label:(T.t "export/validation-repair-action")
+      ~on_confirm:(fun () -> repair_graph_before_export graph)
+      ();
+    Js.Promise.resolve ()
+  end else
   let* w =
     Runtime.invoke2 "thread-api/export-edn" (Wire.String graph)
       (Wire.Map
@@ -180,7 +212,7 @@ let export_edn () =
     try Edn.pretty w with _ -> Transit.to_string w
   in
   Ui_services.files_download_text
-    ~filename:(Printf.sprintf "%s_%d.edn" graph (secs ()))
+    ~filename:(Printf.sprintf "%s_%d.edn" (export_name graph) (secs ()))
     ~mime:"application/edn" text;
   Js.Promise.resolve ()
 
@@ -207,7 +239,7 @@ let export_markdown () =
         let i = first 0 in
         String.sub name i (n - i)
       in
-      let zip_base = Printf.sprintf "%s_markdown_%d" (short_repo ()) (secs ()) in
+      let zip_base = Printf.sprintf "%s_markdown_%d" (export_name (short_repo ())) (secs ()) in
       let files =
         List.filter_map
           (fun p ->
@@ -239,7 +271,7 @@ let export_transit () =
   in
   Ui_services.files_download_text
     ~filename:
-      (Printf.sprintf "%s-debug-datoms_%d.transit" (short_repo ())
+      (Printf.sprintf "%s-debug-datoms_%d.transit" (export_name (short_repo ()))
          (secs ()))
     ~mime:"application/transit+json" text;
   Js.Promise.resolve ()
@@ -369,11 +401,14 @@ let backup_now () : [ `unchanged | `written | `err ] Ui_task.t =
                         (Ui_services.time_now ()))
                  else Ui_task.resolve ()
                in
-               let$ () = backups.Ui_services.truncate_old_versions () in
                let$ fh2 = graph_dir.Ui_services.get_file "db.sqlite" in
                let$ wr = fh2.Ui_services.fh_writable () in
                let$ () = wr.Ui_services.w_write data in
                let$ () = wr.Ui_services.w_close () in
+               let$ () = Ui_task.catch (backups.Ui_services.truncate_old_versions ())
+                 (fun error ->
+                   Ui_services.log_error ("Graph backup pruning failed", error);
+                   Ui_task.resolve ()) in
                Ui_task.resolve `written
          | _ -> Ui_task.resolve `err)
         (fun _ ->
@@ -442,7 +477,7 @@ let auto_backup ctx =
                   native renders its inner caption plainly *)
                ~value:
                  (if String.starts_with ~prefix:"Logseq Native/" (Ui_services.env_user_agent ()) then
-                    T.t "export.backup/unsupported-native-desc"
+                    T.t "export.backup/automatic-native-desc"
                   else
                     T.t "export.backup/unsupported-desc"
                     |> I18n.replace_all ~pat:"{{" ~rep:""

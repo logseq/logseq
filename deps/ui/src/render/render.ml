@@ -48,9 +48,6 @@ let heading_font_size tag =
   | "h6" -> "0.75rem"
   | _ -> invalid_arg ("wrap: not a heading tag: " ^ tag)
 
-let heading_line_height tag =
-  match tag with "h1" | "h2" -> "1.38em" | "h3" -> "1.15em" | _ -> "1.5"
-
 (* Web draws the h1/h2 rule as border-bottom from the stylesheet. Native
    cannot consume that rule, so use the same inset-shadow hairline idiom
    as the other shared one-pixel separators. The raw web twin does not
@@ -60,9 +57,14 @@ let heading_rule_shadow =
   "inset 0 -1px 0 0 var(--lx-gray-06, var(--ls-quaternary-background-color, var(--rx-gray-06)))"
 
 let heading_has_rule tag = tag = "h1" || tag = "h2"
+let heading_top_margin tag = if heading_has_rule tag then 4 else 0
 
 (* Compact block headings keep a full 24px box even when the line is shorter. *)
 let compact_heading_min_height = 24
+
+let heading_line_height tag =
+  if heading_has_rule tag then "1.38em"
+  else Printf.sprintf "%dpx" compact_heading_min_height
 
 let heading_rule_bottom_padding () =
   (* Reserve the layout space of Web's 1px border when painting an inset rule. *)
@@ -78,11 +80,16 @@ let heading_font_size_px tag =
   | "h6" -> 12.
   | _ -> invalid_arg ("wrap: not a heading tag: " ^ tag)
 
+let heading_line_height_px tag =
+  if heading_has_rule tag then heading_font_size_px tag *. 1.38
+  else Float.of_int compact_heading_min_height
+
+let heading_first_line_height tag =
+  Float.round (heading_line_height_px tag) |> Int.of_float
+
 let heading_ext_props tag =
   let size = heading_font_size_px tag in
-  let line_height =
-    size *. (match tag with "h1" | "h2" -> 1.38 | "h3" -> 1.15 | _ -> 1.5)
-  in
+  let line_height = heading_line_height_px tag in
   [ ("font-size", Lui_protocol.FloatValue size)
   ; ("font-weight", Lui_protocol.IntValue 600)
   ; ("line-height", Lui_protocol.FloatValue line_height)
@@ -90,7 +97,7 @@ let heading_ext_props tag =
   ; ("cross", Lui_protocol.StringValue "center")
   ; ("flex-wrap", Lui_protocol.StringValue "wrap") ]
   @ if heading_has_rule tag then
-      [ ("margin-top", Lui_protocol.StringValue "4")
+      [ ("margin-top", Lui_protocol.StringValue (string_of_int (heading_top_margin tag)))
       ; ("margin-bottom", Lui_protocol.StringValue "8")
       ; ("padding-bottom", Lui_protocol.StringValue
            (string_of_int (heading_rule_bottom_padding ())))
@@ -104,7 +111,7 @@ let heading_typography_props tag =
   [ Ui_components.Prop.font_size font_size
   ; Ui_components.Prop.font_weight 600
   ; Ui_components.Prop.line_height (heading_line_height tag)
-  ; Ui_components.Prop.margin_top (if heading_has_rule tag then 4 else 0)
+  ; Ui_components.Prop.margin_top (heading_top_margin tag)
   ; Ui_components.Prop.margin_bottom (if heading_has_rule tag then 8 else 0)
   ; Ui_components.Prop.padding_bottom
       (if heading_has_rule tag then heading_rule_bottom_padding () else 0) ]
@@ -203,7 +210,7 @@ let wrap ?(cls = "block-title-wrap") ?(tag = "span") ?(self = "")
     | None, _ ->
         (* same: the mixed run may carry logseq-* children (emoji,
            katex slots) which a standard text node cannot admit *)
-        D.el ~key:("btw-c-" ^ tag) ~tag ~style_class:cls ~attrs:wrap_attrs
+        Render_inline.title_span ~key:("btw-c-" ^ tag) ~style_class:cls ~attrs:wrap_attrs
           ((match prefix with Some p -> [ p ] | None -> [])
            @ inline_children `Text_width ~hard_breaks:(Option.is_none prefix))
 
@@ -310,20 +317,66 @@ let src_block s =
    render the outer .custom-query-results + .ls-query-setting shell;
    the query source lives on the hidden logseq.property/query value
    block and the queries area fills in real results later. *)
-(* calc result lines for display-type=code + code/lang=calc — cljs
-   extensions/calc.cljc results (.extensions__code-calc > per-line
-   .extensions__code-calc-output-line), mounted inside .code-editor *)
-(* Web CodeMirror owns its output DOM and update_calc mutates the mounted
-   container directly. Native block editors include the same output in the
-   textarea-backed code surface, so render no separate copy for them. *)
-let calc_results_for code = Render_calc.output_el code
+let line_wrap_override_slot : bool option Signal.state_slot =
+  Signal.state_slot "code-line-wrap-override"
 
 (* cljs components/block.cljs src-cp actions bar — .code-block-actions
    with a language picker button + copy button. Handlers live in
    Code_mirror (open_lang_picker/copy_button). *)
-let code_block_actions ~self lang =
+let code_block_actions ~self ~instance_key ~calc ~native lang =
+ Lui_elements.scoped (fun outer_context ->
+  let context =
+    Lui_ui.child_context outer_context ("code-actions:" ^ instance_key)
+  in
+  let wrap_override =
+    Signal.state_at context.Lui_ui.ui_scheduler context.Lui_ui.ui_state_scope
+      line_wrap_override_slot None
+  in
   (* the language picker is anchored by the .select-language query in
      Code_mirror — the class stays *)
+  let effective_wrap override_value model =
+    match override_value with
+    | Some value -> value
+    | None -> Code_mirror.configured_line_wrapping_in_model model ~lang
+  in
+  let wrap_button =
+    if native || calc || self = "" then Logseq_el.fragment []
+    else
+      Ui_components.icon_button ~key:"wrap" ~variant:`ghost ~size:`sm
+        ~width:28 ~height:28 ~padding:0
+        ~accessibility_identifier:("code-line-wrap-" ^ self)
+        ~label:(I18n.t "editor/toggle-line-wrapping")
+        ~tooltip:(I18n.t "editor/toggle-line-wrapping")
+        ~icon:(`app "text-wrap")
+        ~selected_signal:
+          (reactive effective_wrap
+             (Signal.value wrap_override) (Runtime.model_signal ()))
+        ~background_signal:
+          (reactive
+             (fun override_value model ->
+                if effective_wrap override_value model then
+                  "var(--lx-accent-04-alpha, var(--ls-secondary-background-color))"
+                else "transparent")
+             (Signal.value wrap_override) (Runtime.model_signal ()))
+        ~foreground_signal:
+          (reactive
+             (fun override_value model ->
+                if effective_wrap override_value model then
+                  "var(--lx-accent-11, var(--ls-link-text-color))"
+                else "var(--ls-secondary-text-color)")
+             (Signal.value wrap_override) (Runtime.model_signal ()))
+        ~on_press:(fun _ ->
+          let model = Runtime.model () in
+          let default = Code_mirror.configured_line_wrapping_in_model model ~lang in
+          let current =
+            Option.value (Runtime.signal_get wrap_override) ~default
+          in
+          let next = not current in
+          Runtime.signal_set wrap_override
+            (if next = default then None else Some next);
+          Code_mirror.set_line_wrap_override instance_key next)
+        []
+  in
   row ~key:"cba" ~style_class:"code-block-actions" ~gap:4
     ~transition:"opacity 300ms ease-in"
     [ (if Ui_services.env_publishing () then text ~value:lang [] else Ui_components.button ~key:"sl" ~variant:`ghost ~size:`sm
@@ -335,12 +388,13 @@ let code_block_actions ~self lang =
         ~icon:(`app "chevron-down") ~icon_placement:`trailing
         ~on_press:(fun _ -> Code_mirror.open_lang_picker self)
         [])
+    ; wrap_button
     ; Ui_components.button ~key:"cp" ~variant:`ghost ~size:`sm
         ~icon:(`app "copy") ~icon_placement:`leading
         ~text:(I18n.t "ui/copy")
         ~on_press:(fun _ -> Code_mirror.copy_button self)
         []
-    ]
+    ])
 
 (* cljs src-cp + extensions/code.cljs editor DOM:
    .ui-fenced-code-editor > .ls-code-editor-wrap > (.code-block-actions +
@@ -358,39 +412,13 @@ let code_block ?(self = "") ?(extra = []) ?(editable = true)
     | "edn" | "clj" | "cljc" | "cljs" | "clojurescript" -> "clojure"
     | l -> l
   in
-  let calc = lang = "calc" in
   let native = Lui_ui.host context = Lui_protocol.GenericHost in
-  (row ~key:("fcb-" ^ self) ~grow:1.0
-    ~style_class:"ui-fenced-code-editor"
-    [ box ~key:"wrap" ~grow:1.0 ~style_class:"ls-code-editor-wrap"
-        [ code_block_actions ~self lang
-        ; row ~key:"ec" ~grow:1.0 ~style_class:"extensions__code"
-            ([ (if (not native) && lang <> "" && not calc then
-                 text ~key:"lang"
-                   ~style_class:"extensions__code-lang"
-                   ~value:(String.lowercase_ascii lang) []
-               else Logseq_el.fragment [])
-             ; row ~key:"ce" ~grow:1.0 ~style_class:"code-editor"
-                 [ (* logseq-codemirror block role: the adapter emits the
-                      textarea#edit-block-<uuid>[data-lang] surface and
-                      mounts CM on it (editor/code_mirror.ml owns the
-                      instance) *)
-                   Logseq_codemirror.cm ~key:"ta" ~uuid:self ~lang
-                     ~value:code
-                     ~read_only:(not editable || self = "" || Ui_services.env_publishing ())
-                     ~source_role:"block"
-                     ~on_event:(fun ~name ~value ~key ->
-                       Code_mirror.on_native_event self ~name
-                         ~value:(Option.map save_source value) ~key)
-                     ()
-                 ; (if not calc || Code_mirror.calc_results_in_tree () then
-                      Logseq_el.fragment []
-                    else calc_results_for code)
-                 ]
-             ]
-            @ extra)
-        ]
-    ]))
+  Render_code.block ~self ~lang ~native ~editable ~extra ~source_role:"block"
+    ~actions:(fun ~instance_key ~calc ->
+      code_block_actions ~self ~instance_key ~calc ~native lang)
+    ~on_event:(fun ~name ~value ~key ->
+      Code_mirror.on_native_event self ~name ~value:(Option.map save_source value) ~key)
+    code)
 
 let has_sub hay needle =
   let n = String.length hay and m = String.length needle in
@@ -447,15 +475,19 @@ let src_eval_el ~(code : string) ~(uuid : string) : t =
    button next to the title that opens the flashcards modal
    ([:modal/show-cards (:db/id block)] -> ls:open-cards {eid}) *)
 let practice_button ~eid =
-  Ui_components.button ~key:"pr" ~variant:`ghost ~size:`sm
-    ~label:(I18n.t "block/practice-cards")
-    ~text:(I18n.t "block/practice")
-    ~on_press:(fun _ ->
-      Ui_services.dom_dispatch_json "ls:open-cards"
-        (match eid with
-         | Some id -> Json.Object [ ("eid", Json.Number (Float.of_int id)) ]
-         | None -> Json.Null))
-    []
+  row ~key:"pr" ~main:`start
+    [ Ui_components.button ~variant:`ghost ~size:`sm ~padding_horizontal:4
+        ~style:(Slot_style.typography ~font_size:"0.75rem" ())
+        ~foreground:"hsl(var(--muted-foreground))"
+        ~label:(I18n.t "block/practice-cards")
+        ~tooltip:(I18n.t "block/practice-cards")
+        ~text:(I18n.t "block/practice")
+        ~on_press:(fun _ ->
+          Ui_services.dom_dispatch_json "ls:open-cards"
+            (match eid with
+             | Some id -> Json.Object [ ("eid", Json.Number (Float.of_int id)) ]
+             | None -> Json.Null))
+        [] ]
 
 let practice_el ~eid =
   Lui_elements.scoped (fun _ ->
@@ -474,8 +506,7 @@ let is_cards_block (b : Model.block) =
 
 (* cljs custom-query*: class-Query blocks render their live query inside
    .custom-query > .bd > .custom-query-results BELOW .block-main-container
-   (a sibling inside .ls-block) — mounted declaratively as a KQuery view
-   (.views-query-inner + raw-source .CodeMirror when the editor is open) *)
+   (a sibling inside .ls-block). Settings mount separately above the results. *)
 let query_below_el ?page_title uuid =
   Ui_components.with_props [ Ui_components.Prop.padding_left 42 ] @@
   box ~key:("cq-" ^ uuid)
@@ -487,6 +518,21 @@ let query_below_el ?page_title uuid =
 
 (* consecutive lines starting with '>' form a mldoc Quote — cljs
    [:blockquote.ls-blockquote (markup-elements-cp config l)] *)
+let quote_surface ?key children =
+  let open Ui_components in
+  with_props
+    [ Prop.position `relative
+    ; Prop.padding_left 20; Prop.padding_right 16; Prop.padding_vertical 8
+    ; Prop.background "var(--ls-page-blockquote-bg-color, var(--lx-gray-04))"
+    ; Prop.foreground "var(--ls-page-blockquote-color)" ]
+    (column ?key ~grow:1. ~min_width:0 ~margin_vertical:8
+      (with_props
+        [ Prop.position `absolute; Prop.inset_left 0.; Prop.inset_top 0.
+        ; Prop.inset_bottom 0.; Prop.pointer_enabled false ]
+        (box ~key:"quote-border" ~width:4
+           ~background:"var(--ls-page-blockquote-border-color, var(--lx-gray-05-alpha, var(--ls-border-color)))"
+           []) :: children))
+
 let quote_line_body l =
   let l = String.trim l in
   let b = String.sub l 1 (String.length l - 1) in
@@ -495,10 +541,10 @@ let quote_line_body l =
   else b
 
 let quote_el ~self lines : t =
-  D.el ~tag:"blockquote" ~style_class:"ls-blockquote"
-    ~attrs:[ ("data-style", "padding:8px 16px;border-left:4px solid var(--ls-page-blockquote-border-color, var(--lx-gray-05-alpha, var(--ls-border-color)));background:var(--ls-page-blockquote-bg-color, var(--lx-gray-04, var(--ls-secondary-background-color)));margin:8px 0") ]
-    (Render_inline.parse ~self
-       (String.concat "\n" (List.map quote_line_body lines)))
+  quote_surface
+    [ D.el ~tag:"blockquote" ~style_class:"ls-blockquote"
+        (Render_inline.parse ~self
+           (String.concat "\n" (List.map quote_line_body lines))) ]
 
 (* consecutive lines starting with '|' form a mldoc Table; a row of
    ---/: cells is a rule — a rule right after row 1 makes it the header
@@ -522,33 +568,58 @@ let table_sep_row cells =
          && String.contains c '-')
        cells
 
+let markdown_table ~self ?query_function header groups : t =
+  let wrapper_class =
+    "table-wrapper classic-table force-visible-scrollbar markdown-table" in
+  let parse = Render_inline.parse ~self ?query_function in
+  Lui_elements.scoped (fun context ->
+    if Lui_ui.host context = Lui_protocol.GenericHost then begin
+      let rows = Option.to_list header @ List.concat groups in
+      let count = List.fold_left (fun n cells -> max n (List.length cells)) 0 rows in
+      (* Share the column sizes across all rows. Short token columns leave
+         the remaining width to cells that need to wrap prose. *)
+      let widths = Array.make count (Some 0) in
+      List.iter (List.iteri (fun index cell ->
+        widths.(index) <- Option.bind widths.(index) (fun longest ->
+          if String.length cell <= 8 &&
+             String.for_all (function
+               | 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '_' | '-' | '.' -> true
+               | _ -> false) cell
+          then Some (max longest (String.length cell))
+          else None))) rows;
+      let row_el ~heading cells =
+        let cells = Array.of_list cells in
+        row ~cross:`stretch ~min_width:0
+          (Array.to_list (Array.mapi (fun index width ->
+             let cell = if index < Array.length cells then cells.(index) else "" in
+             let width, grow, white_space = match width with
+               | Some n -> (max 36 (14 + n * 9), 0., `nowrap)
+               | None -> (0, 1., `normal) in
+             column ~width ~grow ~shrink:0. ~min_width:0 ~padding:6
+               ~border_width:1 ~border_color:"var(--ls-border-color)"
+               ?background:(if heading then Some
+                 "var(--lx-gray-03, var(--ls-tertiary-background-color))" else None)
+               [paragraph ~style_class:"markdown-table-cell-text" ~margin:0
+                  ~min_width:0 ~white_space (parse cell)])
+             widths))
+      in
+      column ~style_class:wrapper_class ~container_relative_frame:`horizontal
+        ~cross:`stretch ~min_width:0
+        (Option.fold ~none:[] ~some:(fun cells -> [row_el ~heading:true cells]) header
+         @ List.concat_map (List.map (row_el ~heading:false)) groups)
+    end else
+      let row_el tag cells =
+        D.el ~tag:"tr" (List.map (fun cell ->
+          D.el ~tag ~attrs:[("scope", "col")] (parse cell)) cells) in
+      D.el ~tag:"div" ~style_class:wrapper_class
+        [D.el ~tag:"table"
+           ~attrs:[("border", "2"); ("cellspacing", "0"); ("cellpadding", "6");
+                   ("rules", "groups"); ("frame", "hsides")]
+           (Option.fold ~none:[] ~some:(fun cells ->
+              [D.el ~tag:"thead" [row_el "th" cells]]) header
+            @ List.map (fun group -> D.el ~tag:"tbody" (List.map (row_el "td") group)) groups)])
+
 let table_el ~self lines : t =
-  let cell_el tag cell =
-    (* cljs tr: every cell carries scope=col + .org-left; contents are
-       map-inline parsed. data-style is the native backend's inline-style
-       channel (the web DOM ignores the attribute): the lui-core.css
-       .classic-table cell border/padding + header fill are stylesheet
-       rules the native renderer cannot see *)
-    D.el ~tag
-      ~attrs:
-        [ ("scope", "col")
-        ; ("data-cell-flow", "inline")
-        ; ( "data-style"
-          , "border:1px solid var(--ls-border-color);padding:6px;\
-             min-width:0;flex:1"
-            ^ (if tag = "th" then
-                 ";background:var(--lx-gray-03,\
-                  var(--ls-tertiary-background-color));\
-                  white-space:nowrap"
-               else "") )
-        ]
-      (Render_inline.parse ~self cell)
-  in
-  let row_el tag cells =
-    D.el ~tag:"tr"
-      ~attrs:[ ("data-style", "display:flex;flex-direction:row;width:100%") ]
-      (List.map (cell_el tag) cells)
-  in
   let rows = List.map table_cells lines in
   let header, body =
     match rows with
@@ -564,22 +635,7 @@ let table_el ~self lines : t =
       ([], []) body
   in
   let groups = List.rev (List.rev cur :: groups) in
-  D.el ~tag:"div"
-    ~style_class:
-      "table-wrapper classic-table force-visible-scrollbar markdown-table"
-    [ D.el ~tag:"table"
-        ~attrs:
-          [ ("border", "2"); ("cellspacing", "0")
-          ; ("cellpadding", "6"); ("rules", "groups")
-          ; ("frame", "hsides") ]
-        ((match header with
-          | Some cells ->
-              [ D.el ~tag:"thead" [ row_el "th" cells ] ]
-          | None -> [])
-         @ List.map
-             (fun g ->
-               D.el ~tag:"tbody" (List.map (row_el "td") g))
-             groups) ]
+  markdown_table ~self header groups
 
 (* split a multi-line title into mldoc-level segments — Quote (> ),
    Table (| ) and plain paragraphs — rendered as siblings like cljs
@@ -715,11 +771,11 @@ let quote_body s =
 
 let quote_el ~self ?query_function body : t =
   D.el ~key:("qbody-" ^ self) ~tag:"div" ~style_class:"block-body"
-    [ D.el ~tag:"blockquote" ~style_class:"ls-blockquote"
-        ~attrs:[ ("data-style", "padding:8px 16px;border-left:4px solid var(--ls-page-blockquote-border-color, var(--lx-gray-05-alpha, var(--ls-border-color)));background:var(--ls-page-blockquote-bg-color, var(--lx-gray-04, var(--ls-secondary-background-color)));margin:8px 0") ]
+    [ quote_surface
+      [ D.el ~tag:"blockquote" ~style_class:"ls-blockquote"
         [ D.el ~tag:"div" ~style_class:"is-paragraph"
             (Render_inline.parse ~self ?query_function ~display_math_row:`Text_width
-               ~hard_breaks:true body @ [ text ~key:"q-newline" ~value:"\n" [] ]) ] ]
+               ~hard_breaks:true body @ [ text ~key:"q-newline" ~value:"\n" [] ]) ] ] ]
 
 (* markdown pipe table — cljs markup renders
    .table-wrapper.classic-table.force-visible-scrollbar.markdown-table >
@@ -768,56 +824,9 @@ let table_parts s =
   | _ -> None
 
 let table_el ~self ?query_function (header, rows) : t =
-  let cell tag c =
-    (* data-style: native inline-style channel — cell border/padding +
-       header fill live in lui-core.css rules the native renderer
-       cannot see *)
-    D.el ~tag
-      ~attrs:
-        [ ("scope", "col")
-        ; ("data-cell-flow", "inline")
-        ; ( "data-style"
-          , "border:1px solid var(--ls-border-color);padding:6px;\
-             min-width:0;flex:1"
-            ^ (if tag = "th" then
-                 ";background:var(--lx-gray-03,\
-                  var(--ls-tertiary-background-color));\
-                  white-space:nowrap"
-               else "") )
-        ]
-      (Render_inline.parse ~self ?query_function c)
-  in
-  D.el ~key:("tbody-" ^ self) ~tag:"div" ~style_class:"block-body"
-    [ D.el ~tag:"div"
-        ~style_class:
-          "table-wrapper classic-table force-visible-scrollbar markdown-table"
-        [ D.el ~tag:"table"
-            ~attrs:
-              [ ("border", "2"); ("cellspacing", "0"); ("cellpadding", "6")
-              ; ("rules", "groups"); ("frame", "hsides")
-              ; ("data-style", "width:98%") ]
-            [ D.el ~tag:"colgroup"
-                (List.map
-                   (fun _ -> D.el ~tag:"col" [])
-                   header)
-            ; D.el ~tag:"thead"
-                [ D.el ~tag:"tr"
-                    ~attrs:
-                      [ ( "data-style"
-                        , "display:flex;flex-direction:row;width:100%" )
-                      ]
-                    (List.map (cell "th") header) ]
-            ; D.el ~tag:"tbody"
-                (List.map
-                   (fun r ->
-                     D.el ~tag:"tr"
-                       ~attrs:
-                         [ ( "data-style"
-                           , "display:flex;flex-direction:row;width:100%"
-                           )
-                         ]
-                       (List.map (cell "td") r))
-                   rows) ] ] ]
+  column ~key:("tbody-" ^ self) ~style_class:"block-body"
+    ~grow:1. ~min_width:0 ~cross:`stretch
+    [markdown_table ~self ?query_function (Some header) [rows]]
 
 let horizontal_rule s =
   let s = String.trim s in
@@ -868,7 +877,7 @@ let title_outer_kind (b : Model.block) =
         let s = b.Model.block_title in
         if src_block s <> None || src_eval_parts s <> None then
           Some `flex
-        else if quote_body s <> None || horizontal_rule s
+        else if quote_body s <> None || horizontal_rule s || table_parts s <> None
              || snd (Str_util.footnote_parts s) <> [] then Some `block
         else Some `inline
 

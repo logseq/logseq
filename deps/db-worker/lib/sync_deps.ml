@@ -1,12 +1,9 @@
 (* Cross-package dependency hooks for the db-sync port.
    The sync layer calls into packages owned by other ports (crypt, outliner
-   ops, search index, outliner op construction). Each entry is an option ref
-   that the owning package's init wires up — same mechanism as
-   Db_tx.transact_pipeline_fn and Undo_redo.apply_history_action.
+   ops, search index). Each entry is an option ref
+   that explicit worker composition wires before endpoints serve traffic.
    Every call site fails fast if the hook is unset (cljs throws on nil fns the
    same way). *)
-
-open Datascript
 
 let missing name = invalid_arg ("sync_deps: not wired: " ^ name)
 
@@ -23,8 +20,9 @@ let encrypt_tx_data : (string -> Wire.t list -> Wire.t list Db_worker_effect.t) 
 let decrypt_tx_data : (string -> Wire.t list -> Wire.t list Db_worker_effect.t) option ref =
   ref None
 
-(* crypt/<ensure-graph-aes-key : repo -> promise<aes-key> *)
-let ensure_graph_aes_key : (string -> Wire.t Db_worker_effect.t) option ref = ref None
+(* crypt/<ensure-graph-aes-key : repo -> graph-id option -> promise<aes-key> *)
+let ensure_graph_aes_key :
+    (string -> string option -> Wire.t Db_worker_effect.t) option ref = ref None
 
 (* crypt/graph-e2ee? : db -> bool *)
 let graph_e2ee : (Datascript.db -> bool) option ref = ref None
@@ -73,98 +71,12 @@ let grant_graph_access :
     (string -> string -> Wire.t list -> unit Db_worker_effect.t) option ref =
   ref None
 
-(* ---- outliner/op-construct package ---- *)
-
-(* op-construct/derive-history-outliner-ops :
-   db-before db-after tx-data tx-meta ->
-   {:forward-outliner-ops, :inverse-outliner-ops} wire maps *)
-let derive_history_outliner_ops :
-    (db -> db -> Wire.t list -> (Wire.t * Wire.t) list ->
-     Wire.t * Wire.t) option ref =
-  ref None
-
-(* op-construct/semantic-outliner-ops : set of op keywords *)
-let semantic_outliner_ops : (string -> bool) option ref = ref None
-
-(* op-construct/assert-no-numeric-entity-ids! : conn ops stage *)
-let assert_no_numeric_entity_ids :
-    (Datascript.conn -> Wire.t list -> string -> unit) option ref =
-  ref None
-
-(* op-construct/rewrite-block-title-with-retracted-refs : db block-map -> block-map *)
-let rewrite_block_title_with_retracted_refs :
-    (Datascript.db -> Wire.t -> Wire.t) option ref =
-  ref None
-
-(* outliner-op/apply-ops! : conn ops opts -> tx-report *)
-let outliner_apply_ops :
-    (Datascript.conn -> Wire.t list -> (string * value) list -> tx_report)
-    option ref =
-  ref None
-
-(* outliner-page/create! : conn title opts -> tx-report *)
-let outliner_page_create :
-    (Datascript.conn -> string -> (string * value) list -> tx_report) option ref =
-  ref None
-
-(* outliner-page/delete! : conn page-uuid opts -> tx-report *)
-let outliner_page_delete :
-    (Datascript.conn -> string -> (string * value) list -> tx_report) option ref =
-  ref None
-
-(* outliner-property/upsert-property! : conn property-id schema opts *)
-let outliner_upsert_property :
-    (Datascript.conn -> entity_ref -> (Wire.t * Wire.t) list ->
-     (string * value) list -> tx_report) option ref =
-  ref None
-
-(* outliner-core replay fns — each takes conn then its cljs args *)
-let outliner_save_block :
-    (Datascript.conn -> Wire.t -> (string * value) list -> tx_report) option ref =
-  ref None
-
-let outliner_insert_blocks :
-    (Datascript.conn -> Wire.t -> Wire.t -> (string * value) list -> tx_report)
-    option ref =
-  ref None
-
-let outliner_move_blocks :
-    (Datascript.conn -> Wire.t -> Wire.t -> bool -> tx_report) option ref =
-  ref None
-
-let outliner_move_blocks_up_down :
-    (Datascript.conn -> Wire.t -> bool -> (string * value) list -> tx_report)
-    option ref =
-  ref None
-
-let outliner_indent_outdent_blocks :
-    (Datascript.conn -> Wire.t -> bool -> (string * value) list -> tx_report)
-    option ref =
-  ref None
-
-let outliner_delete_blocks :
-    (Datascript.conn -> Wire.t -> (string * value) list -> tx_report) option ref =
-  ref None
-
-(* outliner-template/apply-template -> option 'apply-template' op impl *)
-let outliner_apply_template :
-    (Datascript.conn -> Wire.t -> (string * value) list -> tx_report) option ref =
-  ref None
-
-(* outliner-recycle/restore-tx-data + permanently-delete-tx-data exist in
-   Outliner_recycle — no hook needed for them. *)
-
 (* ---- search package ---- *)
 
 (* frontend.worker.search/truncate-table! — wipe the search sqlite table *)
 let search_truncate_table : (Sqlite.db -> unit) option ref = ref None
 
 (* ---- worker pipeline / misc ---- *)
-
-(* handler file for :capture-error reporting — cljs posts to the shared
-   service channel; OCaml posts Comlink.post_message. *)
-
-(* entity-plus/lookup-kv-then-entity equivalent lives in Ldb. *)
 
 (* outliner-op/import-edn-data : conn export-map import-options -> result *)
 let batch_import_edn_fn :
@@ -177,6 +89,10 @@ let canonical_blocks_fn :
   ref None
 
 (* ---- lifecycle endpoints owned by other packages ---- *)
+
+let repair_confirmed_base :
+    (?through:int -> string -> Sync_state.client -> unit Db_worker_effect.t) option ref =
+  ref None
 
 (* thread-api/db-sync-close-db : repo -> unit *)
 let close_db : (string -> unit Db_worker_effect.t) option ref = ref None
@@ -193,21 +109,15 @@ let create_or_open_db :
     (string -> Wire.t -> Wire.t Db_worker_effect.t) option ref =
   ref None
 
+(* An install can return the verified checksum and the DataScript commit it covers. *)
+let open_snapshot :
+    (string -> (Sqlite.db -> (string * int) option) -> Wire.t Db_worker_effect.t) option ref =
+  ref None
+
 (* thread-api/db-sync-rehydrate-large-titles : repo graph-id -> unit *)
 let rehydrate_large_titles :
     (string -> string -> unit Db_worker_effect.t) option ref =
   ref None
-
-(* ---- worker-undo-redo / platform hooks (owned by other packages) ---- *)
-
-(* worker-undo-redo/gen-undo-ops! : repo tx-report tx-id apply-history-action!
-   -> unit *)
-let gen_undo_ops :
-    (string -> Datascript.tx_report -> string -> unit) option ref =
-  ref None
-
-(* worker-undo-redo/clear-history! : repo -> unit *)
-let clear_history : (string -> unit) option ref = ref None
 
 (* platform capture-error reporting (:capture-error channel post) *)
 let capture_error : (string -> Wire.t -> Wire.t -> unit) option ref = ref None

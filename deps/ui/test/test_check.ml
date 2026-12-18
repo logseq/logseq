@@ -90,6 +90,7 @@ let block ?(children = []) uuid title : Model.block =
 
 let page blocks : Model.page =
   { Model.page_title = "p"
+  ; page_navigation_title = None
   ; page_uuid = Some "p"
   ; page_db_collapsable = false
   ; page_recycled = false
@@ -108,6 +109,7 @@ let page blocks : Model.page =
   ; page_tag_db_ids = []
   ; page_tag_icons = []
   ; page_blocks = blocks
+  ; page_outline_pending = false
   ; page_linked_refs = []
   ; page_parents = []
   }

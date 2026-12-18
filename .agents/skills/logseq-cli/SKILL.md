@@ -29,7 +29,7 @@ Use `logseq` to inspect and edit graph entities, run Datascript queries, and con
 - `doctor`
 - `sync status|start|stop|upload|download|asset download|remote-graphs|ensure-keys|grant-access|config set|get|unset`
 - Authentication: `login|logout`
-- Utilities: `agent bridge`, `completion`, `debug`, `example`, `skill`
+- Utilities: `bot listen`, `completion`, `debug`, `example`, `skill`
 
 ## Global options
 
@@ -112,7 +112,7 @@ Use `logseq` to inspect and edit graph entities, run Datascript queries, and con
 ## Tips
 
 - `query list` returns both built-ins and `custom-queries` from `cli.edn`.
-- `agent bridge` starts/reuses db-worker-node, listens to db-worker-node events, scans routable tasks on startup and each event, starts one in-process master Codex session, and dispatches matched task/comment requests to that session.
+- `bot listen --bot <name>` registers a page named `<name>` with `#bot`, ensures `[[<name>/memory]]` exists, and processes top-level Journal blocks that reference the Bot page. Each block has a persistent session. The default agent is Codex. Use `--agent devin` with a signed-in Devin CLI for cloud sessions.
 - `show --id` and `remove block --id` accept one positive db/id or a bracketed list such as `'[123,456]'`. Their id parser splits integers on commas or whitespace; it does not parse EDN.
 - `upsert block` enters update mode when `--id` or `--uuid` is provided.
 - If `logseq` reports that it doesn’t have read/write permission for `root-dir`, then check filesystem permissions or set `LOGSEQ_CLI_ROOT_DIR`.

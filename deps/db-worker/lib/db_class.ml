@@ -198,7 +198,7 @@ let class_extends_rules_edn =
 (* db-class/get-structured-children — the recursive (class-extends)
    rule query plus cljs (remove #{eid}). *)
 let get_structured_children db (eid : entity_id) : entity_id list =
-  q_string db
+  Ds_timed.q_string ~caller:__FUNCTION__ db
     "[:find [?c ...] :in $ ?p % :where (class-extends ?p ?c)]"
     ~inputs:
       [ Arg_scalar (Result_entity eid);
@@ -324,6 +324,21 @@ let hidden_class_object_eid db (eid : entity_id) (idx : class_object_hidden_inde
     && hidden_by_ancestor db eid ~hide_eids:idx.hide_eids
          ~deleted_eids:idx.deleted_eids
 
+(* Share visibility checks across classes, stopping at the requested window. *)
+let class_object_ids_for_classes db class_ids limit =
+  let hidden = class_object_hidden_index db in
+  let seen = Hashtbl.create 31 in
+  List.to_seq class_ids
+  |> Seq.flat_map (fun id -> datoms db Avet ~a:"block/tags" ~v:(Ref id) ())
+  |> Seq.filter_map (fun (d : datom) ->
+       if Hashtbl.mem seen d.e then None
+       else begin
+         Hashtbl.add seen d.e ();
+         if hidden_class_object_eid db d.e hidden then None else Some d.e
+       end)
+  |> Seq.take (max 0 limit)
+  |> List.of_seq
+
 (* db-class/filter-visible-class-object-ids *)
 let filter_visible_class_object_ids db (eids : entity_id list) : entity_id list =
   let idx = class_object_hidden_index db in
@@ -338,7 +353,7 @@ let filter_visible_class_object_ids db (eids : entity_id list) : entity_id list 
     eids
 
 (* db-class/class-object-eids *)
-let class_object_eids db (class_id : entity_id) : entity_id list =
+let class_object_eids ?(narrow = Fun.id) db (class_id : entity_id) : entity_id list =
   let class_children = get_structured_children db class_id in
   let seen = Hashtbl.create 7 in
   let class_ids =
@@ -356,6 +371,7 @@ let class_object_eids db (class_id : entity_id) : entity_id list =
        List.map (fun (d : datom) -> d.e)
          (List.of_seq (datoms db Avet ~a:"block/tags" ~v:(Ref id) ())))
     class_ids
+  |> narrow
   |> filter_visible_class_object_ids db
 
 (* db-class/get-class-object-ids *)
@@ -363,9 +379,9 @@ let class_object_eids db (class_id : entity_id) : entity_id list =
    to throw — the offset-window path must not walk hidden ancestors. *)
 let get_class_object_ids_calls = ref 0
 
-let get_class_object_ids db (class_id : entity_id) : entity_id list =
+let get_class_object_ids ?narrow db (class_id : entity_id) : entity_id list =
   incr get_class_object_ids_calls;
-  class_object_eids db class_id
+  class_object_eids ?narrow db class_id
 
 (* db-class/get-class-objects *)
 (* Test instrumentation: cljs view_test asserts get-class-objects is
@@ -395,7 +411,7 @@ let property_object_eids db (prop_ident : string) : entity_id list =
       (or [?b ?prop _] \
           (object-has-class-property? ?b ?prop))]]"
   in
-  q_string db
+  Ds_timed.q_string ~caller:__FUNCTION__ db
     "[:find [?b ...] :in $ % ?prop :where \
      (has-property-or-object-property? ?b ?prop)]"
     ~inputs:

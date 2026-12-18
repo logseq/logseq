@@ -872,6 +872,57 @@ let () =
                (Array.length args = 2 && args.(0) == raw_req && args.(1) == raw)
                true)
 
+let () =
+  Fest.Promise.test "mcp-block-tools-call-cli-api-test" (fun () ->
+      let calls = ref [] in
+      let call_api method_ args =
+        calls := (method_, args) :: !calls;
+        Js.Promise.resolve Js.Json.null
+      in
+      let insert_args =
+        js_obj
+          [ ("targetId", Js.Json.string "target-uuid")
+          ; ("position", Js.Json.string "append")
+          ; ("blocks", Js.Json.array [| js_obj [ ("title", Js.Json.string "child") ] |])
+          ; ("dry-run", Js.Json.boolean true)
+          ]
+      in
+      let move_args =
+        js_obj
+          [ ("blockIds", Js.Json.array [| Js.Json.string "block-uuid" |])
+          ; ("targetId", Js.Json.string "target-uuid")
+          ; ("position", Js.Json.string "last-child")
+          ; ("dry-run", Js.Json.boolean false)
+          ]
+      in
+      let* _ = Electron_mcp_server.api_insert_block_tree call_api insert_args in
+      let* _ = Electron_mcp_server.api_move_blocks call_api move_args in
+      let methods = List.rev_map fst !calls in
+      Fest.expect
+      |> Fest.deep_equal methods
+           [ "logseq.cli.insertBlockTree"; "logseq.cli.moveBlocks" ];
+      let first_args = snd (List.nth (List.rev !calls) 0) in
+      let second_args = snd (List.nth (List.rev !calls) 1) in
+      let array_item json index =
+        match Js.Json.decodeArray json with
+        | Some arr when Array.length arr > index -> arr.(index)
+        | _ -> Js.Json.null
+      in
+      Fest.expect
+      |> Fest.deep_equal
+           (Option.bind (field (array_item first_args 0) "targetId") Js.Json.decodeString)
+           (Some "target-uuid");
+      Fest.expect
+      |> Fest.deep_equal
+           (Option.bind (field (array_item second_args 0) "position") Js.Json.decodeString)
+           (Some "last-child");
+      Fest.expect
+      |> Fest.deep_equal
+           (List.exists (fun (name, _, _) -> name = "insertBlockTree") Electron_mcp_server.api_tools
+            && List.exists (fun (name, _, _) -> name = "moveBlocks") Electron_mcp_server.api_tools)
+           true;
+      Js.Promise.resolve ())
+
 (* ---------- electron.cli-install-test -> Electron_cli_install ---------- *)
 
 let path_join (parts : string list) : string = String.concat "/" parts

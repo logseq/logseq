@@ -244,7 +244,21 @@ let pane_body _st (leaf : L.leaf) =
                 ~style_class:"scrollbar-spacing"
                 ~accessibility_identifier:(Printf.sprintf "pscroll-%d" leaf.leaf_id)
                 ~data_attrs:[ ("style", "overscroll-behavior:contain") ]
-                [ Right_sidebar_view.item_body sst 0 it ]
+                [ Lui_elements.scoped (fun ctx ->
+                    let blocks =
+                      Logseq_el.own ctx
+                        (Signal.map
+                           (fun (items : Sidebar_state.item list) ->
+                             match
+                               List.find_opt
+                                 (fun (it : Sidebar_state.item) -> it.Sidebar_state.key = item_key)
+                                 items
+                             with
+                             | Some it -> it.Sidebar_state.blocks
+                             | None -> [])
+                           (Signal.value sst.Sidebar_state.items))
+                    in
+                    Right_sidebar_view.item_body ~blocks sst 0 it) ]
           | None -> box ~key ~grow:1. [])
       | None -> box ~key ~grow:1. [])
   | _ -> (
@@ -277,7 +291,21 @@ let pane_body _st (leaf : L.leaf) =
                                   ~query:(Logseq_el.own ctx (Signal.constant ctx.Lui_ui.ui_scheduler it.Sidebar_state.title)) ctx)
                            else None
                          in
-                         Right_sidebar_view.item_body ?search sst 0 it)
+                         let blocks =
+                           Logseq_el.own ctx
+                             (Signal.map
+                                (fun (items : Sidebar_state.item list) ->
+                                  match
+                                    List.find_opt
+                                      (fun (candidate : Sidebar_state.item) ->
+                                        candidate.Sidebar_state.key = it.Sidebar_state.key)
+                                      items
+                                  with
+                                  | Some current -> current.Sidebar_state.blocks
+                                  | None -> [])
+                                (Signal.value sst.Sidebar_state.items))
+                         in
+                         Right_sidebar_view.item_body ?search ~blocks sst 0 it)
                    | None -> blocks_body ~key:(key ^ "-bd") scope it) ] ]
       | None -> box ~key ~grow:1. [])
 

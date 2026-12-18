@@ -1,7 +1,6 @@
-(* Page dropdown/context menu and the alertdialog confirm — hand-rolled
-   Logseq_el markup because e2e requires div[role='menuitem'] >
-   div.text and div[role='alertdialog'], which LUI menu/dialog nodes do
-   not emit. *)
+(* Page dropdown/context menu — hand-rolled Logseq_el markup because e2e
+   requires div[role='menuitem'] > div.text, which LUI menu nodes do
+   not emit. Confirms ride the shared Dialogs_state stack. *)
 
 open Lui_elements
 open Promise_ext
@@ -57,12 +56,19 @@ let page_items (p : Model.page) =
                       | Some d -> d = Dates.today_journal_day ()
                       | None -> false)
                 in
-                Runtime.send
-                  (Action.Confirm_set
-                     (Some
-                        (Model.Confirm_delete_page
-                           (u, p.page_title, permanent))));
-                Runtime.flush ()
+                Runtime.send (Action.Page_menu_set None);
+                Runtime.flush ();
+                let repo = Runtime.repo () in
+                Dialogs_state.ask
+                  ~title:
+                    (if permanent then (I18n.t "page.delete/permanent-confirm-title")
+                     else (I18n.t "page.delete/confirm-title"))
+                  ~desc:("- " ^ p.page_title)
+                  ?warning:(if permanent then None else Some (I18n.t "page.delete/incoming-links-warning"))
+                  ~destructive:true
+                  ~on_confirm:(fun () ->
+                    if Runtime.repo () = repo then
+                      ignore (Page_ops.delete u)) ()
             | None -> ()) ]
   in
   let fav =
@@ -108,10 +114,15 @@ let page_items (p : Model.page) =
         match p.page_db_id with
         | Some id ->
             [ item "cvt2p" (I18n.t "page.convert/tag-to-page-action") (fun () ->
-                  Runtime.send
-                    (Action.Confirm_set
-                       (Some (Model.Confirm_convert_tag_to_page id)));
-                  Runtime.flush ()) ]
+                  Runtime.send (Action.Page_menu_set None);
+                  Runtime.flush ();
+                  let repo = Runtime.repo () in
+                  Dialogs_state.ask
+                    ~title:(I18n.t "page.convert/tag-to-page-action")
+                    ~desc:(I18n.t "page.convert/tag-to-page-confirm-desc")
+                    ~on_confirm:(fun () ->
+                      if Runtime.repo () = repo then
+                        ignore (Page_ops.convert_tag_to_page id)) ()) ]
         | None -> [])
     | false, true, _ -> (
         match p.page_db_id with
@@ -135,24 +146,45 @@ let page_items (p : Model.page) =
   in
   let plugin_items =
     (* cljs page-menu-item simple commands append after the builtin
-       entries; ctx carries the clicked page name *)
-    List.map
-      (fun (pid, key, label) ->
-        item ("plugin-" ^ pid ^ "-" ^ key) label (fun () ->
-            Runtime.send (Action.Page_menu_set None);
-            Plugin_host.exec_simple_command
-              ~ctx:
-                (Js.Dict.fromList
-                   [ ("page", Js.Json.string p.Model.page_title) ])
-              pid key))
-      (Plugin_host.simple_commands_of_type "page-menu-item")
+       entries; ctx carries the clicked page name. The global Plugins
+       preference hides them while a restart is pending. *)
+    if Settings_state.plugin_system () then
+      List.map
+        (fun (pid, key, label) ->
+          item ("plugin-" ^ pid ^ "-" ^ key) label (fun () ->
+              Runtime.send (Action.Page_menu_set None);
+              Plugin_host.exec_simple_command
+                ~ctx:
+                  (Js.Dict.fromList
+                     [ ("page", Js.Json.string p.Model.page_title) ])
+                pid key))
+        (Plugin_host.simple_commands_of_type "page-menu-item")
+    else []
+  in
+  let rename =
+    match p.page_uuid, p.page_built_in, p.page_journal_day with
+    | Some _, false, None ->
+        [ item "rename" (I18n.t "page/rename") (fun () ->
+              Runtime.send (Action.Page_menu_set None);
+              Runtime.send Action.Title_edit_start;
+              Runtime.flush ()) ]
+    | _ -> []
   in
   let copy_url = if Platform.desktop then
       [item "copy-url" (I18n.t "page/copy-url") (fun () ->
         Runtime.send (Action.Page_menu_set None); Page_ops.copy_url p.page_uuid)] else [] in
   let public = if Platform.desktop then Option.to_list (Option.map public_item p.page_uuid) else [] in
-  fav @ copy_url @ del @ export_page @ publish_page @ public @ convert @ dev
-  @ plugin_items
+  (* cljs header.cljs: a zoomed block is not a page entity, so only the
+     favorite/publish fallback entries belong in its page menu. *)
+  let zoomed_block =
+    match (Runtime.model ()).Model.route with
+    | Model.Block_zoom _ -> true
+    | _ -> false
+  in
+  if zoomed_block then fav @ publish_page
+  else
+    fav @ rename @ copy_url @ del @ export_page @ publish_page @ public @ convert @ dev
+    @ plugin_items
 
 (* Keep separators and the first/last non-separator graphemes intact. *)
 let mask_email email =
@@ -184,15 +216,18 @@ let mask_email email =
 (* cljs header.cljs logged-in user block: separator + inert menuitem
    with username, masked email (eye toggle) and a hover-reveal logout
    ghost button (cljs prevents the menuitem's own select) *)
-let user_item () : Lui_elements.t =
+let user_item ?(on_sign_out = fun () -> ()) () : Lui_elements.t =
  Lui_elements.scoped (fun ctx ->
   let username = Option.value (Rtc_flows.username ()) ~default:"" in
   let email = Option.value (Rtc_flows.email ()) ~default:"" in
   let masked = Signal.state ctx.Lui_ui.ui_scheduler true in
+  let hovered = Signal.state ctx.Lui_ui.ui_scheduler false in
   let maskedv = (Signal.value masked) in
   (* e2e requires div[role='menuitem'] — role/tabindex ride data_attrs;
      data-menu-tail keeps it out of the open-time initial highlight *)
   (box ~key:"acct-user" ~style_class:"ui__dropdown-menu-item group"
+    ~on_pointer_enter:(fun _ -> Signal.set hovered true)
+    ~on_pointer_leave:(fun _ -> Signal.set hovered false)
     ~data_attrs:
       [ ("style", "width:100%")
       ; ("role", "menuitem"); ("tabindex", "-1"); ("data-menu-tail", "") ]
@@ -203,19 +238,22 @@ let user_item () : Lui_elements.t =
              (hover-reveal via .group) *)
           row ~key:"u-top" ~main:`space_between ~cross:`center ~grow:1.
             [ text ~key:"u-name" ~font_weight:700 ~value:username []
-            ; Ui_components.icon_button ~key:"u-logout" ~variant:`ghost ~size:`icon
-                ~style_class:"ui__button as-ghost"
-                ~label:(I18n.t "ui/logout") ~icon:(`app "logout")
-                ~on_press:(fun _ ->
-                  (let* () = Rtc_flows.sign_out () in
-                   Runtime.send (Action.Page_menu_set None);
-                   Runtime.flush ();
-                   Js.Promise.resolve ())
-                  |> Js.Promise.catch (fun _ ->
-                       Toast.error (I18n.t "account/sign-out-error");
-                       Js.Promise.resolve ())
-                  |> ignore)
-                []
+            ; Ui_parts.float_prop Lui_protocol.Opacity
+                ~value:(reactive (fun h -> if h then 1. else 0.) (Signal.value hovered))
+                (Ui_components.icon_button ~key:"u-logout" ~variant:`ghost ~size:`icon
+                   ~style_class:"ui__button as-ghost"
+                   ~label:(I18n.t "ui/logout") ~icon:(`app "logout")
+                   ~on_press:(fun _ ->
+                     (let* () = Rtc_flows.sign_out () in
+                      on_sign_out ();
+                      Runtime.send (Action.Page_menu_set None);
+                      Runtime.flush ();
+                      Js.Promise.resolve ())
+                     |> Js.Promise.catch (fun _ ->
+                          Toast.error (I18n.t "account/sign-out-error");
+                          Js.Promise.resolve ())
+                     |> ignore)
+                   [])
             ]
         ; row ~key:"u-mail" ~cross:`center
             [ text ~key:"u-addr-t"
@@ -250,11 +288,14 @@ let global_items () =
   [ icon_item "settings" (I18n.t "nav/settings") "settings" (fun () ->
         close ();
         Sidebar_state.open_dialog "settings")
-  ; icon_item "plugins" (I18n.t "nav/plugins") "apps" (fun () ->
-        close ();
-        Sidebar_state.open_dialog "plugins")
-  ; icon_item "appearance" (I18n.t "nav/appearance") "color-swatch" (fun () ->
-        Runtime.toggle_appearance ())
+  ]
+  @ (if Settings_state.plugin_system () then
+       [ icon_item "plugins" (I18n.t "nav/plugins") "apps" (fun () ->
+             close ();
+             Sidebar_state.open_dialog "plugins") ]
+     else [])
+  @ [ icon_item "appearance" (I18n.t "nav/appearance") "color-swatch" (fun () ->
+        Runtime.send (Action.Appearance_set true))
   ; icon_item "recycle" (I18n.t "storage.recycle/title") "trash" (fun () ->
         close ();
         Runtime.mark_nav ();
@@ -267,7 +308,19 @@ let global_items () =
         Ui_services.nav_set_hash "#/import")
   ]
   @
-  if Rtc_flows.logged_in () then
+  if Rtc_flows.logged_in () && Ui_services.env_component_menus () then
+    let label = match Rtc_flows.username (), Rtc_flows.email () with
+      | Some username, _ when username <> "" -> username
+      | _, Some email -> mask_email email
+      | _ -> I18n.t "ui/logout" in
+    [ separator "acct-hr";
+      icon_item "acct" label "user" (fun () ->
+        close ();
+        Option.iter (fun anchor ->
+          Views_popup.show_custom ~anchor ~align_end:true ~cls:""
+            (user_item ~on_sign_out:Views_popup.close_all ()))
+          (Ui_services.dom_by_id "toolbar-dots-btn")) ]
+  else if Rtc_flows.logged_in () then
     [ separator "acct-hr"; user_item () ]
   else
     (* cljs mounts the session tail after the menu's nav list syncs, so
@@ -296,6 +349,7 @@ let view (ax, atop, abot, with_app_items) (p : Model.page option) =
       align = (if with_app_items then `end_ else `center); offset = 0.;
       align_offset = (if with_app_items then -33. else 0.)})
     ~role:`menu ~width:(if with_app_items then 256 else 280)
+    ~data_attrs:["data-app-menu", "true"]
     ~on_appear:(fun _ ->
       if with_app_items then
         (if not (Editor_keys.page_menu_navigated ()) then
@@ -321,114 +375,26 @@ let view (ax, atop, abot, with_app_items) (p : Model.page option) =
      | Some p, false -> page_items p
      | None, _ -> global_items ()))
 
-(* div[role='alertdialog'] — Confirm / Cancel *)
-let confirm_view (c : Model.confirm) =
-  let icon_opt, title, desc, desc_cls, act =
-    match c with
-    | Model.Confirm_delete_page (u, page_title, permanent) ->
-        ( Some (Icons.icon ~size:18. "alert-triangle")
-        , (if permanent then (I18n.t "page.delete/permanent-confirm-title")
-           else (I18n.t "page.delete/confirm-title"))
-        , "- " ^ page_title
-        , "ls-confirm-desc"
-        , fun () -> ignore (Page_ops.delete u) )
-    | Model.Confirm_convert_tag_to_page id ->
-        ( None
-        , (I18n.t "page.convert/tag-to-page-action")
-        , (I18n.t "page.convert/tag-to-page-confirm-desc")
-        , "ls-confirm-desc"
-        , fun () -> ignore (Page_ops.convert_tag_to_page id) )
-    | Model.Confirm_delete_asset u ->
-        ( None
-        , (I18n.t "asset/confirm-delete-image")
-        , ""
-        , "ls-confirm-desc"
-        , fun () -> Asset_dom.delete_asset u )
-  in
-  let close () =
-    Runtime.send (Action.Confirm_set None);
-    Runtime.flush ()
-  in
-  (* cljs dialog-confirm! mounts a Radix AlertDialog — outside presses
-     do NOT dismiss; only Escape and the footer buttons close it.
-     ~grow/~main/~cross fill + center inside the native cover layer
-     (web places the same scrim with position:fixed) *)
-  Ui_components.alert_dialog_overlay ~key:"alertdlg-overlay"
-    [ (* e2e requires div[role='alertdialog'] *)
-      Ui_components.alert_dialog_content ~key:"alertdlg"
-        ~data_attrs:[ ("role", "alertdialog") ]
-        [ (* cljs dialog-confirm title: flex gap-2 items-center > icon +
-             text; the heading kind is a leaf, so the row carries the
-             pair and ~as_ keeps the h2 tag *)
-          (match icon_opt with
-           | Some i ->
-               row ~key:"adlg-tw" ~gap:8 ~cross:`center
-                 ~style_class:"ls-alert-title"
-                 [ i
-                 ; (* grow + min_width:0 so a long title shrinks inside
-                      the row and wraps instead of overflowing the
-                      dialog's overflow:hidden edge (taffy does not
-                      model text min-content shrink) *)
-                   heading ~key:"adlg-t" ~level:`h2 ~as_:`H2 ~grow:1.
-                     ~min_width:0 ~font_size:"1.125rem" ~font_weight:600
-                     ~line_height:"1.75rem"
-                     ~style_class:"ui__alert-dialog-title" ~value:title []
-                 ]
-           | None ->
-               heading ~key:"adlg-t" ~level:`h2 ~as_:`H2
-                 ~font_size:"1.125rem" ~font_weight:600 ~line_height:"1.75rem"
-                 ~style_class:"ui__alert-dialog-title" ~value:title [])
-        ; (* cljs dialog-confirm! sends the description as :content —
-             it lands in div.ui__alert-dialog-main-content (a grid sibling
-             of the header), not as ui__alert-dialog-description *)
-          (if desc = "" then Logseq_el.nothing
-           else
-             Ui_components.alert_dialog_main_content ~key:"adlg-dw"
-               [ text ~key:"adlg-d" ~style_class:desc_cls ~value:desc
-                   ~font_size:"0.875rem"
-                   ~foreground:"var(--ls-secondary-text-color, \
-                      hsl(var(--muted-foreground)))" [] ])
-        ; Ui_components.alert_dialog_footer ~key:"adlg-f"
-            [ (* cljs dialog-confirm footer buttons are :size :sm *)
-              Ui_components.button ~key:"adlg-cancel" ~variant:`outline ~size:`sm
-                ~text:(I18n.t "ui/cancel") ~style_class:"ui__button"
-                ~on_press:(fun _ -> close ()) []
-            ; Ui_components.button ~key:"adlg-confirm" ~variant:`primary ~size:`sm
-                ~text:(I18n.t "ui/confirm") ~style_class:"ui__button"
-                ~on_press:(fun _ ->
-                  close ();
-                  act ())
-                []
-            ]
-        ]
-    ]
-
-(* cljs right-sidebar/get-current-page falls back to today's journal on
-   every route that isn't :page/:file — the toolbar dots menu always
-   offers the page section *)
+(* Context menus have an explicit target. Only journal views can use
+   today's journal as an implicit toolbar target. *)
 let resolve_menu_page (m : Model.t) uuid =
   let by_uuid u (p : Model.page) = p.page_uuid = Some u in
   match uuid, m.route_page with
   | Some u, Some p when by_uuid u p -> m.route_page
   | Some u, _ -> List.find_opt (by_uuid u) m.journals
-  | None, Some _ -> m.route_page
-  | None, None ->
+  | None, _ ->
+    match m.route with
+    | Model.Page _ | Model.Block_zoom _ | Model.Library -> m.route_page
+    | Model.Home | Model.Journals ->
       List.find_opt
         (fun (p : Model.page) ->
           p.page_journal_day = Some (Dates.today_journal_day ()))
         m.journals
+    | _ -> None
 
 (* stop overlay clicks from leaking to the dialog handler *)
 let dialog_view (m : Model.t) =
   match m.page_menu with
   | Some (ax, atop, abot, with_app, uuid) ->
       view (ax, atop, abot, with_app) (resolve_menu_page m uuid)
-  | None -> (
-      match m.confirm with
-      | Some c ->
-          Ui_parts.viewport_cover
-            (popover ~key:"page-confirm-layer" ~style_class:"ls-dialog-layer"
-               ~transition:Ui_components.popover_transition
-               ~on_dismiss:(fun _ -> Runtime.send (Action.Confirm_set None); Runtime.flush ())
-               [ confirm_view c ])
-      | None -> Logseq_el.nothing)
+  | None -> Logseq_el.nothing

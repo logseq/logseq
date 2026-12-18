@@ -17,11 +17,13 @@ if command -v sha256sum >/dev/null 2>&1; then
 else
   echo "$SHA256  $ZIP" | shasum -a 256 -c -
 fi
-# unzip is missing on the Windows image; there bsdtar handles zip.
+# Git Bash can shadow Windows bsdtar with GNU tar, which cannot read ZIP.
+bsdtar=tar
+if [ "${OS:-}" = Windows_NT ]; then bsdtar="$SYSTEMROOT/System32/tar.exe"; fi
 unzip -o -j -q "$ZIP" "sqlite-amalgamation-$VER/sqlite3.c" \
     "sqlite-amalgamation-$VER/sqlite3.h" \
     "sqlite-amalgamation-$VER/sqlite3ext.h" -d . 2>/dev/null || \
-  tar -xf "$ZIP" --strip-components=1 \
+  "$bsdtar" -xf "$ZIP" --strip-components=1 \
     "sqlite-amalgamation-$VER/sqlite3.c" \
     "sqlite-amalgamation-$VER/sqlite3.h" \
     "sqlite-amalgamation-$VER/sqlite3ext.h"

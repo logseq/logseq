@@ -140,7 +140,7 @@ let heading_route_name (block : entity) : string option =
 
 (* heading-route-candidates — heading blocks of the page. *)
 let heading_route_candidates db (page_id : entity_id) : entity list =
-  q_string db
+  Ds_timed.q_string ~caller:__FUNCTION__ db
     ~inputs:[ Arg_scalar (Result_entity page_id) ]
     "[:find [?block ...]
       :in $ ?page-id
@@ -408,14 +408,10 @@ let replace_tag_ref ?(caseless = true) (content : string) (page_name : string)
 (* db-content/replace-page-ref *)
 let replace_page_ref (content : string) (page_name : string) (id : string) : string =
   let page = page_ref page_name and wrapped_id = page_ref id in
-  let re =
-    (* cljs (str "(?i)" ...) *)
-    Regexp.compile ~caseless:true
-      ("(^|[^#])" ^ Common_util.escape_regex_chars page)
-  in
+  let re = Regexp.compile ~caseless:true (Common_util.escape_regex_chars page) in
   Regexp.replace_all re
-    ~f:(fun ~match_:_ ~groups ~offset:_ ~input:_ ->
-      (match groups.(1) with Some l -> l | None -> "") ^ wrapped_id)
+    ~f:(fun ~match_ ~groups:_ ~offset ~input ->
+      if offset > 0 && input.[offset - 1] = '#' then match_ else wrapped_id)
     content
 
 (* db-content/replace-page-ref-with-id *)
@@ -431,30 +427,31 @@ let ref_replacement_title (ref : (attr * value) list) : string option =
   | Some s when not (Common_util.uuid_string s) -> Some s
   | _ -> ref_map_string ref "block/title"
 
+(* Extracted refs are raw values (maps or [:block/uuid uuid] vectors). *)
+let ref_pairs_of_value (r : value) : (attr * value) list option =
+  match r with
+  | Map _ ->
+      let pairs = pairs_of_map_value r in
+      (match ref_map_string pairs "block.temp/original-page-name" with
+       | Some s when Common_util.uuid_string s ->
+           Some
+             (List.filter
+                (fun (k, _) -> k <> "block.temp/original-page-name")
+                pairs)
+       | _ -> Some pairs)
+  | Vector (Keyword "block/uuid" :: v :: _) ->
+      Some [ ("block/uuid", v); ("block/title", String "block/uuid") ]
+  | Tuple (Some (Keyword "block/uuid") :: Some v :: _) ->
+      Some [ ("block/uuid", v); ("block/title", String "block/uuid") ]
+  | _ -> None
+
 (* db-content/title-ref->id-ref — refs are raw values (maps or
    [:block/uuid uuid] vectors) as they appear in extracted :block/refs. *)
 let title_ref_to_id_ref ?(replace_tag = true) (title : string) (refs : value list)
     : string =
-  let ref_to_pairs (r : value) : (attr * value) list option =
-    match r with
-    | Map _ ->
-        let pairs = pairs_of_map_value r in
-        (match ref_map_string pairs "block.temp/original-page-name" with
-         | Some s when Common_util.uuid_string s ->
-             Some
-               (List.filter
-                  (fun (k, _) -> k <> "block.temp/original-page-name")
-                  pairs)
-         | _ -> Some pairs)
-    | Vector (Keyword "block/uuid" :: v :: _) ->
-        Some [ ("block/uuid", v); ("block/title", String "block/uuid") ]
-    | Tuple (Some (Keyword "block/uuid") :: Some v :: _) ->
-        Some [ ("block/uuid", v); ("block/title", String "block/uuid") ]
-    | _ -> None
-  in
   let refs' =
     refs
-    |> List.filter_map ref_to_pairs
+    |> List.filter_map ref_pairs_of_value
     |> List.filter (fun r ->
            Option.is_some (ref_map_uuid r)
            && Option.is_some (ref_map_string r "block/title"))

@@ -1614,6 +1614,39 @@ let test_block_reactions_resource_returns_final_render_summary () =
     expected (call_resource db resource_key)
 
 (* block-display-properties-resource-returns-only-normalized-entity-identities-test *)
+let test_display_text_outline () =
+  let conn, u = render_resource_fixture () in
+  let value = next_uuid () and first = next_uuid () and last = next_uuid () in
+  tx conn (Printf.sprintf
+    "[{:db/id -100 :db/ident :user.property/details :block/uuid %s :block/title \"Details\" :block/tags :logseq.class/Property :db/valueType :db.type/ref :db/cardinality :db.cardinality/many :logseq.property/type :default}
+      {:db/id -101 :block/uuid %s :block/title \"Root\" :block/order \"b0\" :logseq.property/created-from-property -100}
+      {:db/id -102 :block/uuid %s :block/title \"Last\" :block/parent -101 :block/order \"z0\"}
+      {:db/id -103 :block/uuid %s :block/title \"First\" :block/parent -101 :block/order \"a0\"}
+      {:db/id -104 :block/uuid %s :block/title \"Private\" :block/parent -101 :logseq.property/created-from-property -100}
+      {:db/id -105 :block/uuid %s :block/title \"Deleted\" :block/parent -101 :logseq.property/deleted-at 2000}]"
+    (quid (next_uuid ())) (quid value) (quid last) (quid first)
+    (quid (next_uuid ())) (quid (next_uuid ())));
+  let db = db_of conn in
+  let cache = Render_snapshot.new_batch_cache () in
+  let render ident uuid =
+    let block = Option.get (Datascript.entity db (Lookup_ref ("block/uuid", Uuid uuid))) in
+    let summary = Plain_value.ref_value_summary db block.id in
+    let row = Option.get (Display_properties.display_property_row ~cache db ident (Wire.Set [summary])) in
+    match slot_get (kw "value") row with
+    | Some (Wire.Set [root]) -> root
+    | _ -> Alcotest.fail "Expected one property value" in
+  let details = render "user.property/details" value in
+  Alcotest.(check bool) "preserves the value's own order" true
+    (slot_get (kw "block/order") details = Some (Wire.String "b0"));
+  Alcotest.(check bool) "children follow outline order without hidden or deleted blocks" true
+    (match slot_get (kw "block/children") details with
+     | Some (Wire.Array rows) -> List.map Plain_value.ref_uuid rows = [Some (wu first); Some (wu last)]
+     | _ -> false);
+  List.iter (fun (ident, uuid) ->
+    Alcotest.(check bool) "references do not expand other outlines" true
+      (slot_get (kw "block/children") (render ident uuid) = None))
+    ["user.property/display", value; "user.property/details", u "page"]
+
 let test_block_display_properties_returns_normalized_identities () =
   let conn, u = render_resource_fixture () in
   let db = db_of conn in
@@ -2323,6 +2356,10 @@ let sorting_title_asc =
   Wire.Array
     [ Wire.Map [ kw "id", kw "block/title"; kw "asc?", Wire.Bool true ] ]
 
+let sorting_refs_count_asc =
+  Wire.Array
+    [ Wire.Map [ kw "id", kw "block.temp/refs-count"; kw "asc?", Wire.Bool true ] ]
+
 (* view-data-resource-supports-every-feature-with-flat-uuid-rows-test *)
 let test_view_data_resource_supports_every_feature_flat_rows () =
   let conn, u = render_resource_fixture () in
@@ -2365,6 +2402,7 @@ let test_view_data_resource_supports_every_feature_flat_rows () =
       , [ wkey [ kw "entity"; wu property_view ]
         ; wkey [ kw "entity"; wu (u "property-page") ]
         ; wkey [ kw "property-membership"; kw "user.property/page-mode" ]
+        ; wkey [ kw "class-tree" ]
         ; wkey [ kw "attr"; kw "block/title" ] ]
       , u "property-filtered-child" )
     ; ( wkey [ kw "view-data"; wu (u "other-view")
@@ -2374,7 +2412,16 @@ let test_view_data_resource_supports_every_feature_flat_rows () =
       , [ wkey [ kw "entity"; wu (u "other-view") ]
         ; wkey [ kw "entity"; wu (u "view-owner") ]
         ; wkey [ kw "refs"; wu (u "view-owner") ]
-        ; wkey [ kw "ref-scope" ] ]
+        ; wkey [ kw "ref-scope" ]
+        ; wkey [ kw "attr"; kw "block/title" ]
+        ; wkey [ kw "attr"; kw "block/refs" ]
+        ; wkey [ kw "attr"; kw "block/page" ]
+        ; wkey [ kw "attr"; kw "block/parent" ]
+        ; wkey [ kw "attr"; kw "block/tags" ]
+        ; wkey [ kw "attr"; kw "db/ident" ]
+        ; wkey [ kw "attr"; kw "logseq.property/view-for" ]
+        ; wkey [ kw "attr"; kw "logseq.property/hide?" ]
+        ; wkey [ kw "attr"; kw "logseq.property/deleted-at" ] ]
       , u "reference-block" )
     ; ( wkey [ kw "view-data"; wu unlinked_view
              ; Wire.Map
@@ -2407,10 +2454,44 @@ let test_view_data_resource_supports_every_feature_flat_rows () =
        | None -> check ("case rows uuid " ^ string_of_int i) false))
     cases
 
-(* Bug 25 — a save-block title edit emits :block/refs datoms whose
-   [:refs page-uuid] affected key intersects the linked-references view
-   watch; the unlinked-references view keeps no keys (cljs parity). Both
-   view values flip on refetch. *)
+let test_property_objects_watch_class_declared_membership () =
+  let conn, u = render_resource_fixture () in
+  let db = db_of conn in
+  let class_id = entity_id db (u "class-page") in
+  let property_id = entity_id db (u "property-page") in
+  tx conn
+    (Printf.sprintf "[[:db/add %d :logseq.property.class/properties %d]]"
+       class_id property_id);
+  let view_uuid = add_view ~owner:(u "property-page") conn "property-objects" in
+  let db = db_of conn in
+  let resource_key =
+    wkey [ kw "view-data"; wu view_uuid
+         ; Wire.Map [ kw "feature-type", kw "property-objects" ] ]
+  in
+  let r = call_resource db resource_key in
+  check "property watch class membership"
+    (wkey_has r.watch_keys (wkey [ kw "class-membership"; wu (u "class-page") ]));
+  check "property watch class tree"
+    (wkey_has r.watch_keys (wkey [ kw "class-tree" ]))
+
+let test_refs_count_sort_watches_reference_edits () =
+  let conn, _ = render_resource_fixture () in
+  let view_uuid = add_view conn "all-pages" in
+  let db = db_of conn in
+  let resource_key =
+    wkey [ kw "view-data"; wu view_uuid
+         ; Wire.Map
+             [ kw "feature-type", kw "all-pages"
+             ; kw "sorting", sorting_refs_count_asc ] ]
+  in
+  let r = call_resource db resource_key in
+  check "refs-count sort watches reference edits"
+    (wkey_has r.watch_keys (wkey [ kw "attr"; kw "block/refs" ]))
+
+(* Bug 25 — a save-block title edit emits :block/refs datoms. Linked
+   references declare the shared conservative dependency keys for descendant
+   and hidden-branch membership; unlinked references keep no keys
+   (cljs parity). Both view values flip on refetch. *)
 let test_view_ref_watch_keys_cover_block_ref_edits () =
   let conn, u = render_resource_fixture () in
   let linked_view = add_view ~owner:(u "page") conn "linked-references" in
@@ -2439,10 +2520,11 @@ let test_view_ref_watch_keys_cover_block_ref_edits () =
     | _ -> false
   in
   let lr = call_resource db linked_key in
-  check "linked watch [:refs page]"
+  check "linked watch is scoped" (not lr.watch_all);
+  check "linked watch refs owner"
     (wkey_has lr.watch_keys (wkey [ kw "refs"; wu (u "page") ]));
-  check "linked watch [:entity page]"
-    (wkey_has lr.watch_keys (wkey [ kw "entity"; wu (u "page") ]));
+  check "linked watch reference edits"
+    (wkey_has lr.watch_keys (wkey [ kw "attr"; kw "block/refs" ]));
   let ur = call_resource db unlinked_key in
   check "unlinked watch empty (cljs parity)" (ur.watch_keys = []);
   check "baseline unlinked rows contain block" (row_has ur.value block_uuid);
@@ -2450,7 +2532,7 @@ let test_view_ref_watch_keys_cover_block_ref_edits () =
      [[<page-uuid>]] while keeping the name text *)
   let report =
     match
-      Db_tx.last_report_during conn (fun () ->
+      Test_shared.last_report_during conn (fun () ->
           ignore
             (Outliner_op.apply_ops conn
                (Wire.Array
@@ -3764,6 +3846,7 @@ let cases : unit Alcotest.test_case list =
       test_canonical_visible_blocks_keep_properties
   ; Alcotest.test_case "block-reactions-resource-returns-final-render-summary-test" `Quick
       test_block_reactions_resource_returns_final_render_summary
+  ; Alcotest.test_case "display-text-property-outlines" `Quick test_display_text_outline
   ; Alcotest.test_case "block-display-properties-resource-returns-only-normalized-entity-identities-test" `Quick
       test_block_display_properties_returns_normalized_identities
   ; Alcotest.test_case "block-display-properties-resource-includes-configured-class-properties-test" `Quick
@@ -3826,6 +3909,10 @@ let cases : unit Alcotest.test_case list =
       test_views_resource_returns_only_ordered_definition_uuids
   ; Alcotest.test_case "view-data-resource-supports-every-feature-with-flat-uuid-rows-test" `Quick
       test_view_data_resource_supports_every_feature_flat_rows
+  ; Alcotest.test_case "property-objects-watch-class-declared-membership-test" `Quick
+      test_property_objects_watch_class_declared_membership
+  ; Alcotest.test_case "refs-count-sort-watches-reference-edits-test" `Quick
+      test_refs_count_sort_watches_reference_edits
   ; Alcotest.test_case "view-ref-watch-keys-cover-block-ref-edits-test" `Quick
       test_view_ref_watch_keys_cover_block_ref_edits
   ; Alcotest.test_case "query-view-data-resource-returns-property-maps-for-columns-test" `Quick

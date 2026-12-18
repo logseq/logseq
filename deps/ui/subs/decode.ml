@@ -287,7 +287,7 @@ let hl_of_wire (v : Wire.t option) : Model.hl option =
        | None -> None)
   | _ -> None
 
-let rec block_of_wire ?(order_index = 1) ?(parent_query_id = None)
+let rec block_of_wire ?(order_index = 1) ?parent_order ?(parent_query_id = None)
     (w : Wire.t) : Model.block =
   let uuid = Wire.map_get_uuid w "block/uuid" in
   let db_id = Wire.map_get_int w "db/id" in
@@ -300,6 +300,9 @@ let rec block_of_wire ?(order_index = 1) ?(parent_query_id = None)
     Option.value (Wire.map_get_int w "block/level") ~default:1
   in
   let order_list = order_list_type_of_wire w in
+  let order_marker = match parent_order with
+    | Some parent -> Model.child_order_marker parent order_list order_index
+    | None -> Wire.map_get_string w "block.temp/order-list-index" in
   (* the pull's forward ref is a {:db/id} stub — a child is this block's
      query value block when its db/id matches *)
   let query_ref_id =
@@ -313,7 +316,7 @@ let rec block_of_wire ?(order_index = 1) ?(parent_query_id = None)
   let children =
     match Wire.get w "block/children" with
     | Some (Wire.List xs) | Some (Wire.Array xs) ->
-        assign_order_indices ~parent_query_id:query_ref_id []
+        assign_order_indices ~parent_order:(order_list, order_marker) ~parent_query_id:query_ref_id []
           (List.filter renderable_child xs)
     | _ -> []
   in
@@ -384,7 +387,7 @@ let rec block_of_wire ?(order_index = 1) ?(parent_query_id = None)
   ; block_order_list = order_list
   ; block_order_index =
       (match order_list with Some _ -> Some order_index | None -> None)
-  ; block_order_marker = Wire.map_get_string w "block.temp/order-list-index"
+  ; block_order_marker = order_marker
   ; block_order =
       Option.bind (Wire.get w "block/order") order_str_of_wire
   ; block_code_lang = prop_label w "logseq.property.code/lang"
@@ -488,7 +491,7 @@ let rec block_of_wire ?(order_index = 1) ?(parent_query_id = None)
 
 (* number = 1 + the run of consecutive same-type ordered-list siblings
    immediately to the left (plain_value.ml order_list_index) *)
-and assign_order_indices ?(parent_query_id = None) acc ws =
+and assign_order_indices ?parent_order ?(parent_query_id = None) acc ws =
   match ws with
   | [] -> List.rev acc
   | w :: rest ->
@@ -502,8 +505,8 @@ and assign_order_indices ?(parent_query_id = None) acc ws =
             | _ -> 1)
         | [] -> 1
       in
-      assign_order_indices ~parent_query_id
-        (block_of_wire ~order_index ~parent_query_id w :: acc)
+      assign_order_indices ?parent_order ~parent_query_id
+        (block_of_wire ~order_index ?parent_order ~parent_query_id w :: acc)
         rest
 
 let blocks_of_wire (w : Wire.t) : Model.block list =
@@ -535,7 +538,7 @@ let view_blocks ~(library : bool) (bs : Model.block list) :
     Model.block list =
   if library then pages_only bs else List.map mark_default_collapsed bs
 
-(* Route summaries carry compact tags; navigation reads expanded entities. *)
+(* Route summaries and entity maps use different tag field names. *)
 let page_tag_entries = Node_icon.tags
 let page_tag_ident = Node_icon.tag_ident
 
@@ -559,14 +562,14 @@ let is_property_page w =
 
 let page_tag_titles w = List.filter_map page_tag_title (page_tag_entries w)
 
-let page_tag_idents w =
-  page_tag_entries w
+let tag_idents tags =
+  tags
   |> List.filter (fun tag -> Option.is_some (page_tag_title tag))
   |> List.map (fun tag -> Option.value (page_tag_ident tag) ~default:"")
 
 (* accepts entity maps (block/title) and get-page-route-info maps
    (page-title/page-uuid/page-id) *)
-let page_of_summary (w : Wire.t) : Model.page option =
+let decode_page ~route (w : Wire.t) : Model.page option =
   let str ks =
     List.fold_left
       (fun acc k -> match acc with Some _ -> acc | None ->
@@ -599,17 +602,28 @@ let page_of_summary (w : Wire.t) : Model.page option =
          the malformed entry *)
       if title = "" && page_uuid = None && page_db_id = None then None
       else
+        (* The implicit Page tag contributes an inherited icon, but has no chip. *)
+        let all_tags = page_tag_entries w in
+        let tags = if route then List.filter (fun tag ->
+            page_tag_ident tag <> Some "logseq.class/Page" &&
+            Option.is_some (page_tag_title tag)) all_tags
+          else all_tags in
+        let page_journal_day =
+          match Wire.map_get_int w "journal-day" with
+          | Some d -> Some d
+          | None -> Wire.map_get_int w "block/journal-day" in
         Some
           { Model.page_title = title
+        ; page_navigation_title =
+            (match str ["navigation-title"; "block/title"] with
+             | Some label when label <> title && page_journal_day = None -> Some label
+             | _ -> None)
         ; page_uuid
         ; page_db_id
         ; page_is_tag = is_tag_page w
         ; page_is_property = is_property_page w
         ; page_icon = Node_icon.own w
-        ; page_journal_day =
-            (match Wire.map_get_int w "journal-day" with
-             | Some d -> Some d
-             | None -> Wire.map_get_int w "block/journal-day")
+        ; page_journal_day
         ; page_is_library =
             (* cljs entity-util/library? = :logseq.property/built-in?
                && title = "Library". get-case-page exposes the raw attr
@@ -638,14 +652,15 @@ let page_of_summary (w : Wire.t) : Model.page option =
             (match Wire.get w "add-object?" with
              | Some (Wire.Bool b) -> b
              | _ -> false)
-        ; page_tags = page_tag_titles w
-        ; page_tag_idents = page_tag_idents w
+        ; page_tags = List.filter_map page_tag_title tags
+        ; page_tag_idents = tag_idents tags
         ; page_tag_uuids = List.filter_map
-            (fun tag -> Wire.map_get_uuid tag "block/uuid") (page_tag_entries w)
+            (fun tag -> Wire.map_get_uuid tag "block/uuid") tags
         ; page_tag_db_ids = List.filter_map
-            (fun tag -> Wire.map_get_int tag "db/id") (page_tag_entries w)
-        ; page_tag_icons = Node_icon.inherited (Node_icon.tags w)
+            (fun tag -> Wire.map_get_int tag "db/id") tags
+        ; page_tag_icons = Node_icon.inherited all_tags
         ; page_blocks = []
+        ; page_outline_pending = false
         ; page_linked_refs = []
         ; page_parents = []
         ; page_db_collapsable = db_collapsable_of_wire w
@@ -656,6 +671,9 @@ let page_of_summary (w : Wire.t) : Model.page option =
                  Option.is_some (Wire.get w "logseq.property/deleted-at"))
         }
   | _ -> None
+
+let page_of_summary = decode_page ~route:false
+let page_of_route_info = decode_page ~route:true
 
 let repos_of_list_db (w : Wire.t) : string list =
   match w with
@@ -798,7 +816,13 @@ let rtc_of_wire (w : Wire.t) : Model.rtc =
            List.filter_map
              (fun f ->
                match Wire.get f "file" with
-               | Some (Wire.String s) -> Some s
+               | Some (Wire.String file) ->
+                   Some
+                     { Model.rmf_file = file
+                     ; rmf_asset_type = Wire.map_get_string f "asset-type"
+                     ; rmf_block_uuid = Wire.map_get_uuid f "block/uuid"
+                     ; rmf_block_title = Wire.map_get_string f "block/title"
+                     }
                | _ -> None)
              xs
        | _ -> [])

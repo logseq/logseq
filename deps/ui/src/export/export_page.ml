@@ -1,13 +1,11 @@
 (* Page export plumbing — cljs components/export.cljs
    reset-export-content! + <export-edn-helper + copy/save. Text goes
-   through :thread-api/export-blocks-as-format :markdown; OPML/HTML get
-   :thread-api/export-get-blocks-data and are formatted client-side in
-   Export_formats (mldoc is native-only); EDN via :thread-api/export-edn. *)
+   through :thread-api/export-blocks-as-format; EDN uses
+   :thread-api/export-edn. *)
 
 open Promise_ext
 module W = Wire
 module S = Export_state
-module F = Export_formats
 
 (* html2canvas vendored UMD — cljs export.cljs get-image-blob *)
 type canvas
@@ -19,26 +17,50 @@ external canvas_to_blob :
   canvas -> (Webapi.Blob.t Js.Nullable.t -> unit) -> string -> unit =
   "toBlob" [@@mel.send]
 
+let html2canvas_load = ref None
 
-
-
-
-
-
-
-(* cljs export-common/get-content-config defaults *)
-let content_config =
-  W.Map
-    [ (W.kw "export-bullet-indentation", W.String "\t")
-    ; (W.kw "date-formatter", W.String "MMM do, yyyy")
-    ; (W.kw "encode-highlight-as-mark?", W.Bool true) ]
-
-let indent_unit = "\t"
+let load_html2canvas () =
+  if [%mel.raw "typeof window.html2canvas === 'function'"] then Js.Promise.resolve ()
+  else
+    match !html2canvas_load with
+    | Some p -> p
+    | None ->
+        let p = Render_libs.inject_script "./js/html2canvas.min.js" in
+        html2canvas_load := Some p;
+        ignore (p |> Js.Promise.catch (fun _ ->
+          html2canvas_load := None;
+          Js.Promise.resolve ()));
+        p
 
 let repo () =
   match (Runtime.model ()).Model.repo with
   | Some r -> r
   | None -> failwith "Page export requires an open graph"
+
+(* cljs export-common/get-content-config defaults. The date formatter is
+   graph state, not a constant: master restores
+   :logseq.property.journal/title-format before export callers read it. *)
+let default_date_formatter = "MMM do, yyyy"
+
+let date_formatter () =
+  let* w =
+    Runtime.invoke3 "thread-api/pull" (W.String (repo ()))
+      (W.String "[:logseq.property.journal/title-format]")
+      (W.Keyword "logseq.class/Journal")
+  in
+  Js.Promise.resolve
+    (match W.get w "logseq.property.journal/title-format" with
+     | Some (W.String s) -> s
+     | _ -> default_date_formatter)
+
+let content_config () =
+  let* formatter = date_formatter () in
+  Js.Promise.resolve
+    (W.Map
+       [ (W.kw "export-bullet-indentation", W.String "\t")
+       ; (W.kw "date-formatter", W.String formatter)
+       ; (W.kw "encode-highlight-as-mark?", W.Bool true)
+       ; (W.kw "export-default-property-values-as-blocks?", W.Bool true) ])
 
 let uuids_v st =
   match st.S.block_uuids with
@@ -47,12 +69,6 @@ let uuids_v st =
       | Some u -> W.List [ W.Uuid u ]
       | None -> W.List [])
   | us -> W.List (List.map (fun u -> W.Uuid u) us)
-
-let tree_opts_v (st : S.t) =
-  W.Map
-    [ (W.kw "open-blocks-only?", W.Bool st.open_blocks_only)
-    ; ( W.kw "include-properties?"
-      , W.Bool (not (List.mem "property" st.remove_options)) ) ]
 
 let options_v (st : S.t) =
   W.Map
@@ -68,44 +84,35 @@ let options_v (st : S.t) =
               | None -> W.Keyword "all"
               | Some n -> W.Int n ) ] ) ]
 
-let map_str w k =
-  match w with
-  | W.Map kvs -> (
-      match
-        List.find_map
-          (fun (kk, v) ->
-            match (kk, v) with
-            | (W.String s | W.Keyword s), W.String v when s = k -> Some v
-            | _ -> None)
-          kvs
-      with
-      | Some v -> v
-      | None -> "")
-  | _ -> ""
-
 let export_text (st : S.t) =
+  let* config = content_config () in
   let* w =
     Runtime.invoke "thread-api/export-blocks-as-format"
       [ W.String (repo ())
       ; uuids_v st
       ; W.Keyword "markdown"
       ; options_v st
-      ; content_config ]
+      ; config ]
   in
   Js.Promise.resolve (Option.value ~default:"" (W.as_string w))
 
 let export_structured (st : S.t) =
-  let* w =
-    Runtime.invoke "thread-api/export-get-blocks-data"
-      [ W.String (repo ()); uuids_v st; tree_opts_v st; content_config ]
+  let* config = content_config () in
+  let format =
+    match st.fmt with
+    | S.Opml -> "opml"
+    | S.Html -> "html"
+    | _ -> invalid_arg "export_structured expects OPML or HTML"
   in
-  let content = map_str w "content" in
-  let title = map_str w "title" in
-  Js.Promise.resolve
-    (match st.fmt with
-     | S.Opml -> F.opml ~title ~indent_unit content
-     | S.Html -> F.html ~indent_unit content
-     | _ -> content)
+  let* w =
+    Runtime.invoke "thread-api/export-blocks-as-format"
+      [ W.String (repo ())
+      ; uuids_v st
+      ; W.Keyword format
+      ; options_v st
+      ; config ]
+  in
+  Js.Promise.resolve (Option.value ~default:"" (W.as_string w))
 
 let export_edn (st : S.t) =
   let uuid_id u = W.List [ W.Keyword "block/uuid"; W.Uuid u ] in
@@ -186,7 +193,8 @@ let export_png (st : S.t Signal.state) =
                        (Web_dom.el_scroll_height container) ) ]
              | _ -> []))
       in
-      (let* cv = html2canvas_ container options in
+      (let* () = load_html2canvas () in
+       let* cv = html2canvas_ container options in
        canvas_to_blob cv
          (fun blob ->
            match Js.Nullable.toOption blob with
@@ -310,7 +318,7 @@ let save_to_file (st : S.t Signal.state) =
   match cur.fmt, cur.content, cur.png with
   | S.Png, _, Some blob ->
       download_blob
-        ~filename:(F.filename (Ui_services.time_now ()) "png")
+        ~filename:(Export_filename.filename (Ui_services.time_now ()) "png")
         blob
   | S.Png, _, None -> ()
   | _, Some content, _ ->
@@ -333,6 +341,6 @@ let save_to_file (st : S.t Signal.state) =
         | S.Png -> "image/png"
       in
       Web_dom.download_text
-        ~filename:(F.filename (Ui_services.time_now ()) ext)
+        ~filename:(Export_filename.filename (Ui_services.time_now ()) ext)
         ~mime content
   | _, None, _ -> ()

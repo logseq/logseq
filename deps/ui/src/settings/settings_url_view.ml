@@ -122,13 +122,15 @@ let push_sync_config url =
   Js.Promise.resolve ()
 
 let url_editor_body ~key ~storage_key ~title ~desc ~placeholder
-    ~saved_msg ~cleared_msg ?(validate = valid_url)
+    ~saved_msg ~cleared_msg ~reset_label ?(validate = valid_url)
     ?(invalid_error = T.t "settings.sync-server/url-invalid-error") ?prepare ~on_saved
     (_ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let url = Signal.state ctx.ui_scheduler (Option.value (get_url storage_key) ~default:"") in
   let saving = Signal.state ctx.ui_scheduler false in
-  let read_input () = Runtime.signal_get url in
+  let invalid = Signal.state ctx.ui_scheduler false in
+  let busy = Signal.value saving in
+  let close () = Dialogs_state.close_named key in
   let finish value =
     (match value with
      | Some value -> Ui_services.storage_set storage_key value
@@ -136,10 +138,9 @@ let url_editor_body ~key ~storage_key ~title ~desc ~placeholder
     on_saved ();
     Settings_state.poke ();
     if Ui_effect.alive ctx.ui_scope then begin
-      Runtime.signal_set url (Option.value value ~default:"");
       Runtime.signal_set saving false;
       Toast.success (if value = None then cleared_msg else saved_msg);
-      Dialogs_state.close_named key
+      close ()
     end
   in
   let failed () =
@@ -162,65 +163,52 @@ let url_editor_body ~key ~storage_key ~title ~desc ~placeholder
              |> Js.Promise.catch (fun _ -> failed (); Js.Promise.resolve ()))
     end
   in
-  let reset () = commit None in
   let save () =
-    let trimmed = String.trim (read_input ()) in
-    if trimmed = "" then reset ()
-    else if not (validate trimmed) then Toast.error invalid_error
-    else commit (Some trimmed)
+    let trimmed = String.trim (Runtime.signal_get url) in
+    if trimmed = "" then commit None
+    else if validate trimmed then commit (Some trimmed)
+    else Runtime.signal_set invalid true
   in
-  let node =
-    column ~key ~style_class:("cp__settings-" ^ key ^ "-cnt")
-      [ heading ~key:(key ^ "-h") ~level:`h1
-          ~style_class:"ls-dialog-title-lg" ~value:title []
-      ; column ~key:(key ^ "-b") ~style_class:"ls-pad"
-          [ paragraph ~key:(key ^ "-d")
-              ~style_class:"ls-desc ls-mb-sm" ~margin_bottom:16
-              ~value:desc []
-          ; box ~key:(key ^ "-i")
-              [ label ~key:(key ^ "-il") ~value:"URL" []
-              ; Ui_components.input ~key:(key ^ "-in")
-                  ~accessibility_identifier:(key ^ "-input")
-                  ~style_class:"form-input is-small"
-                  ~text_signal:(Signal.value url) ~placeholder
-                  ~disabled:(reactive (fun value -> value) (Signal.value saving))
-                  ~on_input:(fun ev ->
-                    match ev with
-                    | q ->
-                        Runtime.signal_set url q)
-                  []
-              ]
-          ; row ~key:(key ^ "-btns") ~gap:8 ~main:`start
-              ~style_class:"ls-form-actions"
-              ([ Ui_components.button ~key:(key ^ "-save")
-                   ~variant:(Settings_controls.btn_variant `Solid)
-                   ~size:`sm
-                   ~style_class:
-                     (Settings_controls.btn_cls ~variant:`Solid
-                        ~size:`Sm ())
-                   ~text:(T.t "ui/save")
-                   ~disabled:(reactive (fun value -> value) (Signal.value saving))
-                   ~on_press:(fun _ -> save ())
-                   [] ]
-              @ [ if_ ~test:(reactive (fun value -> String.trim value <> "") (Signal.value url))
-                  (Ui_components.button ~key:(key ^ "-reset")
-                    ~variant:(Settings_controls.btn_variant `Outline)
-                    ~size:`sm
-                    ~style_class:
-                      (Settings_controls.btn_cls ~variant:`Outline
-                         ~size:`Sm ())
-                    ~text:(T.t "settings.sync-server/reset")
-                    ~disabled:(reactive (fun value -> value) (Signal.value saving))
-                    ~on_press:(fun _ -> reset ())
-                    [])
-                ; Ui_components.button ~key:(key ^ "-cancel") ~variant:`outline ~size:`sm
-                    ~text:(T.t "ui/cancel")
-                    ~disabled:(reactive (fun value -> value) (Signal.value saving))
-                    ~on_press:(fun _ -> Dialogs_state.close_named key) [] ])
-          ]
-      ]
+  let action id variant label run =
+    Ui_components.button ~key:(key ^ "-" ^ id) ~variant ~size:`sm ~min_width:76
+      ~height:30 ~text:(T.t label) ~disabled_signal:busy ~on_press:(fun _ -> run ()) []
   in
-  node)
+  let open Ui_components in
+  with_props [Prop.font_family (Settings_state.interface_font_family
+      ~apple:(Lui_ui.host ctx = Lui_protocol.SwiftUIHost) ())]
+    (column ~key ~padding_horizontal:4 ~gap:16 ~min_width:0 ~foreground:control_foreground
+       [ column ~gap:6 ~min_width:0
+           [ heading ~key:(key ^ "-h") ~level:`h2 ~margin:0 ~margin_right:28
+               ~font_size:"1.0625rem" ~font_weight:600 ~line_height:"1.375rem"
+               ~value:title []
+           ; form_desc ~key:(key ^ "-d") ~value:desc ]
+       ; column ~gap:6 ~min_width:0
+           [ with_props [Prop.font_size "0.875rem"; Prop.line_height "1.25rem";
+                         Prop.hover_border "hsl(var(--foreground) / 0.32)"]
+               (input ~key:(key ^ "-in") ~accessibility_identifier:(key ^ "-input")
+                  ~label:title ~autofocus:true ~height:34 ~min_width:0 ~padding_horizontal:10
+                  ~padding_vertical:0 ~text_signal:(Signal.value url) ~placeholder
+                  ~foreground:control_foreground ~disabled_signal:busy
+                  ~on_input:(fun value ->
+                    Runtime.signal_set invalid false;
+                    Runtime.signal_set url value)
+                  ~on_submit:(fun _ -> save ()) [])
+           ; if_ ~test:(Signal.value invalid)
+               (text ~font_size:"0.8125rem" ~line_height:"1.125rem" ~min_width:0
+                  ~foreground:"var(--rx-red-11, hsl(var(--destructive)))"
+                  ~value:invalid_error []) ]
+       ; row ~gap:8 ~cross:`start ~min_width:0 ~padding:10 ~corner_radius:8
+           ~background:row_hover
+           [ icon ~name:(`app "shield-lock") ~point_size:16 ~margin_top:1
+               ~foreground:control_secondary []
+           ; text ~font_size:"0.8125rem" ~line_height:"1.125rem" ~grow:1. ~min_width:0
+               ~value:(T.t "settings.advanced/server-url-warning") [] ]
+       ; row ~key:(key ^ "-btns") ~main:`end_ ~cross:`center ~gap:8 ~flex_wrap:`wrap
+           [ if_ ~test:(reactive (fun value -> String.trim value <> "") (Signal.value url))
+               (action "reset" `ghost reset_label (fun () -> commit None))
+           ; box ~grow:1. ~min_width:0 []
+           ; action "cancel" `outline "ui/cancel" close
+           ; action "save" `primary "ui/save" save ] ]))
 
 let sync_title () = T.t "settings.sync-server/url"
 let publish_title () = T.t "settings-page/publish-server-url"
@@ -228,14 +216,14 @@ let publish_title () = T.t "settings-page/publish-server-url"
 let sync_body model =
   (url_editor_body ~key:"sync-server" ~storage_key:"sync-server-url"
     ~title:(sync_title ()) ~desc:(T.t "settings.sync-server/url-desc")
-    ~placeholder:default_sync_http ~saved_msg:(T.t "settings.sync-server/save-success")
+    ~reset_label:"settings.sync-server/reset" ~placeholder:default_sync_http ~saved_msg:(T.t "settings.sync-server/save-success")
     ~cleared_msg:(T.t "settings.sync-server/clear-success")
     ~prepare:push_sync_config ~on_saved:Rtc_flows.bump_auth) model
 
 let publish_body model =
   (url_editor_body ~key:"publish-server" ~storage_key:"publish-server-url"
     ~title:(publish_title ()) ~desc:(T.t "settings-page/publish-server-url-desc")
-    ~placeholder:default_publish_base ~saved_msg:(T.t "settings-page/publish-server-url-saved")
+    ~reset_label:"settings-page/publish-server-url-reset" ~placeholder:default_publish_base ~saved_msg:(T.t "settings-page/publish-server-url-saved")
     ~cleared_msg:(T.t "settings-page/publish-server-url-cleared")
     ~validate:valid_publish_url ~invalid_error:(T.t "publish/server-url-invalid-error")
     ~on_saved:(fun () -> ())) model

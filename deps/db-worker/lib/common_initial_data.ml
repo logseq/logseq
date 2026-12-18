@@ -76,21 +76,23 @@ let get_recent_updated_pages db : entity list =
            Option.is_some
              (Seq.uncons (datoms db Eavt ~e:d.e ~a:"block/page" ()))
          in
-         let blank_title =
-           match
-             Seq.uncons (datoms db Eavt ~e:d.e ~a:"block/title" ())
-           with
-           | Some (t, _) -> (
-               match t.v with
-               | String s -> String.trim s = ""
-               | _ -> false)
-           | None -> true
-         in
-         if has_block_page || blank_title then None
+         if has_block_page then None
          else
-           match Ldb.ent_of_id db d.e with
-           | Some e when Ldb.is_page e && not (Ldb.hidden e) -> Some e
-           | _ -> None)
+           let blank_title =
+             match
+               Seq.uncons (datoms db Eavt ~e:d.e ~a:"block/title" ())
+             with
+             | Some (t, _) -> (
+                 match t.v with
+                 | String s -> String.trim s = ""
+                 | _ -> false)
+             | None -> true
+           in
+           if blank_title then None
+           else
+             match Ldb.ent_of_id db d.e with
+             | Some e when Ldb.is_page e && not (Ldb.hidden e) -> Some e
+             | _ -> None)
   |> Seq.take 15 |> List.of_seq
 
 (* get-all-user-datoms — eavt datoms of every
@@ -235,7 +237,7 @@ let with_parent (db : db) (block : Wire.t) : Wire.t =
               (fun r ->
                  match Cljs_map.get r "db/id" with
                  | Some (Wire.Int eid) -> (
-                     match Datascript.pull_string db "[*]" (Entity_id eid) with
+                     match Ds_timed.pull_string ~caller:__FUNCTION__ db "[*]" (Entity_id eid) with
                      | Some pulled -> Ds_wire.transit_of_pulled pulled
                      | None -> Wire.Nil)
                  | _ -> Wire.Nil)

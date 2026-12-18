@@ -1364,11 +1364,6 @@
  :plugin.themes/group "{1}テーマ"
  :plugin.themes/light-and-dark "ライト・ダークテーマ"
 
- :profiler/fn-not-found-error "関数が見つかりません: {1}"
- :profiler/fn-unqualified-error "cljs.core/mapのような修飾された関数名を使ってください"
- :profiler/input-fn-placeholder "関数名を入力"
- :profiler/unregister "登録解除"
-
  :property/add-choice "選択肢を追加"
  :property/add-choices "選択肢を追加"
  :property/add-description "説明を追加"
@@ -1733,6 +1728,7 @@
  :settings.advanced/disable-sentry "使用状況データと診断内容をLogseqへ送信します。"
  :settings.advanced/disable-sentry-desc "Logseqはあなたのローカルなグラフを決して取得しませんし、あなたのデータを売ることも決してありません。 "
  :settings.advanced/network-proxy "ネットワークプロキシ"
+ :settings.advanced/server-url-warning "Logseq の認証トークンはこのサーバーに送信されるため、信頼できる URL のみを使用してください。"
 
  :settings.ai/enable-mcp-server "MCPサーバーを有効化"
  :settings.ai/enable-mcp-server-desc "MCPサーバーを有効にしてAI連携を可能にします"
@@ -1800,13 +1796,13 @@
  :settings.sync-server/reset "デフォルトに戻す"
  :settings.sync-server/save-success "同期サーバー URL を保存しました。"
  :settings.sync-server/url "同期サーバー URL"
- :settings.sync-server/url-desc "セルフホスト同期用のカスタム HTTPS 同期サーバー URL を設定します。Logseq の認証トークンはこのサーバーに送信されるため、信頼できる URL のみを使用してください。空のままにすると、公式の Logseq Sync を使用します。"
+ :settings.sync-server/url-desc "セルフホスト同期用のカスタム HTTPS 同期サーバー URL を設定します。空のままにすると、公式の Logseq Sync を使用します。"
  :settings.sync-server/url-invalid-error "URL は https:// または http:// で始まる必要があります"
 
  :settings-page/publish-server-url "公開サーバー URL"
  :settings-page/publish-server-url-cleared "公開サーバー URL をクリアしました。公式の Logseq Publish を使用します。"
  :settings-page/publish-server-url-default "Logseq Publish"
- :settings-page/publish-server-url-desc "セルフホストのシングルページ公開用に、カスタム HTTPS 公開サーバー URL を設定します。Logseq の認証トークンはこのサーバーに送信されるため、信頼できる URL のみを使用してください。空のままにすると、公式の Logseq Publish サービスを使用します。"
+ :settings-page/publish-server-url-desc "セルフホストのシングルページ公開用に、カスタム HTTPS 公開サーバー URL を設定します。空のままにすると、公式の Logseq Publish サービスを使用します。"
  :settings-page/publish-server-url-reset "デフォルトに戻す"
  :settings-page/publish-server-url-saved "公開サーバー URL を保存しました。"
 
@@ -1863,7 +1859,6 @@
  :sync/download-error "グラフをダウンロードできませんでした。詳細はログを確認してください。"
  :sync/downloading "ダウンロード中..."
  :sync/downloading-graph "{1}をダウンロード中..."
- :sync/failed-local-changes-warning "一部のローカル変更を同期できませんでした。復旧データはこのデバイスに保存されています。"
  :sync/graph-count-exceed-limit "グラフ数が上限を超えています"
  :sync/invitation-sent "招待を送信しました"
  :sync/last-synced-time-label "最終同期日時：{1}"
@@ -1897,8 +1892,10 @@
  :sync.personal-access-token/expiration "有効期限"
  :sync.personal-access-token/graph "グラフ"
  :sync.personal-access-token/no-graphs "同期されたグラフがありません。"
+ :sync.personal-access-token/no-owned-graphs "所有している同期グラフがありません。"
  :sync.personal-access-token/permission "権限"
  :sync.personal-access-token/request-error "パーソナルアクセストークンのリクエストに失敗しました。もう一度お試しください。"
+ :sync.personal-access-token/retry-list "トークンの読み込みを再試行"
  :sync.personal-access-token/revoke "取り消し"
  :sync.personal-access-token/revoke-confirm "このパーソナルアクセストークンを取り消しますか？この操作は元に戻せません。"
 
@@ -2057,7 +2054,6 @@
  :window/minimize "最小化"
  :window/restore "復元"
 
- :youtube/embed-first-reminder-mobile "まずYouTube動画を埋め込み、次にこのアイコンを使用してください。\n注意：モバイルでは、YouTube URLを直接貼り付けて埋め込み動画として使用できます。"
  :youtube/player-not-ready "YouTubeプレーヤーはまだ準備できていません。"
  :youtube/timestamps-not-available-mobile "YouTubeタイムスタンプはまだモバイルで利用できません。"
 

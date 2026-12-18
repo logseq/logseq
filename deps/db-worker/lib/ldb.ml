@@ -186,6 +186,18 @@ let recycled (e : entity) : bool =
             if truthy (value parent "logseq.property/deleted-at") then Some ()
             else None))
 
+let recycle_retention_cutoff now =
+  let thirty_days_ms = 2_592_000_000L in
+  Int64.sub (Time.epoch_ms_to_int64 now) thirty_days_ms
+
+(* An expired ordinary page remains addressable by UUID for journal replay. *)
+let expired_recycled_page e =
+  match int64_value e "logseq.property/deleted-at" with
+  | Some deleted_at ->
+      deleted_at <= recycle_retention_cutoff (Time.now ())
+      && internal_page e && not (is_class e || is_property e || is_journal e)
+  | _ -> false
+
 let built_in (e : entity) = truthy (value e "logseq.property/built-in?")
 
 (* ---------- page name helpers (common-util) ---------- *)
@@ -213,7 +225,7 @@ let first_page_by_title db page_name : entity_id option =
   |> List.of_seq
   |> List.filter_map (fun d ->
          match ent_of_id db d.e with
-         | Some e when is_page e -> Some d.e
+         | Some e when is_page e && not (expired_recycled_page e) -> Some d.e
          | _ -> None)
   |> List.sort compare
   |> fun l -> List.nth_opt l 0
@@ -246,7 +258,14 @@ let journal_title_of_day (day : int) (fmt : string) : string =
 (* A custom journal title can collide with an ordinary page name. Keep the
    ordinary name addressable, while journals still resolve by day or UUID. *)
 let first_page_by_name db page_name : entity_id option =
-  let ids = pages_by_name db page_name |> List.map (fun d -> d.e) |> List.sort compare in
+  let ids =
+    pages_by_name db page_name
+    |> List.filter_map (fun d ->
+           match ent_of_id db d.e with
+           | Some page when not (expired_recycled_page page) -> Some d.e
+           | _ -> None)
+    |> List.sort compare
+  in
   match ids with
   | [] -> None
   | [ id ] -> Some id
@@ -281,6 +300,28 @@ let journal_title_format db : string =
        | _ -> "MMM do, yyyy")
   | None -> "MMM do, yyyy"
 
+let journal_title_updates db ids =
+  let formatter = journal_title_format db in
+  Seq.flat_map (fun id ->
+    match ent_of_id db id with
+    | Some page when is_journal page ->
+        (match int_value page "block/journal-day" with
+         | None -> Seq.empty
+         | Some day ->
+             let title = journal_title_of_day day formatter in
+             [ "block/title", title; "block/name", page_name_sanity_lc title ]
+             |> List.to_seq
+             |> Seq.filter_map (fun (attr, text) ->
+                  if value page attr = Some (String text) then None
+                  else Some (Add (Entity_id id, attr, String text))))
+    | _ -> Seq.empty) ids
+  |> List.of_seq
+
+let all_journal_title_updates db =
+  datoms db Avet ~a:"block/journal-day" ()
+  |> Seq.map (fun (d : datom) -> d.e)
+  |> journal_title_updates db
+
 (* entity-plus/lookup-kv-then-entity :block/raw-title — journal pages
    get their formatted journal title; everything else falls back to
    :block/title. *)
@@ -309,14 +350,16 @@ let get_page_by_ns_path db (s : string) : entity option =
         | [] -> true
         | name :: names ->
             (match ref_ent e "block/parent" with
-             | Some p when string_value p "block/name" = Some name ->
+             | Some p when string_value p "block/name" = Some name
+                           && not (expired_recycled_page p) ->
                  chain_matches p names
              | _ -> false)
       in
       List.find_map
         (fun (d : datom) ->
           match ent_of_id db d.e with
-          | Some e when is_page e && chain_matches e parents_lc ->
+          | Some e when is_page e && not (expired_recycled_page e)
+                        && chain_matches e parents_lc ->
               Some e
           | _ -> None)
         (pages_by_name db leaf)
@@ -366,6 +409,15 @@ let get_journal_page_by_day db (journal_day : int) : entity option =
    between the owner's replayed display conn and remote clients' server
    conns and silently diverges the rendered order until the duplicate
    fix lands. *)
+let compare_block_order ~order_of ~uuid_of a b =
+  match order_of a, order_of b with
+  | None, None -> String.compare (uuid_of a) (uuid_of b)
+  | None, Some _ -> -1
+  | Some _, None -> 1
+  | Some x, Some y ->
+      let c = String.compare x y in
+      if c <> 0 then c else String.compare (uuid_of a) (uuid_of b)
+
 let sort_by_order (ents : entity list) : entity list =
   let order_of (e : entity) =
     match value e "block/order" with Some (String s) -> Some s | _ -> None
@@ -375,16 +427,7 @@ let sort_by_order (ents : entity list) : entity list =
     | Some (Uuid u) | Some (String u) -> u
     | _ -> ""
   in
-  List.stable_sort
-    (fun a b ->
-       match (order_of a, order_of b) with
-       | None, None -> String.compare (uuid_of a) (uuid_of b)
-       | None, Some _ -> -1
-       | Some _, None -> 1
-       | Some x, Some y ->
-           let c = String.compare x y in
-           if c <> 0 then c else String.compare (uuid_of a) (uuid_of b))
-    ents
+  List.stable_sort (compare_block_order ~order_of ~uuid_of) ents
 
 
 (* entity-plus/lookup-kv-then-entity :block/_parent — raw children minus
@@ -443,7 +486,7 @@ let on_sibling_side dir comparison =
 
 type sibling_seek = Neighbor of entity_id option | Search_limit
 
-let seek_ordinary_sibling db ~parent_id ~order dir =
+let seek_ordinary_sibling db ~parent_id ~eligible ~order dir =
   let ordered =
     match dir with
     | `Left -> rseek_datoms db Avet ~a:"block/order" ~v:(String order) ()
@@ -463,6 +506,7 @@ let seek_ordinary_sibling db ~parent_id ~order dir =
           | String candidate, _
             when on_sibling_side dir (String.compare candidate order)
                  && (match best with Some (id, _) -> d.e < id | None -> true)
+                 && eligible d.e
                  && Option.is_some
                       (find_datom db Eavt ~e:d.e ~a:"block/parent" ~v:(Ref parent_id) ())
                  && live_order db d.e = Some candidate
@@ -474,16 +518,16 @@ let seek_ordinary_sibling db ~parent_id ~order dir =
 
 (* Global order keys can repeat across parents. Keep the original
    parent-scoped scan when the seek exceeds its budget. *)
-let scan_ordinary_sibling db ~parent_id block_order dir =
+let scan_ordinary_sibling db ~parent_id ~eligible block_order dir =
   Seq.fold_left
     (fun best (d : datom) ->
       let child = d.e in
       match live_order db child with
       | Some order ->
-          let eligible = match block_order with
+          let on_side = match block_order with
             | Some current -> on_sibling_side dir (String.compare order current)
             | None -> dir = `Right in
-          if (not eligible) || non_ordinary_child db child then best
+          if not on_side || not (eligible child) || non_ordinary_child db child then best
           else (
             match best with
             | None -> Some (child, order)
@@ -497,21 +541,20 @@ let scan_ordinary_sibling db ~parent_id block_order dir =
     (datoms db Avet ~a:"block/parent" ~v:(Ref parent_id) ())
   |> Option.map fst
 
+let ordinary_sibling_at db ~parent_id ?(eligible = fun _ -> true) order dir =
+  let neighbor = match order with
+    | Some order -> seek_ordinary_sibling db ~parent_id ~eligible ~order dir
+    | None -> Search_limit in
+  let id = match neighbor with
+    | Neighbor id -> id
+    | Search_limit -> scan_ordinary_sibling db ~parent_id ~eligible order dir in
+  Option.bind id (ent_of_id db)
+
 let ordinary_sibling (block : entity) (dir : [ `Left | `Right ]) : entity option =
   let db = block.db in
   match Seq.uncons (datoms db Eavt ~e:block.id ~a:"block/parent" ()) with
   | Some ({ v = Ref parent_id; _ }, _) ->
-      let block_order = live_order db block.id in
-      let neighbor =
-        match block_order with
-        | Some order -> seek_ordinary_sibling db ~parent_id ~order dir
-        | None -> Search_limit in
-      let id =
-        match neighbor with
-        | Neighbor id -> id
-        | Search_limit -> scan_ordinary_sibling db ~parent_id block_order dir
-      in
-      Option.bind id (ent_of_id db)
+      ordinary_sibling_at db ~parent_id (live_order db block.id) dir
   | _ -> None
 
 (* get-left/right-sibling-for-property-children *)
@@ -727,9 +770,13 @@ let page_exists db (page_name : string) (tag_idents : string list) : bool =
 (* ldb/get-latest-journals — journal entities ordered by journal-day
    descending, LAZILY like cljs: callers `Seq.take n` to bound the work
    to the requested page size. *)
-let get_latest_journals db : entity Seq.t =
-  let today =
-    Int64.of_int (Date_time_util.date_to_int (Date_time_util.time_ms ()))
+let journal_today () =
+  Int64.of_int (Date_time_util.date_to_int (Date_time_util.time_ms ()))
+
+let get_latest_journals ?(today = journal_today ()) ?after db : entity Seq.t =
+  let day, eid = match after with
+    | None -> today, None
+    | Some (day, id) -> day, Some id
   in
   let seen = Hashtbl.create 31 in
   (* cljs take-while over the rseek seq, counting each pulled datom *)
@@ -740,8 +787,9 @@ let get_latest_journals db : entity Seq.t =
         Seq.Cons (d, take_while_journals rest)
     | _ -> Seq.Nil
   in
-  rseek_datoms db Avet ~a:"block/journal-day" ~v:(Int64 today) ()
+  rseek_datoms db Avet ~a:"block/journal-day" ~v:(Int64 day) ?e:eid ()
   |> take_while_journals
+  |> Seq.drop_while (fun (d : datom) -> Some d.e = eid)
   |> Seq.filter_map (fun (d : datom) ->
          match d.v with
          | Int64 day when day <= today -> (
@@ -778,7 +826,7 @@ let get_all_pages db : entity list =
 let get_page_blocks db (page_id : entity_id) : pulled_entity list =
   List.of_seq (datoms db Avet ~a:"block/page" ~v:(Ref page_id) ())
   |> List.map (fun (d : datom) -> Entity_id d.e)
-  |> pull_many_string db "[*]"
+  |> Ds_timed.pull_many_string ~caller:__FUNCTION__ db "[*]"
   |> List.filter_map (fun x -> x)
 
 (* ldb/collapsed-and-has-children? *)
@@ -900,7 +948,7 @@ let get_bidirectional_properties db (target_id : entity_id)
   if created_from_property then []
   else begin
     let attrs =
-      q_string db
+      Ds_timed.q_string ~caller:__FUNCTION__ db
         "[:find [?a ...] :where
           [?property :db/ident ?a]
           [?property :db/valueType :db.type/ref]

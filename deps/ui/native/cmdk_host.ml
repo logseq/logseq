@@ -282,11 +282,7 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
                   <> None))
              (Properties_data.entity_by_uuid uuid)))
   ; open_tag_dialog = Dialogs_state.open_tag
-  ; open_property_dialog =
-      (fun uuid ->
-        match uuid with
-        | Some u -> Properties_dialog.open_for_block u
-        | None -> Properties_dialog.open_for_current ())
+  ; open_property_dialog = Properties_dialog.open_for_current
   ; open_named_property =
       (fun ~uuids ~ident ->
         match uuids with
@@ -354,6 +350,7 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; settings_toggle_document = Settings_state.toggle_document_mode
   ; settings_toggle_recent = Settings_state.toggle_recent
   ; settings_toggle_theme = (fun () -> Settings_view.toggle_theme ())
+  ; config_bool = (fun name default -> Settings_state.config_bool name ~default)
   ; config_toggle = (fun name default -> Settings_state.config_toggle name ~default)
   ; sidebar_add_search =
       (fun q ->
@@ -410,7 +407,7 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
             | None ->
                 Sidebar_state.ensure_right_open ();
                 Sidebar_state.open_sticky_item sst "contents"))
-  ; sidebar_open_cards = Sidebar_state.open_cards
+  ; sidebar_toggle_cards = Sidebar_state.toggle_cards
   ; sidebar_toggle_favorite =
       (fun () -> with_sidebar Sidebar_state.toggle_favorite)
   ; sidebar_recent_ids = Sidebar_state.recent_ids_of_storage
@@ -454,10 +451,12 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
   ; rtc_stop = Rtc_ops.stop
   ; export_graph_html = (fun () -> ignore (Exporter.export_html ()))
   ; publish_page = (fun () ->
-        Option.iter (fun (page : Model.page) ->
+        let model = Runtime.model () in
+        match model.Model.route, model.Model.route_page with
+        | Model.Page _, Some page ->
             Option.iter (fun uuid ->
-                Publish_view.open_dialog uuid page.page_db_id) page.page_uuid)
-          !Runtime.current_page)
+                Publish_view.open_dialog uuid page.Model.page_db_id) page.Model.page_uuid
+        | _ -> ())
   ; clear_notifications = (fun () -> Runtime.send Action.Toasts_clear)
   ; export_data = Exporter.export_command
   ; import_data = Importer.import_data

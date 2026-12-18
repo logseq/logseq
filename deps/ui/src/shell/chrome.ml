@@ -93,164 +93,25 @@ let rtc_tx_text (r : Model.rtc) =
   Printf.sprintf "{:local-tx %s, :remote-tx %s}"
     (tx r.rtc_local_tx) (tx r.rtc_remote_tx)
 
-(* cljs header.cljs rtc-indicator-visible? — the indicator shows when
-   the open repo is a remote/rtc graph: logged in, rtc-group, and the
-   graph's rtc uuid known (db-rtc-uuid) or sync already broadcasting
-   state. The uuid resolution lives in Rtc_flows (shared with
-   Collaborators) *)
-(* Backend-neutral rtc status: connection/pending/missing-asset details
-   in a popover, shared by web and native (replaces the old imperative
-   DOM popup — same information, one implementation). *)
-let rtc_connected (rtc : Model.rtc) =
-  Ui_services.env_online () && rtc.rtc_ws_state = "open"
-
-let rtc_details ~repo r =
-  let line key value = text ~key ~value ~font_size:"0.875rem" [] in
-  let count key n =
-    line key (Printf.sprintf "%d %s" n (I18n.t key))
-  in
-  let assets = Asset_progress.in_flight repo in
-  let up, down = Asset_progress.transfer_counts repo in
-  let missing = List.length r.Model.rtc_missing_files in
-  let pending_assets = max 0 (r.rtc_pending_asset - missing) in
-  let label = I18n.t (if rtc_connected r then "sync/online" else "sync/offline") in
-  let asset_row p =
-    let value =
-      match Asset_progress.fraction p with
-      | Some part -> Printf.sprintf "%d%%  %s" (int_of_float (part *. 100.)) p.ap_id
-      | None -> p.ap_id
-    in
-    line p.ap_id value
-  in
-  Lui_elements.scoped (fun ctx ->
-    let debug = Signal.state ctx.Lui_ui.ui_scheduler false in
-    column ~key:"rtc-details" ~padding:12 ~gap:8 ~min_width:252 ~max_width:340
-      ([ line "connection" label
-       ; count "sync/pending-local-changes" r.rtc_pending_local
-       ; count "sync/pending-server-changes" r.rtc_pending_server
-       ] @
-       (if r.rtc_failed_local > 0 then
-          [ line "failed" (I18n.t "sync/failed-local-changes-warning") ] else []) @
-       (if pending_assets > 0 then [count "sync/pending-asset-uploads" pending_assets] else []) @
-       (if missing > 0 then
-          count "sync/missing-asset-files" missing ::
-          List.mapi (fun i file -> line ("missing-" ^ string_of_int i) file) r.rtc_missing_files
-        else []) @
-       (if up > 0 then [count "sync/assets-uploading" up] else []) @
-       (if down > 0 then [count "sync/assets-downloading" down] else []) @
-       List.map asset_row assets @
-       (match !Rtc_flows.last_sync_ms with
-        | Some ms ->
-            [line "last-sync"
-              (I18n.t1 "sync/last-synced-time-label"
-                 (Ui_services.time_fmt_date (Int64.to_float ms)))]
-        | None -> []) @
-       [ Ui_components.button ~key:"rtc-debug" ~variant:`ghost ~size:`sm
-           ~text:(I18n.t "sync/more-debug-info")
-           ~on_press:(fun _ -> Signal.update debug not) []
-       ; if_ ~test:(Signal.value debug)
-           (line "transactions"
-              (Printf.sprintf "local-tx: %s\nremote-tx: %s\nws-state: %s"
-                 (Option.fold ~none:"nil" ~some:string_of_int r.rtc_local_tx)
-                 (Option.fold ~none:"nil" ~some:string_of_int r.rtc_remote_tx)
-                 r.rtc_ws_state))
-       ] @
-       (if rtc_connected r then []
-        else
-          [ Ui_components.button ~key:"rtc-start" ~variant:`primary ~size:`sm
-              ~text:(I18n.t "sync/start-sync")
-              ~on_press:(fun _ -> Rtc_ops.start repo) [] ])))
-
-let rtc_details_popover (ms : Model.t Signal.signal) ~cls : t =
-  Lui_elements.scoped (fun ctx ->
-    let opened = Signal.state ctx.Lui_ui.ui_scheduler false in
-    let dismiss _ = Signal.set opened false in
-    let assets = Asset_progress.signal ~scheduler:ctx.Lui_ui.ui_scheduler in
-    let logs = Rtc_flows.log_signal ~scheduler:ctx.Lui_ui.ui_scheduler in
-    box ~key:"rtc-status"
-      [ Ui_components.with_props
-          [ Ui_components.Prop.position `relative ]
-          (Ui_components.icon_button ~key:"rtc-btn" ~variant:`ghost ~size:`icon
-             ~style_class:cls ~label:"rtc sync"
-             ~icon:(`app "cloud")
-             ~on_press:(fun _ -> Signal.update opened not)
-             [])
-      ; if_ ~test:(Signal.value opened)
-          (Ui_components.popover_card ~key:"rtc-popup" ~anchor:`below
-             ~anchor_alignment:`end_ ~on_dismiss:dismiss
-             [ scroll ~orientation:`vertical ~max_height:360
-                 [ reactive (fun (m : Model.t) _ _ ->
-                      match m.Model.repo, m.Model.rtc with
-                      | Some repo, Some rtc -> rtc_details ~repo rtc
-                      | _ ->
-                          text ~key:"rtc-inactive"
-                            ~value:(I18n.t "sync/offline")
-                            ~font_size:"12px"
-                            ~foreground:"hsl(var(--muted-foreground))" [])
-                     ms assets logs ] ])
-      ])
-
 let rtc_indicator (ms : Model.t Signal.signal) : t =
- Lui_elements.scoped (fun ctx ->
-  (reactive
-    (fun ((repo : string option), (r : Model.rtc option)) ->
+  Lui_elements.scoped (fun ctx ->
+    let rtc = Logseq_el.own ctx (Signal.map (fun (m : Model.t) -> m.rtc) ms) in
+    let auth = Rtc_flows.auth_signal ctx in
+    let resolved_repo = Rtc_flows.resolved_rtc_repo_signal ctx in
+    let graph = Logseq_el.own ctx (Signal.map (fun (m : Model.t) -> m.repo, Option.is_some m.rtc) ms) in
+    reactive (fun (repo, has_rtc) _ resolved ->
       Rtc_flows.refresh_db_rtc_uuid repo;
-      let visible =
-        (* master hides the indicator entirely when logged out —
-           rtc-test mode does not lift that gate *)
-        Rtc_flows.logged_in ()
-        && ((Rtc_flows.rtc_group () && repo <> None
-             && (!Rtc_flows.db_rtc_uuid <> None || r <> None))
-            || (Ui_services.env_rtc_test_mode () && repo <> None))
-      in
-      if not visible then
-        box ~key:"rtc-off" ~display:`none []
-      else (
-        let open_ =
-          Ui_services.env_online ()
-          && (match r with Some r -> r.rtc_lock | None -> false)
-        in
-        let syncing =
-          open_
-          && (match r with Some r -> r.rtc_pending_server > 0
-              | None -> false)
-        in
-        let idle =
-          open_
-          && (match r with
-             | Some r ->
-                 r.rtc_pending_local = 0 && r.rtc_pending_asset = 0
-                 && r.rtc_pending_server = 0
-             | None -> true)
-        in
-        let queuing =
-          match r with
-          | Some r -> r.rtc_pending_local > 0 || r.rtc_pending_asset > 0
-          | None -> false
-        in
-        let cls =
-          ghost_btn_cls ()
-          ^ "cloud"
-          ^ (if open_ then " on" else "")
-          ^ (if syncing then " syncing" else "")
-          ^ (if idle then " idle" else "")
-          ^ (if queuing then " queuing" else "")
-        in
-        (* e2e reads [data-testid="rtc-tx"]; ~accessibility_identifier
-           keeps the #rtc-tx id as well *)
-        box ~key:"rtc" 
-          [ box ~key:"rtc-tx" ~display:`none
-              ~accessibility_identifier:"rtc-tx"
-              ~data_attrs:[ ("data-testid", "rtc-tx") ]
-              [ (match r with
-                 | Some r -> text ~key:"rtc-tx-v" ~value:(rtc_tx_text r) []
-                 | None -> spacer ~key:"rtc-tx-v" []) ]
-          ; row ~key:"rtc-ind" ~cross:`center ~gap:4
-              ~style_class:"cp__rtc-sync-indicator"
-              [ rtc_details_popover ms ~cls ]
-          ]))
-    (Logseq_el.own ctx
-       (Signal.map (fun (m : Model.t) -> (m.repo, m.rtc)) ms))))
+      match repo with
+      | Some repo when Rtc_flows.logged_in ()
+          && (Ui_services.env_rtc_test_mode ()
+              || (Rtc_flows.rtc_group () && (resolved = Some repo || has_rtc))) ->
+          box ~key:"rtc"
+            [ box ~key:"rtc-tx" ~display:`none ~accessibility_identifier:"rtc-tx"
+                ~data_attrs:["data-testid", "rtc-tx"]
+                [text ~value:(reactive (Option.fold ~none:"" ~some:rtc_tx_text) rtc) []]
+            ; Rtc_indicator.button repo rtc ]
+      | _ -> Logseq_el.nothing)
+      graph auth resolved_repo)
 
 (* cljs indicator.cljs downloading-detail / uploading-detail — ghost
    buttons visible while the latest rtc.log download|upload entry's
@@ -745,7 +606,10 @@ let main_content (ms : Model.t Signal.signal) : t =
                            , string_of_bool
                                (match m.route with
                                 | Model.All_pages -> true
-                                | _ -> false) )
+                                | _ ->
+                                    (match m.Model.route_page with
+                                     | Some p -> p.Model.page_is_tag || p.Model.page_is_property
+                                     | None -> false)) )
                          ])
                        ms)
                   [ Ui_parts.class_signal ms
@@ -759,7 +623,7 @@ let main_content (ms : Model.t Signal.signal) : t =
                             "cp__content-wrap cp__content-wrap--flush"
                         | _ -> "cp__content-wrap")
                       (reactive
-                         ~equal:(fun (a : Model.t) (b : Model.t) -> a.route = b.route)
+                         ~equal:Page.same_page_route
                          (fun (m : Model.t) ->
                            let data_attrs =
                              (* cljs div.mx-auto centers the content
@@ -802,7 +666,7 @@ let main_content (ms : Model.t Signal.signal) : t =
    child list so nav-time reconciles can't tear down a freshly
    mounted overlay mid-batch). cljs mounts them via portals, which
    are their own container nodes anyway. *)
-let overlays (ms : Model.t Signal.signal) =
+let overlays ?(quick_capture = false) (ms : Model.t Signal.signal) =
   Ui_components.overlay_typography (
   if Ui_services.env_publishing () then
     Ui_parts.viewport_cover
@@ -814,7 +678,7 @@ let overlays (ms : Model.t Signal.signal) =
         [ Cmdk_view.render ~services:(Cmdk_host.services ()) ms
     ; Popups_view.render ms
     ; Left_sidebar_view.menus ms
-    ; Dialogs_view.render ms
+    ; Dialogs_view.render ~quick_capture ms
     ; Cards_view.render ms
     ; Toasts_view.render ms
     ; Properties_view.overlays
@@ -823,7 +687,7 @@ let overlays (ms : Model.t Signal.signal) =
         ~equal:(fun (a : Model.t) (b : Model.t) ->
           (* the menu reads only page scalars — comparing them skips the
              per-publish deep [=] on the whole route page record *)
-          a.page_menu = b.page_menu && a.confirm = b.confirm
+          a.page_menu = b.page_menu
           && a.data_gen = b.data_gen
           && List.map
                (fun (p : Model.page) -> (p.page_uuid, p.page_journal_day))
@@ -927,6 +791,15 @@ let native_pane_suffix : (unit -> t) ref = ref (fun () -> Logseq_el.nothing)
 let native_shell_bottom : (unit -> t) ref = ref (fun () -> Logseq_el.nothing)
 let install_document_refresh : ((unit -> unit) -> unit) ref = ref (fun _ -> ())
 
+(* Locale/document refresh wrapper for secondary native windows
+   (settings, quick capture): same install mechanism the main shell
+   uses, factored so hosts without the full shell can opt in *)
+let localized contents =
+  Lui_elements.scoped (fun context ->
+    let revision = Signal.state context.Lui_ui.ui_scheduler 0 in
+    !install_document_refresh (fun () -> Signal.update revision succ);
+    reactive (fun _ -> contents ()) (Signal.value revision))
+
 (* cljs keeps the menu/search controls in its full-width header, so they
    never move while the left sidebar slides underneath. LUI's header lives
    inside the right split pane, so the controls mount as a fixed overlay
@@ -1014,6 +887,8 @@ and shell_inner (ms : Model.t Signal.signal) st lst : t =
           box ~key:"native-extras" ~display:`none []
         else Logseq_el.nothing)
     ; overlays ms
+    ; (if Ui_services.env_publishing () then Logseq_el.nothing
+       else Drag_drop.Preview.view ~flush:Runtime.flush)
     ; Layout_view.render_floating (Layout_state.ensure ms)
     ; Lui_elements.scoped (fun popup_ctx -> Right_sidebar_view.plugin_popup_overlay popup_ctx)
     ; (if Ui_services.env_publishing () then Logseq_el.nothing else help_area ms)

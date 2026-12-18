@@ -1,3 +1,16 @@
+(* SDL drives the main thread outside NSApplication.run. Drain Cocoa's
+   temporary references, including detached WebKit views, after every turn. *)
+external pool_push : unit -> nativeint = "logseq_native_pool_push"
+external pool_pop : nativeint -> unit = "logseq_native_pool_pop"
+
+let with_autorelease_pool f =
+  let pool = pool_push () in
+  Fun.protect ~finally:(fun () -> pool_pop pool) f
+
+external updater_start : unit -> int = "logseq_updater_start"
+external updater_check : unit -> unit = "logseq_updater_check"
+external updater_auto : bool -> unit = "logseq_updater_auto"
+
 external set_drag_regions : int -> float array -> unit = "logseq_native_drag_regions"
 external watch_expose : int -> bool -> unit = "logseq_native_watch_expose"
 external performance_time : unit -> float = "logseq_native_performance_time"
@@ -6,6 +19,13 @@ external prefers_dark : unit -> bool option = "logseq_native_prefers_dark"
 external presentable : int -> bool = "logseq_native_window_presentable"
 external is_wayland : unit -> bool = "logseq_native_wayland_video"
 external set_icon_png : int -> string -> string option = "logseq_native_set_icon_png"
+external cpu_presenter_create : int -> int -> int -> string option
+  = "logseq_native_cpu_presenter_create"
+external cpu_presenter_resize : int -> int -> int -> string option
+  = "logseq_native_cpu_presenter_resize"
+external cpu_presenter_update : int -> int * int * int * int -> bytes -> int -> string option
+  = "logseq_native_cpu_presenter_update"
+external cpu_presenter_present : int -> unit = "logseq_native_cpu_presenter_present"
 external set_metal_layer_style : int -> float -> int * int * int * int -> unit
   = "logseq_native_set_metal_layer_style"
 external memory_usage : unit -> int * int * int = "logseq_native_memory_usage"

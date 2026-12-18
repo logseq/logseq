@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "noEmit": true,
+    "strict": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    /* No DOM: the portable runtime deliberately provides neither window,
+       document, fetch nor timers, and its console comes from the SDK's own
+       declaration in src/LSPlugin.quickjs.ts. */
+    "lib": ["ES2022"],
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "types": [],
+    "paths": {
+      "@logseq/libs": ["./src/LSPlugin.quickjs.ts"]
+    }
+  },
+  "include": [
+    "src/LSPlugin.quickjs.ts",
+    "src/LSPlugin.quickjs-entry.ts",
+    "../deps/ui/test/quickjs/*.ts"
+  ]
+}

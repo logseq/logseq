@@ -167,6 +167,9 @@ export default defineConfig(({ mode }) => {
         output: {
           intro: metadataIntro,
           chunkFileNames: "chunks/[name]-[hash].js",
+          // ES library mode preserves whitespace unless the output itself
+          // requests minification. This bundle goes directly to browsers.
+          minify: true,
           // Single-file worker: fine-grained chunking split the module
           // graph into ~77 files ~37 levels deep, which resolved as a
           // serial network waterfall at boot — slower startup than the

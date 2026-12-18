@@ -31,6 +31,10 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <wincodec.h>
+#include <wincred.h>
+#include <shellapi.h>
+#include <io.h>
+#include <fcntl.h>
 #endif
 #include <SDL3/SDL.h>
 #include <webp/decode.h>
@@ -51,10 +55,31 @@
 #include <webp/encode.h>
 #endif
 #if defined(__APPLE__)
+#include <Carbon/Carbon.h>
 #include <limits.h>
+#include <objc/objc.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <pthread.h>
 #include <Security/Security.h>
 #endif
+
+CAMLprim value logseq_native_pool_push(value unit) {
+#ifdef __APPLE__
+  extern void *objc_autoreleasePoolPush(void);
+  return caml_copy_nativeint((intnat)objc_autoreleasePoolPush());
+#else
+  return caml_copy_nativeint(0);
+#endif
+}
+
+CAMLprim value logseq_native_pool_pop(value pool) {
+#ifdef __APPLE__
+  extern void objc_autoreleasePoolPop(void *);
+  objc_autoreleasePoolPop((void *)Nativeint_val(pool));
+#endif
+  return Val_unit;
+}
 
 #if defined(__APPLE__)
 static pthread_mutex_t credential_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -107,6 +132,488 @@ static OSStatus credential_without_interaction(int operation, CFMutableDictionar
   OSStatus restore_status = SecKeychainSetUserInteractionAllowed(was_allowed);
 #pragma clang diagnostic pop
   return restore_status == errSecSuccess ? status : restore_status;
+}
+#endif
+
+#if defined(_WIN32)
+/* GUI-subsystem processes start without standard handles. The CRT reserves
+   descriptors 0/1/2 even when their handles are invalid, while the OCaml runtime
+   expects the Unix-style standard descriptors themselves to be valid. */
+static void logseq_windows_standard_fix(int fd, DWORD standard) {
+  if (GetStdHandle(standard) != NULL) return;
+  int nul = _open("NUL", _O_RDWR);
+  if (nul < 0) return;
+  if (_dup2(nul, fd) == 0) {
+    HANDLE handle = (HANDLE)_get_osfhandle(fd);
+    if (handle && handle != INVALID_HANDLE_VALUE) SetStdHandle(standard, handle);
+  }
+  _close(nul);
+}
+
+static void logseq_windows_stream_fix(FILE *stream, const char *mode) {
+  if (_fileno(stream) < 0) freopen("NUL", mode, stream);
+}
+
+__attribute__((constructor)) static void logseq_windows_stdio_init(void) {
+  logseq_windows_standard_fix(0, STD_INPUT_HANDLE);
+  logseq_windows_standard_fix(1, STD_OUTPUT_HANDLE);
+  logseq_windows_standard_fix(2, STD_ERROR_HANDLE);
+  logseq_windows_stream_fix(stdin, "r");
+  logseq_windows_stream_fix(stdout, "w");
+  logseq_windows_stream_fix(stderr, "w");
+}
+
+static WCHAR *logseq_wide_from_utf8_bytes(const char *text, int input) {
+  int size = MultiByteToWideChar(CP_UTF8, 0, text, input, NULL, 0);
+  if (size <= 0) return NULL;
+  WCHAR *wide = malloc((size_t)size * sizeof(WCHAR));
+  if (!wide) caml_raise_out_of_memory();
+  if (MultiByteToWideChar(CP_UTF8, 0, text, input, wide, size) != size) {
+    free(wide);
+    return NULL;
+  }
+  return wide;
+}
+
+static WCHAR *logseq_wide_from_utf8(value text_v) {
+  return logseq_wide_from_utf8_bytes(String_val(text_v),
+    (int)caml_string_length(text_v) + 1);
+}
+
+static HRESULT logseq_decode_wic(BYTE *encoded, DWORD length, BYTE **pixels,
+                                 UINT *width, UINT *height, UINT *size);
+
+static char *logseq_utf8_from_wide(const WCHAR *wide) {
+  int size = WideCharToMultiByte(CP_UTF8, 0, wide, -1, NULL, 0, NULL, NULL);
+  if (size <= 0) return NULL;
+  char *text = malloc((size_t)size);
+  if (!text) caml_raise_out_of_memory();
+  if (WideCharToMultiByte(CP_UTF8, 0, wide, -1, text, size, NULL, NULL) != size) {
+    free(text);
+    return NULL;
+  }
+  return text;
+}
+#endif
+
+#if defined(__linux__)
+/* Linux credentials follow the keytar-compatible libsecret schema used by
+   other desktop runtimes. libsecret is dlopened so installations without a
+   secret service can still run and fall back at the OCaml layer. */
+typedef struct logseq_gerror {
+  uint32_t domain;
+  int32_t code;
+  char *message;
+} logseq_gerror;
+
+typedef struct logseq_glist {
+  void *data;
+  struct logseq_glist *next;
+  struct logseq_glist *prev;
+} logseq_glist;
+
+typedef struct {
+  void *glib;
+  void *gio;
+  void *gobject;
+  void *libsecret;
+  void *bus;
+  void *schema;
+  uint32_t dbus_error_quark;
+  int state;
+  void *(*hash_table_new_full)(void *, void *, void *, void *);
+  int (*hash_table_insert)(void *, void *, void *);
+  void (*hash_table_unref)(void *);
+  char *(*str_dup)(const char *);
+  void (*free_fn)(void *);
+  void (*error_free)(void *);
+  void *str_hash;
+  void *str_equal;
+  void (*object_unref)(void *);
+  void (*list_free)(void *);
+  void *(*schema_newv)(const char *, int32_t, void *);
+  void *(*value_new)(const void *, int64_t, const char *);
+  const void *(*value_get)(void *, size_t *);
+  void (*value_unref)(void *);
+  void *(*service_get)(int32_t, void *, void **);
+  int (*service_store)(void *, void *, void *, const char *, const char *,
+    void *, void *, void **);
+  void *(*service_lookup)(void *, void *, void *, void *, void **);
+  void *(*service_search)(void *, void *, void *, int32_t, void *, void **);
+  int (*item_get_locked)(void *);
+  void *(*item_get_secret)(void *);
+  int (*item_delete)(void *, void *, void **);
+  void *(*bus_get_sync)(int32_t, void *, void **);
+} logseq_secret_api;
+
+#define LOGSEQ_SECRET_INIT 0
+#define LOGSEQ_SECRET_READY 1
+#define LOGSEQ_SECRET_UNSUPPORTED 2
+#define LOGSEQ_SECRET_SCHEMA_ATTRIBUTE_STRING 0
+#define LOGSEQ_SECRET_SCHEMA_NONE 0
+#define LOGSEQ_G_BUS_TYPE_SESSION 2
+#define LOGSEQ_SECRET_SERVICE_OPEN_SESSION 2
+#define LOGSEQ_SECRET_SEARCH_ALL 2
+#define LOGSEQ_SECRET_SEARCH_UNLOCK 4
+#define LOGSEQ_SECRET_SEARCH_LOAD_SECRETS 8
+#define LOGSEQ_G_DBUS_ERROR_SERVICE_UNKNOWN 2
+#define LOGSEQ_G_DBUS_ERROR_NAME_HAS_NO_OWNER 3
+#define LOGSEQ_G_DBUS_ERROR_NO_SERVER 11
+
+static logseq_secret_api logseq_secret;
+static pthread_mutex_t logseq_secret_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void *logseq_secret_symbol(void *library, const char *name, int *ok) {
+  void *symbol = dlsym(library, name);
+  if (!symbol) *ok = 0;
+  return symbol;
+}
+
+static int logseq_secret_init(void) {
+  if (logseq_secret.state != LOGSEQ_SECRET_INIT) return logseq_secret.state;
+  int ok = 1;
+  logseq_secret.glib = dlopen("libglib-2.0.so.0", RTLD_NOW | RTLD_LOCAL);
+  logseq_secret.gio = dlopen("libgio-2.0.so.0", RTLD_NOW | RTLD_LOCAL);
+  logseq_secret.gobject = dlopen("libgobject-2.0.so.0", RTLD_NOW | RTLD_LOCAL);
+  logseq_secret.libsecret = dlopen("libsecret-1.so.0", RTLD_NOW | RTLD_LOCAL);
+  if (!logseq_secret.glib || !logseq_secret.gio || !logseq_secret.gobject ||
+      !logseq_secret.libsecret) {
+    logseq_secret.state = LOGSEQ_SECRET_UNSUPPORTED;
+    return logseq_secret.state;
+  }
+
+  uint32_t (*dbus_error_quark)(void) =
+    logseq_secret_symbol(logseq_secret.gio, "g_dbus_error_quark", &ok);
+  logseq_secret.bus_get_sync =
+    logseq_secret_symbol(logseq_secret.gio, "g_bus_get_sync", &ok);
+  logseq_secret.hash_table_new_full =
+    logseq_secret_symbol(logseq_secret.glib, "g_hash_table_new_full", &ok);
+  logseq_secret.hash_table_insert =
+    logseq_secret_symbol(logseq_secret.glib, "g_hash_table_insert", &ok);
+  logseq_secret.hash_table_unref =
+    logseq_secret_symbol(logseq_secret.glib, "g_hash_table_unref", &ok);
+  logseq_secret.str_dup = logseq_secret_symbol(logseq_secret.glib, "g_strdup", &ok);
+  logseq_secret.free_fn = logseq_secret_symbol(logseq_secret.glib, "g_free", &ok);
+  logseq_secret.error_free = logseq_secret_symbol(logseq_secret.glib, "g_error_free", &ok);
+  logseq_secret.str_hash = logseq_secret_symbol(logseq_secret.glib, "g_str_hash", &ok);
+  logseq_secret.str_equal = logseq_secret_symbol(logseq_secret.glib, "g_str_equal", &ok);
+  logseq_secret.list_free = logseq_secret_symbol(logseq_secret.glib, "g_list_free", &ok);
+  logseq_secret.object_unref =
+    logseq_secret_symbol(logseq_secret.gobject, "g_object_unref", &ok);
+  logseq_secret.schema_newv =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_schema_newv", &ok);
+  logseq_secret.value_new =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_value_new", &ok);
+  logseq_secret.value_get =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_value_get", &ok);
+  logseq_secret.value_unref =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_value_unref", &ok);
+  logseq_secret.service_get =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_service_get_sync", &ok);
+  logseq_secret.service_store =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_service_store_sync", &ok);
+  logseq_secret.service_lookup =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_service_lookup_sync", &ok);
+  logseq_secret.service_search =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_service_search_sync", &ok);
+  logseq_secret.item_get_locked =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_item_get_locked", &ok);
+  logseq_secret.item_get_secret =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_item_get_secret", &ok);
+  logseq_secret.item_delete =
+    logseq_secret_symbol(logseq_secret.libsecret, "secret_item_delete_sync", &ok);
+  if (!ok || !dbus_error_quark) {
+    logseq_secret.state = LOGSEQ_SECRET_UNSUPPORTED;
+    return logseq_secret.state;
+  }
+  logseq_secret.dbus_error_quark = dbus_error_quark();
+
+  void *types = logseq_secret.hash_table_new_full(
+    logseq_secret.str_hash, logseq_secret.str_equal, logseq_secret.free_fn, NULL);
+  if (!types) {
+    logseq_secret.state = LOGSEQ_SECRET_UNSUPPORTED;
+    return logseq_secret.state;
+  }
+  logseq_secret.hash_table_insert(types, logseq_secret.str_dup("service"),
+    (void *)LOGSEQ_SECRET_SCHEMA_ATTRIBUTE_STRING);
+  logseq_secret.hash_table_insert(types, logseq_secret.str_dup("account"),
+    (void *)LOGSEQ_SECRET_SCHEMA_ATTRIBUTE_STRING);
+  logseq_secret.schema = logseq_secret.schema_newv(
+    "org.freedesktop.Secret.Generic", LOGSEQ_SECRET_SCHEMA_NONE, types);
+  logseq_secret.hash_table_unref(types);
+  logseq_secret.state = logseq_secret.schema
+    ? LOGSEQ_SECRET_READY : LOGSEQ_SECRET_UNSUPPORTED;
+  return logseq_secret.state;
+}
+
+static int logseq_secret_error_status(void *error) {
+  if (!error) return 3;
+  logseq_gerror *gerror = (logseq_gerror *)error;
+  uint32_t domain = gerror->domain;
+  int32_t code = gerror->code;
+  logseq_secret.error_free(error);
+  if (domain == logseq_secret.dbus_error_quark &&
+      (code == LOGSEQ_G_DBUS_ERROR_SERVICE_UNKNOWN ||
+       code == LOGSEQ_G_DBUS_ERROR_NAME_HAS_NO_OWNER ||
+       code == LOGSEQ_G_DBUS_ERROR_NO_SERVER))
+    return 4;
+  return 3;
+}
+
+static int logseq_secret_ready(void) {
+  int state = logseq_secret_init();
+  if (state != LOGSEQ_SECRET_READY) return 4;
+  /* GIO would autolaunch a bus through X11. In a headless session that can
+     activate a keyring whose prompt has no usable desktop owner. */
+  const char *session_bus = getenv("DBUS_SESSION_BUS_ADDRESS");
+  if (!session_bus || !*session_bus) return 4;
+  if (!logseq_secret.bus) {
+    void *error = NULL;
+    logseq_secret.bus = logseq_secret.bus_get_sync(
+      LOGSEQ_G_BUS_TYPE_SESSION, NULL, &error);
+    if (!logseq_secret.bus) {
+      if (error) logseq_secret.error_free(error);
+      return 4;
+    }
+  }
+  return 0;
+}
+
+static void *logseq_secret_attributes(const char *service, const char *account) {
+  void *attributes = logseq_secret.hash_table_new_full(
+    logseq_secret.str_hash, logseq_secret.str_equal,
+    logseq_secret.free_fn, logseq_secret.free_fn);
+  if (!attributes) return NULL;
+  logseq_secret.hash_table_insert(attributes,
+    logseq_secret.str_dup("service"), logseq_secret.str_dup(service));
+  logseq_secret.hash_table_insert(attributes,
+    logseq_secret.str_dup("account"), logseq_secret.str_dup(account));
+  return attributes;
+}
+
+static void *logseq_secret_open_service(int *status) {
+  *status = 0;
+  int ready = logseq_secret_ready();
+  if (ready) {
+    *status = ready;
+    return NULL;
+  }
+  void *error = NULL;
+  void *service = logseq_secret.service_get(
+    LOGSEQ_SECRET_SERVICE_OPEN_SESSION, NULL, &error);
+  if (!service) *status = error ? logseq_secret_error_status(error) : 3;
+  return service;
+}
+
+static int logseq_secret_copy_value(void *value,
+    unsigned char **output, size_t *output_size, int *found) {
+  size_t size = 0;
+  const void *bytes = logseq_secret.value_get(value, &size);
+  if (size && !bytes) return 3;
+  unsigned char *copy = malloc(size ? size : 1);
+  if (!copy) return 3;
+  if (size) memcpy(copy, bytes, size);
+  *output = copy;
+  *output_size = size;
+  *found = 1;
+  return 0;
+}
+
+static int logseq_secret_write(const char *service_name, const char *account,
+                               const unsigned char *input, size_t input_size) {
+  int status = 0;
+  void *service = logseq_secret_open_service(&status);
+  if (!service) return status;
+  void *attributes = logseq_secret_attributes(service_name, account);
+  if (!attributes) {
+    logseq_secret.object_unref(service);
+    return 3;
+  }
+  size_t label_size = strlen(service_name) + strlen(account) + 2;
+  char *label = malloc(label_size);
+  if (!label) {
+    logseq_secret.hash_table_unref(attributes);
+    logseq_secret.object_unref(service);
+    return 3;
+  }
+  snprintf(label, label_size, "%s/%s", service_name, account);
+  void *value = logseq_secret.value_new(input, (int64_t)input_size,
+    "application/octet-stream");
+  int result = 3;
+  if (value) {
+    void *error = NULL;
+    int stored = logseq_secret.service_store(service, logseq_secret.schema,
+      attributes, NULL, label, value, NULL, &error);
+    result = stored ? 0 : error ? logseq_secret_error_status(error) : 3;
+    logseq_secret.value_unref(value);
+  }
+  free(label);
+  logseq_secret.hash_table_unref(attributes);
+  logseq_secret.object_unref(service);
+  return result;
+}
+
+static int logseq_secret_read(const char *service_name, const char *account,
+                              unsigned char **output, size_t *output_size,
+                              int *found) {
+  int status = 0;
+  void *service = logseq_secret_open_service(&status);
+  if (!service) return status;
+  void *attributes = logseq_secret_attributes(service_name, account);
+  if (!attributes) {
+    logseq_secret.object_unref(service);
+    return 3;
+  }
+  void *error = NULL;
+  void *value = logseq_secret.service_lookup(service, logseq_secret.schema,
+    attributes, NULL, &error);
+  logseq_secret.object_unref(service);
+  int result = 3;
+  if (error) {
+    if (value) logseq_secret.value_unref(value);
+    result = logseq_secret_error_status(error);
+  } else if (!value) result = 0;
+  else {
+    result = logseq_secret_copy_value(value, output, output_size, found);
+    logseq_secret.value_unref(value);
+  }
+  logseq_secret.hash_table_unref(attributes);
+  return result;
+}
+
+static void logseq_secret_free_items(logseq_glist *items) {
+  for (logseq_glist *node = items; node; node = node->next) {
+    if (node->data) logseq_secret.object_unref(node->data);
+  }
+  logseq_secret.list_free(items);
+}
+
+static int logseq_secret_read_noninteractive(const char *service_name,
+    const char *account, unsigned char **output, size_t *output_size,
+    int *found) {
+  int status = 0;
+  void *service = logseq_secret_open_service(&status);
+  if (!service) return status;
+  void *attributes = logseq_secret_attributes(service_name, account);
+  if (!attributes) {
+    logseq_secret.object_unref(service);
+    return 3;
+  }
+  void *error = NULL;
+  logseq_glist *items = logseq_secret.service_search(service,
+    logseq_secret.schema, attributes,
+    LOGSEQ_SECRET_SEARCH_ALL | LOGSEQ_SECRET_SEARCH_LOAD_SECRETS,
+    NULL, &error);
+  logseq_secret.object_unref(service);
+  int result = 0;
+  if (error) result = logseq_secret_error_status(error);
+  else {
+    int locked = 0;
+    int missing_secret = 0;
+    int copied = 0;
+    for (logseq_glist *node = items; node; node = node->next) {
+      void *item = node->data;
+      if (!item) continue;
+      if (logseq_secret.item_get_locked(item)) {
+        locked = 1;
+        continue;
+      }
+      void *value = logseq_secret.item_get_secret(item);
+      if (!value) {
+        missing_secret = 1;
+        continue;
+      }
+      if (!copied) {
+        result = logseq_secret_copy_value(value, output, output_size, found);
+        copied = result == 0;
+      }
+      logseq_secret.value_unref(value);
+    }
+    if (!copied && result != 3) {
+      if (locked) result = 5;
+      else if (missing_secret) result = 3;
+    }
+  }
+  if (items) logseq_secret_free_items(items);
+  logseq_secret.hash_table_unref(attributes);
+  return result;
+}
+
+static int logseq_secret_delete(const char *service_name, const char *account) {
+  int status = 0;
+  void *service = logseq_secret_open_service(&status);
+  if (!service) return status;
+  void *attributes = logseq_secret_attributes(service_name, account);
+  if (!attributes) {
+    logseq_secret.object_unref(service);
+    return 3;
+  }
+  void *error = NULL;
+  logseq_glist *items = logseq_secret.service_search(service,
+    logseq_secret.schema, attributes,
+    LOGSEQ_SECRET_SEARCH_ALL | LOGSEQ_SECRET_SEARCH_UNLOCK,
+    NULL, &error);
+  logseq_secret.object_unref(service);
+  int result = 3;
+  if (error) result = logseq_secret_error_status(error);
+  else {
+    int matched = 0;
+    int locked = 0;
+    int failed = 0;
+    for (logseq_glist *node = items; node; node = node->next) {
+      void *item = node->data;
+      if (!item) continue;
+      matched = 1;
+      if (logseq_secret.item_get_locked(item)) {
+        locked = 1;
+        continue;
+      }
+      void *delete_error = NULL;
+      int deleted = logseq_secret.item_delete(item, NULL, &delete_error);
+      if (delete_error) logseq_secret.error_free(delete_error);
+      if (!deleted) failed = 1;
+    }
+    if (!matched) result = 1;
+    else if (locked || failed) result = 3;
+    else result = 0;
+  }
+  if (items) logseq_secret_free_items(items);
+  logseq_secret.hash_table_unref(attributes);
+  return result;
+}
+
+static int logseq_linux_credential_operation(int operation,
+    const char *service, const char *account,
+    const unsigned char *input, size_t input_size, int interactive,
+    unsigned char **output, size_t *output_size) {
+  pthread_mutex_lock(&logseq_secret_mutex);
+  int result = 3;
+  if (operation == 0) {
+    int found = 0;
+    result = interactive
+      ? logseq_secret_read(service, account, output, output_size, &found)
+      : logseq_secret_read_noninteractive(service, account, output, output_size, &found);
+    if (result == 0 && !found) result = 1;
+  } else if (operation == 1 || operation == 3) {
+    if (operation == 3) {
+      unsigned char *existing = NULL;
+      size_t existing_size = 0;
+      int found = 0;
+      result = interactive
+        ? logseq_secret_read(service, account, &existing, &existing_size, &found)
+        : logseq_secret_read_noninteractive(service, account, &existing, &existing_size, &found);
+      if (existing) free(existing);
+      if (result == 0 && found) result = 3;
+      else if (result == 0) result = logseq_secret_write(service, account, input, input_size);
+      else if (!interactive && result == 5) result = 3;
+    } else {
+      result = logseq_secret_write(service, account, input, input_size);
+    }
+  } else if (operation == 2) {
+    result = logseq_secret_delete(service, account);
+  }
+  pthread_mutex_unlock(&logseq_secret_mutex);
+  return result;
 }
 #endif
 
@@ -179,6 +686,112 @@ CAMLprim value logseq_native_credential(value operation_v, value service_v,
     }
   }
   if (found) CFRelease(found);
+#elif defined(_WIN32)
+  int operation = Int_val(operation_v);
+  if (operation < 0 || operation > 3)
+    caml_invalid_argument("Unknown native credential operation");
+  size_t service_len = caml_string_length(service_v);
+  size_t account_len = caml_string_length(account_v);
+  if (service_len == 0 || account_len == 0 || service_len + account_len > INT_MAX - 2)
+    caml_invalid_argument("Invalid native credential target");
+  char *target_text = malloc(service_len + account_len + 2);
+  if (!target_text) caml_raise_out_of_memory();
+  memcpy(target_text, String_val(service_v), service_len);
+  target_text[service_len] = '/';
+  memcpy(target_text + service_len + 1, String_val(account_v), account_len + 1);
+  WCHAR *target = logseq_wide_from_utf8_bytes(target_text,
+    (int)(service_len + account_len + 2));
+  free(target_text);
+  WCHAR *account = logseq_wide_from_utf8(account_v);
+  if (!target || !account) {
+    if (target) free(target);
+    if (account) free(account);
+    result = 3;
+  } else {
+    PCREDENTIALW existing = NULL;
+    BOOL exists = CredReadW(target, CRED_TYPE_GENERIC, 0, &existing);
+    DWORD read_error = exists ? ERROR_SUCCESS : GetLastError();
+    if (exists) CredFree(existing);
+    switch (operation) {
+    case 0:
+      if (exists) {
+        PCREDENTIALW credential = NULL;
+        if (CredReadW(target, CRED_TYPE_GENERIC, 0, &credential)) {
+          text_v = caml_alloc_initialized_string(credential->CredentialBlobSize,
+            (const char *)credential->CredentialBlob);
+          some_v = caml_alloc(1, 0);
+          Store_field(some_v, 0, text_v);
+          option_v = some_v;
+          result = 0;
+          CredFree(credential);
+        } else result = 3;
+      } else result = read_error == ERROR_NOT_FOUND ? 1 : 3;
+      break;
+    case 1:
+    case 3: {
+      if (operation == 3 && exists) {
+        result = 3;
+        break;
+      }
+      size_t input_size = caml_string_length(input_v);
+      if (input_size > 0xffffffffu) caml_invalid_argument("Native credential payload is too large");
+      CREDENTIALW credential;
+      memset(&credential, 0, sizeof(credential));
+      credential.Type = CRED_TYPE_GENERIC;
+      credential.TargetName = target;
+      credential.CredentialBlobSize = (DWORD)input_size;
+      credential.CredentialBlob = (LPBYTE)String_val(input_v);
+      credential.Persist = CRED_PERSIST_LOCAL_MACHINE;
+      credential.UserName = account;
+      result = CredWriteW(&credential, 0) ? 0 : 3;
+      break;
+    }
+    case 2:
+      if (!exists) result = read_error == ERROR_NOT_FOUND ? 1 : 3;
+      else result = CredDeleteW(target, CRED_TYPE_GENERIC, 0) ? 0 : 3;
+      break;
+    }
+    free(target);
+    free(account);
+  }
+  (void)interactive_v;
+#elif defined(__linux__)
+  int operation = Int_val(operation_v);
+  if (operation < 0 || operation > 3)
+    caml_invalid_argument("Unknown native credential operation");
+  size_t service_len = caml_string_length(service_v);
+  size_t account_len = caml_string_length(account_v);
+  size_t input_len = caml_string_length(input_v);
+  if (service_len == 0 || account_len == 0 ||
+      memchr(String_val(service_v), 0, service_len) ||
+      memchr(String_val(account_v), 0, account_len))
+    caml_invalid_argument("Invalid native credential target");
+  char *service = malloc(service_len + 1);
+  char *account = malloc(account_len + 1);
+  unsigned char *input = malloc(input_len ? input_len : 1);
+  if (!service || !account || !input) {
+    free(service); free(account); free(input);
+    caml_raise_out_of_memory();
+  }
+  memcpy(service, String_val(service_v), service_len + 1);
+  memcpy(account, String_val(account_v), account_len + 1);
+  memcpy(input, String_val(input_v), input_len);
+  unsigned char *output = NULL;
+  size_t output_size = 0;
+  caml_enter_blocking_section();
+  result = logseq_linux_credential_operation(operation, service, account,
+    input, input_len, Bool_val(interactive_v), &output, &output_size);
+  caml_leave_blocking_section();
+  free(service);
+  free(account);
+  free(input);
+  if (result == 0 && operation == 0 && output) {
+    text_v = caml_alloc_initialized_string(output_size, (const char *)output);
+    some_v = caml_alloc(1, 0);
+    Store_field(some_v, 0, text_v);
+    option_v = some_v;
+  }
+  free(output);
 #else
   (void)operation_v; (void)service_v; (void)account_v; (void)input_v; (void)interactive_v;
 #endif
@@ -261,6 +874,152 @@ static void *logseq_cocoa_window(SDL_Window *window) {
 }
 #endif
 
+#if defined(__APPLE__)
+/* The native recorder reports the unshifted key at each SDL scancode. */
+static int quick_capture_keycode(const char *key) {
+  static const int letters[] = {
+    kVK_ANSI_A, kVK_ANSI_B, kVK_ANSI_C, kVK_ANSI_D, kVK_ANSI_E, kVK_ANSI_F,
+    kVK_ANSI_G, kVK_ANSI_H, kVK_ANSI_I, kVK_ANSI_J, kVK_ANSI_K, kVK_ANSI_L,
+    kVK_ANSI_M, kVK_ANSI_N, kVK_ANSI_O, kVK_ANSI_P, kVK_ANSI_Q, kVK_ANSI_R,
+    kVK_ANSI_S, kVK_ANSI_T, kVK_ANSI_U, kVK_ANSI_V, kVK_ANSI_W, kVK_ANSI_X,
+    kVK_ANSI_Y, kVK_ANSI_Z
+  };
+  static const int digits[] = {
+    kVK_ANSI_0, kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5,
+    kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9
+  };
+  if (key[0] && !key[1]) {
+    if (key[0] >= 'a' && key[0] <= 'z') return letters[key[0] - 'a'];
+    if (key[0] >= '0' && key[0] <= '9') return digits[key[0] - '0'];
+  }
+  static const struct { const char *name; int code; } named[] = {
+    {"space", kVK_Space}, {"enter", kVK_Return}, {"tab", kVK_Tab},
+    {"delete", kVK_ForwardDelete}, {"home", kVK_Home}, {"end", kVK_End},
+    {"pageup", kVK_PageUp}, {"pagedown", kVK_PageDown},
+    {"up", kVK_UpArrow}, {"down", kVK_DownArrow},
+    {"left", kVK_LeftArrow}, {"right", kVK_RightArrow},
+    {"f1", kVK_F1}, {"f2", kVK_F2}, {"f3", kVK_F3}, {"f4", kVK_F4},
+    {"f5", kVK_F5}, {"f6", kVK_F6}, {"f7", kVK_F7}, {"f8", kVK_F8},
+    {"f9", kVK_F9}, {"f10", kVK_F10}, {"f11", kVK_F11}, {"f12", kVK_F12},
+    {"f13", kVK_F13}, {"f14", kVK_F14}, {"f15", kVK_F15}, {"f16", kVK_F16},
+    {"f17", kVK_F17}, {"f18", kVK_F18}, {"f19", kVK_F19}, {"f20", kVK_F20},
+    {"-", kVK_ANSI_Minus}, {"=", kVK_ANSI_Equal}, {"`", kVK_ANSI_Grave},
+    {"'", kVK_ANSI_Quote}, {";", kVK_ANSI_Semicolon}, {"/", kVK_ANSI_Slash},
+    {",", kVK_ANSI_Comma}, {".", kVK_ANSI_Period}, {"\\", kVK_ANSI_Backslash},
+    {"open-square-bracket", kVK_ANSI_LeftBracket},
+    {"close-square-bracket", kVK_ANSI_RightBracket}
+  };
+  for (size_t i = 0; i < sizeof(named) / sizeof(named[0]); ++i)
+    if (strcmp(key, named[i].name) == 0) return named[i].code;
+  return -1;
+}
+
+#endif
+
+CAMLprim value logseq_native_quick_capture_keycode(value key_v) {
+#if defined(__APPLE__)
+  return Val_int(quick_capture_keycode(String_val(key_v)));
+#else
+  (void)key_v;
+  return Val_int(-1);
+#endif
+}
+
+/* One launch-session port per profile. The listener accepts only a
+   chord, never a path, graph name or command to execute. */
+CAMLprim value logseq_native_configure_capture(value name_v, value request_v) {
+#if defined(__APPLE__)
+  CFStringRef name = CFStringCreateWithCString(NULL, String_val(name_v), kCFStringEncodingUTF8);
+  CFMessagePortRef port = CFMessagePortCreateRemote(NULL, name);
+  CFRelease(name);
+  if (!port) return Val_int(-1);
+  CFDataRef result = NULL;
+  SInt32 request = Int_val(request_v);
+  SInt32 status = CFMessagePortSendRequest(port, request, NULL, 0.1, 0.1,
+                                          kCFRunLoopDefaultMode, &result);
+  CFRelease(port);
+  bool ok = status == kCFMessagePortSuccess && result && CFDataGetLength(result) == 1 &&
+            *CFDataGetBytePtr(result);
+  if (result) CFRelease(result);
+  return Val_int(ok);
+#else
+  return Val_int(-1);
+#endif
+}
+
+CAMLprim value logseq_native_prepare_accessory(value unit_v) {
+  (void)unit_v;
+#if defined(__APPLE__)
+  /* Changing activation policy after showing a window can hand focus
+     back to the previous application. Set it before creating the window. */
+  id app = ((id (*)(Class, SEL))objc_msgSend)(
+      objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+  if (!((BOOL (*)(id, SEL, long))objc_msgSend)(
+          app, sel_registerName("setActivationPolicy:"), 1L /* Accessory */))
+    caml_failwith("Auxiliary windows require accessory activation");
+  ((void (*)(id, SEL))objc_msgSend)(app, sel_registerName("finishLaunching"));
+#endif
+  return Val_unit;
+}
+
+CAMLprim value logseq_native_style_quick_capture(value window_v) {
+#if defined(__APPLE__)
+  id window = (id)logseq_cocoa_window(SDL_GetWindowFromID(Int_val(window_v)));
+  if (!window) caml_invalid_argument("Quick capture requires a Cocoa window");
+  id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+  void (*set_flag)(id, SEL, BOOL) = (void (*)(id, SEL, BOOL))objc_msgSend;
+  set_flag(window, sel_registerName("setOpaque:"), NO);
+  ((void (*)(id, SEL, id))objc_msgSend)(
+      window, sel_registerName("setBackgroundColor:"),
+      send((id)objc_getClass("NSColor"), sel_registerName("clearColor")));
+  id content = send(window, sel_registerName("contentView"));
+  set_flag(content, sel_registerName("setWantsLayer:"), YES);
+  id layer = send(content, sel_registerName("layer"));
+  ((void (*)(id, SEL, double))objc_msgSend)(layer, sel_registerName("setCornerRadius:"), 14.);
+  set_flag(layer, sel_registerName("setMasksToBounds:"), YES);
+  set_flag(window, sel_registerName("setHasShadow:"), YES);
+  ((void (*)(id, SEL, long))objc_msgSend)(
+      window, sel_registerName("setLevel:"), CGWindowLevelForKey(kCGFloatingWindowLevelKey));
+  const unsigned long move_to_active_space = 1UL << 1;
+  const unsigned long full_screen_auxiliary = 1UL << 8;
+  ((void (*)(id, SEL, unsigned long))objc_msgSend)(
+      window, sel_registerName("setCollectionBehavior:"),
+      move_to_active_space | full_screen_auxiliary);
+#else
+  (void)window_v;
+#endif
+  return Val_unit;
+}
+
+CAMLprim value logseq_native_present_accessory(value window_v) {
+#if defined(__APPLE__)
+  id window = (id)logseq_cocoa_window(SDL_GetWindowFromID(Int_val(window_v)));
+  if (!window) caml_invalid_argument("Missing auxiliary window");
+  id app = ((id (*)(Class, SEL))objc_msgSend)(
+      objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+  /* The application receiving the global shortcut cannot rely on the
+     foreground application yielding activation. */
+  ((void (*)(id, SEL, BOOL))objc_msgSend)(
+      app, sel_registerName("activateIgnoringOtherApps:"), YES);
+  ((void (*)(id, SEL, id))objc_msgSend)(
+      window, sel_registerName("makeKeyAndOrderFront:"), nil);
+#else
+  (void)window_v;
+#endif
+  return Val_unit;
+}
+
+/* The helper can exit between waitpid and the activation request. */
+CAMLprim value logseq_native_prepare_capture_pipe(value fd_v) {
+#if defined(__APPLE__)
+  if (fcntl(Int_val(fd_v), F_SETNOSIGPIPE, 1) == -1)
+    caml_failwith("Cannot configure Quick Capture control pipe");
+#else
+  (void)fd_v;
+#endif
+  return Val_unit;
+}
+
 static const char *logseq_window_key = "logseq-native-window";
 
 static LogseqWindowState *logseq_window_state(SDL_Window *window) {
@@ -277,8 +1036,27 @@ static LogseqWindowState *logseq_window_state(SDL_Window *window) {
 
 static SDL_HitTestResult logseq_hit_test(SDL_Window *window,
                                        const SDL_Point *point, void *userdata) {
-  (void)window;
   const LogseqWindowState *state = userdata;
+
+  const Uint64 flags = SDL_GetWindowFlags(window);
+  if ((flags & SDL_WINDOW_RESIZABLE) && !(flags & SDL_WINDOW_MAXIMIZED) &&
+      !(flags & SDL_WINDOW_FULLSCREEN)) {
+    int width = 0, height = 0;
+    SDL_GetWindowSize(window, &width, &height);
+    const int border = 8;
+    const bool left = point->x < border;
+    const bool right = point->x >= width - border;
+    const bool top = point->y < border;
+    const bool bottom = point->y >= height - border;
+    if (left && top) return SDL_HITTEST_RESIZE_TOPLEFT;
+    if (right && top) return SDL_HITTEST_RESIZE_TOPRIGHT;
+    if (left && bottom) return SDL_HITTEST_RESIZE_BOTTOMLEFT;
+    if (right && bottom) return SDL_HITTEST_RESIZE_BOTTOMRIGHT;
+    if (left) return SDL_HITTEST_RESIZE_LEFT;
+    if (right) return SDL_HITTEST_RESIZE_RIGHT;
+    if (top) return SDL_HITTEST_RESIZE_TOP;
+    if (bottom) return SDL_HITTEST_RESIZE_BOTTOM;
+  }
 
   for (size_t i = 0; i < state->count; i += 5) {
     const double *r = state->regions + i;
@@ -560,14 +1338,33 @@ CAMLprim value logseq_native_set_ime_character_rects(value id_v, value marked_v,
 #endif
 
 #if defined(__APPLE__)
-#include <objc/objc.h>
-#include <objc/message.h>
-#include <objc/runtime.h>
 #include <CoreAudio/CoreAudio.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreMedia/CMTime.h>
 #include "host_http_video.h"
 #include <math.h>
+
+/* Intel passes a hidden result pointer for CGRect. The Objective-C
+   dispatcher must account for it before looking up the receiver. */
+#if defined(__x86_64__)
+#define LOGSEQ_SEND_RECT objc_msgSend_stret
+#else
+#define LOGSEQ_SEND_RECT objc_msgSend
+#endif
+
+static CGRect logseq_get_rect(id receiver, const char *name) {
+  return ((CGRect (*)(id, SEL))LOGSEQ_SEND_RECT)(receiver, sel_registerName(name));
+}
+
+static CGRect logseq_rect_to_window(id view, CGRect rect) {
+  return ((CGRect (*)(id, SEL, CGRect, id))LOGSEQ_SEND_RECT)(
+      view, sel_registerName("convertRect:toView:"), rect, nil);
+}
+
+static CGRect logseq_rect_to_screen(id window, CGRect rect) {
+  return ((CGRect (*)(id, SEL, CGRect))LOGSEQ_SEND_RECT)(
+      window, sel_registerName("convertRectToScreen:"), rect);
+}
 
 typedef struct { unsigned long location, length; } LogseqImeRange;
 typedef struct { double x, y, h, wrap_edge; } LogseqImeCaret;
@@ -614,18 +1411,11 @@ static CGRect logseq_ime_first_rect(id responder, SEL selector, LogseqImeRange r
   id (*send)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
   id window = send(responder, sel_registerName("window"));
   id view = send(window, sel_registerName("contentView"));
-#if defined(__x86_64__)
-  CGRect (*send_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend_stret;
-  CGRect (*convert)(id, SEL, CGRect) = (CGRect (*)(id, SEL, CGRect))objc_msgSend_stret;
-#else
-  CGRect (*send_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend;
-  CGRect (*convert)(id, SEL, CGRect) = (CGRect (*)(id, SEL, CGRect))objc_msgSend;
-#endif
-  CGRect bounds = send_rect(view, sel_registerName("bounds"));
+  CGRect bounds = logseq_get_rect(view, "bounds");
   CGRect rect = CGRectMake(left, bounds.size.height - y - height,
                           right > left ? right - left : 1., height);
   if (actual) *actual = (LogseqImeRange){first, covered};
-  return convert(window, sel_registerName("convertRectToScreen:"), rect);
+  return logseq_rect_to_screen(window, rect);
 }
 
 CAMLprim value logseq_native_set_ime_character_rects(value id_v, value marked_v, value rects_v) {
@@ -796,12 +1586,7 @@ static id logseq_ax_hit_control(id children, CGPoint point) {
   while (count > 0) {
     id child = ((id (*)(id, SEL, unsigned long))objc_msgSend)(
       children, sel_registerName("objectAtIndex:"), --count);
-    SEL frame_selector = sel_registerName("accessibilityFrame");
-#if defined(__x86_64__)
-    CGRect frame = ((CGRect (*)(id, SEL))objc_msgSend_stret)(child, frame_selector);
-#else
-    CGRect frame = ((CGRect (*)(id, SEL))objc_msgSend)(child, frame_selector);
-#endif
+    CGRect frame = logseq_get_rect(child, "accessibilityFrame");
     if (!CGRectContainsPoint(frame, point)) continue;
     id descendants = ((id (*)(id, SEL))objc_msgSend)(
       child, sel_registerName("accessibilityChildren"));
@@ -1210,10 +1995,8 @@ CAMLprim void logseq_native_install_menus(void) {
     /* AppKit injects its own stateful fullscreen item for fullscreen-capable
        windows. Adding another static item duplicates it and never changes to
        Exit Full Screen. */
-    menu_add_item(view, "Toggle Left Sidebar", "l", modCmd | modShift,
-                  kMenuToggleSidebar);
-    menu_add_item(view, "Toggle Right Sidebar", "r", modCmd | modShift,
-                  kMenuToggleRightSidebar);
+    menu_add_item(view, "Toggle Left Sidebar", "", 0, kMenuToggleSidebar);
+    menu_add_item(view, "Toggle Right Sidebar", "", 0, kMenuToggleRightSidebar);
     menu_add_item(view, "Toggle Wide Mode", "", 0, kMenuToggleWideMode);
     menu_add_sep(view);
     menu_add_item(view, "Zoom In", "=", modCmd, kMenuZoomIn);
@@ -1291,16 +2074,14 @@ static bool logseq_titlebar_press(SDL_Window *window, id event) {
   typedef struct { double x, y; } point_t;
   point_t location = ((point_t (*)(id, SEL))objc_msgSend)(
       event, sel_registerName("locationInWindow"));
-  typedef struct { double x, y, w, h; } rect_t;
   for (long index = 0; index < 3; index++) {
     id button = ((id (*)(id, SEL, long))objc_msgSend)(
         cocoa, sel_registerName("standardWindowButton:"), index);
     if (button && !((bool (*)(id, SEL))objc_msgSend)(button, sel_registerName("isHidden"))) {
-      rect_t bounds = ((rect_t (*)(id, SEL))objc_msgSend)(button, sel_registerName("bounds"));
-      rect_t frame = ((rect_t (*)(id, SEL, rect_t, id))objc_msgSend)(
-          button, sel_registerName("convertRect:toView:"), bounds, nil);
-      if (location.x >= frame.x && location.y >= frame.y &&
-          location.x < frame.x + frame.w && location.y < frame.y + frame.h)
+      CGRect bounds = logseq_get_rect(button, "bounds");
+      CGRect frame = logseq_rect_to_window(button, bounds);
+      if (location.x >= CGRectGetMinX(frame) && location.y >= CGRectGetMinY(frame) &&
+          location.x < CGRectGetMaxX(frame) && location.y < CGRectGetMaxY(frame))
         return false;
     }
   }
@@ -1480,22 +2261,21 @@ CAMLprim value logseq_native_test_titlebar_click(value id_v) {
   SDL_Window *window = SDL_GetWindowFromID(Int_val(id_v));
   id cocoa = (id)logseq_cocoa_window(window);
   if (!cocoa) caml_invalid_argument("Titlebar click test requires a Cocoa window");
-  typedef struct { double x, y, w, h; } rect_t;
-  rect_t before = ((rect_t (*)(id, SEL))objc_msgSend)(cocoa, sel_registerName("frame"));
+  CGRect before = logseq_get_rect(cocoa, "frame");
   bool automatic_drag_disabled = !((bool (*)(id, SEL))objc_msgSend)(cocoa, sel_registerName("isMovable"));
   SEL send = sel_registerName("sendEvent:");
   ((void (*)(id, SEL, id))objc_msgSend)(cocoa, send, logseq_test_mouse_event(window, 1UL, 200., 20.));
   LogseqWindowState *state = logseq_get_window_data(window, logseq_window_key);
-  rect_t pressed = ((rect_t (*)(id, SEL))objc_msgSend)(cocoa, sel_registerName("frame"));
+  CGRect pressed = logseq_get_rect(cocoa, "frame");
   bool waiting = automatic_drag_disabled && state->titlebar_down != NULL;
   ((void (*)(id, SEL, id))objc_msgSend)(cocoa, send, logseq_test_mouse_event(window, 6UL, 201., 21.));
-  rect_t moved = ((rect_t (*)(id, SEL))objc_msgSend)(cocoa, sel_registerName("frame"));
+  CGRect moved = logseq_get_rect(cocoa, "frame");
   bool small_motion = state->titlebar_down != NULL;
   bool ready = logseq_titlebar_drag_ready(state, logseq_test_mouse_event(window, 6UL, 204., 20.));
   ((void (*)(id, SEL, id))objc_msgSend)(cocoa, send, logseq_test_mouse_event(window, 2UL, 201., 21.));
   result = caml_alloc_tuple(3);
-  Store_field(result, 0, Val_bool(waiting && pressed.x == before.x && pressed.y == before.y));
-  Store_field(result, 1, Val_bool(small_motion && moved.x == before.x && moved.y == before.y));
+  Store_field(result, 0, Val_bool(waiting && CGPointEqualToPoint(pressed.origin, before.origin)));
+  Store_field(result, 1, Val_bool(small_motion && CGPointEqualToPoint(moved.origin, before.origin)));
   Store_field(result, 2, Val_bool(ready && state->titlebar_down == NULL));
   CAMLreturn(result);
 }
@@ -1512,12 +2292,7 @@ static IMP logseq_set_style_mask_parent;
 static void logseq_remember_windowed_frame(id window, SEL selector, id note) {
   (void)selector;
   (void)note;
-#if defined(__x86_64__)
-  CGRect (*get_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend_stret;
-#else
-  CGRect (*get_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend;
-#endif
-  CGRect frame = get_rect(window, sel_registerName("frame"));
+  CGRect frame = logseq_get_rect(window, "frame");
   id saved = ((id (*)(Class, SEL, CGRect))objc_msgSend)(
       objc_getClass("NSValue"), sel_registerName("valueWithRect:"), frame);
   objc_setAssociatedObject(window, &logseq_windowed_frame_key, saved, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1527,14 +2302,9 @@ static void logseq_restore_windowed_frame(id window, SEL selector, id saved) {
   (void)selector;
   if (saved != objc_getAssociatedObject(window, &logseq_windowed_frame_key)) return;
   objc_setAssociatedObject(window, &logseq_windowed_frame_key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-#if defined(__x86_64__)
-  CGRect (*get_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend_stret;
-#else
-  CGRect (*get_rect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend;
-#endif
-  CGRect before = get_rect(saved, sel_registerName("rectValue"));
-  CGRect current = get_rect(window, sel_registerName("frame"));
-  CGRect layout = get_rect(window, sel_registerName("contentLayoutRect"));
+  CGRect before = logseq_get_rect(saved, "rectValue");
+  CGRect current = logseq_get_rect(window, "frame");
+  CGRect layout = logseq_get_rect(window, "contentLayoutRect");
   double titlebar = current.size.height - CGRectGetMaxY(layout);
   /* AppKit can add or subtract a titlebar from the restored frame
      while leaving its origin and width intact. Preserve other
@@ -1682,13 +2452,7 @@ CAMLprim void logseq_native_metal_noanim(value id_v) {
 /* Match the header center and use the same inset above and left of Close. */
 static double logseq_window_buttons_right(id window, id content,
                                           double header_height, bool align) {
-  CGRect (*view_rect)(id, SEL) =
-#if defined(__x86_64__)
-      (CGRect (*)(id, SEL))objc_msgSend_stret;
-#else
-      (CGRect (*)(id, SEL))objc_msgSend;
-#endif
-  CGRect bounds = view_rect(content, sel_registerName("bounds"));
+  CGRect bounds = logseq_get_rect(content, "bounds");
   bool flipped = ((bool (*)(id, SEL))objc_msgSend)(
       content, sel_registerName("isFlipped"));
   CGPoint header_center =
@@ -1705,7 +2469,7 @@ static double logseq_window_buttons_right(id window, id content,
         button, sel_registerName("superview"));
     if (parent == nil || ((bool (*)(id, SEL))objc_msgSend)(
                             button, sel_registerName("isHidden"))) continue;
-    CGRect frame = view_rect(button, sel_registerName("frame"));
+    CGRect frame = logseq_get_rect(button, "frame");
     if (align) {
       CGPoint center = convert(parent, sel_registerName("convertPoint:fromView:"),
                                header_center, content);
@@ -1741,7 +2505,6 @@ CAMLprim value logseq_native_titlebar_insets(value id_v, value header_height_v) 
   SDL_Window *sdl = SDL_GetWindowFromID(Int_val(id_v));
   if (logseq_cocoa_window(sdl)) {
     id window = (id)logseq_cocoa_window(SDL_GetWindowFromID(Int_val(id_v)));
-    typedef struct { double x, y, w, h; } tb_rect;
     id content = ((id (*)(id, SEL))objc_msgSend)(
         window, sel_registerName("contentView"));
     if (content != nil) {
@@ -1753,15 +2516,13 @@ CAMLprim value logseq_native_titlebar_insets(value id_v, value header_height_v) 
         left = floor(edge + after_gap + 0.5);
       else if (fullscreen)
         left = 0.;
-      tb_rect window_frame = ((tb_rect (*)(id, SEL))objc_msgSend)(
-          window, sel_registerName("frame"));
+      CGRect window_frame = logseq_get_rect(window, "frame");
       /* SDL3View lacks -[NSView contentLayoutRect]; the window-level
          accessor answers the same rect. Values read mid-layout are
          transient — clamp and quantize so the emitted inset never
          oscillates during live-resize. */
-      tb_rect layout = ((tb_rect (*)(id, SEL))objc_msgSend)(
-          window, sel_registerName("contentLayoutRect"));
-      double chrome = window_frame.h - layout.h - layout.y;
+      CGRect layout = logseq_get_rect(window, "contentLayoutRect");
+      double chrome = window_frame.size.height - CGRectGetMaxY(layout);
       if (chrome > 20.0 && chrome < 200.0)
         height = floor(chrome + 0.5);
     }
@@ -1946,6 +2707,7 @@ typedef struct {
   id view;
   LogseqSoftwareBand *bands;
   int w, h, rows, count;
+  double scale_x, scale_y;
   size_t owned_bytes;
 } LogseqSoftwareSurface;
 
@@ -2130,10 +2892,14 @@ CAMLprim value logseq_native_software_begin(value id_v, value dimensions) {
     surface = calloc(1, sizeof(*surface));
     if (!surface) caml_raise_out_of_memory();
     id native_window = (id)logseq_cocoa_window(SDL_GetWindowFromID(Int_val(id_v)));
+    /* AppKit scales each IOSurface span independently during orderFront.
+       Fractional edges expose seams between adjacent raster bands. */
+    ((void (*)(id, SEL, long))objc_msgSend)(
+        native_window, sel_registerName("setAnimationBehavior:"), 2L /* NSWindowAnimationBehaviorNone */);
     id content = ((id (*)(id, SEL))objc_msgSend)(native_window, sel_registerName("contentView"));
-    ls_nsrect bounds = ((ls_nsrect (*)(id, SEL))objc_msgSend)(content, sel_registerName("bounds"));
+    CGRect bounds = logseq_get_rect(content, "bounds");
     id view = ((id (*)(Class, SEL))objc_msgSend)(logseq_software_class(), sel_registerName("alloc"));
-    view = ((id (*)(id, SEL, ls_nsrect))objc_msgSend)(view, sel_registerName("initWithFrame:"), bounds);
+    view = ((id (*)(id, SEL, CGRect))objc_msgSend)(view, sel_registerName("initWithFrame:"), bounds);
     ((void (*)(id, SEL, unsigned long))objc_msgSend)(view, sel_registerName("setAutoresizingMask:"), 2 | 16);
     id layer = ((id (*)(Class, SEL))objc_msgSend)(objc_getClass("CALayer"), sel_registerName("layer"));
     ((void (*)(id, SEL, id))objc_msgSend)(view, sel_registerName("setLayer:"), layer);
@@ -2272,11 +3038,15 @@ CAMLprim value logseq_native_software_present(value id_v) {
   Class transaction = objc_getClass("CATransaction");
   ((void (*)(Class, SEL))objc_msgSend)(transaction, sel_registerName("begin"));
   ((void (*)(Class, SEL, int))objc_msgSend)(transaction, sel_registerName("setDisableActions:"), 1);
-  ls_nsrect bounds = ((ls_nsrect (*)(id, SEL))objc_msgSend)(surface->view, sel_registerName("bounds"));
-  double scale_y = bounds.h / surface->h;
-  double scale_x = bounds.w / surface->w;
+  CGRect bounds = logseq_get_rect(surface->view, "bounds");
+  double scale_y = bounds.size.height / surface->h;
+  double scale_x = bounds.size.width / surface->w;
+  /* A resize can move even an unchanged band. Otherwise leave its layers
+     untouched when only the caret or a few rows were repainted. */
+  bool resized = surface->scale_x != scale_x || surface->scale_y != scale_y;
   for (int i=0; i<surface->count; i++) {
     LogseqSoftwareBand *band = &surface->bands[i];
+    if (!resized && !band->changed) continue;
     int height = surface->h - i*surface->rows;
     if (height > surface->rows) height = surface->rows;
     for (int part=0; part<5; part++) {
@@ -2296,6 +3066,8 @@ CAMLprim value logseq_native_software_present(value id_v) {
     }
     band->changed = false;
   }
+  surface->scale_x = scale_x;
+  surface->scale_y = scale_y;
   ((void (*)(Class, SEL))objc_msgSend)(transaction, sel_registerName("commit"));
   ((void (*)(Class, SEL))objc_msgSend)(transaction, sel_registerName("flush"));
   objc_autoreleasePoolPop(pool);
@@ -2373,9 +3145,9 @@ CAMLprim value logseq_native_software_composite(value id_v) {
   CGColorSpaceRelease(color);
   if (!context) caml_failwith("Cannot create software composition readback");
   id layer = ((id (*)(id, SEL))objc_msgSend)(surface->view, sel_registerName("layer"));
-  ls_nsrect bounds = ((ls_nsrect (*)(id, SEL))objc_msgSend)(layer, sel_registerName("bounds"));
+  CGRect bounds = logseq_get_rect(layer, "bounds");
   CGContextTranslateCTM(context, 0, surface->h);
-  CGContextScaleCTM(context, surface->w / bounds.w, -surface->h / bounds.h);
+  CGContextScaleCTM(context, surface->w / bounds.size.width, -surface->h / bounds.size.height);
   ((void (*)(id, SEL, CGContextRef))objc_msgSend)(layer, sel_registerName("renderInContext:"), context);
   CGContextRelease(context);
   CAMLreturn(out);
@@ -2803,6 +3575,7 @@ static id mp_icon(jsv *o) {
    the enclosing item's highlighted state for standalone items. */
 
 static long mp_sel = -1;
+static int mp_selected_modifiers;
 static jsv *mp_repop = NULL;
 static double mp_repop_x = 0, mp_repop_y = 0;
 static id mp_current_menu = NULL;
@@ -2840,14 +3613,11 @@ static long mp_cell_tag(id self, double x) {
   unsigned long n = ((unsigned long (*)(id, SEL))objc_msgSend)(
       cells, sel_registerName("count"));
   if (n == 0) return -1;
-  typedef struct {
-    double x, y, w, h;
-  } R;
-  R b = ((R(*)(id, SEL))objc_msgSend)(self, sel_registerName("bounds"));
+  CGRect b = logseq_get_rect(self, "bounds");
   double pad = 14.0, cw = 30.0;
   double gap = 8.0;
   if (n > 1)
-    gap = fmax(4.0, (b.w - 2 * pad - n * cw) / (double)(n - 1));
+    gap = fmax(4.0, (b.size.width - 2 * pad - n * cw) / (double)(n - 1));
   double cx = pad;
   for (unsigned long i = 0; i < n; i++) {
     if (x >= cx - 2 && x <= cx + cw + 2) {
@@ -2896,19 +3666,12 @@ static void row_mouseUp(id self, SEL _cmd, id ev) {
   /* for a scroll-mode "sub" row, capture its screen rect so the
      replacement popup can open where the row sat */
   if (sub != NULL) {
-    typedef struct {
-      double x, y, w, h;
-    } R;
-    R b = ((R(*)(id, SEL))objc_msgSend)(self,
-                                       sel_registerName("bounds"));
-    R ws = ((R(*)(id, SEL, R, id))objc_msgSend)(
-        self, sel_registerName("convertRect:toView:"), b, nil);
-    id win = ((id(*)(id, SEL))objc_msgSend)(self,
-                                           sel_registerName("window"));
-    R sc = ((R(*)(id, SEL, R))objc_msgSend)(
-        win, sel_registerName("convertRectToScreen:"), ws);
-    mp_repop_x = sc.x + sc.w - 4;
-    mp_repop_y = sc.y + sc.h + 4; /* screen coords: y up, top = y+h */
+    CGRect b = logseq_get_rect(self, "bounds");
+    CGRect ws = logseq_rect_to_window(self, b);
+    id win = ((id(*)(id, SEL))objc_msgSend)(self, sel_registerName("window"));
+    CGRect sc = logseq_rect_to_screen(win, ws);
+    mp_repop_x = CGRectGetMaxX(sc) - 4;
+    mp_repop_y = CGRectGetMaxY(sc) + 4;
     mp_repop = ((jsv *(*)(id, SEL))objc_msgSend)(
         sub, sel_registerName("pointerValue"));
   } else {
@@ -2954,13 +3717,9 @@ static void row_mouseMoved(id self, SEL _cmd, id ev) {
     if (cells != nil) {
       unsigned long n = ((unsigned long (*)(id, SEL))objc_msgSend)(
           cells, sel_registerName("count"));
-      typedef struct {
-        double x, y, w, h;
-      } R;
-      R b = ((R(*)(id, SEL))objc_msgSend)(self,
-                                         sel_registerName("bounds"));
+      CGRect b = logseq_get_rect(self, "bounds");
       double pad = 14.0, cw = 30.0, gap = 8.0;
-      if (n > 1) gap = fmax(4.0, (b.w - 2 * pad - n * cw) / (n - 1));
+      if (n > 1) gap = fmax(4.0, (b.size.width - 2 * pad - n * cw) / (n - 1));
       double cx = pad;
       for (unsigned long i = 0; i < n; i++) {
         if (pl.x >= cx - 2 && pl.x <= cx + cw + 2) hot = (long)i;
@@ -2989,11 +3748,8 @@ static void row_didMove(id self, SEL _cmd) {
         self, sel_registerName("removeTrackingArea:"), ta);
     mp_set(self, &k_mp_ta, nil);
   }
-  typedef struct {
-    double x, y, w, h;
-  } R;
-  R b = ((R(*)(id, SEL))objc_msgSend)(self, sel_registerName("bounds"));
-  ta = ((id(*)(id, SEL, R, unsigned long, id, id))objc_msgSend)(
+  CGRect b = logseq_get_rect(self, "bounds");
+  ta = ((id(*)(id, SEL, CGRect, unsigned long, id, id))objc_msgSend)(
       mp_alloc("NSTrackingArea"),
       sel_registerName("initWithRect:options:owner:userInfo:"), b,
       0x01UL | 0x04UL | 0x80UL | 0x200UL
@@ -3036,10 +3792,7 @@ static void mp_oval(id color, double x, double y, double w, double h,
 static void row_drawRect(id self, SEL _cmd, ls_nsrect dirty) {
   (void)_cmd;
   (void)dirty;
-  typedef struct {
-    double x, y, w, h;
-  } R;
-  R b = ((R(*)(id, SEL))objc_msgSend)(self, sel_registerName("bounds"));
+  CGRect b = logseq_get_rect(self, "bounds");
   const char *kind = "i";
   id ks = mp_get(self, &k_mp_kind);
   if (ks != nil)
@@ -3060,14 +3813,14 @@ static void row_drawRect(id self, SEL _cmd, ls_nsrect dirty) {
     /* group header: dimmed 11pt label at left inset */
     id label = mp_get(self, &k_mp_label);
     if (label != nil)
-      mp_draw(label, 12.0, (b.h - 14.0) / 2.0 - 1.0,
+      mp_draw(label, 12.0, (b.size.height - 14.0) / 2.0 - 1.0,
               mp_attr(mp_font(11.0), mp_dim_color()));
     return;
   }
   if (!strcmp(kind, "l")) {
     /* separator line */
     id c = mp_white(menu_dark ? 1.0 : 0.0, menu_dark ? 0.14 : 0.10);
-    mp_fill_round(c, 12.0, b.h / 2.0 - 0.5, b.w - 24.0, 1.0, 0);
+    mp_fill_round(c, 12.0, b.size.height / 2.0 - 0.5, b.size.width - 24.0, 1.0, 0);
     return;
   }
   if (!strcmp(kind, "r")) {
@@ -3077,7 +3830,7 @@ static void row_drawRect(id self, SEL _cmd, ls_nsrect dirty) {
     unsigned long n = ((unsigned long (*)(id, SEL))objc_msgSend)(
         cells, sel_registerName("count"));
     double pad = 14.0, cw = 30.0, gap = 8.0;
-    if (n > 1) gap = fmax(4.0, (b.w - 2 * pad - n * cw) / (n - 1));
+    if (n > 1) gap = fmax(4.0, (b.size.width - 2 * pad - n * cw) / (n - 1));
     id hot = mp_get(self, &k_mp_hotcell);
     long hv = hot != nil ? ((long (*)(id, SEL))objc_msgSend)(
                       hot, sel_registerName("longValue"))
@@ -3093,9 +3846,9 @@ static void row_drawRect(id self, SEL _cmd, ls_nsrect dirty) {
         ck = ((const char *(*)(id, SEL))objc_msgSend)(
             cks, sel_registerName("UTF8String"));
       if ((long)i == hv)
-        mp_fill_round(dark_bg, cx - 3.0, (b.h - 24.0) / 2.0 - 3.0,
+        mp_fill_round(dark_bg, cx - 3.0, (b.size.height - 24.0) / 2.0 - 3.0,
                       cw + 6.0, 24.0 + 6.0, 6.0);
-      double cy = (b.h - 18.0) / 2.0;
+      double cy = (b.size.height - 18.0) / 2.0;
       if (!strcmp(ck, "swatch")) {
         id col = ((id(*)(id, SEL, id))objc_msgSend)(
             cell, sel_registerName("objectForKey:"), mp_str("color"));
@@ -3109,8 +3862,8 @@ static void row_drawRect(id self, SEL _cmd, ls_nsrect dirty) {
         id img = ((id(*)(id, SEL, id))objc_msgSend)(
             cell, sel_registerName("objectForKey:"), mp_str("icon"));
         if (img != nil) {
-          R dr = {cx + 6.0, cy, 18.0, 18.0}, fr = {0, 0, 0, 0};
-          ((void (*)(id, SEL, R, R, unsigned long, double))objc_msgSend)(
+          ls_nsrect dr = {cx + 6.0, cy, 18.0, 18.0}, fr = {0, 0, 0, 0};
+          ((void (*)(id, SEL, ls_nsrect, ls_nsrect, unsigned long, double))objc_msgSend)(
               img,
               sel_registerName("drawInRect:fromRect:operation:fraction:"),
               dr, fr, 2UL /* source-over */, 1.0);
@@ -3124,7 +3877,7 @@ static void row_drawRect(id self, SEL _cmd, ls_nsrect dirty) {
   /* "i" / "s": selectable row — 18px icon at x+8, label at x+30, kbd
      keycaps right-aligned, optional chevron */
   if (hl)
-    mp_fill_round(dark_bg, 4.0, 2.0, b.w - 8.0, b.h - 4.0, 6.0);
+    mp_fill_round(dark_bg, 4.0, 2.0, b.size.width - 8.0, b.size.height - 4.0, 6.0);
 
   int enabled = 1;
   {
@@ -3138,18 +3891,18 @@ static void row_drawRect(id self, SEL _cmd, ls_nsrect dirty) {
 
   id img = mp_get(self, &k_mp_icon);
   if (img != nil) {
-    R dr = {8.0, (b.h - 18.0) / 2.0, 18.0, 18.0}, fr = {0, 0, 0, 0};
-    ((void (*)(id, SEL, R, R, unsigned long, double))objc_msgSend)(
+    ls_nsrect dr = {8.0, (b.size.height - 18.0) / 2.0, 18.0, 18.0}, fr = {0, 0, 0, 0};
+    ((void (*)(id, SEL, ls_nsrect, ls_nsrect, unsigned long, double))objc_msgSend)(
         img,
         sel_registerName("drawInRect:fromRect:operation:fraction:"), dr,
         fr, 2UL, enabled ? 1.0 : 0.5);
   }
   id dot = mp_get(self, &k_mp_dot);
-  if (dot != nil) mp_oval(dot, 12.0, (b.h - 10.0) / 2.0, 10.0, 10.0, 1);
+  if (dot != nil) mp_oval(dot, 12.0, (b.size.height - 10.0) / 2.0, 10.0, 10.0, 1);
 
   id label = mp_get(self, &k_mp_label);
   if (label != nil)
-    mp_draw(label, 30.0, (b.h - 17.0) / 2.0 - 1.0,
+    mp_draw(label, 30.0, (b.size.height - 17.0) / 2.0 - 1.0,
             mp_attr(mp_font(13.0), label_col));
 
   /* right edge: chevron for sub rows, else kbd keycaps */
@@ -3160,13 +3913,13 @@ static void row_drawRect(id self, SEL _cmd, ls_nsrect dirty) {
     id bp = mp_new("NSBezierPath");
     ((void (*)(id, SEL, PT))objc_msgSend)(
         bp, sel_registerName("moveToPoint:"),
-        (PT){b.w - 14.0, b.h / 2.0 - 5.0});
+        (PT){b.size.width - 14.0, b.size.height / 2.0 - 5.0});
     ((void (*)(id, SEL, PT))objc_msgSend)(
         bp, sel_registerName("lineToPoint:"),
-        (PT){b.w - 8.0, b.h / 2.0});
+        (PT){b.size.width - 8.0, b.size.height / 2.0});
     ((void (*)(id, SEL, PT))objc_msgSend)(
         bp, sel_registerName("lineToPoint:"),
-        (PT){b.w - 14.0, b.h / 2.0 + 5.0});
+        (PT){b.size.width - 14.0, b.size.height / 2.0 + 5.0});
     ((void (*)(id, SEL))objc_msgSend)(bp, sel_registerName("closePath"));
     ((void (*)(id, SEL))objc_msgSend)(bp, sel_registerName("fill"));
   } else {
@@ -3186,11 +3939,11 @@ static void row_drawRect(id self, SEL _cmd, ls_nsrect dirty) {
         widths[i] = mp_text_w(cap, attrs) + 8.0;
         total += widths[i] + 3.0;
       }
-      double x = b.w - 10.0 - (total > 0 ? total - 3.0 : 0);
+      double x = b.size.width - 10.0 - (total > 0 ? total - 3.0 : 0);
       for (unsigned long i = 0; i < n && i < 16; i++) {
         id cap = ((id(*)(id, SEL, unsigned long))objc_msgSend)(
             caps, sel_registerName("objectAtIndex:"), i);
-        double ch = 18.0, cy = (b.h - ch) / 2.0;
+        double ch = 18.0, cy = (b.size.height - ch) / 2.0;
         mp_fill_round(mp_white(menu_dark ? 1.0 : 0.0,
                                menu_dark ? 0.10 : 0.04),
                       x, cy, widths[i], ch, 3.0);
@@ -3551,16 +4304,16 @@ static id mp_key_win(void) {
   return win;
 }
 
-/* convert an app top-left-origin point into a window point */
+static mp_pt mp_view_pt(id view, CGRect bounds, double x, double y) {
+  bool flipped = ((bool (*)(id, SEL))objc_msgSend)(
+      view, sel_registerName("isFlipped"));
+  return (mp_pt){bounds.origin.x + x,
+                 bounds.origin.y + (flipped ? y : bounds.size.height - y)};
+}
+
+/* Convert an app top-left-origin point into a window point. */
 static mp_pt mp_win_pt(id cv, double app_x, double app_top_y) {
-  typedef struct {
-    double x, y, w, h;
-  } R;
-  R vb = ((R(*)(id, SEL))objc_msgSend)(cv, sel_registerName("bounds"));
-  int flipped = ((int (*)(id, SEL))objc_msgSend)(
-      cv, sel_registerName("isFlipped"));
-  double vy = flipped ? app_top_y : vb.h - app_top_y;
-  mp_pt pv = {app_x, vy};
+  mp_pt pv = mp_view_pt(cv, logseq_get_rect(cv, "bounds"), app_x, app_top_y);
   return ((mp_pt(*)(id, SEL, mp_pt, id))objc_msgSend)(
       cv, sel_registerName("convertPoint:toView:"), pv, nil);
 }
@@ -3585,11 +4338,125 @@ static void mp_show_popup(id menu, mp_pt wpt, id win, id cv) {
       ev, cv);
 }
 
+static void mp_select_native_item(id self, SEL cmd, id item) {
+  (void)self;
+  (void)cmd;
+  mp_sel = ((long (*)(id, SEL))objc_msgSend)(item, sel_registerName("tag"));
+  unsigned long flags = ((unsigned long (*)(Class, SEL))objc_msgSend)(
+      objc_getClass("NSEvent"), sel_registerName("modifierFlags"));
+  mp_selected_modifiers = ((flags & (1ul << 18)) ? 1 : 0)  /* Control */
+                        | ((flags & (1ul << 17)) ? 2 : 0)  /* Shift */
+                        | ((flags & (1ul << 20)) ? 4 : 0); /* Command */
+}
+
+static id mp_native_items(jsv *items, const char *title, id target) {
+  id menu = new_menu(title);
+  ((void (*)(id, SEL, int))objc_msgSend)(menu, sel_registerName("setAutoenablesItems:"), 0);
+  if (items == NULL || items->t != 'a') return menu;
+  for (int i = 0; i < items->nk; i++) {
+    jsv *entry = items->k[i];
+    const char *kind = js_str(entry, "t");
+    if (kind == NULL) continue;
+    if (!strcmp(kind, "sep")) {
+      menu_add_sep(menu);
+      continue;
+    }
+    const char *label = js_str(entry, "label");
+    if (label == NULL) label = "";
+    int submenu = !strcmp(kind, "sub");
+    id item = ((id (*)(id, SEL, id, SEL, id))objc_msgSend)(
+        mp_alloc("NSMenuItem"), sel_registerName("initWithTitle:action:keyEquivalent:"),
+        mp_str(label), submenu ? NULL : sel_registerName("choose:"), mp_str(""));
+    ((void (*)(id, SEL, int))objc_msgSend)(item, sel_registerName("setEnabled:"),
+        js_bool(entry, "enabled", 1));
+    ((void (*)(id, SEL, long))objc_msgSend)(item, sel_registerName("setState:"),
+        js_bool(entry, "checked", 0) ? 1l : 0l);
+    id icon = mp_icon(entry);
+    if (icon != nil)
+      ((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setImage:"), icon);
+    if (submenu) {
+      id nested = mp_native_items(js_get(entry, "items"), label, target);
+      ((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setSubmenu:"), nested);
+      ((void (*)(id, SEL))objc_msgSend)(nested, sel_registerName("release"));
+    } else {
+      ((void (*)(id, SEL, id))objc_msgSend)(item, sel_registerName("setTarget:"), target);
+      ((void (*)(id, SEL, long))objc_msgSend)(item, sel_registerName("setTag:"),
+          (long)js_num(entry, "tag", -1));
+    }
+    ((void (*)(id, SEL, id))objc_msgSend)(menu, sel_registerName("addItem:"), item);
+    ((void (*)(id, SEL))objc_msgSend)(item, sel_registerName("release"));
+  }
+  return menu;
+}
+
+static void mp_show_anchored(id menu, id view, jsv *anchor) {
+  CGSize size = ((CGSize (*)(id, SEL))objc_msgSend)(menu, sel_registerName("size"));
+  CGRect bounds = logseq_get_rect(view, "bounds");
+  double x = js_num(anchor, "x", 0), y = js_num(anchor, "y", 0);
+  double w = js_num(anchor, "width", 0), h = js_num(anchor, "height", 0);
+  double offset = js_num(anchor, "offset", 0);
+  double align_offset = js_num(anchor, "align_offset", 0);
+  const char *side = js_str(anchor, "side"), *align = js_str(anchor, "align");
+  bool left = side && !strcmp(side, "left");
+  bool horizontal = left || (side && !strcmp(side, "right"));
+  bool place_before = left || (side && !strcmp(side, "above"));
+  double start = horizontal ? x : y;
+  double finish = start + (horizontal ? w : h);
+  double extent = horizontal ? size.width : size.height;
+  double before = start - offset;
+  double after = (horizontal ? bounds.size.width : bounds.size.height) - finish - offset;
+  double preferred = place_before ? before : after;
+  double opposite = place_before ? after : before;
+  if (extent > preferred && opposite > preferred) place_before = !place_before;
+  double main = place_before ? before - extent : finish + offset;
+  double cross_start = horizontal ? y : x;
+  double cross_slack = horizontal ? h - size.height : w - size.width;
+  double cross = cross_start + align_offset;
+  if (align && (!strcmp(align, "center") || !strcmp(align, "middle")))
+    cross += cross_slack / 2.0;
+  else if (align && !strcmp(align, "end"))
+    cross = cross_start + cross_slack - align_offset;
+
+  x = fmax(0, fmin(horizontal ? main : cross, bounds.size.width - size.width));
+  y = fmax(0, fmin(horizontal ? cross : main, bounds.size.height - size.height));
+  /* AppKit places the content frame's top-right corner in RTL views. */
+  if (((long (*)(id, SEL))objc_msgSend)(view, sel_registerName("userInterfaceLayoutDirection")) == 1)
+    x += size.width;
+  mp_pt point = mp_view_pt(view, bounds, x, y);
+  ((bool (*)(id, SEL, id, mp_pt, id))objc_msgSend)(
+      menu, sel_registerName("popUpMenuPositioningItem:atLocation:inView:"), nil, point, view);
+}
+
+static int mp_show_native_items(jsv *items, double x, double y, jsv *anchor) {
+  id window = mp_key_win();
+  if (window == nil) return -1;
+  id view = ((id (*)(id, SEL))objc_msgSend)(window, sel_registerName("contentView"));
+  if (view == nil) return -1;
+  static Class target_class;
+  if (target_class == Nil) {
+    target_class = objc_allocateClassPair(objc_getClass("NSObject"), "LogseqNativePopupTarget", 0);
+    class_addMethod(target_class, sel_registerName("choose:"), (IMP)mp_select_native_item, "v@:@");
+    objc_registerClassPair(target_class);
+  }
+  id target = ((id (*)(Class, SEL))objc_msgSend)(target_class, sel_registerName("new"));
+  id menu = mp_native_items(items, "", target);
+  mp_pin_menu_appearance(menu);
+  mp_sel = -1;
+  mp_selected_modifiers = 0;
+  if (anchor != NULL && anchor->t == 'o') mp_show_anchored(menu, view, anchor);
+  else mp_show_popup(menu, mp_win_pt(view, x, y), window, view);
+  ((void (*)(id, SEL))objc_msgSend)(menu, sel_registerName("release"));
+  ((void (*)(id, SEL))objc_msgSend)(target, sel_registerName("release"));
+  return (int)mp_sel;
+}
+
 static int mp_popup(jsv *root) {
   jsv *items = js_get(root, "items");
   if (items == NULL || items->t != 'a' || items->nk == 0) return -1;
   double cx = js_num(root, "cx", 0);
   double cy = js_num(root, "cy", 0);
+  if (js_bool(root, "standard", 0))
+    return mp_show_native_items(items, cx, cy, js_get(root, "anchor"));
   double atop = js_num(root, "atop", cy);
   int flip = js_bool(root, "flip", 0);
   double maxh = js_num(root, "max_h", 400.0);
@@ -3667,6 +4534,11 @@ CAMLprim value logseq_native_menu_popup(value spec_v) {
   }
   if (root != NULL) js_free(root);
   CAMLreturn(Val_int(sel));
+}
+
+CAMLprim value logseq_native_menu_selected_modifiers(value unit) {
+  (void)unit;
+  return Val_int(mp_selected_modifiers);
 }
 
 #elif defined(__linux__) || defined(_WIN32)
@@ -3825,6 +4697,11 @@ CAMLprim value logseq_native_menu_popup(value spec) {
   caml_failwith("logseq_native: AppKit menu popups require macOS");
 }
 
+CAMLprim value logseq_native_menu_selected_modifiers(value unit) {
+  (void)unit;
+  return Val_int(0);
+}
+
 #endif
 
 #if defined(_WIN32)
@@ -3890,7 +4767,9 @@ static HGLOBAL logseq_clipboard_html(value html) {
   return handle;
 }
 
-CAMLprim value logseq_windows_write_block_formats(value text, value html, value logseq) {
+CAMLprim value logseq_windows_write_block_formats(value text, value html, value logseq,
+    value include_logseq_v) {
+  bool include_logseq = Bool_val(include_logseq_v);
   SDL_Window **windows = SDL_GetWindows(NULL);
   HWND hwnd = windows && windows[0]
     ? SDL_GetPointerProperty(SDL_GetWindowProperties(windows[0]),
@@ -3899,8 +4778,8 @@ CAMLprim value logseq_windows_write_block_formats(value text, value html, value 
   if (!hwnd) return Val_false;
 
   const UINT formats[] = {CF_UNICODETEXT, RegisterClipboardFormatW(L"HTML Format"),
-                          RegisterClipboardFormatW(L"application/logseq")};
-  if (!formats[1] || !formats[2]) return Val_false;
+                          include_logseq ? RegisterClipboardFormatW(L"application/logseq") : 0};
+  if (!formats[1] || (include_logseq && !formats[2])) return Val_false;
   char *wide = SDL_iconv_string("UTF-16LE", "UTF-8", String_val(text),
                                 caml_string_length(text) + 1);
   if (!wide) return Val_false;
@@ -3908,14 +4787,15 @@ CAMLprim value logseq_windows_write_block_formats(value text, value html, value 
   HGLOBAL data[] = {
     logseq_clipboard_copy(text_utf16, (wcslen(text_utf16) + 1) * sizeof(WCHAR)),
     logseq_clipboard_html(html),
-    logseq_clipboard_copy(String_val(logseq), caml_string_length(logseq)),
+    include_logseq ? logseq_clipboard_copy(String_val(logseq), caml_string_length(logseq)) : NULL,
   };
   SDL_free(wide);
 
+  const size_t format_count = include_logseq ? 3 : 2;
   bool ok = false;
-  if (data[0] && data[1] && data[2] && OpenClipboard(hwnd)) {
+  if (data[0] && data[1] && (!include_logseq || data[2]) && OpenClipboard(hwnd)) {
     ok = EmptyClipboard();
-    for (size_t i = 0; ok && i < 3; i++) {
+    for (size_t i = 0; ok && i < format_count; i++) {
       ok = SetClipboardData(formats[i], data[i]) != NULL;
       if (ok) data[i] = NULL;
     }
@@ -5806,7 +6686,7 @@ static enum logseq_publish_status logseq_publish_image_linux(const uint8_t *data
 #endif
 
 CAMLprim value logseq_native_set_icon_png(value window_id_v, value png_v) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
   CAMLparam2(window_id_v, png_v);
   CAMLlocal1(message_v);
   SDL_Window *window = SDL_GetWindowFromID(Int_val(window_id_v));
@@ -5815,6 +6695,16 @@ CAMLprim value logseq_native_set_icon_png(value window_id_v, value png_v) {
     CAMLreturn(caml_alloc_some(message_v));
   }
 
+#if defined(_WIN32)
+  UINT width = 0, height = 0, decoded_size = 0;
+  uint8_t *pixels = NULL;
+  HRESULT decoded = logseq_decode_wic((BYTE *)String_val(png_v),
+    (DWORD)caml_string_length(png_v), &pixels, &width, &height, &decoded_size);
+  if (FAILED(decoded)) {
+    message_v = caml_copy_string("could not decode the PNG");
+    CAMLreturn(caml_alloc_some(message_v));
+  }
+#else
   /* The Linux package also runs with SDL 3.2, which has no SDL_LoadPNG. */
   size_t width = 0, height = 0;
   uint8_t *pixels = logseq_publish_read_png((const uint8_t *)String_val(png_v),
@@ -5823,6 +6713,7 @@ CAMLprim value logseq_native_set_icon_png(value window_id_v, value png_v) {
     message_v = caml_copy_string("could not decode the PNG");
     CAMLreturn(caml_alloc_some(message_v));
   }
+#endif
 
   SDL_Surface *surface = SDL_CreateSurfaceFrom((int)width, (int)height,
     SDL_PIXELFORMAT_RGBA32, pixels, (int)(width * 4));
@@ -5834,8 +6725,151 @@ CAMLprim value logseq_native_set_icon_png(value window_id_v, value png_v) {
 #else
   (void)window_id_v;
   (void)png_v;
-  caml_failwith("setting a PNG window icon is only supported on Linux");
+  caml_failwith("setting a PNG window icon is only supported on Linux and Windows");
 #endif
+}
+
+typedef struct LogseqCpuPresenter {
+  int window_id;
+  SDL_Renderer *renderer;
+  SDL_Texture *texture;
+  int width;
+  int height;
+  struct LogseqCpuPresenter *next;
+} LogseqCpuPresenter;
+
+static LogseqCpuPresenter *logseq_cpu_presenters;
+
+static LogseqCpuPresenter *logseq_cpu_presenter_find(int window_id) {
+  for (LogseqCpuPresenter *presenter = logseq_cpu_presenters; presenter;
+       presenter = presenter->next) {
+    if (presenter->window_id == window_id) return presenter;
+  }
+  return NULL;
+}
+
+static value logseq_cpu_sdl_error(const char *operation) {
+  CAMLparam0();
+  CAMLlocal1(message_v);
+  char message[1024];
+  snprintf(message, sizeof(message), "%s: %s", operation, SDL_GetError());
+  message_v = caml_copy_string(message);
+  CAMLreturn(caml_alloc_some(message_v));
+}
+
+static void logseq_cpu_presenter_remove(LogseqCpuPresenter *target) {
+  LogseqCpuPresenter **link = &logseq_cpu_presenters;
+  while (*link) {
+    if (*link == target) {
+      *link = target->next;
+      break;
+    }
+    link = &(*link)->next;
+  }
+  if (target->texture) SDL_DestroyTexture(target->texture);
+  if (target->renderer) SDL_DestroyRenderer(target->renderer);
+  free(target);
+}
+
+CAMLprim value logseq_native_cpu_presenter_create(value window_id_v, value w_v, value h_v) {
+  CAMLparam3(window_id_v, w_v, h_v);
+  int window_id = Int_val(window_id_v);
+  int width = Int_val(w_v);
+  int height = Int_val(h_v);
+  if (width <= 0 || height <= 0) caml_invalid_argument("CPU presenter dimensions must be positive");
+  SDL_Window *window = SDL_GetWindowFromID(window_id);
+  if (!window) CAMLreturn(logseq_cpu_sdl_error("find window"));
+
+  LogseqCpuPresenter *old = logseq_cpu_presenter_find(window_id);
+  if (old) logseq_cpu_presenter_remove(old);
+
+  SDL_Renderer *renderer = SDL_CreateRenderer(window, "software");
+  if (!renderer) CAMLreturn(logseq_cpu_sdl_error("create renderer"));
+  SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888,
+    SDL_TEXTUREACCESS_STREAMING, width, height);
+  if (!texture) {
+    SDL_DestroyRenderer(renderer);
+    CAMLreturn(logseq_cpu_sdl_error("create texture"));
+  }
+
+  LogseqCpuPresenter *presenter = calloc(1, sizeof(LogseqCpuPresenter));
+  if (!presenter) {
+    SDL_DestroyTexture(texture);
+    SDL_DestroyRenderer(renderer);
+    caml_raise_out_of_memory();
+  }
+  presenter->window_id = window_id;
+  presenter->renderer = renderer;
+  presenter->texture = texture;
+  presenter->width = width;
+  presenter->height = height;
+  presenter->next = logseq_cpu_presenters;
+  logseq_cpu_presenters = presenter;
+  CAMLreturn(Val_none);
+}
+
+CAMLprim value logseq_native_cpu_presenter_resize(value window_id_v, value w_v, value h_v) {
+  CAMLparam3(window_id_v, w_v, h_v);
+  int width = Int_val(w_v);
+  int height = Int_val(h_v);
+  if (width <= 0 || height <= 0) caml_invalid_argument("CPU presenter dimensions must be positive");
+  LogseqCpuPresenter *presenter = logseq_cpu_presenter_find(Int_val(window_id_v));
+  if (!presenter) caml_invalid_argument("CPU presenter resize requires a live presenter");
+  if (presenter->width == width && presenter->height == height) CAMLreturn(Val_none);
+
+  SDL_Texture *texture = SDL_CreateTexture(presenter->renderer, SDL_PIXELFORMAT_ARGB8888,
+    SDL_TEXTUREACCESS_STREAMING, width, height);
+  if (!texture) CAMLreturn(logseq_cpu_sdl_error("resize texture"));
+  SDL_DestroyTexture(presenter->texture);
+  presenter->texture = texture;
+  presenter->width = width;
+  presenter->height = height;
+  CAMLreturn(Val_none);
+}
+
+CAMLprim value logseq_native_cpu_presenter_update(value window_id_v, value rect_v,
+                                                  value pixels_v, value stride_v) {
+  CAMLparam4(window_id_v, rect_v, pixels_v, stride_v);
+  CAMLlocal1(message_v);
+  LogseqCpuPresenter *presenter = logseq_cpu_presenter_find(Int_val(window_id_v));
+  if (!presenter) caml_invalid_argument("CPU presenter update requires a live presenter");
+
+  int x0 = Int_val(Field(rect_v, 0));
+  int y0 = Int_val(Field(rect_v, 1));
+  int x1 = Int_val(Field(rect_v, 2));
+  int y1 = Int_val(Field(rect_v, 3));
+  if (x0 < 0) x0 = 0;
+  if (y0 < 0) y0 = 0;
+  if (x1 > presenter->width) x1 = presenter->width;
+  if (y1 > presenter->height) y1 = presenter->height;
+  if (x1 <= x0 || y1 <= y0) CAMLreturn(Val_none);
+
+  int width = x1 - x0;
+  int height = y1 - y0;
+  int stride = Int_val(stride_v);
+  int pitch = stride * 4;
+  int64_t offset = ((int64_t)y0 * stride + x0) * 4;
+  int64_t needed = offset + (int64_t)(height - 1) * pitch + (int64_t)width * 4;
+  if (stride < presenter->width || needed > (int64_t)caml_string_length(pixels_v)) {
+    message_v = caml_copy_string("pixel buffer is smaller than the texture update");
+    CAMLreturn(caml_alloc_some(message_v));
+  }
+
+  SDL_Rect rect = {x0, y0, width, height};
+  const uint8_t *pixels = (const uint8_t *)Bytes_val(pixels_v) + offset;
+  if (!SDL_UpdateTexture(presenter->texture, &rect, pixels, pitch))
+    CAMLreturn(logseq_cpu_sdl_error("update texture"));
+  CAMLreturn(Val_none);
+}
+
+CAMLprim value logseq_native_cpu_presenter_present(value window_id_v) {
+  CAMLparam1(window_id_v);
+  LogseqCpuPresenter *presenter = logseq_cpu_presenter_find(Int_val(window_id_v));
+  if (!presenter) caml_invalid_argument("CPU presenter present requires a live presenter");
+  if (!SDL_RenderTexture(presenter->renderer, presenter->texture, NULL, NULL))
+    caml_failwith(SDL_GetError());
+  if (!SDL_RenderPresent(presenter->renderer)) caml_failwith(SDL_GetError());
+  CAMLreturn(Val_unit);
 }
 
 #if defined(__APPLE__)
@@ -5914,16 +6948,20 @@ CAMLprim value logseq_native_media_open(value source_v, value video_v) {
 
   CFURLRef url = CFURLCreateWithBytes(NULL, (const UInt8 *)String_val(source_v),
     caml_string_length(source_v), kCFStringEncodingUTF8, NULL);
-  if (!url) caml_invalid_argument("Invalid HTTP media URL");
+  if (!url) caml_invalid_argument("Invalid media URL");
   CFStringRef scheme = CFURLCopyScheme(url);
   CFStringRef host = CFURLCopyHostName(url);
   bool valid = scheme && host && CFStringGetLength(host) > 0
     && CFStringCompare(scheme, CFSTR("http"), kCFCompareCaseInsensitive) == kCFCompareEqualTo;
+  if (!valid && !Bool_val(video_v) && scheme &&
+      CFStringCompare(scheme, CFSTR("file"), kCFCompareCaseInsensitive) == kCFCompareEqualTo)
+    valid = !host || CFStringGetLength(host) == 0 ||
+      CFStringCompare(host, CFSTR("localhost"), kCFCompareCaseInsensitive) == kCFCompareEqualTo;
   if (host) CFRelease(host);
   if (scheme) CFRelease(scheme);
   if (!valid) {
     CFRelease(url);
-    caml_invalid_argument("Invalid HTTP media URL");
+    caml_invalid_argument("Invalid media URL");
   }
   LogseqHttpMediaPlayer media = {0};
   if (Bool_val(video_v)) {
@@ -6247,10 +7285,11 @@ static void SDLCALL logseq_block_clipboard_cleanup(void *userdata) {
 #endif
 
 CAMLprim value logseq_native_clipboard_write_blocks_sdl(value text_v,
-    value html_v, value logseq_v, value require_rich_v) {
+    value html_v, value logseq_v, value require_rich_v, value include_logseq_v) {
 #ifdef __linux__
-  CAMLparam4(text_v, html_v, logseq_v, require_rich_v);
+  CAMLparam5(text_v, html_v, logseq_v, require_rich_v, include_logseq_v);
   bool require_rich = Bool_val(require_rich_v);
+  bool include_logseq = Bool_val(include_logseq_v);
   SDL_Window *window = require_rich ? SDL_GetKeyboardFocus() : NULL;
   if (require_rich && !window) CAMLreturn(Val_false);
   const value items[] = {text_v, html_v, logseq_v};
@@ -6269,9 +7308,11 @@ CAMLprim value logseq_native_clipboard_write_blocks_sdl(value text_v,
   for (size_t i = 0; i < SDL_arraysize(items); ++i)
     memcpy(payload->data + offsets[i], String_val(items[i]),
            offsets[i + 1] - offsets[i]);
+  size_t mime_count = include_logseq
+    ? SDL_arraysize(logseq_block_clipboard_mimes) : 4;
   bool offered = SDL_SetClipboardData(logseq_block_clipboard_data,
     logseq_block_clipboard_cleanup, payload, logseq_block_clipboard_mimes,
-    SDL_arraysize(logseq_block_clipboard_mimes));
+    mime_count);
   /* Wayland window sync round-trips the SDL connection. Let the initial
      offer, SDL's source check, and any resulting cancellation arrive before
      acknowledging a rich write that may be followed by deleting cut blocks. */
@@ -6284,6 +7325,7 @@ CAMLprim value logseq_native_clipboard_write_blocks_sdl(value text_v,
   (void)html_v;
   (void)logseq_v;
   (void)require_rich_v;
+  (void)include_logseq_v;
   return Val_false;
 #endif
 }
@@ -6783,6 +7825,50 @@ done:
   return result;
 }
 #endif
+
+CAMLprim value logseq_native_clipboard_read_windows_files(value unit_v) {
+  CAMLparam1(unit_v);
+  CAMLlocal2(result_v, path_v);
+  result_v = caml_alloc(0, 0);
+#if defined(_WIN32)
+  if (IsClipboardFormatAvailable(CF_HDROP) && OpenClipboard(NULL)) {
+    HDROP drop = GetClipboardData(CF_HDROP);
+    UINT count = drop ? DragQueryFileW(drop, 0xFFFFFFFF, NULL, 0) : 0;
+    char **paths = count ? calloc(count, sizeof(char *)) : NULL;
+    if (count && !paths) {
+      CloseClipboard();
+      caml_raise_out_of_memory();
+    }
+    UINT converted = 0;
+    if (drop) {
+      for (UINT i = 0; i < count; i++) {
+        UINT length = DragQueryFileW(drop, i, NULL, 0);
+        WCHAR *wide = malloc(((size_t)length + 1) * sizeof(WCHAR));
+        if (!wide) break;
+        UINT copied = DragQueryFileW(drop, i, wide, length + 1);
+        if (copied > 0 && copied <= length) {
+          paths[i] = logseq_utf8_from_wide(wide);
+          if (paths[i]) converted++;
+        }
+        free(wide);
+      }
+    }
+    CloseClipboard();
+    result_v = caml_alloc(converted, 0);
+    mlsize_t output = 0;
+    for (UINT i = 0; i < count; i++) {
+      if (paths && paths[i]) {
+        path_v = caml_copy_string(paths[i]);
+        Store_field(result_v, output, path_v);
+        output++;
+        free(paths[i]);
+      }
+    }
+    free(paths);
+  }
+#endif
+  CAMLreturn(result_v);
+}
 
 CAMLprim value logseq_native_clipboard_read_windows_bitmap(value unit_v) {
 #if defined(_WIN32)
@@ -7727,10 +8813,12 @@ CAMLprim value logseq_native_gif_close(value animation_v) {
 
 /* Still image I/O owns its input and decoding objects entirely within the
    worker call. Only a tightly packed, top-left RGBA bitmap crosses into OCaml. */
-CAMLprim value logseq_native_decode_platform(value encoded_v) {
-  CAMLparam1(encoded_v);
+CAMLprim value logseq_native_decode_platform(value encoded_v, value limit_v) {
+  CAMLparam2(encoded_v, limit_v);
   CAMLlocal2(pixels_v, result_v);
 #if defined(__APPLE__)
+  intnat limit = Long_val(limit_v);
+  int64_t natural_width = 0, natural_height = 0;
   CFDataRef data = CFDataCreate(kCFAllocatorDefault,
       (const UInt8 *)Bytes_val(encoded_v), caml_string_length(encoded_v));
   if (!data) caml_raise_out_of_memory();
@@ -7764,6 +8852,14 @@ CAMLprim value logseq_native_decode_platform(value encoded_v) {
       error = "Invalid image dimensions"; break;
     }
     int64_t maximum_dimension = original_width > original_height ? original_width : original_height;
+    int orientation = 1;
+    CFNumberRef exif = CFDictionaryGetValue(properties, kCGImagePropertyOrientation);
+    if (exif && CFGetTypeID(exif) == CFNumberGetTypeID())
+      CFNumberGetValue(exif, kCFNumberIntType, &orientation);
+    int swap = orientation >= 5 && orientation <= 8;
+    natural_width = swap ? original_height : original_width;
+    natural_height = swap ? original_width : original_height;
+    if (limit > 0 && maximum_dimension > limit) maximum_dimension = limit;
     if (maximum_dimension > 16384) maximum_dimension = 16384;
     image = logseq_imageio_thumbnail(source, image_index, maximum_dimension);
     if (!image) { error = "Cannot decode image"; break; }
@@ -7798,10 +8894,12 @@ CAMLprim value logseq_native_decode_platform(value encoded_v) {
   }
   pixels_v = caml_alloc_initialized_string(size, (const char *)pixels);
   free(pixels);
-  result_v = caml_alloc_tuple(3);
+  result_v = caml_alloc_tuple(5);
   Store_field(result_v, 0, Val_long(width));
   Store_field(result_v, 1, Val_long(height));
   Store_field(result_v, 2, pixels_v);
+  Store_field(result_v, 3, Val_long(natural_width));
+  Store_field(result_v, 4, Val_long(natural_height));
   CAMLreturn(result_v);
 #elif defined(__linux__)
   unsigned char *pixels = NULL;
@@ -7821,10 +8919,12 @@ CAMLprim value logseq_native_decode_platform(value encoded_v) {
   if (status != 0) caml_failwith(error[0] ? error : "Cannot decode image");
   pixels_v = caml_alloc_initialized_string(size, (const char *)pixels);
   free(pixels);
-  result_v = caml_alloc_tuple(3);
+  result_v = caml_alloc_tuple(5);
   Store_field(result_v, 0, Val_long(width));
   Store_field(result_v, 1, Val_long(height));
   Store_field(result_v, 2, pixels_v);
+  Store_field(result_v, 3, Val_long(width));
+  Store_field(result_v, 4, Val_long(height));
   CAMLreturn(result_v);
 #elif defined(_WIN32)
   size_t encoded_length = caml_string_length(encoded_v);
@@ -7849,10 +8949,12 @@ CAMLprim value logseq_native_decode_platform(value encoded_v) {
   }
   pixels_v = caml_alloc_initialized_string(size, (const char *)pixels);
   free(pixels);
-  result_v = caml_alloc_tuple(3);
+  result_v = caml_alloc_tuple(5);
   Store_field(result_v, 0, Val_long(width));
   Store_field(result_v, 1, Val_long(height));
   Store_field(result_v, 2, pixels_v);
+  Store_field(result_v, 3, Val_long(width));
+  Store_field(result_v, 4, Val_long(height));
   CAMLreturn(result_v);
 #else
   caml_failwith("Platform image decoding is unsupported on this platform");

@@ -580,4 +580,5 @@ let setup (w : Electron_bindings.Browser_window.t) : unit -> unit =
   win := Some w;
   let teardown = setup_state_watch () in
   reset_state ();
+  if state_bool "autostart" && state_bool "mcp-enabled?" then do_server "start";
   teardown

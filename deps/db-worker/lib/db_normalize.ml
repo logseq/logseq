@@ -94,27 +94,10 @@ let entity_ident (e : entity) : Wire.t option =
   | Some (One_value (String s)) -> Some (Wire.keyword s)
   | _ -> None
 
-(* db tag distinguishes identical attrs across db_before/db_after — an
-   attr may be defined in only one of them *)
-let entity_value_type_ref ?memo ?(db_tag = "") (db : db) (attr : attr) : bool =
-  let compute () =
-    match entity_of_wire db (Wire.keyword attr) with
-    | Some e -> (
-        match Datascript.entity_attr e "db/valueType" with
-        | Some (One_value (Keyword "db.type/ref")) -> true
-        | _ -> false)
-    | None -> false
-  in
-  match memo with
-  | None -> compute ()
-  | Some m -> (
-      let k = db_tag ^ attr in
-      match Hashtbl.find_opt m.ref_type k with
-      | Some b -> b
-      | None ->
-          let b = compute () in
-          Hashtbl.replace m.ref_type k b;
-          b)
+let entity_value_type_ref (db : db) (attr : attr) : bool =
+  match entity_of_wire db (Wire.keyword attr) with
+  | Some e -> Datascript.entity_attr e "db/valueType" = Some (One_value (Keyword "db.type/ref"))
+  | None -> false
 
 (* [:block/uuid id] lookup ref from entity, else ident keyword *)
 let eid_lookup (db : db) (e : Wire.t) : Wire.t option =
@@ -542,8 +525,19 @@ let resolve_eid ?memo (db_before : db) (db_after : db) ~(retract : bool)
            r)
 
 let ref_value_type ?memo (db_after : db) (db_before : db) (attr : attr) : bool =
-  entity_value_type_ref ?memo ~db_tag:"a:" db_after attr
-  || entity_value_type_ref ?memo ~db_tag:"b:" db_before attr
+  let compute () =
+    Schema.schema_attr_is_ref (Datascript.schema db_after) attr
+    || Schema.schema_attr_is_ref (Datascript.schema db_before) attr
+  in
+  match memo with
+  | None -> compute ()
+  | Some m -> (
+      match Hashtbl.find_opt m.ref_type attr with
+      | Some is_ref -> is_ref
+      | None ->
+          let is_ref = compute () in
+          Hashtbl.replace m.ref_type attr is_ref;
+          is_ref)
 
 let normalize_datom ?memo (db_after : db) (db_before : db) (item : Wire.t)
     : Wire.t option =

@@ -47,6 +47,8 @@ let schema =
         false None
     ; Lui_extension.property "accessibility-identifier"
         Lui_extension.StringScalar false None
+    ; Lui_extension.property "instance-key" Lui_extension.StringScalar false
+        None
     ]
     [ Lui_extension.event "cm-event"
         [ Lui_extension.event_field "name" Lui_extension.StringScalar
@@ -143,7 +145,7 @@ let mount_editor context node ~uuid ~lang ~value ~read_only ~publish ~mirror_sou
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
     mounts := List.filter (fun current -> current != mount) !mounts)
 
-(* [cm ~source_role ...] — source_role is "block" or "query". on_event
+(* [cm ~source_role ...] — "block" and "query-code" use code editors. "query" edits DSL. on_event
    receives the decoded cm-event fields: ~name, ~value, ~key.
 
    The SDL host connects mounted block textareas to CodeMirror. Calc output
@@ -187,11 +189,52 @@ let extension_cm ?key ?(uuid = "") ?(lang = "") ?(value = "")
    | None -> ());
   node)
 
-let cm ?key ?(uuid = "") ?(lang = "") ?(value = "") ?(read_only = false)
-    ?(source_role = "block") ?(id = "") ?(style_class = "") ?on_event ()
+(* File-route editor surface. Unlike block code, file content is owned by
+   the file controller and commits on blur; the native backend still owns
+   the editor behavior inside the textarea. *)
+let file_editor ?key ?(uuid = "") ?(lang = "") ?(value = "")
+    ?(id = "") ?(style_class = "") ?on_input ?on_commit () =
+ Lui_elements.custom (fun context parent ->
+  let native = Lui_ui.host context = GenericHost in
+  let source = Signal.state context.Lui_ui.ui_scheduler value in
+  let accessibility_identifier = if id = "" then None else Some id in
+  let style_class = if style_class = "" then None else Some style_class in
+  let publish next =
+    Signal.set source next;
+    Option.iter (fun handler -> handler next) on_input
+  in
+  let data_attrs =
+    (if lang = "" then [] else [ ("data-lang", lang) ])
+    @ if native then [ ("data-native-code-editor", "true") ] else []
+  in
+  let editor =
+    Lui_elements.textarea ?key ~grow:1.0 ~max_height:1024 ~text:value
+      ?accessibility_identifier ?style_class
+      ~submit_on_blur:(Option.is_some on_commit)
+      ~data_attrs ~on_input:publish ?on_submit:on_commit []
+  in
+  match parent with
+  | Some p ->
+      let node = Lui_elements.mount context ?parent:(Some p) editor in
+      if native then begin
+        Lui_ui.focus_shadow context node "none";
+        Lui_ui.font_family context node "Fira Code, Monaco, Menlo, Consolas, monospace";
+        Lui_ui.font_size context node "14px";
+        Lui_ui.line_height context node "1.45";
+        mount_editor context node ~uuid ~lang ~value ~read_only:false
+          ~mirror_source:(fun next -> Signal.set source next)
+          ~publish:(fun next -> publish next; Host.enqueue (fun () -> ()))
+      end;
+      node
+  | None -> invalid_arg "logseq-codemirror file surface requires a parent")
+
+let cm ?key ?(uuid = "") ?(instance_key = "") ?(lang = "") ?(value = "")
+    ?(read_only = false) ?(source_role = "block") ?(id = "") ?(style_class = "")
+    ?on_event ()
     : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
-  if source_role <> "block" then
+  ignore instance_key;
+  if source_role <> "block" && source_role <> "query-code" then
     Lui_elements.mount context ?parent (extension_cm ?key ~uuid ~lang ~value ~read_only ~source_role ~id
       ~style_class ?on_event ())
   else
@@ -213,6 +256,7 @@ let cm ?key ?(uuid = "") ?(lang = "") ?(value = "") ?(read_only = false)
     in
     let editor =
       Lui_elements.textarea ?key ~grow:1.0 ~text:value ~read_only
+        ~autofocus:(source_role = "query-code")
         ?accessibility_identifier ?style_class
         ~data_attrs ~on_input:publish
         ~on_navigation_key:(fun nav ->

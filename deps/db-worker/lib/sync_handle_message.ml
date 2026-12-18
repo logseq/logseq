@@ -2,6 +2,7 @@
 
 open Db_worker_effect.Infix
 
+module Sync_msg = Db_sync_coerce
 
 let fail_fast = Sync_util.fail_fast
 
@@ -19,13 +20,9 @@ let broadcast_rtc_state (client : Sync_state.client) : unit =
             [ Wire.keyword "rtc-sync-state"
             ; Sync_presence.rtc_state_payload ~sync_counts client ]))
 
-let update_online_users (client : Sync_state.client) (users : Wire.t list) =
+let update_online_users (client : Sync_state.client)
+    (users : Sync_msg.user_presence_message list) =
   Sync_presence.update_online_users ~broadcast:broadcast_rtc_state client users
-
-let wire_str (v : Wire.t) : string =
-  match v with
-  | Wire.String s | Wire.Uuid s | Wire.Keyword s -> s
-  | _ -> ""
 
 let update_user_presence (client : Sync_state.client) (user_id : string)
     (editing_block_uuid : string option) =
@@ -35,11 +32,7 @@ let update_user_presence (client : Sync_state.client) (user_id : string)
 let get_user_uuid () : string option =
   Sync_auth.get_user_uuid (Sync_state.id_token ())
 
-let send (ws : Sync_state.ws_endpoint) (message : Wire.t) : unit =
-  ignore (Sync_transport.send ws message)
-
 let ws_open = Sync_transport.ws_open
-
 
 let enqueue_send_task (client : Sync_state.client)
     (task : unit -> unit Db_worker_effect.t) : unit =
@@ -61,74 +54,33 @@ let context ~repo ~typ ?field () : Wire.t =
           | Some f -> Some (Wire.keyword "field", Wire.keyword f)
           | None -> None) ])
 
-let require_number (value : Wire.t) (context : Wire.t) =
-  match value with
-  | Wire.Int _ | Wire.Float _ | Wire.Int64 _ -> ()
-  | _ -> fail_fast "db-sync/invalid-field" context
-
-let require_non_negative (value : Wire.t) (context : Wire.t) =
-  require_number value context;
-  let neg =
-    match value with
-    | Wire.Int n -> n < 0
-    | Wire.Int64 n -> n < 0L
-    | Wire.Float f -> f < 0.
-    | _ -> false
-  in
-  if neg then fail_fast "db-sync/invalid-field" context
-
-let wire_to_int (value : Wire.t) : int option =
-  match value with
-  | Wire.Int n -> Some n
-  | Wire.Int64 n -> Some (Int64.to_int n)
-  | Wire.Float f -> Some (int_of_float f)
-  | _ -> None
-
-let require_seq (value : Wire.t) (context : Wire.t) =
-  (* cljs sequential? — sets are not sequential *)
-  match value with
-  | Wire.Array _ | Wire.List _ -> ()
-  | _ -> fail_fast "db-sync/invalid-field" context
-
 let seq_items (value : Wire.t) : Wire.t list =
   match value with
   | Wire.Array l | Wire.List l | Wire.Set l -> l
   | _ -> []
 
-let require_uuid (value : Wire.t) (context : Wire.t) =
-  match value with
-  | Wire.Uuid _ -> ()
-  | _ -> fail_fast "db-sync/invalid-field" context
-
-let parse_transit (value : Wire.t) (context : Wire.t) : Wire.t =
-  let raw =
-    match value with
-    | Wire.String s -> s
-    | _ -> fail_fast "db-sync/invalid-field" context
-  in
+let parse_transit (raw : string) (context : Wire.t) : Wire.t =
   Sync_transport.parse_transit "db-sync/response-parse-failed"
     (Wire.as_map context) raw
 
 let request_pull (client : Sync_state.client) (since : int) : unit =
   match client.ws with
-  | Some ws when ws_open ws ->
+  | Some ws when ws_open ws && not (Sync_state.awaiting_hello client) ->
+      let snapshot = Sync_state.connection_snapshot_for_endpoint client ws in
       enqueue_send_task client (fun () ->
-           match client.ws with
-           | Some ws when ws_open ws ->
-               let pending = !(client.pending_pull_since) in
-               if pending = None || Option.get pending > since then begin
-                 client.pending_pull_since := Some since;
-                 send ws
-                   (Wire.Map
-                      [ Wire.keyword "type", Wire.String "pull"
-                      ; Wire.keyword "since", Wire.Int since ])
-               end;
-               Db_worker_effect.pure ()
-           | _ -> Db_worker_effect.pure ())
+          Sync_state.with_graph_access (fun () ->
+              let on_request_socket = Sync_state.connection_snapshot_current client snapshot in
+              let already_pending =
+                Option.exists (fun pending -> pending <= since) (Sync_state.pending_pull_since client) in
+              if on_request_socket && ws_open ws
+                 && not (Sync_state.awaiting_hello client) && not already_pending then begin
+                Sync_state.note_journal_request client (Pull since);
+                Sync_transport.send ws
+                  (Wire.Map
+                     [ Wire.keyword "type", Wire.String "pull"
+                     ; Wire.keyword "since", Wire.Int since ])
+              end else Db_worker_effect.pure ()))
   | _ -> ()
-
-let clear_pending_pull (client : Sync_state.client) =
-  client.pending_pull_since := None
 
 let pending_local_tx repo : bool =
   Sync_client_op.get_pending_local_tx_count repo > 0
@@ -136,17 +88,17 @@ let pending_local_tx repo : bool =
 let synced_checksum_ready repo (client : Sync_state.client) local_t remote_t =
   local_t = remote_t
   && not (pending_local_tx repo)
-  && !(client.inflight) = []
+  && !(client.upload_request) = None
 
 let checksum_compare_ready repo (client : Sync_state.client) local_t remote_t =
   synced_checksum_ready repo client local_t remote_t
   && Sync_client_op.get_local_checksum repo <> None
 
 let verify_sync_checksum repo (client : Sync_state.client) local_tx remote_tx
-    remote_checksum (context : Wire.t) =
+    (remote_checksum : string option) (context : Wire.t) =
   if !Sync_state.dev_or_test then
     match remote_checksum with
-    | Some (Wire.String _) as rc ->
+    | Some remote_checksum ->
         if checksum_compare_ready repo client local_tx remote_tx then
           let local_checksum = Sync_client_op.get_local_checksum repo in
           let local_w =
@@ -154,10 +106,7 @@ let verify_sync_checksum repo (client : Sync_state.client) local_tx remote_tx
             | Some s -> Wire.String s
             | None -> Wire.Nil
           in
-          if local_checksum
-             <> (match remote_checksum with
-                  | Some (Wire.String s) -> Some s
-                  | _ -> None) then begin
+          if local_checksum <> Some remote_checksum then begin
             let mismatch =
               Wire.Map
                 (Wire.as_map context
@@ -166,8 +115,7 @@ let verify_sync_checksum repo (client : Sync_state.client) local_tx remote_tx
                    ; Wire.keyword "local-tx", Wire.Int local_tx
                    ; Wire.keyword "remote-tx", Wire.Int remote_tx
                    ; Wire.keyword "local-checksum", local_w
-                   ; Wire.keyword "remote-checksum"
-                   , (match rc with Some w -> w | None -> Wire.Nil) ])
+                   ; Wire.keyword "remote-checksum", Wire.String remote_checksum ])
             in
             Sync_log_and_state.add_rtc_log "rtc.log/checksum-mismatch"
               mismatch;
@@ -181,147 +129,107 @@ let verify_sync_checksum repo (client : Sync_state.client) local_tx remote_tx
                     , Transit_codec.to_string v ))
                  (Wire.as_map mismatch))
           end
-    | _ -> ()
+    | None -> ()
 
-let handle_tx_reject repo (client : Sync_state.client) (message : Wire.t)
-    (local_tx : int option) =
-  ignore (Sync_apply.clear_upload_response_timeout client);
-  let reason = Wire.get "reason" message in
-  let remote_t = Wire.get "t" message in
-  let success_tx_ids = Wire.get "success-tx-ids" message in
-  let failed_tx_id = Wire.get "failed-tx-id" message in
-  let missing_block_uuids = Wire.get "missing-block-uuids" message in
-  let retryable = Wire.get "retryable" message = Some (Wire.Bool true) in
-  (match reason with
-   | None -> fail_fast "db-sync/missing-field"
-               (context ~repo ~typ:"tx/reject" ~field:"reason" ())
-   | _ -> ());
-  (match remote_t with
-   | Some t ->
-       require_non_negative t (context ~repo ~typ:"tx/reject" ())
-   | None -> ());
-  (match success_tx_ids with
-   | Some ids ->
-       require_seq ids (context ~repo ~typ:"tx/reject" ~field:"success-tx-ids" ());
-       List.iter
-         (fun tx_id ->
-            require_uuid tx_id
-              (context ~repo ~typ:"tx/reject" ~field:"success-tx-ids" ()))
-         (seq_items ids)
-   | None -> ());
-  (match failed_tx_id with
-   | Some id ->
-       require_uuid id (context ~repo ~typ:"tx/reject" ~field:"failed-tx-id" ())
-   | None -> ());
-  (match missing_block_uuids with
-   | Some uuids ->
-       require_seq uuids
-         (context ~repo ~typ:"tx/reject" ~field:"missing-block-uuids" ());
-       List.iter
-         (fun u ->
-            require_uuid u
-              (context ~repo ~typ:"tx/reject" ~field:"missing-block-uuids" ()))
-         (seq_items uuids)
-   | None -> ());
-  (match reason with
-   | Some (Wire.String "stale") ->
-       request_pull client (Option.value local_tx ~default:0)
-   | _ ->
-       let inflight = !(client.inflight) in
-       let in_flight id = List.mem (wire_str id) inflight in
-       let successful_tx_ids =
-         seq_items (Option.value success_tx_ids ~default:(Wire.Array []))
-         |> List.filter in_flight
-         |> List.map wire_str
-       in
-       let failed_tx_id' =
-         match failed_tx_id with
-         | Some id when in_flight id -> Some (wire_str id)
-         | _ -> None
-       in
-       let data =
-         match Wire.get "data" message with
-         | Some raw -> Some (parse_transit raw
-                               (context ~repo ~typ:"tx/reject" ~field:"data" ()))
-         | None -> None
-       in
-       let rejected_data =
-         Wire.Map
-           (List.filter_map Fun.id
-              [ Some (Wire.keyword "type", Wire.keyword "db-sync/tx-rejected")
-              ; Some (Wire.keyword "repo", Wire.String repo)
-              ; Some (Wire.keyword "message-type", Wire.String "tx/reject")
-              ; Some (Wire.keyword "reason", Option.get reason)
-              ; (match remote_t with
-                 | Some t -> Some (Wire.keyword "t", t)
-                 | None -> None)
-              ; (match successful_tx_ids with
-                 | [] -> None
-                 | ids ->
-                     Some
-                       ( Wire.keyword "success-tx-ids"
-                       , Wire.Array (List.map (fun s -> Wire.Uuid s) ids) ))
-              ; (match failed_tx_id' with
-                 | Some id -> Some (Wire.keyword "failed-tx-id", Wire.Uuid id)
-                 | None -> None)
-              ; (match missing_block_uuids with
-                 | Some us -> Some (Wire.keyword "missing-block-uuids", us)
-                 | None -> None)
-              ; (match Wire.get "error-detail" message with
-                 | Some d -> Some (Wire.keyword "error-detail", d)
-                 | None -> None)
-              ; (match data with
-                 | Some d -> Some (Wire.keyword "data", d)
-                 | None -> None) ])
-       in
-       if success_tx_ids <> None || failed_tx_id <> None then begin
-         (* the accepted ids journaled on the server — pull the window
-            verbatim instead of confirming a locally-derived variant;
-            the pull rebuilds the projection once *)
-         ignore
-           (Sync_apply.mark_pending_txs_false ~rebuild:false repo
-              successful_tx_ids);
-         (match failed_tx_id' with
-          | Some id when not retryable ->
-              (* Keep accepted edits visible until their journal echo
-                 arrives; that pull also removes the rejected overlay. *)
-              if successful_tx_ids <> [] then
-                client.discarded_overlay_tx_ids := id :: !(client.discarded_overlay_tx_ids);
-              ignore
-                (Sync_apply.mark_failed_txs
-                   ~rebuild:(successful_tx_ids = []) repo [ id ])
-          | _ -> ())
-       end
-       else if not retryable then
-         Sync_apply.fail_pending_txs repo inflight;
-       client.inflight := [];
-       if retryable then begin
-         (* Keep the rejected entry and its dependents in the outbox.
-            Reconnect backoff prevents a reject/pull/upload retry loop. *)
-         match client.ws with
-         | Some ws -> Db_worker_effect.async (fun () -> Sync_state.ws_endpoint_close ws)
-         | None -> ()
-       end
-       else request_pull client (Option.value local_tx ~default:0);
-       broadcast_rtc_state client;
-       Sync_log_and_state.add_rtc_log "rtc.log/tx-rejected" rejected_data;
-       fail_fast "db-sync/tx-rejected" rejected_data)
-
-let handle_hello repo (client : Sync_state.client) local_tx remote_tx
-    remote_checksum =
-  (* a hello means a fresh handshake — any pull issued on the previous
-     socket can no longer be answered, so release the request_pull dedup *)
-  clear_pending_pull client;
-  let remote_tx_n =
-    match wire_to_int remote_tx with
-    | Some n -> n
-    | None ->
-        require_non_negative remote_tx (context ~repo ~typ:"hello" ());
-        0
+let handle_tx_reject repo (client : Sync_state.client)
+    (message : Sync_msg.tx_reject_message) (local_tx : int option) =
+  let reason = message.Sync_msg.tx_reject_reason in
+  let remote_position = message.Sync_msg.tx_reject_position in
+  let success_tx_ids = message.Sync_msg.tx_reject_success_tx_ids in
+  let failed_tx_id = message.Sync_msg.tx_reject_failed_tx_id in
+  let missing_block_uuids = message.Sync_msg.tx_reject_missing_block_uuids in
+  let missing_block =
+    match missing_block_uuids with
+    | Some (_ :: _) -> true
+    | _ -> false
   in
-  (match remote_tx with
-   | Wire.Nil -> ()
-   | t -> require_non_negative t (context ~repo ~typ:"hello" ()));
+  let needs_prefix = missing_block &&
+    match local_tx, remote_position with
+    | Some local, Some remote -> local < remote
+    | _ -> false
+  in
+  (* Catch up a partially accepted batch before preparing the rejected edit again.
+     At the same cursor, a confirmed checksum difference needs snapshot repair. *)
+  let retryable = message.Sync_msg.tx_reject_retryable = Some true
+    || (missing_block && remote_position = local_tx
+        && Sync_apply.confirmed_base_mismatch repo)
+  in
+  let permanent = not (retryable || needs_prefix) in
+  let request = Sync_apply.awaiting_upload_response client in
+  if reason = Sync_msg.Reject_stale then begin
+    if Option.is_some request then Sync_apply.finish_upload_request client;
+    request_pull client (Option.value local_tx ~default:0)
+  end else begin
+    if Option.is_some request && not retryable then Sync_apply.finish_upload_request client;
+    let entries = Option.fold ~none:[]
+        ~some:(fun (request : Sync_state.upload_request) -> request.entries) request in
+    let successful_tx_ids =
+      Option.value success_tx_ids ~default:[]
+      |> List.filter (fun id -> List.mem_assoc id entries)
+    in
+    let failed_entry =
+      Option.bind failed_tx_id (fun wire_id ->
+          Option.map (fun parent -> wire_id, parent) (List.assoc_opt wire_id entries))
+    in
+    let data =
+      Option.map
+        (fun raw -> parse_transit raw
+            (context ~repo ~typ:"tx/reject" ~field:"data" ()))
+        message.Sync_msg.tx_reject_data
+    in
+    let uuid_array ids = Wire.Array (List.map (fun id -> Wire.Uuid id) ids) in
+    let rejected_data =
+      Wire.Map
+        (List.filter_map Fun.id
+           [ Some (Wire.keyword "type", Wire.keyword "db-sync/tx-rejected")
+           ; Some (Wire.keyword "repo", Wire.String repo)
+           ; Some (Wire.keyword "message-type", Wire.String "tx/reject")
+           ; Some
+               ( Wire.keyword "reason"
+               , Wire.String (Sync_msg.string_of_tx_reject_reason reason) )
+           ; (match remote_position with
+              | Some t -> Some (Wire.keyword "t", Wire.Int t)
+              | None -> None)
+           ; (match successful_tx_ids with
+              | [] -> None
+              | ids ->
+                  Some
+                    ( Wire.keyword "success-tx-ids"
+                    , uuid_array ids ))
+           ; (match failed_entry with
+              | Some (id, _) -> Some (Wire.keyword "failed-tx-id", Wire.Uuid id)
+              | None -> None)
+           ; (match missing_block_uuids with
+              | Some ids -> Some (Wire.keyword "missing-block-uuids", uuid_array ids)
+              | None -> None)
+           ; (match message.Sync_msg.tx_reject_error_detail with
+              | Some detail -> Some (Wire.keyword "error-detail", Wire.String detail)
+              | None -> None)
+           ; (match data with
+              | Some d -> Some (Wire.keyword "data", d)
+              | None -> None) ])
+    in
+    if success_tx_ids <> None || failed_tx_id <> None then
+      (* Accepted edits stay pending until their receipts are applied. *)
+      (match failed_entry with
+       | Some (_, id) when permanent ->
+           ignore (Sync_apply.mark_failed_txs repo [ id ])
+       | _ -> ())
+    else if permanent then
+      Sync_apply.fail_pending_txs repo (List.map snd entries);
+    if retryable then
+      (* Keep the rejected entry and its dependents in the outbox.
+         Reconnect backoff prevents a reject/pull/upload retry loop. *)
+      Sync_apply.close_upload_socket client
+    else request_pull client (Option.value local_tx ~default:0);
+    broadcast_rtc_state client;
+    Sync_log_and_state.add_rtc_log "rtc.log/tx-rejected" rejected_data;
+    fail_fast "db-sync/tx-rejected" rejected_data
+  end
+
+let handle_hello repo (client : Sync_state.client) local_tx remote_tx_n
+    remote_checksum =
+  Sync_state.clear_journal_request client;
   verify_sync_checksum repo client (Option.value local_tx ~default:0)
     remote_tx_n remote_checksum (context ~repo ~typ:"hello" ());
   broadcast_rtc_state client;
@@ -331,8 +239,9 @@ let handle_hello repo (client : Sync_state.client) local_tx remote_tx
   Sync_assets.enqueue_asset_sync repo client
     ~enqueue_asset_task:Sync_assets.enqueue_asset_task ~current_client
     ~broadcast_rtc_state;
+  Sync_replay.resume_journal_titles repo client;
   Worker_log.info "db-sync/handle-hello"
-    [ ("empty-inflight?", string_of_bool (!(client.inflight) = []))
+    [ ("empty-inflight?", string_of_bool (!(client.upload_request) = None))
     ; ("online?", string_of_bool (Sync_state.online ()))
     ; ("ws-open?"
       , (match client.ws with
@@ -351,81 +260,75 @@ let handle_hello repo (client : Sync_state.client) local_tx remote_tx
              (Sync_client_op.get_pending_tx_rows repo ~limit:50 ()))) ];
   Sync_apply.enqueue_flush_pending repo client
 
-let handle_online_users repo (client : Sync_state.client) (message : Wire.t) =
-  match Wire.get "online-users" message with
-  | Some ((Wire.Array users | Wire.List users)) ->
-      update_online_users client users
-  | Some _ ->
-      fail_fast "db-sync/invalid-field"
-        (context ~repo ~typ:"online-users" ~field:"online-users" ())
-  | None -> update_online_users client []
+let handle_presence (client : Sync_state.client) ~user_id ~editing_block_uuid =
+  let own = get_user_uuid () = Some user_id in
+  if not own then update_user_presence client user_id editing_block_uuid
 
-let handle_presence (client : Sync_state.client) (message : Wire.t) =
-  let user_id = Wire.get "user-id" message in
-  let editing_block_uuid = Wire.get "editing-block-uuid" message in
-  (* cljs :keys destructures raw values — no uuid shape gate *)
-  let user_id_s =
-    match user_id with
-    | Some (Wire.Uuid u) | Some (Wire.String u) -> Some u
-    | _ -> None
-  in
-  match user_id_s with
-  | Some uid ->
-      let own = get_user_uuid () = Some uid in
-      if not own then
-        update_user_presence client uid
-          (match editing_block_uuid with
-           | Some (Wire.Uuid u) | Some (Wire.String u) -> Some u
-           | _ -> None)
-  | None -> ()
+let server_message_type (message : Sync_msg.server_message) : string =
+  match message with
+  | Sync_msg.Hello _ -> "hello"
+  | Sync_msg.Online_users _ -> "online-users"
+  | Sync_msg.Presence _ -> "presence"
+  | Sync_msg.Pull_ok _ -> "pull/ok"
+  | Sync_msg.Tx_batch_ok _ -> "tx/batch/ok"
+  | Sync_msg.Changed _ -> "changed"
+  | Sync_msg.Tx_reject _ -> "tx/reject"
+  | Sync_msg.Pong -> "pong"
+  | Sync_msg.Server_error _ -> "error"
+
+let server_message_position (message : Sync_msg.server_message) : int option =
+  match message with
+  | Sync_msg.Hello { hello_position; _ } -> Some hello_position
+  | Sync_msg.Pull_ok page ->
+      (match page.Sync_msg.journal_page_head_position with
+       | Some head -> Some head
+       | None -> Some page.Sync_msg.journal_page_position)
+  | Sync_msg.Tx_batch_ok batch -> Some batch.Sync_msg.tx_batch_position
+  | Sync_msg.Changed { changed_position } -> Some changed_position
+  | Sync_msg.Tx_reject reject -> reject.Sync_msg.tx_reject_position
+  | Sync_msg.Online_users _ | Sync_msg.Presence _ | Sync_msg.Pong
+  | Sync_msg.Server_error _ ->
+      None
+
+let server_message_checksum (message : Sync_msg.server_message) : string option =
+  match message with
+  | Sync_msg.Hello { hello_checksum; _ } -> hello_checksum
+  | Sync_msg.Pull_ok page -> page.Sync_msg.journal_page_checksum
+  | Sync_msg.Tx_batch_ok batch -> batch.Sync_msg.tx_batch_checksum
+  | Sync_msg.Tx_reject reject -> reject.Sync_msg.tx_reject_checksum
+  | Sync_msg.Online_users _ | Sync_msg.Presence _ | Sync_msg.Changed _
+  | Sync_msg.Pong | Sync_msg.Server_error _ ->
+      None
 
 (* update-latest-remote-state! *)
-let update_latest_remote_state repo (message : Wire.t)
+let update_latest_remote_state repo (message : Sync_msg.server_message)
     : bool * int option =
-  let message_type =
-    match Wire.get "type" message with
-    | Some (Wire.String s) -> s
-    | _ -> ""
-  in
-  let remote_tx = Wire.get "t" message in
-  let remote_checksum = Wire.get "checksum" message in
-  let has_checksum = remote_checksum <> None in
+  let message_type = server_message_type message in
   let latest_remote_tx = Sync_apply.latest_remote_tx repo in
   let authoritative =
     message_type = "hello" || message_type = "changed"
   in
-  let remote_tx_n = wire_to_int (Option.value remote_tx ~default:Wire.Nil) in
+  let remote_tx_n = server_message_position message in
   let stale_remote_tx =
     match (remote_tx_n, latest_remote_tx) with
     | Some r, Some l -> r < l && not authoritative
     | _ -> false
   in
   (match remote_tx_n with
-   | Some r ->
-       if authoritative then
-         Hashtbl.replace Sync_apply.repo_latest_remote_tx repo r
-       else
-         Hashtbl.replace Sync_apply.repo_latest_remote_tx repo
-           (match latest_remote_tx with
-            | Some prev -> max prev r
-            | None -> r)
-   | None -> ());
-  (* cljs assoc-any: :checksum nil clobbers the stored checksum *)
-  (if has_checksum && not stale_remote_tx then
-     match remote_checksum with
-     | Some Wire.Nil ->
-         Hashtbl.remove Sync_apply.repo_latest_remote_checksum repo
-     | Some (Wire.String c) ->
-         Hashtbl.replace Sync_apply.repo_latest_remote_checksum repo c
-     | _ -> ());
+   | Some r when not stale_remote_tx ->
+       Hashtbl.replace Sync_apply.repo_latest_remote_tx repo r;
+       (match server_message_checksum message with
+        | Some checksum ->
+            Hashtbl.replace Sync_apply.repo_latest_remote_checksum repo checksum
+        | None when latest_remote_tx <> Some r ->
+            Hashtbl.remove Sync_apply.repo_latest_remote_checksum repo
+        | _ -> ())
+   | _ -> ());
   (stale_remote_tx, latest_remote_tx)
 
-let validate_local_tx repo (message : Wire.t) (local_tx : int option) =
-  let message_type =
-    match Wire.get "type" message with
-    | Some (Wire.String s) -> s
-    | _ -> ""
-  in
+let validate_local_tx repo (message : Sync_msg.server_message)
+    (local_tx : int option) =
+  let message_type = server_message_type message in
   if List.mem message_type
        [ "hello"; "tx/batch/ok"; "pull/ok"; "changed"; "tx/reject" ] then
     let valid =
@@ -444,22 +347,27 @@ let validate_local_tx repo (message : Wire.t) (local_tx : int option) =
               | None -> Wire.Nil) ])
 
 let handle_journal_ok
+      ~on_finished
       ~typ
       repo
       (client : Sync_state.client)
       (local_tx : int option)
-      (remote_tx : Wire.t)
-      (remote_checksum : Wire.t option)
-      (message : Wire.t)
+      (page : Sync_msg.journal_page_message)
   : unit Db_worker_effect.t
   =
-  (* cljs (> remote-tx local-tx) throws on a missing/nil :t before the
-     branch is entered *)
-  require_non_negative remote_tx (context ~repo ~typ ());
-  let remote_tx_n = Option.value (wire_to_int remote_tx) ~default:0 in
+  let remote_tx_n = page.Sync_msg.journal_page_position in
+  let remote_checksum = page.Sync_msg.journal_page_checksum in
   let local_tx_n = Option.value local_tx ~default:0 in
+  let head = page.Sync_msg.journal_page_head_position in
+  let request_next covered =
+    match Sync_apply.latest_remote_tx repo with
+    | Some latest when latest > covered -> request_pull client covered
+    | _ -> ()
+  in
   if remote_tx_n <= local_tx_n
   then (
+    on_finished ();
+    if Option.is_some head then request_next local_tx_n;
     if remote_tx_n = local_tx_n
     then (
       if typ = "tx/batch/ok"
@@ -474,43 +382,58 @@ let handle_journal_ok
       Sync_apply.enqueue_flush_pending repo client);
     Db_worker_effect.pure ())
   else
+    let socket = client.ws in
+    let snapshot = Sync_state.capture_connection_snapshot client in
     Db_worker_effect.catch
       (Db_worker_effect.pure ()
        >>= fun () ->
-       let txs = Wire.get "txs" message in
-       (match txs with
-        | Some t -> require_seq t (context ~repo ~typ ~field:"txs" ())
-        | None -> require_seq Wire.Nil (context ~repo ~typ ~field:"txs" ()));
-       let remote_txs =
-         seq_items (Option.get txs)
+       let invalid_window () =
+         fail_fast "db-sync/invalid-journal-window" (context ~repo ~typ ~field:"txs" ())
+       in
+       let covered_t = ref local_tx_n in
+       let rows =
+         page.Sync_msg.journal_page_txs
          |> List.filter (fun row ->
-           let row_t = Option.get (Wire.get "t" row) |> wire_to_int |> Option.get in
-           if row_t < 0 || row_t > remote_tx_n
-           then fail_fast "db-sync/invalid-field" (context ~repo ~typ ~field:"txs" ());
-           row_t > local_tx_n)
-         |> List.map (fun data ->
+           let t = row.Sync_msg.journal_tx_position in
+           if t <= local_tx_n then false
+           else if t <= remote_tx_n && t = !covered_t + 1 then begin
+             covered_t := t;
+             true
+           end else invalid_window ())
+       in
+       if !covered_t <> remote_tx_n then invalid_window ();
+       let remote_txs =
+         rows
+         |> List.map (fun entry ->
            let tx_data =
-             parse_transit
-               (Option.value (Wire.get "tx" data) ~default:Wire.Nil)
-               (context ~repo ~typ ())
+             parse_transit entry.Sync_msg.journal_tx_payload (context ~repo ~typ ())
            in
            Wire.Map
              (List.filter_map
                 Fun.id
-                [ (match Wire.get "t" data with
-                   | Some t -> Some (Wire.keyword "t", t)
+                [ Some (Wire.keyword "t", Wire.Int entry.Sync_msg.journal_tx_position)
+                ; (match entry.Sync_msg.journal_tx_outliner_op with
+                   | Some op -> Some (Wire.keyword "outliner-op", Wire.Keyword op)
                    | None -> None)
-                ; (match Wire.get "outliner-op" data with
-                   | Some o -> Some (Wire.keyword "outliner-op", o)
-                   | None -> None)
-                ; (match Wire.get "tx-id" data with
-                   | Some id -> Some (Wire.keyword "tx-id", id)
+                ; (match entry.Sync_msg.journal_tx_id with
+                   | Some id -> Some (Wire.keyword "tx-id", Wire.Uuid id)
                    | None -> None)
                 ; Some (Wire.keyword "tx-data", tx_data)
                 ]))
        in
+       let journal =
+         Sync_state.with_graph_access (fun () ->
+             Sync_replay.journal_target repo client ~first:local_tx_n ~last:remote_tx_n)
+       in
+       (* After a crash the saved graph may already cover the whole page.
+          Its checkpoint must still fit within the advertised server head. *)
+       (match journal.window with
+        | Some window when window.applied < local_tx_n
+                           || window.applied > Option.value head ~default:remote_tx_n ->
+            invalid_window ()
+        | _ -> ());
        (match remote_txs with
-        | [] -> Db_worker_effect.pure ()
+        | [] -> Db_worker_effect.pure true
         | _ ->
           (match Worker_state.datascript_conn repo with
            | Some conn ->
@@ -524,7 +447,7 @@ let handle_journal_ok
               | e -> Db_worker_effect.error e)
            | None -> Db_worker_effect.pure false)
           >>= fun graph_e2ee ->
-          Sync_deps.require "ensure_graph_aes_key" Sync_deps.ensure_graph_aes_key repo
+          Sync_deps.require "ensure_graph_aes_key" Sync_deps.ensure_graph_aes_key repo None
           >>= fun aes_key ->
           (if graph_e2ee && aes_key = Wire.Nil
            then fail_fast "db-sync/missing-field" (context ~repo ~typ ~field:"aes-key" ());
@@ -558,50 +481,70 @@ let handle_journal_ok
                   remote_txs))
           >>= fun remote_txs' ->
           Db_worker_effect.catch
-            (Sync_replay.apply_remote_txs repo client remote_txs')
+            (Sync_replay.apply_remote_txs ~journal ~prune_receipts:(Option.is_none head)
+               repo client remote_txs' >>= fun () -> Db_worker_effect.pure true)
             (fun e ->
                Worker_log.error
                  "apply-remote-tx"
                  [ "repo", repo; "error", Printexc.to_string e ];
-               Db_worker_effect.error e))
-       >>= fun () ->
-       (* journal truth: local-tx follows the server watermark even when
-          the pulled window carries no rows — an empty window means the
-          prefix is already covered, not that the response is stale *)
-       Sync_client_op.update_local_tx repo remote_tx_n;
-       (* a later server watermark (tx/batch/ok, changed, hello) can
-          outrun this response — own batch rows journaled after the
-          server generated it, or txs broadcast mid-flight — pull
-          again until the journal prefix actually covers it *)
-       (match Sync_apply.latest_remote_tx repo with
-        | Some latest when latest > remote_tx_n -> request_pull client remote_tx_n
-        | _ -> ());
-       broadcast_rtc_state client;
-       verify_sync_checksum
-         repo
-         client
-         remote_tx_n
-         remote_tx_n
-         remote_checksum
-         (context ~repo ~typ ());
-       Sync_apply.enqueue_flush_pending repo client;
-       Db_worker_effect.pure (Sync_util.clear_last_sync_error client))
+               match e with
+               | Sync_replay.Journal_missing_block _ when typ = "pull/ok" ->
+                   Sync_state.with_graph_access (fun () ->
+                       if Sync_replay.journal_target_is_current repo client journal
+                          && Sync_state.connection_snapshot_current client snapshot
+                          && Sync_client_op.get_local_tx repo = Some local_tx_n
+                       then begin
+                         (* The pull delivered its page. Its deadline must not
+                            close the socket while the snapshot is downloading. *)
+                         on_finished ();
+                         let repair = Sync_deps.require "repair_confirmed_base"
+                             Sync_deps.repair_confirmed_base in
+                         repair ~through:remote_tx_n repo client
+                       end else Db_worker_effect.pure ())
+                   >>= fun () -> Db_worker_effect.pure false
+               | _ -> Db_worker_effect.error e))
+       >>= fun applied ->
+       if applied then
+         Sync_state.with_graph_access (fun () ->
+             if Sync_replay.journal_target_is_current repo client journal then begin
+               on_finished ();
+               (* Pull again if the server head moved while this page was in flight. *)
+               request_next remote_tx_n;
+               broadcast_rtc_state client;
+               verify_sync_checksum repo client remote_tx_n remote_tx_n remote_checksum (context ~repo ~typ ());
+               Sync_apply.enqueue_flush_pending repo client;
+               Sync_util.clear_last_sync_error client
+             end);
+       Db_worker_effect.pure ())
       (fun error ->
-         Sync_util.set_last_sync_error client error;
-         if typ = "tx/batch/ok" then request_pull client local_tx_n;
-         Db_worker_effect.pure ())
+         Sync_state.with_graph_access (fun () ->
+             (* An idle server has no reason to send the failed page again.
+                Reconnect with backoff; hello pulls from the durable cursor. *)
+             if Sync_state.connection_snapshot_current client snapshot then begin
+               Sync_util.set_last_sync_error client error;
+               match typ, socket with
+               | "pull/ok", Some ws when ws_open ws -> Sync_state.ws_endpoint_close ws
+               | "tx/batch/ok", _ ->
+                   on_finished ();
+                   request_pull client local_tx_n;
+                   Db_worker_effect.pure ()
+               | _ -> Db_worker_effect.pure ()
+             end else Db_worker_effect.pure ()))
 
-let handle_pull_ok repo client local_tx remote_tx remote_checksum message =
-  clear_pending_pull client;
-  handle_journal_ok ~typ:"pull/ok" repo client local_tx remote_tx remote_checksum message
+let handle_pull_ok repo (client : Sync_state.client) local_tx
+    (page : Sync_msg.journal_page_message) =
+  let request = !(client.pending_journal_request) in
+  let on_finished () =
+    (* Receiving a page does not end the request while decryption or
+       application can still block it. Leave any newer request alone. *)
+    if !(client.pending_journal_request) == request then Sync_state.clear_pending_pull client
+  in
+  handle_journal_ok ~on_finished ~typ:"pull/ok" repo client local_tx page
 
-let handle_tx_batch_ok repo (client : Sync_state.client) remote_tx remote_checksum message
-  =
-  require_non_negative remote_tx (context ~repo ~typ:"tx/batch/ok" ());
-  let before = Option.get (Wire.get "t-before" message) in
-  require_non_negative before (context ~repo ~typ:"tx/batch/ok" ~field:"t-before" ());
-  let before_n = Option.get (wire_to_int before) in
-  let remote_n = Option.get (wire_to_int remote_tx) in
+let handle_tx_batch_ok repo (client : Sync_state.client)
+    (batch : Sync_msg.tx_batch_ok_message) =
+  let remote_n = batch.Sync_msg.tx_batch_position in
+  let before_n = batch.Sync_msg.tx_batch_t_before in
   if before_n > remote_n
   then
     fail_fast
@@ -609,49 +552,31 @@ let handle_tx_batch_ok repo (client : Sync_state.client) remote_tx remote_checks
       (context ~repo ~typ:"tx/batch/ok" ~field:"t-before" ());
   let local_tx = Sync_client_op.get_local_tx repo in
   let local_n = Option.get local_tx in
-  let stale_request =
-    match !(client.upload_request) with
-    | Some request -> remote_n <= local_n && request.t_before <> Some before_n
-    | None -> false
+  let needs_journal =
+    local_n < remote_n && batch.Sync_msg.tx_batch_txs = []
   in
-  if stale_request
-  then
-    handle_journal_ok
-      ~typ:"tx/batch/ok"
-      repo
-      client
-      local_tx
-      remote_tx
-      remote_checksum
-      message
-  else (
-    Sync_apply.ack_upload_response repo client;
-    (* Acceptance removes this upload's overlay. The ACK's journal, including
-     idless chunks and server corrections, is the only confirmed graph data. *)
-    client.discarded_overlay_tx_ids
-    := List.rev_append !(client.inflight) !(client.discarded_overlay_tx_ids);
-    ignore (Sync_apply.mark_pending_txs_false ~rebuild:false repo !(client.inflight));
-    client.inflight := [];
-    broadcast_rtc_state client;
-    if local_n < before_n
-    then (
-      request_pull client local_n;
-      Db_worker_effect.pure ())
-    else
-      handle_journal_ok
-        ~typ:"tx/batch/ok"
-        repo
-        client
-        local_tx
-        remote_tx
-        remote_checksum
-        message)
+  let request = Sync_apply.awaiting_upload_response client in
+  let on_finished () =
+    match request with
+    | Some sent when sent.t_before = Some before_n
+                     && Sync_apply.awaiting_upload_response client == request ->
+        Sync_apply.finish_upload_request client;
+        broadcast_rtc_state client
+    | _ -> ()
+  in
+  if local_n < before_n || needs_journal then begin
+    (* Catch-up takes over the deadline when the ACK cannot cover the graph.
+       The outbox is retired by journal receipts in either case. *)
+    on_finished ();
+    request_pull client local_n;
+    Db_worker_effect.pure ()
+  end else
+    handle_journal_ok ~on_finished ~typ:"tx/batch/ok" repo client local_tx
+      (Sync_msg.journal_page_of_tx_batch batch)
 
-let handle_changed repo (client : Sync_state.client) (local_tx : int option)
-    (remote_tx : Wire.t) =
-  require_non_negative remote_tx (context ~repo ~typ:"changed" ());
+let handle_changed (client : Sync_state.client) (local_tx : int option)
+    remote_tx_n =
   broadcast_rtc_state client;
-  let remote_tx_n = Option.value (wire_to_int remote_tx) ~default:0 in
   match local_tx with
   | Some l when l < remote_tx_n -> request_pull client l
   | _ -> ()
@@ -666,37 +591,36 @@ let handle_message_effect repo (client : Sync_state.client) (raw : string)
     | None -> None
   in
   match message with
-  | Some (Wire.Map _ as message) -> (
+  | Some message -> (
       let local_tx = Sync_client_op.get_local_tx repo in
-      let remote_tx = Option.value (Wire.get "t" message) ~default:Wire.Nil in
-      let remote_checksum = Wire.get "checksum" message in
       validate_local_tx repo message local_tx;
       ignore (update_latest_remote_state repo message);
-      match Wire.get "type" message with
-      | Some (Wire.String "hello") ->
+      match message with
+      | Sync_msg.Hello { hello_position; hello_checksum } ->
           Db_worker_effect.pure
-            (handle_hello repo client local_tx remote_tx remote_checksum)
-      | Some (Wire.String "online-users") ->
-          Db_worker_effect.pure (handle_online_users repo client message)
-      | Some (Wire.String "presence") ->
-          Db_worker_effect.pure (handle_presence client message)
-      | Some (Wire.String "tx/batch/ok") ->
-          handle_tx_batch_ok repo client remote_tx remote_checksum message
-      | Some (Wire.String "pull/ok") ->
-          handle_pull_ok repo client local_tx remote_tx remote_checksum message
-      | Some (Wire.String "changed") ->
+            (handle_hello repo client local_tx hello_position hello_checksum)
+      | Sync_msg.Online_users { online_user_entries } ->
+          Db_worker_effect.pure (update_online_users client online_user_entries)
+      | Sync_msg.Presence { presence_user_id; presence_editing_block_uuid } ->
           Db_worker_effect.pure
-            (handle_changed repo client local_tx remote_tx)
-      | Some (Wire.String "tx/reject") ->
+            (handle_presence client ~user_id:presence_user_id
+               ~editing_block_uuid:presence_editing_block_uuid)
+      | Sync_msg.Tx_batch_ok batch ->
+          handle_tx_batch_ok repo client batch
+      | Sync_msg.Pull_ok page ->
+          handle_pull_ok repo client local_tx page
+      | Sync_msg.Changed { changed_position } ->
           Db_worker_effect.pure
-            (handle_tx_reject repo client message local_tx)
-      | Some (Wire.String "pong") -> Db_worker_effect.pure ()
-      | Some (Wire.String typ) ->
+            (handle_changed client local_tx changed_position)
+      | Sync_msg.Tx_reject reject ->
+          Db_worker_effect.pure
+            (handle_tx_reject repo client reject local_tx)
+      | Sync_msg.Pong -> Db_worker_effect.pure ()
+      | Sync_msg.Server_error _ ->
           fail_fast "db-sync/invalid-field"
-            (context ~repo ~typ ())
-      | _ -> fail_fast "db-sync/invalid-field" (context ~repo ~typ:"" ()))
-  | _ -> fail_fast "db-sync/response-parse-failed"
-           (context ~repo ~typ:"" ~field:"raw" ())
+            (context ~repo ~typ:"error" ()))
+  | None -> fail_fast "db-sync/response-parse-failed"
+              (context ~repo ~typ:"" ~field:"raw" ())
 
 let handle_message repo (client : Sync_state.client) (raw : string) : unit =
   Db_worker_effect.async (fun () -> handle_message_effect repo client raw)

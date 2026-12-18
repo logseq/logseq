@@ -8,6 +8,18 @@ module P = Views_popup
 
 let scope = "table-title"
 
+(* Table edits deliberately outlive their row: a title save can make the row
+   leave a filtered result set while the popup editor is still open. Freeze
+   the measured anchor rect so host popup invalidation does not dismiss the
+   editor with that row. *)
+let anchor_source anchor =
+  match Ui_services.dom_by_id anchor with
+  | Some el when not (el.Ui_services.rect_pending ()) ->
+      let x, y, width, height = el.Ui_services.rect () in
+      if width > 0. || height > 0. then Rect { x; y; width; height }
+      else Target anchor
+  | _ -> Target anchor
+
 type session = { uuid : string; popup_id : int; return_scope : string }
 let active : session option ref = ref None
 
@@ -26,7 +38,7 @@ let retire session =
 
 let rec close session =
   if owns session then
-    if !S.structure_pending then
+    if S.structure_pending () then
       S.enqueue_edit_action ~real:true (fun () -> close session)
     else match S.editing () with
       | Some e when e.S.uuid = session.uuid && e.S.scope = scope ->
@@ -43,7 +55,7 @@ let rec show ~anchor ~column_width (block : Model.block) =
   let later () = S.enqueue_edit_action ~real:true (fun () ->
     if context = (Runtime.repo (), Runtime.route ()) && !active = None
        && S.editing () = None then show ~anchor ~column_width block) in
-  if !S.structure_pending then
+  if S.structure_pending () then
     S.enqueue_edit_action ~real:true (fun () ->
       if context = (Runtime.repo (), Runtime.route ()) then show ~anchor ~column_width block)
   else match !active, S.editing () with
@@ -67,7 +79,7 @@ let rec show ~anchor ~column_width (block : Model.block) =
         Signal.on_dispose ctx.Lui_ui.ui_scope (fun () -> close session);
         (Ui_components.with_props [Ui_components.card_shadow;Ui_components.Prop.padding_right 10]
           (popover ~accessibility_identifier:"ls-table-block-editor"
-            ~target:(Anchor { side = `below; source = Target anchor;
+            ~target:(Anchor { side = `below; source = anchor_source anchor;
               align = `center; offset = (-.float_of_int (32 + card_inset)); align_offset = 0. })
             ~width:(width + 16) ~max_width:(width + 16) ~padding:card_padding
             ~background:"hsl(var(--popover))"

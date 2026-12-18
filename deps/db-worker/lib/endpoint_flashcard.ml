@@ -78,7 +78,7 @@ let fsrs_card_block_ids db (cards_id : Wire.t) ~(due_only : bool) : Wire.t =
     | None -> Arg_rules []
   in
   let rows =
-    q_string db q
+    Ds_timed.q_string ~caller:__FUNCTION__ db q
       ~inputs:
         [ Arg_collection (List.map (fun id -> Result_entity id) card_ids)
         ; Arg_scalar (Result_value now_inst_ms)
@@ -98,8 +98,11 @@ let get_fsrs_card_block_ids ~due_only args =
         (fsrs_card_block_ids db ~due_only
            (Option.value (arg args 1) ~default:Wire.Nil)))
 
-let () =
-  Dispatcher.register "thread-api/get-fsrs-due-card-block-ids"
+let register_flashcard_endpoints () =
+  Read_query.register "thread-api/get-fsrs-due-card-block-ids"
     (get_fsrs_card_block_ids ~due_only:true);
-  Dispatcher.register "thread-api/get-fsrs-card-block-ids"
+  Read_query.register "thread-api/get-fsrs-card-block-ids"
     (get_fsrs_card_block_ids ~due_only:false)
+
+let init () =
+  register_flashcard_endpoints ()

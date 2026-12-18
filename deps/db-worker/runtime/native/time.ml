@@ -37,7 +37,7 @@ let now () = Int64.of_float (Unix.gettimeofday () *. 1000.)
 
 (* ---- monotonic_ms ---- *)
 
-let monotonic_now () = Unix.gettimeofday () *. 1000.
+let monotonic_now () = Mtime.Span.to_float_ns (Mtime_clock.elapsed ()) /. 1_000_000.
 let diff_monotonic_ms a b = b -. a
 let compare_monotonic_ms = Float.compare
 

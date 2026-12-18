@@ -79,6 +79,8 @@ external set_options : t -> options -> unit = "setOptions" [@@mel.send]
 
 external is_scrolling : t -> bool = "isScrolling" [@@mel.get]
 
+external scroll_direction : t -> string Js.Nullable.t = "scrollDirection" [@@mel.get]
+
 (* Registers [el] (whose [data-index] attr must be its item index) for
    measurement + resize observation; passing null prunes disconnected
    elements from the cache. *)

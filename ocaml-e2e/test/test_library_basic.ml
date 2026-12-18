@@ -116,3 +116,43 @@ let () =
     Fest.equal (nested > parent) true Fest.expect;
     Fest.equal (Float.abs (sibling -. parent) < 8.) true Fest.expect;
     Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "library-page-picker-keeps-parent-until-applied" (fun () ->
+    let* env = env in
+    let create title = Api.ls_api_call env "editor.createPage" [| Api.str title |] in
+    let* parent = create "Library picker original parent" in
+    let* child = create "Library picker candidate" in
+    let child_uuid = Option.get (Api.get_uuid child ()) in
+    let* _ = Api.ls_api_call env "editor.moveBlock"
+        [| Api.str child_uuid;
+           Api.str (Option.get (Api.get_uuid parent ()));
+           Api.obj ["children", Api.bool true] |] in
+    let* () = Ls_page.goto_page env "Library" in
+    let* _ = Pw.click env "#library-add-pages" in
+    let input = "input[placeholder='Add pages']" in
+    let* () = Pw.fill env input "unmatched library picker title" in
+    let* _ = E2e_assert.is_visible_l (Util.get_by_text env "No matched result" true) in
+    let search_candidate () = Pw.fill env input "Library picker candidate" in
+    let checkbox = Pw.get_by_role env ~name:"Library picker candidate" "checkbox" in
+    let* () = search_candidate () in
+    let* _ = Pw.click_l checkbox in
+    let* _ = Pw.click_l checkbox in
+    let* () = Keyboard.esc env in
+    let* _ = E2e_assert.is_hidden env input in
+    let parent_id () =
+      let* block = Api.ls_api_call env "editor.getBlock" [| Api.str child_uuid |] in
+      Js.Promise.resolve (Api.get_int (Api.get_raw block "parent") "id")
+    in
+    let* before = parent_id () in
+    Fest.equal before (Api.get_int parent "id") Fest.expect;
+    let* _ = Pw.click env "#library-add-pages" in
+    let* () = search_candidate () in
+    let* _ = Pw.click_l checkbox in
+    let* _ = Pw.click_l (Pw.get_by_role env ~name:"Add pages" "button") in
+    let* _ = E2e_assert.is_hidden env input in
+    let* _ = E2e_assert.is_visible_l (Util.get_by_text env "Library picker candidate" true) in
+    let* library = Api.ls_api_call env "editor.getPage" [| Api.str "Library" |] in
+    let* after = parent_id () in
+    Fest.equal after (Api.get_int library "id") Fest.expect;
+    Fixtures.validate_graph env)

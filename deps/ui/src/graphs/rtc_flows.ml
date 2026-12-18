@@ -410,12 +410,13 @@ let on_log (log : Wire.t) =
    landing next to a graph switch — starts sync once. emit! is gated
    on a logged-in user, like cljs. -- *)
 let emit_timeout : int option ref = ref None
+let start_deferred = ref false
 
 (* the auto-start-rtc-if-possible background task: start sync for the
    emitted repo, else the current one — db-sync-start is idempotent and
    no-ops for graphs without a remote id *)
 let start repo =
-  match repo, (Runtime.model ()).Model.repo with
+  if not !start_deferred then match repo, (Runtime.model ()).Model.repo with
   | Some r, _ -> Rtc_ops.start r
   | None, Some r -> Rtc_ops.start r
   | None, None -> ()
@@ -428,6 +429,12 @@ let emit repo =
     emit_timeout :=
       Some (Ui_services.timers_timeout (fun () -> start repo) 50)
   end
+
+let defer_start () =
+  start_deferred := true;
+  fun () ->
+    start_deferred := false;
+    emit None
 
 (* Login writes storage. Notify mounted views on their own schedulers. *)
 let auth_views : int Signal.state list ref = ref []
@@ -472,27 +479,26 @@ let on_visible () =
 (* cljs network-online? watch -> :network-online&rtc-not-running *)
 let on_online () = if Ui_services.env_online () then emit None
 
-(* cljs logout watch -> <rtc-stop! *)
-let notify_logout () = Rtc_ops.stop ()
-
-(* cljs user.cljs logout — clear tokens, push the empty auth state to
-   the worker and stop sync (<rtc-stop!) *)
 let sign_out () =
   let open Promise_ext in
   let* () = Platform.clear_auth_tokens () in
-  ignore
-    (Runtime.invoke1 "thread-api/sync-app-state"
-       (Wire.Map
-          [ (Wire.kw "auth/id-token", Wire.String "")
-          ; (Wire.kw "auth/access-token", Wire.String "")
-          ; (Wire.kw "auth/refresh-token", Wire.String "")
-          ]));
+  (* Native clear already invalidated the matching session on all workers.
+     An unconditional stop here could stop a concurrent login. *)
+  if not Platform.desktop then
+    ignore
+      (Runtime.invoke1 "thread-api/sync-app-state"
+         (Wire.Map
+            [ (Wire.kw "auth/id-token", Wire.String "")
+            ; (Wire.kw "auth/access-token", Wire.String "")
+            ; (Wire.kw "auth/refresh-token", Wire.String "")
+            ]));
   bump_auth ();
-  notify_logout ();
+  if not Platform.desktop then Rtc_ops.stop ();
   Js.Promise.resolve ()
 
 let () =
   Runtime.rtc_log_handler := on_log;
+  Runtime.rtc_stream_restored := (fun () -> emit None);
   Runtime.hooks.rtc_graph_ready <- notify_repo_switch
 
 let init () =

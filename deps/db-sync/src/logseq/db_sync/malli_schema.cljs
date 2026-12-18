@@ -78,6 +78,7 @@
   [:map
    [:type [:= "pull/ok"]]
    [:t :int]
+   [:head-t {:optional true} :int]
    [:checksum {:optional true} :string]
    [:txs [:sequential tx-log-entry-schema]]])
 
@@ -162,6 +163,7 @@
 (def graph-create-request-schema
   [:map
    [:graph-name :string]
+   [:creation-id {:optional true} :string]
    [:schema-version {:optional true} [:maybe :string]]
    [:graph-e2ee? {:optional true} :boolean]
    [:graph-ready-for-use? {:optional true} :boolean]])
@@ -278,6 +280,9 @@
    :sync/health http-ok-response-schema
    :sync/pull pull-ok-schema
    :sync/tx-batch [:or tx-batch-ok-schema tx-reject-schema http-error-response-schema]
+   :sync/tx-receipts [:map
+                      [:through :int]
+                      [:receipts [:sequential [:map [:tx-id :string] [:t :int]]]]]
    :sync/snapshot-download snapshot-download-response-schema
    :sync/snapshot-upload snapshot-upload-response-schema
    :sync/admin-reset http-ok-response-schema

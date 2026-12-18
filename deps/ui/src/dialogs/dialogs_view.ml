@@ -32,6 +32,8 @@ let body_of name (ms : Model.t Signal.signal) : t =
   | "publish-page" -> Publish_view.body ms
   | "sync-server" -> Settings_url_view.sync_body ms
   | "publish-server" -> Settings_url_view.publish_body ms
+  | "server-tokens" -> Settings_server_view.tokens_body ms
+  | "server-config" -> Settings_server_view.config_body ms
   | "rtc-collaborators" -> Collaborators.body ms
 
   | "quick-add" -> Quick_add_view.body ms
@@ -51,10 +53,14 @@ let dialog_spec name =
       ; Ui_components.Prop.overflow `hidden
       ; Ui_components.Prop.accessibility_label (I18n.t "nav/plugins") ]
   | "plugin-logs" -> 24, (fun viewport -> Float.min 800. (viewport *. 0.9)), []
-  | "sync-server" -> 24, (fun _ -> 672.),
+  | "sync-server" -> 20, (fun _ -> 500.),
       [Ui_components.Prop.accessibility_label (Settings_url_view.sync_title ())]
-  | "publish-server" -> 24, (fun _ -> 672.),
+  | "publish-server" -> 20, (fun _ -> 500.),
       [Ui_components.Prop.accessibility_label (Settings_url_view.publish_title ())]
+  | "server-tokens" -> 24, (fun _ -> 640.),
+      [Ui_components.Prop.accessibility_label (I18n.t "server.token/title")]
+  | "server-config" -> 24, (fun _ -> 560.),
+      [Ui_components.Prop.accessibility_label (I18n.t "server.config/title")]
   | "plugin-readme" -> 24, Ui_components.dialog_width, [Ui_components.Prop.max_height_viewport 0.86]
   | "export-page" -> 24, Ui_components.dialog_width, [Ui_components.Prop.max_height_viewport 0.8]
   | "new-graph" | "add-graph" -> 24, (fun _ -> 500.), []
@@ -67,6 +73,8 @@ let dialog_spec name =
 let title_of = function
   | "new-graph" | "add-graph" -> (I18n.t "graph/create-new")
   | "add-existing-graph" -> I18n.t "graph.add-existing/action"
+  | "server-tokens" -> I18n.t "server.token/title"
+  | "server-config" -> I18n.t "server.config/title"
   | _ -> ""
 
 (* dialog kind: scrim + centered card + focus trap + outside/Escape
@@ -144,18 +152,24 @@ let confirm_view (c : Dialogs_state.confirm) =
                        ~foreground:"hsl(var(--muted-foreground))"
                        ~style_class:"ls-confirm-desc"
                        ~value:c.desc [] ]) ] )
+        @ (match c.warning with
+           | None -> []
+           | Some warning ->
+               [ paragraph ~key:"cfrm-warning" ~font_size:"0.875rem"
+                   ~line_height:"1.25rem" ~value:warning [] ])
         @ (if c.details = "" then [] else
             [ scroll ~key:"cfrm-details" ~orientation:`vertical ~max_height:200
                 [ text ~key:"cfrm-paths" ~value:c.details ~white_space:`pre_wrap [] ] ])
         @ [ (* cljs dialog-confirm footer buttons are :size :sm *)
             Ui_components.alert_dialog_footer ~key:"cfrm-f"
               [ Ui_components.button ~key:"cfrm-cancel"
-                  ~size:`sm ~variant:`outline ~text:(I18n.t "ui/cancel")
+                  ~size:`sm ~variant:`outline ~text:c.Dialogs_state.cancel_label
                   ~autofocus:(not c.autofocus_confirm)
                   ~on_press:(fun _ -> Dialogs_state.close_confirm ()) []
               ; (* cljs alert dialog focuses the confirm action on open *)
                 Ui_components.button ~key:"cfrm-ok" ~size:`sm
-                  ~variant:`primary ~text:(I18n.t "ui/confirm")
+                  ~variant:(if c.destructive then `destructive else `primary)
+                  ~text:c.Dialogs_state.confirm_label
                   ~autofocus:c.autofocus_confirm
                   ~on_press:(fun _ -> Dialogs_state.confirm ()) [] ] ] ) ]
 (* Prompt body — mounted inside a dialog kind in [render]; outside
@@ -362,12 +376,14 @@ let tag_view (tag : Dialogs_state.tag) : t =
             ~uuid:tag.uuid ~db_id:tag.db_id ~title:tag.title ]
     ; dialog_close ~key:"tag-dialog-close" Dialogs_state.close_tag ]
 
-let render (ms : Model.t Signal.signal) : t =
+let render ?(quick_capture = false) (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   Dialogs_state.ensure ctx;
   Dialogs_state.init ();
   let ds = Dialogs_state.signal () in
-  (keyed ~source:(reactive (fun (d : Dialogs_state.t) -> d.order) ds)
+  (keyed ~source:(reactive (fun (d : Dialogs_state.t) ->
+      if quick_capture then List.filter (( <> ) (Dialogs_state.Named "quick-add")) d.order
+      else d.order) ds)
     ~key:Fun.id ~cmp:Stdlib.compare
     ~mount:(fun layer_signal ->
       let layer = Signal.get layer_signal in

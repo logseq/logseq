@@ -5,6 +5,12 @@ open Fest.Promise
 
 let pages = Fixtures.shared_2_pages ()
 
+let trace_setup stage run =
+  Js.log ("[rtc-shared-setup] starting " ^ stage);
+  let* result = run () in
+  Js.log ("[rtc-shared-setup] completed " ^ stage);
+  Js.Promise.resolve result
+
 let ready : (Env.t * Env.t) Js.Promise.t Lazy.t =
   lazy
     (let* env1, env2 = pages in
@@ -14,21 +20,25 @@ let ready : (Env.t * Env.t) Js.Promise.t Lazy.t =
          ( Env.with_page env1 (Env.page env1) (fun () ->
                let* _ = Settings.developer_mode env1 in
                let* _ = Settings.refresh_test_env env1 in
-               Util.login_test_account env1)
+               trace_setup "first client login" (fun () -> Util.login_test_account env1))
          , Env.with_page env2 (Env.page env2) (fun () ->
                let* _ = Settings.developer_mode env2 in
                let* _ = Settings.refresh_test_env env2 in
-               Util.login_test_account env2) )
+               trace_setup "second client login" (fun () -> Util.login_test_account env2)) )
      in
      let* () =
        let* () =
          Env.with_page env1 (Env.page env1) (fun () ->
-             Graph.new_graph env1 graph_name ~enable_sync:true ~graph_e2ee:false ())
+             trace_setup "cloud graph creation and first client sync" (fun () ->
+                 Graph.new_graph env1 graph_name ~enable_sync:true ~graph_e2ee:false
+                   ~sync_timeout_ms:60000. ()))
        in
        Env.with_page env2 (Env.page env2) (fun () ->
-           let* () = Graph.wait_for_remote_graph env2 graph_name in
+           let* () = trace_setup "second client graph discovery" (fun () ->
+               Graph.wait_for_remote_graph env2 graph_name) in
            let* _ =
-             Graph.switch_graph env2 graph_name ~wait_sync:true ~need_input_password:true
+             trace_setup "second client graph download and first sync" (fun () ->
+                 Graph.switch_graph env2 graph_name ~wait_sync:true ~need_input_password:true)
            in
            Js.Promise.resolve ())
      in

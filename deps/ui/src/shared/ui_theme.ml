@@ -175,7 +175,7 @@ let colors mode =
     ; surface_elevated = "#ffffff"
     ; foreground = "#433f38"
     ; foreground_strong = "#161e2e"
-    ; foreground_muted = "#8a8580"
+    ; foreground_muted = "#6f6a64"
     ; foreground_faint = "rgba(15, 20, 25, 1)"
     ; border = "#ccc"
     ; border_soft = "#e2e2e2"
@@ -201,7 +201,7 @@ let colors mode =
     ; surface_elevated = "#023643"
     ; foreground = "#a4b5b6"
     ; foreground_strong = "#dfdfdf"
-    ; foreground_muted = "#608e91"
+    ; foreground_muted = "#8aa4a6"
     ; foreground_faint = "#93a1a1"
     ; border = "#0e5263"
     ; border_soft = "#126277"
@@ -419,7 +419,7 @@ let canonical_vars (c : colors) (cs : components) (t : typography) (e : editor) 
     (* Canonical mirrors of legacy editor roles. Keeping these in the
        built-in generation means reverting a theme rewrites every slot a
        theme could have overridden instead of leaving stale inline values. *)
-    ; "--lx-link-text-color", e.link
+    (* ls_vars owns the live link alias for the built-in palette. *)
     ; "--lx-link-text-hover-color", e.link_hover
     ; "--lx-tag-text-color", e.tag_text
     ; "--ls-tag-text-color", e.tag_text

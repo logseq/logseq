@@ -51,10 +51,7 @@ let count_of (s : V.vstate) =
     | _ -> Wr.row_count s.V.data in
   max s.V.items_count decoded
 
-let set_filters inst fs or_ =
-  V.update inst (fun s -> { s with V.filters = fs; filters_or = or_ });
-  V.persist_filters inst;
-  refresh inst
+let set_filters = V.set_filters
 
 (* view-type ident -> tabler icon (cljs get-icon-by-view-type via
    built-in-property :logseq.property/icon) *)
@@ -108,7 +105,7 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
                         block-container editor, not a flat item *)
                      P.MSub
                        ( (I.t "view/rename")
-                       , [ P.MCustom ((V.ops ()).V.o_rename_box inst v) ] )
+                       , [ P.MCustom (I.t "view/rename", (V.ops ()).V.o_rename_box inst v) ] )
                      :: (* cljs only offers Delete when >1 view exists *)
                         (if List.length (V.get inst).V.views > 1 then
                            [ P.MItem
@@ -162,11 +159,8 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
                      s.V.view_uuid = v0.Wr.vu
                      && inst.V.feature <> "query-result"
                      && inst.V.kind <> V.KUnlinkedRefs
-                     && (count_of s > 0
-                         || (* a filter combination can yield zero rows —
-                               cljs still shows the 0/total suffix so the
-                               filtered state stays visible *)
-                            (inst.V.kind = V.KLinkedRefs && s.V.refs_total > 0)))
+                     && (inst.V.kind <> V.KLinkedRefs || Wr.has_rows s.V.data)
+                     && count_of s > 0)
                    isig))
            (text ~font_size:"0.75rem" ~line_height:"1rem"
               ~foreground:"hsl(var(--muted-foreground))"
@@ -491,7 +485,8 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
         | Some (W.Keyword "property-values") ->
             List.mapi
               (fun index it ->
-                { P.si_label = (match W.map_get_string it "label" with Some label -> label
+                { P.si_label = (match W.get it "label" with
+                    | Some label -> Wr.prop_text label
                     | None -> invalid_arg "view filter value lacks a label")
                 ; si_value = string_of_int index
                 ; si_extra = Some (match W.get it "value" with Some value -> value
@@ -598,6 +593,7 @@ let filter_popup inst anchor =
 
 let column_visibility_items inst =
   let s = V.get inst in
+  let hidden = V.effective_hidden s in
   List.filter
     (fun c ->
       c.V.c_id <> "select" && c.V.c_id <> "id" && not c.V.c_disable_hide)
@@ -605,13 +601,15 @@ let column_visibility_items inst =
   |> List.map (fun c ->
          P.MCheck
            ( c.V.c_name
-           , not (V.Sset.mem c.V.c_id s.V.hidden)
+           , not (V.Sset.mem c.V.c_id hidden)
            , fun checked ->
                V.update inst (fun s ->
+                   let hidden = V.effective_hidden s in
                    { s with
-                     V.hidden =
-                       (if checked then V.Sset.remove c.V.c_id s.V.hidden
-                        else V.Sset.add c.V.c_id s.V.hidden)
+                     V.hidden_explicit = true
+                   ; V.hidden =
+                       (if checked then V.Sset.remove c.V.c_id hidden
+                        else V.Sset.add c.V.c_id hidden)
                    });
                V.persist_hidden inst;
                refresh inst ))
@@ -739,7 +737,8 @@ let gallery_menu_items inst =
             fun checked -> if checked then begin
               !cancel_custom_size_persist ();
               Views_db.set_gallery_card_size s.V.view_uuid "compact" after end)
-        ; P.MCustom (gallery_custom_size inst s.V.view_ent cancel_custom_size_persist) ]) ]
+        ; P.MCustom (I.t "view.gallery/custom-size",
+            gallery_custom_size inst s.V.view_ent cancel_custom_size_persist) ]) ]
 
 let rec show_more_menu inst =
   match Ui_services.dom_by_id ("vmore-" ^ string_of_int inst.V.id) with
@@ -761,7 +760,7 @@ let rec show_more_menu inst =
                              (fun c ->
                                P.MCheck
                                  ( c.V.c_name
-                                 , s.V.group_by = Some c.V.c_id
+                                 , V.effective_group_by s = Some c.V.c_id
                                  , fun checked ->
                                      (V.ops ()).V.o_reconfigure inst
                                        (fun s -> { s with
@@ -784,7 +783,7 @@ let rec show_more_menu inst =
                          ; mk_group_sort inst "block/created-at"
                              (I.t "view.table/group-page-created-date") ] ) ]
                  else [])
-              ; (if s.V.group_by <> None then
+              ; (if V.effective_group_by s <> None then
                    let desc =
                      match s.V.group_desc with
                      | Some d -> d
@@ -877,22 +876,19 @@ let load_ref_count inst =
 let search_items inst : t list =
   let deb = Ui_services.timers_debounce 300 in
   let input_id = "vsearch-" ^ string_of_int inst.V.id in
+  let close_search () =
+    let was_filtered = String.trim (V.get inst).V.input <> "" in
+    V.update inst (fun s -> {s with V.input = ""; search_open = false});
+    if was_filtered then refresh inst
+  in
   let open_cond ctx =
     Logseq_el.own ctx
       (Signal.map (fun (s : V.vstate) -> s.V.search_open || String.trim s.V.input <> "") (sig_of inst))
   in
   [ ghost_btn "search" ~title_:(I.t "cmdk.action/search")
       ~on_click:(fun () ->
-        if not (V.get inst).V.search_open then begin
-          V.update inst (fun s -> { s with V.search_open = true });
-          ignore
-            (Ui_services.timers_timeout
-               (fun () ->
-                 match Ui_services.dom_by_id input_id with
-                 | Some el -> el.Ui_services.focus ()
-                 | None -> ())
-               0)
-        end)
+        if not (V.get inst).V.search_open then
+          V.update inst (fun s -> { s with V.search_open = true }))
   ; (Lui_elements.scoped (fun ctx ->
      Ui_services.dom_subscribe_document_event ~scope:ctx.Lui_ui.ui_scope ~capture:true
        "keydown" (fun ev ->
@@ -902,8 +898,7 @@ let search_items inst : t list =
               target.Ui_services.closest ("#" ^ input_id) <> None) ev.target then begin
            ev.prevent_default ();
            ev.stop_immediate ();
-           V.update inst (fun s -> {s with V.input = ""; search_open = false; fetch_limit = 0});
-           refresh inst
+           close_search ()
          end);
      (if_ ~test:(open_cond ctx)
        ((* input, not search_field: a native search box paints its own
@@ -915,13 +910,15 @@ let search_items inst : t list =
           (Ui_components.input ~accessibility_identifier:input_id
              ~placeholder:(I.t "view.filter/type-to-search")
              ~text:(reactive (fun (s : V.vstate) -> s.V.input) (sig_of inst))
-             ~width:190 ~height:28 ~autofocus:true ~border_width:0
+             ~width:190 ~height:28 ~border_width:0
+             ~on_appear:(fun () ->
+               Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id input_id))
              ~background:"transparent" ~padding_horizontal:12 ~padding_vertical:0
              ~on_input:(fun ev ->
                match ev with
                | v ->
                    let view_uuid = (V.get inst).V.view_uuid in
-                   V.update inst (fun s -> { s with V.input = v; fetch_limit = 0 });
+                   V.update inst (fun s -> { s with V.input = v });
                    deb (fun () ->
                        let s = V.get inst in
                        if not (Signal.scope_is_disposed ctx.Lui_ui.ui_scope)
@@ -935,10 +932,7 @@ let search_items inst : t list =
              [])))))
   ; (Lui_elements.scoped (fun ctx ->
      (if_ ~test:(open_cond ctx)
-       (ghost_btn "x" ~title_:(I.t "ui/close") ~on_click:(fun () ->
-          V.update inst (fun s ->
-              { s with V.input = ""; search_open = false; fetch_limit = 0 });
-          refresh inst)))))
+       (ghost_btn "x" ~title_:(I.t "ui/close") ~on_click:close_search))))
   ]
 
 let search_el inst : t =

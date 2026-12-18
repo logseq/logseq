@@ -82,102 +82,47 @@ let btn_size = function
 
 (* ---- form controls ---- *)
 
-(* ui/toggle -> shui Switch size sm. The cljs hidden input mirroring the
-   switch state is gone: the switch kind embeds a real checkbox input on
-   web, so no mirror is needed. Callers get the typed checked state. *)
-let switch_el ~key ~on ~on_checked =
-  switch_ ~key ~style_class:"ui__switch" ~width:32 ~height:18
+let field_width = 200
+let field_height = 30
+
+let switch_el_signal ?label ~key ~on_signal ~on_checked () =
+  Ui_components.choice_feedback @@
+  switch_ ~key ?label ~style_class:"ui__switch" ~width:32 ~min_width:32 ~height:18
     ~padding:3 ~border_width:0 ~corner_radius:9
-    ~background:(if on then "hsl(var(--primary))" else "hsl(var(--input))")
-    ~foreground:"hsl(var(--background))" ~checked:on
-    ~on_toggle:on_checked
-    []
+    ~background:(reactive (fun on -> if on then "hsl(var(--primary))" else "var(--lx-gray-07, hsl(var(--input)))") on_signal)
+    ~foreground:"#ffffff" ~checked:(reactive Fun.id on_signal)
+    ~on_toggle:on_checked []
 
-(* switch (+ optional detail children) — the switch-wrap cell contents
-   of every toggle row *)
-let switch_controls ~key ~on ~on_checked ?(extra = []) () =
-  switch_el ~key:(key ^ "-sw") ~on ~on_checked :: extra
+let switch_el ~key ~on ~on_checked =
+  Lui_elements.scoped (fun ctx ->
+    switch_el_signal ~key ~on_signal:(Signal.constant ctx.ui_scheduler on) ~on_checked ())
 
-(* ---- rows ---- *)
+let toggle_row_signal ~key ~label ?label_extra ?detail ?density ?binding_hint
+    ~on_signal ~on_checked () =
+  Ui_components.form_row ~key ?density ?label_extra ?detail ?binding_hint
+    ~label:(Ui_components.form_label ~key:(key ^ "-l") ~text:label ())
+    ~control:(switch_el_signal ~label ~key:(key ^ "-sw") ~on_signal ~on_checked ()) ()
 
-(* cljs `toggle` row: label | switch (+detail); info icons are extra
-   label children in cljs. ~binding adds the show-brackets/wide-mode
-   shortcut column (narrow switch wrap + right-aligned kbd cell). *)
-let toggle_row ~key ~label ?(label_extra = []) ?(detail = [])
-    ?(density = `regular) ?binding ~on ~on_checked () =
-  let control =
-    row ~key:(key ^ "-i") ~gap:16 ~cross:`center ~min_height:24
-      ~min_width:0
-      ?max_width:(match binding with Some _ -> Some 320 | None -> None)
-      (switch_controls ~key ~on ~on_checked
-         ~extra:(match binding with Some _ -> [] | None -> detail)
-         ())
-  in
-  let side =
-    match binding with
-    | Some b ->
-        [ row ~key:(key ^ "-k") ~grow:1. ~min_width:0 ~main:`end_ ~cross:`center
-            [ kbd_seq ~key:(key ^ "-ks") ~binding:b
-                (String.split_on_char ' ' b) ]
-        ]
-    | None -> []
-  in
-  Ui_components.form_row ~key ~density ~cross:`center
-    ~label:(Ui_components.form_label ~key:(key ^ "-l") ~density ~text:label ())
-    ~label_extra ~control ~side ()
+let toggle_row ~key ~label ?label_extra ?detail ?density ?binding_hint ~on ~on_checked () =
+  Lui_elements.scoped (fun ctx ->
+    toggle_row_signal ~key ~label ?label_extra ?detail ?density ?binding_hint
+      ~on_signal:(Signal.constant ctx.ui_scheduler on) ~on_checked ())
 
-(* cljs row-with-button-action *)
-let action_row ~key ~label ?description ~actions ?(desc = [])
-    ?(stretch = false) ?(density = `regular) ?col_gap ?label_lh
-    ?min_height () =
-  Ui_components.form_row ~key ~density ?col_gap ?min_height
-    ~label:
-      (Ui_components.form_label ~key:(key ^ "-l") ~density ?line_height:label_lh
-         ~text:label ())
-    ?desc:
-      (Option.map
-         (fun d -> Ui_components.form_desc ~key:(key ^ "-d") ~value:d)
-         description)
-    ~control:
-      (row ~key:(key ^ "-rc") ~cross:`center ~gap:8 ~min_width:0
-         ?grow:(if stretch then Some 1. else None)
-         [ box ~key:(key ^ "-a")
-             ?grow:(if stretch then Some 1. else None)
-             actions
-         (* cljs renders the desc cell unconditionally *)
-         ; Ui_components.with_props
-             [ Ui_components.Prop.font_size "0.875rem" ]
-             (row ~key:(key ^ "-desc") ~cross:`center desc)
-         ])
-    ()
+let action_row ~key ~label ~actions ?min_height () =
+  Ui_components.form_row ~key ?min_height
+    ~label:(Ui_components.form_label ~key:(key ^ "-l") ~text:label ())
+    ~control:(row ~key:(key ^ "-a") ~cross:`center ~gap:8 ~min_width:0 actions) ()
 
-(* Label/value rows keep their controls at their natural width. *)
-let it_row ~key ~label ?(density = `regular) ?min_height ?(cross = `start) children =
-  Ui_components.form_row ~key ~density ?min_height ~cross
-    ~label:(Ui_components.form_label ~key:(key ^ "-l") ~density ~text:label ())
-    ~control:
-      (column ~key:(key ^ "-r") ~cross:`start
-         children)
-    ()
+let it_row ~key ~label ?density ?min_height children =
+  Ui_components.form_row ~key ?density ?min_height
+    ~label:(Ui_components.form_label ~key:(key ^ "-l") ~text:label ())
+    ~control:(column ~key:(key ^ "-r") ~cross:`end_ ~min_width:0 children) ()
 
-(* row: label | <a> solid button *)
-let edit_link_row ~key ~label ~button ~href ?(min_height = 28) () =
-  action_row ~key ~label ~min_height
-    ~actions:
-      [ row ~key:(key ^ "-link-wrap") ~cross:`center
-          [ Ui_components.with_props
-              [ Ui_components.Prop.font_size "0.875rem"
-              ; Ui_components.Prop.font_weight 500
-              ; Ui_components.Prop.line_height "1.25rem" ]
-              (link ~key:(key ^ "-a")
-                 ~style_class:( btn_cls ~variant:`Solid ~size:`Sm ())
-                 ~url:href ~target:`self_ ~text:button
-                 ~background:"hsl(var(--primary) / 0.9)"
-                 ~foreground:"hsl(var(--primary-foreground))"
-                 ~height:28 ~padding_horizontal:12 ~padding_vertical:4
-                 ~corner_radius:4
-                 ~data_attrs:[ "style", "text-decoration:none" ]
-                 [])
-          ]
-      ]
-    ()
+let group_background = "var(--lx-gray-03-alpha, var(--rx-gray-03-alpha))"
+
+let group ~key ?style_class ?margin_bottom ?(padding = 12) ?(gap = 9) ?(dividers = true) children =
+  column ~key ?style_class ?margin_bottom ~min_width:0 ~corner_radius:12 ~padding ~gap
+    ~background:group_background
+    (List.mapi (fun i child ->
+       if i = 0 || not dividers then [child]
+       else [box ~height:1 ~background:"var(--ls-border-color)" []; child]) children |> List.concat)

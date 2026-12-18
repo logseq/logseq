@@ -54,28 +54,5 @@ let update ~strokes ~committed ev =
         | Some _ -> Ignore)
 
 let keycaps stroke =
-  String.split_on_char '+' stroke
-  |> List.map (function
-    | "mod" -> if Ui_services.env_is_mac () then {js|⌘|js} else "Ctrl"
-    | "meta" -> if Ui_services.env_is_mac () then {js|⌘|js} else {js|⊞|js}
-    | "ctrl" -> "Ctrl"
-    | "alt" -> {js|⌥|js}
-    | "shift" -> {js|⇧|js}
-    | "enter" -> {js|⏎|js}
-    | "backspace" -> {js|⌫|js}
-    | "escape" -> "Esc"
-    | "tab" -> "Tab"
-    | "space" -> "Space"
-    | "delete" -> "Delete"
-    | "home" -> "Home"
-    | "end" -> "End"
-    | "pageup" -> "PageUp"
-    | "pagedown" -> "PageDown"
-    | "insert" -> "Insert"
-    | "up" -> {js|↑|js}
-    | "down" -> {js|↓|js}
-    | "left" -> {js|←|js}
-    | "right" -> {js|→|js}
-    | "open-square-bracket" -> "["
-    | "close-square-bracket" -> "]"
-    | value -> String.uppercase_ascii value)
+  let mac = Ui_services.env_is_mac () in
+  String.split_on_char '+' stroke |> List.map (Shortcut_key.display_label ~mac)

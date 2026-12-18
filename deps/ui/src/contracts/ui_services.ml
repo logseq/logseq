@@ -14,6 +14,45 @@ type native_performance = {
   toggle_panel : unit -> unit;
 }
 
+(* Desktop API/MCP server control surface. The implementation is
+   registered only by the native desktop app; browser builds observe
+   [desktop_server () = None]. Status strings mirror the Electron
+   renderer contract: starting/running/closing/closed/error/stopped. *)
+type server_token = {
+  server_token_name : string;
+  server_token_value : string;
+}
+
+type server_state = {
+  server_status : string;
+  server_error : string option;
+  server_host : string;
+  server_port : int;
+  server_tokens : server_token list;
+  server_autostart : bool;
+  server_mcp_enabled : bool;
+  server_feature_enabled : bool;
+}
+
+type server_config_patch = {
+  patch_host : string option;
+  patch_port : int option;
+  patch_tokens : server_token list option;
+  patch_autostart : bool option;
+  patch_mcp_enabled : bool option;
+}
+
+type desktop_server = {
+  server_get_state : unit -> server_state;
+  server_subscribe : (server_state -> unit) -> (unit -> unit);
+  server_start : unit -> (unit, string) result;
+  server_stop : unit -> (unit, string) result;
+  server_restart : unit -> (unit, string) result;
+  server_set_config : server_config_patch -> (unit, string) result;
+  server_set_feature_enabled : bool -> unit;
+  server_set_mcp_enabled : bool -> (unit, string) result;
+}
+
 (* Application tokens delivered to the body scope on both hosts.
    Global mode/accent declarations are owned by the shared CSS palette. *)
 type theme_snapshot = {
@@ -56,6 +95,7 @@ type nav = {
   (* Push a destination: updates the hash and notifies observers. *)
   replace_hash : string -> unit;
   (* Quiet rewrite: no history entry and no observer notification. *)
+  pop_hash : unit -> string option;
   back : unit -> unit;
   forward : unit -> unit;
   on_change : (unit -> unit) -> unit;
@@ -90,6 +130,9 @@ type doc = {
   set_title : string -> unit;
   (* Window title — a no-op where the host owns the window chrome. *)
   reload : unit -> unit;
+  (* Restart the whole document/renderer when the host has a distinct
+     process-level restart path; otherwise same effect as reload. *)
+  restart : unit -> unit;
 }
 
 (* Wall-clock fields in the host's local timezone. [month] is the
@@ -275,7 +318,7 @@ type el = {
   token : int;
   (* Host-assigned element handle — lets an impl relate two els it built
      (contains, scroll_row_into_view) without exposing host payloads.
-     Values are unique within the impl's bounded handle table. *)
+     The host keeps the mapping alive while the handle is reachable. *)
   closest : string -> el option;
   attr : string -> string option;
   rect : unit -> float * float * float * float; (* x, y, width, height *)
@@ -305,6 +348,7 @@ type el = {
   click : unit -> unit;
   scroll_into_view : unit -> unit;
   scroll_into_view_nearest : unit -> unit;
+  scroll_by : float -> float -> unit;
   scroll_top : unit -> float;
   set_scroll_top : float -> unit;
   scroll_height : unit -> float;
@@ -411,7 +455,6 @@ type dom = {
   ensure_fixups : unit -> unit;
   (* Register DOM content fixups (hidden delimiters, internal attrs) —
      a no-op on hosts that render source directly. *)
-  selected_block_uuids : unit -> string list;
   (* Block selection as uuid list — empty where the host has no block
      selection concept. *)
 }
@@ -435,6 +478,10 @@ type t = {
   timers : timers;
   files : files;
 }
+
+let registered_desktop_server : desktop_server option ref = ref None
+let register_desktop_server server = registered_desktop_server := Some server
+let desktop_server () = !registered_desktop_server
 
 let installed : t option ref = ref None
 let install services = match !installed with
@@ -475,6 +522,7 @@ let theme_apply_snapshot v = (get ()).theme.apply_snapshot v
 let nav_hash () = (get ()).nav.hash ()
 let nav_set_hash h = (get ()).nav.set_hash h
 let nav_replace_hash h = (get ()).nav.replace_hash h
+let nav_pop_hash () = (get ()).nav.pop_hash ()
 let nav_back () = (get ()).nav.back ()
 let nav_forward () = (get ()).nav.forward ()
 let nav_on_change f = (get ()).nav.on_change f
@@ -496,6 +544,7 @@ let doc_set_data name value = (get ()).doc.set_data name value
 let doc_rm_data name = (get ()).doc.rm_data name
 let doc_set_title t = (get ()).doc.set_title t
 let doc_reload () = (get ()).doc.reload ()
+let doc_restart () = (get ()).doc.restart ()
 
 let time_now () = (get ()).time.now ()
 let time_local_fields ms = (get ()).time.local_fields ms
@@ -537,6 +586,15 @@ let env_css_animations () = (get ()).env.css_animations ()
 let dom_on_document_event ?capture name f = (get ()).dom.on_document_event ?capture name f
 let dom_subscribe_document_event ~scope ?capture name f =
   Signal.on_dispose scope ((get ()).dom.subscribe_document_event ?capture name f)
+let dom_subscribe_field_key ~scope ~identifier handle =
+  dom_subscribe_document_event ~scope ~capture:true "keydown" (fun event ->
+    if not event.composing && not event.default_prevented &&
+       Option.fold ~none:false ~some:(fun el -> el.closest ("#" ^ identifier) <> None) event.target &&
+       Option.fold ~none:false ~some:handle event.key then begin
+      event.prevent_default ();
+      event.stop_immediate ()
+    end)
+
 let dom_subscribe_activation ~scope ~accepts activate =
   let accepts_event event =
     Option.fold ~none:false ~some:accepts event.target
@@ -570,13 +628,13 @@ let viewport_height_signal ~scheduler ~scope =
   Signal.value height
 let dom_query_all sel = (get ()).dom.query_all sel
 let dom_focus_body () =
-  Option.iter (fun body ->
-    let tabindex = body.attr "tabindex" in
-    body.set_attr "tabindex" "-1";
-    body.focus ();
-    match tabindex with
-    | Some value -> body.set_attr "tabindex" value
-    | None -> body.rm_attr "tabindex") ((get ()).dom.query "body")
+  let body = (get ()).dom.body () in
+  let tabindex = body.attr "tabindex" in
+  body.set_attr "tabindex" "-1";
+  body.focus ();
+  match tabindex with
+  | Some value -> body.set_attr "tabindex" value
+  | None -> body.rm_attr "tabindex"
 let dom_by_id id = (get ()).dom.by_id id
 let dom_measure_rect id = (get ()).dom.measure_rect id
 let dom_active_element () = (get ()).dom.active_element ()
@@ -597,7 +655,6 @@ let dom_scroll_row_into_view ~scroller ~row =
 let dom_scroll_table_cell_into_view cell =
   (get ()).dom.scroll_table_cell_into_view cell
 let dom_ensure_fixups () = (get ()).dom.ensure_fixups ()
-let dom_selected_block_uuids () = (get ()).dom.selected_block_uuids ()
 
 let timers_timeout f ms = (get ()).timers.timeout f ms
 let timers_clear_timeout id = (get ()).timers.clear_timeout id

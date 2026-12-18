@@ -164,3 +164,45 @@ http://ethanschoonover.com/lsradix/img/lsradix-palette.png
 .cm-s-lsradix.cm-s-light .CodeMirror-activeline-background {
   background: rgba(0, 0, 0, 0.06);
 }
+
+/* CodeMirror 6 DOM aliases for the same theme colors. */
+.cm-s-lsradix .cm-matchingBracket { color: var(--rx-grass-11, #859900); }
+.cm-s-lsradix .cm-nonmatchingBracket { color: var(--rx-red-11, #dc322f); }
+
+.cm-s-lsradix.cm-s-dark.cm-editor > .cm-scroller > .cm-selectionLayer .cm-selectionBackground,
+.cm-s-lsradix.cm-s-dark .cm-content ::selection {
+  background: var(--lx-gray-06, rgb(4 38 47 / 99%));
+}
+.cm-s-lsradix.cm-s-light.cm-editor > .cm-scroller > .cm-selectionLayer .cm-selectionBackground,
+.cm-s-lsradix.cm-s-light .cm-content ::selection {
+  background: var(--lx-gray-06, #eee8d5);
+}
+
+.cm-s-lsradix .cm-gutters {
+  border-right: 0;
+}
+.cm-s-lsradix.cm-s-dark .cm-gutters,
+.cm-s-lsradix.cm-s-light .cm-gutters {
+  background-color: var(--lx-gray-03, hsl(var(--secondary)));
+}
+.cm-s-lsradix.cm-s-dark .cm-lineNumbers .cm-gutterElement {
+  color: var(--lx-gray-09, #586e75);
+}
+.cm-s-lsradix.cm-s-light .cm-lineNumbers .cm-gutterElement {
+  color: var(--lx-gray-09, #839496);
+}
+.cm-s-lsradix .cm-lineNumbers .cm-gutterElement {
+  padding: 0 5px;
+}
+
+.cm-s-lsradix .cm-cursor {
+  border-left: 1px solid #819090;
+}
+.cm-s-lsradix.cm-s-dark .cm-activeLine,
+.cm-s-lsradix.cm-s-dark .cm-activeLineGutter {
+  background: rgba(255, 255, 255, 0.06);
+}
+.cm-s-lsradix.cm-s-light .cm-activeLine,
+.cm-s-lsradix.cm-s-light .cm-activeLineGutter {
+  background: rgba(0, 0, 0, 0.06);
+}

@@ -130,7 +130,7 @@ let ac_node_label_el (v : S.view) (it : S.ac_item) : t =
   in
   let query =
     match v.S.ac with
-    | Some a -> a.S.query
+    | Some a -> fst (S.displayed_results a)
     | None -> ""
   in
   column ~key:"node" ~style_class:"ls-ac-node" ~min_width:0
@@ -243,7 +243,7 @@ let ac_item_el ~key (st : S.t) (item_sig : S.ac_item Signal.signal) : t =
                   && ai.S.ai_breadcrumb = bi.S.ai_breadcrumb
                   && (match av.S.ac, bv.S.ac with
                       | Some x, Some y ->
-                          x.S.kind = y.S.kind && x.S.query = y.S.query
+                          x.S.kind = y.S.kind && fst (S.displayed_results x) = fst (S.displayed_results y)
                       | None, None -> true
                       | _ -> false))
                 (fun (it, v) -> ac_label_el ~chosen v it)
@@ -334,7 +334,7 @@ let ac_inner (st : S.t) : t =
          (fun (v : S.view) ->
            match v.S.ac with
            | Some a -> (
-               match a.S.items with
+               match snd (S.displayed_results a) with
                | [] -> [ AItem S.empty_item ]
                | xs ->
                    List.concat_map
@@ -362,17 +362,17 @@ let ac_inner (st : S.t) : t =
       (Signal.map
          (fun (v : S.view) ->
            match v.S.ac with
-           | Some a ->
+           | Some ({ anchor = Some anchor; _ } as a) ->
                let avail =
                  match a.S.flip with
                  | Some (_, avail') -> avail'
                  | None ->
-                     Ui_services.dom_viewport_height () -. a.S.y -. 5.
+                     Ui_services.dom_viewport_height () -. anchor.top -. 5.
                in
                int_of_float
                  (S.ac_height_limit a.S.kind
                     ~flipped:(Option.is_some a.S.flip) avail)
-           | None -> 0)
+           | _ -> 0)
          (Signal.value st.S.vs))
   in
   let node =
@@ -402,10 +402,6 @@ let ac_inner (st : S.t) : t =
   Lui_ui.int_property_signal context node P.MaxHeight max_height_sig;
   node)
 ;;
-
-(* cljs base-ui anchors the popup at a 1x1 rect at the caret point, so
-   side=bottom lands its top edge at anchor.bottom = y+1 *)
-let popup_anchor_dy = 1.
 
 (* Popover available-height is a validated nonnegative layout contract.
    Anchors can transiently sit outside the viewport before collision
@@ -447,12 +443,12 @@ let ac_popover (st : S.t) : t =
      ~target:(reactive
              (fun (v : S.view) ->
                match v.S.ac with
-               | Some a ->
-                   let x = Option.value a.S.flipx ~default:a.S.x in
+               | Some ({ anchor = Some anchor; _ } as a) ->
+                   let x = Option.value a.S.flipx ~default:anchor.left in
                    let y =
                      match a.S.flip with
                      | Some (top', _) -> top'
-                     | None -> a.S.y +. popup_anchor_dy
+                     | None -> anchor.top
                    in
                    (match a.S.editor with
                     | Some { Editor_state.scope = "quick-add"; _ } ->
@@ -460,14 +456,14 @@ let ac_popover (st : S.t) : t =
                     | Some editor ->
                         At_target { x; y; owner = "editor-edit-block-" ^ editor.Editor_state.uuid }
                     | None -> At (x, y))
-               | None -> At (0., 0.))
+               | _ -> At (0., 0.))
              vs)
      ~available_height:(reactive
        (fun (v : S.view) height ->
          match v.S.ac with
          | Some {S.flip=Some (_, available); _} -> Float.max 0. available
-         | Some a -> Float.max 0. (height -. a.S.y -. 5.)
-         | None -> 0.)
+         | Some { anchor = Some anchor; _ } -> Float.max 0. (height -. anchor.top -. 5.)
+         | _ -> 0.)
        vs (Signal.value viewport_height))
      ~on_dismiss:(fun _ -> S.close_ac st)
      [ Ui_parts.class_signal vs
@@ -848,14 +844,13 @@ let cm_sub_el (st : S.t) (idx : int) (y : float)
                (List.mapi (cm_sub_item_el st) items) ])
   | S.Sub_picker picker ->
       let uuids =
-        if multi && Ui_services.dom_selected_block_uuids () <> [] then
-          Ui_services.dom_selected_block_uuids ()
+        if multi then Editor_actions.selected_uuids ()
         else [ block_id ]
       in
       let on_chosen choice =
         (match picker, choice with
          | S.Picker_icon, choice ->
-             List.iter (fun uuid -> Page.set_icon uuid choice) uuids
+             Page.set_icons uuids choice
          | S.Picker_emoji, Icon_picker.Emoji id ->
              List.iter (fun uuid -> Comments_view.toggle_reaction uuid id) uuids
          | S.Picker_emoji, _ -> ());
@@ -1134,14 +1129,17 @@ let pv_open st (wrap : Ui_services.el) =
   incr pv_generation;
   let generation = !pv_generation and graph = Router.repo () in
   pv_pending := Some wrap;
+  let ref_value el =
+    match el.Ui_services.attr "data-uuid" with
+    | Some uuid when uuid <> "" -> Some uuid
+    | _ -> el.Ui_services.attr "data-ref"
+  in
   match
-    Option.bind
-      (if wrap.Ui_services.connected () then
-         wrap.Ui_services.query "a[data-ref]"
-       else None)
-      (fun a -> match a.Ui_services.attr "data-uuid" with
-        | Some uuid when uuid <> "" -> Some uuid
-        | _ -> a.Ui_services.attr "data-ref")
+    if wrap.Ui_services.connected () then
+      match ref_value wrap with
+      | Some _ as value -> value
+      | None -> Option.bind (wrap.Ui_services.query "a[data-ref]") ref_value
+    else None
   with
   | None -> ()
   | Some name ->
@@ -1179,7 +1177,10 @@ let pv_track st (el : Ui_services.el) =
     pv_cancel_hide ())
   else
     match el.Ui_services.closest ".preview-ref-link" with
-    | Some wrap -> (
+    | Some wrap when
+        not (List.exists (fun selector -> Option.is_some (wrap.Ui_services.closest selector))
+          [ ".property-value-container"; ".property-value-inner"; ".property-value-title"
+          ; ".property-value" ]) -> (
         pv_cancel_hide ();
         match !pv_pending with
         | Some p when Properties_state.same_el p wrap -> ()
@@ -1190,7 +1191,7 @@ let pv_track st (el : Ui_services.el) =
               Some
                 (Ui_services.timers_timeout
                    (fun () -> pv_open st wrap) 1000))
-    | None -> (
+    | Some _ | None -> (
         pv_cancel_show ();
         match (S.get st).S.pv, !pv_hide_id with
         | Some _, None ->
@@ -1564,6 +1565,24 @@ let handle_contextmenu st (ev : Ui_services.ev) =
           let ax, atop, abot = S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y in
           S.open_cm_edit ~math_tex:tex st ~scope ~ax ~atop ~abot ~block_id:""
       | None ->
+      match el.Ui_services.closest "[data-property-ref-uuid]" with
+      | Some chip -> (
+          match chip.Ui_services.attr "data-property-ref-uuid" with
+          | Some ruuid when ruuid <> "" ->
+              ev.Ui_services.prevent_default ();
+              ev.Ui_services.stop_propagation ();
+              let title =
+                match chip.Ui_services.attr "data-property-ref-title" with
+                | Some title -> title
+                | None -> ruuid
+              in
+              let ax, atop, abot =
+                S.anchor_at_point ~x:ev.Ui_services.x ~y:ev.Ui_services.y
+              in
+              S.open_cm_property_ref st ~scope ~ax ~atop ~abot
+                ~ref_uuid:ruuid ~ref_title:title
+          | _ -> ())
+      | None ->
       match el.Ui_services.closest ".block-tag[data-tag-uuid]" with
       | Some chip -> (
           (* cljs block-tag popup: its own menu, not the block/page menu *)
@@ -1756,9 +1775,8 @@ let open_block_picker uuid emoji_only =
   with
   | Some anchor ->
       let uuids =
-        match Ui_services.dom_selected_block_uuids () with
-        | [] -> [ uuid ]
-        | sel -> sel
+        if Editor_state.is_selected uuid then Editor_actions.selected_uuids ()
+        else [uuid]
       in
       if emoji_only then
         ignore
@@ -1775,8 +1793,7 @@ let open_block_picker uuid emoji_only =
         ignore
           (Icon_picker.open_picker_with_opts ~anchor ~del:false
              ~opts:{ Icon_picker.emoji_only = false; sub = false }
-             ~on_chosen:(fun c ->
-               List.iter (fun u -> Page.set_icon u c) uuids))
+             ~on_chosen:(Page.set_icons uuids))
   | None -> ()
 
 let handle_block_picker _st (ev : Ui_services.ev) =
@@ -2015,7 +2032,10 @@ let render (_ms : Model.t Signal.signal) : t =
   install_listeners context st;
   let ac_open =
     Logseq_el.own context
-      (Signal.map (fun (v : S.view) -> v.S.ac <> None)
+      (Signal.map (fun (v : S.view) ->
+          match v.S.ac with
+          | Some {anchor=None; _} | Some {previous_results=Some (_, []); _} | None -> false
+          | Some _ -> true)
          (Signal.value (st.S.vs)))
   in
   let body =

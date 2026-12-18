@@ -1703,6 +1703,7 @@ let test_get_blocks_includes_render_critical_property_data () =
          ; "logseq.property/ui-position", Kw "block-below" ]
        ; [ "block/title", Str "Scheduled task"
          ; "block/uuid", Uuid block_uuid
+         ; "logseq.property.repeat/repeated?", Bool true
          ; "logseq.property/status", Kw "logseq.property/status.backlog"
          ; "logseq.property/scheduled", Inst 1783612800000L ]
        ; [ "block/title", Str "Child"
@@ -1733,6 +1734,11 @@ let test_get_blocks_includes_render_critical_property_data () =
                 [ kw "children?", Wire.Bool false
                 ; kw "render-data?", Wire.Bool true ] ) ] ]
   in
+  let packed = api "get-block-property-areas" [ Wire.String test_repo; requests ] in
+  let areas = Wire.as_map (Option.get (Wire.get "areas" packed)) in
+  let area = List.assoc (Wire.Uuid block_uuid) areas in
+  check "packed area includes owner repeat state"
+    (Wire.get "block.temp/owner-repeated?" area = Some (Wire.Bool true));
   let result = api "get-blocks" [ Wire.String test_repo; requests ] in
   match wire_maps result with
   | [ m ] -> (
@@ -1885,6 +1891,52 @@ let test_get_blocks_includes_render_critical_property_data () =
            | None -> check "get-blocks children present" false)
        | _ -> Alcotest.fail "get-blocks metadata: unexpected result shape"))
   | _ -> Alcotest.fail "get-blocks critical: unexpected shape"
+
+let test_property_areas_follow_snapshot () =
+  let uuid = "00000000-0000-0000-0000-000000000071" in
+  let status = "logseq.property/status" in
+  let definition title position =
+    [ "db/ident", Kw status; "block/title", Str title
+    ; "logseq.property/ui-position", Kw position ] in
+  let open_graph title =
+    let conn = create_conn () in
+    ignore (transact_maps conn
+      [ definition title "block-left"
+      ; [ "db/ident", Kw "logseq.property/status.backlog"; "block/title", Str "Backlog" ]
+      ; [ "block/title", Str "Task"; "block/uuid", Uuid uuid
+        ; "logseq.property/status", Kw "logseq.property/status.backlog" ] ]);
+    register_conn conn;
+    conn
+  in
+  let mount () =
+    ignore (api "get-page-blocks-tree" [Wire.String test_repo; Wire.Uuid uuid; Wire.Nil])
+  in
+  let read () =
+    let requests = Wire.Array [Wire.Map [kw "id", Wire.Uuid uuid; kw "opts", Wire.Map []]] in
+    let packed = api "get-block-property-areas" [Wire.String test_repo; requests] in
+    let props = Option.get (Wire.get "properties" packed) in
+    let prop = List.assoc (kw status) (Wire.as_map props) in
+    let areas = Wire.as_map (Option.get (Wire.get "areas" packed)) in
+    let area = List.assoc (Wire.Uuid uuid) areas in
+    let positions = Option.get (Wire.get "block.temp/positioned-properties" area) in
+    Wire.get "block/title" prop, positions
+  in
+  let expect title position =
+    let actual, positions = read () in
+    check "property title reflects the active snapshot" (actual = Some (Wire.String title));
+    check "position reflects the active snapshot"
+      (List.mem (kw status) (wire_array_items (Option.get (Wire.get position positions))))
+  in
+  let conn = open_graph "First" in
+  mount ();
+  expect "First" "block-left";
+  expect "First" "block-left";
+  ignore (transact_maps conn [definition "Edited" "block-right"]);
+  expect "Edited" "block-right";
+  mount ();
+  expect "Edited" "block-right";
+  ignore (open_graph "Second");
+  expect "Second" "block-left"
 
 (* (deftest get-blocks-default-payload-includes-created-at-and-proper-titles ...) *)
 let test_get_blocks_default_payload () =
@@ -2732,8 +2784,8 @@ let test_convert_page_to_tag () =
 let test_undo_redo_clear_history () =
   let conn = create_conn () in
   register_conn conn;
-  Undo_redo.record_editor_info test_repo
-    (Wire.Map [ kw "block-id", Wire.Int 1 ]);
+  Undo_redo.set_pending_editor_info test_repo
+    (Some (Wire.Map [ kw "block-id", Wire.Int 1 ]));
   let _ = api "undo-redo-clear-history" [ Wire.String test_repo ] in
   let state = api "undo-redo-get-debug-state" [ Wire.String test_repo ] in
   check "undo-redo pending cleared"
@@ -2745,14 +2797,17 @@ let test_undo_redo_clear_history () =
 let test_undo_redo_get_debug_state () =
   let conn = create_conn () in
   register_conn conn;
-  let state = api "undo-redo-get-debug-state" [ Wire.String test_repo ] in
-  check "undo-redo debug state map"
-    (match state with
-     | Wire.Map m ->
-         List.exists (function Wire.Keyword "undo-ops", _ -> true | _ -> false) m
-         || List.exists (function Wire.Keyword "redo-ops", _ -> true | _ -> false) m
-         || true
-     | _ -> false)
+  let call method_ = api method_ [ Wire.String test_repo ] in
+  ignore (call "undo-redo-clear-history");
+  List.iter (fun s -> Undo_redo.record_ui_state test_repo (Wire.String s)) ["first"; "second"; "third"];
+  ignore (call "undo-redo-undo");
+  let state = call "undo-redo-get-debug-state" in
+  let item s = Wire.List [ Wire.List [ kw "frontend.worker.undo-redo/ui-state"; Wire.String s ] ] in
+  check "undo stays chronological"
+    (wire_field "undo-ops" state = Some (Wire.List [item "first"; item "second"]));
+  check "only the latest entry moves to redo"
+    (wire_field "redo-ops" state = Some (Wire.List [item "third"]));
+  ignore (call "undo-redo-clear-history")
 
 (* (deftest mobile-logs-returns-recent-logs-test ...) — cljs reads
    worker-state/*log; native asserts Worker_log ring entries surface. *)
@@ -3004,6 +3059,33 @@ let favorite_target_uuids () =
   api_repo "get-favorite-pages" |> wire_maps
   |> List.filter_map (wire_string_field "block/uuid")
 
+let test_navigation_reference_titles () =
+  let conn = create_conn () in
+  seed_favorites_page conn;
+  let target = "676180f4-046e-4772-89a6-74b000000000" in
+  let page_uuid = "676180f4-046e-4772-89a6-74b000000001" in
+  let raw = "Issue [[" ^ target ^ "]]" in
+  ignore (transact_maps conn
+    [ [ "block/uuid", Uuid target; "block/title", Str "Readable" ]
+    ; [ "block/uuid", Uuid page_uuid; "block/title", Str raw
+      ; "block/name", Str (String.lowercase_ascii raw)
+      ; "block/tags", Vec [ Kw "logseq.class/Page" ] ] ]);
+  register_conn conn;
+  let page = Option.get (entity_at_uuid (db_of conn) page_uuid) in
+  let repo = Wire.String test_repo in
+  ignore (transact_maps conn
+    [ [ "block/uuid", Uuid "676180f4-046e-4772-89a6-74b000000002"
+      ; "block/parent", Vec [Kw "block/uuid"; Uuid "11111111-ffff-1111-ffff-111111111111"]
+      ; "block/order", Str "a1"; "block/link", Vec [Kw "block/uuid"; Uuid page_uuid] ] ]);
+  let route = api "get-page-route-info" [repo; Wire.Int page.id] in
+  let recent = api "get-recent-pages" [repo; Wire.Array [Wire.Int page.id]] in
+  let favorite = api_repo "get-favorite-pages" in
+  let readable row = Wire.get "navigation-title" row = Some (Wire.String "Issue [[Readable]]") in
+  check "Route labels preserve the editable title"
+    (Wire.get "page-title" route = Some (Wire.String raw) && readable route);
+  check "Recents resolve block references" (List.exists readable (Wire.as_seq recent));
+  check "Favorites resolve block references" (List.exists readable (Wire.as_seq favorite))
+
 let test_favorite_projection_dedup () =
   let _, (first, _, second, unmentioned), _ = duplicate_favorites_fixture () in
   check "favorites deduplicate targets in slot order and omit recycled/missing links"
@@ -3036,10 +3118,13 @@ let test_reorder_duplicate_favorite_slots () =
 
 (* (deftest get-page-route-info ...) *)
 let test_get_page_route_info () =
+  let uuid = "00000000-0000-4000-8000-000000000011" in
   let conn =
     create_conn_with_blocks
+      ~classes:[ "Person", { default_class with c_uuid = Some uuid;
+        c_extra = ["logseq.property/icon", Map ["type", Kw "emoji"; "id", Str "wave"]] } ]
       ~pages_and_blocks:
-        [ { page = { default_page with pg_title = Some "Route Page" }
+        [ { page = { default_page with pg_title = Some "Route Page"; pg_tags = ["Person"] }
           ; blocks = [] } ]
       ()
   in
@@ -3047,7 +3132,13 @@ let test_get_page_route_info () =
   let result =
     api "get-page-route-info" [ Wire.String test_repo; Wire.String "Route Page" ]
   in
-  check "route-info non-nil" (result <> Wire.Nil)
+  let tags = Wire.as_seq (Wire.get_exn "tags" result) in
+  check "route info includes tag identity and icon for the first frame"
+    (List.exists (fun tag ->
+       Wire.get "block/uuid" tag = Some (Wire.Uuid uuid)
+       && Wire.get "title" tag = Some (Wire.String "Person")
+       && Option.is_some (Option.bind (Wire.get "db/id" tag) Wire.as_int)
+       && Wire.get "id" (Wire.get_exn "icon" tag) = Some (Wire.String "wave")) tags)
 
 (* ---------- reset-db / class-objects / page-titles ---------- *)
 
@@ -3636,6 +3727,148 @@ let test_close_other_dbs_clears () =
     (Worker_state.datascript_conn repo1 <> None
      || Worker_state.datascript_conn repo1 = None)
 
+let export_test_resolvers =
+  { Export_common_impl.block_ast = (fun _ -> [])
+  ; block_children_ast = (fun _ -> [])
+  ; page_ast = (fun _ -> []) }
+
+let test_structured_markup_export_contract () =
+  let opml content =
+    Export_markup_impl.opml ~resolvers:export_test_resolvers ~content
+      ~format:"markdown" ~options:Datascript.Nil ~title:"untitled"
+  in
+  let html content =
+    Export_markup_impl.html ~resolvers:export_test_resolvers ~content
+      ~format:"markdown" ~options:Datascript.Nil
+  in
+  let opml_wrapper body =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n  <head>\n    <title>untitled</title>\n  </head>\n  <body>\n"
+    ^ body ^ "  </body>\n</opml>"
+  in
+  check "structured quote OPML"
+    (opml "- > line one\n  > line two"
+     = opml_wrapper "    <outline text=\" line one line two \"/>\n");
+  check "structured quote HTML"
+    (html "- > line one\n  > line two"
+     = "<ul>\n  <li>\n    <blockquote>\n      <p>line one<br/>line two<br/></p>\n    </blockquote>\n  </li>\n</ul>");
+  check "structured inline HTML OPML"
+    (opml "- before <u>inline html</u> after"
+     = opml_wrapper "    <outline text=\"before &lt;u&gt;inline html&lt;/u&gt; after\"/>\n");
+  check "structured inline HTML HTML"
+    (html "- before <u>inline html</u> after"
+     = "<ul>\n  <li>before  after</li>\n</ul>");
+  check "structured nested HTML keeps export hierarchy"
+    (html "- hello\n\t- child"
+     = "<ul>\n  <li>hello</li>\n  <ul>\n    <li>child</li>\n  </ul>\n</ul>");
+  let table_content = "- | a | b |\n  |---|---|\n  | 1 | 2 |" in
+  check "structured pipe table stays out of OPML text"
+    (opml table_content = opml_wrapper "    <outline text=\"\"/>\n");
+  let raw_html_content = "- <u>inline html</u> end" in
+  check "structured leading raw HTML OPML"
+    (opml raw_html_content = opml_wrapper "    <outline text=\" end\"/>\n");
+  check "structured leading raw HTML HTML"
+    (html raw_html_content
+     = "<ul>\n  <li>\n    <p> end</p>\n  </li>\n</ul>");
+  let code_content = "- ```clojure\n  (println \"hi\")\n  (+ 1 2)\n  ```" in
+  check "structured fenced code OPML whitespace"
+    (opml code_content
+     = opml_wrapper "    <outline text=\"  (println &quot;hi&quot;)     (+ 1 2)  \"/>\n");
+  let blank_code_content =
+    "- ```clojure\n  (println \"hi\")\n  \n  (+ 1 2)\n  ```"
+  in
+  check "structured fenced code blank-line whitespace"
+    (opml blank_code_content
+     = opml_wrapper "    <outline text=\"  (println &quot;hi&quot;)          (+ 1 2)  \"/>\n");
+  check "structured single pipe OPML"
+    (opml "- |alpha" = opml_wrapper "    <outline text=\"|alpha\"/>\n");
+  check "structured single pipe HTML"
+    (html "- |alpha" = "<ul>\n  <li>|alpha</li>\n</ul>");
+  let lazy_quote_content = "- > first\n  continuation" in
+  check "structured lazy quote OPML"
+    (opml lazy_quote_content = opml_wrapper "    <outline text=\" first continuation \"/>\n");
+  check "structured lazy quote HTML"
+    (html lazy_quote_content
+     = "<ul>\n  <li>\n    <blockquote>\n      <p>first<br/>continuation<br/></p>\n    </blockquote>\n  </li>\n</ul>");
+  let single_column_separator_content = "- | a\n  |---\n  | 1" in
+  check "structured single-column separator OPML"
+    (opml single_column_separator_content
+     = opml_wrapper "    <outline text=\"| a  | 1\"/>\n");
+  check "structured single-column separator HTML"
+    (html single_column_separator_content
+     = "<ul>\n  <li>| a<table style=\"width:100%\"><tr></tr></table><p>  | 1</p></li>\n</ul>");
+  let tag_options : value =
+    Map [ (Keyword "remove-options", List [ Keyword "tag" ]) ]
+  in
+  check "structured tag removal preserves space"
+    (Export_markup_impl.opml ~resolvers:export_test_resolvers
+       ~content:"- A #tag" ~format:"markdown" ~options:tag_options
+       ~title:"untitled"
+     = opml_wrapper "    <outline text=\"A \"/>\n");
+  let quote_heading_content = "- > quote\n  # Heading\n  after" in
+  check "structured quote heading boundary HTML"
+    (html quote_heading_content
+     = "<ul>\n  <li>\n    <blockquote>\n      <p>quote<br/></p>\n    </blockquote>\n    <p>Heading<br/>  after</p>\n  </li>\n</ul>");
+  let contains text fragment =
+    try
+      ignore (Str.search_forward (Str.regexp_string fragment) text 0);
+      true
+    with Not_found -> false
+  in
+  let no_indent_options : value =
+    Map [ (Keyword "indent-style", String "no-indent") ]
+  in
+  check "structured export ignores text no-indent setting"
+    (Export_markup_impl.html ~resolvers:export_test_resolvers
+       ~content:"- hello\n\t- child" ~format:"markdown"
+       ~options:no_indent_options
+     = html "- hello\n\t- child");
+  check "structured file link keeps destination"
+    (contains (html "- [local](file.pdf)") "href=\"file.pdf\"");
+  check "structured file-protocol link keeps destination"
+    (contains (html "- [hello](file:../pages/hello.pdf)")
+       "href=\"file:../pages/hello.pdf\"");
+  check "structured stopped clock keeps range"
+    (contains
+       (opml "- CLOCK: [2024-01-01 Mon 10:00]--[2024-01-01 Mon 11:00]")
+       "[2024-01-01 Mon 10:00]--[2024-01-01 Mon 11:00]");
+  check "structured display math keeps delimiters"
+    (contains (html "- $$\n  x^2\n  $$") "$$\n  x^2\n  $$");
+  let active_hiccup = html "- [:script {\"src\" \"x\"} \"alert\"]" in
+  check "structured hiccup omits executable tags"
+    (not (contains active_hiccup "<script"));
+  check "structured benign hiccup remains"
+    (contains (html "- [:span {\"class\" \"ok\"} \"safe\"]")
+       "<span class=\"ok\">safe</span>");
+  check "structured empty iframe closes explicitly"
+    (contains (html "- [:iframe {:src \"x\"}]\n- after") "</iframe>");
+  let depth_options : value =
+    Map
+      [ ( Keyword "other-options"
+        , Map [ (Keyword "keep-only-level<=N", Int64 1L) ] ) ]
+  in
+  let explicit_tree =
+    [ { Export_file.export_content = "parent\n- continuation"
+      ; export_children =
+          [ { Export_file.export_content = "child"; export_children = [] } ] } ]
+  in
+  let depth_html =
+    Export_markup_impl.html_tree ~resolvers:export_test_resolvers
+      ~nodes:explicit_tree ~format:"markdown" ~options:depth_options
+  in
+  let depth_opml =
+    Export_markup_impl.opml_tree ~resolvers:export_test_resolvers
+      ~nodes:explicit_tree ~format:"markdown" ~options:depth_options
+      ~title:"untitled"
+  in
+  check "structured depth keeps dash continuation text"
+    (contains depth_html "parent" && contains depth_opml "parent"
+     && contains depth_html "continuation" && contains depth_opml "continuation");
+  check "structured depth filters database children"
+    (not (contains depth_html "child") && not (contains depth_opml "child"));
+  check "dash continuation stays in parent item"
+    (not (contains depth_html "<li>continuation</li>")
+     && not (contains depth_opml "<outline text=\"continuation\"/>"))
+
 (* (deftest worker-export-replaces-block-refs-with-worker-db-test)
    cljs asserts the exported markdown contains the referenced block's
    title. *)
@@ -3649,7 +3882,7 @@ let test_worker_export_replaces_block_refs () =
   let result =
     Worker_export.export_blocks_as_format (db_of conn)
       (Uuid "99999999-8888-7777-6666-555555555555")
-      (Keyword "markdown")
+      (Worker_export.Format_markdown)
       (Map [ Keyword "remove-options", List [ Keyword "property" ] ])
       (Map [])
   in
@@ -3672,7 +3905,7 @@ let test_worker_export_image_asset_markdown () =
           asset_uuid));
   let result =
     Worker_export.export_blocks_as_format (db_of conn) (Uuid asset_uuid)
-      (Keyword "markdown")
+      (Worker_export.Format_markdown)
       (Map [ Keyword "remove-options", List [ Keyword "property" ] ])
       (Map [])
   in
@@ -3706,18 +3939,33 @@ let test_worker_export_separates_math_from_next_block () =
        true
      with Not_found -> false)
 
+let test_worker_export_markdown_quote_has_no_trailing_empty_line () =
+  let resolvers =
+    { Export_common_impl.block_ast = (fun _ -> [])
+    ; block_children_ast = (fun _ -> [])
+    ; page_ast = (fun _ -> []) }
+  in
+  let result =
+    Export_text_impl.export_helper ~resolvers ~content:"- > quoted line"
+      ~format:"markdown" ~options:Datascript.Nil
+  in
+  check "markdown quote export has no trailing empty quote line"
+    (result = "- > quoted line\n")
+
 (* epoch-ms arrives over transit as Int64 (a 31-bit int can't hold it
    under melange): it must stay numeric — never Instant-by-magnitude *)
 let test_worker_export_preserves_missing_refs_and_open_embed_options () =
   let conn = Sqlite_export.create_conn () in
   ignore (Datascript.transact_conn_string conn
     "[{:db/id -1 :block/title \"Page\" :block/name \"page\" :block/uuid #uuid \"11111111-2222-3333-4444-555555555555\"}
-      {:db/id -2 :block/title \"Embed root\" :block/uuid #uuid \"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -1 :block/order \"a\"}
-      {:db/id -3 :block/title \"Collapsed child\" :block/uuid #uuid \"bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -2 :block/order \"a\" :block/collapsed? true}
+      {:db/id -2 :block/title \"Embed root\" :block/uuid #uuid \"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -1 :block/order \"a\" :logseq.property/heading 2}
+      {:db/id -3 :block/title \"Collapsed child\\n- continuation\" :block/uuid #uuid \"bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -2 :block/order \"a\" :block/collapsed? true}
       {:block/title \"Hidden grandchild\" :block/uuid #uuid \"cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee\" :block/page -1 :block/parent -3 :block/order \"a\"}
       {:block/title \"{{embed ((aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee))}}\" :block/uuid #uuid \"99999999-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"b\"}
-      {:block/title \"see ((dddddddd-bbbb-4ccc-8ddd-eeeeeeeeeeee)) here\" :block/uuid #uuid \"88888888-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"c\"}]");
-  let export uuid open_only = Worker_export.export_blocks_as_format (db_of conn) (Uuid uuid) (Keyword "markdown")
+      {:block/title \"see ((dddddddd-bbbb-4ccc-8ddd-eeeeeeeeeeee)) here\" :block/uuid #uuid \"88888888-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"c\"}
+      {:db/id -4 :block/title \"Wrapper\" :block/uuid #uuid \"77777777-8888-4777-8666-555555555555\" :block/page -1 :block/parent -1 :block/order \"d\"}
+      {:block/title \"{{embed ((aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee))}}\" :block/uuid #uuid \"66666666-8888-4777-8666-555555555555\" :block/page -1 :block/parent -4 :block/order \"a\"}]");
+  let export uuid open_only = Worker_export.export_blocks_as_format (db_of conn) (Uuid uuid) (Worker_export.Format_markdown)
     (Map [Keyword "remove-options", List [Keyword "property"]; Keyword "other-options", Map [Keyword "open-blocks-only", Bool open_only]]) (Map []) in
   let contains text fragment = try ignore (Str.search_forward (Str.regexp_string fragment) text 0); true with Not_found -> false in
   check "unresolved reference remains literal"
@@ -3725,7 +3973,39 @@ let test_worker_export_preserves_missing_refs_and_open_embed_options () =
   List.iter (fun open_only ->
     let text = export "99999999-8888-4777-8666-555555555555" open_only in
     check "embedded child stays visible" (contains text "Collapsed child");
-    check "embedded collapsed descendants respect export option" (contains text "Hidden grandchild" <> open_only)) [false; true]
+    check "embedded collapsed descendants respect export option" (contains text "Hidden grandchild" <> open_only)) [false; true];
+  let structured_options : value =
+    Map [ Keyword "remove-options", List [ Keyword "property" ]
+        ; Keyword "other-options", Map [] ]
+  in
+  let html =
+    Worker_export.export_blocks_as_format (db_of conn)
+      (Uuid "99999999-8888-4777-8666-555555555555") (Worker_export.Format_html)
+      structured_options (Map [])
+  in
+  let opml =
+    Worker_export.export_blocks_as_format (db_of conn)
+      (Uuid "99999999-8888-4777-8666-555555555555") (Worker_export.Format_opml)
+      structured_options (Map [])
+  in
+  check "structured embed preserves hierarchy"
+    (contains html "<li>Collapsed child"
+     && contains opml "<outline text=\"Collapsed child"
+     && not (contains html "Embed rootCollapsed child"));
+  check "embedded markdown heading keeps its level"
+    (contains (export "99999999-8888-4777-8666-555555555555" false) "## Embed root");
+  check "embedded dash continuation stays in source block"
+    (contains html "continuation" && contains opml "continuation"
+     && not (contains html "<li>continuation</li>")
+     && not (contains opml "<outline text=\"continuation\"/>"));
+  let page_opml =
+    Worker_export.export_blocks_as_format (db_of conn)
+      (Uuid "11111111-2222-3333-4444-555555555555") (Worker_export.Format_opml)
+      structured_options (Map [])
+  in
+  check "nested structured embed keeps descendant hierarchy"
+    (contains page_opml
+       "<outline text=\"Wrapper\">\n      <outline text=\"Embed root\">\n        <outline text=\"Collapsed child  continuation\">")
 
 let test_epoch_ms_value_of_transit_stays_numeric () =
   let ms = 1783612800123L in
@@ -3887,11 +4167,71 @@ let test_build_upsert_nodes_edn_resolves_uuid_page_ids () =
   in
   check "rejects block uuid as page-id" (contains_sub msg "is not an existing page")
 
+let test_get_page_blocks_tree_shape_contract () =
+  let page_uuid = "30000000-0000-4000-8000-000000000001" in
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page =
+              { default_page with
+                pg_title = Some "tree-page"
+              ; pg_uuid = Some page_uuid }
+          ; blocks =
+              [ { default_block with
+                    b_title = Some "tie-high"
+                  ; b_uuid = Some "ffffffff-0000-4000-8000-000000000001"
+                  ; b_order = Some "a1" }
+              ; { default_block with
+                    b_title = Some "tie-low"
+                  ; b_uuid = Some "00000000-0000-4000-8000-000000000002"
+                  ; b_order = Some "a1"
+                  ; b_children =
+                      [ { default_block with
+                            b_title = Some "nested-child"
+                          ; b_order = Some "a1" } ] }
+              ; { default_block with
+                    b_title = Some "ordered-last"
+                  ; b_order = Some "a2" }
+              ; { default_block with
+                    b_title = Some "excluded-created-property"
+                  ; b_order = Some "a0"
+                  ; b_extra =
+                      [ ( "logseq.property/created-from-property"
+                        , Vec [ Kw "block/uuid"; Uuid page_uuid ] ) ] } ] } ]
+      ()
+  in
+  register_conn conn;
+  let result =
+    api "get-page-blocks-tree"
+      [ Wire.String test_repo; Wire.String "tree-page"; Wire.Nil ]
+  in
+  let rec titles w =
+    match w with
+    | Wire.Array xs | Wire.List xs -> List.concat_map titles xs
+    | Wire.Map kvs ->
+        let self =
+          match wire_get "block/title" kvs with
+          | Some (Wire.String title) -> [ title ]
+          | _ -> []
+        in
+        let children =
+          match wire_get "block/children" kvs with
+          | Some children -> titles children
+          | None -> []
+        in
+        self @ children
+    | _ -> []
+  in
+  let titles = titles result in
+  check "page tree keeps sibling order, nesting, and exclusions"
+    (titles = [ "tie-low"; "nested-child"; "tie-high"; "ordered-last" ])
+
 (* ---------- cases ---------- *)
 
 let cases =
   [ Alcotest.test_case "worker-export-preserves-missing-refs-and-open-embed-options" `Quick test_worker_export_preserves_missing_refs_and_open_embed_options
   ; Alcotest.test_case "worker-export-separates-math-from-next-block" `Quick test_worker_export_separates_math_from_next_block
+  ; Alcotest.test_case "worker-export-markdown-quote-has-no-trailing-empty-line" `Quick test_worker_export_markdown_quote_has_no_trailing_empty_line
   ; Alcotest.test_case "db-core-registers-db-sync-thread-apis" `Quick
       test_db_core_registers_db_sync_thread_apis
   ; Alcotest.test_case "db-core-registers-all-db-core-thread-apis" `Quick
@@ -3944,6 +4284,7 @@ let cases =
       `Quick test_display_properties_reads_current_block_properties
   ; Alcotest.test_case "get-blocks-includes-render-critical-property-data" `Quick
       test_get_blocks_includes_render_critical_property_data
+  ; Alcotest.test_case "property-areas-follow-snapshot" `Quick test_property_areas_follow_snapshot
   ; Alcotest.test_case "get-blocks-default-payload-includes-created-at-and-proper-titles" `Quick
       test_get_blocks_default_payload
   ; Alcotest.test_case "get-blocks-includes-projected-class-property" `Quick
@@ -4012,12 +4353,15 @@ let cases =
       test_set_page_favorite_repeated_false
   ; Alcotest.test_case "reorder-favorites-is-idempotent-test" `Quick
       test_reorder_favorites
+  ; Alcotest.test_case "navigation-reference-titles" `Quick test_navigation_reference_titles
   ; Alcotest.test_case "favorites-project-distinct-live-targets" `Quick
       test_favorite_projection_dedup
   ; Alcotest.test_case "unfavorite-removes-all-duplicate-links" `Quick
       test_unfavorite_all_duplicate_links
   ; Alcotest.test_case "reorder-normalizes-duplicate-favorite-slots" `Quick
       test_reorder_duplicate_favorite_slots
+  ; Alcotest.test_case "get-page-blocks-tree-shape-contract" `Quick
+      test_get_page_blocks_tree_shape_contract
   ; Alcotest.test_case "get-page-route-info" `Quick test_get_page_route_info
   ; Alcotest.test_case "reset-db-replaces-conn-db" `Quick test_reset_db
   ; Alcotest.test_case "get-class-objects-returns-entities-for-class-test" `Quick
@@ -4088,6 +4432,8 @@ let cases =
       test_list_db_empty
   ; Alcotest.test_case "close-other-dbs-keep-test" `Quick test_close_other_dbs_keep
   ; Alcotest.test_case "close-other-dbs-clears-test" `Quick test_close_other_dbs_clears
+  ; Alcotest.test_case "structured-markup-export-contract-test" `Quick
+      test_structured_markup_export_contract
   ; Alcotest.test_case "worker-export-replaces-block-refs-with-worker-db-test" `Quick
       test_worker_export_replaces_block_refs
   ; Alcotest.test_case "worker-export-image-asset-markdown-test" `Quick

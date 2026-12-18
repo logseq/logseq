@@ -352,7 +352,7 @@ let test_builtin_color_reference () =
   check "border.focus reference resolves through rgba host default"
     (compile_token "colors.border.focus" = "#4285f480");
   check "editor.codeLineNumber reference resolves"
-    (compile_token "colors.editor.codeLineNumber" = "#8a8580");
+    (compile_token "colors.editor.codeLineNumber" = "#6f6a64");
   check "editor.codeActiveLine reference resolves"
     (compile_token "colors.editor.codeActiveLine" = "#f7f7f7")
 

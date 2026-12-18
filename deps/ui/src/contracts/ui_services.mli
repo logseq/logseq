@@ -14,6 +14,41 @@ type native_performance = {
   toggle_panel : unit -> unit;
 }
 
+type server_token = {
+  server_token_name : string;
+  server_token_value : string;
+}
+
+type server_state = {
+  server_status : string;
+  server_error : string option;
+  server_host : string;
+  server_port : int;
+  server_tokens : server_token list;
+  server_autostart : bool;
+  server_mcp_enabled : bool;
+  server_feature_enabled : bool;
+}
+
+type server_config_patch = {
+  patch_host : string option;
+  patch_port : int option;
+  patch_tokens : server_token list option;
+  patch_autostart : bool option;
+  patch_mcp_enabled : bool option;
+}
+
+type desktop_server = {
+  server_get_state : unit -> server_state;
+  server_subscribe : (server_state -> unit) -> (unit -> unit);
+  server_start : unit -> (unit, string) result;
+  server_stop : unit -> (unit, string) result;
+  server_restart : unit -> (unit, string) result;
+  server_set_config : server_config_patch -> (unit, string) result;
+  server_set_feature_enabled : bool -> unit;
+  server_set_mcp_enabled : bool -> (unit, string) result;
+}
+
 (* Application tokens delivered to the body scope on both hosts.
    Global mode/accent declarations are owned by the shared CSS palette. *)
 type theme_snapshot = {
@@ -40,6 +75,7 @@ type nav = {
   hash : unit -> string;
   set_hash : string -> unit;
   replace_hash : string -> unit;
+  pop_hash : unit -> string option;
   back : unit -> unit;
   forward : unit -> unit;
   on_change : (unit -> unit) -> unit;
@@ -64,6 +100,9 @@ type doc = {
   rm_data : string -> unit;
   set_title : string -> unit;
   reload : unit -> unit;
+  (* Restart the whole document/renderer when the host has a distinct
+     process-level restart path; otherwise same effect as reload. *)
+  restart : unit -> unit;
 }
 
 type date_fields = {
@@ -232,6 +271,7 @@ type el = {
   click : unit -> unit;
   scroll_into_view : unit -> unit;
   scroll_into_view_nearest : unit -> unit;
+  scroll_by : float -> float -> unit;
   scroll_top : unit -> float;
   set_scroll_top : float -> unit;
   scroll_height : unit -> float;
@@ -317,7 +357,6 @@ type dom = {
   scroll_row_into_view : scroller:el -> row:el -> unit;
   scroll_table_cell_into_view : el -> unit;
   ensure_fixups : unit -> unit;
-  selected_block_uuids : unit -> string list;
 }
 
 type t = {
@@ -364,6 +403,9 @@ val theme_apply_snapshot : theme_snapshot -> unit
 val nav_hash : unit -> string
 val nav_set_hash : string -> unit
 val nav_replace_hash : string -> unit
+
+(* Take the preceding in-app location without publishing a navigation event. *)
+val nav_pop_hash : unit -> string option
 val nav_back : unit -> unit
 val nav_forward : unit -> unit
 val nav_on_change : (unit -> unit) -> unit
@@ -384,6 +426,7 @@ val doc_set_data : string -> string -> unit
 val doc_rm_data : string -> unit
 val doc_set_title : string -> unit
 val doc_reload : unit -> unit
+val doc_restart : unit -> unit
 
 val time_now : unit -> float
 val time_local_fields : float -> date_fields
@@ -424,6 +467,7 @@ val env_css_animations : unit -> bool
 
 val dom_on_document_event : ?capture:bool -> string -> (ev -> unit) -> unit
 val dom_subscribe_document_event : scope:Signal.scope -> ?capture:bool -> string -> (ev -> unit) -> unit
+val dom_subscribe_field_key : scope:Signal.scope -> identifier:string -> (string -> bool) -> unit
 val dom_subscribe_activation : scope:Signal.scope -> accepts:(el -> bool) -> (unit -> unit) -> unit
 val dom_on_window_event : string -> (ev -> unit) -> unit
 val viewport_width_signal : scheduler:Signal.scheduler -> scope:Signal.scope -> float Signal.signal
@@ -453,7 +497,6 @@ val dom_confirm : string -> bool
 val dom_scroll_row_into_view : scroller:el -> row:el -> unit
 val dom_scroll_table_cell_into_view : el -> unit
 val dom_ensure_fixups : unit -> unit
-val dom_selected_block_uuids : unit -> string list
 
 val timers_timeout : (unit -> unit) -> int -> int
 val timers_clear_timeout : int -> unit
@@ -473,4 +516,7 @@ val files_download_binary :
   filename:string -> mime:string -> string -> unit
 val files_inflate_raw : expected_size:int -> string -> string Ui_task.t
 val files_dir_picker_supported : unit -> bool
+val register_desktop_server : desktop_server -> unit
+val desktop_server : unit -> desktop_server option
+
 val files_show_dir_picker : unit -> fs_dir Ui_task.t

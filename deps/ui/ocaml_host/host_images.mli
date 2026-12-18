@@ -1,11 +1,12 @@
 type t
 val source_of_url : string -> Lui_resource_loaders.source
-val create : ?executor:Lui_resource.executor ->
+val create : ?pixel_scale:(unit -> float) -> ?executor:Lui_resource.executor ->
   ?source:(Lui_store.t -> int -> string -> Lui_resource_loaders.source) -> ?visible:(int -> bool) ->
   ?defer_webp:bool -> on_change:(int -> unit) -> unit -> t
 val sync_batch : t -> Lui_store.t -> Lui_protocol.patch_batch -> unit
 val sync_visible : t -> Lui_store.t -> unit
 val refresh_math : t -> Lui_store.t -> unit
+val natural_size : t -> int -> (int * int) option
 val image_of : t -> int -> Lui_scene.image option
 (* With [defer_webp], [image_of] returns dimensions-only placeholders for
    animated WebP. Pass this resolver to the rasterizer to decode previews on

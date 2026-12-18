@@ -83,9 +83,7 @@ let create_conn () : conn =
   in
   conn_from_db db
 
-(* force Render_snapshot module init — its let () registers
-   Sync_deps.canonical_blocks_fn which canonical_replacements needs *)
-let _init_canonical_blocks = Render_snapshot.canonical_blocks
+let () = Render_snapshot.init ()
 
 let uuid_lit u = Printf.sprintf "#uuid \"%s\"" u
 
@@ -163,7 +161,7 @@ let with_listener_hooks ~update_checksum ~persist f =
       Db_listener.persist_local_tx := prev_p)
     (fun () ->
       Db_listener.update_checksum := update_checksum;
-      Db_listener.persist_local_tx := persist;
+      Db_listener.persist_local_tx := (fun ~after_commit:_ -> persist);
       f ())
 
 (* ---------- tests ---------- *)

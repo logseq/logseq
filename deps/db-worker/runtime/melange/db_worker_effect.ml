@@ -166,11 +166,39 @@ let on_any task on_ok on_error =
     | Resolved value -> on_ok value
     | Rejected exn -> on_error exn)
 
+(* A zero delay yields to the worker event loop. Nested browser timers
+   add several milliseconds per batch, so post one task per wakeup.
+   Keep Node on timers so no message port keeps its process alive. *)
+module Browser_yield = struct
+  type port
+  type channel
+
+  external process : Js.Json.t Js.Undefined.t = "process" [@@mel.scope "globalThis"]
+  external create : unit -> channel = "MessageChannel" [@@mel.new]
+  external receiver : channel -> port = "port1" [@@mel.get]
+  external sender : channel -> port = "port2" [@@mel.get]
+  external on_message : port -> (Js.Json.t -> unit) -> unit = "onmessage" [@@mel.set]
+  external post : port -> int -> unit = "postMessage" [@@mel.send]
+
+  let enabled = Option.is_none (Js.Undefined.toOption process)
+  let pending : unit resolver Queue.t = Queue.create ()
+  let port = lazy (
+    let channel = create () in
+    on_message (receiver channel) (fun _ -> wakeup (Queue.take pending) ());
+    sender channel)
+
+  let schedule resolver =
+    Queue.add resolver pending;
+    post (Lazy.force port) 0
+end
+
 let sleep span =
   let task, resolver = wait () in
-  ignore
-    (Js.Global.setTimeout ~f:(fun () -> wakeup resolver ()) (int_of_float span)
-       : Js.Global.timeoutId);
+  if span = 0. && Browser_yield.enabled then Browser_yield.schedule resolver
+  else
+    ignore
+      (Js.Global.setTimeout ~f:(fun () -> wakeup resolver ()) (int_of_float span)
+         : Js.Global.timeoutId);
   task
 
 let timeout task ms =

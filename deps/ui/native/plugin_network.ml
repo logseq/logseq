@@ -291,8 +291,8 @@ let status_of_header_block raw =
        | _ -> None)
   | [] -> None
 
-let stream_debug_enabled () =
-  match Sys.getenv_opt "LOGSEQ_PLUGIN_STREAM_DEBUG" with
+let debug_enabled () =
+  match Sys.getenv_opt "LOGSEQ_PLUGIN_DEBUG" with
   | Some ("1" | "true" | "yes") -> true
   | _ -> false
 
@@ -306,7 +306,7 @@ let run_stream_progressive stream request =
   let wire_bytes = ref 0 in
   let pending = Buffer.create 4096 in
   let first_body_flush = ref false in
-  let debug = stream_debug_enabled () in
+  let debug = debug_enabled () in
   let state_lock = Mutex.create () in
   let flush_timer = ref None in
   let fail_locked text =

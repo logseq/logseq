@@ -60,6 +60,8 @@ let effects (action : Action.t) : unit =
   | Action.Journals_spliced js ->
       Subs_state.app_hooks.nav_load_done ();
       Subs_state.push_journals_items js
+  | Action.Page_route_canonicalized uuid ->
+      Subs_state.current_route := Some (Model.Page uuid)
   | Action.Navigate_to r ->
       Page_delta.reset ();
       Subs_state.clear_page_items ();
@@ -182,6 +184,7 @@ let update (model : t) (action : Action.t) : t =
           (if b = model.unlinked_exists then model.data_gen
            else model.data_gen + 1)
       }
+  | Page_route_canonicalized uuid -> { model with route = Model.Page uuid }
   | Navigate_to route ->
       { model with
         route
@@ -194,7 +197,6 @@ let update (model : t) (action : Action.t) : t =
       ; editing_title = false
       ; page_menu = None
       ; appearance = false
-      ; confirm = None
       ; unlinked_open = false
       ; unlinked_blocks = []
       ; data_gen = model.data_gen + 1
@@ -208,10 +210,8 @@ let update (model : t) (action : Action.t) : t =
   | Appearance_set open_ ->
       { model with appearance = open_;
         page_menu = if open_ then None else model.page_menu }
-  | Confirm_set c ->
-      { model with confirm = c; page_menu = None; appearance = false }
   | Dismiss_all ->
-      { model with page_menu = None; confirm = None; appearance = false }
+      { model with page_menu = None; appearance = false }
   | Toggle_left_sidebar ->
       (* cljs set-left-sidebar-open! persists to storage *)
       let open_ = not model.left_sidebar_open in

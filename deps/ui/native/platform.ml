@@ -3,6 +3,13 @@ let published_state : string option = None
 let publishing () = false
 let desktop = true
 
+let text_width_hook :
+    (font_family:string -> font_size:string -> string list -> float option) ref =
+  ref (fun ~font_family:_ ~font_size:_ _ -> None)
+
+let text_width ~font_family ~font_size labels =
+  !text_width_hook ~font_family ~font_size labels
+
 let is_file_url s =
   String.length s >= 5 && String.lowercase_ascii (String.sub s 0 5) = "file:"
 
@@ -123,8 +130,26 @@ type saved_auth_recovery = Request_access | Migrate_legacy of (string * string) 
 let saved_auth_recovery = ref None
 let has_saved_auth_recovery () = Option.is_some !saved_auth_recovery
 
+let windows_token_account key = auth_account ^ ":" ^ key
+
+let read_windows_saved_auth ~interactive =
+  let read key =
+    secret_operation ~operation:"get" ~service:auth_service
+      ~account:(windows_token_account key) ~interactive ~unsupported_as_none:true ()
+  in
+  let* id = read "id-token" in
+  let* access = read "access-token" in
+  let* refresh = read "refresh-token" in
+  match id, access, refresh with
+  | None, None, None -> Js.Promise.resolve None
+  | Some id, Some access, Some refresh ->
+      Js.Promise.resolve (Some (Yojson.Safe.to_string (auth_json
+        [ "id-token", id; "access-token", access; "refresh-token", refresh ])))
+  | _ -> raise Incompatible_auth_record
+
 let read_saved_auth ~interactive =
-  secret_operation ~operation:"get" ~service:auth_service ~account:auth_account ~interactive
+  if Sys.win32 then read_windows_saved_auth ~interactive
+  else secret_operation ~operation:"get" ~service:auth_service ~account:auth_account ~interactive
     ~unsupported_as_none:true ()
 
 let auth_storage_failure = function
@@ -171,6 +196,20 @@ let finish_saved_auth_write tokens =
   saved_auth_recovery := None;
   auth_tokens := tokens
 
+let write_saved_auth ?(interactive = true) ?(operation = "set") tokens =
+  if Sys.win32 then
+    let rec write = function
+      | [] -> Js.Promise.resolve None
+      | (key, value) :: rest ->
+          let* _ = secret_operation ~operation ~service:auth_service
+              ~account:(windows_token_account key) ~interactive ~value:value () in
+          write rest
+    in
+    write tokens
+  else
+    secret_operation ~operation ~service:auth_service ~account:auth_account
+      ~interactive ~value:(Yojson.Safe.to_string (auth_json tokens)) ()
+
 let restore_saved_auth () =
   let recovery = !saved_auth_recovery in
   (* Consume the attempt before sending any request so reopening Login cannot prompt again. *)
@@ -185,33 +224,62 @@ let restore_saved_auth () =
             install_saved_auth (parse_auth_record text);
             Js.Promise.resolve (Ok true))
    | Some (Migrate_legacy tokens) ->
-       let* _ = secret_operation ~operation:"add" ~service:auth_service ~account:auth_account
-           ~interactive:false ~value:(Yojson.Safe.to_string (auth_json tokens)) () in
+       let* _ = write_saved_auth ~interactive:false ~operation:"add" tokens in
        finish_saved_auth_write tokens;
        Js.Promise.resolve (Ok true))
   |> Js.Promise.catch (function
     | Keychain_access_cancelled -> Js.Promise.resolve (Ok false)
     | error -> auth_storage_failure error)
 
+(* Keep overlapping keychain operations from deleting a newer login. *)
+let with_auth_write action write =
+  let pending = Daemon_client.auth_write in
+  if Option.is_some !pending then Js.Promise.reject (Failure "Authentication change in progress")
+  else begin
+    pending := Some action;
+    Js.Promise.chain (Js.Promise.then_ write (Js.Promise.resolve ()))
+      (fun () -> pending := None; Js.Promise.resolve ())
+      (fun error -> pending := None; Js.Promise.reject error)
+  end
+
 let save_auth_tokens id access refresh =
-  let tokens = auth_tokens_of_json (auth_json
-    [ "id-token", id; "access-token", access; "refresh-token", refresh ]) in
-  let* _ = secret_operation ~operation:"set" ~service:auth_service ~account:auth_account
-      ~value:(Yojson.Safe.to_string (auth_json tokens)) () in
-  finish_saved_auth_write tokens;
-  Js.Promise.resolve ()
+  with_auth_write `Login (fun () ->
+      let tokens = auth_tokens_of_json (auth_json
+        [ "id-token", id; "access-token", access; "refresh-token", refresh ]) in
+      let* _ = write_saved_auth tokens in
+      finish_saved_auth_write tokens;
+      Js.Promise.resolve ())
+
+let delete_saved_auth () =
+  if Sys.win32 then
+    let rec delete = function
+      | [] -> Js.Promise.resolve None
+      | key :: rest ->
+          let* _ = secret_operation ~operation:"delete" ~service:auth_service
+              ~account:(windows_token_account key) () in
+          delete rest
+    in
+    delete auth_token_keys
+  else
+    secret_operation ~operation:"delete" ~service:auth_service
+      ~account:auth_account ()
 
 let clear_auth_tokens () =
-  let* () = Js.Promise.resolve () in
-  auth_managed := true;
-  save_state_strict ();
-  let* _ = secret_operation ~operation:"delete" ~service:keychain_service
-      ~account:"logseq-encrypted-password" () in
-  let* _ = secret_operation ~operation:"delete" ~service:auth_service
-      ~account:auth_account () in
-  saved_auth_recovery := None;
-  auth_tokens := [];
-  Js.Promise.resolve ()
+  with_auth_write `Logout (fun () ->
+      (* Keep the saved session available for retry if any worker is unreachable. *)
+      let* () =
+        match Daemon_client.desktop_session () with
+        | None -> Js.Promise.resolve ()
+        | Some session -> Daemon_client.logout session
+      in
+      auth_managed := true;
+      save_state_strict ();
+      let* _ = secret_operation ~operation:"delete" ~service:keychain_service
+          ~account:"logseq-encrypted-password" () in
+      let* _ = delete_saved_auth () in
+      saved_auth_recovery := None;
+      auth_tokens := [];
+      Js.Promise.resolve ())
 
 (* Native resources are local UTF-8 files and finish loading before any
    view is constructed. Parsing and locale caching remain shared. *)
@@ -467,6 +535,9 @@ let open_url (u : string) = Host.open_url u
 
 let decode_uri = Uri.pct_decode
 let decode_graph_dir_name = Graph_dir.decode_graph_dir_name
+let discoverable_graph_name name =
+  Option.is_some (Daemon_client.listed_graph_name (Graph_dir.encode_graph_dir_name name))
+
 let encode_uri_component s = Uri.pct_encode ~component:`Query_value s
 let js_escape s = s
 (* Native strings already contain UTF-8 bytes. *)
@@ -570,7 +641,6 @@ let strip_db_prefix repo =
 let dispatch name detail =
   emit_event name (Js.Json.JObject [ ("detail", detail) ])
 
-let selected_block_uuids () = []
 
 (* native elements are Json snapshots — attrs ride the "attrs" object the
    native host attaches, same decode as Dom_ext.el_attr *)

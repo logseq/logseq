@@ -35,6 +35,7 @@ let invoke name args =
 (* cljs (ex-message e) — the raw message, not Printexc.to_string's
    Constructor(...) rendering. *)
 let exn_message = function
+  | Datascript.Query_timeout m -> m
   | Invalid_argument m -> m
   | Failure m -> m
   | Assert_failure (file, line, col) ->

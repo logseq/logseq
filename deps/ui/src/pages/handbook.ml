@@ -256,18 +256,23 @@ let panel ~loader ~close ~online = Lui_elements.custom (fun context parent ->
               [string_of_int (Keymap_data.Command_map.cardinal Keymap_data.default_shortcuts)])
             ~color:"#2563EB" ~icon:"command" (fun () -> close ();Sidebar_state.open_shortcuts ())]) ] in
     let footer () =
-      let card title description icon url extra = Ui_components.with_props [Prop.white_space `normal]
+      let card title description icon url extra = Ui_components.with_props
+        [ Prop.white_space `normal
+        ; Prop.hover_background "var(--ls-tertiary-background-color)"
+        ; Prop.hover_border "var(--ls-secondary-border-color)" ]
         (typography "14px" "20px" 400
-        (button ~text:"" ~variant:`ghost ~label:(t title) ~padding:0 ~gap:4 ~min_width:0 ~grow:1.
-          ~main:`start ~cross:`start ~text_alignment:`start ~background:"transparent" ~foreground
+        (button ~text:"" ~variant:`ghost ~label:(t title) ~padding_horizontal:12 ~padding_vertical:10
+          ~margin_bottom:8 ~corner_radius:8 ~border_width:1 ~border_color:"var(--ls-tertiary-border-color)"
+          ~gap:4 ~min_width:0 ~grow:1. ~main:`start ~cross:`start ~text_alignment:`start
+          ~background:"var(--ls-secondary-background-color)" ~foreground
           ~on_press:(fun _ -> Ui_services.env_open_url url)
           [column ~min_width:0 ~gap:4 [row ~opacity:0.3 [Icons.icon ~size:26. icon];
              text ~font_weight:500 ~value:(t title) [];
              Ui_components.with_props [Prop.opacity 0.4]
                (text ~font_size:"12px" ~line_height:"16px" ~value:(t description) []);
              extra]])) in
-      Ui_components.with_props [Prop.padding_top 20;Prop.padding_bottom 16]
-        (row ~gap:12 ~cross:`stretch ~padding_horizontal:18
+      Ui_components.with_props [Prop.padding_top 20;Prop.padding_bottom 8]
+        (row ~gap:12 ~cross:`stretch ~padding_horizontal:16
         ~background:"var(--lx-handbook-footer-bg)"
         [card "help.handbook/chat-on-discord" "help.handbook/chat-on-discord-desc" "brand-discord"
            "https://discord.gg/KpN4eHY"

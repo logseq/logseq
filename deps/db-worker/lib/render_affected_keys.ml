@@ -361,7 +361,7 @@ let status_value (db : db) (entity_id : entity_id) : bool =
              ~v:(Ref entity_id) ()))
    else
      match
-       Datascript.q_string db
+       Ds_timed.q_string ~caller:__FUNCTION__ db
          "[:find ?owner . :in $ ?status :where \
           [?owner :logseq.property/status ?status]]"
          ~inputs:[ Arg_scalar (Result_entity entity_id) ]
@@ -689,10 +689,10 @@ let ref_target_keys db_before db_after datoms : Wire.t list =
   in
   let ref_block_uuids =
     List.concat_map
-      (fun (d : datom) ->
+      (fun entity_id ->
          List.concat_map
            (fun db ->
-              match entity_at db d.e with
+              match entity_at db entity_id with
               | Some e ->
                   entity_ref_ids e "block/refs"
                   |> List.filter_map
@@ -705,7 +705,7 @@ let ref_target_keys db_before db_after datoms : Wire.t list =
                           | None -> None)
               | None -> [])
            [ db_before; db_after ])
-      datoms
+      (datom_entity_ids datoms)
   in
   direct_target_uuids @ ref_block_uuids
   |> List.map (fun u -> kv "refs" (Wire.Uuid u))

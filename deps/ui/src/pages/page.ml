@@ -22,6 +22,52 @@ let dom = Logseq_el.el
 
 (* --- shared pieces ------------------------------------------------ *)
 
+let graph_target_query () =
+  [ "graph-repo"; "graph-id" ]
+  |> List.filter_map (fun name ->
+      match Ui_services.nav_hash_query_param name with
+      | Some value when value <> "" ->
+          Some (name ^ "=" ^ Ui_services.uri_encode_component value)
+      | _ -> None)
+
+let all_graphs_hash () =
+  let base = Runtime.nav_hash "#/graphs" in
+  (* A boot failure happens before the failed graph can publish its uuid
+     to Runtime.nav_hash. Preserve the launch target explicitly so Retry
+     after visiting the graph picker retries that graph instead of the
+     last previously opened one. *)
+  if String.index_opt base '?' <> None then base
+  else
+    match graph_target_query () with
+    | [] -> base
+    | query -> base ^ "?" ^ String.concat "&" query
+
+let boot_failure_view message =
+  column ~key:"boot-failed" ~style_class:"page" ~gap:16 ~padding:32
+    ~data_attrs:[ ("role", "alert") ]
+    [ text ~key:"boot-failed-message" ~value:message []
+    ; row ~key:"boot-failed-actions" ~gap:8
+        [ Ui_components.button ~key:"boot-failed-retry" ~variant:`primary
+            ~size:`sm ~text:(I18n.t "graph/retry")
+            ~on_press:(fun _ -> Ui_services.doc_restart ()) []
+        ; Ui_components.button ~key:"boot-failed-graphs" ~variant:`outline
+            ~size:`sm ~text:(I18n.t "graph/all-graphs")
+            ~on_press:(fun _ ->
+              Ui_services.nav_set_hash (all_graphs_hash ()))
+            [] ] ]
+
+let boot_failure_banner message =
+  column ~key:"boot-failed-banner" ~padding:12 ~margin_bottom:16 ~gap:8
+    ~background:"var(--lx-red-02, var(--rx-red-02))"
+    ~border_width:1
+    ~border_color:"var(--lx-red-06, var(--rx-red-06))"
+    ~corner_radius:6
+    ~data_attrs:[ ("role", "alert") ]
+    [ text ~key:"boot-failed-banner-message" ~value:message []
+    ; Ui_components.button ~key:"boot-failed-banner-retry" ~variant:`outline
+        ~size:`sm ~text:(I18n.t "graph/retry")
+        ~on_press:(fun _ -> Ui_services.doc_restart ()) [] ]
+
 (* crumbs navigate in-app like the old ~url links *)
 let nav_crumb hash _ : unit =
   Ui_services.nav_set_hash (Runtime.nav_hash hash)
@@ -134,33 +180,35 @@ let title_ctx_row ~key (page : Model.page) (children : t list) : t =
     children
 
 (* generic: works for any entity uuid (page or block) *)
-let set_icon (u : string) (c : Icon_picker.choice) =
-  let op =
-        match c with
-        | Icon_picker.Remove ->
-            Outliner_ops.op "remove-block-property"
-              [ Wire.Uuid u; Wire.Keyword "logseq.property/icon" ]
-        | Icon_picker.Emoji id ->
-            Outliner_ops.op "set-block-property"
-              [ Wire.Uuid u; Wire.Keyword "logseq.property/icon"
-              ; Wire.Map
-                  [ Wire.Keyword "type", Wire.Keyword "emoji"
-                  ; Wire.Keyword "id", Wire.String id ]
-              ]
-        | Icon_picker.Tabler (id, color) ->
-            Outliner_ops.op "set-block-property"
-              [ Wire.Uuid u; Wire.Keyword "logseq.property/icon"
-              ; Wire.Map
-                  ([ Wire.Keyword "type", Wire.Keyword "tabler-icon"
-                   ; Wire.Keyword "id", Wire.String id ]
-                  @ (match color with
-                     | Some c -> [ Wire.Keyword "color", Wire.String c ]
-                     | None -> []))
-              ]
+let set_icons uuids (c : Icon_picker.choice) =
+  let op u =
+    match c with
+    | Icon_picker.Remove ->
+        Outliner_ops.op "remove-block-property"
+          [ Wire.Uuid u; Wire.Keyword "logseq.property/icon" ]
+    | Icon_picker.Emoji id ->
+        Outliner_ops.op "set-block-property"
+          [ Wire.Uuid u; Wire.Keyword "logseq.property/icon"
+          ; Wire.Map
+              [ Wire.Keyword "type", Wire.Keyword "emoji"
+              ; Wire.Keyword "id", Wire.String id ]
+          ]
+    | Icon_picker.Tabler (id, color) ->
+        Outliner_ops.op "set-block-property"
+          [ Wire.Uuid u; Wire.Keyword "logseq.property/icon"
+          ; Wire.Map
+              ([ Wire.Keyword "type", Wire.Keyword "tabler-icon"
+               ; Wire.Keyword "id", Wire.String id ]
+              @ (match color with
+                 | Some c -> [ Wire.Keyword "color", Wire.String c ]
+                 | None -> []))
+          ]
   in
   ignore
-    (let* _ = Outliner_ops.apply [ op ] in
+    (let* _ = Outliner_ops.apply (List.map op uuids) in
     !Runtime.reload_current_view ())
+
+let set_icon uuid = set_icons [uuid]
 
 let set_page_icon (page : Model.page) (c : Icon_picker.choice) =
   match page.page_uuid with
@@ -175,27 +223,33 @@ let page_icon_picker (page : Model.page) (anchor : string) =
         ~del:(page.page_icon <> None)
         ~on_chosen:(fun c -> set_page_icon page c)
 
+let scope_of_route (r : Model.route) =
+  match r with Model.Block_zoom u -> "zoom-" ^ u | _ -> "main"
+
 let title_editor (page : Model.page) : t =
  Lui_elements.scoped (fun ctx ->
   let scope = ctx.Lui_ui.ui_scope in
   let uuid = Option.value page.page_uuid ~default:"" in
+  let initial_title = S.title_for uuid page.page_title in
   (* the title's own model — block editing state lives in
      Editor_state.editing, the title editor keeps a per-mount model on
      the same Edit_model/Edit_input stack *)
   let model_st =
     Signal.state ctx.Lui_ui.ui_scheduler
-      (let m =
-         Edit_model.create ~units:S.edit_units page.Model.page_title
-       in
-       let n = String.length page.Model.page_title in
+      (let m = Edit_model.create ~units:S.edit_units initial_title in
+       let n = String.length initial_title in
        Edit_model.select m ~anchor:n ~focus:n)
   in
   let frame =
     Signal.state ctx.Lui_ui.ui_scheduler Edit_input.empty_frame
   in
+  let read_model () = Runtime.signal_get model_st in
+  let refresh_frame () =
+    ignore (Editor_actions.refresh_editor_frame uuid (read_model ()) frame)
+  in
   let click = (Runtime.model ()).Model.title_edit_click in
   let placing_click = ref (Option.is_some click) in
-  S.set_standalone_editor (Some (uuid, page.Model.page_title));
+  S.set_standalone_editor (Some (uuid, initial_title));
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
     placing_click := false;
     S.set_standalone_editor None);
@@ -205,12 +259,9 @@ let title_editor (page : Model.page) : t =
         (match Editor_actions.click_offset uuid (uuid, x, y) with
          | Some offset ->
              placing_click := false;
-             let model = Runtime.signal_get model_st in
-             let model = Edit_model.select model ~anchor:offset ~focus:offset in
-             Runtime.signal_set model_st model;
-             Option.iter (fun conduit ->
-               Runtime.signal_set frame (Edit_input.measure conduit model))
-               (Editor_sink.conduit uuid);
+             Runtime.signal_set model_st
+               (Edit_model.select (read_model ()) ~anchor:offset ~focus:offset);
+             refresh_frame ();
              Editor_sink.select_range uuid offset offset
          | None -> ())
     | _ -> ()
@@ -222,60 +273,49 @@ let title_editor (page : Model.page) : t =
      | _ -> ());
     Runtime.flush ()
   in
-  let saving = ref None and select_on_save = ref false in
-  let saved_title = ref page.page_title in
-  let select_after_refresh = ref false in
-  let draft () = String.trim (Runtime.signal_get model_st).Edit_model.source in
-  let finish_title_edit saved =
-    saved_title := saved;
-    if not (Ui_effect.alive scope) then None
-    else
-      let value = draft () in
-      if value <> "" && value <> saved then Some value
-      else begin
-        select_after_refresh := !select_on_save;
-        discard ();
-        None
-      end
-  in
-  let commit ?(select = false) () =
-    match !saving with
-    | Some write ->
-        select_on_save := !select_on_save || select;
-        write
+  (* Blur, the document click and navigation can all exit the same mount.
+     Publish its draft once, before unmounting, and share the write result. *)
+  let submitted = ref None in
+  let commit ?(select = false) ?(closing = false) () =
+    match !submitted with
+    | Some write -> write
     | None ->
-        let value = draft () in
-        match page.page_uuid with
-        | Some u when not page.page_built_in && value <> "" && value <> !saved_title ->
-            select_on_save := select;
-            let after_refresh () =
-              if !select_after_refresh then Editor_actions.select_single u
-            in
-            let write =
-              let rejected = ref None in
-              let* () = Page_ops.rename ~finish_title_edit ~after_refresh
-                  ~on_rejected:(fun title -> rejected := Some title) u value in
-              Js.Promise.resolve !rejected
-            in
-            saving := Some write;
-            ignore
-              (write
-               |> Js.Promise.then_ (fun _ ->
-                 saving := None;
-                 Js.Promise.resolve ())
-               |> Js.Promise.catch (fun _ ->
-                 (* Keep the draft open when a write fails. *)
-                 saving := None;
-                 Js.Promise.resolve ()));
-            write
-        | Some u when !saved_title <> page.page_title ->
-            discard ();
-            let* () = Page_ops.refresh_renamed_title u ~after_refresh:(fun () ->
-              if select then Editor_actions.select_single u) in
-            Js.Promise.resolve None
-        | _ ->
-            discard ~select ();
-            Js.Promise.resolve None
+        let value = String.trim (read_model ()).Edit_model.source in
+        let saved =
+          match (Runtime.model ()).Model.route_page with
+          | Some latest when latest.page_uuid = page.page_uuid -> latest.page_title
+          | _ -> page.page_title
+        in
+        let write =
+          match page.page_uuid with
+          | Some u when not page.page_built_in && value <> ""
+                        && value <> S.title_for u saved ->
+              let graph = Runtime.repo () and route = Runtime.route () in
+              S.override_title u value;
+              let rollback result =
+                if Runtime.repo () = graph && S.title_for u "" = value then begin
+                  (* Only a title that still owns the selection can take focus
+                     back. A click elsewhere belongs to its new target. *)
+                  if select && Runtime.route () = route
+                     && S.String_set.mem u (S.selected ())
+                     && S.editing () = None && not (Runtime.model ()).editing_title then begin
+                    Editor_actions.clear_selection ();
+                    Runtime.send Action.Title_edit_start;
+                    Runtime.flush ()
+                  end;
+                  S.retire_title_override u value
+                end;
+                Js.Promise.resolve result
+              in
+              Page_ops.rename u value
+              |> Js.Promise.then_ (fun () -> Js.Promise.resolve `Saved)
+              |> Worker_client.recover_validation_error (fun () -> rollback `Rejected)
+              |> Js.Promise.catch (fun _ -> rollback `Failed)
+          | _ -> Js.Promise.resolve `Saved
+        in
+        submitted := Some write;
+        if not closing then discard ~select ();
+        write
   in
   Ui_services.dom_subscribe_document_event ~scope ~capture:true
     "ls:exit-editing" (fun _ -> ignore (commit ()));
@@ -291,9 +331,8 @@ let title_editor (page : Model.page) : t =
     ; focused = (fun b -> S.focused_block := (if b then Some uuid else None))
     ; menu = (fun _ -> ()) }
   in
-  let read_model () = Runtime.signal_get model_st in
   let update_model apply =
-    let conduit = Option.value (Editor_sink.conduit uuid) ~default:Edit_input.no_conduit in
+    let conduit = Editor_actions.conduit_of uuid in
     let m = read_model () in
     let m' = apply conduit m in
     if m' != m then begin
@@ -302,22 +341,34 @@ let title_editor (page : Model.page) : t =
       (* Flush before measuring the updated text and selection. *)
       Runtime.flush ()
     end;
-    let m2 =
-      match conduit.Edit_input.line_ranges () with
-      | rs when Editor_actions.measured_partitions m'.Edit_model.source rs ->
-          Edit_model.set_lines m' rs
-      | _ -> m'
-    in
+    let m2 = Editor_actions.refresh_lines m' conduit in
     if m2 != m' then begin
       Signal.update model_st (fun _ -> m2);
       Runtime.flush ()
     end;
-    Signal.update frame (fun _ -> Edit_input.measure conduit m2)
+    refresh_frame ()
+  in
+  let owner = Jump_state.owner ~scope:(scope_of_route (Runtime.route ())) ~container:uuid in
+  let leaves_title key =
+    let m = read_model () in
+    not (Edit_model.composing m || Edit_model.has_selection m)
+    && (if key = "ArrowDown" then Edit_model.last_line m
+        else key = "ArrowRight" && m.caret = String.length m.source)
+    && Option.is_some (Property_navigation.edge owner ~up:false)
   in
   let on_input ev =
     (match ev with Edit_input.Focus | Edit_input.Blur -> () | _ -> placing_click := false);
     match ev with
     | Edit_input.Blur -> ignore (commit ())
+    | Edit_input.Key ({key; shift=false; ctrl=false; meta=false; alt=false; _}, _)
+        when leaves_title key ->
+        let caret = (read_model ()).caret in
+        let origin = Runtime.repo (), Runtime.route () in
+        ignore (let* result = commit () in
+          if result = `Saved && origin = (Runtime.repo (), Runtime.route ()) then
+            ignore (Editor_actions.move_boundary ~horizontal:(key = "ArrowRight")
+                      ~up:false ~caret (`Page owner));
+          Js.Promise.resolve ())
     | _ -> update_model (fun conduit m -> Edit_input.handle ~route ~conduit m ev)
   in
   let standalone =
@@ -325,21 +376,27 @@ let title_editor (page : Model.page) : t =
     ; update_model = (fun update ->
         placing_click := false;
         update_model (fun _ -> update))
+    ; refresh_frame
     ; input = on_input }
   in
   let id = "editor-edit-block-" ^ uuid in
   if Lui_ui.host ctx = Lui_protocol.GenericHost then begin
-    let rec commit_on_leave () =
-      commit ()
-      |> Js.Promise.then_ (function
-        | None -> Js.Promise.resolve true
-        | Some title when Ui_effect.alive scope ->
-            (* Leave on deliberate navigation, but save any draft typed
-               while the rejected request was in flight first. *)
-            if draft () = title then Js.Promise.resolve true
-            else commit_on_leave ()
-        | Some _ -> Js.Promise.resolve false)
-      |> Js.Promise.catch (fun _ -> Js.Promise.resolve false)
+    S.on_window_close ~scope (fun () ->
+      let source = (read_model ()).source in
+      (* An untouched editor can still show the title from before a synced rename. *)
+      if source = initial_title then Js.Promise.resolve () else
+      let* result = commit ~closing:true () in
+      if result = `Saved && (read_model ()).source = source then begin
+        if Ui_effect.alive scope then discard ();
+        Js.Promise.resolve ()
+      end else begin
+        submitted := None;
+        Js.Promise.reject (Failure "Page title draft was not saved")
+      end);
+    let commit_on_leave () =
+      let* result = commit () in
+      (* Deliberate navigation can leave a rejected rename behind. *)
+      Js.Promise.resolve (result <> `Failed)
     in
     Page_ops.register_title_commit ~scope ~editor_id:id commit_on_leave
   end;
@@ -414,6 +471,14 @@ let title_tag_chips ~hover ~focused (page : Model.page) : t list =
    a no-op on their own page — so journals get no edit handler) *)
 let title_content (page : Model.page) : t =
   let uuid = Option.value page.page_uuid ~default:"" in
+  let click_interactive payload =
+    let x = Json_payload.num payload "clientX"
+    and y = Json_payload.num payload "clientY" in
+    match Ui_services.dom_element_at x y with
+    | Some target ->
+        target.Ui_services.closest Editor_keys.block_edit_exclusions <> None
+    | None -> false
+  in
   let events, on_event =
     match page.page_journal_day with
     | Some _ ->
@@ -424,7 +489,7 @@ let title_content (page : Model.page) : t =
             (fun _name payload ->
               let shift, interactive =
                 ( Json_payload.bool payload "shiftKey"
-                , Json_payload.bool payload "interactive" )
+                , click_interactive payload )
               in
               match page.page_uuid with
               | Some uuid when not shift && not interactive ->
@@ -439,7 +504,7 @@ let title_content (page : Model.page) : t =
             (fun _name payload ->
               let shift, interactive =
                 ( Json_payload.bool payload "shiftKey"
-                , Json_payload.bool payload "interactive" )
+                , click_interactive payload )
               in
               (* shift+click opens the page in the right sidebar (handled by
                  the document-level listener); starting title edit would
@@ -451,11 +516,8 @@ let title_content (page : Model.page) : t =
                   (Json_payload.num payload "clientX", Json_payload.num payload "clientY"));
                 Runtime.flush ())) )
   in
-  (* TODO(component): click needs the DOM payload (targetId/
-     interactive closest-walk/shiftKey) and blockid/containerid/
-     data-type are non-data-* attrs — needs a pointer_detail extension
-     (target element identity + interactive hit) and block attrs on the
-     block extension *)
+  (* TODO(component): blockid/containerid/data-type are non-data-* attrs —
+     needs block attrs on the block extension *)
   Logseq_el.el ~key:"pt-content"
     ~style_class:"block-content"
     ~id:("block-content-" ^ uuid) ~events:(String.concat " " events)
@@ -472,8 +534,9 @@ let title_content (page : Model.page) : t =
                [ box ~key:"pt-w"
                    ?accessibility_identifier:
                      (if uuid = "" then None else Some ("page-menu-title-" ^ uuid))
-                   [ Render.wrap ~cls:"block-title-wrap"
-                       ~self:uuid page.page_title ]
+                   [ Lui_elements.scoped (fun ctx ->
+                       reactive (Render.wrap ~cls:"block-title-wrap" ~self:uuid)
+                         (S.title_signal ctx page.page_uuid page.page_title)) ]
                ])
         ]
     ]
@@ -510,9 +573,6 @@ let page_plugin_slots ctx (page : Model.page) : t list =
            ~accessibility_identifier:(Plugin_host.item_slot it)
            [])
        (Plugin_host.ui_items_of_type "pagebar")
-
-let scope_of_route (r : Model.route) =
-  match r with Model.Block_zoom u -> "zoom-" ^ u | _ -> "main"
 
 let page_title_el (m : Model.t) (page : Model.page) : t =
  Lui_elements.custom (fun ctx parent ->
@@ -748,7 +808,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                        ~data_attrs:[ ("style", "width:100%") ]
                                     [ (if List.mem "logseq.class/Task" page.page_tag_idents then
                                          Properties_area.block_left_chips
-                                           ~page_title:true ~scope:(scope_of_route m.route) ~uuid
+                                           ~page_title:true ~first_line:None ~scope:(scope_of_route m.route) ~uuid
                                        else Logseq_el.nothing)
                                     ; box ~key:"pt-inner2" ~grow:1.
                                         ~style_class:"block-content-or-editor-inner"
@@ -828,6 +888,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
     ~style_class:"ls-page-title content title"
     ~data_attrs:
       [ ("data-testid", "page title")
+      ; ("data-page-uuid", Option.value page.page_uuid ~default:"")
       ; ("style", "border-radius:calc(var(--radius) - 4px)") ]
     body)
     ))
@@ -875,7 +936,7 @@ let foldable_content key inner : t =
    renders the grouped-by-page list *)
 
 let references_view ~page_uuid ~has_refs () : t =
-  (* Views owns loading, settled-empty and live worker refreshes. *)
+  (* Views owns visibility and live worker refreshes. *)
   if not has_refs then Logseq_el.nothing
   else
     column ~key:"refs" ~style_class:"references"
@@ -883,15 +944,14 @@ let references_view ~page_uuid ~has_refs () : t =
           [ Views_view.route_view ~virtualize:false ~kind:Views_state.KLinkedRefs
               ~owner:(Wire.Uuid page_uuid) ] ]
 
-(* Journals share the page reference view, including filters, grouping,
-   loading and worker-driven refreshes, rather than a captured row list. *)
+(* Journals share the page reference view's filters, grouping and refreshes. *)
 let journal_references_view (p : Model.page) : t =
   match p.Model.page_uuid with
   | None -> Logseq_el.nothing
   | Some uuid -> references_view ~page_uuid:uuid ~has_refs:true ()
 
 let () =
-  Router.prepare_views := (fun ~current route pages ->
+  Router.prepare_views := (fun ~current ?(linked_references = true) route pages ->
     let repo = Runtime.repo () in
     let open Promise_ext in
     let prepare (page : Model.page) =
@@ -899,14 +959,15 @@ let () =
       | None -> []
       | Some uuid when not page.page_recycled ->
           let owner = Wire.Uuid uuid in
-          let refs = Views_view.prepare ~current ~owner ~kind:Views_state.KLinkedRefs in
+          let refs = if linked_references then
+              [Views_view.prepare ~current ~owner ~kind:Views_state.KLinkedRefs] else [] in
           (match route with
-           | Model.Home | Model.Journals -> [refs]
+           | Model.Home | Model.Journals -> refs
            | _ when page.page_is_tag ->
-               [refs; Views_view.prepare ~current ~owner ~kind:(Views_state.KTagPage uuid)]
+               Views_view.prepare ~current ~owner ~kind:(Views_state.KTagPage uuid) :: refs
            | _ when page.page_is_property ->
-               [refs; Views_view.prepare ~current ~owner ~kind:(Views_state.KPropertyPage uuid)]
-           | _ -> [refs])
+               Views_view.prepare ~current ~owner ~kind:(Views_state.KPropertyPage uuid) :: refs
+           | _ -> refs)
       | Some _ -> [] in
     let views = match route with
       | Model.All_pages ->
@@ -1127,6 +1188,29 @@ let journal_section ?spacing ?body_spacing ms ~footer ~source : t =
     (column ~key:"journal-section" ~padding_horizontal:0 ~min_width:0
       ~data_attrs:(reactive page_wrap_attrs ps) [chrome])))
 
+(* Only interactive rows mount this branch. A fling crossing a date
+   renders its preview directly, without starting any body requests. *)
+let journal_row ?spacing ?body_spacing ms ~footer ~source =
+  let same_content a b =
+    let a = a.Outliner_projection.page and b = b.Outliner_projection.page in
+    a == b || (not a.page_outline_pending && not b.page_outline_pending && a.page_uuid = b.page_uuid)
+  in
+  reactive ~equal:same_content
+    (fun (section : Outliner_projection.section) ->
+      if not section.page.page_outline_pending then
+        journal_section ?spacing ?body_spacing ms ~footer ~source
+      else if not footer then
+        Flat_outliner.journal_preview ~library:false (Outliner_projection.Header section)
+          Outliner_projection.estimated_heading_height
+      else Lui_elements.scoped (fun ctx ->
+        Outline_viewport_state.after_attachment ctx (fun () ->
+          ignore (Router.load_journal_outline section.page
+            |> Js.Promise.catch (fun e ->
+              Ui_services.log_error ("Journal outline load failed", e);
+              Js.Promise.resolve ())));
+        Flat_outliner.journal_preview ~library:false (Outliner_projection.Footer section)
+          (Outline_motion.journal_footer_height section))) source
+
 let journals_view_ms (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let outline = Outline_viewport_state.ensure ctx ms in
@@ -1146,12 +1230,12 @@ let journals_view_ms (ms : Model.t Signal.signal) : t =
                   ~background:"hsl(var(--secondary))" []
               ; box ~width:0 ~grow:1. [] ] ])
     ; Flat_outliner.view ~state:outline ~library:false ~padding_horizontal:8
-        ~section_minimum_height:500.
+        ~section_minimum_height:Outliner_projection.journal_min_height
         ~section_body_minimum_height:(60. -. 28.)
         ~header:(fun ~source ->
-          journal_section ms ~footer:false ?spacing:None ?body_spacing:None ~source)
+          journal_row ms ~footer:false ?spacing:None ?body_spacing:None ~source)
         ~footer:(fun ~source ~body_spacing ~spacing ->
-          journal_section ms ~footer:true ?spacing ?body_spacing ~source)
+          journal_row ms ~footer:true ?spacing ?body_spacing ~source)
         ~on_end:(fun () -> ignore (!Runtime.journals_load_more ())) () ]))
 
 let not_found_view name : t =
@@ -1162,17 +1246,81 @@ let not_found_view name : t =
             ~value:((I18n.page_not_found ()) ^ name) [] ]
     ]
 
-(* cljs library/add-pages: secondary button opens a page-picker popup *)
-let library_add_pages_button : t =
- Lui_elements.scoped (fun _ ->
-  (box ~key:"lib-add" ~padding_horizontal:4
-    [ Ui_components.button ~key:"lib-add-btn" ~variant:`secondary ~icon:(`app "plus")
-        ~text:(I18n.t "library/add-existing-pages")
-        ~style_class:"ui__button"
-        ~on_press:(fun _ -> Runtime.send Action.Toggle_search)
-        []
-    ]
-  ))
+let library_page_picker ~repo ~library_uuid ~close =
+  Lui_elements.scoped (fun context ->
+    let selected = Signal.state context.Lui_ui.ui_scheduler [] in
+    let saving = Signal.state context.ui_scheduler false in
+    let alive () = Ui_effect.alive context.ui_scope && Runtime.repo () = repo in
+    let toggle uuid () =
+      if alive () && not (Runtime.signal_get saving) then
+        let keys = Runtime.signal_get selected in
+        Runtime.signal_set selected
+          (if List.mem uuid keys then List.filter ((<>) uuid) keys else uuid :: keys)
+    in
+    let apply () =
+      match Runtime.signal_get selected with
+      | [] -> ()
+      | pages when alive () && not (Runtime.signal_get saving) ->
+          Runtime.signal_set saving true;
+          let finish () =
+            if alive () then Runtime.signal_set saving false;
+            Js.Promise.resolve () in
+          ignore ((let* result =
+            Outliner_ops.apply_result
+              [Outliner_ops.move_blocks_bottom (List.rev pages) library_uuid] in
+            if alive () && Option.is_some result then close ();
+            finish ())
+            |> Js.Promise.catch (fun _ -> finish ()))
+      | _ -> ()
+    in
+    let search query =
+      if String.trim query = "" || not (alive ()) then Js.Promise.resolve []
+      else
+        let* results = Runtime.invoke3 "thread-api/search-blocks"
+          (Wire.String repo) (Wire.String query)
+          (Wire.Map [Wire.kw "enable-snippet?", Wire.Bool false;
+                     Wire.kw "page-only?", Wire.Bool true;
+                     Wire.kw "library-page-search?", Wire.Bool true]) in
+        Js.Promise.resolve (List.filter_map (fun result ->
+          match Wire.map_get_uuid result "block/uuid", Wire.map_get_string result "block/title" with
+          | Some uuid, Some title ->
+              Some (Properties_select.item ~key:uuid title (toggle uuid))
+          | _ -> None) (Wire.elems results)) in
+    column ~min_height:120 ~min_width:224 ~gap:8
+      [ Properties_select.view ~compact:true ~multiple_choices:true ~search_delay_ms:200
+          ~placeholder:(I18n.t "library/add-pages") ~selected_keys:(Signal.value selected)
+          ~on_search:(Some search) []
+      ; text ~key:"library-move-summary" ~font_size:"0.75rem" ~padding_horizontal:8
+          ~foreground:"hsl(var(--muted-foreground))"
+          ~value:(I18n.t "library/add-pages-move") []
+      ; row ~cross:`center ~gap:8 ~padding:4
+          [ text ~grow:1. ~font_size:"0.75rem"
+              ~foreground:"hsl(var(--muted-foreground))"
+              ~value:(reactive (function [] -> "" | pages -> I18n.selected_count (List.length pages))
+                 (Signal.value selected)) []
+          ; Ui_components.button ~size:`sm ~variant:`primary
+              ~label:(I18n.t "library/add-pages") ~text:(I18n.t "library/add-pages")
+              ~disabled:(reactive (fun selected saving -> selected = [] || saving)
+                (Signal.value selected) (Signal.value saving))
+              ~on_press:(fun _ -> apply ()) [] ] ])
+
+let library_add_pages_button library_uuid : t =
+  let anchor_id = "library-add-pages" in
+  row ~key:"lib-add" ~main:`start ~padding_horizontal:4 ~margin_top:16
+    [ Ui_components.with_props
+        [ Ui_components.Prop.hover_foreground "hsl(var(--foreground))" ]
+        (Ui_components.button ~key:"lib-add-btn" ~accessibility_identifier:anchor_id
+           ~variant:`secondary ~size:`sm ~icon:(`app "plus") ~main:`start
+           ~foreground:"hsl(var(--muted-foreground))"
+           ~text:(I18n.t "library/add-existing-pages") ~style_class:"ui__button"
+           ~on_press:(fun _ ->
+             Option.iter (fun anchor ->
+               Properties_popup.toggle_value anchor_id (fun ~key ~generation ->
+                 ignore (Properties_popup.open_anchored ~key ~generation ~keep_anchor:true
+                   ~padding:4 anchor (library_page_picker ~repo:(Runtime.repo ()) ~library_uuid
+                     ~close:(fun () -> Properties_state.remove_view_overlay key)))))
+               (Ui_services.dom_by_id anchor_id))
+           []) ]
 
 let empty_state () : t =
   column ~key:"empty" ~style_class:"page"
@@ -1220,6 +1368,9 @@ let title_row (m : Model.t) (page : Model.page) : t =
 (* reactive bodies mount a single node — display:contents keeps the segment
    transparent to .page-inner's grid so its children lay out like the
    direct rows the static build emitted *)
+let library_add_pages (page : Model.page) =
+  Option.to_list (Option.map library_add_pages_button page.page_uuid)
+
 let top_view (m : Model.t) : t =
   match m.route_page with
   | None -> Logseq_el.nothing
@@ -1230,7 +1381,7 @@ let top_view (m : Model.t) : t =
              (zoom_breadcrumbs page)
        | Model.Library ->
            box ~key:"ptl" ~display:`contents
-             [ title_row m page; library_add_pages_button ]
+             (title_row m page :: library_add_pages page)
        | _ ->
            if is_block_route page then
              (* cljs (when (and block? (not sidebar?)) breadcrumb) — a
@@ -1246,31 +1397,19 @@ let top_view (m : Model.t) : t =
                        blocks list inside .page-inner *)
                     Properties_area.bidi_area page ]
                 @
-                if page.page_is_library then [ library_add_pages_button ]
+                if page.page_is_library then library_add_pages page
                 else []))
 
-let top_key (p : Model.page option) =
+let top_key ~editing (p : Model.page option) =
   match p with
   | Some p ->
       Some
-        ( p.page_uuid, p.page_title, p.page_icon, Model.page_node_icon p, p.page_is_tag
+        ( p.page_uuid, (if editing then None else Some p.page_title)
+        , p.page_icon, Model.page_node_icon p, p.page_is_tag
         , p.page_is_property
         , p.page_is_library, p.page_db_collapsable, p.page_parents
         , p.page_journal_day, p.page_internal, p.page_built_in, p.page_add_object
         , p.page_tags, p.page_tag_idents, p.page_tag_uuids, p.page_tag_db_ids )
-  | None -> None
-
-let top_eq (a : Model.t) (b : Model.t) =
-  a.route = b.route
-  && a.editing_title = b.editing_title
-  && top_key a.route_page = top_key b.route_page
-
-let ref_flags (p : Model.page option) =
-  match p with
-  | Some p ->
-      Some
-        ( p.page_journal_day, p.page_is_tag, p.page_is_property
-        , p.page_uuid )
   | None -> None
 
 let same_page_route (a : Model.t) (b : Model.t) =
@@ -1280,6 +1419,20 @@ let same_page_route (a : Model.t) (b : Model.t) =
        when old_title <> "Recycle" && new_title <> "Recycle" ->
          old_page.page_uuid <> None && old_page.page_uuid = new_page.page_uuid
      | _ -> false
+
+let top_eq (a : Model.t) (b : Model.t) =
+  same_page_route a b
+  && a.editing_title = b.editing_title
+  (* A title acknowledgement must not remount an editor holding a newer draft. *)
+  && top_key ~editing:a.editing_title a.route_page = top_key ~editing:b.editing_title b.route_page
+
+let ref_flags (p : Model.page option) =
+  match p with
+  | Some p ->
+      Some
+        ( p.page_journal_day, p.page_is_tag, p.page_is_property
+        , p.page_uuid )
+  | None -> None
 
 (* Linked refs mount as soon as the page uuid exists. page_ref_count
    is a full index walk and must not gate the section or remount it
@@ -1316,7 +1469,7 @@ let unlinked_refs_el (m : Model.t) : t =
   | Some page ->
       (* cljs when-not class-page?/property-page? — the unlinked
          section is omitted entirely on node pages *)
-      if page.page_is_tag || page.page_is_property then Logseq_el.nothing
+      if not m.unlinked_exists || page.page_is_tag || page.page_is_property then Logseq_el.nothing
       else box ~key:"urefs" ~margin_left:4 ~margin_top:30 [ unlinked_references_view m ]
 
 (* Class and property objects share the same panel spacing in every container. *)
@@ -1336,7 +1489,7 @@ let object_tabs_el ?(view = Views_view.view) ~key_prefix (page : Model.page) : t
 let page_tabs_el (m : Model.t) : t =
   match m.Model.route_page with
   | Some page when page.Model.page_is_tag || page.Model.page_is_property ->
-      object_tabs_el ~view:(Views_view.route_view ~virtualize:false) ~key_prefix:"ptabs" page
+      object_tabs_el ~view:(Views_view.route_view ~virtualize:true) ~key_prefix:"ptabs" page
   | _ -> Logseq_el.nothing
 
 (* cljs page.cljs recycled? branch — soft-delete keeps the route and
@@ -1356,7 +1509,11 @@ let page_view_live (ms : Model.t Signal.signal) : t =
   let scope = scope_of_route m0.route in
   let library = m0.route = Model.Library ||
     (match m0.route_page with Some page -> page.page_is_library | None -> false) in
-  let header ~source:_ =
+  (* Object views own a virtual list. Keep them above the projected outline
+     so its header never mounts an entire table or a nested viewport. *)
+  let object_page = Option.exists (fun page ->
+    page.Model.page_is_tag || page.page_is_property) m0.route_page in
+  let heading () =
     Ui_components.with_props [Ui_components.Prop.padding_bottom 48]
     (column ~key:"page-heading" ~gap:32
       [ reactive ~equal:top_eq top_view ms
@@ -1367,15 +1524,17 @@ let page_view_live (ms : Model.t Signal.signal) : t =
             key a = key b)
           page_tabs_el ms ])
   in
-  let footer ~source ~body_spacing:_ ~spacing : t =
+  let footer ~source ~body_spacing:_ ~spacing:_ : t =
    Lui_elements.scoped (fun context ->
     let section = Signal.get source in
+    let footer_blocks (page : Model.page) =
+      if is_block_route page then
+        match page.page_blocks with block :: _ -> S.children_of block | [] -> []
+      else page.page_blocks in
     let flags = Signal.own_signal context.Lui_ui.ui_scope
         (Signal.map (fun section ->
           let page = section.Outliner_projection.page in
-          if is_block_route page then
-            (match page.page_blocks with block :: _ -> S.children_of block <> [], true | [] -> false, true)
-          else page.page_blocks <> [], false) source) in
+          footer_blocks page <> [], is_block_route page) source) in
     (column ~key:"page-footer"
       [ Ui_components.with_props [Ui_components.Prop.padding_bottom 64]
         (column ~key:"page-add" ~margin_left:(-20)
@@ -1388,23 +1547,19 @@ let page_view_live (ms : Model.t Signal.signal) : t =
               (column ~key:"page-blocks-minimum" ~style_class:"ls-page-blocks"
               [ Add_button.el ?puuid:section.page.page_uuid ~scope ~library
               ~previous_blank:(reactive (fun section collapse ->
-                Add_button.previous_blank ~scope section.Outliner_projection.page.page_blocks collapse)
+                Add_button.previous_blank ~scope (footer_blocks section.Outliner_projection.page) collapse)
                 source (S.collapse_sig ()))
-              ~flags:(fun _ -> flags) () ])
-          ; (match spacing with
-             | None -> Logseq_el.nothing
-             | Some spacing ->
-                 Ui_parts.int_prop Lui_protocol.HeightValue
-                   ~value:(reactive (fun value -> int_of_float (Float.ceil value)) spacing)
-                   (box ~key:"page-blocks-minimum-spacer" ~min_height:0 [])) ])
+              ~flags:(fun _ -> flags) () ]) ])
       ; reactive ~equal:linked_refs_eq linked_refs_el ms
       ; reactive ~equal:unlinked_refs_eq unlinked_refs_el ms ]))
   in
   Lui_elements.mount ctx ?parent (Ui_parts.class_signal ms page_cls
     (column ~key:"page" ~min_width:0 ~padding_horizontal:8
       ~data_attrs:(reactive wrap_attrs_of ms)
-      [ Flat_outliner.view ~state:outline ~library ~header
-          ~section_minimum_height:(60. -. 28.) ~section_blocks_only:true ~footer ()
+      [ (if object_page then heading () else Logseq_el.nothing)
+      ; Flat_outliner.view ~state:outline ~library
+          ~header:(fun ~source:_ -> if object_page then Logseq_el.nothing else heading ())
+          ~single_block_min_height:(60 - 28) ~footer ()
       ; Selection_bar.view ~model:ms () ])))
 
 let page_view_ms (ms : Model.t Signal.signal) : t =
@@ -1454,10 +1609,10 @@ let region (ms : Model.t Signal.signal) : t =
           && a.unlinked_open = b.unlinked_open)
     (fun (m : Model.t) ->
       match m.phase, m.route with
-      | Model.Failed message, _ ->
-          column ~key:"boot-failed" ~style_class:"page"
-            ~data_attrs:[ ("role", "alert") ]
-            [ text ~key:"boot-failed-message" ~value:message [] ]
+      | Model.Failed message, Model.All_graphs ->
+          column ~key:"boot-failed-graphs" ~style_class:"page"
+            [ boot_failure_banner message; Graphs_view.view ms ]
+      | Model.Failed message, _ -> boot_failure_view message
       | Model.Ready, (Model.Journals | Model.Home) ->
           (* cljs container.cljs: journals render inside a plain
              route-root div *)

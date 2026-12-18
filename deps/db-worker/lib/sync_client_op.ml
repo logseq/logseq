@@ -17,6 +17,7 @@ let client_ops_sql =
   ^ "outliner_op text,"
   ^ "undo_redo text,"
   ^ "forward_outliner_ops text,"
+  ^ "rebase_outliner_ops text,"
   ^ "inverse_outliner_ops text,"
   ^ "inferred_outliner_ops integer,"
   ^ "normalized_tx_data text,"
@@ -26,6 +27,23 @@ let client_ops_sql =
   ^ "asset_t integer,"
   ^ "asset_value text"
   ^ ")"
+
+let upload_fragments_sql =
+  {|create table if not exists sync_upload_fragments (
+       id text primary key,
+       parent_id text not null,
+       items text not null,
+       sent_after integer not null,
+       confirmed_at integer
+     )|}
+
+let upload_fragment_index_sql =
+  "create index if not exists idx_upload_fragments_parent on sync_upload_fragments(parent_id)"
+
+let upload_fragment_cleanup_sql =
+  {|create trigger if not exists sync_upload_fragment_cleanup
+    after update of pending on client_ops when new.pending = 0
+    begin delete from sync_upload_fragments where parent_id = new.tx_id; end|}
 
 let pending_index_sql =
   "create index if not exists idx_client_ops_pending_created on client_ops(kind, pending, created_at, id)"
@@ -61,6 +79,45 @@ let ensure_schema (db : Sqlite.db) =
     Sqlite.transaction db (fun () ->
         Sqlite.exec db ~sql:sync_meta_sql ~bind:[||];
         Sqlite.exec db ~sql:client_ops_sql ~bind:[||];
+        if Sqlite.query db
+             ~sql:"select 1 from pragma_table_info('client_ops') where name = 'rebase_outliner_ops'"
+             ~bind:[||] = [] then
+          Sqlite.exec db ~sql:"alter table client_ops add column rebase_outliner_ops text" ~bind:[||];
+        if Sqlite.query db
+             ~sql:"select 1 from pragma_table_info('client_ops') where name = 'history_id'"
+             ~bind:[||] = [] then begin
+          Sqlite.exec db ~sql:"alter table client_ops add column history_id text" ~bind:[||];
+          Sqlite.exec db ~sql:"alter table client_ops add column original_tx_data text" ~bind:[||];
+          Sqlite.exec db ~sql:"alter table client_ops add column history_blocked integer not null default 0" ~bind:[||]
+        end;
+        Sqlite.exec db ~sql:"create index if not exists idx_history_group on client_ops(history_id)" ~bind:[||];
+        Sqlite.exec db ~bind:[||] ~sql:
+          {|create table if not exists history_dependencies (
+              history_id text not null, dependency text not null,
+              primary key (dependency, history_id)) without rowid|};
+        Sqlite.exec db ~sql:"create index if not exists idx_history_dependencies on history_dependencies(history_id)" ~bind:[||];
+        Sqlite.exec db ~bind:[||] ~sql:
+          {|create trigger if not exists history_cleanup after delete on client_ops
+            when old.history_id = old.tx_id begin
+              delete from history_dependencies where history_id = old.tx_id;
+            end|};
+        Sqlite.exec db ~bind:[||] ~sql:
+          {|create table if not exists history_receipts (
+              id text primary key, parent_id text not null, items text not null, confirmed_at integer not null)|};
+        Sqlite.exec db ~sql:upload_fragments_sql ~bind:[||];
+        Sqlite.exec db ~sql:upload_fragment_index_sql ~bind:[||];
+        Sqlite.exec db ~sql:upload_fragment_cleanup_sql ~bind:[||];
+        (* A pre-upgrade compensation has no read set. Preserve the
+           complete row and known receipts instead of blindly resending. *)
+        Sqlite.exec db ~bind:[||] ~sql:
+          {|insert or ignore into history_receipts
+              select id, parent_id, items, confirmed_at from sync_upload_fragments
+              where confirmed_at is not null and parent_id in
+                (select tx_id from client_ops where pending = 1 and history_id is null
+                   and undo_redo in ('undo', 'redo'))|};
+        Sqlite.exec db ~bind:[||] ~sql:
+          {|update client_ops set pending = 0, failed = 1, history_blocked = 1, history_id = tx_id
+              where pending = 1 and history_id is null and undo_redo in ('undo', 'redo')|};
         Sqlite.exec db ~sql:sync_conflicts_sql ~bind:[||];
         Sqlite.exec db ~sql:pending_index_sql ~bind:[||];
         Sqlite.exec db ~sql:failed_index_sql ~bind:[||];
@@ -151,6 +208,103 @@ let store repo : Sqlite.db =
   ensure_schema db;
   db
 
+(* An undo and all its redos inherit the original transaction's read set.
+   The listener writes these rows in the same transaction as the outbox. *)
+let record_history repo ~tx_id ~source dependencies =
+  let db = store repo in
+  let root =
+    match source with
+    | None -> tx_id
+    | Some id ->
+        match row db "select history_id from client_ops where tx_id = ?" [text id] with
+        | Some r -> Option.value (col_text_opt r 0) ~default:tx_id
+        | None -> tx_id
+  in
+  run db "update client_ops set history_id = ? where tx_id = ?" [text root; text tx_id];
+  List.iter (fun key ->
+      run db "insert or ignore into history_dependencies(history_id,dependency) values (?,?)"
+        [text root; text key]) dependencies
+
+(* Session replay never decodes the upload intent. *)
+let history_transaction repo id ~undo =
+  let direction = Sqlite.Integer (if undo then 1L else 0L) in
+  match row (store repo)
+      {|select outliner_op, normalized_tx_data, reversed_tx_data
+        from client_ops where kind = 'tx' and tx_id = ?
+        and failed = 0 and history_blocked = 0
+        and case when ? then undo_redo in ('none', 'redo') else undo_redo = 'undo' end|}
+      [text id; direction] with
+  | Some r ->
+      (match col_text_opt r 1, col_text_opt r 2 with
+       | Some tx, Some reverse -> Some (col_text_opt r 0, read_transit tx, read_transit reverse)
+       | _ -> None)
+  | None -> None
+
+let history_blocked repo id =
+  Sync_state.has_client_ops_conn repo &&
+  Option.is_some (row (store repo)
+    "select 1 from client_ops where tx_id = ? and (history_blocked = 1 or failed = 1)" [text id])
+
+let owns_tx repo id =
+  Option.is_some (row (store repo) "select 1 from client_ops where tx_id = ?" [text id])
+
+(* A blocked group leaves the replay queue as a unit. Keep both the original
+   data and any accepted fragments before the pending cleanup trigger runs. *)
+let block_history db ~stop_upload root =
+  run db "update client_ops set history_blocked = 1 where history_id = ?" [text root];
+  if stop_upload then begin
+    run db
+      {|insert or ignore into history_receipts
+        select id, parent_id, items, confirmed_at from sync_upload_fragments
+        where confirmed_at is not null and parent_id in
+          (select tx_id from client_ops where history_id = ?)|} [text root];
+    run db
+      "update client_ops set failed = 1, pending = 0 where history_id = ? and pending = 1"
+      [text root]
+  end;
+  if stop_upload || row db "select 1 from client_ops where history_id = ? and pending = 1" [text root] = None then
+    run db "delete from history_dependencies where history_id = ?" [text root]
+
+let retain_history repo id =
+  if Sync_state.has_client_ops_conn repo then
+    let db = store repo in
+    run db
+      {|update client_ops set history_blocked = 1
+        where history_id = (select history_id from client_ops where tx_id = ?)|}
+      [text id]
+
+let matching_history db keys =
+  List.fold_left (fun roots key ->
+      rows db "select history_id from history_dependencies where dependency = ?" [text key]
+      |> List.fold_left (fun acc r -> Sync_state.SSet.add (col_text r 0) acc) roots)
+    Sync_state.SSet.empty keys
+
+(* A local background edit is already ordered after the earlier outbox
+   rows. Keep that order but never let older history undo the new edit. *)
+let invalidate_local_history repo keys =
+  let db = store repo in
+  Sync_state.SSet.iter (block_history db ~stop_upload:false) (matching_history db keys)
+
+let invalidate_history repo ~confirmed ~overwrites keys =
+  let db = store repo in
+  let roots = matching_history db keys in
+  if not (Sync_state.SSet.is_empty roots) then begin
+    Sync_journal_store.with_durable_write db (fun () ->
+        Sqlite.transaction db (fun () ->
+            Sync_state.SSet.iter (fun id ->
+                run db "update client_ops set pending = 0 where tx_id = ? and pending = 1" [text id])
+              confirmed;
+            Sync_state.SSet.iter (fun root ->
+                (* Existing semantic rebase can move a fresh copy away from a
+                   missing anchor. Never rebase a compensation this way. *)
+                let compensation_pending = Option.is_some (row db
+                    "select 1 from client_ops where history_id = ? and tx_id <> ? and pending = 1"
+                    [text root; text root]) in
+                let stop_upload = compensation_pending || overwrites root in
+                block_history db ~stop_upload root) roots));
+    Worker_state.drop_pending_local_tx_count repo
+  end
+
 let get_meta db k =
   match row db "select value from sync_meta where key = ?" [ text k ] with
   | Some r -> col_text_opt r 0
@@ -160,6 +314,16 @@ let set_meta db k v =
   run db
     "insert into sync_meta (key, value) values (?, ?) on conflict(key) do update set value = excluded.value"
     [ text k; text v ]
+
+let pending_snapshot_assets repo =
+  get_meta (store repo) "pending-snapshot-assets"
+
+let mark_snapshot_assets_pending repo graph_id =
+  set_meta (store repo) "pending-snapshot-assets" graph_id
+
+let clear_pending_snapshot_assets repo graph_id =
+  run (store repo) "delete from sync_meta where key = ? and value = ?"
+    [ text "pending-snapshot-assets"; text graph_id ]
 
 let update_graph_uuid repo graph_uuid =
   match graph_uuid with
@@ -186,19 +350,194 @@ let update_local_tx repo (t : int) =
    | _ -> ());
   set_meta st "local-tx" (string_of_int t)
 
-let reset_local_tx repo = set_meta (store repo) "local-tx" "0"
+(* The graph WAL can retain a shorter prefix than the client-ops WAL
+   after a power loss. Replay from the graph's position in that case. *)
+let rewind_local_tx repo ~applied =
+  match get_local_tx repo with
+  | Some processed when applied >= 0 && applied < processed ->
+      set_meta (store repo) "local-tx" (string_of_int applied)
+  | _ -> ()
+
+let journal_generation repo =
+  Option.value (get_meta (store repo) "journal-generation") ~default:""
+
+let checksum_format = "2"
+
+let write_local_checksum db checksum covered_tx =
+  run db
+    "insert into sync_meta (key, value) values (?, ?), (?, ?), (?, ?)
+     on conflict(key) do update set value = excluded.value"
+    [ text "db-sync/checksum"; text checksum
+    ; text "db-sync/checksum-covered-tx"; text (string_of_int covered_tx)
+    ; text "db-sync/checksum-format"; text checksum_format ]
+
+let settle_pending_tx db id =
+  run db "update client_ops set pending = 0, rebase_outliner_ops = null where kind = 'tx' and tx_id = ?"
+    [ text id ]
+
+let settle_upload_fragment db (id, t) =
+  run db
+    "update sync_upload_fragments set confirmed_at = ? where id = ? and sent_after < ? and confirmed_at is null"
+    [ int t; text id; int t ]
+
+let install_snapshot_checkpoint repo ~graph_id ~generation ~t ~verified_checksum ~repair_receipts =
+  let db = store repo in
+  (* Keep the successful replacement's outbox reset recoverable. If the
+     graph's install marker survives this commit, reopening must not wipe
+     the new generation's client ops again. *)
+  if get_meta db "journal-generation" <> Some generation then
+    Sync_journal_store.with_durable_write db (fun () ->
+        Sqlite.transaction db (fun () ->
+            (match repair_receipts with
+             | None ->
+                 run db "delete from client_ops" [];
+                 run db "delete from history_receipts" [];
+                 run db "delete from sync_upload_fragments" [];
+                 run db "delete from sync_conflicts" [];
+                 run db "delete from sync_meta" []
+             | Some receipts ->
+                 if get_meta db "graph-uuid" <> Some graph_id then failwith "Snapshot repair graph changed";
+                 List.iter (fun ((id, position) as receipt) ->
+                     if position <= 0 || position > t then failwith "Snapshot repair receipt exceeds its prefix";
+                     settle_pending_tx db id;
+                     settle_upload_fragment db receipt) receipts;
+                 (* A replacement snapshot proves receipt coverage but cannot
+                    prove the absence of an intervening write and restoration.
+                    Preserve pending compensations instead of rebasing them. *)
+                 rows db
+                   {|select distinct history_id from client_ops
+                     where history_id is not null and pending = 1 and undo_redo in ('undo', 'redo')|} []
+                 |> List.iter (fun r -> block_history db ~stop_upload:true (col_text r 0));
+                 run db "update client_ops set history_blocked = 1 where history_id is not null and pending = 0" [];
+                 run db "delete from sync_meta where key like 'db-sync/checksum%'" [];
+                 (* A server snapshot contains no local optimistic writes to undo. *)
+                 set_meta db "db-sync/pending-unapply-done" "1");
+            set_meta db "graph-uuid" graph_id;
+            set_meta db "journal-generation" generation;
+            set_meta db "local-tx" (string_of_int t);
+            Option.iter (fun (checksum, covered_tx) ->
+                write_local_checksum db checksum covered_tx) verified_checksum));
+  Worker_state.drop_pending_local_tx_count repo
+
+let reset_local_tx_state db generation =
+  (* Replies from before an upload reset cannot prove coverage of the
+     replacement journal, even when the graph keeps its UUID. *)
+  set_meta db "journal-generation" generation;
+  set_meta db "local-tx" "0";
+  run db "delete from sync_upload_fragments" []
+
+let reset_local_tx repo =
+  let db = store repo in
+  Sqlite.transaction db (fun () -> reset_local_tx_state db (Uuid_gen.uuid ()))
 
 (* cljs update-local-checksum — stores the checksum together with the
    graph commit (:max-tx) it covers. The checksum is written post-commit
    to the client-ops sqlite file, separate from the graph store, so
    process death between the two writes leaves it stale; the covered
    commit lets graph open detect that and recompute. *)
+let has_current_checksum_format repo =
+  get_meta (store repo) "db-sync/checksum-format" = Some checksum_format
+
 let update_local_checksum repo checksum covered_tx =
-  let st = store repo in
-  set_meta st "db-sync/checksum" checksum;
-  set_meta st "db-sync/checksum-covered-tx" (string_of_int covered_tx)
+  write_local_checksum (store repo) checksum covered_tx
 
 let get_local_checksum repo = get_meta (store repo) "db-sync/checksum"
+
+let snapshot_repair_pending_ids repo =
+  rows (store repo)
+    {|select tx_id from client_ops where kind = 'tx' and pending = 1
+      union select fragment.id from sync_upload_fragments as fragment
+              join client_ops as op on op.tx_id = fragment.parent_id
+              where fragment.confirmed_at is null and op.pending = 1|}
+    []
+  |> List.map (fun row -> col_text row 0)
+
+let legacy_recycle_checksum_key = "db-sync/checksum-exempted"
+
+let has_legacy_recycle_checksum repo =
+  get_meta (store repo) legacy_recycle_checksum_key = Some "1"
+
+let clear_legacy_recycle_checksum db =
+  run db "delete from sync_meta where key = ?" [ text legacy_recycle_checksum_key ]
+
+let replace_legacy_recycle_checksum repo checksum covered_tx =
+  let db = store repo in
+  Sqlite.transaction db (fun () ->
+      write_local_checksum db checksum covered_tx;
+      clear_legacy_recycle_checksum db)
+
+(* The wire fragment carries its own UUID. Persist its association with
+   the logical edit before sending, so a journal pull can confirm it
+   even when the socket response or the whole client is lost. *)
+let register_upload_fragment repo ~parent_id ~sent_after items =
+  let db = store repo in
+  let payload = Transit_codec.to_string (Wire.Array items) in
+  match row db
+          {|select id from sync_upload_fragments
+            where parent_id = ? and sent_after = ? and confirmed_at is null and items = ?|}
+          [ text parent_id; int sent_after; text payload ]
+  with
+  | Some r -> col_text r 0
+  | None ->
+      let id = Uuid_gen.uuid () in
+      Sync_journal_store.with_durable_write db (fun () ->
+          run db
+            "insert into sync_upload_fragments(id, parent_id, items, sent_after) values (?, ?, ?, ?)"
+            [ text id; text parent_id; text payload; int sent_after ]);
+      id
+
+let confirm_upload_fragments ?(prune = true) repo ~through receipts =
+  let db = store repo in
+  match row db "select 1 from sync_upload_fragments where confirmed_at is null limit 1" [] with
+  | None -> ()
+  | Some _ ->
+      Sqlite.transaction db (fun () ->
+          List.iter (settle_upload_fragment db) receipts;
+          (* A partial page can end before the receipt for an accepted fragment.
+             A complete pull settles all attempts sent before its journal head. *)
+          if prune then
+            run db "delete from sync_upload_fragments where confirmed_at is null and sent_after < ?"
+              [ int through ])
+
+let fragment_checkpoint repo =
+  let processed = Option.value (get_local_tx repo) ~default:0 in
+  match Worker_state.sqlite_conn repo, get_graph_uuid repo, Sync_state.confirmed_conn repo with
+  | Some graph, Some graph_id, Some conn when Option.is_some (Conn.db conn).storage_ref ->
+      (match Sync_journal_store.checkpoint graph ~graph_id ~generation:(journal_generation repo) with
+       | Some applied -> min applied processed
+       | None -> processed)
+  | _ -> processed
+
+type upload_receipts =
+  { by_parent : (string, Wire.t list list) Hashtbl.t
+  ; fragment_ids : Sync_state.SSet.t }
+
+let empty_upload_receipts () =
+  { by_parent = Hashtbl.create 1; fragment_ids = Sync_state.SSet.empty }
+
+let acknowledged_upload_fragments ?through repo : upload_receipts =
+  let receipts = empty_upload_receipts () in
+  if Sync_state.has_client_ops_conn repo then
+    match rows (store repo)
+            "select parent_id, items, confirmed_at, id from sync_upload_fragments where confirmed_at is not null"
+            []
+    with
+    | [] -> receipts
+    | fragments ->
+        let through = match through with Some t -> t | None -> fragment_checkpoint repo in
+        let fragment_ids = List.fold_left
+            (fun ids r ->
+               if col_int r 2 > through then ids
+               else begin
+                 let parent_id = col_text r 0 in
+                 let items = Wire.as_seq (read_transit (col_text r 1)) in
+                 let chunks = Option.value (Hashtbl.find_opt receipts.by_parent parent_id) ~default:[] in
+                 Hashtbl.replace receipts.by_parent parent_id (items :: chunks);
+                 Sync_state.SSet.add (col_text r 3) ids
+               end)
+            Sync_state.SSet.empty fragments in
+        { receipts with fragment_ids }
+  else receipts
 
 (* cljs get-local-checksum-covered-tx — the graph commit the stored
    checksum covers, None when never recorded. *)
@@ -206,24 +545,6 @@ let get_local_checksum_covered_tx repo : int option =
   match get_meta (store repo) "db-sync/checksum-covered-tx" with
   | Some s -> Common_util.parse_long ~radix:10 s
   | None -> None
-
-(* Persisted counterpart of the checksum-exempt? tx-meta: once exempt
-   writes exist, the stored checksum is a server image (it keeps tuples
-   for datoms the local gc retracted) and can legitimately diverge from
-   a local recompute. Persisted so reopen still knows. *)
-let mark_checksum_exempted repo : unit =
-  if Sync_state.has_client_ops_conn repo then
-    set_meta (store repo) "db-sync/checksum-exempted" "1"
-
-let checksum_exempted repo : bool =
-  Sync_state.has_client_ops_conn repo
-  && get_meta (store repo) "db-sync/checksum-exempted" = Some "1"
-
-(* exempted state must not outlive a fresh server image — the stored
-   checksum is re-anchored on initial upload and on (re)download *)
-let clear_checksum_exempted repo : unit =
-  if Sync_state.has_client_ops_conn repo then
-    set_meta (store repo) "db-sync/checksum-exempted" "0"
 
 (* under the display-conn model pending datoms never persist on the
    durable conn, so the old-model un-apply must run at most once — the
@@ -236,6 +557,121 @@ let pending_unapply_done repo : bool =
 let mark_pending_unapply_done repo : unit =
   if Sync_state.has_client_ops_conn repo then
     set_meta (store repo) "db-sync/pending-unapply-done" "1"
+
+let snapshot_publication_key = "pending-snapshot-publication"
+
+type snapshot_finalization =
+  { receipt : string
+  ; checksum : string option
+  }
+
+type graph_creation_mode = Snapshot | Empty_graph
+
+type graph_creation =
+  { creation_id : string
+  ; base : string
+  ; owner : string
+  ; e2ee : bool
+  ; mode : graph_creation_mode
+  }
+
+type snapshot_phase = Creating of graph_creation | Staging of int | Finalizing of snapshot_finalization
+
+type snapshot_publication =
+  { graph_id : string
+  ; phase : snapshot_phase
+  }
+
+let snapshot_publication repo =
+  if not (Sync_state.has_client_ops_conn repo) then None
+  else
+    match get_meta (store repo) snapshot_publication_key with
+    | None -> None
+    | Some raw ->
+        (match Wire.as_seq (read_transit raw) with
+         | [ Wire.String graph_id; Wire.String creation_id; Wire.String base; Wire.String owner; Wire.Bool e2ee ] ->
+             Some { graph_id; phase = Creating { creation_id; base; owner; e2ee; mode = Snapshot } }
+         | [ Wire.String graph_id; Wire.String creation_id; Wire.String base; Wire.String owner; Wire.Bool e2ee
+           ; Wire.Keyword "empty-graph" ] ->
+             Some { graph_id; phase = Creating { creation_id; base; owner; e2ee; mode = Empty_graph } }
+         | [ Wire.String graph_id; Wire.Int attempt ] -> Some { graph_id; phase = Staging attempt }
+         | [ Wire.String graph_id; Wire.String receipt; Wire.String checksum ] ->
+             Some { graph_id; phase = Finalizing { receipt; checksum = Some checksum } }
+         | [ Wire.String graph_id; Wire.String receipt ] ->
+             Some { graph_id; phase = Finalizing { receipt; checksum = None } }
+         | _ -> failwith "Invalid pending snapshot publication")
+
+let set_snapshot_staging db ~graph_id ~attempt =
+  set_meta db snapshot_publication_key
+    (write_transit (Wire.Array [ Wire.String graph_id; Wire.Int attempt ]))
+
+let reserve_graph_creation repo ~graph_id { creation_id; base; owner; e2ee; mode } =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          if snapshot_publication repo <> None then failwith "Graph setup is already pending";
+          let fields =
+            [ Wire.String graph_id; Wire.String creation_id; Wire.String base; Wire.String owner; Wire.Bool e2ee ]
+          in
+          let fields = match mode with
+            | Snapshot -> fields
+            | Empty_graph -> fields @ [ Wire.Keyword "empty-graph" ]
+          in
+          set_meta db snapshot_publication_key
+            (write_transit (Wire.Array fields))))
+
+let finish_empty_graph_creation repo ~graph_id =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          match snapshot_publication repo with
+          | Some { graph_id = target; phase = Creating { mode = Empty_graph; _ } } when target = graph_id ->
+              if Option.exists (( <> ) 0) (get_local_tx repo) then
+                failwith "New cloud graph already has a journal position";
+              set_meta db "graph-uuid" graph_id;
+              set_meta db "local-tx" "0";
+              run db "delete from sync_meta where key = ?" [ text snapshot_publication_key ]
+          | _ -> failwith "Empty graph reservation changed"))
+
+let begin_snapshot_staging repo ~graph_id tx_ids =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          (match snapshot_publication repo with
+           | Some { graph_id = target; phase = Creating { mode = Snapshot; _ } } when target = graph_id -> ()
+           | _ -> failwith "Snapshot graph reservation changed");
+          (* These edits are in the frozen base. Keep them in history
+             while staging and publication are retried. *)
+          List.iter (fun id ->
+              run db "update client_ops set pending = 2 where kind = 'tx' and pending = 1 and tx_id = ?"
+                [ text id ]) tx_ids;
+          mark_pending_unapply_done repo;
+          set_snapshot_staging db ~graph_id ~attempt:0));
+  Worker_state.drop_pending_local_tx_count repo
+
+let next_snapshot_attempt repo ~graph_id =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          match snapshot_publication repo with
+          | Some { graph_id = target; phase = Staging attempt } when target = graph_id ->
+              let attempt = attempt + 1 in
+              set_snapshot_staging db ~graph_id ~attempt;
+              attempt
+          | _ -> failwith "Snapshot is no longer staged for this graph"))
+
+let begin_snapshot_publication repo ~graph_id ~attempt ~receipt ~checksum ~covered_tx =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          if snapshot_publication repo <> Some { graph_id; phase = Staging attempt } then
+            failwith "Snapshot is no longer staged for this graph";
+          clear_legacy_recycle_checksum db;
+          update_local_checksum repo checksum covered_tx;
+          set_meta db snapshot_publication_key
+            (write_transit
+               (Wire.Array
+                  [ Wire.String graph_id; Wire.String receipt; Wire.String checksum ]))))
 
 let get_pending_local_tx_count repo : int =
   match Worker_state.pending_local_tx_count repo with
@@ -276,7 +712,6 @@ type local_tx_entry =
   { tx_id : string
   ; outliner_op : string option
   ; forward_outliner_ops : Wire.t list
-  ; inverse_outliner_ops : Wire.t list
   ; inferred_outliner_ops : bool
   ; undo_redo : string option
   ; tx : Wire.t
@@ -299,16 +734,15 @@ let row_to_pending_local_tx (r : Sqlite.row) : local_tx_entry =
       ; outliner_op = col_text_opt r 1
       ; undo_redo = col_text_opt r 2
       ; forward_outliner_ops = ops 3
-      ; inverse_outliner_ops = ops 4
-      ; inferred_outliner_ops = int_to_bool (col_int r 5)
-      ; tx = (match col_text_opt r 6 with Some s -> read_transit s | None -> Wire.Array [])
+      ; inferred_outliner_ops = int_to_bool (col_int r 4)
+      ; tx = (match col_text_opt r 5 with Some s -> read_transit s | None -> Wire.Array [])
       ; reversed_tx =
-          (match col_text_opt r 7 with Some s -> read_transit s | None -> Wire.Array [])
+          (match col_text_opt r 6 with Some s -> read_transit s | None -> Wire.Array [])
       }
   | None -> invalid_arg "client_ops tx row missing tx_id"
 
 let pending_tx_select =
-  "select tx_id, outliner_op, undo_redo, forward_outliner_ops, inverse_outliner_ops, inferred_outliner_ops, normalized_tx_data, reversed_tx_data from client_ops where kind = 'tx'"
+  "select tx_id, outliner_op, undo_redo, forward_outliner_ops, inferred_outliner_ops, normalized_tx_data, reversed_tx_data from client_ops where kind = 'tx'"
 
 type upsert_result =
   { created_at : Time.epoch_ms; should_inc_pending : bool }
@@ -316,7 +750,7 @@ type upsert_result =
 let upsert_local_tx_entry repo ~(tx_id : string)
     ?(created_at : Time.epoch_ms option) ?(pending = true)
     ?(failed = false) ~outliner_op ~undo_redo ~forward_outliner_ops
-    ~inverse_outliner_ops ~inferred_outliner_ops ~normalized_tx_data
+    ~inferred_outliner_ops ~normalized_tx_data
     ~reversed_tx_data () : upsert_result =
   let st = store repo in
   let existing =
@@ -340,12 +774,13 @@ let upsert_local_tx_entry repo ~(tx_id : string)
   let b i = Sqlite.Integer (Int64.of_int (if i then 1 else 0)) in
   run st
     ("insert into client_ops (kind, created_at, tx_id, pending, failed, outliner_op, undo_redo, "
-     ^ "forward_outliner_ops, inverse_outliner_ops, inferred_outliner_ops, "
+     ^ "forward_outliner_ops, inferred_outliner_ops, "
      ^ "normalized_tx_data, reversed_tx_data) "
-     ^ "values ('tx', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+     ^ "values ('tx', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
      ^ "on conflict(tx_id) do update set created_at = excluded.created_at, pending = excluded.pending, "
      ^ "failed = excluded.failed, outliner_op = excluded.outliner_op, undo_redo = excluded.undo_redo, "
-     ^ "forward_outliner_ops = excluded.forward_outliner_ops, inverse_outliner_ops = excluded.inverse_outliner_ops, "
+     ^ "forward_outliner_ops = excluded.forward_outliner_ops, "
+     ^ "rebase_outliner_ops = null, "
      ^ "inferred_outliner_ops = excluded.inferred_outliner_ops, normalized_tx_data = excluded.normalized_tx_data, "
      ^ "reversed_tx_data = excluded.reversed_tx_data")
     [ Sqlite.Integer (Time.epoch_ms_to_int64 created_at')
@@ -355,23 +790,41 @@ let upsert_local_tx_entry repo ~(tx_id : string)
     ; text_opt (kw_to_str outliner_op)
     ; text_opt (kw_to_str undo_redo)
     ; text (write_transit (Wire.Array forward_outliner_ops))
-    ; text (write_transit (Wire.Array inverse_outliner_ops))
     ; b inferred_outliner_ops
     ; text (write_transit normalized_tx_data)
     ; text (write_transit reversed_tx_data)
     ];
   { created_at = created_at'; should_inc_pending = should_inc_pending }
 
-(* After an op-path replay succeeds the resolved, canonical tx replaces
-   the stored one and the forward ops are consumed — later rebuilds,
-   uploads, and confirms all see the same concrete tx data. *)
-let update_local_tx_resolved repo (tx_id : string)
+(* Rebuilding and sending use the resolved datoms. Keep the surviving
+   intent while the row is pending, in case a newer base invalidates
+   those datoms. History continues to use the resolved transaction. *)
+let update_local_tx_resolved ?(failed_saves = ([], [])) ?rebase_ops repo (tx_id : string)
     (normalized_tx_data : Wire.t) : unit =
-  run (store repo)
-    "update client_ops set normalized_tx_data = ?, forward_outliner_ops = ? where kind = 'tx' and tx_id = ?"
-    [ text (write_transit normalized_tx_data)
-    ; text (write_transit (Wire.Array []))
-    ; text tx_id ]
+  let db = store repo in
+  let replace () =
+    run db
+      {|update client_ops set
+          original_tx_data = case when history_id is not null then coalesce(original_tx_data, normalized_tx_data) end,
+          normalized_tx_data = ?, forward_outliner_ops = ?, rebase_outliner_ops = ?
+        where kind = 'tx' and tx_id = ?|}
+      [ text (write_transit normalized_tx_data)
+      ; text (write_transit (Wire.Array []))
+      ; text_opt (Option.map (fun ops -> write_transit (Wire.Array ops)) rebase_ops)
+      ; text tx_id ] in
+  match failed_saves with
+  | [], _ -> replace ()
+  | items, ops ->
+      (* Keep the uploadable remainder in its original queue position.
+         A failed record retains the missing blocks' unsent edits. Both
+         changes must survive a restart together. *)
+      Sync_journal_store.with_durable_write db (fun () ->
+          Sqlite.transaction db (fun () ->
+              ignore (upsert_local_tx_entry repo ~tx_id:(Uuid_gen.uuid ())
+                ~pending:false ~failed:true ~outliner_op:(Some "save-block") ~undo_redo:None
+                ~forward_outliner_ops:ops ~inferred_outliner_ops:false
+                ~normalized_tx_data:(Wire.Array items) ~reversed_tx_data:(Wire.Array []) ());
+              replace ()))
 
 let get_local_tx_entry repo (tx_id : string) : local_tx_entry option =
   if not (Sync_state.uuid_string tx_id) then None
@@ -383,6 +836,20 @@ let get_local_tx_entry repo (tx_id : string) : local_tx_entry option =
     with
     | Some r -> Some (row_to_pending_local_tx r)
     | None -> None
+
+let install_bootstrap_outbox repo ops
+    ({ tx_id; tx_data; reversed_tx_data } : Sync_journal_store.bootstrap_outbox) =
+  Sync_journal_store.with_durable_write ops (fun () ->
+      Sqlite.transaction ops (fun () ->
+          if get_local_tx repo = None then update_local_tx repo 0;
+          if row ops "select 1 from client_ops where tx_id = ?" [ text tx_id ] = None then
+            ignore (upsert_local_tx_entry repo ~tx_id
+                      ~outliner_op:None ~undo_redo:(Some "none")
+                      ~forward_outliner_ops:[]
+                      ~inferred_outliner_ops:true ~normalized_tx_data:tx_data
+                      ~reversed_tx_data ());
+          mark_pending_unapply_done repo));
+  Worker_state.drop_pending_local_tx_count repo
 
 let get_pending_local_txs repo ?(limit : int option) () : local_tx_entry list =
   let sql =
@@ -473,11 +940,9 @@ let get_pending_local_txs_in repo (tx_ids : string list) : local_tx_entry list =
            |> List.map row_to_pending_local_tx)
     (chunks [] tx_ids)
 
-(* lean pending row for the upload/replay/confirm/count hot paths:
-   decodes normalized_tx_data eagerly and forward_outliner_ops only on
-   first use — the inverse ops, reversed tx, undo_redo and inferred
-   flags stay on the full local_tx_entry decode (undo/redo, un-apply,
-   history ops, tests). *)
+(* Upload reads the saved rebase ops after resolution and the original
+   forward ops before resolution. History reads the full local_tx_entry
+   and keeps its own view of the forward ops. *)
 type pending_tx_row =
   { tx_id : string
   ; outliner_op : string option
@@ -501,7 +966,7 @@ let row_to_pending_tx_row (r : Sqlite.row) : pending_tx_row =
   | None -> invalid_arg "client_ops tx row missing tx_id"
 
 let pending_tx_row_select =
-  "select tx_id, outliner_op, normalized_tx_data, forward_outliner_ops from client_ops where kind = 'tx'"
+  "select tx_id, outliner_op, normalized_tx_data, coalesce(rebase_outliner_ops, forward_outliner_ops) from client_ops where kind = 'tx'"
 
 let get_pending_tx_rows repo ?(limit : int option) () : pending_tx_row list =
   let sql =
@@ -609,39 +1074,36 @@ let mark_pending_txs_false repo (tx_ids : string list) : int =
   let st = store repo in
   let ids = List.filter Sync_state.uuid_string tx_ids in
   let n = List.length (List.filter (pending_tx_id st) ids) in
-  List.iter
-    (fun id ->
-       run st "update client_ops set pending = 0 where kind = 'tx' and tx_id = ?"
-         [ text id ])
-    ids;
+  List.iter (settle_pending_tx st) ids;
   n
 
 let mark_failed_txs repo (tx_ids : string list) : int =
   let st = store repo in
   let ids = List.filter Sync_state.uuid_string tx_ids in
-  let n = List.length (List.filter (pending_tx_id st) ids) in
-  List.iter
-    (fun id ->
-       run st
-         "update client_ops set pending = 0, failed = 1 where kind = 'tx' and tx_id = ?"
-         [ text id ])
-    ids;
-  n
+  Sync_journal_store.with_durable_write st (fun () ->
+      Sqlite.transaction st (fun () ->
+          List.fold_left (fun removed id ->
+              match row st "select history_id from client_ops where kind = 'tx' and tx_id = ? and pending = 1"
+                      [text id] with
+              | None -> removed
+              | Some r ->
+                  match col_text_opt r 0 with
+                  | None ->
+                      run st "update client_ops set pending = 0, failed = 1, rebase_outliner_ops = null where tx_id = ?"
+                        [text id];
+                      removed + 1
+                  | Some root ->
+                      let count = match row st "select count(*) from client_ops where history_id = ? and pending = 1"
+                          [text root] with
+                        | Some count -> col_int count 0
+                        | None -> assert false in
+                      block_history st ~stop_upload:true root;
+                      removed + count)
+            0 ids))
 
-(* client-op/history-action-ops-by-tx-id — feeds Undo_redo hook *)
 (* apply-txs/clear-pending-txs! — mark every pending tx non-pending *)
 let clear_pending_txs repo : int =
   mark_pending_txs_false repo (get_pending_local_tx_ids repo ())
-
-let history_action_ops_by_tx_id repo (tx_id : string)
-    : (string * Wire.t) list option =
-  match get_local_tx_entry repo tx_id with
-  | Some e ->
-      let ops_or_nil = function [] -> Wire.Nil | ops -> Wire.Array ops in
-      Some
-        [ "db-sync/forward-outliner-ops", ops_or_nil e.forward_outliner_ops
-        ; "db-sync/inverse-outliner-ops", ops_or_nil e.inverse_outliner_ops ]
-  | None -> None
 
 (* ---- asset ops ---- *)
 
@@ -750,6 +1212,20 @@ let add_all_exists_asset_as_ops repo =
                 ; Wire.Map [ Wire.Keyword "block-uuid", Wire.Uuid u ] ])
            uuids)
 
+let complete_snapshot_publication repo ~graph_id ~receipt =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          match snapshot_publication repo with
+          | Some { graph_id = target; phase = Finalizing final }
+            when target = graph_id && final.receipt = receipt ->
+            run db "update client_ops set pending = 0, rebase_outliner_ops = null where kind = 'tx' and pending = 2" [];
+            reset_local_tx_state db receipt;
+            add_all_exists_asset_as_ops repo;
+            run db "delete from sync_meta where key = ?" [ text snapshot_publication_key ]
+          | _ -> ()));
+  Worker_state.drop_pending_local_tx_count repo
+
 let get_unpushed_asset_ops_count repo : int =
   match
     row (store repo)
@@ -758,20 +1234,48 @@ let get_unpushed_asset_ops_count repo : int =
   | Some r -> col_int r 0
   | None -> 0
 
-let get_all_asset_ops repo : Wire.t list =
-  rows (store repo)
-    "select asset_op, asset_t, asset_value from client_ops where kind = 'asset' order by id asc"
+type asset_op_kind = Update_asset | Remove_asset
+
+type queued_asset_op =
+  { id : int64
+  ; uuid : string
+  ; kind : asset_op_kind
+  ; t : int
+  ; value : Wire.t
+  }
+
+let queued_asset_ops db : queued_asset_op list =
+  rows db
+    "select asset_op, asset_t, asset_value, id from client_ops where kind = 'asset' order by id asc"
     []
   |> List.filter_map (fun r ->
-         let op_type = col_text_opt r 0 in
-         let t = col_int r 1 in
-         match (op_type, col_text_opt r 2) with
-         | Some op_type, Some s ->
-             let value = read_transit s in
+         let kind =
+           match col_text_opt r 0 with
+           | Some "update-asset" -> Some Update_asset
+           | Some "remove-asset" -> Some Remove_asset
+           | _ -> None
+         in
+         match kind, col_text_opt r 2 with
+         | Some kind, Some payload ->
+             let value = read_transit payload in
              (match Wire.get "block-uuid" value with
-              | Some _ -> Some (local_asset_op_map op_type t value)
-              | None -> None)
+              | Some (Wire.Uuid uuid | Wire.String uuid) ->
+                  Some { id = col_int64 r 3; uuid; kind; t = col_int r 1; value }
+              | _ -> None)
          | _ -> None)
+
+let get_all_asset_ops repo : Wire.t list =
+  queued_asset_ops (store repo)
+  |> List.map (fun op ->
+         let kind = match op.kind with Update_asset -> "update-asset" | Remove_asset -> "remove-asset" in
+         local_asset_op_map kind op.t op.value)
+
+let asset_op_is_pending db op =
+  Option.is_some
+    (row db "select 1 from client_ops where kind = 'asset' and id = ?" [ Sqlite.Integer op.id ])
+
+let complete_asset_op db op =
+  run db "delete from client_ops where kind = 'asset' and id = ?" [ Sqlite.Integer op.id ]
 
 let remove_asset_op repo (asset_uuid : string) =
   run (store repo)
@@ -780,14 +1284,20 @@ let remove_asset_op repo (asset_uuid : string) =
 
 let cleanup_finished_history_ops repo (protected_tx_ids : string list) : int =
   let st = store repo in
-  let protected_set = protected_tx_ids in
+  let protected_set =
+    List.fold_left (fun ids id ->
+        match row st "select history_id from client_ops where tx_id = ?" [text id] with
+        | Some r -> Sync_state.SSet.add (Option.value (col_text_opt r 0) ~default:id) ids
+        | None -> ids) Sync_state.SSet.empty protected_tx_ids in
   let ids =
     rows st
-      "select tx_id from client_ops where kind = 'tx' and pending = 0 and failed = 0 and tx_id is not null"
+      {|select tx_id, history_id from client_ops c where kind = 'tx' and pending = 0
+        and failed = 0 and history_blocked = 0 and tx_id is not null
+        and not exists (select 1 from client_ops p where p.history_id = c.history_id and p.pending = 1)|}
       []
     |> List.filter_map (fun r ->
            match col_text_opt r 0 with
-           | Some id when not (List.mem id protected_set) -> Some id
+           | Some id when not (Sync_state.SSet.mem (Option.value (col_text_opt r 1) ~default:id) protected_set) -> Some id
            | _ -> None)
   in
   List.iter

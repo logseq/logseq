@@ -9,7 +9,7 @@ let has_text env text sel =
 
 let select_view_type env view_type =
   let* () = Pw.click env "button[aria-label='View Type']" in
-  Pw.click_l (Util.get_by_text env view_type true)
+  Pw.click_l (Pw.get_by_role env ~name:view_type "button")
 
 let seed_table_view env tag_name =
   let* container_page = Ls_page.get_page_name env in
@@ -162,19 +162,16 @@ let () =
     let rec go = function
       | [] -> Js.Promise.resolve ()
       | title :: rest ->
-          let* () =
-            Pw.click_l
-              (Playwright.locator_locator
-                 (has_text env title ".ls-view-body .ls-table-row")
-                 "[data-table-row-select]")
-          in
+          let row = has_text env title ".ls-view-body .ls-table-row" in
+          let* () = Playwright.hover row in
+          let* () = Pw.click_l (Playwright.locator_locator row "[aria-label='Select row']") in
           go rest
     in
     let* () = go [ "Alpha table object"; "Beta table object" ] in
-    let* _ = E2e_assert.is_visible env ".ls-table-actions" in
+    let* _ = E2e_assert.is_visible env ".table-action-bar" in
     let* _ =
       E2e_assert.is_visible_l
-        (has_text env "2" ".ls-table-actions .selection-count")
+        (Util.get_by_text env "Selected: 2" true)
     in
     Fixtures.validate_graph env)
 
@@ -184,26 +181,19 @@ let () =
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
     let* page_name = Ls_page.get_page_name env in
-    let* () = Util.search_and_click env "Go to all pages" in
+    let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
     let* _ = E2e_assert.is_visible env ".ls-all-pages" in
+    let row = has_text env page_name ".ls-view-body .ls-table-row" in
+    let* () = Playwright.hover row in
+    let* _ = Pw.click_l (Playwright.locator_locator row "[aria-label='Select row']") in
+    let* _ = E2e_assert.is_visible env ".table-action-bar" in
+    let* _ = Pw.click env ".table-action-bar button[aria-label='Delete']" in
+    let* _ = E2e_assert.is_visible env "[role=alertdialog]" in
+    let* _ = E2e_assert.is_visible env "#ls-confirm-title" in
     let* () =
-      Pw.click_l
-        (Playwright.locator_locator
-           (has_text env page_name ".ls-view-body .ls-table-row")
-           "[data-table-row-select]")
+      Pw.click_l (has_text env "Cancel" "[role=alertdialog] button")
     in
-    let* _ = E2e_assert.is_visible env ".ls-table-actions" in
-    let* () =
-      Playwright.click ~timeout:10000.
-        (Playwright.locator_first
-           (Pw.q env ".ls-table-actions button:has(.ls-icon-trash)"))
-    in
-    let* _ = E2e_assert.is_visible env ".ui__dialog-content" in
-    let* _ = E2e_assert.is_visible env "#modal-headline" in
-    let* () =
-      Pw.click_l (has_text env "Cancel" ".ui__dialog-content button")
-    in
-    let* _ = E2e_assert.is_hidden env ".ui__dialog-content" in
+    let* _ = E2e_assert.is_hidden env "[role=alertdialog]" in
     Fixtures.validate_graph env)
 
 let () =
@@ -553,4 +543,51 @@ let () =
       E2e_assert.is_visible_l
         (has_text env "Beta table object" ".ls-view-body .ls-table-row")
     in
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "gallery-packs-rows-and-selects-like-table" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* container = Ls_page.get_page_name env in
+    let tag = "gallery-pack-and-select" in
+    let* _ = Api.ls_api_call env "editor.createTag" [| Api.str tag |] in
+    let rec seed n =
+      if n = 0 then Js.Promise.resolve ()
+      else
+        let* _ = Api.ls_api_call env "editor.insertBlock"
+            [| Api.str container; Api.str (Printf.sprintf "Gallery card %d #%s" n tag) |] in
+        seed (n - 1)
+    in
+    let* () = seed 8 in
+    let* () = Ls_page.goto_page env tag in
+    let* _ = Pw.click env ".views button.ls-add-view" in
+    let* () = select_view_type env "Gallery View" in
+    let cards = Pw.q env ".ls-card-item" in
+    let* _ = E2e_assert.have_count_l cards 8 in
+    let* _ = Pw.eval_js env
+        "document.querySelector('.ls-view-body').style.maxWidth = '720px'" in
+    let rows_js =
+      "Array.from(document.querySelectorAll('.ls-card-item')).reduce((rows, el) => {        const y = Math.round(el.getBoundingClientRect().top);        rows[y] = (rows[y] || 0) + 1; return rows; }, {})" in
+    let rec packing attempts =
+      let* packed = Pw.eval_js env
+          ("Object.values(" ^ rows_js ^ ").join(',') === '3,3,2'") in
+      if packed || attempts = 0 then Js.Promise.resolve packed
+      else let* () = Pw.wait_timeout env 50. in packing (attempts - 1)
+    in
+    let* packed = packing 60 in
+    Fest.equal packed true Fest.expect;
+    let first = Playwright.locator_first cards in
+    let* () = Playwright.hover first in
+    let* _ = Pw.click_l (Playwright.locator_locator first "[aria-label='Select row']") in
+    let select_all = Pw.get_by_role env ~name:"Select all" "checkbox" in
+    let* _ = Pw.click_l select_all in
+    let* _ = E2e_assert.is_visible_l (Util.get_by_text env "Selected: 8" true) in
+    let* _ = Pw.click_l select_all in
+    let* _ = E2e_assert.is_hidden_l select_all in
+    let before = Pw.url env in
+    let* _ = Pw.click_l (Playwright.locator_locator first "button[aria-label^='Open ']") in
+    let* _ = E2e_assert.is_hidden_l first in
+    let after = Pw.url env in
+    Fest.equal (after <> before) true Fest.expect;
     Fixtures.validate_graph env)

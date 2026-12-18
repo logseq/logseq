@@ -109,7 +109,7 @@ let pw_input ?height ?label ctx ~key ~placeholder ~autofocus ~value ~on_enter =
       (fun vis ->
         let ctor = if vis then Ui_components.text_field else Ui_components.secure_field in
         ctor ~key:(key ^ "-i")
-          ~style_class:"form-input"
+          ~style_class:"form-input" ~grow:1. ~min_width:0
           ?height ?label ~placeholder ~autofocus
           ~text_signal:(Signal.value value)
           ~on_input:(fun text -> Signal.set value text)
@@ -117,29 +117,31 @@ let pw_input ?height ?label ctx ~key ~placeholder ~autofocus ~value ~on_enter =
           [])
       (Signal.value visible)
   in
-  row ~key ~style_class:"ls-toggle-password-input" ~cross:`center
-    [ field
-    ; if_
-        ~test:
-          (Logseq_el.own ctx
-             (Signal.map (fun v -> v <> "") (Signal.value value)))
-        (Ui_components.with_props
-           [ Ui_components.Prop.position `absolute
-           ; Ui_components.Prop.inset_right 4.
-           ; Ui_components.Prop.inset_top 6.
-           ; Ui_components.Prop.opacity 0.6
-           ; Ui_components.Prop.hover_opacity 1.
-           ; Ui_components.Prop.cursor `pointer ]
-           (Ui_components.icon_button ~key:(key ^ "-eye") ~variant:`ghost
-           ~style_class:"ls-eye-btn"
-           ~label:(I18n.t "encryption/toggle-password-visibility")
-           ~icon:(reactive
-                    (fun vis -> if vis then `app "eye-off" else `app "eye")
-                    (Signal.value visible))
-           ~on_press:(fun _ ->
-             Runtime.signal_set visible (not (Runtime.signal_get visible)))
-           []))
-    ]
+  Ui_components.with_props [ Ui_components.Prop.position `relative ]
+    (row ~key ~style_class:"ls-toggle-password-input" ~cross:`center
+       ~container_relative_frame:`horizontal
+       [ field
+       ; if_
+           ~test:
+             (Logseq_el.own ctx
+                (Signal.map (fun v -> v <> "") (Signal.value value)))
+           (Ui_components.with_props
+              [ Ui_components.Prop.position `absolute
+              ; Ui_components.Prop.inset_right 4.
+              ; Ui_components.Prop.inset_top 6.
+              ; Ui_components.Prop.opacity 0.6
+              ; Ui_components.Prop.hover_opacity 1.
+              ; Ui_components.Prop.cursor `pointer ]
+              (Ui_components.icon_button ~key:(key ^ "-eye") ~variant:`ghost
+                 ~style_class:"ls-eye-btn"
+                 ~label:(I18n.t "encryption/toggle-password-visibility")
+                 ~icon:(reactive
+                          (fun vis -> if vis then `app "eye-off" else `app "eye")
+                          (Signal.value visible))
+                 ~on_press:(fun _ ->
+                   Runtime.signal_set visible (not (Runtime.signal_get visible)))
+                 []))
+       ])
 
 let view (r : Dialogs_state.ui_request) : t =
  Lui_elements.scoped (fun ctx ->

@@ -94,6 +94,9 @@ val screenshot : path:'a -> page -> 'b Js.Promise.t
 external page_wait_for_url : page -> 'a -> 'opts Js.t -> unit Js.Promise.t
   = "waitForURL"
 [@@mel.send]
+external keyboard_down : keyboard -> string -> unit Js.Promise.t = "down" [@@mel.send]
+external keyboard_up : keyboard -> string -> unit Js.Promise.t = "up" [@@mel.send]
+
 val keyboard_press : ?delay:float -> keyboard -> string -> unit Js.Promise.t
 external keyboard_insert_text :
   keyboard -> string -> unit Js.Promise.t = "insertText" [@@mel.send]

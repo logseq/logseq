@@ -17,16 +17,17 @@ type reconnect_state =
 
 module SSet = Set.Make (String)
 
-(* in-flight upload batch tracked for response timeout reporting *)
+type upload_response =
+  | Awaiting_response of Timers.timer option
+  | Closing_socket
+
+(* The response names fragments by wire ID while the outbox uses parent IDs. *)
 type upload_request =
-  { tx_ids : string list
+  { entries : (string * string) list
   ; outliner_ops : string list
-  ; large_upload_progress : Wire.t list
   ; t_before : int option
-  ; tx_datas : (string * Wire.t) list
-  ; mutable sent_at : Time.monotonic_ms
-  ; mutable timer : Timers.timer option
-  }
+  ; sent_at : Time.monotonic_ms
+  ; mutable response : upload_response }
 
 (* ws endpoint — a real ws or a fake driver installed by tests (the cljs
    fake-websocket driver equivalent). *)
@@ -75,26 +76,53 @@ let same_ws_endpoint (a : ws_endpoint) (b : ws_endpoint) : bool =
   | Fake_ws x, Fake_ws y -> x == y
   | _ -> false
 
+type ws_state =
+  | Ws_inactive
+  | Ws_connecting
+  | Ws_open
+  | Ws_closed
+  | Ws_stopped
+
+let string_of_ws_state = function
+  | Ws_inactive -> "inactive"
+  | Ws_connecting -> "connecting"
+  | Ws_open -> "open"
+  | Ws_closed -> "closed"
+  | Ws_stopped -> "stopped"
+
+type journal_request_kind = Hello | Pull of int
+
+type journal_request =
+  { kind : journal_request_kind
+  ; sent_at : Time.monotonic_ms
+  }
+
 type client =
   { repo : string
   ; mutable ws : ws_endpoint option
   ; mutable graph_id : string option
-  ; send_queue : unit Db_worker_effect.t ref
-  ; receive_queue : unit Db_worker_effect.t ref
+  ; mutable send_queue : unit Db_worker_effect.t ref
+  ; mutable receive_queue : unit Db_worker_effect.t ref
   ; asset_queue : unit Db_worker_effect.t ref
-  ; pending_pull_since : int option ref
-  ; inflight : string list ref
-  ; discarded_overlay_tx_ids : string list ref (* partial rejects awaiting projection rebuild *)
+  ; pending_journal_request : journal_request option ref
   ; upload_request : upload_request option ref
   ; last_sync_error : Wire.t option ref
   ; reconnect : reconnect_state ref
   ; stale_kill_timer : Timers.timer option ref
   ; last_ws_message_ts : Time.monotonic_ms ref
   ; online_users : Wire.t list ref
-  ; ws_state : string ref (* "inactive" | "connecting" | "open" | "closed" | "stopped" *)
+  ; ws_state : ws_state ref
   ; conn_gen : int ref (* connection generation — bumped on stop/connect;
                           ws event handlers ignore events from an older
                           generation (cljs detach-ws-handlers! before close) *)
+  }
+
+(* A snapshot is the endpoint and generation captured when an asynchronous
+   operation starts. Both must still match when it finishes; checking only
+   one half can admit work from a stale socket or an unrelated reconnect. *)
+type connection_snapshot =
+  { snapshot_generation : int
+  ; snapshot_endpoint : ws_endpoint option
   }
 
 let new_client repo : client =
@@ -104,18 +132,53 @@ let new_client repo : client =
   ; send_queue = ref (Db_worker_effect.pure ())
   ; receive_queue = ref (Db_worker_effect.pure ())
   ; asset_queue = ref (Db_worker_effect.pure ())
-  ; pending_pull_since = ref None
-  ; inflight = ref []
-  ; discarded_overlay_tx_ids = ref []
+  ; pending_journal_request = ref None
   ; upload_request = ref None
   ; last_sync_error = ref None
   ; reconnect = ref { attempt = 0; timer = None }
   ; stale_kill_timer = ref None
   ; last_ws_message_ts = ref (Time.monotonic_now ())
   ; online_users = ref []
-  ; ws_state = ref "closed"
+  ; ws_state = ref Ws_closed
   ; conn_gen = ref 0
   }
+
+let capture_connection_snapshot (client : client) : connection_snapshot =
+  with_graph_access (fun () ->
+      { snapshot_generation = !(client.conn_gen)
+      ; snapshot_endpoint = client.ws
+      })
+
+let connection_snapshot_for_endpoint (client : client) endpoint : connection_snapshot =
+  with_graph_access (fun () ->
+      { snapshot_generation = !(client.conn_gen)
+      ; snapshot_endpoint = Some endpoint
+      })
+
+let connection_snapshot_current (client : client) (snapshot : connection_snapshot) =
+  with_graph_access (fun () ->
+      !(client.conn_gen) = snapshot.snapshot_generation
+      && Option.equal same_ws_endpoint snapshot.snapshot_endpoint client.ws)
+
+let awaiting_hello (client : client) =
+  match !(client.pending_journal_request) with
+  | Some { kind = Hello; _ } -> true
+  | _ -> false
+
+let pending_pull_since (client : client) =
+  match !(client.pending_journal_request) with
+  | Some { kind = Pull since; _ } -> Some since
+  | _ -> None
+
+let note_journal_request (client : client) kind =
+  client.pending_journal_request := Some { kind; sent_at = Time.monotonic_now () }
+
+let clear_journal_request (client : client) = client.pending_journal_request := None
+
+let clear_pending_pull (client : client) =
+  match !(client.pending_journal_request) with
+  | Some { kind = Pull _; _ } -> clear_journal_request client
+  | _ -> ()
 
 (* worker-state/*db-sync-client — a single active client *)
 let db_sync_client : client option ref = ref None
@@ -172,9 +235,7 @@ let client_ops_conn repo : Sqlite.db =
          synchronous=NORMAL skips per-commit fsyncs — WAL checkpoints
          still fsync, matching cljs sql.js's in-memory durability. *)
       (try
-         Sqlite.exec db ~sql:"pragma locking_mode=exclusive" ~bind:[||];
-         Sqlite.exec db ~sql:"pragma journal_mode=WAL" ~bind:[||];
-         Sqlite.exec db ~sql:"pragma synchronous=NORMAL" ~bind:[||];
+         Common_sqlite.enable_wal ~manual_checkpoint:false db;
          db
        with exn ->
          (* drop before close: a close failure must not leave the
@@ -288,6 +349,7 @@ let replayed_pending_count : int ref = ref 0
    registered Worker_state.datascript_conn on a remote graph is the
    display projection (server state + pending ops replayed forward). *)
 let server_conns : (string, Datascript.conn) Hashtbl.t = Hashtbl.create 7
+let () = Slow_query.register_connections server_conns
 
 (* last display db before the latest server-state rebind — the
    pre-delete local view the upload-time rebase climbs ancestor chains

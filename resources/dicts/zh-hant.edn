@@ -1128,6 +1128,7 @@
 
  :page.delete/batch-confirm-title "確定要刪除這些頁面嗎？屬性與標籤將被永久刪除，頁面將被移入資源回收筒。"
  :page.delete/confirm-title "確認要刪除此頁面嗎？"
+ :page.delete/incoming-links-warning "頁面移入資源回收筒後，其他頁面中指向它的連結會變成純文字。還原頁面時，這些連結不會還原。"
  :page.delete/permanent-confirm-title "確定要永久刪除此頁面嗎？"
  :page.delete/success "頁面「{1}」已成功刪除！"
  :page.delete/today-journal-truncate-success "今天的日誌頁面內容已刪除。"
@@ -1303,9 +1304,6 @@
  :plugin.themes/default-name "Default {1} theme"
  :plugin.themes/group "{1} 主題"
  :plugin.themes/light-and-dark "亮色與深色主題"
-
- :profiler/input-fn-placeholder "在此輸入函式名稱"
- :profiler/unregister "取消註冊"
 
  :property/add-choice "新增選項"
  :property/add-choices "新增選項"
@@ -1668,6 +1666,7 @@
  :settings.advanced/disable-sentry "寄送資料和診斷書給 Logseq"
  :settings.advanced/disable-sentry-desc "Logseq 永遠不會收集你的圖譜資料或出售你的數據。"
  :settings.advanced/network-proxy "網路代理"
+ :settings.advanced/server-url-warning "你的 Logseq 驗證權杖會傳送到此伺服器，因此只應使用可信任的 URL。"
 
  :settings.ai/enable-mcp-server "MCP 伺服器"
  :settings.ai/enable-mcp-server-desc "啟用 MCP 伺服器，允許與本地 AI 應用程式通訊"
@@ -1735,13 +1734,13 @@
  :settings.sync-server/reset "還原預設值"
  :settings.sync-server/save-success "已儲存同步伺服器 URL。"
  :settings.sync-server/url "同步伺服器 URL"
- :settings.sync-server/url-desc "為自架同步設定自訂 HTTPS 同步伺服器 URL。你的 Logseq 驗證權杖會傳送到此伺服器，因此只應使用可信任的 URL。留空則使用官方 Logseq Sync。"
+ :settings.sync-server/url-desc "為自架同步設定自訂 HTTPS 同步伺服器 URL。留空則使用官方 Logseq Sync。"
  :settings.sync-server/url-invalid-error "URL 必須以 https:// 或 http:// 開頭"
 
  :settings-page/publish-server-url "發佈伺服器 URL"
  :settings-page/publish-server-url-cleared "發佈伺服器 URL 已清除。將使用官方 Logseq Publish。"
  :settings-page/publish-server-url-default "Logseq Publish"
- :settings-page/publish-server-url-desc "為自架的單頁發佈設定自訂 HTTPS 發佈伺服器 URL。您的 Logseq 驗證權杖會傳送到此伺服器，請僅使用可信的網址。留空則使用官方 Logseq Publish 服務。"
+ :settings-page/publish-server-url-desc "為自架的單頁發佈設定自訂 HTTPS 發佈伺服器 URL。留空則使用官方 Logseq Publish 服務。"
  :settings-page/publish-server-url-reset "重設為預設值"
  :settings-page/publish-server-url-saved "發佈伺服器 URL 已儲存。"
 
@@ -1961,7 +1960,6 @@
  :window/minimize "最小化"
  :window/restore "還原"
 
- :youtube/embed-first-reminder-mobile "請先嵌入 YouTube 影片，然後使用此圖示。\n提醒：您可以在行動裝置上貼上原始 YouTube 網址作為嵌入影片。"
  :youtube/player-not-ready "YouTube 播放器尚未準備好。"
  :youtube/timestamps-not-available-mobile "YouTube 時間戳記在行動裝置上暫不可用。"
 

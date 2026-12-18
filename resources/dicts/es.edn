@@ -1203,9 +1203,6 @@
  :plugin.themes/group "Temas ({1})"
  :plugin.themes/light-and-dark "temas claros & oscuros"
 
- :profiler/input-fn-placeholder "ingresa el nombre de la función aquí"
- :profiler/unregister "Desregistrar"
-
  :property/add-choice "Añadir opción"
  :property/add-choices "Añadir opciones"
  :property/add-description "Agregar descripción"
@@ -1551,6 +1548,7 @@
  :settings.advanced/disable-sentry "Enviar datos de uso y diagnósticos a Logseq"
  :settings.advanced/disable-sentry-desc " Logseq nunca va a recolectar tu base de datos de grafos local o vender tus datos."
  :settings.advanced/network-proxy "Proxy de red"
+ :settings.advanced/server-url-warning "Tus tokens de autenticación de Logseq se enviarán a este servidor, así que usa solo una URL de confianza."
 
  :settings.ai/enable-mcp-server "Habilitar servidor MCP"
  :settings.ai/enable-mcp-server-desc "Habilitar servidor MCP para integración con IA"
@@ -1610,7 +1608,7 @@
  :settings.sync-server/reset "Restablecer a predeterminado"
  :settings.sync-server/save-success "Se guardó la URL del servidor de sincronización."
  :settings.sync-server/url "URL del servidor de sincronización"
- :settings.sync-server/url-desc "Configura una URL HTTPS personalizada para un servidor de sincronización autoalojado. Tus tokens de autenticación de Logseq se enviarán a este servidor, así que usa solo una URL de confianza. Déjalo vacío para usar Logseq Sync oficial."
+ :settings.sync-server/url-desc "Configura una URL HTTPS personalizada para un servidor de sincronización autoalojado. Déjalo vacío para usar Logseq Sync oficial."
  :settings.sync-server/url-invalid-error "La URL debe empezar por https:// o http://"
 
  :shell/input-command-title "Introducir comando"
@@ -1812,7 +1810,6 @@
  :window/minimize "Minimizar"
  :window/restore "Restaurar"
 
- :youtube/embed-first-reminder-mobile "Primero debes incrustar un vídeo de YouTube y luego usa este icono.\nRecuerda: puedes pegar una URL de YouTube directa como vídeo incrustado en móvil."
  :youtube/player-not-ready "El reproductor de YouTube no está listo aún."
  :youtube/timestamps-not-available-mobile "Las marcas de tiempo de YouTube no están disponibles en móvil aún."
 

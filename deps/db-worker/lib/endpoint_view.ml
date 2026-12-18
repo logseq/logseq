@@ -1,11 +1,5 @@
 (* Faithful port of frontend.worker.handler.view (handler/view.cljs).
-
-   Endpoints registered at module load:
-     thread-api/get-view-filter-data
-     thread-api/get-view-data
-   init () wiring: Worker_core.init touches
-     Endpoint_view.get_view_filter_data
-     Endpoint_view.get_view_data *)
+   Endpoint registration is explicit in init (). *)
 
 open Datascript
 
@@ -187,8 +181,6 @@ let get_view_filter_data args =
       in
       Db_worker_effect.pure (view_filter_data db option))
 
-let () = Dispatcher.register "thread-api/get-view-filter-data" get_view_filter_data
-
 (* get-view-data — worker-plain-value is folded into
    Db_view.get_view_data's wire emission *)
 let get_view_data args =
@@ -208,4 +200,6 @@ let get_view_data args =
              (Option.is_some (Wire.get "group-by-property-ident" option))
          else result))
 
-let () = Dispatcher.register "thread-api/get-view-data" get_view_data
+let init () =
+  Read_query.register "thread-api/get-view-filter-data" get_view_filter_data;
+  Read_query.register "thread-api/get-view-data" get_view_data

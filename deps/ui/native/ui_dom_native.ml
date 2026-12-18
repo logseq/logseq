@@ -203,6 +203,7 @@ let rec el_of (e : Js.Json.t) : Ui_services.el =
   ; click = (fun () -> Dom_ext.el_click e)
   ; scroll_into_view = (fun () -> Dom_ext.el_scroll_into_view e)
   ; scroll_into_view_nearest = (fun () -> Dom_ext.el_scroll_into_view e)
+  ; scroll_by = (fun dx dy -> Dom_ext.el_scroll_by e dx dy)
   ; scroll_top = (fun () -> Dom_ext.el_scroll_top e)
   ; set_scroll_top = (fun v -> Dom_ext.el_set_scroll_top e v)
   ; scroll_height = (fun () -> Dom_ext.el_scroll_height e)
@@ -386,21 +387,45 @@ let ops : Ui_services.dom =
           (Js.Json.stringify (Js.Json.JObject [("ref", token_el cell)])))
   ; ensure_fixups = (fun () -> ())
       (* the host renders source nodes directly — nothing to strip *)
-  ; selected_block_uuids = Platform.selected_block_uuids
   }
+
+let interval_cancelers : (int, unit -> unit) Hashtbl.t = Hashtbl.create 8
+let interval_next = ref 0
+let next_interval_id () =
+  decr interval_next;
+  !interval_next
 
 let timers : Ui_services.timers =
   { Ui_services.timeout = (fun f ms -> Host.set_timeout f ms)
   ; clear_timeout = (fun id -> Host.clear_timeout id)
   ; interval =
       (fun f ms ->
-        (* no setInterval in the host table — chain self-rescheduling
-           timeouts, same cadence *)
-        let id = ref (-1) in
-        let rec tick () = id := Host.set_timeout (fun () -> f (); tick ()) ms in
+        (* Host timeouts are one-shot positive ids. Chain them behind a
+           negative interval handle so cancellation clears the timeout that
+           is currently pending, not only the first one. *)
+        let key = next_interval_id () in
+        let active = ref true in
+        let pending = ref (-1) in
+        let rec tick () =
+          if !active then
+            pending := Host.set_timeout (fun () ->
+              if !active then begin
+                f ();
+                tick ()
+              end) ms
+        in
         tick ();
-        !id)
-  ; clear_interval = (fun id -> Host.clear_timeout id)
+        Hashtbl.replace interval_cancelers key (fun () ->
+          active := false;
+          Host.clear_timeout !pending);
+        key)
+  ; clear_interval =
+      (fun id ->
+        match Hashtbl.find_opt interval_cancelers id with
+        | Some cancel ->
+            Hashtbl.remove interval_cancelers id;
+            cancel ()
+        | None -> Host.clear_timeout id)
   ; debounce =
       (fun ms ->
         let id = ref (-1) in

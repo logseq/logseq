@@ -13,6 +13,22 @@ module Database = struct
     [@@mel.send] [@@mel.variadic]
 end
 
+
+type search_params
+
+external new_url_search_params : string -> search_params = "URLSearchParams"
+  [@@mel.new]
+
+external search_param : search_params -> string -> string Js.Nullable.t = "get"
+  [@@mel.send]
+
+external worker_location_search : string = "search"
+  [@@mel.scope "globalThis.location"]
+
+let wasm_query_version () =
+  let params = new_url_search_params worker_location_search in
+  Js.Nullable.toOption (search_param params "wasm")
+
 (* sqlite-wasm oo1 handles. *)
 module Opfs = struct
   type sqlite3
@@ -167,6 +183,7 @@ let dropped_pools : (string, Opfs.pool) Hashtbl.t = Hashtbl.create 4
 let sqlite3_ref : Opfs.sqlite3 option ref = ref None
 
 external promise_error_message : Js.Promise.error -> string option = "message"
+  [@@mel.get] [@@mel.return { undefined_to_opt }]
 
 let task_of_promise promise =
   let task, resolver = Db_worker_effect.wait () in
@@ -200,7 +217,13 @@ let ensure_sqlite3 () =
               [%obj
                 { print = (fun s -> Worker_log.info "sqlite-wasm" [ "stdout", s ])
                 ; printErr = (fun s -> Worker_log.error "sqlite-wasm" [ "stderr", s ])
-                ; locateFile = (fun [@u] path _script_dir -> path)
+                ; locateFile =
+                    (fun [@u] path _script_dir ->
+                      if Filename.basename path = "sqlite3.wasm" then
+                        match wasm_query_version () with
+                        | Some version -> path ^ "?v=" ^ version
+                        | None -> path
+                      else path)
                 }]))
         (fun sqlite3 ->
           sqlite3_ref := Some sqlite3;

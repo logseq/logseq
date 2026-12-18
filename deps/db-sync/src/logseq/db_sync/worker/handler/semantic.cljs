@@ -414,6 +414,11 @@
                        first
                        :db/ident))))))
 
+(defn- resolve-mutable-property-ident [db value e2ee?]
+  (let [ident (resolve-property-ident db value)]
+    (when-not (and e2ee? (contains? #{:block/title :block/name} ident))
+      ident)))
+
 (defn- resolve-property [db value]
   (when-let [ident (resolve-property-ident db value)]
     (let [property (d/entity db ident)]
@@ -497,13 +502,18 @@
                     "property value must resolve to an existing entity by UUID, ident, or title")})))))
 
 (defn- set-prepared-property! [conn block-id property-ident value reset-existing-values?]
-  (if (coll? value)
-    (do
-      (when reset-existing-values?
-        (outliner-property/remove-block-property! conn block-id property-ident))
-      (doseq [item value]
-        (outliner-property/batch-set-property! conn [block-id] property-ident item {:entity-id? true})))
-    (outliner-property/set-block-property! conn block-id property-ident value)))
+  (cond
+    (not (coll? value))
+    (outliner-property/set-block-property! conn block-id property-ident value)
+
+    reset-existing-values?
+    (if (seq value)
+      (outliner-property/batch-set-property! conn [block-id] property-ident value {:entity-id? true})
+      (outliner-property/remove-block-property! conn block-id property-ident))
+
+    :else
+    (doseq [item value]
+      (outliner-property/batch-set-property! conn [block-id] property-ident item {:entity-id? true}))))
 
 (defn- task-response [task]
   (cond-> (block-response task)
@@ -607,7 +617,50 @@
        :transform-tx-meta (fn [_] @metadata))
       @result)))
 
-(defn- handle-pages [{:keys [^js self request ^js url conn db handler path-params e2ee? creator]}]
+(defn- save-inline-title! [conn entity title-data e2ee? encrypted-name]
+  (outliner-core/save-block! conn (assoc title-data :block/uuid (:block/uuid entity))
+                             :retract-attributes [:logseq.property.sync/large-title-object]
+                             :encrypted-title? e2ee? :encrypted-name encrypted-name))
+
+(defn- deletion-ids
+  [db entity page-delete?]
+  (if page-delete?
+    (let [page-block-ids (map :db/id (:block/_page entity))]
+      (if (outliner-page/today-journal-page? entity)
+        (set page-block-ids)
+        (into #{(:db/id entity)}
+              (concat page-block-ids (ldb/get-block-full-children-ids db (:db/id entity))))))
+    ;; Use the outliner plan because deleting blocks can also retract comment threads.
+    (into #{}
+          (keep (fn [tx]
+                  (when (and (vector? tx) (= :db/retractEntity (first tx)))
+                    (second tx))))
+          (:tx-data (outliner-core/delete-blocks db [entity] {})))))
+
+(defn- externally-referenced-deletion?
+  [db entity page-delete?]
+  (let [ids (deletion-ids db entity page-delete?)]
+    (some (fn [id]
+            (some #(not (contains? ids (:e %)))
+                  (d/datoms db :avet :block/refs id)))
+          ids)))
+
+(defn- delete-response!
+  [{:keys [^js self conn e2ee? handler]} entity page-delete?]
+  ;; The server can see indexed references but cannot inspect their encrypted source text.
+  (if (and e2ee? (externally-referenced-deletion? @conn entity page-delete?))
+    (http/error-response "cannot delete a referenced entity from an E2EE graph" 409)
+    (let [opts {:skip-ref-title-rewrite? e2ee?}
+          deleted? (if page-delete?
+                     (apply outliner-page/delete! conn (:block/uuid entity) (when e2ee? [opts]))
+                     (outliner-core/delete-blocks! conn [entity] opts))]
+      (if (and (= :semantic/properties-delete handler) (not deleted?))
+        (http/bad-request "property cannot be deleted")
+        (do
+          (broadcast-change! self)
+          (js/Response. nil #js {:status 204}))))))
+
+(defn- handle-pages [{:keys [^js self request ^js url conn db handler path-params e2ee? creator] :as context}]
   (case handler
     :semantic/pages-list
     (paginated-response url :blocks (list-pages db) block-response)
@@ -646,8 +699,7 @@
       (if (or (not (page? page)) (not (non-blank-string? (:title body))))
         (http/bad-request "invalid page-id or title")
         (do
-          (authored-write! conn creator outliner-core/save-block! {:block/uuid (:block/uuid page) :block/title (:title body)}
-                                     :encrypted-title? e2ee? :encrypted-name (:name body))
+          (authored-write! conn creator save-inline-title! page {:block/title (:title body)} e2ee? (:name body))
           (broadcast-change! self)
           (http/json-response nil (assoc (block-response page) :title (:title body))))))
 
@@ -655,13 +707,10 @@
     (if-let [page (find-entity db (:page-id path-params))]
       (if-not (page? page)
         (http/bad-request "block is not a page")
-        (do
-          (outliner-page/delete! conn (:block/uuid page))
-          (broadcast-change! self)
-          (js/Response. nil #js {:status 204})))
+        (delete-response! context page true))
       (http/not-found))))
 
-(defn- handle-blocks [{:keys [^js self request conn db handler path-params e2ee? creator]}]
+(defn- handle-blocks [{:keys [^js self request conn db handler path-params e2ee? creator] :as context}]
   (case handler
 
     :semantic/blocks-get
@@ -675,43 +724,39 @@
       (if (or (nil? block) (not (non-blank-string? (:title body))))
         (http/bad-request "invalid block-id or title")
         (do
-          (authored-write! conn creator (fn [actor-conn] (outliner-core/save-block! actor-conn
-                                     (assoc (prepare-block-title! actor-conn e2ee? (:title body))
-                                            :block/uuid (:block/uuid block))
-                                     :encrypted-title? e2ee? :encrypted-name (:name body))))
+          (authored-write! conn creator
+                           (fn [actor-conn]
+                             (save-inline-title! actor-conn block (prepare-block-title! actor-conn e2ee? (:title body))
+                                                 e2ee? (:name body))))
           (broadcast-change! self)
           (http/json-response nil {:uuid (str (:block/uuid block)) :kind (block-kind block) :title (:title body)}))))
 
     :semantic/blocks-delete
     (if-let [block (find-entity db (:block-id path-params))]
-      (do
-        (if (page? block)
-          (outliner-page/delete! conn (:block/uuid block))
-          (outliner-core/delete-blocks! conn [block] {}))
-        (broadcast-change! self)
-        (js/Response. nil #js {:status 204}))
+      (delete-response! context block (page? block))
       (http/not-found))
 
     :semantic/blocks-move
-    (p/let [body (body-clj request)
-            block-ids (:block-ids body)
-            blocks (mapv #(find-entity db %) block-ids)
-            target (find-entity db (:target-id body))]
-      (if (or (not (seq block-ids))
-              (some nil? blocks) (nil? target)
-              (not= (count blocks) (count (distinct (map :db/id blocks))))
-              (some #(= (:db/id target) (:db/id %)) blocks)
-              (not (contains? #{"before" "after" "first-child" "last-child"} (:position body))))
-        (http/bad-request "invalid blocks, target, or position")
-        (let [position (:position body)
-              opts (case position
-                     "before" {:sibling? true :top? true}
-                     "after" {:sibling? true :bottom? true}
-                     "first-child" {:sibling? false :top? true}
-                     "last-child" {:sibling? false :bottom? true})]
-          (outliner-core/move-blocks! conn blocks target opts)
-          (broadcast-change! self)
-          (http/json-response nil {:uuids (mapv #(str (:block/uuid %)) blocks) :moved true}))))
+    (p/let [body (body-clj request)]
+      ;; Resolve anchors and move synchronously against the graph after the body read.
+      (let [current-db @conn
+            blocks (mapv #(find-entity current-db %) (:block-ids body))
+            target (find-entity current-db (:target-id body))
+            moving-ids (set (map :db/id blocks))
+            position (:position body)]
+        (if-let [[anchor opts]
+                 (when (and (seq blocks) target
+                            (not (contains? moving-ids nil))
+                            (= (count blocks) (count moving-ids))
+                            (not (contains? moving-ids (:db/id target)))
+                            (not (entity-util/some-parent target #(contains? moving-ids (:db/id %))))
+                            (contains? #{"before" "after" "first-child" "last-child"} position))
+                   (outliner-core/resolve-position current-db target position moving-ids))]
+          (do
+            (outliner-core/move-blocks! conn blocks anchor opts)
+            (broadcast-change! self)
+            (http/json-response nil {:uuids (mapv #(str (:block/uuid %)) blocks) :moved true}))
+          (http/bad-request "invalid blocks, target, or position"))))
 
     :semantic/blocks-insert-children
     (p/let [body (body-clj request)
@@ -738,7 +783,7 @@
     :semantic/blocks-set-property
     (p/let [body (body-clj request)
             block (find-entity db (:block-id path-params))
-            property-ident (resolve-property-ident db (:property-id path-params))
+            property-ident (resolve-mutable-property-ident db (:property-id path-params) e2ee?)
             prepared (when property-ident (prepare-property-value db property-ident (:value body) e2ee?))]
       (cond
         (nil? block) (http/bad-request "block not found")
@@ -752,7 +797,7 @@
 
     :semantic/blocks-delete-property
     (let [block (find-entity db (:block-id path-params))
-          property-ident (resolve-property-ident db (:property-id path-params))]
+          property-ident (resolve-mutable-property-ident db (:property-id path-params) e2ee?)]
       (if (or (nil? block) (nil? property-ident))
         (http/bad-request "invalid block or property")
         (do
@@ -764,7 +809,7 @@
     (p/let [body (body-clj request)
             entries (if (sequential? (:entries body)) (:entries body) [])
             resolved (mapv (fn [{:keys [block-id property-id value]}]
-                             (let [property-ident (resolve-property-ident db property-id)]
+                             (let [property-ident (resolve-mutable-property-ident db property-id e2ee?)]
                                {:block (find-entity db block-id)
                                 :property-ident property-ident
                                 :prepared (when property-ident
@@ -786,7 +831,7 @@
             entries (if (sequential? (:entries body)) (:entries body) [])
             resolved (mapv (fn [{:keys [block-id property-id]}]
                              {:block (find-entity db block-id)
-                              :property-ident (resolve-property-ident db property-id)}) entries)]
+                              :property-ident (resolve-mutable-property-ident db property-id e2ee?)}) entries)]
       (if (or (not (seq entries)) (some #(or (nil? (:block %)) (nil? (:property-ident %))) resolved))
         (http/bad-request "invalid batch property entry")
         (do
@@ -797,7 +842,7 @@
           (broadcast-change! self)
           (http/json-response nil {:deleted (count resolved)}))))))
 
-(defn- handle-capture-and-tags [{:keys [^js self request ^js url conn db handler path-params e2ee? creator]}]
+(defn- handle-capture-and-tags [{:keys [^js self request ^js url conn db handler path-params e2ee? creator] :as context}]
   (case handler
 
     :semantic/capture
@@ -851,10 +896,7 @@
     (if-let [tag (find-entity db (:tag-id path-params))]
       (if-not (tag? tag)
         (http/not-found)
-        (do
-          (outliner-page/delete! conn (:block/uuid tag))
-          (broadcast-change! self)
-          (js/Response. nil #js {:status 204})))
+        (delete-response! context tag true))
       (http/not-found))))
 
 (defn- handle-tasks [{:keys [^js self request ^js url conn db handler e2ee? creator]}]
@@ -1001,7 +1043,7 @@
       (http/not-found))))
 
 (defn- handle-properties-and-search
-  [{:keys [^js self request ^js url conn db handler path-params e2ee? creator]}]
+  [{:keys [^js self request ^js url conn db handler path-params e2ee? creator] :as context}]
   (case handler
 
     :semantic/properties-list
@@ -1043,11 +1085,7 @@
     (if-let [property (resolve-property db (:property-id path-params))]
       (if-not (property? property)
         (http/not-found)
-        (if (outliner-page/delete! conn (:block/uuid property))
-          (do
-            (broadcast-change! self)
-            (js/Response. nil #js {:status 204}))
-          (http/bad-request "property cannot be deleted")))
+        (delete-response! context property true))
       (http/not-found))
 
     :semantic/search

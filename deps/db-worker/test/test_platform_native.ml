@@ -43,6 +43,66 @@ let with_server ?(inspect_request = fun _ -> ()) ?(inspect_connection = fun _ ->
   Fun.protect ~finally:(fun () -> Thread.join server; Unix.close socket)
     (fun () -> run ("http://127.0.0.1:" ^ string_of_int port ^ "/snapshot"))
 
+let test_websocket_close_without_peer_reply () =
+  let listener = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Unix.bind listener (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+  Unix.listen listener 1;
+  let port = match Unix.getsockname listener with
+    | Unix.ADDR_INET (_, port) -> port
+    | _ -> assert false in
+  let release = Atomic.make false in
+  let close_frame = Atomic.make false in
+  let peer = Thread.create (fun () ->
+      let readable, _, _ = Unix.select [ listener ] [] [] 4. in
+      if readable <> [] then begin
+        let socket, _ = Unix.accept listener in
+        let input = Unix.in_channel_of_descr socket in
+        let output = Unix.out_channel_of_descr (Unix.dup socket) in
+        Fun.protect ~finally:(fun () -> close_in_noerr input; close_out_noerr output) (fun () ->
+            let rec handshake key =
+              let field = String.trim (input_line input) in
+              if field = "" then Option.get key
+              else match String.split_on_char ':' field with
+              | [ name; value ] when String.lowercase_ascii name = "sec-websocket-key" ->
+                  handshake (Some (String.trim value))
+              | _ -> handshake key in
+            let key = handshake None in
+            let accept = Digestif.SHA1.digest_string (key ^ "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+                         |> Digestif.SHA1.to_raw_string |> Base64.encode_exn in
+            Printf.fprintf output
+              "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n%!"
+              accept;
+            let readable, _, _ = Unix.select [ socket ] [] [] 4. in
+            if readable <> [] then begin
+              match really_input_string input 8 with
+              | frame ->
+                  let status_hi = Char.code frame.[2] lxor Char.code frame.[6] in
+                  let status_lo = Char.code frame.[3] lxor Char.code frame.[7] in
+                  Atomic.set close_frame
+                    (Char.code frame.[0] = 0x88 && Char.code frame.[1] = 0x82
+                     && ((status_hi lsl 8) lor status_lo) = 1000)
+              | exception End_of_file -> ()
+            end;
+            while not (Atomic.get release) do Thread.delay 0.01 done)
+      end) () in
+  Fun.protect ~finally:(fun () ->
+      Atomic.set release true;
+      Thread.join peer;
+      Unix.close listener) (fun () ->
+      let closed = Atomic.make false in
+      let url = Printf.sprintf "ws://127.0.0.1:%d/rtc" port in
+      let ws = await (Web_socket.connect ~url ~on_event:(function
+          | Web_socket.Close _ -> Atomic.set closed true
+          | _ -> ())) in
+      ignore (await (Web_socket.close ws));
+      let deadline = Unix.gettimeofday () +. 4. in
+      while not (Atomic.get closed && Atomic.get close_frame) && Unix.gettimeofday () < deadline do
+        Thread.delay 0.01
+      done;
+      check "WebSocket sends a normal close frame" (Atomic.get close_frame);
+      check "WebSocket emits close even when the peer keeps the socket open"
+        (Atomic.get closed && Web_socket.ready_state ws = 3))
+
 let stream url = { Http_bytes.url; method_ = "GET"; headers = []; body = None }
 
 let collect read =
@@ -53,6 +113,7 @@ let collect read =
   next ()
 
 let () =
+  test "WebSocket close without peer reply" test_websocket_close_without_peer_reply;
   test "file metadata" (fun () ->
     let path = Filename.temp_file "worker-stat-" ".png" in
     Fun.protect ~finally:(fun () -> Sys.remove path) (fun () ->
@@ -109,11 +170,39 @@ let () =
   test "gzip HTTP streaming" (fun () ->
     let payload = String.init 262144 (fun i -> Char.chr (i mod 256)) in
     let encoded = await (Compression.gzip_encode payload) in
-    with_server ~headers:(Printf.sprintf "Content-Encoding: gzip\r\nContent-Length: %d\r\n" (String.length encoded))
-      [0., String.sub encoded 0 1; 0.02, String.sub encoded 1 (String.length encoded - 1)]
+    let named = String.sub encoded 0 3 ^ "\x08" ^ String.sub encoded 4 6
+                ^ "snapshot\x00" ^ String.sub encoded 10 (String.length encoded - 10) in
+    let headers length = Printf.sprintf "Content-Encoding: gzip\r\nContent-Length: %d\r\n" length in
+    let check_split encoded boundary =
+      with_server ~headers:(headers (String.length encoded))
+        [0., String.sub encoded 0 boundary
+        ; 0.02, String.sub encoded boundary (String.length encoded - boundary)]
+        (fun url ->
+            check (Printf.sprintf "stream decodes gzip split at byte %d" boundary)
+              (await (Http_bytes.send_stream (stream url) (fun _ _ read -> collect read)) = payload))
+    in
+    List.iter (check_split encoded) [1; 2; 10; String.length encoded - 7];
+    List.iter (check_split named) [15; 19];
+    let snapshot_request url =
+      { (stream url) with headers = ["accept", "application/transit+json"] } in
+    let chunk bytes = Printf.sprintf "%x\r\n%s\r\n" (String.length bytes) bytes in
+    with_server ~headers:"Transfer-Encoding: chunked\r\n"
+      ~inspect_request:(fun request ->
+        check "snapshot advertises supported content encodings"
+          (String.split_on_char '\n' (String.lowercase_ascii request)
+           |> List.exists (fun line -> String.trim line = "accept-encoding: gzip, identity")))
+      [0., chunk (String.sub encoded 0 1)
+      ; 0.02, chunk (String.sub encoded 1 (String.length encoded - 1)) ^ "0\r\n\r\n"]
       (fun url ->
-        check "stream decodes gzip with a fragmented header"
-          (await (Http_bytes.send_stream (stream url) (fun _ _ read -> collect read)) = payload)));
+        check "snapshot decodes gzip when the content-encoding header is absent"
+          (await (Http_bytes.send_stream (snapshot_request url) (fun _ _ read -> collect read)) = payload));
+    with_server ~headers:(headers (String.length payload)) [0., payload] (fun url ->
+        check "snapshot preserves decoded bytes with a stale gzip header"
+          (await (Http_bytes.send_stream (snapshot_request url) (fun _ _ read -> collect read)) = payload));
+    with_server ~headers:(headers 10) [0., String.sub encoded 0 10] (fun url ->
+        let downloaded = Http_bytes.send_stream (stream url) (fun _ _ read -> collect read) in
+        check "a gzip header without a body is truncated"
+          (match await downloaded with _ -> false | exception Failure message -> message = "Truncated gzip stream")));
   test "HTTP connection survives asynchronous response preparation" (fun () ->
     let premature_eof = ref false in
     with_server ~inspect_connection:(fun client ->
@@ -224,20 +313,30 @@ let () =
     check "no embedding model is advertised" (Embedding.model_id () = None);
     check "vector indexes are unavailable"
       (await (Vector_index.open_index ~path:"/unused" ~dimension:384) = None));
-  test "native credentials require the secure host" (fun () ->
+  test "native secrets fall back to kv without secret service" (fun () ->
     let directory = Filename.temp_file "worker-secret-boundary-" "" in
     Sys.remove directory;
     Unix.mkdir directory 0o700;
+    let previous_kv = Sys.getenv_opt "LOGSEQ_WORKER_KV_DIR" in
+    let previous_bus = Sys.getenv_opt "DBUS_SESSION_BUS_ADDRESS" in
     Unix.putenv "LOGSEQ_WORKER_KV_DIR" directory;
+    Unix.putenv "DBUS_SESSION_BUS_ADDRESS" "";
     let kv_file = Filename.concat directory "kv-store.json" in
     Fun.protect ~finally:(fun () ->
+      (match previous_kv with
+       | Some value -> Unix.putenv "LOGSEQ_WORKER_KV_DIR" value
+       | None -> Unix.putenv "LOGSEQ_WORKER_KV_DIR" "");
+      (match previous_bus with
+       | Some value -> Unix.putenv "DBUS_SESSION_BUS_ADDRESS" value
+       | None -> Unix.putenv "DBUS_SESSION_BUS_ADDRESS" "");
       if Sys.file_exists kv_file then Sys.remove kv_file;
+      let lock_file = Filename.concat directory ".kv-store-write.sqlite" in
+      if Sys.file_exists lock_file then Sys.remove lock_file;
       Unix.rmdir directory) (fun () ->
-      let rejected run = try run (); false with Failure _ -> true in
-      let denied =
-        [ rejected (fun () -> await (Secret_store.save ~key:"synthetic-key" "synthetic-value"));
-          rejected (fun () -> ignore (await (Secret_store.read ~key:"synthetic-key")));
-          rejected (fun () -> await (Secret_store.delete ~key:"synthetic-key")) ] in
-      check "native secret operations fail closed without creating a KV file"
-        (List.for_all Fun.id denied && not (Sys.file_exists kv_file))));
+      await (Secret_store.save ~key:"synthetic-key" "synthetic-value");
+      check "fallback read returns the saved secret"
+        (await (Secret_store.read ~key:"synthetic-key") = Some "synthetic-value");
+      await (Secret_store.delete ~key:"synthetic-key");
+      check "fallback delete removes the secret"
+        (await (Secret_store.read ~key:"synthetic-key") = None)));
   if !failures <> 0 then exit 1

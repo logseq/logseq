@@ -1,34 +1,5 @@
-(* cljs test file translated 1:1:
-   src/test/frontend/worker/undo_redo_test.cljs — 29 deftests → group "undo-redo"
-
-   Exercises: frontend.worker.undo-redo (lib/undo_redo.ml — undo_ops/redo_ops
-   stacks, record-ui-state!, undo/redo, clear-history!, gen-undo-ops),
-   frontend.worker.sync.apply-txs (lib/sync_apply.ml — enqueue-local-tx!,
-   apply-history-action), frontend.worker.sync.client-op
-   (lib/sync_client_op.ml — client_ops sqlite store), frontend.worker.state
-   (lib/worker_state.ml — datascript-conns), frontend.worker.sync.state
-   (lib/sync_state.ml — client-ops-conns), logseq.outliner.op/apply-ops!
-   (lib/outliner_op.ml), db helpers (ldb, db-test/create-conn-with-blocks).
-
-   Wiring: cljs binds worker-state/*datascript-conns, *client-ops-conns and
-   worker-undo-redo/*apply-history-action! in a per-test fixture, plus a
-   d/listen! hook calling db-sync/enqueue-local-tx!. The OCaml port routes
-   the cljs direct-namespace references through injection refs, so the
-   fixture binds:
-     Undo_redo.apply_history_action        — cljs *apply-history-action!
-     Undo_redo.history_action_ops_provider — cljs client-op/history-action-ops-by-tx-id
-                                             (a direct call in cljs; nothing in
-                                             lib/ binds the OCaml provider, so
-                                             without this gen_undo_ops records
-                                             no forward/inverse ops — reported
-                                             as missing lib wiring)
-     Sync_deps.gen_undo_ops                — cljs gen-undo-ops! call inside
-                                             persist-local-tx! (bound by
-                                             Sync_client module init in prod;
-                                             wired explicitly here so the test
-                                             does not depend on link order)
-   plus Datascript.listen → Sync_apply.enqueue_local_tx (cljs d/listen! +
-   db-sync/enqueue-local-tx!).
+(* Worker history tests use a real client_ops store and a Datascript
+   listener that persists local transactions through Sync_apply.
 
    Fixture: cljs db-test/create-conn-with-blocks over db-test/create-conn →
    Sqlite_export.create_conn () (full built-in ontology — the tests use
@@ -103,37 +74,6 @@ let client_op_tx_row_exists (db : Sqlite.db) (tx_id : string) : bool =
 
 (* ---------- sync wiring (cljs fixture resets) ---------- *)
 
-(* cljs (reset! *apply-history-action! sync-apply/apply-history-action!) —
-   adapter shape copied from Sync_client module init (sync_client.ml). *)
-let apply_history_action_adapter repo tx_id_opt undo pairs =
-  let tx_meta =
-    List.filter_map
-      (fun (k, v) ->
-        match k with
-        | Wire.Keyword s -> Some (s, Ds_wire.value_of_transit v)
-        | _ -> None)
-      pairs
-  in
-  (match
-     Sync_replay.apply_history_action repo
-       (Option.value ~default:"" tx_id_opt)
-       undo tx_meta
-   with
-   | Wire.Map kvs ->
-       List.filter_map
-         (fun (k, v) ->
-           match k with Wire.Keyword s -> Some (s, v) | _ -> None)
-         kvs
-   | _ -> [])
-
-(* cljs worker-undo-redo/gen-undo-ops! invoked from persist-local-tx!. *)
-let gen_undo_ops_adapter repo (r : tx_report) tx_id =
-  Undo_redo.gen_undo_ops repo ~tx_data:r.tx_data
-    ~tx_meta:
-      (List.map (fun (a, v) -> (a, Ds_wire.transit_of_value v)) r.tx_meta)
-    ~db_before:r.db_before ~db_after:r.db_after ~tx_id
-    ~apply_history:apply_history_action_adapter
-
 (* cljs db-test/create-conn — full seeded graph. Seeding takes ~25s, so
    the seeded db snapshot is built once and every conn clones it via
    conn_from_db (structural sharing — transacts never mutate the
@@ -176,10 +116,6 @@ let with_worker_conns f =
           (uuid_lit parent_u) now now));
   let client_ops_db = new_client_ops_db test_repo in
   Worker_state.set_datascript_conn test_repo conn;
-  Undo_redo.apply_history_action := Some apply_history_action_adapter;
-  Undo_redo.history_action_ops_provider :=
-    (fun repo tx_id -> Sync_client_op.history_action_ops_by_tx_id repo tx_id);
-  Sync_deps.gen_undo_ops := Some gen_undo_ops_adapter;
   let listen_key =
     Datascript.listen conn "::gen-undo-ops"
       (fun (r : tx_report) -> Sync_apply.enqueue_local_tx test_repo r)
@@ -189,8 +125,6 @@ let with_worker_conns f =
     ~finally:(fun () ->
       Datascript.unlisten conn listen_key;
       Undo_redo.clear_history test_repo;
-      Undo_redo.apply_history_action := None;
-      Undo_redo.history_action_ops_provider := (fun _ _ -> None);
       Worker_state.drop_datascript_conn test_repo;
       Hashtbl.remove Sync_state.client_ops_conns test_repo;
       Sqlite.close client_ops_db)
@@ -210,7 +144,7 @@ let client_ops_conn () =
 
 let local_tx_meta ?tx_id ?(extra = []) () : tx_meta =
   let tx_id = match tx_id with Some t -> t | None -> Uuid_gen.uuid () in
-  ("local-tx?", Bool true) :: ("db-sync/tx-id", Uuid tx_id) :: extra
+  ("gen-undo-ops?", Bool true) :: ("local-tx?", Bool true) :: ("db-sync/tx-id", Uuid tx_id) :: extra
 
 let save_block_title ?tx_id conn block_uuid title =
   let tx_id = match tx_id with Some t -> t | None -> Uuid_gen.uuid () in
@@ -359,14 +293,17 @@ let normalize_ops db (ops : Wire.t) : Wire.t =
   | _ -> ops
 
 (* cljs apply-ops! *)
+let apply_user_ops conn ops opts =
+  Outliner_op.apply_ops conn ops (Cljs_map.assoc opts "gen-undo-ops?" (Wire.Bool true))
+
 let apply_ops conn (ops : Wire.t) : Wire.t =
   let opts =
     edn_wire
       (Printf.sprintf
-         "{:client-id \"test-client\" :local-tx? true :db-sync/tx-id %s}"
+         "{:client-id \"test-client\" :local-tx? true :gen-undo-ops? true :db-sync/tx-id %s}"
          (uuid_lit (Uuid_gen.uuid ())))
   in
-  Outliner_op.apply_ops conn (normalize_ops (db_of conn) ops) opts
+  apply_user_ops conn (normalize_ops (db_of conn) ops) opts
 
 let apply_ops_edn conn ops_edn : Wire.t = apply_ops conn (edn_wire ops_edn)
 
@@ -387,13 +324,19 @@ let redo_all () : Wire.t list =
 
 (* ---------- history data helpers ---------- *)
 
-let stack_of tbl repo = Option.value (Hashtbl.find_opt tbl repo) ~default:[]
-
 let db_transact_data (op : Undo_redo.undo_op) : (string * Wire.t) list option =
-  List.find_map (function Undo_redo.Db_transact d -> Some d | _ -> None) op
+  (* Inspect the durable action referenced by the stack, as replay does. *)
+  match op.action with
+  | Undo_redo.Ui_state _ -> None
+  | Undo_redo.Db_transact { tx_id; _ } ->
+      Option.map (fun (entry : Sync_client_op.local_tx_entry) ->
+          [ "db-sync/tx-id", Wire.Uuid tx_id
+          ; "db-sync/forward-outliner-ops", Wire.Array entry.forward_outliner_ops
+          ; "reverse", entry.reversed_tx ])
+        (Sync_client_op.get_local_tx_entry test_repo tx_id)
 
 let latest_history_data tbl repo : (string * Wire.t) list option =
-  match List.rev (stack_of tbl repo) with
+  match Undo_redo.entries tbl repo with
   | op :: _ -> db_transact_data op
   | [] -> None
 
@@ -432,36 +375,12 @@ let poison_history_tx_order tx_id =
            ~failed:false ~outliner_op:entry.outliner_op
            ~undo_redo:entry.undo_redo
            ~forward_outliner_ops:entry.forward_outliner_ops
-           ~inverse_outliner_ops:entry.inverse_outliner_ops
            ~inferred_outliner_ops:entry.inferred_outliner_ops
            ~normalized_tx_data:(move_retract_entity_ops_to_front entry.tx)
            ~reversed_tx_data:
              (move_retract_entity_ops_to_front entry.reversed_tx)
            ())
   | None -> ()
-
-(* cljs (swap! *undo-ops update repo ...) — poison the latest op's :tx-data *)
-let poison_latest_stack_data tbl repo =
-  let stack = stack_of tbl repo in
-  match List.rev stack with
-  | [] -> ()
-  | last_op :: rev_rest ->
-      let op' =
-        List.map
-          (function
-            | Undo_redo.Db_transact data ->
-                Undo_redo.Db_transact
-                  (( "tx-data"
-                   , Wire.List
-                       [ Ds_wire.transit_of_datom
-                           (Datascript.datom ~e:1 ~a:"block/title"
-                              ~v:(String "poisoned") ~tx:1 ~added:true ())
-                       ] )
-                  :: List.remove_assoc "tx-data" data)
-            | item -> item)
-          last_op
-      in
-      Hashtbl.replace tbl repo (List.rev (op' :: rev_rest))
 
 let wire_nth (w : Wire.t) (i : int) : Wire.t option =
   match w with
@@ -511,17 +430,6 @@ let attr_is_set (e : entity) (a : attr) : bool =
   match entity_attr e a with
   | Some (Many_values _) | Some (Many_entities _) -> true
   | _ -> false
-
-let inverse_op_named data op_name =
-  match data_get "db-sync/inverse-outliner-ops" data with
-  | Some (Wire.Array ops) | Some (Wire.List ops) ->
-      List.find_opt
-        (fun w ->
-          match Outliner_op.op_of_entry w with
-          | Some (n, _) -> n = op_name
-          | None -> false)
-        ops
-  | _ -> None
 
 (* shared template fixture: insert template root + children, then an empty
    target block on the page *)
@@ -607,11 +515,11 @@ let find_inserted_a_id db template_root_uuid : entity_id option =
 
 (* cljs apply-ops! with explicit tx-meta via wire opts *)
 let apply_ops_wire conn (ops : Wire.t) : Wire.t =
-  Outliner_op.apply_ops conn
+  apply_user_ops conn
     (normalize_ops (db_of conn) ops)
     (edn_wire
        (Printf.sprintf
-          "{:client-id \"test-client\" :local-tx? true :db-sync/tx-id %s}"
+          "{:client-id \"test-client\" :local-tx? true :gen-undo-ops? true :db-sync/tx-id %s}"
           (uuid_lit (Uuid_gen.uuid ()))))
 
 (* insert-blocks op with blocks-to-insert wire list (template tests) *)
@@ -778,7 +686,7 @@ let test_paste_cursor_resolves_inserted_uuid () =
           (Cljs_map.assoc (edn_wire "{:outliner-op :paste}")
              "undo-redo/editor-info" before)
           "undo-redo/editor-info-after" after in
-      let result = Outliner_op.apply_ops conn (normalize_ops (db_of conn) ops) opts in
+      let result = apply_user_ops conn (normalize_ops (db_of conn) ops) opts in
       let inserted = match Cljs_map.get result "blocks" with
         | Some (Wire.Array [block]) | Some (Wire.List [block]) ->
             Option.get (Cljs_map.get block "block/uuid")
@@ -790,7 +698,7 @@ let test_paste_cursor_resolves_inserted_uuid () =
           (wire_get "editor-cursors" kvs = Some (Wire.List [before; expected]))
       | _ -> Alcotest.fail "history result not a map")
 
-let test_undo_missing_history_action_row_replays_from_inline_ops () =
+let test_undo_missing_history_action_row_stops_before_older_action () =
   with_worker_conns (fun () ->
       Undo_redo.clear_history test_repo;
       let conn = conn () in
@@ -805,117 +713,66 @@ let test_undo_missing_history_action_row_replays_from_inline_ops () =
          | Some e -> ent_title_of e = Some "v2"
          | None -> false);
       check "two undo ops"
-        (List.length (stack_of Undo_redo.undo_ops test_repo) = 2);
+        (List.length (Undo_redo.entries Undo_redo.undo_ops test_repo) = 2);
       (match latest_undo_history_data () with
        | Some data ->
            check "forward ops seq"
              (match data_get "db-sync/forward-outliner-ops" data with
               | Some (Wire.Array xs) | Some (Wire.List xs) -> xs <> []
               | _ -> false);
-           check "inverse ops seq"
-             (match data_get "db-sync/inverse-outliner-ops" data with
+           check "reverse facts"
+             (match data_get "reverse" data with
               | Some (Wire.Array xs) | Some (Wire.List xs) -> xs <> []
               | _ -> false)
        | None -> Alcotest.fail "no undo history data");
-      (* poison tx-data — undo/redo must not rely on raw datoms *)
-      poison_latest_stack_data Undo_redo.undo_ops test_repo;
       delete_client_op_tx_row client_ops_db tx_id_2;
       let undo_result = Undo_redo.undo test_repo in
-      check "undo not empty"
-        (undo_result <> Undo_redo.empty_stack_result ~undo:true);
-      check "title v1 after undo"
-        (match ent_at_uuid (db_of conn) child_uuid with
-         | Some e -> ent_title_of e = Some "v1"
-         | None -> false);
-      check "one undo op left"
-        (List.length (stack_of Undo_redo.undo_ops test_repo) = 1);
-      check "one redo op"
-        (List.length (stack_of Undo_redo.redo_ops test_repo) = 1);
-      let redo_result = Undo_redo.redo test_repo in
-      check "redo not empty"
-        (redo_result <> Undo_redo.empty_stack_result ~undo:false);
-      check "title v2 after redo"
-        (match ent_at_uuid (db_of conn) child_uuid with
-         | Some e -> ent_title_of e = Some "v2"
-         | None -> false))
+      check "missing durable record blocks inline replay"
+        (Wire.get "reason" undo_result = Some (Wire.Keyword "history-conflict"));
+      check "title stays at v2"
+        (ent_title_of (Option.get (ent_at_uuid (db_of conn) child_uuid)) = Some "v2");
+      check "one undo op left" (List.length (Undo_redo.entries Undo_redo.undo_ops test_repo) = 1);
+      check "no phantom redo" (Undo_redo.entries Undo_redo.redo_ops test_repo = []))
 
-let test_redo_invalid_history_action_result_keeps_redo_strict () =
+let test_invalid_stored_step ~undo () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let _, _, child = seed_page_parent_child () in
+      save_block_title conn child "v1";
+      save_block_title conn child "v2";
+      if not undo then ignore (Undo_redo.undo test_repo);
+      let pending = if undo then latest_undo_history_data () else latest_redo_history_data () in
+      let id = Option.get (Option.bind pending (data_uuid "db-sync/tx-id")) in
+      let row = Option.get (Sync_client_op.get_local_tx_entry test_repo id) in
+      let bad_step = edn_wire (Printf.sprintf
+          "[:db/add [:block/uuid %s] :block/title \"missing\"]" (uuid_lit (Uuid_gen.uuid ()))) in
+      ignore (Sync_client_op.upsert_local_tx_entry test_repo ~tx_id:id
+          ~outliner_op:row.outliner_op ~undo_redo:row.undo_redo
+          ~forward_outliner_ops:row.forward_outliner_ops
+          ~inferred_outliner_ops:false ~normalized_tx_data:row.tx
+          ~reversed_tx_data:(Wire.Array (Wire.as_seq row.reversed_tx @ [bad_step])) ());
+      let result = if undo then Undo_redo.undo test_repo else Undo_redo.redo test_repo in
+      check "invalid step refused"
+        (Wire.get "reason" result = Some (Wire.Keyword "history-conflict"));
+      check "older undo survives" (List.length (Undo_redo.entries Undo_redo.undo_ops test_repo) = 1);
+      check "no phantom redo" (Undo_redo.entries Undo_redo.redo_ops test_repo = []);
+      check "no partial edit"
+        (Option.bind (ent_at_uuid (db_of conn) child) ent_title_of = Some (if undo then "v2" else "v1")))
+
+let test_missing_redo_row_cannot_fall_back_to_inline_data () =
   with_worker_conns (fun () ->
       Undo_redo.clear_history test_repo;
       let conn = conn () in
       let _p, _par, child_uuid = seed_page_parent_child () in
-      let tx_id_1 = Uuid_gen.uuid () in
-      let tx_id_2 = Uuid_gen.uuid () in
-      let prev = !Undo_redo.apply_history_action in
-      Fun.protect
-        ~finally:(fun () -> Undo_redo.apply_history_action := prev)
-        (fun () ->
-          save_block_title ~tx_id:tx_id_1 conn child_uuid "v1";
-          save_block_title ~tx_id:tx_id_2 conn child_uuid "v2";
-          check "undo applies"
-            (Undo_redo.undo test_repo
-            <> Undo_redo.empty_stack_result ~undo:true);
-          check "title v1"
-            (match ent_at_uuid (db_of conn) child_uuid with
-             | Some e -> ent_title_of e = Some "v1"
-             | None -> false);
-          Undo_redo.apply_history_action :=
-            Some
-              (fun _repo _tx_id _undo _tx_meta ->
-                [ ("applied?", Wire.Bool false)
-                ; ("reason", Wire.Keyword "invalid-history-action-tx") ]);
-          check "redo returns empty stack"
-            (Undo_redo.redo test_repo
-            = Undo_redo.empty_stack_result ~undo:false);
-          check "title stays v1"
-            (match ent_at_uuid (db_of conn) child_uuid with
-             | Some e -> ent_title_of e = Some "v1"
-             | None -> false);
-          check "undo stack empty"
-            (stack_of Undo_redo.undo_ops test_repo = []);
-          check "redo stack empty"
-            (stack_of Undo_redo.redo_ops test_repo = [])))
-
-let test_undo_skippable_worker_error_does_not_fallback () =
-  with_worker_conns (fun () ->
-      Undo_redo.clear_history test_repo;
-      let conn = conn () in
-      let _p, _par, child_uuid = seed_page_parent_child () in
-      let tx_id_1 = Uuid_gen.uuid () in
-      let tx_id_2 = Uuid_gen.uuid () in
-      let prev = !Undo_redo.apply_history_action in
-      Fun.protect
-        ~finally:(fun () -> Undo_redo.apply_history_action := prev)
-        (fun () ->
-          save_block_title ~tx_id:tx_id_1 conn child_uuid "v1";
-          save_block_title ~tx_id:tx_id_2 conn child_uuid "v2";
-          Undo_redo.apply_history_action :=
-            Some
-              (fun _repo _tx_id _undo _tx_meta ->
-                failwith "invalid-history-action-ops");
-          check "undo empty stack"
-            (Undo_redo.undo test_repo
-            = Undo_redo.empty_stack_result ~undo:true);
-          check "title stays v2"
-            (match ent_at_uuid (db_of conn) child_uuid with
-             | Some e -> ent_title_of e = Some "v2"
-             | None -> false)))
-
-let test_undo_row_missing_and_poisoned_tx_data_does_not_clear_history () =
-  with_worker_conns (fun () ->
-      Undo_redo.clear_history test_repo;
-      let conn = conn () in
-      let client_ops_db = client_ops_conn () in
-      let _p, _par, child_uuid = seed_page_parent_child () in
-      let tx_id = Uuid_gen.uuid () in
-      save_block_title ~tx_id conn child_uuid "new-title";
-      poison_latest_stack_data Undo_redo.undo_ops test_repo;
-      delete_client_op_tx_row client_ops_db tx_id;
-      check "undo applies"
-        (Undo_redo.undo test_repo
-        <> Undo_redo.empty_stack_result ~undo:true);
-      check "redo ops non-empty"
-        (stack_of Undo_redo.redo_ops test_repo <> []))
+      save_block_title conn child_uuid "new-title";
+      ignore (Undo_redo.undo test_repo);
+      let id = Option.get (Option.bind (latest_redo_history_data ()) (data_uuid "db-sync/tx-id")) in
+      delete_client_op_tx_row (client_ops_conn ()) id;
+      let before = db_of conn in
+      check "missing redo refused"
+        (Wire.get "reason" (Undo_redo.redo test_repo) = Some (Wire.Keyword "history-conflict"));
+      check "graph untouched" (db_of conn == before);
+      check "no phantom undo" (Undo_redo.entries Undo_redo.undo_ops test_repo = []))
 
 let test_undo_redo_rebinds_stack_to_latest_history_tx_id () =
   with_worker_conns (fun () ->
@@ -935,7 +792,7 @@ let test_undo_redo_rebinds_stack_to_latest_history_tx_id () =
         Option.bind (latest_redo_history_data ()) (data_uuid "db-sync/tx-id")
       in
       check "redo tx-id is uuid" (redo_tx_id <> None);
-      check "redo tx-id = source tx-id" (redo_tx_id = source_tx_id);
+      check "redo uses the committed undo transaction" (redo_tx_id <> source_tx_id);
       check "redo applies"
         (Undo_redo.redo test_repo
         <> Undo_redo.empty_stack_result ~undo:false);
@@ -956,7 +813,7 @@ let test_undo_records_only_local_txs () =
       let _p, _par, child_uuid = seed_page_parent_child () in
       save_block_title conn child_uuid "local-update";
       check "one undo op recorded"
-        (List.length (stack_of Undo_redo.undo_ops test_repo) = 1);
+        (List.length (Undo_redo.entries Undo_redo.undo_ops test_repo) = 1);
       Undo_redo.clear_history test_repo;
       let _p, _par, child_uuid = seed_page_parent_child () in
       ignore
@@ -967,10 +824,10 @@ let test_undo_records_only_local_txs () =
               "[[:db/add [:block/uuid %s] :block/title \"remote-update\"]]"
               (uuid_lit child_uuid)));
       check "no undo op for remote tx"
-        (stack_of Undo_redo.undo_ops test_repo = []))
+        (Undo_redo.entries Undo_redo.undo_ops test_repo = []))
 
 let latest_undo_op () =
-  match List.rev (stack_of Undo_redo.undo_ops test_repo) with
+  match Undo_redo.entries Undo_redo.undo_ops test_repo with
   | op :: _ -> Some op
   | [] -> None
 
@@ -1007,25 +864,15 @@ let test_undo_history_records_semantic_action_metadata () =
              with
              | Some (Wire.Keyword "save-block") -> true
              | _ -> false);
-          check "inverse first op is save-block"
-            (match
-               data_get_in data
-                 [ `K "db-sync/inverse-outliner-ops"; `I 0; `I 0 ]
-             with
-             | Some (Wire.Keyword "save-block") -> true
-             | _ -> false);
           check "forward block uuid"
             (Option.bind
                 (data_get_in data
                    [ `K "db-sync/forward-outliner-ops"; `I 0; `I 1; `I 0
                    ; `K "block/uuid" ])
                 uuid_str_of_wire = Some child_uuid);
-          check "inverse block uuid"
-            (Option.bind
-                (data_get_in data
-                   [ `K "db-sync/inverse-outliner-ops"; `I 0; `I 1; `I 0
-                   ; `K "block/uuid" ])
-                uuid_str_of_wire = Some child_uuid))
+          ignore (Undo_redo.undo test_repo);
+          check "committed title restored"
+            (Option.bind (ent_at_uuid (db_of conn) child_uuid) ent_title_of = Some "child"))
 
 let test_undo_history_allows_non_semantic_outliner_op () =
   with_worker_conns (fun () ->
@@ -1046,10 +893,10 @@ let test_undo_history_allows_non_semantic_outliner_op () =
       match Option.bind (latest_undo_op ()) db_transact_data with
       | None -> Alcotest.fail "no undo op"
       | Some data ->
-          check "no inverse ops"
-            (match data_get "db-sync/inverse-outliner-ops" data with
-             | None | Some Wire.Nil -> true
-             | _ -> false))
+          check "no upload command" (data_get "db-sync/forward-outliner-ops" data = Some (Wire.Array []));
+          ignore (Undo_redo.undo test_repo);
+          check "title restored without commands"
+            (Option.bind (ent_at_uuid (db_of conn) child_uuid) ent_title_of = Some "child"))
 
 let test_view_creation_preserves_user_history () =
   with_worker_conns (fun () ->
@@ -1061,21 +908,21 @@ let test_view_creation_preserves_user_history () =
       save_block_title conn child_uuid "edited child";
       ignore (Undo_redo.undo test_repo);
       check "user edit is undone" (title child_uuid = original);
-      let undo_before = stack_of Undo_redo.undo_ops test_repo
-      and redo_before = stack_of Undo_redo.redo_ops test_repo in
+      let undo_before = Undo_redo.entries Undo_redo.undo_ops test_repo
+      and redo_before = Undo_redo.entries Undo_redo.redo_ops test_repo in
       check "undone edit is available for redo" (List.length redo_before = 1);
       let view_uuid = Uuid_gen.uuid () in
       let create_view () =
-        ignore (Outliner_op.apply_ops conn
+        ignore (apply_user_ops conn
           (edn_wire (Printf.sprintf
             "[[:insert-blocks [[{:block/uuid %s :block/title \"Linked references\" :logseq.property/view-for [:block/uuid %s] :logseq.property.view/feature-type :linked-references :logseq.property.view/type [:db/ident :logseq.property.view/type.list] :logseq.property.view/group-by-property [:db/ident :block/page]}] %s {:sibling? false :keep-uuid? true :outliner-op :create-view}]]]"
             (uuid_lit view_uuid) (uuid_lit page_uuid) (uuid_lit page_uuid)))
           (edn_wire "{:client-id \"test-client\" :source-outliner-op :create-view}"));
         check "reference view is persisted" (title view_uuid = Some "Linked references");
         check "view creation adds no undo entry"
-          (stack_of Undo_redo.undo_ops test_repo = undo_before);
+          (Undo_redo.entries Undo_redo.undo_ops test_repo = undo_before);
         check "view creation preserves pending redo"
-          (stack_of Undo_redo.redo_ops test_repo = redo_before)
+          (Undo_redo.entries Undo_redo.redo_ops test_repo = redo_before)
       in
       create_view ();
       ignore (transact_conn_string conn (Printf.sprintf
@@ -1143,11 +990,8 @@ let test_undo_history_canonicalizes_insert_block_uuids () =
                    [ `K "db-sync/forward-outliner-ops"; `I 0; `I 1; `I 0; `I 0
                    ; `K "block/uuid" ])
                 uuid_str_of_wire = Some inserted_uuid);
-          check "inverse inserted uuid"
-            (Option.bind
-                (data_get_in data
-                   [ `K "db-sync/inverse-outliner-ops"; `I 0; `I 1; `I 0; `I 0 ])
-                uuid_str_of_wire = Some inserted_uuid))
+          ignore (Undo_redo.undo test_repo);
+          check "insert undone" (ent_at_uuid (db_of conn) inserted_uuid = None))
 
 let test_undo_works_for_local_graph () =
   with_worker_conns (fun () ->
@@ -1418,27 +1262,6 @@ let test_redo_template_insert_restores_valid_blocks () =
              | None -> false)
       | None -> ())
 
-let check_restore_op ~insert_op ~save_op empty_target_uuid =
-  check "restore op present" (insert_op <> None || save_op <> None);
-  match insert_op, save_op with
-  | Some op, _ ->
-      check "restore uuid"
-        (Option.bind
-             (wire_get_in op [ `I 1; `I 0; `I 0; `K "block/uuid" ])
-             uuid_str_of_wire = Some empty_target_uuid);
-      check "restore title empty"
-        (wire_get_in op [ `I 1; `I 0; `I 0; `K "block/title" ]
-        = Some (Wire.String ""))
-  | None, Some op ->
-      check "restore uuid"
-        (Option.bind
-             (wire_get_in op [ `I 1; `I 0; `K "block/uuid" ])
-             uuid_str_of_wire = Some empty_target_uuid);
-      check "restore title empty"
-        (wire_get_in op [ `I 1; `I 0; `K "block/title" ]
-        = Some (Wire.String ""))
-  | None, None -> ()
-
 let test_undo_history_canonicalizes_template_replace_empty_target () =
   with_worker_conns (fun () ->
       Undo_redo.clear_history test_repo;
@@ -1461,11 +1284,9 @@ let test_undo_history_canonicalizes_template_replace_empty_target () =
              | Some (Wire.Keyword k) ->
                  List.mem k [ "apply-template"; "insert-blocks" ]
              | _ -> false);
-          check "inverse delete op"
-            (inverse_op_named data "delete-blocks" <> None);
-          check_restore_op empty_target_uuid
-            ~insert_op:(inverse_op_named data "insert-blocks")
-            ~save_op:(inverse_op_named data "save-block"))
+          ignore (Undo_redo.undo test_repo);
+          check "empty target restored by UUID"
+            (Option.bind (ent_at_uuid (db_of conn) empty_target_uuid) ent_title_of = Some ""))
 
 let test_undo_history_replace_empty_target_insert_restores_empty_target () =
   with_worker_conns (fun () ->
@@ -1504,18 +1325,9 @@ let test_undo_history_replace_empty_target_insert_restores_empty_target () =
              with
              | Some (Wire.Keyword "insert-blocks") -> true
              | _ -> false);
-          let delete_op = inverse_op_named data "delete-blocks" in
-          let delete_ids =
-            match
-              Option.bind delete_op (fun op -> wire_get_in op [ `I 1; `I 0 ])
-            with
-            | Some (Wire.Array xs) | Some (Wire.List xs) -> xs
-            | _ -> []
-          in
-          check "delete ids non-empty" (delete_ids <> []);
-          check_restore_op empty_target_uuid
-            ~insert_op:(inverse_op_named data "insert-blocks")
-            ~save_op:(inverse_op_named data "save-block"))
+          ignore (Undo_redo.undo test_repo);
+          check "empty target restored by UUID"
+            (Option.bind (ent_at_uuid (db_of conn) empty_target_uuid) ent_title_of = Some ""))
 
 let test_apply_template_op_replays_via_undo_redo () =
   with_worker_conns (fun () ->
@@ -1554,6 +1366,10 @@ let test_apply_template_op_replays_via_undo_redo () =
           check "inserted b" (inserted_b <> None)
       | None -> ())
 
+let corrupt_upload_payloads () =
+  Sqlite.exec (client_ops_conn ()) ~bind:[||]
+    ~sql:"update client_ops set forward_outliner_ops = 'invalid transit', rebase_outliner_ops = 'invalid transit' where kind = 'tx'"
+
 let test_apply_template_repeated_undo_redo_uses_latest_history_tx_id () =
   with_worker_conns (fun () ->
       Undo_redo.clear_history test_repo;
@@ -1567,29 +1383,33 @@ let test_apply_template_repeated_undo_redo_uses_latest_history_tx_id () =
       ignore
         (apply_template_op conn ~template_root_id:template_root.id
            ~empty_target_id:empty_target.id ~blocks_wire ());
-      check "inserted a exists"
-        (find_inserted_a_id (db_of conn) template_root_uuid <> None);
+      let inserted_uuid () =
+        Option.bind (find_inserted_a_id (db_of conn) template_root_uuid)
+          (fun id -> Option.map ent_uuid_of (entity (db_of conn) (Entity_id id))) in
+      let original = Option.get (inserted_uuid ()) in
+      corrupt_upload_payloads ();
       check "undo 1"
         (Undo_redo.undo test_repo
         <> Undo_redo.empty_stack_result ~undo:true);
       check "a gone"
         (find_inserted_a_id (db_of conn) template_root_uuid = None);
+      corrupt_upload_payloads ();
       check "redo 1"
         (Undo_redo.redo test_repo
         <> Undo_redo.empty_stack_result ~undo:false);
-      let redo_1_a_id = find_inserted_a_id (db_of conn) template_root_uuid in
-      check "redo-1 a" (redo_1_a_id <> None);
+      check "first redo preserves the copy UUID" (inserted_uuid () = Some original);
+      corrupt_upload_payloads ();
       check "undo 2"
         (Undo_redo.undo test_repo
         <> Undo_redo.empty_stack_result ~undo:true);
       check "a gone again"
         (find_inserted_a_id (db_of conn) template_root_uuid = None);
+      corrupt_upload_payloads ();
       check "redo 2"
         (Undo_redo.redo test_repo
         <> Undo_redo.empty_stack_result ~undo:false);
-      let redo_2_a_id = find_inserted_a_id (db_of conn) template_root_uuid in
-      check "redo-2 a" (redo_2_a_id <> None);
-      check "different entities" (redo_1_a_id <> redo_2_a_id);
+      check "second redo preserves the copy UUID" (inserted_uuid () = Some original);
+      corrupt_upload_payloads ();
       check "undo 3"
         (Undo_redo.undo test_repo
         <> Undo_redo.empty_stack_result ~undo:true);
@@ -1644,7 +1464,7 @@ let test_plain_insert_input_commits_and_replays_one_batch () =
           (uuid_lit inserted_uuid) (qstr title) (uuid_lit target)
       in
       let apply tx_id ops =
-        Outliner_op.apply_ops conn
+        apply_user_ops conn
           (edn_wire ("[" ^ String.concat " " ops ^ "]"))
           (edn_wire
              (Printf.sprintf "{:outliner-op :apply-outliner-ops :db-sync/tx-id %s}"
@@ -1688,9 +1508,6 @@ let test_plain_insert_input_commits_and_replays_one_batch () =
       check "persisted forward history uses canonical operations"
         (op_names history.forward_outliner_ops
         = [ Some (Wire.Keyword "insert-blocks"); Some (Wire.Keyword "save-block") ]);
-      check "persisted inverse history removes the insert and restores the save"
-        (List.sort compare (op_names history.inverse_outliner_ops)
-        = [ Some (Wire.Keyword "delete-blocks"); Some (Wire.Keyword "save-block") ]);
       ignore (Undo_redo.undo test_repo);
       check "one undo removes the insert" (entity inserted_uuid = None);
       check "the same undo reverts the save" (block_title existing_uuid = original_title);
@@ -1716,9 +1533,9 @@ let test_raw_input_preview_isolated () =
       in
       Alcotest.(check (list string)) "preview reports target and derived pages"
         [ "Missing target"; "New"; "New/Child"; "PreviewTag" ]
-        (names (Outliner_op.apply_ops conn ops (Wire.Map [])));
+        (names (apply_user_ops conn ops (Wire.Map [])));
       Alcotest.(check (list string)) "empty capability probe"
-        [] (names (Outliner_op.apply_ops conn
+        [] (names (apply_user_ops conn
           (edn_wire "[[:logseq.outliner/preview-ops [[]]]]") (Wire.Map [])));
       let temporary = uuid_lit (Uuid_gen.uuid ()) in
       let extra = uuid_lit (Uuid_gen.uuid ()) in
@@ -1729,9 +1546,9 @@ let test_raw_input_preview_isolated () =
           temporary temporary extra) in
       Alcotest.(check (list string)) "preview lists only surviving new pages"
         [ "Extra"; "Missing target"; "New"; "New/Child"; "PreviewTag" ]
-        (names (Outliner_op.apply_ops conn ops opts));
+        (names (apply_user_ops conn ops opts));
       List.iter (fun request ->
-          match Outliner_op.apply_ops conn (edn_wire request) (Wire.Map []) with
+          match apply_user_ops conn (edn_wire request) (Wire.Map []) with
           | exception Outliner_op.Invalid_outliner_op _ -> ()
           | _ -> Alcotest.fail ("accepted malformed raw input: " ^ request))
         [ "[[:logseq.outliner/preview-ops [nil]]]"
@@ -1752,14 +1569,14 @@ let test_raw_input_saves_canonical_content () =
           ~opts:(fun () -> Outliner_page.create (db_of conn) "assignedtag" ~class_:true ()) () in
       let assigned = Option.get assigned in
       let assigned_id = (Option.get (ent_at_uuid (db_of conn) assigned)).id in
-      ignore (Outliner_op.apply_ops conn
+      ignore (apply_user_ops conn
         (edn_wire (Printf.sprintf "[[:batch-set-property [[%s] :block/tags %d {}]]]"
           (uuid_lit source) assigned_id)) (Wire.Map []));
       Undo_redo.clear_history test_repo;
       let alpha = Option.get alpha and tag = Option.get tag in
       let tx_id = Uuid_gen.uuid () in
       let apply title options =
-        Outliner_op.apply_ops conn
+        apply_user_ops conn
           (edn_wire (Printf.sprintf
              "[[:logseq.outliner/save-block-input [{:block/uuid %s :block/title %s} {}]]]"
              (uuid_lit source) (qstr title)))
@@ -1800,7 +1617,7 @@ let test_undo_inline_tag_removal_restores_tag () =
       let conn = conn () in
       let _, _, source = seed_page_parent_child () in
       let save title relations =
-        ignore (Outliner_op.apply_ops conn
+        ignore (apply_user_ops conn
           (edn_wire (Printf.sprintf
              "[[:save-block [{:block/uuid %s :block/title %s %s} {}]]]"
              (uuid_lit source) (qstr title) relations)) (Wire.Map []))
@@ -1830,7 +1647,7 @@ let test_undo_text_preserves_remote_tag_removal () =
           ~opts:(fun () -> Outliner_page.create (db_of conn) "Assigned" ~class_:true ()) () in
       let tag_id = (Option.get (ent_at_uuid (db_of conn) (Option.get tag))).id in
       let block () = Option.get (ent_at_uuid (db_of conn) source) in
-      ignore (Outliner_op.apply_ops conn
+      ignore (apply_user_ops conn
         (edn_wire (Printf.sprintf "[[:batch-set-property [[%s] :block/tags %d {}]]]"
           (uuid_lit source) tag_id)) (Wire.Map []));
       let original = ent_title_of (block ()) in
@@ -1851,7 +1668,7 @@ let test_raw_input_code_preserves_leading_comment () =
       let _, _, source = seed_page_parent_child () in
       let code = "# Comment\nprint(1)" in
       let input = "```python\n" ^ code ^ "\n```" in
-      Outliner_op.apply_ops conn
+      apply_user_ops conn
         (edn_wire (Printf.sprintf
            "[[:logseq.outliner/save-block-input [{:block/uuid %s :block/title %s} {}]]]"
            (uuid_lit source) (qstr input)))
@@ -1879,7 +1696,7 @@ let test_raw_input_inventory_and_additional_tx () =
         Ldb.string_value (Option.get (ent_at_uuid (db_of conn) source)) attr
       in
       let apply entries opts =
-        Outliner_op.apply_ops conn
+        apply_user_ops conn
           (edn_wire ("[" ^ String.concat " " entries ^ "]")) (edn_wire opts)
         |> ignore
       in
@@ -1921,7 +1738,7 @@ let test_raw_input_rolls_back_derived_pages_and_replays_metadata () =
           (uuid_lit inserted) (uuid_lit page_uuid) in
       let tx_id = Uuid_gen.uuid () in
       let apply property value =
-        Outliner_op.apply_ops conn
+        apply_user_ops conn
           (edn_wire (Printf.sprintf "[%s [:batch-set-property [[%s] %s %d {}]]]"
              insert (uuid_lit inserted) property value))
           (edn_wire (Printf.sprintf "{:db-sync/tx-id %s}" (uuid_lit tx_id))) in
@@ -1957,7 +1774,7 @@ let test_raw_input_rolls_back_derived_pages_and_replays_metadata () =
       let key = Datascript.listen replay_conn "raw-input-replay" ignore in
       Db_tx.with_temp_conn_cleanup replay_conn key (fun () ->
         ignore (Outliner_page.create_bang replay_conn "Remote change" ());
-        List.iter (fun op -> ignore (Sync_replay.replay_canonical_outliner_op replay_conn op None))
+        List.iter (fun op -> ignore (Sync_replay.replay_canonical_outliner_op replay_conn op ~repo:test_repo))
           history.forward_outliner_ops;
         check "canonical replay on a changed base restores the same UUIDs and metadata"
           (snapshot (db_of replay_conn) = original));
@@ -1980,7 +1797,7 @@ let test_plain_insert_input_keeps_uuids_after_blank_child () =
         Printf.sprintf "{:block/uuid %s :block/title %s}" (uuid_lit uuid) (qstr title)
       in
       ignore
-        (Outliner_op.apply_ops conn
+        (apply_user_ops conn
            (edn_wire
               (Printf.sprintf
                  "[[:logseq.outliner/insert-blocks-input [[%s %s] %s {:keep-uuid? true :bottom? true}]]]"
@@ -2111,7 +1928,7 @@ let test_save_block_undo_restores_orphaned_page_ref () =
             ; Wire.Keyword "undo-redo/editor-info-after", after ]
         in
         ignore
-          (Outliner_op.apply_ops conn (normalize_ops (db_of conn) ops) opts)
+          (apply_user_ops conn (normalize_ops (db_of conn) ops) opts)
       in
       let title () =
         match ent_at_uuid (db_of conn) block_uuid with
@@ -2688,21 +2505,12 @@ let test_undo_upsert_property_one_to_many_with_values () =
          | None -> false);
       (match latest_undo_history_data () with
        | Some data ->
-           (match data_get "db-sync/inverse-outliner-ops" data with
-            | Some (Wire.Array (inv :: _)) | Some (Wire.List (inv :: _)) ->
-                check "inverse op is upsert-property"
-                  (match Outliner_op.op_of_entry inv with
-                   | Some ("upsert-property", _) -> true
-                   | _ -> false);
-                check "inverse schema omits :db/cardinality"
-                  (wire_get_in inv [ `I 1; `I 1; `K "db/cardinality" ]
-                  = None)
-            | _ -> check "inverse ops nonempty" false);
            (match data_uuid "db-sync/tx-id" data with
             | Some tx_id -> poison_history_tx_order tx_id
             | None -> ())
        | None -> Alcotest.fail "no undo history data");
-      check "undo map" (undo_is_map ());
+      check "a no-op schema inverse cannot create a redo"
+        (Wire.get "applied?" (Undo_redo.undo test_repo) = Some (Wire.Bool false));
       let db = db_of conn in
       check "cardinality still many after undo"
         (match entity_of_ident db property_id with
@@ -2716,7 +2524,8 @@ let test_undo_upsert_property_one_to_many_with_values () =
            check "value titles"
              (property_value_titles db e property_id = [ "text 1" ])
        | None -> check "child found" false);
-      check "redo map" (redo_is_map ());
+      check "no phantom redo"
+        (Undo_redo.redo test_repo = Undo_redo.empty_stack_result ~undo:false);
       check "cardinality many after redo"
         (match entity_of_ident (db_of conn) property_id with
          | Some e ->
@@ -2759,21 +2568,12 @@ let test_undo_upsert_property_one_to_many_with_choices () =
          | None -> false);
       (match latest_undo_history_data () with
        | Some data ->
-           (match data_get "db-sync/inverse-outliner-ops" data with
-            | Some (Wire.Array (inv :: _)) | Some (Wire.List (inv :: _)) ->
-                check "inverse op is upsert-property"
-                  (match Outliner_op.op_of_entry inv with
-                   | Some ("upsert-property", _) -> true
-                   | _ -> false);
-                check "inverse schema omits :db/cardinality"
-                  (wire_get_in inv [ `I 1; `I 1; `K "db/cardinality" ]
-                  = None)
-            | _ -> check "inverse ops nonempty" false);
            (match data_uuid "db-sync/tx-id" data with
             | Some tx_id -> poison_history_tx_order tx_id
             | None -> ())
        | None -> Alcotest.fail "no undo history data");
-      check "undo map" (undo_is_map ());
+      check "refuse schema narrowing"
+        (Wire.get "reason" (Undo_redo.undo test_repo) = Some (Wire.Keyword "history-conflict"));
       check "cardinality still many after undo"
         (match entity_of_ident (db_of conn) property_id with
          | Some e ->
@@ -2842,7 +2642,7 @@ let test_replay_create_page_titled_like_property_creates_page () =
                      ; (Wire.Keyword "redirect?", Wire.Bool false)
                      ; (Wire.Keyword "split-namespace?", Wire.Bool true)
                      ; (Wire.Keyword "tags", Wire.List []) ] ] ])
-          None
+          ~repo:test_repo
       in
       (match result with
        | Some (Wire.Array [ _; Wire.Uuid u ]) ->
@@ -2939,35 +2739,6 @@ let add_x_pointing_at_y conn page_id related : string * string =
           (uuid_lit x_uuid) related y_id));
   (x_uuid, y_uuid)
 
-(* cljs undo-with-history-action-results! — undoes once and returns the
-   undo result and the results of the worker's history actions it ran *)
-let undo_with_history_action_results ()
-    : Wire.t * (string * Wire.t) list list =
-  let prev = !Undo_redo.apply_history_action in
-  let results = ref [] in
-  Undo_redo.apply_history_action :=
-    Some
-      (fun repo tx_id_opt undo pairs ->
-         let result =
-           apply_history_action_adapter repo tx_id_opt undo pairs
-         in
-         results := result :: !results;
-         result);
-  Fun.protect
-    ~finally:(fun () -> Undo_redo.apply_history_action := prev)
-    (fun () ->
-       let undo_result = Undo_redo.undo test_repo in
-       (undo_result, List.rev !results))
-
-let all_applied results : bool =
-  List.map
-    (fun r ->
-       match List.assoc_opt "applied?" r with
-       | Some (Wire.Bool b) -> b
-       | _ -> false)
-    results
-  = [ true ]
-
 (* uuids of the blocks a ref-typed attr points at *)
 let ref_value_uuids db (e : entity) (a : attr) : string list =
   List.filter_map
@@ -3028,10 +2799,10 @@ let test_undo_delete_of_blocks_referring_to_each_other () =
         | None -> false
       in
       check "refs 1 trimmed" (page_tree (db_of conn) "refs 1" = trimmed);
-      let undo_result, results = undo_with_history_action_results () in
+      let undo_result = Undo_redo.undo test_repo in
       check "undo map"
         (match undo_result with Wire.Map _ -> true | _ -> false);
-      check "applied" (all_applied results);
+      check "applied" (Wire.get "editor-cursors" undo_result <> None);
       check "refs 1 restored" (page_tree (db_of conn) "refs 1" = restored);
       check "a related -> b1" (a_related ());
       check "redo map"
@@ -3082,10 +2853,10 @@ let test_undo_delete_of_template_and_its_applied_copy () =
       check "refs 2 trimmed"
         (page_tree (db_of conn) "refs 2"
          = Some (T ("refs 2", [ T ("d", []) ])));
-      let undo_result, results = undo_with_history_action_results () in
+      let undo_result = Undo_redo.undo test_repo in
       check "undo map"
         (match undo_result with Wire.Map _ -> true | _ -> false);
-      check "applied" (all_applied results);
+      check "applied" (Wire.get "editor-cursors" undo_result <> None);
       check "refs 2 restored"
         (page_tree (db_of conn) "refs 2"
          = Some
@@ -3125,7 +2896,7 @@ let test_full_undo_stack_keeps_newest_entries () =
              save_block_title conn child_uuid (Printf.sprintf "v%d" i)
            done;
            check "7 undo ops"
-             (List.length (stack_of Undo_redo.undo_ops test_repo) = 7);
+             (List.length (Undo_redo.entries Undo_redo.undo_ops test_repo) = 7);
            let titles =
              List.init 7 (fun _ ->
                  ignore (Undo_redo.undo test_repo);
@@ -3185,10 +2956,10 @@ let test_undo_delete_of_today_page_with_blocks_referring_to_each_other () =
            (Printf.sprintf "[[:delete-page [%s {}]]]"
               (uuid_lit today_page_uuid)));
       check "x deleted" (ent_at_uuid (db_of conn) x_uuid = None);
-      let undo_result, results = undo_with_history_action_results () in
+      let undo_result = Undo_redo.undo test_repo in
       check "undo map"
         (match undo_result with Wire.Map _ -> true | _ -> false);
-      check "applied" (all_applied results);
+      check "applied" (Wire.get "editor-cursors" undo_result <> None);
       check "x related -> y"
         (match ent_at_uuid (db_of conn) x_uuid with
          | Some x -> ref_value_uuids (db_of conn) x related = [ y_uuid ]
@@ -3226,10 +2997,10 @@ let test_undo_delete_of_tag_page_with_blocks_referring_to_each_other () =
         (apply_ops_edn conn
            (Printf.sprintf "[[:delete-page [%s {}]]]" (uuid_lit class_uuid)));
       check "class deleted" (ent_at_uuid (db_of conn) class_uuid = None);
-      let undo_result, results = undo_with_history_action_results () in
+      let undo_result = Undo_redo.undo test_repo in
       check "undo map"
         (match undo_result with Wire.Map _ -> true | _ -> false);
-      check "applied" (all_applied results);
+      check "applied" (Wire.get "editor-cursors" undo_result <> None);
       check "class restored"
         (ent_at_uuid (db_of conn) class_uuid <> None);
       check "x related -> y"
@@ -3237,8 +3008,205 @@ let test_undo_delete_of_tag_page_with_blocks_referring_to_each_other () =
          | Some x -> ref_value_uuids (db_of conn) x related = [ y_uuid ]
          | None -> false))
 
+(* The SDK sends one apply-outliner-ops request with empty options. Its
+   first write declares the property and assigns the value together. *)
+let test_background_title_change () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let _, _, child = seed_page_parent_child () in
+      save_block_title conn child "edited";
+      let history = Undo_redo.referenced_history_tx_ids test_repo in
+      let write title =
+        let id = Uuid_gen.uuid () in
+        let ops = edn_wire (Printf.sprintf
+            "[[:save-block [{:block/uuid %s :block/title %S} {}]]]" (uuid_lit child) title) in
+        ignore (Outliner_op.apply_ops conn ops (Wire.Map [Wire.keyword "db-sync/tx-id", Wire.Uuid id]));
+        let row = Option.get (Sync_client_op.get_local_tx_entry test_repo id) in
+        check "background change can sync and recover"
+          (row.forward_outliner_ops <> [] && Wire.as_seq row.reversed_tx <> []);
+        check "only the user edit is on the stack"
+          (List.length history = 1 && Undo_redo.referenced_history_tx_ids test_repo = history)
+      in
+      write "automated";
+      write "edited";
+      check "returning to the same value still invalidates the user edit"
+        (Wire.get "reason" (Undo_redo.undo test_repo) = Some (Wire.Keyword "history-conflict"));
+      check "latest value survives"
+        (Option.bind (ent_at_uuid (db_of conn) child) ent_title_of = Some "edited");
+      check "no phantom redo" (Undo_redo.redo test_repo = Undo_redo.empty_stack_result ~undo:false))
+
+let test_plugin_property () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let _, _, child = seed_page_parent_child () in
+      let ident = "plugin.property.calendar/priority" in
+      let value () = Ldb.value (Option.get (ent_at_uuid (db_of conn) child)) ident in
+      let write ops = ignore (Outliner_op.apply_ops conn (edn_wire ops) (Wire.Map [])) in
+      let assign value = Printf.sprintf "[[:set-block-property [%s :%s %S]]]" (uuid_lit child) ident value in
+      Undo_redo.clear_history test_repo;
+      write (Printf.sprintf
+        "[[:upsert-property [:%s {:logseq.property/type :string :db/cardinality :db.cardinality/one} {:property-name \"Priority\"}]] [:set-block-property [%s :%s \"first\"]]]"
+        ident (uuid_lit child) ident);
+      check "plugin value assigned" (value () = Some (String "first"));
+      let empty () = check "SDK actions stay out of user history"
+          (Undo_redo.referenced_history_tx_ids test_repo = []) in
+      empty ();
+      write (assign "second");
+      empty ();
+      write (Printf.sprintf "[[:remove-block-property [%s :%s]]]" (uuid_lit child) ident);
+      check "background removal applied" (value () = None);
+      empty ();
+      write (assign "background");
+      ignore (apply_ops_edn conn (assign "manual"));
+      ignore (Undo_redo.undo test_repo);
+      check "only the manual change is undone" (value () = Some (String "background"));
+      ignore (Undo_redo.redo test_repo);
+      check "manual change can be redone" (value () = Some (String "manual"));
+      ignore (Undo_redo.undo test_repo);
+      write (assign "plugin update");
+      check "the plugin invalidates a stale user redo"
+        (Wire.get "reason" (Undo_redo.redo test_repo) = Some (Wire.Keyword "history-conflict"));
+      check "latest plugin value survives" (value () = Some (String "plugin update"));
+      check "the definition is still present" (entity_of_ident (db_of conn) ident <> None))
+
+let test_unknown_history_step () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let _, _, child = seed_page_parent_child () in
+      let id = Uuid_gen.uuid () in
+      Undo_redo.clear_history test_repo;
+      save_block_title ~tx_id:id conn child "keep";
+      let entry = Option.get (Sync_client_op.get_local_tx_entry test_repo id) in
+      ignore (Sync_client_op.upsert_local_tx_entry test_repo ~tx_id:id
+        ~outliner_op:entry.outliner_op ~undo_redo:entry.undo_redo
+        ~forward_outliner_ops:entry.forward_outliner_ops
+        ~inferred_outliner_ops:false ~normalized_tx_data:entry.tx
+        ~reversed_tx_data:(Wire.Array (Wire.as_seq entry.reversed_tx @ [edn_wire "[:future-operation [{} {}]]"])) ());
+      check "stop before applying any step"
+        (Wire.get "applied?" (Undo_redo.undo test_repo) = Some (Wire.Bool false));
+      check "known part was not applied" (Option.bind (ent_at_uuid (db_of conn) child) ent_title_of = Some "keep");
+      check "no redo for an unapplied action" (Undo_redo.redo test_repo = Undo_redo.empty_stack_result ~undo:false);
+      check "original payload retained" (Sync_client_op.get_local_tx_entry test_repo id <> None))
+
+let test_page_recycling_refuses_partial_batch () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let _, _, child = seed_page_parent_child () in
+      let opts = edn_wire (Printf.sprintf
+        "{:additional-tx [[:db/add [:block/uuid %s] :block/title \"changed\"]]}"
+        (uuid_lit child)) in
+      ignore (apply_user_ops conn
+        (edn_wire "[[:create-page [\"combined\" {:redirect? false}]]]") opts);
+      let before = db_of conn in
+      check "batch created the page" (Db_test_util.find_page_by_title before "combined" <> None);
+      check "batch edited the child" (Option.bind (ent_at_uuid before child) ent_title_of = Some "changed");
+      let result = Undo_redo.undo test_repo in
+      check "refuse instead of recycling only the page"
+        (Wire.get "reason" result = Some (Wire.Keyword "history-conflict"));
+      check "both effects remain" (db_of conn == before);
+      check "no redo" (Undo_redo.entries Undo_redo.redo_ops test_repo = []))
+
+let test_redo_refuses_original_transaction () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let _, _, child = seed_page_parent_child () in
+      save_block_title conn child "changed";
+      let id = Option.get (Option.bind (latest_undo_history_data ()) (data_uuid "db-sync/tx-id")) in
+      let before = db_of conn in
+      check "redo must invert an actual undo"
+        (Sync_replay.apply_history_action test_repo id false [] = Error "history-conflict");
+      check "no compensation published" (db_of conn == before))
+
+let test_history_ignores_upload_payloads () =
+  with_worker_conns (fun () ->
+      let conn = conn () in
+      let _, _, child = seed_page_parent_child () in
+      let title () = Option.bind (ent_at_uuid (db_of conn) child) ent_title_of in
+      let initial = title () in
+      save_block_title conn child "changed";
+      Sqlite.exec (client_ops_conn ()) ~bind:[||]
+        ~sql:"update client_ops set inverse_outliner_ops = 'invalid transit' where kind = 'tx'";
+      for _ = 1 to 3 do
+        corrupt_upload_payloads ();
+        ignore (Undo_redo.undo test_repo);
+        check "undo without decoding upload payloads" (title () = initial);
+        corrupt_upload_payloads ();
+        ignore (Undo_redo.redo test_repo);
+        check "redo from committed compensation" (title () = Some "changed")
+      done)
+
+let with_history_pipeline f =
+  with_worker_conns (fun () ->
+      let previous = !Db_tx.transact_pipeline_fn in
+      Db_tx.transact_pipeline_fn := Some Worker_pipeline.transact_pipeline;
+      Fun.protect ~finally:(fun () -> Db_tx.transact_pipeline_fn := previous)
+        (fun () -> f (conn ())))
+
+let test_redo_paste_preserves_class_template () =
+  with_history_pipeline (fun conn ->
+      let template, _, _, target = setup_template conn in
+      ignore (transact_conn conn
+        [Add (Lookup_ref ("block/uuid", Uuid template), "logseq.property/template-applied-to",
+              Ref_to (Ident "logseq.class/Task"))]);
+      Undo_redo.clear_history test_repo;
+      let pasted = Uuid_gen.uuid () in
+      let ops = edn_wire (Printf.sprintf
+          "[[:insert-blocks [[{:block/uuid %s :block/title \"pasted\" :block/tags #{:logseq.class/Task}}] %s {:sibling? true :keep-uuid? true}]]]"
+          (uuid_lit pasted) (uuid_lit target)) in
+      ignore (apply_user_ops conn (normalize_ops (db_of conn) ops) (edn_wire "{:outliner-op :paste}"));
+      let subtree () =
+        let block = Option.get (ent_at_uuid (db_of conn) pasted) in
+        match Ldb.get_children block with
+        | [a] ->
+            (match Ldb.get_children a with
+             | [b] when ent_title_of a = Some "a" && ent_title_of b = Some "b"
+                        && Ldb.get_children b = [] -> [ent_uuid_of a; ent_uuid_of b]
+             | _ -> Alcotest.fail "expected one nested template child b")
+        | children -> Alcotest.failf "expected one template child a, found %d" (List.length children)
+      in
+      let generated = subtree () in
+      for _ = 1 to 2 do
+        ignore (Undo_redo.undo test_repo);
+        List.iter (fun id -> check "undo removes the entire paste"
+            (ent_at_uuid (db_of conn) id = None)) (pasted :: generated);
+        ignore (Undo_redo.redo test_repo);
+        Alcotest.(check (list string)) "redo preserves generated UUIDs" generated (subtree ())
+      done)
+
+let test_redo_preserves_property_history () =
+  with_history_pipeline (fun conn ->
+      let _, _, child = seed_page_parent_child () in
+      let history () =
+        let block = Option.get (ent_at_uuid (db_of conn) child) in
+        Ldb.ref_ents block "logseq.property.history/_block" |> List.map ent_uuid_of
+      in
+      ignore (apply_ops_edn conn (Printf.sprintf
+        "[[:set-block-property [%s :logseq.property/status :logseq.property/status.todo]]]"
+        (uuid_lit child)));
+      let original = history () in
+      check "one original status event" (List.length original = 1);
+      for _ = 1 to 2 do
+        ignore (Undo_redo.undo test_repo);
+        check "undo removes status history" (history () = []);
+        ignore (Undo_redo.redo test_repo);
+        Alcotest.(check (list string)) "redo restores only the original event" original (history ())
+      done)
+
 let cases =
-  [ Alcotest.test_case "indent-undo-survives-pending-replay" `Quick
+  [ Alcotest.test_case "redo-paste-preserves-class-template" `Quick test_redo_paste_preserves_class_template
+  ; Alcotest.test_case "redo-preserves-property-history" `Quick test_redo_preserves_property_history
+  ; Alcotest.test_case "registered-operations-have-history-policy" `Quick (fun () ->
+      List.iter (fun (op, _) -> check op (Outliner_op.operation_policy op <> None))
+        Outliner_op.op_args_spec;
+      check "unregistered operations cannot opt in implicitly"
+        (Outliner_op.operation_policy "future-operation" = None))
+  ; Alcotest.test_case "background-write-restoring-the-same-title-invalidates-undo" `Quick test_background_title_change
+  ; Alcotest.test_case "plugin-property-create-set-and-replay" `Quick test_plugin_property
+  ; Alcotest.test_case "page-recycling-refuses-partial-batch" `Quick test_page_recycling_refuses_partial_batch
+  ; Alcotest.test_case "redo-refuses-original-transaction" `Quick test_redo_refuses_original_transaction
+  ; Alcotest.test_case "history-ignores-upload-payloads" `Quick test_history_ignores_upload_payloads
+  ; Alcotest.test_case "unknown-history-step-blocks-whole-action" `Quick test_unknown_history_step
+  ; Alcotest.test_case "indent-undo-survives-pending-replay" `Quick
       test_indent_undo_survives_pending_replay
   ; Alcotest.test_case "worker-ui-state-roundtrip-test" `Quick
       test_worker_ui_state_roundtrip
@@ -3247,17 +3215,17 @@ let cases =
   ; Alcotest.test_case "editor-cursor-pair-roundtrip" `Quick test_editor_cursor_pair_roundtrip
   ; Alcotest.test_case "paste-cursor-resolves-inserted-uuid" `Quick test_paste_cursor_resolves_inserted_uuid
   ; Alcotest.test_case
-      "undo-missing-history-action-row-replays-from-inline-ops-test" `Quick
-      test_undo_missing_history_action_row_replays_from_inline_ops
+      "undo-missing-history-action-row-stops-before-older-action-test" `Quick
+      test_undo_missing_history_action_row_stops_before_older_action
   ; Alcotest.test_case
-      "redo-invalid-history-action-result-keeps-redo-strict-test" `Quick
-      test_redo_invalid_history_action_result_keeps_redo_strict
+      "redo-invalid-stored-step-preserves-older-action" `Quick
+      (test_invalid_stored_step ~undo:false)
   ; Alcotest.test_case
-      "undo-skippable-worker-error-does-not-fallback-to-local-tx-test" `Quick
-      test_undo_skippable_worker_error_does_not_fallback
+      "undo-invalid-stored-step-stops-at-one-entry" `Quick
+      (test_invalid_stored_step ~undo:true)
   ; Alcotest.test_case
-      "undo-row-missing-and-poisoned-tx-data-does-not-clear-history-test"
-      `Quick test_undo_row_missing_and_poisoned_tx_data_does_not_clear_history
+      "missing-redo-row-cannot-fall-back-to-inline-data"
+      `Quick test_missing_redo_row_cannot_fall_back_to_inline_data
   ; Alcotest.test_case "undo-redo-rebinds-stack-to-latest-history-tx-id-test"
       `Quick test_undo_redo_rebinds_stack_to_latest_history_tx_id
   ; Alcotest.test_case "undo-records-only-local-txs-test" `Quick

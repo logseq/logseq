@@ -145,8 +145,7 @@ let set_editing ?(caret = 0) ?(submit_on_enter = false) uuid buffer =
      key; structure/pending queues would hold input hostage too *)
   Editor_state.pending_focus := None;
   Editor_state.pending_focus_actions := [];
-  Editor_state.structure_pending := false;
-  Editor_state.optimistic_split_ready := false;
+  Editor_state.structure_owner := None;
   Editor_state.optimistic_input_replay := [];
   Editor_state.pending_edit_real := 0;
   Editor_state.set (fun st -> { st with Editor_state.editing = Some editing })
@@ -400,6 +399,27 @@ let test_ac_page_ref st (s : ('m, 'a) S.t) =
     (ac_of st = None && Editor_state.editing_uuid () = Some "b1");
   clear_editing ()
 
+let test_ac_navigate_page_ref st =
+  let source = "[[Nov 7th, 2026]] is nice" in
+  stage_main_session [ block "b1" source ];
+  set_editing "b1" source ~caret:10;
+  let arrow key =
+    Editor_keys.apply_input "b1" (Edit_input.Key (Edit_model.key_ev key, false)) in
+  let generation = !(st.P.gen) in
+  arrow "ArrowLeft";
+  check "Moving left in a node reference does not start a search"
+    (Editor_actions.caret_of "b1" = 9 && ac_of st = None && !(st.P.gen) = generation);
+  arrow "ArrowRight";
+  check "Moving right in a node reference does not start a search"
+    (Editor_actions.caret_of "b1" = 10 && ac_of st = None && !(st.P.gen) = generation);
+  type_char "b1" "x";
+  check "Typing in a reference searches its prefix and preserves the suffix"
+    (Option.exists (fun ac -> ac.P.kind = P.Page_ref && ac.query = "Nov 7th,x") (ac_of st)
+     && Editor_actions.live_buffer "b1" = "[[Nov 7th,x 2026]] is nice");
+  arrow "ArrowLeft";
+  check "Moving away from the typed prefix dismisses its results" (ac_of st = None);
+  clear_editing ()
+
 let test_ac_delete_in_page_ref st =
   let source = "[[AuditTarget]] z" in
   stage_main_session [ block "b1" source ];
@@ -526,15 +546,24 @@ let test_ac_paren_warn st (s : ('m, 'a) S.t) =
    :shortcut.category/navigating ctrl+p/ctrl+n
    ================================================================ *)
 
-let test_editor_tab () =
+let test_editor_tab ~finish =
+  let after_structure f =
+    match !Editor_actions.structure_owner with
+    | Some operation when Editor_state.structure_pending () ->
+        ignore (Js.Promise.then_ (fun () -> f (); Js.Promise.resolve ())
+          operation.Editor_state.structure_completion)
+    | _ -> f () in
+  after_structure (fun () ->
   stage_main_session [ block "b1" "first"; block "b2" "second" ];
   set_editing "b2" "second" ~caret:6;
   Editor_keys.on_keydown (key_event "Tab");
+  after_structure (fun () ->
   clear_editing ();
   stage_main_session
     [ block "b1" "first" ~children:[ block "b2" "second" ] ];
   set_editing "b2" "second" ~caret:0;
-  Editor_keys.on_keydown (key_event ~shift:true "Tab")
+  Editor_keys.on_keydown (key_event ~shift:true "Tab");
+  after_structure finish))
 
 let test_editor_enter_split () =
   stage_main_session [ block "b1" "Hello"; block "b2" "second" ];
@@ -554,9 +583,7 @@ let test_editor_escape ~finish =
   stage_main_session [ block "b1" "Hello" ];
   set_editing "b1" "Hello" ~caret:0;
   Editor_keys.apply_input "b1"
-    (Edit_input.Key
-       ({ Edit_model.key = "Escape"; shift = false; alt = false
-        ; meta = false; ctrl = false }, false));
+    (Edit_input.Key (Edit_model.key_ev "Escape", false));
   (* exit_edit commits on a promise — the select lands a hop later.
      finish_exit marks the block selected; the editing record itself is
      the commit/restore race the fake worker's canned replies cannot
@@ -752,6 +779,41 @@ let test_editor_ac_tab st s =
       set_editing "b1" "Plain";
       check "Ordinary editor Tab stays owned by the conduit" (tab ()))
 
+let test_editor_quick_add_clipboard_override () =
+  stage_main_session [ block "b1" "Plain" ];
+  set_editing "b1" "Plain" ~caret:5;
+  let document = Stub_dom.get_field Stub_dom.global "document" in
+  let sink = Logseq_editor.create 0 document (fun name fields ->
+    Option.iter (Editor_keys.apply_input "b1") (Edit_input.decode name fields)) in
+  Stub_dom.set_field (Logseq_editor.el_json sink) "ownerDocument" document;
+  Logseq_editor.set_property sink "block-id" (Wv.StringValue "b1");
+  let previous_shortcuts = Ui_services.storage_get "ls-shortcuts" in
+  let restore_shortcuts () =
+    (match previous_shortcuts with
+     | Some value -> Ui_services.storage_set "ls-shortcuts" value
+     | None -> Ui_services.storage_remove "ls-shortcuts");
+    Keymap_data.reload_shortcuts ()
+  in
+  let press_v () =
+    let event = Stub_dom.make_event ~target:(Logseq_editor.el_json sink)
+      ~fields:["key", Js.Json.string "v";
+               "ctrlKey", Js.Json.boolean true;
+               "shiftKey", Js.Json.boolean true]
+      "keydown" in
+    Logseq_editor.on_keydown sink event;
+    Stub_dom.ev_flag event "defaultPrevented" in
+  check "Clipboard paste keys keep their paste default by default"
+    (not (press_v ()));
+  Ui_services.storage_set "ls-shortcuts"
+    "{:editor/quick-add [\"ctrl+shift+v\"]}";
+  Keymap_data.reload_shortcuts ();
+  check "A clipboard chord consumed by Quick Add cancels the paste default"
+    (press_v ());
+  restore_shortcuts ();
+  Logseq_editor.cleanup sink;
+  if Dialogs_state.ready () then Dialogs_state.close_named "quick-add";
+  clear_editing ()
+
 let test_editor_unbound_enter () =
   stage_main_session [ block "b1" "Plain second block" ];
   set_editing "b1" "Plain second block" ~caret:6;
@@ -810,6 +872,17 @@ let test_editor_paste_link () =
      "Plain first block", 0, 5, "words", "words first block";
      "https://old.example", 0, 19, "https://example.com", "https://example.com";
      "[label](url)", 0, 7, "https://example.com", "https://example.com(url)"]
+
+let test_editor_paste_newline_normalization () =
+  let model = Edit_model.create "" in
+  List.iter (fun (text, expected) ->
+    check ("Clipboard newline normalization: " ^ String.escaped text)
+      (Editor_actions.paste_editor_text model ~text ~html:"" = expected))
+    [ "a\r\nb", "a\nb"
+    ; "a\rb", "a\nb"
+    ; "a\r\rb", "a\n\nb"
+    ; "a\r\n\r\nb", "a\n\nb"
+    ; "a\n\nb", "a\n\nb" ]
 
 (* G2 paste-ext-url-over-selection: Shift+Home materializes a DOM Range
    on .ed-r runs, so the paste event targets .block-editor — not .ed-input. *)
@@ -2072,7 +2145,7 @@ type snapshot =
   ; editor_pending_focus : Editor_state.focus_request option
   ; editor_focused : string option
   ; editor_pending_actions : (unit -> unit) list
-  ; editor_display_overrides : (string, string) Hashtbl.t
+  ; editor_display_overrides : (string, Editor_state.title_override) Hashtbl.t
   ; sidebar : Sidebar_state.t option
   ; cards : Cards_state.t option
   ; due : int Signal.state option
@@ -2123,8 +2196,7 @@ let restore snap =
   Hashtbl.clear Editor_state.display_overrides;
   Hashtbl.iter (Hashtbl.replace Editor_state.display_overrides)
     snap.editor_display_overrides;
-  Editor_state.structure_pending := false;
-  Editor_state.optimistic_split_ready := false;
+  Editor_state.structure_owner := None;
   Editor_state.optimistic_input_replay := [];
   Editor_state.pending_edit_real := 0;
   Sidebar_state.st_ref := snap.sidebar;
@@ -2165,8 +2237,8 @@ let test_preview_lifetime st ~finish =
                             W.kw "block/title", W.String "Preview content"]]
          | "thread-api/get-render-snapshots" ->
              W.Map [W.kw "slots", W.Map
-               [W.Array [W.kw "resource"; W.Array [W.kw "block-ref-count"; W.Uuid child]],
-                W.Map [W.kw "value", W.Int 2]]]
+               [W.Array [W.kw "resource"; Views_wire.key_ref_counts [child]],
+                W.Map [W.kw "value", W.Map [W.Uuid child, W.Int 2]]]]
          | _ -> W.Nil)) };
   let trigger ?uuid name =
     let wrap = Stub_dom.make_element "span" and link = Stub_dom.make_element "a" in
@@ -2177,10 +2249,13 @@ let test_preview_lifetime st ~finish =
     Ui_dom_web.el_of wrap in
   let open_preview ?uuid name =
     Popups_view.close_pv st;
-    Popups_view.pv_open st (trigger ?uuid name);
-    for _ = 0 to Ui_dom_web.token_ring_size do
+    let handle = trigger ?uuid name in
+    Popups_view.pv_open st handle;
+    for _ = 1 to 2048 do
       ignore (Ui_dom_web.el_of (Stub_dom.make_element "span"))
-    done in
+    done;
+    check "A live preview handle still refers to its original node after many lookups"
+      (handle.contains handle) in
   let rec run = function
     | [] ->
         Popups_view.close_pv st;
@@ -2235,15 +2310,45 @@ let run ~finish =
       Editor_actions.focus_pending ());
   Runtime.schedule_flush := (fun cb -> cb ());
   (* A. autocomplete popups *)
+  let previous_sink = !Editor_sink.current in
+  let measured = ref None and requested_offset = ref None in
+  Editor_sink.register { previous_sink with caret_geometry = (fun _ offset ->
+    requested_offset := Some offset;
+    !measured) };
+  let mounted () =
+    find_where s (fun n -> M.string_prop n "accessibility-identifier" = Some "ui__ac") <> [] in
+  List.iter (fun (trigger, query) ->
+    let prefix = "note " in
+    stage_main_session [ block "b1" prefix ];
+    set_editing ~caret:(String.length prefix) "b1" prefix;
+    measured := None;
+    String.iter (fun c -> type_char "b1" (String.make 1 c)) trigger;
+    S.flush s;
+    check (trigger ^ " waits for its anchor before mounting")
+      (P.ac_open () && not (mounted ()));
+    type_char "b1" query;
+    measured := Some (100., 96., 26.);
+    P.position_ac st (Option.get (ac_of st));
+    S.flush s;
+    check (trigger ^ " anchors at the trigger end after delayed layout")
+      (mounted () && !requested_offset = Some (String.length (prefix ^ trigger))
+       && match ac_of st with
+          | Some ac -> ac.anchor = Some {left = 80.; top = 120.; line_top = 96.}
+          | None -> false);
+    P.close_ac st;
+    clear_editing ())
+    ["[[", "foo"; "#", "tag"; "/", "da"];
   test_ac_slash st s;
   test_ac_slash_switch st s;
   test_ac_slash_embed st s;
   test_ac_page_ref st s;
+  test_ac_navigate_page_ref st;
   test_ac_delete_in_page_ref st;
   test_ac_block_ref st s;
   test_ac_template st s;
   test_ac_tag st s;
   test_ac_paren_warn st s;
+  Editor_sink.register previous_sink;
   (* C. block context menu *)
   test_cm_entries st;
   test_cm_dismissal st;
@@ -2265,14 +2370,15 @@ let run ~finish =
   test_select_theme_color ();
   test_toggle_contents_and_clear ();
   test_editor_ac_tab st s;
+  test_editor_quick_add_clipboard_override ();
   test_editor_unbound_enter ();
   test_code_editor_enter ();
   test_outline_serialization_text ();
   test_editor_paste_link ();
+  test_editor_paste_newline_normalization ();
   test_editor_paste_url_over_visual_selection ();
   test_selected_clipboard_paste ();
   test_editor_ctrl_np ();
-  test_editor_tab ();
   test_editor_enter_split ();
   (* D. page menu *)
   test_page_menu ();
@@ -2284,6 +2390,7 @@ let run ~finish =
   (* G. sidebar *)
   test_sidebar_nav ();
   after 30 (fun () ->
+      test_editor_tab ~finish:(fun () ->
       async_checks ();
       test_editor_escape ~finish:(fun () ->
       test_arrow_left_first_block ~finish:(fun () ->
@@ -2301,4 +2408,4 @@ let run ~finish =
       P.close_cm st;
       ignore (Lui_app.dispose s.S.app);
       restore snap;
-      finish ())))))
+      finish ()))))))

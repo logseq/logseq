@@ -97,7 +97,7 @@ let container_of node =
   | None -> of_json (platform node)
 
 let id_of_platform store p =
-  Hashtbl.fold
+  T.Node_table.fold
     (fun id n acc ->
       match acc with
       | Some _ -> acc
@@ -107,11 +107,11 @@ let id_of_platform store p =
 let check_dom_invariants renderer tag =
   let store = renderer.T.web_store in
   let all_platforms =
-    Hashtbl.fold
+    T.Node_table.fold
       (fun _ n acc -> of_json (platform n) :: acc)
       store.T.retained_nodes []
   in
-  Hashtbl.iter
+  T.Node_table.iter
     (fun id node ->
       let container = container_of node in
       let kids = dom_children container in
@@ -292,7 +292,7 @@ let gen_ops renderer fresh n =
   in
   let live id = not (pull id).s_dead in
   let all_ids () =
-    Hashtbl.fold
+    T.Node_table.fold
       (fun id _ acc -> if live id then id :: acc else acc)
       store.T.retained_nodes !created
   in
@@ -514,7 +514,7 @@ let test_property ?(verbose = false) seed =
           List.iter
             (fun op -> Js.log ("  op: " ^ Lui_wire.encode_op op))
             ops;
-          Hashtbl.iter
+          T.Node_table.iter
             (fun id n ->
               let container = container_of n in
               let kids =
@@ -550,7 +550,7 @@ let test_internal_link_targets () =
   Fun.protect ~finally:(fun () -> ignore (Lui_app.dispose app)) (fun () ->
     ignore (Lui_app.start app);
     ignore (Lui_app.flush app);
-    let links = Hashtbl.fold (fun id node links ->
+    let links = T.Node_table.fold (fun id node links ->
       if Store.standard_kind node = Some Wv.Link then (id, node) :: links else links)
         renderer.T.web_store.T.retained_nodes [] in
     let explicit = List.filter (fun (id, _) ->
@@ -653,11 +653,11 @@ let test_icon_palette_search_lifecycle () =
   let exercise () =
     ignore (Lui_app.start app);ignore (Lui_app.flush app);
     let prop id name = Store.property renderer.T.web_store id name in
-    let find predicate = Hashtbl.fold (fun id node found ->
+    let find predicate = T.Node_table.fold (fun id node found ->
       match found with Some _ -> found | None -> if predicate id node then Some id else None)
       renderer.T.web_store.T.retained_nodes None |> Option.get in
     let window first last =
-      let windows = Hashtbl.fold (fun id node acc ->
+      let windows = T.Node_table.fold (fun id node acc ->
         if Store.standard_kind node = Some Wv.VirtualList then
           match prop id Wv.VirtualGeneration with
           | Some (Wv.IntValue epoch) -> (id, epoch) :: acc
@@ -687,12 +687,12 @@ let test_icon_palette_search_lifecycle () =
     let icons_tab = find (fun id _ -> prop id Wv.TextValue = Some (Wv.StringValue "Icons")) in
     let icons_tab = button_owner icons_tab in
     send (Wv.Press icons_tab);
-    let count () = Hashtbl.length renderer.T.web_store.T.retained_nodes in
+    let count () = T.Node_table.length renderer.T.web_store.T.retained_nodes in
     let first_window_count = count () in
     window 500 512;
     check "scrolling the full icon catalog releases earlier row scopes"
       (count () <= first_window_count + 30
-       && not (Hashtbl.fold (fun id _ found -> found ||
+       && not (T.Node_table.fold (fun id _ found -> found ||
          prop id Wv.AccessibilityLabel = Some (Wv.StringValue "123"))
          renderer.T.web_store.T.retained_nodes false));
     window 0 12;
@@ -704,7 +704,7 @@ let test_icon_palette_search_lifecycle () =
       send (Wv.TextChanged (search, "star"));
       flush_timers ();
       check "real web icon search survives closing its color palette"
-        (Hashtbl.fold (fun id _ found -> found || prop id Wv.AccessibilityLabel = Some (Wv.StringValue "Star"))
+        (T.Node_table.fold (fun id _ found -> found || prop id Wv.AccessibilityLabel = Some (Wv.StringValue "Star"))
           renderer.T.web_store.T.retained_nodes false);
       let clear = find (fun id _ -> prop id Wv.AccessibilityLabel =
         Some (Wv.StringValue (I18n.t "icon/clear-search"))) in
@@ -735,7 +735,8 @@ let test_quick_add_retained_store () =
       (Lui_web_extensions.extension_platform_node renderer)
       renderer.T.web_extension_registry (fun _ -> true) batch) } in
   let app = Lui_app.create_with_extensions backend renderer.T.web_extension_registry
-    Model.initial (fun model () -> model)
+    { Model.initial with repo = Some "logseq_db_First graph" }
+    (fun model repo -> { model with repo = Some repo })
     (fun _ctx ms _send -> Dialogs_view.dialog_view "quick-add" ms) in
   Runtime.schedule_flush := (fun _ -> ());
   Runtime.app_flush := (fun () -> ignore (Lui_app.flush app));
@@ -753,18 +754,25 @@ let test_quick_add_retained_store () =
   let exercise () =
     ignore (Lui_app.start app);
     ignore (Lui_app.flush app);
-    let contains_text text = Hashtbl.fold (fun id _ found -> found ||
+    let contains_text text = T.Node_table.fold (fun id _ found -> found ||
       Store.property renderer.T.web_store id Wv.TextValue =
         Some (Wv.StringValue text))
       renderer.T.web_store.T.retained_nodes false in
     let contains_title () = contains_text (I18n.t "editor.quick-add/title") in
     check "empty Quick Add dialog mounts in the real web retained store" (contains_title ());
+    check "Quick Add displays the active graph without its storage prefix"
+      (contains_text "First graph");
     check "empty Quick Add dialog has no note" (not (contains_text "Note"));
     Quick_add_state.set (fun _ -> {Quick_add_state.page_uuid = Some "quick-page";
       blocks = [Test_check.block "quick-note" "Note"]});
     ignore (Lui_app.flush app);
     check "populated Quick Add dialog mounts in the real web retained store" (contains_title ());
     check "populated Quick Add dialog renders its note" (contains_text "Note");
+    ignore (Lui_app.send app "logseq_db_Another graph");
+    ignore (Lui_app.flush app);
+    check "Quick Add updates its graph label without removing the note"
+      (contains_text "Another graph" && not (contains_text "First graph")
+       && contains_text "Note");
     Quick_add_state.set (fun state -> {state with Quick_add_state.blocks = []});
     ignore (Lui_app.flush app);
     check "clearing Quick Add removes the note without unmounting its dialog"

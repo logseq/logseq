@@ -802,6 +802,7 @@ let sink ~scope ~block_id ~source_s ~runs_s ~model ~comp_s ~on_input : t =
 type standalone_editor =
   { read_model : unit -> Edit_model.t
   ; update_model : (Edit_model.t -> Edit_model.t) -> unit
+  ; refresh_frame : unit -> unit
   ; input : Edit_input.event -> unit
   }
 
@@ -813,15 +814,17 @@ let standalone_editor sink = Hashtbl.find_opt standalone_editors sink
    retarget queued events without going through block editing state. *)
 let standalone_by_block : (string, standalone_editor) Hashtbl.t = Hashtbl.create 1
 
+let standalone_for_block block_id = Hashtbl.find_opt standalone_by_block block_id
+
 let standalone_input block_id =
-  Option.map (fun editor -> editor.input) (Hashtbl.find_opt standalone_by_block block_id)
+  Option.map (fun editor -> editor.input) (standalone_for_block block_id)
 
 (* Editor_keys installs the input-ordering hook. A true result means the
    event belongs to an active transaction and is already queued. *)
 let intercept_standalone_input : (string -> Edit_input.event -> bool) ref =
   ref (fun _ _ -> false)
 
-let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls : t =
+let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls ~typography : t =
  Lui_elements.custom (fun context parent ->
   let on_input ev =
     if !intercept_standalone_input block_id ev then () else on_input ev
@@ -863,7 +866,11 @@ let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls : t =
     own context (Signal.map (fun m -> StringValue m.Edit_model.source) model)
   in
   let comp_s = own context (Signal.map composition_prop model) in
-  let editor = Lui_elements.mount context ?parent (column ~style_class:("block-editor" ^ cls) ~grow:1. []) in
+  let surface = column ~style_class:("block-editor" ^ cls) ~grow:1. [] in
+  let editor = Lui_elements.mount context ?parent
+    (match typography with
+     | [] -> surface
+     | _ -> Ui_components.with_props typography surface) in
   (* An empty source still has a first line for the caret. *)
   let first_line = own context (Signal.map List.hd lines_s) in
   let following_lines = own context (Signal.map List.tl lines_s) in
@@ -888,15 +895,15 @@ let render ~scope ~standalone ~model ~frame ~block_id ~on_input ~cls : t =
       | _ -> ())) standalone;
   editor)
 
-let view_with_scope ~scope ~model ~frame ~block_id ~on_input ~cls =
-  render ~scope ~standalone:None ~model ~frame ~block_id ~on_input ~cls
+let view_with_scope ?(typography = []) ~scope ~model ~frame ~block_id ~on_input ~cls () =
+  render ~scope ~standalone:None ~model ~frame ~block_id ~on_input ~cls ~typography
 
 (* Standalone inputs, including page-title drafts, do not borrow the global
    outliner edit session. Its editor surface supplies an explicit scope. *)
 let view ~model ~frame ~block_id ~on_input ~cls : t =
-  render ~scope:None ~standalone:None ~model ~frame ~block_id ~on_input ~cls
+  render ~scope:None ~standalone:None ~model ~frame ~block_id ~on_input ~cls ~typography:[]
 
 let standalone_view ~model ~standalone ~frame ~block_id ~on_input ~cls : t =
  Lui_elements.scoped (fun _ ->
   let standalone = Some standalone in
-  (render ~scope:None ~standalone ~model ~frame ~block_id ~on_input ~cls))
+  (render ~scope:None ~standalone ~model ~frame ~block_id ~on_input ~cls ~typography:[]))

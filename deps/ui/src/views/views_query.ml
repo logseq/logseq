@@ -1,8 +1,7 @@
 (* Custom queries — the query source lives on the hidden
    logseq.property/query value block of a logseq.class/Query-tagged
    block (cljs db-model); this builds the [:query spec] resource,
-   decodes rows, and implements the query source editor shell
-   (.ls-query-setting → fake CodeMirror editing). *)
+   decodes rows, and implements the query source editor. *)
 
 module D = Logseq_el
 module V = Views_state
@@ -186,9 +185,14 @@ let set_query_error inst message =
   publish_functions inst None;
   V.update inst (query_error message)
 
+let error_message error =
+  match Option.bind (W.get error "data") (fun data -> W.get data "error") with
+  | Some (W.Keyword "query/timeout") -> Some (I.t "query/timeout")
+  | _ -> W.map_get_string error "message"
+
 let decode_state (v : W.t) (s : V.vstate) =
   match W.get v "error" with
-  | Some e -> query_error (Option.get (W.map_get_string e "message")) s
+  | Some e -> query_error (Option.get (error_message e)) s
   | None -> (
       let items =
         match W.get v "rows" with
@@ -235,7 +239,7 @@ let collect_uuids view acc =
   | Some (Ok value) -> collect acc value
   | None | Some (Error _) -> acc
 
-let run ?page_title ?(built_in=false) ?source inst f =
+let run ?page_title ?(built_in=false) ?(resume = fun f -> f ()) ?source inst f =
   match inst.V.kind with
   | V.KQuery { block_uuid } -> (
       let state = V.get inst in
@@ -250,10 +254,11 @@ let run ?page_title ?(built_in=false) ?source inst f =
       in
       let gen = V.new_fetch inst in
       let finish ?results update =
-        if V.fetch_fresh inst gen then begin
-          publish_functions inst results;
-          f update
-        end
+        resume (fun () ->
+          if V.fetch_fresh inst gen then begin
+            publish_functions inst results;
+            f update
+          end)
       in
       let fail () = finish (query_error "") in
       match parse_src_result src with
@@ -290,48 +295,48 @@ let run ?page_title ?(built_in=false) ?source inst f =
           if needs_config src_kind then
             Sdk_config.read_config (Runtime.repo ())
             |> Js.Promise.then_ (fun cfg ->
-                   run_with_cfg cfg;
+                   resume (fun () -> run_with_cfg cfg);
                    Js.Promise.resolve ())
             |> Db.catch_quiet ~on_error:fail
             |> ignore
           else run_with_cfg (W.Map []))
   | _ -> f Fun.id
 
-(* the hidden value block created by create-property-text-block for
-   logseq.property/query — the parent's property ref carries its
-   block/uuid; find the matching child entity (children include property
-   blocks only when include-property-block? was requested) *)
+(* Query source belongs to the property reference. Its storage parent can
+   differ from the block that runs the query. *)
 let query_value_block (b : W.t) : W.t option =
   match W.get b "logseq.property/query" with
-  | Some q -> (
-      match
-        match W.map_get_uuid q "block/uuid" with
-        | Some u -> Some u
-        | None -> W.as_uuid q
-      with
-      | Some u -> (
-          match W.get b "block/children" with
-          | Some (W.Array xs) | Some (W.List xs) ->
-              List.find_opt
-                (fun c -> W.map_get_uuid c "block/uuid" = Some u)
-                xs
-          | _ -> None)
-      | None -> None)
-  | None -> None
+  | Some (W.Map _ as source) when W.map_get_uuid source "block/uuid" <> None ->
+      Some source
+  | _ -> None
 
-(* refresh query source + view props, then run *)
+let query_block_selector =
+  {|[* {:block/page [:block/title]}
+       {:block/tags [:db/ident]}
+       {:logseq.property/query [:block/uuid :block/title :logseq.property.node/display-type
+                                {:block/refs [:block/uuid :block/title]}]}
+       {:logseq.property.view/type [:db/ident]}
+       :logseq.property.view/feature-type
+       {:logseq.property.table/pinned-columns [:db/ident]}
+       {:logseq.property.view/group-by-property [:db/ident]}
+       {:logseq.property.view/sort-groups-by-property [:db/ident]}
+       {:logseq.property.view/gallery-display-properties [:db/ident]}
+       :logseq.property.view/gallery-asset-property-ident
+       :logseq.property.view/gallery-card-size]|}
+
+let has_results_owner inst =
+  Option.exists (fun state -> !(state.V.refreshers) <> []) inst.V.query_functions
+
 let refresh_block inst f =
   match inst.V.kind with
   | V.KQuery { block_uuid } ->
       let gen = V.new_fetch inst in
-      Db.get_blocks [ block_uuid ] ~metadata:true
-        ~children_for:(fun _ -> Db.Visible_children)
+      Db.pull_many query_block_selector [ block_uuid ]
         ~on_error:(fun () ->
           if V.fetch_fresh inst gen then begin
             set_query_error inst "";
             V.update inst (fun s -> { s with V.loading = false })
           end)
-        ~include_property_block:true
         (fun ents ->
           if not (V.fetch_fresh inst gen) then ()
           else begin
@@ -342,18 +347,16 @@ let refresh_block inst f =
                  owner.Model.block_uuid = Some block_uuid
                  && List.mem "logseq.class/Query" owner.Model.block_tag_idents
                in
+               (* A folded query can open settings before the first pull.
+                  Preserve local edits only after loading the initial source. *)
+               let current = V.get inst in
+               let source stored =
+                 if !(inst.V.pending_query_source) <> None
+                    || (current.V.query_has_settings && current.V.query_editor_open)
+                 then current.V.qsrc else stored in
                (match query_value_block b with
                 | Some vb ->
-                    let qsrc =
-                      (* while the source editor is open the in-flight text
-                         is authoritative — don't clobber qsrc with the
-                         last-saved title, which lags the keystrokes *)
-                      if (V.get inst).V.query_editor_open || !(inst.V.pending_query_source) <> None then
-                        (V.get inst).V.qsrc
-                      else
-                        Option.value (W.map_get_string vb "block/title")
-                          ~default:""
-                    in
+                    let qsrc = source (Option.value (W.map_get_string vb "block/title") ~default:"") in
                     (* id-refs in the stored source resolve through the
                        value block's block/refs — collect uuid -> title
                        so clause chips can show titles (cljs page-title) *)
@@ -374,7 +377,7 @@ let refresh_block inst f =
                      | _ -> ());
                     let is_advanced =
                       match W.get vb "logseq.property.node/display-type" with
-                      | Some (W.Keyword s) | Some (W.String s) -> s = "code"
+                      | Some (W.Keyword "code" | W.String "code") -> true
                       | _ -> false
                     in
                     V.update inst (fun s ->
@@ -394,9 +397,7 @@ let refresh_block inst f =
                           V.query_block_uuid = ""
                         ; query_page_title = owner.Model.block_page_name
                         ; query_has_settings
-                        ; qsrc =
-                            (if s.V.query_editor_open || !(inst.V.pending_query_source) <> None
-                             then s.V.qsrc else "")
+                        ; qsrc = source ""
                         ; is_advanced = false
                         }));
                (match Wr.decode_view_ent b with
@@ -440,10 +441,6 @@ let watch_function context inst expression =
     | _ -> Hashtbl.remove state.V.expressions expression);
   Signal.value state.V.results
 
-(* -- query source editor (fake CodeMirror contract) --
-   .ls-query-setting toggles a .CodeMirror > pre.CodeMirror-line[contenteditable]
-   inside the shell; Esc flushes an edit waiting for autosave. *)
-
 (* persist the raw source on the hidden value block — never on the
    tagged parent. The first refresh_block may still be in flight when
    the user commits, so the uuid is resolved through the parent's
@@ -457,9 +454,7 @@ let save_src ?(after = fun () -> ()) inst src =
       if s.V.query_block_uuid <> "" then
         Db.save_block_title s.V.query_block_uuid src after
       else
-        Db.get_blocks [ block_uuid ] ~metadata:true
-          ~children_for:(fun _ -> Db.Visible_children)
-          ~include_property_block:true
+        Db.pull_many "[{:logseq.property/query [:block/uuid]}]" [ block_uuid ]
           (fun ents ->
             if current () then
             match ents with
@@ -476,89 +471,69 @@ let save_src ?(after = fun () -> ()) inst src =
             | [] -> ())
   | _ -> ()
 
-(* the .CodeMirror host — declarative: mounts/unmounts on
-   query_editor_open. The logseq-codemirror adapter owns the
-   contenteditable line and reports edits over cm-event; Enter/Escape
-   preventDefault applies synchronously inside the adapter listener. *)
-let cm_host inst : Lui_elements.t =
- Lui_elements.custom (fun ctx parent ->
-  let open_sig =
-    Logseq_el.own ctx
-      (Signal.map
-         (fun s -> s.V.query_editor_open)
-         (Signal.value (inst.V.st)))
-  in
-  Lui_elements.mount ctx ?parent
-    (Lui_elements.if_ ~test:open_sig
-       (Lui_elements.scoped (fun ctx ->
-         let cur =
-           match parse_src_result (V.get inst).V.qsrc with
-           | Ok (QDsl s) -> s
-           | Ok (QDatalog _) | Error _ -> (V.get inst).V.qsrc
-           | Ok QBlank -> ""
-         in
-         (* cljs's CodeMirror editor evaluates as you type — fire the query
-            eval immediately on input (the spec carries the source; it does
-            not wait for the save to land) and persist on a debounce *)
-         let autosave = Ui_services.timers_debounce 300 in
-         let pending_save = ref None in
-         let flush_save () =
-           match !pending_save with
-           | Some src ->
-               pending_save := None;
-               save_src inst src
-           | None -> ()
-         in
-         let refresh_and_save src =
-           let src = String.trim src in
-           pending_save := Some src;
-           (V.ops ()).V.o_refresh_src inst src;
-           autosave flush_save
-         in
-         if Lui_ui.host ctx <> Lui_protocol.WebHost then begin
-           (* The CodeMirror extension only supports the web host. Native
-              hosts already have a typed multiline text control, so use it
-              for the same query-source editing contract. *)
-           let editor_id = "query-source-editor-" ^ (V.get inst).V.view_uuid in
-           Ui_services.dom_subscribe_document_event ~scope:ctx.Lui_ui.ui_scope
-             ~capture:true "keydown" (fun ev ->
-               match ev.Ui_services.key, ev.Ui_services.target with
-               | Some "Escape", target ->
-                   (* Native unfocuses the textarea before the shared DOM
-                      keydown runs, so the event target may already have
-                      moved. This scoped listener only exists while the
-                      editor is mounted; flushing its own pending save is
-                      safe even when Escape is routed elsewhere. *)
-                   if Option.exists (fun target -> target.Ui_services.id () = editor_id) target then begin
-                     ev.Ui_services.prevent_default ();
-                     ev.Ui_services.stop_propagation ()
-                   end;
-                   flush_save ()
-               | _ -> ());
-           Ui_components.with_props
-             [ Ui_components.Prop.font_family "var(--ls-font-family-code, monospace)"
-             ; Ui_components.Prop.font_size "0.875rem"
-             ; Ui_components.Prop.line_height "1.5" ]
-             (Lui_elements.textarea ~key:"cm" ~style_class:"CodeMirror"
-                ~accessibility_identifier:editor_id ~grow:1. ~min_height:72
-                ~padding:8 ~text:cur ~autofocus:true
-                ~on_input:refresh_and_save [])
-         end else
-           Logseq_codemirror.cm ~key:"cm" ~source_role:"query" ~value:cur
-             ~style_class:"CodeMirror"
-             ~on_event:(fun ~name ~value ~key ->
-               match (name, key) with
-               | "input", _ ->
-                   refresh_and_save (Option.value value ~default:"")
-               | "key", Some "Escape" ->
-                   (* Another placement may have saved since this editor's last
-                      input. Only a local edit waiting for autosave can be flushed. *)
-                   flush_save ()
-               | _ -> ())
-             ()))))
-
-(* toggle the raw-source editor for `inst` — called from the
-   .ls-query-setting button in the query shell *)
-let toggle_source_editor inst =
-  V.update inst (fun s ->
-      { s with V.query_editor_open = not s.V.query_editor_open })
+let cm_host ?(advanced = false) inst : Lui_elements.t =
+  Lui_elements.scoped (fun ctx ->
+    let cur =
+      match parse_src_result (V.get inst).V.qsrc with
+      | Ok (QDsl s) -> s
+      | Ok (QDatalog _) | Error _ -> (V.get inst).V.qsrc
+      | Ok QBlank -> ""
+    in
+    (* Evaluate live results on input and debounce writes to the value block. *)
+    let repo = Runtime.repo () in
+    let autosave = Ui_services.timers_debounce 300 in
+    let pending_save = ref None in
+    let flush_save () =
+      match !pending_save with
+      | Some src ->
+          pending_save := None;
+          if Runtime.repo () = repo then save_src inst src
+      | None -> ()
+    in
+    Signal.on_dispose ctx.Lui_ui.ui_scope flush_save;
+    let refresh_and_save src =
+      let src = String.trim src in
+      pending_save := Some src;
+      if has_results_owner inst then (V.ops ()).V.o_refresh_src inst src
+      else V.update inst (fun s -> { s with V.qsrc = src });
+      autosave flush_save
+    in
+    let native = Lui_ui.host ctx <> Lui_protocol.WebHost in
+    let editor_id = "query-source-editor-" ^ (V.get inst).V.view_uuid in
+    if native then
+      Ui_services.dom_subscribe_document_event ~scope:ctx.Lui_ui.ui_scope
+        ~capture:true "keydown" (fun ev ->
+          match ev.Ui_services.key, ev.Ui_services.target with
+          | Some "Escape", target ->
+              (* Native unfocuses the textarea before the shared DOM
+                 keydown runs, so the event target may already have
+                 moved. This scoped listener only exists while the
+                 editor is mounted; flushing its own pending save is
+                 safe even when Escape is routed elsewhere. *)
+              if Option.exists (fun target -> target.Ui_services.id () = editor_id) target then begin
+                ev.Ui_services.prevent_default ();
+                ev.Ui_services.stop_propagation ()
+              end;
+              flush_save ()
+          | _ -> ());
+    let on_event ~name ~value ~key =
+      match name, value, key with
+      | "input", Some src, _ -> refresh_and_save src
+      | "key", _, Some "Escape" -> flush_save ()
+      | _ -> ()
+    in
+    if advanced then
+      Render_code.block ~self:(V.get inst).V.query_block_uuid ~lang:"clojure"
+        ~native ~id:editor_id ~source_role:"query-code" ~on_event cur
+    else if native then
+      Ui_components.with_props
+        [ Ui_components.Prop.font_family "var(--ls-font-family-code, monospace)"
+        ; Ui_components.Prop.font_size "0.875rem"
+        ; Ui_components.Prop.line_height "1.5" ]
+        (Lui_elements.textarea ~key:"cm" ~style_class:"CodeMirror"
+           ~accessibility_identifier:editor_id ~grow:1. ~min_height:72
+           ~padding:8 ~text:cur ~autofocus:true
+           ~on_input:refresh_and_save [])
+    else
+      Logseq_codemirror.cm ~key:"cm" ~source_role:"query" ~value:cur
+        ~style_class:"CodeMirror" ~on_event ())

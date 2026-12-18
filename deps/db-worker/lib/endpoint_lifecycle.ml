@@ -5,7 +5,7 @@
 
 (* cljs thread-api/init -> init-sqlite-module!: read the publishing
    env flag, then load sqlite-wasm (no-op where opens are per-db). *)
-let () =
+let register_init () =
   Dispatcher.register "thread-api/init" (fun _ ->
       Worker_state.set_publishing (Runtime_env.publishing ());
       Db_worker_effect.map (fun () -> Wire.nil) (Sqlite.init ()))
@@ -25,7 +25,7 @@ let db_path repo = Filename.concat (db_dir repo) "db.sqlite"
    cljs <list-all-dbs: platform :list-graphs returns decoded graph
    names without the prefix (browser OPFS ".logseq-pool-*" dirs; node
    graph dirs); each is re-prefixed into {:name "logseq_db_<name>"}. *)
-let () =
+let register_list_db () =
   Dispatcher.register "thread-api/list-db" (fun _ ->
       let entry_map name = Wire.Map [ Wire.Keyword "name", Wire.String name ] in
       Db_worker_effect.map
@@ -37,7 +37,7 @@ let () =
         (Sqlite.list_graphs ()))
 
 (* :thread-api/db-exists [repo] *)
-let () =
+let register_db_exists () =
   Dispatcher.register "thread-api/db-exists" (fun args ->
       let args =
         match args with
@@ -263,7 +263,7 @@ let built_in_sync_repair_tx_data () : Wire.t list =
     items
 
 (* cljs db-core/enqueue-built-in-sync-repair! *)
-let enqueue_built_in_sync_repair repo =
+let enqueue_built_in_sync_repair repo conn =
   match Sync_client_op.get_local_tx_entry repo built_in_sync_repair_tx_id with
   | Some _ -> ()
   | None ->
@@ -272,33 +272,45 @@ let enqueue_built_in_sync_repair repo =
           ~tx_id:built_in_sync_repair_tx_id
           ~created_at:built_in_sync_repair_timestamp ~pending:true
           ~failed:false ~outliner_op:(Some "fix") ~undo_redo:(Some "none")
-          ~forward_outliner_ops:[] ~inverse_outliner_ops:[]
+          ~forward_outliner_ops:[]
           ~inferred_outliner_ops:false
           ~normalized_tx_data:(Wire.Array (built_in_sync_repair_tx_data ()))
           ~reversed_tx_data:(Wire.Array []) ()
       in
       if result.Sync_client_op.should_inc_pending then
-        Sync_client_op.adjust_pending_local_tx_count repo 1
+        Sync_client_op.adjust_pending_local_tx_count repo 1;
+      if Sync_state.server_conn repo <> None then
+        Sync_replay.replay_pending_txs ~tx_ids:[ built_in_sync_repair_tx_id ] repo conn
 
 (* cljs db-core/maybe-enqueue-built-in-sync-repair! *)
-let maybe_enqueue_built_in_sync_repair repo conn migrate_result
-    initial_data_exists =
-  if migrate_result = None && initial_data_exists then
-    match
-      Ldb.get_key_value (Datascript.db conn) "logseq.kv/graph-remote?"
-    with
-    | Some (Datascript.Bool true) -> enqueue_built_in_sync_repair repo
+let maybe_enqueue_built_in_sync_repair repo conn initial_data_exists =
+  if initial_data_exists then begin
+    let db = Datascript.db conn in
+    match Ldb.get_key_value db "logseq.kv/graph-remote?" with
+    | Some (Datascript.Bool true) ->
+        (* All repair items have been included in new graphs since 65.28.
+           The fixed timestamp would otherwise put the repair before the
+           initial schema transaction in a newly created cloud graph. *)
+        let needs_repair =
+          match Ldb.get_key_value db "logseq.kv/graph-initial-schema-version" with
+          | None -> true
+          | Some version ->
+              (try
+                 Db_schema.compare_schema_version (Db_schema.parse_schema_version version)
+                   { Db_schema.sv_major = 65; sv_minor = Some 28 } < 0
+               with Invalid_argument _ | Failure _ -> true)
+        in
+        if needs_repair then enqueue_built_in_sync_repair repo conn
     | _ -> ()
+  end
 
 (* cljs db-core/handle-migrate-result-local-txs! — each upgrade's
    tx-report is enqueued as a local tx. *)
 let handle_migrate_result_local_txs repo (result : Db_migrate.migrate_result) =
-  List.iter
-    (fun report ->
-       match report with
-       | Some report -> Sync_apply.handle_local_tx repo report
-       | None -> ())
-    result.Db_migrate.upgrade_reports
+  let reports = result.Db_migrate.upgrade_reports in
+  match Sync_state.server_conn repo, Sync_state.client_ops_conn_opt repo with
+  | Some _, Some db -> Sync_apply.handle_migration_tx_batch repo db reports
+  | _ -> List.iter (Option.iter (Sync_apply.handle_local_tx repo)) reports
 
 (* A registered conn is also needed by initialization's sync bookkeeping.
    Only Ready admits the open fast path; Opening callers share its outcome. *)
@@ -309,7 +321,26 @@ type open_state =
 
 let open_states : (string, open_state) Hashtbl.t = Hashtbl.create 7
 
-let initialize_db ~ensure_open args =
+let finish_bootstrap_outbox repo db ops intent =
+  Sync_client_op.install_bootstrap_outbox repo ops intent;
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sync_journal_store.clear_bootstrap_outbox db)
+
+let seed_remote_graph repo db ops conn ~tx_meta tx =
+  let report = Db_tx.with_report ~tx_meta (Datascript.db conn) tx in
+  let tx_data, reversed_tx_data = Sync_apply.normalized_local_tx_data report in
+  let intent : Sync_journal_store.bootstrap_outbox =
+    { tx_id = Uuid_gen.uuid ()
+    ; tx_data = Wire.Array tx_data
+    ; reversed_tx_data = Wire.Array reversed_tx_data }
+  in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          Sync_journal_store.write_bootstrap_outbox db intent;
+          ignore (Db_tx.commit_tx_report conn report)));
+  finish_bootstrap_outbox repo db ops intent
+
+let initialize_db ~ensure_open ~before_restore args =
   match args with
   | Wire.String repo :: opts_rest ->
       let opts = match opts_rest with t :: _ -> t | [] -> Wire.Nil in
@@ -337,15 +368,7 @@ let initialize_db ~ensure_open args =
                         else db_path repo)
                  in
                  Worker_state.set_sqlite_conn repo db;
-                 (* cljs enable-sqlite-wal-mode! + the graph db's
-                    wal_autocheckpoint=0 *)
-                 Sqlite.exec db ~sql:"pragma locking_mode=exclusive" ~bind:[||];
-                 Sqlite.exec db ~sql:"pragma journal_mode=WAL" ~bind:[||];
-                 Sqlite.exec db ~sql:"pragma wal_autocheckpoint=0" ~bind:[||];
-                 (* synchronous=NORMAL: WAL checkpoints still fsync, but
-                    per-commit fsyncs are skipped — matches the cljs
-                    sql.js in-memory durability envelope. *)
-                 Sqlite.exec db ~sql:"pragma synchronous=NORMAL" ~bind:[||];
+                 Common_sqlite.enable_wal ~manual_checkpoint:true db;
                  (db, true)
            in
            (* cljs get-dbs opens the client-ops sqlite beside the graph
@@ -359,10 +382,34 @@ let initialize_db ~ensure_open args =
            ignore (Endpoint_search.get_search_db repo);
            let finish () : Wire.t Db_worker_effect.t =
              Graph_store.create_kvs_table db;
+             let verified_checksum = Option.bind before_restore (fun install -> install db) in
+             (match Sync_journal_store.pending_snapshot_install db with
+              | Some (graph_id, generation, t, repair) ->
+                  let repair_receipts = if repair then
+                      match Sync_journal_store.snapshot_repair_receipts db ~generation with
+                      | Some _ as receipts -> receipts
+                      | None -> failwith "Missing snapshot repair receipts"
+                    else None in
+                  Sync_client_op.install_snapshot_checkpoint repo ~graph_id ~generation ~t
+                    ~verified_checksum ~repair_receipts;
+                  Option.iter Search_index.truncate_table
+                    (Worker_state.sqlite_conn_of repo Worker_state.Search);
+                  Search_index.truncate_vector_index (Worker_state.vector_index repo);
+                  Sync_journal_store.finish_snapshot_install db ~graph_id ~generation ~t
+              | None -> ());
+             let ops = Sync_state.client_ops_conn_opt repo in
+             Option.iter (fun ops ->
+                 Option.iter (finish_bootstrap_outbox repo db ops)
+                   (Sync_journal_store.pending_bootstrap_outbox db))
+               ops;
              let storage = Graph_store.storage db in
-             (* cljs get-storage-conn always uses db-schema/schema *)
              let conn =
-               Common_sqlite.get_storage_conn storage (Db_schema.schema ())
+               match Wire.get "import-type" opts with
+               | Some (Wire.Keyword "sqlite-db") ->
+                   (match Common_sqlite.restore_storage_conn storage with
+                    | Some conn -> conn
+                    | None -> failwith "SQLite import is missing its DataScript root")
+               | _ -> Common_sqlite.get_storage_conn storage (Db_schema.schema ())
              in
              (* cljs <create-or-open-db!: the datascript conn is registered
                 before the initial transact so sync bookkeeping (local-tx
@@ -396,10 +443,6 @@ let initialize_db ~ensure_open args =
              (match datoms with
               | Some ds -> bootstrap_datoms conn ds
               | None -> ());
-             (* cljs: after client-op/ensure-sqlite-schema!, seed local-tx
-                when creating a remote graph. *)
-             (if creating_remote_graph && Sync_client_op.get_local_tx repo = None
-              then Sync_client_op.update_local_tx repo 0);
              (* cljs ensure-client-ops-cleanup-timer! runs on every open. *)
              ensure_client_ops_cleanup_timer repo;
              (* cljs <create-or-open-db!: on a fresh graph (no initial data,
@@ -446,56 +489,42 @@ let initialize_db ~ensure_open args =
                         | _ -> None)
                      ()
                  in
-                 Some
-                   (Datascript.transact_conn conn tx
-                      ~tx_meta:[ "initial-db?", Datascript.Bool true ])
+                 let tx_meta = [ "initial-db?", Datascript.Bool true ] in
+                 match ops with
+                 | Some ops when creating_remote_graph ->
+                     seed_remote_graph repo db ops conn ~tx_meta tx;
+                     None
+                 | _ ->
+                     let seed () = Datascript.transact_conn conn tx ~tx_meta in
+                     Some (if creating_remote_graph then
+                             Sync_journal_store.with_durable_write db seed
+                           else seed ())
                else None
              in
-             (* cljs (when-not sync-download-graph?
-                (let [migrate-result (db-migrate/migrate conn)] ...)
-                (transaction-handler/maybe-run-recycle-gc! conn)) — both
-                gated: a sync-download open hands an empty conn to the
-                importer, and the recycle-gc upsert would allocate eid 1
-                before the imported datoms arrive. *)
-             (if not sync_download then begin
-                (match Db_migrate.migrate conn with
-                 | Some result ->
-                     handle_migrate_result_local_txs repo result
-                 | None ->
-                     maybe_enqueue_built_in_sync_repair repo conn None
-                       initial_data_exists);
-                ()
-              end);
+             (* The remote seed queues its initial cursor with the outbox.
+                Also support creating a remote graph from an existing or imported graph. *)
+             (if creating_remote_graph && Sync_client_op.get_local_tx repo = None
+              then Sync_client_op.update_local_tx repo 0);
              (* cljs (when initial-tx-report (db-sync/handle-local-tx! repo
                 initial-tx-report)). *)
-             (match initial_tx_report with
-              | Some report -> Sync_apply.handle_local_tx repo report
-              | None -> ());
+             Option.iter (Sync_apply.handle_local_tx repo) initial_tx_report;
              (* cljs (db-sync/reconcile-local-checksum! repo conn) — conn
                 stays the server conn for remote graphs (checksums track
                 confirmed state) *)
              Sync_client.reconcile_local_checksum repo conn;
-             (* remote graphs split here: conn becomes the server conn
-                (confirmed state only); datascript_conn becomes the
-                storage-less display projection replaying pending ops. *)
-             Sync_replay.split_off_server_if_remote repo;
-             (if not sync_download then
-                (* gc must run after the split attached the checksum
-                   listener — an exempt purge fired earlier would leave
-                   covered_tx behind and trigger a heal that overwrites
-                   the stored server-image checksum with a local one.
-                   Rebuild the projection when it purged so recycled
-                   entities don't ghost on the display conn *)
-                (if Endpoint_transaction.maybe_run_recycle_gc repo
-                   && Sync_state.server_conn repo <> None
-                 then Sync_replay.rebuild_display repo ~jump_tx_data:[]));
-             (* the split helper already moved the listener onto the
-                display conn when it swapped; only a non-remote conn
-                still needs it attached here *)
-             (if Sync_state.server_conn repo = None then
-                Db_listener.listen_db_changes repo conn);
+             (* Run local migrations on the display projection and enqueue the
+                reports before attaching its normal transaction listener. *)
+             Sync_replay.split_off_server_if_remote ~listen:false repo;
              match Worker_state.datascript_conn repo with
              | Some conn ->
+                 (* Sync downloads open an empty store for the snapshot importer. *)
+                 (if not sync_download then begin
+                    (match Db_migrate.migrate conn with
+                     | Some result -> handle_migrate_result_local_txs repo result
+                     | None -> maybe_enqueue_built_in_sync_repair repo conn initial_data_exists);
+                    Endpoint_transaction.maybe_run_recycle_gc repo
+                  end);
+                 Db_listener.listen_db_changes repo conn;
                  Db_worker_effect.pure
                    (Wire.Map
                       [
@@ -515,22 +544,35 @@ let initialize_db ~ensure_open args =
            (* cljs get-dbs opens the vector index beside the search db
               when the platform exposes :vector :open-index (never under
               publishing). *)
+           let vector_path = Endpoint_search.vector_index_path repo in
            Db_worker_effect.bind
              (if created_sqlite && (not (Worker_state.publishing ()))
                 && Embedding.enabled ()
               then
-                Vector_index.open_index
-                  ~path:
-                    (if Sqlite.pooled_runtime () then "search/vector"
-                     else Filename.concat (db_dir repo) "search/vector")
+                Vector_index.open_index ~path:vector_path
                   ~dimension:(Embedding.dimension ())
               else Db_worker_effect.pure None)
              (fun vector_index ->
                 ensure_open ();
                 (match vector_index with
-                 | Some index -> Worker_state.set_vector_index repo index
-                 | None -> ());
-                finish ())))
+                 | Some index ->
+                     Db_worker_effect.bind
+                       (Endpoint_search.vector_index_metadata_matches
+                          ~path:vector_path)
+                       (fun metadata_matches ->
+                          if metadata_matches then begin
+                            Worker_state.set_vector_index repo index;
+                            finish ()
+                          end else begin
+                            Search_index.truncate_vector_index (Some index);
+                            Db_worker_effect.bind
+                              (Endpoint_search.clear_vector_index_metadata
+                                 ~path:vector_path)
+                              (fun () ->
+                                 Worker_state.set_vector_index repo index;
+                                 finish ())
+                          end)
+                 | None -> finish ()))))
   | _ -> invalid_arg "create-or-open-db expects (repo opts)"
 
 (* close-db-aux!: checkpoint + close every sqlite conn, close import
@@ -550,6 +592,7 @@ let remove_file_if_present path =
             if is_dir then Db_worker_effect.pure () else File_sys.remove path))
 
 let close_db_aux repo =
+  Outliner_tree.clear_page_tree_cache ();
   let opening_resolver =
     match Hashtbl.find_opt open_states repo with
     | Some (Opening (_, resolver)) -> Some resolver
@@ -558,6 +601,7 @@ let close_db_aux repo =
   Hashtbl.replace open_states repo Failed;
   let errors = ref [] in
   let attempt f = try f () with e -> errors := e :: !errors in
+  attempt (fun () -> Sync_client.stop_for_repo repo);
   let conns =
     List.filter_map
       (fun kind ->
@@ -629,14 +673,17 @@ let close_db_aux repo =
             (String.concat "; "
                (List.map Printexc.to_string (List.rev es)))))
 
-let () = Worker_state.close_graph_resources_fn := close_db_aux
-
 let schema_result conn =
   Wire.Map
     [ Wire.Keyword "schema",
       Ds_wire.transit_of_schema (Datascript.schema (Datascript.db conn)) ]
 
-let create_or_open_db args =
+let graph_ready repo =
+  match Hashtbl.find_opt open_states repo with
+  | Some Ready -> Option.is_some (Worker_state.datascript_conn repo)
+  | _ -> false
+
+let create_or_open_db ?before_restore args =
   match args with
   | Wire.String repo :: opts_rest ->
       let opts = match opts_rest with t :: _ -> t | [] -> Wire.Nil in
@@ -655,6 +702,8 @@ let create_or_open_db args =
          && Sync_client_op.get_local_tx repo = None
        then Sync_client_op.update_local_tx repo 0);
       (match Hashtbl.find_opt open_states repo, Worker_state.datascript_conn repo with
+       | Some (Opening _), _ when Option.is_some before_restore ->
+           Db_worker_effect.error (Failure "Graph is already opening")
        | Some (Opening (task, _)), _ -> task
        | Some Ready, Some conn -> Db_worker_effect.pure (schema_result conn)
        | Some Failed, _ ->
@@ -678,7 +727,9 @@ let create_or_open_db args =
                         if Graph_dir.same_repo repo other then acc else other :: acc)
                      open_states []
                    |> List.iter close_db_aux;
-                 initialize_db ~ensure_open args)
+                 Sync_assets.after_asset_writes repo (fun () ->
+                     ensure_open ();
+                     initialize_db ~ensure_open ~before_restore args))
            in
            Db_worker_effect.on_any initialization
              (fun value ->
@@ -701,8 +752,6 @@ let create_or_open_db args =
            task)
   | _ -> invalid_arg "create-or-open-db expects (repo opts)"
 
-let () = Dispatcher.register "thread-api/create-or-open-db" create_or_open_db
-
 (* cljs sync-crypt/cancel-ui-requests! {:reason <r> :repo repo} *)
 let cancel_ui_requests reason repo =
   let (_ : int) =
@@ -723,55 +772,68 @@ let close_db_handler reason args =
   | Wire.String repo :: _ ->
       cancel_ui_requests reason repo;
       close_db_aux repo;
-      Db_worker_effect.pure Wire.nil
+      Sync_assets.after_asset_writes repo (fun () -> Db_worker_effect.pure Wire.nil)
   | _ -> invalid_arg "close-db expects repo"
 
-let () =
+let register_close_db () =
   Dispatcher.register "thread-api/close-db" (close_db_handler "close-db")
 
 (* :thread-api/db-sync-close-db [repo] — same as close-db, own reason. *)
-let () =
+let register_db_sync_close_db () =
   Dispatcher.register "thread-api/db-sync-close-db"
     (close_db_handler "db-sync-close-db")
+
+let wire_open_snapshot () =
+  Sync_deps.open_snapshot := Some (fun repo install ->
+      (* Reserve the normal open lifecycle before yielding to SQLite/OPFS.
+         Other opens share this initialization, including recovery. *)
+      Sync_state.with_graph_access (fun () ->
+          cancel_ui_requests "db-sync-close-db" repo;
+          close_db_aux repo;
+          create_or_open_db ~before_restore:install
+            [ Wire.String repo
+            ; Wire.Map
+                [ Wire.Keyword "close-other-db?", Wire.Bool true
+                ; Wire.Keyword "sync-download-graph?", Wire.Bool true ] ]))
 
 (* :thread-api/unsafe-unlink-db [repo options?] — cancel requests, close,
    then delete the graph's storage file (node storage root). Internal
    replacement/import callers omit options; only an explicit user graph
    deletion asks for the local-graph-gone broadcast. *)
-let () =
-  Dispatcher.register "thread-api/unsafe-unlink-db" (fun args ->
-      let args =
+let unsafe_unlink_db args =
+  let args =
+    match args with
+    | Wire.Nil :: rest -> Wire.String "" :: rest
+    | _ -> args
+  in
+  match args with
+  | Wire.String repo :: _ ->
+      let broadcast_deletion =
         match args with
-        | Wire.Nil :: rest -> Wire.String "" :: rest
-        | _ -> args
+        | Wire.String _ :: options :: _ ->
+            Wire.get "broadcast?" options = Some (Wire.Bool true)
+        | _ -> false
       in
-      match args with
-      | Wire.String repo :: _ ->
-          let broadcast_deletion =
-            match args with
-            | Wire.String _ :: options :: _ ->
-                Wire.get "broadcast?" options = Some (Wire.Bool true)
-            | _ -> false
-          in
-          let background_cleanup =
-            match args with
-            | Wire.String _ :: options :: _ ->
-                Wire.get "background?" options = Some (Wire.Bool true)
-            | _ -> false
-          in
-          let prepared =
-            if Sqlite.pooled_runtime () then
-              Sqlite.prepare_pool ~name:(Graph_dir.pool_name repo)
-            else Db_worker_effect.pure ()
-          in
-          Db_worker_effect.bind prepared (fun () ->
-          cancel_ui_requests "unsafe-unlink-db" repo;
-          Endpoint_import.clear_import_state repo;
-          close_db_aux repo;
-          (* cljs unsafe-unlink-db: pool.removeVfs on browser; node
-             clears the repo dir's contents but keeps the dir itself —
-             the graph-lifecycle admission check requires the graph dir
-             to exist. *)
+      let background_cleanup =
+        match args with
+        | Wire.String _ :: options :: _ ->
+            Wire.get "background?" options = Some (Wire.Bool true)
+        | _ -> false
+      in
+      let prepared =
+        if Sqlite.pooled_runtime () then
+          Sqlite.prepare_pool ~name:(Graph_dir.pool_name repo)
+        else Db_worker_effect.pure ()
+      in
+      Db_worker_effect.bind prepared (fun () ->
+      cancel_ui_requests "unsafe-unlink-db" repo;
+      Endpoint_import.clear_import_state repo;
+      close_db_aux repo;
+      (* cljs unsafe-unlink-db: pool.removeVfs on browser; node
+         clears the repo dir's contents but keeps the dir itself —
+         the graph-lifecycle admission check requires the graph dir
+         to exist. *)
+      Sync_assets.after_asset_writes repo (fun () ->
           (if Sqlite.pooled_runtime () then Sqlite.remove_vfs ~repo
            else
              Db_worker_effect.bind
@@ -798,13 +860,16 @@ let () =
                              [ (Wire.Keyword "repo", Wire.String repo) ] ]));
              if broadcast_deletion || background_cleanup then
                Lifecycle_hooks.local_graph_deleted repo;
-             Wire.nil))
-      | _ -> invalid_arg "unsafe-unlink-db expects repo")
+             Wire.nil)))
+  | _ -> invalid_arg "unsafe-unlink-db expects repo"
+
+let register_unsafe_unlink_db () =
+  Dispatcher.register "thread-api/unsafe-unlink-db" unsafe_unlink_db
 
 (* :thread-api/release-access-handles [repo] — closes any active import
    state and pauses the OPFS pool's access handles; node/native storage
    holds none. *)
-let () =
+let register_release_access_handles () =
   Dispatcher.register "thread-api/release-access-handles" (fun args ->
       let args =
         match args with
@@ -821,7 +886,7 @@ let () =
       | _ -> invalid_arg "release-access-handles expects repo")
 
 (* :thread-api/reset-db [repo db-transit] — handler/maintenance.cljs *)
-let () =
+let register_reset_db () =
   Dispatcher.register "thread-api/reset-db" (fun args ->
       let repo =
         match args with
@@ -829,43 +894,44 @@ let () =
         | Wire.Nil :: _ | [] -> ""
         | _ -> invalid_arg "repo arg"
       in
-      (match Worker_state.datascript_conn repo with
-       | None -> Db_worker_effect.pure Wire.nil
-       | Some conn ->
-           (match Option.bind (List.nth_opt args 1) Wire.as_string with
-            | Some transit ->
-                let sdb =
-                  Ds_wire.serializable_db_of_transit (Transit_codec.of_string transit)
-                in
-                let new_db = Datascript.from_serializable sdb in
-                (* cljs swaps the old conn's eavt storage onto the new db so
-                   kvs persistence keeps writing to the same sqlite file. On
-                   remote graphs the durable base is the server conn — reset
-                   it first, then the display (its own storage wrapper keeps
-                   it non-persistent), so the reset can't be silently
-                   reverted by the next rebuild. *)
-                let reset_to (conn' : Datascript.conn) : unit =
-                  let new_db' =
-                    match Datascript.storage (Datascript.db conn') with
-                    | Some st -> { new_db with storage_ref = Some st }
-                    | None -> new_db
-                  in
-                  ignore
-                    (Datascript.reset_conn
-                       ~tx_meta:[ "reset-conn!", Bool true ]
-                       conn' new_db')
-                in
-                (match Sync_state.server_conn repo with
-                 | Some server_conn -> reset_to server_conn
-                 | None -> ());
-                reset_to conn;
-                Db_worker_effect.pure Wire.nil
-            | None -> Db_worker_effect.pure Wire.nil)))
+      Sync_assets.after_asset_writes repo (fun () ->
+          match Worker_state.datascript_conn repo with
+          | None -> Db_worker_effect.pure Wire.nil
+          | Some conn ->
+              (match Option.bind (List.nth_opt args 1) Wire.as_string with
+               | Some transit ->
+                   let sdb =
+                     Ds_wire.serializable_db_of_transit (Transit_codec.of_string transit)
+                   in
+                   let new_db = Datascript.from_serializable sdb in
+                   (* cljs swaps the old conn's eavt storage onto the new db so
+                      kvs persistence keeps writing to the same sqlite file. On
+                      remote graphs the durable base is the server conn — reset
+                      it first, then the display (its own storage wrapper keeps
+                      it non-persistent), so the reset can't be silently
+                      reverted by the next rebuild. *)
+                   let reset_to (conn' : Datascript.conn) : unit =
+                     let new_db' =
+                       match Datascript.storage (Datascript.db conn') with
+                       | Some st -> { new_db with storage_ref = Some st }
+                       | None -> new_db
+                     in
+                     ignore
+                       (Datascript.reset_conn
+                          ~tx_meta:[ "reset-conn!", Bool true ]
+                          conn' new_db')
+                   in
+                   (match Sync_state.server_conn repo with
+                    | Some server_conn -> reset_to server_conn
+                    | None -> ());
+                   reset_to conn;
+                   Db_worker_effect.pure Wire.nil
+               | None -> Db_worker_effect.pure Wire.nil)))
 
 (* :thread-api/gc-graph [repo] — handler/maintenance.cljs: a missing or
    unopened repo resolves nil; the graph-last-gc-at tx goes through the
    worker pipeline like cljs ldb/transact!. *)
-let () =
+let register_gc_graph () =
   Dispatcher.register "thread-api/gc-graph" (fun args ->
       let repo =
         match args with
@@ -893,7 +959,7 @@ let () =
        | _ -> Db_worker_effect.pure Wire.nil))
 
 (* :thread-api/backup-db-sqlite [repo dst-path] — sqlite backup to dst-path *)
-let () =
+let register_backup_db_sqlite () =
   Dispatcher.register "thread-api/backup-db-sqlite" (fun args ->
       let repo =
         match args with
@@ -926,3 +992,18 @@ let () =
                 Db_worker_effect.pure
                   (Wire.Map [ Wire.Keyword "path", Wire.String dst ])
             | None -> Db_worker_effect.pure Wire.nil)))
+
+let init () =
+  register_init ();
+  register_list_db ();
+  register_db_exists ();
+  Worker_state.close_graph_resources_fn := close_db_aux;
+  Dispatcher.register "thread-api/create-or-open-db" (fun args -> create_or_open_db args);
+  register_close_db ();
+  register_db_sync_close_db ();
+  wire_open_snapshot ();
+  register_unsafe_unlink_db ();
+  register_release_access_handles ();
+  register_reset_db ();
+  register_gc_graph ();
+  register_backup_db_sqlite ()

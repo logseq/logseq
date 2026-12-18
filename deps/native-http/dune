@@ -1,0 +1,5 @@
+(library
+ (name logseq_native_http)
+ (public_name logseq-native-http)
+ (modules http_server)
+ (libraries unix threads.posix))

@@ -112,7 +112,7 @@ let coerce_ws_client_message (message : Wire.t) : Wire.t option =
           [ ("schema", schema) ];
         None
 
-let coerce_ws_server_message (message : Wire.t) : Wire.t option =
+let coerce_ws_server_message (message : Wire.t) : Db_sync_coerce.server_message option =
   if Wire.is_nil message then None
   else
     let message = normalize_legacy_tx_reject message in

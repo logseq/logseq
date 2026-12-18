@@ -282,6 +282,9 @@ type app_hooks =
   ; (* properties_state — rebuild mounted property areas (they hold
        worker data outside the model) without the 150ms debounce *)
     mutable refresh_property_areas : unit -> unit Ui_task.t
+  ; (* properties_state — rebuild only mounted property areas intersecting
+       a transaction's affected keys; empty means unknown/full impact *)
+    mutable refresh_property_areas_affected : Wire.t list -> unit Ui_task.t
   ; (* plugin_host — broadcast app hook firings to LSPluginCore
        (sidebar-visible-changed, current-graph-changed, ...) *)
     mutable plugin_event : string -> Json.t -> unit
@@ -298,6 +301,7 @@ let app_hooks =
   ; refresh_journal_side = (fun _ -> ())
   ; refresh_after_ops = (fun () -> Ui_task.resolve ())
   ; refresh_property_areas = (fun () -> Ui_task.resolve ())
+  ; refresh_property_areas_affected = (fun _ -> Ui_task.resolve ())
   ; plugin_event = (fun _ _ -> ())
   }
 

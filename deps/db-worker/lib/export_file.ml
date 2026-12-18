@@ -41,6 +41,13 @@ let default_tree_opts =
   ; heading_to_list = false
   ; include_properties = true }
 
+(* Logical export tree used by structured formats. Markdown export remains a
+   serialization of this tree, but OPML/HTML must not recover the tree by
+   reparsing indentation from that serialization. *)
+type export_node =
+  { export_content : string
+  ; export_children : export_node list }
+
 
 let split_lines s = if s = "" then [] else String.split_on_char '\n' s
 
@@ -247,8 +254,15 @@ let default_property_values_as_blocks property (tv : tx_value) (ctx : context) :
 
 (* ---------- mutually recursive renderers ---------- *)
 
-let rec block_properties_content db (block : entity) spaces (ctx : context)
-    : string option =
+let repeated_export_indent (ctx : context) count =
+  let b' = Buffer.create 16 in
+  for _ = 1 to max 0 count do
+    Buffer.add_string b' ctx.export_bullet_indentation
+  done;
+  Buffer.contents b'
+
+let visible_sorted_properties db (block : entity) (ctx : context)
+    : (attr * tx_value) list * entity list =
   let props =
     properties block
     |> List.filter (fun (a, _) -> not (List.mem a db_attribute_properties))
@@ -258,12 +272,24 @@ let rec block_properties_content db (block : entity) spaces (ctx : context)
            | Some pe -> not (Ldb.truthy (Ldb.value pe "logseq.property/hide?"))
            | None -> true)
   in
+  let sorted =
+    List.filter_map (fun (a, _) -> Datascript.entity db (Ident a)) props
+    |> sort_properties
+  in
+  (props, sorted)
+
+let rec block_properties_content db (block : entity) level ~(opts : tree_opts)
+    (ctx : context) : string option =
+  let props, sorted = visible_sorted_properties db block ctx in
   match props with
   | [] -> None
   | props ->
-      let sorted =
-        List.filter_map (fun (a, _) -> Datascript.entity db (Ident a)) props
-        |> sort_properties
+      let spaces_tabs =
+        if level = 0 then ""
+        else repeated_export_indent ctx (level - 1) ^ "  "
+      in
+      let value_level =
+        level + (if ctx.export_properties_as_list_items then 2 else 1)
       in
       let lines =
         List.filter_map
@@ -282,10 +308,10 @@ let rec block_properties_content db (block : entity) spaces (ctx : context)
                       in
                       if default_property_values_as_blocks property tv ctx then
                         Some
-                          (property_line_content property_title None spaces ctx
+                          (property_line_content property_title None spaces_tabs ctx
                            ^ "\n"
                            ^ property_value_blocks_content db property tv
-                               (spaces ^ "  ") ctx)
+                               value_level ~opts ctx)
                       else
                         let value =
                           match tx_values db tv with
@@ -298,7 +324,7 @@ let rec block_properties_content db (block : entity) spaces (ctx : context)
                                  |> String.concat ", ")
                         in
                         Some
-                          (property_line_content property_title value spaces ctx)
+                          (property_line_content property_title value spaces_tabs ctx)
                   | None -> None)
              | _ -> None)
           sorted
@@ -315,16 +341,17 @@ and property_value_block_title db property (v : value) (ctx : context)
         ~replace_block_refs:(not ctx.preserve_block_refs) e
   | None -> property_value_to_string db property v ctx
 
-and default_property_value_block_content db property (v : value) spaces
-    (ctx : context) : string =
+and default_property_value_block_content db property (v : value) level
+    ~(opts : tree_opts) (ctx : context) : string =
+  let spaces_tabs = repeated_export_indent ctx (level - 1) in
   let line =
-    spaces ^ "- "
+    spaces_tabs ^ "- "
     ^ Option.value (property_value_block_title db property v ctx) ~default:""
   in
   match ent_of_value db v with
   | Some value_e ->
-      let props = block_properties_content db value_e (spaces ^ "  ") ctx in
-      let children = property_value_children_content db value_e spaces ctx in
+      let props = block_properties_content db value_e level ~opts ctx in
+      let children = property_value_children_content db value_e level ~opts ctx in
       String.concat ""
         (List.filter_map Fun.id
            [ Some line;
@@ -332,34 +359,38 @@ and default_property_value_block_content db property (v : value) spaces
              Option.map (fun c -> "\n" ^ c) children ])
   | None -> line
 
-and property_value_blocks_content db property (tv : tx_value) spaces
-    (ctx : context) : string =
+and property_value_blocks_content db property (tv : tx_value) level
+    ~(opts : tree_opts) (ctx : context) : string =
   property_values_seq db property tv ctx
-  |> List.map (fun v -> default_property_value_block_content db property v spaces ctx)
+  |> List.map (fun v ->
+         default_property_value_block_content db property v level ~opts ctx)
   |> String.concat "\n"
 
 (* property-value-children-content — value entity's own children rendered
    one level deeper. *)
-and property_value_children_content db (value_e : entity) spaces (ctx : context)
-    : string option =
-  match Ldb.sort_by_order (Ldb.parent_children value_e) with
-  | [] -> None
-  | children ->
-      let indent = ctx.export_bullet_indentation in
-      let child_level = 2 + (String.length spaces / max 1 (String.length indent)) in
-      let contents =
-        List.filter_map
-          (fun (c : entity) ->
-             match Ldb.value c "block/uuid" with
-             | Some (Uuid u) ->
-                 Some
-                   (block_to_content db ~block_uuid:u
-                      ~opts:{ default_tree_opts with init_level = Some child_level }
-                      ~ctx)
-             | _ -> None)
-          children
-      in
-      (match contents with [] -> None | _ -> Some (String.concat "\n" contents))
+and property_value_children_content db (value_e : entity) level
+    ~(opts : tree_opts) (ctx : context) : string option =
+  if opts.open_blocks_only && Ldb.truthy (Ldb.value value_e "block/collapsed?") then None
+  else
+    match Ldb.sort_by_order (Ldb.parent_children value_e) with
+    | [] -> None
+    | children ->
+        let child_opts =
+          { opts with
+            init_level = Some (level + 1)
+          ; link = false
+          ; include_page_properties = false }
+        in
+        let contents =
+          List.filter_map
+            (fun (c : entity) ->
+               match Ldb.value c "block/uuid" with
+               | Some (Uuid u) ->
+                   Some (block_to_content db ~block_uuid:u ~opts:child_opts ~ctx)
+               | _ -> None)
+            children
+        in
+        (match contents with [] -> None | _ -> Some (String.concat "\n" contents))
 
 (* property-value-block-content — "property:: value" line for blocks
    created from a property value. *)
@@ -533,8 +564,19 @@ and format_markdown_block_content (b : entity) content level heading_to_list
 and highlighted_block (b : entity) : bool =
   Option.is_some (Ldb.value b "logseq.property/background-color")
 
-and transform_content db (b : entity) level ~heading_to_list ~include_properties
-    (ctx : context) : string =
+and export_heading_level heading heading_to_list level =
+  if heading_to_list then
+    match heading with
+    | Some (Int64 n) -> (
+        match Datascript.Util.int64_to_int n with
+        | Some n -> if n > 1 then n - 1 else n
+        | None -> level)
+    | _ -> level
+  else level
+
+and logical_block_content db (b : entity) level ~(opts : tree_opts) (ctx : context)
+    : string =
+  let heading_to_list = opts.heading_to_list in
   let heading = Ldb.value b "logseq.property/heading" in
   let content = Option.value (block_title_content db b ctx) ~default:"" in
   let content =
@@ -547,15 +589,17 @@ and transform_content db (b : entity) level ~heading_to_list ~include_properties
     then "^^" ^ content ^ "^^"
     else content
   in
+  let level = export_heading_level heading heading_to_list level in
+  if heading_to_list then strip_heading_prefix content
+  else format_markdown_block_content b content level heading_to_list
+
+and transform_content db (b : entity) level ~(opts : tree_opts) (ctx : context)
+    : string =
+  let original_level = level in
   let level =
-    if heading_to_list then
-      match heading with
-      | Some (Int64 n) -> (
-          match Datascript.Util.int64_to_int n with
-          | Some n -> if n > 1 then n - 1 else n
-          | None -> level)
-      | _ -> level
-    else level
+    export_heading_level
+      (Ldb.value b "logseq.property/heading")
+      opts.heading_to_list level
   in
   let spaces =
     let b' = Buffer.create 16 in
@@ -566,15 +610,12 @@ and transform_content db (b : entity) level ~heading_to_list ~include_properties
   in
   let prefix = spaces ^ "-" in
   let property_spaces = spaces ^ "  " in
-  let content =
-    if heading_to_list then strip_heading_prefix content
-    else format_markdown_block_content b content level heading_to_list
-  in
+  let content = logical_block_content db b original_level ~opts ctx in
   let new_content = indented_block_content (Unicode.trim content) property_spaces in
   let sep = if Unicode.trim new_content = "" then "" else " " in
   let content = prefix ^ sep ^ new_content in
   match
-    (if include_properties then block_properties_content db b property_spaces ctx
+    (if opts.include_properties then block_properties_content db b level ~opts ctx
      else None)
   with
   | Some props -> content ^ "\n" ^ props
@@ -596,12 +637,12 @@ and node_to_lines db (e : entity) level ~(opts : tree_opts) ~(ctx : context)
   let page = is_page_node e in
   let content =
     if page && not opts.link && opts.include_page_properties then
-      block_properties_content db e "" ctx
+      (if opts.include_properties then block_properties_content db e 0 ~opts ctx
+       else None)
     else if page && not opts.link then None
     else
       Some
-        (transform_content db e level ~heading_to_list:opts.heading_to_list
-           ~include_properties:opts.include_properties ctx)
+        (transform_content db e level ~opts ctx)
   in
   let children =
     if Hashtbl.mem visited e.id then []
@@ -610,19 +651,18 @@ and node_to_lines db (e : entity) level ~(opts : tree_opts) ~(ctx : context)
       node_children ~open_blocks_only:opts.open_blocks_only e
     end
   in
-  (* cljs recurses with literal {:init-level (inc level)} — heading-to-
-     list?, link, include-page-properties? reset for descendants;
-     include-properties? picks its :or default true. open_blocks_only
-     stays: the OCaml walk prunes collapsed subtrees lazily, where
-     cljs pre-filters the pulled tree once via
-     remove-collapsed-descendants. *)
+  (* cljs recurses with (dissoc opts :link :include-page-properties?)
+     plus {:init-level (inc level)}; include-properties? therefore carries
+     into descendants. open_blocks_only stays: the OCaml walk prunes
+     collapsed subtrees lazily, where cljs pre-filters the pulled tree once
+     via remove-collapsed-descendants. *)
   let child_opts =
     { init_level = Some (level + 1)
     ; link = false
     ; include_page_properties = false
     ; open_blocks_only = opts.open_blocks_only
     ; heading_to_list = false
-    ; include_properties = true
+    ; include_properties = opts.include_properties
     }
   in
   (match content with Some c -> [ c ] | None -> [])
@@ -650,6 +690,174 @@ and block_to_content db ~block_uuid ~(opts : tree_opts) ~(ctx : context) : strin
       in
       tree_to_file_content db root
         ~opts:{ opts with init_level = Some init_level } ~ctx
+
+(* Structured export trees keep the database parent/child relation intact.
+   Only the content of each individual block is markdown; no outliner nesting
+   is recovered from bullet indentation. *)
+let rec structured_node db (e : entity) level ~(opts : tree_opts) ~(ctx : context)
+    ~(visited : (entity_id, unit) Hashtbl.t) : export_node =
+  let already_visited = Hashtbl.mem visited e.id in
+  if not already_visited then Hashtbl.add visited e.id ();
+  let page = is_page_node e in
+  let export_content, property_children =
+    if page && not opts.link then
+      if opts.include_page_properties && opts.include_properties then
+        let property_lines, property_children =
+          structured_property_lines_and_children db e 0 ~opts ~ctx
+            ~property_visited:(Hashtbl.create 8)
+        in
+        (String.concat "\n" property_lines, property_children)
+      else ("", [])
+    else structured_block_content_and_properties db e level ~opts ~ctx
+  in
+  let children =
+    if already_visited then []
+    else node_children ~open_blocks_only:opts.open_blocks_only e
+  in
+  let child_opts =
+    { init_level = Some (level + 1)
+    ; link = false
+    ; include_page_properties = false
+    ; open_blocks_only = opts.open_blocks_only
+    ; heading_to_list = false
+    ; include_properties = opts.include_properties
+    }
+  in
+  { export_content
+  ; export_children =
+      property_children
+      @ List.map
+          (fun child ->
+             structured_node db child (level + 1) ~opts:child_opts ~ctx ~visited)
+          children }
+
+(* Property-value expansion is virtual: it may duplicate blocks that also
+   appear in the real tree, so it uses a cycle guard separate from the tree
+   traversal guard. *)
+and structured_property_value_node db property (v : value) level
+    ~(opts : tree_opts) ~(ctx : context)
+    ~(property_visited : (entity_id, unit) Hashtbl.t) : export_node =
+  let fallback =
+    Option.value (property_value_block_title db property v ctx) ~default:""
+  in
+  match ent_of_value db v with
+  | Some value_e when not (Hashtbl.mem property_visited value_e.id) ->
+      Hashtbl.add property_visited value_e.id ();
+      let property_lines, nested_property_children =
+        structured_property_lines_and_children db value_e level ~opts ~ctx
+          ~property_visited
+      in
+      let export_content =
+        match property_lines with
+        | [] -> fallback
+        | _ ->
+            let props = String.concat "\n" property_lines in
+            if fallback = "" then props else fallback ^ "\n" ^ props
+      in
+      let child_opts =
+        { init_level = Some (level + 1)
+        ; link = false
+        ; include_page_properties = false
+        ; open_blocks_only = opts.open_blocks_only
+        ; heading_to_list = false
+        ; include_properties = opts.include_properties
+        }
+      in
+      let visited = Hashtbl.create 8 in
+      let children =
+        node_children ~open_blocks_only:opts.open_blocks_only value_e
+        |> List.map (fun child ->
+               structured_node db child (level + 1) ~opts:child_opts ~ctx
+                 ~visited)
+      in
+      { export_content
+      ; export_children = nested_property_children @ children }
+  | _ -> { export_content = fallback; export_children = [] }
+
+and structured_block_content_and_properties db (b : entity) level
+    ~(opts : tree_opts) ~(ctx : context) : string * export_node list =
+  let content = Unicode.trim (logical_block_content db b level ~opts ctx) in
+  let property_lines, property_children =
+    structured_property_lines_and_children db b level ~opts ~ctx
+      ~property_visited:(Hashtbl.create 8)
+  in
+  match property_lines with
+  | [] -> (content, property_children)
+  | _ ->
+      let props = String.concat "\n" property_lines in
+      ( (if content = "" then props else content ^ "\n" ^ props)
+      , property_children )
+
+and structured_property_lines_and_children db (b : entity) level
+    ~(opts : tree_opts) ~(ctx : context)
+    ~(property_visited : (entity_id, unit) Hashtbl.t) : string list * export_node list =
+  if not opts.include_properties then ([], [])
+  else
+    let props, sorted = visible_sorted_properties db b ctx in
+    if props = [] then ([], [])
+    else
+      let lines_rev = ref [] and children_rev = ref [] in
+      List.iter
+        (fun (property : entity) ->
+          match Ldb.value property "db/ident" with
+          | Some (Keyword ident) -> (
+              match List.assoc_opt ident props with
+              | Some tv ->
+                  let property_title =
+                    match Ldb.string_value property "block/title" with
+                    | Some t -> t
+                    | None ->
+                        (match Ldb.string_value property "block/raw-title" with
+                         | Some t -> t
+                         | None -> ident)
+                  in
+                  if default_property_values_as_blocks property tv ctx then begin
+                    lines_rev :=
+                      property_line_content property_title None "" ctx :: !lines_rev;
+                    property_values_seq db property tv ctx
+                    |> List.iter (fun v ->
+                           let node =
+                             structured_property_value_node db property v
+                               (level + 1) ~opts ~ctx ~property_visited
+                           in
+                           children_rev := node :: !children_rev)
+                  end
+                  else
+                    let value =
+                      match tx_values db tv with
+                      | [ v ] -> property_value_to_string db property v ctx
+                      | vs ->
+                          Some
+                            (List.filter_map
+                               (fun v -> property_value_to_string db property v ctx)
+                               vs
+                             |> String.concat ", ")
+                    in
+                    lines_rev :=
+                      property_line_content property_title value "" ctx :: !lines_rev
+              | None -> ())
+          | _ -> ())
+        sorted;
+      (List.rev !lines_rev, List.rev !children_rev)
+
+let structured_tree db ~block_uuid ~(opts : tree_opts) ~(ctx : context)
+    : export_node list =
+  match Datascript.entity db (Lookup_ref ("block/uuid", Uuid block_uuid)) with
+  | None -> []
+  | Some root ->
+      let init_level =
+        match opts.init_level with
+        | Some l -> l
+        | None -> if Ldb.is_page root then 0 else 1
+      in
+      let node =
+        structured_node db root init_level
+          ~opts:{ opts with init_level = Some init_level } ~ctx
+          ~visited:(Hashtbl.create 16)
+      in
+      if is_page_node root && not opts.link && node.export_content = "" then
+        node.export_children
+      else [ node ]
 
 (* get-all-page->content — export every page as (title, content). *)
 let get_all_page_content db ~(ctx : context) :

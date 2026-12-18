@@ -1,14 +1,12 @@
 import Veil
 
-/- Run with Veil v4.35.0: copy to the root of a built Veil checkout and run
-   `lake env lean OrderedTree.lean` there.
-
-   Position-level audit of the outliner operations in
+/- Position-level audit of the outliner operations in
    deps/outliner/src/logseq/outliner/core.cljs (and the OCaml port in
    deps/db-worker/lib/outliner_core.ml).
 
-   Model: one page (root). Every parent carries an ordered child list.
-   moveUp/moveDown/indent/outdent encode the implementation's exact target
+   Model: one page (root), expanded ordinary blocks and logical outdent.
+   Every parent carries an ordered child list.
+   moveUp/moveDown/indent/outdent encode the implementation's target
    computation (core.cljs move-blocks-up-down, indent-outdent-blocks,
    get-target-block incl. the get-last-child-or-self transform);
    moveAfter/moveAsFirstChild let the explorer compose arbitrary moves.
@@ -57,18 +55,11 @@ def rightSib {α : Type} [DecidableEq α] (childrenOf : α → List α) (parentO
   if i + 1 >= sibs.length then none
   else sibs[i + 1]?
 
--- deepest last descendant, or self when childless (get-last-child-or-self).
--- returns (target, sibling?) faithful to core.cljs: sibling?=true iff a
--- last child exists
-def lastChildOrSelf {α : Type} [DecidableEq α] (childrenOf : α → List α) (b : α) (fuel : Nat) : α × Bool :=
-  match fuel with
-  | 0 => (b, false)
-  | fuel + 1 =>
-    match (childrenOf b).reverse.head? with
-    | none => (b, false)
-    | some last =>
-      if (childrenOf last).isEmpty then (last, true)
-      else lastChildOrSelf childrenOf last fuel
+-- get-last-child-or-self uses the last direct child even if it has children.
+def lastChildOrSelf {α : Type} (childrenOf : α → List α) (b : α) : α × Bool :=
+  match (childrenOf b).getLast? with
+  | none => (b, false)
+  | some last => (last, true)
 
 def isDescOf {α : Type} [DecidableEq α] (parentOf : α → α) (a b : α) (fuel : Nat) : Bool :=
   match fuel with
@@ -99,12 +90,17 @@ def moveUpTarget {α : Type} [DecidableEq α] (childrenOf : α → List α) (par
   | none =>
     -- b is first child: left-or-parent is the parent p; left-left is the
     -- left sibling of p
-    (match leftSib childrenOf parentOf p with
-     | some ll2 =>
-       -- sibling?=false, up-transform applies: target becomes the deepest
-       -- last descendant of ll2 (or ll2 itself when childless)
-       some (lastChildOrSelf childrenOf ll2 fuel)
-     | none => none)
+    if parentOf p = p then none
+    else (leftSib childrenOf parentOf p).map (lastChildOrSelf childrenOf)
+
+-- A well-formed tree alone does not guarantee the right landing position.
+-- Root 0 has children 1 and 2, with chains 1 → 3 → 5 and 2 → 4.
+-- Moving 4 up puts it beside 3, even though 3 itself has a child.
+example : moveUpTarget (fun n => [[1, 2], [3], [4], [5]].getD n [])
+    (fun n => [0, 0, 0, 1, 2, 3].getD n 0) (4 : Nat) = some (3, true) := by decide
+
+example : moveUpTarget (fun n => if n = 0 then [1, 2] else [])
+    (fun _ => 0) (1 : Nat) = none := by decide
 
 -- move-down target computation, faithful to the down branch.
 -- right = right sibling of b, else right sibling of the parent.
@@ -270,10 +266,11 @@ safety [membership_consistent] B ∈ live → B ≠ root → B ∈ childrenOf (p
 safety [no_phantom_children] B ∈ live → C ∈ childrenOf B → C ∈ live
 safety [children_match_parent] B ∈ live → C ∈ childrenOf B → parentOf C = B
 safety [parent_not_self] B ∈ live → B ≠ root → parentOf B ≠ B
+safety [live_parent] B ∈ live → parentOf B ∈ live
+safety [rooted] B ∈ live → B ≠ root → isDescOf parentOf root B fuel
 
 #gen_spec
 
-set_option veil.violationIsError false in
 #model_check interpreted { blk := Fin 5 } { root := 0 } (sequential := true)
 
 end OrderedTree

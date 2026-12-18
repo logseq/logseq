@@ -87,9 +87,18 @@ let non_mac_default_shortcuts =
     ; "editor/quick-add", ["mod+alt+e"]
     ]
 
+let quick_capture_id = "window/quick-capture"
+
+type global_hotkey = { modifiers : int; key : string }
+
+let quick_capture_support = ref None
+let quick_capture_enabled () = Option.is_some !quick_capture_support
+
 let default_shortcut id =
   match id with
+  | "editor/quick-add" when Platform.desktop -> Unbound
   | "window/close" -> Binds ["mod+w"]
+  | "window/quick-capture" -> Binds ["mod+shift+l"]
   | "editor/copy-page-url" -> Unbound
   | _ -> Command_map.find id
     (if Ui_services.env_is_mac () then default_shortcuts
@@ -98,6 +107,12 @@ let user_shortcuts = ref Command_map.empty
 let has_custom_shortcuts () = not (Command_map.is_empty !user_shortcuts)
 let shortcut_revision = ref 0
 let revision () = !shortcut_revision
+let shortcut_listeners : (int -> unit) list ref = ref []
+
+let on_shortcuts_changed ?scope notify =
+  shortcut_listeners := notify :: !shortcut_listeners;
+  Option.iter (fun scope -> Signal.on_dispose scope (fun () ->
+    shortcut_listeners := List.filter (fun listener -> listener != notify) !shortcut_listeners)) scope
 
 let reload_shortcuts () =
   let config =
@@ -133,7 +148,8 @@ let reload_shortcuts () =
   in
   if not (Command_map.equal (=) configured !user_shortcuts) then begin
     user_shortcuts := configured;
-    incr shortcut_revision
+    incr shortcut_revision;
+    List.iter (fun notify -> notify !shortcut_revision) !shortcut_listeners
   end
 
 let effective_shortcut id =
@@ -163,14 +179,22 @@ let command_id title =
   | Some index -> String.sub title 0 index
   | None -> title
 
+let strokes ~mac value =
+  String.split_on_char ' ' value |> List.filter ((<>) "")
+  |> List.map (fun stroke ->
+      String.split_on_char '+' stroke
+      |> List.map (function
+        | "mod" -> if mac then "meta" else "ctrl"
+        | "cmd" | "command" -> "meta"
+        | "control" -> "ctrl"
+        | "option" -> "alt"
+        | key -> key)
+      |> String.concat "+")
+
 let binding_of_data ~mac value =
-  let strokes = String.split_on_char ' ' value |> List.filter ((<>) "")
-    |> List.map (fun stroke ->
-        String.split_on_char '+' stroke
-        |> List.map (function "mod" -> if mac then "meta" else "ctrl" | key -> key)
-        |> String.concat "+") in
+  let strokes = strokes ~mac value in
   let data = String.concat " " strokes in
-  let combo = String.contains (List.hd strokes) '+' in
+  let combo = List.exists (fun stroke -> String.contains stroke '+') strokes in
   let kind = if combo && List.length strokes > 1 then "chord"
     else if combo then "combo" else "separate" in
   let keys = if kind = "chord" then []
@@ -187,15 +211,30 @@ let row_with_shortcut ~mac row = function
 let custom row = Command_map.mem (command_id row.title) !user_shortcuts
 
 let canonical_binding binding =
-  let mac = Ui_services.env_is_mac () in
-  String.split_on_char ' ' binding
-  |> List.filter ((<>) "")
-  |> List.map (fun stroke ->
-      String.split_on_char '+' stroke
-      |> List.map (function "mod" -> if mac then "meta" else "ctrl" | key -> key)
-      |> String.concat "+" |> Keymap_record.canonical)
+  strokes ~mac:(Ui_services.env_is_mac ()) binding |> List.map Keymap_record.canonical
 
 let same_binding a b = canonical_binding a = canonical_binding b
+
+let quick_capture_hotkey binding =
+  match !quick_capture_support, canonical_binding binding with
+  | Some supports_key, [stroke] ->
+      let modifiers, keys = String.split_on_char '+' stroke
+        |> List.fold_left (fun (mods, keys) -> function
+            | "meta" -> mods lor 1, keys
+            | "ctrl" -> mods lor 2, keys
+            | "alt" -> mods lor 4, keys
+            | "shift" -> mods lor 8, keys
+            | key -> mods, key :: keys) (0, []) in
+      (match keys with
+       | [key] when modifiers land 7 <> 0 && supports_key key ->
+           Some { modifiers; key }
+       | _ -> None)
+  | _ -> None
+
+let effective_quick_capture_hotkey () =
+  match effective_shortcut quick_capture_id with
+  | Binds [binding] -> quick_capture_hotkey binding
+  | _ -> None
 
 let stroke ~key ~meta ~ctrl ~shift ~alt =
   let normalized = Shortcut_key.normalize key in
@@ -254,11 +293,16 @@ let match_event chord ~ids ev =
     match_key chord ~ids ~key:(Option.value ev.key ~default:"")
       ~meta:ev.meta ~ctrl:ev.ctrl ~shift:ev.shift ~alt:ev.alt
 
-let save_shortcuts changes =
+let encode_changes changes =
   let binding_set bindings =
     List.map canonical_binding bindings |> List.sort_uniq compare
   in
   let configured = List.fold_left (fun configured (id, binding) ->
+    (match binding with
+     | Some (Binds values) when id = quick_capture_id && quick_capture_enabled () ->
+         if (match values with [value] -> Option.is_none (quick_capture_hotkey value) | _ -> true)
+         then invalid_arg "Keymap_data: invalid global shortcut"
+     | _ -> ());
     let matches_default = function
       | Binds bindings ->
           (match default_shortcut id with
@@ -279,21 +323,29 @@ let save_shortcuts changes =
       | Unbound -> Wire.Nil
       | Disabled -> Wire.Bool false
       | Binds bindings -> Wire.Array (List.map (fun value -> Wire.String value) bindings)) in
-  Ui_services.storage_set "ls-shortcuts" (Edn.to_string (Wire.Map entries));
-  user_shortcuts := configured;
-  incr shortcut_revision
+  Edn.to_string (Wire.Map entries)
 
-let save_shortcut id binding = save_shortcuts [id, binding]
+(* Native windows share one profile. The host holds the file lock across
+   the reload, conflict calculation and write, including the undo snapshot. *)
+let update_storage = ref (fun compute ->
+  let data, snapshot = compute () in
+  Ui_services.storage_set "ls-shortcuts" data;
+  snapshot)
 
-let add_binding id value =
-  let bindings = match effective_shortcut id with Binds bindings -> bindings | _ -> [] in
-  if not (List.exists (same_binding value) bindings) then
-    save_shortcut id (Some (Binds (bindings @ [value])))
+let edit_shortcuts make_changes =
+  let snapshot = !update_storage (fun () ->
+    reload_shortcuts ();
+    let changes = make_changes () in
+    let previous = List.map (fun (id, _) -> id, Command_map.find_opt id !user_shortcuts) changes in
+    encode_changes changes, previous) in
+  reload_shortcuts ();
+  snapshot
 
-let remove_binding id value =
-  let bindings = match effective_shortcut id with Binds bindings -> bindings | _ -> [] in
-  let bindings = List.filter (fun binding -> not (same_binding value binding)) bindings in
-  save_shortcut id (Some (if bindings = [] then Disabled else Binds bindings))
+let save_shortcuts ?expected changes =
+  ignore (edit_shortcuts (fun () ->
+    Option.iter (fun rev -> if rev <> revision () then
+      invalid_arg "Cannot undo a stale shortcut change") expected;
+    changes))
 
 let decode_item j =
   let a = jarr j in
@@ -337,6 +389,11 @@ let current_items () =
   | Some (revision, platform_mac, items)
     when revision = !shortcut_revision && platform_mac = mac -> items
   | _ ->
+      let items = match items with
+        | Category "Basics" :: rest when quick_capture_enabled () ->
+            Category "Global" :: Shortcut { label = "command.window/quick-capture";
+              title = ":window/quick-capture#system-global"; unset = false; bindings = [] } :: Category "Basics" :: rest
+        | _ -> items in
       let items = items @ if Platform.desktop then List.map (fun (id, handler) ->
           Shortcut {label = "command." ^ id; title = ":" ^ id ^ "#" ^ handler;
             unset = false; bindings = []})
@@ -419,10 +476,11 @@ let coactive a b =
 type conflicts = { exact : row list; prefix : row list; cross_context : row list }
 
 let binding_conflicts id binding =
-  let rows = current_items () |> unique_rows in
+  let rows = dispatch_items () |> unique_rows in
   let group = handler (List.find (fun row -> command_id row.title = id) rows) in
   let same_context other =
-    group = other || (group = "pdf" && other = "global-prevent-default")
+    group = "system-global" || other = "system-global"
+    || group = other || (group = "pdf" && other = "global-prevent-default")
     || (global_handler group && global_handler other && coactive group other)
   in
   let candidate = canonical_binding binding in
@@ -434,7 +492,8 @@ let binding_conflicts id binding =
       if exact && same_context other then { result with exact = row :: result.exact }
       else if exact && not (global_handler group && global_handler other)
       then { result with cross_context = row :: result.cross_context }
-      else if group = other && List.exists (fun bound -> bindings_overlap binding bound.data) row.bindings
+      else if (group = other || group = "system-global" || other = "system-global")
+        && List.exists (fun bound -> bindings_overlap binding bound.data) row.bindings
       then { result with prefix = row :: result.prefix }
       else result) rows { exact = []; prefix = []; cross_context = [] }
 
@@ -452,36 +511,38 @@ let already_bound id binding =
       | [head], first :: _ | first :: _, [head] -> head = first
       | _ -> false) (bindings id)
 
-let apply_binding_changes changes =
-  let snapshot = List.map (fun (id, _) -> id, Command_map.find_opt id !user_shortcuts) changes in
-  save_shortcuts changes;
-  snapshot
-
 let binding_value values : shortcut option =
   Some (match values with [] -> Disabled | bindings -> Binds bindings)
 
+let remove_binding id value =
+  edit_shortcuts (fun () ->
+    [id, binding_value (List.filter (fun other -> not (same_binding value other)) (bindings id))])
+
 let reassign_binding id value =
-  if canonical_binding value = [] || already_bound id value then
-    invalid_arg "Keymap_data: shortcut already bound or empty";
-  let conflicts = (binding_conflicts id value).exact in
-  let changes = List.map (fun row ->
-      let peer = command_id row.title in
-      peer, binding_value (List.filter (fun binding -> not (same_binding value binding)) (bindings peer))) conflicts in
-  apply_binding_changes ((id, Some (Binds (bindings id @ [value]))) :: changes)
+  edit_shortcuts (fun () ->
+    if canonical_binding value = [] || already_bound id value then
+      invalid_arg "Keymap_data: shortcut already bound or empty";
+    let conflicts = (binding_conflicts id value).exact in
+    let changes = List.map (fun row ->
+        let peer = command_id row.title in
+        peer, binding_value (List.filter (fun binding -> not (same_binding value binding)) (bindings peer))) conflicts in
+    let previous = if id = quick_capture_id then [] else bindings id in
+    (id, Some (Binds (previous @ [value]))) :: changes)
 
 let reset_binding id =
-  let defaults = match default_shortcut id with Binds values -> values | _ -> [] in
-  let peers = List.concat_map (fun value -> (binding_conflicts id value).exact) defaults
-    |> List.sort_uniq (fun a b -> String.compare a.title b.title) in
-  let changes = List.filter_map (fun row ->
-      let peer = command_id row.title in
-      let peer_defaults = match default_shortcut peer with Binds values -> values | _ -> [] in
-      let strip value = List.exists (same_binding value) defaults
-        && not (List.exists (same_binding value) peer_defaults) in
-      let before = bindings peer in
-      let after = List.filter (fun value -> not (strip value)) before in
-      if before = after then None else Some (peer, binding_value after)) peers in
-  apply_binding_changes ((id, None) :: changes)
+  edit_shortcuts (fun () ->
+    let defaults = match default_shortcut id with Binds values -> values | _ -> [] in
+    let peers = List.concat_map (fun value -> (binding_conflicts id value).exact) defaults
+      |> List.sort_uniq (fun a b -> String.compare a.title b.title) in
+    let changes = List.filter_map (fun row ->
+        let peer = command_id row.title in
+        let peer_defaults = match default_shortcut peer with Binds values -> values | _ -> [] in
+        let strip value = List.exists (same_binding value) defaults
+          && not (List.exists (same_binding value) peer_defaults) in
+        let before = bindings peer in
+        let after = List.filter (fun value -> not (strip value)) before in
+        if before = after then None else Some (peer, binding_value after)) peers in
+    (id, None) :: changes)
 
 let command_name row =
   let title = String.sub row.title 1 (String.length row.title - 1) in
@@ -496,11 +557,18 @@ let command_name row =
 
 let query_items ~query ~label =
   let query = String.trim query in
+  let by_key =
+    if String.contains query '+' then
+      Some (String.lowercase_ascii query |> String.split_on_char '+'
+        |> List.map String.trim |> String.concat "+")
+    else None in
   let flush category rows result =
     let rows = List.rev rows in
     let rows =
-      if query = "" then rows
-      else
+      match by_key with
+      | Some key -> List.filter (fun row -> List.exists (fun b -> same_binding key b.data) row.bindings) rows
+      | None when query = "" -> rows
+      | None ->
         Fuzzy.fuzzy_search ~limit:max_int
           ~extract:(fun row -> command_name row ^ " " ^ label row)
           rows query
@@ -520,7 +588,9 @@ let query_items ~query ~label =
       (None, [], [])
       (current_items ())
   in
-  List.rev (flush category rows result)
+  let matched = List.rev (flush category rows result) in
+  if query = "" then matched
+  else unique_rows matched |> List.map (fun row -> Shortcut row)
 
 let count ?(query = "") ?(label = fun row -> row.label) filter =
   query_items ~query ~label |> unique_rows
@@ -537,14 +607,15 @@ let matches_keystroke row keystroke =
   List.exists (fun binding -> prefix (canonical_binding keystroke)
       (canonical_binding binding.data)) row.bindings
 
-let visible_items ~keystroke ~query ~filter ~label =
+let visible_items ~keep ~keystroke ~query ~filter ~label =
   let matched = query_items ~query ~label in
-  if filter = All && keystroke = "" then matched
+  if filter = All && keystroke = "" && String.trim query = "" then matched
   else
     unique_rows matched
     |> List.filter_map (fun row ->
         if
-          accepts filter row
-          && (keystroke = "" || matches_keystroke row keystroke)
+          keep row
+          || (accepts filter row
+              && (keystroke = "" || matches_keystroke row keystroke))
         then Some (Shortcut row)
         else None)

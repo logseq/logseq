@@ -1,0 +1,32 @@
+(version 2.1.2)
+
+(install
+ (all_platforms
+  (progn
+   (run
+    %{make}
+    install
+    BINDIR=%{pkg-self:bin}
+    LIBDIR=%{pkg-self:lib}
+    DOCDIR=%{pkg-self:doc}
+    SHAREDIR=%{share}
+    MANDIR=%{man})
+   (run
+    %{make}
+    install-doc
+    LIBDIR=%{pkg-self:lib}
+    DOCDIR=%{pkg-self:doc}
+    SHAREDIR=%{share}
+    MANDIR=%{man}))))
+
+(build
+ (all_platforms ((action (run %{make} all PREFIX=%{prefix})))))
+
+(depends
+ (all_platforms (ocaml)))
+
+(source
+ (fetch
+  (url https://erratique.ch/software/cmdliner/releases/cmdliner-2.1.2.tbz)
+  (checksum
+   sha512=6cc3c116d748d3f97f9a0b2f06ee645df9c09d2042b73d8f8114a5cb030ce99a2149acda6cc0886e0a3f7776152b50f49337fdf5603a387acb2b6a85b8c5bccf)))

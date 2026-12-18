@@ -68,7 +68,7 @@ type host =
 let rec settle (h : host) n : unit Js.Promise.t =
   if
     n <= 0
-    || ((not !S.structure_pending)
+    || ((not (S.structure_pending ()))
         && Queue.is_empty S.pending_edit_actions
         && Option.is_none !S.merge_plan_seq)
   then Js.Promise.resolve ()
@@ -76,15 +76,28 @@ let rec settle (h : host) n : unit Js.Promise.t =
     let* () = h.wait_ms 25 in
     settle h (n - 1)
 
+(* Hold the structural input gate without depending on a particular
+   structural operation; these tests exercise queued input ordering. *)
+let hold_structure_input () =
+  let token = ref () in
+  S.structure_owner := Some
+    { S.structure_token = token
+    ; S.structure_completion = Js.Promise.resolve ()
+    ; S.structure_phase = S.Structure_committing
+    }
+
+let release_structure_input () = S.structure_owner := None
+
 (* ---------- model <-> wire fixtures ---------- *)
 
 let rec block_w (b : Model.block) : W.t =
   W.Map
-    [ W.Keyword "block/uuid", W.Uuid (Option.get b.Model.block_uuid)
+    ([ W.Keyword "block/uuid", W.Uuid (Option.get b.Model.block_uuid)
     ; W.Keyword "block/title", W.String b.Model.block_title
     ; W.Keyword "block/children",
       W.List (List.map block_w b.Model.block_children)
-    ]
+    ] @ Option.to_list (Option.map (fun order_type ->
+      W.Keyword "logseq.property/order-list-type", W.String order_type) b.block_order_list))
 
 let page_w (p : Model.page) : W.t =
   W.List (List.map block_w p.Model.page_blocks)
@@ -166,6 +179,7 @@ let apply_ops (h : host) (os : W.t list) =
 let worker_handler (h : host) name args : W.t =
   calls := !calls @ [ name ];
   match name with
+  | "thread-api/get-block-property-areas" -> Fake_worker.empty_property_areas
   | "thread-api/apply-outliner-ops" -> (
       (match args with
        | [ W.String _repo; W.Array os; _ ] -> ops := !ops @ os
@@ -277,7 +291,7 @@ let current_titles () =
 
 let reset_editor () =
   Ops.cancel_pending_save ();
-  S.structure_pending := false;
+  release_structure_input ();
   Queue.clear S.pending_edit_actions;
   S.pending_focus := None;
   S.set (fun st -> { st with S.editing = None })
@@ -525,6 +539,83 @@ let test_pending_save_order (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_fast_switch_waits_for_submitted_text (h : host) =
+  let* () = settle h 40 in
+  stage_page h [Test_check.block "b1" "old"; Test_check.block "b2" "second"];
+  set_editing ~uuid:"b1" ~buffer:"first edit" ~caret:10 ~base:"old";
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let release = ref None in
+  let submitted = ref [] in
+  Runtime.worker := Some { worker with Worker_client.invoke_fn = (fun name args ->
+      match name, args with
+      | "thread-api/apply-outliner-ops", [_; W.Array operations; _]
+        when List.exists (fun op -> op_name op = "save-block") operations ->
+          submitted := !submitted @ operations;
+          if List.exists (wire_has "first edit") operations then
+            Js.Promise.make (fun ~resolve ~reject:_ ->
+                release := Some (fun () ->
+                    ignore (let* result = worker.Worker_client.invoke_fn name args in
+                      resolve result [@u];
+                      Js.Promise.resolve ())))
+          else worker.Worker_client.invoke_fn name args
+      | _ -> worker.Worker_client.invoke_fn name args) };
+  let controlled = !Runtime.worker in
+  let first = A.commit_result "b1" "first edit" in
+  let rec wait_for_submit remaining =
+    if Option.is_some !release || remaining = 0 then Js.Promise.resolve ()
+    else let* () = h.wait_ms 10 in wait_for_submit (remaining - 1)
+  in
+  let* () = wait_for_submit 40 in
+  set_editing ~uuid:"b2" ~buffer:"edit on second" ~caret:14 ~base:"second";
+  let second = A.commit_result "b2" "edit on second" in
+  set_editing ~uuid:"b1" ~buffer:"latest edit" ~caret:11 ~base:"first edit";
+  let latest = A.commit_result "b1" "latest edit" in
+  let undo = Ops.undo () in
+  let* () = h.wait_ms 20 in
+  S.prune_overrides ["b1"];
+  check "an older render delta preserves the latest submitted title"
+    (S.title_for "b1" "old" = "latest edit");
+  check "later block edits wait for the older worker write"
+    (List.length !submitted = 1);
+  check "undo waits for accepted edits"
+    (not (List.mem "thread-api/undo-redo-undo" !calls));
+  Option.iter (fun finish -> finish ()) !release;
+  let* () = first in
+  let* () = second in
+  let* () = latest in
+  let* () = undo in
+  check "the database receives the latest title after the earlier edit"
+    (match !submitted with
+     | [a; b; c] -> wire_has "first edit" a && wire_has "edit on second" b && wire_has "latest edit" c
+     | _ -> false);
+  (* The persisted base is stale while the first save is outstanding. *)
+  reset_editor ();
+  stage_page h [Test_check.block "b1" "latest edit"];
+  Runtime.worker := controlled;
+  submitted := [];
+  release := None;
+  set_editing ~uuid:"b1" ~buffer:"first edit" ~caret:10 ~base:"latest edit";
+  let first = A.commit_result "b1" "first edit" in
+  let* () = wait_for_submit 40 in
+  check "The first edit reached the worker" (Option.is_some !release);
+  A.update_model "b1" (fun m -> EM.set_source m "latest edit");
+  A.flush_edit ();
+  let exited = ref false in
+  let close = A.after_pending_input (fun () -> exited := true; Js.Promise.resolve ()) in
+  let* () = h.wait_ms 20 in
+  check "Context changes wait for a submitted save after the editor unmounts" (not !exited);
+  Option.iter (fun finish -> finish ()) !release;
+  let* () = first in
+  let* () = close in
+  check "Reverting to the original title during an older write survives exit"
+    (!exited && match !submitted with
+     | [a; b] -> wire_has "first edit" a && wire_has "latest edit" b
+     | _ -> false);
+  Runtime.worker := Some worker;
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_suggestion_selection_commits_pending_save (h : host) =
   let* () = settle h 40 in
   let source = "前缀 [图谱别名]([[Project Atlas]])" in
@@ -634,12 +725,13 @@ let test_node_reference_suggestions (h : host) =
   let previous_popup = !Popups_state.active in
   let popup = Popups_state.make (Signal.scheduler ()) in
   let failed = ref false and searches = ref 0 in
+  let finish_old = ref None in
   let target = "00000000-0000-0000-0000-000000000006" in
   let row uuid title page extra = W.Map
     ([W.kw "block/uuid",W.Uuid uuid;W.kw "block/title",W.String title;
       W.kw "page?",W.Bool page] @ extra) in
   let results = [
-    row "target-page" "Target Page" true [];
+    row "target-page" "Target Page" true [W.kw "page-ref", W.Uuid "target-page"];
     row "class-page" "Whiteboard" true [W.kw "tag?",W.Bool true];
     row target "Target linked title" false
       [W.kw "block.temp/original-title",W.String "[[raw-reference-uuid]]"];
@@ -651,19 +743,22 @@ let test_node_reference_suggestions (h : host) =
     | "thread-api/q" -> Js.Promise.resolve (W.List [])
     | "thread-api/search-blocks" ->
         incr searches;
-        check "node search trims its query without changing the insertion range"
-          (match args with [_;W.String query;_] -> query = "Tar" | _ -> false);
-        if !failed then h.reject_promise "node search transport"
-        else Js.Promise.resolve (W.List results)
+        (match args with
+         | [_; W.String "Targ"; _] ->
+             Js.Promise.make (fun ~resolve ~reject:_ ->
+               finish_old := Some (fun () -> resolve (W.List []) [@u]))
+         | [_; W.String "Target"; _] -> Js.Promise.resolve (W.List results)
+         | _ ->
+             check "node search trims its query without changing the insertion range"
+               (match args with [_;W.String query;_] -> query = "Tar" | _ -> false);
+             if !failed then h.reject_promise "node search transport"
+             else Js.Promise.resolve (W.List results))
     | _ -> Js.Promise.resolve (h.base_handler name args));
     on_message = (fun _ _ -> ());
     dead = Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()) };
   let open_query buffer caret query =
     set_editing ~uuid:"b1" ~buffer ~caret ~base:"";
-    Popups_state.open_ac ~tpos:0 ~autopair:false popup Popups_state.Page_ref;
-    match (Popups_state.get popup).Popups_state.ac with
-    | Some ac -> Popups_state.ac_update popup ac query
-    | None -> check "node-reference autocomplete opens" false in
+    Popups_state.open_ac ~tpos:0 ~autopair:false ~query popup Popups_state.Page_ref in
   open_query "[[ Tar ]]" 7 " Tar ";
   let* () = h.wait_ms 25 in
   (match (Popups_state.get popup).Popups_state.ac with
@@ -678,6 +773,10 @@ let test_node_reference_suggestions (h : host) =
          (not (List.exists (fun item ->
             item.Popups_state.ai_label = "Tar private property"
             || item.ai_label = "Target editing block") ac.items));
+       check "node search inserts the worker-provided page reference target"
+         (List.exists (fun item ->
+            item.Popups_state.ai_act = Popups_state.Emit ("[[target-page]]", 0))
+            ac.items);
        (match List.find_opt (fun item ->
           item.Popups_state.ai_act = Popups_state.Emit ("[[" ^ target ^ "]]",0)) ac.items with
         | Some item ->
@@ -690,6 +789,28 @@ let test_node_reference_suggestions (h : host) =
    | None -> check "node search keeps its owning autocomplete" false);
   Ops.cancel_pending_save ();
   Popups_state.close_ac popup;
+  let before = !searches in
+  open_query "[[Tar]]" 5 "Tar";
+  let* () = h.wait_ms 25 in
+  let current () = Option.get (Popups_state.get popup).Popups_state.ac in
+  let displayed () = Popups_state.displayed_results (current ()) in
+  let first = displayed () in
+  Editor_keys.apply_input "b1" (EI.Insert "g");
+  let* () = h.wait_ms 180 in
+  check "A pending search retains the complete result list and its highlights"
+    (Option.is_some !finish_old && displayed () = first);
+  Editor_keys.apply_input "b1" (EI.Insert "e");
+  Editor_keys.apply_input "b1" (EI.Insert "t");
+  check "Repeated edits never publish the local-only list" (displayed () = first);
+  let* () = h.wait_ms 180 in
+  let latest = displayed () in
+  check "Rapid edits issue only the last search and publish its results together"
+    (!searches = before + 3 && fst latest = "Target" && (current ()).previous_results = None);
+  Option.iter (fun finish -> finish ()) !finish_old;
+  let* () = h.wait_ms 25 in
+  check "An older response cannot clear newer node matches" (displayed () = latest);
+  Popups_state.close_ac popup;
+  Ops.cancel_pending_save ();
   let open_slash prefix =
     let source = prefix ^ "/Node reference" in
     set_editing ~uuid:"b1" ~buffer:source ~caret:(String.length source) ~base:prefix;
@@ -709,7 +830,7 @@ let test_node_reference_suggestions (h : host) =
                   && List.length ac.items=10
               | None -> false);
         Editor_keys.apply_input "b1" (EI.Insert "Tar");
-        let* () = h.wait_ms 25 in
+        let* () = h.wait_ms 180 in
         (match (Popups_state.get popup).Popups_state.ac with
          | Some ac ->
              check "Node reference searches only the post-command term on a nonempty host"
@@ -786,10 +907,13 @@ let test_reference_preview (h : host) =
         let keys = Option.value (Option.map W.elems (W.get request "resources")) ~default:[] in
         requested_counts := keys :: !requested_counts;
         if !failed_counts then h.reject_promise "preview count transport"
-        else Js.Promise.resolve (W.Map [W.kw "slots",W.Map
-          (List.map (fun key -> W.Array [W.kw "resource";key],
-            W.Map [W.kw "value",W.Int
-              (if key=W.Array [W.kw "block-ref-count";W.Uuid child] then 3 else 0)]) keys)])
+        else (match keys with
+          | [W.Array [W.Keyword "block-ref-counts"; W.Array uuids] as key]
+            when List.length uuids <= 100 ->
+              let counts = List.map (fun u -> u, W.Int (if u=W.Uuid child then 3 else 0)) uuids in
+              Js.Promise.resolve (W.Map [W.kw "slots",W.Map
+                [W.Array [W.kw "resource";key], W.Map [W.kw "value",W.Map counts]]])
+          | _ -> failwith "Invalid tree reference count batch")
     | _ -> Js.Promise.resolve (h.base_handler name args));
     on_message=(fun _ _ -> ()); dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
   let* preview = Popups_state.fetch_preview h.repo target in
@@ -804,11 +928,24 @@ let test_reference_preview (h : host) =
         | _ -> false);
   check "Preview reference counts include nested blocks and omit zero badges"
     (preview.pc_ref_counts=Some [child,3]
-     && match !requested_counts with
-        | [keys] -> List.length keys=2
-            && List.mem (W.Array [W.kw "block-ref-count";W.Uuid target]) keys
-            && List.mem (W.Array [W.kw "block-ref-count";W.Uuid child]) keys
-        | _ -> false);
+     && !requested_counts = [[Views_wire.key_ref_counts [target;child]]]);
+  let check_embed size =
+    requested_counts := [];
+    let nested = List.init (size - 2) (fun index ->
+      Test_check.block (Printf.sprintf "00000000-0000-0000-0001-%012d" index) "") in
+    let children = Test_check.block child "Nested" :: nested in
+    let* roots = Ops.resolve_embed_ref_counts h.repo [Test_check.block ~children target "Root"] in
+    check (Printf.sprintf "An embedded tree with %d blocks respects both snapshot limits" size)
+      (List.length !requested_counts = (size + 99) / 100 &&
+       match roots with
+       | [root] -> root.Model.block_ref_count = 0 &&
+           List.length root.block_children = size - 1 &&
+           (List.hd root.block_children).block_ref_count = 3
+       | _ -> false);
+    Js.Promise.resolve ()
+  in
+  let* () = check_embed 49 in
+  let* () = check_embed 201 in
   let lookups = !parent_lookups in
   let* page = Popups_state.fetch_preview h.repo "Containing Page" in
   check "Named page previews retain their own root without looking up a block parent"
@@ -895,6 +1032,37 @@ let test_autocomplete_explicit_flush (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_page_selection_preserves_immediate_typing (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "" ];
+  install_worker ~repo:h.repo h;
+  let previous_popup = !Popups_state.active in
+  let popup = Popups_state.make (Signal.scheduler ()) in
+  let query = "Orchid Launch" in
+  let typed = "[[" ^ query in
+  set_editing ~uuid:"b1" ~buffer:typed ~caret:(String.length typed) ~base:"";
+  Popups_state.open_ac ~tpos:0 ~autopair:false ~query popup Popups_state.Page_ref;
+  (match (Popups_state.get popup).Popups_state.ac with
+   | Some ac ->
+       let item =
+         Popups_state.mk_item ~key:("new:" ^ query) ~label:query
+           (Popups_state.Emit ("[[" ^ query ^ "]]", 0))
+       in
+       Popups_state.apply_item popup ac ~meta:false item;
+       Editor_keys.apply_input "b1" (EI.Insert " #Research");
+       let expected = "[[" ^ query ^ "]] #Research" in
+       check "typing immediately after page completion is retained"
+         (A.live_buffer "b1" = expected
+          && match !Ops.pending_save with
+             | Some save -> save.Ops.uuid = "b1" && save.title = expected
+             | None -> false)
+   | None -> check "page completion popup opens" false);
+  Ops.cancel_pending_save ();
+  Popups_state.close_ac popup;
+  Popups_state.active := previous_popup;
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_autocomplete_save_gate_is_block_scoped (h : host) =
   let* () = settle h 40 in
   stage_page h
@@ -926,12 +1094,12 @@ let test_queued_input (h : host) =
   install_worker ~repo:h.repo h;
   (* text-level input paints live while a structure op holds the gate;
      structural intents still queue and replay in order *)
-  S.structure_pending := true;
+  hold_structure_input ();
   Editor_keys.apply_input "b1" (EI.Insert "q");
   check "input paints live" ((editing_now ()).S.buffer = "helloq");
   Editor_keys.apply_input "b1" (EI.Delete EI.Del_backward);
   check "structural op still queued" ((editing_now ()).S.buffer = "helloq");
-  S.structure_pending := false;
+  release_structure_input ();
   S.drain_edit_actions ();
   check "queued op replays" ((editing_now ()).S.buffer = "hello");
   let* () = Ops.flush_pending_save () in
@@ -940,11 +1108,11 @@ let test_queued_input (h : host) =
      later session restore receives its first character exactly once. *)
   let restore = editing_now () in
   set_editing ~uuid:"b1" ~buffer:"hello" ~caret:5 ~base:"hello";
-  S.structure_pending := true;
+  hold_structure_input ();
   Editor_keys.apply_input "retired-sink" (EI.Insert "r");
   check "retired sink input paints live" ((editing_now ()).S.buffer = "hellor");
   S.set (fun st -> { st with S.editing = Some restore });
-  S.structure_pending := false;
+  release_structure_input ();
   S.drain_edit_actions ();
   check "restored session replays retired input once" ((editing_now ()).S.buffer = "hellor");
   check "replay drains real input count" (!S.pending_edit_real = 0);
@@ -1084,6 +1252,19 @@ let test_undo_redo_resync (h : host) =
   eqs "redo forces buffer resync" "redone-title" (editing_now ()).S.buffer;
   check "redo op reached worker"
     (List.mem "thread-api/undo-redo-redo" !calls);
+  let worker = Option.get !Runtime.worker in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn=(fun name args ->
+      match name with
+      | "thread-api/undo-redo-undo" | "thread-api/undo-redo-redo" ->
+          Js.Promise.resolve (W.Map [W.kw "applied?", W.Bool false;
+                                      W.kw "reason", W.kw "history-conflict"])
+      | _ -> worker.invoke_fn name args)};
+  set_editing ~uuid:"b1" ~buffer:"keep draft" ~caret:10 ~base:"orig";
+  let* () = Ops.undo () in
+  eqs "blocked undo preserves the buffer" "keep draft" (editing_now ()).S.buffer;
+  let* () = Ops.redo () in
+  eqs "blocked redo preserves the buffer" "keep draft" (editing_now ()).S.buffer;
+  Runtime.worker := Some worker;
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -1152,32 +1333,106 @@ let test_enter_split (h : host) =
    | _ -> check "enter re-targets focus" false);
   Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Enter", false));
   Editor_keys.apply_input e.S.uuid (EI.Key (EM.key_ev "Enter", false));
-  check "rapid Enter input is swallowed while the first insert is pending"
-    (current_titles () = ["ab"; "cd"]
-     && (editing_now ()).S.uuid = e.S.uuid
-     && (editing_now ()).S.buffer = "cd");
+  check "rapid Enter input splits once per key while inserts are pending"
+    (current_titles () = ["ab"; ""; ""; "cd"]
+     && (editing_now ()).S.uuid <> e.S.uuid
+     && (editing_now ()).S.buffer = ""
+     && (editing_now ()).S.model.EM.caret = 0);
   Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Backspace", false));
   check "Backspace in the old sink preserves an untouched pending insertion"
-    (current_titles () = ["ab"; "cd"]);
+    (current_titles () = ["ab"; ""; ""; "cd"]);
   Editor_keys.apply_input "b1" (EI.Insert "x");
   Editor_keys.apply_input "b1" (EI.Key (EM.key_ev "Backspace", false));
   check "Backspace in the old sink can still erase text typed during an insertion"
-    ((editing_now ()).S.buffer = "cd" && (editing_now ()).S.model.EM.caret = 0);
+    ((editing_now ()).S.buffer = "" && (editing_now ()).S.model.EM.caret = 0);
   let* () = settle h 40 in
   check "each rapid Enter emitted one insert"
-    (List.length (List.filter ((=) "insert-blocks") (op_names ())) = 1);
+    (List.length (List.filter ((=) "insert-blocks") (op_names ())) = 3);
   h.sync_page ();
   check "rapid enter ordering survives refresh"
-    (current_titles () = [ "ab"; "cd" ]);
-  check "editing stays on the pending new block" ((editing_now ()).S.buffer = "cd");
+    (current_titles () = [ "ab"; ""; ""; "cd" ]);
+  check "editing stays on the pending new block" ((editing_now ()).S.buffer = "");
   (* Enter still splits normally after the ordered insertion batch settles. *)
   let settled = editing_now () in
   Editor_keys.apply_input settled.S.uuid (EI.Key (EM.key_ev "Enter", false));
   let e2 = editing_now () in
   check "settled enter makes empty sibling" (e2.S.buffer = "");
-  check "settled enter ordering" (current_titles () = [ "ab"; ""; "cd" ]);
+  check "settled enter ordering" (current_titles () = [ "ab"; ""; ""; ""; "cd" ]);
   let* () = settle h 40 in
   h.sync_page ();
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_new_block_command_ignores_quick_add_binding (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "abcd" ];
+  set_editing ~uuid:"b1" ~buffer:"abcd" ~caret:4 ~base:"abcd";
+  install_worker ~repo:h.repo h;
+  let previous_shortcuts = Ui_services.storage_get "ls-shortcuts" in
+  Ui_services.storage_set "ls-shortcuts" "{:editor/quick-add [\"enter\"]}";
+  Keymap_data.reload_shortcuts ();
+  Editor_keys.dispatch_command "editor/new-block";
+  check "Create new block command is not treated as a physical Quick Add key"
+    ((editing_now ()).S.uuid <> "b1" && current_titles () = [ "abcd"; "" ]
+     && not (Dialogs_state.is_open "quick-add"));
+  (match previous_shortcuts with
+   | Some value -> Ui_services.storage_set "ls-shortcuts" value
+   | None -> Ui_services.storage_remove "ls-shortcuts");
+  Keymap_data.reload_shortcuts ();
+  let* () = settle h 40 in
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_exit_during_input (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "A" ];
+  set_editing ~uuid:"b1" ~buffer:"A" ~caret:1 ~base:"A";
+  install_worker ~repo:h.repo h;
+  let e = editing_now () in
+  Editor_keys.start_vertical "b1" e.S.scope e.S.epoch (EI.Key (EM.key_ev "End", false)) 1;
+  Editor_keys.apply_input "b1" (EI.Insert "B");
+  A.flush_edit ();
+  let* () = A.after_pending_input (fun () -> Js.Promise.resolve ()) in
+  check "Opening a dialog drains text queued behind native caret measurement"
+    (List.exists (wire_has "AB") !ops && Option.is_none !Editor_keys.pending_vertical);
+  reset_editor ();
+  stage_page h [ Test_check.block "b1" "A" ];
+  set_editing ~uuid:"b1" ~buffer:"A" ~caret:1 ~base:"A";
+  install_worker ~repo:h.repo h;
+  let input event = Editor_keys.apply_input (editing_now ()).S.uuid event in
+  let enter () = input (EI.Key (EM.key_ev "Enter", false)) in
+  enter ();
+  input (EI.Insert "B");
+  enter ();
+  input (EI.Insert "C");
+  let* () = A.after_pending_input (fun () -> Js.Promise.resolve ()) in
+  h.sync_page ();
+  check "Exit persists each line of a burst without waiting between Enter and text"
+    (current_titles () = ["A"; "B"; "C"] && S.editing () = None);
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_fast_numbered_enter (h : host) =
+  let* () = settle h 40 in
+  let item uuid title index =
+    { (Test_check.block uuid title) with
+      Model.block_order_list = Some "number"; block_order_index = Some index } in
+  stage_page h [item "numbered-start" "test" 1; item "numbered-following" "next" 2];
+  set_editing ~uuid:"numbered-start" ~buffer:"test" ~caret:4 ~base:"test";
+  install_worker ~repo:h.repo h;
+  let enter uuid = Editor_keys.apply_input uuid (EI.Key (EM.key_ev "Enter", false)) in
+  let numbers () = List.map (fun b -> b.Model.block_order_index)
+      (Option.get !Runtime.current_page).Model.page_blocks in
+  enter "numbered-start";
+  let inserted = (editing_now ()).S.uuid in
+  check "Enter publishes the inserted marker and shifted siblings together"
+    (numbers () = [Some 1; Some 2; Some 3] && current_titles () = ["test"; ""; "next"]);
+  enter "numbered-start";
+  let* () = settle h 40 in
+  check "Rapid second Enter clears numbering and stays in the new item"
+    ((editing_now ()).S.uuid = inserted && List.mem "remove-block-property" (op_names ())
+     && Option.is_some (S.find inserted) && current_titles () = ["test"; ""; "next"]
+     && List.length (List.filter ((=) "insert-blocks") (op_names ())) = 1);
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -1302,10 +1557,9 @@ let test_master_boundary_parity (h : host) =
     ~uuid:"ordered-last" ~buffer:"" ~caret:0;
   key "ordered-last" "Enter";
   let* () = settle h 40 in
-  check "Enter removes the standalone number before considering outdent"
+  check "Enter clears the empty numbered item and keeps its editor open"
     (op_names () = ["remove-block-property"]
-     && (editing_now ()).S.uuid = "ordered-last"
-     && (editing_now ()).S.model.EM.caret = 0);
+     && (editing_now ()).S.uuid = "ordered-last");
   let lettered = {(Test_check.block "lettered-root" "") with
     Model.block_order_list = Some "letter"} in
   stage [lettered] ~uuid:"lettered-root" ~buffer:"" ~caret:0;
@@ -1543,7 +1797,7 @@ let test_indent_undo_key_dispatch (h : host) =
     ((editing_now ()).model.EM.caret=2);
   Editor_keys.apply_input "b2" (EI.Key (EM.key_ev "Tab",false));
   let* () = h.wait_ms 25 in
-  check "Indent is pending when the editing undo shortcut arrives" !S.structure_pending;
+  check "Indent is pending when the editing undo shortcut arrives" (S.structure_pending ());
   let base = Ui_services.dom_body () in
   let input = {base with Ui_services.editable=(fun () -> true);
     attr=(function "data-block-id" -> Some "b2" | _ -> None)} in
@@ -1643,10 +1897,11 @@ let test_indent_type_double_undo_caret (h : host) =
   (* G2 undo-typing: master restore-cursor! prefers start-pos on undo. *)
   stage_page h [Test_check.block "b1" "abc"];
   set_editing ~uuid:"b1" ~buffer:"abc" ~caret:3 ~base:"abc";
-  check "history_editing records master start-pos/end-pos"
+  S.clear_editor_start_pos ();
+  check "A new transaction after autosave starts at the live caret"
     (match S.history_editing (editing_now ()) with
      | W.Map kvs ->
-         W.get (W.Map kvs) "start-pos" = Some (W.Int 0)
+         W.get (W.Map kvs) "start-pos" = Some (W.Int 3)
          && W.get (W.Map kvs) "end-pos" = Some (W.Int 3)
          && W.get (W.Map kvs) "caret" = Some (W.Int 3)
      | _ -> false);
@@ -1656,7 +1911,8 @@ let test_indent_type_double_undo_caret (h : host) =
       ; W.Keyword "scope", W.String "main"
       ; W.Keyword "start-pos", W.Int 0
       ; W.Keyword "end-pos", W.Int 3
-      ; W.Keyword "caret", W.Int 3 ]
+      ; W.Keyword "caret", W.Int 3
+      ; W.Keyword "anchor", W.Int 1 ]
   in
   set_editing ~uuid:"b1" ~buffer:"abc" ~caret:3 ~base:"abc";
   let* () = A.restore_history
@@ -1670,8 +1926,19 @@ let test_indent_type_double_undo_caret (h : host) =
   let* () = A.restore_history
       (W.Map [ W.Keyword "undo?", W.Bool false;
                W.Keyword "editor-cursors", W.List [cursor] ]) in
-  check "Redo restores end-pos / caret"
-    (S.editing_uuid () = Some "b1" && (editing_now ()).model.EM.caret = 3);
+  check "Redo restores a collapsed caret at end-pos"
+    (S.editing_uuid () = Some "b1" && (editing_now ()).model.EM.caret = 3
+     && not (EM.has_selection (editing_now ()).model));
+  let restore_one undo key =
+    let cursor = W.Map [W.Keyword "block-uuid", W.Uuid "b1";
+                        W.Keyword "scope", W.String "main"; W.Keyword key, W.Int 2] in
+    A.restore_history (W.Map [W.Keyword "undo?", W.Bool undo;
+      W.Keyword "editor-cursors", W.List [cursor]]) in
+  let* () = restore_one true "end-pos" in
+  check "Undo uses end-pos when start-pos is absent" ((editing_now ()).model.EM.caret = 2);
+  set_editing ~uuid:"b1" ~buffer:"abc" ~caret:0 ~base:"abc";
+  let* () = restore_one false "start-pos" in
+  check "Redo uses start-pos when end-pos is absent" ((editing_now ()).model.EM.caret = 2);
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -2134,6 +2401,63 @@ let test_navigation_retires_dirty_editor (h : host) =
   in
   switch [ false; true ]
 
+let test_property_history (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  let saved = h.snapshot () and worker = !Runtime.worker in
+  stage_page h [Test_check.block "b1" "first"; Test_check.block "b2" "second"];
+  let writes = ref [] in
+  Runtime.worker := Some {(Option.get worker) with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/apply-outliner-ops", [_; W.Array [op]; opts] ->
+        writes := (op_name op, W.get opts "gen-undo-ops?") :: !writes;
+        Js.Promise.resolve (W.Map [W.kw "result", W.Bool true])
+    | _ -> Js.Promise.resolve (worker_handler h name args))};
+  let ident = "user.property/status" and value = W.String "ready" in
+  let* _ = Properties_data.set_block_property ~block_uuid:"b1" ~ident ~value in
+  let* _ = Properties_data.batch_set_property ~block_uuids:["b1";"b2"] ~ident ~value in
+  let* () = Ops.apply_maintenance [Ops.set_block_property "b1" ident value] in
+  let* _ = Sdk_write.apply_op "set-block-property" [W.Uuid "b1"; W.kw ident; value] in
+  check "Only interactive property writes record history, with one entry for a batch"
+    (List.rev !writes =
+      ["set-block-property", Some (W.Bool true); "batch-set-property", Some (W.Bool true);
+       "set-block-property", None; "set-block-property", None]);
+  Runtime.worker := worker;
+  h.restore saved;
+  Js.Promise.resolve ()
+
+let test_page_delete_history (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  let saved = h.snapshot () and hash = Ui_services.nav_hash () and worker = !Runtime.worker in
+  Ui_services.nav_replace_hash "#/page/previous";
+  Ui_services.nav_set_hash "#/page/p";
+  let deleted = ref [] and navigations = ref 0 in
+  let result = ref (W.Map [W.kw "truncated?", W.Bool true]) in
+  Runtime.worker := Some {(Option.get worker) with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/apply-outliner-ops", [_; W.Array [op]; opts] when op_name op = "delete-page" ->
+        deleted := W.get opts "gen-undo-ops?" :: !deleted;
+        Js.Promise.resolve (W.Map [W.kw "result", !result])
+    | "thread-api/undo-redo-record-ui-state", _ ->
+        incr navigations; Js.Promise.resolve W.Nil
+    | _ -> Js.Promise.resolve (worker_handler h name args))};
+  stage_page h [Test_check.block "b1" "journal entry"];
+  let* () = Page_ops.delete "p" in
+  check "Truncating today's journal preserves its route" (Ui_services.nav_hash () = "#/page/p");
+  result := W.Bool true;
+  stage_page h [Test_check.block "b2" "page content"];
+  let* () = Page_ops.delete "p" in
+  let* () = h.wait_ms 25 in
+  check "Both kinds of page deletion participate in undo and redo"
+    (!deleted = [Some (W.Bool true); Some (W.Bool true)]);
+  check "Recycling a page returns to the previous location without another undo step"
+    (Ui_services.nav_hash () = "#/page/previous" && !navigations = 0);
+  Ui_services.nav_replace_hash hash;
+  Runtime.worker := worker;
+  h.restore saved;
+  Js.Promise.resolve ()
+
 let test_navigation_history (h : host) =
   let* () = settle h 40 in
   reset_editor ();
@@ -2413,8 +2737,8 @@ let test_task_cycle (h : host) =
              | W.Array [W.Keyword "batch-set-property";
                         W.Array [_; W.Keyword "logseq.property/status"; W.Int id; _]] ->
                  status := Some id; writes := !writes @ [!status]
-             | W.Array [W.Keyword "remove-block-property";
-                        W.Array [_; W.Keyword "logseq.property/status"]] ->
+             | W.Array [W.Keyword "batch-remove-property";
+                        W.Array [W.List [W.Uuid "b1"]; W.Keyword "logseq.property/status"]] ->
                  status := None; writes := !writes @ [None]
              | _ -> ()) mutations
          | _ -> ());
@@ -2931,21 +3255,31 @@ let test_youtube_timestamp_selection (h : host) =
         install_worker ~repo:h.repo h;
         let source = prefix ^ "/Timestamp" in
         set_editing ~uuid:"b1" ~buffer:source ~caret:(String.length source) ~base:prefix;
+        Ops.schedule_save "b1" source;
         Popups_state.open_ac ~tpos:(String.length prefix) ~autopair:false popup Popups_state.Slash;
         Runtime.video_timestamp := (fun () -> playback);
         let ac = Option.get (Popups_state.get popup).Popups_state.ac in
         Popups_state.apply_item popup ac ~meta:false
           (Popups_state.mk_item ~key:"timestamp" ~label:"" (Editor_cmd "youtube-timestamp"));
+        let expected_caret =
+          match playback with
+          | Runtime.Playback_time seconds ->
+              String.length prefix
+              + String.length (Printf.sprintf "{{youtube-timestamp %d}}" seconds)
+          | Runtime.Player_pending | Runtime.No_video -> String.length source
+        in
         check "YouTube timestamp selection matches the available player state"
-          (A.live_buffer "b1" = expected);
+          (A.live_buffer "b1" = expected
+           && (editing_now ()).S.model.EM.caret = expected_caret);
         let* () = Ops.flush_pending_save () in
         let* () = settle h 40 in
         check "YouTube timestamp selection persists the resulting host text"
           (current_titles () = [String.trim expected]);
         run rest in
-  run ["Host ", Runtime.No_video, ""; "", Runtime.No_video, "";
+  run ["Host ", Runtime.No_video, "Host /Timestamp";
+       "", Runtime.No_video, "/Timestamp";
        "Host ", Runtime.Playback_time 12, "Host {{youtube-timestamp 12}}";
-       "Host ", Runtime.Player_pending, "Host "]
+       "Host ", Runtime.Player_pending, "Host /Timestamp"]
   |> Js.Promise.catch (fun _ -> Runtime.video_timestamp := previous;
     failwith "YouTube timestamp selection test failed")
 
@@ -2969,9 +3303,89 @@ let test_quick_add_opening (h : host) =
   let* () = settle h 40 in
   check "Quick Add opens its dialog and edits its last existing note"
     (Dialogs_state.is_open "quick-add" && S.editing_uuid () = Some "quick-note");
+  let support = !Keymap_data.quick_capture_support in
+  let mac = Ui_services.env_is_mac () in
+  let chord = EM.key_ev ~shift:true ~meta:mac ~ctrl:(not mac) "l" in
+  Keymap_data.quick_capture_support := Some (fun _ -> true);
+  check "The Quick Add editor accepts the global capture chord"
+    (Editor_keys.quick_add_key_event chord);
+  let scope = S.selection_scope () in
+  reset_editor ();
+  A.select_single_in ~scope:"quick-add" "quick-note";
+  check "The capture chord still submits with a block selected"
+    (S.editing () = None && S.selection_active () && Editor_keys.quick_add_key_event chord);
+  Dialogs_state.open_ "help";
+  check "A dialog above Quick Add blocks the capture chord"
+    (not (Editor_keys.quick_add_key_event chord));
+  Dialogs_state.close_named "help";
+  A.clear_selection ~scope ();
+  check "The capture chord also works without a selection"
+    (Editor_keys.quick_add_key_event chord);
   Dialogs_state.close_named "quick-add";
   Runtime.worker := Some worker;
+  check "The capture chord does not submit outside Quick Add"
+    (not (Editor_keys.quick_add_key_event chord));
+  Keymap_data.quick_capture_support := support;
+  Js.Promise.resolve ()
+
+let test_quick_add_pending_indent (h : host) =
+  let* () = settle h 40 in
   reset_editor ();
+  stage_page h [];
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker and previous = Quick_add_state.value () in
+  let parent = Test_check.block "qa-parent" "Parent" in
+  let note = "qa-note" in
+  let nested = ref false and saved = ref "Note" in
+  let tree () =
+    let child = Test_check.block note !saved in
+    if !nested then [{ parent with Model.block_children = [child] }]
+    else [parent; child] in
+  let displayed_nested () =
+    match (Quick_add_state.value ()).blocks with
+    | [{ Model.block_children = [child]; _ }] -> child.block_uuid = Some note
+    | _ -> false in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/get-page-blocks-tree", [_; W.Uuid "qa-page"; _] ->
+        Js.Promise.resolve (W.List (List.map block_w (tree ())))
+    | "thread-api/apply-outliner-ops", [_; W.Array [op]; _] ->
+        (match op with
+         | W.Array [W.Keyword "save-block"; W.Array (block :: _)] ->
+             saved := Option.get (W.map_get_string block "block/title")
+         | W.Array [W.Keyword "indent-outdent-blocks"; W.Array [_; W.Bool indent; _]] ->
+             (* The text save has settled but the worker has not moved the
+                row yet. The visible draft must already show its new parent. *)
+             nested := indent;
+             check "Quick Add keeps the optimistic hierarchy through the text save"
+               (displayed_nested () = !nested)
+         | _ -> ());
+        worker.Worker_client.invoke_fn name args
+    | _ -> worker.Worker_client.invoke_fn name args)};
+  A.quick_add_open_dialog "qa-page" (tree ());
+  let* () = h.wait_ms 25 in
+  let move ~shift text =
+    Editor_keys.apply_input note (EI.Insert text);
+    Editor_keys.apply_input note (EI.Key (EM.key_ev ~shift "Tab", false));
+    let* () = settle h 40 in
+    check "Quick Add reconciles the moved row and retains the editor"
+      (displayed_nested () = not shift && !nested = not shift &&
+       S.editing_uuid () = Some note && (editing_now ()).S.buffer = !saved);
+    Js.Promise.resolve () in
+  let* () = move ~shift:false "a" in
+  let* () = move ~shift:true "b" in
+  check "Quick Add persists pending input before both moves"
+    (op_names () = ["save-block"; "indent-outdent-blocks"; "save-block"; "indent-outdent-blocks"]);
+  Editor_keys.apply_input note (EI.Insert "c");
+  let* () = Ops.flush_pending_save () in
+  check "An ordinary text save still refreshes the Quick Add draft"
+    (match (Quick_add_state.value ()).blocks with
+     | [_; child] -> child.Model.block_title = "Noteabc"
+     | _ -> false);
+  reset_editor ();
+  Dialogs_state.close_named "quick-add";
+  Quick_add_state.set (fun _ -> previous);
+  Runtime.worker := Some worker;
   Js.Promise.resolve ()
 
 let test_page_icon_refresh (h : host) =
@@ -3262,13 +3676,40 @@ let test_move_block_chord (h : host) =
               stop_propagation = (fun () -> ()); stop_immediate = (fun () -> ()) });
         let* () = h.wait_ms 25 in
         let* () = settle h 40 in
-        let expected_move = moves && not (mac && meta && editing) in
+        let expected_move = moves in
         check (Printf.sprintf "move chord mac=%b meta=%b alt=%b editing=%b up=%b"
             mac meta alt editing up)
           (List.mem (Ops.move_up_down [ "b2" ] up) !ops = expected_move);
         reset_editor ();
         run rest
-  in run cases
+  in
+  let* () = run cases in
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "first";
+                Test_check.block "b2" "middle"; Test_check.block "b3" "last" ];
+  reset_editor ();
+  install_worker ~repo:h.repo h;
+  set_editing ~uuid:"b2" ~buffer:"middle" ~caret:3 ~base:"middle";
+  let prevented = ref false and stopped = ref false in
+  Editor_keys.on_global_key
+    { Ui_services.x = 0.; y = 0.; shift = true; meta = mac; ctrl = false;
+      alt = not mac; composing = false; key = Some "ArrowUp"; key_char = None;
+      buttons = 0; button = 0; repeat = false; movement_x = 0.; movement_y = 0.;
+      default_prevented = false; target = None; touches = [];
+      detail = (fun _ -> None); detail_json = (fun _ -> None);
+      clipboard_get = (fun _ -> "");
+      clipboard_snapshot = (fun () -> Ui_services.empty_clipboard_snapshot);
+      clipboard_set = (fun _ _ -> ()); data_transfer_get = (fun _ -> "");
+      files = []; has_files = false;
+      prevent_default = (fun () -> prevented := true);
+      stop_propagation = (fun () -> ());
+      stop_immediate = (fun () -> stopped := true) };
+  let* () = h.wait_ms 25 in
+  let* () = settle h 40 in
+  check "capture-phase move chord dispatches while editing"
+    (!prevented && !stopped && List.mem (Ops.move_up_down [ "b2" ] true) !ops);
+  reset_editor ();
+  Js.Promise.resolve ()
 
 let test_platform_delete (h : host) =
   let mac = Ui_services.env_is_mac () in
@@ -3532,7 +3973,26 @@ let test_native_drag_rect_reply (h : host) =
      | Some { S.target = Some (target, Block_drag.Top); _ } ->
          target.S.scope = "main" && target.S.uuid = "rect-target"
      | _ -> false);
+  let top = S.drag () in
+  pending := true;
+  let move scope x =
+    Editor_keys.on_native_pointermove (native_drag_event ~scope ~uuid:"rect-target"
+      ~content_left:0. ~pending ~buttons:1 ~x ~y:20.) in
+  move "main" 20.;
+  move "main" 50.;
+  check "remeasuring the same row keeps its indicator visible" (S.drag () = top);
+  pending := false;
+  Editor_keys.on_native_node_rect ();
+  check "a fresh measurement updates the indicator at the latest pointer position"
+    (match S.drag () with
+     | Some { S.target = Some (_, Block_drag.Nested); _ } -> true
+     | _ -> false);
+  pending := true;
+  move "sidebar" 50.;
+  check "another view of the same block cannot reuse the old drop target"
+    (match S.drag () with Some drag -> drag.S.target = None | None -> false);
   Editor_keys.drag_cancel ();
+  pending := false;
   Editor_keys.on_native_node_rect ();
   check "node-rect reply cannot revive a cancelled drag" (S.drag () = None);
   Editor_keys.drag_reset ();
@@ -3632,9 +4092,10 @@ let test_native_drag_scoped_drop (h : host) =
 let test_drag_selection_state (h : host) =
   let saved = h.snapshot () in
   reset_editor ();
-  stage_page h
+  let blocks =
     [Test_check.block ~children:[Test_check.block "drag-child" "child"] "drag-parent" "parent";
-     Test_check.block "drag-other" "other"; Test_check.block "drag-target" "target"];
+     Test_check.block "drag-other" "other"; Test_check.block "drag-target" "target"] in
+  stage_page h blocks;
   A.select_single_in ~scope:"main" "drag-parent";
   S.set (fun st -> {st with S.selected = S.String_set.of_list
     ["drag-parent";"drag-child";"drag-other"]});
@@ -3646,6 +4107,14 @@ let test_drag_selection_state (h : host) =
     (not (A.can_drop_dragged_block "drag-parent" "drag-other")
      && not (A.can_drop_dragged_block "drag-parent" "drag-child")
      && A.can_drop_dragged_block "drag-parent" "drag-target");
+  let revision = (Runtime.model ()).Model.context_revision in
+  stage_page h blocks;
+  check "Republishing the current outline keeps an active drag valid"
+    ((Runtime.model ()).Model.context_revision <> revision
+     && A.can_drop_dragged_block "drag-parent" "drag-target");
+  stage_page h [Test_check.block "drag-target" "target"];
+  check "A refresh that removes the drag source invalidates its drop"
+    (not (A.can_drop_dragged_block "drag-parent" "drag-target"));
   A.end_block_drag ();
   A.begin_block_drag ~scope:"main" "missing-drag-source";
   check "A missing drag source cannot fabricate a move or selection"
@@ -4114,7 +4583,7 @@ let test_template_does_not_save_search_title (h : host) =
   install_worker ~repo:h.repo h;
   set_editing ~uuid:"b1" ~buffer:"Audit Template" ~caret:14 ~base:"";
   let ac : Popups_state.ac =
-    { kind = Template_search; x = 0.; y = 0.; cy = 0.; pos_pending = false
+    { kind = Template_search; anchor = None; previous_results = None
     ; flip = None; flipx = None; query = "Audit Template"; tpos = 0; tlen = 14
     ; items = []; chosen = 0; auuid = "b1"; editor = None; replaced_source = None } in
   Popups_state.apply_template (Option.get !Popups_state.active) ac "template";
@@ -4185,7 +4654,7 @@ let test_slash_cancellation_titles (h : host) =
         set_editing ~uuid:"b1" ~buffer:typed ~caret:(String.length typed) ~base:prefix;
         let popup = Option.get !Popups_state.active in
         let ac : Popups_state.ac =
-          { kind = Slash; x = 0.; y = 0.; cy = 0.; pos_pending = false;
+          { kind = Slash; anchor = None; previous_results = None;
             flip = None; flipx = None; query; tpos = String.length prefix;
             tlen = 1; items = []; chosen = 0; auuid = "b1"; editor = None; replaced_source = None } in
         Popups_state.set_ac popup (Some ac);
@@ -4261,7 +4730,24 @@ let test_tag_alias_completion (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_journal_refresh_identity () =
+  let row i = block (string_of_int i) "Journal row" in
+  let previous = List.init 600 row in
+  let inserted = block "new" "Inserted" in
+  let child = block "child" "Child" in
+  let refresh = List.init 600 (fun i ->
+    if i = 592 then block ~children:[child] "592" "Updated" else row i) in
+  let merged = Model.merge_blocks previous (inserted :: List.rev refresh) in
+  check "journal refresh preserves new order and reuses only unchanged rows"
+    (List.hd merged == inserted &&
+     List.for_all2 (fun old fresh ->
+       if old.Model.block_uuid = Some "592" then
+         fresh.Model.block_title = "Updated" && fresh.block_children = [child]
+       else old == fresh)
+       previous (List.rev (List.tl merged)))
+
 let run (_h : host) =
+  test_journal_refresh_identity ();
   test_measure_deferred ();
   test_stale_line_ranges ()
 
@@ -4280,6 +4766,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_acknowledged_save_before_broadcast h in
   let* () = test_embed_persists_erased_buffer h in
   let* () = test_pending_save_order h in
+  let* () = test_fast_switch_waits_for_submitted_text h in
   let* () = test_suggestion_selection_commits_pending_save h in
   let* () = test_node_reference_suggestions h in
   let* () = test_tag_alias_completion h in
@@ -4287,9 +4774,11 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_query_navigation_conversion h in
   let* () = test_youtube_timestamp_selection h in
   let* () = test_quick_add_opening h in
+  let* () = test_quick_add_pending_indent h in
   let* () = test_reference_preview h in
   let* () = test_autocomplete_dismiss_resumes_pending_save h in
   let* () = test_autocomplete_explicit_flush h in
+  let* () = test_page_selection_preserves_immediate_typing h in
   let* () = test_autocomplete_save_gate_is_block_scoped h in
   let* () = test_queued_input h in
   let* () = test_failed_apply_keeps_base h in
@@ -4297,6 +4786,9 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_quick_add_resync_preserves_saved_draft h in
   let* () = test_undo_redo_resync h in
   let* () = test_enter_split h in
+  let* () = test_new_block_command_ignores_quick_add_binding h in
+  let* () = test_exit_during_input h in
+  let* () = test_fast_numbered_enter h in
   let* () = test_fast_enter_backspace_empty_new_block h in
   let* () = test_delete_merge_next h in
   let* () = test_modified_delete_boundary h in
@@ -4319,6 +4811,8 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_navigation_retires_dirty_editor h in
   let* () = test_history_after_navigation h in
   let* () = test_navigation_history h in
+  let* () = test_property_history h in
+  let* () = test_page_delete_history h in
   let* () = test_queued_history_origin h in
   let* () = test_delete_selection_history h in
   let* () = test_property_command_refresh h in

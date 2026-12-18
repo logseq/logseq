@@ -51,6 +51,7 @@ let icon_ ?key ?(cls = "") ?(size = 16) ?(attrs = []) ?transition name =
    shared layer lifecycle. Sidebar state only handles the dismiss action. *)
 let menu_box ~key ~at ?min_width ~extra_cls ~dismiss children =
   Ui_components.menu_surface (popover ~key ~target:(let x, y = at in At (x, y)) ~role:`menu ?min_width ~on_dismiss:dismiss
+    ~data_attrs:["data-app-menu", "true"]
     ~transition:Ui_components.popover_transition
     ~style_class:("ui__dropdown-menu-content" ^ extra_cls)
     children)
@@ -111,6 +112,7 @@ let nav_edit_menu st =
   box ~key:"nav-edit-menu"
     [ Ui_components.menu_surface
         (popover ~key:"menu-box" ~role:`menu
+          ~data_attrs:["data-app-menu", "true"]
           ~target:(Anchor { side = `below; source = Target "nav-edit-trigger";
             align = `center; offset = 0.; align_offset = 1. }) ~min_width:128
           ~transition:Ui_components.popover_transition
@@ -265,7 +267,7 @@ let repos_menu_content st refresh_button (m : Model.t) transfer remote_graphs : 
     Icons.name_ref (if e2ee then "lock" else "cloud")
   in
   let graph_label name = function
-    | Some status -> name ^ " · " ^ status
+    | Some status -> name ^ {js| · |js} ^ status
     | None -> name
   in
   let repo_item repo =
@@ -378,6 +380,7 @@ let repos_menu st (ms : Model.t Signal.signal) : t =
   Ui_components.menu_surface (popover ~key:"repos-menu" ~target:(Anchor { side = `below; source = Parent;
                                                           align = `start; offset = 0.; align_offset = (-4.) })
     ~role:`menu ~min_width:300 ~max_width:400
+    ~data_attrs:["data-app-menu", "true"]
     ~padding_horizontal:8
     ~transition:Ui_components.popover_transition
     ~on_dismiss:(fun _ -> Sidebar_state.close_menu st)
@@ -691,79 +694,37 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
       (* cljs page-name -> redirect-to-page! prefers :block/uuid so the
          hash is #/page/<uuid>, matching master's recent/favorite clicks. *)
       Sidebar_state.navigate_to_page
+        ?open_known:(if Ui_services.env_native_block_controls () then Some Router.open_sidebar_page else None)
         (match p.Model.page_uuid with
          | Some u -> u
          | None -> p.Model.page_title)
   in
-  let origin = ref None and dragged = ref false in
-  let drag_unsubscribes = ref [] in
-  let clear_drag_listeners () =
-    List.iter (fun unsubscribe -> unsubscribe ()) !drag_unsubscribes;
-    drag_unsubscribes := []
-  in
-  let drag_move_at x y =
-    match !origin, p.Model.page_uuid with
-    | Some (_, start_x, start_y), Some source
-      when !dragged
-           || Float.abs (x -. start_x) +. Float.abs (y -. start_y) >= 6. ->
-        dragged := true;
-        Sidebar_state.favorite_drop_at st ~source x y
+  let pointer = Drag_drop.Pointer.create () in
+  let drag_down (detail : pointer_detail) =
+    match p.Model.page_uuid with
+    | Some source when not recent && detail.button = 0 ->
+        let repo = Runtime.repo () in
+        let candidate (event : Ui_services.ev) =
+          let width =
+            Sidebar_state.left_inner_width
+              (Runtime.signal_get st.Sidebar_state.left_width)
+              (Runtime.signal_get st.Sidebar_state.viewport_w) in
+          if Runtime.repo () <> repo || event.x < 0. || event.x > float_of_int width
+          then None
+          else Sidebar_state.favorite_destination st ~source
+              ~allow_end:(event.y > detail.y) ~x:event.x ~y:event.y in
+        let publish next =
+          if Runtime.signal_get st.Sidebar_state.favorite_drop <> next then
+            Runtime.signal_set st.Sidebar_state.favorite_drop next in
+        Drag_drop.Pointer.start pointer ~distance:5. ~x:detail.x ~y:detail.y ~label:(Model.navigation_title p)
+          ~move:(fun event -> publish (candidate event))
+          ~drop:(fun event ->
+            let destination = candidate event in
+            Runtime.publish_together (fun () ->
+              publish None;
+              Sidebar_state.finish_favorite_drag st ~repo destination))
+          ~on_cancel:(fun () -> publish None)
     | _ -> ()
-  in
-  let finish_drag_at x y =
-    (match !origin, p.Model.page_uuid with
-     | Some (repo, _, start_y), Some source when !dragged ->
-         Sidebar_state.favorite_drop_at st ~source x y;
-         let sidebar_width =
-           float_of_int
-             (Sidebar_state.left_inner_width
-                (Runtime.signal_get st.Sidebar_state.left_width)
-                (Runtime.signal_get st.Sidebar_state.viewport_w))
-         in
-         let row_target, over_row =
-           match Runtime.signal_get st.Sidebar_state.favorite_drop with
-           | Some drop ->
-               (drop.Sidebar_state.drop_target, drop.Sidebar_state.drop_hit <> None)
-           | None -> (None, false)
-         in
-         let inside_sidebar = x <= sidebar_width in
-         let to_end =
-           inside_sidebar && y > start_y && not over_row
-         in
-         let commit_preview = inside_sidebar && row_target <> None in
-         Sidebar_state.finish_favorite_drag st ~repo ~source ~to_end
-           ~commit_preview
-     | _ -> ());
-    origin := None;
-    clear_drag_listeners ()
-  in
-  let cancel_drag () =
-    dragged := true;
-    origin := None;
-    clear_drag_listeners ();
-    Runtime.signal_set st.Sidebar_state.favorite_drop None
-  in
-  let drag_down (d : pointer_detail) =
-    if not recent && d.button = 0 then begin
-      clear_drag_listeners ();
-      dragged := false;
-      origin := Some (Runtime.repo (), d.x, d.y);
-      let subscribe name handler =
-        (Ui_services.get ()).dom.subscribe_window_event name handler
-      in
-      drag_unsubscribes :=
-        [ subscribe "pointermove" (fun ev ->
-            if ev.buttons land 1 <> 0 then drag_move_at ev.x ev.y
-            else cancel_drag ())
-        ; subscribe "pointerup" (fun ev ->
-            if ev.Ui_services.button = 0 then
-              finish_drag_at ev.x ev.y)
-        ; subscribe "pointercancel" (fun _ -> cancel_drag ())
-        ; subscribe "blur" (fun _ -> cancel_drag ())
-        ; subscribe "keydown" (fun ev ->
-            if ev.key = Some "Escape" then cancel_drag ())
-        ]
-    end
   in
   let lp_ref =
     match p.Model.page_uuid with
@@ -779,7 +740,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
      anchor by half the 8px difference from the 32px hit box. *)
   let menu_offset = if css_transform then 0. else -4. in
   let native = Ui_services.env_native_block_controls () in
-  let page_action =
+  let page_action hovered =
     let trigger =
       menu_trigger ~key:"sidebar-page-actions-trigger"
         ~label:(t "ui/show-more")
@@ -796,16 +757,17 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
             ~on_dismiss:(fun _ -> ()) page_menu_items)
     in
     if native then
-      trigger
-      |> Ui_components.with_props [Ui_components.Prop.background "transparent"]
-      |> Ui_parts.float_prop Lui_protocol.IconOpacity ~value:0.4
+      let trigger =
+        Ui_components.with_props [Ui_components.Prop.background "transparent"] trigger in
+      Ui_parts.float_prop Lui_protocol.IconOpacity
+        ~value:(reactive (fun hovered -> if hovered then 0.4 else 0.) hovered) trigger
       |> Ui_parts.float_prop Lui_protocol.HoverIconOpacity ~value:0.8
       |> Ui_parts.float_prop Lui_protocol.PressedIconOpacity ~value:1.
     else trigger
   in
   Lui_elements.scoped (fun ctx ->
   let scope = ctx.Lui_ui.ui_scope in
-  Signal.on_unmount scope cancel_drag;
+  Signal.on_unmount scope (fun () -> Drag_drop.Pointer.cancel pointer);
   let in_pointer_order handle detail =
     (* The native host queues window events and dispatches typed presses
        synchronously. Use the same queue so a press cannot overtake motion. *)
@@ -825,22 +787,39 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
         element
     else element
   in
+  let hover_background = "var(--lx-gray-04, var(--ls-quaternary-background-color))" in
+  (* Keep the fade inside the navigation target so only the button owns menu clicks. *)
+  let backdrop =
+    Ui_components.with_props
+      [ Ui_components.Prop.position `absolute
+      ; Ui_components.Prop.inset_top 0.
+      ; Ui_components.Prop.inset_right 4.
+      ; Ui_components.Prop.pointer_enabled false ]
+      (row ~style_class:"sidebar-page-actions-mask"
+         [ box ~width:16 ~height:32
+             ~background:("linear-gradient(90deg, transparent, " ^ hover_background ^ ")") []
+         ; box ~width:32 ~height:32 ~background:hover_background [] ])
+  in
+  let mask =
+    if native then
+      Ui_parts.float_prop Lui_protocol.Opacity
+        ~value:(reactive (fun h -> if h then 1. else 0.) (Signal.value hovered)) backdrop
+    else backdrop
+  in
   Ui_components.with_props
     [ Ui_components.Prop.position `relative
     ; Ui_components.Prop.font_weight 500
     ; Ui_components.Prop.cursor `pointer
     ; Ui_components.Prop.user_select `none
-    ; Ui_components.Prop.hover_background
-        "var(--lx-gray-04, var(--ls-quaternary-background-color))" ]
+    ; Ui_components.Prop.hover_background hover_background ]
     (column ~key ~style_class:li_class ~corner_radius:6
       ?on_pointer_enter:(on_hover true) ?on_pointer_leave:(on_hover false)
       ~data_attrs:[("tabindex", "0")]
-    [ navigation_opacity
+    ([ navigation_opacity
         (* Window listeners finish reorders, leaving the row's press target
            available for clicks that did not become a drag. *)
         (arm_press ~on_press_detail:(in_pointer_order (fun d ->
-             if (recent || not !dragged)
-                && Option.for_all (fun (repo, _, _) -> Runtime.repo () = repo) !origin then
+             if recent || not (Drag_drop.Pointer.dragged pointer) then
                go_page (d.Lui_protocol.modifiers land 2 <> 0)))
           (box ~style_class:"sidebar-page-navigation"
             ~data_attrs:
@@ -849,11 +828,6 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
             ~on_pointer_down:(in_pointer_order drag_down)
             [ row ~cross:`center ~main:`space_between
            ~style_class:"link-item group"
-           ~background:(reactive (function
-               | Some {Sidebar_state.drop_target = Some uuid; _}
-                 when p.Model.page_uuid = Some uuid ->
-                   "var(--lx-accent-04, var(--ls-tertiary-background-color))"
-               | _ -> "transparent") (Signal.value st.Sidebar_state.favorite_drop))
            ~height:32 ~padding_horizontal:8 ~corner_radius:6
            ~data_attrs:
              [ ("data-lp-ref", lp_ref)
@@ -865,13 +839,13 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
            [ row ~cross:`center ~style_class:"page-icon" ~margin_right:4 ~shrink:0.
                [ Icon_picker.page_icon_el ~size:16. p ]
            ; Ui_components.with_props
-               [ Ui_components.Prop.overflow `hidden
-               ; Ui_components.Prop.padding_right 32 ]
-               (text ~style_class:"page-title" ~value:p.Model.page_title
+               [ Ui_components.Prop.overflow `hidden ]
+               (text ~style_class:"page-title" ~value:(Model.navigation_title p)
                   ~foreground:"hsl(var(--foreground))"
                   ~font_size:sidebar_link_font_size ~line_height:"1.25rem"
                   ~white_space:`nowrap ~text_overflow:`ellipsis ~grow:1.
-                  ~min_width:0 []) ] ]))
+                  ~min_width:0 []) ]
+            ; mask ]))
         (* The menu button is outside the navigation target. *)
         ; Ui_components.with_props
             [ Ui_components.Prop.position `absolute
@@ -885,23 +859,26 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                      ; Ui_components.Prop.hover_foreground
                          "hsl(var(--secondary-foreground))" ]
                    else [])
-                  (box ~width:32 ~height:32 [page_action]) ])
-        ]))
+                  (box ~width:32 ~height:32 [page_action (Signal.value hovered)]) ])
+        ] @ (if recent then [] else
+          Drag_drop.marker ~source:(Signal.value st.Sidebar_state.favorite_drop) (function
+            | Some drop when p.Model.page_uuid = Some drop.Sidebar_state.drop_target ->
+                Some drop.Sidebar_state.drop_placement
+            | _ -> None)))))
 
 (* cljs sidebar-content-group: .bd renders only when the group supplies a
    child — favorites passes a child only when non-empty, recent always
    passes a ul (so an empty Recent still shows .bd > ul.text-sm).
-   has-children rides on the items signal via class_signal. Keyed rows
-   preserve node identity while Favorites reorder during drag. *)
+   has-children rides on the items signal via class_signal. *)
 (* Include visible presentation in the key so renames/icon changes remount
    the row, while the stable uuid preserves node identity during reorder. *)
 let sidebar_page_key (p : Model.page) =
   ( Option.value p.Model.page_uuid ~default:p.Model.page_title
-  , p.Model.page_title
+  , Model.navigation_title p
   , Model.page_node_icon p )
 
-let content_group_with_drag st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
-    ~favorite_drag ~always_bd ~recent =
+let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
+    ~always_bd ~recent =
   let collapsed = Sidebar_state.group_collapsed_sig st class_ in
   let cls_sig =
     Signal.map2
@@ -936,7 +913,7 @@ let content_group_with_drag st ~key ~class_ ~label ~items_sig ~li_class ~ul_clas
                              [ Ui_components.Prop.font_size "0.875rem"
                              ; Ui_components.Prop.line_height "1.25rem"
                              ; Ui_components.Prop.font_weight 500 ]
-                             (row ~cross:`center ~grow:1. ~opacity:0.5
+                             (row ~cross:`center ~grow:1. ~opacity:0.75
                                 ~style_class:"wrap-th"
                                 [ (* web .wrap-th > .lui-text:
                                      sm:text-xs (12px/16px) *)
@@ -976,23 +953,14 @@ let content_group_with_drag st ~key ~class_ ~label ~items_sig ~li_class ~ul_clas
            ; if_ ~test:(reactive (fun groups ps ->
                  (not (List.mem class_ groups)) && (always_bd || ps <> []))
                  (Signal.value st.Sidebar_state.groups_collapsed) items_sig)
-               (let items_source =
-                  match favorite_drag with
-                  | Some drag_sig ->
-                      Signal.map2
-                        (fun ps drop ->
-                          Sidebar_state.favorite_visual_pages ps drop)
-                        items_sig drag_sig
-                  | None -> items_sig
-                in
-                box ~key:(key ^ "-bd") ~style_class:"bd"
+               (box ~key:(key ^ "-bd") ~style_class:"bd"
                   ~data_attrs:[ ("style", "overflow-y:auto") ]
                   [ (list ~key:(key ^ "-ul") ~style_class:ul_class
                       ~data_attrs:
                         [ ( "style"
                           , "list-style:none;padding:0;margin:0;\
                             font-size:0.875rem" ) ]
-                      [ keyed ~source:items_source
+                      [ keyed ~source:items_sig
                           ~key:sidebar_page_key ~cmp:Stdlib.compare
                           ~mount:(fun page_sig ->
                             let p = Signal.get page_sig in
@@ -1004,15 +972,9 @@ let content_group_with_drag st ~key ~class_ ~label ~items_sig ~li_class ~ul_clas
            ]
        ])
 
-let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
-    ~always_bd ~recent =
-  content_group_with_drag st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
-    ~favorite_drag:None ~always_bd ~recent
-
 let favorites_group st =
-  content_group_with_drag st ~key:"fav" ~class_:"favorites" ~label:(t "sidebar.left/favorites")
+  content_group st ~key:"fav" ~class_:"favorites" ~label:(t "sidebar.left/favorites")
     ~items_sig:(Signal.value st.Sidebar_state.favorites)
-    ~favorite_drag:(Some (Signal.value st.Sidebar_state.favorite_drop))
     ~ul_class:"favorites" ~always_bd:false
     ~li_class:"favorite-item" ~recent:false
 
@@ -1050,7 +1012,7 @@ let plugins_toolbar (ms : Model.t Signal.signal) : t =
         , Plugin_host.has_installed_plugins ()
         , portable_toolbar )
       with
-      | false, false, [] -> spacer ~key:"pm-none" []
+      | false, false, [] -> Logseq_el.nothing
       | _ ->
           (* same chrome button component and sizing as every other
              topbar trailing icon — plugin UI must be indistinguishable
@@ -1164,10 +1126,7 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
   in
   let name_of (m : Model.t) =
     match m.repo with
-    | Some r ->
-        if String.length r > 10 && String.sub r 0 10 = "logseq_db_"
-        then String.sub r 10 (String.length r - 10)
-        else r
+    | Some repo -> Graphs_ops.short_name repo
     | None -> t "graph.switch/select-prompt"
   in
   (box ~key:"gsel" ~padding_horizontal:12

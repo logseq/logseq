@@ -16,6 +16,15 @@ let require_conn repo =
   | Some conn -> conn
   | None -> invalid_arg ("no datascript conn for " ^ repo)
 
+(* The ClojureScript DB exposes its transaction counter through associative
+   lookup. Resolve the same lookup against the worker's query snapshot. *)
+let rec resolve_db_revision (db : db) = function
+  | Wire.List [Wire.Symbol "get"; Wire.Symbol "$"; Wire.Keyword "max-tx"] ->
+      Wire.List [Wire.Symbol "identity"; Wire.Int db.max_tx]
+  | Wire.Array items -> Wire.Array (List.map (resolve_db_revision db) items)
+  | Wire.List items -> Wire.List (List.map (resolve_db_revision db) items)
+  | query -> query
+
 (* :thread-api/q [repo inputs] -> (apply d/q (first inputs) @conn (rest inputs)) *)
 let q args =
   let repo = require_repo args in
@@ -29,9 +38,9 @@ let q args =
              | [] -> invalid_arg "q requires a non-empty inputs vector"
              | query_t :: rest ->
                  (try
-                    let query_edn = Ds_wire.edn_text_of_arg query_t in
+                    let db = Datascript.db conn in
+                    let query_edn = Ds_wire.edn_text_of_arg (resolve_db_revision db query_t) in
                  let query = Parser.parse_query_string query_edn in
-                 let db = Datascript.db conn in
                  (* match Query_runtime.initial_query_context: % consumes a
                     positional arg only when the query has no :rules section *)
                  let consume_rules = query.rules = [] in
@@ -45,6 +54,8 @@ let q args =
                        ( List.rev_append inputs
                            (List.map Ds_wire.query_arg_of_transit rest_args)
                        , List.rev sources )
+                   | Input_timeout_ms _ :: ds, _ ->
+                       bind first ds args sources inputs
                    | Input_source_decl name :: ds, _ when first ->
                        bind false ds args ((name, Db_source db) :: sources) inputs
                    | Input_source_decl name :: ds, arg :: rest ->
@@ -74,7 +85,7 @@ let q args =
                  in
                  let output =
                    match extra_sources with
-                   | [] -> Datascript.q_return_map_string ~inputs:inputs' db query_edn
+                   | [] -> Ds_timed.q_return_map_string ~caller:__FUNCTION__ ~inputs:inputs' db query_edn
                    | _ ->
                        (* multi-source query: q_sources returns raw rows, so
                           apply the return/find-spec shaping q_return_map
@@ -86,7 +97,8 @@ let q args =
                                 Query.source_db db sources name)
                            query_edn
                        in
-                       let rows = Datascript.q_sources ~inputs:inputs' db sources query' in
+                       let rows = Ds_timed.q_sources ~caller:__FUNCTION__ ~expression:query_edn
+                           ~inputs:inputs' db sources query' in
                        (match return_map with
                         | Some rm ->
                             let labels =
@@ -137,8 +149,6 @@ let q args =
                         ( msg
                         , [ Wire.Keyword "error", Wire.Keyword "parser/query" ] ))))
         | _ -> invalid_arg "q expects an inputs vector"))
-
-let () = Dispatcher.register "thread-api/q" q
 
 (* :thread-api/datoms [repo & args] -> (apply d/datoms @conn args)
    cljs returns [e a v tx added] tuples. *)
@@ -193,8 +203,6 @@ let datoms args =
        in
        Db_worker_effect.pure (Wire.Array rows))
 
-let () = Dispatcher.register "thread-api/datoms" datoms
-
 (* :thread-api/pull [repo selector id] *)
 let pull args =
   let repo = require_repo args in
@@ -208,7 +216,7 @@ let pull args =
        in
        let id_t = match List.nth_opt args 2 with Some t -> t | None -> invalid_arg "pull requires an id" in
        let pull_by eref =
-         match Datascript.pull_string (Datascript.db conn) selector_edn eref with
+         match Ds_timed.pull_string ~caller:__FUNCTION__ (Datascript.db conn) selector_edn eref with
          | Some pulled ->
              Db_worker_effect.pure
                (Common_initial_data.with_parent (Datascript.db conn)
@@ -225,8 +233,6 @@ let pull args =
         | Wire.Array [ Wire.Keyword "block/name" ] -> Db_worker_effect.pure Wire.nil
         | _ -> pull_by (Ds_wire.entity_ref_of_transit id_t)))
 
-let () = Dispatcher.register "thread-api/pull" pull
-
 (* :thread-api/pull-many [repo selector ids] *)
 let pull_many args =
   let repo = require_repo args in
@@ -235,12 +241,10 @@ let pull_many args =
    | Some conn ->
        let selector_edn = Ds_wire.edn_text_of_arg (List.nth args 1) in
        let ids = List.map Ds_wire.entity_ref_of_transit (Wire.as_seq (List.nth args 2)) in
-       let pulled = Datascript.pull_many_string (Datascript.db conn) selector_edn ids in
+       let pulled = Ds_timed.pull_many_string ~caller:__FUNCTION__ (Datascript.db conn) selector_edn ids in
        Db_worker_effect.pure
          (Wire.Array
             (List.map (function Some p -> Ds_wire.transit_of_pulled p | None -> Wire.nil) pulled)))
-
-let () = Dispatcher.register "thread-api/pull-many" pull_many
 
 (* :thread-api/transact lives in endpoint_transaction.ml *)
 
@@ -257,8 +261,6 @@ let entity args =
             Db_worker_effect.pure
               (Wire.Tagged ("datascript/Entity", Ds_wire.entity_map_wire e))))
 
-let () = Dispatcher.register "thread-api/entity" entity
-
 (* :thread-api/db [repo] -> tagged datascript/DB *)
 let db args =
   let repo = require_repo args in
@@ -266,4 +268,10 @@ let db args =
    | None -> Db_worker_effect.pure Wire.nil
    | Some conn -> Db_worker_effect.pure (Ds_wire.transit_of_serializable_db (Datascript.serializable (Datascript.db conn))))
 
-let () = Dispatcher.register "thread-api/db" db
+let init () =
+  Read_query.register "thread-api/q" q;
+  Read_query.register "thread-api/datoms" datoms;
+  Read_query.register "thread-api/pull" pull;
+  Read_query.register "thread-api/pull-many" pull_many;
+  Read_query.register "thread-api/entity" entity;
+  Dispatcher.register "thread-api/db" db

@@ -1,12 +1,175 @@
 (* Interaction policy shared by the native loop and its regression tests. *)
+(* The block editor receives extension events, so LUI's TextChanged
+   session only tracks ordinary fields. Keep marked text local to its sink. *)
+module Editor_ime = struct
+  let create () = ref None
+
+  let current session ~focused =
+    match !session with
+    | Some (sink, ime) when sink = focused -> Some ime
+    | _ -> None
+
+  let feed session ~sink event =
+    let before = Option.value (current session ~focused:sink) ~default:Lui_ime.initial in
+    let after, _ = Lui_ime.feed_event before event in
+    session := if Lui_ime.composing after then Some (sink, after) else None
+end
+
 let handle_key_or_default input ~handle_key ~handle_default =
   match input with
   | Lui_window.Input.Key_down _ when handle_key input -> true
   | _ -> handle_default input
 
+let navigation_step key mods =
+  let open Lui_window.Input in
+  if mods <> mods_none then None
+  else match key with
+  | Home -> Some `Start
+  | End -> Some `End
+  | Page_up -> Some (`Page (-1.))
+  | Page_down -> Some (`Page 1.)
+  | Arrow_up -> Some (`Line (-1.))
+  | Arrow_down -> Some (`Line 1.)
+  | _ -> None
+
+let navigation_offset ~offset ~cap ~height ~scale step =
+  let target = match step with
+    | `Start -> 0.
+    | `End -> cap
+    | `Page direction -> offset +. direction *. 0.875 *. height
+    | `Line direction -> offset +. direction *. 40. *. scale in
+  Float.max 0. (Float.min cap target)
+
+(* A popup owns its own keys. A modal may page its contents, but
+   must never fall through to the document behind it. *)
+let navigation_pane store ~overlay ~modal ~focused_pane ~main ~scrollable =
+  if overlay = 0 then
+    if focused_pane = 0 then main () else focused_pane
+  else if modal <> Some overlay then 0
+  else if focused_pane <> 0 && Lui_query.in_scope store ~scope:overlay focused_pane then
+    focused_pane
+  else
+    List.find_opt scrollable (Lui_store.preorder ~root:overlay store)
+    |> Option.value ~default:0
+
 let context_anchor store menu pointer =
   if menu <> 0 && Lui_store.kind store menu = "context-menu" then Some pointer
   else None
+
+let native_menu_position store menu ~rect_of ~window_scale =
+  let parent = Lui_store.parent store menu in
+  let has_trigger = Option.fold ~none:false
+    ~some:(fun id -> Lui_store.kind store id = "menu-trigger") parent in
+  let side = Lui_store.string_prop store menu "anchor" in
+  match side, has_trigger with
+  | _ when Lui_store.prop store menu "x" <> None || Lui_store.prop store menu "y" <> None ->
+      `At_point
+  | None, false -> `At_point
+  | _ ->
+      let rect =
+        match Lui_store.string_prop store menu "anchor-rect" with
+        | Some value ->
+            Option.map (fun (x, y, width, height) -> Lui_scene.rect x y width height)
+              (Lui_protocol.anchor_rect_of_string value)
+        | None ->
+            let target = if side <> None && Lui_store.kind store menu = "popover" then
+                Lui_query.popover_anchor store menu
+              else parent in
+            Option.bind target rect_of in
+      match rect with
+      | None -> `Awaiting_anchor
+      | Some rect ->
+          let align = Option.value (Lui_store.string_prop store menu "anchor-alignment")
+            ~default:"start" in
+          let offset = Option.value (Lui_store.float_prop store menu "anchor-offset")
+            ~default:(if side = None then 0. else 4.) in
+          let align_offset =
+            Option.value (Lui_store.float_prop store menu "anchor-alignment-offset") ~default:0. in
+          let points length = `Float (length *. window_scale) in
+          `At_anchor (`Assoc ["x", points rect.x; "y", points rect.y;
+            "width", points rect.w; "height", points rect.h;
+            "side", `String (Option.value side ~default:"below"); "align", `String align;
+            "offset", points offset; "align_offset", points align_offset])
+
+let native_menu_spec ?anchor store menu ~x ~y =
+  let kind = Lui_store.kind store menu in
+  let ordinary_menu = kind = "context-menu" || kind = "dropdown-menu" in
+  let role_menu = kind = "popover" && Lui_query.data_attr store menu "data-app-menu" = Some "true" in
+  let unsupported = ref false in
+  (* Layout containers also admit Press events. Only a registered
+     handler makes a node a menu action; otherwise visit its children. *)
+  let handles_press id =
+    Lui_store.bool_prop store id "press-enabled"
+    && Lui_query.event_supported store id (Lui_protocol.Press id)
+  in
+  let rec inline_icon id =
+    match Lui_store.string_prop store id "icon" with
+    | Some _ as icon -> icon
+    | None when Lui_store.kind store id = "icon" -> Lui_store.string_prop store id "name"
+    | None -> List.find_map (fun child ->
+        if Lui_overlay.menu_panel_kind store child then None else inline_icon child)
+        (Lui_store.child_ids store id)
+  in
+  let rec label id =
+    match Lui_store.string_prop store id "text" with
+    | Some text when text <> "" -> Some text
+    | _ ->
+        (match Lui_store.string_prop store id "accessibility-label" with
+         | Some text when text <> "" -> Some text
+         | _ -> List.find_map (fun child ->
+             if Lui_overlay.menu_panel_kind store child then None else label child)
+             (Lui_store.child_ids store id))
+  in
+  let rec entries id =
+    if Lui_store.prop store id "visible" = Some (Lui_protocol.BoolValue false)
+       || Lui_store.string_prop store id "display" = Some "none"
+    then []
+    else
+      let props () =
+        [ "label", `String (Option.value (label id) ~default:"");
+          "enabled", `Bool (Lui_query.node_enabled store id) ]
+        @ Option.fold ~none:[] ~some:(fun icon -> ["icon", `String icon])
+            (inline_icon id)
+      in
+      let item () =
+        let checked = Lui_store.prop store id "selected" = Some (Lui_protocol.BoolValue true) in
+        [`Assoc ([ "t", `String "item"; "tag", `Int id; "checked", `Bool checked ] @ props ())]
+      in
+      match Lui_store.kind store id with
+      | "separator" | "divider" -> [`Assoc ["t", `String "sep"]]
+      | "menu-item" -> item ()
+      | "text" when role_menu && not (handles_press id) ->
+          (match label id with
+           | Some text -> [`Assoc ["t", `String "item"; "tag", `Int id;
+                                    "label", `String text; "enabled", `Bool false]]
+           | None -> [])
+      | "menu-trigger" ->
+          (match Lui_overlay.menu_panel store id with
+           | Some panel ->
+               let items = List.concat_map entries (Lui_store.child_ids store panel) in
+               if items = [] then []
+               else [`Assoc (["t", `String "sub"; "items", `List items] @ props ())]
+           | None -> [])
+      | "popover" | "dropdown-menu" | "context-menu"
+      | "input" | "text-field" | "search-field" | "secure-field" | "textarea" | "combobox"
+      | "checkbox" | "switch-control" | "select" | "slider" ->
+          unsupported := true;
+          []
+      | _ when handles_press id ->
+          (match label id with
+           | Some _ -> item ()
+           | None -> unsupported := true; [])
+      | _ -> List.concat_map entries (Lui_store.child_ids store id)
+  in
+  if not (ordinary_menu || role_menu) then None
+  else match List.concat_map entries (Lui_store.child_ids store menu) with
+    | [] -> None
+    | _ when !unsupported -> None
+    | items ->
+        Some (`Assoc
+          (["standard", `Bool true; "cx", `Float x; "cy", `Float y;
+            "items", `List items]
+           @ Option.fold ~none:[] ~some:(fun value -> ["anchor", value]) anchor))
 
 type hit_snapshot = {
   hit_store : Lui_store.t;
@@ -76,8 +239,8 @@ let editor_candidate cache store =
   end;
   cache.candidate
 
-let caret_ops ?(clip = Fun.id) ~scale ~color (rect : Lui_scene.rect) =
-  let rect = clip { rect with w = 2. *. scale } in
+let editor_fill ~clip ~color rect =
+  let rect = clip rect in
   if Lui_scene.rect_empty rect then []
   else
     [ Lui_scene.Fill
@@ -87,6 +250,9 @@ let caret_ops ?(clip = Fun.id) ~scale ~color (rect : Lui_scene.rect) =
           fgradient = (0., 0., 0., 0.); fborder = (0., 0., 0., 0.);
           fborder_color = Lui_scene.color 0 0 0 0;
           fdashed = false; fwide = 0; fopacity = 1. } ]
+
+let caret_ops ?(clip = Fun.id) ~scale ~color (rect : Lui_scene.rect) =
+  editor_fill ~clip ~color { rect with w = 2. *. scale }
 
 let advance_frame ui host ~now ~reduced_motion =
   Lui_host.set_reduced_motion host reduced_motion;
@@ -142,6 +308,7 @@ type viewport_markers = {
 }
 
 type geometry_nodes = {
+  frames : (int, Lui_protocol.event option) Hashtbl.t;
   mutable scrollables : Node_ids.t;
   mutable drag_candidates : Node_ids.t;
   mutable autofocus_fields : Node_ids.t;
@@ -149,7 +316,8 @@ type geometry_nodes = {
 }
 
 let geometry_nodes () =
-  { scrollables = Node_ids.empty
+  { frames = Hashtbl.create 8
+  ; scrollables = Node_ids.empty
   ; drag_candidates = Node_ids.empty
   ; autofocus_fields = Node_ids.empty
   ; viewport = { markers = Node_map.empty; in_order = Some [] } }
@@ -189,6 +357,9 @@ let update_geometry_nodes ?(dropped_scrollable=ignore) nodes store (batch : Lui_
         classify_autofocus id;
         classify_viewport id
     | DropNode _ | DetachSubtree _ -> structural := true
+    | SetProp (id, FrameEnabled, _) | RemoveProp (id, FrameEnabled) ->
+        if Lui_store.bool_prop store id "frame-enabled" then Hashtbl.replace nodes.frames id None
+        else Hashtbl.remove nodes.frames id
     | SetProp (id, (Overflow | RoleValue), _) | RemoveProp (id, (Overflow | RoleValue))
     | SetExtensionProp (id, ("overflow" | "role"), _)
     | RemoveExtensionProp (id, ("overflow" | "role")) -> classify_scroll id
@@ -207,6 +378,7 @@ let update_geometry_nodes ?(dropped_scrollable=ignore) nodes store (batch : Lui_
   if !structural then begin
     Node_ids.iter (fun id ->
       if not (Lui_store.mem store id) then dropped_scrollable id) nodes.scrollables;
+    Hashtbl.filter_map_inplace (fun id frame -> if Lui_store.mem store id then Some frame else None) nodes.frames;
     nodes.scrollables <- Node_ids.filter (Lui_store.mem store) nodes.scrollables;
     nodes.drag_candidates <- Node_ids.filter (Lui_store.mem store) nodes.drag_candidates;
     nodes.autofocus_fields <- Node_ids.filter (Lui_store.mem store) nodes.autofocus_fields;
@@ -214,6 +386,21 @@ let update_geometry_nodes ?(dropped_scrollable=ignore) nodes store (batch : Lui_
   end;
   if !structural || !order_changed || viewport_before != nodes.viewport.markers then
     nodes.viewport.in_order <- None
+
+(* The custom paint loop bypasses Lui_window.populate. Report the same
+   parent-relative logical frames, and dispatch only after enumeration. *)
+let frame_changes nodes ~store ~rect_of ~scale =
+  let changes = ref [] in
+  Hashtbl.filter_map_inplace (fun id previous ->
+    let r : Lui_scene.rect = rect_of id in
+    let parent = match Lui_store.parent store id with
+      | Some parent -> rect_of parent
+      | None -> Lui_scene.rect 0. 0. 0. 0. in
+    let frame = Lui_protocol.FrameChanged (id, (r.x -. parent.x) /. scale,
+      (r.y -. parent.y) /. scale, r.w /. scale, r.h /. scale) in
+    if previous <> Some frame then changes := frame :: !changes;
+    Some (Some frame)) nodes.frames;
+  List.rev !changes
 
 let shifted_box (box : Lui_scene.rect) (x,y) =
   if x=0. && y=0. then box else {box with x=box.x-.x; y=box.y-.y}
@@ -309,6 +496,18 @@ let measure_width width = if Float.is_finite width && width > 0. then width else
 let scroll_extent (viewport : Lui_scene.rect) ~right ~bottom =
   max 0. (right -. viewport.x -. viewport.w),
   max 0. (bottom -. viewport.y -. viewport.h)
+(* Layout bounds are backing pixels. SDL window and display bounds are
+   points on macOS. Resize downward from the existing top so editing does
+   not move the title or text; only bottom overflow moves the panel up. *)
+let capture_frame ~minimum ~usable_y ~usable_height ~y ~height ~backing
+    ~(viewport : Lui_scene.rect) ~content_top ~content_bottom =
+  let padding = content_top -. viewport.y in
+  let content = content_bottom -. viewport.y +. padding in
+  let delta = int_of_float (ceil ((content -. viewport.h) /. backing)) in
+  let target = min (usable_height * 4 / 5) (max minimum (height + delta)) in
+  let top = max usable_y (min y (usable_y + usable_height - target)) in
+  top, target
+
 let rect_approaches_viewport ~width ~height (r : Lui_scene.rect) =
   (* Zero-area elements still count when their position is inside the
      preload band: an image without dimensions or alt text otherwise cannot
@@ -367,8 +566,11 @@ let viewport_events ?(pinned=fun _ -> false) viewport ~store ~rect_of ~height ~l
     | Pagination ->
       let bottom = r.y +. r.h in
       let previous = Option.value (Hashtbl.find_opt virt_end_fired id) ~default:(-1.) in
-      if bottom < edge && bottom > previous then begin
-        Hashtbl.replace virt_end_fired id bottom; emit "virt-end" id
+      (* A fast scroll can cross the next page boundary with its bottom
+         higher on screen. Only the content extent measures growth. *)
+      if bottom >= edge then Hashtbl.remove virt_end_fired id
+      else if r.h > previous then begin
+        Hashtbl.replace virt_end_fired id r.h; emit "virt-end" id
       end) ids
 
 let lazy_mount_groups store ids =
@@ -460,11 +662,24 @@ let overlay_cached cache ~key (scene : Lui_scene.t) draw =
     cache.overlay <- Some (key,base,ops,glyphs);
     ops
 
-let pointer_cursor ui store rects node =
+let pointer_cursor ?(shift=false) ui store rects node =
+  let shift_target id kind =
+    match Lui_store.string_prop store id "style-class" with
+    | Some classes ->
+      let tokens = String.split_on_char ' ' classes in
+      let class_is cls = List.mem cls tokens in
+      class_is "journal-title" || class_is "page-title" || class_is "ls-page-title"
+      || class_is "block-ref" || class_is "page-ref"
+      || (kind = "link" && class_is "tag")
+      || (class_is "bullet-container" && class_is "cursor")
+    | None -> false
+  in
   let rec up id depth =
     if id <= 0 || depth > 64 then "default"
     else
       let kind = Lui_store.kind store id in
+      if shift && shift_target id kind then "e-resize"
+      else
       match Lui_query.data_attr store id "data-plugin-cursor" with
       | Some c when c <> "" -> c
       | _ -> (
@@ -477,7 +692,7 @@ let pointer_cursor ui store rects node =
         then "text"
         else if kind = "link" || kind = "button" || kind = "menu-item"
                 || kind = "toggle" || kind = "checkbox"
-        then "pointer"
+        then "default"
         else if kind = "split" &&
           (let x,y=Lui_window.Ui.pointer ui in
            Lui_window.Ui.split_handle ui store rects id ~x ~y) then "col-resize"
@@ -487,4 +702,7 @@ let pointer_cursor ui store rects node =
           | Some p -> up p (depth + 1)
           | None -> "default")
   in
-  if Lui_window.Ui.resizing_split ui then "col-resize" else up node 0
+  if Lui_window.Ui.resizing_split ui then "col-resize"
+  else match up node 0 with
+    | "pointer" -> "default"
+    | cursor -> cursor

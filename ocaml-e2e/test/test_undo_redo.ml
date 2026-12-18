@@ -26,6 +26,7 @@ let () =
     let* () = Block.new_blocks env [ "b1"; "b2" ] in
     let* () = Block.select_blocks env 2 in
     let* () = Block.copy env in
+    let* () = Keyboard.esc env in
     let* () = Block.new_block env "" in
     (* let the empty block's tx commit before pasting into it — under load
        the paste op can otherwise record an inverse against a pending

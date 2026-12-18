@@ -131,6 +131,95 @@ let rename_nav_fixture : unit -> (unit -> unit) = [%mel.raw {|
   }
 |}]
 
+let backup_folder : unit -> Js.Json.t = [%mel.raw {|
+  function () {
+    const files = ["notes.txt", "custom.db.sqlite",
+      ...Array.from({length: 14}, (_, i) => (100 + i) + ".db.sqlite")];
+    return {
+      removed: [],
+      async *values() {
+        for (const name of files) yield {kind: "file", name};
+        yield {kind: "directory", name: "999.db.sqlite"};
+      },
+      async removeEntry(name) { this.removed.push(name); }
+    };
+  }
+|}]
+
+let desktop_fixture : unit -> Js.Json.t = [%mel.raw {|
+  function () {
+    return {
+      on(channel, callback) { this[channel] = callback; },
+      invoke(channel, [response]) { this.pending.get(channel)(response); return Promise.resolve(); },
+      pending: new Map(),
+      request(id, method, args) {
+        return new Promise(resolve => {
+          this.pending.set("electron.server/sync!" + id, resolve);
+          this.invokeLogseqAPI({syncId: id, method, args});
+        });
+      }
+    };
+  }
+|}]
+
+let desktop_calls_and_backups ~finish =
+  let open Promise_ext in
+  let folder = backup_folder () in
+  let apis = desktop_fixture () in
+  let request id method_ =
+    Daemon_client.meth_promise apis "request"
+      [|Js.Json.number id; Js.Json.string method_; Js.Json.array [|Js.Json.string "title"|]|] in
+  Daemon_client.install_api_listener apis
+    ["get_page_data", (fun arg _ _ _ -> Js.Promise.resolve arg);
+     "move_blocks", (fun _ _ _ _ -> Js.Promise.reject (Failure "invalid target"))];
+  let task =
+    let page = request 1. "cli@get_page_data" in
+    let move = request 2. "cli@move_blocks" in
+    let* error = move in
+    let* title = page in
+    check "Desktop API replies keep their request IDs" (Js.Json.decodeString title = Some "title");
+    check "Rejected writes return an error" (Daemon_client.json_field "error" error <> None);
+    let* () = Ui_dom_web.truncate_old_versions_js folder in
+    check "Backup pruning removes only old numbered files, keeping twelve"
+      (Js.Json.stringify (Daemon_client.getf folder "removed") = {|["101.db.sqlite","100.db.sqlite"]|});
+    Js.Promise.resolve () in
+  ignore (task |> Js.Promise.catch (fun error ->
+    check "Desktop and backup requests complete" false;
+    Ui_services.log_error ("Desktop and backup requests failed", error);
+    Js.Promise.resolve ()) |> Js.Promise.then_ (fun () -> finish (); Js.Promise.resolve ()))
+
+let worker_call_lifetime ~finish =
+  let open Promise_ext in
+  let module Calls = Worker_client.Pending_calls in
+  let calls = Calls.create () in
+  let rejected request =
+    Js.Promise.then_ (fun _ -> Js.Promise.resolve false) request
+    |> Js.Promise.catch (fun _ -> Js.Promise.resolve true) in
+  let task =
+    let* result = Calls.invoke calls (fun () -> Js.Promise.resolve "ok") in
+    check "Successful worker calls release their crash listeners"
+      (result = "ok" && Hashtbl.length calls.pending = 0);
+    let* failed = rejected (Calls.invoke calls (fun () -> Js.Promise.reject (Failure "call"))) in
+    check "Rejected worker calls release their crash listeners"
+      (failed && Hashtbl.length calls.pending = 0);
+    let pending () = rejected (Calls.invoke calls (fun () ->
+      Js.Promise.make (fun ~resolve:_ ~reject:_ -> ()))) in
+    let first = pending () and second = pending () in
+    check "Only in-flight requests subscribe to worker failure" (Hashtbl.length calls.pending = 2);
+    Calls.fail calls (Failure "crash");
+    let* a = first in
+    let* b = second in
+    check "A worker crash rejects all outstanding requests"
+      (a && b && Hashtbl.length calls.pending = 0);
+    let sent = ref false in
+    let* failed = rejected (Calls.invoke calls (fun () -> sent := true; Js.Promise.resolve "")) in
+    check "Requests after a crash fail without sending" (failed && not !sent);
+    Js.Promise.resolve () in
+  ignore (task |> Js.Promise.catch (fun error ->
+    check "Worker request lifetime test completes" false;
+    Ui_services.log_error ("Worker lifetime test failed", error);
+    Js.Promise.resolve ()) |> Js.Promise.then_ (fun () -> finish (); Js.Promise.resolve ()))
+
 let page_rename_route ~finish =
   let open Promise_ext in
   let old_editor = !Editor_state.st in
@@ -157,7 +246,13 @@ let page_rename_route ~finish =
   Runtime.worker := Some {Worker_client.invoke_fn = (fun name args ->
     if name = "thread-api/apply-outliner-ops" then (
       incr writes;
+      check "Title edits are undoable even when the route refresh is deferred"
+        (match args with
+         | [_; _; opts] -> W.get opts "gen-undo-ops?" = Some (W.Bool true)
+         | _ -> false);
       if !reject_write then Js.Promise.reject (Failure "Rename rejected") else Js.Promise.resolve W.Nil)
+    else if name = "thread-api/get-block-property-areas" then
+      Js.Promise.resolve Fake_worker.empty_property_areas
     else (
       if name = "thread-api/get-page-route-info" then requests := args :: !requests;
       Js.Promise.resolve W.Nil));
@@ -171,7 +266,15 @@ let page_rename_route ~finish =
     Runtime.hooks.refresh_property_areas <- old_properties;
     Router.loaded_route := old_loaded; Runtime.load_gen := old_gen in
   let task =
+    model := {!model with editing_title = true};
+    let editing = !model in
     let* () = Page_ops.rename uuid "New title" in
+    let refreshed = {!model with route_page = Some {page with page_title = "New title"}} in
+    let section_key m =
+      (List.hd (Outline_viewport_state.sections m)).Outliner_projection.section_key in
+    check "Resolving a renamed page by UUID keeps the next edit mounted"
+      ((!model).editing_title && (!model).route_page = Some page
+       && Page.top_eq editing refreshed && section_key editing = section_key refreshed);
     check "Renaming a title-routed page commits its UUID route, not just the URL"
       ((!model).Model.route = Model.Page uuid);
     Router.reload ();

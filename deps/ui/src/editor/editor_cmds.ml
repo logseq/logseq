@@ -69,7 +69,7 @@ let apply_soft ops =
 
 (* cljs batch-set-property-closed-value!: find the closed-value entity
    whose content matches, then set it by db/id. *)
-let set_closed_value (h : host) uuid prop content =
+let set_closed_value (h : host) targets prop content =
   ignore
     (let* w =
       Runtime.invoke2 "thread-api/get-property-closed-values"
@@ -99,7 +99,7 @@ let set_closed_value (h : host) uuid prop content =
      | Some r -> (
          match W.map_get_int r "db/id" with
          | Some id ->
-             apply_soft [ batch_set [ uuid ] prop (W.Int id) ]
+             apply_soft [ batch_set targets prop (W.Int id) ]
          | None -> ())
      | None ->
          h.report_error "closed value not found" content);
@@ -112,6 +112,76 @@ let current_block fallback =
   | None -> Editor_state.editing_uuid ()
 ;;
 
+(* The menu anchor only represents the selection in its own outline. *)
+let selection_target ~scope uuid =
+  Editor_state.selection_scope () = scope && Editor_state.is_selected uuid
+
+let target_uuids ~scope uuid =
+  if selection_target ~scope uuid then Editor_actions.selected_uuids ()
+  else [uuid]
+
+let get_blocks repo_name uuids =
+  let request uuid =
+    W.Map [ W.String "id", W.Uuid uuid
+          ; W.String "opts", W.Map [W.kw "children?", W.Bool false] ]
+  in
+  let* result = Runtime.invoke2 "thread-api/get-blocks" (W.String repo_name)
+      (W.Array (List.map request uuids)) in
+  Js.Promise.resolve (List.filter_map W.block_of_pair (W.elems result))
+
+let toggle_numbered_list uuids =
+  let prop = "logseq.property/order-list-type" and graph = repo () in
+  ignore (let* blocks = get_blocks graph uuids in
+    if graph = repo () && List.length blocks = List.length uuids then begin
+      let numbered, plain = List.partition_map (fun (uuid, block) ->
+        if Decode.order_list_type_of_wire block = Some "number" then Either.Left uuid
+        else Either.Right uuid) (List.combine uuids blocks) in
+      apply_soft
+        ((if numbered = [] then [] else [batch_remove numbered prop]) @
+         (if plain = [] then [] else [batch_set plain prop (W.String "number")]))
+    end;
+    Js.Promise.resolve ())
+
+(* Cycle each block from its own current status. Group identical writes so
+   the whole selection produces a single transaction and undo entry. *)
+let cycle_todos uuids =
+  let prop = "logseq.property/status" in
+  match (Runtime.model ()).Model.repo, uuids with
+  | None, _ | _, [] -> ()
+  | Some graph, _ ->
+      ignore (let* blocks = get_blocks graph uuids in
+        let* values = Runtime.invoke2 "thread-api/get-property-closed-values"
+            (W.String graph) (W.Keyword prop) in
+        let status name =
+          List.find_map (fun row ->
+            let row = Properties_data.untag row in
+            if Properties_data.getk row "db/ident" = Some (prop ^ "." ^ name)
+            then Properties_data.geti row "db/id" else None) (W.elems values)
+        in
+        (match status "todo", status "doing", status "done" with
+         | Some todo, Some doing, Some done_
+           when repo () = graph && List.length uuids = List.length blocks ->
+             let next block =
+               match Option.bind (W.get block prop) Properties_data.entity_id_of with
+               | Some id when id = todo -> Some doing
+               | Some id when id = doing -> Some done_
+               | Some id when id = done_ -> None
+               | _ -> Some todo
+             in
+             let updates = List.map2 (fun u b -> u, next b) uuids blocks in
+             let group value =
+               let ids = List.filter_map (fun (u, v) ->
+                 if v = value then Some u else None) updates in
+               match ids, value with
+               | [], _ -> None
+               | _, None -> Some (batch_remove ids prop)
+               | _, Some id -> Some (Outliner_ops.batch_set_property ids prop
+                   (W.Int id) ~entity_id:true)
+             in
+             apply (List.filter_map group [Some todo; Some doing; Some done_; None])
+         | _ -> ());
+        Js.Promise.resolve ())
+
 (* "upload" needs no block target — dispatch it before the uuid check
    like the event listeners it replaces did. *)
 let run ~scope ~command ~block ~value ~occurrence_id ~occurrence_type : outcome =
@@ -121,11 +191,7 @@ let run ~scope ~command ~block ~value ~occurrence_id ~occurrence_type : outcome 
       h.pick_files ();
       Handled
   | ("copy" | "cut" | "delete" | "cut-from-block-menu" | "delete-from-block-menu")
-    when Editor_state.selection_active ()
-         && Editor_state.selection_scope () = scope
-         && (match block with
-             | None -> false
-             | Some uuid -> Editor_state.String_set.mem uuid (Editor_state.selected ())) ->
+    when Option.exists (selection_target ~scope) block ->
       (match command with
        | "copy" -> Editor_actions.copy_selection_text ()
        | "cut" -> Editor_actions.cut_selection_text ()
@@ -137,12 +203,18 @@ let run ~scope ~command ~block ~value ~occurrence_id ~occurrence_type : outcome 
       match current_block block with
       | None -> No_target
       | Some uuid -> (
+          let targets = target_uuids ~scope uuid in
           match command with
           | "open-in-sidebar" ->
               h.open_right_sidebar uuid;
               Handled
           | "copy-ref" ->
-              h.clipboard_write ("[[" ^ uuid ^ "]]");
+              h.clipboard_write
+                (String.concat "\n"
+                   (List.map (fun target -> "[[" ^ target ^ "]]") targets));
+              Handled
+          | "copy-block-url" ->
+              Page_ops.copy_url ~block:true (Some uuid);
               Handled
           | "copy" ->
               let title =
@@ -198,13 +270,11 @@ let run ~scope ~command ~block ~value ~occurrence_id ~occurrence_type : outcome 
                   ignore (Editor_actions.refresh_overlay uuid);
                   Handled
               | None -> No_target)
-          | "expand-children" ->
-              Editor_state.set_collapsed ~scope uuid false;
-              apply [ Outliner_ops.collapse_expand [ (uuid, false) ] ];
-              Handled
-          | "collapse-children" ->
-              Editor_state.set_collapsed ~scope uuid true;
-              apply [ Outliner_ops.collapse_expand [ (uuid, true) ] ];
+          | "expand-children" | "collapse-children" ->
+              let collapsed = command = "collapse-children" in
+              Runtime.publish_together (fun () ->
+                List.iter (fun target -> Editor_state.set_collapsed ~scope target collapsed) targets);
+              apply [Outliner_ops.collapse_expand (List.map (fun u -> u, collapsed) targets)];
               Handled
           | "set-color" -> (
               match value with
@@ -214,47 +284,32 @@ let run ~scope ~command ~block ~value ~occurrence_id ~occurrence_type : outcome 
                      (creating it when missing), the same call cljs
                      set-block-property! makes *)
                   apply_soft
-                    [ batch_set [ uuid ]
+                    [ batch_set targets
                         "logseq.property/background-color" (W.String c) ];
                   Handled
               | _ ->
                   apply_soft
-                    [ batch_remove [ uuid ] "logseq.property/background-color" ];
+                    [ batch_remove targets "logseq.property/background-color" ];
                   Handled)
           | "set-heading" -> (
               (match value with
                | Some "auto" ->
                    apply_soft
-                     [ batch_set [ uuid ] "logseq.property/heading" (W.Bool true) ]
+                     [ batch_set targets "logseq.property/heading" (W.Bool true) ]
                | Some v ->
                    (try
                       apply_soft
-                        [ batch_set [ uuid ] "logseq.property/heading"
+                        [ batch_set targets "logseq.property/heading"
                             (W.Int (int_of_string v)) ]
                     with _ ->
                       apply_soft
-                        [ batch_remove [ uuid ] "logseq.property/heading" ])
+                        [ batch_remove targets "logseq.property/heading" ])
                | None ->
                    apply_soft
-                     [ batch_remove [ uuid ] "logseq.property/heading" ]);
+                     [ batch_remove targets "logseq.property/heading" ]);
               Handled)
           | "toggle-numbered-list" ->
-              ignore
-                (let* w = Sdk_util.get_by_id (W.String uuid) in
-                let cur =
-                  match Decode.order_list_type_of_wire w with
-                  | Some s -> s
-                  | None -> ""
-                in
-                (if cur = "number" then
-                   apply_soft
-                     [ batch_remove [ uuid ]
-                         "logseq.property/order-list-type" ]
-                 else
-                   apply_soft
-                     [ batch_set [ uuid ] "logseq.property/order-list-type"
-                         (W.String "number") ]);
-                Js.Promise.resolve ());
+              toggle_numbered_list targets;
               Handled
           | "make-flashcard" ->
               ignore
@@ -265,33 +320,33 @@ let run ~scope ~command ~block ~value ~occurrence_id ~occurrence_type : outcome 
                 (match W.map_get_int w "db/id" with
                  | Some dbid ->
                      apply_soft
-                       [ Outliner_ops.set_block_property uuid "block/tags"
-                           (W.Int dbid) ]
+                       [ Outliner_ops.batch_set_property targets "block/tags"
+                           (W.Int dbid) ~entity_id:true ]
                  | None -> ());
                 Js.Promise.resolve ());
               Handled
           | cmd when String.length cmd > 7 && String.sub cmd 0 7 = "status-" ->
-              set_closed_value h uuid "logseq.property/status"
+              set_closed_value h targets "logseq.property/status"
                 (String.sub cmd 7 (String.length cmd - 7));
               Handled
           | "priority-none" ->
-              apply_soft [ batch_remove [ uuid ] "logseq.property/priority" ];
+              apply_soft [ batch_remove targets "logseq.property/priority" ];
               Handled
           | cmd when String.length cmd > 9 && String.sub cmd 0 9 = "priority-" ->
-              set_closed_value h uuid "logseq.property/priority"
+              set_closed_value h targets "logseq.property/priority"
                 (String.sub cmd 9 (String.length cmd - 9));
               Handled
           | cmd when String.length cmd > 8 && String.sub cmd 0 8 = "heading-" -> (
               (match String.sub cmd 8 (String.length cmd - 8) with
                | "normal" | "clear" ->
-                   apply_soft [ batch_remove [ uuid ] "logseq.property/heading" ]
+                   apply_soft [ batch_remove targets "logseq.property/heading" ]
                | "auto" ->
                    apply_soft
-                     [ batch_set [ uuid ] "logseq.property/heading" (W.Bool true) ]
+                     [ batch_set targets "logseq.property/heading" (W.Bool true) ]
                | n -> (
                    try
                      apply_soft
-                       [ batch_set [ uuid ] "logseq.property/heading"
+                       [ batch_set targets "logseq.property/heading"
                            (W.Int (int_of_string n)) ]
                    with _ -> ()));
               Handled)
@@ -309,25 +364,27 @@ let run ~scope ~command ~block ~value ~occurrence_id ~occurrence_type : outcome 
               (* cljs add-comment-to-current-context! /
                  reveal-comments-area! {:focus-editor? true} — create the
                  thread then focus the new empty comment editor *)
-              Comments_ops.ensure_for ~on_ready:(fun _ -> ()) [ uuid ];
+              Comments_ops.ensure_for ~on_ready:(fun _ -> ()) targets;
               Handled
           | "copy-export-as" ->
               (* cljs export-blocks: block ctx menu -> [block] :block; the
                  selection ctx menu exports the top-level selected roots *)
-              let sel = Editor_state.selected () in
               let uuids =
-                if Editor_state.selection_scope () = scope
-                   && Editor_state.String_set.mem uuid sel then
+                if selection_target ~scope uuid then
+                  let selected = Editor_state.selected () in
                   List.filter
-                    (fun u ->
-                      not (Editor_actions.has_selected_ancestor sel u))
-                    (Editor_actions.selected_uuids ())
-                else [ uuid ]
+                    (fun target ->
+                      not (Editor_actions.has_selected_ancestor selected target))
+                    targets
+                else targets
               in
               Export_state.arm_blocks uuids;
               Sidebar_state.open_dialog "export-page";
               Handled
-          | "cycle-todo" | "deadline" | "scheduled" | "date-picker"
+          | "cycle-todo" ->
+              cycle_todos targets;
+              Handled
+          | "deadline" | "scheduled" | "date-picker"
           | "set-icon" | "add-reaction" ->
               h.report_error "editor command not implemented" command;
               Unimplemented command

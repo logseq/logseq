@@ -45,23 +45,28 @@ let after_title_edit navigate =
         Js.Promise.resolve ())
         |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
 
-let copy_url uuid =
+let cloud_graph ~sync_server id =
+  String.trim id <> "" && not (String.starts_with ~prefix:"00000000-" id)
+  && not (Option.exists (fun url -> String.trim url <> "") sync_server)
+
+let copy_url ?(block = false) uuid =
   match uuid with
   | None -> Toast.warning (I18n.t "page/no-page-found-to-copy")
   | Some uuid ->
       let graph = Runtime.repo () in
       let encode = Ui_services.uri_encode_component in
       let url = match !Runtime.current_graph_uuid with
-        | Some id when String.trim id <> "" ->
+        | Some id when cloud_graph ~sync_server:(Ui_services.storage_get "sync-server-url") id ->
             let base = if Ui_services.env_dev_build () then "http://localhost:3001"
-              else "https://logseq.com" in
-            Some (base ^ "/page/" ^ encode uuid ^ "?graph-id=" ^ encode id)
+              else "https://app.logseq.com" in
+            Some (base ^ "/#/page/" ^ encode uuid ^ "?graph-id=" ^ encode id)
         | _ when String.trim graph <> "" ->
             Some ("logseq://graph/" ^ encode (Graphs_ops.short_name graph) ^ "?block-id=" ^ uuid)
         | _ -> None in
       match url with
       | Some url -> Ui_services.clipboard_copy url
-      | None -> Toast.warning (I18n.t "page/copy-url-unavailable-warning")
+      | None -> Toast.warning (I18n.t (if block then "block/copy-url-unavailable-warning"
+                                      else "page/copy-url-unavailable-warning"))
 
 let set_public uuid value =
   let graph = repo () in
@@ -70,24 +75,7 @@ let set_public uuid value =
   if repo () = graph then reload ();
   Js.Promise.resolve ()
 
-let refresh_renamed_title uuid ~after_refresh =
-  let graph = repo () and hash = Ui_services.nav_hash () in
-  let uuid_route = Model.Page uuid in
-  if Runtime.route () <> uuid_route && Router.parse_hash () = uuid_route then begin
-    (* Commit the equivalent UUID route before selecting the title. A
-       navigation commit clears the previous page's selection. *)
-    let* () = Router.navigate uuid_route in
-    if repo () = graph && Runtime.route () = uuid_route
-       && Ui_services.nav_hash () = hash then after_refresh ();
-    Js.Promise.resolve ()
-  end else begin
-    reload ();
-    after_refresh ();
-    Js.Promise.resolve ()
-  end
-
-let rename ?(finish_title_edit = fun _ -> None) ?(after_refresh = fun () -> ())
-    ?on_rejected uuid new_title =
+let rename uuid new_title =
   if String.trim new_title = "" then Js.Promise.resolve ()
   else
     let graph = repo () and route = Runtime.route ()
@@ -103,66 +91,40 @@ let rename ?(finish_title_edit = fun _ -> None) ?(after_refresh = fun () -> ())
       repo () = graph && Runtime.route () = route
       && (live_hash = hash || live_hash = renamed_hash)
     in
-    let rec write title =
-      let completed =
-        let* _ =
-          Sdk_util.apply_ops_for_repo ~refresh:false graph
-            [ Wire.Array [ Wire.Keyword "rename-page"
-                         ; Wire.Array [ Wire.Uuid uuid; Wire.String title ] ] ]
-            (Wire.Map [])
-        in
-        (* Keep the current history entry resolvable after any accepted
-           write. Defer the route refresh until the draft editor closes. *)
-        if current () && Ui_services.nav_hash () <> renamed_hash then
-          Ui_services.nav_replace_hash renamed_hash;
-        Js.Promise.resolve true
-      in
-      let* accepted =
-        match on_rejected with
-        | None -> completed
-        | Some notify -> Worker_client.recover_validation_error (fun () ->
-            notify title;
-            Js.Promise.resolve false) completed
-      in
-      if not accepted then Js.Promise.resolve false
-      else
-        match finish_title_edit title with
-        | Some newer_title -> write newer_title
-        | None -> Js.Promise.resolve true
+    let* _ =
+      Sdk_util.apply_ops_for_repo ~origin:User_edit ~refresh:false graph
+        [ Wire.Array [ Wire.Keyword "rename-page"
+                     ; Wire.Array [ Wire.Uuid uuid; Wire.String new_title ] ] ]
+        (Wire.Map [])
     in
-    let* accepted = write new_title in
-    if accepted && current () then refresh_renamed_title uuid ~after_refresh
-    else Js.Promise.resolve ()
+    if not (current ()) then Js.Promise.resolve ()
+    else begin
+      (* Keep the current history entry resolvable after a rename. *)
+      if Ui_services.nav_hash () <> renamed_hash then
+        Ui_services.nav_replace_hash renamed_hash;
+      if route <> Model.Page uuid && Router.parse_hash () = Model.Page uuid then
+        Router.canonicalize_page uuid;
+      reload ();
+      Js.Promise.resolve ()
+    end
 
 let delete uuid =
-  (* cljs delete-page! stays on the page route; page.cljs recycled?
-     swaps the body for :page/moved-to-recycle. Do not bounce Home.
-     Classes/properties are hard-retracted — accept_missing so the
-     stale route_page is replaced with the not-found shell. *)
-  let route_page = (Runtime.model ()).Model.route_page in
-  let title, today, permanent =
-    match route_page with
-    | Some p when p.Model.page_uuid = Some uuid ->
-        ( p.page_title
-        , (match p.page_journal_day with
-           | Some d -> d = Dates.today_journal_day ()
-           | None -> false)
-        , p.page_is_tag || p.page_is_property )
-    | _ -> ("", false, false)
-  in
-  let route = Runtime.route () in
-  let* _ = Sdk_util.apply_op "delete-page" [ Wire.Uuid uuid; Wire.Map [] ] in
-  if today then
-    Toast.success (I18n.t "page.delete/today-journal-truncate-success")
-  else if title <> "" then
-    Toast.success (I18n.t1 "page.delete/success" title);
-  if Runtime.route () = route then (
-    match permanent, route with
-    | true, Model.Page name ->
-        ignore
-          (Router.load_page_ref ~accept_missing:true route
-             (Wire.page_ref name))
-    | _ -> reload ());
+  let context = Runtime.model () in
+  let* response = Outliner_ops.apply_result
+      [ Outliner_ops.op "delete-page" [Wire.Uuid uuid; Wire.Map []] ] in
+  (match Option.bind response (fun r -> Wire.get r "result") with
+   | Some result when Wire.get result "truncated?" = Some (Wire.Bool true) ->
+       Toast.success (I18n.t "page.delete/today-journal-truncate-success");
+       reload ()
+   | Some (Wire.Bool true) ->
+       (match context.route_page, context.route with
+        | Some p, Model.Page name when p.page_uuid = Some uuid ->
+            Toast.success (I18n.t1 "page.delete/success" p.page_title);
+            if p.page_is_tag || p.page_is_property then
+              ignore (Router.load_page_ref ~accept_missing:true context.route (Wire.page_ref name))
+            else Router.leave_recycled_page ()
+        | _ -> reload ())
+   | _ -> ());
   Js.Promise.resolve ()
 
 let convert_to_tag db_id =

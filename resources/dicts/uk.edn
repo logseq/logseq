@@ -1308,9 +1308,6 @@
  :plugin.themes/group "{1} тем"
  :plugin.themes/light-and-dark "світлі і темні теми"
 
- :profiler/input-fn-placeholder "введіть назву функції тут"
- :profiler/unregister "Скасувати реєстрацію"
-
  :property/add-choice "Додати варіант"
  :property/add-choices "Додати варіанти"
  :property/add-description "Додати опис"
@@ -1673,6 +1670,7 @@
  :settings.advanced/disable-sentry "Надсилати дані про використання та діагностику в Logseq"
  :settings.advanced/disable-sentry-desc "Logseq ніколи не збиратиме вашу локальну графову базу даних і не продаватиме ваші дані."
  :settings.advanced/network-proxy "Мережевий проксі"
+ :settings.advanced/server-url-warning "Ваші токени автентифікації Logseq будуть надсилатися на цей сервер, тож використовуйте лише довірений URL."
 
  :settings.ai/enable-mcp-server "Сервер MCP"
  :settings.ai/enable-mcp-server-desc "Увімкніть сервер MCP, щоб забезпечити взаємодію з локальними застосунками штучного інтелекту. Робота сервера MCP залежить від сервера HTTP API."
@@ -1740,13 +1738,13 @@
  :settings.sync-server/reset "Скинути до стандартних налаштувань"
  :settings.sync-server/save-success "URL сервера синхронізації збережено."
  :settings.sync-server/url "URL сервера синхронізації"
- :settings.sync-server/url-desc "Налаштуйте власний HTTPS URL сервера синхронізації для self-hosted режиму. Ваші токени автентифікації Logseq будуть надсилатися на цей сервер, тож використовуйте лише довірений URL. Залиште порожнім, щоб використовувати офіційний Logseq Sync."
+ :settings.sync-server/url-desc "Налаштуйте власний HTTPS URL сервера синхронізації для self-hosted режиму. Залиште порожнім, щоб використовувати офіційний Logseq Sync."
  :settings.sync-server/url-invalid-error "URL має починатися з https:// або http://"
 
  :settings-page/publish-server-url "URL сервера публікації"
  :settings-page/publish-server-url-cleared "URL сервера публікації очищено. Використовується офіційний сервіс Logseq Publish."
  :settings-page/publish-server-url-default "Logseq Publish"
- :settings-page/publish-server-url-desc "Вкажіть власну URL HTTPS-сервера для публікації односторінкового сайту на власному хостингу. Ваші токени автентифікації Logseq надсилатимуться на цей сервер, тому використовуйте лише перевірену адресу. Залиште поле порожнім, щоб використовувати офіційний сервіс Logseq Publish."
+ :settings-page/publish-server-url-desc "Вкажіть власну URL HTTPS-сервера для публікації односторінкового сайту на власному хостингу. Залиште поле порожнім, щоб використовувати офіційний сервіс Logseq Publish."
  :settings-page/publish-server-url-reset "Скинути до стандартних налаштувань"
  :settings-page/publish-server-url-saved "URL сервера публікації збережено."
 
@@ -1967,7 +1965,6 @@
  :window/minimize "Згорнути"
  :window/restore "Відновити"
 
- :youtube/embed-first-reminder-mobile "Спочатку вбудуйте відео YouTube, а потім використовуйте цей значок.\nПам'ятайте: ви можете вставити сиру URL-адресу YouTube як вбудоване відео на мобільному пристрої."
  :youtube/player-not-ready "Програвач YouTube ще не готовий."
  :youtube/timestamps-not-available-mobile "Часові мітки YouTube ще недоступні на мобільних пристроях."
 

@@ -597,6 +597,31 @@ let read_file path =
   In_channel.with_open_bin path (fun ic ->
       really_input_string ic (in_channel_length ic))
 
+(* Render only the first page of the finished PDF. This validates the same
+   bytes the user will save and gives the export dialog a real document
+   preview without rasterizing the whole document. *)
+let first_page_png payload =
+  let path = Filename.temp_file "logseq-export-preview-" ".pdf" in
+  Fun.protect
+    ~finally:(fun () -> try Sys.remove path with Sys_error _ -> ())
+    (fun () ->
+      let oc = open_out_bin path in
+      Fun.protect ~finally:(fun () -> close_out_noerr oc)
+        (fun () -> output_string oc payload);
+      try
+        let ppm = Host_pdf.render_ppm path 1 1. in
+        match Host_image.decode ppm with
+        | Ok image ->
+            let rgba = Host_png.unpremultiply image.Lui_scene.ipix in
+            Some
+              (Host_png.encode_compressed ~w:image.Lui_scene.iw
+                 ~h:image.Lui_scene.ih rgba)
+        | Error _ -> None
+      with _ -> None)
+
+let with_first_page_preview payload =
+  (payload, first_page_png payload)
+
 let render_single env ~target ~page_size () =
   let path = Filename.temp_file "logseq-export-" ".pdf" in
   (try Sys.remove path with Sys_error _ -> ());
@@ -607,7 +632,7 @@ let render_single env ~target ~page_size () =
   end else begin
     let bytes = read_file path in
     (try Sys.remove path with Sys_error _ -> ());
-    Some bytes
+    Some (with_first_page_preview bytes)
   end
 
 let fresh_pdf_path () =
@@ -632,26 +657,27 @@ let render_blocks env uuids ~page_size =
       uuids;
     match List.rev !inputs with
     | [] -> None
-    | [ path ] -> Some (read_file path)
+    | [ path ] -> Some (with_first_page_preview (read_file path))
     | paths ->
         let merged = fresh_pdf_path () in
         output := Some merged;
         if Host_pdf_writer.merge_files (Array.of_list paths) merged then
-          Some (read_file merged)
+          Some (with_first_page_preview (read_file merged))
         else None)
 
-let flush_materialization () =
-  Native_embed.with_entry_lock Native_embed.flush;
-  !apply_generated_patches (Native_embed.take_patches_dbg "pdf-export")
+let flush_materialization change =
+  let batches = Native_embed.with_entry_lock (fun () ->
+    change ();
+    Native_embed.flush ();
+    Native_embed.take_patches_dbg "pdf-export") in
+  !apply_generated_patches batches
 
 let with_materialized_rows f =
-  Lazy_children.export_windows_begin ();
-  flush_materialization ();
   Fun.protect
-    ~finally:(fun () ->
-      Lazy_children.export_windows_end ();
-      flush_materialization ())
-    f
+    ~finally:(fun () -> flush_materialization Lazy_children.export_windows_end)
+    (fun () ->
+      flush_materialization Lazy_children.export_windows_begin;
+      f ())
 
 let render env ~target ~page_size () =
   with_materialized_rows (fun () ->
