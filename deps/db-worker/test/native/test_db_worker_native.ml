@@ -312,6 +312,14 @@ let test_db_wal_synchronous_normal () =
       check "client-ops synchronous=NORMAL"
         (pragma_value ops_db "synchronous" = "1"))
 
+let test_binary_import_requires_graph_root () =
+  with_repo_env (fun () ->
+      let repo = "empty-import" in
+      ignore (await_error (Dispatcher.invoke "thread-api/import-db-binary"
+          [ Wire.String repo; Wire.Binary "" ]));
+      check "failed import did not open a fresh graph"
+        (Worker_state.datascript_conn repo = None))
+
 (* (deftest complete-datoms-import-invalidates-existing-search-db-test ...) *)
 let test_complete_datoms_import () =
   with_repo_env (fun () ->
@@ -1676,6 +1684,8 @@ let cases : unit Alcotest.test_case list =
       `Quick test_client_ops_cleanup_timer_lifecycle
   ; Alcotest.test_case "db-wal-synchronous-normal-test" `Quick
       test_db_wal_synchronous_normal
+  ; Alcotest.test_case "binary-import-requires-graph-root" `Quick
+      test_binary_import_requires_graph_root
   ; Alcotest.test_case
       "complete-datoms-import-invalidates-existing-search-db-test"
       `Quick test_complete_datoms_import
