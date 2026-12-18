@@ -859,6 +859,34 @@ let editor_model ?sink block_id =
     | Some editor -> Some (editor.read_model ())
     | None -> Editor_actions.edit_model block_id)
 
+(* A standalone sink owns the shortcut even when the clipboard or selection
+   is empty. Only a missing sink should fall through to document handlers. *)
+let standalone_clipboard sink action ~read ~write =
+  with_entry_lock (fun () ->
+    Option.map (fun (editor : Edit_view.standalone_editor) ->
+      (match action with
+       | `Paste ->
+         (match read () with
+          | Some text when text <> "" -> editor.input (Edit_input.Insert text)
+          | _ -> ())
+       | `Copy | `Cut ->
+         let model = editor.read_model () in
+         Option.iter (fun (lo, hi) ->
+           (* Cut must copy the full range that splice will remove. *)
+           let lo, hi =
+             if action = `Cut then
+               Edit_model.snap_ref model lo ~forward:false,
+               Edit_model.snap_ref model hi ~forward:true
+             else lo, hi
+           in
+           let copied = write (String.sub model.source lo (hi - lo)) in
+           if action = `Cut && copied then
+             editor.input (Edit_input.Delete Del_selection))
+           (Edit_model.selection_range model));
+      Option.iter (fun app -> ignore (Lui_app.flush app)) !current_app;
+      take_patches_dbg "standalone-clipboard")
+      (Edit_view.standalone_editor sink))
+
 let open_link_block_menu ~scope ~block_id ~ax ~atop ~abot =
   with_entry_lock (fun () ->
     (match !current_app, !(Popups_state.active) with
