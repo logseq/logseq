@@ -3694,7 +3694,21 @@ let () =
     |];
   let sync_remote_graph_transit graph_id =
     "[\"^ \",\"~:graph-name\",\"alpha\",\"~:graph-id\",\"~u" ^ graph_id
-    ^ "\",\"~:graph-e2ee?\",false]"
+    ^ "\",\"~:graph-e2ee?\",false,\"~:schema-version\",\"65.40\"]"
+  in
+  let invoke_args body =
+    match Json_util.object_of_json_string body with
+    | Some object_ -> (
+        match
+          Option.bind (Js.Dict.get object_ "argsTransit") Js.Json.decodeString
+        with
+        | Some args -> Transit_melange.Transit.Json.(of_string args |> to_edn)
+        | None ->
+            fail_test ("missing invoke argsTransit: " ^ body);
+            Edn_util.vector_vec Vec.empty)
+    | None ->
+        fail_test ("invalid invoke JSON body: " ^ body);
+        Edn_util.vector_vec Vec.empty
   in
   let sync_invoke_response ?(graph_ids = [ sync_graph_id ]) download_requests
       body =
@@ -3741,6 +3755,47 @@ let () =
           assert_true "no download" (!download_requests = 0)
             "download started for an ambiguous graph";
           Js.Promise.resolve pass));
+  test_promise "sync download sends the remote schema version" (fun () ->
+      let root = temp_dir "logseq-cli-download-schema-" in
+      let download_requests = ref 0 in
+      let download_body = ref None in
+      let server =
+        invoke_server (fun body ->
+            if
+              Js.String.includes
+                ~search:"thread-api/db-sync-download-graph-by-id" body
+            then download_body := Some body;
+            Option.get (sync_invoke_response download_requests body))
+      in
+      with_server server (fun base_url ->
+          let* output =
+            run_cli_p
+              ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+              [|
+                "--root-dir"; root; "--graph"; "alpha"; "--output"; "json";
+                "sync"; "download";
+              |]
+          in
+          remove_tree root;
+          ignore (expect_cli_exit_zero "sync download" output);
+          match !download_body with
+          | None ->
+              fail_test "missing download request";
+              Js.Promise.resolve pass
+          | Some body ->
+              let args_option = Edn_util.as_seq (invoke_args body) in
+              assert_true "invoke args vector" (Option.is_some args_option)
+                "download invoke arguments must be a vector";
+              let args = Option.get args_option in
+              assert_true "download arg count" (Vec.length args = 5)
+                "download must include the schema-version argument";
+              assert_true "fresh download flag"
+                (Edn_util.as_bool (Vec.nth args 3) = Some false)
+                "download must pass fresh=false before the schema version";
+              assert_true "remote schema version"
+                (Edn_util.as_string (Vec.nth args 4) = Some "65.40")
+                "download must pass the remote schema version";
+              Js.Promise.resolve pass));
   Array.iter
     (fun tag ->
       test_promise ("sync download rejects async " ^ tag) (fun () ->
