@@ -565,7 +565,7 @@ let test_search_indexes_hide_by_default_properties () =
                 ; pg_extra = [ ("logseq.property/hide?", T.Bool true) ] }
             ; blocks = [] }
         ; T.{ page = { default_page with pg_title = Some "Notes" }
-            ; blocks = [ { default_block with b_title = Some "A dead tree" } ] } ]
+            ; blocks = [ { default_block with b_title = Some "See Tag Properties here" } ] } ]
       ()
   in
   let tag_uuid = test_uuid_string 910 and prop_tag_uuid = test_uuid_string 911
@@ -585,12 +585,12 @@ let test_search_indexes_hide_by_default_properties () =
        (Printf.sprintf
           "[{:block/uuid #uuid \"%s\" :db/ident :logseq.property/type :block/title \"Property type\" :block/tags [[:block/uuid #uuid \"%s\"]] :logseq.property/built-in? true}]"
           pt_uuid prop_tag_uuid));
-  let deadline_uuid = test_uuid_string 913 in
+  let property_uuid = test_uuid_string 913 in
   ignore
     (transact_conn_string conn
        (Printf.sprintf
-          "[{:block/uuid #uuid \"%s\" :block/title \"Deadline\" :block/tags [[:block/uuid #uuid \"%s\"]] :logseq.property/built-in? true :logseq.property/public? true}]"
-          deadline_uuid prop_tag_uuid));
+          "[{:block/uuid #uuid \"%s\" :block/title \"Tag Properties\" :block/tags [[:block/uuid #uuid \"%s\"]] :logseq.property/built-in? true :logseq.property/public? true}]"
+          property_uuid prop_tag_uuid));
   let sdb = open_search_db () in
   Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
       ignore (index_conn_blocks conn sdb);
@@ -600,14 +600,14 @@ let test_search_indexes_hide_by_default_properties () =
                   opt_exact_built_in_properties = true } ()
       in
       check "partial built-in matches do not consume the Cmd+K limit or count"
-        (match search "Dead" with
+        (match search "Tag Prop" with
          | Search_index.Rows_with_count ([ row ], 1) ->
-             br_string row "block.temp/original-title" = Some "A dead tree"
+             br_string row "block.temp/original-title" = Some "See Tag Properties here"
          | _ -> false);
-      let rows = outcome_rows (search "Deadline") in
-      check "search returns public built-in properties with their built-in marker"
+      let rows = outcome_rows (search "Tag Properties ") in
+      check "pasted Cmd+K query with trailing space returns the public built-in property"
         (List.exists (fun row ->
-             br_uuid row "block/uuid" = Some deadline_uuid
+             br_uuid row "block/uuid" = Some property_uuid
              && br_get row "logseq.property/built-in?" = Some (Bool true)) rows));
   let db = Datascript.db conn in
   let keywords = Datascript.entity db (Ident "user.property/keywords") in
