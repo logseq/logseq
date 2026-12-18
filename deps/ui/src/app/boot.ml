@@ -78,11 +78,13 @@ let published_boot : (unit -> unit Js.Promise.t) ref =
 
 let boot_mark = Graph.boot_mark
 
+let capture_preference = "ls-quick-capture-repo"
+
 let load_capture repo =
   let* opened = Editor_actions.load_quick_add repo in
   if opened then begin
-    if Ui_services.storage_get "ls-quick-capture-repo" <> Some repo then
-      Ui_services.storage_set "ls-quick-capture-repo" repo;
+    if Ui_services.storage_get capture_preference <> Some repo then
+      Ui_services.storage_set capture_preference repo;
     Js.Promise.resolve ()
   end
   else Js.Promise.reject (Failure "Quick add page is unavailable")

@@ -1,7 +1,7 @@
 (* The parent owns the desktop server. Only switch values
    and commands cross the pipe. Preferences stay in the locked profile. *)
 
-type child = { pid : int; repo : string; control : Unix.file_descr; mutable expiry : int option }
+type child = { pid : int; repo : string; control : Unix.file_descr }
 let current : child option ref = ref None
 
 let repo =
@@ -55,13 +55,8 @@ let report_recording ~focused =
     notify ("recording:" ^ string_of_bool active)
   end
 
-let cancel_expiry child =
-  Option.iter Host.clear_timeout child.expiry;
-  child.expiry <- None
-
 let disconnect child =
   if !current = Some child then begin
-    cancel_expiry child;
     current := None;
     recording := false;
     Unix.close child.control
@@ -86,7 +81,7 @@ let switch_state (state : Ui_services.server_state) =
 
 let server () = Option.get (Ui_services.desktop_server ())
 
-let spawn ~activate ~prepare_pipe repo =
+let spawn ?(prepare = false) ~activate ~prepare_pipe repo =
   let open_file file =
     if Runtime.repo () = repo then begin
       Settings_state.navigate_file file;
@@ -100,10 +95,10 @@ let spawn ~activate ~prepare_pipe repo =
       (fun () ->
         prepare_pipe control;
         Host_requests.spawn_auxiliary_window ~stdin:input ~stdout:output
-          ["--settings-window"; repo])
+          (["--settings-window"; repo] @ if prepare then ["--prepare-settings"] else []))
     with error -> Unix.close notifications; Unix.close control; raise error
   in
-  let child = {pid; repo; control; expiry = None} in
+  let child = {pid; repo; control} in
   current := Some child;
   read_lines (Unix.in_channel_of_descr notifications)
     ~line:(function
@@ -133,7 +128,6 @@ let spawn ~activate ~prepare_pipe repo =
 let show ~activate ~prepare_pipe tab =
   let graph = Runtime.repo () in
   let request child =
-    cancel_expiry child;
     send child (switch_state ((server ()).server_get_state ()));
     send child (Option.value tab ~default:"")
   in
@@ -158,7 +152,13 @@ let install ~accessory_enabled ~prepare_pipe ~raise_window ~quit ~control =
     Platform_native.preferences_changed := (fun () -> notify "preferences");
     Plugin_packages.theme_changed := (fun () -> notify "theme");
     Native_embed.config_changed := (fun () -> notify "config");
+    (* Native menu tracking can block the parent event loop. Bound
+       speculative startup in the child that owns the resources. *)
+    let expiry =
+      if Array.mem "--prepare-settings" Sys.argv then Some (Host.set_timeout quit 4000)
+      else None in
     let visit tab =
+      Option.iter Host.clear_timeout expiry;
       Daemon_client.boot_mark "settings requested";
       Option.iter (fun name ->
         if (Runtime.model ()).Model.phase = Model.Ready then Settings_state.set_tab name
@@ -187,8 +187,7 @@ let install ~accessory_enabled ~prepare_pipe ~raise_window ~quit ~control =
         let repo = Runtime.repo () in
         if repo <> "" && Option.is_none !current then
           try
-            let child = spawn ~activate:raise_window ~prepare_pipe repo in
-            child.expiry <- Some (Host.set_timeout (fun () -> disconnect child) 4000)
+            ignore (spawn ~prepare:true ~activate:raise_window ~prepare_pipe repo)
           with Unix.Unix_error (error, op, _) ->
             Printf.eprintf "Settings preparation failed in %s: %s\n%!" op (Unix.error_message error));
     Settings_state.open_window := Some (show ~activate:raise_window ~prepare_pipe)

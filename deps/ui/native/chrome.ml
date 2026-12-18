@@ -74,6 +74,7 @@ let dots_btn : t =
         Runtime.send (Action.Page_menu_set None);
         Runtime.flush ())
       else (
+          !Settings_state.prepare_window ();
           let x = Host.inner_width () -. 48. in
           Runtime.send
             (Action.Page_menu_set (Some (x, 48., 48., true, None)))))
