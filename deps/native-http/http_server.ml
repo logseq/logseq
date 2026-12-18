@@ -240,12 +240,29 @@ let status_reason = function
 let write_conn (conn : conn) (data : string) : unit =
   if String.length data > 0 then begin
     Mutex.lock conn.conn_mu;
-    (try if not conn.conn_closed then write_all conn.conn_fd data
-     with exn ->
-       Mutex.unlock conn.conn_mu;
-       raise exn);
-    Mutex.unlock conn.conn_mu
+    let write_fd =
+      if conn.conn_closed then None
+      else
+        match (try Some (Unix.dup conn.conn_fd) with Unix.Unix_error _ -> None) with
+        | Some _ as fd -> fd
+        | None -> None
+    in
+    Mutex.unlock conn.conn_mu;
+    match write_fd with
+    | None -> ()
+    | Some fd ->
+        (try write_all fd data
+         with exn ->
+           (try Unix.close fd with Unix.Unix_error _ -> ());
+           raise exn);
+        (try Unix.close fd with Unix.Unix_error _ -> ())
   end
+
+let conn_is_closed (conn : conn) : bool =
+  Mutex.lock conn.conn_mu;
+  let closed = conn.conn_closed in
+  Mutex.unlock conn.conn_mu;
+  closed
 
 let write_simple_response conn status body =
   let extra_headers =
@@ -354,6 +371,8 @@ let serve_connection (conn : conn) : unit =
   if not Sys.win32 then ignore (Thread.sigmask Unix.SIG_BLOCK [ Sys.sigpipe ]);
   let r = reader_of_fd conn.conn_fd in
   let rec loop () =
+    if conn_is_closed conn then conn_close conn
+    else
     match reader_line r with
     | None -> conn_close conn
     | Some "" -> loop ()
@@ -390,6 +409,8 @@ let serve_connection (conn : conn) : unit =
                            | _ -> false)
                       }
                     in
+                    if conn_is_closed conn then conn_close conn
+                    else
                     (try conn.conn_server.srv_handler req res
                      with exn ->
                        (try if not res.res_head_sent then write_head res ~status:500 ~headers:[]
