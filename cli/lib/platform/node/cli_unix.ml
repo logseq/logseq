@@ -63,6 +63,7 @@ module Lifecycle = struct
     storage ->
     string ->
     (unit -> commit_result Js.Promise.t) ->
+    string Js.undefined ->
     delete_result Js.Promise.t = "deleteGraph"
   [@@mel.module "@logseq/graph-lifecycle"]
 
@@ -122,7 +123,7 @@ let stop_worker ~root_dir ~repo ~owner_source =
   |> Lifecycle.of_promise
   |> Cli_effect.map (Result.map (fun _ -> ()))
 
-let delete_graph ~root_dir ~repo ~on_removed =
+let delete_graph ~generation ~root_dir ~repo ~on_removed =
   let commit () =
     Js.Promise.make (fun ~resolve ~reject:_ ->
         Cli_effect.on_any (on_removed ())
@@ -140,8 +141,15 @@ let delete_graph ~root_dir ~repo ~on_removed =
                   ~error:(Printexc.to_string exn) ()) [@u])))
   in
   let storage = Lifecycle.storage root_dir in
-  Lifecycle.retire storage Lifecycle.revision repo
-  |> Js.Promise.then_ (fun _ -> Lifecycle.delete storage repo commit)
+  let delete () =
+    Lifecycle.delete storage repo commit (Js.Undefined.fromOption generation)
+  in
+  (* Owned rollback must check the generation before stopping any worker. *)
+  (match generation with
+  | Some _ -> delete ()
+  | None ->
+      Lifecycle.retire storage Lifecycle.revision repo
+      |> Js.Promise.then_ (fun _ -> delete ()))
   |> Lifecycle.of_promise
   |> Cli_effect.map (Result.map Lifecycle.existed)
 
@@ -200,6 +208,42 @@ module Process = struct
   external kill : int -> int -> unit = "kill" [@@mel.module "process"]
   external write : writable -> string -> bool = "write" [@@mel.send]
 end
+
+let with_rollback ~succeeded ~rollback run =
+  let open Cli_effect.Infix in
+  let committed = ref false in
+  (* A worker response may arrive while cancellation is stopping that worker.
+     Both paths must wait for the same cleanup before returning or exiting. *)
+  let cleanup =
+    lazy
+      (Cli_effect.catch
+         (Cli_effect.pure () >>= rollback)
+         (fun exn ->
+           prerr_endline ("Graph cleanup failed: " ^ Printexc.to_string exn);
+           Cli_effect.pure ()))
+  in
+  let cancelled = ref None in
+  let cancel code () =
+    if Option.is_none !cancelled then (
+      cancelled := Some code;
+      Cli_effect.on_any (Lazy.force cleanup) (fun () -> exit code)
+        (fun _ -> exit code))
+  in
+  let interrupt = cancel 130 and terminate = cancel 143 in
+  Process.on Process.current "SIGINT" interrupt;
+  Process.on Process.current "SIGTERM" terminate;
+  Cli_effect.finally
+    (Cli_effect.pure () >>= run >>= fun result ->
+     committed := succeeded result;
+     Cli_effect.pure result)
+    (fun () ->
+      (if !committed && Option.is_none !cancelled then Cli_effect.pure ()
+       else Lazy.force cleanup)
+      >>= fun () ->
+      Process.off Process.current "SIGINT" interrupt;
+      Process.off Process.current "SIGTERM" terminate;
+      Option.iter exit !cancelled;
+      Cli_effect.pure ())
 
 module Child_process = struct
   type spawn_options

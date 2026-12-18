@@ -321,7 +321,8 @@ let stop_server config repo =
 
 let delete_graph config repo ~on_removed =
   forget_ensured config repo;
-  Cli_unix.delete_graph ~root_dir:(resolve_root_dir config)
+  Cli_unix.delete_graph ~generation:config.Cli_config.graph_generation
+    ~root_dir:(resolve_root_dir config)
     ~repo:(Cli_primitive.string_of_repo repo) ~on_removed:(fun () ->
       on_removed ()
       |> Cli_effect.map
