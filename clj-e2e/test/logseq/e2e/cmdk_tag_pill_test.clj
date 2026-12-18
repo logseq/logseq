@@ -147,6 +147,13 @@
       (assert/assert-is-visible (cmdk-item "Did you mean #Lecture?"))
       (assert/assert-is-hidden (loc/filter highlighted-row :has-text "Did you mean")))
 
+    (testing "the page count is metadata: after a dot, not an em dash"
+      (let [text (w/eval-js "(() => {
+         const row = [...document.querySelectorAll('[data-cmdk-item]')].find(r => r.textContent.includes('Did you mean'));
+         return row.querySelector('.cp__cmdk-item-main-text').textContent;
+       })()")]
+        (is (re-matches #"Did you mean #Lecture\? · \d+ pages?" text) text)))
+
     (testing "⇥ swaps the token for the tag"
       (k/tab)
       (assert-input-value "Notes #Lecture")
@@ -843,14 +850,14 @@
     (testing "the row says why it can't be done, and nothing changed"
       (assert/assert-is-visible
        (loc/filter highlighted-row :has-text "\"Research\" is a page, not a tag"))
-      (assert/assert-is-visible (cmdk-item "Convert \"Research\" to tag"))
+      (assert/assert-is-visible (cmdk-item "Convert to tag: Research"))
       (is (nil? (ls-api-call! :editor.getTag "Research")) "Research is still a page")
       (is (empty? (ls-api-call! :editor.getTagsByName "Research")) "and no tag of that name was made")
       (is (nil? (ls-api-call! :editor.getPage "New meeting"))))
 
-    (testing "↓ ↵ on Convert \"Research\" to tag converts it, and the create row takes the tag"
+    (testing "↓ ↵ on Convert to tag: Research converts it, and the create row takes the tag"
       (k/arrow-down)
-      (assert/assert-is-visible (loc/filter highlighted-row :has-text "Convert \"Research\" to tag"))
+      (assert/assert-is-visible (loc/filter highlighted-row :has-text "Convert to tag: Research"))
       (k/enter)
       (assert/assert-is-visible (loc/filter highlighted-row :has-text "New page: “New meeting”"))
       (is (some? (ls-api-call! :editor.getTag "Research")))
@@ -1223,7 +1230,7 @@
       (w/wait-for picker)
       (assert/assert-is-visible (loc/filter (str picker " [role=option]") :has-text convert-row))
       (assert/assert-is-visible (list-row "\"Convertee\" is a page, not a tag"))
-      (assert/assert-have-count (list-row convert-row) 0)
+      (assert/assert-have-count (list-row "Convert to tag: Convertee") 0)
       (assert/assert-have-count (list-row "New tag") 0))
 
     (testing "on Convert the footer says ↑↓ choose · ↵ convert · Esc keep as text"
@@ -1972,4 +1979,24 @@
     (assert/assert-is-visible (loc/filter highlighted-row :has-text "Open page: Copy943"))
     (is (= ["Open page:" "Copy943"] (row-tones)))
     (assert-row-tags highlighted-row "#Copyproject")
+    (close-omnibox!))
+
+  (testing "an existing tag typed alone: Configure tag:, then the tag as a tag, no em dash"
+    (ensure-tag! "Lecture")
+    (open-omnibox!)
+    (w/fill input "#Lecture")
+    (.hasText (assert/assert-that (w/-query (str highlighted-row " .cp__cmdk-item-main-text")))
+              "Configure tag: #Lecture")
+    (is (= ["Configure tag:" "#Lecture"] (row-tones)))
+    (assert/assert-is-visible (str highlighted-row " .cp__cmdk-item-main-text .cp__cmdk-tag.is-tag"))
+    (close-omnibox!))
+
+  (testing "a page typed as a tag: Convert to tag:, then the page's title unquoted, a tone lighter"
+    (ensure-page! "Copy944")
+    (open-omnibox!)
+    (w/fill input "#Copy944")
+    ;; the row reads as its accessible name does
+    (.hasText (assert/assert-that (w/-query (str highlighted-row " .cp__cmdk-item-main-text")))
+              "Convert to tag: Copy944")
+    (is (= ["Convert to tag:" "Copy944"] (row-tones)))
     (close-omnibox!)))
