@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Match the existing refactor/lui CI switch keys on the two shared runners.
-# A partial Unix switch must run both dependency installers before reuse.
+# A compatible toolchain with different pins must run both installers.
 # Preserve the literal path used in the shared actions/cache archive version.
 # shellcheck disable=SC2088
 root='~/.opam'
@@ -28,6 +28,9 @@ case "$RUNNER_OS-$RUNNER_ARCH" in
   *)
     prefix="desktop-opam-v1-$ImageOS-$RUNNER_ARCH-$OCAML_VERSION-"
     key="$prefix$PIN_HASH-$RECIPES"
+    if [[ "$RUNNER_OS" == Windows || "$RUNNER_OS" == macOS ]]; then
+      echo "prefix=$prefix"
+    fi
     if [[ "$RUNNER_OS" == Windows ]]; then
       root=C:/.opam
       echo "restore=worker-$key"

@@ -50,6 +50,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Test toolchain selection
+        run: python3 -B .github/scripts/test_desktop_toolchain.py
       - id: meta
         env:
           TARGET: ${{ inputs.build-target }}
@@ -108,6 +110,9 @@ jobs:
 
   build:
     needs: prepare
+    permissions:
+      contents: read
+      actions: read
     if: inputs.only != 'webview'
     strategy:
       fail-fast: false
@@ -147,7 +152,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: pnpm
+          cache: ${{ matrix.os == 'ubuntu-24.04' && 'pnpm' || '' }}
           cache-dependency-path: |
             pnpm-lock.yaml
             deps/db-worker/pnpm-lock.yaml
@@ -244,11 +249,10 @@ jobs:
           bash .github/scripts/desktop-cache-key.sh >> "$GITHUB_OUTPUT"
       - name: Restore OCaml dependencies
         id: deps
-        uses: actions/cache/restore@v4
+        uses: ./.github/actions/restore-desktop-switch
         with:
-          path: &switch-paths |
-            ${{ steps.switch.outputs.root }}
-            _opam
+          root: ${{ steps.switch.outputs.root }}
+          prefix: ${{ steps.switch.outputs.prefix }}
           key: ${{ steps.switch.outputs.key }}
           restore-keys: ${{ steps.switch.outputs.restore }}
       - uses: ocaml/setup-ocaml@v3
@@ -275,13 +279,13 @@ jobs:
           if ((Split-Path $zstd) -ne $bin) { Copy-Item $zstd $bin }
           $env:PATH = "$env:SystemRoot\System32"
           & "$bin\ocamlobjinfo.opt.exe" -help
-      - name: Install JavaScript dependencies
+      - name: Install native theme generator dependencies
+        if: matrix.os != 'ubuntu-24.04'
+        run: pnpm install --dev --ignore-scripts --frozen-lockfile
+      - name: Install JavaScript dependencies for the WebView2 frontend
+        if: matrix.os == 'ubuntu-24.04'
         run: |
-          # Windows needs JS sources for code generation, but uses the OCaml
-          # SQLite worker and never loads Node addons such as better-sqlite3.
-          flags=(--frozen-lockfile)
-          if [[ "$RUNNER_OS" == Windows ]]; then flags+=(--ignore-scripts); fi
-          pnpm install "${flags[@]}"
+          pnpm install --frozen-lockfile
           for dir in deps/db-worker deps/ui libs; do pnpm --dir "$dir" install --ignore-workspace --frozen-lockfile; done
       - name: Install worker dependencies
         id: worker
@@ -317,19 +321,26 @@ jobs:
         if: failure() && runner.os == 'Windows' && steps.worker.outcome == 'success'
         uses: actions/cache/save@v4
         with:
-          path: *switch-paths
-          key: worker-${{ steps.deps.outputs.cache-primary-key }}
+          path: &switch-paths |
+            ${{ steps.switch.outputs.root }}
+            _opam
+          key: worker-${{ steps.switch.outputs.key }}
       - name: Validate and prune the switch
         if: steps.deps.outputs.cache-hit != 'true'
         run: |
           opam exec -- ocamlfind query lui.host
           opam clean --all-switches --download-cache --logs --repo-cache --unused-repositories
+      - name: Persist slow desktop toolchains
+        if: steps.deps.outputs.persist == 'true'
+        uses: ./.github/actions/save-desktop-switch
+        with:
+          key: ${{ steps.switch.outputs.key }}
       - name: Cache OCaml dependencies before building
-        if: steps.deps.outputs.cache-hit != 'true'
+        if: "!steps.switch.outputs.prefix && steps.deps.outputs.cache-hit != 'true'"
         uses: actions/cache/save@v4
         with:
           path: *switch-paths
-          key: ${{ steps.deps.outputs.cache-primary-key }}
+          key: ${{ steps.switch.outputs.key }}
       - name: Restore Dune compilation cache
         id: dune
         uses: actions/cache/restore@v4
@@ -536,21 +547,20 @@ jobs:
           python-version: '3.12'
       - name: Restore WebView2 host toolchain
         id: web-deps
-        uses: actions/cache@v4
+        uses: ./.github/actions/restore-desktop-switch
         with:
-          path: |
-            C:/.opam
-            _opam
-          key: desktop-web-windows-2025-${{ runner.arch }}-${{ env.OCAML_VERSION }}-${{ hashFiles('.release-lui/platform/desktop/lui-desktop.opam') }}
+          root: C:/.opam
+          prefix: desktop-web-windows-2025-${{ runner.arch }}-${{ env.OCAML_VERSION }}-
+          key: &web-key desktop-web-windows-2025-${{ runner.arch }}-${{ env.OCAML_VERSION }}-${{ hashFiles('.release-lui/platform/desktop/lui-desktop.opam') }}
       - uses: ocaml/setup-ocaml@v3
-        if: steps.web-deps.outputs.cache-hit != 'true'
+        if: "!steps.web-deps.outputs.cache-matched-key"
         with:
           ocaml-compiler: ${{ env.OCAML_VERSION }}
           windows-compiler: mingw
           windows-environment: cygwin
           opam-pin: false
       - name: Select cached WebView2 switch
-        if: steps.web-deps.outputs.cache-hit == 'true'
+        if: steps.web-deps.outputs.cache-matched-key
         shell: bash
         env:
           CACHE_HIT: 'true'
@@ -576,6 +586,11 @@ jobs:
           opam install -y ./.release-lui/platform/desktop/lui-desktop.opam --deps-only
           if ($LASTEXITCODE) { throw 'Failed to install LUI host dependencies' }
           opam install -y ctypes-foreign re
+      - name: Persist WebView2 host toolchain
+        if: steps.web-deps.outputs.persist == 'true'
+        uses: ./.github/actions/save-desktop-switch
+        with:
+          key: *web-key
       - name: Assemble LUI Web for Windows 11 on Arm under x64 emulation
         run: |
           tar -xzf web-frontend.tar.gz
