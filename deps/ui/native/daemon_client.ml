@@ -128,6 +128,13 @@ let graph_name repo =
 
 let encode_graph repo = Graph_dir.encode_graph_dir_name (graph_name repo)
 
+let listed_graph_name entry =
+  if entry = "" || entry.[0] = '.' then None
+  else
+    match Graph_dir.decode_canonical_graph_dir_key entry with
+    | Some ("Unlinked graphs" | "backup") -> None
+    | name -> name
+
 let open_graph_folder repo =
   let dir = Filename.concat (graphs_dir ()) (encode_graph repo) in
   Host.open_url (Platform_native.resource_url dir)
@@ -417,17 +424,14 @@ let list_repo_names () : Wire.t list =
   if not (Sys.file_exists dir) then []
   else
     Sys.readdir dir |> Array.to_list
-    |> List.filter (fun name ->
-        let path = Filename.concat dir name in
-        name <> ""
-        && name.[0] <> '.'
-        && Sys.is_directory path
-        && Sys.file_exists (Filename.concat path "db.sqlite"))
     |> List.filter_map (fun entry ->
-        match Graph_dir.decode_canonical_graph_dir_key entry with
-        | Some name when name <> "Unlinked graphs" && name <> "backup" ->
-            Some (Wire.String ("logseq_db_" ^ name))
-        | _ -> None)
+        match listed_graph_name entry with
+        | None -> None
+        | Some name ->
+            let path = Filename.concat dir entry in
+            if Sys.is_directory path && Sys.file_exists (Filename.concat path "db.sqlite")
+            then Some (Wire.String ("logseq_db_" ^ name))
+            else None)
 
 (* ---------- attach + prewarm ---------- *)
 
@@ -608,6 +612,8 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
               resolve (Wire.Array (list_repo_names ())))
       | [ Wire.String "createGraph"; Wire.String repo ] ->
           boot_mark ("ipc createGraph " ^ repo);
+          if Option.is_none (listed_graph_name (encode_graph repo)) then
+            failwith "Graph name is reserved or hidden";
           run_lifecycle_create_graph repo;
           Host.enqueue (fun () -> resolve Wire.Nil)
       | [ Wire.String "db-worker-runtime"; Wire.String repo; options ] ->
