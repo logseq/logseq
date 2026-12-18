@@ -1254,9 +1254,11 @@
       (assert/assert-is-visible (loc/filter picker-chosen :has-text "New tag"))
       (util/wait-timeout 300)
       (assert/assert-have-count (list-row "Create tag") 0)
+      ;; nor after Esc: `esc-turns-down-create-tag-until-the-token-changes`
       (k/esc)
       (w/wait-for-not-visible picker)
-      (assert/assert-is-visible (list-row "Create tag")))
+      (util/wait-timeout 300)
+      (assert/assert-have-count (list-row "Create tag") 0))
 
     (testing "↵ on Convert converts the page, and its pill takes the tag"
       (w/fill input "")
@@ -1269,6 +1271,33 @@
       (is (wait-until #(some? (ls-api-call! :editor.getTag "Convertee"))))
       (assert/assert-is-visible (loc/filter tag-pill :has-text "#Convertee"))
       (assert/assert-have-count (list-row convert-row) 0)))
+  (close-omnibox!))
+
+(deftest esc-turns-down-create-tag-until-the-token-changes
+  (open-omnibox!)
+  (testing "`#zzq`, Esc (keep as text): the list doesn't offer Create tag in the picker's place"
+    (type-in-omnibox! "#zzq")
+    (w/wait-for picker)
+    (assert/assert-is-visible (loc/filter picker-chosen :has-text "New tag"))
+    (k/esc)
+    (w/wait-for-not-visible picker)
+    (picker-gone!)
+    (assert-input-value "#zzq")
+    (assert/assert-have-count (str results-list ".is-behind-tag-picker") 0)
+    (util/wait-timeout 300)
+    (assert/assert-have-count (list-row "Create tag") 0))
+
+  (testing "a letter typed in the token: the name is new, and the list offers Create tag again"
+    (util/press-seq "r" {:delay 20})
+    (assert-input-value "#zzqr")
+    (assert/assert-is-visible (list-row "Create tag")))
+
+  (testing "deleted back to `#zzq`: the picker offers New tag again"
+    (k/backspace)
+    (assert-input-value "#zzq")
+    (w/wait-for picker)
+    (assert/assert-is-visible (loc/filter picker-chosen :has-text "New tag"))
+    (is (empty? (ls-api-call! :editor.getTagsByName "zzq")) "nothing made"))
   (close-omnibox!))
 
 (def ^:private wikidata-api "**/w/api.php**")
