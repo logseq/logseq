@@ -1102,11 +1102,11 @@ let ensure_empty_download_db invoke_config repo =
       if count > 0 then Cli_effect.pure (Error (graph_db_not_empty repo count))
       else Cli_effect.pure (Ok ())
 
-let invoke_download_graph mode _config invoke_config repo graph_id graph_e2ee
-    subscription =
+let invoke_download_graph mode invoke_config repo graph_id graph_e2ee
+    ~schema_version subscription =
   Cli_effect.finally
     ( Transport.thread_api_db_sync_download_graph_by_id invoke_config ~repo
-        ~graph_id ~graph_e2ee
+        ~graph_id ~graph_e2ee ~schema_version
     >>= fun result ->
       Cli_effect.pure
         (match tagged_error_value result with
@@ -1129,9 +1129,13 @@ let check_download_access config invoke_config repo graph e2ee_password =
   | Error err -> Cli_effect.pure (Error err)
   | Ok (graph_id, remote) ->
       let graph_e2ee = remote_graph_e2ee remote in
+      let schema_version =
+        Option.bind (Edn_util.get remote "schema-version") Edn_util.as_string
+      in
       ensure_e2ee_password_available config invoke_config repo e2ee_password
         graph_e2ee
-      |> Cli_effect.map (Result.map (fun () -> (graph_id, graph_e2ee)))
+      |> Cli_effect.map
+           (Result.map (fun () -> (graph_id, graph_e2ee, schema_version)))
 
 let preflight_download config repo graph e2ee_password =
   match config.Cli_config.base_url with
@@ -1181,7 +1185,7 @@ let execute_download mode config repo graph progress progress_explicit
     Cli_effect.pure
       (Cli_result.error ~command:Command_id.Sync_download mode err)
   in
-  let download owned graph_id graph_e2ee () =
+  let download owned (graph_id, graph_e2ee, schema_version) () =
     Server_runtime.ensure_server owned repo ~create_empty_db:true >>= function
     | Error err -> fail err
     | Ok worker -> (
@@ -1200,15 +1204,15 @@ let execute_download mode config repo graph progress progress_explicit
             maybe_connect_download_progress owned download_config ~enabled
               ~graph_id
             >>= fun subscription ->
-            invoke_download_graph mode owned download_config repo graph_id
-              graph_e2ee subscription)
+            invoke_download_graph mode download_config repo graph_id graph_e2ee
+              ~schema_version subscription)
   in
   resolve_runtime_auth_if_available config >>= function
   | Error err -> fail err
   | Ok config -> (
       preflight_download config repo graph e2ee_password >>= function
       | Error err -> fail err
-      | Ok (graph_id, graph_e2ee) -> (
+      | Ok info -> (
           create_download_target config repo graph >>= function
           | Error err -> fail err
           | Ok generation ->
@@ -1216,7 +1220,7 @@ let execute_download mode config repo graph progress progress_explicit
               Cli_unix.with_rollback
                 ~succeeded:(fun result -> not (Cli_result.is_error result))
                 ~rollback:(rollback_download owned repo)
-                (download owned graph_id graph_e2ee)))
+                (download owned info)))
 
 let validate_asset repo graph asset =
   match Edn_util.as_map asset with
