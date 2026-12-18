@@ -55,6 +55,21 @@
                    (contains? task-groups (last item))))) commands))
     commands))
 
+(defn- new-node-title
+  "The `#`/`[[` popup's New tag / New page row as the Omnibox's tag picker
+   draws it: the label, then the typed name in the locale's quotes a tone
+   lighter. The row keeps its \"New tag name\" title, which choosing it
+   reads; nil for any other title."
+  [title]
+  (some (fn [[prefix label]]
+          (let [prefix (str prefix " ")]
+            (when (string/starts-with? title prefix)
+              [:span
+               [:span.text-gray-12 label] " "
+               [:span.text-gray-11 (t :select/quoted-value (subs title (count prefix)))]])))
+        [[(t :editor/new-tag) (t :editor/new-tag-label)]
+         [(t :editor/new-page) (t :editor/new-page-label)]]))
+
 (defn node-render
   [block q {:keys [db-tag?]}]
   (let [block' (if-let [id (:block/uuid block)]
@@ -96,9 +111,11 @@
              :else
              (icon-component/get-node-icon-cp block' {}))])
 
-        (let [title (let [alias (get-in block' [:alias :block/title])]
-                      (block-handler/block-unique-title block' {:alias alias}))]
-          (search-handler/highlight-exact-query title q))]])))
+        (or (when-not (:block/uuid block')
+              (new-node-title (str (:block/title block'))))
+            (let [title (let [alias (get-in block' [:alias :block/title])]
+                          (block-handler/block-unique-title block' {:alias alias}))]
+              (search-handler/highlight-exact-query title q)))]])))
 
 (hsx/defc commands
   [id format]

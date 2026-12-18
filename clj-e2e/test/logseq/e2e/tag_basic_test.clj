@@ -54,6 +54,30 @@
     (util/exit-edit)
     (assert-one-tag "lec")))
 
+(defn- popup-row-tones
+  "The popup's chosen row as its label (slate-12) and value (slate-11)."
+  []
+  (w/eval-js "(() => {
+     const row = document.querySelector('a.menu-link.chosen');
+     return [row.querySelector('.text-gray-12').textContent, row.querySelector('.text-gray-11').textContent];
+   })()"))
+
+(deftest new-tag-row-reads-like-the-tag-picker
+  (testing "`#`: New tag: then the typed name in curly quotes, a tone lighter"
+    (util/press-seq "#copytag951" {:delay 20})
+    (assert/assert-is-visible "a.menu-link.chosen:has-text('New tag: “copytag951”')")
+    (is (= ["New tag:" "“copytag951”"] (popup-row-tones)))
+    (k/esc)
+    (util/exit-edit)))
+
+(deftest new-page-row-reads-like-the-tag-picker
+  (testing "`[[`: New page:, the same"
+    (util/press-seq "[[copypage951" {:delay 20})
+    (assert/assert-is-visible "a.menu-link.chosen:has-text('New page: “copypage951”')")
+    (is (= ["New page:" "“copypage951”"] (popup-row-tones)))
+    (k/esc)
+    (util/exit-edit)))
+
 (def ^:private esc-key "{key: 'Escape', code: 'Escape'}")
 
 ;; keyCode: the shortcut handler that moves between blocks reads only that

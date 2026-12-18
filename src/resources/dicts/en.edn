@@ -532,7 +532,9 @@
  :editor/heading "Heading {1}"
  :editor/moving-blocks-count (fn [n] (str "Moving " n (if (> n 1) " blocks" " block")))
  :editor/new-page "New page"
+ :editor/new-page-label "New page:"
  :editor/new-tag "New tag"
+ :editor/new-tag-label "New tag:"
  :editor/no-block-selected-warning "There's no block selected, please select blocks first."
  :editor/paste "Paste"
  :editor/reference-node-use-page-ref "To reference a node, please use `[[]]`."
