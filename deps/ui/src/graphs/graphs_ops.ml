@@ -62,15 +62,19 @@ let invalid_chars name =
   if String.contains name '+' then out := '+' :: !out;
   List.rev !out
 
-let invalid_name name = invalid_chars name <> []
+let invalid_name name =
+  invalid_chars name <> [] || not (Platform.discoverable_graph_name name)
 
-let warn_invalid_name () =
-  let lines =
-    List.map (fun (character, label) -> Printf.sprintf "%c (%s)" character label)
-      (reserved_characters ())
-  in
-  Toast.show ~key:Toast.reserved_graph_name_key ~kind:"warning" ~duration:0
-    (String.concat "\n" (T.t "graph.validation/name-reserved-characters-warning" :: lines))
+let warn_invalid_name name =
+  if not (Platform.discoverable_graph_name name) then
+    Toast.error (T.t "graph.validation/name-reserved-error")
+  else
+    let lines =
+      List.map (fun (character, label) -> Printf.sprintf "%c (%s)" character label)
+        (reserved_characters ())
+    in
+    Toast.show ~key:Toast.reserved_graph_name_key ~kind:"warning" ~duration:0
+      (String.concat "\n" (T.t "graph.validation/name-reserved-characters-warning" :: lines))
 
 let is_demo repo =
   let suffixed = "Demo" in

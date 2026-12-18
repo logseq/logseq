@@ -45,7 +45,7 @@ let submit name_st cloud e2ee keys creating =
   if name = "" || Runtime.signal_get creating
      || (needs_key_preparation cloud e2ee && not (keys_ready (Runtime.signal_get keys))) then ()
   else if Graphs_ops.invalid_name name then
-    Graphs_ops.warn_invalid_name ()
+    Graphs_ops.warn_invalid_name name
   else if Graphs_ops.already_exists name then (
     Toast.error (T.already_exists name);
     Dialogs_state.close_named "new-graph")
