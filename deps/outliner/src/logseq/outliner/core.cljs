@@ -1511,6 +1511,19 @@
                 (every? #(contains? deleted-block-ids %) targets))))
        candidate-comments-areas))))
 
+(defn- validate-page-detachments
+  [db blocks]
+  (let [pages (filter #(and (ldb/internal-page? %) (:block/parent %)
+                            (not (string/blank? (:block/title %))))
+                      blocks)]
+    (when (seq pages)
+      ;; Two pages in separate namespaces can also collide with each other.
+      (let [tx (mapv #(vector :db/retract (:db/id %) :block/parent) pages)
+            detached-db (:db-after (d/with db tx))]
+        (doseq [page pages]
+          (outliner-validate/validate-unique-by-name-and-tags
+           detached-db (:block/title page) (d/entity detached-db (:db/id page))))))))
+
 (defn ^:api ^:large-vars/cleanup-todo delete-blocks
   "Delete blocks from the tree.
 
@@ -1541,6 +1554,7 @@
                                  :i18n-key :node/built-in-cant-delete-error
                                  :type :error}})))
     (when (seq top-level-blocks)
+      (validate-page-detachments db top-level-blocks)
       (let [from-property (:logseq.property/created-from-property start-block)
             default-value-property? (and (:logseq.property/default-value from-property)
                                          (not= (:db/id start-block)

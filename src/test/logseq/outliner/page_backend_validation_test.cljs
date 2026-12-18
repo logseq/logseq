@@ -14,6 +14,22 @@
            #"Page name can't include \"#\"."
            (outliner-page/create! conn title {}))))))
 
+(deftest detaching-a-page-must-not-create-a-duplicate-root
+  (let [conn (db-test/create-conn-with-blocks
+              [{:page {:block/title "child"}}
+               {:page {:block/title "Parent"}}
+               {:page {:block/title "Nested"}}])
+        parent-id (:db/id (ldb/get-page @conn "Parent"))
+        nested (ldb/get-page @conn "Nested")]
+    (d/transact! conn [{:db/id (:db/id nested)
+                        :block/title "Child" :block/name "child"
+                        :block/parent parent-id :block/order "a1"}])
+    (is (thrown-with-msg?
+         js/Error #"Duplicate page"
+         (outliner-op/apply-ops! conn [[:delete-blocks [[(:block/uuid nested)] {}]]]
+                                 {:outliner-op :delete-blocks})))
+    (is (= parent-id (:db/id (:block/parent (d/entity @conn (:db/id nested))))))))
+
 (deftest refused-page-title-save-must-not-block-a-sibling-view-insert
   (let [conn (db-test/create-conn-with-blocks
               [{:page {:block/title "Slash Test"}
