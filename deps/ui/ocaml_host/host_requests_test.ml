@@ -4422,9 +4422,11 @@ let () = with_test_entry (fun () ->
       let inks=Hashtbl.create 16 in
       let scene=Lui_host.scene host in
       let expected id =
-        let token = if not hovered || id = contents_button then "foreground"
-          else if Lui_store.string_prop store id "variant"=Some "outline"
-          then "hsl(var(--accent-foreground))" else "hsl(var(--secondary-foreground))" in
+        let token =
+          if id = contents_button then "foreground"
+          else if Lui_store.string_prop store id "variant" = Some "outline" then
+            if hovered then "hsl(var(--foreground))" else "hsl(var(--foreground) / 0.82)"
+          else if hovered then "hsl(var(--secondary-foreground))" else "foreground" in
         Option.get (Theme_vars.color_of token) in
       Lui_paint.paint {Lui_paint.default_hooks with color_of=Theme_vars.color_of;
         layout=(fun id -> Lui_paint.placement_of_rect (Option.get (Lui_host.layout_rect host id)));
@@ -13521,8 +13523,8 @@ let () = with_test_entry (fun () ->
           let table_rect=Option.get (Lui_layout.rect layout table) in
           check (Printf.sprintf
             "Native reference tables must follow the resized sidebar content width (width=%.1f, scale=%.0f, actual=%.1f, expected=%.1f)"
-            width scale table_rect.w ((width-.48.)*.scale))
-            (abs_float (table_rect.w-.(width-.48.)*.scale)<0.1);
+            width scale table_rect.w ((width-.40.)*.scale))
+            (abs_float (table_rect.w-.(width-.40.)*.scale)<0.1);
           let rows=Lui_store.child_ids store table in
           let header=List.hd rows in
           let columns=List.map (fun cell -> Option.get (Lui_layout.rect layout cell))
@@ -13534,7 +13536,7 @@ let () = with_test_entry (fun () ->
                 (abs_float (expected.Lui_scene.x-.actual.x)<0.1 &&
                  abs_float (expected.w-.actual.w)<0.1))
               columns (Lui_store.child_ids store row)) rows)
-          (List.filter (fun id -> Lui_store.kind store id="table") ids)) [512.;400.;900.];
+          (List.filter (fun id -> Lui_store.kind store id="table") ids)) [512.;320.;400.;900.];
       let search_rect=Option.get (Lui_layout.rect layout search) in
       Printf.printf "native shortcut help scale=%.0f search y=%.1f width=%.1f\n%!" scale search_rect.y search_rect.w;
       check "Embedded keymap search must follow the complete syntax reference" (search_rect.y>600.*.scale);

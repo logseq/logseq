@@ -487,6 +487,10 @@ let application_font_family ~apple () =
   let font = current_editor_font () in
   editor_font_family ~apple (if font.fglobal then font.ftype else "default")
 
+let interface_font_family ~apple () =
+  let font = current_editor_font () in
+  if font.fglobal then editor_font_family ~apple font.ftype else "system-ui, sans-serif"
+
 let write_editor_font cfg =
   Ui_services.storage_set "editor-font"
     (Ui_services.storage_quote

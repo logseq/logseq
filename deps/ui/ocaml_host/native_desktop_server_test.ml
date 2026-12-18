@@ -203,6 +203,14 @@ let test_server_control () =
          ; server_token_value = "control-token"
          } ])
     "server control did not persist token metadata";
+  Native_server_control.receive_switches control ~http:true ~mcp:false;
+  let service = Option.get (Ui_services.desktop_server ()) in
+  check (service.server_set_mcp_enabled true = Ok ()) "could not enable MCP";
+  let state = Native_server_control.get_state control in
+  check (state.server_mcp_enabled && state.server_status = "running"
+         && (Native_server_config.load ~path ()).mcp_enabled
+         && state.server_tokens = [token])
+    "MCP should reconfigure the running server without losing tokens";
   (match Native_server_control.restart control with
    | Ok () -> ()
    | Error error -> failwith ("server control failed to restart: " ^ error));

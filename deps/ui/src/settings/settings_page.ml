@@ -31,7 +31,7 @@ let storage_row ~key ~label ?label_extra ?detail ?density ?binding_hint ~key_
   C.toggle_row ~key ~label ?label_extra ?detail ?density ?binding_hint
     ~on:(S.storage_bool key_ ~default) ~on_checked ()
 
-let shortcut_hint = Settings_shortcuts.shortcut_hint
+let shortcut_hint ~key id = Settings_shortcuts.shortcut_hint ~key id
 
 (* show-brackets and wide-mode appear in both the editor pane and the
    appearance popup — same row spec, different DOM key *)
@@ -168,20 +168,10 @@ let date_format_row ctx =
          ~text:(T.t "settings.editor/custom-date-format") ())
     ~control:
       (column ~key:"dfmt-w" ~max_width:320 ~cross:`stretch
-         [ Ui_components.with_props
-             [Ui_components.Prop.font_size "0.875rem"]
-             (select ~key:"dfmt-s" ~label:(T.t "settings.editor/custom-date-format")
-             ~width:C.field_width ~height:C.field_height ~corner_radius:6
-             ~padding_horizontal:8 ~padding_vertical:0
-             ~border_width:1 ~border_color:"hsl(var(--border))"
-             ~background:"hsl(var(--background))"
-             ~text:current
+         [ V.select_trigger ~key:"dfmt-s" ~label:(T.t "settings.editor/custom-date-format")
+             ~width:C.field_width ~text:current ~opened:mst
              ~disabled:(reactive (fun (s : S.t) ->
-               s.journal_uuid = None || s.date_format_saving) (S.signal ()))
-             ~on_press:(fun _ ->
-               Signal.set mst (not (Runtime.signal_get mst));
-               Runtime.flush ())
-             [])
+               s.journal_uuid = None || s.date_format_saving) (S.signal ())) ()
          ; reactive ~equal:( == ) (fun open_ ->
              if open_ then dfmt_menu ~scope:ctx.ui_scope ~key:"dfmt" mst options current
              else spacer ~key:"dfmt-m-x" [])
@@ -523,10 +513,8 @@ module Account_settings = struct
     let close () = Runtime.signal_set opened false in
     (column ~key ~min_width:0 ~gap:4
       [caption label;
-       Ui_components.with_props [Ui_components.Prop.font_size "0.875rem"]
-         (select ~height:C.field_height ~border_width:1 ~border_color:"var(--lx-gray-06)" ~corner_radius:6
-         ~label ~text:(reactive (fun id -> Option.value ~default:"" (List.assoc_opt id options)) selected)
-         ~on_press:(fun _ -> Runtime.signal_set opened (not (Signal.get (Signal.value opened)))) []);
+       V.select_trigger ~label ~opened
+         ~text:(reactive (fun id -> Option.value ~default:"" (List.assoc_opt id options)) selected) ();
        if_ ~test:(Signal.value opened)
           (Ui_components.menu_card ~key:(key ^ "-menu") ~anchor:`below ~anchor_alignment:`start
              ~max_height:288 ~on_dismiss:(fun _ -> close ())
@@ -942,8 +930,7 @@ let pane_of ~keymap ms ctx tab =
   match tab with
   | "editor" -> editor_pane ctx
   | "keymap" ->
-      Ui_components.with_props [Ui_components.Prop.padding_top 0]
-        (Settings_shortcuts.keymap_pane ~state:keymap ~embedded:true ())
+      Settings_shortcuts.keymap_pane ~state:keymap ~placement:`Settings ()
   | "advanced" -> advanced_pane ()
   | "features" -> features_pane ctx
   | "developer" -> developer_pane ()
@@ -990,7 +977,9 @@ let article ~window ~items ~keymap ~query ~results ms ctx =
 let inner ?(window = false) ms : t =
  Lui_elements.scoped (fun ctx ->
   S.ensure ctx;
-  S.activate ();
+  (* The native window can lay out General before a graph is attached.
+     Only consume the requested tab and read journal settings once ready. *)
+  if not window || (Runtime.model ()).Model.phase = Model.Ready then S.activate ();
   let items = nav_items () in
   let field, query, clear, results = N.search_settings ~updates:(Option.is_some !updater) items ctx in
   let keymap = Signal.state ctx.Lui_ui.ui_scheduler (Settings_shortcuts.initial_keymap ()) in
@@ -1014,7 +1003,13 @@ let inner ?(window = false) ms : t =
               ~orientation:(reactive (fun viewport -> if viewport>=768. then `horizontal else `vertical) viewport)
               ~cross:`stretch children)) ]
   in
-  let root = column ~key:"settings" ~accessibility_identifier:"settings" in
+  let root children =
+    Ui_parts.string_prop Lui_protocol.FontFamily
+      ~value:(reactive (fun _ ->
+        S.interface_font_family ~apple:(Lui_ui.host ctx = Lui_protocol.SwiftUIHost) ()) (S.signal ()))
+      (column ~key:"settings" ~accessibility_identifier:"settings"
+         ~foreground:Ui_components.control_foreground children)
+  in
   if window then
     Ui_components.with_props [Ui_components.Prop.height_viewport 1.]
       (root [N.header ~items ~window:true ~keymap:false;

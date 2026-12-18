@@ -46,6 +46,7 @@ type desktop_server = {
   server_restart : unit -> (unit, string) result;
   server_set_config : server_config_patch -> (unit, string) result;
   server_set_feature_enabled : bool -> unit;
+  server_set_mcp_enabled : bool -> (unit, string) result;
 }
 
 (* Application tokens delivered to the body scope on both hosts.

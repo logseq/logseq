@@ -484,6 +484,20 @@ let restore_active_theme () =
           clear_theme_generation ())
   | None -> clear_theme_generation ()
 
+(* A theme installed by another window may not exist in this process's
+   catalog yet. Rescan before deciding that its selection is obsolete. *)
+let refresh_active_theme () =
+  ignore (scan ());
+  match Option.bind (active_theme_pref ()) find with
+  | Some ({manifest = {kind = Plugin_manifest.Theme _; _}; _} as pkg)
+    when not (List.mem pkg.manifest.id (read_prefs ()))
+         && (pkg.loaded = None || main_stamp pkg <> pkg.attempted_stamp) ->
+      unload_package pkg;
+      ignore (load_package pkg)
+  | _ ->
+      restore_active_theme ();
+      reapply_theme ()
+
 (* Startup entry: scan the store and hot-load every enabled package.
    Safe to call again after a manual rescan; already-loaded packages are
    skipped by load_package. *)

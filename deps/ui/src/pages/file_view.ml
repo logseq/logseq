@@ -163,22 +163,11 @@ let controller ~repo ~path : t =
       (fun (status : unit Ui_effect.load) ->
         match status with
         | Ui_effect.Ready () ->
-            (* cljs extensions__code > code-lang + code-editor > textarea *)
-            row ~key:"ec" ~style_class:"extensions__code"
-              ~grow:1.
-              [ text ~key:"cl"
-                  ~value:(String.lowercase_ascii ext)
-                  ~style_class:"extensions__code-lang" []
-              ; row ~key:"ce"
-                  ~style_class:"code-editor"
-                  ~grow:1.
-                  ~data_attrs:[ ("style", "width:100%") ]
-                  [ Logseq_codemirror.file_editor ~key:"fe" ~uuid:path
-                      ~lang:ext
-                      ~value:(Signal.get (Signal.value draft_st))
-                      ~id:"ls-file-editor" ~style_class:"ls-file-textarea"
-                      ~on_input:on_edit ~on_commit:commit_current () ]
-              ]
+            row ~key:"ce" ~style_class:"code-editor" ~min_width:0 ~grow:1.
+              [ Logseq_codemirror.file_editor ~key:"fe" ~uuid:path ~lang:ext
+                  ~value:(Signal.get (Signal.value draft_st))
+                  ~id:"ls-file-editor" ~style_class:"ls-file-textarea"
+                  ~on_input:on_edit ~on_commit:commit_current () ]
         | Ui_effect.Failed _ ->
             row ~key:"ec" ~cross:`center ~gap:8
               [ text ~key:"fe-err" ~value:(I18n.t "file/load-error") []
@@ -188,7 +177,7 @@ let controller ~repo ~path : t =
             text ~key:"ec-loading" ~value:(I18n.t "ui/loading") [])
       (Signal.value load_st)
   in
-  (column ~key:"file" ~style_class:"ls-file-page page" ~padding:16 ~grow:1.
+  (column ~key:"file" ~style_class:"ls-file-page page" ~padding:16 ~gap:12 ~grow:1.
      [ heading ~key:"ft" ~level:`h1 ~value:path ~style_class:"page-title" []
      ; editor ()
      ; save_status ()

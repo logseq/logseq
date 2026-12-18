@@ -49,32 +49,24 @@ let keymap_binding ~key (b : Keymap_data.binding) =
           ];
       ]
 
-(* Effective-binding hint for settings rows: resolves the command's
-   current keymap binding (user overrides over defaults) instead of a
-   literal shortcut string, so disabled or reassigned shortcuts stop
-   advertising stale keys. shortcut_rev mirrors Keymap_data.revision;
-   on_shortcuts_changed is the only change signal keymap_data exposes,
-   so the hook is chained onto whatever owner already installed it
-   (the native host uses it for the quick-capture hotkey). *)
-let shortcut_rev_st : int Signal.state option ref = ref None
-let shortcut_rev_hooked = ref false
+let binding_text (b : Keymap_data.binding) =
+    String.split_on_char ' ' b.data
+    |> List.map (fun stroke ->
+        String.concat (if Ui_services.env_is_mac () then "" else "+") (Keymap_record.keycaps stroke))
+    |> String.concat "  "
 
-let shortcut_rev_state () =
-  match !shortcut_rev_st with
-  | Some st -> st
-  | None ->
-      let st = Signal.state (Signal.scheduler ()) (Keymap_data.revision ()) in
-      shortcut_rev_st := Some st;
-      if not !shortcut_rev_hooked then begin
-        shortcut_rev_hooked := true;
-        let previous = !Keymap_data.on_shortcuts_changed in
-        Keymap_data.on_shortcuts_changed := (fun () ->
-            previous ();
-            Runtime.signal_set st (Keymap_data.revision ()))
-      end;
-      st
+let reference_keycap ?key ?data_attrs value =
+  text ?key ?data_attrs ~font_size:"0.8125rem" ~font_weight:400 ~line_height:"1.125rem"
+    ~background:Ui_components.row_hover ~corner_radius:5 ~padding_horizontal:7 ~padding_vertical:3
+    ~foreground:Ui_components.control_foreground ~value []
 
-let shortcut_hint ~key id : t =
+let reference_binding ~key (binding : Keymap_data.binding) =
+  reference_keycap ~key ~data_attrs:["data-shortcut-binding", binding.data] (binding_text binding)
+
+let shortcut_hint ?(render = keymap_binding) ~key id : t =
+ scoped (fun ctx ->
+  let revision = Signal.state ctx.ui_scheduler (Keymap_data.revision ()) in
+  Keymap_data.on_shortcuts_changed ~scope:ctx.ui_scope (Runtime.signal_set revision);
   reactive
     (fun _ ->
       let mac = Ui_services.env_is_mac () in
@@ -83,12 +75,12 @@ let shortcut_hint ~key id : t =
           row ~key ~cross:`center ~gap:6 ~min_width:0 ~flex_wrap:`wrap
             (List.mapi
                (fun i binding ->
-                 keymap_binding ~key:(key ^ "-b" ^ string_of_int i)
+                 render ~key:(key ^ "-b" ^ string_of_int i)
                    (Keymap_data.binding_of_data ~mac binding))
                bindings)
       | Keymap_data.Unbound | Keymap_data.Disabled | Keymap_data.Binds [] ->
           Logseq_el.nothing)
-    (Signal.value (shortcut_rev_state ()))
+    (Signal.value revision))
 
 (* ---- keymap pane (components/shortcut.cljs page) ---- *)
 
@@ -125,6 +117,7 @@ let keymap_pill st ~key ~title filter =
         ; Ui_components.Prop.font_size "0.75rem"
         ; Ui_components.Prop.line_height "1rem"
         ; Ui_components.Prop.cursor `pointer
+        ; Ui_components.Prop.hover_border "hsl(var(--foreground) / 0.32)"
         ; Ui_components.Prop.hover_foreground "inherit"
         ]
         (Ui_parts.string_prop Lui_protocol.AccessibilityLabel
@@ -260,7 +253,7 @@ let keymap_recorder ~anchor st : t =
         [
           text ~font_size:"0.75rem" ~line_height:"16px" ~font_weight:500
             ~padding_horizontal:16 ~padding_vertical:8
-            ~foreground:"var(--lx-gray-11)"
+            ~foreground:Ui_components.control_secondary
             ~on_press_detail:(fun _ -> keymap_focus_recorder ())
             ~value:(I18n.t "keymap/keystroke-filter")
             [];
@@ -271,7 +264,7 @@ let keymap_recorder ~anchor st : t =
                 (fun model ->
                   if model.km_keys = [] then
                     text ~font_size:"0.875rem" ~min_height:24
-                      ~foreground:"var(--lx-gray-11)"
+                      ~foreground:Ui_components.control_secondary
                       ~value:(I18n.t "keymap/press-keys-to-filter")
                       []
                   else
@@ -322,13 +315,13 @@ let keymap_recorder ~anchor st : t =
                 (row ~key:"remove-filter-hint" ~cross:`center ~gap:4
                    [
                      text ~font_size:"0.75rem" ~line_height:"16px"
-                       ~foreground:"var(--lx-gray-11)"
+                       ~foreground:Ui_components.control_secondary
                        ~value:(I18n.t "keymap/hint-remove")
                        [];
                      Ui_components.shortcut_keycaps ~key:"remove-key" ~style:`separate (Keymap_record.keycaps "backspace");
                    ]);
               text ~font_size:"0.75rem" ~line_height:"16px"
-                ~foreground:"var(--lx-gray-11)"
+                ~foreground:Ui_components.control_secondary
                 ~value:(I18n.t "keymap/hint-close")
                 [];
               text ~key:"escape" ~font_size:"0.75rem" ~line_height:"16px"
@@ -401,7 +394,7 @@ let keymap_escape st =
   if String.trim current.km_query = "" then Ui_services.dom_focus_body ()
   else Runtime.signal_set st { current with km_query = "" }
 
-let keymap_controls ?editing ~identifier ?on_appear ?search_identifier st =
+let keymap_controls ?(sidebar = false) ?editing ~identifier ?on_appear ?search_identifier st =
   let categories =
     List.filter_map
       (function Keymap_data.Category title -> Some title | _ -> None)
@@ -411,13 +404,13 @@ let keymap_controls ?editing ~identifier ?on_appear ?search_identifier st =
     [ Ui_components.Prop.position `sticky
     ; Ui_components.Prop.inset_top 0.
     ; Ui_components.Prop.z_index 10
-    ; Ui_components.Prop.padding_top 20
+    ; Ui_components.Prop.padding_top (if sidebar then 6 else 20)
     ; Ui_components.Prop.padding_bottom 5
     ]
   (column ~key:"km-ctl" ~style_class:"cp__shortcut-page-x-pane-controls" ~gap:8
     ~accessibility_identifier:identifier ?on_appear
-    ~padding_horizontal:16
-    ~background:"hsl(var(--background))"
+    ~padding_horizontal:(if sidebar then 4 else 16)
+    ~background:(if sidebar then Ui_components.sidebar_panel_background else "hsl(var(--background))")
     [
       row ~key:"km-tb" ~style_class:"shortcut-toolbar-row" ~cross:`center
         ~main:`space_between ~flex_wrap:`wrap ~gap:12
@@ -425,7 +418,7 @@ let keymap_controls ?editing ~identifier ?on_appear ?search_identifier st =
           box ~key:"km-sw-w" ~grow:1. ~min_width:0
             [
               Ui_components.search_row ~key:"km-sw" ~height:30 ~radius:15
-                ~font_size:"0.875rem" ~pad_left:28 ~pad_right:28 ~autofocus:true
+                ~font_size:"0.875rem" ~pad_left:28 ~pad_right:28 ~autofocus:(not sidebar)
                 ~placeholder:(T.t "keymap/search-placeholder")
                 ~text_signal:(reactive (fun s -> s.km_query) (Signal.value st))
                 ~clear_label:(I18n.t "keymap/clear-search")
@@ -514,13 +507,14 @@ let keymap_category = function
   | _ -> "shortcut.category/others"
 
 let keymap_th ~key ~collapsed ~on_press label =
+  Ui_components.row_feedback @@
   list_item ~key ~style_class:"th" ~on_press ~min_height:30
     ~padding_horizontal:10 ~corner_radius:6
     [ row ~grow:1. ~min_width:0 ~main:`space_between ~cross:`center ~gap:8
         [ text ~key:(key ^ "s") ~style_class:"ls-th-strong"
             ~font_size:"0.875rem" ~line_height:"1.25rem" ~font_weight:600
             ~grow:1. ~min_width:0 ~value:(T.t (keymap_category label)) []
-        ; icon ~key:(key ^ "i") ~style_class:"ls-row" ~size:`sm
+        ; icon ~key:(key ^ "i") ~style_class:"ls-row" ~size:`sm ~foreground:Ui_components.control_secondary
             ~name:(if collapsed then `app "chevron-right" else `app "chevron-down") [] ] ]
 
 let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
@@ -583,9 +577,8 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
     else if ev.key = Some "Backspace" && strokes = [] then
       (match List.rev (Keymap_data.bindings id) with
        | [] -> ()
-       | _ :: rest -> persist (T.t "keymap/shortcut-removed") (fun () ->
-           Keymap_data.apply_binding_changes
-             [id, Keymap_data.binding_value (List.rev rest)]))
+       | value :: _ -> persist (T.t "keymap/shortcut-removed")
+           (fun () -> Keymap_data.remove_binding id value))
     else if evaluated && conflicts.exact <> [] then ()
     else match Keymap_record.key ev with
       | None -> ()
@@ -621,9 +614,7 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
                 ; Ui_components.icon_button ~variant:`ghost ~size:`icon
                     ~width:24 ~height:24 ~padding:4 ~icon:(`app "x") ~label:(T.t "keymap/remove-binding")
                     ~on_press:(fun _ -> persist (T.t "keymap/shortcut-removed") (fun () ->
-                        let bindings = Keymap_data.bindings id
-                          |> List.filter (fun value -> not (Keymap_data.same_binding value binding.data)) in
-                        Keymap_data.apply_binding_changes [id, Keymap_data.binding_value bindings])) [] ])
+                        Keymap_data.remove_binding id binding.data)) [] ])
               (current ()).bindings)) (Signal.value saved)
         ; text ~value:(T.t (if global_capture then "keymap/press-a-global-shortcut"
                             else "keymap/press-a-shortcut")) []
@@ -647,7 +638,7 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
                 @ List.map (fun row ->
                   text ~value:(T.t1 "keymap/also-used-for-action" (keymap_label row)) []) conflicts.cross_context))))
             (Signal.value draft)
-        ; reactive (fun (_, snapshot, message) ->
+        ; reactive (fun (expected, snapshot, message) ->
             row ~gap:8 ~min_width:0 ~flex_wrap:`wrap
               ([text ~value:message []] @ match snapshot with
                | None -> []
@@ -655,7 +646,7 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
                    [Ui_components.button ~variant:`ghost ~size:`sm
                      ~text:(T.t "keymap/undo") ~on_press:(fun _ ->
                        cancel ();
-                       match Keymap_data.save_shortcuts snapshot with
+                       match Keymap_data.save_shortcuts ~expected snapshot with
                        | () ->
                            let revision = Keymap_data.revision () in
                            Runtime.signal_set st { (Runtime.signal_get st) with km_revision = revision };
@@ -666,7 +657,7 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
         ; divider ~height:1 ~background:"hsl(var(--border))" []
         ; reactive (fun (keys, evaluated) _ ->
             let hint label keys = row ~gap:4 ~cross:`center
-              [text ~font_size:"12px" ~foreground:"var(--lx-gray-11)"
+              [text ~font_size:"12px" ~foreground:Ui_components.control_secondary
                 ~value:(T.t label) []; keymap_recorded_keys keys] in
             let conflict = (Keymap_data.binding_conflicts id (String.concat " " keys)).exact <> [] in
             row ~gap:8 ~min_width:0 ~main:`space_between ~cross:`center
@@ -696,16 +687,11 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
         ]
     ]))
 
-let binding_text (b : Keymap_data.binding) =
-    String.split_on_char ' ' b.data
-    |> List.map (fun stroke ->
-        String.concat (if Ui_services.env_is_mac () then "" else "+") (Keymap_record.keycaps stroke))
-    |> String.concat "  "
-
 let keymap_row st editing ~key ~anchor (r : Keymap_data.row) =
   let open Keymap_data in
   let id = command_id r.title in
   let editing_row selected = selected = Some (id, anchor) in
+  Ui_components.row_feedback @@
   list_item ~key ~style_class:"shortcut-row" ~accessibility_identifier:anchor
     ~min_height:38 ~padding_vertical:6 ~padding_horizontal:10
     ~on_press:(fun _ -> Runtime.signal_set st
@@ -726,13 +712,14 @@ let keymap_row st editing ~key ~anchor (r : Keymap_data.row) =
                   (effective_shortcut id)
               in
               let prompt value =
-                text ~font_size:"0.8125rem" ~foreground:"var(--ls-secondary-text-color)" ~value []
+                text ~font_size:"0.8125rem" ~foreground:Ui_components.control_secondary ~value []
               in
               let bindings =
                 if current.unset then [prompt (T.t "keymap/record-shortcut")]
                 else if Keymap_data.disabled current then [prompt (T.t "keymap/disabled")]
                 else List.mapi (fun i (binding : binding) ->
-                  text ~key:(key ^ "b" ^ string_of_int i) ~font_size:"0.875rem" ~font_weight:600
+                  text ~key:(key ^ "b" ^ string_of_int i) ~font_size:"0.8125rem" ~font_weight:400
+                    ~foreground:Ui_components.control_foreground ~letter_spacing:0.35
                     ~data_attrs:["data-shortcut-binding", binding.data] ~value:(binding_text binding) [])
                     current.bindings
               in
@@ -743,14 +730,14 @@ let keymap_row st editing ~key ~anchor (r : Keymap_data.row) =
                 ~min_height:26 ~padding_horizontal:6 ~flex_wrap:`wrap ~corner_radius:6
                 ~border_width:1
                 ~background:(if current.unset || Keymap_data.disabled current then "var(--lx-gray-04)"
-                             else "var(--lx-gray-06)")
+                             else Ui_components.row_hover)
                 (if Keymap_data.custom current then
                    box ~width:6 ~height:6 ~corner_radius:3 ~background:"hsl(var(--primary))"
                      ~style_class:"shortcut-status-label" [] :: bindings
                  else bindings)))
             (Signal.value st)
         ]
-    ; (if command_id r.title = Keymap_data.quick_capture_id then
+    ; (if id = Keymap_data.quick_capture_id then
          reactive (fun _ _ ->
            let desired = Keymap_data.effective_quick_capture_hotkey () in
            let failed = S.quick_capture_failed () in
@@ -763,7 +750,9 @@ let keymap_row st editing ~key ~anchor (r : Keymap_data.row) =
         (keymap_editor ~anchor st editing r)
     ]
 
-let keymap_pane ?state ?(embedded=false) () : t =
+let keymap_pane ?state ?(placement = `Standalone) () : t =
+ let sidebar = placement = `Sidebar in
+ let embedded = sidebar || placement = `Settings in
  Lui_elements.scoped (fun context ->
   S.ensure context;
   let viewport = Ui_services.viewport_height_signal
@@ -785,6 +774,8 @@ let keymap_pane ?state ?(embedded=false) () : t =
     | Some state -> state
     | None -> Signal.state context.Lui_ui.ui_scheduler (initial_keymap ())
   in
+  Keymap_data.on_shortcuts_changed ~scope:context.ui_scope
+    (fun km_revision -> Signal.update st (fun current -> { current with km_revision }); Runtime.flush ());
   let editing = Signal.state context.Lui_ui.ui_scheduler None in
   let search_identifier = identifier ^ "-search" in
   Ui_services.dom_subscribe_field_key ~scope:context.ui_scope ~identifier:search_identifier
@@ -845,7 +836,7 @@ let keymap_pane ?state ?(embedded=false) () : t =
     else
       Ui_components.with_props [Ui_components.Prop.overflow `visible]
         (column ~key:"km-ul" ~style_class:"ls-plain-list"
-          ~gap:16 ~padding_horizontal:16 ~padding_vertical:8 (sections "" [] [] items))
+          ~gap:16 ~padding_horizontal:(if sidebar then 0 else 16) ~padding_vertical:8 (sections "" [] [] items))
   in
   let results_container children =
     Ui_components.with_props [Ui_components.Prop.padding_bottom 16]
@@ -858,14 +849,13 @@ let keymap_pane ?state ?(embedded=false) () : t =
      [
        Ui_components.Prop.font_size "0.875rem";
        Ui_components.Prop.line_height "1.25rem";
-       Ui_components.Prop.padding_top (if embedded then 12 else 0);
      ]
      (column ~key:"pane-keymap" ~style_class:"cp__shortcut-page-x" ~grow:(if embedded then 0. else 1.)
         ~min_height:0
         [
-          keymap_controls ~editing ~identifier ~search_identifier
+          keymap_controls ~sidebar ~editing ~identifier ~search_identifier
             ~on_appear:(fun _ -> measure_header ()) st;
-          Ui_components.with_props [Ui_components.Prop.padding_horizontal 24; Ui_components.Prop.padding_top 4]
+          Ui_components.with_props [Ui_components.Prop.padding_horizontal (if sidebar then 8 else 24); Ui_components.Prop.padding_top 4]
             (Ui_components.form_desc ~key:"shortcut-help" ~value:(T.t "keymap/filter-help"));
           results_container
             [

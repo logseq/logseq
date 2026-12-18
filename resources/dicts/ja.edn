@@ -1728,6 +1728,7 @@
  :settings.advanced/disable-sentry "使用状況データと診断内容をLogseqへ送信します。"
  :settings.advanced/disable-sentry-desc "Logseqはあなたのローカルなグラフを決して取得しませんし、あなたのデータを売ることも決してありません。 "
  :settings.advanced/network-proxy "ネットワークプロキシ"
+ :settings.advanced/server-url-warning "Logseq の認証トークンはこのサーバーに送信されるため、信頼できる URL のみを使用してください。"
 
  :settings.ai/enable-mcp-server "MCPサーバーを有効化"
  :settings.ai/enable-mcp-server-desc "MCPサーバーを有効にしてAI連携を可能にします"
@@ -1795,13 +1796,13 @@
  :settings.sync-server/reset "デフォルトに戻す"
  :settings.sync-server/save-success "同期サーバー URL を保存しました。"
  :settings.sync-server/url "同期サーバー URL"
- :settings.sync-server/url-desc "セルフホスト同期用のカスタム HTTPS 同期サーバー URL を設定します。Logseq の認証トークンはこのサーバーに送信されるため、信頼できる URL のみを使用してください。空のままにすると、公式の Logseq Sync を使用します。"
+ :settings.sync-server/url-desc "セルフホスト同期用のカスタム HTTPS 同期サーバー URL を設定します。空のままにすると、公式の Logseq Sync を使用します。"
  :settings.sync-server/url-invalid-error "URL は https:// または http:// で始まる必要があります"
 
  :settings-page/publish-server-url "公開サーバー URL"
  :settings-page/publish-server-url-cleared "公開サーバー URL をクリアしました。公式の Logseq Publish を使用します。"
  :settings-page/publish-server-url-default "Logseq Publish"
- :settings-page/publish-server-url-desc "セルフホストのシングルページ公開用に、カスタム HTTPS 公開サーバー URL を設定します。Logseq の認証トークンはこのサーバーに送信されるため、信頼できる URL のみを使用してください。空のままにすると、公式の Logseq Publish サービスを使用します。"
+ :settings-page/publish-server-url-desc "セルフホストのシングルページ公開用に、カスタム HTTPS 公開サーバー URL を設定します。空のままにすると、公式の Logseq Publish サービスを使用します。"
  :settings-page/publish-server-url-reset "デフォルトに戻す"
  :settings-page/publish-server-url-saved "公開サーバー URL を保存しました。"
 

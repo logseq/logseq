@@ -48,9 +48,8 @@ let settings context model send =
         (stack ~key:"settings-window"
            [ reactive ~equal:(fun (a : Model.t) b -> a.phase = b.phase)
                (fun (m : Model.t) -> match m.phase with
-                | Ready -> Settings_page.window ms
-                | Failed message -> text ~value:message []
-                | Booting -> Logseq_el.nothing) ms
+                | Booting | Ready -> Settings_page.window ms
+                | Failed message -> text ~value:message []) ms
            ; Chrome.overlays ms ]))
   in
   with_shell shell context model send

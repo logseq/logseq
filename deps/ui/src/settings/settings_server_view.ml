@@ -51,17 +51,6 @@ let status_label status =
   in
   String.uppercase_ascii (T.t key)
 
-let set_mcp_enabled service state_signal checked =
-  if checked then service.Ui_services.server_set_feature_enabled true;
-  let result =
-    service.Ui_services.server_set_config
-      { empty_patch with patch_mcp_enabled = Some checked }
-  in
-  if apply_result result then
-    match Signal.get state_signal with
-    | state when running state -> ignore (service.Ui_services.server_restart ())
-    | _ -> ()
-
 let server_rows : t =
  Lui_elements.scoped (fun ctx ->
   match server_service_state ctx with
@@ -77,7 +66,7 @@ let server_rows : t =
                  ~value:(T.t "settings.ai/enable-mcp-server-desc")]
             ~on_signal:(reactive (fun (state : Ui_services.server_state) ->
                 state.server_mcp_enabled) state)
-            ~on_checked:(fun checked -> set_mcp_enabled service state checked) () ])
+            ~on_checked:(fun checked -> ignore (apply_result (service.server_set_mcp_enabled checked))) () ])
 
 let form_field ~key ~label input =
   column ~key ~gap:4 ~cross:`stretch ~min_width:0

@@ -85,7 +85,11 @@ let svg_of name =
 (* SVG currentColor shares the painter's declared foreground resolution. *)
 let effective_fg hooks store id =
   match Lui_store.kind store id with
-  | "select" | "combobox" -> Theme_vars.color_of "muted-foreground"
+  | "select" | "combobox" ->
+      let state = Lui_paint.effective_state hooks store id in
+      if state.hovered && not state.disabled && Lui_store.prop store id "hover-foreground" <> None
+      then Lui_paint.node_foreground hooks store id state
+      else Theme_vars.color_of "muted-foreground"
   | _ -> (match Lui_paint.declared_foreground hooks store id with
       | Some _ as ink -> ink | None -> Theme_vars.color_of "foreground")
 

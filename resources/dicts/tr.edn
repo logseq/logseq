@@ -1683,6 +1683,7 @@
  :settings.advanced/disable-sentry "Kullanım verilerini ve tanılamayı Logseq'e gönderin"
  :settings.advanced/disable-sentry-desc "Logseq asla yerel graf veritabanınızı toplamayacak veya verilerinizi satmayacaktır."
  :settings.advanced/network-proxy "Ağ ara sunucusu"
+ :settings.advanced/server-url-warning "Logseq kimlik doğrulama belirteçleriniz bu sunucuya gönderileceğinden yalnızca güvenilir bir URL kullanın."
 
  :settings.ai/enable-mcp-server "MCP sunucusunu etkinleştir"
  :settings.ai/enable-mcp-server-desc "AI entegrasyonu için MCP sunucusunu etkinleştir"
@@ -1750,13 +1751,13 @@
  :settings.sync-server/reset "Varsayılana sıfırla"
  :settings.sync-server/save-success "Senkronizasyon sunucusu URL'si kaydedildi."
  :settings.sync-server/url "Senkronizasyon sunucusu URL'si"
- :settings.sync-server/url-desc "Self-hosted senkronizasyon için özel bir HTTPS senkronizasyon sunucusu URL'si ayarlayın. Logseq kimlik doğrulama belirteçleriniz bu sunucuya gönderileceğinden yalnızca güvenilir bir URL kullanın. Resmî Logseq Sync'i kullanmak için boş bırakın."
+ :settings.sync-server/url-desc "Self-hosted senkronizasyon için özel bir HTTPS senkronizasyon sunucusu URL'si ayarlayın. Resmî Logseq Sync'i kullanmak için boş bırakın."
  :settings.sync-server/url-invalid-error "URL https:// veya http:// ile başlamalıdır"
 
  :settings-page/publish-server-url "Yayınlama Sunucusu URL'si"
  :settings-page/publish-server-url-cleared "Yayınlama sunucusu URL'si temizlendi. Resmi Logseq Publish kullanılıyor."
  :settings-page/publish-server-url-default "Logseq Publish"
- :settings-page/publish-server-url-desc "Kendi barındırdığınız tek sayfa yayınlama için özel bir HTTPS yayınlama sunucusu URL'si ayarlayın. Logseq kimlik doğrulama belirteçleriniz bu sunucuya gönderilir, bu yüzden yalnızca güvendiğiniz bir URL kullanın. Resmi Logseq Publish hizmetini kullanmak için boş bırakın."
+ :settings-page/publish-server-url-desc "Kendi barındırdığınız tek sayfa yayınlama için özel bir HTTPS yayınlama sunucusu URL'si ayarlayın. Resmi Logseq Publish hizmetini kullanmak için boş bırakın."
  :settings-page/publish-server-url-reset "Varsayılana sıfırla"
  :settings-page/publish-server-url-saved "Yayınlama sunucusu URL'si kaydedildi."
 

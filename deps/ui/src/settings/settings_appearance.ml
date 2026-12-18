@@ -6,8 +6,6 @@ module S = Settings_state
 module V = Settings_view
 module C = Settings_controls
 
-let secondary_text = "var(--ls-secondary-text-color, hsl(var(--muted-foreground)))"
-
 let appearance_row ~id ~label ~detail ~control =
   row ~key:id ~accessibility_identifier:id ~gap:12 ~main:`space_between
     ~cross:`center ~flex_wrap:`wrap ~min_width:0
@@ -20,13 +18,14 @@ let theme_row ~shortcut_hint ctx =
   let mode = Signal.state ctx.Lui_ui.ui_scheduler (V.current_mode ()) in
   appearance_row ~id:"settings-scheme" ~label:(T.t "settings.general/color-scheme")
     ~detail:(row ~gap:8 ~cross:`center
-      [ text ~font_size:"0.75rem" ~foreground:secondary_text
+      [ text ~font_size:"0.75rem" ~foreground:Ui_components.control_secondary
           ~value:(reactive V.mode_label
             (V.effective_theme_signal ctx.ui_scheduler)) []
       ; shortcut_hint ~key:"theme-k" "ui/toggle-theme" ])
     ~control:(V.theme_modes_ul ~st:mode)
 
 let font_button ~key ~label ~font_family ~active ~on_click =
+  Ui_components.choice_feedback @@
   Ui_components.button ~text:"" ~key ~variant:`secondary ~selected:active
     ~accessibility_identifier:("editor-" ^ key) ~label
     ~height:40 ~padding_horizontal:16 ~padding_vertical:0
@@ -61,7 +60,9 @@ let editor_font_row ?(density = `regular) () =
     ; Ui_components.with_props
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.line_height "1.25rem"
-        ; Ui_components.Prop.label_opacity 0.7 ]
+        ; Ui_components.Prop.label_opacity 0.7
+        ; Ui_components.Prop.cursor `pointer
+        ; Ui_components.Prop.hover_background Ui_components.row_hover ]
         (Ui_components.checkbox ~key:"font-g" ~gap:4 ~margin_top:12
           ~min_height:(if density=`compact then 20 else 28)
           ~text:(T.t "settings.general/editor-font-set-global") ~label:(T.t "settings.general/editor-font-set-global")
@@ -88,11 +89,12 @@ let accent_swatch ~current ~choose index color =
   let label = color_label color in
   let selected name = name = color in
   let outline = "0 0 0 2px var(--ls-primary-text-color)" in
+  Ui_components.choice_feedback @@
   Ui_components.with_props
     [ Ui_components.Prop.focus_shadow
         "0 0 0 1px hsl(var(--background)), 0 0 0 3px hsl(var(--ring))"
     ; Ui_components.Prop.selected_background "transparent"
-    ; Ui_components.Prop.hover_background "var(--lx-gray-04)"
+    ; Ui_components.Prop.hover_background "var(--lx-gray-06)"
     ; Ui_components.Prop.pressed_opacity 1. ]
     (Ui_components.button ~text:"" ~key:id ~accessibility_identifier:id ~variant:`ghost
        ~label ~tooltip:label ~selected:(reactive selected current)
@@ -106,7 +108,7 @@ let accent_swatch ~current ~choose index color =
            ~value:(reactive (fun name -> if selected name then outline else "none") current)
            (row ~width:24 ~height:24 ~corner_radius:999 ~main:`center ~cross:`center
               [ row ~width:20 ~height:20 ~corner_radius:999 ~main:`center ~cross:`center
-                  ~border_width:(if none then 1 else 0) ~border_color:secondary_text
+                  ~border_width:(if none then 1 else 0) ~border_color:Ui_components.control_secondary
                   ~background:(if none then "transparent" else "var(--rx-" ^ color ^ "-09)")
                   [ if none then
                       icon ~name:(Icons.name_ref "minus") ~point_size:14
@@ -129,7 +131,7 @@ let accent_row () =
     in
     let label = T.t "settings.general/accent-color" in
     appearance_row ~id:"settings-accent" ~label
-      ~detail:(text ~font_size:"0.75rem" ~foreground:secondary_text
+      ~detail:(text ~font_size:"0.75rem" ~foreground:Ui_components.control_secondary
          ~value:(reactive (function
            | "none" -> T.t "settings.general/accent-color-none"
            | name -> color_label name) current) [])
@@ -222,6 +224,6 @@ let group ~shortcut_hint ~compact ctx =
          @ (if compact && themes = [] then [] else [portable_theme_row ~compact ctx themes; line ()])
          @ [accent_row ()]
          @ (if themes = [] then [] else
-              [text ~font_size:"0.75rem" ~foreground:secondary_text
+              [text ~font_size:"0.75rem" ~foreground:Ui_components.control_secondary
                  ~value:(T.t "settings.general/accent-color-alert") []])
          @ [note_preview ()]) ]

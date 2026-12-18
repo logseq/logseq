@@ -1548,6 +1548,7 @@
  :settings.advanced/disable-sentry "Deaktiveer Sentry"
  :settings.advanced/disable-sentry-desc "Deaktiveer ongelukrapportering"
  :settings.advanced/network-proxy "Netwerkvolmag"
+ :settings.advanced/server-url-warning "Jou Logseq-verifikasietokens sal na hierdie bediener gestuur word, gebruik dus slegs 'n betroubare URL."
 
  :settings.ai/enable-mcp-server "Aktiveer MCP-bediener"
  :settings.ai/enable-mcp-server-desc "MCP-server aktiveer vir AI-integratie"
@@ -1607,7 +1608,7 @@
  :settings.sync-server/reset "Verstek herstellen"
  :settings.sync-server/save-success "Sinkronisasiebediener-URL gestoor."
  :settings.sync-server/url "Sinkronisasiebediener-URL"
- :settings.sync-server/url-desc "Stel 'n pasgemaakte HTTPS-sinkronisasiebediener-URL vir self-gehoste sinkronisasie. Jou Logseq-verifikasietokens sal na hierdie bediener gestuur word, gebruik dus slegs 'n betroubare URL. Laat dit leeg om die amptelike Logseq Sync te gebruik."
+ :settings.sync-server/url-desc "Stel 'n pasgemaakte HTTPS-sinkronisasiebediener-URL vir self-gehoste sinkronisasie. Laat dit leeg om die amptelike Logseq Sync te gebruik."
  :settings.sync-server/url-invalid-error "URL moet met https:// of http:// begin"
 
  :shell/input-command-title "Voer opdrag in"

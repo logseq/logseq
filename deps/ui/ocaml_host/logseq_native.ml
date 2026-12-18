@@ -38,8 +38,9 @@ external native_window_always_on_top : int -> bool -> unit = "logseq_native_wind
 external supports_quick_capture_key : string -> bool = "logseq_native_supports_quick_capture_key"
 external register_quick_capture : int -> string -> bool = "logseq_native_register_quick_capture"
 external unregister_quick_capture : unit -> unit = "logseq_native_unregister_quick_capture"
-external prepare_quick_capture : unit -> unit = "logseq_native_prepare_quick_capture"
-external show_quick_capture : int -> unit = "logseq_native_show_quick_capture"
+external prepare_accessory : unit -> unit = "logseq_native_prepare_accessory"
+external present_accessory : int -> unit = "logseq_native_present_accessory"
+external style_quick_capture : int -> unit = "logseq_native_style_quick_capture"
 external prepare_capture_pipe : Unix.file_descr -> unit = "logseq_native_prepare_capture_pipe"
 
 let quick_capture_event = 0x4c535143
@@ -1485,7 +1486,7 @@ let () =
   if Host_platform.is_macos then
     Keymap_data.quick_capture_support := Some supports_quick_capture_key;
   if global_capture then begin
-    Keymap_data.on_shortcuts_changed := (fun () ->
+    Keymap_data.on_shortcuts_changed (fun _ ->
       Atomic.set capture_hotkey (Keymap_data.effective_quick_capture_hotkey ());
       Bridge.wakeup ())
   end;
@@ -1573,17 +1574,17 @@ let () =
     Domain.spawn
       (fun () ->
         Virt_list.enable_table_windows ();
-        Native_embed.initialize ?prefers_dark ~window Host_platform.platform_code 0
+        Native_embed.initialize ?prefers_dark ~window ~defer_boot:Settings_window.standby Host_platform.platform_code 0
           {|{"paintsCaret":true}|})
   in
-  if capture_window || offscreen_test then
+  if capture_window || offscreen_test || Settings_window.standby then
     sdl_ok (Sdl3.Sdl.Hint.set "SDL_MAC_BACKGROUND_APP" "1");
   if Sys.win32 && Sys.getenv_opt "SDL_IME_IMPLEMENTED_UI" = None then
     (* Request SDL preedit events for the self-drawn editor and let Windows
        display its candidate list. SDL reads the hint during initialization. *)
     sdl_ok (Sdl3.Sdl.Hint.set "SDL_IME_IMPLEMENTED_UI" "composition");
   if not linux then init_sdl ();
-  if capture_window then prepare_quick_capture ();
+  if capture_window || Settings_window.standby then prepare_accessory ();
   Daemon_client.boot_mark "sdl init";
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.context_major_version 3);
   sdl_ok (Sdl.gl_set_attribute Sdl.Gl.context_minor_version 3);
@@ -1594,7 +1595,7 @@ let () =
   let flags gl =
     let base = Sdl.Window.(resizable + high_pixel_density) in
     let base = if capture_window then Sdl.Window.(base + borderless + hidden)
-               else if Sys.win32 || offscreen_test then Sdl.Window.(base + hidden) else base in
+               else if Sys.win32 || offscreen_test || Settings_window.standby then Sdl.Window.(base + hidden) else base in
     if gl then Sdl.Window.(base + opengl) else base
   in
   let win =
@@ -1720,7 +1721,7 @@ let () =
      a one-shot focus request in the frame loop covers the case where a
      foreign app was still coming to the front while we created it. *)
   if not capture_window then begin
-    if not offscreen_test then begin
+    if not (offscreen_test || Settings_window.standby) then begin
       Sdl.raise_window !win;
       native_activate ()
     end;
@@ -5846,12 +5847,27 @@ let () =
   in
   let pending_composition_cancel = ref None in
   let window_has_focus = ref false in
+  let raise_window () =
+    if not offscreen_test then begin
+      if Settings_window.standby then begin
+        Daemon_client.boot_mark "show settings";
+        Sdl.show_window !win;
+        Daemon_client.boot_mark "settings shown";
+        present_accessory (Sdl.get_window_id !win)
+      end else begin
+        Sdl.raise_window !win;
+        native_activate ()
+      end
+    end
+  in
   let last_focused_repo = ref None in
-  let record_capture_graph () =
+  let record_focused_graph () =
     let repo = if !window_has_focus then (Runtime.model ()).Model.repo else None in
     if repo <> !last_focused_repo then begin
       last_focused_repo := repo;
-      Option.iter (fun repo -> Platform_native.local_storage_set "ls-last-repo" repo) repo
+      Option.iter (fun repo ->
+        Platform_native.local_storage_set "ls-last-repo" repo;
+        Settings_window.prepare ~activate:raise_window ~prepare_pipe:prepare_capture_pipe repo) repo
     end
   in
   let capture_child = ref None in
@@ -5954,7 +5970,7 @@ let () =
       end;
       if !owns_capture_lock then begin
         let desired = Atomic.get capture_hotkey in
-        if !window_has_focus && Keyboard_capture.active () then begin
+        if !Settings_window.recording || (!window_has_focus && Keyboard_capture.active ()) then begin
           (* Let the recorder receive the existing global chord. Keep its
              last successful registration for the end of the recording. *)
           if Option.is_some !capture_registered then begin
@@ -6427,19 +6443,20 @@ let () =
   (* The selected platform and generic host profile drive the app's
      shortcuts, app-icons push and host-gated views. *)
   let init_patches = Domain.join init_d in
+  let start_updater () =
+    if Host_platform.is_macos && not capture_window && test_control = None then
+      match Native_window.updater_start () with
+      | 0 -> ()
+      | mode ->
+          Daemon_client.boot_mark "Sparkle started";
+          Settings_page.install_updater ~automatic:(mode = 2)
+            ~check:Native_window.updater_check ~set_auto:Native_window.updater_auto
+  in
+  if not Settings_window.standby then start_updater ();
   if not capture_window then
-    Settings_window.install ~prepare_pipe:prepare_capture_pipe
-      ~raise_window:(fun () -> Sdl.raise_window !win; native_activate ())
-      ~quit:request_quit;
+    Settings_window.install ~prepare_pipe:prepare_capture_pipe ~raise_window ~quit:request_quit
+      ~control:desktop_server_control ~start_updater;
   if Settings_window.is_child then ignore (Lui_shell.set_window_title (I18n.t "nav/settings"));
-  if Host_platform.is_macos && not capture_window && test_control = None then begin
-    match Native_window.updater_start () with
-    | 0 -> ()
-    | mode ->
-        Daemon_client.boot_mark "Sparkle started";
-        Settings_page.install_updater ~automatic:(mode = 2)
-          ~check:Native_window.updater_check ~set_auto:Native_window.updater_auto
-  end;
   let use_native_popup_menus =
     Native_embed.with_entry_lock Ui_services.env_component_menus in
   Daemon_client.boot_mark "app initialized";
@@ -7343,7 +7360,7 @@ let () =
       repaint = (fun () -> host_req_repaint := true) };
   publish_native_performance ();
   Daemon_client.boot_mark "requests installed";
-  start_desktop_api_server_if_configured ();
+  if window = Boot.Main then start_desktop_api_server_if_configured ();
   (* appearance + window-size environment push — the app's
      prefers_dark and inner_width/inner_height resolve against these. *)
   Option.iter
@@ -7537,7 +7554,7 @@ let () =
     | Some ("" | "0") | None -> false
     | Some _ -> true
   in
-  let raises_left = ref (if capture_window || offscreen_test then 0 else 3) in
+  let raises_left = ref (if capture_window || offscreen_test || Settings_window.standby then 0 else 3) in
   (* (focused id, caret, shadow, rect x/y/w) of the last caret push.
      Unchanged frames skip Input.Caret so a focused field does not
      dirty the painter every tick. *)
@@ -7940,7 +7957,6 @@ let () =
     if Atomic.exchange capture_close_requested false then request_quit ();
     (try continue_capture_switch () with Unix.Unix_error (error, operation, _) ->
       warn "Quick capture launch failed: %s: %s" operation (Unix.error_message error));
-    sync_capture_hotkey t0;
     (* See the raise_window note above: re-raise briefly after boot so a
        racing frontmost app cannot permanently steal input routing. *)
     (* First raise_window call blocks ~70ms on macOS; defer the
@@ -7977,9 +7993,10 @@ let () =
         capture_visible := true;
         Sdl.show_window !win;
         Sdl.raise_window !win;
-        show_quick_capture (Sdl.get_window_id !win)
+        style_quick_capture (Sdl.get_window_id !win);
+        present_accessory (Sdl.get_window_id !win)
       end
-    end else if global_capture then record_capture_graph ();
+    end else if global_capture then record_focused_graph ();
     (match !window_request, windowed_nodes store with
      | Some (list, offset), Some ((id, _) as nodes) when id = list ->
          emit_window_request nodes (Some offset)
@@ -8120,6 +8137,8 @@ let () =
      | None -> ());
     metrics.pump_ms <- (perf_s () -. pump_started) *. 1000.;
     if had_mailbox then Renderer_metrics.record_phase metrics Mailbox metrics.pump_ms;
+    if Settings_window.is_child then Settings_window.report_recording ~focused:!window_has_focus;
+    sync_capture_hotkey t0;
     if !frame < 3 then Daemon_client.boot_mark "pumps drained";
     (* platform_request envelopes the app emitted are serviced here. *)
     let requests_started = perf_s () in
