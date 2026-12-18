@@ -916,28 +916,25 @@ static int quick_capture_keycode(const char *key) {
 
 #endif
 
-CAMLprim value logseq_native_supports_quick_capture_key(value key_v) {
+CAMLprim value logseq_native_quick_capture_keycode(value key_v) {
 #if defined(__APPLE__)
-  return Val_bool(quick_capture_keycode(String_val(key_v)) >= 0);
+  return Val_int(quick_capture_keycode(String_val(key_v)));
 #else
   (void)key_v;
-  return Val_false;
+  return Val_int(-1);
 #endif
 }
 
 /* One launch-session port per profile. The listener accepts only a
    chord, never a path, graph name or command to execute. */
-CAMLprim value logseq_native_configure_capture(value name_v, value modifiers_v, value key_v) {
+CAMLprim value logseq_native_configure_capture(value name_v, value request_v) {
 #if defined(__APPLE__)
-  int mask = Int_val(modifiers_v);
-  int code = mask > 0 ? quick_capture_keycode(String_val(key_v)) : 0;
-  if (code < 0) return Val_int(0);
   CFStringRef name = CFStringCreateWithCString(NULL, String_val(name_v), kCFStringEncodingUTF8);
   CFMessagePortRef port = CFMessagePortCreateRemote(NULL, name);
   CFRelease(name);
   if (!port) return Val_int(-1);
   CFDataRef result = NULL;
-  SInt32 request = mask > 0 ? (mask << 8) | code : mask;
+  SInt32 request = Int_val(request_v);
   SInt32 status = CFMessagePortSendRequest(port, request, NULL, 0.1, 0.1,
                                           kCFRunLoopDefaultMode, &result);
   CFRelease(port);

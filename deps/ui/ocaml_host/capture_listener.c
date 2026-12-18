@@ -101,7 +101,7 @@ static CFDataRef configure(CFMessagePortRef port, SInt32 request, CFDataRef data
 }
 
 int main(int argc, char **argv) {
-  if (argc != 3) return 2;
+  if (argc != 3 && argc != 4) return 2;
   host = argv[2];
   ProcessSerialNumber self = {0, kCurrentProcess};
   TransformProcessType(&self, kProcessTransformToBackgroundApplication);
@@ -116,6 +116,16 @@ int main(int argc, char **argv) {
     {kEventClassKeyboard, kEventHotKeyReleased}
   };
   if (InstallApplicationEventHandler(pressed, 2, events, NULL, NULL) != noErr) return 1;
+  if (argc == 4) {
+    FILE *file = fopen(argv[3], "r");
+    int saved;
+    if (!file) return 1;
+    bool valid = fscanf(file, "%d", &saved) == 1 && saved > 0 && saved < 4096 &&
+                 ((saved >> 8) & 7) != 0 && (saved & 255) < 128;
+    fclose(file);
+    if (!valid) return 2;
+    if (!set_chord(saved)) fprintf(stderr, "Quick Capture shortcut is unavailable\n");
+  }
   while (chord >= 0) {
     EventRef event;
     OSStatus status = ReceiveNextEvent(0, NULL, kEventDurationForever, true, &event);

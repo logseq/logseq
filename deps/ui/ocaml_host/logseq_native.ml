@@ -35,7 +35,6 @@ external native_titlebar_insets : int -> int -> float * float * float
 external native_menu_theme : bool -> unit = "logseq_native_menu_theme"
 external native_push_pinch : int -> int -> float -> unit = "logseq_native_push_pinch"
 external native_window_always_on_top : int -> bool -> unit = "logseq_native_window_always_on_top"
-external supports_quick_capture_key : string -> bool = "logseq_native_supports_quick_capture_key"
 external prepare_accessory : unit -> unit = "logseq_native_prepare_accessory"
 external present_accessory : int -> unit = "logseq_native_present_accessory"
 external style_quick_capture : int -> unit = "logseq_native_style_quick_capture"
@@ -1469,7 +1468,7 @@ let () =
   let mac_main_window = Host_platform.is_macos && not capture_window &&
     not Settings_window.is_child && not offscreen_test in
   if Host_platform.is_macos then
-    Keymap_data.quick_capture_support := Some supports_quick_capture_key;
+    Keymap_data.quick_capture_support := Some Capture_service.supports_key;
   let width = Option.value width_override ~default:(if capture_window then 570 else if Settings_window.is_child then 820 else 1440)
   and height = Option.value height_override ~default:(if capture_window then 220 else if Settings_window.is_child then 660 else 900) in
   let env = match Sys.getenv_opt "LUI_GPU" with
