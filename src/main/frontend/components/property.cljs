@@ -343,31 +343,35 @@
   [block property class-schema?]
   (let [title (db-property/built-in-display-title property t)
         description (property-description-title property)
+        show-menu! (fn [^js e]
+                     (shui/popup-show! (.-currentTarget e)
+                                       (fn []
+                                         (property-config/property-dropdown property block {:debug? (.-altKey e)
+                                                                                            :class-schema? class-schema?}))
+                                       {:content-props
+                                        {:class "ls-property-dropdown as-root"
+                                         :onEscapeKeyDown (fn [e]
+                                                            (util/stop e)
+                                                            (shui/popup-hide!)
+                                                            (when-let [input (state/get-input)]
+                                                              (.focus input)))}
+                                        :align "start"
+                                        :dropdown-menu? true
+                                        :as-dropdown? true}))
         key-title (shui/trigger-as
                    :a
                    {:tabIndex 0
                     :class "property-k flex select-none jtrigger w-full"
                     :on-pointer-down (fn [^js e]
-                                       (when (util/meta-key? e)
+                                       (when (and (zero? (.-button e)) (util/meta-key? e))
                                          (route-handler/redirect-to-page! (:block/uuid property))
                                          (.preventDefault e)))
-                    :on-click (fn [^js/MouseEvent e]
+                    :on-click (fn [e]
                                 (when-not (util/meta-key? e)
-                                  (shui/popup-show! (.-target e)
-                                                    (fn []
-                                                      (property-config/property-dropdown property block {:debug? (.-altKey e)
-                                                                                                         :class-schema? class-schema?}))
-                                                    {:content-props
-                                                     {:class "ls-property-dropdown as-root"
-                                                      :onEscapeKeyDown (fn [e]
-                                                                         (util/stop e)
-                                                                         (shui/popup-hide!)
-                                                                         (when-let [input (state/get-input)]
-                                                                           (.focus input)))}
-                                                     :align "start"
-                                                     :dropdown-menu? true
-                                                     :as-dropdown? true})))}
-
+                                  (show-menu! e)))
+                    :on-context-menu (fn [e]
+                                       (util/stop e)
+                                       (show-menu! e))}
                    title)]
     (if (string/blank? description)
       key-title
