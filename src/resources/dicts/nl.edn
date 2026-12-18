@@ -178,6 +178,8 @@
  :cmdk.action/trigger "Uitvoeren"
 
  :cmdk.create/configure-tag "Tag configureren"
+ :cmdk.create/new-page "Nieuwe pagina:"
+ :cmdk.create/new-tag "Nieuwe tag:"
  :cmdk.create/page "Pagina aanmaken"
  :cmdk.create/tag "Tag aanmaken"
 
@@ -205,8 +207,6 @@
  :cmdk.group/themes "Thema's"
 
  :cmdk.info/configure-tag "#{1} configureren"
- :cmdk.info/create-page "Pagina '{1}' aanmaken"
- :cmdk.info/create-tag "Tag '{1}' aanmaken"
 
  :cmdk.input/default-placeholder "Waar zoekt u naar?"
  :cmdk.input/move-blocks-placeholder "Blokken verplaatsen"

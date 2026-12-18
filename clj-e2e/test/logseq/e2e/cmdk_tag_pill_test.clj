@@ -45,6 +45,14 @@
   [text]
   (loc/filter "[data-cmdk-item]" :has-text text))
 
+(defn- assert-row-tags
+  "Row `row` (a selector or locator) shows the tags `text` after its name,
+  grey and with no em dash before them, as Nodes rows do."
+  [row text]
+  (let [row (if (string? row) (w/-query row) row)]
+    (.hasText (assert/assert-that (.locator row ".page-tag-suffix")) text)
+    (.containsText (.not (assert/assert-that (.locator row ".cp__cmdk-item-main-text"))) "—")))
+
 (defn- create-dialog-title
   "The page title in the dialog the Omnibox morphs into after creating a page."
   [title]
@@ -109,7 +117,8 @@
       (assert/assert-have-count new-tag-pill 0))
 
     (testing "↵ on the create row creates page `Badabing` tagged #Lecture"
-      (assert/assert-is-visible (loc/filter highlighted-row :has-text "Create page called 'Badabing'"))
+      (assert/assert-is-visible (loc/filter highlighted-row :has-text "New page: “Badabing”"))
+      (assert-row-tags highlighted-row "#Lecture")
       (picker-gone!)
       (k/enter)
       ;; the Omnibox morphs into the new page
@@ -144,7 +153,7 @@
       (assert/assert-is-visible (loc/filter tag-pill :has-text "#Lecture"))
       (assert/assert-have-count new-tag-pill 0)
       (assert/assert-is-hidden (cmdk-item "Did you mean"))
-      (assert/assert-is-visible (cmdk-item "Create page called 'Notes'")))
+      (assert/assert-is-visible (cmdk-item "New page: “Notes”")))
 
     (testing "Esc clears the input, a second Esc closes the Omnibox"
       (k/esc)
@@ -164,7 +173,9 @@
 
     (testing "the pill and the create row name the existing tag"
       (assert/assert-is-visible (loc/filter tag-pill :has-text "#reading"))
-      (assert/assert-is-visible (loc/filter highlighted-row :has-text "Create as #Reading")))
+      (assert/assert-is-visible (loc/filter highlighted-row :has-text "New page: “Margins”"))
+      ;; in its own spelling, after the name as Nodes rows show tags
+      (assert-row-tags highlighted-row "#Reading"))
 
     (testing "↵ tags the page with Reading"
       (picker-gone!)
@@ -576,7 +587,7 @@
       (w/wait-for-not-visible picker)
 
       (testing "Open is the default row, Add the second"
-        (assert/assert-is-visible (loc/filter highlighted-row :has-text "Open 'Seminar notes'"))
+        (assert/assert-is-visible (loc/filter highlighted-row :has-text "Open page: Seminar notes"))
         (assert/assert-is-visible (cmdk-item "Add #Lecture to this page")))
 
       (testing "↓ ↵ adds the tag to that page"
@@ -594,7 +605,7 @@
   (testing "↵ hard on replacing the text creates what is typed, not the title before"
     (open-omnibox!)
     (w/fill input "Alpha Zed")
-    (assert/assert-is-visible (loc/filter highlighted-row :has-text "Create page called 'Alpha Zed'"))
+    (assert/assert-is-visible (loc/filter highlighted-row :has-text "New page: “Alpha Zed”"))
     ;; replace the text and press ↵ in the same task, before the rows render
     ;; again: the highlighted row still says Alpha Zed
     (w/eval-js
@@ -841,7 +852,7 @@
       (k/arrow-down)
       (assert/assert-is-visible (loc/filter highlighted-row :has-text "Convert \"Research\" to tag"))
       (k/enter)
-      (assert/assert-is-visible (loc/filter highlighted-row :has-text "Create page called 'New meeting'"))
+      (assert/assert-is-visible (loc/filter highlighted-row :has-text "New page: “New meeting”"))
       (is (some? (ls-api-call! :editor.getTag "Research")))
       (is (= 1 (count (ls-api-call! :editor.getTagsByName "Research")))))
 
@@ -923,14 +934,14 @@
       (testing "Rerun plan #: the create row stays clear of the hint"
         (type-in-omnibox! "Rerun plan #")
         (assert/assert-is-visible (loc/filter tag-hint :has-text "tag"))
-        (assert/assert-is-visible (cmdk-item "Create page called 'Rerun plan'"))
+        (assert/assert-is-visible (cmdk-item "New page: “Rerun plan”"))
         (is (not (w/visible? picker))))
 
-      (testing "a letter opens the picker with its rows, and the create row turns into Create as"
+      (testing "a letter opens the picker with its rows, and the create row takes the tag"
         (util/press-seq "w" {:delay 20})
         (w/wait-for picker)
         (assert/assert-have-count tag-hint 0)
-        (assert/assert-is-visible (cmdk-item "Create as")))
+        (assert-row-tags (cmdk-item "New page: “Rerun plan”") "#w"))
 
       (testing "⌫ back to the lone #: the picker goes and the hint comes back"
         (k/backspace)
@@ -1024,7 +1035,7 @@
       (assert/assert-is-visible typing-pill)
       (assert/assert-have-count tag-hint 0)
       (is (drawn-where-the-input-has-it? "hello") "hello stays where the input has it")
-      (assert/assert-is-visible (cmdk-item "Create tag called 'hello'"))
+      (assert/assert-is-visible (cmdk-item "New tag: “hello”"))
 
       (testing "at the end the placeholder shows in the new pill, over no text"
         (w/eval-js "(() => { const el = document.querySelector('.cp__cmdk-search-input'); el.focus(); el.setSelectionRange(el.value.length, el.value.length); })()")
@@ -1068,7 +1079,7 @@
         (is (drawn-where-the-input-has-it? "]]"))
         ;; the picker's New tag, not the list's Create tag, while it's up
         (assert/assert-is-visible (loc/filter picker-chosen :has-text "hello"))
-        (assert/assert-have-count (cmdk-item "Create tag called 'hello'") 0)
+        (assert/assert-have-count (cmdk-item "New tag: “hello”") 0)
         (assert/assert-have-count (cmdk-item "[[]]") 0))
 
       (testing "typing the closing ]] steps over them"
@@ -1253,12 +1264,12 @@
       (w/wait-for picker)
       (assert/assert-is-visible (loc/filter picker-chosen :has-text "New tag"))
       (util/wait-timeout 300)
-      (assert/assert-have-count (list-row "Create tag") 0)
+      (assert/assert-have-count (list-row "New tag:") 0)
       ;; nor after Esc: `esc-turns-down-create-tag-until-the-token-changes`
       (k/esc)
       (w/wait-for-not-visible picker)
       (util/wait-timeout 300)
-      (assert/assert-have-count (list-row "Create tag") 0))
+      (assert/assert-have-count (list-row "New tag:") 0))
 
     (testing "↵ on Convert converts the page, and its pill takes the tag"
       (w/fill input "")
@@ -1285,12 +1296,12 @@
     (assert-input-value "#zzq")
     (assert/assert-have-count (str results-list ".is-behind-tag-picker") 0)
     (util/wait-timeout 300)
-    (assert/assert-have-count (list-row "Create tag") 0))
+    (assert/assert-have-count (list-row "New tag:") 0))
 
   (testing "a letter typed in the token: the name is new, and the list offers Create tag again"
     (util/press-seq "r" {:delay 20})
     (assert-input-value "#zzqr")
-    (assert/assert-is-visible (list-row "Create tag")))
+    (assert/assert-is-visible (list-row "New tag: “zzqr”")))
 
   (testing "deleted back to `#zzq`: the picker offers New tag again"
     (k/backspace)
@@ -1744,7 +1755,7 @@
     (assert-recedes false))
 
   (testing "the next ↵ is the Omnibox's: it creates the page, tagged"
-    (assert/assert-is-visible (loc/filter highlighted-row :has-text "Create page called 'Exact930'"))
+    (assert/assert-is-visible (loc/filter highlighted-row :has-text "New page: “Exact930”"))
     (picker-gone!)
     (k/enter)
     (w/wait-for (create-dialog-title "Exact930"))
@@ -1906,4 +1917,59 @@
     (assert/assert-is-visible picker)
     (assert-input-value "Est937 #Pum")
     (is (nil? (ls-api-call! :editor.getPage "Est937")))
+    (close-omnibox!)))
+
+(defn- row-tones
+  "The highlighted row's text as its label (slate-12) and value (slate-11)."
+  []
+  (w/eval-js "(() => {
+     const row = document.querySelector('[data-cmdk-item][data-highlighted] .cp__cmdk-item-main-text');
+     return [row.querySelector('.text-gray-12').textContent, row.querySelector('.text-gray-11').textContent];
+   })()"))
+
+(deftest new-and-open-rows-share-one-copy-rule
+  ;; `w/fill` puts the text in at once, so no picker opens over the rows
+  (testing "a new page: the label, then the typed name in curly quotes a tone lighter, no details"
+    (open-omnibox!)
+    (w/fill input "Copy941")
+    (.hasText (assert/assert-that (w/-query (str highlighted-row " .cp__cmdk-item-main-text"))) "New page: “Copy941”")
+    (is (= ["New page:" "“Copy941”"] (row-tones)))
+    (close-omnibox!))
+
+  (testing "a new tag, the same"
+    (open-omnibox!)
+    (w/fill input "#Copytag941")
+    (.hasText (assert/assert-that (w/-query (str highlighted-row " .cp__cmdk-item-main-text"))) "New tag: “Copytag941”")
+    (is (= ["New tag:" "“Copytag941”"] (row-tones)))
+    (close-omnibox!))
+
+  (testing "a tag the page makes too is the details: an em dash, then what it also does"
+    (open-omnibox!)
+    (w/fill input "Copy942 #Copytag942")
+    (.hasText (assert/assert-that (w/-query (str highlighted-row " .cp__cmdk-item-main-text")))
+              "New page: “Copy942” — also creates tag #Copytag942")
+    (assert/assert-have-count (str highlighted-row " .page-tag-suffix") 0)
+    (close-omnibox!))
+
+  (testing "the picker's New tag row reads the same, and is named as it reads"
+    (open-omnibox!)
+    (type-in-omnibox! "Copy942 #Copytag942")
+    (w/wait-for picker)
+    ;; drawn "New tag:" “Copytag942” (a gap, not a space, between), and
+    ;; named as it reads
+    (assert/assert-is-visible (loc/filter (str picker-chosen "[aria-label='New tag: Copytag942']")
+                                          :has-text "“Copytag942”"))
+    (close-omnibox!))
+
+  (testing "an existing page opens as itself, unquoted, its tags after it with no em dash"
+    (ensure-tag! "Lecture")
+    (ensure-tag! "Copyproject")
+    (when-not (ls-api-call! :editor.getPage "Copy943")
+      (ls-api-call! :editor.createPage "Copy943"))
+    (ls-api-call! :editor.addBlockTag "Copy943" "Copyproject")
+    (open-omnibox!)
+    (w/fill input "Copy943 #Lecture")
+    (assert/assert-is-visible (loc/filter highlighted-row :has-text "Open page: Copy943"))
+    (is (= ["Open page:" "Copy943"] (row-tones)))
+    (assert-row-tags highlighted-row "#Copyproject")
     (close-omnibox!)))

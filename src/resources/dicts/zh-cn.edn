@@ -229,7 +229,9 @@
  :cmdk.create/as-tags "创建为 {1}"
  :cmdk.create/configure-tag "配置标签"
  :cmdk.create/did-you-mean "你是想用 {1} 吗？"
- :cmdk.create/open-page "打开“{1}”"
+ :cmdk.create/new-page "新页面："
+ :cmdk.create/new-tag "新标签："
+ :cmdk.create/open-page "打开页面："
  :cmdk.create/page "创建页面"
  :cmdk.create/tag "创建标签"
 
@@ -257,10 +259,8 @@
  :cmdk.group/themes "主题"
 
  :cmdk.info/add-title "输入标题，创建带有 {1} 标签的页面"
+ :cmdk.info/also-creates-tags "同时创建标签 {2}"
  :cmdk.info/configure-tag "配置 #{1}"
- :cmdk.info/create-page "创建名为“{1}”的页面"
- :cmdk.info/create-tag "创建名为“{1}”的标签"
- :cmdk.info/new-tag-create-page "新标签 · 创建名为“{2}”的页面"
  :cmdk.info/page-count "{1} 个页面"
  :cmdk.info/page-not-tag "{2} 是页面，不是标签"
  :cmdk.info/self-tag "页面不能以自身为标签"

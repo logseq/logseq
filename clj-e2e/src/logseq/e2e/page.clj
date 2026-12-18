@@ -23,7 +23,7 @@
   (util/get-text "div[data-testid='page title'] .block-title-wrap"))
 
 (def ^:private create-page-dialog
-  "Choosing \"Create page\" in search morphs the search dialog in place into an
+  "Choosing \"New page\" in search morphs the search dialog in place into an
   inline dialog showing the new page."
   "div[role='dialog'].ls-dialog-cmdk")
 
@@ -38,7 +38,7 @@
   [title]
   (util/search title)
   (let [create-page-item (loc/filter ".search-results > div"
-                                     :has-text (str "Create page called '" title "'"))]
+                                     :has-text (str "New page: “" title "”"))]
     (w/wait-for create-page-item)
     (w/click (.first create-page-item))))
 

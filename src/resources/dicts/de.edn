@@ -178,6 +178,8 @@
  :cmdk.action/trigger "Ausführen"
 
  :cmdk.create/configure-tag "Tag konfigurieren"
+ :cmdk.create/new-page "Neue Seite:"
+ :cmdk.create/new-tag "Neuer Tag:"
  :cmdk.create/page "Seite erstellen"
  :cmdk.create/tag "Tag erstellen"
 
@@ -205,8 +207,6 @@
  :cmdk.group/themes "Designs"
 
  :cmdk.info/configure-tag "#{1} konfigurieren"
- :cmdk.info/create-page "Seite '{1}' erstellen"
- :cmdk.info/create-tag "Tag '{1}' erstellen"
 
  :cmdk.input/default-placeholder "Wonach suchen Sie?"
  :cmdk.input/move-blocks-placeholder "Blöcke verschieben"

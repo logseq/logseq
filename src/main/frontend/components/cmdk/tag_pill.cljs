@@ -289,10 +289,10 @@
   (not (or (:new-tag? row) (:convert-page-to-tag? row))))
 
 (defn- new-tag-prefix
-  "The combobox's create-row lead, \"New tag:\". The shared renderer finds
-   create rows by it and draws the rest quoted."
+  "The combobox's create-row lead, \"New tag:\", the Omnibox's own. The
+   shared renderer finds create rows by it and draws the rest quoted."
   []
-  (str (t :editor/new-tag) ":"))
+  (t :cmdk.create/new-tag))
 
 (defn- with-icon
   [row]

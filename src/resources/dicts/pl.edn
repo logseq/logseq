@@ -178,6 +178,8 @@
  :cmdk.action/trigger "Uruchom"
 
  :cmdk.create/configure-tag "Skonfiguruj tag"
+ :cmdk.create/new-page "Nowa strona:"
+ :cmdk.create/new-tag "Nowy tag:"
  :cmdk.create/page "Utwórz stronę"
  :cmdk.create/tag "Utwórz tag"
 
@@ -205,8 +207,6 @@
  :cmdk.group/themes "Motywy"
 
  :cmdk.info/configure-tag "Skonfiguruj #{1}"
- :cmdk.info/create-page "Utwórz stronę '{1}'"
- :cmdk.info/create-tag "Utwórz tag '{1}'"
 
  :cmdk.input/default-placeholder "Czego szukasz?"
  :cmdk.input/move-blocks-placeholder "Przenieś bloki"

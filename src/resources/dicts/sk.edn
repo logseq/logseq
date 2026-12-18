@@ -178,6 +178,8 @@
  :cmdk.action/trigger "Spustiť"
 
  :cmdk.create/configure-tag "Konfigurovat štítok"
+ :cmdk.create/new-page "Nová stránka:"
+ :cmdk.create/new-tag "Nový štítok:"
  :cmdk.create/page "Vytvoriť stránku"
  :cmdk.create/tag "Vytvoriť štítok"
 
@@ -205,8 +207,6 @@
  :cmdk.group/themes "Motívy"
 
  :cmdk.info/configure-tag "Konfigurovat #{1}"
- :cmdk.info/create-page "Vytvoriť stránku '{1}'"
- :cmdk.info/create-tag "Vytvoriť štítok '{1}'"
 
  :cmdk.input/default-placeholder "Čo hľadáte?"
  :cmdk.input/move-blocks-placeholder "Přesunout bloky"

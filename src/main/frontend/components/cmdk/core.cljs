@@ -169,6 +169,20 @@
     (tags-text tag-names)
     (locale-join-rich-text-node (map #(tag-chip % (new? %)) tag-names))))
 
+(defn- label-value
+  "A New or Open row's text, as the tag picker's New tag row draws it: the
+   label, then the name it acts on a tone lighter. A name that doesn't
+   exist yet comes quoted (`quoted`); an existing page as itself."
+  [label value]
+  (cond-> [:span [:span.text-gray-12 label]]
+    value (conj " " [:span.text-gray-11 value])))
+
+(defn- quoted
+  [typed]
+  (t :select/quoted-value typed))
+
+(declare tags->hashtag-str)
+
 (defn- invalid-title-message
   "Why the page for `title` tagged `tag-names` can't be made as shown, or
    nil. A page name can't hold a `#` (the DB refuses `C# notes`, and creating
@@ -209,7 +223,9 @@
   (let [on-page (set (map :db/id (:block/tags page)))
         missing (remove #(contains? on-page (:db/id (:tag %))) tags)
         names (map (if picking? :typed :name) missing)]
-    (cond-> [{:text (t :cmdk.create/open-page (:block/title page))
+    (cond-> [{:text (label-value (t :cmdk.create/open-page) (:block/title page))
+              ;; its tags as Nodes rows show them, off the entity at hand
+              :text-tags (tags->hashtag-str (block-handler/visible-tags page))
               :icon "file"
               :icon-theme :gray
               :source-block {:block/uuid (:block/uuid page)
@@ -284,30 +300,32 @@
     (into
      (if page
        (existing-page-items page tags {:picking? picking? :invalid invalid})
-       [{:text (interpolate-rich-text-node (t :cmdk.create/as-tags)
-                                           ;; a page's name is drawn as no tag, as in the input
-                                           [(tags-node names {:plain? picking? :new? (set (map :name (remove :tag tags)))})])
-         :action-label (if (= (count new-names) (count names))
-                         (t :cmdk.action/create-as-new-tag (count new-names) (tags-text names))
-                         (t :cmdk.create/as-tags (tags-text names)))
-         :icon "new-object"
-         :icon-extension? true
-         :icon-theme :gray
-         :info (cond
-                 invalid invalid
-                 (and (seq new-names) (not picking?)) (t :cmdk.info/new-tag-create-page (count new-names) title)
-                 :else (t :cmdk.info/create-page title))
-         :invalid invalid
-         :source-create :page
-         :create-object? true
-         :page-name title
-         :tag-names (vec tag-names)}])
+       ;; New page: “Notes” #Lecture, its tags after it as Nodes rows show
+       ;; them; a tag it makes too is said in the details instead
+       (let [new-tags? (and (seq new-names) (not picking?) (not invalid))
+             inline-names (cond->> names new-tags? (remove (set new-names)))]
+         [{:text (label-value (t :cmdk.create/new-page) (when-not tags-only? (quoted title)))
+           :text-tags (when (seq inline-names) (tags-text inline-names))
+           :action-label (if (= (count new-names) (count names))
+                           (t :cmdk.action/create-as-new-tag (count new-names) (tags-text names))
+                           (t :cmdk.create/as-tags (tags-text names)))
+           :icon "new-object"
+           :icon-extension? true
+           :icon-theme :gray
+           :info (cond
+                   invalid invalid
+                   new-tags? (t :cmdk.info/also-creates-tags (count new-names) (tags-text new-names)))
+           :invalid invalid
+           :source-create :page
+           :create-object? true
+           :page-name title
+           :tag-names (vec tag-names)}]))
      convert-rows)))
 
 (defn- page-or-tag-items
-  "Today's Create page / Create tag / Configure tag row, for text without
+  "Today's New page / New tag / Configure tag row, for text without
    tags or with nothing but one (`#Lecture`). While the picker's popover is
-   up for that one, making the tag (Create tag, Convert) is its alone, and
+   up for that one, making the tag (New tag, Convert) is its alone, and
    once Esc there turned it down the list doesn't offer it either."
   [tag-ctx q tokens title]
   (let [sole-tag (tag-tokens/sole-tag q)
@@ -352,15 +370,16 @@
            (not (and class? (string/blank? class-name))))
       [{:text (cond
                 class (t :cmdk.create/configure-tag)
-                class? (t :cmdk.create/tag)
-                :else (t :cmdk.create/page))
+                class? (label-value (t :cmdk.create/new-tag) (quoted class-name))
+                :else (label-value (t :cmdk.create/new-page) (quoted (string/trim page-name))))
+        ;; the footer's button keeps its verb
+        :action-label (when-not class
+                        (if class? (t :cmdk.create/tag) (t :cmdk.create/page)))
         :icon (cond class "settings" class? "new-class" :else "new-page")
         :icon-theme :gray
         :info (cond
                 class (t :cmdk.info/configure-tag (:block/title class))
-                invalid invalid
-                class? (t :cmdk.info/create-tag class-name)
-                :else (t :cmdk.info/create-page (string/trim page-name)))
+                invalid invalid)
         :invalid (when-not class invalid)
         :source-create :page
         :class class
@@ -525,7 +544,7 @@
 
 ;; Each result group has it's own load-results function
 ;; forward refs: defined below but used in early load-results methods
-(declare tags->hashtag-str strip-trailing-tags)
+(declare strip-trailing-tags)
 
 (defmulti load-results (fn [group _state] group))
 
@@ -2665,18 +2684,18 @@
         (cond
           (and class? (seq class-name))
           [{:value "create-class"
-            :label (str (t :editor.quick-add/new-tag) " \"" class-name "\"")
+            :label (str (t :editor.quick-add/new-tag) " " (quoted class-name))
             :create-label (t :editor.quick-add/new-tag)
-            :create-quoted (str "\"" class-name "\"")
+            :create-quoted (quoted class-name)
             :icon "new-class"
             :create-type :class
             :create-name class-name}]
 
           (some? object-page-name)
           [{:value "create-object"
-            :label (str (t :editor.quick-add/new-page) " \"" object-page-name "\" " (t :editor.quick-add/as-tags) " #" (string/join ", #" object-tag-names))
+            :label (str (t :editor.quick-add/new-page) " " (quoted object-page-name) " " (t :editor.quick-add/as-tags) " #" (string/join ", #" object-tag-names))
             :create-label (t :editor.quick-add/new-page)
-            :create-quoted (str "\"" object-page-name "\" " (t :editor.quick-add/as-tags) " #" (string/join ", #" object-tag-names))
+            :create-quoted (str (quoted object-page-name) " " (t :editor.quick-add/as-tags) " #" (string/join ", #" object-tag-names))
             :icon "new-object"
             :create-type :object
             :create-name object-page-name
@@ -2684,9 +2703,9 @@
 
           :else
           [{:value "create-page"
-            :label (str (t :editor.quick-add/new-page) " \"" effective-name "\"")
+            :label (str (t :editor.quick-add/new-page) " " (quoted effective-name))
             :create-label (t :editor.quick-add/new-page)
-            :create-quoted (str "\"" effective-name "\"")
+            :create-quoted (quoted effective-name)
             :icon "new-page"
             :create-type :page
             :create-name effective-name}])))))

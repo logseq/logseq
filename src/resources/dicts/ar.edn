@@ -178,6 +178,8 @@
  :cmdk.action/trigger "تنفيذ"
 
  :cmdk.create/configure-tag "تكوين الوسم"
+ :cmdk.create/new-page "صفحة جديدة:"
+ :cmdk.create/new-tag "وسم جديد:"
  :cmdk.create/page "إنشاء صفحة"
  :cmdk.create/tag "إنشاء وسم"
 
@@ -205,8 +207,6 @@
  :cmdk.group/themes "السمات"
 
  :cmdk.info/configure-tag "تهيئة الوسم #{1}"
- :cmdk.info/create-page "إنشاء صفحة '{1}'"
- :cmdk.info/create-tag "إنشاء وسم '{1}'"
 
  :cmdk.input/default-placeholder "ما الذي تبحث عنه؟"
  :cmdk.input/move-blocks-placeholder "نقل الكتل"
