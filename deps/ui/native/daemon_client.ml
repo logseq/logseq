@@ -695,8 +695,8 @@ let ensure_login_daemon (repo : string) : unit =
                 ^ Filename.quote plist_path ^ " >/dev/null 2>&1"))
       with _ -> ())
 
-let prewarm () : unit =
-  match pick_prewarm_repo () with
+let prewarm target : unit =
+  match (match target with Some _ -> target | None -> pick_prewarm_repo ()) with
   | None -> boot_mark "prewarm skipped (no repo)"
   | Some repo ->
       boot_mark ("prewarm " ^ repo);
@@ -710,7 +710,8 @@ let prewarm () : unit =
    embedded runtime startup restores the host signal mask, so neither
    the domain nor its worker process inherits the temporary mask. *)
 let start_prewarm =
-  State_cell.Once.memo (fun () -> ignore (Domain.spawn prewarm))
+  let once = State_cell.Once.make () in
+  fun target -> State_cell.Once.run once (fun () -> ignore (Domain.spawn (fun () -> prewarm target)))
 
 (* ---------- ipc (was window.apis.doAction) ---------- *)
 

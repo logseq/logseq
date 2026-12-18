@@ -586,7 +586,7 @@ let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_c
   in
   Printexc.record_backtrace true;
   Option.iter Host.set_dark prefers_dark;
-  Daemon_client.start_prewarm ();
+  Daemon_client.start_prewarm (match window with Main -> None | Quick_capture repo | Settings repo -> Some repo);
   Platform.install_ui_services ~paints_caret ~assert_owner:assert_entry_owner ~request_flush:Runtime.flush ~dom:Ui_dom_native.ops ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
   load_dictionary ();
   Keyboard_capture.install ();

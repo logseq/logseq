@@ -8,6 +8,33 @@ module U = I18n
 
 let capture_inset = 20
 
+let destination ctx ms graph =
+  let opened = Signal.state ctx.Lui_ui.ui_scheduler false in
+  let toggle active = Runtime.signal_set opened active in
+  let menu (model : Model.t) =
+    Ui_components.menu_card ~key:"qa-graphs" ~anchor:`below ~anchor_alignment:`end_
+      ~max_height:156 ~on_dismiss:(fun _ -> toggle false)
+      (List.map (fun repo ->
+         Ui_components.dropdown_menu_item ~key:repo ~text:(Graphs_ops.short_name repo)
+           ~selected:(model.repo = Some repo) ~selection_placement:`leading
+           ~padding_horizontal:8 ~padding_vertical:5 ~min_height:30 ~corner_radius:4
+           ~on_press:(fun _ -> toggle false; Boot.switch_capture repo) [])
+         model.repos)
+  in
+  let glyph name = icon ~name:(`app name) ~width:14 ~height:14
+      ~foreground:"hsl(var(--muted-foreground))" [] in
+  box ~key:"qa-destination"
+    [ Ui_components.button ~text:"" ~accessibility_identifier:"quick-add-graph"
+        ~variant:`ghost ~label:(U.t "graph.switch/select-prompt")
+        ~data_attrs:(reactive (fun active -> [("aria-haspopup", "menu");
+          ("aria-expanded", string_of_bool active)]) (Signal.value opened))
+        ~height:28 ~padding_horizontal:9 ~corner_radius:6
+        ~background:"var(--lx-gray-03, hsl(var(--muted)))"
+        ~on_press:(fun _ -> toggle (not (Runtime.signal_get opened)))
+        [row ~gap:6 ~cross:`center [glyph "database"; graph; glyph "chevron-down"]]
+    ; reactive (fun active model -> if active then menu model else spacer [])
+        (Signal.value opened) ms ]
+
 let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   Quick_add_state.ensure ctx;
@@ -56,12 +83,7 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
         ~data_attrs:[("data-window-titlebar", "true")]
         [ title
         ; row ~gap:12 ~cross:`center
-            [ row ~key:"qa-destination" ~gap:6 ~cross:`center
-                ~padding_horizontal:9 ~padding_vertical:4 ~corner_radius:6
-                ~background:"var(--lx-gray-03, hsl(var(--muted)))"
-                [ icon ~name:(`app "database") ~width:14 ~height:14
-                    ~foreground:"hsl(var(--muted-foreground))" []
-                ; graph ]
+            [ destination ctx ms graph
             ; Ui_components.with_props
                 [ Ui_components.Prop.focus_shadow "none"
                 ; Ui_components.Prop.focus_within_background "var(--lx-gray-04, hsl(var(--muted)))" ]

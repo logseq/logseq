@@ -37,12 +37,16 @@ payloads are invalid; rebuild the launcher and OCaml entry together.
 
 ## Quick capture on macOS
 
-With Logseq running, press Command–Shift–L from any app to open Quick Add
-in a floating window. In **Settings → Shortcuts**, find **Global Quick Add**
-to change, disable, or reset the shortcut. The panel shows the graph from the last
-active Logseq window. Click **Add to today** to submit the
-blocks to its journal. Closing the panel leaves edits in that graph's
-Quick Add draft.
+After the first launch in a login session, press Command–Shift–L from any
+app, even after quitting Logseq. A small shortcut listener runs independently
+of the editor. Change, disable, or reset **Global Quick Add** in
+**Settings → Shortcuts**. Disabling it stops the listener.
+
+Use the graph menu at the top of Quick Add to switch between local graphs.
+Each graph keeps its own draft. Quick Add remembers the last destination
+independently of the main window. **Add to today** submits the blocks to
+that graph's journal. Launching the native executable with `--quick-capture`
+also opens the panel directly.
 
 ## Native code blocks
 
