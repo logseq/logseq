@@ -159,7 +159,7 @@ and apply_pending () : unit Ui_task.t =
   (* unioned affected-keys of the batch; [] = unknown/no info -> sync
      subs run unfiltered *)
   let affected =
-    if deltas = [] then []
+    if unknown || deltas = [] then []
     else List.concat_map Page_delta.delta_affected deltas
   in
   let finish ~resync () =
