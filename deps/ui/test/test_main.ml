@@ -3577,7 +3577,58 @@ let test_views_table () =
     (Views_table.sortable col_title
     && not (Views_table.sortable { col_title with c_id = "select" })
     && Views_table.sortable
-         { col_title with c_id = "block.temp/refs-count" })
+         { col_title with c_id = "block.temp/refs-count" });
+  (* tag/property tables hide completely empty property columns until the
+     view has an explicit hidden-columns list; partial windows keep them *)
+  let prop_col id =
+    { col_title with
+      Views_state.c_id = id
+    ; c_prop =
+        Some (wmap [ "db/ident", Wire.Keyword id
+                   ; "logseq.property/type", Wire.Keyword "default" ]) }
+  in
+  let filled_col = prop_col "user/filled" in
+  let empty_col = prop_col "user/empty" in
+  let blocks = Hashtbl.create 2 in
+  Hashtbl.replace blocks "row1"
+    (wmap [ "block/title", Wire.String "Row"
+          ; "block/properties", wmap [ "user/filled", Wire.String "yes" ] ]);
+  let table_state ~rows ~count =
+    { (Views_state.empty_vstate ()) with
+      Views_state.node_page = true
+    ; loading = false
+    ; columns = [ col_title; filled_col; empty_col ]
+    ; blocks
+    ; data = Views_wire.VFlat { rows; count; previews = Hashtbl.create 0; qprops = [] } }
+  in
+  let complete = table_state ~rows:[ "row1" ] ~count:1 in
+  let hidden = Views_state.effective_hidden complete in
+  check "node table auto-hides empty property columns"
+    (Views_state.Sset.mem "user/empty" hidden
+     && not (Views_state.Sset.mem "user/filled" hidden));
+  let explicit =
+    { complete with
+      Views_state.hidden_explicit = true
+    ; hidden = Views_state.Sset.empty }
+  in
+  check "explicit visibility retains empty property columns"
+    (not (Views_state.Sset.mem "user/empty"
+            (Views_state.effective_hidden explicit)));
+  let partial = table_state ~rows:[ "row1" ] ~count:2 in
+  check "partial node-table windows never auto-hide columns"
+    (not (Views_state.Sset.mem "user/empty"
+            (Views_state.effective_hidden partial)));
+  let inst =
+    Views_state.make ~sched:(Signal.scheduler ())
+      ~kind:(Views_state.KTagPage "tag") ~feature:"class-objects"
+      ~owner:Wire.Nil
+  in
+  check "node table columns retain readable minimum widths"
+    (Views_table.column_layout_min_width inst complete
+       (Views_table.title_column ()) = 180
+     && Views_table.column_layout_min_width inst complete
+          (Views_table.created_column ()) = 150
+     && Views_table.column_layout_min_width inst complete filled_col = 110)
 
 (* ---- popups_state ---- *)
 

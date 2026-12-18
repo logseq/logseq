@@ -145,10 +145,25 @@ let node_column_weight (c : V.column) =
   | "block/created-at" | "block/updated-at" -> 260
   | _ -> if c.V.c_type = "datetime" then 260 else 165
 
+let node_column_min_width (c : V.column) =
+  match c.V.c_id with
+  | "block/title" -> 180
+  | "block/created-at" | "block/updated-at" -> 150
+  | _ -> if c.V.c_type = "datetime" then 150 else 110
+
+let column_layout_min_width (inst : V.inst) (s : V.vstate) (c : V.column) =
+  if is_node_table inst && c.V.c_id <> "select" then
+    match V.Smap.find_opt c.V.c_id s.V.sized with
+    | Some width -> width
+    | None -> node_column_min_width c
+  else column_layout_width inst s c
+
 let bind_column_layout inst c ~width_signal elem =
+  let min_width_signal =
+    Signal.map (fun s -> column_layout_min_width inst s c) (sig_of inst) in
   let elem =
     Ui_parts.int_prop L.WidthValue ~value_signal:width_signal
-      (Ui_parts.int_prop L.MinWidth ~value_signal:width_signal elem)
+      (Ui_parts.int_prop L.MinWidth ~value_signal:min_width_signal elem)
   in
   if is_node_table inst && c.V.c_id <> "select" then
     Ui_parts.float_prop L.GrowValue
@@ -2132,7 +2147,7 @@ let table_el ?(paginate = false) inst (s : V.vstate) : t =
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.line_height "1.25rem" ]
         (scroll ~orientation:`horizontal ~grow:1.
-        ~style_class:"ls-table-rows content force-visible-scrollbar"
+        ~style_class:"ls-table-rows content force-visible-scrollbar visible-scrollbar"
         [ box ~container_relative_frame:`horizontal
             [ Ui_components.with_props
                 [ Ui_components.Prop.position `relative
@@ -2164,7 +2179,7 @@ let grouped_table ?(paginate = false) ~group_key inst ~rows : t =
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.line_height "1.25rem" ]
         (scroll ~orientation:`horizontal
-        ~style_class:"ls-table-rows content force-visible-scrollbar"
+        ~style_class:"ls-table-rows content force-visible-scrollbar visible-scrollbar"
         [ box ~container_relative_frame:`horizontal
             [ Ui_components.with_props
                 [ Ui_components.Prop.position `relative

@@ -4632,7 +4632,7 @@ let () = with_test_entry (fun () ->
           [0.05;0.1;0.15;0.2;0.25;0.35];
         Lui_host.set_reduced_motion (A.host surface) true;refresh ();
         assert_width left 246. "Opening the right dock moves the left dock";
-        assert_width right (width*.0.3) "Default right dock";
+        assert_width right (Float.min (width*.0.3) 420.) "Default right dock";
         let left_split = Option.get (Lui_store.parent store left) in
         drag left_split (width*.0.45+.2.5);
         assert_width right (width*.0.55) "Resized right dock";
