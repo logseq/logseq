@@ -620,7 +620,8 @@
 
 (hsx/defc shui-editor-popups
   [id format action _data]
-  (hooks/use-effect!
+  ;; Mount the menu and its shortcuts before the next keydown can arrive.
+  (hooks/use-layout-effect!
    (fn []
      (let [pid (case action
                  :commands

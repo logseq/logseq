@@ -1883,6 +1883,21 @@
     "" @commands/*initial-commands
     (commands/get-matched-commands command)))
 
+(defn- update-command-matches!
+  [input]
+  ;; Delete can change the text after the caret without changing the query.
+  (if (= commands/command-trigger (second (re-find #"(\S+)\s+$" (.-value input))))
+    (state/clear-editor-action!)
+    (let [command (get-last-command input)
+          latest @commands/*latest-matched-command]
+      ;; After a miss, backspacing to the last match must restore its results.
+      (when-not (and (= command latest) @commands/*matched-commands)
+        (if-let [matches (seq (get-matched-commands command))]
+          (commands/set-matched-commands! command matches)
+          (if (> (- (count command) (count latest)) 2)
+            (state/clear-editor-action!)
+            (reset! commands/*matched-commands nil)))))))
+
 (defn auto-complete?
   []
   (or @*asset-uploading?
@@ -2151,7 +2166,7 @@
       ;; in an effect of the editor box, which re-rendered on every keystroke.
       (if (state/get-state :editor/on-paste?)
         (state/set-state! :editor/on-paste? false)
-        (handle-last-input)))))
+        (handle-last-input e)))))
 
 (defn- start-of-new-word?
   [input pos]
@@ -2174,7 +2189,7 @@
    (when (string? q)
      (re-find #"^#?\+[A-Za-z]" (string/trim q)))))
 
-(defn handle-last-input []
+(defn handle-last-input [e]
   (let [input           (state/get-input)
         input-id        (state/get-edit-input-id)
         edit-block      (state/get-edit-block)
@@ -2222,6 +2237,11 @@
         (state/set-editor-action-data! {:pos (cursor/get-caret-pos input)})
         (state/set-editor-last-pos! pos)
         (state/set-editor-action! :page-search-hashtag))
+
+      ;; Enter can select a command before the last character's keyup.
+      (and (= :commands (state/get-editor-action))
+           (not (util/native-event-is-composing? e)))
+      (update-command-matches! input)
 
       :else
       nil)))
@@ -3557,17 +3577,8 @@
                                                           :type :quote
                                                           :update-current-block? true}]))
 
-          ;; When you type something after /
           (and (= :commands (state/get-editor-action)) (not= k commands/command-trigger))
-          (if (= commands/command-trigger (second (re-find #"(\S+)\s+$" value)))
-            (state/clear-editor-action!)
-            (let [command (get-last-command input)
-                  matched-commands (get-matched-commands command)]
-              (if (seq matched-commands)
-                (commands/set-matched-commands! command matched-commands)
-                (if (> (- (count command) (count @commands/*latest-matched-command)) 2)
-                  (state/clear-editor-action!)
-                  (reset! commands/*matched-commands nil)))))
+          (update-command-matches! input)
 
           :else
           (default-case-for-keyup-handler input current-pos k code is-processed?))

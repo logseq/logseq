@@ -191,11 +191,7 @@
         on-composition (fn [e]
                          (if skip-composition?
                            (on-change e)
-                           (case e.type
-                             "compositionend" (do
-                                                (state/set-editor-in-composition! false)
-                                                (on-change e))
-                             (state/set-editor-in-composition! true))))
+                           (state/set-editor-in-composition! true)))
         props (assoc props
                      :ref *el
                      "data-testid" "block editor"
@@ -203,7 +199,9 @@
                                           (on-change e)))
                      :on-composition-start on-composition
                      :on-composition-update on-composition
-                     :on-composition-end on-composition)]
+                     :on-composition-end (fn [e]
+                                           (state/set-editor-in-composition! false)
+                                           (on-change e)))]
     (hooks/use-effect!
      (fn []
        (let [^js el (hooks/deref *el)

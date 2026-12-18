@@ -5,6 +5,7 @@
             [datascript.core :as d]
             [frontend.worker.handler.property :as worker-property]
             [frontend.worker.plain-value :as worker-plain]
+            [logseq.db :as ldb]
             [logseq.db.frontend.class :as db-class]
             [logseq.db.frontend.schema :as db-schema]
             [logseq.db.sqlite.create-graph :as sqlite-create-graph]))
@@ -81,9 +82,78 @@
         choices (map :value (:initial-choices result))
         expected-tags (fn [choice] (map :v (d/datoms db :eavt (:db/id choice) :block/tags)))]
     (is (<= page-count (count choices)) "Every referenced page is a choice")
+    (is (not-any? #(ldb/hidden? (d/entity db (:db/id %))) choices)
+        "Internal favorites, views and other hidden pages are never offered")
     (is (every? #(= (expected-tags %) (map :db/id (:block/tags %))) choices)
         "Every choice keeps its own tags in order")
     (is (= (count (set (mapcat expected-tags choices))) @tag-summaries)
         "Each distinct tag is summarized once")
     (is (zero? @structured-children-queries)
-        "A property without classes queries no class descendants")))
+        "A property without classes queries no class descendants")
+    (let [last-ref (last (d/datoms db :avet :user.property/up))
+          hydrated (volatile! 0)
+          forward-map worker-plain/entity-forward-map
+          limited (with-redefs [worker-plain/entity-forward-map
+                                (fn [db entity opts]
+                                  (vswap! hydrated inc)
+                                  (forward-map db entity opts))]
+                    (worker-property/property-node-selector-data
+                     db (assoc option :node-limit 20 :block {:db/id (:e last-ref)})))
+          ids (map (comp :db/id :value) (:initial-choices limited))]
+      (is (= 20 (count (distinct ids))) "Include the selected page even when it falls outside the first 20 suggestions")
+      (is (not-any? #(ldb/hidden? (d/entity db %)) ids)
+          "Filter hidden pages before filling the suggestion window")
+      (is (= [(:v last-ref)] (filter #{(:v last-ref)} ids)))
+      (is (<= @hydrated 21) "Only hydrate the window and the selection")
+      (is (nil? (:all-classes limited)) "Unscoped node pickers need no class hierarchy"))))
+
+(deftest scoped-node-selector-limits-visible-objects-before-hydration
+  (let [conn (d/create-conn db-schema/schema)
+        levels [:user.class/A :user.class/B :user.class/C :user.class/D :user.class/E]]
+    (d/transact! conn (sqlite-create-graph/build-db-initial-data "{}"))
+    (d/transact! conn
+                 (mapv (fn [ident parent]
+                         {:db/ident ident :block/title (name ident) :block/uuid (random-uuid)
+                          :block/tags :logseq.class/Tag :logseq.property.class/extends parent})
+                       levels (cons :logseq.class/Root levels)))
+    (d/transact! conn [{:db/ident :user.property/deep
+                        :block/title "Deep" :block/tags :logseq.class/Property
+                        :db/valueType :db.type/ref :db/cardinality :db.cardinality/many
+                        :logseq.property/type :node :logseq.property/classes :user.class/A}
+                       {:block/title "Hidden" :logseq.property/hide? true :block/tags :user.class/A}
+                       {:block/title "Overlap" :block/tags [:user.class/A :user.class/E]}
+                       {:db/ident :user.class/Outside :block/title "Outside" :block/tags :logseq.class/Tag
+                        :logseq.property.class/extends :logseq.class/Root}
+                       {:db/id -1 :block/title "Selected" :block/uuid (random-uuid) :block/tags :user.class/Outside}
+                       {:db/ident :user.class/Host :block/title "Host" :user.property/deep -1}])
+    (d/transact! conn (mapv (fn [i] {:block/title (str "Leaf " i) :block/tags :user.class/E
+                                     :block/uuid (random-uuid)}) (range 200)))
+    (let [db @conn
+          root (d/entity db :user.class/A)
+          option {:block {:db/id (:db/id (d/entity db :user.class/Host))}
+                  :property {:db/ident :user.property/deep :logseq.property/type :node
+                             :logseq.property/classes [root]}
+                  :node-limit 20}
+          reads (volatile! 0)
+          forward-map worker-plain/entity-forward-map
+          data (with-redefs [worker-plain/entity-forward-map
+                             (fn [db entity opts]
+                               (vswap! reads inc)
+                               (forward-map db entity opts))]
+                 (worker-property/property-node-selector-data db option))
+          titles (map :block/title (:initial-choices data))]
+      (is (= 20 (count (distinct titles))))
+      (is (= "Overlap" (first titles)))
+      (is (= "Leaf 18" (last titles)))
+      (is (= 21 @reads) "Hydrate one window and the selected node")
+      (is (= ["Selected"] (map :label (:selected-nodes data))))
+      (is (= (set (rest levels))
+             (set (map #(:db/ident (d/entity db %))
+                       (get-in data [:structured-children-by-class-id (:db/id root)])))))
+      (is (= (set levels) (set (map :db/ident (:all-classes data)))))
+      (let [root-option (assoc-in option [:property :logseq.property/classes] [(d/entity db :logseq.class/Root)])
+            root-data (worker-property/property-node-selector-data db root-option)]
+        (is (= ["Selected"] (map :label (:initial-choices root-data)))
+            "Root alone suggests previous values instead of all tagged objects"))
+      (is (= 100 (count (:initial-choices (worker-property/property-node-selector-data
+                                          db (assoc option :node-limit 100)))))))))

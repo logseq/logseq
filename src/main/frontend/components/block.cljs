@@ -936,7 +936,7 @@
                (not (string/blank? label)))                 ; alias
           label
 
-          (coll? label)
+          (and (coll? label) (seq label))
           (->elem :span (map-inline config label))
 
           (entity/page? page-entity)
@@ -1114,7 +1114,10 @@
        (when tag? "#")
        (when-not tag?
          [:span.text-gray-500.bracket page-ref/left-brackets])
-       (or label (:block/name page))
+       (cond
+         (and (string? label) (not (string/blank? label))) label
+         (and (coll? label) (seq label)) (->elem :span (map-inline config label))
+         :else (:block/name page))
        (when-not tag?
          [:span.text-gray-500.bracket page-ref/right-brackets])]
 
@@ -1322,7 +1325,7 @@
         show-brackets? (if (some? show-brackets?) show-brackets? (state/show-brackets?))
         contents-page? (= "contents" (string/lower-case (str id)))
         config' (assoc config
-                       :label (mldoc/plain->text label)
+                       :label (mldoc/reference-label label)
                        :contents-page? contents-page?
                        :show-icon? true?
                        :with-tags? false)
@@ -1641,7 +1644,7 @@
       (str block-ref/left-parens id block-ref/right-parens)
 
       ["Page_ref" page]
-      (let [label* (if (seq (mldoc/plain->text label)) label nil)]
+      (let [label* (when (mldoc/reference-label label) label)]
         (if (and (string? page) (string/blank? page))
           [:span (ref/->page-ref page)]
           (page-reference config page label*)))
@@ -2966,7 +2969,7 @@
               ;; would otherwise flush the editor via escape-editing
               (when-let [editing-block (state/get-edit-block)]
                 (when-not (= (:block/uuid editing-block) (:block/uuid block))
-                  (editor-handler/save-current-block!)))
+                  (editor-handler/save-current-block! {:flush-input? true})))
               (cond
                 (and meta? shift?)
                 (when-not (empty? selection-blocks)

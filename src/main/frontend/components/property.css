@@ -508,6 +508,12 @@ input.simple-input:focus {
   }
 }
 
+/* Keyboard navigation scrolls the inner autocomplete list. */
+.item-results-wrap.paged #ui__ac,
+.item-results-wrap.paged #ui__ac-inner {
+  max-height: inherit;
+}
+
 /* TODO:  */
 .page-add-tags, .page-tags, .property-select, .ls-property-add,
 .property-configure, .ui__dropdown-menu-content {
