@@ -55,12 +55,12 @@ let node_runtime () = Runtime_env.kind () = Runtime_env.Node
 let is_blank s = Unicode.trim s = ""
 
 (* Dirty tracking is per graph and lock-free. While a full rebuild is
-   active, listener changes are accumulated instead of written immediately:
-   an immediate write can still be overwritten by an older batch from the
-   rebuild snapshot. The rebuild drains each graph's dirty UUIDs against a
-   fresh DataScript snapshot before it marks the index complete. Atomic
-   compare-and-set is needed because native rebuilds and listener callbacks
-   run on different threads. *)
+   active, listener changes still write the current index (preserving the
+   existing cancellation behavior), and are also accumulated because a later
+   batch from the rebuild snapshot can overwrite them. The rebuild drains
+   each graph's dirty UUIDs against a fresh DataScript snapshot before it
+   marks the index complete. Atomic compare-and-set is needed because native
+   rebuilds and listener callbacks run on different threads. *)
 module Search_dirty_set = Set.Make (String)
 module Search_dirty_map = Map.Make (String)
 
@@ -1098,26 +1098,24 @@ let search_listener repo (r : tx_report) : unit =
                       (fun (item : Search_index.index_item) -> item.item_id)
                       blocks_to_add)
               in
-              if mark_search_dirty repo dirty_ids then
-                Db_worker_effect.pure ()
-              else
-                Db_worker_effect.catch
-                  (Db_worker_effect.bind
-                     (search_delete_blocks
-                        [ Wire.String repo
-                        ; Wire.Array
-                            (List.map (fun s -> Wire.String s) blocks_to_remove) ])
-                     (fun _ ->
-                       Db_worker_effect.map
-                         (fun _ -> ())
-                         (search_upsert_blocks
-                            [ Wire.String repo
-                            ; Wire.Array
-                                (List.map wire_of_index_item blocks_to_add) ])))
-                  (fun e ->
-                    Worker_log.error "search/sync-search-indice-failed"
-                      [ ("repo", repo); ("error", Printexc.to_string e) ];
-                    Db_worker_effect.pure ())
+              ignore (mark_search_dirty repo dirty_ids);
+              Db_worker_effect.catch
+                (Db_worker_effect.bind
+                   (search_delete_blocks
+                      [ Wire.String repo
+                      ; Wire.Array
+                          (List.map (fun s -> Wire.String s) blocks_to_remove) ])
+                   (fun _ ->
+                     Db_worker_effect.map
+                       (fun _ -> ())
+                       (search_upsert_blocks
+                          [ Wire.String repo
+                          ; Wire.Array
+                              (List.map wire_of_index_item blocks_to_add) ])))
+                (fun e ->
+                  Worker_log.error "search/sync-search-indice-failed"
+                    [ ("repo", repo); ("error", Printexc.to_string e) ];
+                  Db_worker_effect.pure ())
       with e ->
         Worker_log.error "search/search-listener-failed"
           [ ("repo", repo); ("error", Printexc.to_string e) ];
