@@ -79,6 +79,23 @@ let () =
      OCAMLPATH for an older LUI override."
     (property_supported MenuTrigger BackgroundValue)
 
+let () =
+  let phases = ref [] in
+  let finish = Host_requests.start_accessory (fun () ->
+    Host.enqueue (fun () -> phases := "mailbox" :: !phases);
+    phases := "initial" :: !phases;
+    []) in
+  check "An accessory can hand off before any graph reply" (finish () = []);
+  check "Startup must drain work queued before the handoff" (!phases = ["mailbox"; "initial"]);
+  Host.enqueue (fun () -> phases := "window" :: !phases);
+  Host.drain ();
+  check "The window owns subsequent input" (!phases = ["window"; "mailbox"; "initial"]);
+  let exception Startup_failure in
+  let failed = Host_requests.start_accessory (fun () -> raise Startup_failure) in
+  check "An initialization failure must reach the window thread"
+    (match failed () with exception Startup_failure -> true | _ -> false);
+  Host.drain ()
+
 let legacy_auth_fixture =
   {|{"id-token":"fixture-id","access-token":"fixture-access","refresh-token":"fixture-refresh"}|}
 

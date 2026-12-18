@@ -881,6 +881,7 @@ static EventHotKeyRef quick_capture_key;
 static EventHandlerRef quick_capture_handler;
 static const UInt32 quick_capture_event = 0x4c535143;
 static UInt32 quick_capture_id;
+static bool quick_capture_held;
 
 /* The native recorder reports the unshifted key at each SDL scancode. */
 static int quick_capture_keycode(const char *key) {
@@ -930,6 +931,13 @@ static OSStatus quick_capture_pressed(EventHandlerCallRef next, EventRef event,
                         NULL, sizeof(key), NULL, &key) != noErr ||
       key.signature != quick_capture_event || key.id != quick_capture_id)
     return eventNotHandledErr;
+  /* Launch on the first key-down and suppress repeats until key-up. */
+  if (GetEventKind(event) == kEventHotKeyReleased) {
+    quick_capture_held = false;
+    return noErr;
+  }
+  if (quick_capture_held) return noErr;
+  quick_capture_held = true;
   SDL_Event request = {0};
   request.type = SDL_EVENT_USER;
   request.user.code = (Sint32)quick_capture_event;
@@ -955,8 +963,11 @@ CAMLprim value logseq_native_register_quick_capture(value modifiers_v, value key
   UInt32 modifiers = ((mask & 1) ? cmdKey : 0) | ((mask & 2) ? controlKey : 0) |
                      ((mask & 4) ? optionKey : 0) | ((mask & 8) ? shiftKey : 0);
   if (!quick_capture_handler) {
-    EventTypeSpec event = {kEventClassKeyboard, kEventHotKeyReleased};
-    if (InstallApplicationEventHandler(quick_capture_pressed, 1, &event, NULL,
+    const EventTypeSpec events[] = {
+      {kEventClassKeyboard, kEventHotKeyPressed},
+      {kEventClassKeyboard, kEventHotKeyReleased}
+    };
+    if (InstallApplicationEventHandler(quick_capture_pressed, 2, events, NULL,
                                        &quick_capture_handler) != noErr)
       return Val_false;
   }
@@ -969,6 +980,7 @@ CAMLprim value logseq_native_register_quick_capture(value modifiers_v, value key
   if (quick_capture_key) UnregisterEventHotKey(quick_capture_key);
   quick_capture_key = replacement;
   quick_capture_id = identifier.id;
+  quick_capture_held = false;
   return Val_true;
 #else
   (void)modifiers_v;

@@ -2326,6 +2326,42 @@ let handle ?(keyboard_focus = false) (envelope : string) =
 let name_of req =
   try String.sub req 0 (String.index req '\n') with _ -> "?"
 
+(* Only the noninteractive credential read can run before the window exists. *)
+let restore_session () =
+  let prefix = "keychain\n" in
+  let startup_read request =
+    String.starts_with ~prefix request &&
+    let offset = String.length prefix in
+    let json = J.from_string (String.sub request offset (String.length request - offset)) in
+    J.Util.member "operation" json = `String "get" &&
+    J.Util.member "interactive" json = `Bool false
+  in
+  List.iter (fun request -> handle request) (Bridge.take_matching_requests startup_read)
+
+let start_accessory initialize =
+  (* The database event stream outlives startup. Hand the ordered
+     batches to the SDL thread without joining the stream's domain. *)
+  let result = Event.new_channel () in
+  let handoff = ref false in
+  let run () =
+    let initial = initialize () in
+    restore_session ();
+    let batches = ref [initial] in
+    while not !handoff do
+      Host.await_task ();
+      batches := Native_embed.pump () :: !batches
+    done;
+    List.concat (List.rev !batches)
+  in
+  ignore (Domain.spawn (fun () ->
+    let outcome = try Ok (run ()) with exn -> Error (exn, Printexc.get_raw_backtrace ()) in
+    Event.sync (Event.send result outcome)));
+  fun () ->
+    Host.enqueue (fun () -> handoff := true);
+    match Event.sync (Event.receive result) with
+    | Ok patches -> patches
+    | Error (exn, bt) -> Printexc.raise_with_backtrace exn bt
+
 let drain () =
   List.iter
     (fun req ->
