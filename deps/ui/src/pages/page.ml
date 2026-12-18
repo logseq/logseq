@@ -37,13 +37,16 @@ let boot_failure_view message =
             [] ] ]
 
 let boot_failure_banner message =
-  row ~key:"boot-failed-banner" ~padding:12 ~margin_bottom:16
+  column ~key:"boot-failed-banner" ~padding:12 ~margin_bottom:16 ~gap:8
     ~background:"var(--lx-red-02, var(--rx-red-02))"
     ~border_width:1
     ~border_color:"var(--lx-red-06, var(--rx-red-06))"
     ~corner_radius:6
     ~data_attrs:[ ("role", "alert") ]
-    [ text ~key:"boot-failed-banner-message" ~value:message [] ]
+    [ text ~key:"boot-failed-banner-message" ~value:message []
+    ; Ui_components.button ~key:"boot-failed-banner-retry" ~variant:`outline
+        ~size:`sm ~text:(I18n.t "graph/retry")
+        ~on_press:(fun _ -> Ui_services.doc_restart ()) [] ]
 
 (* crumbs navigate in-app like the old ~url links *)
 let nav_crumb hash _ : unit =
