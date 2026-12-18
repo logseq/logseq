@@ -1523,6 +1523,7 @@
  :select/default-prompt "選択してください"
  :select/default-select-multiple "一つもしくは複数選択してください"
  :select/new-option "+ 新しいオプション: {1}"
+ :select/quoted-value "「{1}」"
 
  :server/error-notification "[サーバー] {1}"
  :server/mcp-url-copied "MCP URLをコピーしました"

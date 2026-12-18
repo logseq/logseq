@@ -1510,6 +1510,7 @@
  :select/default-prompt "Виберіть один"
  :select/default-select-multiple "Виберіть один або кілька"
  :select/new-option "+ Нова опція: {1}"
+ :select/quoted-value "«{1}»"
 
  :server/error-notification "[Сервер] {1}"
  :server/mcp-url-copied "URL MCP скопирован"

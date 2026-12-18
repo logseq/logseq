@@ -1510,6 +1510,7 @@
  :select/default-prompt "یکی را انتخاب کنید"
  :select/default-select-multiple "یک یا چند مورد را انتخاب کنید"
  :select/new-option "+ گزینه جدید: {1}"
+ :select/quoted-value "«{1}»"
 
  :server/error-notification "[سرور] {1}"
  :server/mcp-url-copied "آدرس MCP کپی شد"

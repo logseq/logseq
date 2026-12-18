@@ -1510,6 +1510,7 @@
  :select/default-prompt "اختر واحداً"
  :select/default-select-multiple "اختر واحداً أو أكثر"
  :select/new-option "+ خيار جديد: {1}"
+ :select/quoted-value "«{1}»"
 
  :server/error-notification "[الخادم] {1}"
  :server/mcp-url-copied "تم نسخ رابط MCP"

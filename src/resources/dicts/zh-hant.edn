@@ -1523,6 +1523,7 @@
  :select/default-prompt "請選擇提示"
  :select/default-select-multiple "選擇一個或多個"
  :select/new-option "+ 新選項: {1}"
+ :select/quoted-value "「{1}」"
 
  :server/error-notification "[伺服器] {1}"
  :server/mcp-url-copied "MCP URL 已複製到剪貼簿！"

@@ -1818,6 +1818,7 @@
  :select/default-prompt "请选择"
  :select/default-select-multiple "选择一个或多个"
  :select/new-option "+ 新建选项：{1}"
+ :select/quoted-value "“{1}”"
 
  :server/error-notification "[服务器] {1}"
  :server/mcp-url-copied "MCP URL 已复制到剪贴板！"

@@ -1510,6 +1510,7 @@
  :select/default-prompt "Vyberte jednu"
  :select/default-select-multiple "Vyberte jednu nebo více možností"
  :select/new-option "+ Nová možnost: {1}"
+ :select/quoted-value "„{1}“"
 
  :server/error-notification "[Server] {1}"
  :server/mcp-url-copied "URL MCP zkopírováno"

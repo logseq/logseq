@@ -208,7 +208,8 @@
             pattern (first (filter #(and (string? raw-text) (string/starts-with? raw-text %))
                                    (:new-item-patterns config)))
             new-text (when pattern (extract-new-item-text item pattern))
-            display-pattern (string/replace pattern #":+$" "")] ; Remove one or more trailing colons
+            ;; the pattern's own colon (a locale's may be "：" or " :"), else one
+            display-pattern (if (re-find #"[:：]$" pattern) pattern (str pattern ":"))]
         (if (= pattern "Convert")
           ;; "Convert \"text\" to property", with the page name set off
           [:div {:class "flex flex-row items-center whitespace-nowrap text-gray-12"}
@@ -218,9 +219,10 @@
              raw-text)]
           ;; Regular "New option:" or "New page:" style - use gap instead of space
           [:div {:class "flex flex-row items-center whitespace-nowrap gap-1"}
-           [:span.text-gray-12 (str display-pattern ":")]
+           [:span.text-gray-12 display-pattern]
            (when new-text
-             [:span.text-gray-11 (str "\u201C" new-text "\u201D")])]))
+             ;; typed text that doesn't exist yet, in the locale's quotes
+             [:span.text-gray-11 (t :select/quoted-value new-text)])]))
       ;; Regular content with optional highlighting and embeds
       (if (vector? text)
         text ; Already hiccup

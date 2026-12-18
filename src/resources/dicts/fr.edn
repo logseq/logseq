@@ -1510,6 +1510,7 @@
  :select/default-prompt "Sélectionnez"
  :select/default-select-multiple "Choisir un ou plusieurs"
  :select/new-option "+ Nouvelle option : {1}"
+ :select/quoted-value "« {1} »"
 
  :server/error-notification "[Serveur] {1}"
  :server/mcp-url-copied "URL MCP copiée"
