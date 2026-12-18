@@ -296,12 +296,12 @@ let encode_input input =
         "blocks", list input.human_blocks; "legacy-digest", str input.legacy_digest ]
 
 let decode_input value =
-  let origin = match Edn_util.get value "schedule" with
-    | Some schedule when not (Edn_util.is_null schedule) ->
+  let origin = match field value "schedule" with
+    | schedule when Edn_util.is_null schedule -> Journal
+    | schedule ->
         Scheduled { task = text (field schedule "task");
           scheduled_ms = integer (field schedule "scheduled-ms");
           journal_day = Int64.to_int (integer (field schedule "journal-day")) }
-    | _ -> Journal
   in
   { origin; revision = integer (field value "revision"); outline_edn = text (field value "outline");
     human_blocks = strings (field value "blocks");

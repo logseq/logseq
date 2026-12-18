@@ -154,6 +154,48 @@ let () =
       | [], Publish { result = restored; _ } :: _ when restored = result -> ()
       | _ -> fail_test "Expected to recover the entire scheduling request");
 
+  test "Bot snapshot rejects persisted input without a schedule key"
+    (fun () ->
+      let open Bot_session in
+      let encoded = at_startup bot_key (bot_input 1L "original") |> encode in
+      let latest = Edn_util.get encoded "latest" |> Option.get in
+      let malformed = Edn_util.assoc "latest" (Edn_util.remove "schedule" latest) encoded in
+      match decode bot_key ~legacy_inputs:[] malformed with
+      | Error Invalid_snapshot -> ()
+      | Ok _ -> fail_test "Expected a missing schedule key to reject the snapshot");
+
+  test "Bot snapshot restores explicit nil schedule as Journal"
+    (fun () ->
+      let open Bot_session in
+      let encoded = at_startup bot_key (bot_input 1L "original") |> encode in
+      let latest = Edn_util.get encoded "latest" |> Option.get in
+      (match Edn_util.get latest "schedule" with
+      | Some value when Edn_util.is_null value -> ()
+      | _ -> fail_test "Expected Journal input to encode an explicit nil schedule");
+      match decode bot_key ~legacy_inputs:[] encoded with
+      | Ok decoded ->
+          let latest = Edn_util.get (encode decoded) "latest" |> Option.get in
+          (match Edn_util.get latest "schedule" with
+          | Some value when Edn_util.is_null value -> ()
+          | _ -> fail_test "Expected explicit nil schedule to restore Journal")
+      | Error _ -> fail_test "Expected explicit nil schedule to restore");
+
+  test "Bot snapshot roundtrips a valid scheduled input"
+    (fun () ->
+      let open Bot_session in
+      let input = scheduled_bot_input 1L "daily brief" in
+      let encoded = at_startup bot_key input |> encode in
+      match decode bot_key ~legacy_inputs:[] encoded with
+      | Ok decoded ->
+          let latest = Edn_util.get (encode decoded) "latest" |> Option.get in
+          let schedule = Edn_util.get latest "schedule" |> Option.get in
+          if Edn_util.is_null schedule
+             || Edn_util.get_string schedule "task" <> Some "55555555-5555-4555-8555-555555555555"
+             || Edn_util.get_int64 schedule "scheduled-ms" <> Some 1797300000000L
+             || Edn_util.get_int schedule "journal-day" <> Some 20261215
+          then fail_test "Expected the scheduled input to roundtrip"
+      | Error _ -> fail_test "Expected the scheduled snapshot to decode");
+
   test "Scheduled Bot retries the same due input after failure"
     (fun () ->
       let open Bot_session in
