@@ -9,6 +9,16 @@
 
 module Svs = Cmdk_services
 
+(* tiling layout installs per-pane history navigation here at startup;
+   the default falls back to browser-style route history — cmdk_state
+   sits below layout_state in the dependency graph *)
+let nav_back_hook : (unit -> unit) ref = ref (fun () -> Ui_services.nav_back ())
+(* page navigation from cmdk: the tiling layout claims it when the
+   focused pane is not the route-driven main leaf — returning true means
+   handled, false falls back to the route hash *)
+let page_nav_hook : (string -> bool) ref = ref (fun _ -> false)
+let nav_fwd_hook : (unit -> unit) ref = ref (fun () -> Ui_services.nav_forward ())
+
 module Find_in_page = struct
   type state =
     { query : string
@@ -1343,7 +1353,8 @@ let goto_page ?anchor st _repo uuid =
     | Some anchor -> hash ^ (if String.contains hash '?' then "&" else "?")
         ^ "anchor=" ^ anchor
     | None -> hash in
-  if Ui_services.nav_hash () = hash then
+  if !page_nav_hook uuid then ()
+  else if Ui_services.nav_hash () = hash then
     Option.iter st.svs.Svs.jump_to_anchor anchor
   else Ui_services.nav_set_hash hash
 
@@ -1668,8 +1679,8 @@ let shortcut_action cid : (unit -> unit) option =
   match cid with
   | "page/toggle-favorite" -> Some st.svs.Svs.sidebar_toggle_favorite
   | "misc/copy" -> Some (fun () -> st.svs.Svs.copy_selection ())
-  | "go/backward" -> Some (fun () -> Ui_services.nav_back ())
-  | "go/forward" -> Some (fun () -> Ui_services.nav_forward ())
+  | "go/backward" -> Some (fun () -> !nav_back_hook ())
+  | "go/forward" -> Some (fun () -> !nav_fwd_hook ())
   | "sidebar/clear" -> Some st.svs.Svs.sidebar_clear
   | "sidebar/close-top" -> Some st.svs.Svs.sidebar_close_top
   | "ui/toggle-contents" -> Some st.svs.Svs.sidebar_ensure_contents
@@ -1899,6 +1910,14 @@ and run_command st repo (cid : string) =
       close st; st.svs.Svs.show_data cid (List.nth_opt (target_uuids st) 0)
   | "dev/recompute-checksum" | "dev/export-client-ops-sqlite" ->
       close st; st.svs.Svs.export_data cid None
+  | "dev/performance-debug" ->
+      let on =
+        match Ui_services.storage_get "dev-performance-bar" with
+        | Some "true" | Some "1" -> true
+        | _ -> false
+      in
+      Ui_services.storage_set "dev-performance-bar" (if on then "false" else "true");
+      close st
   | "dev/gc-graph" ->
       close st;
       Option.iter (fun repo -> ignore (st.svs.Svs.invoke "thread-api/gc-graph"
@@ -2053,6 +2072,33 @@ let run_highlighted_sidebar st =
       | (Open_page uuid | Open_block uuid) when not v.move_mode ->
           close st;
           st.svs.Svs.sidebar_open_uuid uuid
+      | _ -> run_item st it)
+  | None -> ()
+
+(* keyboard-first tiling gestures — backend-neutral counterparts of the
+   modifier-click dispatcher: alt+enter opens the highlighted page in a
+   new tab of the main column, alt+shift+enter splits it to the right *)
+(* ctrl+alt+enter opens the highlighted page as a floating pane *)
+let run_highlighted_floating st =
+  let v = get st in
+  match highlighted_item v with
+  | Some it -> (
+      match it.act with
+      | (Open_page uuid | Open_block uuid) when not v.move_mode ->
+          close st;
+          st.svs.Svs.layout_open_floating_uuid uuid
+      | _ -> run_item st it)
+  | None -> ()
+
+let run_highlighted_layout st ~split =
+  let v = get st in
+  match highlighted_item v with
+  | Some it -> (
+      match it.act with
+      | (Open_page uuid | Open_block uuid) when not v.move_mode ->
+          close st;
+          if split then st.svs.Svs.layout_open_split_uuid uuid
+          else st.svs.Svs.layout_open_tab_uuid uuid
       | _ -> run_item st it)
   | None -> ()
 

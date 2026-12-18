@@ -816,10 +816,8 @@ let same_panel (i, (a : Sidebar_state.item)) (j, (b : Sidebar_state.item)) =
 
 let sidebar_item ?search ~blocks st idx (it : Sidebar_state.item) =
   Ui_components.with_props
-    [ Ui_components.Prop.position `relative
-    ; Ui_components.Prop.shadow
-        "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)" ]
-    (column ~key:("item-" ^ it.key) ~corner_radius:6 ~margin_bottom:8
+    [ Ui_components.Prop.position `relative ]
+    (column ~key:("item-" ^ it.key) ~corner_radius:0 ~margin_bottom:0
     ~min_height:(if it.collapsed then 32 else 100)
     ~background:Ui_components.sidebar_panel_background
     ~style_class:

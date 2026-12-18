@@ -30,3 +30,24 @@ let section ~key : t =
       column ~key:(key ^ "-webview") ~gap:8
         (text ~key:(key ^ "-wvh") ~value:"Whiteboards" ~font_weight:700 []
          :: List.map card plugins)
+
+(* web plugin pane island for tiling-layout panes — same sandboxed
+   iframe as the routed plugin view *)
+let () =
+  Layout_view.plugin_pane_renderer := (fun key id scene ->
+    let open Lui_elements in
+    match Webview_host.find id with
+    | Some instance ->
+        let entry = Webview_host.entry_url instance in
+        let entry = match scene with Some s -> entry ^ "?scene=" ^ s | None -> entry in
+        column ~key ~grow:1. ~min_height:0 ~style_class:"ls-webview-plugin"
+          [ Logseq_el.el ~key:(key ^ "-frame") ~tag:"iframe"
+              ~attrs:
+                [ "src", entry
+                ; "sandbox", "allow-scripts"
+                ; "style", "border:0;width:100%;height:100%;display:block;flex:1;min-height:0" ]
+              ~style_class:"ls-webview-plugin-frame"
+              [] ]
+    | None ->
+        box ~key ~grow:1. ~padding:16
+          [ text ~value:("Unknown plugin: " ^ id) [] ])

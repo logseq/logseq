@@ -497,6 +497,16 @@ let cmdk_vars = function
     ; "--lx-nav-active", "rgb(255 255 255 / 0.08)"
     ]
 
+(* tiling canvas: in light mode the gray canvas reads below white panes
+   naturally; in dark mode the raw scale is inverted (step-01 panes are the
+   darkest surface) so the canvas drops below the radix dark floor to
+   restore well separation. Solid rather than black-alpha: the canvas is
+   the window's bottom layer and an alpha value would composite against
+   an unpredictable host underlay *)
+let tiling_vars = function
+  | Light -> ["--lx-tiling-canvas", "var(--lx-gray-03)"]
+  | Dark -> ["--lx-tiling-canvas", "#0d0d0f"]
+
 let checkbox_vars = function
   | Light -> ["--lx-checkbox-border", "var(--lx-gray-12, var(--ls-primary-text-color))"]
   | Dark -> ["--lx-checkbox-border", "var(--lx-gray-11, var(--ls-primary-text-color))"]
@@ -558,7 +568,7 @@ let base_snapshot mode =
   ; vars =
       List.filter (fun (name, _) -> not (stylesheet_owned_var name))
         (ls_vars @ lui_vars c @ canonical_vars c cs
-           typography e @ cmdk_vars mode @ checkbox_vars mode @ property_vars mode @ handbook_vars mode)
+           typography e @ cmdk_vars mode @ tiling_vars mode @ checkbox_vars mode @ property_vars mode @ handbook_vars mode)
   ; palette_overrides = []
   }
 
