@@ -923,7 +923,7 @@ let sse_thread ~host ~port ~state ~on_ready ~emit =
              | None -> ())
          | None -> ()))
 
-let subscribe_events base_url ~emit =
+let subscribe_events ?(on_loss = fun _ -> ()) base_url ~emit =
   let host, port = host_port base_url in
   let state = { stopped = Atomic.make false; mutex = Mutex.create (); socket = None } in
   let ready, resolve, reject = Js.Promise.pending () in
@@ -933,17 +933,11 @@ let subscribe_events base_url ~emit =
       with error ->
         if not (Atomic.get state.stopped) then begin
           prerr_endline ("[daemon] SSE stream ended: " ^ Printexc.to_string error);
-          Host.enqueue (fun () -> reject error)
+          Host.enqueue (fun () ->
+              reject error;
+              if not (Atomic.exchange state.stopped true) then on_loss state)
         end) ());
   state, ready
-
-let attach (t : transport) (repo : string) (base_url : string) : unit =
-  Option.iter stop_events t.sse;
-  t.base_url <- base_url;
-  t.repo <- repo;
-  boot_mark ("sse attach " ^ repo);
-  let state, _ = subscribe_events base_url ~emit:(fun kind payload -> t.sink kind payload) in
-  t.sse <- Some state
 
 let list_graphs t : Wire.t Js.Promise.t =
   let* graphs = ipc [ Wire.String "getGraphs" ] in
@@ -987,6 +981,41 @@ let attach_download_worker repo =
 let graph_db_exists repo =
   Filename.concat (Filename.concat (graphs_dir ()) (encode_graph repo)) "db.sqlite"
   |> Sys.file_exists
+
+let rec attach (t : transport) (repo : string) (base_url : string) : unit =
+  let restoring = t.repo = repo in
+  Option.iter stop_events t.sse;
+  t.base_url <- base_url;
+  t.repo <- repo;
+  boot_mark ("sse attach " ^ repo);
+  let state, ready =
+    subscribe_events base_url ~emit:(fun kind payload -> t.sink kind payload)
+      ~on_loss:(reconnect t repo)
+  in
+  t.sse <- Some state;
+  if restoring then
+    ignore (let* () = ready in
+      if not (Atomic.get state.stopped) then
+        t.sink "daemon-stream-restored" (Wire.String repo);
+      Js.Promise.resolve ())
+
+and reconnect t repo lost =
+  (* An explicit open can supersede us during either the delay or the probe. *)
+  let current () = Option.exists (fun state -> state == lost) t.sse in
+  let rec retry () =
+    if current () && graph_db_exists repo then begin
+      let background = Wire.Map [Wire.kw "background?", Wire.Bool true] in
+      ignore
+        (Js.Promise.chain (runtime_base repo background)
+           (fun base ->
+             if current () then attach t repo base;
+             Js.Promise.resolve ())
+           (fun _ ->
+             if current () then ignore (Host.set_timeout retry 5000);
+             Js.Promise.resolve ()))
+    end
+  in
+  ignore (Host.set_timeout retry 1000)
 
 let account_auth_worker = ref None
 let account_auth_lock = Mutex.create ()
@@ -1308,7 +1337,10 @@ let invoke (t : transport) (name : string) (args : Wire.t list) :
               else Js.Promise.resolve Wire.Nil
             in
             let* base = runtime_base repo (Wire.Map []) in
-            if base <> t.base_url then begin
+            let subscribed =
+              Option.exists (fun state -> not (Atomic.get state.stopped)) t.sse
+            in
+            if base <> t.base_url || repo <> t.repo || not subscribed then begin
               if t.repo <> "" && t.repo <> repo then
                 release_runtime_after_writes t t.repo;
               attach t repo base
