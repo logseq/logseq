@@ -474,21 +474,6 @@ let () =
     (string_contains msg "Invalid custom query context");
 
   (* query-custom: built-in :between rule + :today input *)
-  let res =
-    invoke "thread-api/query-custom"
-      [ Wire.String repo;
-        Wire.Map
-          [ ( kw "query",
-              Wire.Array
-                [ kw "find"; Wire.Symbol "?b"; kw "in"; Wire.Symbol "$";
-                  Wire.Symbol "?start"; Wire.Symbol "?end"; kw "where";
-                  Wire.Array
-                    [ Wire.Symbol "between"; Wire.Symbol "?b";
-                      Wire.Symbol "?start"; Wire.Symbol "?end" ] ] );
-            ( kw "inputs",
-              Wire.Array [ kw "today"; kw "today" ] ) ];
-        Wire.Map [] ]
-  in
   let jblock_id =
     match
       Datascript.q_string (Datascript.db conn)
@@ -498,8 +483,26 @@ let () =
     | [ [ Result_value (Int64 id) ] ] -> Datascript.Util.int64_to_int_exn "entity id" id
     | _ -> -999
   in
-  check "query-custom between rule + :today"
-    (Transit_codec.of_string res = Wire.Set [ Wire.Array [ Wire.Int jblock_id ] ]);
+  List.iter
+    (fun bindings ->
+      let query =
+        [ kw "find"; b; kw "in"; Wire.Symbol "$" ]
+        @ List.map (fun name -> Wire.Symbol name) bindings
+        @ [ kw "where";
+            Wire.Array [ Wire.Symbol "between"; b; Wire.Symbol "?start"; Wire.Symbol "?end" ] ]
+      in
+      let inputs = Wire.Array [ kw "yesterday"; kw "today" ] in
+      let label = String.concat " " bindings in
+      let res =
+        invoke "thread-api/query-custom"
+          [ Wire.String repo;
+            Wire.Map [ kw "query", Wire.Array query; kw "inputs", inputs ];
+            Wire.Map [] ]
+      in
+      check ("query-custom between " ^ label)
+        (Transit_codec.of_string res = Wire.Set [ Wire.Array [ Wire.Int jblock_id ] ]))
+    [ [ "?start"; "?end" ]; [ "?start"; "?end"; "%" ];
+      [ "%"; "?start"; "?end" ]; [ "?start"; "%"; "?end" ] ];
 
   (* task-spent-time *)
   let b1_id =
