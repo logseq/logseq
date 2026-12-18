@@ -352,11 +352,6 @@ static int logseq_secret_read_noninteractive(const char *service_name,
   int status = 0;
   void *service = logseq_secret_open_service(&status);
   if (!service) return status;
-  status = logseq_secret_require_unlocked_default(service);
-  if (status != 0) {
-    logseq_secret.object_unref(service);
-    return status;
-  }
   void *attributes = logseq_secret_attributes(service_name, account);
   if (!attributes) {
     logseq_secret.object_unref(service);
@@ -367,7 +362,6 @@ static int logseq_secret_read_noninteractive(const char *service_name,
     logseq_secret.schema, attributes,
     LOGSEQ_SECRET_SEARCH_ALL | LOGSEQ_SECRET_SEARCH_LOAD_SECRETS,
     NULL, &error);
-  logseq_secret.object_unref(service);
   int result = 0;
   if (error) result = logseq_secret_error_status(error);
   else {
@@ -393,10 +387,13 @@ static int logseq_secret_read_noninteractive(const char *service_name,
       logseq_secret.value_unref(value);
     }
     if (!copied && result != 3) {
-      if (locked) result = 5;
+      status = logseq_secret_require_unlocked_default(service);
+      if (status != 0) result = status;
+      else if (locked) result = 5;
       else if (missing_secret) result = 3;
     }
   }
+  logseq_secret.object_unref(service);
   if (items) logseq_secret_free_items(items);
   logseq_secret.hash_table_unref(attributes);
   return result;
@@ -407,13 +404,6 @@ static int logseq_secret_delete(const char *service_name, const char *account,
   int status = 0;
   void *service = logseq_secret_open_service(&status);
   if (!service) return status;
-  if (!interactive) {
-    status = logseq_secret_require_unlocked_default(service);
-    if (status != 0) {
-      logseq_secret.object_unref(service);
-      return status;
-    }
-  }
   void *attributes = logseq_secret_attributes(service_name, account);
   if (!attributes) {
     logseq_secret.object_unref(service);
@@ -426,7 +416,6 @@ static int logseq_secret_delete(const char *service_name, const char *account,
       ? LOGSEQ_SECRET_SEARCH_ALL | LOGSEQ_SECRET_SEARCH_UNLOCK
       : LOGSEQ_SECRET_SEARCH_ALL,
     NULL, &error);
-  logseq_secret.object_unref(service);
   int result = 3;
   if (error) result = logseq_secret_error_status(error);
   else {
@@ -446,10 +435,13 @@ static int logseq_secret_delete(const char *service_name, const char *account,
       if (delete_error) logseq_secret.error_free(delete_error);
       if (!deleted) failed = 1;
     }
-    if (!matched) result = 1;
-    else if (locked || failed) result = 3;
+    if (!matched) {
+      status = logseq_secret_require_unlocked_default(service);
+      result = status != 0 ? status : 1;
+    } else if (locked || failed) result = 3;
     else result = 0;
   }
+  logseq_secret.object_unref(service);
   if (items) logseq_secret_free_items(items);
   logseq_secret.hash_table_unref(attributes);
   return result;
