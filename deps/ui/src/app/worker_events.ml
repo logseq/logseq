@@ -81,7 +81,10 @@ let dispatch kind payload =
             t.toast_text
       | None -> ())
   | "daemon-stream-restored" ->
-      if payload = Wire.String (Runtime.repo ()) then Subs.on_stream_restored ()
+      if payload = Wire.String (Runtime.repo ()) then begin
+        Subs.on_stream_restored ();
+        !Runtime.rtc_stream_restored ()
+      end
   | "sync-db-changes" ->
       Subs.on_db_changes payload;
       if Ui_services.env_native_block_controls () then Asset_dom.retry_pending ()

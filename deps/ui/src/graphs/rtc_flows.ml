@@ -500,6 +500,7 @@ let sign_out () =
 
 let () =
   Runtime.rtc_log_handler := on_log;
+  Runtime.rtc_stream_restored := (fun () -> emit None);
   Runtime.hooks.rtc_graph_ready <- notify_repo_switch
 
 let init () =
