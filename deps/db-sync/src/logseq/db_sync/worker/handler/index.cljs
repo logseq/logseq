@@ -60,8 +60,8 @@
 
 (defn- <delete-graph! [db ^js env ^js url graph-id]
   (p/do!
-   (<delete-graph-storage! env url graph-id)
    (index/<graph-delete-metadata! db graph-id)
+   (<delete-graph-storage! env url graph-id)
    (index/<graph-delete-index-entry! db graph-id)))
 
 (defn- transit->base64
