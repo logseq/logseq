@@ -489,7 +489,11 @@ def build(output, lui_source=None, build_root=None, identity=None):
             metadata["CFBundleIconFile"] = "logseq.icns"
             metadata["LUIBackendStability"] = "experimental"
             (contents / "Info.plist").write_bytes(plistlib.dumps(metadata))
-            capture = binaries / "LogseqCapture"
+            # Launch Services treats every process in Contents/MacOS as
+            # the main app. Both capture processes can outlive that app.
+            helpers = contents / "Helpers"
+            helpers.mkdir()
+            capture = helpers / "LogseqCapture"
             shutil.copy2(host_build / "default/ocaml_host/LogseqCapture", capture)
             for binary in [host, worker, capture]:
                 binary.chmod(binary.stat().st_mode | 0o200)
@@ -529,7 +533,11 @@ def build(output, lui_source=None, build_root=None, identity=None):
             options = ["--timestamp", "--options", "runtime"] if identity else ["--timestamp=none"]
             sign = ["codesign", "--force", *options, "--sign", identity or "-"]
             bundle_sparkle(frameworks, resources, sign)
-            for binary in [worker, capture, code_editor, *frameworks.glob("*.dylib")]:
+            # A symlink resolves back into the main bundle when reopening
+            # from the Dock. Sign a standalone entry with the same rpaths.
+            editor = helpers / "LogseqQuickAdd"
+            shutil.copy2(host, editor)
+            for binary in [worker, capture, editor, code_editor, *frameworks.glob("*.dylib")]:
                 if not binary.is_symlink():
                     run(*sign, binary)
             run(*sign, staged)

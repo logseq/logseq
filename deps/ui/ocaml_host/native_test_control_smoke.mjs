@@ -73,6 +73,16 @@ if (quickCapture) {
   await request('key', {key: 'Backspace'});
   await until('the original draft', async () =>
     (await request('state')).editing?.text === draft.text);
+  if (process.platform === 'darwin' && !draft.text) {
+    const footer = async () => (await nodes({identifier: 'quick-add-submit'}))[0]?.rect.y;
+    const initial = await footer();
+    await request('type', {text: 'wrapping draft '.repeat(80)});
+    await until('the panel to grow while the footer stays visible', async () => (await footer()) > initial);
+    await request('key', {key: 'a', modifiers: ['Meta']});
+    await request('key', {key: 'Backspace'});
+    await until('the compact panel to return', async () =>
+      (await request('state')).editing?.text === '' && (await footer()) === initial);
+  }
   await request('click', {target: {identifier: 'quick-add-graph'}});
   const graph = {kind: 'menu-item', text: 'Demo'};
   await until('the local graph menu', async () => (await nodes(graph)).length);

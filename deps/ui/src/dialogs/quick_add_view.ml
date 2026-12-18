@@ -86,7 +86,7 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
   in
   let header =
     if in_window then
-      row ~key:"qa-head" ~height:48 ~padding_horizontal:capture_inset
+      row ~key:"qa-head" ~height:48 ~min_height:48 ~padding_horizontal:capture_inset
         ~main:`space_between ~cross:`center ~gap:16
         ~data_attrs:[("data-window-titlebar", "true")]
         [ title
@@ -139,6 +139,7 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
   let footer =
     row ~key:"qa-btns" ~style_class:"ls-qa-btns" ~main:`end_ ~cross:`center
       ?height:(if in_window then Some 48 else None)
+      ?min_height:(if in_window then Some 48 else None)
       ?padding_horizontal:(if in_window then Some capture_inset else None)
       ?background:(if in_window then Some "var(--lx-gray-02, hsl(var(--muted)))" else None)
           [ let shortcut =
@@ -163,7 +164,7 @@ let body ?(in_window = false) (ms : Model.t Signal.signal) : t =
               [ row ~key:"qa-add-inner" ~gap:8 ~cross:`center
                   (shortcut @ [text ~value:(U.t "editor.quick-add/add-to-today") []]) ] ]
   in
-  let divider key = box ~key ~height:1 ~background:"hsl(var(--border))" [] in
+  let divider key = box ~key ~height:1 ~min_height:1 ~background:"hsl(var(--border))" [] in
   let panel =
     column ~key:"qa-root" ~style_class:"ls-quick-add" ~cross:`stretch
       ~gap:(if in_window then 0 else 16) ~grow:1. ~min_width:384 ~min_height:0

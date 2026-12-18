@@ -18,7 +18,23 @@ external configure : string -> int -> string -> int = "logseq_native_configure_c
 
 type binding = Disabled | Recording | Shortcut of Keymap_data.global_hotkey
 
-let install ~exe_dir =
+let executables () =
+  let host = Unix.realpath Sys.executable_name in
+  let dir = Filename.dirname host in
+  if Filename.basename dir = "MacOS" then
+    let helpers = Filename.concat (Filename.dirname dir) "Helpers" in
+    Filename.concat helpers "LogseqCapture", Filename.concat helpers "LogseqQuickAdd"
+  else Filename.concat dir "LogseqCapture", host
+
+let launch_editor () =
+  let _, editor = executables () in
+  if editor <> Unix.realpath Sys.executable_name then begin
+    let args = Array.copy Sys.argv in
+    args.(0) <- editor;
+    Unix.execv editor args
+  end
+
+let install () =
   let directory = Platform_native.app_support_dir () in
   Platform_native.mkdir_p directory;
   let name = "com.logseq.capture." ^ Daemon_client.sha256_hex (Unix.realpath directory) in
@@ -51,11 +67,11 @@ let install ~exe_dir =
   in
   let started = ref false and pending = ref false in
   let start () =
-    let executable = Filename.concat exe_dir "LogseqCapture" in
+    let executable, editor = executables () in
     let env = Unix.environment () |> Array.to_list
       |> List.filter (fun value -> not (String.starts_with ~prefix:"LOGSEQ_NATIVE_INPUT_FIFO=" value))
       |> Array.of_list in
-    let pid = Host_requests.spawn_native_window ~env executable [name; Unix.realpath Sys.executable_name] in
+    let pid = Host_requests.spawn_native_window ~env executable [name; editor] in
     started := true;
     ignore (Thread.create (fun () ->
       ignore (Unix.waitpid [] pid);

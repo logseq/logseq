@@ -42,6 +42,7 @@ external style_quick_capture : int -> unit = "logseq_native_style_quick_capture"
 external prepare_capture_pipe : Unix.file_descr -> unit = "logseq_native_prepare_capture_pipe"
 
 let quick_capture_repo =
+  if Host_platform.is_macos && Array.mem "--quick-capture" Sys.argv then Capture_service.launch_editor ();
   let rec find i =
     if i >= Array.length Sys.argv then None
     else if Sys.argv.(i) <> "--quick-capture" then find (i + 1)
@@ -5857,7 +5858,7 @@ let () =
       Option.iter (Platform_native.local_storage_set "ls-last-repo") repo
     end
   in
-  let capture_service = if mac_main_window then Some (Capture_service.install ~exe_dir) else None in
+  let capture_service = if mac_main_window then Some (Capture_service.install ()) else None in
   let capture_dialog_seen = ref false in
   let capture_visible = ref false in
   let present_capture () =
@@ -7479,6 +7480,28 @@ let () =
       geometry_nodes.scrollables;
     !reached_end
   in
+  let fit_capture () =
+    let open Sdl3.Categories.Video in
+    match Lui_store.find_identifier store "quick-add" with
+    | None -> ()
+    | Some editor ->
+      let scroll = Option.get (Lui_store.parent store editor) in
+      let viewport = engine_rect scroll in
+      let content_top = (engine_rect editor).Lui_scene.y in
+      let _, _, _, content_bottom = content_box scroll in
+      let bounds = Sdl3.T.Rect.create () in
+      sdl_ok (Display.get_usable_bounds (Window.get_display_for !win) (Ctypes.addr bounds));
+      let read = Sdl3.T.Rect.get bounds in
+      let x,y = sdl_ok (Sdl.get_window_position !win) in
+      let w,h = Sdl.get_window_size !win in
+      let top, target = Host_interaction.capture_frame ~minimum:height
+        ~usable_y:(read Sdl3.T.Rect.y_) ~usable_height:(read Sdl3.T.Rect.h_)
+        ~y ~height:h ~backing:!backing_scale ~viewport ~content_top ~content_bottom in
+      if target <> h then begin
+        sdl_ok (Window.set_size !win w target);
+        if top <> y then sdl_ok (Window.set_position !win x top)
+      end
+  in
   let paint_frame () =
     host_req_repaint := false;
     (* Traffic lights: AppKit re-lays out the titlebar each frame. *)
@@ -7598,6 +7621,7 @@ let () =
     Host_requests.flush_pending_focus ();
     let a11y_started = perf_s () in
     let layout_current = painted_layout = layout_key () in
+    if capture_window && layout_current && metrics.layout_count > layout_before then fit_capture ();
     if Host_platform.Accessibility.active linux_a11y then begin
       let id = Ui.focused ui in
       let protocol_bounds bounds =
