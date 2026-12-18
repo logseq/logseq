@@ -184,28 +184,38 @@ let popout_mode () = popout_uuid () <> None
 
 let pending_writes = ref 0
 
-let close_after_writes = ref false
+(* Context and entity lookups can still be preparing a write while the
+   worker is idle. Share one bounded wait across concurrent close requests. *)
+let write_drain = ref None
 
-let request_window_close () =
-  if popout_mode () && !pending_writes > 0 then close_after_writes := true
-  else Host.request_window_close ()
+let await_writes () =
+  match !write_drain with
+  | Some (promise, _) -> promise
+  | None when !pending_writes = 0 -> Js.Promise.resolve ()
+  | None ->
+      let promise, resolve, reject = Js.Promise.pending () in
+      let timer = Host.set_timeout (fun () ->
+          write_drain := None;
+          reject (Failure "Timed out waiting for PDF writes")) 30_000 in
+      let finish result =
+        write_drain := None;
+        Host.clear_timeout timer;
+        match result with Ok () -> resolve () | Error error -> reject error
+      in
+      write_drain := Some (promise, finish);
+      promise
 
-let settle_write () =
-  if !pending_writes > 0 then decr pending_writes;
-  if !pending_writes = 0 && !close_after_writes then begin
-    close_after_writes := false;
-    Host.request_window_close ()
-  end
+let settle_write result =
+  decr pending_writes;
+  if !pending_writes = 0 || Result.is_error result then
+    Option.iter (fun (_, finish) -> finish result) !write_drain;
+  Js.Promise.resolve ()
 
 let track_write p =
   incr pending_writes;
-  ignore
-    (Js.Promise.then_
-       (fun _ -> settle_write (); Js.Promise.resolve ())
-       p
-     |> Js.Promise.catch (fun _ ->
-            settle_write ();
-            Js.Promise.resolve ()));
+  ignore (Js.Promise.chain p
+            (fun _ -> settle_write (Ok ()))
+            (fun error -> settle_write (Error error)));
   p
 
 let popout_launch_page_consumed = ref false
@@ -780,10 +790,10 @@ let on_dom_event name payload =
   in
   if current then match name with
   | "pdf-close" ->
-      if popout_mode () then request_window_close ()
+      if popout_mode () then Host.request_window_close ()
       else Pdf_state.set_current None
   | "pdf-popout" ->
-      if popout_uuid () <> None then request_window_close ()
+      if popout_uuid () <> None then Host.request_window_close ()
       else
         (match get_view () with
          | Some v ->
@@ -995,7 +1005,7 @@ let load_view (a : Model.pdf_asset) =
                if Option.exists (fun pending -> pending == submit) !password_prompt then begin
                  password_prompt := None;
                  if current () then
-                   if popout_mode () then request_window_close ()
+                   if popout_mode () then Host.request_window_close ()
                    else Pdf_state.set_current None
                end)
              ~on_submit:submit ()
