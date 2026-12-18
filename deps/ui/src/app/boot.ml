@@ -18,41 +18,13 @@ let apply_storage_env () =
     | mode -> mode
   in
   Settings_view.apply_theme_dom theme;
-  let accent =
-    (* cljs storage key is (name :ui/radix-color) = "radix-color" *)
-    match Ui_services.storage_get "radix-color" with
-    | Some v -> (
-        let v = Ui_services.storage_unquote v in
-        if String.length v > 0 && String.get v 0 = ':' then
-          String.sub v 1 (String.length v - 1)
-        else v)
-    | None -> "logseq"
-  in
-  Ui_services.doc_set_data "color" accent;
-  (match Ui_services.storage_get "editor-font" with
-   | Some v -> (
-       match Edn.parse (Ui_services.storage_unquote v) with
-       | Wire.Map kvs ->
-           let m = Wire.Map kvs in
-           (match Wire.get m "type" with
-            | Some (Wire.String t) -> Ui_services.doc_set_data "font" t
-            | _ -> ());
-           (match Wire.get m "global" with
-            | Some (Wire.Bool g) ->
-                Ui_services.doc_set_data "font-global"
-                  (if g then "true" else "false")
-            | _ -> ())
-       | _ -> ())
-   | None -> ());
-  let wide =
-    match Ui_services.storage_get "wide-mode" with
-    | Some v -> Ui_services.storage_unquote v = "true" || v = "true"
-    | None -> false
-  in
-  if wide then
-    match Ui_services.dom_query "#app-container-wrapper" with
-    | Some el -> el.Ui_services.add_class "ls-wide-mode"
-    | None -> ()
+  Ui_services.doc_set_data "color" (Settings_state.current_accent ());
+  if Option.is_some (Ui_services.storage_get "editor-font") then begin
+    let font = Settings_state.current_editor_font () in
+    Ui_services.doc_set_data "font" font.ftype;
+    Ui_services.doc_set_data "font-global" (string_of_bool font.fglobal)
+  end;
+  Settings_state.apply_wide_mode (Settings_state.storage_bool "wide-mode" ~default:false)
 
 (* Pick the graph requested by a new native window or a graph-id deep link.
    Then try the last graph in this tab, then the first existing graph. *)
@@ -106,10 +78,12 @@ let published_boot : (unit -> unit Js.Promise.t) ref =
 
 let boot_mark = Graph.boot_mark
 
-let run ?quick_capture_repo () =
+type window = Main | Quick_capture of string | Settings of string
+
+let run ?(window = Main) () =
   Editor_actions.after_pending_input (fun () ->
   let start_sync =
-    if quick_capture_repo <> None then fun () -> ()
+    if window <> Main then fun () -> ()
     else if Ui_services.env_native_block_controls () && not (Ui_services.env_publishing ())
     then Rtc_flows.defer_start () else fun () -> () in
   apply_storage_env ();
@@ -132,10 +106,10 @@ let run ?quick_capture_repo () =
   let* repo =
     Runtime.send (Action.Repos_loaded repos);
     boot_mark "repos_loaded";
-    match quick_capture_repo with
-    | None -> pick_graph repos
-    | Some repo when List.mem repo repos -> Js.Promise.resolve repo
-    | Some _ -> Js.Promise.reject (Failure "Quick capture graph is unavailable")
+    match window with
+    | Main -> pick_graph repos
+    | (Quick_capture repo | Settings repo) when List.mem repo repos -> Js.Promise.resolve repo
+    | _ -> Js.Promise.reject (Failure "Window graph is unavailable")
   in
   boot_mark "picked";
   (* pick_graph may have just created the repo (fresh profile -> Demo);
@@ -145,19 +119,20 @@ let run ?quick_capture_repo () =
   boot_mark "opening";
   let* config = Graph.open_graph repo in
   boot_mark "opened";
-  let* repo =
-    Graphs_meta.touch repo;
-    Js.Promise.resolve repo
+  let* () = match window with
+    | Settings _ -> Js.Promise.resolve ()
+    | Main | Quick_capture _ -> Graphs_meta.touch repo; ensure_today_journal repo
   in
-  let* () = ensure_today_journal repo in
   boot_mark "journal";
   Editor_actions.after_pending_input (fun () ->
   Runtime.send (Action.Boot_graph_ready (repo,config));
-  if quick_capture_repo <> None then
+  match window with
+  | Settings _ -> Js.Promise.resolve ()
+  | Quick_capture _ ->
     let* opened = Editor_actions.load_quick_add repo in
     if opened then Js.Promise.resolve ()
     else Js.Promise.reject (Failure "Quick add page is unavailable")
-  else begin
+  | Main ->
   (* initial route resolution (deep link or home) *)
   Router.resolve_initial ~config ~on_ready:(fun () ->
     boot_mark "initial route ready";
@@ -171,7 +146,7 @@ let run ?quick_capture_repo () =
   Graph.build_search_index repo;
   boot_mark "route";
   Js.Promise.resolve ()
-  end)))
+  )))
   |> Js.Promise.catch (fun err ->
          start_sync ();
          Ui_services.log_error ("boot failed", err);

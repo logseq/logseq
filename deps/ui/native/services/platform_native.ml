@@ -315,6 +315,8 @@ let local_storage_get k =
 let unmigrated_legacy_tokens () =
   List.exists (Hashtbl.mem ls) auth_token_keys
 
+let preferences_changed = ref (fun () -> ())
+
 let update_preferences update =
   with_state_lock (fun () ->
       reload_state_unlocked ();
@@ -327,7 +329,8 @@ let update_preferences update =
            || (not !auth_managed && not (state_exists ())) then
           deferred_preferences_file ()
         else state_file () in
-      write_state_unlocked path)
+      write_state_unlocked path);
+  !preferences_changed ()
 
 let local_storage_set k v =
   if is_auth_token k then invalid_arg "Authentication requires OS keychain storage";

@@ -419,7 +419,7 @@ let canonical_vars (c : colors) (cs : components) (t : typography) (e : editor) 
     (* Canonical mirrors of legacy editor roles. Keeping these in the
        built-in generation means reverting a theme rewrites every slot a
        theme could have overridden instead of leaving stale inline values. *)
-    ; "--lx-link-text-color", e.link
+    (* ls_vars owns the live link alias for the built-in palette. *)
     ; "--lx-link-text-hover-color", e.link_hover
     ; "--lx-tag-text-color", e.tag_text
     ; "--ls-tag-text-color", e.tag_text

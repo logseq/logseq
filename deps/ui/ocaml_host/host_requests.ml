@@ -20,12 +20,19 @@ module Lui_shell = Host_platform.Shell
 
 let log fmt = Printf.eprintf (fmt ^^ "\n%!")
 
-let spawn_native_window ?(env = Unix.environment ()) ?stdin executable args =
+let spawn_native_window ?(env = Unix.environment ()) ?stdin ?stdout executable args =
   let null_path = if Sys.win32 then "NUL" else "/dev/null" in
   let null = Unix.openfile null_path [Unix.O_RDWR; Unix.O_CLOEXEC] 0 in
   Fun.protect ~finally:(fun () -> Unix.close null) (fun () ->
     Unix.create_process_env executable (Array.of_list (executable :: args))
-      env (Option.value stdin ~default:null) null null)
+      env (Option.value stdin ~default:null) (Option.value stdout ~default:null) null)
+
+let spawn_auxiliary_window ~stdin ?stdout args =
+  let env = Unix.environment () |> Array.to_list
+    |> List.filter (fun value ->
+      not (String.starts_with ~prefix:"LOGSEQ_NATIVE_INPUT_FIFO=" value))
+    |> Array.of_list in
+  spawn_native_window ~env ~stdin ?stdout Sys.executable_name args
 
 let open_native_window executable args =
   try

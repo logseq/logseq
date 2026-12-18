@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { createConnection } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const [socketPath] = process.argv.slice(2);
-assert(socketPath, 'Usage: node native_test_control_smoke.mjs /path/to/control.sock');
+const [socketPath, mode] = process.argv.slice(2);
+assert(socketPath, 'Usage: node native_test_control_smoke.mjs /path/to/control.sock [--settings|--quick-capture]');
 
 function request(op, args = {}) {
   return new Promise((resolve, reject) => {
@@ -19,7 +19,7 @@ function request(op, args = {}) {
       try {
         const message = JSON.parse(reply);
         assert.equal(message.v, 1);
-        assert.equal(message.ok, true, JSON.stringify(message.error));
+        assert.equal(message.ok, true, JSON.stringify({op, target: args.target, error: message.error}));
         resolve(message.result);
       } catch (error) {
         reject(error);
@@ -46,16 +46,93 @@ function findBlock(blocks, uuid) {
   }
 }
 
-const state = await until('the isolated journal', async () => {
+const settings = mode === '--settings';
+const quickCapture = mode === '--quick-capture';
+const nodes = async target => (await request('tree', {target, visible: true})).nodes;
+const state = await until('the isolated window', async () => {
   try {
     const state = await request('state');
-    return state.phase === 'ready' && state.journals.length && state;
+    return state.phase === 'ready' && (settings || quickCapture || state.journals.length) && state;
   } catch (error) {
     if (error.code === 'ENOENT') return false;
     throw error;
   }
 });
 await request('wait');
+
+if (quickCapture) {
+  const submit = {identifier: 'quick-add-submit'};
+  const [{rect, label}] = await nodes(submit);
+  assert.equal(label, 'Add to today');
+  assert.deepEqual(await nodes({kind: 'kbd'}), []);
+  await request('key', {key: 'e', modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control']});
+  await request('wait');
+  assert.equal((await nodes(submit)).length, 1);
+  if (process.platform === 'darwin') {
+    // Tree geometry uses backing pixels. Pointer coordinates use points.
+    const scale = rect.height / 28;
+    await request('scroll', {x: (rect.x + rect.width / 2) / scale,
+      y: (rect.y + rect.height / 2) / scale, dy: 0});
+    await until('the global shortcut tooltip', async () => (await nodes({kind: 'kbd'})).length);
+    assert.deepEqual((await nodes({kind: 'kbd'})).map(n => n.text), ['⌘', '⇧', 'L']);
+  }
+  console.log('Native quick capture button and shortcut passed');
+  process.exit(0);
+}
+
+// Launch the host with --settings-window <repo> and an open parent pipe.
+if (settings) {
+  const field = {identifier: 'settings-search'};
+  const center = async target => {
+    const [{rect}] = await nodes(target);
+    return rect.y + rect.height / 2;
+  };
+  const heading = {kind: 'heading', text: 'General'};
+  const y = await center(heading);
+  assert.equal(y, await center({label: 'Previous settings page'}));
+  assert.equal(y, await center({label: 'Next settings page'}));
+  assert.equal((await nodes({kind: 'dialog'})).length, 0);
+  if (!(await nodes({text: 'Manage themes'})).length) {
+    await request('scroll', {x: 500, y: 250, dy: -5});
+    await request('wait');
+  }
+  await request('click', {target: {text: 'Manage themes'}});
+  await until('the theme manager in Settings', async () =>
+    (await nodes({kind: 'dialog', label: 'Plugins'})).length === 1);
+  await request('key', {key: 'Escape'});
+  await until('the theme manager to close', async () => !(await nodes({kind: 'dialog'})).length);
+  await request('click', {target: field});
+  await request('type', {text: 'accent'});
+  await request('key', {key: 'Escape'});
+  assert.equal((await nodes(field))[0].text, '');
+  await request('type', {text: 'wide'});
+  await request('key', {key: 'Return'});
+  await until('the matched editor setting', async () => (await nodes({identifier: 'settings-wide'})).length);
+  await request('click', {target: {label: 'Previous settings page'}});
+  assert.equal(await center(heading), y);
+  await request('scroll', {x: 500, y: 250, dy: -300});
+  assert.equal(await center(heading), y, 'The title stays fixed while the article scrolls');
+  const scale = y / 24;
+  for (const identifier of ['editor', 'advanced', 'features', 'developer']) {
+    await request('click', {target: {identifier}});
+    await request('wait');
+    const switches = await nodes({kind: 'switch'});
+    assert.ok(switches.length, identifier);
+    for (const {label, rect} of switches) {
+      assert.ok(label, identifier);
+      assert.equal(rect.width, 32 * scale, label);
+    }
+  }
+  if (process.platform === 'darwin') {
+    await request('click', {target: {identifier: 'keymap'}});
+    await request('click', {target: {text: 'Global Quick Add'}});
+    await until('the shortcut recorder', async () => (await nodes({kind: 'popover'})).length);
+    await request('key', {key: 'Escape'});
+    await until('the recorder to close', async () => !(await nodes({kind: 'popover'})).length);
+  }
+  console.log('Native settings window, nested dialogs, navigation and search passed');
+  process.exit(0);
+}
 
 const journal = state.journals[0];
 if (!journal.blocks.length) {

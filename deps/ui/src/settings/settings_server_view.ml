@@ -51,22 +51,6 @@ let status_label status =
   in
   String.uppercase_ascii (T.t key)
 
-(* Advanced pane feature switch. Electron requires an application restart
-   because the header reads storage once; native state is live, so the
-   indicator appears/disappears immediately while using the same storage key. *)
-let http_server_row ctx =
-  match server_service_state ctx with
-  | None -> Logseq_el.nothing
-  | Some (service, state) ->
-      C.action_row ~key:"httpsrv" ~label:(T.t "server/title")
-        ~actions:
-          [ C.switch_el_signal ~key:"httpsrv-sw"
-              ~on_signal:(reactive (fun (state : Ui_services.server_state) ->
-                  state.server_feature_enabled) state)
-              ~on_checked:(fun checked -> service.Ui_services.server_set_feature_enabled checked)
-          ]
-        ()
-
 let set_mcp_enabled service state_signal checked =
   if checked then service.Ui_services.server_set_feature_enabled true;
   let result =
@@ -78,25 +62,22 @@ let set_mcp_enabled service state_signal checked =
     | state when running state -> ignore (service.Ui_services.server_restart ())
     | _ -> ()
 
-let ai_pane ctx =
+let server_rows : t =
+ Lui_elements.scoped (fun ctx ->
   match server_service_state ctx with
-  | None -> box ~key:"pane-ai-off" ~display:`none []
+  | None -> Logseq_el.nothing
   | Some (service, state) ->
-      column ~key:"pane-ai" ~style_class:"panel-wrap" ~gap:16 ~padding:4
-        ~min_width:0 ~max_width:600
-        [ C.toggle_row_signal ~key:"mcp"
-            ~label:(T.t "settings.ai/enable-mcp-server")
-            ~detail:
-              [ Ui_components.with_props [ Ui_components.Prop.opacity 0.75 ]
-                  (text ~key:"mcp-d" ~grow:1. ~min_width:0 ~font_size:"0.875rem"
-                     ~line_height:"1.25rem"
-                     ~value:(T.t "settings.ai/enable-mcp-server-desc") [])
-              ]
+      C.group ~key:"developer-services"
+        [ C.toggle_row_signal ~key:"httpsrv" ~label:(T.t "server/title")
+            ~on_signal:(reactive (fun (state : Ui_services.server_state) ->
+                state.server_feature_enabled) state)
+            ~on_checked:service.server_set_feature_enabled ()
+        ; C.toggle_row_signal ~key:"mcp" ~label:(T.t "settings.ai/enable-mcp-server")
+            ~detail:[Ui_components.form_desc ~key:"mcp-d"
+                 ~value:(T.t "settings.ai/enable-mcp-server-desc")]
             ~on_signal:(reactive (fun (state : Ui_services.server_state) ->
                 state.server_mcp_enabled) state)
-            ~on_checked:(fun checked -> set_mcp_enabled service state checked)
-            ()
-        ]
+            ~on_checked:(fun checked -> set_mcp_enabled service state checked) () ])
 
 let form_field ~key ~label input =
   column ~key ~gap:4 ~cross:`stretch ~min_width:0

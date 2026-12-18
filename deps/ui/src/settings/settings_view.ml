@@ -33,8 +33,21 @@ module Effective_theme = State_cell.Make (struct
   let name = "effective theme"
 end)
 
+let effective_mode requested =
+  match Ui_theme.effective_mode (Ui_theme.mode_of_string requested) with
+  | Ui_theme.Dark -> "dark"
+  | Light -> "light"
+
 let effective_theme_signal scheduler =
-  Signal.value (Effective_theme.get_or_init scheduler !last_theme_mode)
+  let initial =
+    match !last_theme_mode with
+    | "" ->
+        effective_mode (match current_mode () with
+          | "system" -> if Ui_services.theme_prefers_dark () then "dark" else "light"
+          | mode -> mode)
+    | mode -> mode
+  in
+  Signal.value (Effective_theme.get_or_init scheduler initial)
 
 (* cljs theme.cljs :theme-mode-changed — fires on effective-mode
    transitions (user toggle or system-follow), not on boot apply.
@@ -44,11 +57,7 @@ let apply_theme_dom requested =
      host installs it before the dataset/classes flip below. A static
      portable theme can force its declared appearance without rewriting
      the user's light/dark preference. *)
-  let effective =
-    match Ui_theme.effective_mode (Ui_theme.mode_of_string requested) with
-    | Ui_theme.Dark -> "dark"
-    | Light -> "light"
-  in
+  let effective = effective_mode requested in
   Ui_theme.apply effective;
   Ui_services.theme_apply_dataset effective;
   if effective <> !last_theme_mode then (
@@ -147,32 +156,72 @@ let lang_menu ~scope ~key st mst =
               [])
        languages)
 
-(* A shared selected option card owns the thumbnail, caption and ring.
-   Theme changes update typed state without replacing the control. *)
-let theme_item ~st mode label =
-  let thumbnail =
-    Ui_components.with_props [Ui_components.Prop.image_fit `fill]
-      (image ~key:("tt-" ^ mode)
-        ~url:(Ui_services.env_resource_url ("img/" ^ mode ^ "-theme.png")) ~alt:label
-        ~width:92 ~height:63 ~corner_radius:4
-        ~data_attrs:[ "style", "height:63.25px" ] [])
-  in
-  Ui_components.option_card ~key:("tm-" ^ mode) ~thumbnail ~label
-       ~min_height:85
-       ~selected:(reactive (fun active -> active = mode) (Signal.value st))
-       ~on_press:(fun _ ->
-         use_mode mode;
-         Signal.set st mode;
-         Runtime.flush ()) ()
+let mode_label = function
+  | "light" -> T.t "settings.general/theme-light"
+  | "dark" -> T.t "settings.general/theme-dark"
+  | "system" -> T.t "settings.general/theme-system"
+  | mode -> invalid_arg mode
 
-(* ul.cp__theme-modes-options — needs a signal state holding the active mode *)
+(* Keep the tab stop with the selected choice. Activating a different
+   option by keyboard also moves focus, without replacing the controls. *)
+let navigate_choice ?(columns = 1) ~prefix ~items ~index ~choose = function
+  | Key { key; _ } ->
+      let count = List.length items in
+      let target =
+        match key with
+        | "ArrowRight" -> Some ((index + 1) mod count)
+        | "ArrowLeft" -> Some ((index + count - 1) mod count)
+        | "ArrowDown" -> Some ((index + columns) mod count)
+        | "ArrowUp" -> Some ((index + count - columns) mod count)
+        | "Home" -> Some 0
+        | "End" -> Some (count - 1)
+        | "Enter" | " " -> Some index
+        | _ -> None
+      in
+      Option.iter (fun i ->
+        let item = List.nth items i in
+        choose item;
+        Option.iter (fun el -> el.Ui_services.focus ())
+          (Ui_services.dom_query ("#" ^ prefix ^ item))) target
+  | Previous | Next -> ()
+
+let scheme_sample (snapshot : Ui_theme.snapshot) width =
+  let c = snapshot.colors in
+  let stroke key width color =
+    box ~key ~height:3 ~width ~corner_radius:2 ~background:color []
+  in
+  row ~key:(if snapshot.mode = Light then "light" else "dark")
+    ~width ~height:63 ~cross:`center ~background:c.background
+    [ box ~width:(width / 4) ~height:63 ~background:c.background_sunken []
+    ; column ~padding_horizontal:6 ~gap:6
+        [ stroke "title" (width / 3) c.foreground
+        ; stroke "link" (width / 2) snapshot.editor.link
+        ; stroke "text" (width / 4) c.foreground_muted ] ]
+
 let theme_modes_ul ~st =
+  let modes = ["light"; "dark"; "system"] in
+  let choose mode =
+    use_mode mode;
+    Signal.set st mode;
+    Runtime.flush ()
+  in
+  let item index mode =
+    let thumbnail =
+      match mode with
+      | "system" ->
+          row [ scheme_sample (Ui_theme.snapshot Light) 46
+              ; scheme_sample (Ui_theme.snapshot Dark) 46 ]
+      | _ -> scheme_sample (Ui_theme.snapshot (Ui_theme.mode_of_string mode)) 92
+    in
+    Ui_components.option_card ~key:("tm-" ^ mode) ~thumbnail ~label:(mode_label mode)
+      ~identifier:("scheme-" ^ mode)
+      ~on_navigate:(navigate_choice ~prefix:"scheme-" ~items:modes ~index ~choose)
+      ~selected:(reactive (fun active -> active = mode) (Signal.value st))
+      ~on_press:(fun _ -> choose mode) ()
+  in
   row ~key:"tm" ~style_class:"cp__theme-modes-options" ~gap:12
     ~cross:`center ~min_height:85 ~min_width:0 ~flex_wrap:`wrap
-    [ theme_item ~st "light" (T.t "settings.general/theme-light")
-    ; theme_item ~st "dark" (T.t "settings.general/theme-dark")
-    ; theme_item ~st "system" (T.t "settings.general/theme-system")
-    ]
+    (List.mapi item modes)
 
 (* shui select trigger + chevron; the popover mounts as a sibling so
    position:fixed anchors it under the trigger on both platforms *)
@@ -183,14 +232,14 @@ let lang_trigger ~(ctx : Lui_ui.ui_context) ~key ~(height : int) ~st =
        select trigger — the cljs combobox markup maps onto select +
        anchored menu_item children *)
     (Lui_elements.box ~key:(key ^ "-w")
-      ~style_class:"ls-select-wrap" ~width:256 ~height
+      ~style_class:"ls-select-wrap" ~width:C.field_width ~height
       ~max_width:320 ~corner_radius:6
       [ Ui_components.with_props
           [Ui_components.Prop.font_size "0.875rem"; Ui_components.Prop.line_height "1.25rem"]
-          (Lui_elements.select ~key:(key ^ "-s")
+          (Lui_elements.select ~key:(key ^ "-s") ~label:(T.t "settings.general/language")
           ~text_signal:(Signal.value st)
           ~container_relative_frame:`horizontal
-          ~width:256 ~height ~corner_radius:6
+          ~width:C.field_width ~height ~corner_radius:6
           ~background:"hsl(var(--background))"
           ~border_width:1 ~border_color:"hsl(var(--border))"
           ~on_press:(fun _ev ->

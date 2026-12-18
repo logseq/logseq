@@ -599,7 +599,7 @@ let shortcut_help () =
   let code=Render_inline.code_span in
   let triggers =
     [t "help/slash-autocomplete",code "/";
-     t "help/search",Settings_page.keymap_binding ~key:"search-shortcut"
+     t "help/search",Settings_shortcuts.keymap_binding ~key:"search-shortcut"
        {Keymap_data.kind="combo";data="mod+k";keys=Keymap_record.keycaps "mod+k"};
      t "help/reference-autocomplete",code "[[]]";
      t "help/block-reference",code "(())";
@@ -643,7 +643,7 @@ let shortcut_help () =
          (Ui_components.with_props [Ui_components.Prop.white_space `nowrap]
            (link ~url:"https://www.markdownguide.org/basic-syntax"
              ~text:(t "help/learn-more" ^ {js| →|js}) [])) syntax;
-       Settings_page.keymap_pane ~embedded:true ()])
+       Settings_shortcuts.keymap_pane ~embedded:true ()])
 
 (* cljs sidebar-page-properties: ghost toggle + db-properties-cp +
    hr.my-4. collapsed? = (not class?) — class pages start expanded.

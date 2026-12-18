@@ -852,7 +852,7 @@ let test_help () =
     check "Shortcut help uses a portable Unicode arrow"
       (find_where (fun n -> M.string_prop n "text"=Some (I18n.t "help/learn-more" ^ {js| →|js}))<>[]);
     check "Shortcut help includes the existing keymap search"
-      (find_where (fun n -> M.string_prop n "placeholder"=Some "Search shortcuts...")<>[]);
+      (find_where (fun n -> M.string_prop n "placeholder"=Some (I18n.t "keymap/search-placeholder"))<>[]);
     Sidebar_state.set_items st (List.map (fun (it : Sidebar_state.item) -> {it with collapsed=true}) items);
     if (Signal.get ms).Model.right_sidebar_open then send Action.Toggle_right_sidebar;
     open_shortcuts ();
@@ -881,9 +881,11 @@ let test_appearance () =
   check "Appearance matches the reference point-anchor end alignment"
     (Hashtbl.find_opt appearance.M.props "anchor-alignment-offset"=Some (Wv.FloatValue (-5.5)));
   let forms = find_where (fun n -> has_tok n "it") in
-  check "Appearance forms use the compact 16-point column spacing"
-    (List.length forms=5 && List.for_all (fun n ->
-      Hashtbl.find_opt n.M.props "gap"=Some (Wv.IntValue 16)) forms);
+  List.iter (fun id -> has ("prop:accessibility-identifier=\"" ^ id ^ "\""))
+    ["settings-appearance"; "settings-scheme"; "settings-accent"; "settings-preview"];
+  check "Font, wide mode and bracket forms keep compact spacing"
+    (List.length forms=3 && List.for_all (fun n ->
+      Hashtbl.find_opt n.M.props "gap"=Some (Wv.IntValue 12)) forms);
   check "Appearance leaves initial focus on its stable trigger"
     (find_where (fun n -> Hashtbl.find_opt n.M.props "autofocus"=Some (Wv.BoolValue true))=[]);
   absent "class:ls-dots-menu";

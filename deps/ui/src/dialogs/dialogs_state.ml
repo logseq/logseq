@@ -134,7 +134,8 @@ let set ?(dismiss = true) f =
 let is_open name = List.mem name (value ()).dialogs
 
 let open_ name =
-  if not (is_open name) then
+  if name = "settings" && Settings_state.open_detached () then ()
+  else if not (is_open name) then
     set (fun d -> { d with dialogs = d.dialogs @ [ name ];
       order = push_layer (Named name) d.order })
 

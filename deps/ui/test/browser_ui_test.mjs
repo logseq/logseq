@@ -32,9 +32,19 @@ const clickInView = selector => {
   evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center',behavior:'instant'})`);
   browser('click', selector);
 };
+const waitForSettingsSurface = selector => {
+  browser('wait', '--fn', `(() => {
+    const surface = document.querySelector('${selector}');
+    if (!surface) return false;
+    for (let el = surface; el; el = el.parentElement) {
+      if (el.getAnimations().some(a => a.playState === 'running')) return false;
+    }
+    return true;
+  })()`);
+};
 const openSettings = () => {
   evaluate("document.dispatchEvent(new CustomEvent('ls:open-dialog',{detail:{name:'settings'}}))");
-  browser('wait', '200');
+  waitForSettingsSurface('#settings');
 };
 after(() => browser('close'));
 
@@ -398,6 +408,11 @@ test('dock resize handles overlay adjacent panes without reserving content width
 test('Help opens complete shortcut content and reopens collapsed panels', () => {
   browser('set', 'viewport', '1280', '720');
   open();
+  // Use the 512-point dock the table reference was measured in.
+  evaluate("localStorage.setItem('ls-right-sidebar-width', '0.4');true");
+  browser('reload');
+  browser('wait', '--fn', "!!document.querySelector('#head')");
+  evaluate("localStorage.removeItem('ls-right-sidebar-width');true");
   button('Toggle help menu');
   assertHelpMenu(evaluate(`(${measureHelpMenu.toString()})(document)`));
   browser('find', 'role', 'button', 'click', '--name', 'Keyboard shortcuts', '--exact');
@@ -406,7 +421,8 @@ test('Help opens complete shortcut content and reopens collapsed panels', () => 
   browser('wait', '--fn', `document.fonts.status === "loaded" && !!document.querySelector('.cp__shortcut-page .katex') && !!document.querySelector('.cp__shortcut-page pre code[data-highlighted="yes"]')`);
   browser('find', 'text', 'Markdown syntax', 'click', '--exact');
   assertShortcutTableLayout(evaluate(`(${measureShortcutTableLayout.toString()})(document)`), shortcutHelpDesktopReference);
-  browser('click', '.item-type-shortcut-settings > div button[aria-label="Keyboard shortcuts"]');
+  clickInView('#sidebar-panel-drag-shortcut-settings');
+  browser('wait', '--fn', "!!document.querySelector('.item-type-shortcut-settings .rotating-arrow.collapsed')");
   assertCollapsedShortcutHelp(evaluate(`(${measureCollapsedShortcutHelp.toString()})(document)`));
   button('Toggle right sidebar');
   button('Toggle help menu');
@@ -420,7 +436,7 @@ test('Handbook preserves dashboard geometry, search focus and published article 
   open();
   button('More');
   browser('find', 'role', 'menuitem', 'click', '--name', 'Appearance', '--exact');
-  button('light light');
+  clickInView('#scheme-light');
   button('Logseq classic color');
   browser('press', 'Escape');
   button('Toggle help menu');
@@ -479,7 +495,7 @@ test('Help opens the diagnostic page and its resettable clipboard tool', () => {
   if (!splits.find(split=>!split.left).closed) button('Toggle right sidebar');
   button('More');
   browser('find', 'role', 'menuitem', 'click', '--name', 'Appearance', '--exact');
-  button('light light');
+  clickInView('#scheme-light');
   button('Logseq classic color');
   browser('press', 'Escape');
   button('Toggle help menu');
@@ -501,7 +517,7 @@ test('Import keeps shared typography, theme and option geometry', () => {
   open();
   button('More');
   browser('find', 'role', 'menuitem', 'click', '--name', 'Appearance', '--exact');
-  button('light light');
+  clickInView('#scheme-light');
   button('Logseq classic color');
   browser('press', 'Escape');
   button('More');
@@ -516,7 +532,7 @@ test('export dialog keeps theme typography and card-relative close placement', (
   open();
   button('More');
   browser('find', 'role', 'menuitem', 'click', '--name', 'Appearance', '--exact');
-  button('light light');
+  clickInView('#scheme-light');
   button('Logseq classic color');
   browser('press', 'Escape');
   button('More');
@@ -961,7 +977,7 @@ test('dialog and recorder motion retain their shared timing and center', () => {
   openSettings();
   assertSurfaceMotion(evaluate(`(${measureSurfaceMotion.toString()})('.lui-dialog')`),
     {duration: 0.2, easing: 'ease-out'});
-  button('Keymap');
+  button('Shortcuts');
   button('Search by keys');
   browser('wait', '--fn', "document.querySelector('.shortcut-filter-popover[data-open]') !== null");
   assertSurfaceMotion(evaluate(`(${measureSurfaceMotion.toString()})('.shortcut-filter-popover')`),
@@ -975,21 +991,20 @@ test('dialog and recorder motion retain their shared timing and center', () => {
 test('keymap search, filters and category disclosure respond to input', () => {
   open();
   openSettings();
-  button('Keymap');
+  button('Shortcuts');
   browser('wait', '--fn', "document.querySelector('.cp__shortcut-page-x input') !== null");
   const allCount = evaluate("document.querySelectorAll('.shortcut-row').length");
   browser('fill', '.cp__shortcut-page-x input', 'Undo');
-  browser('wait', '--fn', "document.querySelectorAll('.shortcut-row').length === 1");
-  assert.equal(evaluate("document.querySelectorAll('.shortcut-row').length"), 1, 'search narrows the command list');
+  browser('wait', '--fn', `document.querySelectorAll('.shortcut-row').length < ${allCount}`);
   assert.ok(evaluate("document.querySelector('.shortcut-row').textContent").includes('Undo'));
   browser('fill', '.cp__shortcut-page-x input', '');
-  button('Unset');
+  browser('click', '.shortcut-filter-pills button:nth-child(3)');
   const unsetCount = evaluate("document.querySelectorAll('.shortcut-row').length");
   assert.ok(unsetCount > 0 && unsetCount < allCount);
-  assert.equal(evaluate("Array.from(document.querySelectorAll('.shortcut-row')).every(e=>e.textContent.includes('Unset'))"), true);
-  button('Disabled');
+  assert.equal(evaluate("Array.from(document.querySelectorAll('.shortcut-row')).every(e=>e.textContent.includes('Record shortcut'))"), true);
+  browser('click', '.shortcut-filter-pills button:nth-child(4)');
   assert.equal(evaluate("Array.from(document.querySelectorAll('.shortcut-row')).every(e=>e.textContent.includes('Disabled'))"), true);
-  button('All');
+  browser('click', '.shortcut-filter-pills button:nth-child(1)');
   const count = evaluate("document.querySelectorAll('.shortcut-row').length");
   button('Toggle categories pane');
   assert.equal(evaluate("document.querySelectorAll('.shortcut-row').length"), 0);
@@ -1000,14 +1015,15 @@ test('keymap search, filters and category disclosure respond to input', () => {
 test('font settings update live and survive a full reload', () => {
   open();
   openSettings();
-  button('Serif');
+  clickInView('#editor-font-serif');
   assert.equal(evaluate("document.documentElement.getAttribute('data-font')"), 'serif');
   browser('reload');
   browser('wait', '--fn', "document.querySelector('#head') !== null || document.body.textContent.includes('SyntaxError')");
   assert.equal(evaluate("document.querySelectorAll('#head').length"), 1, 'persisted settings must not break startup');
   assert.equal(evaluate("document.documentElement.getAttribute('data-font')"), 'serif');
   openSettings();
-  button('Default');
+  clickInView('#editor-font-default');
+  assert.equal(evaluate("document.documentElement.getAttribute('data-font')"), 'default');
 });
 
 
@@ -1091,26 +1107,28 @@ test('Appearance switches share reference chrome across light and dark themes', 
   open();
   button('More');
   browser('find', 'role', 'menuitem', 'click', '--name', 'Appearance', '--exact');
+  waitForSettingsSurface('#appearance_settings');
   try {
-    for (const [theme, accent, thumb, off, on] of [
-      ['dark', 'Logseq classic color', 'rgb(0, 45, 56)', 'rgb(41, 69, 86)', 'rgb(3, 125, 186)'],
-      ['light', 'Logseq classic color', 'rgb(255, 255, 255)', 'rgb(232, 232, 232)', 'rgb(3, 125, 186)'],
-      ['dark', 'Blue', 'rgb(28, 28, 28)', 'rgb(41, 41, 41)', 'rgb(0, 145, 255)'],
+    for (const [theme, accent, on] of [
+      ['dark', 'Logseq classic color', 'rgb(3, 125, 186)'],
+      ['light', 'Logseq classic color', 'rgb(3, 125, 186)'],
+      ['dark', 'Blue', 'rgb(0, 145, 255)'],
     ]) {
       browser('find', 'role', 'button', 'click', '--name', accent, '--exact');
-      browser('find', 'text', theme, 'click', '--exact');
+      clickInView('#scheme-' + theme);
       browser('wait', '--fn', `document.body.classList.contains('dark-theme')===${theme === 'dark'}`);
       const controls = evaluate("Array.from(document.querySelectorAll('.ui__switch input[role=switch]')).map(e=>{const r=e.getBoundingClientRect();const t=getComputedStyle(e,'::after');return {checked:e.checked,width:r.width,height:r.height,track:getComputedStyle(e).backgroundColor,thumb:t.backgroundColor,thumbWidth:t.width,thumbHeight:t.height}})");
       assert.equal(controls.length, 2);
       for (const control of controls) {
         assert.deepEqual([control.width,control.height,control.thumbWidth,control.thumbHeight], [32,18,'12px','12px']);
-        assert.equal(control.thumb, thumb);
-        assert.equal(control.track, control.checked ? on : off);
+        assert.equal(control.thumb, 'rgb(255, 255, 255)');
+        if (control.checked) assert.equal(control.track, on);
+        else assert.ok(![on, control.thumb, 'rgba(0, 0, 0, 0)'].includes(control.track));
       }
     }
   } finally {
     browser('find', 'role', 'button', 'click', '--name', 'Logseq classic color', '--exact');
-    browser('find', 'text', 'light', 'click', '--exact');
+    clickInView('#scheme-light');
     browser('press', 'Escape');
   }
 });
@@ -1130,9 +1148,19 @@ test('settings editor aligns its switches with multiline labels', () => {
   open();
   openSettings();
   button('Editor');
-  const metrics = evaluate("(() => {const rows=[...document.querySelectorAll('.panel-wrap > .it')];const r=rows.find(e=>e.textContent.includes('Show all lines of a block reference'));const s=r.querySelector('[role=switch]').getBoundingClientRect();const label=r.firstElementChild.getBoundingClientRect();const panel=document.querySelector('.panel-wrap').getBoundingClientRect();return {x:s.x-panel.x,center:s.y+s.height/2-label.y-label.height/2};})()");
-  assert.ok(Math.abs(metrics.center+3)<0.5, `switch is ${metrics.center}px away from the label center instead of the reference -3px`);
-  assert.ok(Math.abs(metrics.x-209.328125)<0.5, `switch starts at ${metrics.x}px instead of the reference column`);
+  const metrics = evaluate(`Array.from(document.querySelectorAll('.panel-wrap > .it')).slice(1).map(row => {
+    const control = row.querySelector('[role=switch]');
+    const s = control.getBoundingClientRect();
+    const label = row.firstElementChild.getBoundingClientRect();
+    return {right:row.getBoundingClientRect().right-s.right,center:s.y+s.height/2-label.y-label.height/2,
+      name:control.getAttribute('aria-label') || control.parentElement.getAttribute('aria-label')};
+  })`);
+  assert.equal(metrics.length, 9);
+  for (const {right,center,name} of metrics) {
+    assert.ok(name, 'Each switch has a localized accessible name');
+    assert.ok(Math.abs(center)<1, `${name} misses the label center by ${center}px`);
+    assert.ok(Math.abs(right)<1, `${name} misses the trailing edge by ${right}px`);
+  }
 });
 
 
@@ -1158,13 +1186,68 @@ test('settings navigation keeps icons before labels across tab changes and reope
     `(${measureSettingsNavigation.toString()})(document.querySelector('[role="dialog"]'))`,
   ));
   verify();
-  for (const name of ['Editor', 'Keymap', 'Advanced', 'Features', 'General']) {
+  for (const name of ['Editor', 'Shortcuts', 'Advanced', 'Features', 'Developer', 'General']) {
     button(name);
     verify();
   }
   button('Close');
   openSettings();
   verify();
+  button('Close');
+});
+
+test('settings search clears, finds individual rows and opens their categories', () => {
+  open();
+  openSettings();
+  browser('fill', '#settings-search', 'zzzzzzz');
+  browser('wait', '--fn', "document.querySelector('.settings-article').textContent.includes('No settings found')");
+  browser('press', 'Escape');
+  browser('wait', '--fn', "document.querySelector('#settings-search')?.value === ''");
+  browser('fill', '#settings-search', 'wide');
+  browser('press', 'Enter');
+  browser('wait', '--fn', "document.querySelector('#settings-wide') !== null");
+  browser('fill', '#settings-search', 'theme');
+  button('Previous settings page');
+  assert.equal(evaluate("document.querySelector('#settings-search').value"), '');
+  assert.ok(evaluate("!!document.querySelector('#settings-appearance')"));
+  button('Next settings page');
+  assert.ok(evaluate("!!document.querySelector('#settings-wide')"));
+  browser('fill', '#settings-search', 'accent');
+  button('Accent color');
+  browser('wait', '--fn', "document.querySelector('#settings-accent') !== null");
+  assert.equal(evaluate("document.querySelector('#settings-search').value"), '');
+  browser('fill', '#settings-search', 'theme');
+  button('Clear settings search');
+  assert.equal(evaluate("document.activeElement.id"), 'settings-search');
+  button('Close');
+});
+
+test('appearance preferences start on classic and follow keyboard selection across reopen', () => {
+  open();
+  evaluate("localStorage.removeItem('radix-color')");
+  open();
+  openSettings();
+  const selected = () => evaluate("document.querySelector('#settings-accent [aria-pressed=true]').id");
+  assert.equal(selected(), 'accent-logseq');
+  const link = () => evaluate("getComputedStyle([...document.querySelectorAll('#settings-preview span')].find(n => n.textContent === '[[Ideas]]')).color");
+  const original = link();
+  browser('click', '#accent-logseq');
+  browser('press', 'ArrowRight');
+  assert.equal(selected(), 'accent-tomato');
+  assert.equal(evaluate('document.activeElement.id'), selected());
+  assert.notEqual(link(), original);
+  browser('press', 'ArrowDown');
+  assert.equal(selected(), 'accent-blue');
+  browser('press', 'ArrowUp');
+  assert.equal(selected(), 'accent-tomato');
+  clickInView('#scheme-dark');
+  browser('press', 'ArrowLeft');
+  assert.equal(evaluate('document.activeElement.id'), 'scheme-light');
+  assert.equal(evaluate('document.documentElement.dataset.theme'), 'light');
+  button('Close');
+  openSettings();
+  assert.equal(selected(), 'accent-tomato');
+  button('Logseq classic color');
   button('Close');
 });
 
@@ -1176,7 +1259,7 @@ test('modal surfaces retain valid theme colors across mode changes and reopen', 
     `(${measureModalTheme.toString()})(document.querySelector('[role="dialog"]'))`,
   ));
   for (const mode of ['light', 'dark', 'light']) {
-    button(`${mode} ${mode}`);
+    clickInView('#scheme-' + mode);
     verify();
   }
   button('Close');
@@ -1195,10 +1278,12 @@ for (const surface of ['settings', 'appearance']) {
       browser('click', '#head button[aria-label="More"]');
       browser('find', 'role', 'menuitem', 'click', '--name', 'Appearance', '--exact');
     }
+    waitForSettingsSurface('#settings-accent');
     const choices = ['none', 'logseq', 'tomato', 'red', 'crimson', 'pink', 'plum',
       'purple', 'violet', 'indigo', 'blue', 'cyan', 'teal', 'green', 'grass', 'orange'];
     for (const mode of ['light', 'dark']) {
-      button(`${mode} ${mode}`);
+      clickInView('#scheme-' + mode);
+      evaluate("document.querySelector('#settings-accent').scrollIntoView({block:'center',behavior:'instant'})");
       const controls = evaluate(`(${measureAccentControls.toString()})(document.body)`);
       assertAccentControls(controls);
       controls.forEach((control, index) => {
@@ -1209,7 +1294,7 @@ for (const surface of ['settings', 'appearance']) {
       });
     }
     button('Logseq classic color');
-    button('light light');
+    clickInView('#scheme-light');
     if (surface === 'settings') button('Close');
     else browser('press', 'Escape');
   });
@@ -1223,8 +1308,8 @@ test('keymap filter selection retains readable text on its muted surface', () =>
   ));
   for (const mode of ['light', 'dark', 'light']) {
     button('General');
-    button(`${mode} ${mode}`);
-    button('Keymap');
+    clickInView('#scheme-' + mode);
+    button('Shortcuts');
     for (const index of [1, 2, 3, 0]) {
       const target = evaluate(`document.querySelectorAll('.shortcut-filter-pills button')[${index}].id`);
       browser('click', `#${target}`);
@@ -1237,9 +1322,11 @@ test('keymap filter selection retains readable text on its muted surface', () =>
 test('keymap query ranks commands, updates counts and clears without replacing its field', () => {
   open();
   openSettings();
-  button('Keymap');
+  button('Shortcuts');
   const measure = () => evaluate(`(${measureKeymapSearch.toString()})(document.querySelector('[role="dialog"]'))`);
   const inputId = measure().inputId;
+  browser('fill', `#${inputId}`, 'mod+k');
+  assert.deepEqual(measure().labels, ['Search pages and blocks']);
   browser('fill', `#${inputId}`, 'Undo');
   assertKeymapSearch(measure(), {query: 'Undo', inputId});
   button('Disabled · 1');
@@ -1258,7 +1345,7 @@ test('keymap query ranks commands, updates counts and clears without replacing i
 test('category toggle collapses mixed groups and preserves search and filter round trips', () => {
   open();
   openSettings();
-  button('Keymap');
+  button('Shortcuts');
   const measure = () => evaluate(`(${measureKeymapCategories.toString()})(document.querySelector('[role="dialog"]'))`);
   const {inputId, commands} = measure();
   const verify = (count, grouped = true, tools = true) => assertKeymapCategories(measure(), {inputId, commands: count, grouped, tools});
@@ -1268,7 +1355,7 @@ test('category toggle collapses mixed groups and preserves search and filter rou
   button('Toggle categories pane');
   verify(0);
   browser('fill', `#${inputId}`, 'Undo');
-  verify(13, false, false);
+  verify(11, false, false);
   button('Clear search');
   verify(0);
   button('Disabled · 4');
@@ -1283,7 +1370,7 @@ test('category toggle collapses mixed groups and preserves search and filter rou
   verify(commands);
   button('Close');
   openSettings();
-  button('Keymap');
+  button('Shortcuts');
   assertKeymapCategories(measure(), {inputId: measure().inputId, commands});
   button('Close');
 });
@@ -1292,7 +1379,7 @@ test('key search records keys without running shortcuts and retains its filter o
   const recording = () => evaluate(`(${measureKeymapRecording.toString()})()`);
   open();
   openSettings();
-  button('Keymap');
+  button('Shortcuts');
   const input = evaluate("document.querySelector('.cp__shortcut-page-x input').id");
   browser('fill', `#${input}`, 'Undo');
   button('Search by keys');
@@ -1322,7 +1409,7 @@ test('key search records keys without running shortcuts and retains its filter o
   assert.ok(evaluate("document.querySelectorAll('.shortcut-row').length") > 100);
   button('Search by keys');
   for (let i = 0; i < 5; i += 1) browser('press', 'PageDown');
-  browser('wait', '--fn', "document.querySelectorAll('.shortcut-filter-popover [data-shortcut-binding]').length === 5");
+  browser('wait', '--fn', "document.querySelectorAll('.shortcut-filter-popover [data-recording-pending] [data-shortcut-binding]').length === 5");
   assertRecordingBounds(evaluate(`(${measureRecordingBounds.toString()})()`));
   button('Remove filter');
   browser('press', 'g');

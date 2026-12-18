@@ -865,66 +865,41 @@ let tooltip_content ~key ~at ~visible children : t =
 
 (* -- settings & properties recipes (task 5) ----------------------------- *)
 
-(* Form labels use one grid column; controls span two when no side slot
-   is present. Responsive properties preserve mounted controls across resize. *)
+(* Preserve mounted controls when a narrow settings form stacks its fields. *)
 type form_density = [ `regular | `compact ]
 
-let form_row ~key ~label ?(label_extra = []) ?desc ?(side = [])
-    ?(density : form_density = `regular) ?col_gap ?min_height ?(cross = `start) ~control () : t =
+let form_row ~key ~label ?(label_extra = []) ?(detail = []) ?binding_hint
+    ?(density : form_density = `regular) ?min_height ~control () : t =
  Lui_elements.scoped (fun ctx ->
-  let label_height = if density=`compact then 20 else 28 in
-  let col_gap = Option.value col_gap ~default:(if density=`compact then 16 else 24) in
-  let min_height = Option.value min_height ~default:label_height in
+  let height = if density = `compact then 24 else 28 in
   let viewport = Ui_services.viewport_width_signal ~scheduler:ctx.Lui_ui.ui_scheduler
     ~scope:ctx.Lui_ui.ui_scope in
-  let control =
-    Ui_parts.int_prop P.GridColumnSpan
-      ~value:(reactive (fun viewport -> if viewport>=640. && side=[] then 2 else 1) viewport)
-      (Ui_parts.int_prop P.MarginTop
-        ~value:(reactive (fun viewport -> if viewport<640. then 4 else 0) viewport)
-      (row ~key:(key ^ "-rc") ~min_width:0 ~cross:`center ~gap:16
-        [control])) in
-  (Ui_parts.int_prop P.GridColumns
-    ~value:(reactive (fun viewport -> if viewport>=640. then 3 else 1) viewport)
-    (Ui_parts.int_prop P.Gap
-      ~value:(reactive (fun viewport -> if viewport>=640. then col_gap else 0) viewport)
-    (grid ~key ~style_class:"it" ~min_width:0 ~cross ~min_height
-      ([column ~key:(key ^ "-lc") ~min_width:0 ~cross:`stretch ~gap:0
-          ([row ~key:(key ^ "-l") ~cross:`center ~gap:0 ~min_height:label_height
-              (label :: label_extra)]
-           @ match desc with Some d -> [d] | None -> []);
-        control]
-       @ List.mapi (fun i content ->
-         box ~key:(key ^ "-s" ^ string_of_int i) ~min_width:0 [content]) side)))))
+  let stacked width = width < 640. && Option.is_none binding_hint in
+  Ui_parts.int_prop P.Gap
+    ~value:(reactive (fun width -> if stacked width then 4 else 12) viewport)
+    (Ui_parts.string_prop P.CrossAlignment
+       ~value:(reactive (fun width -> if stacked width then "stretch" else "center") viewport)
+    (row ~key ~accessibility_identifier:("settings-" ^ key) ~style_class:"it"
+       ~min_width:0 ~min_height:(Option.value min_height ~default:height)
+       ~orientation:(reactive (fun width -> if stacked width then `vertical else `horizontal) viewport)
+       [ column ~key:(key ^ "-lc") ~grow:1. ~min_width:0 ~cross:`stretch ~gap:3
+           (row ~key:(key ^ "-l") ~cross:`center ~min_width:0 ~min_height:height
+              (label :: label_extra) :: detail)
+       ; row ~key:(key ^ "-rc") ~min_width:0 ~shrink:0. ~cross:`center ~gap:12
+           (Option.to_list binding_hint @ [control]) ])))
 
-(* `.ls-label`/`.it-label` — 14px medium, 28px line, 70% opacity.
-   Inside a flex-col label cell cljs uses leading-5 (20px). *)
-let form_label ~key ?(density : form_density = `regular) ?line_height ?text_signal ~text () : t =
-  let line_height = Option.value line_height
-    ~default:(if density=`compact then "1.25rem" else "1.75rem") in
-  with_props
-    [ Prop.font_size "0.875rem"
-    ; Prop.font_weight 500
-    ; Prop.line_height line_height
-    ; Prop.opacity 0.7
-    ]
-    (match text_signal with
-     | Some s -> label ~key ~grow:1. ~min_width:0 ~value_signal:s []
-     | None -> label ~key ~grow:1. ~min_width:0 ~value:text [])
+let form_label ~key ~text () : t =
+  with_props [Prop.font_size "0.875rem"; Prop.font_weight 500; Prop.line_height "1.25rem"]
+    (label ~key ~min_width:0 ~value:text [])
 
-(* `.it-desc`/`.ls-it-desc` — 12px muted line under a label or next to a
-   control. *)
 let form_desc ~key ~value : t =
-  text ~key ~font_size:"0.75rem" ~value
-    ~foreground:
-      "var(--lx-gray-10, var(--ls-secondary-text-color, \
-       hsl(var(--muted-foreground))))"
-    []
+  text ~key ~font_size:"0.8125rem" ~line_height:"1.125rem" ~min_width:0 ~value
+    ~foreground:"var(--ls-secondary-text-color, hsl(var(--muted-foreground)))" []
 
 (* The field paints first; its hit-transparent leading icon paints above the
    surface. Typed edge padding keeps text, caret, and pointer coordinates in
    the same content box on every host. Trailing controls remain in row flow. *)
-let search_row ~key ?(height = 26) ?(font_size = "0.8125rem") ?(pad_left = 28)
+let search_row ~key ?radius ?(height = 26) ?(font_size = "0.8125rem") ?(pad_left = 28)
     ?pad_right ?background ?focus_background ?line_height ?(focus_shadow = "none") ?(borderless = false) ?(trailing = []) ?autofocus
     ?clear_label ?on_clear ?on_appear ?on_focus_within ?input_opacity_signal ?input_identifier ?input_data_attrs ~placeholder ~text_signal:text ~on_text () : t =
   let input_opacity element = match input_opacity_signal with
@@ -960,6 +935,7 @@ let search_row ~key ?(height = 26) ?(font_size = "0.8125rem") ?(pad_left = 28)
           input_opacity (with_props
             ([ Prop.font_size font_size; Prop.padding_left pad_left; Prop.padding_vertical 0 ]
             @ Option.to_list (Option.map Prop.line_height line_height)
+            @ Option.to_list (Option.map Prop.corner_radius radius)
             @ Option.to_list (Option.map Prop.focus_within_background focus_background)
             @ Option.to_list (Option.map Prop.padding_right pad_right)
             @
@@ -982,15 +958,12 @@ let search_row ~key ?(height = 26) ?(font_size = "0.8125rem") ?(pad_left = 28)
         ]
        @ clear @ trailing))
 
-(* Settings nav item — `.settings-menu-item` visual spec: 6/8px padding,
-   4px radius, 14px/20px type; hover and active paint ride the
-   `--lx-nav-active` mode token (black 10% light / white 8% dark —
-   replaces the `.active`/`.dark .active` pair). The `.active` class
-   itself stays on the element via the caller's class_signal (native
-   hook). *)
+(* AppKit uses this same height to center its standard window buttons. *)
+let window_header_height = 48
+
 let nav_item_height = 32
 
-let nav_item ~key ~data_id ~icon:icon_ ~text:label ~selected_signal:selected
+let nav_item ~key ?icon_background ~data_id ~icon:icon_ ~text:label ~selected_signal:selected
     ~on_press () : t =
   with_props
     [
@@ -999,7 +972,7 @@ let nav_item ~key ~data_id ~icon:icon_ ~text:label ~selected_signal:selected
       Prop.line_height "1.25rem";
       Prop.font_weight 400;
     ]
-    (list_item ~key ~corner_radius:4 ~min_height:nav_item_height ~height:nav_item_height
+    (list_item ~key ~corner_radius:9 ~min_height:nav_item_height
        ~padding_vertical:6 ~padding_horizontal:8 ~main:`start ~cross:`center
        ~foreground:"inherit" ~style_class:"settings-menu-item"
        ~accessibility_identifier:data_id
@@ -1011,10 +984,17 @@ let nav_item ~key ~data_id ~icon:icon_ ~text:label ~selected_signal:selected
             selected)
        ~selected_signal:selected ~on_press
        [
-         row ~key:"content" ~cross:`center ~gap:4
+         row ~key:"content" ~cross:`center ~gap:8
            [
-             Icons.icon ~size:18. ~cls:"ls-nav-item-icon" icon_;
-             with_props [Prop.opacity 0.9] (text ~key:"label" ~value:label []);
+             (match icon_background with
+              | None -> Icons.icon ~size:18. ~cls:"ls-nav-item-icon" icon_
+              | Some background ->
+                  row ~width:20 ~height:20 ~corner_radius:5 ~main:`center ~cross:`center
+                    ~background ~foreground:"#ffffff"
+                    [Icons.icon ~size:15. ~cls:"ls-nav-item-icon" icon_]);
+             with_props [Prop.opacity 0.9]
+               (Ui_parts.int_prop P.FontWeight ~value:(reactive (fun active -> if active then 600 else 400) selected)
+                  (text ~key:"label" ~value:label []));
            ];
        ])
 
@@ -1100,40 +1080,35 @@ let plugin_card ~key ?(classes = "") child : t =
        ~data_attrs:[ "style", "width:calc(50% - 0.5rem);box-sizing:border-box" ]
        [ child ])
 
-(* Theme-mode option card — the `.cp__theme-modes-options > li` spec:
-   92px thumbnail (`i.mode-*`) over a centered 12px label, `.9` opacity
-   until hover/active, selected thumbnail ring = inset 2px link color.
-   The selected prop owns state; a shared overlay paints the ring. *)
-let option_card ~key ~thumbnail ~label ?(min_height = 0)
-    ~selected_signal:selected
-    ~on_press () : t =
+let option_card ~key ~thumbnail ~label ?identifier
+    ?on_navigate ?(width = 92) ?(height = 63) ?disabled
+    ~selected_signal:selected ~on_press () : t =
   with_props
-    [ Prop.hover_opacity 1.; Prop.cursor `pointer
-    ; Prop.hover_background "transparent" ]
-    (Ui_parts.float_prop P.Opacity
-      ~value:(reactive (fun active -> if active then 1. else 0.9) selected)
-    (list_item ~key ~on_press ~selected_signal:selected ~background:"transparent"
-       ~foreground:"hsl(var(--foreground))"
-       ~min_height:0 ~width:100 ~padding_vertical:0 ~padding_horizontal:0
-       (* cljs li: <i> thumbnail 92x63 on top, <strong> label centered
-          below — column keeps the label under the image instead of
-          beside it; cljs li has no padding, i and strong are flush *)
-       [ column ~key:"c" ~cross:`start ~gap:6 ~min_height
-           [ with_props [ Prop.overflow `hidden ]
-                  (stack ~key:"i" ~width:92 ~height:63 ~corner_radius:4
-                     ~background:"var(--lx-gray-04, hsl(var(--muted)))"
-                     [ thumbnail
-                     ; with_props [Prop.pointer_enabled false]
-                         (box ~key:"ring" ~width:92 ~height:63 ~corner_radius:4
-                            ~border_width:2 ~border_color:"var(--ls-link-text-color)"
-                            ~background:"transparent"
-                            ~opacity:(reactive (fun active -> if active then 1. else 0.) selected)
-                            []) ])
-           ; text ~key:"t" ~font_size:"0.75rem" ~font_weight:500
-               ~line_height:"1rem" ~width:84 ~height:16
-               ~value:label ~text_alignment:`center []
-           ]
-       ]))
+    [ Prop.height_auto; Prop.hover_opacity 1.; Prop.cursor `pointer
+    ; Prop.focus_shadow "0 0 0 2px hsl(var(--background)), 0 0 0 4px hsl(var(--ring))"
+    ; Prop.hover_background "transparent"; Prop.selected_background "transparent" ]
+    (button ~key ~text:"" ~label ~variant:`ghost ~on_press ?on_navigate ?disabled
+       ?accessibility_identifier:identifier
+       ~data_attrs:(reactive (fun active ->
+          ["tabindex", if active || Option.is_none on_navigate then "0" else "-1"]) selected)
+       ~selected_signal:selected ~background:"transparent" ~corner_radius:8
+       ~foreground:"hsl(var(--foreground))" ~width ~min_height:(height + 22) ~padding:0
+       [ column ~key:"c" ~cross:`center ~gap:6 ~width
+           [ with_props [Prop.overflow `hidden]
+               (stack ~key:"i" ~width ~height ~corner_radius:8
+                  [ thumbnail
+                  ; with_props [Prop.pointer_enabled false]
+                      (box ~key:"ring" ~width ~height ~corner_radius:8
+                         ~border_width:2
+                         ~border_color:"var(--ls-link-text-color, hsl(var(--primary)))"
+                         ~background:"transparent"
+                         ~opacity:(reactive (fun active -> if active then 1. else 0.12) selected)
+                         []) ])
+           ; Ui_parts.int_prop P.FontWeight
+               ~value:(reactive (fun active -> if active then 600 else 400) selected)
+               (text ~key:"t" ~font_size:"0.75rem" ~width ~line_height:"1rem"
+                  ~value:label ~text_alignment:`center [])
+           ] ])
 
 (* -- menus & overlays -------------------------------------------------- *)
 

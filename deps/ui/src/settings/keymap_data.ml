@@ -96,6 +96,7 @@ let quick_capture_enabled () = Option.is_some !quick_capture_support
 
 let default_shortcut id =
   match id with
+  | "editor/quick-add" when Platform.desktop -> Unbound
   | "window/close" -> Binds ["mod+w"]
   | "window/quick-capture" -> Binds ["mod+shift+l"]
   | "editor/copy-page-url" -> Unbound
@@ -180,7 +181,7 @@ let binding_of_data ~mac value =
         |> List.map (function "mod" -> if mac then "meta" else "ctrl" | key -> key)
         |> String.concat "+") in
   let data = String.concat " " strokes in
-  let combo = String.contains (List.hd strokes) '+' in
+  let combo = List.exists (fun stroke -> String.contains stroke '+') strokes in
   let kind = if combo && List.length strokes > 1 then "chord"
     else if combo then "combo" else "separate" in
   let keys = if kind = "chord" then []
@@ -376,8 +377,8 @@ let current_items () =
   | _ ->
       let items = match items with
         | Category "Basics" :: rest when quick_capture_enabled () ->
-            Category "Basics" :: Shortcut { label = "command.window/quick-capture";
-              title = ":window/quick-capture#system-global"; unset = false; bindings = [] } :: rest
+            Category "Global" :: Shortcut { label = "command.window/quick-capture";
+              title = ":window/quick-capture#system-global"; unset = false; bindings = [] } :: Category "Basics" :: rest
         | _ -> items in
       let items = items @ if Platform.desktop then List.map (fun (id, handler) ->
           Shortcut {label = "command." ^ id; title = ":" ^ id ^ "#" ^ handler;
@@ -541,11 +542,21 @@ let command_name row =
 
 let query_items ~query ~label =
   let query = String.trim query in
+  let by_key =
+    if String.contains query '+' then
+      Some (String.lowercase_ascii query |> String.split_on_char '+'
+        |> List.map (fun token -> match String.trim token with
+          | "cmd" | "command" -> "meta" | "control" -> "ctrl"
+          | "option" -> "alt" | key -> key)
+        |> String.concat "+")
+    else None in
   let flush category rows result =
     let rows = List.rev rows in
     let rows =
-      if query = "" then rows
-      else
+      match by_key with
+      | Some key -> List.filter (fun row -> List.exists (fun b -> same_binding key b.data) row.bindings) rows
+      | None when query = "" -> rows
+      | None ->
         Fuzzy.fuzzy_search ~limit:max_int
           ~extract:(fun row -> command_name row ^ " " ^ label row)
           rows query
@@ -586,7 +597,7 @@ let matches_keystroke row keystroke =
 
 let visible_items ~keep ~keystroke ~query ~filter ~label =
   let matched = query_items ~query ~label in
-  if filter = All && keystroke = "" then matched
+  if filter = All && keystroke = "" && String.trim query = "" then matched
   else
     unique_rows matched
     |> List.filter_map (fun row ->

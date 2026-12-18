@@ -110,9 +110,12 @@ let write_prefs disabled =
 
 let active_theme_pref () = (read_preferences ()).pref_active_theme
 
+let theme_changed = ref (fun () -> ())
+
 let write_active_theme_pref id =
   let prefs = read_preferences () in
-  write_preferences { prefs with pref_active_theme = id }
+  write_preferences { prefs with pref_active_theme = id };
+  !theme_changed ()
 
 (* ---------- settings persistence ---------- *)
 
@@ -734,6 +737,7 @@ let theme_infos () =
          | Plugin_manifest.Theme _ ->
              Some
                { Theme_host.id = pkg.manifest.id
+               ; preview = Hashtbl.find_opt theme_catalog pkg.manifest.id
                ; name = pkg.manifest.name
                ; version = pkg.manifest.version
                ; active = Ui_theme.active_theme_id () = Some pkg.manifest.id

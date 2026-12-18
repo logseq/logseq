@@ -541,7 +541,9 @@ let () =
      dispatch through the global key handler — both consumers are live *)
   Plugin_broker.chrome_wired := true
 
-let initialize_unlocked ?prefers_dark ?quick_capture_repo platform_code host_code (payload : string) =
+let config_changed = ref (fun () -> ())
+
+let initialize_unlocked ?prefers_dark ?(window = Boot.Main) platform_code host_code (payload : string) =
   let fields =
     match Yojson.Safe.from_string payload with
     | `Assoc fields -> List.sort (fun (a, _) (b, _) -> String.compare a b) fields
@@ -568,7 +570,7 @@ let initialize_unlocked ?prefers_dark ?quick_capture_repo platform_code host_cod
    | Js.Promise.Rejected error -> raise error
    | Js.Promise.Pending -> failwith "Native dictionary loading must finish before view construction");
   Keyboard_capture.install ();
-  plugins_booted := Option.is_some quick_capture_repo;
+  plugins_booted := (match window with Quick_capture _ -> true | _ -> false);
   Queue.clear pending_batches;
   let os =
     match platform_code with
@@ -597,7 +599,10 @@ let initialize_unlocked ?prefers_dark ?quick_capture_repo platform_code host_cod
   Logseq_katex.register registry;
   Logseq_editor.register registry;
   let app =
-    let view = if quick_capture_repo = None then View.view else View.quick_capture in
+    let view = match window with
+      | Quick_capture _ -> View.quick_capture
+      | Settings _ -> View.settings
+      | Main -> View.view in
     Lui_app.create_with_extensions ~virtual_capabilities backend registry Model.initial
       Update.apply view
   in
@@ -658,7 +663,8 @@ let initialize_unlocked ?prefers_dark ?quick_capture_repo platform_code host_cod
       let changed = Lui_app.send app action in
       Sdk_config.sync_markdown_mirror action;
       (match action with
-       | Action.Boot_graph_ready (repo, _) when quick_capture_repo = None -> Native_backup.start repo
+       | Action.Boot_graph_ready (repo, _) when window = Main -> Native_backup.start repo
+       | Action.Graph_config_loaded _ -> !config_changed ()
        | Action.Graph_closed -> Native_backup.stop ()
        | _ -> ());
       if not (Runtime.flush_is_deferred ()) then flush_app ();
@@ -703,18 +709,20 @@ let initialize_unlocked ?prefers_dark ?quick_capture_repo platform_code host_cod
     (Js.Promise.then_
        (fun () ->
          (* The attached graph worker can load the cloud list for this account. *)
-         if quick_capture_repo = None then begin
-           if Runtime.repo () <> "" then Graphs_ops.ensure_remote_graphs ();
-           maybe_autoload_plugins ()
-         end;
+         (match window with
+          | Main ->
+              if Runtime.repo () <> "" then Graphs_ops.ensure_remote_graphs ();
+              maybe_autoload_plugins ()
+          | Settings _ -> maybe_autoload_plugins (); Settings_state.poke ()
+          | Quick_capture _ -> ());
          Js.Promise.resolve ())
-       (Boot.run ?quick_capture_repo ()));
+       (Boot.run ~window ()));
   perf_mark "init.boot" t2;
   take_patches ()
 
-let initialize ?prefers_dark ?quick_capture_repo platform_code host_code payload =
+let initialize ?prefers_dark ?(window = Boot.Main) platform_code host_code payload =
   with_entry_lock (fun () ->
-    initialize_unlocked ?prefers_dark ?quick_capture_repo platform_code host_code payload)
+    initialize_unlocked ?prefers_dark ~window platform_code host_code payload)
 
 (* NOTE: never Queue.clear pending_batches at entry — a systhread yield
    inside drain/dispatch (blocking daemon IO) can let another entry emit

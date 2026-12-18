@@ -20,7 +20,7 @@ export function measureShortcutHelp(root) {
       link: row.cells[1].querySelector('a')?.getAttribute('href'),
       image: !!row.cells[1].querySelector('img'),
     })) : [],
-    search: !!page.querySelector('input[placeholder="Search shortcuts..."]'),
+    search: !!page.querySelector('.cp__shortcut-page-x input'),
     keymap: !!page.querySelector('.cp__shortcut-page-x'),
     scrolls: page.querySelectorAll('.lui-scroll').length,
   };

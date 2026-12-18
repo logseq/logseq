@@ -1472,17 +1472,25 @@ let () =
     | Some x, Some y -> Some (x, y)
     | _ -> None
   in
+  let window = match quick_capture_repo, Settings_window.repo with
+    | Some repo, None -> Boot.Quick_capture repo
+    | None, Some repo -> Boot.Settings repo
+    | None, None -> Boot.Main
+    | Some _, Some _ -> invalid_arg "A window cannot be both Settings and Quick Capture"
+  in
   let capture_window = Option.is_some quick_capture_repo in
-  let global_capture = Host_platform.is_macos && not capture_window in
+  let global_capture = Host_platform.is_macos && not capture_window && not Settings_window.is_child in
   let capture_hotkey = Atomic.make None in
-  if global_capture then begin
+  (* Settings edits the global shortcut. Only the main window registers it. *)
+  if Host_platform.is_macos then
     Keymap_data.quick_capture_support := Some supports_quick_capture_key;
+  if global_capture then begin
     Keymap_data.on_shortcuts_changed := (fun () ->
       Atomic.set capture_hotkey (Keymap_data.effective_quick_capture_hotkey ());
       Bridge.wakeup ())
   end;
-  let width = Option.value width_override ~default:(if capture_window then 570 else 1440)
-  and height = Option.value height_override ~default:(if capture_window then 220 else 900) in
+  let width = Option.value width_override ~default:(if capture_window then 570 else if Settings_window.is_child then 820 else 1440)
+  and height = Option.value height_override ~default:(if capture_window then 220 else if Settings_window.is_child then 660 else 900) in
   let env = match Sys.getenv_opt "LUI_GPU" with
     | Some value -> value
     | None -> if Host_platform.is_macos then "cocoa" else if Sys.win32 then "cpu" else "" in
@@ -1565,7 +1573,7 @@ let () =
     Domain.spawn
       (fun () ->
         Virt_list.enable_table_windows ();
-        Native_embed.initialize ?prefers_dark ?quick_capture_repo Host_platform.platform_code 0
+        Native_embed.initialize ?prefers_dark ~window Host_platform.platform_code 0
           {|{"paintsCaret":true}|})
   in
   if capture_window || offscreen_test then
@@ -1641,6 +1649,7 @@ let () =
         None
     end else None
   in
+  if Settings_window.is_child then Sdl.set_window_minimum_size !win ~w:700 ~h:360;
   (match position_override with
    | Some (x, y) ->
        let open Sdl3.Categories.Video in
@@ -4645,10 +4654,14 @@ let () =
         | Some "cp__cmdk-search-only-clear" -> key = Input.Return
         | _ -> false)
   in
-  let keymap_search_escape key =
-    key = Input.Escape
-    && Lui_query.data_attr store (dom_key_target ()) "data-keymap-search"
-       = Some "true"
+  let search_field_key key =
+    match key with
+    | Input.Escape | Input.Return ->
+        (match Lui_query.data_attr store (dom_key_target ()) "data-search-keys" with
+         | Some "escape" -> key = Input.Escape
+         | Some "escape-enter" -> true
+         | _ -> false)
+    | _ -> false
   in
   let rec in_handbook_popup ?(depth = 0) node =
     node <> 0 && depth <= 64
@@ -4682,7 +4695,7 @@ let () =
        panel targets own staged Escape in their shared handlers before the
        native input or overlay default. *)
     else if cmdk_activation key || sidebar_search_keydown key mods
-            || focused_editor_escape key mods || keymap_search_escape key
+            || focused_editor_escape key mods || search_field_key key
             || handbook_escape key || move_block_key key mods then true
     else if mods.Input.ctrl || mods.Input.meta || mods.Input.alt
        || block_context_menu_editable_focus ()
@@ -5858,16 +5871,11 @@ let () =
       | None -> ()
   in
   let spawn_capture_child repo =
-    (* Share the graph daemon, but keep each window's input FIFO private. *)
-    let env = Unix.environment () |> Array.to_list
-      |> List.filter (fun value ->
-        not (String.starts_with ~prefix:"LOGSEQ_NATIVE_INPUT_FIFO=" value))
-      |> Array.of_list in
     let child_input, control = Unix.pipe ~cloexec:true () in
     let pid =
       try Fun.protect ~finally:(fun () -> Unix.close child_input) (fun () ->
         prepare_capture_pipe control;
-        Host_requests.spawn_native_window ~env ~stdin:child_input Sys.executable_name
+        Host_requests.spawn_auxiliary_window ~stdin:child_input
           ["--quick-capture"; repo; "--capture-parent-pipe"])
       with error -> Unix.close control; raise error in
     capture_child := Some {pid; repo; control = Some control}
@@ -6419,6 +6427,11 @@ let () =
   (* The selected platform and generic host profile drive the app's
      shortcuts, app-icons push and host-gated views. *)
   let init_patches = Domain.join init_d in
+  if not capture_window then
+    Settings_window.install ~prepare_pipe:prepare_capture_pipe
+      ~raise_window:(fun () -> Sdl.raise_window !win; native_activate ())
+      ~quit:request_quit;
+  if Settings_window.is_child then ignore (Lui_shell.set_window_title (I18n.t "nav/settings"));
   if Host_platform.is_macos && not capture_window && test_control = None then begin
     match Native_window.updater_start () with
     | 0 -> ()
@@ -7966,7 +7979,7 @@ let () =
         Sdl.raise_window !win;
         show_quick_capture (Sdl.get_window_id !win)
       end
-    end else if Host_platform.is_macos then record_capture_graph ();
+    end else if global_capture then record_capture_graph ();
     (match !window_request, windowed_nodes store with
      | Some (list, offset), Some ((id, _) as nodes) when id = list ->
          emit_window_request nodes (Some offset)
@@ -8551,6 +8564,7 @@ let () =
   Host_images.dispose images;
   Host_media.windows_media_shutdown ();
   Option.iter close_out metrics_log;
+  Settings_window.close ();
   Option.iter request_capture_close !capture_child;
   Option.iter (fun descriptor ->
     unregister_quick_capture ();

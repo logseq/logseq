@@ -1279,22 +1279,14 @@ let () =
         let* _ = Assert.is_visible env ".cp__theme-modes-options" in
         let* ok =
           Pw.eval_js env
-            "(async () => { \
-             const previews = Array.from( \
-             document.querySelectorAll('.cp__theme-modes-options > li > i')); \
-             const urls = previews.map((preview) => { \
-             const match = getComputedStyle(preview).backgroundImage.match(/^url\\([\"']?(.*?)[\"']?\\)$/); \
-             return match?.[1]; \
-             }); \
-             if (urls.length !== 3 || urls.some((url) => !url)) { return false; } \
-             const loaded = await Promise.all(urls.map((url) => new Promise((resolve) => { \
-             const image = new Image(); \
-             image.onload = () => resolve(image.naturalWidth > 0); \
-             image.onerror = () => resolve(false); \
-             image.src = url; \
-             }))); \
-             return loaded.every(Boolean); \
-             })()"
+            {js|(() => {
+              const previews = [...document.querySelectorAll('.cp__theme-modes-options button')];
+              return previews.length === 3 && previews.every(button => {
+                const samples = [...button.querySelectorAll('.lui-row')].filter(row =>
+                  row.offsetHeight === 63 && getComputedStyle(row).backgroundColor !== 'rgba(0, 0, 0, 0)');
+                return samples.reduce((width, row) => width + row.offsetWidth, 0) === 92;
+              });
+            })()|js}
         in
         Fest.deep_equal ok true Fest.expect;
         Js.Promise.resolve ());
