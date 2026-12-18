@@ -15,9 +15,26 @@
 
 (declare create-mcp-api-server)
 
+(defn close-all-sessions!
+  "Invalidate IDs synchronously. Each transport retains its original tools."
+  []
+  (let [open-transports (vals @transports)]
+    (reset! transports {})
+    (doseq [^js transport open-transports]
+      (.close transport))))
+
+(defn- session-not-found [res]
+  ;; The spec asks for 404 here so that clients start a new session.
+  (-> res
+      (.code 404)
+      (.send #js {:jsonrpc "2.0"
+                  :error #js {:code -32001
+                              :message "Session not found"}
+                  :id nil})))
+
 ;; See https://modelcontextprotocol.io/specification/2025-03-26/basic/transports#streamable-http
 ;; for how to respond to different MCP requests
-(defn handle-post-request [api-fn {:keys [port host]} req res]
+(defn handle-post-request [api-fn {:keys [port host mcp-read-only?]} req res]
   (let [session-id (aget (.-headers req) "mcp-session-id")
         existing-transport (and session-id (@transports session-id))]
     (js/console.log "POST /mcp request" session-id (pr-str (.-body req)))
@@ -25,13 +42,15 @@
       existing-transport
       (mcp-transport/handle-request! existing-transport req res (.-body req))
 
-      (and (not session-id)
-           (isInitializeRequest (.-body req)))
+      session-id
+      (session-not-found res)
+
+      (isInitializeRequest (.-body req))
       (let [transport (StreamableHTTPServerTransport.
                        #js {:sessionIdGenerator (comp str random-uuid)
                             :enableDnsRebindingProtection true
                             :allowedHosts #js [(str host ":" port)]})
-            mcp-server (create-mcp-api-server api-fn)]
+            mcp-server (create-mcp-api-server api-fn mcp-read-only?)]
         (set! (.-onclose transport)
               (fn []
                 (js/console.log "Transport closed" (.-sessionId transport))
@@ -54,21 +73,35 @@
 
 (defn handle-get-request
   [req res]
-  (let [session-id (aget (.-headers req) "mcp-session-id")]
+  (let [session-id (aget (.-headers req) "mcp-session-id")
+        transport (and session-id (@transports session-id))]
     (js/console.log "GET /mcp" session-id)
-    (if-let [transport (and session-id (@transports session-id))]
+    (cond
+      transport
       (mcp-transport/handle-request! transport req res)
-      (-> res (.code 400) (.send "Invalid or missing session ID")))))
+
+      session-id
+      (session-not-found res)
+
+      :else
+      (-> res (.code 400) (.send "Missing session ID")))))
 
 (defn handle-delete-request
   [req res]
-  (let [session-id (aget (.-headers req) "mcp-session-id")]
+  (let [session-id (aget (.-headers req) "mcp-session-id")
+        ^js transport (and session-id (@transports session-id))]
     (js/console.log "DELETE /mcp" session-id)
-    (if-let [transport (and session-id (@transports session-id))]
+    (cond
+      transport
       (do
         (.close transport)
         (-> res (.code 200) (.send #js {:ok true})))
-      (-> res (.code 400) (.send "Invalid or missing session ID")))))
+
+      session-id
+      (session-not-found res)
+
+      :else
+      (-> res (.code 400) (.send "Missing session ID")))))
 
 (defn mcp-error-response [msg]
   #js {:content
@@ -162,6 +195,7 @@
                  :inputSchema #js {:pageName (-> (z/string) (.describe "The page's name or uuid"))}}}
    :upsertNodes
    {:fn api-upsert-nodes
+    :write? true
     :config
     #js {:title "Upsert Nodes"
          :description
@@ -224,6 +258,7 @@
               :dry-run (-> (z/boolean) .optional (.describe "Pretend to do batch update. Does everything except actually commit change to db e.g. validation."))}}}
    :insertBlockTree
    {:fn api-insert-block-tree
+    :write? true
     :config
     #js {:title "Insert Block Tree"
          :description
@@ -240,6 +275,7 @@
               :dry-run dry-run-schema}}}
    :moveBlocks
    {:fn api-move-blocks
+    :write? true
     :config
     #js {:title "Move Blocks"
          :description
@@ -280,9 +316,13 @@
   (McpServer. #js {:name "Logseq MCP Server"
                    :version "0.1.0"}))
 
-(defn create-mcp-api-server [api-fn]
+(defn create-mcp-api-server
+  "Creates a MCP server with the API tools. A read-only server leaves out the
+  tools that write to the graph."
+  [api-fn read-only?]
   (let [mcp-server (create-mcp-server)]
-    (doseq [[k v] api-tools]
+    (doseq [[k v] api-tools
+            :when (not (and read-only? (:write? v)))]
       (.registerTool mcp-server
                      (name k)
                      (:config v)

@@ -1766,7 +1766,10 @@
  :settings.advanced/network-proxy "Network proxy"
 
  :settings.ai/enable-mcp-server "MCP Server"
- :settings.ai/enable-mcp-server-desc "Enable MCP Server to allow commmunication with local AI applications. MCP Server depends on HTTP API server."
+ :settings.ai/enable-mcp-server-desc "Let local AI apps use your graph. Requires the HTTP API server."
+ :settings.ai/mcp-server-off "Off"
+ :settings.ai/mcp-server-read-only "Read only"
+ :settings.ai/mcp-server-read-write "Read and write"
 
  :settings.editor/auto-expand-block-refs "Expand block references automatically when zoom-in"
  :settings.editor/auto-expand-block-refs-tip "This option controls whether to expand the block references automatically when zoom-in."

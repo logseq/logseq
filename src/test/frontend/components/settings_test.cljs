@@ -38,3 +38,16 @@
     (is (= [{:value "owned" :label "Owned"}] (#'settings/pat-graph-items [] creatable-graphs)))
     (is (empty? (#'settings/pat-graph-items graphs [])))
     (is (= ["shared" "owned"] (mapv :value (#'settings/pat-graph-items graphs nil))))))
+
+(deftest mcp-access-follows-server-config
+  (testing "server configs map to the MCP access shown in settings"
+    (is (= "off" (#'settings/mcp-access {:mcp-enabled? false :mcp-read-only? true})))
+    (is (= "off" (#'settings/mcp-access {})))
+    (is (= "read-write" (#'settings/mcp-access {:mcp-enabled? true})))
+    (is (= "read-only" (#'settings/mcp-access {:mcp-enabled? true :mcp-read-only? true}))))
+  (testing "each selection replaces both flags, including when leaving read-only mode"
+    (doseq [[access config] [["read-write" {:mcp-enabled? true :mcp-read-only? false}]
+                             ["read-only" {:mcp-enabled? true :mcp-read-only? true}]
+                             ["off" {:mcp-enabled? false :mcp-read-only? false}]]]
+      (is (= config (#'settings/mcp-access->server-config access)))
+      (is (= access (#'settings/mcp-access config))))))

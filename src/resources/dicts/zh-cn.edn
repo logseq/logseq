@@ -1766,7 +1766,10 @@
  :settings.advanced/network-proxy "网络代理"
 
  :settings.ai/enable-mcp-server "MCP 服务器"
- :settings.ai/enable-mcp-server-desc "启用 MCP 服务器，允许与本地 AI 应用通信"
+ :settings.ai/enable-mcp-server-desc "允许本地 AI 应用使用你的图谱。需要 HTTP API 服务器。"
+ :settings.ai/mcp-server-off "关闭"
+ :settings.ai/mcp-server-read-only "只读"
+ :settings.ai/mcp-server-read-write "读取和写入"
 
  :settings.editor/auto-expand-block-refs "自动展开聚焦块的引用"
  :settings.editor/auto-expand-block-refs-tip "此选项控制是否在页面加载时展开块引用"

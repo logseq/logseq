@@ -15,36 +15,39 @@
   []
   (.join node-path dot-root "graphs.edn"))
 
-(defn- ensure-cfg
+(defn- read-cfg
   []
-  (try
-    (.ensureFileSync fs cfg-path)
-    (let [body (.toString (.readFileSync fs cfg-path))]
-      (if (seq body) (reader/read-string body) {}))
-    (catch :default e
-      (logger/error :cfg-error e))))
-
-(defn- write-cfg!
-  [cfg]
-  (try
-    (.writeFileSync fs cfg-path (pr-str cfg)) cfg
-    (catch :default e
-      (logger/error :cfg-error e))))
-
-(defn set-item!
-  [k v]
-  (when-let [cfg (ensure-cfg)]
-    (some->> (assoc cfg k v)
-             (write-cfg!))))
-
-(defn get-item
-  [k]
-  (when-let [cfg (and k (ensure-cfg))]
-    (get cfg k)))
+  (.ensureFileSync fs cfg-path)
+  (let [body (.readFileSync fs cfg-path "utf8")]
+    (if (seq body) (reader/read-string body) {})))
 
 (defn get-config
   []
-  (ensure-cfg))
+  (try
+    (read-cfg)
+    (catch :default e
+      (logger/error :cfg-error e))))
+
+(defn set-items!
+  "Replace the file once so related preferences are committed together."
+  [items]
+  (let [cfg (merge (read-cfg) items)
+        tmp (str cfg-path "." (random-uuid) ".tmp")]
+    (try
+      (.writeFileSync fs tmp (pr-str cfg) #js {:mode 8r600})
+      (.renameSync fs tmp cfg-path)
+      cfg
+      (catch :default e
+        (.rmSync fs tmp #js {:force true})
+        (throw e)))))
+
+(defn set-item!
+  [k v]
+  (set-items! {k v}))
+
+(defn get-item
+  [k]
+  (when k (get (get-config) k)))
 
 (defn semantic-search-enabled?
   []
