@@ -4369,11 +4369,17 @@ let commit_uploaded_assets upload blocks =
 
 let commit_prepared_asset_upload upload write =
   with_asset_upload_save upload (fun save_ops ->
-    (* Choose the file UUID against the same editor snapshot as the save. *)
+    (* The file is written before the worker can reject replacement. Only
+       reuse the UUID of a known empty leaf in the current editor snapshot. *)
     let upload_empty = upload.upload_empty &&
-      (match S.editing () with
-       | Some e -> String.trim e.S.buffer = ""
-       | None -> block_title_empty upload.upload_target) in
+      match S.find upload.upload_target with
+      | Some b when b.block_children = [] && b.block_link = None
+                    && not b.block_is_page && not (preserve_empty_title b) ->
+          let title = match S.editing () with
+            | Some e -> e.S.buffer
+            | None -> b.block_title in
+          String.trim title = ""
+      | _ -> false in
     let upload = { upload with upload_empty } in
     let* blocks = write upload in
     insert_uploaded_assets upload save_ops blocks)
