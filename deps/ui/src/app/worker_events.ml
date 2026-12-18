@@ -80,6 +80,8 @@ let dispatch kind payload =
           Toast.show ?key:t.Model.toast_key ?duration:t.toast_duration ~kind:t.toast_kind
             t.toast_text
       | None -> ())
+  | "daemon-stream-restored" ->
+      if payload = Wire.String (Runtime.repo ()) then Subs.on_stream_restored ()
   | "sync-db-changes" ->
       Subs.on_db_changes payload;
       if Ui_services.env_native_block_controls () then Asset_dom.retry_pending ()
