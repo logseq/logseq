@@ -1224,13 +1224,16 @@
   (ensure-page! "Convertee")
   (ensure-tag! "Convertees")
   (open-omnibox!)
-  (let [convert-row "Convert \"Convertee\" to tag"]
+  ;; the picker's Convert row keeps its old wording; the list's row (which
+  ;; must not appear here) reads "Convert to tag: x"
+  (let [convert-row "Convert \"Convertee\" to tag"
+        list-convert-row "Convert to tag: Convertee"]
     (testing "with the picker up, Convert is its row, not the list's; the list keeps its Create row"
       (type-in-omnibox! "eded #convertee")
       (w/wait-for picker)
       (assert/assert-is-visible (loc/filter (str picker " [role=option]") :has-text convert-row))
       (assert/assert-is-visible (list-row "\"Convertee\" is a page, not a tag"))
-      (assert/assert-have-count (list-row "Convert to tag: Convertee") 0)
+      (assert/assert-have-count (list-row list-convert-row) 0)
       (assert/assert-have-count (list-row "New tag") 0))
 
     (testing "on Convert the footer says ↑↓ choose · ↵ convert · Esc keep as text"
@@ -1259,11 +1262,11 @@
       (util/wait-timeout 300)
       (assert-input-value "eded #convertee")
       (assert/assert-is-visible (list-row "\"Convertee\" is a page, not a tag"))
-      (assert/assert-have-count (list-row convert-row) 0)
+      (assert/assert-have-count (list-row list-convert-row) 0)
       (util/press-seq " notes" {:delay 20})
       (assert-input-value "eded #convertee notes")
       (util/wait-timeout 300)
-      (assert/assert-have-count (list-row convert-row) 0))
+      (assert/assert-have-count (list-row list-convert-row) 0))
 
     (testing "a tag alone: while the picker is up, New tag is its row and the list has no Create tag"
       (w/fill input "")
@@ -1288,7 +1291,7 @@
       (w/wait-for-not-visible picker)
       (is (wait-until #(some? (ls-api-call! :editor.getTag "Convertee"))))
       (assert/assert-is-visible (loc/filter tag-pill :has-text "#Convertee"))
-      (assert/assert-have-count (list-row convert-row) 0)))
+      (assert/assert-have-count (list-row list-convert-row) 0)))
   (close-omnibox!))
 
 (deftest esc-turns-down-create-tag-until-the-token-changes
@@ -1999,4 +2002,10 @@
     (.hasText (assert/assert-that (w/-query (str highlighted-row " .cp__cmdk-item-main-text")))
               "Convert to tag: Copy944")
     (is (= ["Convert to tag:" "Copy944"] (row-tones)))
+    ;; The list row has no ARIA role (nor an aria-label) to name it by, so
+    ;; `getByRole` + `{name …}` has nothing to find. The nearest stable check
+    ;; is the accessibility tree's own reading of the row: the label and the
+    ;; page's title as one text run, "Convert to tag: Copy944".
+    (.matchesAriaSnapshot (assert/assert-that (w/-query highlighted-row))
+                          "- text: \"Convert to tag: Copy944\"")
     (close-omnibox!)))
