@@ -48,6 +48,12 @@
 (defn- close-graph-context!
   [^js ctx]
   (when-let [^js sql (.-sql ctx)]
+    (when-let [^js validation (.-admission-checksum-validation ctx)]
+      (.abort validation))
+    (set! (.-conn ctx) nil)
+    (set! (.-sql ctx) nil)
+    (doseq [^js socket (.getWebSockets (.-state ctx))]
+      (.close socket 1001 "graph closed"))
     (when-let [close (.-close sql)]
       (close))))
 

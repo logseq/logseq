@@ -2,11 +2,15 @@
   (:require ["fs" :as fs]
             ["os" :as os]
             ["path" :as node-path]
+            ["ws" :as ws]
             [cljs.test :refer [async deftest is]]
             [logseq.common.authorization :as authorization]
+            [logseq.db-sync.checksum :as checksum]
             [logseq.db-sync.index :as index]
             [logseq.db-sync.node.server :as node-server]
+            [logseq.db-sync.node.storage :as node-storage]
             [logseq.db-sync.platform.node :as platform-node]
+            [logseq.db-sync.storage :as storage]
             [logseq.db-sync.worker.auth :as auth]
             [promesa.core :as p]))
 
@@ -283,3 +287,65 @@
                     (do
                       (is false (str error))
                       (done)))))))))
+
+(deftest delete-graph-during-websocket-admission-test
+  (async done
+    (let [dir (.mkdtempSync fs (node-path/join (os/tmpdir) "db-sync-delete-"))
+          graph-id (str (random-uuid))
+          result (p/deferred)
+          started (p/deferred)
+          resume (p/deferred)
+          recompute checksum/<recompute-checksum-in-mode]
+      (-> (p/with-redefs [auth/auth-claims (fn [_ _] (p/resolved #js {:sub "owner"}))
+                          checksum/<recompute-checksum-in-mode
+                          (fn [db e2ee? signal]
+                            (p/resolve! started signal)
+                            (p/then resume (fn [_] (recompute db e2ee? signal))))]
+            (p/let [{:keys [port env registry stop!]} (node-server/start! {:port 0 :data-dir dir})]
+              (-> (p/let [_ (index/<index-upsert! (aget env "DB") graph-id "Test" "owner" nil false)
+                          {:keys [sql]} (node-storage/open-graph-db dir graph-id)
+                          _ (storage/init-schema! sql)
+                          _ (storage/set-checksum! sql "0000000000000001")
+                          _ (.close sql)
+                          client (new ws/WebSocket (str "ws://127.0.0.1:" port "/sync/" graph-id)
+                                                   #js {:handshakeTimeout 5000})
+                          _ (.on ^js client "unexpected-response"
+                                 (fn [_ ^js response]
+                                   (.resume response)
+                                   (p/resolve! result (.-statusCode response))))
+                          _ (.on ^js client "open" (fn []
+                                                     (.terminate ^js client)
+                                                     (p/resolve! result 101)))
+                          _ (.on ^js client "error" #(p/reject! result %))
+                          signal (p/race [started result])
+                          ctx (get @registry graph-id)]
+                    ((aget env "DB_SYNC_DELETE_GRAPH") graph-id)
+                    (p/resolve! resume nil)
+                    (is (.-aborted ^js signal))
+                    (is (nil? (.-conn ^js ctx)))
+                    (is (nil? (get @registry graph-id)))
+                    (p/let [status result]
+                      (is (= 409 status))))
+                  (p/finally stop!))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally (fn []
+                       (.rmSync fs dir #js {:recursive true :force true})
+                       (done)))))))
+
+(deftest node-sync-settings-use-the-routed-graph-test
+  (async done
+    (let [dir (.mkdtempSync fs (node-path/join (os/tmpdir) "db-sync-route-"))]
+      (-> (p/let [{:keys [base-url env stop!]} (node-server/start! {:port 0 :data-dir dir})]
+            (aset env "DB_SYNC_ADMIN_TOKEN" "local-test")
+            (-> (p/let [db (aget env "DB")
+                        _ (index/<index-upsert! db "active" "Active" "owner" nil false true)
+                        _ (index/<index-upsert! db "pending" "Pending" "owner" nil true false)
+                        response (js/fetch (str base-url "/sync/active/pull?graph-id=pending")
+                                           #js {:headers #js {"x-db-sync-admin-token" "local-test"
+                                                              "x-graph-id" "pending"}})]
+                  (is (= 200 (.-status response))))
+                (p/finally stop!)))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally (fn []
+                       (.rmSync fs dir #js {:recursive true :force true})
+                       (done)))))))
