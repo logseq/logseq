@@ -1922,13 +1922,17 @@ module Account_settings = struct
                 else ("change-e2ee-password", [s (get current); s (get password)], "updating-password",
                   "password-updated-successfully", "failed-to-update-password")
               in
+              let fail () = set pending false; message error in
               message progress;
               run ctx (Runtime.invoke ("thread-api/" ^ command) (auth_args @ args))
-                ~ok:(fun _ ->
-                  set current (get password); set password ""; set pending false;
-                  if force then (set private_key None; load ());
-                  message success)
-                ~error:(fun () -> set pending false; message error)
+                ~ok:(fun result ->
+                  if Rtc_error.is_error result then fail ()
+                  else begin
+                    set current (get password); set password ""; set pending false;
+                    if force then (set private_key None; load ());
+                    message success
+                  end)
+                ~error:fail
             end
           in
           let key_line key_value =
