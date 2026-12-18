@@ -29,12 +29,15 @@
         do-id (.idFromName namespace graph-id)
         stub (.get namespace do-id)]
     (if (common/upgrade-request? request)
-      (.fetch stub request)
+      (let [forwarded (platform/request (.-url request) request)]
+        (.set (.-headers forwarded) "x-graph-id" graph-id)
+        (.fetch stub forwarded))
       (do
         (.set (.-searchParams new-url) "graph-id" graph-id)
         (let [rewritten (platform/request (.toString new-url) request)
               headers (.-headers rewritten)
               actor (some-> request auth/token-from-request auth/unsafe-jwt-claims (aget "sub"))]
+          (.set headers "x-graph-id" graph-id)
           (.delete headers "x-logseq-sync-account")
           (when (string? actor)
             (.set headers "x-logseq-sync-account" actor))

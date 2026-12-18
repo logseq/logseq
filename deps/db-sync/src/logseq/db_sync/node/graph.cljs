@@ -1,5 +1,7 @@
 (ns logseq.db-sync.node.graph
-  (:require [logseq.db-sync.node.storage :as storage]))
+  (:require ["fs" :as fs]
+            ["path" :as node-path]
+            [logseq.db-sync.node.storage :as storage]))
 
 (defn- make-state []
   (let [sockets (atom #{})]
@@ -28,6 +30,7 @@
         state (make-state)
         env (env-object config index-db assets-bucket)]
     #js {:state state
+         :graph-id graph-id
          :env env
          :sql sql
          :conn nil
@@ -51,7 +54,12 @@
   (when-let [^js ctx (get @registry graph-id)]
     (close-graph-context! ctx)
     (swap! registry dissoc graph-id))
-  (storage/delete-graph-db! (get-in deps [:config :data-dir]) graph-id))
+  (let [data-dir (get-in deps [:config :data-dir])]
+    (when-not (re-matches #"[a-zA-Z0-9_-]+" graph-id)
+      (throw (ex-info "Invalid graph directory" {:graph-id graph-id})))
+    (storage/delete-graph-db! data-dir graph-id)
+    (.rm (.-promises fs) (node-path/join data-dir "assets" graph-id)
+         #js {:recursive true :force true})))
 
 (defn close-graphs! [registry]
   (doseq [[_ ^js ctx] @registry]

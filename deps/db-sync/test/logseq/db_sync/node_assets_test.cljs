@@ -4,12 +4,51 @@
             ["path" :as node-path]
             [cljs.test :refer [async deftest is]]
             [logseq.db-sync.node.assets :as assets]
+            [logseq.db-sync.node.graph :as graph]
             [logseq.db-sync.node.server :as server]
+            [logseq.db-sync.protocol :as protocol]
             [logseq.db-sync.worker.asset-link :as asset-link]
+            [logseq.db-sync.worker.handler.sync :as sync]
             [promesa.core :as p]))
 
 (defn- temp-dir []
   (.mkdtempSync fs (node-path/join (os/tmpdir) "db-sync-assets-")))
+
+(deftest deleted-assets-follow-graph-lifetime
+  (async done
+         (let [dir (temp-dir)
+               bucket (assets/make-bucket (node-path/join dir "assets"))
+               deps {:config {:data-dir dir} :assets-bucket bucket}
+               registry (atom {})
+               graph-id (str (random-uuid))
+               ctx (graph/get-or-create-graph registry deps graph-id)
+               pending (atom [])
+               id (random-uuid)
+               key (str graph-id "/" id ".png")
+               put! #(.put bucket % (js/Uint8Array. #js [7]) #js {})
+               exists? #(.existsSync fs (node-path/join dir "assets" %))
+               submit! (fn [tx]
+                         (sync/handle-tx-batch! ctx nil [{:tx (protocol/tx->transit tx)}]
+                                                (sync/t-now ctx) {:graph-id graph-id}))]
+           (aset (.-state ctx) "waitUntil" #(swap! pending conj %))
+           (-> (p/let [_ (put! key)
+                       _ (put! (str graph-id "/other.png"))
+                       _ (put! "another/other.png")
+                       created (submit! [{:block/uuid id :logseq.property.asset/type "png"}])
+                       removed (submit! [[:db/retractEntity [:block/uuid id]]])
+                       _ (p/all @pending)]
+                 (is (= "tx/batch/ok" (:type created) (:type removed)))
+                 (is (not (exists? key)))
+                 (is (not (exists? (str key ".meta.json"))))
+                 (is (exists? (str graph-id "/other.png")))
+                 (p/let [_ (graph/delete-graph! registry deps graph-id)]
+                   (is (not (exists? graph-id)))
+                   (is (exists? "another/other.png"))))
+               (p/catch #(is false (str %)))
+               (p/finally (fn []
+                            (graph/close-graphs! registry)
+                            (.rmSync fs dir #js {:recursive true :force true})
+                            (done)))))))
 
 (deftest streamed-asset-roundtrip
   (async done

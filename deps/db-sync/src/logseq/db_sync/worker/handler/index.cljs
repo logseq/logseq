@@ -39,17 +39,29 @@
                          :status (.-status resp)})))
       resp)))
 
+(defn- <delete-graph-assets! [^js bucket graph-id]
+  (let [prefix (str graph-id "/")]
+    (p/loop [cursor nil]
+      (p/let [^js page (.list bucket (clj->js (cond-> {:prefix prefix}
+                                                cursor (assoc :cursor cursor))))
+              keys (.map (.-objects page) (fn [^js obj] (.-key obj)))
+              _ (when (pos? (.-length keys)) (.delete bucket keys))]
+        (when (.-truncated page)
+          (p/recur (.-cursor page)))))))
+
 (defn- <delete-graph-storage!
   [^js env ^js url graph-id]
   (let [delete-graph-fn (aget env "DB_SYNC_DELETE_GRAPH")]
     (if (fn? delete-graph-fn)
       (delete-graph-fn graph-id)
-      (<delete-graph-do! env url graph-id))))
+      (p/do
+        (<delete-graph-do! env url graph-id)
+        (<delete-graph-assets! (.-LOGSEQ_SYNC_ASSETS env) graph-id)))))
 
 (defn- <delete-graph! [db ^js env ^js url graph-id]
   (p/do!
-   (index/<graph-delete-metadata! db graph-id)
    (<delete-graph-storage! env url graph-id)
+   (index/<graph-delete-metadata! db graph-id)
    (index/<graph-delete-index-entry! db graph-id)))
 
 (defn- transit->base64
