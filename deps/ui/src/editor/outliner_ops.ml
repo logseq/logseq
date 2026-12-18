@@ -1176,6 +1176,7 @@ type queued_save =
   ; source : bool
   ; opts : Wire.t
   ; revision : int
+  ; quick_add_revision : int
   ; editor : S.editing option
   }
 let pending_save : queued_save option ref = ref None
@@ -1293,7 +1294,8 @@ let accept_save ?opts uuid title =
   in
   incr autosave_revision;
   let save =
-    { context; origin; uuid; title; source; opts; revision = !autosave_revision; editor }
+    { context; origin; uuid; title; source; opts; revision = !autosave_revision; editor
+    ; quick_add_revision = Quick_add_state.revision () }
   in
   Hashtbl.replace autosave_revisions (context.repo, uuid) save.revision;
   save
@@ -1362,6 +1364,7 @@ let save_pending_result ?current ?(refresh_quick_add = true) save =
       (* CodeMirror already owns the accepted source buffer; a full
          quick-add reload would remount the editor and drop focus. *)
       | true, Some _, Some editor when refresh_quick_add && editor.S.scope = "quick-add"
+           && save.quick_add_revision = Quick_add_state.revision ()
            && save.context.repo = (Runtime.model ()).Model.repo
            && not (code_block save.uuid)
            && Dialogs_state.is_open "quick-add" ->

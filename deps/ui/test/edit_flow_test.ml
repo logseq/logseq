@@ -3328,6 +3328,66 @@ let test_quick_add_opening (h : host) =
   Keymap_data.quick_capture_support := support;
   Js.Promise.resolve ()
 
+let test_quick_add_pending_indent (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [];
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker and previous = Quick_add_state.value () in
+  let parent = Test_check.block "qa-parent" "Parent" in
+  let note = "qa-note" in
+  let nested = ref false and saved = ref "Note" in
+  let tree () =
+    let child = Test_check.block note !saved in
+    if !nested then [{ parent with Model.block_children = [child] }]
+    else [parent; child] in
+  let displayed_nested () =
+    match (Quick_add_state.value ()).blocks with
+    | [{ Model.block_children = [child]; _ }] -> child.block_uuid = Some note
+    | _ -> false in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/get-page-blocks-tree", [_; W.Uuid "qa-page"; _] ->
+        Js.Promise.resolve (W.List (List.map block_w (tree ())))
+    | "thread-api/apply-outliner-ops", [_; W.Array [op]; _] ->
+        (match op with
+         | W.Array [W.Keyword "save-block"; W.Array (block :: _)] ->
+             saved := Option.get (W.map_get_string block "block/title")
+         | W.Array [W.Keyword "indent-outdent-blocks"; W.Array [_; W.Bool indent; _]] ->
+             (* The text save has settled but the worker has not moved the
+                row yet. The visible draft must already show its new parent. *)
+             nested := indent;
+             check "Quick Add keeps the optimistic hierarchy through the text save"
+               (displayed_nested () = !nested)
+         | _ -> ());
+        worker.Worker_client.invoke_fn name args
+    | _ -> worker.Worker_client.invoke_fn name args)};
+  A.quick_add_open_dialog "qa-page" (tree ());
+  let* () = h.wait_ms 25 in
+  let move ~shift text =
+    Editor_keys.apply_input note (EI.Insert text);
+    Editor_keys.apply_input note (EI.Key (EM.key_ev ~shift "Tab", false));
+    let* () = settle h 40 in
+    check "Quick Add reconciles the moved row and retains the editor"
+      (displayed_nested () = not shift && !nested = not shift &&
+       S.editing_uuid () = Some note && (editing_now ()).S.buffer = !saved);
+    Js.Promise.resolve () in
+  let* () = move ~shift:false "a" in
+  let* () = move ~shift:true "b" in
+  check "Quick Add persists pending input before both moves"
+    (op_names () = ["save-block"; "indent-outdent-blocks"; "save-block"; "indent-outdent-blocks"]);
+  Editor_keys.apply_input note (EI.Insert "c");
+  let* () = Ops.flush_pending_save () in
+  check "An ordinary text save still refreshes the Quick Add draft"
+    (match (Quick_add_state.value ()).blocks with
+     | [_; child] -> child.Model.block_title = "Noteabc"
+     | _ -> false);
+  reset_editor ();
+  Dialogs_state.close_named "quick-add";
+  Quick_add_state.set (fun _ -> previous);
+  Runtime.worker := Some worker;
+  Js.Promise.resolve ()
+
 let test_page_icon_refresh (h : host) =
   let* () = settle h 40 in
   reset_editor ();
@@ -4714,6 +4774,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_query_navigation_conversion h in
   let* () = test_youtube_timestamp_selection h in
   let* () = test_quick_add_opening h in
+  let* () = test_quick_add_pending_indent h in
   let* () = test_reference_preview h in
   let* () = test_autocomplete_dismiss_resumes_pending_save h in
   let* () = test_autocomplete_explicit_flush h in
