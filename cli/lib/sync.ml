@@ -524,10 +524,7 @@ let remote_graph_values value =
   if Edn_util.is_null value then Vec.empty
   else Option.value (Edn_util.as_seq value) ~default:(Vec.singleton value)
 
-let remote_graph_name value =
-  match Edn_util.get value "graph-name" with
-  | Some value -> value_string value
-  | None -> None
+let remote_graph_name value = Edn_util.get_string value "graph-name"
 
 let remote_graph_id value =
   match Edn_util.get value "graph-id" with
@@ -537,11 +534,6 @@ let remote_graph_id value =
 let remote_graph_e2ee value =
   Option.value (Edn_util.get_bool value "graph-e2ee?") ~default:false
 
-let find_remote_graph graph graphs =
-  remote_graph_values graphs
-  |> Vec.find_opt (fun value ->
-      Option.equal String.equal (remote_graph_name value) (Some graph))
-
 let remote_graph_not_found graph =
   Error.make
     ~context:
@@ -549,6 +541,24 @@ let remote_graph_not_found graph =
          (Vec.of_array [| (kw "graph", Edn_util.string graph) |]))
     Error.Remote_graph_not_found
     ("remote graph not found: " ^ graph)
+
+let find_remote_graph graph graphs =
+  let matches =
+    remote_graph_values graphs |> Vec.to_seq
+    |> Seq.filter_map (fun value ->
+        if remote_graph_name value = Some graph then
+          Option.map (fun id -> (id, value)) (remote_graph_id value)
+        else None)
+  in
+  match Seq.uncons matches with
+  | None -> Error (remote_graph_not_found graph)
+  | Some ((id, _) as first, rest) ->
+      if Seq.exists (fun (other_id, _) -> not (String.equal id other_id)) rest
+      then
+        Error
+          (Error.make Error.Invalid_target
+             ("ambiguous remote graph name: " ^ graph))
+      else Ok first
 
 let graph_db_not_empty repo count =
   Error.make
@@ -1102,13 +1112,12 @@ let invoke_download_graph mode _config invoke_config repo graph_id graph_e2ee
       | None -> Cli_effect.pure ())
 
 let execute_download_with_remote mode config repo graph progress
-    progress_explicit e2ee_password remote_graph =
-  match remote_graph_id remote_graph with
-  | None ->
+    progress_explicit e2ee_password remote_graphs =
+  match find_remote_graph graph remote_graphs with
+  | Error err ->
       Cli_effect.pure
-        (Cli_result.error ~command:Command_id.Sync_download mode
-           (remote_graph_not_found graph))
-  | Some graph_id -> (
+        (Cli_result.error ~command:Command_id.Sync_download mode err)
+  | Ok (graph_id, remote_graph) -> (
       let graph_e2ee = remote_graph_e2ee remote_graph in
       Server_runtime.ensure_server config repo ~create_empty_db:true
       >>= function
@@ -1164,14 +1173,8 @@ let execute_download mode config repo graph progress progress_explicit
           prepare_worker_runtime global_config config >>= fun _ ->
           Transport.thread_api_db_sync_list_remote_graphs global_config
           >>= fun remote_graphs ->
-          match find_remote_graph graph_name remote_graphs with
-          | None ->
-              Cli_effect.pure
-                (Cli_result.error ~command:Command_id.Sync_download mode
-                   (remote_graph_not_found graph_name))
-          | Some remote_graph ->
-              execute_download_with_remote mode config repo graph_name progress
-                progress_explicit e2ee_password remote_graph))
+          execute_download_with_remote mode config repo graph_name progress
+            progress_explicit e2ee_password remote_graphs))
 
 let validate_asset repo graph asset =
   match Edn_util.as_map asset with
