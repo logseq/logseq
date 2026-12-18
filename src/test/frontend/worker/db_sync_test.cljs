@@ -3285,7 +3285,7 @@
                                        sync-upload/<snapshot-upload-body (fn [rows] (p/resolved {:body rows :encoding nil}))
                                        sync-temp-sqlite/<cleanup-temp-sqlite! (fn [_temp] nil)
                                        worker-util/post-message (fn [& _] nil)]
-                         (sync-upload/upload-graph! test-repo))
+                         (sync-upload/upload-graph! test-repo nil))
                        (p/then (fn [_]
                                  (let [recomputed (sync-checksum/recompute-checksum @conn)
                                        finished-url (some #(when (string/includes? % "finished=true") %) @urls)]

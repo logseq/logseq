@@ -1052,6 +1052,37 @@
                       "Old graph-local subscription keys must not be replayed against a new graph.")
                   (run! (fn [unsubscribe] (unsubscribe)) unsubscribes))))))))
 
+(deftest same-graph-reset-reloads-mounted-resources-test
+  (async done
+         (let [resource-key [:favorites]
+               calls (atom [])]
+           (finish-async!
+            done
+            (p/with-redefs [subs/<load-resource
+                            (fn [graph-id requested-key]
+                              (let [n (count @calls)]
+                                (swap! calls conj [graph-id requested-key])
+                                (p/resolved
+                                 (all-resource-patch
+                                  (inc n)
+                                  requested-key
+                                  (if (zero? n) [] [:imported-page])))))]
+              (let [unsubscribe (subs/subscribe-resource! resource-key (fn []))]
+                (p/let [_ (p/delay 0)
+                        first-snapshot (subs/resource-snapshot resource-key)
+                        _ (subs/reset-graph! test-graph-id)
+                        _ (p/delay 0)
+                        second-snapshot (subs/resource-snapshot resource-key)]
+                  (is (= [[test-graph-id resource-key]
+                          [test-graph-id resource-key]]
+                         @calls)
+                      "Restoring the same graph after import must reload mounted resources.")
+                  (is (= {:status :ready :value []} first-snapshot)
+                      "The empty graph created before file import loads empty favorites.")
+                  (is (= {:status :ready :value [:imported-page]} second-snapshot)
+                      "Imported favorites must replace the empty pre-import snapshot without a remount.")
+                  (unsubscribe))))))))
+
 (deftest resource-invalidation-reloads-only-mounted-intersections-test
   (async done
          (let [journal-a (random-uuid)

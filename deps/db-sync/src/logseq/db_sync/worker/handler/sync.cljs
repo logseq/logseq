@@ -2,6 +2,7 @@
   (:require [clojure.string :as string]
             [datascript.core :as d]
             [lambdaisland.glogi :as log]
+            [logseq.common.util :as common-util]
             [logseq.db :as ldb]
             [logseq.db-sync.batch :as batch]
             [logseq.db-sync.checksum :as sync-checksum]
@@ -62,13 +63,16 @@
   (ensure-schema! self)
   (storage/get-t (.-sql self)))
 
+(defn- snapshot-upload-phase [^js self]
+  (ensure-schema! self)
+  (storage/get-meta (.-sql self) snapshot-uploading-meta-key))
+
 (defn current-checksum [^js self]
-  (ensure-conn! self)
+  (ensure-schema! self)
   (storage/get-checksum (.-sql self)))
 
 (defn snapshot-upload-finished? [^js self]
-  (ensure-schema! self)
-  (not= "true" (storage/get-meta (.-sql self) snapshot-uploading-meta-key)))
+  (and (some? (.-sql self)) (not= "true" (snapshot-upload-phase self))))
 
 (defn- maybe-collect-index-rows! [^js self t]
   (let [previous-t (or (.-last-kvs-collection-t self) 0)
@@ -85,10 +89,40 @@
   (set! (.-graph-readers self) (inc (or (.-graph-readers self) 0)))
   (fn [] (set! (.-graph-readers self) (dec (.-graph-readers self)))))
 
+(defn- <drain-asset-deletions! [^js self ^js bucket graph-id]
+  (let [sql (.-sql self)]
+    (p/loop []
+      (when-let [deletions (seq (storage/pending-asset-deletions sql))]
+        ;; Semantic uploads use the original extension. Sync uploads use
+        ;; the URL pathname, which escapes spaces and non-ASCII characters.
+        (p/let [_ (p/all (for [[id ext] deletions
+                               :when (not (d/entity @(.-conn self) [:block/uuid id]))
+                               suffix (distinct [ext (js/encodeURI ext) (js/encodeURIComponent ext)])]
+                           (.delete bucket (str graph-id "/" id "." suffix))))]
+          (storage/complete-asset-deletions! sql deletions)
+          (p/recur))))))
+
+(defn- schedule-asset-cleanup! [^js self graph-id]
+  (when-let [bucket (some-> self .-env .-LOGSEQ_SYNC_ASSETS)]
+    (when (and (seq graph-id) (.-conn self))
+      ;; Serialize drains per graph. Failed work stays journaled for the next write.
+      (let [previous (.-assetCleanup self)
+            cleanup (-> (p/let [_ previous]
+                          (<drain-asset-deletions! self bucket graph-id))
+                        (p/catch (fn [error]
+                                   (log/error :db-sync/asset-delete-failed {:error error}))))]
+        (set! (.-assetCleanup self) cleanup)
+        (when (some-> self .-state .-waitUntil)
+          (.waitUntil (.-state self) cleanup))))))
+
 (defn- handle-semantic-request [^js self context]
   (when (.-schema-ready self)
     (maybe-collect-index-rows! self (t-now self)))
-  (let [release! (retain-graph-reader! self)]
+  (let [release-reader! (retain-graph-reader! self)
+        release! (fn []
+                   (release-reader!)
+                   (when (= "DELETE" (.-method (:request context)))
+                     (schedule-asset-cleanup! self (.get (.-searchParams (:url context)) "graph-id"))))]
     (try
       (let [response (semantic-handler/handle context)]
         (if (p/promise? response)
@@ -98,14 +132,99 @@
         (release!)
         (throw error)))))
 
+(defn- store-verified-graph!
+  [sql conn change-mode? checksum]
+  (let [before @conn]
+    (try
+      (storage/with-sql-transaction!
+        sql
+        (fn []
+          (when change-mode?
+            (d/transact! conn [{:db/ident :logseq.kv/graph-rtc-e2ee?
+                                :kv/value true}]
+                          {:db-sync/skip-tx-log? true}))
+          (when checksum
+            (storage/set-verified-checksum! sql checksum))))
+      (catch :default error
+        (reset! conn before)
+        (throw error)))))
+
+(defn- <verify-stored-checksum!
+  [^js self expected-e2ee?]
+  (let [sql (.-sql self)
+        phase (snapshot-upload-phase self)
+        head (storage/get-t sql)
+        stored-checksum (storage/get-checksum sql)
+        has-history? (or (pos? head)
+                         (some? stored-checksum)
+                         (and (= "false" phase) (storage/snapshot-index-complete? sql)))
+        verify-checksum? (and has-history? (not (storage/verified-checksum? sql)))]
+    (if-not (or expected-e2ee? verify-checksum?)
+      (p/resolved true)
+      (do
+        (ensure-conn! self)
+        (let [conn (.-conn self)
+              before @conn
+              current-e2ee? (ldb/get-graph-rtc-e2ee? before)
+              e2ee? (or expected-e2ee? current-e2ee?)
+              change-mode? (and expected-e2ee? (not current-e2ee?))]
+          (cond
+            ;; Plaintext clients hash the original title before replacing it with an asset reference.
+            (and stored-checksum (not e2ee?)
+                 (seq (d/datoms before :aevt :logseq.property.sync/large-title-object)))
+            (p/resolved true)
+
+            (or verify-checksum? (and has-history? change-mode?))
+            ;; Revalidate digests inherited from older snapshots once.
+            ;; The bounded scan releases weakly held index nodes between turns.
+            (let [validation (js/AbortController.)
+                  signal (.-signal validation)
+                  release! (retain-graph-reader! self)]
+              (set! (.-admission-checksum-validation self) validation)
+              (-> (p/let [checksum (sync-checksum/<recompute-checksum-in-mode
+                                    before e2ee? signal)]
+                    (if (and checksum
+                             (not (.-aborted signal))
+                             (identical? conn (.-conn self))
+                             (identical? before @conn)
+                             (= phase (snapshot-upload-phase self))
+                             (= head (storage/get-t sql)))
+                      (do (store-verified-graph! sql conn change-mode? checksum)
+                          true)
+                      false))
+                  (p/finally (fn []
+                               (set! (.-admission-checksum-validation self) nil)
+                               (release!)))))
+
+            :else
+            (do
+              (when change-mode? (store-verified-graph! sql conn true nil))
+              (p/resolved true))))))))
+
+(defn- <ready-published-graph?
+  [^js self graph-id]
+  (if-let [db (some-> self .-env (aget "DB"))]
+    (p/let [{:keys [graph-ready-for-use? graph-e2ee?]} (index/<graph-sync-settings db graph-id)]
+      (if (and (not (false? graph-ready-for-use?)) (snapshot-upload-finished? self))
+        (<verify-stored-checksum! self graph-e2ee?)
+        false))
+    (<verify-stored-checksum! self false)))
+
 (defn <ready-for-sync?
   [^js self graph-id]
-  (if-not (snapshot-upload-finished? self)
-    (p/resolved false)
-    (if-let [db (some-> self .-env (aget "DB"))]
-      (p/let [graph-ready-for-use? (index/<graph-ready-for-use? db graph-id)]
-        (not= false graph-ready-for-use?))
-      (p/resolved true))))
+  ;; Concurrent HTTP requests and sockets waking from hibernation share
+  ;; the same admission check and any required checksum repair.
+  (if-let [admission (.-sync-admission self)]
+    (if (= graph-id (:graph-id admission))
+      (:task admission)
+      (p/resolved false))
+    (let [task (-> (p/resolved nil)
+                   (p/then (fn [_] (if (snapshot-upload-finished? self)
+                                      (<ready-published-graph? self graph-id)
+                                      false)))
+                   (p/finally #(set! (.-sync-admission self) nil)))]
+      (set! (.-sync-admission self) {:graph-id graph-id :task task})
+      task)))
 
 (defn- <set-graph-ready-for-use!
   [^js self graph-id graph-ready-for-use?]
@@ -616,11 +735,13 @@
      :tx-entry tx-entry}))
 
 (defn- confirm-empty-tx!
-  [sql {:keys [tx-id outliner-op]}]
+  [sql db {:keys [tx-id outliner-op]}]
   (when tx-id
     (let [new-t (inc (storage/get-t sql))]
       (storage/append-tx! sql new-t (protocol/tx->transit []) (common/now-ms) outliner-op tx-id)
       (storage/set-t! sql new-t)
+      (when (nil? (storage/get-checksum sql))
+        (storage/set-verified-checksum! sql (sync-checksum/recompute-checksum db)))
       true)))
 
 (defn- apply-tx-entry!
@@ -647,7 +768,7 @@
                                           false))]
                          ;; A successful no-op also needs a durable confirmation after a lost response.
                          (if (and sql (= t-before (storage/get-t sql)))
-                           (boolean (confirm-empty-tx! sql tx-entry))
+                           (boolean (confirm-empty-tx! sql db-before tx-entry))
                            applied?)))]
      (try
        (if sql
@@ -670,7 +791,7 @@
              (log/warn :db-sync/drop-stale-rebase-tx
                        {:outliner-op outliner-op :tx (:tx tx-entry) :error (str e)})
              (if sql
-               (boolean (storage/with-sql-transaction! sql #(confirm-empty-tx! sql tx-entry)))
+               (boolean (storage/with-sql-transaction! sql #(confirm-empty-tx! sql db-before tx-entry)))
                false))
            (throw e)))))))
 
@@ -776,21 +897,40 @@
                  (seq successful-tx-ids) (assoc :success-tx-ids successful-tx-ids)
                  failed-tx-id (assoc :failed-tx-id failed-tx-id)
                  (seq missing-block-uuids) (assoc :missing-block-uuids missing-block-uuids)
-                 (string? checksum) (assoc :checksum checksum)))))
+                 (string? checksum) (assoc :checksum checksum))))
+           (finally
+             (schedule-asset-cleanup! self (:graph-id request-context))))
          {:type "tx/reject"
           :reason "empty tx data"})))))
 
 (defn- handle-sync-pull
-  [^js self ^js url]
+  [^js self request ^js url]
   (let [raw-since (.get (.-searchParams url) "since")
         since (if (some? raw-since) (parse-int raw-since) 0)
-        graph-id (.get (.-searchParams url) "graph-id")]
+        graph-id (graph-id-from-request request)]
     (if (or (and (some? raw-since) (not (number? since))) (neg? since))
       (http/bad-request "invalid since")
       (p/let [ready-for-sync? (<ready-for-sync? self graph-id)]
-        (if-not ready-for-sync?
-          (http/error-response "graph not ready" 409)
-          (http/json-response :sync/pull (pull-response self since)))))))
+        (if (and ready-for-sync? (snapshot-upload-finished? self))
+          (http/json-response :sync/pull (pull-response self since))
+          (http/error-response "graph not ready" 409))))))
+
+(defn- handle-sync-tx-receipts [^js self request ^js url]
+  (let [params (.-searchParams url)
+        bound (.get params "through")
+        through (when (and bound (re-matches #"[0-9]+" bound)) (js/Number bound))
+        ids (array-seq (.getAll params "tx-id"))
+        graph-id (graph-id-from-request request)]
+    (if-not (and (seq graph-id) (js/Number.isSafeInteger through)
+                 (<= 1 (count ids) 64) (every? common-util/uuid-string? ids))
+      (http/bad-request "invalid journal receipt query")
+      (p/let [ready? (<ready-for-sync? self graph-id)]
+        (if (and ready? (snapshot-upload-finished? self) (<= through (t-now self)))
+          (http/json-response :sync/tx-receipts
+                              {:through through
+                               :receipts (storage/fetch-tx-receipts (.-sql self) through
+                                                                  (distinct (map string/lower-case ids)))})
+          (http/error-response "journal position not available" 409))))))
 
 (defn- normalize-diagnostic-block
   [{:keys [block/uuid block/parent block/page block/order] :as block}]
@@ -821,27 +961,34 @@
 (defn- handle-sync-snapshot-stream
   [^js self request]
   (let [graph-id (graph-id-from-request request)]
-    (if (not (seq graph-id))
+    (if-not (seq graph-id)
       (http/bad-request "missing graph id")
-      (let [t (t-now self)
-            _ (maybe-collect-index-rows! self t)
-            {:keys [metadata-rows node-addresses] :as snapshot-index} (storage/snapshot-index (.-sql self))
-            gzip? (and (snapshot-stream-gzip-enabled? self)
-                       (exists? js/CompressionStream))
-            stream (cond-> (snapshot-export-stream self snapshot-index)
-                     gzip?
-                     (maybe-compress-stream))
-            row-count (+ (count metadata-rows) (count node-addresses))
-            headers (cond-> {"content-type" snapshot-content-type}
-                      gzip?
-                      (assoc "content-encoding" snapshot-content-encoding))]
-        (js/Response. stream
-                      #js {:status 200
-                           :headers (js/Object.assign
-                                     (clj->js headers)
-                                     #js {"x-snapshot-row-count" (str row-count)
-                                          "x-snapshot-t" (str t)}
-                                     (common/cors-headers))})))))
+      (p/let [ready? (<ready-for-sync? self graph-id)]
+        (if-not ready?
+          (http/error-response "graph not ready" 409)
+          ;; The digest, journal head and pinned index are read in one turn.
+          (let [t (t-now self)
+                _ (maybe-collect-index-rows! self t)
+                checksum (current-checksum self)
+                {:keys [metadata-rows node-addresses] :as snapshot-index} (storage/snapshot-index (.-sql self))
+                gzip? (and (snapshot-stream-gzip-enabled? self)
+                           (exists? js/CompressionStream))
+                stream (cond-> (snapshot-export-stream self snapshot-index)
+                         gzip?
+                         (maybe-compress-stream))
+                row-count (+ (count metadata-rows) (count node-addresses))
+                headers (cond-> {"content-type" snapshot-content-type}
+                          gzip?
+                          (assoc "content-encoding" snapshot-content-encoding)
+                          checksum
+                          (assoc "x-snapshot-checksum" checksum))]
+            (js/Response. stream
+                          #js {:status 200
+                               :headers (js/Object.assign
+                                         (clj->js headers)
+                                         #js {"x-snapshot-row-count" (str row-count)
+                                              "x-snapshot-t" (str t)}
+                                         (common/cors-headers))})))))))
 
 (defn- handle-sync-snapshot-download
   [^js self request]
@@ -873,6 +1020,8 @@
         ^js storage (.-storage state)
         delete-all (.-deleteAll storage)
         delete-alarm (.-deleteAlarm storage)]
+    (when-let [^js validation (.-admission-checksum-validation self)]
+      (.abort validation))
     (doseq [^js ws (.getWebSockets state)]
       (.close ws 1000 "graph deleted"))
     (p/let [_ (when (fn? delete-alarm)
@@ -899,7 +1048,7 @@
              (http/bad-request "missing body")
              (let [body (js->clj result :keywordize-keys true)
                    body (http/coerce-http-request :sync/tx-batch body)
-                   graph-id (graph-id-from-request request)]
+                   graph-id (or (aget self "graph-id") (graph-id-from-request request))]
                (if (nil? body)
                  (http/bad-request "invalid tx")
                  (let [{:keys [client-revision txs t-before]} body
@@ -985,7 +1134,7 @@
     (http/json-response :sync/health {:ok true})
 
     :sync/pull
-    (handle-sync-pull self url)
+    (handle-sync-pull self request url)
 
     :sync/checksum-diagnostics
     (handle-sync-checksum-diagnostics self request)
@@ -1001,6 +1150,9 @@
 
     :sync/tx-batch
     (handle-sync-tx-batch self request)
+
+    :sync/tx-receipts
+    (handle-sync-tx-receipts self request url)
 
     :sync/snapshot-upload
     (handle-sync-snapshot-upload self request url)

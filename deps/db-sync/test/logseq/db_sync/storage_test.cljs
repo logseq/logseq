@@ -334,3 +334,19 @@
                         nil)))))))
           (is (nil? @*mismatch)
               (str "found checksum mismatch repro: " (pr-str @*mismatch))))))))
+
+(deftest native-and-cljs-snapshot-roots-reach-the-same-nodes
+  (with-memory-sql
+    (fn [sql]
+      (let [conn (storage/open-conn sql)]
+        (d/transact! conn [{:block/uuid (random-uuid) :block/title "Snapshot"}])
+        (d/store @conn)
+        (let [nodes (:node-addresses (storage/snapshot-index sql))
+              metadata (common/read-transit (row-content sql 0))
+              native (reduce (fn [data k] (update data k str)) metadata [:eavt :aevt :avet])]
+          (is (seq nodes))
+          (common/sql-exec sql "update kvs set content = ? where addr = 0" (common/write-transit native))
+          (is (storage/snapshot-index-complete? sql))
+          (is (= nodes (:node-addresses (storage/snapshot-index sql))))
+          (common/sql-exec sql "delete from kvs where addr = ?" (first nodes))
+          (is (not (storage/snapshot-index-complete? sql))))))))

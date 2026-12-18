@@ -13,6 +13,7 @@
             [logseq.db-sync.test-sql :as test-sql]
             [logseq.db-sync.worker.http :as http]
             [logseq.db-sync.worker.handler.sync :as sync-handler]
+            [logseq.db-sync.worker.handler.ws :as ws-handler]
             [logseq.db-sync.worker.handler.semantic :as semantic-handler]
             [logseq.db-sync.worker.asset-link :as asset-link]
             [logseq.db-sync.worker.ws :as ws]
@@ -2046,6 +2047,7 @@
                                                  #js [])
                                storage/fetch-tx-since (fn [_ _] [])
                                storage/get-t (fn [_] 7)
+                               storage/verified-checksum? (fn [_] true)
                                sync-handler/current-checksum (fn [_] "checksum-ok")]
                  (p/let [resp (sync-handler/handle {:self self
                                                     :request request
@@ -3023,7 +3025,7 @@
             stale-delete-tx-id (random-uuid)
             missing-delete-uuid (random-uuid)
             t-before (storage/get-t sql)
-            checksum-before (storage/get-checksum sql)
+            checksum-before (sync-checksum/recompute-checksum @conn)
             stale-delete-entry {:tx-id stale-delete-tx-id
                                 :tx (protocol/tx->transit
                                      [[:db/retractEntity [:block/uuid missing-delete-uuid]]])
@@ -3660,8 +3662,8 @@
          (let [self #js {:env #js {"DB" :db}
                          :sql (empty-sql)}
                {:keys [request url]} (request-url "/sync/graph-1/pull?graph-id=graph-1&since=0")]
-           (-> (p/with-redefs [index/<graph-ready-for-use? (fn [_db _graph-id]
-                                                             (p/resolved false))]
+           (-> (p/with-redefs [index/<graph-sync-settings (fn [_db _graph-id]
+                                                            (p/resolved {:graph-ready-for-use? false}))]
                  (p/let [resp (sync-handler/handle {:self self
                                                     :request request
                                                     :url url
@@ -3684,8 +3686,8 @@
                                    "LOGSEQ_SYNC_ASSETS" bucket}
                          :sql (empty-sql)}
                {:keys [request url]} (request-url)]
-           (-> (p/with-redefs [index/<graph-ready-for-use? (fn [_db _graph-id]
-                                                             (p/resolved false))]
+           (-> (p/with-redefs [index/<graph-sync-settings (fn [_db _graph-id]
+                                                            (p/resolved {:graph-ready-for-use? false}))]
                  (p/let [resp (sync-handler/handle {:self self
                                                     :request request
                                                     :url url
@@ -3889,3 +3891,174 @@
                   (is (nil? (d/entity @conn [:block/uuid other])))
                   (is (= "First" (:block/title (d/entity @conn [:block/uuid id]))))
                   (p/recur (next cases)))))))))))
+
+(deftest legacy-e2ee-graph-repairs-its-checksum-without-rewriting-its-journal-test
+  (async done
+    (-> (with-memory-sql-async
+          (fn [sql]
+            (let [conn (storage/open-conn sql)
+                  block-id (random-uuid)
+                  _ (d/transact! conn [{:block/uuid block-id
+                                        :block/name "encrypted-name"
+                                        :block/title "encrypted-title"
+                                        :logseq.property.sync/large-title-object
+                                        {:asset-uuid (str (random-uuid)) :asset-type "txt"}}])
+                  old-digest (storage/get-checksum sql)
+                  journal (storage/fetch-tx-since sql 0)
+                  self #js {:sql sql :env #js {"DB" #js {}}}
+                  request (js/Request. "http://localhost/sync/graph-1/pull")
+                  started (p/deferred)
+                  resume (p/deferred)
+                  computes (atom 0)
+                  recompute sync-checksum/<recompute-checksum-in-mode]
+              (p/with-redefs [common/<d1-all (fn [_db _query & [graph-id]]
+                                               (is (= "graph-1" graph-id))
+                                               (p/resolved #js [#js {:graph_ready_for_use 1
+                                                                      :graph_e2ee 1}]))
+                              sync-checksum/<recompute-checksum-in-mode
+                              (fn [db e2ee? signal]
+                                (swap! computes inc)
+                                (p/resolve! started nil)
+                                (p/then resume (fn [_] (recompute db e2ee? signal))))]
+                (let [first-pull (sync-handler/handle-http self request)
+                      second-pull (sync-handler/handle-http self (.clone request))]
+                  (p/let [_ started]
+                    (is (= old-digest (storage/get-checksum sql)))
+                    (p/resolve! resume nil)
+                    (p/let [[first-response second-response] (p/all [first-pull second-pull])
+                            first-payload (.text first-response)
+                            second-payload (.text second-response)
+                            pull (js->clj (js/JSON.parse first-payload) :keywordize-keys true)]
+                      (is (= 1 @computes))
+                      (is (= 200 (.-status first-response) (.-status second-response)))
+                      (is (= first-payload second-payload))
+                      (is (= 1 (:t pull)))
+                      (is (= journal (storage/fetch-tx-since sql 0)))
+                      (let [restored (storage/open-conn sql)]
+                        (is (true? (ldb/get-graph-rtc-e2ee? @restored)))
+                        (is (not= old-digest (:checksum pull)))
+                        (is (= (:checksum pull) (storage/get-checksum sql)
+                               (sync-checksum/recompute-checksum @restored)))
+                        (is (= "encrypted-title" (:block/title (d/entity @restored [:block/uuid block-id]))))))))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
+
+(deftest plaintext-offloaded-title-retains-upload-checksum-test
+  (async done
+    (-> (with-memory-sql-async
+          (fn [sql]
+            (let [conn (storage/open-conn sql)
+                  id (random-uuid)
+                  _ (d/transact! conn [{:db/id -1 :block/uuid (random-uuid) :block/name "page"}
+                                       {:block/uuid id :block/page -1 :block/parent -1
+                                        :block/title (apply str (repeat 4097 "x"))}])
+                  digest (sync-checksum/recompute-checksum @conn)
+                  _ (d/transact! conn [{:block/uuid id :block/title ""
+                                        :logseq.property.sync/large-title-object
+                                        {:asset-uuid (str (random-uuid)) :asset-type "txt"}}])
+                  {:keys [metadata-rows node-addresses]} (storage/snapshot-index sql)
+                  rows (into metadata-rows (storage/snapshot-node-rows sql node-addresses))
+                  frame (#'sync-handler/frame-bytes (snapshot/encode-rows rows))
+                  upload (js/Request. (str "http://localhost/sync/graph-1/snapshot/upload"
+                                            "?reset=true&finished=true&checksum=" digest)
+                                      #js {:method "POST" :body frame})
+                  received (atom nil)
+                  socket #js {:readyState 1 :send #(reset! received (js/JSON.parse %))}
+                  self #js {:sql sql :env #js {"DB" #js {}} :graph-id "graph-1"}]
+              (is (not= digest (sync-checksum/recompute-checksum @conn)))
+              (p/with-redefs [sync-handler/<set-graph-ready-for-use! (fn [& _] (p/resolved true))
+                              index/<graph-sync-settings (fn [_ _] (p/resolved {:graph-ready-for-use? true
+                                                                               :graph-e2ee? false}))]
+                (p/let [response (sync-handler/handle-http self upload)
+                        _ (ws-handler/handle-ws-message! self socket (protocol/encode-message {:type "hello" :client "test"}))
+                        stream (sync-handler/handle-http #js {:sql sql}
+                                                         (js/Request. "http://localhost/sync/graph-1/snapshot/stream"))
+                        _ (.arrayBuffer stream)]
+                  (is (= 200 (.-status response) (.-status stream)))
+                  (is (= 0 (aget @received "t") (storage/get-t sql)))
+                  (is (not (storage/verified-checksum? sql)))
+                  (is (= digest (aget @received "checksum") (.get (.-headers stream) "x-snapshot-checksum")
+                         (storage/get-checksum sql))))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
+
+(deftest cold-snapshot-revalidates-legacy-checksum-once-test
+  (async done
+    (-> (with-memory-sql-async
+          (fn [sql]
+            (let [conn (storage/open-conn sql)
+                  old-digest "eb6b4d339cd4f3f7"
+                  canonical "33be0e894dfdda13"
+                  self #js {:sql sql}
+                  stream (js/Request. "http://localhost/sync/graph-1/snapshot/stream")
+                  started (p/deferred)
+                  finish (p/deferred)
+                  scans (atom 0)
+                  recompute sync-checksum/<recompute-checksum-in-mode]
+              (d/transact! conn [{:block/uuid (uuid "0180a55d-0000-7000-0000-000000000001")
+                                 :block/name "𐐷-café"
+                                 :block/title "中文🙂 café e\u0301"}]
+                           {:db-sync/skip-tx-log? true})
+              (storage/set-meta! sql :snapshot-uploading? false)
+              (storage/set-checksum! sql old-digest)
+              (p/with-redefs [sync-checksum/recompute-checksum
+                              (fn [_] (throw (js/Error. "legacy checksum scan must yield")))
+                              sync-checksum/<recompute-checksum-in-mode
+                              (fn [db e2ee? signal]
+                                (swap! scans inc)
+                                (p/resolve! started nil)
+                                (p/then finish (fn [_] (recompute db e2ee? signal))))]
+                (let [pending (sync-handler/handle-http self stream)
+                      pull (sync-handler/handle-http self
+                                                     (js/Request. "http://localhost/sync/graph-1/pull"))]
+                  (p/let [_ started]
+                    (is (= old-digest (storage/get-checksum sql)))
+                    (is (not (storage/verified-checksum? sql)))
+                    (p/resolve! finish nil)
+                    (p/let [[snapshot result] (p/all [pending pull])
+                            body (.json result)
+                            _ (.arrayBuffer snapshot)
+                            snapshot-after-reopen (sync-handler/handle-http #js {:sql sql} (.clone stream))
+                            _ (.arrayBuffer snapshot-after-reopen)]
+                      (is (= 200 (.-status snapshot) (.-status result) (.-status snapshot-after-reopen)))
+                      (is (= canonical (.get (.-headers snapshot) "x-snapshot-checksum")
+                             (.-checksum ^js body) (.get (.-headers snapshot-after-reopen) "x-snapshot-checksum")))
+                      (is (= 0 (.-t body) (storage/get-t sql)))
+                      (is (storage/verified-checksum? sql))
+                      (is (= 1 @scans)))))))))
+        (p/catch (fn [error] (is false (str error))))
+        (p/finally done))))
+
+(deftest snapshot-receipts-are-bounded-by-the-pinned-position-test
+  (async done
+    (with-memory-sql-async
+      (fn [sql]
+        (let [covered (random-uuid)
+              later (random-uuid)
+              unsent (random-uuid)
+              self #js {:sql sql :schema-ready true}
+              fetch-receipts (fn [through ids]
+                               (let [query (str "/sync/graph-1/tx/receipts?through=" through
+                                                (apply str (map #(str "&tx-id=" %) ids)))
+                                     {:keys [request]} (request-url query)]
+                                 (sync-handler/handle-http self request)))]
+          (storage/init-schema! sql)
+          (doseq [[t id] [[1 covered] [2 covered] [3 covered] [4 later]]]
+            (storage/append-tx! sql t "payload must not be decoded" 0 nil id))
+          (storage/set-t! sql 4)
+          (-> (p/let [response (fetch-receipts 2 [covered later unsent covered])
+                      body (json-body response)
+                      empty-response (fetch-receipts 0 [covered])
+                      empty-body (json-body empty-response)
+                      future (fetch-receipts 5 [covered])
+                      invalid (fetch-receipts "2x" [covered])
+                      invalid-id (fetch-receipts 2 ["bad-id"])
+                      too-many (fetch-receipts 2 (repeat 65 covered))]
+                (is (= 200 (.-status response)))
+                (is (= {:through 2 :receipts [{:tx-id (str covered) :t 2}]} body))
+                (is (= {:through 0 :receipts []} empty-body))
+                (is (= 409 (.-status future)))
+                (is (= 400 (.-status invalid) (.-status invalid-id) (.-status too-many)))
+                (is (= 4 (storage/get-t sql))))
+              (p/catch (fn [error] (is false (str error))))
+              (p/finally done)))))))
