@@ -39,8 +39,9 @@ def api(endpoint, **fields):
 
 def main():
     branch = os.environ["GITHUB_REF_NAME"]
-    prefix = "toolchain-" + os.environ["SWITCH_PREFIX"]
-    key = "toolchain-" + os.environ["SWITCH_KEY"]
+    family = "toolchain-" + os.environ["SWITCH_FAMILY"]
+    prefix = family + os.environ["SWITCH_PREFIX"]
+    key = family + os.environ["SWITCH_KEY"]
     runs = api("workflows/build-desktop-release.yml/runs", branch=branch,
                event="workflow_dispatch", per_page=100)["workflow_runs"]
 
@@ -63,7 +64,7 @@ def main():
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print(f"run={match['workflow_run']['id']}", file=output)
             print(f"artifact={match['id']}", file=output)
-            print(f"key={match['name'].removeprefix('toolchain-')}", file=output)
+            print(f"key={match['name'].removeprefix(family)}", file=output)
 
 
 if __name__ == "__main__":
