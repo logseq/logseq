@@ -687,6 +687,7 @@ type search_opts =
   ; opt_page_ref : bool
   ; opt_page_only : bool
   ; opt_built_in : bool
+  ; opt_exact_built_in_properties : bool
   ; opt_library_page_search : bool
   ; opt_include_breadcrumb : bool
   ; opt_include_matched_count : bool
@@ -699,7 +700,7 @@ let default_opts =
   { opt_limit = 100; opt_search_limit = None; opt_page = None
   ; opt_enable_snippet = true; opt_dev = false; opt_code_only = false
   ; opt_node_class_ids = None; opt_node_picker = false; opt_page_ref = false
-  ; opt_page_only = false; opt_built_in = false
+  ; opt_page_only = false; opt_built_in = false; opt_exact_built_in_properties = false
   ; opt_library_page_search = false; opt_include_breadcrumb = false
   ; opt_include_matched_count = false; opt_enable_semantic_search = false
   ; opt_remove_accents = true
@@ -1110,7 +1111,7 @@ let block_to_index ?(include_vector_title = false) (block : Ev.node) : index_ite
 (* ---- pull search-result blocks ---- *)
 
 let search_result_pull_selector =
-  "[:db/id :block/uuid :block/title {:block/page [:block/uuid :block/name :block/title]} {:block/parent [:db/id :block/uuid :block/title :logseq.property/built-in? :logseq.property/hide? :logseq.property/deleted-at]} {:block/tags [:db/id :db/ident :block/title :logseq.property/icon]} {:block/alias [:block/uuid :block/title]} {:block/_alias [:block/uuid :block/title]} :logseq.property/icon :logseq.property.node/display-type :logseq.property/hide? :logseq.property/deleted-at :logseq.property/built-in?]"
+  "[:db/id :block/uuid :block/title {:block/page [:block/uuid :block/name :block/title]} {:block/parent [:db/id :block/uuid :block/title :logseq.property/built-in? :logseq.property/hide? :logseq.property/deleted-at]} {:block/tags [:db/id :db/ident :block/title :logseq.property/icon]} {:block/alias [:block/uuid :block/title]} {:block/_alias [:block/uuid :block/title]} :logseq.property/icon :logseq.property.node/display-type :logseq.property/hide? :logseq.property/deleted-at :logseq.property/built-in? :logseq.property/public?]"
 
 let pull_search_result_blocks (db : db) (results : result list) :
     (string, Ev.node) Hashtbl.t =
@@ -1246,7 +1247,9 @@ let vector_term_match_score (q : string) (r : result) (block : Ev.node) : float 
 
 (* ---- combine-results ---- *)
 
-let combine_results ?(vector_results = []) ?(q = "") (db : db)
+let normalize_title s = String.lowercase_ascii (String.trim s)
+
+let combine_results ?(vector_results = []) ?(q = "") ?exact_built_in_title (db : db)
     (keyword_results : result list) : result list =
   let use_rrf = vector_results <> [] in
   let fused =
@@ -1265,7 +1268,14 @@ let combine_results ?(vector_results = []) ?(q = "") (db : db)
     List.filter_map
       (fun r ->
          let block = Hashtbl.find_opt block_by_id r.id in
-         let hidden = match block with Some b -> hidden_entity b | None -> false in
+         (* Exclude partial Cmd+K hits before counting and limiting results. *)
+         let hidden =
+           match block, exact_built_in_title with
+           | None, _ -> false
+           | Some b, Some title when Ev.built_in b && Ev.is_property b ->
+               hidden_entity b || Option.map normalize_title (Ev.title b) <> Some title
+           | Some b, _ -> hidden_entity b
+         in
          if hidden then None
          else begin
            let is_page = match block with Some b -> Ev.is_page b | None -> false in
@@ -1489,6 +1499,7 @@ let search_result_to_block_result ~(conn : conn) ~(q : string)
         @ (match block_page with Some p -> [ ("block/page", Uuid p) ] | None -> [])
         @ (match parent_id with Some i -> [ ("block/parent", Int64 (Int64.of_int i)) ] | None -> [])
         @ (match tags with [] -> [] | ts -> [ ("block/tags", List ts) ])
+        @ (if Ev.built_in block then [ ("logseq.property/built-in?", Bool true) ] else [])
         @ (match icon with Some v -> [ ("logseq.property/icon", v) ] | None -> [])
         @ (match alias with
            | Some (u, t) ->
@@ -2233,7 +2244,11 @@ let search_blocks ~(conn : conn) ~(search_db : Sqlite.db option)
       | _ -> []
     in
     let combined =
-      combine_results ~vector_results:vector_result ~q db_ctx candidates
+      let exact_built_in_title =
+        if opts.opt_exact_built_in_properties then Some (normalize_title q0)
+        else None
+      in
+      combine_results ~vector_results:vector_result ~q ?exact_built_in_title db_ctx candidates
     in
     let combined =
       match node_class_ids, vector_result with

@@ -144,6 +144,7 @@ let opts ?(limit = 100) ?enable_snippet ?include_breadcrumb ?built_in
   ; opt_enable_snippet = get true enable_snippet
   ; opt_include_breadcrumb = get false include_breadcrumb
   ; opt_built_in = get false built_in
+  ; opt_exact_built_in_properties = false
   ; opt_include_matched_count = get false include_matched_count
   ; opt_code_only = get false code_only
   ; opt_page_only = get false page_only
@@ -562,7 +563,9 @@ let test_search_indexes_hide_by_default_properties () =
                   pg_title = Some "Hidden page"
                 ; pg_properties = []
                 ; pg_extra = [ ("logseq.property/hide?", T.Bool true) ] }
-            ; blocks = [] } ]
+            ; blocks = [] }
+        ; T.{ page = { default_page with pg_title = Some "Notes" }
+            ; blocks = [ { default_block with b_title = Some "A dead tree" } ] } ]
       ()
   in
   let tag_uuid = test_uuid_string 910 and prop_tag_uuid = test_uuid_string 911
@@ -582,6 +585,30 @@ let test_search_indexes_hide_by_default_properties () =
        (Printf.sprintf
           "[{:block/uuid #uuid \"%s\" :db/ident :logseq.property/type :block/title \"Property type\" :block/tags [[:block/uuid #uuid \"%s\"]] :logseq.property/built-in? true}]"
           pt_uuid prop_tag_uuid));
+  let deadline_uuid = test_uuid_string 913 in
+  ignore
+    (transact_conn_string conn
+       (Printf.sprintf
+          "[{:block/uuid #uuid \"%s\" :block/title \"Deadline\" :block/tags [[:block/uuid #uuid \"%s\"]] :logseq.property/built-in? true :logseq.property/public? true}]"
+          deadline_uuid prop_tag_uuid));
+  let sdb = open_search_db () in
+  Fun.protect ~finally:(fun () -> Sqlite.close sdb) (fun () ->
+      ignore (index_conn_blocks conn sdb);
+      let search q =
+        run_search conn sdb q
+          ~opts:{ (opts ~built_in:true ~limit:1 ~search_limit:100 ~include_matched_count:true ()) with
+                  opt_exact_built_in_properties = true } ()
+      in
+      check "partial built-in matches do not consume the Cmd+K limit or count"
+        (match search "Dead" with
+         | Search_index.Rows_with_count ([ row ], 1) ->
+             br_string row "block.temp/original-title" = Some "A dead tree"
+         | _ -> false);
+      let rows = outcome_rows (search "Deadline") in
+      check "search returns public built-in properties with their built-in marker"
+        (List.exists (fun row ->
+             br_uuid row "block/uuid" = Some deadline_uuid
+             && br_get row "logseq.property/built-in?" = Some (Bool true)) rows));
   let db = Datascript.db conn in
   let keywords = Datascript.entity db (Ident "user.property/keywords") in
   let author = Datascript.entity db (Ident "user.property/author") in

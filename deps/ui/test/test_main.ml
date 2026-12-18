@@ -1785,6 +1785,16 @@ let test_cmdk_rows () =
   check "row page item"
     (it.Cmdk_state.iicon = Some (Node_icon.tabler "file") && it.act = Cmdk_state.Open_page "bu"
     && it.ititle = "T" && it.header = None);
+  let property =
+    wmap
+      [ ("logseq.property/built-in?", Wire.Bool true)
+      ; ("block/tags", Wire.List [ Wire.Keyword "logseq.class/Property" ])
+      ; ("block/title", Wire.String (Cmdk_state.pfts_open ^ "Deadline" ^ Cmdk_state.pfts_close))
+      ; ("block.temp/original-title", Wire.String "Deadline") ]
+  in
+  check "Cmd+K keeps only exact matches for highlighted built-in properties"
+    (Cmdk_state.keep_cmdk_row "Deadline" property
+     && not (Cmdk_state.keep_cmdk_row "Dead" property));
   let brow =
     wmap
       [ ("block/uuid", Wire.Uuid "bu2")
