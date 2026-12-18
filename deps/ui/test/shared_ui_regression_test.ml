@@ -7363,6 +7363,21 @@ let run_views ~registry ~profile ~finish =
      && List.exists (fun n -> M.string_prop n "text"=Some "H") (nodes shortcut)
      && not (List.exists (fun n -> M.string_prop n "text"=Some {js|⌘|js}) (nodes shortcut)));
   ignore (Lui_app.dispose shortcut.S.app);
+  let multi_binding = {(highlight : Cmdk_state.item) with isc="t s | ⌘+,"} in
+  let multi_shortcut = mount (fun _ -> Lui_elements.scoped (fun context ->
+    Cmdk_view.shortcut_slot services
+      (Signal.constant context.Lui_ui.ui_scheduler multi_binding))) in
+  let multi_texts =
+    List.filter_map (fun n -> M.string_prop n "text") (nodes multi_shortcut) in
+  let kbd_count =
+    List.length
+      (List.filter (fun n -> n.M.kind = "kbd") (nodes multi_shortcut)) in
+  check "Alternative bindings keep the comma key as a single combo"
+    (List.mem "T" multi_texts && List.mem "S" multi_texts
+     && List.mem "|" multi_texts && List.mem "," multi_texts
+     && not (List.mem "" multi_texts)
+     && kbd_count = 4);
+  ignore (Lui_app.dispose multi_shortcut.S.app);
   stroke "t"; stroke "h";
   check "The displayed recent-highlight chord dispatches its actual command once"
     (!highlight_toggles=1);

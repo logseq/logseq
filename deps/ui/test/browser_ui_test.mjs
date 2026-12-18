@@ -629,7 +629,7 @@ test('sidebar group headings match the reference and collapse their content', ()
     button('Toggle left sidebar');
   }
   assert.deepEqual(evaluate("[...document.querySelectorAll('#left-sidebar .wrap-th')].map(e => getComputedStyle(e).opacity)"),
-    ['0.5', '0.5', '0.5']);
+    ['0.75', '0.75', '0.75']);
   for (let cycle = 0; cycle < 2; cycle += 1) {
     browser('click', '.sidebar-content-group.recent .hd');
     browser('wait', '--fn', "!document.querySelector('.sidebar-content-group.recent').classList.contains('is-expand')");

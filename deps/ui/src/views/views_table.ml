@@ -123,8 +123,61 @@ let bind_width ~width_signal elem =
   Ui_parts.int_prop L.WidthValue ~value_signal:width_signal
     (Ui_parts.int_prop L.MinWidth ~value_signal:width_signal elem)
 
+let is_node_table (inst : V.inst) =
+  match inst.V.kind with
+  | V.KTagPage _ | V.KPropertyPage _ -> true
+  | _ -> false
+
+(* Tag and property views can grow many property columns.  Their default
+   columns share the available width by grow weight instead of imposing
+   fixed pixel widths that clip the trailing columns; explicitly resized
+   columns keep their pixel width and grow weight zero. *)
+let column_layout_width (inst : V.inst) (s : V.vstate) (c : V.column) =
+  if is_node_table inst && c.V.c_id <> "select" then
+    match V.Smap.find_opt c.V.c_id s.V.sized with
+    | Some width -> width
+    | None -> 0
+  else column_width s c
+
+let node_column_weight (c : V.column) =
+  match c.V.c_id with
+  | "block/title" -> 300
+  | "block/created-at" | "block/updated-at" -> 260
+  | _ -> if c.V.c_type = "datetime" then 260 else 165
+
+let node_column_min_width (c : V.column) =
+  match c.V.c_id with
+  | "block/title" -> 180
+  | "block/created-at" | "block/updated-at" -> 150
+  | _ -> if c.V.c_type = "datetime" then 150 else 110
+
+let column_layout_min_width (inst : V.inst) (s : V.vstate) (c : V.column) =
+  if is_node_table inst && c.V.c_id <> "select" then
+    match V.Smap.find_opt c.V.c_id s.V.sized with
+    | Some width -> width
+    | None -> node_column_min_width c
+  else column_layout_width inst s c
+
+let bind_column_layout inst c ~width_signal elem =
+  let min_width_signal =
+    Signal.map (fun s -> column_layout_min_width inst s c) (sig_of inst) in
+  let elem =
+    Ui_parts.int_prop L.WidthValue ~value_signal:width_signal
+      (Ui_parts.int_prop L.MinWidth ~value_signal:min_width_signal elem)
+  in
+  if is_node_table inst && c.V.c_id <> "select" then
+    Ui_parts.float_prop L.GrowValue
+      ~value:(float_of_int (node_column_weight c))
+      elem
+  else elem
+
 let with_column_width inst c elem =
   bind_width ~width:(reactive (fun s -> column_width s c) (sig_of inst)) elem
+
+let with_header_column_width inst c elem =
+  bind_column_layout inst c
+    ~width_signal:(reactive (fun s -> column_layout_width inst s c) (sig_of inst))
+    elem
 
 let inner_cell children =
   Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
@@ -580,7 +633,9 @@ let prop_cell ~blk (c : V.column) : t =
                (Properties_value.table_ref_values item_els)) ]
   | W.Bool b when c.V.c_type = "checkbox" ->
       Ui_components.checkbox ~checked:b ~disabled:true []
-  | v -> text ~value:(fmt_cell_value c v) []
+  | v ->
+      text ~value:(fmt_cell_value c v) ~white_space:`nowrap
+        ~overflow:`hidden ~text_overflow:`ellipsis []
 
 let cell_id inst ~group_key row_uuid column =
   let group = match group_key with Some key -> key ^ "-" | None -> "" in
@@ -740,7 +795,8 @@ let item_cell ?shown ?in_row ~reuse ~group_key inst item (c : V.column) : t =
       | ("block.temp/refs-count" | "block/created-at" | "block/updated-at")
         when c.V.c_prop = None ->
           text ~value:(reactive (fun (_, blk) ->
-            fmt_cell_value c (cell_value blk c)) item) []
+            fmt_cell_value c (cell_value blk c)) item)
+            ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis []
       | _ -> reactive content_of item in
   let content = match shown with
     | None -> content
@@ -748,7 +804,8 @@ let item_cell ?shown ?in_row ~reuse ~group_key inst item (c : V.column) : t =
   (* The row supplies a 32-point content band to both pinned and free
      cells. Standalone cells need their own height and selection scope. *)
   let size, height, attrs = match in_row with
-    | Some (width_signal, attrs) -> bind_width ~width_signal, None, attrs
+    | Some (width_signal, attrs) ->
+        bind_column_layout inst c ~width_signal, None, attrs
     | None -> with_column_width inst c, Some 32, cell_attributes ctx (row_selection ctx inst item) in
   let select = c.V.c_id = "select" in
   let data_attrs =
@@ -1029,7 +1086,6 @@ let resize_handle inst (c : V.column) : t =
   node)
 
 let header_cell ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) : t =
-  with_column_width inst c
   (if Ui_services.env_publishing () then
     box [ text ~value:c.V.c_name [] ]
    else
@@ -1472,6 +1528,10 @@ let row_el ?(shown = fun _ -> None) ?(reuse = false) ~group_key inst columns ite
           (row ~style_class:"sticky-columns"
              ~background:sticky_background
              (List.map cell pinned)) in
+  let add_property_spacer =
+    if is_node_table inst && Option.is_some (show_add_property inst) then
+      [ box ~key:"add-property-spacer" ~grow:1. ~min_width:160 [] ]
+    else [] in
   (Ui_parts.class_signal sel_sig
         (fun sel ->
           "ls-table-row ls-block" ^ if sel then " selected" else "")
@@ -1483,6 +1543,7 @@ let row_el ?(shown = fun _ -> None) ?(reuse = false) ~group_key inst columns ite
                  ~hover_background:
                    (reactive (fun selected -> row_hover_background selected) sel_sig)
               (row ?key:(if reuse then None else Some ("ls-tr-" ^ row_uuid)) ~cross:`stretch
+                 ~container_relative_frame:`horizontal
                  ~height:table_row_height ~min_height:table_row_height
                  ~on_navigation_key:(fun event ->
                    table_row_navigation inst ~group_key ~row_uuid:(fst (Signal.get item))
@@ -1493,7 +1554,7 @@ let row_el ?(shown = fun _ -> None) ?(reuse = false) ~group_key inst columns ite
                    [ ("data-blockid", row_uuid); ("data-id", row_uuid)
                    ; ("tabindex", "0"); ("data-table-keyboard-nav", string_of_bool selected) ])
                    item sel_sig)
-                 (pinned_cells :: List.map cell free))))))
+                 (pinned_cells :: (List.map cell free @ add_property_spacer)))))))
 
 (* Lists shorter than their initial viewport already fit in the eager
    window. Paginated streams always need a viewport for the end signal. *)
@@ -1509,7 +1570,7 @@ let row_stream ?(paginate = false) ?(clip_rows = true) ?(live_rows = false) ?gro
   (* The stream owns each column's live width. Recycled cells borrow it
      for both dimensions and release only their own bindings. *)
   let columns = List.map (fun c ->
-    c, Lui_ui.map ctx (fun state -> column_width state c) (sig_of inst)) cols in
+    c, Lui_ui.map ctx (fun state -> column_layout_width inst state c) (sig_of inst)) cols in
   let render_item ?shown ?reuse item =
     Ui_components.with_props
       (if clip_rows then [ Ui_components.Prop.overflow `hidden ] else [])
@@ -1954,9 +2015,12 @@ let table_header ?rows ?group_key inst cols : t =
           ~start_drag:(start_column_drag group c)
           ~drag_pointer
     in
-    if is_select c then
-      box ~accessibility_identifier:"Select" [ cell ]
-    else box [ cell ]
+    let wrapper =
+      if is_select c then
+        box ~accessibility_identifier:"Select" [ cell ]
+      else box [ cell ]
+    in
+    with_header_column_width inst c wrapper
   in
   let pinned, free =
     List.partition (fun c -> is_pinned (V.get inst) c) cols
@@ -2021,6 +2085,7 @@ let table_header ?rows ?group_key inst cols : t =
     ; Ui_components.Prop.shadow
         "inset 0 1px 0 hsl(var(--border)), inset 0 -1px 0 hsl(var(--border))" ]
   (row ~style_class:"ls-table-header" ~cross:`center ~height:34
+    ~container_relative_frame:`horizontal
     ~background:
       "var(--lx-gray-01, var(--ls-primary-background-color, var(--rx-gray-01)))"
     ((match selection with
@@ -2082,25 +2147,26 @@ let table_el ?(paginate = false) inst (s : V.vstate) : t =
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.line_height "1.25rem" ]
         (scroll ~orientation:`horizontal ~grow:1.
-        ~style_class:"ls-table-rows content"
-        [ Ui_components.with_props
-            [ Ui_components.Prop.position `relative
-            ; Ui_components.Prop.padding_bottom
-                (if inst.V.kind = V.KAllPages then 0 else 38) ]
-            (column
-            [ overlay [ table_header inst cols ]
-            ; (* cljs Virtuoso mounts the rows under
-                 [data-testid=virtuoso-item-list] inside two bare wrapper
-                 divs; each row sits in a bare item div *)
-              box
-                [ box
+        ~style_class:"ls-table-rows content force-visible-scrollbar visible-scrollbar"
+        [ box ~container_relative_frame:`horizontal
+            [ Ui_components.with_props
+                [ Ui_components.Prop.position `relative
+                ; Ui_components.Prop.padding_bottom
+                    (if inst.V.kind = V.KAllPages then 0 else 38) ]
+                (column
+                [ overlay [ table_header inst cols ]
+                ; (* cljs Virtuoso mounts the rows under
+                     [data-testid=virtuoso-item-list] inside two bare wrapper
+                     divs; each row sits in a bare item div *)
+                  box
                     [ box
-                        ~accessibility_identifier:"virtuoso-item-list"
-                        ~data_attrs:
-                          [ ("data-testid", "virtuoso-item-list") ]
-                        [ row_stream ~paginate ~live_rows:(retains_flat_table inst s)
-                            inst cols (all_row_uuids s) ] ] ]
-            ; add_row_footer inst ]) ]) ]
+                        [ box
+                            ~accessibility_identifier:"virtuoso-item-list"
+                            ~data_attrs:
+                              [ ("data-testid", "virtuoso-item-list") ]
+                            [ row_stream ~paginate ~live_rows:(retains_flat_table inst s)
+                                inst cols (all_row_uuids s) ] ] ]
+                ; add_row_footer inst ]) ] ]) ]
 
 (* cljs renders a full inner view-table per group — its own column
    header row plus the group's rows *)
@@ -2113,18 +2179,19 @@ let grouped_table ?(paginate = false) ~group_key inst ~rows : t =
         [ Ui_components.Prop.font_size "0.875rem"
         ; Ui_components.Prop.line_height "1.25rem" ]
         (scroll ~orientation:`horizontal
-        ~style_class:"ls-table-rows content"
-        [ Ui_components.with_props
-            [ Ui_components.Prop.position `relative
-            ; Ui_components.Prop.padding_bottom 38 ]
-            (column ~min_width:0
-            [ overlay [ table_header ~rows ~group_key inst cols ]
-            ; box ~accessibility_identifier:"virtuoso-item-list"
-                ~data_attrs:[ ("data-testid", "virtuoso-item-list") ]
-                [ row_stream ~paginate ~clip_rows:false ~group_key inst cols rows ]
-            ])
-        ]
-    )]))
+        ~style_class:"ls-table-rows content force-visible-scrollbar visible-scrollbar"
+        [ box ~container_relative_frame:`horizontal
+            [ Ui_components.with_props
+                [ Ui_components.Prop.position `relative
+                ; Ui_components.Prop.padding_bottom 38 ]
+                (column ~min_width:0
+                [ overlay [ table_header ~rows ~group_key inst cols ]
+                ; box ~accessibility_identifier:"virtuoso-item-list"
+                    ~data_attrs:[ ("data-testid", "virtuoso-item-list") ]
+                    [ row_stream ~paginate ~clip_rows:false ~group_key inst cols rows ]
+                ]) ] ]
+        )
+    ]))
 
 (* ---------- list + gallery ---------- *)
 

@@ -116,16 +116,27 @@ let switch_controls ~key ~on ~on_checked ?(extra = []) () =
    shortcut column (narrow switch wrap + right-aligned hint cell); the
    caller renders the hint so it can resolve the effective keymap
    binding reactively. *)
+(* Toggle rows with a detail block (description or action button) place
+   the detail beneath the switch, top-aligned with the label.  Keeping
+   the tall detail cell beside the switch centered the label on the
+   whole block and detached the description from its row. *)
 let toggle_row ~key ~label ?(label_extra = []) ?(detail = [])
     ?(density = `regular) ?binding_hint ~on ~on_checked () =
   let has_hint = Option.is_some binding_hint in
-  let control =
-    row ~key:(key ^ "-i") ~gap:16 ~cross:`center ~min_height:24
-      ~min_width:0
-      ?max_width:(if has_hint then Some 320 else None)
-      (switch_controls ~key ~on ~on_checked
-         ~extra:(if has_hint then [] else detail)
-         ())
+  let switch = switch_el ~key:(key ^ "-sw") ~on ~on_checked in
+  let control, cross =
+    if detail <> [] && not has_hint then
+      ( column ~key:(key ^ "-i") ~gap:8 ~min_width:0 ~cross:`start ~min_height:28
+          [ row ~key:(key ^ "-sw-row") ~gap:16 ~cross:`center ~min_height:28
+              [ switch ]
+          ; column ~key:(key ^ "-detail") ~cross:`stretch ~min_width:0 detail ]
+      , `start )
+    else
+      ( row ~key:(key ^ "-i") ~gap:16 ~cross:`center ~min_height:24
+          ~min_width:0
+          ?max_width:(if has_hint then Some 320 else None)
+          [ switch ]
+      , `center )
   in
   let side =
     match binding_hint with
@@ -135,19 +146,28 @@ let toggle_row ~key ~label ?(label_extra = []) ?(detail = [])
         ]
     | None -> []
   in
-  Ui_components.form_row ~key ~density ~cross:`center
+  Ui_components.form_row ~key ~density ~cross
     ~label:(Ui_components.form_label ~key:(key ^ "-l") ~density ~text:label ())
     ~label_extra ~control ~side ()
 
 let toggle_row_signal ~key ~label ?(label_extra = []) ?(detail = [])
     ?(density = `regular) ~on_signal ~on_checked () =
-  Ui_components.form_row ~key ~density ~cross:`center
+  let switch = switch_el_signal ~key:(key ^ "-sw") ~on_signal ~on_checked in
+  let control, cross =
+    if detail <> [] then
+      ( column ~key:(key ^ "-i") ~gap:8 ~min_width:0 ~cross:`start ~min_height:28
+          [ row ~key:(key ^ "-sw-row") ~gap:16 ~cross:`center ~min_height:28
+              [ switch ]
+          ; column ~key:(key ^ "-detail") ~cross:`stretch ~min_width:0 detail ]
+      , `start )
+    else
+      ( row ~key:(key ^ "-i") ~gap:16 ~cross:`center ~min_height:24
+          ~min_width:0 [ switch ]
+      , `center )
+  in
+  Ui_components.form_row ~key ~density ~cross
     ~label:(Ui_components.form_label ~key:(key ^ "-l") ~density ~text:label ())
-    ~label_extra
-    ~control:
-      (row ~key:(key ^ "-i") ~gap:16 ~cross:`center ~min_height:24 ~min_width:0
-         (switch_el_signal ~key:(key ^ "-sw") ~on_signal ~on_checked :: detail))
-    ()
+    ~label_extra ~control ~side:[] ()
 
 (* cljs row-with-button-action *)
 let action_row ~key ~label ?description ~actions ?(desc = [])
@@ -183,7 +203,8 @@ let it_row ~key ~label ?(density = `regular) ?min_height ?(cross = `start) child
          children)
     ()
 
-(* row: label | <a> solid button *)
+(* row: label | <a> outline button.  Secondary settings actions use the
+   same neutral outline treatment as other row-level buttons. *)
 let edit_link_row ~key ~label ~button ~href ?(min_height = 28) () =
   action_row ~key ~label ~min_height
     ~actions:
@@ -193,10 +214,12 @@ let edit_link_row ~key ~label ~button ~href ?(min_height = 28) () =
               ; Ui_components.Prop.font_weight 500
               ; Ui_components.Prop.line_height "1.25rem" ]
               (link ~key:(key ^ "-a")
-                 ~style_class:( btn_cls ~variant:`Solid ~size:`Sm ())
+                 ~style_class:( btn_cls ~variant:`Outline ~size:`Sm ())
                  ~url:href ~target:`self_ ~text:button
-                 ~background:"hsl(var(--primary) / 0.9)"
-                 ~foreground:"hsl(var(--primary-foreground))"
+                 ~background:"transparent"
+                 ~foreground:"hsl(var(--foreground))"
+                 ~border_width:1
+                 ~border_color:"var(--lx-gray-07, hsl(var(--border)))"
                  ~height:28 ~padding_horizontal:12 ~padding_vertical:4
                  ~corner_radius:4
                  ~data_attrs:[ "style", "text-decoration:none" ]

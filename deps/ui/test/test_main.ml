@@ -3577,7 +3577,39 @@ let test_views_table () =
     (Views_table.sortable col_title
     && not (Views_table.sortable { col_title with c_id = "select" })
     && Views_table.sortable
-         { col_title with c_id = "block.temp/refs-count" })
+         { col_title with c_id = "block.temp/refs-count" });
+  let empty_col =
+    Option.get (Views_table.column_of_property (wmap [ "db/ident", Wire.Keyword "p/y" ]))
+  in
+  let blocks = Hashtbl.create 1 in
+  Hashtbl.add blocks "row1" blk;
+  let state =
+    { (Views_state.empty_vstate ()) with
+      loading = false
+    ; columns = [ col_title; empty_col ]
+    ; blocks
+    ; data = Views_wire.VFlat
+        { rows = [ "row1" ]; count = 1; previews = Hashtbl.create 0; qprops = [] } }
+  in
+  let inst =
+    Views_state.make_with_state ~sched:(Signal.scheduler ())
+      ~kind:(Views_state.KTagPage "tag") ~feature:"class-objects"
+      ~owner:Wire.Nil state
+  in
+  let complete = Views_state.get inst in
+  check "tag tables show empty property columns by default"
+    (Views_table.visible_columns complete = [ col_title; empty_col ]);
+  let hidden =
+    { complete with hidden_explicit = true; hidden = Views_state.Sset.singleton empty_col.c_id }
+  in
+  check "tag tables respect manually hidden empty property columns"
+    (Views_table.visible_columns hidden = [ col_title ]);
+  check "node table columns retain readable minimum widths"
+    (Views_table.column_layout_min_width inst complete
+       (Views_table.title_column ()) = 180
+     && Views_table.column_layout_min_width inst complete
+          (Views_table.created_column ()) = 150
+     && Views_table.column_layout_min_width inst complete empty_col = 110)
 
 (* ---- popups_state ---- *)
 

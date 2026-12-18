@@ -87,7 +87,7 @@ let ai_pane ctx =
         [ C.toggle_row_signal ~key:"mcp"
             ~label:(T.t "settings.ai/enable-mcp-server")
             ~detail:
-              [ Ui_components.with_props [ Ui_components.Prop.opacity 0.5 ]
+              [ Ui_components.with_props [ Ui_components.Prop.opacity 0.75 ]
                   (text ~key:"mcp-d" ~grow:1. ~min_width:0 ~font_size:"0.875rem"
                      ~line_height:"1.25rem"
                      ~value:(T.t "settings.ai/enable-mcp-server-desc") [])

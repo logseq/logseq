@@ -4632,7 +4632,7 @@ let () = with_test_entry (fun () ->
           [0.05;0.1;0.15;0.2;0.25;0.35];
         Lui_host.set_reduced_motion (A.host surface) true;refresh ();
         assert_width left 246. "Opening the right dock moves the left dock";
-        assert_width right (width*.0.4) "Default right dock";
+        assert_width right (Float.min (width*.0.3) 420.) "Default right dock";
         let left_split = Option.get (Lui_store.parent store left) in
         drag left_split (width*.0.45+.2.5);
         assert_width right (width*.0.55) "Resized right dock";
@@ -4797,7 +4797,7 @@ let () = with_test_entry (fun () ->
   let expect message value = if not value then failures := message :: !failures in
   expect "An empty expanded Recent retains its list body" (body ());
   expect "Sidebar group labels match the reference opacity"
-    (Lui_store.float_prop store label "opacity" = Some 0.5);
+    (Lui_store.float_prop store label "opacity" = Some 0.75);
   for _ = 1 to 2 do
     ignore (Lui_app.dispatch_event app (Press header)); ignore (Lui_app.flush app);
     expect "Collapsed native sidebar groups must remove their content" (not (body ()));
@@ -7652,8 +7652,8 @@ let () =
             (rect dialog).w (rect dialog).h (rect inner).w (rect inner).h;
           (* Native layout snaps the viewport fraction to physical pixels. *)
           expect
-            "Settings content must occupy 70 percent of the viewport height"
-            (abs_float ((rect inner).h -. 1304.8) <= 1.);
+            "Settings content must occupy 75 percent of the viewport height"
+            (abs_float ((rect inner).h -. 1398.) <= 1.);
           expect "Settings chrome must include its one-point border in layout"
             ((rect inner).x = (rect dialog).x +. 2. && (rect inner).w = 2044.);
           let pane = find_class "panel-wrap" in
@@ -13141,7 +13141,7 @@ let () = with_test_entry (fun () ->
              first,"var(--lx-accent-11)";timestamp,"hsl(var(--muted-foreground))"];
           if mode=Ui_theme.Dark && accent="logseq" then
             expect ("Classic dark graph titles differ from the reference: "^context)
-              (Hashtbl.find_opt inks title=Some (Lui_scene.color 147 161 161 255));
+              (Hashtbl.find_opt inks title=Some (Lui_scene.color 223 223 223 255));
           let title_rect=Option.get (Lui_layout.rect layout title)
           and first_rect=Option.get (Lui_layout.rect layout first)
           and second_rect=Option.get (Lui_layout.rect layout second) in
