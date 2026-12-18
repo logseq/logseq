@@ -133,13 +133,6 @@
                                                     (swap! calls conj event)
                                                     (reset! current-repo (second event))
                                                     (p/resolved nil))
-                                 repo/<invoke-db-worker
-                                 (fn [op repo key]
-                                   (swap! calls conj [op repo key])
-                                   (is (= :thread-api/get-key-value op))
-                                   (is (= "logseq_db_other" repo))
-                                   (is (= :logseq.kv/graph-rtc-e2ee? key))
-                                   (p/resolved false))
                                  rtc-handler/<rtc-upload-graph! (fn [repo graph-e2ee?]
                                                                   (swap! calls conj [:upload repo graph-e2ee?])
                                                                   (p/resolved nil))
@@ -151,15 +144,14 @@
                    (upload-fn {:url "logseq_db_other"}))
                  (p/then (fn [_]
                            (is (= [[:graph/switch "logseq_db_other"]
-                                   [:thread-api/get-key-value "logseq_db_other" :logseq.kv/graph-rtc-e2ee?]
-                                   [:upload "logseq_db_other" false]]
+                                   [:upload "logseq_db_other" true]]
                                   @calls))
                            (finish-async-test! done)))
                  (p/catch (fn [error]
                             (is false (str error))
                             (finish-async-test! done))))))))
 
-(deftest upload-local-graph-reads-current-graph-e2ee-from-worker-test
+(deftest upload-local-graph-defaults-e2ee-from-graph-metadata-test
   (async done
          (let [upload-fn (some-> (resolve 'frontend.components.repo/upload-local-graph-with-confirm!) deref)
                calls (atom [])]
@@ -171,13 +163,6 @@
                                                         (p/resolved nil))
                                  state/get-current-repo (fn []
                                                           "logseq_db_demo")
-                                 repo/<invoke-db-worker
-                                 (fn [op repo key]
-                                   (swap! calls conj [op repo key])
-                                   (is (= :thread-api/get-key-value op))
-                                   (is (= "logseq_db_demo" repo))
-                                   (is (= :logseq.kv/graph-rtc-e2ee? key))
-                                   (p/resolved false))
                                  rtc-handler/<rtc-upload-graph! (fn [repo graph-e2ee?]
                                                                   (swap! calls conj [:upload repo graph-e2ee?])
                                                                   (p/resolved nil))
@@ -186,10 +171,10 @@
                                  util/mobile? (fn [] false)
                                  shui/popup-show! (fn [& _] nil)
                                  shui/popup-hide! (fn [& _] nil)]
-                   (upload-fn {:url "logseq_db_demo"}))
+                   (upload-fn {:url "logseq_db_demo"
+                               :graph-e2ee? false}))
                  (p/then (fn [_]
-                           (is (= [[:thread-api/get-key-value "logseq_db_demo" :logseq.kv/graph-rtc-e2ee?]
-                                   [:upload "logseq_db_demo" false]]
+                           (is (= [[:upload "logseq_db_demo" false]]
                                   @calls))
                            (finish-async-test! done)))
                  (p/catch (fn [error]

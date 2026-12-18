@@ -492,13 +492,13 @@
                           :graph-uuid graph-uuid}))))
 
 (defn <rtc-upload-graph!
-  [repo _graph-e2ee?]
+  [repo graph-e2ee?]
   (if-let [operation (active-graph-operation)]
     (reject-graph-operation-in-progress :upload operation)
     (do
       (state/set-state! :rtc/uploading? true)
       (-> (p/let [_ (<sync-auth-state-to-db-worker!)
-                  _ (state/<invoke-db-worker :thread-api/db-sync-upload-graph repo)
+                  _ (state/<invoke-db-worker :thread-api/db-sync-upload-graph repo graph-e2ee?)
                   _ (<get-remote-graphs)
                   _ (state/set-state! :rtc/uploading? false)
                   _ (<rtc-start! repo)]
