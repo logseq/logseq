@@ -8,7 +8,7 @@
             [frontend.config :as config]
             [frontend.db.restore :as db-restore]
             [frontend.handler.repo :as repo-handler]
-            [frontend.handler.repo-config :as repo-config]
+            [frontend.handler.repo-config :as repo-config-handler]
             [frontend.publishing :as publishing]
             [frontend.state :as state]
             [frontend.storage :as storage]
@@ -73,7 +73,7 @@
                           ipc/ipc (constantly nil)
                           db-restore/restore-graph! (constantly nil)
                           repo-handler/<restore-date-formatter! (constantly nil)
-                          repo-config/<get-file-content (constantly nil)]
+                          repo-config-handler/<get-file-content (constantly nil)]
             (state/replace-state! (assoc previous-state :git/current-repo "logseq_db_other"))
             (#'publishing/apply-published-state! published)
             (is (= repo (state/get-current-repo)))
