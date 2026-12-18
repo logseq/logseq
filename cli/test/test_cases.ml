@@ -3641,6 +3641,57 @@ let () =
             Js.Promise.resolve pass)));
 
   let sync_graph_id = "11111111-1111-1111-1111-111111111111" in
+  Array.iter
+    (fun (label, response, options, exit_code, expected) ->
+      test_promise ("sync grant-access " ^ label) (fun () ->
+          let root = temp_dir "logseq-cli-grant-" in
+          let server =
+            invoke_server (fun body ->
+                if Js.String.includes ~search:"db-sync-grant-graph-access" body
+                then response
+                else "null")
+          in
+          with_server server (fun base_url ->
+              let* output =
+                run_cli_p
+                  ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
+                  (Array.append options
+                     [|
+                       "--root-dir";
+                       root;
+                       "--graph";
+                       "alpha";
+                       "sync";
+                       "grant-access";
+                       "--graph-id";
+                       sync_graph_id;
+                       "--email";
+                       "user@example.com";
+                     |])
+              in
+              remove_tree root;
+              assert_true "grant exit" (output.code = exit_code)
+                (Printf.sprintf "expected exit %d, got %d: %s %s" exit_code
+                   output.code output.stdout output.stderr);
+              Array.iter (expect_named_contains label output.stdout) expected;
+              Js.Promise.resolve pass)))
+    [|
+      ( "reports error in human output",
+        {|["~#error",["^ ","~:message","Missing public key"]]|},
+        [||],
+        1,
+        [| "Missing public key" |] );
+      ( "reports js/Error in JSON",
+        {|["~#js/Error",["^ ","~:message","Graph encryption key grant incomplete"]]|},
+        [| "--output"; "json" |],
+        1,
+        [| "\"status\":\"error\""; "Graph encryption key grant incomplete" |] );
+      ( "succeeds on nil",
+        "null",
+        [| "--output"; "json" |],
+        0,
+        [| "\"status\":\"ok\"" |] );
+    |];
   let sync_remote_graph_transit =
     "[[\"^ \",\"~:graph-name\",\"alpha\",\"~:graph-id\",\"~u" ^ sync_graph_id
     ^ "\",\"~:graph-e2ee?\",false]]"
