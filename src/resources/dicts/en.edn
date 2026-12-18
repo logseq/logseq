@@ -209,6 +209,8 @@
  :class.validation/parents-must-be-tags "Cannot create this tag unless all parents are tags."
  :class.validation/tag-with-non-tag "Can't set tag with built-in page that isn't a tag \"{1}\"."
 
+ :cmdk/results-label "Search results"
+
  :cmdk.action/apply-theme "Apply theme"
  :cmdk.action/capture-to "Capture to {1}"
  :cmdk.action/copy-ref "Copy ref"

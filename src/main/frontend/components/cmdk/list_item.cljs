@@ -216,9 +216,31 @@
 
     nil))
 
+(defn- node-text
+  "The text a hiccup node shows: its strings and numbers, in order."
+  [node]
+  (cond
+    (string? node) node
+    (number? node) (str node)
+    (vector? node) (apply str (map node-text (if (map? (second node)) (drop 2 node) (rest node))))
+    (seq? node) (apply str (map node-text node))
+    :else ""))
+
+(defn option-name
+  "The name of a row that names itself (`label-text`: the create rows,
+   whose drawn copy quotes a new name): the row as it reads, its tags and
+   details too, the name unquoted. Nil for the others, which are named by
+   their text."
+  [{:keys [label-text text-tags info meta-info]}]
+  (when label-text
+    (str label-text
+         (when text-tags (str " " text-tags))
+         (when info (str " — " (node-text info)))
+         (when meta-info (str " · " meta-info)))))
+
 (hsx/defc root [{:keys [icon icon-theme query text text-tags info meta-info shortcut value-label value title highlighted header hoverable
                         compact rounded on-mounted on-click on-mouse-move source-block source-create icon-extension?
-                        source-wikidata preview-image-url preview-icon-type preview-initials] :as props
+                        source-wikidata preview-image-url preview-icon-type preview-initials option-id disabled] :as props
                  :or {hoverable true rounded true}}
                 {:keys [app-config]}]
   (let [highlight-query (partial highlight-query* app-config query)
@@ -226,8 +248,16 @@
         text-badge (current-page-badge-node (:text-badge badge-placement))
         header-badge (current-page-badge-node (:header-badge badge-placement))
         keyboard-highlighted? (and highlighted (not hoverable))]
+    ;; An option of the Omnibox's listbox: the input names the highlighted
+    ;; one (aria-activedescendant), focus stays in the input.
     [:div (merge
            {:style {:opacity 1}
+            :role "option"
+            :id option-id
+            :aria-selected (boolean highlighted)
+            ;; behind the tag picker, which has the keys
+            :aria-disabled (when disabled true)
+            :aria-label (option-name props)
             :data-cmdk-item true
             :data-hoverable (when hoverable true)
             :data-highlighted (when highlighted true)
@@ -252,7 +282,9 @@
       (if source-create
         (list-item-icon/root {:variant :create :icon icon :extension? icon-extension?})
         [:div.w-5.h-5.rounded.flex.items-center.justify-center
-       {:style {:background (when (#{:gradient} icon-theme) "linear-gradient(-65deg, #8AE8FF, #5373E7, #369EFF, #00B1CC)")
+       {;; decorative: a glyph or initials here would read before the name
+        :aria-hidden true
+        :style {:background (when (#{:gradient} icon-theme) "linear-gradient(-65deg, #8AE8FF, #5373E7, #369EFF, #00B1CC)")
                 :box-shadow (when (#{:gradient} icon-theme) "inset 0 0 0 1px rgba(255,255,255,0.3) ")}
         ;; `cp__cmdk-list-item-icon` is a hook for the chip-suppression
         ;; rule in cmdk.css — when this slot contains a photo-icon
@@ -306,6 +338,9 @@
            [:span.text-gray-11 (to-string value)])])
       (when shortcut
         [:div {:class "flex gap-1 shui-shortcut-row items-center"
+               ;; its keys, and the separator between two bindings, aren't
+               ;; part of the row's name
+               :aria-hidden true
                :style {:opacity (if highlighted 1 0.9)
                        :min-height "20px"
                        :flex-wrap "nowrap"}}

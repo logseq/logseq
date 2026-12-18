@@ -45,6 +45,9 @@
      :popup-id (keyword "cmdk-tag-picker" id)
      :listbox-id (str "cmdk-tag-picker-" id)
      :*open? (atom false)
+     ;; the input's combobox state while the popover is up: the picker's
+     ;; listbox and chosen option (the Omnibox draws it on the input)
+     :*aria (atom nil)
      ;; whether the Omnibox (its list and its footer) recedes behind the
      ;; popover: set while it picks, kept through its close until it's gone
      ;; (cmdk.css times the dim by the popover)
@@ -1372,18 +1375,15 @@
        (picker-footer m'))]))
 
 (defn- set-input-aria!
-  "The input is the picker's combobox: it says whether the list shows and
-   which option is chosen (focus never leaves the input)."
+  "While the popover is up the input is the picker's combobox: it controls
+   the picker's list and names the chosen option (focus never leaves the
+   input). Otherwise it is the Omnibox's results list's."
   [ctx show? idx]
-  (when-let [^js el (input-el ctx)]
-    (.setAttribute el "aria-expanded" (str (boolean show?)))
-    (if show?
-      (do (.setAttribute el "aria-controls" (:listbox-id ctx))
-          (if (some? idx)
-            (.setAttribute el "aria-activedescendant" (option-id ctx idx))
-            (.removeAttribute el "aria-activedescendant")))
-      (do (.removeAttribute el "aria-controls")
-          (.removeAttribute el "aria-activedescendant")))))
+  (reset! (:*aria ctx)
+          (when show?
+            {:expanded? true
+             :controls (:listbox-id ctx)
+             :active-descendant (when (some? idx) (option-id ctx idx))})))
 
 (hsx/defc tag-picker
   "Opens the shared combobox under the input for the token being edited
@@ -1436,7 +1436,9 @@
            #(js/cancelAnimationFrame frame))
          (do (shui/popup-hide! popup-id) js/undefined)))
      [show? start])
-    (hooks/use-effect!
+    ;; A layout effect: the input changes hands in the commit the popover
+    ;; comes or goes, not a frame later.
+    (hooks/use-layout-effect!
      (fn [] (set-input-aria! ctx show? (when (seq rows) idx)) js/undefined)
      [show? idx (count rows)])
     (hooks/use-effect!

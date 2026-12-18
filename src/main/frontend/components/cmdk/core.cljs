@@ -181,6 +181,12 @@
   [typed]
   (t :select/quoted-value typed))
 
+(defn- label-text
+  "A `label-value` row's option name: the label, then the name it acts on
+   unquoted, as the tag picker names its New tag row."
+  [label value]
+  (cond-> label value (str " " value)))
+
 (declare tags->hashtag-str)
 
 (defn- invalid-title-message
@@ -224,6 +230,7 @@
         missing (remove #(contains? on-page (:db/id (:tag %))) tags)
         names (map (if picking? :typed :name) missing)]
     (cond-> [{:text (label-value (t :cmdk.create/open-page) (:block/title page))
+              :label-text (label-text (t :cmdk.create/open-page) (:block/title page))
               ;; its tags as Nodes rows show them, off the entity at hand
               :text-tags (tags->hashtag-str (block-handler/visible-tags page))
               :icon "file"
@@ -236,6 +243,7 @@
                                                [(tags-node names {:plain? picking?
                                                                   :new? (set (map :name (remove :tag missing)))})])
              :action-label (t :cmdk.create/add-tags (tags-text names))
+             :label-text (t :cmdk.create/add-tags (tags-text names))
              :icon "hash"
              :icon-theme :gray
              :info invalid
@@ -250,6 +258,7 @@
    the only way a page becomes a tag here, and only once it's chosen."
   [page]
   {:text (label-value (t :cmdk.create/convert-to-tag) (:block/title page))
+   :label-text (label-text (t :cmdk.create/convert-to-tag) (:block/title page))
    ;; the footer's button keeps its verb
    :action-label (t :page.convert/page-to-tag-action (:block/title page))
    :icon "file"
@@ -307,6 +316,7 @@
        (let [new-tags? (and (seq new-names) (not picking?) (not invalid))
              inline-names (cond->> names new-tags? (remove (set new-names)))]
          [{:text (label-value (t :cmdk.create/new-page) (when-not tags-only? (quoted title)))
+           :label-text (label-text (t :cmdk.create/new-page) (when-not tags-only? title))
            :text-tags (when (seq inline-names) (tags-text inline-names))
            :action-label (if (= (count new-names) (count names))
                            (t :cmdk.action/create-as-new-tag (count new-names) (tags-text names))
@@ -375,6 +385,11 @@
                                    (tag-chip (:block/title class) false))
                 class? (label-value (t :cmdk.create/new-tag) (quoted class-name))
                 :else (label-value (t :cmdk.create/new-page) (quoted (string/trim page-name))))
+        :label-text (cond
+                      class (label-text (t :cmdk.create/configure-tag-label)
+                                        (tag-tokens/tag-text (:block/title class)))
+                      class? (label-text (t :cmdk.create/new-tag) class-name)
+                      :else (label-text (t :cmdk.create/new-page) (string/trim page-name)))
         ;; the footer's button keeps its verb
         :action-label (if class
                         (t :cmdk.create/configure-tag)
@@ -1760,6 +1775,29 @@
   "Pixel clearance reserved at the top and bottom of the scroll container."
   32)
 
+(defn- option-id
+  "A result row's id, by its place in the list (`:item-index`): what the
+   input names as its active descendant."
+  [state item-idx]
+  (str (::listbox-id state) "-option-" item-idx))
+
+(defn- group-title-id
+  [state group]
+  (str (::listbox-id state) "-group-" (name group)))
+
+(defn- combobox-aria
+  "The input's combobox state: the tag picker's while that is up (the
+   picker reports it), else the results list's, with the row
+   `result-group` highlights as its active descendant."
+  [state shown-items highlighted-item focus-source default-item' picker-aria]
+  (or picker-aria
+      (let [active (or highlighted-item (when (= :keyboard focus-source) default-item'))]
+        {:expanded? (boolean (seq shown-items))
+         :controls (::listbox-id state)
+         :active-descendant (when active
+                              (some #(when (= % active) (option-id state (:item-index %)))
+                                    shown-items))})))
+
 ;; --- Synchronous keyboard highlight DOM manipulation ---
 ;; React/Rum re-renders asynchronously (via rAF). When a keydown fires,
 ;; scrollTop is set synchronously but the highlight attribute is only updated in
@@ -1846,7 +1884,7 @@
       (scroll-to-highlight! state row-el))))
 
 (hsx/defc render-result-list-item
-  [state group highlighted? mouse-mode? item hls-page? text input]
+  [state group highlighted? mouse-mode? item hls-page? text input disabled?]
   (let [item-idx (:item-index item)
         scroll-root @(::scroll-container-ref state)
         item (list-item/root
@@ -1859,6 +1897,8 @@
                      :rounded true
                      :hoverable mouse-mode?
                      :highlighted highlighted?
+                     :option-id (option-id state item-idx)
+                     :disabled disabled?
                      :on-mounted (fn [item-el]
                                    (on-item-mounted-scroll! state item-idx item-el))
                      :on-click (fn [e]
@@ -1891,7 +1931,7 @@
     (load-results group (assoc (searching-state state) ::expanded? true))))
 
 (hsx/defc result-group
-  [state title group visible-items first-item sidebar?]
+  [state title group visible-items first-item sidebar? receded?]
   (let [[results] (hooks/use-atom (::results state))
         [focus-source] (hooks/use-atom (::focus-source state))
         [highlighted-item*] (hooks/use-atom (::highlighted-item state))
@@ -1908,9 +1948,15 @@
         show-more #(show-more-results! state group)]
     ;; The header-less create group gets a gutter on both sides so its highlighted
     ;; row doesn't sit flush on the dividers and read as part of the next header.
-    [:div {:class         (if (= group :create)
-                            "cp__cmdk-create-group border-b border-gray-06 py-1 last:border-b-0"
-                            "border-b border-gray-06 pb-1 last:border-b-0")}
+    [:div (merge
+           {:role "group"
+            :class (if (= group :create)
+                     "cp__cmdk-create-group border-b border-gray-06 py-1 last:border-b-0"
+                     "border-b border-gray-06 pb-1 last:border-b-0")}
+           ;; named by its header; the create group has none to show
+           (if (= group :create)
+             {:aria-label title}
+             {:aria-labelledby (group-title-id state group)}))
      (when-not (= group :create)
        [:div {:class "text-xs py-1.5 px-3 flex justify-between items-center gap-2 text-gray-11 bg-gray-02 h-8"}
         (let [display-count (or matched-count (count items))]
@@ -1921,7 +1967,9 @@
                              (if (= show :more)
                                (show-less)
                                (show-more)))}
-           [:span {:class "font-bold"} title]
+           [:span {:class "font-bold"
+                   :id (group-title-id state group)}
+            title]
            [:span "·"]
            [:span {:style {:font-size "0.7rem"}}
             (if (<= 99 display-count)
@@ -1958,7 +2006,7 @@
                   source-block (some-> item :source-block)
                   hls-page? (and page? (pdf-utils/hls-file? (:block/title source-block)))]]
         ^{:key (:item-index item)}
-        [render-result-list-item state group highlighted? mouse-mode? item hls-page? text input])]]))
+        [render-result-list-item state group highlighted? mouse-mode? item hls-page? text input receded?])]]))
 
 (defn move-highlight
   [state n]
@@ -2269,7 +2317,7 @@
       (t :cmdk.input/default-placeholder))))
 
 (hsx/defc input-row
-  [state all-items opts]
+  [state all-items opts {:keys [expanded? controls active-descendant]}]
   (let [highlighted-item @(::highlighted-item state)
         input @(::input state)
         input-ref (::input-ref state)
@@ -2319,10 +2367,14 @@
         :autoCorrect "off"
         :spellCheck false
         :placeholder (input-placeholder)
-        ;; the tag picker's combobox (tag-pill sets its expanded state)
+        ;; the combobox of the results list, or of the tag picker's while
+        ;; that is up (see `combobox-aria`)
         :role "combobox"
         :aria-autocomplete "list"
         :aria-label (input-placeholder)
+        :aria-expanded expanded?
+        :aria-controls controls
+        :aria-activedescendant active-descendant
         :ref #(when-not @input-ref (reset! input-ref %))
         :on-change (fn [e]
                      (let [new-value (.-value (.-target e))
@@ -3207,6 +3259,8 @@
         (add-watch !a ::pending-enter
                    (fn [_ _ old new] (when (not= old new) (reset! !pending-enter nil)))))
       {::ref (atom nil)
+       ;; per Omnibox: the modal and the sidebar search can both be open
+       ::listbox-id (str "cmdk-results-" (random-uuid))
        ::filter !filter
        ::input !input
        ::input-ref (atom nil)
@@ -3259,7 +3313,7 @@
         search-args (state/use-sub :search/args)
         [filter'] (hooks/use-atom (::filter state))
         [_results] (hooks/use-atom (::results state))
-        [_highlighted-item] (hooks/use-atom (::highlighted-item state))
+        [highlighted-item] (hooks/use-atom (::highlighted-item state))
         ;; the create rows read the tag picker: they show the typed text
         ;; while it is up, a "Did you mean" row once it closes, and the tag
         ;; list's counts
@@ -3268,7 +3322,8 @@
         [_tag-composing?] (hooks/use-atom (:*composing? (::tag-ctx state)))
         [_tag-catalog] (hooks/use-atom (:*catalog (::tag-ctx state)))
         [_tag-pages] (hooks/use-atom (:*loaded (::tag-ctx state)))
-        [_focus-source] (hooks/use-atom (::focus-source state))
+        [picker-aria] (hooks/use-atom (:*aria (::tag-ctx state)))
+        [focus-source] (hooks/use-atom (::focus-source state))
         [preview-enabled?] (hooks/use-atom (::preview-enabled? state))
         [debounced-item] (hooks/use-atom (::preview-debounced-item state))
         group-filter (or (when (and (not= :global search-mode) (not (:sidebar? opts)))
@@ -3282,6 +3337,18 @@
         tag-picking? (tag-pill/picking? (::tag-ctx state))
         tag-receded? (tag-pill/recedes? (::tag-ctx state))
         highlight-item (when-not tag-picking? first-item)
+        shown-groups (filter
+                      (fn [[_group-name group-key group-count _group-items]]
+                        (and (not= 0 group-count)
+                             (if-not group-filter true
+                                     (or (= group-filter group-key)
+                                         (and (= group-filter :nodes)
+                                              (= group-key :current-page))
+                                         (and (contains? #{:create} group-filter)
+                                              (= group-key :create))))))
+                      results-ordered)
+        combobox (combobox-aria state (mapcat last shown-groups) highlighted-item focus-source
+                                highlight-item picker-aria)
         show-preview? (and preview-enabled? (previewable-item? debounced-item) (not sidebar?))]
     (hooks/use-effect!
      (fn []
@@ -3323,12 +3390,16 @@
                     :class (cond-> "w-full h-full relative flex flex-col justify-start"
                              (not sidebar?) (str " rounded-lg")
                              show-preview? (str " cmdk-has-preview"))}
-     (input-row state all-items opts)
+     (input-row state all-items opts combobox)
      (preview-debounce-tracker state)
      ;; Results and preview scroll with overlay thumbs, no reserved gutter.
      [:div.cmdk-body {:data-overlay-scrollbars true}
       [:div.cmdk-results-list.ui__scroll-fade {:class (cond-> (if sidebar? "" "pb-14")
                                                         tag-receded? (str " is-behind-tag-picker"))
+            ;; the input's listbox, its rows options (focus stays in the input)
+            :role "listbox"
+            :id (::listbox-id state)
+            :aria-label (t :cmdk/results-label)
             :ref #(let [*ref (::scroll-container-ref state)]
                     (ui/paint-fade-surface! %)
                     (when-not @*ref (reset! *ref %)))
@@ -3341,23 +3412,13 @@
         [:div.flex.flex-col.px-3.py-1.opacity-70.text-sm
          (search-only state (group-label group-filter))])
 
-      (let [items (filter
-                   (fn [[_group-name group-key group-count _group-items]]
-                     (and (not= 0 group-count)
-                          (if-not group-filter true
-                                  (or (= group-filter group-key)
-                                      (and (= group-filter :nodes)
-                                           (= group-key :current-page))
-                                      (and (contains? #{:create} group-filter)
-                                           (= group-key :create))))))
-                   results-ordered)]
-        (if (seq items)
-          (for [[group-name group-key _group-count group-items] items]
-            (let [title (string/capitalize group-name)]
-              (result-group state title group-key group-items highlight-item sidebar?)))
-          [:div.flex.flex-col.p-4.opacity-50
-           (when-not (string/blank? @*input)
-             (t :search/no-result))]))]
+      (if (seq shown-groups)
+        (for [[group-name group-key _group-count group-items] shown-groups]
+          (let [title (string/capitalize group-name)]
+            (result-group state title group-key group-items highlight-item sidebar? tag-receded?)))
+        [:div.flex.flex-col.p-4.opacity-50
+         (when-not (string/blank? @*input)
+           (t :search/no-result))])]
       (when show-preview?
         [:div.cmdk-preview-container
          {:on-click (fn [e] (handle-action :open state e))}
