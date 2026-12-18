@@ -628,9 +628,8 @@ let persist_scale s =
   if String.trim s = "" then invalid_arg "PDF scale must not be empty";
   update_view (fun v -> { v with scale = s });
   match get_view () with
-  | Some { asset = { Model.pdf_block_db_id = Some id; _ }; _ } ->
-      Pdf_state.set_stored_scale id s
-  | _ -> ()
+  | Some v -> Pdf_state.set_stored_scale ~repo:v.repo v.asset.pdf_block_uuid s
+  | None -> ()
 
 let command v action fields =
   let serial = Option.fold ~none:1 ~some:(fun (n, _) -> n + 1) v.command in

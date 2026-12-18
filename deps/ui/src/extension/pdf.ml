@@ -105,10 +105,10 @@ let set_hls_extra (asset : Model.pdf_asset) (extra : Js.Json.t) =
     | Some s -> Some s
     | None -> Option.map (Printf.sprintf "%g") (U.json_f extra "scale")
   in
-  match scale, asset.pdf_block_db_id with
-  | Some s, Some dbid ->
+  match scale, asset.pdf_block_uuid with
+  | Some s, Some uuid ->
       debounce scale_timer (fun () ->
-          if Runtime.repo () = repo then S.set_stored_scale dbid s)
+          if Runtime.repo () = repo then S.set_stored_scale ~repo (Some uuid) s)
   | _ -> ()
 
 (* ---------- getDocument ---------- *)
