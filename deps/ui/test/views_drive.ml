@@ -858,21 +858,28 @@ let positive_query_views (h : (_, _) Shared_scenarios_views.host) ~finish =
         h.after 40 (fun () ->
           check "An empty List query clears prior results"
             (Views_head.count_of (Views_state.get (inst ()))=0);
-          Hashtbl.replace query_err uuid "search unavailable";
-          Views_view.refresh (inst ());
+          Hashtbl.replace query_rows uuid [parent_uuid;child_uuid];
+          Worker_events.dispatch "thread-api/search-index-build-progress"
+            (W.Array [W.String (Runtime.repo ()); W.Map
+              [kw "stage", kw "search-index"; kw "status", kw "completed";
+               kw "build-id", W.String "cold-build"; kw "progress", W.Int 100]]);
           h.after 40 (fun () ->
-            check "A rejected List query exposes the error without stale rows"
-              (let state=Views_state.get (inst ()) in
-               state.Views_state.query_error=Some "search unavailable"
-               && Views_head.count_of state=0);
-            dispose reloaded;
-            List.iter (Hashtbl.remove titles) [parent_uuid;child_uuid];
-            Hashtbl.remove flat_children parent_uuid;
-            Hashtbl.remove view_flags uuid; Hashtbl.remove view_data_overrides uuid;
-            Hashtbl.remove query_src uuid; Hashtbl.remove query_rows uuid;
-            Hashtbl.remove query_err uuid;
-            Runtime.worker:=previous_worker; Runtime.read_model:=previous_model;
-            Runtime.app_flush:=previous_flush; finish ())))))
+            check_rows reloaded "Index completion repopulates a mounted empty full-text query";
+            Hashtbl.replace query_err uuid "search unavailable";
+            Views_view.refresh (inst ());
+            h.after 40 (fun () ->
+              check "A rejected List query exposes the error without stale rows"
+                (let state=Views_state.get (inst ()) in
+                 state.Views_state.query_error=Some "search unavailable"
+                 && Views_head.count_of state=0);
+              dispose reloaded;
+              List.iter (Hashtbl.remove titles) [parent_uuid;child_uuid];
+              Hashtbl.remove flat_children parent_uuid;
+              Hashtbl.remove view_flags uuid; Hashtbl.remove view_data_overrides uuid;
+              Hashtbl.remove query_src uuid; Hashtbl.remove query_rows uuid;
+              Hashtbl.remove query_err uuid;
+              Runtime.worker:=previous_worker; Runtime.read_model:=previous_model;
+              Runtime.app_flush:=previous_flush; finish ()))))))
 
 let reference_filter_removal (h : (_, _) Shared_scenarios_views.host) ~finish =
   let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model

@@ -211,15 +211,17 @@ let view_el inst : t =
   else
     if_ ~test:(reactive reference_section_visible (Signal.value inst.V.st)) inner
 
+let full_text_query = function
+  | Views_query.QDsl dsl -> String.starts_with ~prefix:"\"" dsl
+  | _ -> false
+
 (* The result subtree is independent of the settings panel. *)
 let query_content_key (s : V.vstate) =
   match Views_query.parse_src_result s.V.qsrc with
   | Error message -> `Error message
   | Ok Views_query.QBlank -> `Blank
   | Ok source ->
-      let plain_text = match source with
-        | Views_query.QDsl dsl -> String.length dsl > 0 && dsl.[0] = '"'
-        | _ -> false in
+      let plain_text = full_text_query source in
       match s.V.query_error, s.V.query_view with
       | Some message, _ -> `Error message
       | None, Some (Ok view) -> `Custom view
@@ -1204,9 +1206,12 @@ let configured_query ~(page : Model.page) query : t =
      (column ~style_class:"custom-query" ~min_width:0 ~gap:0 ~margin_left:2
         [ header; results ])))
 
-let run_query ?(configure = Fun.id) ?(after = fun () -> ()) inst =
+let query_source inst =
   let pending = !(inst.V.pending_query_source) in
-  let source = Option.value pending ~default:(V.get inst).V.qsrc in
+  pending, Option.value pending ~default:(V.get inst).V.qsrc
+
+let run_query ?(configure = Fun.id) ?(after = fun () -> ()) inst =
+  let pending, source = query_source inst in
   Views_query.run ~source inst (fun results ->
     load_query_results inst
       ~after:(fun () ->
@@ -2024,6 +2029,15 @@ let refresh_live_insts affected =
 
 let () =
   install_ops ();
+  Runtime.refresh_full_text_queries := (fun () ->
+    Hashtbl.iter (fun _ inst ->
+      match inst.V.kind with
+      | V.KQuery _ ->
+          let _, source = query_source inst in
+          (match Views_query.parse_src_result source with
+           | Ok query when full_text_query query -> refresh inst
+           | _ -> ())
+      | _ -> ()) live);
   Outliner_ops.prime_queries_hook :=
     (fun uuids ->
       match uuids, !Runtime.app_scheduler with
