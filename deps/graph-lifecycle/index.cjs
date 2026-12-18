@@ -185,6 +185,7 @@ async function createGraph(storage, repo, exclusive = false) {
         throw error;
       }
       const next = { generation: id(), phase: 'available', workers: [], owner: current.owner };
+      if (exclusive) next.exclusiveDirectory = directoryIdentity(ctx.graphDir);
       writeJSON(ctx.stateFile, next);
       return next.generation;
     } finally { handle.release(); }
@@ -746,8 +747,11 @@ async function deleteGraph(storage, repo, commit, generation) {
       fail('Graph generation changed', 'graph-not-exists');
     if (observed?.deletion && observed.deletion.id !== current.deletion?.id)
       fail('Graph deletion operation changed', 'graph-not-exists');
+    const claimed = generation && current.exclusiveDirectory;
+    if (claimed && current.phase === 'available' && !sameDirectory(claimed, directoryIdentity(ctx.graphDir)))
+      fail('Graph directory identity changed', 'graph-not-exists');
     if (current.phase === 'deleted') {
-      removeMistakenPrefixedAssetDir(ctx);
+      if (!claimed) removeMistakenPrefixedAssetDir(ctx);
       return { existed: false, destination: null };
     }
     if (!current.deletion) current.deletion = { id: id(), generation: current.generation, moved: false };
@@ -772,6 +776,8 @@ async function deleteGraph(storage, repo, commit, generation) {
           fail('Graph directory identity changed', 'graph-not-exists');
       } else {
         const source = directoryIdentity(ctx.graphDir);
+        if (claimed && !sameDirectory(claimed, source))
+          fail('Graph directory identity changed', 'graph-not-exists');
         operation.existed = !!source;
         if (source) {
           if (!operation.destination) {
@@ -792,7 +798,7 @@ async function deleteGraph(storage, repo, commit, generation) {
         const result = await commit();
         if (!result.ok) fail(result.error);
       }
-      removeMistakenPrefixedAssetDir(ctx);
+      if (!claimed) removeMistakenPrefixedAssetDir(ctx);
       current.phase = 'deleted';
       delete current.error;
       writeJSON(ctx.stateFile, current);

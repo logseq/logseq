@@ -343,7 +343,7 @@ let resolve_runtime_auth_if_available config =
         | Error err -> Cli_effect.pure (Error err)
         | Ok auth -> Cli_effect.pure (Ok (config_with_auth config auth)))
 
-let prepare_worker_runtime invoke_config config =
+let prepare_worker_runtime ?(stop_on_error = false) invoke_config config =
   let set_sync_config () =
     Transport.thread_api_set_db_sync_config invoke_config
       ~config:(sync_config_value config)
@@ -351,8 +351,11 @@ let prepare_worker_runtime invoke_config config =
   match runtime_auth_state config with
   | None -> set_sync_config ()
   | Some auth_state ->
-      Transport.thread_api_sync_app_state invoke_config ~auth_state >>= fun _ ->
-      set_sync_config ()
+      Transport.thread_api_sync_app_state invoke_config ~auth_state
+      >>= fun result ->
+      if stop_on_error && Option.is_some (Edn_util.tagged_error_value result)
+      then Cli_effect.pure result
+      else set_sync_config ()
 
 let unquote_transit_value = Edn_util.unquote_transit_value
 
@@ -1068,6 +1071,9 @@ let execute_ensure_keys mode config ~upload_keys ~e2ee_password =
                 | Error err -> error err
                 | Ok result -> ok result)))
 
+let download_worker_error value =
+  worker_error ~code:Error.Exception ~default_message:"sync download failed" value
+
 let ensure_empty_download_db invoke_config repo =
   Transport.thread_api_q invoke_config ~repo
     ~query:
@@ -1078,12 +1084,13 @@ let ensure_empty_download_db invoke_config repo =
                 (Cli_primitive.datascript_query_to_edn
                    sync_download_non_empty_query);
             |]))
-  >>= function
-  | count_value when Option.value (Edn_util.as_int count_value) ~default:0 > 0
-    ->
-      let count = Option.value (Edn_util.as_int count_value) ~default:0 in
-      Cli_effect.pure (Error (graph_db_not_empty repo count))
-  | _ -> Cli_effect.pure (Ok ())
+  >>= fun value ->
+  match tagged_error_value value with
+  | Some err -> Cli_effect.pure (Error (download_worker_error err))
+  | None ->
+      let count = Option.value (Edn_util.as_int value) ~default:0 in
+      if count > 0 then Cli_effect.pure (Error (graph_db_not_empty repo count))
+      else Cli_effect.pure (Ok ())
 
 let invoke_download_graph mode _config invoke_config repo graph_id graph_e2ee
     subscription =
@@ -1095,8 +1102,7 @@ let invoke_download_graph mode _config invoke_config repo graph_id graph_e2ee
         (match tagged_error_value result with
         | Some value ->
             Cli_result.error ~command:Command_id.Sync_download mode
-              (worker_error ~code:Error.Exception
-                 ~default_message:"sync download failed" value)
+              (download_worker_error value)
         | None ->
             Cli_result.ok ~command:Command_id.Sync_download mode
               (Raw (result_value result))) )
@@ -1151,11 +1157,16 @@ let create_download_target config repo graph =
       Cli_effect.pure
         (Error
            (Error.make Error.Graph_exists ("graph already exists: " ^ graph)))
-  | Error err -> Cli_effect.pure (Error err)
-  | Ok generation ->
-      Server_runtime.ensure_server
-        { config with graph_generation = Some generation }
-        repo ~create_empty_db:true
+  | result -> Cli_effect.pure result
+
+let rollback_download config repo () =
+  Server_runtime.delete_graph config repo
+    ~on_removed:(fun () -> Cli_effect.pure (Ok ()))
+  >>= function
+  | Ok _ -> Cli_effect.pure ()
+  | Error err ->
+      prerr_endline ("Download cleanup failed: " ^ err.message);
+      Cli_effect.pure ()
 
 let execute_download mode config repo graph progress progress_explicit
     e2ee_password =
@@ -1163,6 +1174,28 @@ let execute_download mode config repo graph progress progress_explicit
   let fail err =
     Cli_effect.pure
       (Cli_result.error ~command:Command_id.Sync_download mode err)
+  in
+  let download owned graph_id graph_e2ee () =
+    Server_runtime.ensure_server owned repo ~create_empty_db:true >>= function
+    | Error err -> fail err
+    | Ok worker -> (
+        prepare_worker_runtime ~stop_on_error:true worker owned
+        >>= fun prepared ->
+        (match tagged_error_value prepared with
+        | Some err -> Cli_effect.pure (Error (download_worker_error err))
+        | None -> ensure_empty_download_db worker repo)
+        >>= function
+        | Error err -> fail err
+        | Ok () ->
+            let download_config = sync_download_invoke_config worker in
+            let enabled =
+              download_progress_enabled owned ~progress ~progress_explicit
+            in
+            maybe_connect_download_progress owned download_config ~enabled
+              ~graph_id
+            >>= fun subscription ->
+            invoke_download_graph mode owned download_config repo graph_id
+              graph_e2ee subscription)
   in
   resolve_runtime_auth_if_available config >>= function
   | Error err -> fail err
@@ -1172,23 +1205,12 @@ let execute_download mode config repo graph progress progress_explicit
       | Ok (graph_id, graph_e2ee) -> (
           create_download_target config repo graph >>= function
           | Error err -> fail err
-          | Ok invoke_config -> (
-              prepare_worker_runtime invoke_config config >>= fun _ ->
-              ensure_empty_download_db invoke_config repo >>= function
-              | Error err -> fail err
-              | Ok () ->
-                  let download_config =
-                    sync_download_invoke_config invoke_config
-                  in
-                  let enabled =
-                    download_progress_enabled config ~progress
-                      ~progress_explicit
-                  in
-                  maybe_connect_download_progress config download_config
-                    ~enabled ~graph_id
-                  >>= fun subscription ->
-                  invoke_download_graph mode config download_config repo
-                    graph_id graph_e2ee subscription)))
+          | Ok generation ->
+              let owned = { config with graph_generation = Some generation } in
+              Cli_unix.with_rollback
+                ~succeeded:(fun result -> not (Cli_result.is_error result))
+                ~rollback:(rollback_download owned repo)
+                (download owned graph_id graph_e2ee)))
 
 let validate_asset repo graph asset =
   match Edn_util.as_map asset with
