@@ -1333,12 +1333,13 @@ let flush_pending_focus () =
 
 (* ---------- dom-op dispatch ---------- *)
 
-let file_json ?relative path =
+let file_json ?relative ?(sqlite_snapshot = false) path =
   let stat = Unix.stat path in
   [ ("path", `String path)
   ; ("name", `String (Filename.basename path))
   ; ("size", `Float (float_of_int stat.Unix.st_size))
   ; ("last-modified", `Float (stat.Unix.st_mtime *. 1000.)) ]
+  @ (if sqlite_snapshot then [ ("sqlite-snapshot", `Bool true) ] else [])
   @ (match relative with
      | Some relative -> [ ("relative-path", `String relative) ]
      | None -> [])
@@ -1420,7 +1421,9 @@ let rec files_below ?(db_graph = false) root dir errors acc =
             if (if db_graph then relative <> "db.sqlite"
                   && not (String.starts_with ~prefix:"assets/" relative)
                 else ignored_import_file relative) then acc
-            else `Assoc (file_json ~relative path) :: acc
+            else
+              let sqlite_snapshot = db_graph && relative = "db.sqlite" in
+              `Assoc (file_json ~relative ~sqlite_snapshot path) :: acc
           | _ -> acc
         with Unix.Unix_error _ ->
           errors := path :: !errors;
@@ -1801,11 +1804,13 @@ let dom_op ?(keyboard_focus = false) (e : env) (op : string) (body : string) =
                    if directory then List.rev (files_below ~db_graph path path errors [])
                    else
                      try
-                       let primary = `Assoc (file_json path) in
+                       let sqlite_snapshot =
+                         db_backup && String.lowercase_ascii (Filename.extension path) = ".sqlite"
+                       in
+                       let primary = `Assoc (file_json ~sqlite_snapshot path) in
                        let parent = Filename.dirname path in
                        let assets = Filename.concat parent "assets" in
-                       if db_backup && String.lowercase_ascii (Filename.extension path) = ".sqlite"
-                       then
+                       if sqlite_snapshot then
                          (match (Unix.lstat assets).Unix.st_kind with
                           | Unix.S_DIR ->
                               primary :: List.rev (files_below ~db_graph:true parent assets errors [])

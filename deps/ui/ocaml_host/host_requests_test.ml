@@ -16218,7 +16218,35 @@ let () =
       (List.mem "pages/project.v2/page.md" paths);
     check "Directory import skips node_modules"
       (not (List.mem "node_modules/page.md" paths));
-    check "Readable directory import enumeration has no errors" (!errors = []));
+    check "Readable directory import enumeration has no errors" (!errors = []);
+
+    let open Sqlite3 in
+    let& writer = db_open (Filename.concat root "db.sqlite") in
+    Rc.check (exec writer {|
+      PRAGMA journal_mode=WAL;
+      PRAGMA wal_autocheckpoint=0;
+      CREATE TABLE edits (id INTEGER);
+      PRAGMA wal_checkpoint(TRUNCATE);
+      INSERT INTO edits VALUES (1);
+      BEGIN;
+      INSERT INTO edits VALUES (2);
+    |});
+    let database =
+      Host_requests.files_below ~db_graph:true root root errors []
+      |> List.find (fun file -> Host_requests.jstr_opt "relative-path" file = Some "db.sqlite")
+      |> Js.Json.of_yojson
+    in
+    let restored = Filename.concat root "restored.sqlite" in
+    (match (Browser_ui.file_buffer database).Js.Promise.state with
+     | Js.Promise.Resolved payload ->
+         Out_channel.with_open_bin restored (fun channel -> output_bytes channel payload)
+     | Js.Promise.Rejected error -> raise error
+     | Js.Promise.Pending -> failwith "Expected a synchronous native database read");
+    let& recovered = db_open ~mode:`READONLY restored in
+    let edits = ref [] in
+    Rc.check (exec_not_null_no_headers recovered "SELECT id FROM edits"
+      ~cb:(fun row -> edits := row.(0) :: !edits));
+    check "Graph recovery includes only committed WAL edits" (!edits = ["1"]));
   print_endline "native directory import path filtering: OK"
 
 let () = with_test_entry (fun () ->

@@ -327,6 +327,7 @@
    melange-transit-native
    melange-edn-core
    melange-edn-native
+   sqlite3
    yojson
    ptime
    uri
