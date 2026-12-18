@@ -528,10 +528,7 @@ let remote_graph_values value =
   if Edn_util.is_null value then Vec.empty
   else Option.value (Edn_util.as_seq value) ~default:(Vec.singleton value)
 
-let remote_graph_name value =
-  match Edn_util.get value "graph-name" with
-  | Some value -> value_string value
-  | None -> None
+let remote_graph_name value = Edn_util.get_string value "graph-name"
 
 let remote_graph_id value =
   match Edn_util.get value "graph-id" with
@@ -541,11 +538,6 @@ let remote_graph_id value =
 let remote_graph_e2ee value =
   Option.value (Edn_util.get_bool value "graph-e2ee?") ~default:false
 
-let find_remote_graph graph graphs =
-  remote_graph_values graphs
-  |> Vec.find_opt (fun value ->
-      Option.equal String.equal (remote_graph_name value) (Some graph))
-
 let remote_graph_not_found graph =
   Error.make
     ~context:
@@ -553,6 +545,24 @@ let remote_graph_not_found graph =
          (Vec.of_array [| (kw "graph", Edn_util.string graph) |]))
     Error.Remote_graph_not_found
     ("remote graph not found: " ^ graph)
+
+let find_remote_graph graph graphs =
+  let matches =
+    remote_graph_values graphs |> Vec.to_seq
+    |> Seq.filter_map (fun value ->
+        if remote_graph_name value = Some graph then
+          Option.map (fun id -> (id, value)) (remote_graph_id value)
+        else None)
+  in
+  match Seq.uncons matches with
+  | None -> Error (remote_graph_not_found graph)
+  | Some ((id, _) as first, rest) ->
+      if Seq.exists (fun (other_id, _) -> not (String.equal id other_id)) rest
+      then
+        Error
+          (Error.make Error.Invalid_target
+             ("ambiguous remote graph name: " ^ graph))
+      else Ok first
 
 let graph_db_not_empty repo count =
   Error.make
@@ -1115,17 +1125,13 @@ let check_download_access config invoke_config repo graph e2ee_password =
   prepare_worker_runtime invoke_config config >>= fun _ ->
   Transport.thread_api_db_sync_list_remote_graphs invoke_config
   >>= fun graphs ->
-  let download_info remote =
-    Option.map
-      (fun id -> (id, remote_graph_e2ee remote))
-      (remote_graph_id remote)
-  in
-  match Option.bind (find_remote_graph graph graphs) download_info with
-  | Some (graph_id, graph_e2ee) ->
+  match find_remote_graph graph graphs with
+  | Error err -> Cli_effect.pure (Error err)
+  | Ok (graph_id, remote) ->
+      let graph_e2ee = remote_graph_e2ee remote in
       ensure_e2ee_password_available config invoke_config repo e2ee_password
         graph_e2ee
       |> Cli_effect.map (Result.map (fun () -> (graph_id, graph_e2ee)))
-  | None -> Cli_effect.pure (Error (remote_graph_not_found graph))
 
 let preflight_download config repo graph e2ee_password =
   match config.Cli_config.base_url with
