@@ -331,3 +331,21 @@
           (p/finally (fn []
                        (.rmSync fs dir #js {:recursive true :force true})
                        (done)))))))
+
+(deftest node-sync-settings-use-the-routed-graph-test
+  (async done
+    (let [dir (.mkdtempSync fs (node-path/join (os/tmpdir) "db-sync-route-"))]
+      (-> (p/let [{:keys [base-url env stop!]} (node-server/start! {:port 0 :data-dir dir})]
+            (aset env "DB_SYNC_ADMIN_TOKEN" "local-test")
+            (-> (p/let [db (aget env "DB")
+                        _ (index/<index-upsert! db "active" "Active" "owner" nil false true)
+                        _ (index/<index-upsert! db "pending" "Pending" "owner" nil true false)
+                        response (js/fetch (str base-url "/sync/active/pull?graph-id=pending")
+                                           #js {:headers #js {"x-db-sync-admin-token" "local-test"
+                                                              "x-graph-id" "pending"}})]
+                  (is (= 200 (.-status response))))
+                (p/finally stop!)))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally (fn []
+                       (.rmSync fs dir #js {:recursive true :force true})
+                       (done)))))))

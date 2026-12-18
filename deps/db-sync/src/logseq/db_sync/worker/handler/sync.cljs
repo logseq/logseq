@@ -255,9 +255,10 @@
           graph-id)))))
 
 (defn graph-id-from-request [request]
-  (let [url (js/URL. (.-url request))
+  (let [header-id (.get (.-headers request) "x-graph-id")
+        url (js/URL. (.-url request))
         param-id (.get (.-searchParams url) "graph-id")
-        graph-id (or param-id (graph-id-from-sync-path url))]
+        graph-id (or header-id param-id (graph-id-from-sync-path url))]
     (when (seq graph-id)
       graph-id)))
 
