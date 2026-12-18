@@ -37,10 +37,15 @@ payloads are invalid; rebuild the launcher and OCaml entry together.
 
 ## Quick capture on macOS
 
-After the first launch in a login session, press Command–Shift–L from any
-app, even after quitting Logseq. A small shortcut listener runs independently
-of the editor. Change, disable, or reset **Global Quick Add** in
-**Settings → Shortcuts**. Disabling it stops the listener.
+Open the installed app once, then press Command–Shift–L from any app,
+even after quitting Logseq. For the default profile in /Applications or
+~/Applications, macOS launchd starts the shortcut listener at sign-in
+and restarts it after termination. The shortcut is unavailable briefly
+during recovery or if macOS blocks background activity. The editor runs
+only while the panel is open. The database worker has its own lifetime.
+Change, disable, or reset **Global Quick Add** in **Settings → Shortcuts**.
+Disabling it stops the listener and removes the login job. Development
+builds and custom profiles register the shortcut for the current session.
 
 Use the graph menu at the top of Quick Add to switch between local graphs.
 Each graph keeps its own draft. Quick Add remembers the last destination
@@ -316,6 +321,10 @@ Run `python3 deps/ui/ocaml_host/native_relaunch_smoke.py /path/to/LogseqNative.a
 to exercise Launch Services after quitting the main application, with the
 shortcut listener alone and with a Quick Add panel open. The test uses a
 temporary, separately signed bundle and disposable profile.
+Run the same command with `--managed` to test recovery after forced
+termination and removal of the login job on disable. This mode registers
+a temporary per-user launchd job and sends Control–Option–Shift–9
+using CoreGraphics. It requires permission to post keyboard events.
 
 The experimental macOS editor lane uses the same protocol and directory
 checks. On macOS, resolve `/tmp` to its canonical path before passing a

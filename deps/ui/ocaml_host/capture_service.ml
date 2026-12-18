@@ -14,7 +14,9 @@ let preferred_repo () =
       | first :: _ -> first
       | [] -> failwith "Quick capture requires a local graph"
 
-external configure : string -> int -> string -> int = "logseq_native_configure_capture"
+external keycode : string -> int = "logseq_native_quick_capture_keycode"
+let supports_key key = keycode key >= 0
+external configure : string -> int -> int = "logseq_native_configure_capture"
 
 type binding = Disabled | Recording | Shortcut of Keymap_data.global_hotkey
 
@@ -38,6 +40,8 @@ let install () =
   let directory = Platform_native.app_support_dir () in
   Platform_native.mkdir_p directory;
   let name = "com.logseq.capture." ^ Daemon_client.sha256_hex (Unix.realpath directory) in
+  let executable, editor = executables () in
+  let login = Capture_login.create ~listener:executable ~editor ~name ~directory in
   let lock = Unix.openfile (Filename.concat directory "quick-capture.lock")
     [Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC] 0o600 in
   let owner = ref false in
@@ -67,7 +71,6 @@ let install () =
   in
   let started = ref false and pending = ref false in
   let start () =
-    let executable, editor = executables () in
     let env = Unix.environment () |> Array.to_list
       |> List.filter (fun value -> not (String.starts_with ~prefix:"LOGSEQ_NATIVE_INPUT_FIFO=" value))
       |> Array.of_list in
@@ -76,6 +79,26 @@ let install () =
     ignore (Thread.create (fun () ->
       ignore (Unix.waitpid [] pid);
       Host.enqueue (fun () -> started := false; pending := true)) ())
+  in
+  let managed = ref false in
+  let apply = function
+    | Disabled ->
+        Option.iter Capture_login.disable login;
+        managed := false;
+        configure name (-1)
+    | Recording -> configure name 0
+    | Shortcut hotkey ->
+        let code = (hotkey.modifiers lsl 8) lor keycode hotkey.key in
+        Option.iter (fun (job : Capture_login.t) ->
+          if not !managed then begin
+            (* Retire the session-only listener on the first installed launch. *)
+            if not (Sys.file_exists job.plist) then ignore (configure name (-1));
+            Capture_login.start job code;
+            managed := true
+          end) login;
+        let result = configure name code in
+        if result = 1 then Option.iter (fun job -> Capture_login.remember job code) login;
+        result
   in
   let next_poll = ref 0. and last = ref None and failure = ref None in
   let update ~recording now =
@@ -86,16 +109,19 @@ let install () =
         | None -> Disabled
         | Some _ when recording -> Recording
         | Some binding -> Shortcut binding in
-      if Some target <> !last || (poll && (!failure <> None || !pending)) then begin
+      if Some target <> !last || (poll && !pending) then begin
         last := Some target;
-        let result = match target with
-          | Disabled -> configure name (-1) ""
-          | Recording -> configure name 0 ""
-          | Shortcut hotkey -> configure name hotkey.modifiers hotkey.key in
+        let result =
+          try apply target with
+          | (Failure _ | Sys_error _ | Unix.Unix_error _) as exn ->
+              if !failure <> Some target then
+                Printf.eprintf "Quick Capture configuration failed: %s\n%!" (Printexc.to_string exn);
+              managed := false;
+              0 in
         pending := false;
         match result, target with
         | -1, Shortcut _ ->
-            if not !started then start ();
+            if Option.is_none login && not !started then start ();
             next_poll := now +. 0.1;
             pending := true
         | 0, Shortcut hotkey ->
@@ -104,6 +130,8 @@ let install () =
                 Toast.error (I18n.t "keymap/global-shortcut-unavailable");
                 Settings_state.note_quick_capture_failure hotkey)
             end;
+            (* Retry a busy hotkey, but do not repeatedly bootstrap a blocked job. *)
+            pending := Option.is_none login || !managed;
             failure := Some target
         | _ ->
             if !failure <> None then Host.enqueue Settings_state.clear_quick_capture_failure;

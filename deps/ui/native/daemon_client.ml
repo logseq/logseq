@@ -620,6 +620,18 @@ let login_agent_label (repo : string) : string =
   "com.logseq.dbworker."
   ^ String.sub (sha256_hex (root_dir () ^ "|" ^ repo)) 0 8
 
+let xml_escape s =
+  let b = Buffer.create (String.length s) in
+  String.iter
+    (fun c ->
+      match c with
+      | '&' -> Buffer.add_string b "&amp;"
+      | '<' -> Buffer.add_string b "&lt;"
+      | '>' -> Buffer.add_string b "&gt;"
+      | _ -> Buffer.add_char b c)
+    s;
+  Buffer.contents b
+
 let ensure_login_daemon (repo : string) : unit =
   if Platform_native.is_mac () then
   match Sys.getenv_opt "LOGSEQ_NO_LOGIN_DAEMON" with
@@ -634,18 +646,6 @@ let ensure_login_daemon (repo : string) : unit =
         mkdir_p agents_dir;
         let plist_path =
           Filename.concat agents_dir (label ^ ".plist")
-        in
-        let xml_escape s =
-          let b = Buffer.create (String.length s) in
-          String.iter
-            (fun c ->
-              match c with
-              | '&' -> Buffer.add_string b "&amp;"
-              | '<' -> Buffer.add_string b "&lt;"
-              | '>' -> Buffer.add_string b "&gt;"
-              | _ -> Buffer.add_char b c)
-            s;
-          Buffer.contents b
         in
         let args =
           String.concat ""

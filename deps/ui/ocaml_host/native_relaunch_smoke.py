@@ -1,5 +1,6 @@
 """Exercise macOS Launch Services with an isolated copy of the release bundle."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,22 +21,27 @@ def wait_for(condition, description):
     raise TimeoutError(description)
 
 
-def check_relaunch(source, root):
-    app = root / "Reopen.app"
+def check_relaunch(source, root, managed=False):
+    app = root / "Applications/LogseqNative.app" if managed else root / "Reopen.app"
+    app.parent.mkdir(exist_ok=True)
     subprocess.run(["ditto", source, app], check=True)
     info = app / "Contents/Info.plist"
     metadata = plistlib.loads(info.read_bytes())
     metadata["CFBundleIdentifier"] = "com.logseq.reopen." + root.name
-    for folder in ("state", "graphs", "root"):
+    state = root / "Library/Application Support/logseq" if managed else root / "state"
+    state.mkdir(parents=True)
+    for folder in ("graphs", "root"):
         (root / folder).mkdir()
     env = dict(LOGSEQ_UI_STATE_DIR=str(root / "state"), LOGSEQ_GRAPHS_DIR=str(root / "graphs"),
                LOGSEQ_ROOT_DIR=str(root / "root"), LOGSEQ_NO_LOGIN_DAEMON="1")
+    if managed:
+        env = dict(HOME=str(root), LOGSEQ_NO_LOGIN_DAEMON="1")
     fifo = root / "input"
     os.mkfifo(fifo)
     metadata["LSEnvironment"] = dict(env, LOGSEQ_NATIVE_INPUT_FIFO=str(fifo))
     info.write_bytes(plistlib.dumps(metadata))
     subprocess.run(["codesign", "-fs", "-", app], check=True)
-    (root / "state/ui-preferences.json").write_text(json.dumps({
+    (state / "ui-preferences.json").write_text(json.dumps({
         "ls-shortcuts": '{:window/quick-capture ["ctrl+alt+shift+9"]}'}))
 
     def processes(name):
@@ -57,6 +63,9 @@ def check_relaunch(source, root):
 
     control = os.open(fifo, os.O_RDWR)
     try:
+        if managed:
+            check_recovery(app, state, env, fifo, processes)
+            return
         reopen()
         wait_for(lambda: (root / "graphs/Demo/db.sqlite").exists(), "Missing test graph")
         quit_main()
@@ -92,7 +101,68 @@ def check_relaunch(source, root):
                 pass
 
 
+def check_recovery(app, state, env, fifo, processes):
+    # Run the installed-app path with a disposable home and a distinct service name.
+    label = "com.logseq.capture." + hashlib.sha256(str(state).encode()).hexdigest()
+    plist = Path(env["HOME"]) / "Library/LaunchAgents" / (label + ".plist")
+    service = f"gui/{os.getuid()}/{label}"
+    profile = {k: v for k, v in os.environ.items() if not k.startswith("LOGSEQ_")}
+    profile.update(env, LOGSEQ_NATIVE_INPUT_FIFO=str(fifo))
+    main = app / "Contents/MacOS/LogseqNative"
+    def capture():
+        subprocess.run(["swift", "-"], input="""
+import CoreGraphics
+import Foundation
+guard CGPreflightPostEventAccess() else { exit(3) }
+for down in [true, false] {
+    let event = CGEvent(keyboardEventSource: nil, virtualKey: 25, keyDown: down)!
+    event.flags = [.maskControl, .maskAlternate, .maskShift]
+    event.post(tap: .cghidEventTap)
+}
+""", text=True, check=True)
+        wait_for(lambda: len(processes("LogseqQuickAdd")) == 1, "Shortcut did not open Quick Add")
+        wait_for(lambda: processes("logseq-db-worker"), "No worker for Quick Add")
+
+    try:
+        with subprocess.Popen([main], env=profile) as host:
+            try:
+                wait_for(lambda: plist.exists() and len(processes("LogseqCapture")) == 1,
+                         "Missing managed listener")
+                wait_for(lambda: processes("logseq-db-worker"), "Missing test worker")
+                wait_for(lambda: (Path(env["HOME"]) / "logseq/graphs/Demo/db.sqlite").exists(),
+                         "Missing test graph")
+                listener, = processes("LogseqCapture")
+                capture()
+                for pid in processes("LogseqQuickAdd"):
+                    os.kill(pid, signal.SIGKILL)
+                host.kill()
+                host.wait(timeout=5)
+                for pid in processes("logseq-db-worker"):
+                    os.kill(pid, signal.SIGKILL)
+                os.kill(listener, signal.SIGKILL)
+                wait_for(lambda: any(pid != listener for pid in processes("LogseqCapture")),
+                         "Listener did not recover")
+                if processes("LogseqNative") or processes("logseq-db-worker") or processes("LogseqQuickAdd"):
+                    raise RuntimeError("Recovery launched more than the shortcut listener")
+                capture()
+                if processes("LogseqNative"):
+                    raise RuntimeError("Quick Add started the main app")
+            finally:
+                if host.poll() is None:
+                    host.terminate()
+        (state / "ui-preferences.json").write_text(json.dumps({
+            "ls-shortcuts": "{:window/quick-capture false}"}))
+        with subprocess.Popen([main], env=profile) as host:
+            try:
+                wait_for(lambda: not plist.exists() and not processes("LogseqCapture"),
+                         "Disabling the shortcut did not unload the listener")
+            finally:
+                host.terminate()
+    finally:
+        subprocess.run(["launchctl", "bootout", service], stderr=subprocess.DEVNULL)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="reopen-", dir="/private/tmp") as directory:
-        check_relaunch(Path(sys.argv[1]), Path(directory))
-    print("Relaunch with the listener and floating panel passed")
+        check_relaunch(Path(sys.argv[1]), Path(directory), "--managed" in sys.argv)
+    print("Native relaunch checks passed")

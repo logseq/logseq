@@ -123,7 +123,7 @@
 
 (executable
  (name logseq_native)
- (modules logseq_native host_test_control theme_scene settings_window capture_service)
+ (modules logseq_native host_test_control theme_scene settings_window capture_service capture_login)
  (libraries logseq_native_host_services logseq_ui_native logseq_ocaml_host_platform logseq_native_entry logseq_native_interaction logseq_renderer_metrics
    logseq_native_code_loader
    lui
