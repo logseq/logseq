@@ -4806,13 +4806,7 @@ let () =
         | "c" -> Some `Copy
         | "x" -> Some `Cut
         | "v" -> Some `Paste
-        | "Insert" when windows_clipboard_insert ->
-            (* Ctrl+Insert copies a selection without copying a block reference
-               at a collapsed caret. *)
-            if Option.exists (fun editing -> Edit_model.has_selection editing.Editor_state.model)
-                 (Editor_state.editing ())
-            then Some `Copy
-            else None
+        | "Insert" when windows_clipboard_insert -> Some `Copy
         | _ -> None
       else if windows_clipboard_insert && mods.Input.shift
               && not (mods.Input.ctrl || mods.Input.meta)
@@ -4907,13 +4901,24 @@ let () =
         emit_dom (if down then "keydown" else "keyup") target fields;
         false
       end in
-      (* Dispatch a clipboard event so the document handlers receive the
-         same OS clipboard data as they would from a browser. *)
       if not prevented then
-        (match clipboard_action with
-         | Some `Copy -> emit_dom "copy" target []
-         | Some `Cut -> emit_dom "cut" target []
-         | Some `Paste ->
+        let standalone =
+          match clipboard_action with
+          | Some action when block_editor && target = Ui.focused ui ->
+              Native_embed.standalone_clipboard target action
+                ~read:Lui_shell.clipboard_read ~write:Lui_shell.clipboard_write
+          | _ -> None
+        in
+        (match standalone, clipboard_action with
+         | Some patches, _ -> apply_patches patches
+         | None, Some `Copy ->
+             (* Ctrl+Insert at a collapsed caret must not copy a block reference. *)
+             if not windows_clipboard_insert ||
+                Option.exists (fun editing -> Edit_model.has_selection editing.Editor_state.model)
+                  (Editor_state.editing ())
+             then emit_dom "copy" target []
+         | None, Some `Cut -> emit_dom "cut" target []
+         | None, Some `Paste ->
              let text =
                Option.value (Lui_shell.clipboard_read ()) ~default:""
              in
@@ -4955,7 +4960,7 @@ let () =
                  then clipboard_files () else []
                in
                emit_clipboard_paste target (Ui_dom_native.mime_clipboard_data ~files items)
-         | None -> ())
+         | None, None -> ())
     end
     )
   in
