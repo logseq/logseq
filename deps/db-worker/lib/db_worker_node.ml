@@ -339,6 +339,7 @@ let non_repo_methods =
   ; "thread-api/update-thread-atom"
   ; "thread-api/mobile-logs"
   ; "thread-api/get-user-rsa-key-pair"
+  ; "thread-api/reveal-user-rsa-private-key"
   ; "thread-api/init-user-rsa-key-pair"
   ; "thread-api/reset-user-rsa-key-pair"
   ; "thread-api/change-e2ee-password"
