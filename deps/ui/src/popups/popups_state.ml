@@ -364,7 +364,8 @@ let set_pv t pv = update t (fun v -> { v with pv })
 
 let cm_focus_return = ref None
 
-let capture_cm_focus () =
+let prepare_context_menu () =
+  Properties_state.close_transient_view_overlays ();
   cm_focus_return :=
     (if Ui_services.env_native_block_controls ()
      then Ui_services.dom_active_element ()
@@ -3158,7 +3159,7 @@ let selection_can_comment ~scope =
 ;;
 
 let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type = None) t ~scope ~ax ~atop ~abot ~block_id ~multi =
-  capture_cm_focus ();
+  prepare_context_menu ();
   let entries =
     (* cljs adds Developer tools only to the single-block menu *)
     let base =
@@ -3196,7 +3197,7 @@ let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type =
 ;;
 
 let open_cm_for_block ?math_tex t ~scope ~ax ~atop ~abot ~block_id ~entries ~highlighted =
-  capture_cm_focus ();
+  prepare_context_menu ();
   close_ac t;
   let flip = anchor_above atop abot in
   set_cm t (Some
@@ -3241,7 +3242,7 @@ let tag_entries ~title ~priv =
 
 let open_cm_tag t ~scope ~ax ~atop ~abot ~block_id ~tag_uuid ~tag_id ~tag_title
     ~priv =
-  capture_cm_focus ();
+  prepare_context_menu ();
   close_ac t;
   let flip = anchor_above atop abot in
   set_cm t (Some
@@ -3257,7 +3258,7 @@ let open_cm_tag t ~scope ~ax ~atop ~abot ~block_id ~tag_uuid ~tag_id ~tag_title
 (* cljs property/value.cljs: page-like reference values expose Open
    <title> and Open in sidebar instead of the owner block menu. *)
 let open_cm_property_ref t ~scope ~ax ~atop ~abot ~ref_uuid ~ref_title =
-  capture_cm_focus ();
+  prepare_context_menu ();
   close_ac t;
   let flip = anchor_above atop abot in
   set_cm t (Some

@@ -584,7 +584,7 @@ let matches_keystroke row keystroke =
 
 let visible_items ~keep ~keystroke ~query ~filter ~label =
   let matched = query_items ~query ~label in
-  if filter = All && keystroke = "" then matched
+  if filter = All && keystroke = "" && String.trim query = "" then matched
   else
     unique_rows matched
     |> List.filter_map (fun row ->

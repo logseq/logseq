@@ -622,7 +622,7 @@ let parse_hiccup (s : string) : html_node list =
   try hiccup_of_value (Edn_util.read_string s)
   with _ -> [ HText s ]
 
-let rec html_inline (inline : value) : html_node list =
+let rec html_inline page_prefix (inline : value) : html_node list =
   let t = ast_type inline in
   let c = ast_content inline in
   match t with
@@ -641,7 +641,7 @@ let rec html_inline (inline : value) : html_node list =
             | "Highlight" -> "mark"
             | _ -> "b"
           in
-          [ helem tag (List.concat_map html_inline (coll inline_coll)) ]
+          [ helem tag (List.concat_map (html_inline page_prefix) (coll inline_coll)) ]
       | _ -> [])
   | "Break_Line" | "Hard_Break_Line" -> [ helem "br" [] ]
   | "Verbatim" | "Code" -> [ helem "code" [ HText (value_string c) ] ]
@@ -650,8 +650,11 @@ let rec html_inline (inline : value) : html_node list =
   | "Plain" -> [ HText (value_string c) ]
   | "Link" ->
       let full_text = Option.value ~default:"" (mstr c "full_text") in
+      let url = coll (mget c "url") in
       let href =
-        match coll (mget c "url") with
+        match url with
+        | String "Page_ref" :: String page :: _ ->
+            Some (page_prefix ^ Common_util.encode_uri_component page)
         | String "Search" :: String s :: _ -> Some s
         | String "File" :: String s :: _ -> Some s
         | String "Complex" :: m :: _ ->
@@ -676,13 +679,18 @@ let rec html_inline (inline : value) : html_node list =
            in
            [ helem "img" ~attrs:[ "alt", label_text; "src", src ] [] ]
        | Some href, false ->
-           [ helem "a" ~attrs:[ "href", href ]
-               (List.concat_map html_inline (mcoll c "label")) ]
+           let label = List.concat_map (html_inline page_prefix) (mcoll c "label") in
+           let label =
+             match url, label with
+             | String "Page_ref" :: _, ([] | [ HText "" ]) -> [ HText full_text ]
+             | _ -> label
+           in
+           [ helem "a" ~attrs:[ "href", href ] label ]
        | None, _ -> [ helem "a" [ HText full_text ] ])
   | "Nested_link" -> [ helem "a" [ HText (Option.value ~default:"" (mstr c "content")) ] ]
   | "Target" -> [ helem "a" [ HText (value_string c) ] ]
-  | "Subscript" -> [ helem "sub" (List.concat_map html_inline (coll c)) ]
-  | "Superscript" -> [ helem "sup" (List.concat_map html_inline (coll c)) ]
+  | "Subscript" -> [ helem "sub" (List.concat_map (html_inline page_prefix) (coll c)) ]
+  | "Superscript" -> [ helem "sup" (List.concat_map (html_inline page_prefix) (coll c)) ]
   | "Footnote_Reference" ->
       let name = Option.value ~default:"" (mstr c "name") in
       [ helem "sup"
@@ -757,10 +765,19 @@ type html_item =
   }
 
 type html_builder =
-  { mutable roots_rev : html_item list
+  { page_prefix : string
+  ; mutable roots_rev : html_item list
   ; mutable stack : html_item list
   ; mutable current : html_item option
   }
+
+let html_builder options =
+  let page_prefix =
+    match mstr options "graph-name" with
+    | Some graph -> "logseq://graph/" ^ Common_util.encode_uri_component graph ^ "?page="
+    | None -> "#/page/"
+  in
+  { page_prefix; roots_rev = []; stack = []; current = None }
 
 let new_html_item level body = { level; body_rev = List.rev body; children_rev = [] }
 
@@ -788,36 +805,36 @@ let append_html_nodes (b : html_builder) (nodes : html_node list) : unit =
     let item = ensure_html_item b in
     item.body_rev <- List.rev nodes @ item.body_rev
 
-let html_inlines (inline_coll : value) : html_node list =
-  List.concat_map html_inline (coll inline_coll)
+let html_inlines b (inline_coll : value) : html_node list =
+  List.concat_map (html_inline b.page_prefix) (coll inline_coll)
 
-let rec render_html_list (list_items : value) : html_node =
+let rec render_html_list b (list_items : value) : html_node =
   helem "ul"
     (List.map
        (fun item ->
          let content =
            List.concat_map
-             (fun node -> html_content_blocks { node; meta = no_meta })
+             (fun node -> html_content_blocks b { node; meta = no_meta })
              (mcoll item "content")
          in
          let nested =
            match mcoll item "items" with
            | [] -> []
-           | items -> [ render_html_list (Vector items) ]
+           | items -> [ render_html_list b (Vector items) ]
          in
          helem "li" (content @ nested))
        (coll list_items))
 
-and html_table (ast_content : value) : html_node =
+and html_table b (ast_content : value) : html_node =
   let row tag row_v =
     helem "tr"
       (List.map
-         (fun col -> helem tag (html_inlines col))
+         (fun col -> helem tag (html_inlines b col))
          (coll row_v))
   in
   let header =
     [ helem "tr"
-        (List.map (fun col -> helem "th" (html_inlines col))
+        (List.map (fun col -> helem "th" (html_inlines b col))
            (mcoll ast_content "header")) ]
   in
   let rows =
@@ -827,20 +844,20 @@ and html_table (ast_content : value) : html_node =
   in
   helem "table" ~attrs:[ "style", "width:100%" ] (header @ rows)
 
-and html_quote (block_coll : value) : html_node =
+and html_quote b (block_coll : value) : html_node =
   helem "blockquote"
     (List.concat_map
-       (fun node -> html_content_blocks { node; meta = no_meta })
+       (fun node -> html_content_blocks b { node; meta = no_meta })
        (coll block_coll))
 
-and html_content_blocks (ast : block_ast) : html_node list =
+and html_content_blocks b (ast : block_ast) : html_node list =
   let t, c = pair_of ast in
   match t with
-  | "Paragraph" -> [ helem "p" (html_inlines c) ]
+  | "Paragraph" -> [ helem "p" (html_inlines b c) ]
   | "Paragraph_Sep" ->
       let n = value_int c |> Option.value ~default:0 in
       List.init (max 0 n) (fun _ -> helem "br" [])
-  | "List" -> [ render_html_list c ]
+  | "List" -> [ render_html_list b c ]
   | "Example" ->
       [ helem "pre" [ HText (String.concat "" (List.map value_string (coll c))) ] ]
   | "Src" ->
@@ -850,7 +867,7 @@ and html_content_blocks (ast : block_ast) : html_node list =
         | _ -> []
       in
       [ helem "pre" ~attrs [ HText (String.concat "" (List.map value_string (mcoll c "lines"))) ] ]
-  | "Quote" -> [ html_quote c ]
+  | "Quote" -> [ html_quote b c ]
   | "Latex_Fragment" -> [ html_latex_fragment c ]
   | "Latex_Environment" -> (
       match ast_rest ast.node with
@@ -868,12 +885,12 @@ and html_content_blocks (ast : block_ast) : html_node list =
       | [ name; inline_coll ] ->
           let name_s = value_string name in
           [ helem "div"
-              (html_inlines inline_coll
+              (html_inlines b inline_coll
                @ [ helem "sup" ~attrs:[ "id", "fnd." ^ name_s ]
                      [ HText (name_s ^ "↩") ] ]) ]
       | _ -> [])
   | "Horizontal_Rule" -> [ helem "hr" [] ]
-  | "Table" -> [ html_table c ]
+  | "Table" -> [ html_table b c ]
   | "Comment" -> [ HText ("<!---\n" ^ value_string c ^ "\n-->\n") ]
   | "Hiccup" -> parse_hiccup (value_string c)
   | "Directive" | "Results" | "Property_Drawer" | "Export" | "CommentBlock"
@@ -881,12 +898,12 @@ and html_content_blocks (ast : block_ast) : html_node list =
       []
   | "Heading" ->
       (* Inside list/quote content a heading contributes only its inline title. *)
-      html_inlines (mget c "title")
+      html_inlines b (mget c "title")
   | "Paragraph_line" -> invalid_arg "Paragraph_line is mldoc internal ast"
   | "" -> []
   | _ -> invalid_arg ("html block ast not implemented: " ^ t)
 
-let html_heading_body (c : value) : html_node list =
+let html_heading_body b (c : value) : html_node list =
   let prefix =
     (match mstr c "marker" with
      | Some marker when marker <> "" -> [ HText (marker ^ " ") ]
@@ -897,18 +914,18 @@ let html_heading_body (c : value) : html_node list =
         [ HText (priority_to_string priority ^ " ") ]
     | _ -> []
   in
-  prefix @ html_inlines (mget c "title")
+  prefix @ html_inlines b (mget c "title")
 
 let html_process (b : html_builder) (ast : block_ast) : unit =
   let t, c = pair_of ast in
   match t with
   | "Heading" ->
       let level = mint c "level" |> Option.value ~default:1 in
-      ignore (add_html_item b ~level ~body:(html_heading_body c))
+      ignore (add_html_item b ~level ~body:(html_heading_body b c))
   | "List" | "Paragraph" | "Paragraph_Sep" | "Example" | "Src" | "Quote"
   | "Latex_Fragment" | "Latex_Environment" | "Displayed_Math" | "Footnote_Definition"
   | "Horizontal_Rule" | "Table" | "Comment" | "Hiccup" ->
-      append_html_nodes b (html_content_blocks ast)
+      append_html_nodes b (html_content_blocks b ast)
   | "Directive" | "Results" | "Property_Drawer" | "Export" | "CommentBlock"
   | "Custom" | "Drawer" | "Raw_Html" ->
       ()
@@ -1046,7 +1063,7 @@ let rec render_html_item (out : Buffer.t) (depth : int) (item : html_item) : uni
 let html ~(resolvers : resolvers) ~(content : string) ~(format : string)
     ~(options : value) : string =
   let ast = prepare_ast ~resolvers ~content ~format ~options in
-  let builder = { roots_rev = []; stack = []; current = None } in
+  let builder = html_builder options in
   List.iter (html_process builder) ast;
   let roots = List.rev builder.roots_rev in
   let out = Buffer.create 1024 in
@@ -1061,15 +1078,15 @@ let append_html_content_ast ~(first : bool) (b : html_builder)
   let t, c = pair_of ast in
   match t with
   | "Heading" ->
-      if first then append_html_nodes b (html_heading_body c)
+      if first then append_html_nodes b (html_heading_body b c)
       else html_process b ast
-  | "Paragraph" when first -> append_html_nodes b (html_inlines c)
+  | "Paragraph" when first -> append_html_nodes b (html_inlines b c)
   | "Directive" | "Results" | "Property_Drawer" | "Export" | "CommentBlock"
   | "Custom" | "Drawer" | "Raw_Html" ->
       ()
   | "Paragraph_line" -> invalid_arg "Paragraph_line is mldoc internal ast"
   | "" -> ()
-  | _ -> append_html_nodes b (html_content_blocks ast)
+  | _ -> append_html_nodes b (html_content_blocks b ast)
 
 let rec render_html_export_node ~(resolvers : resolvers) ~(format : string)
     ~(options : value) (b : html_builder) (node : Export_file.export_node)
@@ -1094,7 +1111,7 @@ let rec render_html_export_node ~(resolvers : resolvers) ~(format : string)
 let html_tree ~(resolvers : resolvers) ~(nodes : Export_file.export_node list)
     ~(format : string) ~(options : value) : string =
   let nodes = filter_export_depth 1 (keep_only_depth options) nodes in
-  let builder = { roots_rev = []; stack = []; current = None } in
+  let builder = html_builder options in
   List.iter
     (fun node -> render_html_export_node ~resolvers ~format ~options builder node 1)
     nodes;
