@@ -5875,11 +5875,11 @@ let () =
       if opened then capture_dialog_seen := true
       else if !capture_dialog_seen then request_quit ();
       let shortcut = Atomic.exchange capture_shortcut_requested false in
-      (* Carbon consumes the global chord before SDL. Only submit when
-         the user was already typing in this window. *)
+      (* Carbon consumes the chord before SDL. The foreground panel owns
+         it even when blocks are selected and no editor has focus. *)
       if shortcut && !capture_visible && !window_has_focus && opened && not !quit_preparing
          && Ui.open_menu ui = 0 && (current_ime ()).Lui_ime.marked_text = ""
-         && Lui_store.kind store (Ui.focused ui) = "extension:logseq-editor"
+         && Dialogs_state.is_top "quick-add"
       then Native_embed.with_entry_lock Editor_actions.quick_add_blocks_to_today
       else if shortcut && !capture_visible && not !quit_preparing && opened then
         show_capture ()

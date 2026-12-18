@@ -3309,9 +3309,20 @@ let test_quick_add_opening (h : host) =
   Keymap_data.quick_capture_support := Some (fun _ -> true);
   check "The Quick Add editor accepts the global capture chord"
     (Editor_keys.quick_add_key_event chord);
+  let scope = S.selection_scope () in
+  reset_editor ();
+  A.select_single_in ~scope:"quick-add" "quick-note";
+  check "The capture chord still submits with a block selected"
+    (S.editing () = None && S.selection_active () && Editor_keys.quick_add_key_event chord);
+  Dialogs_state.open_ "help";
+  check "A dialog above Quick Add blocks the capture chord"
+    (not (Editor_keys.quick_add_key_event chord));
+  Dialogs_state.close_named "help";
+  A.clear_selection ~scope ();
+  check "The capture chord also works without a selection"
+    (Editor_keys.quick_add_key_event chord);
   Dialogs_state.close_named "quick-add";
   Runtime.worker := Some worker;
-  reset_editor ();
   check "The capture chord does not submit outside Quick Add"
     (not (Editor_keys.quick_add_key_event chord));
   Keymap_data.quick_capture_support := support;

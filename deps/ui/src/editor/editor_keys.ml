@@ -1294,6 +1294,12 @@ let blocked_default ~control ev =
           && not (contains (Keymap_data.effective_shortcut cid))
           && chord_may_run ~target:ev.Ui_services.target ~control ~title_tab editing cid)
 
+let quick_add_shortcut ~key ~meta ~ctrl ~shift ~alt =
+  let matches id = Keymap_data.matches_key id ~key ~meta ~ctrl ~shift ~alt in
+  matches "editor/quick-add" ||
+  (Keymap_data.quick_capture_enabled () && matches Keymap_data.quick_capture_id &&
+   Dialogs_state.ready () && Dialogs_state.is_top "quick-add")
+
 let on_normal_key ev =
   let key = ev_key ev in
   let shift = shift_held ev
@@ -1427,9 +1433,8 @@ let on_normal_key ev =
       | "x" when ev.Ui_services.meta && not shift ->
           ev.Ui_services.prevent_default ();
           run_cid "editor/cut"
-      | _ when Keymap_data.matches_key "editor/quick-add"
-                ~key:(shortcut_key ev) ~meta ~ctrl:ev.Ui_services.ctrl
-                ~shift ~alt ->
+      | _ when quick_add_shortcut ~key:(shortcut_key ev) ~meta
+                 ~ctrl:ev.Ui_services.ctrl ~shift ~alt ->
           ev.Ui_services.prevent_default ();
           A.quick_add ()
       | _ -> ())
@@ -1540,13 +1545,9 @@ type vertical_retry =
 let pending_vertical : vertical_retry option ref = ref None
 
 let quick_add_key_event (key : Edit_model.key_event) =
-  let matches id =
-    Keymap_data.matches_key id ~key:(shortcut_key_str key.key) ~meta:key.meta
-      ~ctrl:key.ctrl ~shift:key.shift ~alt:key.alt in
   not key.synthetic &&
-  (matches "editor/quick-add" ||
-   (Keymap_data.quick_capture_enabled () && matches Keymap_data.quick_capture_id &&
-    Option.exists (fun (editing : S.editing) -> editing.scope = "quick-add") (S.editing ())))
+  quick_add_shortcut ~key:(shortcut_key_str key.key) ~meta:key.meta
+    ~ctrl:key.ctrl ~shift:key.shift ~alt:key.alt
 
 let same_vertical_session p e =
   e.S.uuid = p.vr_uuid && e.S.scope = p.vr_scope && e.S.epoch == p.vr_epoch
