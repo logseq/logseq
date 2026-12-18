@@ -61,8 +61,8 @@
      :*idx (atom 0)
      ;; what the status line last said a pick did ("Read tag added")
      :*announcement (atom nil)
-     ;; lower-cased names whose "Convert … to tag" Esc turned down, while
-     ;; a `#name` in the input still names them
+     ;; lower-cased names whose "Convert … to tag" or "New tag" Esc turned
+     ;; down, while a `#name` in the input still names them
      :*declined (atom #{})
      :*catalog (atom nil)
      ;; the db's max-tx when the catalog was read
@@ -564,11 +564,15 @@
     "deleteHardLineBackward"})
 
 (defn- decline!
-  "Esc closed the picker: a \"Convert … to tag\" it offered was turned
-   down, so the Omnibox's list doesn't offer it again."
+  "Esc closed the picker: a \"Convert … to tag\" or \"New tag\" it offered
+   was turned down, so the Omnibox's list doesn't offer it again."
   [ctx]
-  (when-let [names (seq (keep #(when (:convert-page-to-tag? %)
-                                 (common-util/page-name-sanity-lc (:block/title %)))
+  (when-let [names (seq (keep #(cond
+                                 (:convert-page-to-tag? %)
+                                 (common-util/page-name-sanity-lc (:block/title %))
+
+                                 (:new-tag? %)
+                                 (common-util/page-name-sanity-lc (:tag-name %)))
                               (:rows (model ctx))))]
     (swap! (:*declined ctx) into names)))
 
@@ -580,8 +584,8 @@
   (close! ctx))
 
 (defn- forget-declined!
-  "Keep a turned-down Convert only while a `#name` in `value` names it: a
-   `#test` typed afresh may be converted again."
+  "Keep a turned-down Convert or New tag only while a `#name` in `value`
+   names it: a `#test` typed afresh may be converted or made again."
   [ctx value]
   (when (seq @(:*declined ctx))
     (let [named (set (keep #(when (tag-tokens/tag-token? %)
@@ -590,15 +594,22 @@
       (swap! (:*declined ctx) #(into #{} (filter named) %)))))
 
 (defn- declined?
-  [ctx page]
-  (contains? @(:*declined ctx) (common-util/page-name-sanity-lc (:block/title page))))
+  [ctx tag-name]
+  (contains? @(:*declined ctx) (common-util/page-name-sanity-lc (string/trim tag-name))))
 
 (defn list-offers-convert?
   "Whether the Omnibox's list may offer converting `page` to a tag: not
    while the picker's popover is up (Convert is its row then), nor once Esc
    there turned it down."
   [ctx page]
-  (not (or (popover-up? ctx) (declined? ctx page))))
+  (not (or (popover-up? ctx) (declined? ctx (:block/title page)))))
+
+(defn list-offers-new-tag?
+  "Whether the Omnibox's list may offer creating the tag `tag-name`: not
+   while the picker's popover is up (New tag is its row then), nor once Esc
+   there turned it down."
+  [ctx tag-name]
+  (not (or (popover-up? ctx) (declined? ctx tag-name))))
 
 (defn on-input!
   "After the input value changed (not while composing): typing `#` or ⌫ into

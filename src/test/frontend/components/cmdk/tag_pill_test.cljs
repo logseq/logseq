@@ -328,6 +328,53 @@
       (type! ctx "eded #essay" false)
       (is (tag-pill/list-offers-convert? ctx essay)))))
 
+(deftest esc-turns-down-a-new-tag-as-it-does-convert
+  (load-graph!)
+  (let [ctx (picker-ctx)
+        essay (db/get-case-page "Essay")]
+    (testing "`#zzq`: the picker offers New tag, and the list doesn't while it's up"
+      (type! ctx "#zzq" true)
+      (is (:new-tag? (:chosen (tag-pill/model ctx))))
+      (is (not (tag-pill/list-offers-new-tag? ctx "zzq"))))
+    (testing "the picker never opened (pasted): the list offers it"
+      (type! ctx "#zzq" false)
+      (is (tag-pill/list-offers-new-tag? ctx "zzq")))
+    (testing "Esc turned it down: the list doesn't offer it again, in any case"
+      (type! ctx "#zzq" true)
+      (#'tag-pill/decline! ctx)
+      (type! ctx "#zzq" false)
+      (is (not (tag-pill/list-offers-new-tag? ctx "zzq")))
+      (is (not (tag-pill/list-offers-new-tag? ctx "ZZQ")))
+      (is (tag-pill/list-offers-new-tag? ctx "zzqr") "only the name turned down"))
+    (testing "…until the token's text changes: a letter typed or deleted offers it again"
+      (#'tag-pill/forget-declined! ctx "#zzqr")
+      (is (tag-pill/list-offers-new-tag? ctx "zzqr"))
+      (type! ctx "#zzq" false)
+      (is (tag-pill/list-offers-new-tag? ctx "zzq") "deleted back to it, the name is new again")
+      (type! ctx "#zzq" true)
+      (#'tag-pill/decline! ctx)
+      (#'tag-pill/forget-declined! ctx "#zz")
+      (type! ctx "#zz" false)
+      (is (tag-pill/list-offers-new-tag? ctx "zz"))
+      (type! ctx "#zzq" false)
+      (is (tag-pill/list-offers-new-tag? ctx "zzq")))
+    (testing "Esc on a picker without New tag turns nothing down"
+      (type! ctx "#rea" true)
+      (#'tag-pill/decline! ctx)
+      (type! ctx "#zzq" false)
+      (is (tag-pill/list-offers-new-tag? ctx "zzq")))
+    (testing "the Convert decline still works beside it"
+      (type! ctx "#essay #zzq" true)
+      (#'tag-pill/decline! ctx)
+      (type! ctx "#essay" true)
+      (#'tag-pill/decline! ctx)
+      (type! ctx "#essay #zzq" false)
+      (is (not (tag-pill/list-offers-new-tag? ctx "zzq")))
+      (is (not (tag-pill/list-offers-convert? ctx essay)))
+      (#'tag-pill/forget-declined! ctx "#essay #zzqx")
+      (is (not (tag-pill/list-offers-convert? ctx essay)) "Essay still named")
+      (is (tag-pill/list-offers-new-tag? ctx "zzq")))))
+
 (defn- key-down
   "A keydown of `k` that records whether it was stopped."
   [k & {:keys [shift? meta? ctrl? repeat? composing?]}]

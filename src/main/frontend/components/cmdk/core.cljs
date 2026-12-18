@@ -307,10 +307,10 @@
 (defn- page-or-tag-items
   "Today's Create page / Create tag / Configure tag row, for text without
    tags or with nothing but one (`#Lecture`). While the picker's popover is
-   up for that one, making the tag (Create tag, Convert) is its alone."
+   up for that one, making the tag (Create tag, Convert) is its alone, and
+   once Esc there turned it down the list doesn't offer it either."
   [tag-ctx q tokens title]
-  (let [popover? (tag-pill/popover-up? tag-ctx)
-        sole-tag (tag-tokens/sole-tag q)
+  (let [sole-tag (tag-tokens/sole-tag q)
         class? (string/starts-with? (string/triml q) "#")
         class-name (string/trim (or sole-tag (tag-tokens/class-text (string/triml q))))
         ;; any case, or the tag it's an alias of
@@ -342,8 +342,10 @@
       (when (tag-pill/list-offers-convert? tag-ctx page-to-tag)
         [(assoc (convert-page-item page-to-tag) :show-tag? true)])
 
-      ;; …and its New tag row (one that can't be made keeps its reason here)
-      (and popover? class? (not class) (not invalid))
+      ;; …and its New tag row, likewise (one that can't be made keeps its
+      ;; reason here)
+      (and class? (not class) (not invalid)
+           (not (tag-pill/list-offers-new-tag? tag-ctx class-name)))
       nil
 
       (and (or class? class (nil? (db/get-page q)))
