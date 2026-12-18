@@ -1081,11 +1081,11 @@ let ensure_empty_download_db invoke_config repo =
       Cli_effect.pure (Error (graph_db_not_empty repo count))
   | _ -> Cli_effect.pure (Ok ())
 
-let invoke_download_graph mode _config invoke_config repo graph_id graph_e2ee
-    subscription =
+let invoke_download_graph mode invoke_config repo graph_id graph_e2ee
+    ~schema_version subscription =
   Cli_effect.finally
     ( Transport.thread_api_db_sync_download_graph_by_id invoke_config ~repo
-        ~graph_id ~graph_e2ee
+        ~graph_id ~graph_e2ee ~schema_version
     >>= fun result ->
       Cli_effect.pure
         (match tagged_error_value result with
@@ -1110,6 +1110,11 @@ let execute_download_with_remote mode config repo graph progress
            (remote_graph_not_found graph))
   | Some graph_id -> (
       let graph_e2ee = remote_graph_e2ee remote_graph in
+      let schema_version =
+        Option.bind
+          (Edn_util.get remote_graph "schema-version")
+          Edn_util.as_string
+      in
       Server_runtime.ensure_server config repo ~create_empty_db:true
       >>= function
       | Error err ->
@@ -1139,8 +1144,8 @@ let execute_download_with_remote mode config repo graph progress
                   maybe_connect_download_progress config download_invoke_config
                     ~enabled:progress_enabled ~graph_id
                   >>= fun subscription ->
-                  invoke_download_graph mode config download_invoke_config repo
-                    graph_id graph_e2ee subscription)))
+                  invoke_download_graph mode download_invoke_config repo
+                    graph_id graph_e2ee ~schema_version subscription)))
 
 let execute_download mode config repo graph progress progress_explicit
     e2ee_password =
