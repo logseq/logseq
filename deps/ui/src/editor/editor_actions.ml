@@ -4142,13 +4142,13 @@ let move_qa_blocks_to_today repo uuids =
         (I18n.t "journal/add-blocks-to-today-success");
       Js.Promise.resolve ()
 
-let quick_add_submitting = ref false
+let quick_add_busy = ref false
 
 (* cljs quick-add-blocks!: save the live edit, then move everything *)
 let quick_add_blocks_to_today () =
   match (Runtime.model ()).Model.repo with
-  | Some repo when not !quick_add_submitting ->
-      quick_add_submitting := true;
+  | Some repo when not !quick_add_busy ->
+      quick_add_busy := true;
       let submit =
         after_pending_input (fun () ->
           match List.filter_map (fun b -> b.Model.block_uuid)
@@ -4162,10 +4162,10 @@ let quick_add_blocks_to_today () =
       ignore
         (submit
          |> Js.Promise.then_ (fun () ->
-              quick_add_submitting := false;
+              quick_add_busy := false;
               Js.Promise.resolve ())
          |> Js.Promise.catch (fun error ->
-              quick_add_submitting := false;
+              quick_add_busy := false;
               Ui_services.log_error ("Quick add failed", error);
               Toast.error (I18n.t "ui/save-changes-error");
               Js.Promise.resolve ()))

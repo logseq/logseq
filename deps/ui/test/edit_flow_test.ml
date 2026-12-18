@@ -3303,9 +3303,18 @@ let test_quick_add_opening (h : host) =
   let* () = settle h 40 in
   check "Quick Add opens its dialog and edits its last existing note"
     (Dialogs_state.is_open "quick-add" && S.editing_uuid () = Some "quick-note");
+  let support = !Keymap_data.quick_capture_support in
+  let mac = Ui_services.env_is_mac () in
+  let chord = EM.key_ev ~shift:true ~meta:mac ~ctrl:(not mac) "l" in
+  Keymap_data.quick_capture_support := Some (fun _ -> true);
+  check "The Quick Add editor accepts the global capture chord"
+    (Editor_keys.quick_add_key_event chord);
   Dialogs_state.close_named "quick-add";
   Runtime.worker := Some worker;
   reset_editor ();
+  check "The capture chord does not submit outside Quick Add"
+    (not (Editor_keys.quick_add_key_event chord));
+  Keymap_data.quick_capture_support := support;
   Js.Promise.resolve ()
 
 let test_page_icon_refresh (h : host) =

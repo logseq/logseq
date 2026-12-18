@@ -89,14 +89,16 @@ let load_capture repo =
   end
   else Js.Promise.reject (Failure "Quick add page is unavailable")
 
-(* Keep the current editor mounted until all pending input has been saved.
-   Never show a previous graph's blocks against a new worker connection. *)
-let switching_capture = ref false
-
-let switch_capture repo =
+(* Keep the panel mounted, but prevent edits until both the worker and
+   the draft belong to the new graph. Restore the old connection on failure. *)
+let switch_capture ~set_busy repo =
   let previous = Runtime.repo () in
-  if repo <> previous && not !switching_capture && not !Editor_actions.quick_add_submitting then begin
-    switching_capture := true;
+  if repo <> previous && not !Editor_actions.quick_add_busy then begin
+    let busy value =
+      Editor_actions.quick_add_busy := value;
+      set_busy value
+    in
+    busy true;
     let open_capture target =
       let* config = Graph.open_graph ~drain:false target in
       let* () = ensure_today_journal target in
@@ -107,29 +109,25 @@ let switch_capture repo =
     let change () =
       let* repos = Graph.list_graphs () in
       Runtime.send (Action.Repos_loaded repos);
-      if not (List.mem repo repos) then Js.Promise.reject (Failure "Window graph is unavailable")
-      else Editor_actions.after_pending_input (fun () ->
-        if not (Dialogs_state.is_open "quick-add") then Js.Promise.resolve ()
-        else begin
-          Dialogs_state.close_named "quick-add";
-          Quick_add_state.reset ();
-          open_capture repo
-        end)
-    in
-    ignore (change ()
-      |> Js.Promise.catch (fun error ->
-        Ui_services.log_error ("Quick capture graph switch failed", error);
-        if Dialogs_state.is_open "quick-add" then begin
-          Toast.error (I18n.t "ui/save-changes-error");
-          Js.Promise.resolve ()
-        end else begin
+      if not (List.mem repo repos) then begin
+        Toast.error (I18n.t "graph/load-error");
+        Js.Promise.resolve ()
+      end else Editor_actions.after_pending_input (fun () ->
+        open_capture repo
+        |> Js.Promise.catch (fun error ->
+          Ui_services.log_error ("Quick capture graph switch failed", error);
           Toast.error (I18n.t "graph/load-error");
           open_capture previous
-        end)
-      |> Js.Promise.then_ (fun () -> switching_capture := false; Js.Promise.resolve ())
+          |> Js.Promise.catch (fun restore_error ->
+            Dialogs_state.close_named "quick-add";
+            Js.Promise.reject restore_error)))
+    in
+    ignore (change ()
+      |> Js.Promise.then_ (fun () -> busy false; Js.Promise.resolve ())
       |> Js.Promise.catch (fun error ->
-        switching_capture := false;
-        Ui_services.log_error ("Quick capture graph restore failed", error);
+        busy false;
+        Ui_services.log_error ("Quick capture draft save or restore failed", error);
+        Toast.error (I18n.t "ui/save-changes-error");
         Js.Promise.resolve ()))
   end
 
