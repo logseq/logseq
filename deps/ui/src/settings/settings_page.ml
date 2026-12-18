@@ -1648,7 +1648,8 @@ module Account_settings = struct
                        [row ~gap:12
                           [button (T.t "ui/logout") (fun () ->
                                run ctx (Rtc_flows.sign_out ())
-                                 ~ok:(fun () -> Dialogs_state.close_named "settings") ~error:ignore);
+                                 ~ok:(fun () -> Dialogs_state.close_named "settings")
+                                 ~error:(fun () -> Toast.error (T.t "account/sign-out-error")));
                            disabled (T.t "account/reset-password")];
                         disabled (T.t "account/delete-account")]]))
            (Signal.value info)]

@@ -105,7 +105,17 @@ let field_value fields key =
   | Some Wire.Nil | None -> None
   | Some v -> Some v
 
+let desktop_session () = state_string "auth/desktop-session"
+
 let merge_app_state fields =
+  (* A CLI login replaces the desktop owner even if it supplies the same
+     credentials. Partial state updates and worker token renewals do not. *)
+  let fields =
+    if List.exists (fun (key, _) -> field_key_name key = Some "auth/refresh-token") fields
+       && field_value fields "auth/desktop-session" = None
+    then (Wire.Keyword "auth/desktop-session", Wire.Nil) :: fields
+    else fields
+  in
   let same_session =
     match field_value fields "auth/refresh-token" with
     | Some (Wire.String refresh) when refresh <> "" ->

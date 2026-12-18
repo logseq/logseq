@@ -76,30 +76,26 @@ let daemon_bin () =
 (* ---------- server-list ---------- *)
 
 (* server-list lines: "<pid> <port>" *)
-let read_server_list () : (int * int) list =
+let server_entries ?(on_invalid = ignore) () =
+  let parse line =
+    match String.split_on_char ' ' (String.trim line) |> List.filter ((<>) "") with
+    | [ pid; port ] -> (
+        match int_of_string_opt pid, int_of_string_opt port with
+        | Some pid, Some port when pid > 0 && port > 0 -> Some (pid, port)
+        | _ -> on_invalid (); None)
+    | [] -> None
+    | _ -> on_invalid (); None
+  in
   let path = server_list_path () in
-  if not (Sys.file_exists path) then []
-  else
-    try
-      let ic = open_in_bin path in
-      let rec lines acc =
-        match input_line ic with
-        | line -> lines (line :: acc)
-        | exception End_of_file -> close_in ic; List.rev acc
-        | exception _ -> close_in ic; List.rev acc
-      in
-      lines []
-      |> List.filter_map (fun line ->
-             match
-               String.split_on_char ' ' (String.trim line)
-               |> List.filter (fun s -> s <> "")
-             with
-             | [ pid; port ] -> (
-                 match int_of_string_opt pid, int_of_string_opt port with
-                 | Some pid, Some port -> Some (pid, port)
-                 | _ -> None)
-             | _ -> None)
-    with _ -> []
+  match Unix.openfile path [Unix.O_RDONLY; Unix.O_CLOEXEC] 0 with
+  | exception Unix.Unix_error (Unix.ENOENT, _, _) -> []
+  | fd ->
+      let ic = Unix.in_channel_of_descr fd in
+      Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+          In_channel.input_lines ic |> List.filter_map parse)
+
+let read_server_list () =
+  try server_entries () with _ -> []
 
 let port_for_pid pid =
   match
@@ -373,34 +369,27 @@ let http_get ~(port : int) ~(path : string) : (int * string) option =
     None
 
 (* /healthz identifies the ready worker and its canonical storage. *)
-let probe_daemon ~(pid : int) ~(port : int) ~key : bool =
-  let root, graphs, lifecycle, repo = key in
+let daemon_identity ~pid ~port =
   match http_get ~port ~path:"/healthz" with
   | Some (status, body) when status >= 200 && status < 300 -> (
       try
-        match Yojson.Safe.from_string body with
-        | `Assoc kvs ->
-            let field name = List.assoc_opt name kvs in
-            field "repo" = Some (`String repo)
-            && field "status" = Some (`String "ready")
-            && field "pid" = Some (`Int pid)
-            && field "port" = Some (`Int port)
-            && (match field "storage" with
-                | Some (`Assoc storage) ->
-                    let path name =
-                      match List.assoc_opt name storage with
-                      | Some (`String p)
-                        when p <> "" && not (Filename.is_relative p) ->
-                          Some (Unix.realpath p)
-                      | _ -> None
-                    in
-                    path "root" = Some root
-                    && path "graphsDir" = Some graphs
-                    && path "lifecycleDir" = Some lifecycle
-                | _ -> false)
-        | _ -> false
-      with _ -> false)
-  | _ -> false
+        let open Yojson.Safe.Util in
+        let health = Yojson.Safe.from_string body in
+        let storage = member "storage" health in
+        let path name =
+          let p = member name storage |> to_string in
+          if p = "" || Filename.is_relative p then invalid_arg "daemon storage";
+          Unix.realpath p
+        in
+        if member "status" health = `String "ready"
+           && member "pid" health = `Int pid && member "port" health = `Int port
+        then Some (path "root", path "graphsDir", path "lifecycleDir",
+                   member "repo" health |> to_string)
+        else None
+      with _ -> None)
+  | _ -> None
+
+let probe_daemon ~pid ~port ~key = daemon_identity ~pid ~port = Some key
 
 let find_live_daemon key : (int * int * string) option =
   let entries = read_server_list () in
@@ -651,20 +640,7 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
 (* ---------- http ---------- *)
 
 (* minimal blocking HTTP over a socket; localhost only *)
-let http_post ~(host : string) ~(port : int) ~(path : string)
-    ~(body : string) : (int * string) =
-  let addr = Unix.ADDR_INET (Unix.inet_addr_of_string host, port) in
-  let ic, oc = Unix.open_connection addr in
-  Unix.set_close_on_exec (Unix.descr_of_in_channel ic);
-  let req =
-    Printf.sprintf
-      "POST %s HTTP/1.1\r\nHost: %s:%d\r\nContent-Type: \
-       application/json\r\nContent-Length: %d\r\nConnection: \
-       close\r\n\r\n%s"
-      path host port (String.length body) body
-  in
-  output_string oc req;
-  flush oc;
+let read_post_response ic =
   (* status line *)
   let status_line = input_line ic in
   let status =
@@ -717,8 +693,28 @@ let http_post ~(host : string) ~(port : int) ~(path : string)
        done
      with End_of_file -> ())
   end;
-  Unix.close (Unix.descr_of_in_channel ic);
   (status, Buffer.contents buf)
+
+let http_post ~timeout ~(host : string) ~(port : int) ~(path : string)
+    ~(body : string) : (int * string) =
+  let addr = Unix.ADDR_INET (Unix.inet_addr_of_string host, port) in
+  let ic, oc = Unix.open_connection addr in
+  let fd = Unix.descr_of_in_channel ic in
+  Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+      Unix.set_close_on_exec fd;
+      Option.iter (fun seconds ->
+          Unix.setsockopt_float fd Unix.SO_RCVTIMEO seconds;
+          Unix.setsockopt_float fd Unix.SO_SNDTIMEO seconds) timeout;
+      let req =
+        Printf.sprintf
+          "POST %s HTTP/1.1\r\nHost: %s:%d\r\nContent-Type: \
+           application/json\r\nContent-Length: %d\r\nConnection: \
+           close\r\n\r\n%s"
+          path host port (String.length body) body
+      in
+      output_string oc req;
+      flush oc;
+      read_post_response ic)
 
 type sse_state =
   { stopped : bool Atomic.t
@@ -805,7 +801,7 @@ let host_port base_url =
 let download_error code =
   Wire.Tagged ("error", Wire.Map [ Wire.kw "code", Wire.kw code ])
 
-let post_invoke (base_url : string) (name : string) (args : Wire.t list)
+let post_request ?timeout (base_url : string) (name : string) (args : Wire.t list)
     : Wire.t Js.Promise.t =
   let p, resolve, reject = Js.Promise.pending () in
   let host, port = host_port base_url in
@@ -820,7 +816,7 @@ let post_invoke (base_url : string) (name : string) (args : Wire.t list)
     (Thread.create
        (fun () ->
          try
-           let _status, resp = http_post ~host ~port ~path:"/v1/invoke" ~body in
+           let status, resp = http_post ~timeout ~host ~port ~path:"/v1/invoke" ~body in
            boot_mark ("invoke " ^ name ^ " done");
            let j = Js.Json.parseExn resp in
            let ok =
@@ -828,7 +824,7 @@ let post_invoke (base_url : string) (name : string) (args : Wire.t list)
              | Some v -> Js.Json.decodeBoolean v = Some true
              | None -> false
            in
-           if not ok then
+           if not ok || status < 200 || status >= 300 then
              let field name =
                Option.bind (json_field "error" j)
                  (fun e -> Option.bind (json_field name e) Js.Json.decodeString)
@@ -859,6 +855,90 @@ let post_invoke (base_url : string) (name : string) (args : Wire.t list)
            Host.enqueue (fun () -> reject e))
        ());
   p
+
+(* Stamp only native graph-worker auth publications. A refresh token is
+   stable across worker-side renewal and desktop restarts. Logout sends
+   only its fingerprint, never the credentials, to other daemons. *)
+let desktop_session () =
+  Option.map sha256_hex (Platform_native.local_storage_get "refresh-token")
+
+let auth_write : [ `Login | `Logout ] option ref = ref None
+let auth_posts = Hashtbl.create 4
+let logout_timeout_seconds = 10
+
+let post_invoke base name args =
+  let publish state make_args =
+    match state, Wire.map_get_string state "auth/refresh-token" with
+    | Wire.Map fields, Some refresh when refresh <> "" ->
+        if !auth_write = Some `Logout || Platform_native.local_storage_get "refresh-token" <> Some refresh
+        then Js.Promise.reject (Failure "Desktop session changed")
+        else begin
+          let owner = Wire.kw "auth/desktop-session", Wire.String (sha256_hex refresh) in
+          let request = post_request base name (make_args (Wire.Map (owner :: fields))) in
+          let id = Host.random_uuid () in
+          let finish _ = Hashtbl.remove auth_posts id; Js.Promise.resolve () in
+          let settled = Js.Promise.chain request finish finish in
+          Hashtbl.add auth_posts id settled;
+          request
+        end
+    | _ -> post_request base name args
+  in
+  match name, args with
+  | "thread-api/sync-app-state", [state] -> publish state (fun s -> [s])
+  | "thread-api/ensure-id&access-token", [repo; state] -> publish state (fun s -> [repo; s])
+  | "thread-api/db-sync-list-remote-graphs", [state; config] -> publish state (fun s -> [s; config])
+  | _ -> post_request base name args
+
+(* Scan the registry off the UI thread, including daemons detached by a
+   graph switch. Only a definitively dead process is safe to skip on a
+   failed probe. Never attach, spawn, or shut down a worker here. *)
+let process_exited pid =
+  (* OCaml on Windows uses process handles rather than numeric PIDs. *)
+  if Sys.win32 then false
+  else
+    try Unix.kill pid 0; false with
+    | Unix.Unix_error (Unix.ESRCH, _, _) -> true
+    | Unix.Unix_error _ -> false
+
+let logout_targets () =
+  let result, resolve, reject = Js.Promise.pending () in
+  ignore (Thread.create (fun () ->
+    try
+      let root, graphs, lifecycle, _ = attachment_key "" in
+      let complete = ref true in
+      let entries = server_entries ~on_invalid:(fun () -> complete := false) () in
+      let ports = entries |> List.filter_map (fun (pid, port) ->
+        match daemon_identity ~pid ~port with
+        | Some (r, g, l, _) ->
+            if (r, g, l) = (root, graphs, lifecycle) then Some port else None
+        | None ->
+            if not (process_exited pid) then complete := false;
+            None)
+      in
+      Host.enqueue (fun () -> resolve (ports, !complete))
+    with e -> Host.enqueue (fun () -> reject e)) ());
+  result
+
+let logout session =
+  let pending = Hashtbl.to_seq_values auth_posts |> Array.of_seq in
+  (* A publication already sent over a different socket can arrive after
+     logout. Drain these first, but still contact every worker on timeout. *)
+  let deadline, expire, _ = Js.Promise.pending () in
+  let timer = Host.set_timeout (fun () -> expire false) (1000 * logout_timeout_seconds) in
+  let drained = Js.Promise.then_ (fun _ -> Js.Promise.resolve true) (Js.Promise.all pending) in
+  let* settled = Js.Promise.race [|drained; deadline|] in
+  Host.clear_timeout timer;
+  let* ports, complete = logout_targets () in
+  let invalidate port =
+    let base = "http://127.0.0.1:" ^ string_of_int port in
+    (let* ack = post_request ~timeout:(float_of_int logout_timeout_seconds)
+         base "thread-api/db-sync-logout" [Wire.String session] in
+     Js.Promise.resolve (Option.is_some (Wire.as_bool ack)))
+    |> Js.Promise.catch (fun _ -> Js.Promise.resolve false)
+  in
+  let* results = Js.Promise.all (Array.map invalidate (Array.of_list ports)) in
+  if settled && complete && Array.for_all Fun.id results then Js.Promise.resolve ()
+  else Js.Promise.reject (Failure "Incomplete desktop logout")
 
 let ordered_write_method = function
   | "thread-api/transact" | "thread-api/apply-outliner-ops"
@@ -963,8 +1043,14 @@ let flush_pending (t : transport) : unit Js.Promise.t =
     if Queue.is_empty t.pending then Js.Promise.resolve ()
     else
       let name, args = Queue.take t.pending in
-      let* _ = post_invoke t.base_url name args in
-      loop ()
+      (* A login queued before the first attachment can outlive logout. *)
+      match name, args with
+      | "thread-api/sync-app-state", [state]
+        when Wire.map_get_string state "auth/refresh-token"
+             <> Platform_native.local_storage_get "refresh-token" -> loop ()
+      | _ ->
+          let* _ = post_invoke t.base_url name args in
+          loop ()
   in
   loop ()
 
@@ -1118,7 +1204,7 @@ let shutdown_download_worker base exited =
   let host, port = host_port base in
   ignore (Thread.create (fun () ->
       try
-        let status, _ = http_post ~host ~port ~path:"/v1/shutdown" ~body:"" in
+        let status, _ = http_post ~timeout:None ~host ~port ~path:"/v1/shutdown" ~body:"" in
         if status <> 200 then failwith "Download worker shutdown rejected";
         (* Shutdown acknowledges before releasing graph ownership. Keep
            the download reserved until the owned child has exited. *)
