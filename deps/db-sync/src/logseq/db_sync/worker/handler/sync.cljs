@@ -89,10 +89,12 @@
   (let [sql (.-sql self)]
     (p/loop []
       (when-let [deletions (seq (storage/pending-asset-deletions sql))]
-        ;; A later entry in the batch may have restored the asset.
+        ;; Semantic uploads use the original extension. Sync uploads use
+        ;; the URL pathname, which escapes spaces and non-ASCII characters.
         (p/let [_ (p/all (for [[id ext] deletions
-                               :when (not (d/entity @(.-conn self) [:block/uuid id]))]
-                           (.delete bucket (str graph-id "/" id "." ext))))]
+                               :when (not (d/entity @(.-conn self) [:block/uuid id]))
+                               suffix (distinct [ext (js/encodeURI ext) (js/encodeURIComponent ext)])]
+                           (.delete bucket (str graph-id "/" id "." suffix))))]
           (storage/complete-asset-deletions! sql deletions)
           (p/recur))))))
 
