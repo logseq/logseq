@@ -1788,7 +1788,8 @@
 (defn- combobox-aria
   "The input's combobox state: the tag picker's while that is up (the
    picker reports it), else the results list's, with the row
-   `result-group` highlights as its active descendant."
+   `result-group` highlights as its active descendant (named on the input
+   only once it is in the page: `sync-active-descendant!`)."
   [state shown-items highlighted-item focus-source default-item' picker-aria]
   (or picker-aria
       (let [active (or highlighted-item (when (= :keyboard focus-source) default-item'))]
@@ -1797,6 +1798,20 @@
          :active-descendant (when active
                               (some #(when (= % active) (option-id state (:item-index %)))
                                     shown-items))})))
+
+(defn- sync-active-descendant!
+  "Names the active option on the input (aria-activedescendant) only while
+   that option is in the page, never an id with nothing behind it: a row
+   of the lazily drawn Nodes list isn't until it scrolls near (the highlight
+   can wrap to the far end, which the list doesn't scroll to), nor the tag
+   picker's before its popover is up."
+  [state]
+  (when-let [^js input @(::input-ref state)]
+    (let [id @(::active-descendant state)]
+      (if (and id (.getElementById (.-ownerDocument input) id))
+        (when (not= id (.getAttribute input "aria-activedescendant"))
+          (.setAttribute input "aria-activedescendant" id))
+        (.removeAttribute input "aria-activedescendant")))))
 
 ;; --- Synchronous keyboard highlight DOM manipulation ---
 ;; React/Rum re-renders asynchronously (via rAF). When a keydown fires,
@@ -2329,6 +2344,21 @@
                                    [])
         [preview-enabled?] (hooks/use-atom (::preview-enabled? state))
         tag-ctx (::tag-ctx state)]
+    ;; The active option is named in the commit that changes it, if it's
+    ;; drawn; one drawn later (a lazy row, the picker's popover) once it is,
+    ;; and one taken out of the page no longer.
+    (hooks/use-layout-effect!
+     (fn []
+       (reset! (::active-descendant state) active-descendant)
+       (sync-active-descendant! state)
+       js/undefined)
+     [active-descendant])
+    (hooks/use-effect!
+     (fn []
+       (let [observer (js/MutationObserver. #(sync-active-descendant! state))]
+         (.observe observer js/document.body #js {:childList true :subtree true})
+         #(.disconnect observer)))
+     [])
     (hooks/use-effect! (fn []
                          (reset! (::all-items-cache state) (vec all-items))
                          (when highlighted-item
@@ -2368,13 +2398,13 @@
         :spellCheck false
         :placeholder (input-placeholder)
         ;; the combobox of the results list, or of the tag picker's while
-        ;; that is up (see `combobox-aria`)
+        ;; that is up (see `combobox-aria`); its aria-activedescendant is
+        ;; `sync-active-descendant!`'s
         :role "combobox"
         :aria-autocomplete "list"
         :aria-label (input-placeholder)
         :aria-expanded expanded?
         :aria-controls controls
-        :aria-activedescendant active-descendant
         :ref #(when-not @input-ref (reset! input-ref %))
         :on-change (fn [e]
                      (let [new-value (.-value (.-target e))
@@ -3261,6 +3291,9 @@
       {::ref (atom nil)
        ;; per Omnibox: the modal and the sidebar search can both be open
        ::listbox-id (str "cmdk-results-" (random-uuid))
+       ;; the option the input names as active, once it's in the page
+       ;; (see `sync-active-descendant!`)
+       ::active-descendant (atom nil)
        ::filter !filter
        ::input !input
        ::input-ref (atom nil)

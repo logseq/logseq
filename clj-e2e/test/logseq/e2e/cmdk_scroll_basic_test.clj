@@ -2,6 +2,7 @@
   "E2E tests for Cmd+K scroll & highlight behavior."
   (:require
    [clojure.test :refer [deftest testing is use-fixtures]]
+   [logseq.e2e.api :refer [ls-api-call!]]
    [logseq.e2e.assert :as assert]
    [logseq.e2e.fixtures :as fixtures]
    [logseq.e2e.keyboard :as k]
@@ -9,7 +10,8 @@
    [logseq.e2e.util :as util]
    [wally.main :as w])
   (:import (com.microsoft.playwright Locator Locator$GetByRoleOptions Page$GetByRoleOptions)
-           (com.microsoft.playwright.options AriaRole)))
+           (com.microsoft.playwright.options AriaRole)
+           (java.util.regex Pattern)))
 
 (use-fixtures :once fixtures/open-page)
 (use-fixtures :each fixtures/new-logseq-page fixtures/validate-graph)
@@ -213,3 +215,79 @@
             (k/arrow-up)
             (util/wait-timeout 100)
             (is (= first-row (assert-highlight-is-the-selected-option)) "and back to the first")))))))
+
+;; ---------------------------------------------------------------------------
+;; The active descendant never names a row that isn't drawn
+;;
+;; Nodes rows are drawn lazily, as they scroll near. ↑ from the top wraps the
+;; highlight to the far end of a long list, which the list doesn't scroll to
+;; while those rows aren't drawn: the input's aria-activedescendant must then
+;; be absent, not an id with nothing behind it. In every frame it is either
+;; absent or names an option in the page that is aria-selected.
+;; ---------------------------------------------------------------------------
+
+(defn- start-active-descendant-sampler!
+  "From the next frame on, notes in each frame the input's active
+   descendant and whether it is absent or an option in the page marked
+   selected."
+  []
+  (w/eval-js
+   (str "(() => {
+           const log = window.__activeFrames = [];
+           window.__activeSampling = true;
+           const loop = () => {
+             const id = document.querySelector('" input "')?.getAttribute('aria-activedescendant') ?? null;
+             const el = id && document.getElementById(id);
+             log.push({id, ok: !id || (!!el && el.getAttribute('role') === 'option'
+                                       && el.getAttribute('aria-selected') === 'true')});
+             if (window.__activeSampling) requestAnimationFrame(loop);
+           };
+           requestAnimationFrame(loop);
+         })()")))
+
+(defn- stop-active-descendant-sampler!
+  "The frames noted since `start-active-descendant-sampler!`."
+  []
+  (vec (w/eval-js "(() => { window.__activeSampling = false; return window.__activeFrames; })()")))
+
+(deftest cmdk-active-descendant-never-names-an-undrawn-row
+  (testing "↑ ↓ through the far end of a long, lazily drawn list: the active descendant is drawn and selected, or absent"
+    (dotimes [i 80]
+      (ls-api-call! :editor.createPage (str "cmdkfar" i) nil {:redirect false}))
+    (util/search "cmdkfar")
+    (let [listbox (.getByRole (w/get-page) AriaRole/LISTBOX
+                              (-> (Page$GetByRoleOptions.) (.setName "Search results") (.setExact true)))
+          option (fn [name]
+                   (.getByRole ^Locator listbox AriaRole/OPTION
+                               (if (instance? Pattern name)
+                                 (.setName (Locator$GetByRoleOptions.) ^Pattern name)
+                                 (by-role-name name))))]
+      ;; nodes only, all 80 of them
+      (w/click (option #"^Search only nodes"))
+      (assert/assert-is-visible (option "cmdkfar0"))
+      (k/press "ControlOrMeta+ArrowDown")
+      (assert/assert-is-visible (.getByRole ^Locator listbox AriaRole/GROUP (by-role-name "Nodes")))
+      (util/wait-timeout 500)
+      (is (< (util/count-elements (str scroll-container " [role=option]")) 80)
+          "the rows far down aren't drawn yet")
+
+      (start-active-descendant-sampler!)
+      ;; up past the top: the highlight wraps to the far end, rows not drawn
+      (dotimes [_ 4]
+        (k/arrow-up)
+        (util/wait-timeout 150))
+      (util/wait-timeout 1000)
+      ;; and down again, past the end, back to the drawn top
+      (dotimes [_ 6]
+        (k/arrow-down)
+        (util/wait-timeout 150))
+      (util/wait-timeout 500)
+      (let [frames (stop-active-descendant-sampler!)
+            bad (remove #(get % "ok") frames)]
+        (is (< 30 (count frames)) "frames were sampled")
+        (is (zero? (count bad))
+            (str (count bad) " frames named a missing or unselected option, e.g. "
+                 (get (first bad) "id"))))
+
+      (testing "back on a drawn row, the input names it again"
+        (assert-highlight-is-the-selected-option)))))
