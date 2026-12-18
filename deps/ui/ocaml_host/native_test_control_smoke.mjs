@@ -94,6 +94,9 @@ if (quickCapture) {
       return editing && editing.uuid !== draft.uuid && editing;
     });
     await request('type', {text: 'Second'});
+    await until('the second draft input', async () =>
+      (await request('state')).editing?.text === 'Second');
+    await request('wait');
     for (const label of ['Todo', 'Doing', 'Done']) {
       await key('Return', 'Meta');
       await until(`task status ${label}`, async () => (await nodes({kind: 'button', label})).length);
@@ -104,7 +107,17 @@ if (quickCapture) {
       const {editing} = await request('state');
       return editing && editing.uuid !== second.uuid && editing;
     });
-    await key('Escape');
+    // Enter publishes the new editor before its structural operation finishes.
+    // Escape selects that row asynchronously once the insertion is committed.
+    const selectRow = async uuid => {
+      await key('Escape');
+      await until('the active draft block to become selected', async () => {
+        const {editing, selected} = await request('state');
+        return !editing && selected.length === 1 && selected[0] === uuid;
+      });
+    };
+    await request('wait');
+    await selectRow(third.uuid);
     await key('Up', 'Shift');
     await until('two selected draft blocks', async () => (await request('state')).selected.length === 2);
     await key('Backspace');
@@ -112,7 +125,7 @@ if (quickCapture) {
       (await request('state')).editing?.uuid === draft.uuid &&
       !(await row(second.uuid)).length && !(await row(third.uuid)).length);
     assert.equal((await row(draft.uuid))[0].id, first.id);
-    await key('Escape');
+    await selectRow(draft.uuid);
     await key('Backspace');
     await until('a fresh editor after deleting the last block', async () => {
       const {editing} = await request('state');
