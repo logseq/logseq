@@ -496,15 +496,19 @@
 (defn <graph-delete-index-entry! [db graph-id]
   (common/<d1-run db "delete from graphs where graph_id = ?" graph-id))
 
-(defn <graph-name-exists?
+(defn <graph-by-name
   [db graph-name user-id]
   (when (and (string? graph-name) (string? user-id))
     (p/let [result (common/<d1-all db
-                                   "select graph_id from graphs where graph_name = ? and user_id = ?"
+                                   "select graph_id, graph_e2ee, graph_ready_for_use from graphs where graph_name = ? and user_id = ?"
                                    graph-name
                                    user-id)
-            rows (common/get-sql-rows result)]
-      (boolean (seq rows)))))
+            rows (common/get-sql-rows result)
+            row (first rows)]
+      (when row
+        {:graph-id (aget row "graph_id")
+         :graph-e2ee? (graph-e2ee-sql->bool (aget row "graph_e2ee"))
+         :graph-ready-for-use? (graph-ready-for-use-sql->bool (aget row "graph_ready_for_use"))}))))
 
 (defn <user-upsert! [db claims]
   (let [user-id (aget claims "sub")]

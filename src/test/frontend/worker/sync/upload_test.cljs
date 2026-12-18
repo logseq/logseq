@@ -1,6 +1,7 @@
 (ns frontend.worker.sync.upload-test
   (:require [cljs.test :refer [async deftest is]]
             [datascript.core :as d]
+            [frontend.worker.state :as worker-state]
             [frontend.worker.sync.crypt :as sync-crypt]
             [frontend.worker.sync.temp-sqlite :as sync-temp-sqlite]
             [frontend.worker.sync.util :as sync-util]
@@ -141,6 +142,44 @@
                   (is false (str error))))
                (p/finally done)))))
 
+(deftest upload-graph-rejects-resumed-encryption-mismatch-test
+  (async done
+         (let [source-conn (d/create-conn db-schema/schema)
+               calls* (atom [])]
+           (-> (p/with-redefs [sync-upload/http-base-url (fn [] "https://sync.example.test")
+                               worker-state/get-datascript-conn (fn [_repo] source-conn)
+                               sync-crypt/graph-e2ee? (fn [_repo] false)
+                               sync-upload/list-remote-graphs!
+                               (fn []
+                                 (p/resolved [{:graph-id "existing-graph"
+                                               :graph-name "repo-1"
+                                               :graph-e2ee? true
+                                               :graph-ready-for-use? false}]))
+                               sync-crypt/<preflight-upload-e2ee!
+                               (fn [_repo graph-e2ee?]
+                                 (swap! calls* conj [:preflight graph-e2ee?])
+                                 (p/resolved nil))
+                               sync-upload/persist-upload-graph-identity!
+                               (fn [_repo graph-id graph-e2ee?]
+                                 (swap! calls* conj [:persist graph-id graph-e2ee?])
+                                 {:graph-id graph-id :graph-e2ee? graph-e2ee?})
+                               sync-crypt/<ensure-graph-aes-key
+                               (fn [_repo graph-id]
+                                 (swap! calls* conj [:ensure-aes-key graph-id])
+                                 (p/resolved :remote-aes-key))]
+                 (sync-upload/upload-graph! "repo-1"))
+               (p/then (fn [_]
+                         (is false "expected encryption mismatch error")))
+               (p/catch (fn [error]
+                          (is (= "graph-e2ee-mismatch" (ex-message error)))
+                          (is (= {:repo "repo-1"
+                                  :graph-id "existing-graph"
+                                  :requested-graph-e2ee? false
+                                  :remote-graph-e2ee? true}
+                                 (ex-data error)))
+                          (is (empty? @calls*))))
+               (p/finally done)))))
+
 (deftest create-remote-graph-creates-new-remote-graph-when-no-remote-match-test
   (async done
          (let [calls* (atom [])]
@@ -206,6 +245,36 @@
                                    :headers {"content-type" "application/json"}
                                    :body "{\"graph-name\":\"repo-1\",\"schema-version\":null,\"graph-e2ee?\":false,\"graph-ready-for-use?\":false}"}]
                                  [:persist "repo-1" "new-graph-id" false]]
+                                @calls*))))
+               (p/catch (fn [error]
+                          (is false (str "unexpected error: " error))))
+               (p/finally done)))))
+
+(deftest create-remote-graph-resumes-incomplete-remote-graph-test
+  (async done
+         (let [calls* (atom [])]
+           (-> (p/with-redefs [sync-crypt/<preflight-upload-e2ee! (fn [_repo graph-e2ee?]
+                                                                    (swap! calls* conj [:preflight graph-e2ee?])
+                                                                    (p/resolved nil))
+                               sync-upload/list-remote-graphs! (fn []
+                                                                  (p/resolved [{:graph-id "existing-graph"
+                                                                                :graph-name "repo-1"
+                                                                                :graph-e2ee? true
+                                                                                :graph-ready-for-use? false}]))
+                               sync-upload/persist-upload-graph-identity! (fn [repo graph-id graph-e2ee?]
+                                                                            (swap! calls* conj [:persist repo graph-id graph-e2ee?])
+                                                                            {:graph-id graph-id
+                                                                             :graph-e2ee? graph-e2ee?})
+                               sync-upload/<create-remote-graph-aux! (fn [_repo _opts]
+                                                                       (swap! calls* conj [:create-aux])
+                                                                       (p/resolved {:graph-id "new-graph-id"}))]
+                 (sync-upload/create-remote-graph! "repo-1" {:graph-e2ee? true
+                                                              :graph-ready-for-use? false}))
+               (p/then (fn [identity]
+                         (is (= {:graph-id "existing-graph" :graph-e2ee? true}
+                                identity))
+                         (is (= [[:preflight true]
+                                 [:persist "repo-1" "existing-graph" true]]
                                 @calls*))))
                (p/catch (fn [error]
                           (is false (str "unexpected error: " error))))

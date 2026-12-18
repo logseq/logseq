@@ -343,7 +343,19 @@
                                                      :match-count (count matching-graphs)})
 
           (= 1 (count matching-graphs))
-          (fail-upload-graph-already-exists! repo {:graph-name target-graph-name})
+          (let [existing-graph (first matching-graphs)
+                remote-graph-e2ee? (normalize-graph-e2ee? (:graph-e2ee? existing-graph))
+                requested-graph-e2ee? (normalize-graph-e2ee? graph-e2ee?)]
+            (if (false? (:graph-ready-for-use? existing-graph))
+              (do
+                (when (not= requested-graph-e2ee? remote-graph-e2ee?)
+                  (fail-fast :db-sync/graph-e2ee-mismatch {:repo repo
+                                                           :graph-id (:graph-id existing-graph)
+                                                           :requested-graph-e2ee? requested-graph-e2ee?
+                                                           :remote-graph-e2ee? remote-graph-e2ee?}))
+                (p/let [_ (sync-crypt/<preflight-upload-e2ee! repo remote-graph-e2ee?)]
+                  (persist-upload-graph-identity! repo (:graph-id existing-graph) remote-graph-e2ee?)))
+              (fail-upload-graph-already-exists! repo {:graph-name target-graph-name})))
 
           :else
           (p/let [_ (sync-crypt/<preflight-upload-e2ee! repo graph-e2ee?)]
@@ -361,9 +373,14 @@
       (p/rejected (ex-info "db-sync missing base"
                            {:repo repo :base base}))
       (if-let [source-conn (worker-state/get-datascript-conn repo)]
-        (p/let [graph-e2ee? (normalize-graph-e2ee? (sync-crypt/graph-e2ee? repo))
-                {:keys [graph-id]} (create-remote-graph! repo {:graph-e2ee? graph-e2ee?
-                                                               :graph-ready-for-use? false})]
+        (p/let [requested-graph-e2ee? (normalize-graph-e2ee? (sync-crypt/graph-e2ee? repo))
+                {:keys [graph-id graph-e2ee?]} (create-remote-graph! repo {:graph-e2ee? requested-graph-e2ee?
+                                                                           :graph-ready-for-use? false})]
+          (when (not= requested-graph-e2ee? graph-e2ee?)
+            (fail-fast :db-sync/graph-e2ee-mismatch {:repo repo
+                                                     :graph-id graph-id
+                                                     :requested-graph-e2ee? requested-graph-e2ee?
+                                                     :remote-graph-e2ee? graph-e2ee?}))
           (p/let [aes-key (when graph-e2ee?
                             (sync-crypt/<ensure-graph-aes-key repo graph-id))
                   _ (when (and graph-e2ee? (nil? aes-key))

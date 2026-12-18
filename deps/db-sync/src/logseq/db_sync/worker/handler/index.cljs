@@ -132,20 +132,29 @@
                      (p/let [{:keys [graph-name schema-version graph-e2ee? graph-ready-for-use?]} body
                              graph-e2ee? (if (nil? graph-e2ee?) true (true? graph-e2ee?))
                              graph-ready-for-use? (if (nil? graph-ready-for-use?) true (true? graph-ready-for-use?))
-                             name-exists? (index/<graph-name-exists? db graph-name user-id)
+                             existing-graph (index/<graph-by-name db graph-name user-id)
                              user-rsa-key-pair (index/<user-rsa-key-pair db user-id)
                              has-user-rsa-key-pair?
                              (and (string? (:public-key user-rsa-key-pair))
                                   (string? (:encrypted-private-key user-rsa-key-pair)))]
-                       (if name-exists?
+                       (cond
+                         (and existing-graph (:graph-ready-for-use? existing-graph))
                          (http/bad-request "duplicate graph name")
-                         (if (and graph-e2ee? (not has-user-rsa-key-pair?))
-                           (http/bad-request "missing user rsa key pair")
-                           (p/let [_ (index/<index-upsert! db graph-id graph-name user-id schema-version graph-e2ee? graph-ready-for-use?)
-                                   _ (index/<graph-member-upsert! db graph-id user-id "manager" user-id)]
-                             (http/json-response :graphs/create {:graph-id graph-id
-                                                                 :graph-e2ee? graph-e2ee?
-                                                                 :graph-ready-for-use? graph-ready-for-use?}))))))))))
+
+                         existing-graph
+                         (http/json-response :graphs/create {:graph-id (:graph-id existing-graph)
+                                                             :graph-e2ee? (:graph-e2ee? existing-graph)
+                                                             :graph-ready-for-use? false})
+
+                         (and graph-e2ee? (not has-user-rsa-key-pair?))
+                         (http/bad-request "missing user rsa key pair")
+
+                         :else
+                         (p/let [_ (index/<index-upsert! db graph-id graph-name user-id schema-version graph-e2ee? graph-ready-for-use?)
+                                 _ (index/<graph-member-upsert! db graph-id user-id "manager" user-id)]
+                           (http/json-response :graphs/create {:graph-id graph-id
+                                                               :graph-e2ee? graph-e2ee?
+                                                               :graph-ready-for-use? graph-ready-for-use?})))))))))
 
       :graphs/access
       (cond
