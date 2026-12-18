@@ -104,3 +104,28 @@
              [:span.page-ref " Page"]
              [:span.bracket "]]"]]]
            (style-wikilinks (page-result "[[Zebra Page]]" "[[" "Zebra" " Page]]"))))))
+
+(deftest option-name-test
+  (testing "rows without a label-text are named by their text (no aria-label)"
+    (is (nil? (list-item/option-name {:text "Lecture"})))
+    (is (nil? (list-item/option-name {:text "Did you mean" :meta-info "3 pages"}))))
+  (testing "a create row reads as drawn, its new name unquoted"
+    (is (= "New page: newly"
+           (list-item/option-name {:label-text "New page: newly"
+                                   :text [:span [:span "New page:"] " " [:span "“newly”"]]}))))
+  (testing "its tags, details and metadata follow as drawn"
+    (is (= "Open page: Copy943 #Copyproject"
+           (list-item/option-name {:label-text "Open page: Copy943" :text-tags "#Copyproject"})))
+    (is (= "New page: Copy942 — also creates tag #Copytag942"
+           (list-item/option-name {:label-text "New page: Copy942"
+                                   :info "also creates tag #Copytag942"})))
+    (is (= "Add #Lecture to this page · 3 pages"
+           (list-item/option-name {:label-text "Add #Lecture to this page" :meta-info "3 pages"}))))
+  (testing "rich details read as their text"
+    (is (= "New page: Notes #Journal — Can't set built-in tags: \"Journal\""
+           (list-item/option-name {:label-text "New page: Notes"
+                                   :text-tags "#Journal"
+                                   :info [:<> "Can't set built-in tags: " [:<> "\"Journal\""]]})))
+    (is (= "New tag: a — 2 b"
+           (list-item/option-name {:label-text "New tag: a"
+                                   :info [:span {:class "x"} 2 " " (list [:span "b"])]})))))

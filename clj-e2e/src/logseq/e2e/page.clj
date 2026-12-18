@@ -5,7 +5,8 @@
             [logseq.e2e.locator :as loc]
             [logseq.e2e.util :as util]
             [wally.main :as w])
-  (:import (com.microsoft.playwright Locator$GetByRoleOptions Locator$GetByTextOptions TimeoutError)
+  (:import (com.microsoft.playwright Locator$GetByRoleOptions Locator$GetByTextOptions Page$GetByRoleOptions
+                                     TimeoutError)
            (com.microsoft.playwright.options AriaRole)))
 
 (defn goto-page
@@ -37,8 +38,11 @@
 (defn- click-create-page-item
   [title]
   (util/search title)
-  (let [create-page-item (loc/filter ".search-results > div"
-                                     :has-text (str "New page: “" title "”"))]
+  ;; the create row, named as it reads with the new name unquoted
+  (let [create-page-item (.getByRole (w/get-page) AriaRole/OPTION
+                                     (-> (Page$GetByRoleOptions.)
+                                         (.setName (str "New page: " title))
+                                         (.setExact true)))]
     (w/wait-for create-page-item)
     (w/click (.first create-page-item))))
 

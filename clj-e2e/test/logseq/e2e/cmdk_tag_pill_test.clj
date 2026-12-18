@@ -13,11 +13,13 @@
    [logseq.e2e.settings :as settings]
    [logseq.e2e.util :as util]
    [wally.main :as w])
-  (:import (com.microsoft.playwright Locator$GetByTextOptions Page$EmulateMediaOptions Page$ScreenshotOptions
+  (:import (com.microsoft.playwright Locator Locator$GetByRoleOptions Locator$GetByTextOptions
+                                     Page$EmulateMediaOptions Page$GetByRoleOptions Page$ScreenshotOptions
                                      Route$FulfillOptions)
-           (com.microsoft.playwright.options ReducedMotion)
+           (com.microsoft.playwright.options AriaRole ReducedMotion)
            (java.io ByteArrayInputStream)
            (java.util.function Consumer)
+           (java.util.regex Pattern)
            (javax.imageio ImageIO)))
 
 (use-fixtures :once fixtures/open-page)
@@ -40,10 +42,24 @@
   (w/wait-for-not-visible picker)
   (assert/assert-have-count "[data-cmdk-tag-picker-exit]" 0))
 
-(defn- cmdk-item
-  "Omnibox result row whose text contains `text`."
-  [text]
-  (loc/filter "[data-cmdk-item]" :has-text text))
+(defn- results-listbox
+  "The Omnibox's own list (not the picker's), the input's listbox."
+  ^Locator []
+  (.getByRole (w/get-page) AriaRole/LISTBOX
+              (-> (Page$GetByRoleOptions.) (.setName "Search results") (.setExact true))))
+
+(defn- option
+  "A row of the Omnibox's own list (not the picker's) by its accessible
+  name: a string, matched exactly, or a regex. With `:selected? true`, only
+  while it is the highlighted row."
+  (^Locator [name] (option name nil))
+  (^Locator [name {:keys [selected?]}]
+   (let [opts (Locator$GetByRoleOptions.)]
+     (if (instance? Pattern name)
+       (.setName opts ^Pattern name)
+       (-> opts (.setName ^String name) (.setExact true)))
+     (when selected? (.setSelected opts true))
+     (.getByRole (results-listbox) AriaRole/OPTION opts))))
 
 (defn- assert-row-tags
   "Row `row` (a selector or locator) shows the tags `text` after its name,
@@ -117,8 +133,8 @@
       (assert/assert-have-count new-tag-pill 0))
 
     (testing "↵ on the create row creates page `Badabing` tagged #Lecture"
-      (assert/assert-is-visible (loc/filter highlighted-row :has-text "New page: “Badabing”"))
-      (assert-row-tags highlighted-row "#Lecture")
+      (assert/assert-is-visible (option "New page: Badabing #Lecture" {:selected? true}))
+      (assert-row-tags (option "New page: Badabing #Lecture") "#Lecture")
       (picker-gone!)
       (k/enter)
       ;; the Omnibox morphs into the new page
@@ -144,14 +160,11 @@
       (assert/assert-is-visible (loc/filter new-tag-pill :has-text "#Lectrue")))
 
     (testing "a \"Did you mean #Lecture?\" row shows, and ↵ would still create, not swap"
-      (assert/assert-is-visible (cmdk-item "Did you mean #Lecture?"))
-      (assert/assert-is-hidden (loc/filter highlighted-row :has-text "Did you mean")))
+      (assert/assert-is-visible (option #"^Did you mean #Lecture\? · \d+ pages?$"))
+      (assert/assert-is-hidden (option #"^Did you mean" {:selected? true})))
 
     (testing "the page count is metadata: after a dot, not an em dash"
-      (let [text (w/eval-js "(() => {
-         const row = [...document.querySelectorAll('[data-cmdk-item]')].find(r => r.textContent.includes('Did you mean'));
-         return row.querySelector('.cp__cmdk-item-main-text').textContent;
-       })()")]
+      (let [text (.textContent (.locator (option #"^Did you mean") ".cp__cmdk-item-main-text"))]
         (is (re-matches #"Did you mean #Lecture\? · \d+ pages?" text) text)))
 
     (testing "⇥ swaps the token for the tag"
@@ -159,8 +172,8 @@
       (assert-input-value "Notes #Lecture")
       (assert/assert-is-visible (loc/filter tag-pill :has-text "#Lecture"))
       (assert/assert-have-count new-tag-pill 0)
-      (assert/assert-is-hidden (cmdk-item "Did you mean"))
-      (assert/assert-is-visible (cmdk-item "New page: “Notes”")))
+      (assert/assert-is-hidden (option #"^Did you mean"))
+      (assert/assert-is-visible (option "New page: Notes #Lecture")))
 
     (testing "Esc clears the input, a second Esc closes the Omnibox"
       (k/esc)
@@ -180,9 +193,9 @@
 
     (testing "the pill and the create row name the existing tag"
       (assert/assert-is-visible (loc/filter tag-pill :has-text "#reading"))
-      (assert/assert-is-visible (loc/filter highlighted-row :has-text "New page: “Margins”"))
       ;; in its own spelling, after the name as Nodes rows show tags
-      (assert-row-tags highlighted-row "#Reading"))
+      (assert/assert-is-visible (option "New page: Margins #Reading" {:selected? true}))
+      (assert-row-tags (option "New page: Margins #Reading") "#Reading"))
 
     (testing "↵ tags the page with Reading"
       (picker-gone!)
@@ -305,8 +318,8 @@
    picker is up, whether its fade-in runs, whether the first result
    group's opacity transition runs (and its timing), whether the picker's
    copy fades out where it was (and its timing, whether it's inert and
-   hidden from the screen reader), and the input's state: expanded,
-   focused."
+   hidden from the screen reader), and the input's state: expanded, the
+   listbox it controls (whether the Omnibox's own), focused."
   []
   (w/eval-js
    "(() => {
@@ -328,6 +341,7 @@
                   dupIds: [...document.querySelectorAll('[id]')].map(e => e.id).filter((id, i, all) => all.indexOf(id) !== i).length,
                   exitRows: exit ? exit.querySelectorAll('[role=option]').length : 0,
                   expanded: input?.getAttribute('aria-expanded') === 'true',
+                  controlsList: !!input && input.getAttribute('aria-controls') === document.querySelector('.cmdk-results-list')?.id,
                   focused: !!input && document.activeElement === input});
         if (log.length < 90) requestAnimationFrame(loop);
       };
@@ -346,7 +360,8 @@
 
 (defn- assert-closes-at-once-and-fades
   "Run after the picker was closed while frames were recorded: in the frame
-   it's gone the input is no longer expanded and keeps the focus, its copy
+   it's gone the input is the Omnibox list's combobox again, no longer the
+   picker's, and keeps the focus, its copy
    (inert, hidden from the screen reader, no id in it, its rows still in
    it) starts fading out, 100ms ease-out, and the list starts
    coming back, the same way; a little later the copy is gone too."
@@ -357,7 +372,8 @@
     (is (some? gone))
     (is (= gone (first-frame :dim)))
     (is (= gone (first-frame :exit)))
-    (is (false? (:expanded f)))
+    (is (true? (:controlsList f)) "the input controls the Omnibox's list again")
+    (is (true? (:expanded f)) "which shows its rows")
     (is (true? (:focused f)))
     (is (true? (:exitHidden f)))
     (is (zero? (:exitIds f)) "the copy has no id, itself or inside")
@@ -594,13 +610,13 @@
       (w/wait-for-not-visible picker)
 
       (testing "Open is the default row, Add the second"
-        (assert/assert-is-visible (loc/filter highlighted-row :has-text "Open page: Seminar notes"))
-        (assert/assert-is-visible (cmdk-item "Add #Lecture to this page")))
+        (assert/assert-is-visible (option "Open page: Seminar notes" {:selected? true}))
+        (assert/assert-is-visible (option "Add #Lecture to this page")))
 
       (testing "↓ ↵ adds the tag to that page"
         (picker-gone!)
         (k/arrow-down)
-        (assert/assert-is-visible (loc/filter highlighted-row :has-text "Add #Lecture to this page"))
+        (assert/assert-is-visible (option "Add #Lecture to this page" {:selected? true}))
         (k/enter)
         (w/wait-for (create-dialog-title "Seminar notes"))
         ;; the page that was there got the tag
@@ -612,7 +628,7 @@
   (testing "↵ hard on replacing the text creates what is typed, not the title before"
     (open-omnibox!)
     (w/fill input "Alpha Zed")
-    (assert/assert-is-visible (loc/filter highlighted-row :has-text "New page: “Alpha Zed”"))
+    (assert/assert-is-visible (option "New page: Alpha Zed" {:selected? true}))
     ;; replace the text and press ↵ in the same task, before the rows render
     ;; again: the highlighted row still says Alpha Zed
     (w/eval-js
@@ -646,7 +662,7 @@
     (ensure-page! "Osprey")
     (open-omnibox!)
     (w/fill input "Kestrel")
-    (assert/assert-is-visible (loc/filter highlighted-row :has "[data-testid='Kestrel']"))
+    (assert/assert-is-visible (option "Kestrel" {:selected? true}))
     ;; in one task, before the 150 ms search: the highlighted row is still Kestrel
     (w/eval-js
      "(() => {
@@ -672,7 +688,7 @@
     (ls-api-call! :app.clearRightSidebarBlocks)
     (open-omnibox!)
     (w/fill input "Kestrel")
-    (assert/assert-is-visible (loc/filter highlighted-row :has "[data-testid='Kestrel']"))
+    (assert/assert-is-visible (option "Kestrel" {:selected? true}))
     (try
       (w/eval-js
        "(() => {
@@ -791,7 +807,7 @@
         (open-omnibox!)
         (w/fill input "Lantern")
         ;; its rows in: Lantern shop's (as a page, and recently updated)
-        (w/wait-for (.first (loc/filter "[data-cmdk-item]" :has-text "Lantern shop")))
+        (w/wait-for (.first (option "Lantern shop")))
         ;; in one task, so before the first ↵'s page is looked up
         (w/eval-js "(() => {
                       const el = document.querySelector('.cp__cmdk-search-input');
@@ -849,17 +865,17 @@
 
     (testing "the row says why it can't be done, and nothing changed"
       (assert/assert-is-visible
-       (loc/filter highlighted-row :has-text "\"Research\" is a page, not a tag"))
-      (assert/assert-is-visible (cmdk-item "Convert to tag: Research"))
+       (option "New page: New meeting #Research — \"Research\" is a page, not a tag" {:selected? true}))
+      (assert/assert-is-visible (option "Convert to tag: Research"))
       (is (nil? (ls-api-call! :editor.getTag "Research")) "Research is still a page")
       (is (empty? (ls-api-call! :editor.getTagsByName "Research")) "and no tag of that name was made")
       (is (nil? (ls-api-call! :editor.getPage "New meeting"))))
 
     (testing "↓ ↵ on Convert to tag: Research converts it, and the create row takes the tag"
       (k/arrow-down)
-      (assert/assert-is-visible (loc/filter highlighted-row :has-text "Convert to tag: Research"))
+      (assert/assert-is-visible (option "Convert to tag: Research" {:selected? true}))
       (k/enter)
-      (assert/assert-is-visible (loc/filter highlighted-row :has-text "New page: “New meeting”"))
+      (assert/assert-is-visible (option "New page: New meeting #Research" {:selected? true}))
       (is (some? (ls-api-call! :editor.getTag "Research")))
       (is (= 1 (count (ls-api-call! :editor.getTagsByName "Research")))))
 
@@ -941,14 +957,14 @@
       (testing "Rerun plan #: the create row stays clear of the hint"
         (type-in-omnibox! "Rerun plan #")
         (assert/assert-is-visible (loc/filter tag-hint :has-text "tag"))
-        (assert/assert-is-visible (cmdk-item "New page: “Rerun plan”"))
+        (assert/assert-is-visible (option "New page: Rerun plan"))
         (is (not (w/visible? picker))))
 
       (testing "a letter opens the picker with its rows, and the create row takes the tag"
         (util/press-seq "w" {:delay 20})
         (w/wait-for picker)
         (assert/assert-have-count tag-hint 0)
-        (assert-row-tags (cmdk-item "New page: “Rerun plan”") "#w"))
+        (assert-row-tags (option "New page: Rerun plan #w") "#w"))
 
       (testing "⌫ back to the lone #: the picker goes and the hint comes back"
         (k/backspace)
@@ -1042,7 +1058,7 @@
       (assert/assert-is-visible typing-pill)
       (assert/assert-have-count tag-hint 0)
       (is (drawn-where-the-input-has-it? "hello") "hello stays where the input has it")
-      (assert/assert-is-visible (cmdk-item "New tag: “hello”"))
+      (assert/assert-is-visible (option "New tag: hello"))
 
       (testing "at the end the placeholder shows in the new pill, over no text"
         (w/eval-js "(() => { const el = document.querySelector('.cp__cmdk-search-input'); el.focus(); el.setSelectionRange(el.value.length, el.value.length); })()")
@@ -1086,8 +1102,8 @@
         (is (drawn-where-the-input-has-it? "]]"))
         ;; the picker's New tag, not the list's Create tag, while it's up
         (assert/assert-is-visible (loc/filter picker-chosen :has-text "hello"))
-        (assert/assert-have-count (cmdk-item "New tag: “hello”") 0)
-        (assert/assert-have-count (cmdk-item "[[]]") 0))
+        (assert/assert-have-count (option #"^New tag: hello") 0)
+        (assert/assert-have-count (option #"\[\[\]\]") 0))
 
       (testing "typing the closing ]] steps over them"
         (type-in-omnibox! "]]")
@@ -1214,12 +1230,6 @@
       (finally
         (close-omnibox!)))))
 
-(defn- list-row
-  "A row of the Omnibox's own list (not the picker's) whose text contains
-   `text`."
-  [text]
-  (loc/filter (str results-list " [data-cmdk-item]") :has-text text))
-
 (deftest convert-lives-in-the-picker-alone
   (ensure-page! "Convertee")
   (ensure-tag! "Convertees")
@@ -1227,14 +1237,14 @@
   ;; the picker's Convert row keeps its old wording; the list's row (which
   ;; must not appear here) reads "Convert to tag: x"
   (let [convert-row "Convert \"Convertee\" to tag"
-        list-convert-row "Convert to tag: Convertee"]
+        list-convert-row #"^Convert to tag: Convertee"]
     (testing "with the picker up, Convert is its row, not the list's; the list keeps its Create row"
       (type-in-omnibox! "eded #convertee")
       (w/wait-for picker)
       (assert/assert-is-visible (loc/filter (str picker " [role=option]") :has-text convert-row))
-      (assert/assert-is-visible (list-row "\"Convertee\" is a page, not a tag"))
-      (assert/assert-have-count (list-row list-convert-row) 0)
-      (assert/assert-have-count (list-row "New tag") 0))
+      (assert/assert-is-visible (option #"— \"Convertee\" is a page, not a tag$"))
+      (assert/assert-have-count (option list-convert-row) 0)
+      (assert/assert-have-count (option #"^New tag") 0))
 
     (testing "on Convert the footer says ↑↓ choose · ↵ convert · Esc keep as text"
       (k/arrow-down)
@@ -1261,12 +1271,12 @@
       (assert/assert-have-count (str results-list ".is-behind-tag-picker") 0)
       (util/wait-timeout 300)
       (assert-input-value "eded #convertee")
-      (assert/assert-is-visible (list-row "\"Convertee\" is a page, not a tag"))
-      (assert/assert-have-count (list-row list-convert-row) 0)
+      (assert/assert-is-visible (option #"— \"Convertee\" is a page, not a tag$"))
+      (assert/assert-have-count (option list-convert-row) 0)
       (util/press-seq " notes" {:delay 20})
       (assert-input-value "eded #convertee notes")
       (util/wait-timeout 300)
-      (assert/assert-have-count (list-row list-convert-row) 0))
+      (assert/assert-have-count (option list-convert-row) 0))
 
     (testing "a tag alone: while the picker is up, New tag is its row and the list has no Create tag"
       (w/fill input "")
@@ -1274,12 +1284,12 @@
       (w/wait-for picker)
       (assert/assert-is-visible (loc/filter picker-chosen :has-text "New tag"))
       (util/wait-timeout 300)
-      (assert/assert-have-count (list-row "New tag:") 0)
+      (assert/assert-have-count (option #"^New tag:") 0)
       ;; nor after Esc: `esc-turns-down-create-tag-until-the-token-changes`
       (k/esc)
       (w/wait-for-not-visible picker)
       (util/wait-timeout 300)
-      (assert/assert-have-count (list-row "New tag:") 0))
+      (assert/assert-have-count (option #"^New tag:") 0))
 
     (testing "↵ on Convert converts the page, and its pill takes the tag"
       (w/fill input "")
@@ -1291,7 +1301,7 @@
       (w/wait-for-not-visible picker)
       (is (wait-until #(some? (ls-api-call! :editor.getTag "Convertee"))))
       (assert/assert-is-visible (loc/filter tag-pill :has-text "#Convertee"))
-      (assert/assert-have-count (list-row list-convert-row) 0)))
+      (assert/assert-have-count (option list-convert-row) 0)))
   (close-omnibox!))
 
 (deftest esc-turns-down-create-tag-until-the-token-changes
@@ -1306,12 +1316,12 @@
     (assert-input-value "#zzq")
     (assert/assert-have-count (str results-list ".is-behind-tag-picker") 0)
     (util/wait-timeout 300)
-    (assert/assert-have-count (list-row "New tag:") 0))
+    (assert/assert-have-count (option #"^New tag:") 0))
 
   (testing "a letter typed in the token: the name is new, and the list offers Create tag again"
     (util/press-seq "r" {:delay 20})
     (assert-input-value "#zzqr")
-    (assert/assert-is-visible (list-row "New tag: “zzqr”")))
+    (assert/assert-is-visible (option "New tag: zzqr")))
 
   (testing "deleted back to `#zzq`: the picker offers New tag again"
     (k/backspace)
@@ -1350,11 +1360,12 @@
                                                 :else "{}")))))))))))
 
 (defn- import-from-web!
-  "Searches `label` and picks its \"From Web\" row (by its description)."
+  "Searches `label` and picks its \"From Web\" row (named by the label and
+  its description)."
   [label description]
   (open-omnibox!)
   (w/fill input label)
-  (w/click (cmdk-item description))
+  (w/click (option (str label " — " description)))
   (w/wait-for (main-page-title label))
   (w/wait-for-not-visible input))
 
@@ -1426,13 +1437,13 @@
       (try
         (open-omnibox!)
         (w/fill input "Zq Stale Comet")
-        (assert/assert-is-visible (cmdk-item "imaginary comet"))
+        (assert/assert-is-visible (option "Zq Stale Comet — imaginary comet"))
         (w/fill input "Zq Other Text")
-        (assert/assert-is-visible (loc/filter highlighted-row :has-text "Zq Other Text"))
+        (assert/assert-is-visible (option "New page: Zq Other Text" {:selected? true}))
         ;; the search for the new text is held: only the text decides
         (util/wait-timeout 1000)
         (is (seq @held) "the new search went out and is still unanswered")
-        (is (not (w/visible? (cmdk-item "imaginary comet"))))
+        (is (not (w/visible? (option #"imaginary comet"))))
         (finally
           (close-omnibox!)
           (doseq [route @held] (.abort route))
@@ -1765,7 +1776,7 @@
     (assert-recedes false))
 
   (testing "the next ↵ is the Omnibox's: it creates the page, tagged"
-    (assert/assert-is-visible (loc/filter highlighted-row :has-text "New page: “Exact930”"))
+    (assert/assert-is-visible (option "New page: Exact930 #Fieldnotes" {:selected? true}))
     (picker-gone!)
     (k/enter)
     (w/wait-for (create-dialog-title "Exact930"))
@@ -1944,6 +1955,8 @@
     (w/fill input "Copy941")
     (.hasText (assert/assert-that (w/-query (str highlighted-row " .cp__cmdk-item-main-text"))) "New page: “Copy941”")
     (is (= ["New page:" "“Copy941”"] (row-tones)))
+    ;; named as the picker names its New tag row: the name unquoted
+    (assert/assert-is-visible (option "New page: Copy941" {:selected? true}))
     (close-omnibox!))
 
   (testing "a new tag, the same"
@@ -1951,6 +1964,7 @@
     (w/fill input "#Copytag941")
     (.hasText (assert/assert-that (w/-query (str highlighted-row " .cp__cmdk-item-main-text"))) "New tag: “Copytag941”")
     (is (= ["New tag:" "“Copytag941”"] (row-tones)))
+    (assert/assert-is-visible (option "New tag: Copytag941" {:selected? true}))
     (close-omnibox!))
 
   (testing "a tag the page makes too is the details: an em dash, then what it also does"
@@ -1959,6 +1973,7 @@
     (.hasText (assert/assert-that (w/-query (str highlighted-row " .cp__cmdk-item-main-text")))
               "New page: “Copy942” — also creates tag #Copytag942")
     (assert/assert-have-count (str highlighted-row " .page-tag-suffix") 0)
+    (assert/assert-is-visible (option "New page: Copy942 — also creates tag #Copytag942" {:selected? true}))
     (close-omnibox!))
 
   (testing "the picker's New tag row reads the same, and is named as it reads"
@@ -1979,7 +1994,7 @@
     (ls-api-call! :editor.addBlockTag "Copy943" "Copyproject")
     (open-omnibox!)
     (w/fill input "Copy943 #Lecture")
-    (assert/assert-is-visible (loc/filter highlighted-row :has-text "Open page: Copy943"))
+    (assert/assert-is-visible (option "Open page: Copy943 #Copyproject" {:selected? true}))
     (is (= ["Open page:" "Copy943"] (row-tones)))
     (assert-row-tags highlighted-row "#Copyproject")
     (close-omnibox!))
@@ -1991,6 +2006,7 @@
     (.hasText (assert/assert-that (w/-query (str highlighted-row " .cp__cmdk-item-main-text")))
               "Configure tag: #Lecture")
     (is (= ["Configure tag:" "#Lecture"] (row-tones)))
+    (assert/assert-is-visible (option "Configure tag: #Lecture" {:selected? true}))
     (assert/assert-is-visible (str highlighted-row " .cp__cmdk-item-main-text .cp__cmdk-tag.is-tag"))
     (close-omnibox!))
 
@@ -2002,10 +2018,46 @@
     (.hasText (assert/assert-that (w/-query (str highlighted-row " .cp__cmdk-item-main-text")))
               "Convert to tag: Copy944")
     (is (= ["Convert to tag:" "Copy944"] (row-tones)))
-    ;; The list row has no ARIA role (nor an aria-label) to name it by, so
-    ;; `getByRole` + `{name …}` has nothing to find. The nearest stable check
-    ;; is the accessibility tree's own reading of the row: the label and the
-    ;; page's title as one text run, "Convert to tag: Copy944".
-    (.matchesAriaSnapshot (assert/assert-that (w/-query highlighted-row))
-                          "- text: \"Convert to tag: Copy944\"")
+    (assert/assert-is-visible (option "Convert to tag: Copy944" {:selected? true}))
     (close-omnibox!)))
+
+(defn- assert-input-attr
+  [attr value]
+  (.hasAttribute (assert/assert-that (w/-query input)) ^String attr ^String value))
+
+(deftest the-rows-behind-the-picker-are-disabled-and-the-input-is-the-pickers
+  (ensure-tag! "Lecture")
+  (open-omnibox!)
+  (testing "the input is the combobox of the Omnibox's list, its highlighted row the active descendant"
+    (type-in-omnibox! "Disabled951")
+    (let [row (option "New page: Disabled951" {:selected? true})]
+      (assert/assert-is-visible row)
+      (assert-input-attr "role" "combobox")
+      (assert-input-attr "aria-expanded" "true")
+      (assert-input-attr "aria-controls" (.getAttribute (results-listbox) "id"))
+      (assert-input-attr "aria-activedescendant" (.getAttribute row "id"))
+      (assert/assert-have-count (str results-list " [role=option][aria-disabled]") 0)))
+
+  (testing "while the picker is up every row behind it is disabled and none selected, and the input is the picker's combobox"
+    (type-in-omnibox! " #lec")
+    (w/wait-for picker)
+    (assert-recedes true)
+    ;; still named as they read
+    (assert/assert-is-visible (option "New page: Disabled951 #lec"))
+    (is (pos? (count (w/query (str results-list " [role=option][aria-disabled=true]")))))
+    (assert/assert-have-count (str results-list " [role=option]:not([aria-disabled=true])") 0)
+    (assert/assert-have-count (str results-list " [role=option][aria-selected=true]") 0)
+    (assert-input-attr "aria-expanded" "true")
+    (assert-input-attr "aria-controls" (.getAttribute (w/-query (str picker " [role=listbox]")) "id"))
+    (assert-input-attr "aria-activedescendant" (.getAttribute (w/-query picker-chosen) "id")))
+
+  (testing "a pick: the rows come back, and the input is the list's combobox again"
+    (k/enter)
+    (picker-gone!)
+    (assert-recedes false)
+    (assert/assert-have-count (str results-list " [role=option][aria-disabled]") 0)
+    (let [row (option "New page: Disabled951 #Lecture" {:selected? true})]
+      (assert/assert-is-visible row)
+      (assert-input-attr "aria-controls" (.getAttribute (results-listbox) "id"))
+      (assert-input-attr "aria-activedescendant" (.getAttribute row "id"))))
+  (close-omnibox!))

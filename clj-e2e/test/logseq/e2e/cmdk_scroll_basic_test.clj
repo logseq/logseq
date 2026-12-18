@@ -2,11 +2,14 @@
   "E2E tests for Cmd+K scroll & highlight behavior."
   (:require
    [clojure.test :refer [deftest testing is use-fixtures]]
+   [logseq.e2e.assert :as assert]
    [logseq.e2e.fixtures :as fixtures]
    [logseq.e2e.keyboard :as k]
    [logseq.e2e.page :as p]
    [logseq.e2e.util :as util]
-   [wally.main :as w]))
+   [wally.main :as w])
+  (:import (com.microsoft.playwright Locator Locator$GetByRoleOptions Page$GetByRoleOptions)
+           (com.microsoft.playwright.options AriaRole)))
 
 (use-fixtures :once fixtures/open-page)
 (use-fixtures :each fixtures/new-logseq-page fixtures/validate-graph)
@@ -14,6 +17,7 @@
 (def ^:private scroll-container ".cp__cmdk .cmdk-results-list")
 (def ^:private kbd-highlight (str scroll-container " [data-kb-highlighted]"))
 (def ^:private mouse-item (str scroll-container " .transition-colors.cursor-pointer"))
+(def ^:private input ".cp__cmdk-search-input")
 
 (defn- setup-search
   "Creates `n` pages with `prefix` and `suffix`, opens cmdk and types the `prefix`."
@@ -45,6 +49,25 @@
            Object.defineProperty(evt, 'movementY', {value: 3});
            target.dispatchEvent(evt);
          })()")))
+
+(defn- selected-option
+  "The one row marked selected (aria-selected) and the row the keyboard
+   highlights, by id, and the input's active descendant."
+  []
+  (w/eval-js
+   (str "(() => ({selected: [...document.querySelectorAll('" scroll-container " [role=option][aria-selected=true]')].map(e => e.id),
+                  highlighted: document.querySelector('" kbd-highlight "')?.id ?? null,
+                  active: document.querySelector('" input "').getAttribute('aria-activedescendant')}))()")))
+
+(defn- assert-highlight-is-the-selected-option
+  "Exactly one row is selected, the highlighted one, and the input names it
+   as its active descendant. Returns its id."
+  []
+  (let [{:strs [selected highlighted active]} (selected-option)]
+    (is (some? highlighted) "a row is highlighted")
+    (is (= [highlighted] (vec selected)) "it alone is aria-selected")
+    (is (= highlighted active) "the input's aria-activedescendant names it")
+    highlighted))
 
 (defn- kbd-highlight-in-viewport?
   "Returns true when the keyboard-highlighted element is fully within
@@ -138,4 +161,55 @@
         "keyboard highlight present after navigating through lazy items")
 
     ;; Verify the highlighted element is within the visible scroll area.
-    (is (kbd-highlight-in-viewport?) "highlight is in viewport after navigating through lazy-visible items")))
+    (is (kbd-highlight-in-viewport?) "highlight is in viewport after navigating through lazy-visible items")
+
+    ;; The input names that lazily mounted row as its active descendant.
+    (assert-highlight-is-the-selected-option)))
+
+;; ---------------------------------------------------------------------------
+;; The highlight is the listbox's selection
+;;
+;; The results are the input's listbox: their groups named by their headers
+;; (the header-less create group by its label), each row an option. ↓ ↑ move
+;; the one selected option with the highlight, and the input's
+;; aria-activedescendant with it.
+;; ---------------------------------------------------------------------------
+
+(defn- by-role-name
+  ^Locator$GetByRoleOptions [^String name]
+  (-> (Locator$GetByRoleOptions.) (.setName name) (.setExact true)))
+
+(deftest cmdk-highlight-is-the-selected-option
+  (testing "↓ ↑ move the listbox's one selected option, and the input's active descendant"
+    (setup-search "cmdkoption" 3)
+    (let [listbox (.getByRole (w/get-page) AriaRole/LISTBOX
+                              (-> (Page$GetByRoleOptions.) (.setName "Search results") (.setExact true)))
+          group (fn [name] (.getByRole ^Locator listbox AriaRole/GROUP (by-role-name name)))]
+
+      (testing "the input is the combobox of the listbox"
+        (.hasAttribute (assert/assert-that (w/-query input)) "role" "combobox")
+        (.hasAttribute (assert/assert-that (w/-query input)) "aria-controls" (.getAttribute ^Locator listbox "id")))
+
+      (testing "groups are named by their headers, the create group by its label"
+        (assert/assert-is-visible
+         (.getByRole ^Locator (group "Create") AriaRole/OPTION
+                     (.setSelected (by-role-name "New page: cmdkoption") true)))
+        ;; (not the last page made: the test is on it)
+        (assert/assert-is-visible (.getByRole ^Locator (group "Nodes") AriaRole/OPTION
+                                              (by-role-name "cmdkoption0"))))
+
+      (let [first-row (assert-highlight-is-the-selected-option)]
+        (k/arrow-down)
+        (util/wait-timeout 100)
+        (let [second-row (assert-highlight-is-the-selected-option)]
+          (is (not= first-row second-row) "↓ moved it")
+          (k/arrow-down)
+          (util/wait-timeout 100)
+          (let [third-row (assert-highlight-is-the-selected-option)]
+            (is (not= second-row third-row) "↓ again moved it on")
+            (k/arrow-up)
+            (util/wait-timeout 100)
+            (is (= second-row (assert-highlight-is-the-selected-option)) "↑ moved it back")
+            (k/arrow-up)
+            (util/wait-timeout 100)
+            (is (= first-row (assert-highlight-is-the-selected-option)) "and back to the first")))))))
