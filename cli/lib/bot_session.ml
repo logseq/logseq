@@ -204,7 +204,13 @@ let step state event =
   | Running _, Failed (run, applied) when run = state.run ->
       let latest = current state in
       if latest.revision > applied then launch state ~turn:state.turn latest
-      else keep { state with phase = Idle }
+      else
+        let latest =
+          match latest.origin with
+          | Scheduled _ -> None
+          | Journal -> state.latest
+        in
+        keep { state with phase = Idle; latest }
   | Running Queued, Start_deferred run when run = state.run ->
       keep { state with phase = Idle; latest = None }
   | Running Active, Finished { run; applied; result } when run = state.run ->

@@ -17,6 +17,12 @@ let bot_input revision outline_edn =
   Bot_session.{ origin = Journal; revision; outline_edn; human_blocks = [bot_key.root];
     legacy_digest = Digest.to_hex (Digest.string outline_edn) }
 
+let scheduled_bot_input revision outline_edn =
+  let task = "55555555-5555-4555-8555-555555555555" in
+  let open Bot_session in
+  let origin = Scheduled { task; scheduled_ms = 1797300000000L; journal_day = 20261215 } in
+  { (bot_input revision outline_edn) with origin; human_blocks = [ task ] }
+
 let bot_thread = "22222222-2222-4222-8222-222222222222"
 
 let bot_result =
@@ -147,6 +153,90 @@ let () =
       match recovery saved with
       | [], Publish { result = restored; _ } :: _ when restored = result -> ()
       | _ -> fail_test "Expected to recover the entire scheduling request");
+
+  test "Scheduled Bot retries the same due input after failure"
+    (fun () ->
+      let open Bot_session in
+      let request = scheduled_bot_input 1L "daily brief" in
+      let started = step (initial (empty bot_key) |> Result.get_ok) (Observed request) in
+      let run = match started.effects with
+        | Start { run; _ } :: _ -> run
+        | _ -> failwith "Expected the due task to start"
+      in
+      let running = (step started.next (Thread_bound (run, bot_thread))).next in
+      let failed = step running (Failed (run, 1L)) in
+      if failed.effects <> [] then fail_test "Scheduled failure should not start immediately";
+      let due = scheduled_bot_input 2L "daily brief" in
+      match (step failed.next (Observed due)).effects with
+      | Start { input; _ } :: _ when input = due -> ()
+      | _ -> fail_test "Expected the same scheduled input to start again after failure");
+
+  test "Scheduled Bot keeps a newer revision when a failed run reports an older one"
+    (fun () ->
+      let open Bot_session in
+      let request = scheduled_bot_input 1L "daily brief" in
+      let started = step (initial (empty bot_key) |> Result.get_ok) (Observed request) in
+      let run = match started.effects with
+        | Start { run; _ } :: _ -> run
+        | _ -> failwith "Expected the due task to start"
+      in
+      let running = (step started.next (Thread_bound (run, bot_thread))).next in
+      let updated = scheduled_bot_input 2L "updated brief" in
+      let steered = step running (Observed updated) in
+      (match steered.effects with
+      | [ Steer _ ] -> ()
+      | _ -> fail_test "Expected the scheduled input edit to steer the active run");
+      let failed = step steered.next (Failed (run, 1L)) in
+      match failed.effects with
+      | [ Start { input; _ } ] when input = updated -> ()
+      | _ -> fail_test "Expected the newer scheduled revision to launch after failure");
+
+  test "Scheduled Bot retries after restoring a running checkpoint"
+    (fun () ->
+      let open Bot_session in
+      let request = scheduled_bot_input 1L "daily brief" in
+      let started = step (initial (empty bot_key) |> Result.get_ok) (Observed request) in
+      let run = match started.effects with
+        | Start { run; _ } :: _ -> run
+        | _ -> failwith "Expected the due task to start"
+      in
+      let running = (step started.next (Thread_bound (run, bot_thread))).next in
+      let directory = temp_dir "logseq-cli-bot-scheduled-restart-" in
+      Fun.protect ~finally:(fun () -> remove_tree directory) (fun () ->
+          let store = Bot_store.{ directory } in
+          Bot_store.save store bot_key (snapshot running);
+          let restored = Bot_store.load store bot_key |> Option.get |> initial |> Result.get_ok in
+          let recovery_events, _ = recovery (snapshot restored) in
+          (match recovery_events with
+          | [ Failed (failed_run, _) ] when failed_run = run -> ()
+          | _ -> fail_test "Expected recovery to fail the interrupted run without replay");
+          let recovered =
+            List.fold_left (fun state event -> (step state event).next) restored recovery_events
+          in
+          let due = scheduled_bot_input 2L "daily brief" in
+          match (step recovered (Observed due)).effects with
+          | Start { input; _ } :: _ when input = due -> ()
+          | _ -> fail_test "Expected the restored scheduled input to retry"));
+
+  test "Journal Bot still deduplicates identical input after failure"
+    (fun () ->
+      let open Bot_session in
+      let request = bot_input 1L "original" in
+      let started = step (initial (empty bot_key) |> Result.get_ok) (Observed request) in
+      let run = match started.effects with
+        | Start { run; _ } :: _ -> run
+        | _ -> failwith "Expected a new request"
+      in
+      let running = (step started.next (Thread_bound (run, bot_thread))).next in
+      let failed = step running (Failed (run, 1L)) in
+      if failed.effects <> [] then fail_test "Journal failure should not start immediately";
+      let identical = bot_input 2L "original" in
+      if (step failed.next (Observed identical)).effects <> [] then
+        fail_test "Journal failure should ignore identical input";
+      let edited = bot_input 3L "edited" in
+      match (step failed.next (Observed edited)).effects with
+      | Start { input; _ } :: _ when input = edited -> ()
+      | _ -> fail_test "Expected edited Journal input to start after failure");
 
   test "Journal bot steers an active run and discards an older result"
     (fun () ->
