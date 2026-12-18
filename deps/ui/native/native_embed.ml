@@ -926,7 +926,9 @@ let prepare_window_close () =
   let* () = Worker_client.await_idle () in
   (* Use the navigation barrier so input queued behind structural operations
      and saves still preparing their worker requests are also drained. *)
-  Editor_actions.after_pending_input ~dismiss_drafts:false Worker_client.await_idle
+  Editor_actions.after_pending_input ~dismiss_drafts:false (fun () ->
+    let* () = !(Editor_state.commit_route_draft) () in
+    Worker_client.await_idle ())
 
 let enqueue_platform_event name payload =
   Host.enqueue (fun () -> Platform.emit_event name payload)

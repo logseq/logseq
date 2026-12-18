@@ -270,6 +270,17 @@ let clipboard : Ui_services.block_clipboard option ref = ref None
 let close_block_editor : (unit -> unit) ref = ref (fun () -> ())
 let close_property_editor : (unit -> unit) ref = ref (fun () -> ())
 
+(* Page titles and graph files own their drafts outside block editing.
+   A native close need not send blur to the mounted route editor. *)
+let commit_route_draft : (unit -> unit Js.Promise.t) ref =
+  ref (fun () -> Js.Promise.resolve ())
+
+let on_window_close ~scope commit =
+  commit_route_draft := commit;
+  Signal.on_dispose scope (fun () ->
+    if !commit_route_draft == commit then
+      commit_route_draft := (fun () -> Js.Promise.resolve ()))
+
 (* Owners release block-attached popups after the live buffer is saved. *)
 let edit_exit_handlers : (string -> unit) list ref = ref []
 let on_edit_exit f = edit_exit_handlers := f :: !edit_exit_handlers

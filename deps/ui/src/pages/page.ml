@@ -230,7 +230,7 @@ let title_editor (page : Model.page) : t =
   (* Blur, the document click and navigation can all exit the same mount.
      Publish its draft once, before unmounting, and share the write result. *)
   let submitted = ref None in
-  let commit ?(select = false) () =
+  let commit ?(select = false) ?(closing = false) () =
     match !submitted with
     | Some write -> write
     | None ->
@@ -268,7 +268,7 @@ let title_editor (page : Model.page) : t =
           | _ -> Js.Promise.resolve `Saved
         in
         submitted := Some write;
-        discard ~select ();
+        if not closing then discard ~select ();
         write
   in
   Ui_services.dom_subscribe_document_event ~scope ~capture:true
@@ -335,6 +335,16 @@ let title_editor (page : Model.page) : t =
   in
   let id = "editor-edit-block-" ^ uuid in
   if Lui_ui.host ctx = Lui_protocol.GenericHost then begin
+    S.on_window_close ~scope (fun () ->
+      let source = (read_model ()).source in
+      let* result = commit ~closing:true () in
+      if result = `Saved && (read_model ()).source = source then begin
+        if Ui_effect.alive scope then discard ();
+        Js.Promise.resolve ()
+      end else begin
+        submitted := None;
+        Js.Promise.reject (Failure "Page title draft was not saved")
+      end);
     let commit_on_leave () =
       let* result = commit () in
       (* Deliberate navigation can leave a rejected rename behind. *)
