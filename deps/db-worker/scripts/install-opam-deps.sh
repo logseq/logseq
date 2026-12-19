@@ -31,6 +31,12 @@ opam option --global 'wrap-install-commands=[]'
 opam option --global 'wrap-remove-commands=[]'
 # CI can provide OPAM_PIN_LOCK with "repo ref sha" lines so the cache key
 # and the pins installed in the switch describe the same upstream revisions.
+# Tarball pins share no mutable git-cache state; same-repo multi-pins and
+# parallel object migration corrupt opam's git download cache when driven
+# by git-for-windows, so every pin below goes by tarball.
+pin_tar() {
+  opam pin add -y -n "$1" "$2"
+}
 pin_git() {
   package=$1
   pin=$2
@@ -66,33 +72,33 @@ pin_datascript() {
   if [ -n "${OPAM_PIN_LOCK:-}" ]; then
     set -- --ignore-pin-depends "$@"
   fi
-  opam pin add -y -n "$@" "git+https://github.com/logseq/datascript-ocaml.git#${DATASCRIPT_SHA}"
+  opam pin add -y -n "$@" "https://github.com/logseq/datascript-ocaml/archive/${DATASCRIPT_SHA}.tar.gz"
 }
 pin_datascript datascript_ocaml.dev
 pin_datascript datascript-ocaml-melange.dev
 pin_datascript datascript-ocaml-native.dev
 # Native DataScript uses strong references for restored index nodes.
 # Pin the bounded LRU implementation so a graph scan cannot retain every node.
-pin_git persistent_sorted_set_ocaml git+https://github.com/logseq/persistent-sorted-set-ocaml.git#22c94d410ab97a5ca04fa67d7857d3d07ab02f1f
+pin_tar persistent_sorted_set_ocaml https://github.com/logseq/persistent-sorted-set-ocaml/archive/22c94d410ab97a5ca04fa67d7857d3d07ab02f1f.tar.gz
 # Pin the revision whose opam metadata no longer conflicts with dune 3.25;
 # the 0.2.0 release is unbuildable in a fresh current switch.
-pin_git melange-fest git+https://github.com/ahrefs/melange-fest.git#d12e265cd22e9b2d6c3f56e118853239b226a3bb
-pin_git melange-edn-core https://github.com/logseq/melange-edn/archive/refs/heads/main.tar.gz
-pin_git melange-edn-melange https://github.com/logseq/melange-edn/archive/refs/heads/main.tar.gz
-pin_git melange-edn-native https://github.com/logseq/melange-edn/archive/refs/heads/main.tar.gz
-pin_git melange-transit-core https://github.com/logseq/melange-transit/archive/refs/heads/main.tar.gz
-pin_git melange-transit-melange https://github.com/logseq/melange-transit/archive/refs/heads/main.tar.gz
-pin_git melange-transit-native https://github.com/logseq/melange-transit/archive/refs/heads/main.tar.gz
-pin_git rrbvec git+https://github.com/logseq/rrbvec.git#main
+pin_tar melange-fest https://github.com/ahrefs/melange-fest/archive/d12e265cd22e9b2d6c3f56e118853239b226a3bb.tar.gz
+pin_tar melange-edn-core https://github.com/logseq/melange-edn/archive/refs/heads/main.tar.gz
+pin_tar melange-edn-melange https://github.com/logseq/melange-edn/archive/refs/heads/main.tar.gz
+pin_tar melange-edn-native https://github.com/logseq/melange-edn/archive/refs/heads/main.tar.gz
+pin_tar melange-transit-core https://github.com/logseq/melange-transit/archive/refs/heads/main.tar.gz
+pin_tar melange-transit-melange https://github.com/logseq/melange-transit/archive/refs/heads/main.tar.gz
+pin_tar melange-transit-native https://github.com/logseq/melange-transit/archive/refs/heads/main.tar.gz
+pin_tar rrbvec https://github.com/logseq/rrbvec/archive/refs/heads/main.tar.gz
 if [ "${OPAM_INSTALL_LOCKED_PINS:-}" != 1 ]; then
-  pin_git angstrom git+https://github.com/logseq/angstrom#fork
-  pin_git xmlm git+https://github.com/logseq/xmlm#master
+  pin_tar angstrom https://github.com/logseq/angstrom/archive/refs/heads/fork.tar.gz
+  pin_tar xmlm https://github.com/logseq/xmlm/archive/refs/heads/master.tar.gz
 fi
 opam pin add -y -n mldoc git+https://github.com/logseq/mldoc#bc0e57e8c0ef25080b97b96174274d1dc4f5f3d4
 if [ "${OPAM_INSTALL_LOCKED_PINS:-}" = 1 ]; then
   : "${OPAM_PIN_LOCK:?OPAM_INSTALL_LOCKED_PINS requires OPAM_PIN_LOCK}"
   # Apply the locked parser revisions after mldoc's pin-depends.
-  pin_git angstrom.dev git+https://github.com/logseq/angstrom#fork
+  pin_tar angstrom.dev https://github.com/logseq/angstrom/archive/refs/heads/fork.tar.gz
   pin_git xmlm.dev git+https://github.com/logseq/xmlm#master
   # The dependency install below solves the full worker constraints once.
 else
