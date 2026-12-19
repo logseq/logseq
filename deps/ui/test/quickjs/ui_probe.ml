@@ -64,6 +64,7 @@ let probe_canvas children =
     ; offset_y = 0.
     ; scale = 1.
     ; pan_enabled = false
+    ; zoom_enabled = false
     ; cursor = None
     ; on_pointer = None
     ; on_wheel = None
@@ -225,6 +226,62 @@ let wheel_delivery_probe application scheduler =
   ignore (Lui_runtime.flush application);
   Signal.dispose_signal (Signal.value tree_state)
 
+
+let wheel_zoom_probe application scheduler =
+  let scope = Signal.scope "wheel-zoom-probe" in
+  let context = Lui_ui.context application scope in
+  let canvas =
+    match probe_canvas [] with
+    | Plugin_ui.Canvas canvas ->
+        Plugin_ui.Canvas { canvas with zoom_enabled = true; on_viewport = Some 0 }
+    | _ -> assert false
+  in
+  let tree = Plugin_ui.Scroll { child = canvas; orientation = Plugin_ui.Scroll_vertical } in
+  let tree_state = Signal.state scheduler tree in
+  let dispatched = ref [] in
+  let dispatch ~slot:_ ~args = dispatched := args :: !dispatched in
+  let root =
+    Lui_elements.mount context
+      (Plugin_surface_view.render_signaled dispatch (Signal.value tree_state) [] tree)
+  in
+  Signal.mount scope;
+  ignore (Lui_runtime.flush application);
+  let key =
+    match
+      List.filter_map
+        (fun attr ->
+          if String.starts_with ~prefix:"data-plugin-canvas-wheel\x1f" attr then
+            Some (String.sub attr 25 (String.length attr - 25))
+          else None)
+        (runtime_keys application root)
+    with
+    | [key] -> key
+    | _ -> failwith "wheel zoom probe: canvas wheel key missing"
+  in
+  check "zoom canvas wheel key registered without a plugin wheel callback"
+    (Plugin_surface_view.dispatch_wheel key ~x:100. ~y:50. ~delta_x:0. ~delta_y:1.
+       ~ctrl:false ~shift:false ~alt:false ~meta:false);
+  spin (fun () -> !dispatched <> []);
+  let field name args =
+    match args with
+    | Json.Object fields -> (
+        match List.assoc_opt name fields with
+        | Some (Json.Number n) -> n
+        | _ -> failwith ("viewport arg missing number field " ^ name))
+    | _ -> failwith "viewport args are not an object"
+  in
+  let close expected actual = Float.abs (expected -. actual) < 0.001 in
+  (match !dispatched with
+   | [args] ->
+       let scale = field "scale" args in
+       check "host wheel zoom applies a visible scale step" (close 1.197217 scale);
+       check "host wheel zoom preserves the pointer anchor"
+         (close (-19.7217) (field "offsetX" args) && close (-9.8608) (field "offsetY" args))
+   | _ -> failwith "host wheel zoom must emit exactly one viewport event");
+  Signal.dispose_scope scope;
+  Lui_runtime.drop_subtree application root;
+  ignore (Lui_runtime.flush application);
+  Signal.dispose_signal (Signal.value tree_state)
 
 let math_render_probe application scheduler =
   let scope = Signal.scope "math-render-probe" in
@@ -504,6 +561,7 @@ let run path =
   canvas_reconcile_probe application scheduler;
   wheel_registration_probe application scheduler;
   wheel_delivery_probe application scheduler;
+  wheel_zoom_probe application scheduler;
   math_render_probe application scheduler;
   (match Plugin_protocol.surface_descriptor
       (Json.Object ["key", Json.String "main"; "title", Json.String "Probe";

@@ -192,6 +192,7 @@ type node =
       offset_y : float;
       scale : float;
       pan_enabled : bool;
+      zoom_enabled : bool;
       cursor : canvas_cursor option;
       on_pointer : callback_ref option;
       on_wheel : callback_ref option;
@@ -1080,7 +1081,7 @@ and decode_kind budget depth kind obj =
         | Some (Json.String "pencil") -> Ok (Some Pencil_cursor)
         | Some _ -> Error (Invalid_field "cursor")
       in
-      finish [ "children"; "background"; "offsetX"; "offsetY"; "scale"; "panEnabled"; "cursor"; "onPointer"; "onWheel"; "onViewport"; "onMeasure" ]
+      finish [ "children"; "background"; "offsetX"; "offsetY"; "scale"; "panEnabled"; "zoomEnabled"; "cursor"; "onPointer"; "onWheel"; "onViewport"; "onMeasure" ]
         (let ( >>= ) result next = match result with Ok value -> next value | Error error -> Error error in
          get_callback "onViewport" obj >>= fun on_viewport ->
          get_callback "onPointer" obj >>= fun on_pointer ->
@@ -1092,8 +1093,9 @@ and decode_kind budget depth kind obj =
          viewport_number "offsetY" 0. valid_canvas_coordinate >>= fun offset_y ->
          viewport_number "scale" 1. (fun value -> value >= 0.05 && value <= 32.) >>= fun scale ->
          get_bool "panEnabled" true obj >>= fun pan_enabled ->
+         get_bool "zoomEnabled" false obj >>= fun zoom_enabled ->
          cursor_result >>= fun cursor ->
-         Ok (Canvas { children; background; offset_x; offset_y; scale; pan_enabled; cursor; on_pointer; on_wheel; on_viewport; on_measure }))
+         Ok (Canvas { children; background; offset_x; offset_y; scale; pan_enabled; zoom_enabled; cursor; on_pointer; on_wheel; on_viewport; on_measure }))
   | _ -> Error (Unknown_node_type kind)
 
 let decode json = decode_node (ref max_nodes) 0 json
