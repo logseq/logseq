@@ -1215,8 +1215,13 @@ let handle_editor_pointer e state ~path input =
         Ui.set_focused e.ui e.store ctx.sink;
         editor_focus_bid := Some bid;
         let action=if clicks>=2 then
+          (* Word selection needs an interior hit even on the trailing half. *)
+          let offset =
+            match Array.find_index (fun id -> List.mem id path && cls_has e id "ed-block-ref") ctx.nodes with
+            | Some i when i < Array.length ctx.runs -> fst ctx.runs.(i) + 2
+            | _ -> hit.offset in
           event ctx "dblclick" (String_map.empty
-            |> String_map.add "offset" (IntValue hit.offset)
+            |> String_map.add "offset" (IntValue offset)
             |> String_map.add "clicks" (IntValue clicks))
           else pointer ctx hit mods.shift in
         Some ((if focused then [] else [Focus_changed ctx.sink]) @ [action]))
