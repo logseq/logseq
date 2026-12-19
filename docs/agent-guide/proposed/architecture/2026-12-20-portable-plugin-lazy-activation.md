@@ -141,6 +141,8 @@ A non-theme manifest is invalid when it has no activation path. A valid activati
 
 The manifest owns the host-visible catalog. SDK registration becomes key-based binding: runtime calls supply implementations, not host-visible metadata. Passing labels, icons, shortcuts, surface geometry, or settings schema through runtime registration would create a second source of truth.
 
+Chrome keys are namespaced by kind. A plugin can reuse `open` for its toolbar, palette, and shortcut entries without collision; only duplicate keys inside the same chrome kind are invalid. Editor commands use a separate key namespace.
+
 The key-based forms are:
 
 - `logseq.App.registerToolbarItem(key, callback)` binds a declared `toolbar` key.
