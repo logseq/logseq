@@ -2040,6 +2040,14 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
             if vertical_retry && visual_line_key kev then
               vertical_outcome := Vertical_noop;
             edit_key ~route ~conduit ~repeat ~vertical_outcome uuid kev m0
+        | Edit_input.Insert text | Edit_input.Composition (Comp_end, text)
+          when (text = {js|【|js} || text = {js|（|js})
+               && Edit_model.has_selection m0 && not (Popups_state.ac_open ()) ->
+            let lo, hi = A.sel_span_of m0 in
+            if String.trim (String.sub m0.source lo (hi - lo)) = "" then
+              Edit_input.handle ~route ~conduit m0 ev
+            else insert_autopair (Edit_model.composition_cancel m0)
+              (if text = {js|【|js} then "[" else "(")
         | Edit_input.Insert text -> insert_autopair m0 text
         | Edit_input.Blur when S.is_draft e && Edit_model.composing m0 -> m0
         | Edit_input.Delete Edit_input.Del_backward ->
@@ -2047,6 +2055,14 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
             if paired != m0 then paired else Edit_input.handle ~route ~conduit m0 ev
         | _ -> Edit_input.handle ~route ~conduit m0 ev
       in
+      (* IME preedit belongs to the host. Normalize committed brackets
+         before publishing the buffer, scheduling a save or opening search. *)
+      let m' = match ev with
+        | Edit_input.Insert text | Edit_input.Composition (Comp_end, text)
+          when (Str_util.ends_with text {js|【|js} || Str_util.ends_with text {js|】|js})
+               && Popups_state.accepts_fullwidth_ref () ->
+            Edit_model.normalize_fullwidth_ref m'
+        | _ -> m' in
       let numbered = match ev with
         | Edit_input.Insert text -> starts_numbered_list uuid m0 text
         | _ -> false in

@@ -399,6 +399,76 @@ let test_ac_page_ref st (s : ('m, 'a) S.t) =
     (ac_of st = None && Editor_state.editing_uuid () = Some "b1");
   clear_editing ()
 
+let test_fullwidth_refs st =
+  stage_main_session [ block "b1" "" ];
+  let input = Editor_keys.apply_input "b1" in
+  let compose phase text = input (Edit_input.Composition (phase, text)) in
+  let commit text = compose Comp_start ""; compose Comp_end text in
+  let buffer () = Editor_actions.live_buffer "b1" in
+  let search kind query =
+    Option.exists (fun ac -> ac.P.kind = kind && ac.query = query) (ac_of st) in
+  let prefix = {js|前😀|js} and suffix = {js|後|js} in
+  let start () =
+    P.close_ac st;
+    set_editing "b1" (prefix ^ suffix) ~caret:(String.length prefix) in
+  List.iter (fun (text, inside) ->
+    let source = prefix ^ text ^ suffix in
+    let pos = String.length (prefix ^ inside) in
+    let model = Edit_model.select (Edit_model.create ~units:Edit_model.U16 source)
+      ~anchor:pos ~focus:pos in
+    let result = Edit_model.normalize_fullwidth_ref model in
+    check ("normalize " ^ text ^ " at " ^ string_of_int pos)
+      (result.source = prefix ^ "[[]]" ^ suffix && result.caret = String.length prefix + 2))
+    [ {js|【【|js}, {js|【【|js}; {js|【【】|js}, {js|【【】|js}
+    ; {js|【【】】|js}, {js|【【|js}; {js|【【】】|js}, {js|【|js}
+    ; {js|【】【|js}, {js|【】【|js}; {js|【】【】|js}, {js|【】【】|js} ];
+  start ();
+  compose Comp_start "";
+  compose Comp_update {js|【【】】|js};
+  check "preedit keeps the source and menu untouched"
+    (buffer () = prefix ^ suffix && ac_of st = None);
+  compose Comp_cancel "";
+  type_char "b1" {js|【|js};
+  check "a single fullwidth bracket is literal"
+    (buffer () = prefix ^ {js|【|js} ^ suffix && ac_of st = None);
+  type_char "b1" {js|【|js};
+  check "two typed fullwidth openers start a page search"
+    (search P.Page_ref "" && buffer () = prefix ^ "[[]]" ^ suffix);
+  commit {js|中文|js};
+  check "committed text is the page query" (search P.Page_ref {js|中文|js});
+  ignore (keydown st "Enter");
+  check "page completion consumes exactly one closing pair"
+    (buffer () = prefix ^ {js|[[中文]]|js} ^ suffix && ac_of st = None);
+  List.iter (fun trigger ->
+    start ();
+    type_char "b1" " ";
+    type_char "b1" "#";
+    trigger ();
+    check "bracketed tags keep tag search" (search P.Tag_search "");
+    commit {js|研究|js};
+    check "tag search excludes the brackets" (search P.Tag_search {js|研究|js});
+    P.insert_text (Option.get (ac_of st)) "#Study" 0;
+    check "tag completion consumes the entire trigger and closers"
+      (buffer () = prefix ^ " #Study" ^ suffix))
+    [ (fun () -> type_char "b1" "["; type_char "b1" "[")
+    ; (fun () -> commit {js|【】【】|js}) ];
+  start ();
+  Editor_actions.update_model "b1" Edit_model.select_all;
+  commit {js|【|js};
+  check "a fullwidth opener wraps the selection"
+    (buffer () = "[" ^ prefix ^ suffix ^ "]");
+  type_char "b1" {js|【|js};
+  check "a second fullwidth opener wraps the same selection"
+    (buffer () = "[[" ^ prefix ^ suffix ^ "]]" && search P.Page_ref (prefix ^ suffix));
+  ignore (keydown st "Enter");
+  check "Enter confirms the selected text as the reference"
+    (buffer () = "[[" ^ prefix ^ suffix ^ "]]" && ac_of st = None);
+  start ();
+  Editor_actions.update_model "b1" Edit_model.select_all;
+  type_char "b1" {js|（|js};
+  check "fullwidth parens wrap the selection" (buffer () = "(" ^ prefix ^ suffix ^ ")");
+  clear_editing ()
+
 let test_ac_navigate_page_ref st =
   let source = "[[Nov 7th, 2026]] is nice" in
   stage_main_session [ block "b1" source ];
@@ -2350,6 +2420,7 @@ let run ~finish =
   test_ac_slash_switch st s;
   test_ac_slash_embed st s;
   test_ac_page_ref st s;
+  test_fullwidth_refs st;
   test_ac_navigate_page_ref st;
   test_ac_delete_in_page_ref st;
   test_ac_block_ref st s;
