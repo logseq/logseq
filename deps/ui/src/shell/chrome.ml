@@ -538,6 +538,9 @@ let main_content (ms : Model.t Signal.signal) : t =
               ?virtual_owner:(Outline_viewport_state.owner outline)
               ~accessibility_identifier:"main-content-container"
               ~orientation:`vertical ~grow:1. ~min_width:0
+              (* production 32-point vertical spacing as a typed prop —
+                 the web stylesheet rule is a no-op on native *)
+              ~padding_vertical:32
               ~style_class:"scrollbar-spacing"
               ~data_attrs:
                 [ ("style", "position:relative")
@@ -550,7 +553,9 @@ let main_content (ms : Model.t Signal.signal) : t =
                    the max-width column via flex justify-center — the
                    centering row owns the cross width while the column
                    grows up to the typed cap (data_attrs CSS is web-only) *)
-             row ~key:"main-center" ~grow:1. ~min_width:0 ~main:`center
+             Ui_components.with_props
+               [ Ui_components.Prop.padding_left 32; Ui_components.Prop.padding_right 16 ]
+               (row ~key:"main-center" ~grow:1. ~min_width:0 ~main:`center
                [ column ~key:"main-inner" ~grow:1.
                   ~style_class:"cp__sidebar-main-content"
                   (* data_attrs CSS is web-only — the typed cap is what
@@ -586,19 +591,22 @@ let main_content (ms : Model.t Signal.signal) : t =
                                      | None -> false)) )
                          ])
                        ms)
-                  [ Ui_parts.class_signal ms
-                      (fun (m : Model.t) ->
-                        (* cljs container.cljs: div.mx-auto.pb-24 around
-                           main-content — the graphs view also mounts its
-                           host under this .mx-auto; home/margin-less
-                           routes keep the flush variant *)
-                        match m.route with
-                        | Model.Journals | Model.Home | Model.Plugin_page _ ->
-                            "cp__content-wrap cp__content-wrap--flush"
-                        | _ -> "cp__content-wrap")
-                      (reactive
+                  [ (reactive
                          ~equal:Page.same_page_route
                          (fun (m : Model.t) ->
+                           (* cljs container.cljs: div.mx-auto.pb-24 around
+                              main-content — the graphs view also mounts its
+                              host under this .mx-auto; home/margin-less
+                              routes keep the flush variant. The class lives
+                              on the content-wrap node itself: binding it from
+                              outside the reactive would land on whichever
+                              node the dynamic segment happens to return *)
+                           let cls =
+                             match m.route with
+                             | Model.Journals | Model.Home | Model.Plugin_page _ ->
+                                 "cp__content-wrap cp__content-wrap--flush"
+                             | _ -> "cp__content-wrap"
+                           in
                            let data_attrs =
                              (* cljs div.mx-auto centers the content
                                 column on margin-less routes *)
@@ -615,11 +623,11 @@ let main_content (ms : Model.t Signal.signal) : t =
                                   an unbroken flex column so the island
                                   can grow to the viewport; other routes
                                   keep the plain block wrapper *)
-                               column ~key:"content-wrap" ~grow:1. ~min_height:0
+                               column ~key:"content-wrap" ~style_class:cls ~grow:1. ~min_height:0
                                  ~data_attrs
                                  [ Page.region ms ]
                            | _ ->
-                               box ~key:"content-wrap" ~data_attrs
+                               box ~key:"content-wrap" ~style_class:cls ~data_attrs
                                  [ Page.region ms
                                  ; (* pb-24 scroll breathing room as a
                                       typed spacer — keeps the
@@ -630,7 +638,7 @@ let main_content (ms : Model.t Signal.signal) : t =
                                  ])
                          ms)
                   ]
-               ]
+               ])
            ]
        ])))
 

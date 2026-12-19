@@ -4146,6 +4146,10 @@ let () = with_test_entry (fun () ->
   Logseq_editor.register registry;
   let initial = {Model.initial with left_sidebar_open=true; right_sidebar_open=false} in
   Host.set_titlebar_left 80.;
+  (* the unified chrome reads the native titlebar inset through the hook
+     chrome_hooks installs at app startup; the test boots the shell
+     directly, so install it here just like logseq_native does *)
+  Chrome_hooks.install ();
   let app = Lui_app.create_with_extensions backend registry initial
       (fun _ next -> next) (fun _ model _ -> Chrome.shell model) in
   ignore (Lui_app.start app);
@@ -4181,11 +4185,18 @@ let () = with_test_entry (fun () ->
     Lui_store.string_prop store id "accessibility-identifier" = Some "left-menu")
       (Lui_store.preorder store) in
   let closed_menu_rect = Option.get (Lui_layout.rect layout closed_menu) in
-  check (Printf.sprintf "Zero titlebar inset must leave controls at the window origin, got %.2f" closed_menu_rect.x)
-    (abs_float closed_menu_rect.x <= 0.01);
+  (* the unified chrome keeps the web 8-point horizontal padding on
+     native — zero inset means no extra titlebar shift beyond that
+     padding, not a flush window edge *)
+  check (Printf.sprintf "Zero titlebar inset must leave controls at padding-only x, got %.2f" closed_menu_rect.x)
+    (abs_float (closed_menu_rect.x -. 16.) <= 0.01);
   let closed_scroll = Option.get (Lui_layout.rect layout scroll) in
+  (* the tiling canvas intentionally keeps an 8-point gutter plus the
+     1-point leaf border around the main pane (9pt per side, x2 scale) —
+     the invariant is that the closed docks contribute nothing beyond
+     that constant chrome *)
   check "Closed native docks must release their divider widths"
-    (abs_float (closed_scroll.w -. 2880.) <= 0.01);
+    (abs_float (closed_scroll.w -. 2844.) <= 0.01);
   Host.set_titlebar_left 80.;
   ignore (Lui_app.send app initial);
   ignore (Lui_app.flush app);
@@ -4208,8 +4219,11 @@ let () = with_test_entry (fun () ->
   Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
   let left_edge=Option.get (Lui_layout.rect layout sidebar)
   and main_edge=Option.get (Lui_layout.rect layout scroll) in
+  (* the tiling canvas contributes a constant 9-point gutter (8pt canvas
+     padding + 1pt leaf border, x2 scale) — anything beyond it would be
+     the handle reserving content width *)
   check "The left dock resize handle must not reserve content width"
-    (abs_float (main_edge.x-.left_edge.x-.left_edge.w)<0.01);
+    (abs_float (main_edge.x-.left_edge.x-.left_edge.w-.18.)<0.01);
   let expanded = (Option.get (Lui_layout.rect layout inner)).Lui_scene.w in
   let expanded_value=Option.get (Lui_store.float_prop store left_split "first-pane-width") in
   Lui_store.apply_op store (SetProp (left_split,FirstPaneWidth,FloatValue 30.));
