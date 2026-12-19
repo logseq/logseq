@@ -12,7 +12,7 @@ SDK backends remain maintained independently.
 
 ## Setup
 
-Use OCaml 5.5.x, Dune 3.23 or newer, and Node/pnpm from the root package
+Use OCaml 5.5.2, opam 2.6.1, Dune 3.24.2, and Node/pnpm from the root package
 metadata. Run from the repository root:
 
 ```sh

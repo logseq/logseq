@@ -12,8 +12,8 @@ doc: "https://docs.logseq.com"
 bug-reports: "https://github.com/logseq/logseq/issues"
 depends: [
   "dune" {>= "3.23"}
-  "ocaml" {>= "5.1.1"}
-  "melange"
+  "ocaml" {= "5.5.2"}
+  "melange" {= "7.0.1-55"}
   "logseq-native-http"
   "mldoc"
   "datascript_ocaml"

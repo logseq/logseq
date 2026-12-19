@@ -2,13 +2,13 @@
 # Ubuntu system tools for Grok Build Cloud Agent Builds (refactor/lui).
 # The default image already ships Node.js (>=22), pnpm, Yarn, Python,
 # Git, Chrome, OpenJDK 21, and a C toolchain. This script fills in Clojure CLI,
-# babashka, and the OCaml 5.5.1 / opam switch used by LUI.
+# babashka, and the OCaml 5.5.2 / opam switch used by LUI.
 set -euo pipefail
 cd /tmp
 
 CLOJURE_VERSION="1.12.4.1618"
 BABASHKA_VERSION="1.12.215"
-OCAML_VERSION="5.5.1"
+OCAML_VERSION="5.5.2"
 OPAM_VERSION="2.6.1"
 OPAM_SHA256="b533d393a6967150d6ef41cb3d71e147e93ecbabeb59e921aa412c0ae79ebe3d"
 
