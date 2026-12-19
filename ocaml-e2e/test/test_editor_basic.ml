@@ -643,7 +643,9 @@ let wait_order_list env uuid present =
 let press_keys_in_one_turn env keys =
   (* cljs dispatches these regression keys synchronously in one browser
      turn. Keeping that timing is the point of the test: each key must be
-     observed while the preceding Enter insertion is still pending. *)
+     observed while the preceding Enter insertion is still pending.
+     Resolve focus for every event, as the browser does. A synchronous
+     split can unmount the previous textarea before the next keydown. *)
   let json =
     "["
     ^ String.concat "," (List.map Pw.json_stringify keys)
@@ -663,7 +665,6 @@ let press_keys_in_one_turn env keys =
       };\
       const codeOf = (key) => key === ' ' ? 'Space' : key === '.' ? 'Period' :\
         /^[0-9]$/.test(key) ? ('Digit' + key) : key.length === 1 ? ('Key' + key.toUpperCase()) : key;\
-      const target = document.activeElement;\
       for (const key of keys) {\
         const keyCode = keyCodeOf(key);\
         const fire = (type) => {\
@@ -673,7 +674,7 @@ let press_keys_in_one_turn env keys =
           event.code = codeOf(key);\
           event.keyCode = keyCode;\
           event.which = keyCode;\
-          target.dispatchEvent(event);\
+          document.activeElement.dispatchEvent(event);\
         };\
         fire('keydown');\
         fire('keyup');\
