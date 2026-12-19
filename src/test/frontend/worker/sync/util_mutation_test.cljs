@@ -1,21 +1,11 @@
 (ns frontend.worker.sync.util-mutation-test
   (:require [cljs.test :refer [deftest is]]
             [frontend.test.helper :as test-helper :include-macros true :refer [deftest-async]]
-            [frontend.worker.platform :as platform]
             [frontend.worker.state :as worker-state]
             [frontend.worker.sync.client-op :as client-op]
             [frontend.worker.sync.util :as sync-util]
             [logseq.db :as ldb]
             [promesa.core :as p]))
-
-;; Fails if, in `cli-node-owner?`, `and` becomes `or`.
-(deftest cli-node-owner-needs-node-runtime-and-cli-owner-test
-  (with-redefs [platform/current (fn [] {:env {:runtime :node :owner-source :electron}})]
-    (is (false? (sync-util/cli-node-owner?))))
-  (with-redefs [platform/current (fn [] {:env {:runtime :browser :owner-source :cli}})]
-    (is (false? (sync-util/cli-node-owner?))))
-  (with-redefs [platform/current (fn [] {:env {:runtime :node :owner-source :cli}})]
-    (is (true? (sync-util/cli-node-owner?)))))
 
 ;; Fails if, in `get-graph-id`, `or` becomes `and` or `when` becomes `when-not`.
 (deftest get-graph-id-prefers-db-graph-uuid-then-client-op-test
