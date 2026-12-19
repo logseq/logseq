@@ -304,9 +304,17 @@ let () =
       match !active with
       | Some t -> (
           match (get t).ac with
-          | Some ac -> ac.auuid = uuid && ac_current ac
+          (* Emoji queries are literal text until a suggestion is chosen. *)
+          | Some ac -> ac.kind <> Emoji_search && ac.auuid = uuid && ac_current ac
           | None -> false)
       | None -> false)
+
+(* Keep an unmatched shortcode attached to its edit so Backspace can
+   restore suggestions without reopening a dismissed popup. *)
+let ac_visible = function
+  | Some ({ kind = Emoji_search; _ } as ac) -> snd (displayed_results ac) <> []
+  | Some _ -> true
+  | None -> false
 
 (* signal of whether any popover layer (autocomplete / context menu /
    picker popup) is open — drives chrome that must hide while one is up *)
@@ -315,7 +323,7 @@ let popup_signal () =
   | Some t ->
       Some
         (Signal.map
-           (fun v -> v.ac <> None || v.cm <> None || v.pv <> None)
+           (fun v -> ac_visible v.ac || v.cm <> None || v.pv <> None)
            (Signal.value (t.vs)))
   | None -> None
 
@@ -328,13 +336,13 @@ let non_cm_popup_signal () =
   | Some t ->
       Some
         (Signal.map
-           (fun v -> v.ac <> None || v.pv <> None)
+           (fun v -> ac_visible v.ac || v.pv <> None)
            (Signal.value (t.vs)))
   | None -> None
 
 let ac_open () =
   match !active with
-  | Some t -> (get t).ac <> None
+  | Some t -> ac_visible (get t).ac
   | None -> false
 
 (* Resolve popup ownership from the event target's ancestors. Web
@@ -360,7 +368,7 @@ let any_open () =
 
 (* While the picker loads, the previous rows are visible but cannot be
    selected. Let the editor handle navigation and block splits. *)
-let emoji_pending ac = ac.kind = Emoji_search && ac.items = []
+let emoji_without_choices ac = ac.kind = Emoji_search && ac.items = []
 
 (* popup bound to the block currently being edited (unanchored popups
    like cmdk-spawned search count as attached too) *)
@@ -368,7 +376,7 @@ let ac_attached () =
   match !active with
   | Some t -> (
       match (get t).ac with
-      | Some ac -> ac_has_editor ac && not (emoji_pending ac)
+      | Some ac -> ac_has_editor ac && not (emoji_without_choices ac)
       | None -> false)
   | None -> false
 
@@ -1558,10 +1566,8 @@ let ac_update t ac q =
     Emoji_mart.search q (fun entries ->
       match (get t).ac with
       | Some current when gen = !(t.gen) && ac_current current ->
-          if entries = [] then close_ac t
-          else
-            let items = emoji_items (List.map fst entries) in
-            set_ac t (Some { current with items; previous_results = None })
+          let items = emoji_items (List.map fst entries) in
+          set_ac t (Some { current with items; previous_results = None })
       | _ -> ())
   end else if ac.kind = Slash then
     match
@@ -1701,9 +1707,14 @@ let update_title_tag t ac (before : Edit_model.t) (after : Edit_model.t) =
     end else close_ac t
   end else if not (title_tag_matches ac after.source) then close_ac t
 
-let emoji_trigger_at source pos =
+let whitespace cp =
+  (cp >= 0x09 && cp <= 0x0D) || cp = 0x20 || cp = 0xA0 || cp = 0x1680
+  || (cp >= 0x2000 && cp <= 0x200A) || cp = 0x2028 || cp = 0x2029
+  || cp = 0x202F || cp = 0x205F || cp = 0x3000 || cp = 0xFEFF
+
+let emoji_trigger_at units source pos =
   source.[pos] = ':'
-  && (pos = 0 || match source.[pos - 1] with ' ' | '\t' | '\n' -> true | _ -> false)
+  && (pos = 0 || whitespace (Edit_model.decode_cp units source (Edit_model.prev_cp units source pos)))
   && not (List.exists (fun (run : Edit_runs.run) ->
        run.start_off <= pos && pos < run.end_off
        && List.mem "ed-code" (S.split_on_char ' ' run.cls))
@@ -1839,7 +1850,7 @@ let on_buffer_change ?before t ~deleted uuid =
             if c = '/' && not title_input
                && (line_starts_with '/' || word_before || url_before) then
               open_for_change Slash
-            else if not title_input && emoji_trigger_at v (pos - 1) then
+            else if not title_input && emoji_trigger_at m.units v (pos - 1) then
               open_for_change Emoji_search
             else if c = '[' && two && not title_input then open_for_change Page_ref
             else if
@@ -2262,9 +2273,7 @@ let configured_blank units text =
   let rec blank index =
     index = S.length text ||
     let cp = Edit_model.decode_cp units text index in
-    ((cp >= 0x09 && cp <= 0x0D) || cp = 0x20 || cp = 0xA0 || cp = 0x1680
-     || (cp >= 0x2000 && cp <= 0x200A) || cp = 0x2028 || cp = 0x2029
-     || cp = 0x202F || cp = 0x205F || cp = 0x3000 || cp = 0xFEFF)
+    whitespace cp
     && blank (index + Edit_model.cp_len units text index) in
   blank 0
 
@@ -3050,14 +3059,14 @@ let ac_keydown t ev =
          apply_chosen before the position check could close it, eating
          the key forever; once the editing session it opened on is gone
          the popup is dead, so close it and let the key through *)
-      if not (ac_has_editor ac)
-         || (emoji_pending ac
-             && match ev.Ui_services.key with
-                | Some ("Enter" | "ArrowUp" | "ArrowDown" | "Tab") -> true
-                | _ -> false)
-      then (
+      if not (ac_has_editor ac) then (
         close_ac t;
         false)
+      else if emoji_without_choices ac then
+        (match ev.Ui_services.key with
+         | Some "Escape" -> close_ac t; ac_visible (Some ac)
+         | Some ("Enter" | "ArrowUp" | "ArrowDown" | "Tab") -> close_ac t; false
+         | _ -> false)
       else (
         match Keymap_data.match_event ac_keys
             ~ids:["auto-complete/next"; "auto-complete/prev"; "auto-complete/complete";
