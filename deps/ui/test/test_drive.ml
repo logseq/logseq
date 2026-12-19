@@ -219,7 +219,16 @@ let test_sidebar_content_bounds () =
     Runtime.signal_set st.viewport_w viewport;flush ()) (fun () ->
       Runtime.signal_set st.left_width 246.;
       List.iter (fun (viewport,expected) ->
-        let valid = try
+        let valid =
+          if viewport < 640. then
+            (* below 640px the dock unmounts — the sidebar lives in the
+               shell overlay stack while open, nowhere while closed, so
+               there is no docked inner to measure; the width contract
+               itself is the pure function the native host test validates
+               end-to-end with real paint geometry *)
+            Sidebar_state.left_inner_width 246. viewport = expected
+          else
+          try
           Runtime.signal_set st.viewport_w viewport;flush ();
           let inner = List.find (fun n -> match M.string_prop n "style-class" with
             | Some classes -> List.mem "left-sidebar-inner" (String.split_on_char ' ' classes)
@@ -284,7 +293,11 @@ let test_leading_toolbar_ownership () =
         Runtime.signal_set st.viewport_w viewport;
         flush ();
         List.iter (fun open_ ->
-          check "left sidebar node remains mounted" (sidebar_node () <> None);
+          (* the dock keeps the sidebar mounted at >=640px even closed —
+             the narrow form mounts only while open, in the shell overlay
+             stack instead of the split *)
+          check "left sidebar node remains mounted"
+            ((sidebar_node () <> None) = (open_ || viewport >= 640.));
           check (if open_ then "left sidebar is open" else "left sidebar is closed")
             (sidebar_open () = open_);
           List.iter (fun (cls, expected) ->
