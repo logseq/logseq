@@ -30,19 +30,19 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: C:\cygwin-packages
-          key: cygwin-packages-v3
+          key: cygwin-packages-v1
 
       - name: Install Cygwin
         uses: cygwin/cygwin-install-action@v3
         with:
-          packages: make,rsync,unzip,diffutils,patch,curl,pkgconf,git,ca-certificates
+          packages: make,rsync,unzip,diffutils,patch,curl,pkgconf
           install-dir: 'D:\cygwin'
 
       - name: Save Cygwin package cache
         uses: actions/cache/save@v4
         with:
           path: C:\cygwin-packages
-          key: cygwin-packages-v3
+          key: cygwin-packages-v1
 
       - name: Shim pkg-config from pkgconf
         run: |
@@ -148,11 +148,6 @@ jobs:
           export PATH="/usr/bin:$PATH"
           export PKG_CONFIG=pkg-config
           export opam_root="$(opam var root | tr -d '\r')"
-          # cygwin git first: native git-for-windows fails deterministically
-          # pushing duplicate cache refs (Windows rename/lock semantics), the
-          # cygwin build uses POSIX semantics like every other platform.
-          export PATH="/usr/bin:$PATH"
-          which git
           for attempt in 1 2 3; do
             if sh scripts/install-opam-deps.sh; then
               break

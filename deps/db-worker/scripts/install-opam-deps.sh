@@ -77,12 +77,12 @@ pin_git persistent_sorted_set_ocaml git+https://github.com/logseq/persistent-sor
 # Pin the revision whose opam metadata no longer conflicts with dune 3.25;
 # the 0.2.0 release is unbuildable in a fresh current switch.
 pin_git melange-fest git+https://github.com/ahrefs/melange-fest.git#d12e265cd22e9b2d6c3f56e118853239b226a3bb
-pin_git melange-edn-core git+https://github.com/logseq/melange-edn.git#main
-pin_git melange-edn-melange git+https://github.com/logseq/melange-edn.git#main
-pin_git melange-edn-native git+https://github.com/logseq/melange-edn.git#main
-pin_git melange-transit-core git+https://github.com/logseq/melange-transit.git#main
-pin_git melange-transit-melange git+https://github.com/logseq/melange-transit.git#main
-pin_git melange-transit-native git+https://github.com/logseq/melange-transit.git#main
+pin_git melange-edn-core https://github.com/logseq/melange-edn/archive/refs/heads/main.tar.gz
+pin_git melange-edn-melange https://github.com/logseq/melange-edn/archive/refs/heads/main.tar.gz
+pin_git melange-edn-native https://github.com/logseq/melange-edn/archive/refs/heads/main.tar.gz
+pin_git melange-transit-core https://github.com/logseq/melange-transit/archive/refs/heads/main.tar.gz
+pin_git melange-transit-melange https://github.com/logseq/melange-transit/archive/refs/heads/main.tar.gz
+pin_git melange-transit-native https://github.com/logseq/melange-transit/archive/refs/heads/main.tar.gz
 pin_git rrbvec git+https://github.com/logseq/rrbvec.git#main
 if [ "${OPAM_INSTALL_LOCKED_PINS:-}" != 1 ]; then
   pin_git angstrom git+https://github.com/logseq/angstrom#fork
