@@ -814,6 +814,11 @@ let unsafe_unlink_db args =
             Wire.get "broadcast?" options = Some (Wire.Bool true)
         | _ -> false
       in
+      let delete_directory = broadcast_deletion && Runtime_env.kind () = Runtime_env.Native in
+      if delete_directory then (
+        match Graph_dir.repo_to_encoded_graph_dir_name repo with
+        | None | Some ("." | "..") -> invalid_arg "Expected a local graph name"
+        | Some _ -> ());
       let background_cleanup =
         match args with
         | Wire.String _ :: options :: _ ->
@@ -829,26 +834,22 @@ let unsafe_unlink_db args =
       cancel_ui_requests "unsafe-unlink-db" repo;
       Endpoint_import.clear_import_state repo;
       close_db_aux repo;
-      (* cljs unsafe-unlink-db: pool.removeVfs on browser; node
-         clears the repo dir's contents but keeps the dir itself —
-         the graph-lifecycle admission check requires the graph dir
-         to exist. *)
       Sync_assets.after_asset_writes repo (fun () ->
           (if Sqlite.pooled_runtime () then Sqlite.remove_vfs ~repo
            else
-             Db_worker_effect.bind
-               (File_sys.readdir (db_dir repo))
-               (fun entries ->
-                 let search_db = Endpoint_search.search_db_path repo in
-                 Db_worker_effect.map
-                   (fun _ -> ())
-                   (Db_worker_effect.all
-                      (List.map
-                         (fun entry ->
-                           File_sys.remove (Filename.concat (db_dir repo) entry))
-                         entries
-                       @ List.map remove_file_if_present
-                           [ search_db; search_db ^ "-shm"; search_db ^ "-wal" ]))))
+             let dir = db_dir repo in
+             let search_db = Endpoint_search.search_db_path repo in
+             let open Db_worker_effect in
+             bind (all (List.map remove_file_if_present
+                          [ search_db; search_db ^ "-shm"; search_db ^ "-wal" ]))
+               (fun _ ->
+                 (* Replacement imports reopen the admitted directory. Only
+                    explicit native deletion also retires its worker. *)
+                 if delete_directory then File_sys.remove dir
+                 else
+                   bind (File_sys.readdir dir) (fun entries ->
+                       map (fun _ -> ())
+                         (all (List.map (fun name -> File_sys.remove (Filename.concat dir name)) entries)))))
           |> Db_worker_effect.map (fun () ->
              if broadcast_deletion then
                Broadcast.to_clients ~kind:"local-graph-gone"
