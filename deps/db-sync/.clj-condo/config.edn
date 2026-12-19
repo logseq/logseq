@@ -12,6 +12,7 @@
              datascript.transit dt
              logseq.db-sync.common common
              logseq.db-sync.config config
+             logseq.db-sync.node.rate-limit rate-limit
              logseq.db-sync.node.routes node-routes
              logseq.db-sync.platform.core platform
              logseq.db-sync.protocol protocol
