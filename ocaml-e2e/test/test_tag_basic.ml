@@ -234,6 +234,27 @@ let () =
     E2e_assert.have_count env (chip name) 1)
 
 let () =
+  journal_test "moving a tagged block keeps the separator only in the editor" (fun env ->
+    let* () = Pw.click env ".block-add-button" in
+    let* () = Util.press_seq env "First" in
+    let* () = Util.exit_edit env in
+    let* () = Pw.click env ".block-add-button" in
+    let* () = Util.press_seq env "Notes" in
+    let* () = complete env "Project Alpha" in
+    let* _ = E2e_assert.is_visible env (chip "Project Alpha") in
+    let* id = Api.editing_uuid env in
+    let* () = Keyboard.press env (if Config.mac then "Meta+Shift+ArrowUp" else "Alt+Shift+ArrowUp") in
+    let* _ = E2e_assert.is_visible env ".ls-block:has-text('Notes'):above(.ls-block:has-text('First'))" in
+    let* draft = Pw.eval_js env "logseq.api.get_editing_block_content()" in
+    Fest.equal draft "Notes " Fest.expect;
+    let* () = Util.exit_edit env in
+    let* _ = Util.refresh_until_graph_loaded env in
+    let* _ = E2e_assert.is_visible env ".ls-block:has-text('Notes'):above(.ls-block:has-text('First'))" in
+    let* block = Api.ls_api_call env "editor.getBlock" [| Api.str (Option.get id) |] in
+    Fest.equal (Api.get_string block "title") (Some "Notes") Fest.expect;
+    E2e_assert.have_count env (chip "Project Alpha") 1)
+
+let () =
   journal_test "new tag attaches by identity across page collisions and namespaces" (fun env ->
     let* _ = Api.ls_api_call env "editor.createPage" [| Api.str "Atlas"; Api.obj [] |] in
     let* () = Pw.click env ".block-add-button" in
