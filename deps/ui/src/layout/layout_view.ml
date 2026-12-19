@@ -502,44 +502,49 @@ let workspace_tab st (w : L.workspace) ~active =
             else "transparent")
          ~on_pointer_enter:(fun _ -> Signal.set hovered true)
          ~on_pointer_leave:(fun _ -> Signal.set hovered false)
-         ~pointer_capture:true
-         ~on_pointer_down:(fun (d : pointer_detail) ->
-           if d.button = 0 then begin
-             (* activation on down is the Rex feel: a background tab
-                springs forward immediately and the drag can continue *)
-             if not active then Layout_state.switch_workspace st w.ws_id;
-             the_ws_drag.wd_ws <- w.ws_id;
-             the_ws_drag.wd_dragged <- false;
-             the_ws_drag.wd_slots <- None;
-             the_ws_drag.wd_last_before <- min_int;
-             the_ws_drag.wd_origin <- Some (d.x, d.y)
-           end)
-         ~on_pointer_move:(fun (d : pointer_detail) ->
-           if the_ws_drag.wd_ws = w.ws_id then begin
-             (match the_ws_drag.wd_origin with
-              | Some (ox, oy) when Float.abs (d.x -. ox) +. Float.abs (d.y -. oy) >= 6. ->
-                  the_ws_drag.wd_dragged <- true
-              | _ -> ());
-             if the_ws_drag.wd_dragged then live_reorder d.x
-           end)
-         ~on_pointer_up:(fun (d : pointer_detail) ->
-           if d.button = 1 then Layout_state.close_workspace st w.ws_id;
-           if d.button = 0 then begin
-             the_ws_drag.wd_origin <- None;
-             the_ws_drag.wd_ws <- 0
-           end)
-         ~on_pointer_cancel:(fun _ ->
-           the_ws_drag.wd_origin <- None;
-           the_ws_drag.wd_ws <- 0)
-         [ text ~key:"t" ~value:title
-             ~font_size:"0.75rem" ~line_height:"1.125rem" ~white_space:`nowrap
-             ~truncate:true ~min_width:0 ~text_overflow:`ellipsis
-             ~transition:"color 150ms ease-out"
-             ~foreground:
-               (if active then "var(--ls-primary-text-color)"
-                else "hsl(var(--muted-foreground))")
-             []
-         ; box ~key:"spc" ~grow:1. ~width:2 ~height:0 []
+         [ (* the drag/activation surface is its own row: the close button
+              must stay OUTSIDE it, because the capture row retargets the
+              whole pointer sequence to itself and the button's press would
+              never complete *)
+           row ~key:"drag" ~grow:1. ~cross:`center ~min_width:0
+             ~pointer_capture:true
+             ~on_pointer_down:(fun (d : pointer_detail) ->
+               if d.button = 0 then begin
+                 (* activation on down is the Rex feel: a background tab
+                    springs forward immediately and the drag can continue *)
+                 if not active then Layout_state.switch_workspace st w.ws_id;
+                 the_ws_drag.wd_ws <- w.ws_id;
+                 the_ws_drag.wd_dragged <- false;
+                 the_ws_drag.wd_slots <- None;
+                 the_ws_drag.wd_last_before <- min_int;
+                 the_ws_drag.wd_origin <- Some (d.x, d.y)
+               end)
+             ~on_pointer_move:(fun (d : pointer_detail) ->
+               if the_ws_drag.wd_ws = w.ws_id then begin
+                 (match the_ws_drag.wd_origin with
+                  | Some (ox, oy) when Float.abs (d.x -. ox) +. Float.abs (d.y -. oy) >= 6. ->
+                      the_ws_drag.wd_dragged <- true
+                  | _ -> ());
+                 if the_ws_drag.wd_dragged then live_reorder d.x
+               end)
+             ~on_pointer_up:(fun (d : pointer_detail) ->
+               if d.button = 1 then Layout_state.close_workspace st w.ws_id;
+               if d.button = 0 then begin
+                 the_ws_drag.wd_origin <- None;
+                 the_ws_drag.wd_ws <- 0
+               end)
+             ~on_pointer_cancel:(fun _ ->
+               the_ws_drag.wd_origin <- None;
+               the_ws_drag.wd_ws <- 0)
+             [ text ~key:"t" ~value:title
+                 ~font_size:"0.75rem" ~line_height:"1.125rem" ~white_space:`nowrap
+                 ~truncate:true ~min_width:0 ~text_overflow:`ellipsis
+                 ~transition:"color 150ms ease-out"
+                 ~foreground:
+                   (if active then "var(--ls-primary-text-color)"
+                    else "hsl(var(--muted-foreground))")
+                 []
+             ; box ~key:"spc" ~grow:1. ~width:2 ~height:0 [] ]
          ; reactive
              (fun (l : L.t) hov ->
                if List.length l.L.workspaces <= 1 then box ~key:"wx-no" ~width:0 ~height:0 []
