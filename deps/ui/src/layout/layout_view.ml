@@ -466,7 +466,11 @@ let floating_card st (f : L.floating) : t =
     ; Ui_components.Prop.inset_top f.y
     ; Ui_components.Prop.shadow "0 8px 30px rgb(0 0 0 / 0.18)"
     ]
+    (* the web backend ignores the pointer-enabled property, so the card
+       must re-opt-in inline: the layer above disables pointer events to
+       let the document receive clicks outside any card *)
   (box ~key:(Printf.sprintf "flo-%d" f.flo_id)
+    ~data_attrs:[ ("style", "pointer-events:auto") ]
     ~width:(int_of_float f.w) ~height:(int_of_float f.h)
     ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
     ~border_color:"hsl(var(--border))" ~border_width:1 ~corner_radius:8
@@ -701,11 +705,20 @@ let render st ~main_content : t =
 let render_floating st : t =
   reactive
     (fun (layout : L.t) _gen ->
-      Ui_components.with_props
-        [ Ui_components.Prop.position `absolute
-        ; Ui_components.Prop.inset 0.
-        ; Ui_components.Prop.pointer_enabled false ]
-        (box ~key:"flo-layer" (floating_overlay st (L.active layout))))
+      let cards = floating_overlay st (L.active layout) in
+      if cards = [] then
+        (* an empty full-screen layer must not exist in the hit-test
+           tree at all — even pointer-inert absolutely positioned boxes
+           can intercept clicks ahead of the document below them *)
+        box ~key:"flo-layer-off" ~width:0 ~height:0 []
+      else
+        Ui_components.with_props
+          [ Ui_components.Prop.position `absolute
+          ; Ui_components.Prop.inset 0.
+          ; Ui_components.Prop.pointer_enabled false ]
+          (box ~key:"flo-layer"
+             ~data_attrs:[ ("style", "pointer-events:none") ]
+             cards))
     (Signal.value st.Layout_state.layout)
     (Signal.value st.Layout_state.gen)
 
