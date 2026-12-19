@@ -121,6 +121,16 @@ jobs:
           echo "pkg-config sqlite3 OK: $(pkg-config --modversion sqlite3)"
           pkg-config --cflags --libs sqlite3
 
+      - name: Build gmp for arm64 via vcpkg
+        run: |
+          # mirage-crypto-pk hard-requires gmp (conf-gmp-powm-sec + zarith);
+          # upstream gmp has no MSVC support, vcpkg carries the port patches.
+          VCPKG="${VCPKG_ROOT:-/cygdrive/c/vcpkg}"
+          echo "vcpkg root: $VCPKG"; ls "$VCPKG/vcpkg.exe" 2>/dev/null || ls /cygdrive/c/vcpkg/vcpkg.exe
+          (cd /cygdrive/c/vcpkg && ./vcpkg.exe install gmp:arm64-windows --x-install-root=D:/vcpkg-installed 2>&1 | tail -15)
+          echo "=== artifacts:"
+          find /cygdrive/d/vcpkg-installed/arm64-windows -name "gmp.h" -o -name "gmp*.lib" 2>/dev/null | head -4
+
       - name: Pin Dune
         if: steps.opam-deps-cache.outputs.cache-hit != 'true'
         run: |
