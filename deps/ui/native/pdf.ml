@@ -767,13 +767,28 @@ let goto_bookmark (page, x, y, zoom) =
   update_view (fun v ->
     command v "bookmark" [ "page", J.number (float page); "x", J.number x; "y", J.number y ])
 
+let outline_width = 318
+
+let compact_outline bounds = bounds.width < 2 * outline_width
+
 let goto_panel_highlight id =
   with_hl id (fun _ hl ->
     persist_page hl.Model.hl_page;
     update_view (fun v ->
       match v.panel with
       | Outline (bounds, outline) ->
-          { v with ref_hl = highlight_jump hl;
+          let ref_hl = highlight_jump hl in
+          (* On a narrow page the list covers the destination. Keep the row
+             available for a second click before returning focus to the PDF. *)
+          if compact_outline bounds then
+            Dom_ext.set_timeout (fun () ->
+              match get_view () with
+              | Some { ref_hl = current; panel = Outline (bounds, o); _ }
+                when current = ref_hl && o.highlights_tab
+                     && o.active_highlight = Some id && compact_outline bounds ->
+                  dismiss_panel close_panel
+              | _ -> ()) 500;
+          { v with ref_hl;
               panel = Outline (bounds, { outline with active_highlight = Some id }) }
       | _ -> v))
 
@@ -1430,7 +1445,7 @@ let highlight_outline_items view_s =
               | _ -> "transparent") view_s)
           ~on_press:(fun () -> goto_panel_highlight id)
           ~on_double_press:(fun () -> open_panel_highlight id)
-          [ column ~gap:4
+          [ column ~gap:4 ~grow:1. ~min_width:0 ~cross:`stretch
             [ row ~gap:6 ~cross:`center
               [ box ~width:8 ~height:8 ~corner_radius:4
                   ~background:(Printf.sprintf "#%02x%02x%02x" r g b) []
@@ -1463,7 +1478,7 @@ let outline_el source ~focus_contents bookmarks =
           | Outline (bounds, o) -> { v with panel = Outline (bounds, { o with highlights_tab = show_highlights }) }
           | _ -> v)) []
   in
-  panel_box source 318
+  panel_box source outline_width
     [ row ~gap:4
         [ tab "contents" "page/contents" false; tab "highlights" "pdf/highlights" true ]
     ; reactive ~equal:(fun before after -> is_highlights before = is_highlights after) (fun view ->

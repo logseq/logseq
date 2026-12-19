@@ -970,6 +970,11 @@ let title_block ?(self = "") ?resolved ?(annot = false) ?query_function ?highlig
                 [ src_eval_el ~code
                     ~uuid:(Option.value b.Model.block_uuid ~default:"") ] ]
       | None ->
-          title ?heading ~is_cards:(is_cards_block b)
+          let children = title ?heading ~is_cards:(is_cards_block b)
             ~card_eid:b.Model.block_db_id ~self ?query_function ~wrap_attrs ~prefix ?highlight
-            ~editable (Option.value resolved ~default:s))
+            ~editable (Option.value resolved ~default:s) in
+          if annot && Ui_services.env_native_block_controls ()
+             && b.block_hl_type = Some "area" && Option.is_some b.block_hl_image then
+            [ column ~gap:6 ~cross:`start
+                (children @ [ Lui_elements.scoped (Pdf_annotation.area_display b) ]) ]
+          else children)

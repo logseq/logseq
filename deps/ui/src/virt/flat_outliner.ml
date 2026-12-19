@@ -581,6 +581,10 @@ let view ~state ~library ~header ~footer ?section_minimum_height ?single_block_m
           | Some minimum -> Ui_parts.int_prop Lui_protocol.MinHeight ~value_signal:minimum block
           | None -> block in
         (match row.block.Model.block_uuid with
+         (* The page marker and crop are already on the annotation. A plain
+            journal preview would briefly replace them with just the date. *)
+         | Some _ when state.native_windowed && row.block.block_ls_type = Some "annotation" ->
+             block
          | Some uuid when journals && not (Properties_state.block_needs_area row.block) ->
              if not (Properties_state.block_area_primed uuid) then
                Properties_state.prime_empty_block_areas [uuid];

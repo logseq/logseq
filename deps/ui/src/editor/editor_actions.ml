@@ -3492,27 +3492,59 @@ let () = paste_from_clipboard_hook := paste_from_clipboard
 
 (* ---- misc ---- *)
 
+(* Only delay a native outline reveal when newly visible rows need data.
+   The next click cancels the reveal, even while the batch is in flight. *)
+let pending_expansions = Hashtbl.create 4
+
+let reveal_children ~scope uuid block reveal =
+  let key = S.collapse_key scope uuid in
+  if not (Ui_services.env_native_block_controls () && S.is_page_scope scope) then reveal ()
+  else if Hashtbl.mem pending_expansions key then Hashtbl.remove pending_expansions key
+  else
+    let height = Outliner_projection.initial_viewport_stop (Ui_services.dom_viewport_height ()) in
+    let rows, _ = Outliner_projection.block_prefix ~scope ~height
+      ~collapsed:(S.effective_collapsed ~scope) (S.children_of block) in
+    let missing = List.filter_map (fun row ->
+      match row.Model.block_uuid with
+      | Some id when Properties_state.block_needs_area row
+                     && not (Properties_state.block_area_primed id) -> Some id
+      | _ -> None) rows in
+    if missing = [] then reveal () else
+    let context = Runtime.model () in
+    let token = ref () in
+    Hashtbl.replace pending_expansions key token;
+    let owned () = Option.exists ((==) token) (Hashtbl.find_opt pending_expansions key) in
+    let current () = owned () && Ops.context_current context in
+    let finish () =
+      let active = current () in
+      if owned () then Hashtbl.remove pending_expansions key;
+      if active && Option.exists (S.effective_collapsed ~scope) (find_outliner_block ~scope uuid)
+      then reveal ();
+      Js.Promise.resolve ()
+    in
+    ignore (Properties_state.prime_block_areas ~current missing
+      |> Js.Promise.then_ finish
+      |> Js.Promise.catch (fun error ->
+           Platform.console_error ("Property preload failed", error);
+           finish ()))
+
 let toggle_collapse_block ~scope ~persist (b : Model.block) =
   match b.Model.block_uuid with
   | Some uuid when S.can_fold_block b ->
-      if b.Model.block_default_collapsed
-         && not (S.is_collapsed_in ~scope uuid)
-         && S.effective_collapsed ~scope b
-      then
-        (* view-default collapse (page child on a non-Library page): a
-           click expands it locally without persisting — cljs
-           temp-collapsed? takes precedence over the default *)
-        S.set (fun st ->
-            { st with
-              S.expanded_ui =
-                S.String_set.add (S.collapse_key scope uuid)
-                  st.S.expanded_ui
-            })
-      else
-        let now = not (S.effective_collapsed ~scope b) in
-        S.set_collapsed ~scope uuid now;
-        if persist && not (Ui_services.env_publishing ()) then
-          ignore (Ops.apply [ Ops.collapse_expand [ (uuid, now) ] ])
+      let collapse = not (S.effective_collapsed ~scope b) in
+      let apply () =
+        if not collapse && b.block_default_collapsed && not (S.is_collapsed_in ~scope uuid)
+        then
+          (* A view-default expansion is local to the occurrence. *)
+          S.set (fun st ->
+            { st with S.expanded_ui = S.String_set.add (S.collapse_key scope uuid) st.S.expanded_ui })
+        else begin
+          S.set_collapsed ~scope uuid collapse;
+          if persist && not (Ui_services.env_publishing ()) then
+            ignore (Ops.apply [ Ops.collapse_expand [ (uuid, collapse) ] ])
+        end
+      in
+      if collapse then apply () else reveal_children ~scope uuid b apply
   | _ -> ()
 
 let toggle_collapse ?(scope = "main") uuid =
@@ -3521,6 +3553,7 @@ let toggle_collapse ?(scope = "main") uuid =
   | None -> ()
 
 let set_collapsed ?(scope = "main") uuid collapsed =
+  Hashtbl.remove pending_expansions (S.collapse_key scope uuid);
   match find_outliner_block ~scope uuid with
   | Some b when S.can_fold_block b ->
       S.set_collapsed ~scope uuid collapsed;
