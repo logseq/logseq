@@ -861,7 +861,7 @@ type ref_dedup_key =
    ref would otherwise create a duplicate page. Class titles are
    case-sensitive (#Movie and #movie are distinct classes), so class refs
    dedupe by :block/title instead. *)
-let resolve_refs_dedup (db : db) ?(base_db : db option) (refs : value list)
+let resolve_refs_dedup (db : db) ?(base_db : db option) ?pasted_pages (refs : value list)
     (tag_names : string list) : (value * tx_op list) list =
   let resolved, _seen =
     List.fold_left
@@ -886,7 +886,17 @@ let resolve_refs_dedup (db : db) ?(base_db : db option) (refs : value list)
             in
             ((merged, []) :: resolved, seen))
         | None ->
-            let r', tx_data = resolve_page_ref db ?base_db r tag_names in
+            let pasted_uuid =
+              match pasted_pages, dedup_key with
+              | Some pages, Page_ref (Some (String name)) when new_page ->
+                  Hashtbl.find_opt pages (Ldb.page_name_sanity_lc name)
+              | _ -> None
+            in
+            let r', tx_data =
+              match pasted_uuid with
+              | Some uuid -> Vector [Keyword "block/uuid"; Uuid uuid], []
+              | None -> resolve_page_ref db ?base_db r tag_names
+            in
             ( (r', tx_data) :: resolved
             , if new_page && tx_data <> [] then (dedup_key, r') :: seen
               else seen ))
@@ -916,7 +926,8 @@ let dangling_ref (db : db) (pending_uuids : (string, unit) Hashtbl.t)
   | _ -> false
 
 (* resolve-page-refs — rewrite block/refs + block/tags and title uuids *)
-let resolve_page_refs (db : db) ?(base_db : db option) ?(pending_uuids : string list = [])
+let resolve_page_refs (db : db) ?(base_db : db option) ?pasted_pages
+    ?(pending_uuids : string list = [])
     (block : Block_map.t) : Block_map.t * tx_op list =
   let refs =
     match mget block "block/refs" with
@@ -937,7 +948,7 @@ let resolve_page_refs (db : db) ?(base_db : db option) ?(pending_uuids : string 
       | _ -> []
     in
     let resolved =
-      List.combine refs (resolve_refs_dedup db ?base_db refs tag_names)
+      List.combine refs (resolve_refs_dedup db ?base_db ?pasted_pages refs tag_names)
     in
     (* pending uuids can number in the blocks; each ref checks membership *)
     let pending_tbl = Hashtbl.create (List.length pending_uuids) in
@@ -2026,6 +2037,50 @@ let block_map_is_page (db : db) (m : Block_map.t) : bool =
     [ "logseq.class/Page"; "logseq.class/Journal"; "logseq.class/Tag"
     ; "logseq.class/Property" ]
 
+type library_paste =
+  { pages_by_name : (string, string) Hashtbl.t
+  ; next_suffix : (string, int) Hashtbl.t }
+
+let reserve_pasted_page db paste uuid title block =
+  let base = Ldb.page_name_sanity_lc title in
+  let rec choose n =
+    let candidate = if n = 1 then title else Printf.sprintf "%s (%d)" title n in
+    let name = Ldb.page_name_sanity_lc candidate in
+    if Hashtbl.mem paste.pages_by_name name || Option.is_some (Ldb.get_page db (String name))
+    then choose (n + 1)
+    else begin
+      Hashtbl.replace paste.next_suffix base (n + 1);
+      Hashtbl.add paste.pages_by_name name uuid;
+      let block = Block_map.put block "block/name" (String name) in
+      Block_map.put block "block/title" (String candidate)
+    end
+  in
+  choose (Option.value (Hashtbl.find_opt paste.next_suffix base) ~default:1)
+
+(* The Markdown extractor emits page roots and their notes in preorder.
+   Reserve names before resolving references so forward links and notes
+   under a reused blank page use the destination UUID. *)
+let prepare_library_paste db uuid_tbl blocks =
+  let paste = { pages_by_name = Hashtbl.create 8; next_suffix = Hashtbl.create 8 } in
+  let _, blocks = List.fold_left_map (fun owner block ->
+    match mget_int block "block/level" with
+    | Some 1 ->
+        let uuid, title =
+          match mget_uuid block "block/uuid", mget_str block "block/title" with
+          | Some id, Some title -> Hashtbl.find uuid_tbl id, title
+          | _ -> invalid_arg "Missing Library page UUID or title"
+        in
+        let block = Block_map.dissoc block ["block/page"] in
+        Some uuid, reserve_pasted_page db paste uuid title block
+    | _ ->
+        match owner with
+        | Some uuid ->
+            let page = Ref_to (Lookup_ref ("block/uuid", Uuid uuid)) in
+            owner, Block_map.put block "block/page" page
+        | None -> invalid_arg "Missing Library page for pasted note") None blocks
+  in
+  blocks, Some paste
+
 (* cljs build-insert-block-tx — :block/name is not unique, so pasting a
    copied page entity would create a duplicate page; link to the
    existing page instead. *)
@@ -2163,6 +2218,13 @@ let insert_blocks_aux (db : db) (blocks : Block_map.t list)
   (* the db before any of this insert's page_txs — refs resolving to pages
      minted earlier in the loop must not pin their ephemeral :db/id *)
   let base_db = Some db in
+  let blocks, library_paste =
+    match opts.outliner_op, opts.outliner_real_op, blocks with
+    | Some "paste", Some "paste-text", first :: _ when Block_map.mem first "block/name" ->
+        prepare_library_paste db uuid_tbl blocks
+    | _ -> blocks, None
+  in
+  let pasted_pages = Option.map (fun paste -> paste.pages_by_name) library_paste in
   let rec loop (db : db) (idx : int) (bs : Block_map.t list) acc =
     match bs with
     | [] -> List.rev acc
@@ -2178,7 +2240,7 @@ let insert_blocks_aux (db : db) (blocks : Block_map.t list)
         (match uuid' with
          | Some uuid' ->
              let block, page_txs =
-               resolve_page_refs db ?base_db ~pending_uuids:uuids
+               resolve_page_refs db ?base_db ?pasted_pages ~pending_uuids:uuids
                  (remove_disallowed_inline_classes db block)
              in
              let top_level =
@@ -2269,10 +2331,21 @@ let insert_blocks_aux (db : db) (blocks : Block_map.t list)
                | _ -> Block_map.dissoc result [ "db/id" ]
              in
              let result =
-               build_insert_block_tx db block result uuid'
-                 (match parent with Some p -> p | None -> Nil)
-                 (match order with Some o -> o | None -> "")
-                 target_page opts.outliner_op
+               match library_paste with
+               | Some paste when top_level ->
+                   (* Distinct temporary references in two titles can resolve
+                      to the same page. Recheck uniqueness after the rewrite. *)
+                   (match mget_str block "block/title", mget_str block "block/name" with
+                    | Some title, Some name when Ldb.page_name_sanity_lc title <> name ->
+                        Hashtbl.remove paste.pages_by_name name;
+                        reserve_pasted_page db paste uuid' title result
+                    | _ -> result)
+               | Some _ -> result
+               | None ->
+                   build_insert_block_tx db block result uuid'
+                     (match parent with Some p -> p | None -> Nil)
+                     (match order with Some o -> o | None -> "")
+                     target_page opts.outliner_op
              in
              let db' =
                if page_txs <> [] then

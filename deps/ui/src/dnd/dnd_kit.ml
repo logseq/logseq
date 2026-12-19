@@ -25,6 +25,12 @@ external keyboard_sensor : Js.Json.t = "KeyboardSensor"
 external sensor_configure : Js.Json.t -> Js.Json.t -> Js.Json.t
   = "configure" [@@mel.send]
 
+external sensor_defaults : Js.Json.t -> Js.Json.t = "defaults" [@@mel.get]
+external prevent_activation : Js.Json.t -> Js.Json.t -> draggable -> bool
+  = "preventActivation" [@@mel.send]
+external keyboard_opts :
+  preventActivation:(Js.Json.t -> draggable -> bool) -> unit -> Js.Json.t = "" [@@mel.obj]
+
 external sensor_opts :
   preventActivation:(Js.Json.t -> draggable -> bool) ->
   activationConstraints:(Js.Json.t -> draggable -> Js.Json.t array) ->

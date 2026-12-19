@@ -870,8 +870,8 @@
  :keymap/unset "Effacer"
  :keymap/used-by-action "Utilisé par {1}"
 
- :library/add-existing-pages "Ajouter des pages existantes à la bibliothèque"
- :library/add-pages "Ajouter des pages"
+ :library/add-existing-pages "Déplacer des pages existantes"
+ :library/add-pages "Déplacer vers la bibliothèque"
  :library/title "Bibliothèque"
 
  :mobile/camera-access-denied "L'accès à la caméra est refusé. Activez-le dans Paramètres > Logseq."

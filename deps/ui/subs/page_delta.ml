@@ -706,6 +706,14 @@ let materialize_page ?(incoming = SMap.empty) ~strict ~epoch (h : helpers) (page
         | None -> page'
       in
       let visible = Model.page_outliner_blocks page' page'.Model.page_blocks in
+      (* Canonical rows and membership patches describe the stored tree,
+         while Library publishes only its page rows. Reapply that view
+         projection after every incremental splice — including undo — so
+         restored ordinary blocks cannot leak back into the route. *)
+      let visible =
+        if page'.Model.page_is_library then Decode.pages_only visible
+        else visible
+      in
       let page' = if visible == page'.Model.page_blocks then page'
         else {page' with Model.page_blocks=renumber_tree visible} in
       if epoch <> !materialization_epoch || already_applied p.rev then

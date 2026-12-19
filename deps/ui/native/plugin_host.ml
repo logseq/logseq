@@ -961,10 +961,6 @@ let exec_palette_command (cid : string) =
    host's platform-dependent ctrl/mod folding). Returns true when a
    contribution claimed the chord — callers only consult this on strokes
    the host keymap left dead, so host bindings always win conflicts. *)
-(* stroke_of emits sorted modifier tokens and semantic key names. Plugin
-   bindings must use the same platform-dependent folding: meta is always
-   the host's "mod" token, while ctrl folds to mod only off macOS (on
-   macOS mod means Command and Control remains a distinct modifier). *)
 let canonical_key_name = function
   | "[" -> "open-square-bracket"
   | "]" -> "close-square-bracket"
@@ -976,17 +972,8 @@ let canonical_key_name = function
   | key -> key
 
 let canonical_chord_binding b =
-  let fold ms =
-    List.sort_uniq compare
-      (List.map
-         (function
-           | "meta" -> "mod"
-           | "ctrl" when not (Ui_services.env_is_mac ()) -> "mod"
-           | m -> m)
-         ms)
-  in
   match List.rev (String.split_on_char '+' b) with
-  | key :: ms -> String.concat "+" (fold ms @ [ canonical_key_name key ])
+  | key :: ms -> Shortcut_key.canonical_stroke ms (canonical_key_name key)
   | [] -> b
 
 let fire_shortcut_chord stroke =

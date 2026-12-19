@@ -65,11 +65,12 @@ let download_binary ~(filename : string) ~(mime : string)
 
 (* Directory picks carry root-relative names and captured bytes; ordinary
    file picks and drag-drop payloads carry a host path. *)
-let pick_pending : (int, Js.Json.t array -> unit) Hashtbl.t =
+let pick_pending : (int, bool * (Js.Json.t array -> unit)) Hashtbl.t =
   Hashtbl.create 4
 
 let pick_req = ref 0
 let pick_listener = ref false
+let directory_error_key = "import-directory-picker-error"
 
 let install_pick_listener () =
   if not !pick_listener then begin
@@ -79,15 +80,16 @@ let install_pick_listener () =
         | Some n -> (
             let id = int_of_float n in
             match Hashtbl.find_opt pick_pending id with
-            | Some cb ->
+            | Some (directory, cb) ->
                 Hashtbl.remove pick_pending id;
                 (match Dom_ext.str_prop "error" j with
                  | Some error ->
                      Ui_services.log_error_message ("file picker: " ^ error);
                      Ui_services.dom_dispatch_json "ls:toast"
                        (Json.Object
-                          [ "msg", Json.String (I18n.t "import/import-error")
-                          ; "cls", Json.String "error" ])
+                          ([ "msg", Json.String (I18n.t "import/import-error")
+                           ; "cls", Json.String "error" ]
+                           @ if directory then ["key", Json.String directory_error_key] else []))
                  | None when Dom_ext.bool_prop "cancelled" j = Some true -> ()
                  | None ->
                      let files =
@@ -95,6 +97,9 @@ let install_pick_listener () =
                        | Js.Json.JArray a -> a
                        | _ -> [||]
                      in
+                     if directory && Array.length files > 0 then
+                       Ui_services.dom_dispatch_json "ls:toast-close"
+                         (Json.Object ["key", Json.String directory_error_key]);
                      cb files)
             | None -> ())
         | None -> ())
@@ -105,7 +110,7 @@ let open_file_picker ?accept ?(multiple : bool = false)
     : unit =
   install_pick_listener ();
   incr pick_req;
-  Hashtbl.replace pick_pending !pick_req on_files;
+  Hashtbl.replace pick_pending !pick_req (directory, on_files);
   Host.dom_op "open-file-picker"
     (Js.Json.stringify
        (Js.Json.JObject

@@ -569,9 +569,9 @@ let wrap_model (m : Edit_model.t) marker =
       ~anchor:(lo - ml) ~focus:(hi - ml)
   else
     let updated = Edit_model.splice m lo hi (marker ^ inner ^ marker) in
-    let caret = hi + ml in
-    Edit_model.select updated
-      ~anchor:(if blank then lo + ml else caret) ~focus:caret
+    if lo = hi || blank then
+      Edit_model.select updated ~anchor:(lo + ml) ~focus:(hi + ml)
+    else updated
 
 let insert_link_model (m : Edit_model.t) =
   let lo, hi = A.sel_span_of m in
@@ -883,19 +883,14 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
    (Commands_data.table), so every cljs binding resolves to the same
    command id and dispatches through Cmdk_state.dispatch_id. *)
 
-(* cljs/mousetrap "mod" is Cmd on macOS and Ctrl elsewhere: off macOS
-   a held Ctrl and a binding's "ctrl" both fold onto "mod", so
-   mod+shift+p (command palette), mod+shift+k, ... fire on Linux and
-   Windows *)
-let fold_ctrl_to_mod ms =
-  if Ui_services.env_is_mac () then ms
-  else List.sort_uniq compare (List.map (function "ctrl" -> "mod" | m -> m) ms)
-
-let canonical_binding b =
-  match List.rev (String.split_on_char '+' b) with
-  | key :: ms ->
-      String.concat "+" (List.sort compare (fold_ctrl_to_mod ms) @ [ key ])
-  | [] -> b
+(* The recorder stores Command as meta. Resolve aliases just as Keymap
+   does, then use the same modifier names as stroke_of and plugin bindings. *)
+let binding_strokes binding =
+  Keymap_data.strokes ~mac:(Ui_services.env_is_mac ()) binding
+  |> List.map (fun stroke ->
+       match List.rev (String.split_on_char '+' stroke) with
+       | key :: ms -> Shortcut_key.canonical_stroke ms key
+       | [] -> stroke)
 
 (* (binding stroke sequence, command id) — one row per binding.
    Uses dispatch_items so handler-only shortcuts (master registers them
@@ -908,11 +903,7 @@ let chord_table () =
           match Keymap_data.handler row, Keymap_data.effective_shortcut cid with
           | ("auto-complete" | "pdf" | "system-global"), _ -> []
           | _, Commands_data.Binds bs ->
-              List.map
-                (fun b ->
-                   ( List.map canonical_binding (String.split_on_char ' ' b)
-                   , cid ))
-                bs
+              List.map (fun b -> binding_strokes b, cid) bs
           | _ -> [])
 
 let cached_chords = ref (-1, [])
@@ -940,8 +931,7 @@ let rec is_prefix xs ys =
   | _ -> false
 
 let binding_has_stroke stroke binding =
-  List.exists (( = ) stroke)
-    (List.map canonical_binding (String.split_on_char ' ' binding))
+  List.mem stroke (binding_strokes binding)
 
 let binding_known stroke =
   let table, _ = current_chords () in
@@ -1051,11 +1041,9 @@ let stroke_of ev =
         (if shift_held ev then [ "shift" ] else [])
         @ (if ev.Ui_services.alt then [ "alt" ] else [])
         @ (if ev.Ui_services.ctrl then [ "ctrl" ] else [])
-        @ (if ev.Ui_services.meta then [ "mod" ] else [])
+        @ (if ev.Ui_services.meta then [ "meta" ] else [])
       in
-      let stroke_for key =
-        String.concat "+" (List.sort compare (fold_ctrl_to_mod ms) @ [ key ])
-      in
+      let stroke_for = Shortcut_key.canonical_stroke ms in
       let semantic = stroke_for key in
       match physical_key with
       | None -> Some semantic
@@ -1178,6 +1166,12 @@ let page_menu_key ev =
       end
   | _ -> false
 
+let typing_text ev =
+  Shortcut_key.text_event ev
+  && (is_editable_target ev.Ui_services.target
+      || closest ".ed-input, .CodeMirror, .code-editor, .cp__cmdk-search-input" ev.target <> None
+      || (Option.is_some (S.editing ()) && not (palette_open ())))
+
 let on_global_key ev =
   if page_menu_key ev then ()
   else if not ev.Ui_services.default_prevented
@@ -1189,9 +1183,9 @@ let on_global_key ev =
   else if ev.Ui_services.default_prevented || input_composing ev
      || closest ".pswp" ev.Ui_services.target <> None
      || control_owned_key ev || table_navigation_key ev || property_navigation_key ev
+     || ac_popup_open () || typing_text ev
   then cancel_pending_chord ()
-  (* the open cmdk palette owns every key *)
-  else if not (ac_popup_open ()) then
+  else
     match stroke_of ev with
     | None -> ()
     | Some stroke ->
@@ -1292,6 +1286,7 @@ let on_global_key ev =
                                || String.ends_with ~suffix:"+right" stroke
                                || String.ends_with ~suffix:"+up" stroke
                                || String.ends_with ~suffix:"+down" stroke))
+                      && not (palette_open ())
                       && Plugin_host.fire_shortcut_chord stroke then begin
                       (* a plugin shortcut claimed the dead stroke —
                          host bindings always win because this only runs
@@ -1305,7 +1300,8 @@ let on_global_key ev =
 (* -- normal-mode keys (block selection) -- *)
 
 let blocked_default ~control ev =
-  if not (Keymap_data.has_custom_shortcuts ()) || control || input_composing ev || ac_popup_open () then false
+  if not (Keymap_data.has_custom_shortcuts ()) || control || input_composing ev
+     || ac_popup_open () || typing_text ev then false
   else match stroke_of ev with
   | None -> false
   | Some stroke ->
@@ -1317,7 +1313,7 @@ let blocked_default ~control ev =
           let contains = function
             | Commands_data.Binds bindings ->
                 List.exists (fun binding ->
-                    List.map canonical_binding (String.split_on_char ' ' binding) = [stroke]) bindings
+                    binding_strokes binding = [stroke]) bindings
             | _ -> false
           in
           Keymap_data.custom row && contains (Keymap_data.default_shortcut cid)
@@ -1420,7 +1416,7 @@ let on_normal_key ev =
         | Commands_data.Binds bindings ->
             List.exists
               (fun binding ->
-                List.map canonical_binding (String.split_on_char ' ' binding) = [ "shift+/" ])
+                binding_strokes binding = [ "shift+/" ])
               bindings
         | _ -> false
       in
@@ -1575,8 +1571,9 @@ type vertical_retry =
 let pending_vertical : vertical_retry option ref = ref None
 
 let quick_add_key_event (key : Edit_model.key_event) =
-  not key.synthetic &&
-  quick_add_shortcut ~key:(shortcut_key_str key.key) ~meta:key.meta
+  not key.synthetic
+  && not (Shortcut_key.is_text ~key:key.key ~meta:key.meta ~ctrl:key.ctrl ~alt:key.alt)
+  && quick_add_shortcut ~key:(shortcut_key_str key.key) ~meta:key.meta
     ~ctrl:key.ctrl ~shift:key.shift ~alt:key.alt
 
 let same_vertical_session p e =
@@ -1907,13 +1904,26 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
     if real then
       Ui_services.perf_mark (Printf.sprintf "editor:queued kind=%s block=%s depth=%d"
         kind uuid (!S.pending_edit_real + 1));
+    (* A queued merge targets the original boundary. If Tab reparents
+       the empty row first, replaying it would delete the new child. *)
+    let still_applies =
+      match ev, before with
+      | Edit_input.Key ({Edit_model.key = "Backspace"; meta = false; ctrl = false; alt = false; _}, _),
+        Some e when e.S.buffer = "" ->
+          let previous = S.prev_sibling ~scope:e.S.scope e.S.uuid in
+          (fun current ->
+            current.S.buffer <> "" || current.S.uuid <> e.S.uuid ||
+            match previous, S.find_parent_in_scope ~scope:current.S.scope current.S.uuid with
+            | Some sibling, Some (Some parent, _) -> sibling.Model.block_uuid <> parent.Model.block_uuid
+            | _ -> true)
+      | _ -> (fun _ -> true) in
     let replay () =
         if real then
           Ui_services.perf_mark (Printf.sprintf "editor:replay kind=%s block=%s wait=%.1fms"
             kind uuid (Ui_services.time_now () -. queued_at));
         if context = (Runtime.repo (), Runtime.route ()) then
           match S.editing () with
-          | Some e when S.replay_current before (Some e) -> f e
+          | Some e when S.replay_current before (Some e) && still_applies e -> f e
           | Some _ -> ()
           | None -> () in
     if real then A.enqueue_after_structure replay

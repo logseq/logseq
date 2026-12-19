@@ -1200,6 +1200,9 @@ let test_decode6 () =
     (List.length lib = 1
     && (List.hd lib).block_uuid = Some "pg"
     && (List.hd lib).block_children = []);
+  check "library keeps unchanged rows and list identity across updates"
+    (Decode.pages_only lib == lib
+     && List.hd (Decode.pages_only (nonpage :: lib)) == List.hd lib);
   let plain = Decode.view_blocks ~library:false [ pageblk; nonpage ] in
   check "non-library marks page children collapsed"
     (List.length plain = 2
@@ -4062,6 +4065,20 @@ let test_popups_state () =
     (Popups_state.trigger_text_of_kind Popups_state.Block_ref);
   eqs "popup ref slash" "commands"
     (Popups_state.popup_ref_of_kind Popups_state.Slash);
+  let previous_creators = !Popups_state.webview_asset_creators_hook in
+  Fun.protect ~finally:(fun () -> Popups_state.webview_asset_creators_hook := previous_creators)
+    (fun () ->
+      Popups_state.webview_asset_creators_hook := (fun () ->
+        [ "logseq-excalidraw", "excalidraw", "Excalidraw whiteboard", None
+        ; "logseq-tldraw", "tldr", "tldraw whiteboard", None
+        ; "other", "sketch", "Sketch board", None ]);
+      let items = Popups_state.slash_items ~statuses:[] ~priorities:[] ~has_heading:false in
+      let has key rows = List.exists (fun (i : Popups_state.ac_item) -> i.ai_key = key) rows in
+      check "Whiteboard creators stay out of the slash menu"
+        (not (has "webview-asset.logseq-excalidraw/excalidraw" items
+              || has "webview-asset.logseq-tldraw/tldr" items));
+      check "Other plugin creators remain searchable"
+        (has "webview-asset.other/sketch" (Popups_state.filter_slash_matches "sketch" items)));
   (* slash_items: clear-heading gated on has_heading *)
   check "slash has clear-heading"
     (List.exists
@@ -4263,10 +4280,21 @@ let test_editor_actions () =
     (not (Editor_actions.drop_own_order_list "top" ordered "text" top_level));
   check "drop_own_order_list no prop"
     (not (Editor_actions.drop_own_order_list "p1" unordered "  " top_level));
-  check "library_context false" (not (Editor_actions.library_context ()));
+  check "library_context false" (not (Editor_actions.library_context ~scope:"main" ()));
+  let register scope page_is_library =
+    Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
+      ~page_is_library (fun () -> []) in
+  let close_library = register "sidebar-library" true in
+  let close_notes = register "sidebar-notes" false in
+  check "sidebar Library uses its own outline on a normal route"
+    (Editor_actions.library_context ~scope:"sidebar-library" ());
   set_page
     (Some { (page []) with Model.page_is_library = true });
-  check "library_context true" (Editor_actions.library_context ());
+  check "library_context true" (Editor_actions.library_context ~scope:"main" ());
+  check "normal sidebar edits stay blocks on a Library route"
+    (not (Editor_actions.library_context ~scope:"sidebar-notes" ()));
+  close_library ();
+  close_notes ();
   model_stub := saved_model
 
 (* ---- update: remaining arms ---- *)

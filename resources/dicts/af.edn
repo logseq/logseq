@@ -870,8 +870,8 @@
  :keymap/unset "Niet ingesteld"
  :keymap/used-by-action "Gebruikt door {1}"
 
- :library/add-existing-pages "Voeg bestaande bladsye by Biblioteek"
- :library/add-pages "Voeg bladsye by"
+ :library/add-existing-pages "Skuif bestaande bladsye"
+ :library/add-pages "Skuif na Biblioteek"
  :library/title "Biblioteek"
 
  :mobile/camera-access-denied "Kamera-toegang is geweier. Aktiveer dit in Instellings > Logseq."

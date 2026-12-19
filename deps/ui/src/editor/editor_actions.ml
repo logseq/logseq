@@ -862,17 +862,19 @@ let rec drain_exit_input () =
         replay_focus_action action rest;
         drain_exit_input ()
 
-(* cljs insert-as-sibling?: every insert on the Library page lands as a
-   sibling *page* — library children are always page-typed *)
-let library_context () =
-  match (Runtime.model ()).Model.route_page with
-  | Some p -> p.Model.page_is_library
-  | None -> false
+(* cljs insert-as-sibling?: every insert whose owning page is Library lands
+   as a sibling *page* — library children are always page-typed. The owning
+   page belongs to the edit's scope, not necessarily to the main route. *)
+let library_context ~scope () =
+  let scope = S.selection_owner_scope scope in
+  if S.is_page_scope scope then
+    Option.exists (fun p -> p.Model.page_is_library) (Runtime.model ()).Model.route_page
+  else Option.exists (fun source -> source.S.source_page_is_library) (S.block_source scope)
 
 let blank_library_entry e block buf =
   block.Model.block_is_page && String.trim buf = ""
   && String.trim block.block_title = "" && String.trim e.S.base = ""
-  && not (Edit_model.composing e.S.model) && library_context ()
+  && not (Edit_model.composing e.S.model) && library_context ~scope:e.S.scope ()
 
 let discard_library_entry uuid =
   Option.iter Ops.release_save (Ops.take_pending_save_for uuid);
@@ -1440,15 +1442,15 @@ let split_at_cursor uuid =
         let before = if source then head else String.trim head in
         let after = if above then "" else suffix in
         let new_uuid = Ui_services.env_random_uuid () in
-        let library = library_context () in
         let collapsed_or_leaf =
           b.Model.block_children = [] || S.is_collapsed_in ~scope:e.S.scope uuid in
-        let sibling = not focused_root &&
-          (Option.is_some successor_scope || above || library || collapsed_or_leaf) in
         let insert_target, source_scope =
           if collapsed_or_leaf
           then S.original_owner_in_scope ~scope:e.S.scope uuid
           else uuid, e.S.scope in
+        let library = library_context ~scope:source_scope () in
+        let sibling = not focused_root &&
+          (Option.is_some successor_scope || above || library || collapsed_or_leaf) in
         let insert_scope = match successor_scope with
           | Some scope -> scope new_uuid
           | None -> source_scope in
@@ -1550,7 +1552,7 @@ let insert_sibling_after ?(after_insert = fun _ -> Js.Promise.resolve ())
       in
       let buf = Ops.trim_title uuid source in
       let new_uuid = Ui_services.env_random_uuid () in
-      let library = library_context () in
+      let library = library_context ~scope () in
       let sibling =
         force_sibling || library || S.is_collapsed_in ~scope uuid
         || b.Model.block_children = []
@@ -1629,6 +1631,16 @@ let boundary_merge_allowed (source : Model.block) (target : Model.block) =
       | Some source, Some target -> same_parent source target
       | _ -> false)
 
+(* Library rows are page nodes. Concatenating two of them would fuse two
+   pages and reparent one page's children, so only the explicit empty-row
+   deletion paths may cross this boundary. *)
+let library_page_boundary ~scope (source : Model.block) (target : Model.block) =
+  library_context ~scope () && source.block_is_page && target.block_is_page
+
+let discard_library_entry_and_focus (editing : S.editing) neighbor caret =
+  run_structure ~restore:(Some editing) (discard_library_entry editing.uuid)
+    (fun () -> enter_edit ~scope:editing.scope neighbor caret)
+
 let merge_source left right =
   let whitespace = function ' ' | '\t' | '\r' | '\n' -> true | _ -> false in
   let separator =
@@ -1701,8 +1713,12 @@ let merge_prev uuid =
           if preserve_empty_title b then ()
           else if ordered_block b then remove_number e buf
           else if blank_library_entry e b buf then
-            with_focus_after ~restore:(Some e) prev_uuid (String.length prev.block_title)
-              (discard_library_entry uuid)
+            discard_library_entry_and_focus e prev_uuid (-1)
+          else if library_page_boundary ~scope:e.scope b prev then (
+            if prev.block_title = "" && same_parent uuid prev_uuid
+               && S.title_for prev_uuid prev.block_title = ""
+               && Ops.pending_autosave_revision prev_uuid = None then
+              with_focus_after ~restore:(Some e) uuid 0 (discard_library_entry prev_uuid))
           else if not (boundary_merge_allowed b prev) then ()
           else match empty_previous_splice e prev prev_uuid with
           | Some () ->
@@ -1830,6 +1846,9 @@ let merge_next_now uuid =
           if S.effective_collapsed ~scope:e.scope b
              || b.Model.block_is_page <> next.Model.block_is_page
              || not (boundary_merge_allowed next b) then ()
+          else if library_page_boundary ~scope:e.scope b next then (
+            if blank_library_entry e b buf && not (preserve_empty_title b) then
+              discard_library_entry_and_focus e next_uuid 0)
           else if String.trim buf = "" && not (preserve_empty_title b) then (
             (* cljs input-empty + delete-concat: the empty current block
                is deleted, its children reparented to next, next is
@@ -2454,7 +2473,7 @@ let delete_selected_uuids ~edit_previous ~selected ~scope ~before uuids =
         let page_title =
           match previous, scope, context.Model.route, context.Model.route_page with
           | None, "main", Model.Page _, Some page
-            when page.Model.page_journal_day = None ->
+            when page.Model.page_journal_day = None && not page.page_is_library ->
               (match page.page_uuid with
                | Some uuid when not (List.mem uuid uuids) -> Some uuid
                | _ -> None)
@@ -3279,14 +3298,25 @@ let paste_copied_blocks (cut, blocks) target_uuid ~sibling ~replace_empty =
   end
   else Js.Promise.resolve resp
 
+(* The extractor emits untagged blocks. A lookup ref as parent points
+   to another row in this paste, whose children remain page content. *)
+let library_paste_row row =
+  match row, Wire.get row "block/parent" with
+  | _, Some (Wire.Array _ | Wire.List _) -> row
+  | Wire.Map fields, _ ->
+      let title = Option.value (Wire.map_get_string row "block/title") ~default:"" in
+      Wire.Map (Ops.page_fields title @ fields)
+  | _ -> invalid_arg "Expected an extracted block"
+
 (* thread-api/paste-extract-blocks + insert-blocks — the worker turns
    markdown clipboard text into preorder block maps which insert-blocks
    places after [uuid] (cljs keep-uuid? + :outliner-real-op
    :paste-text under :outliner-op :paste) *)
-let paste_markdown_blocks uuid text ~replace_empty ~sibling =
+let paste_markdown_blocks ~scope uuid text ~replace_empty ~sibling =
   let current = paste_context_current () in
   let repo = Runtime.repo () in
   let focus = paste_focus () in
+  let library = library_context ~scope () in
   let opts = paste_history_opts uuid ~after_caret:(Wire.Keyword "end") in
   let* w =
     Runtime.invoke3 "thread-api/paste-extract-blocks"
@@ -3297,6 +3327,10 @@ let paste_markdown_blocks uuid text ~replace_empty ~sibling =
   if not (current ()) then Js.Promise.resolve () else
   match w with
   | Wire.Array (_ :: _ as maps) -> (
+      let maps =
+        if library then List.map library_paste_row maps
+        else maps
+      in
       let* resp =
         Ops.apply_and_refresh_result ~opts
           [ Ops.op "insert-blocks"
@@ -3322,36 +3356,26 @@ let paste_markdown_blocks uuid text ~replace_empty ~sibling =
       Js.Promise.resolve ())
   | _ -> Js.Promise.resolve ()
 
-let paste_lines lines =
-  let library = library_context () in
-  let target = match selected_uuids () with
-  | [] -> (
-      (* nothing selected: append at page end *)
-      match (Runtime.model ()).Model.route_page with
-      | Some p -> (
-          match p.Model.page_uuid with
-          | None -> None
-          | Some pu -> (
-              match List.rev (S.page_blocks ()) with
-              | last :: _ -> (
-                  match last.Model.block_uuid with
-                  | Some u -> Some (u, true)
-                  | None -> None)
-              | [] -> Some (pu, false)))
-      | None -> None)
-  | sel ->
-      Some (List.nth sel (List.length sel - 1), true) in
-  match target with
-  | None -> ()
-  | Some (uuid, sibling) ->
-      let context = Runtime.repo (), Runtime.route () in
-      ignore
-        (let* blocks = Js.Promise.all (Array.of_list
-           (List.map (fun title -> Ops.block_map_parsed ~page:library
-               (Ui_services.env_random_uuid ()) (String.trim title)) lines)) in
-         if context = (Runtime.repo (), Runtime.route ()) then
-           Ops.apply_and_refresh [ Ops.insert_blocks (Array.to_list blocks) uuid ~sibling ]
-         else Js.Promise.resolve ())
+let external_paste_target () =
+  match List.rev (selected_uuids ()) with
+  | uuid :: _ -> Some (S.selection_scope (), uuid, true)
+  | [] ->
+      (* With no selection the existing append target is the main page. *)
+      Option.bind (Runtime.model ()).Model.route_page (fun page ->
+        match List.rev (S.page_blocks ()) with
+        | last :: _ -> Option.map (fun uuid -> "main", uuid, true) last.Model.block_uuid
+        | [] -> Option.map (fun uuid -> "main", uuid, false) page.Model.page_uuid)
+
+let paste_lines ~scope uuid ~sibling lines =
+  let library = library_context ~scope () in
+  let context = Runtime.repo (), Runtime.route () in
+  ignore
+    (let* blocks = Js.Promise.all (Array.of_list
+       (List.map (fun title -> Ops.block_map_parsed ~page:library
+           (Ui_services.env_random_uuid ()) (String.trim title)) lines)) in
+     if context = (Runtime.repo (), Runtime.route ()) then
+       Ops.apply_and_refresh [ Ops.insert_blocks (Array.to_list blocks) uuid ~sibling ]
+     else Js.Promise.resolve ())
 
 (* splice external clipboard text into the live model at the selection,
    repainting the surface and scheduling the debounced save like a
@@ -3426,7 +3450,7 @@ let paste_into_editor ~clipboard ev =
             | None -> false
           in
           ignore
-            (paste_markdown_blocks e.uuid text ~replace_empty
+            (paste_markdown_blocks ~scope:e.scope e.uuid text ~replace_empty
                ~sibling:true)
         else splice_clipboard_text e.uuid text)
   | None, _ -> ()
@@ -3440,32 +3464,9 @@ let paste_external ev ~text ~html =
       if markdown_blocks text then text else segmented_markdown text
     in
     ev.Ui_services.prevent_default ();
-    match selected_uuids () with
-    | _ :: _ as sel ->
-        ignore
-          (paste_markdown_blocks
-             (List.nth sel (List.length sel - 1))
-             text ~replace_empty:false ~sibling:true)
-    | [] -> (
-        (* nothing selected: append at page end *)
-        match (Runtime.model ()).Model.route_page with
-        | Some p -> (
-            match List.rev (S.page_blocks ()) with
-            | last :: _ -> (
-                match last.Model.block_uuid with
-                | Some u ->
-                    ignore
-                      (paste_markdown_blocks u text ~replace_empty:false
-                         ~sibling:true)
-                | None -> ())
-            | [] -> (
-                match p.Model.page_uuid with
-                | Some pu ->
-                    ignore
-                      (paste_markdown_blocks pu text ~replace_empty:false
-                         ~sibling:false)
-                | None -> ()))
-        | None -> ()))
+    Option.iter (fun (scope, uuid, sibling) ->
+      ignore (paste_markdown_blocks ~scope uuid text ~replace_empty:false ~sibling))
+      (external_paste_target ()))
   else
     let lines =
       String.split_on_char '\n' text
@@ -3475,7 +3476,8 @@ let paste_external ev ~text ~html =
     | [] -> ()
     | _ ->
         ev.Ui_services.prevent_default ();
-        paste_lines lines
+        Option.iter (fun (scope, uuid, sibling) ->
+          paste_lines ~scope uuid ~sibling lines) (external_paste_target ())
 
 let paste_blocks ~clipboard ev =
   match S.editing () with

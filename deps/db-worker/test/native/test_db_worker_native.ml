@@ -202,6 +202,31 @@ let kvs_wire_rows_of_conn conn =
 
 (* ---------- close-db! ---------- *)
 
+let test_delete_graph_directory () =
+  with_repo_env (fun () ->
+      let repo = "logseq_db_Delete Me" in
+      let dir = Endpoint_lifecycle.db_dir repo in
+      let seed () =
+        Unix.mkdir dir 0o700;
+        Out_channel.with_open_bin (Filename.concat dir "db.sqlite")
+          (fun ch -> output_string ch "old graph")
+      in
+      seed ();
+      ignore (invoke "thread-api/unsafe-unlink-db" [Wire.String repo]);
+      check "Replacement retains an empty graph directory" (Sys.readdir dir = [||]);
+      let sibling = Endpoint_lifecycle.db_dir "logseq_db_Sibling" in
+      Unix.mkdir sibling 0o700;
+      let sentinel = Filename.concat sibling "keep" in
+      Out_channel.with_open_bin sentinel (fun ch -> output_string ch "other graph");
+      if not Sys.win32 then (
+        Unix.symlink "missing" (Filename.concat dir "dangling");
+        Unix.symlink sibling (Filename.concat dir "link"));
+      ignore (invoke "thread-api/unsafe-unlink-db"
+                [Wire.String repo; Wire.Map [kw "broadcast?", Wire.Bool true]]);
+      check "Explicit deletion removes the graph directory" (not (Sys.file_exists dir));
+      check "Deletion never follows links into another graph" (Sys.file_exists sentinel);
+      seed ())
+
 (* (deftest close-db-clears-worker-state-test ...) *)
 let test_close_db_clears_worker_state () =
   with_repo_env (fun () ->
@@ -1675,7 +1700,8 @@ let test_search_blocks_decodes_node_picker_scope () =
 (* ---------- case list ---------- *)
 
 let cases : unit Alcotest.test_case list =
-  [ Alcotest.test_case "close-db-clears-worker-state-test" `Quick
+  [ Alcotest.test_case "delete-graph-directory" `Quick test_delete_graph_directory
+  ; Alcotest.test_case "close-db-clears-worker-state-test" `Quick
       test_close_db_clears_worker_state
   ; Alcotest.test_case "close-db-checkpoints-wal-before-closing-test"
       `Quick test_close_db_checkpoints_wal_before_closing

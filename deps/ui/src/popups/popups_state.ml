@@ -718,12 +718,14 @@ let slash_items ~statuses ~priorities ~has_heading : ac_item list =
        | [] -> []
        | xs ->
            let g = Some (U.t "editor.slash/group-plugins") in
-           List.map
+           List.filter_map
              (fun (pid, ext, slash, desc) ->
-               mk_item ~key:("webview-asset." ^ pid ^ "/" ^ ext) ~label:slash
+               if ext = "excalidraw" || ext = "tldr" then None
+               else Some (
+                 mk_item ~key:("webview-asset." ^ pid ^ "/" ^ ext) ~label:slash
                  ~english:slash ~icon:"whiteboard" ?group:g
                  ~desc:(match desc with Some d -> Desc_custom d | None -> Desc_none)
-                 (Editor_cmd ("wbcreate/" ^ ext)))
+                 (Editor_cmd ("wbcreate/" ^ ext))))
              xs)
     ; List.map (fun handle ->
         let descriptor = Plugin_protocol.command_metadata handle in
@@ -3136,7 +3138,7 @@ let ac_keydown t ev =
          | Some ("Enter" | "ArrowUp" | "ArrowDown" | "Tab") -> close_ac t; false
          | _ -> false)
       else (
-        match Keymap_data.match_event ac_keys
+        match Keymap_data.match_event ~editing:true ac_keys
             ~ids:["auto-complete/next"; "auto-complete/prev"; "auto-complete/complete";
               "auto-complete/meta-complete"; "auto-complete/shift-complete"] ev with
         | Keymap_data.Command "auto-complete/next" -> move_chosen t 1; true
@@ -3201,7 +3203,7 @@ let mod_cap () =
 
 (* mirrors content.cljs block-context-menu-content. Shortcut caps match
    shortcut utils decorate-binding/print-shortcut-key output *)
-let block_entries () =
+let block_entries ~delete_label =
   let mod_ = mod_cap () in
   [ Ci_colors; Ci_headings; Ci_sep
   ; Ci_item (U.t "sidebar.right/open", Some ("shift+click", [ {js|⇧|js}; "Click" ]), "open-in-sidebar")
@@ -3217,7 +3219,7 @@ let block_entries () =
   @ [
     Ci_item (U.t "export/copy-or-export-as", None, "copy-export-as")
   ; Ci_item (U.t "editor/cut", Some ("meta+x", [ mod_; "X" ]), "cut")
-  ; Ci_item (U.t "editor/delete-selection", Some ("delete", [ "Delete" ]), "delete")
+  ; Ci_item (delete_label, Some ("delete", [ "Delete" ]), "delete")
   ; Ci_sep
   ; Ci_item (U.t "context-menu/make-a-flashcard", None, "make-flashcard")
   ; Ci_item (U.t "context-menu/toggle-number-list", None, "toggle-numbered-list")
@@ -3264,7 +3266,7 @@ let block_entries () =
 ;;
 
 (* mirrors content.cljs custom-context-menu-content (multi-select) *)
-let multi_entries ?(allow_cut = true) ?(allow_delete = true) () =
+let multi_entries ~delete_label ?(allow_cut = true) ?(allow_delete = true) () =
   let mod_ = mod_cap () in
   [ Ci_colors; Ci_headings
   ; Ci_sub (U.t "context-menu/set-icon", Sub_picker Picker_icon)
@@ -3274,7 +3276,7 @@ let multi_entries ?(allow_cut = true) ?(allow_delete = true) () =
        [ Ci_item (U.t "editor/cut", Some ("meta+x", [ mod_; "X" ]), "cut") ]
      else [])
   @ (if allow_delete then
-       [ Ci_item (U.t "editor/delete-selection", Some ("delete", [ "Delete" ]), "delete") ]
+       [ Ci_item (delete_label, Some ("delete", [ "Delete" ]), "delete") ]
      else [])
   @ [ Ci_item (U.t "ui/copy", Some ("meta+c", [ mod_; "C" ]), "copy")
   ; Ci_item (U.t "export/copy-or-export-as", None, "copy-export-as")
@@ -3384,8 +3386,11 @@ let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type =
   let entries =
     (* cljs adds Developer tools only to the single-block menu *)
     let base =
-      if multi then multi_entries ?allow_cut ?allow_delete ()
-      else block_entries () @ dev_entries ()
+      let delete_label =
+        if Editor_actions.library_context ~scope () then U.t "library/remove-pages"
+        else U.t "editor/delete-selection" in
+      if multi then multi_entries ~delete_label ?allow_cut ?allow_delete ()
+      else block_entries ~delete_label @ dev_entries ()
     in
     let available =
       if not multi || selection_can_comment ~scope then base

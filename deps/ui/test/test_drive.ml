@@ -297,6 +297,9 @@ let test_leading_toolbar_ownership () =
             let found = controls id in
             eqi (id ^ " has one mounted interactive occurrence") 1 (List.length found);
             List.iter (fun control ->
+              if id = "left-menu" then
+                check "Web sidebar toggle matches the native left panel icon"
+                  (M.string_prop control "icon" = Some "app:layout-sidebar");
               (match Hashtbl.find_opt control_ids id with
                | Some previous ->
                  eqi (id ^ " keeps the same mounted node") previous control.M.id;

@@ -201,7 +201,11 @@ let set_items ?save_item_order st items =
           | "block" | "block-ref" -> item.uuid
           | _ -> None in
         let refresh = Ui_effect.request () in
+        let page_is_library = Option.exists (fun p -> p.Model.page_is_library) item.page in
         let publish_blocks next =
+          let next =
+            if page_is_library then Decode.pages_only next else next
+          in
           ignore (Ui_effect.issue refresh);
           blocks := next;
           Signal.update st.items (List.map (fun (current : item) ->
@@ -209,7 +213,7 @@ let set_items ?save_item_order st items =
             else { current with blocks = next; page = Option.map
                      (fun page -> { page with Model.page_blocks = next }) current.page })) in
         let unregister = Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
-          ?focused_root ~publish_blocks
+          ?focused_root ~publish_blocks ~page_is_library
           (fun () -> if Runtime.repo () = repo then !blocks else []) in
         Hashtbl.replace st.block_sources scope {repo; blocks; refresh; unregister}) items;
   Runtime.signal_set st.items items;
@@ -708,9 +712,13 @@ let navigate_to_page ?open_known target =
             Js.Promise.resolve ()))
 
 (* sidebar items only need decoded + tag-resolved blocks — ~plain skips
-   the collapse/embed/view shaping that would touch editor state *)
+   the collapse/embed shaping that would touch editor state. Library
+   remains a view projection though: it never renders ordinary blocks. *)
 let fetch_blocks (p : Model.page) =
   let* blocks = Outliner_ops.fetch_page_blocks ~plain:true (Runtime.repo ()) p in
+  let blocks =
+    if p.Model.page_is_library then Decode.pages_only blocks else blocks
+  in
   Js.Promise.resolve
     { p with
       Model.page_blocks = Model.merge_blocks p.Model.page_blocks blocks
