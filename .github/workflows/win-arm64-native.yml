@@ -114,7 +114,13 @@ jobs:
           pkg-config --cflags --libs sqlite3
 
       - name: Pin Dune
-        run: opam pin add --switch=arm64 --no-action --yes dune 3.24.2
+        run: |
+          # 3.24.2 release + MSVC io.h shims; pin by NAME.VERSION to keep the
+          # version constraint semantics while sourcing the patched tree.
+          # The overlay patch mechanism proved unverifiable through opam's
+          # pin/update sequence, so the fix rides in the tree itself.
+          opam pin add --switch=arm64 --no-action --yes dune.3.24.2 \
+            git+https://github.com/logseq/dune#msvc-shims-3.24.2
 
       - name: Install db-worker opam deps
         working-directory: deps/db-worker
@@ -133,6 +139,14 @@ jobs:
           PKG_CONFIG_PATH: /cygdrive/d/sqlite3-arm64/lib/pkgconfig
         run: |
           opam exec --switch=arm64 -- dune build 2>&1 | tail -30
+
+      - name: Run native test executables
+        working-directory: deps/db-worker
+        env:
+          PKG_CONFIG_PATH: /cygdrive/d/sqlite3-arm64/lib/pkgconfig
+        run: |
+          export PATH="/usr/bin:$PATH"
+          opam exec --switch=arm64 -- dune runtest test/native 2>&1 | tail -25
 
       - name: Inspect native artifacts
         working-directory: deps/db-worker

@@ -6,8 +6,8 @@
 set -eu
 
 PREFIX=D:/libwebp-arm64
-VERSION=1.4.0
-SHA256=12af50c45530f0a292d39a88d952637e43fb2d4ab1883c44ae729840f7273381
+VERSION=1.6.0
+SHA256=93a852c2b3efafee3723efd4636de855b46f9fe1efddd607e1f42f60fc8f2136
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
