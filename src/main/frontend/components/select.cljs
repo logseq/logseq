@@ -54,9 +54,18 @@
    :on-pointer-down util/stop-propagation
    :gap-size 3})
 
-(def ^:private pin-wait-ms
-  "How long a pick waits to be listed before it lets go of the highlight."
-  2000)
+(defn- pin-let-go?
+  "Whether a pick no longer listed lets go of the highlight, for the first
+  row's: an unchecking, once saved (the promise its on-chosen returned
+  settled, or the caller no longer lists the value as chosen). A pick that
+  checks an item waits for it however long the save takes: the caller lists
+  it only after."
+  [{:keys [deselect? settled? was-chosen? value]} selected-choices]
+  (boolean
+   (and deselect?
+        (or settled?
+            (and was-chosen?
+                 (not (contains? (set selected-choices) value)))))))
 
 (defn- pinned-item-fn
   "Whether an item is the pinned pick's: by its value; for a new option,
@@ -225,49 +234,64 @@
                                    (or pin-listed?
                                        (:new? pinned)
                                        (some pin-item? full-choices))))
+        pin-gone? (boolean (and pinned
+                                (or (not pin-awaited?)
+                                    (and (not pin-listed?)
+                                         (pin-let-go? pinned (:selected-choices opts))))))
         _ (hooks/use-effect!
            (fn []
-             (cond
-               (and pinned (not pin-awaited?))
-               (reset! *pinned nil)
-
-               ;; not for ever
-               (and pinned (not pin-listed?))
-               (let [timer (js/setTimeout #(compare-and-set! *pinned pinned nil) pin-wait-ms)]
-                 #(js/clearTimeout timer))))
-           [pinned pin-awaited? pin-listed?])
+             (when pin-gone?
+               (compare-and-set! *pinned pinned nil)))
+           [pinned pin-gone?])
         choose-result! (fn [raw-chosen e]
                          (util/stop-propagation e)
                          (when clear-input-on-chosen?
                            (reset! *input ""))
-                         (let [chosen (extract-chosen-fn raw-chosen)]
+                         (let [chosen (extract-chosen-fn raw-chosen)
+                               deselect? (boolean (and multiple-choices? (selected-choices chosen)))
+                               pin-id (random-uuid)]
                            ;; The list changes under the pick: the query is
-                           ;; cleared now, and the caller's write re-sorts it
-                           ;; frames later. Its row stays the highlighted one
-                           ;; (none while it isn't listed), not whichever lands
-                           ;; where it was. A new query, closing or reopening
-                           ;; the list, or a pick never listed ends it.
+                           ;; cleared now, and the caller's save re-sorts it
+                           ;; later, frames or seconds. Its row stays the
+                           ;; highlighted one, and no row while it isn't
+                           ;; listed, not whichever lands where it was. A new
+                           ;; query, the user moving the highlight, closing or
+                           ;; reopening the list, or an unchecking saved ends it.
                            (reset! *pinned
                                    (if (= raw-chosen new-option)
-                                     {:id (random-uuid)
+                                     {:id pin-id
                                       :new? true
                                       :text input
                                       :before (set (:selected-choices opts))}
-                                     {:id (random-uuid)
-                                      :value chosen}))
-                           (if multiple-choices?
-                             (if (selected-choices chosen)
-                               (do
-                                 (swap! *selected-choices disj chosen)
-                                 (when on-chosen (on-chosen chosen false @*selected-choices e)))
-                               (do
-                                 (swap! *selected-choices conj chosen)
-                                 (when on-chosen (on-chosen chosen true @*selected-choices e))))
-                             (do
-                               (when (and close-modal? (not multiple-choices?))
-                                 (state/close-modal!))
-                               (when on-chosen
-                                 (on-chosen chosen true @*selected-choices e))))))
+                                     {:id pin-id
+                                      :value chosen
+                                      :deselect? deselect?
+                                      :was-chosen? (contains? (set (:selected-choices opts)) chosen)}))
+                           (let [result (if multiple-choices?
+                                          (if deselect?
+                                            (do
+                                              (swap! *selected-choices disj chosen)
+                                              (when on-chosen (on-chosen chosen false @*selected-choices e)))
+                                            (do
+                                              (swap! *selected-choices conj chosen)
+                                              (when on-chosen (on-chosen chosen true @*selected-choices e))))
+                                          (do
+                                            (when (and close-modal? (not multiple-choices?))
+                                              (state/close-modal!))
+                                            (when on-chosen
+                                              (on-chosen chosen true @*selected-choices e))))
+                                 settled! #(swap! *pinned
+                                                  (fn [pin]
+                                                    (cond-> pin
+                                                      (= pin-id (:id pin))
+                                                      (assoc :settled? true))))]
+                             (when (and (some? result) (fn? (.-then ^js result)))
+                               (.then ^js result
+                                      (fn [_] (settled!))
+                                      ;; still the caller's to handle
+                                      (fn [error]
+                                        (settled!)
+                                        (js/Promise.reject error)))))))
         input-opts* (if (fn? input-opts) (input-opts (empty? search-result)) input-opts)
         input-opts' (if choose-first-on-enter?
                       (let [on-key-down (:on-key-down input-opts*)]
