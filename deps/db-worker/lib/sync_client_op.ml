@@ -575,7 +575,11 @@ type graph_creation =
   ; mode : graph_creation_mode
   }
 
-type snapshot_phase = Creating of graph_creation | Staging of int | Finalizing of snapshot_finalization
+type snapshot_phase =
+  | Creating of graph_creation
+  | Deleted of graph_creation_mode
+  | Staging of int
+  | Finalizing of snapshot_finalization
 
 type snapshot_publication =
   { graph_id : string
@@ -594,6 +598,10 @@ let snapshot_publication repo =
          | [ Wire.String graph_id; Wire.String creation_id; Wire.String base; Wire.String owner; Wire.Bool e2ee
            ; Wire.Keyword "empty-graph" ] ->
              Some { graph_id; phase = Creating { creation_id; base; owner; e2ee; mode = Empty_graph } }
+         | [ Wire.String graph_id; Wire.Keyword "deleted"; Wire.Keyword "snapshot" ] ->
+             Some { graph_id; phase = Deleted Snapshot }
+         | [ Wire.String graph_id; Wire.Keyword "deleted"; Wire.Keyword "empty-graph" ] ->
+             Some { graph_id; phase = Deleted Empty_graph }
          | [ Wire.String graph_id; Wire.Int attempt ] -> Some { graph_id; phase = Staging attempt }
          | [ Wire.String graph_id; Wire.String receipt; Wire.String checksum ] ->
              Some { graph_id; phase = Finalizing { receipt; checksum = Some checksum } }
@@ -605,11 +613,24 @@ let set_snapshot_staging db ~graph_id ~attempt =
   set_meta db snapshot_publication_key
     (write_transit (Wire.Array [ Wire.String graph_id; Wire.Int attempt ]))
 
-let reserve_graph_creation repo ~graph_id { creation_id; base; owner; e2ee; mode } =
+(* Keep the mode after discarding the retry token. An empty cloud graph
+   replays its bootstrap journal, whereas a snapshot captures the local base. *)
+let mark_graph_creation_deleted repo ~graph_id creation =
   let db = store repo in
   Sync_journal_store.with_durable_write db (fun () ->
       Sqlite.transaction db (fun () ->
-          if snapshot_publication repo <> None then failwith "Graph setup is already pending";
+          if snapshot_publication repo <> Some { graph_id; phase = Creating creation } then
+            failwith "Graph reservation changed";
+          let mode = match creation.mode with Snapshot -> "snapshot" | Empty_graph -> "empty-graph" in
+          set_meta db snapshot_publication_key
+            (write_transit (Wire.Array [ Wire.String graph_id; Wire.Keyword "deleted"; Wire.Keyword mode ]))))
+
+let reserve_graph_creation ?replacing repo ~graph_id { creation_id; base; owner; e2ee; mode } =
+  let db = store repo in
+  Sync_journal_store.with_durable_write db (fun () ->
+      Sqlite.transaction db (fun () ->
+          let expected = Option.map (fun graph_id -> { graph_id; phase = Deleted mode }) replacing in
+          if snapshot_publication repo <> expected then failwith "Graph setup changed";
           let fields =
             [ Wire.String graph_id; Wire.String creation_id; Wire.String base; Wire.String owner; Wire.Bool e2ee ]
           in

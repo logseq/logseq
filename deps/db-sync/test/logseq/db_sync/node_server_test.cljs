@@ -36,6 +36,92 @@
                                    (resolve timeout-sentinel)
                                    (reject error))))))))}))
 
+(defn- <json-request [url method token body]
+  (js/fetch url
+            (clj->js (cond-> {:method method
+                              :signal (js/AbortSignal.timeout 5000)
+                              :headers {"authorization" (str "Bearer " token)
+                                        "content-type" "application/json"}}
+                       (some? body)
+                       (assoc :body (js/JSON.stringify (clj->js body)))))))
+
+(defn- response-graph-ids [body]
+  (mapv #(aget % "graph-id") (aget body "graphs")))
+
+(defn- <exercise-stale-creation-id-lifecycle
+  [base-url device-a-token device-b-token {:keys [graph-name stale-creation-id fresh-creation-id ready?]}]
+  (let [create-payload {:creation-id stale-creation-id
+                        :graph-name graph-name
+                        :schema-version "65"
+                        :graph-e2ee? false
+                        :graph-ready-for-use? ready?}
+        graphs-url (str base-url "/graphs")]
+    (p/let [first-response (<json-request graphs-url "POST" device-a-token create-payload)
+            first-body (.json first-response)
+            retry-response (<json-request graphs-url "POST" device-a-token create-payload)
+            retry-body (.json retry-response)
+            graph-id (aget retry-body "graph-id")
+            delete-response (<json-request (str graphs-url "/" graph-id) "DELETE" device-b-token nil)
+            stale-response (<json-request graphs-url "POST" device-a-token create-payload)
+            stale-body (.json stale-response)
+            list-response (<json-request graphs-url "GET" device-a-token nil)
+            list-body (.json list-response)
+            listed-ids (set (response-graph-ids list-body))
+            fresh-response (<json-request graphs-url "POST" device-a-token (assoc create-payload :creation-id fresh-creation-id))
+            fresh-body (.json fresh-response)
+            fresh-graph-id (aget fresh-body "graph-id")
+            final-list-response (<json-request graphs-url "GET" device-a-token nil)
+            final-list-body (.json final-list-response)
+            final-listed-ids (set (response-graph-ids final-list-body))]
+      (is (= 200 (.-status first-response)))
+      (is (= 200 (.-status retry-response)))
+      (is (string? graph-id))
+      (is (= (aget first-body "graph-id") graph-id))
+      (is (= ready? (aget retry-body "graph-ready-for-use?")))
+      (is (= 200 (.-status delete-response)))
+      (is (= 410 (.-status stale-response)))
+      (is (= "graph deleted" (aget stale-body "error")))
+      (is (not (contains? listed-ids graph-id)))
+      (is (= 200 (.-status fresh-response)))
+      (is (string? fresh-graph-id))
+      (is (not= graph-id fresh-graph-id))
+      (is (= 200 (.-status final-list-response)))
+      (is (contains? final-listed-ids fresh-graph-id))
+      (is (not (contains? final-listed-ids graph-id))))))
+
+(deftest node-server-stale-creation-id-cannot-resurrect-deleted-graph-test
+  (async done
+    (let [dir (.mkdtempSync fs (node-path/join (os/tmpdir) "db-sync-creation-id-"))
+          stop-server! (atom nil)]
+      (-> (p/with-redefs [authorization/verify-jwt
+                          (fn [token _env]
+                            (p/resolved
+                             (case token
+                               "device-a-jwt" #js {"sub" "owner"}
+                               "device-b-jwt" #js {"sub" "owner"}
+                               nil)))]
+            (p/let [{:keys [base-url stop!]} (node-server/start! {:port 0 :data-dir dir})
+                    _ (reset! stop-server! stop!)
+                    _ (<exercise-stale-creation-id-lifecycle
+                       base-url "device-a-jwt" "device-b-jwt"
+                       {:graph-name "Ready lifecycle graph"
+                        :stale-creation-id "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                        :fresh-creation-id "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                        :ready? true})
+                    _ (<exercise-stale-creation-id-lifecycle
+                       base-url "device-a-jwt" "device-b-jwt"
+                       {:graph-name "Pending lifecycle graph"
+                        :stale-creation-id "cccccccccccccccccccccccccccccccc"
+                        :fresh-creation-id "dddddddddddddddddddddddddddddddd"
+                        :ready? false})]
+              nil))
+          (p/catch #(is false (str %)))
+          (p/then (fn [_]
+                    (p/let [_ (when-let [stop! @stop-server!] (stop!))]
+                      (.rmSync fs dir #js {:recursive true :force true}))))
+          (p/catch #(is false (str %)))
+          (p/finally done)))))
+
 (deftest request-from-node-origin-test
   (doseq [[headers opts expected]
           [[#js {"host" "sync.example.test"

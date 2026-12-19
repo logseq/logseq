@@ -149,12 +149,18 @@
               (p/let [graph-id (if creation-id
                                  (<reserved-graph-id user-id creation-id graph-ready-for-use?)
                                  (str (random-uuid)))
-                      created? (index/<create-graph! db graph-id graph-name user-id schema-version
-                                                       graph-e2ee? graph-ready-for-use?)]
-                (if created?
+                      creation-result (index/<create-graph! db graph-id graph-name user-id schema-version
+                                                            graph-e2ee? graph-ready-for-use?)]
+                (cond
+                  (= :deleted creation-result)
+                  (http/error-response "graph deleted" 410)
+
+                  creation-result
                   (http/json-response :graphs/create {:graph-id graph-id
                                                       :graph-e2ee? graph-e2ee?
                                                       :graph-ready-for-use? graph-ready-for-use?})
+
+                  :else
                   (http/bad-request "duplicate graph name")))))))
 
       :graphs/access

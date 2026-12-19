@@ -2279,7 +2279,7 @@ let split_off_server_if_remote ?(unapply_pending = true) ?(listen = true) repo :
               (Option.exists
                  (fun pending ->
                     match pending.Sync_client_op.phase with
-                    | Creating { mode = Snapshot; _ } -> true
+                    | Creating { mode = Snapshot; _ } | Deleted Snapshot -> true
                     | _ -> false)
                  (Sync_client_op.snapshot_publication repo))
       then begin

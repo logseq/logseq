@@ -447,7 +447,7 @@ and connect repo (client : Sync_state.client) (url : string)
       Sync_state.with_graph_access (fun () ->
           if not (is_current ()) then Db_worker_effect.pure client
           else if not graph_ready then begin
-            schedule_reconnect repo client url "graph-setup";
+            if not (stop_deleted_setup repo) then schedule_reconnect repo client url "graph-setup";
             Db_worker_effect.pure client
           end
           else begin
@@ -477,7 +477,20 @@ and connect repo (client : Sync_state.client) (url : string)
                  Db_worker_effect.pure client)
           end)
 
-let stop_current () =
+and stop_deleted_setup repo =
+  match Sync_client_op.snapshot_publication repo with
+  | Some { graph_id; phase = Deleted _ } ->
+      (match !start_inflight_target with
+       | Some target when target.st_repo = repo && target.st_graph_id = Some graph_id ->
+           start_inflight_target := None
+       | _ -> ());
+      (match current_client repo with
+       | Some client when client.graph_id = Some graph_id -> stop_current ()
+       | _ -> ());
+      true
+  | _ -> false
+
+and stop_current () =
   match !Sync_state.db_sync_client with
   | Some client ->
       Sync_state.db_sync_client := None;
@@ -513,6 +526,7 @@ let list_remote_graphs () : Wire.t list Db_worker_effect.t =
 let resolve_start_graph_id repo : string option Db_worker_effect.t =
   Db_worker_effect.pure
     (match Sync_client_op.snapshot_publication repo with
+     | Some { phase = Deleted _; _ } -> None
      | Some pending -> Some pending.graph_id
      | None -> Sync_util.get_graph_id repo)
 
@@ -570,7 +584,7 @@ let start repo : unit Db_worker_effect.t =
                   (Db_worker_effect.pure () >>= fun () ->
                    let graph_id = Option.get graph_id' in
                    (match Sync_client_op.snapshot_publication repo with
-                    | Some { phase = Creating _; _ } -> ()
+                    | Some { phase = Creating _ | Deleted _; _ } -> ()
                     | _ -> ensure_client_graph_uuid repo graph_id);
                    let url = Sync_transport.format_ws_url base graph_id in
                    Sync_auth.resolve_ws_token_guarded target_is_current >>= fun token ->
@@ -661,9 +675,18 @@ let retry_asset_upload repo : unit Db_worker_effect.t =
 let rehydrate_large_titles_from_db repo graph_id =
   Sync_apply.rehydrate_large_titles_from_db repo graph_id
 
-let upload_graph = Sync_upload.upload_graph
+(* A manual retry can receive the deletion while RTC is waiting on its
+   reconnect timer. Cancel that timer before another setup can replace it. *)
+let watch_graph_setup repo task =
+  Db_worker_effect.catch task (fun error ->
+      Sync_state.with_graph_access (fun () -> ignore (stop_deleted_setup repo));
+      Db_worker_effect.error error)
+
+let upload_graph ?graph_e2ee repo =
+  watch_graph_setup repo (Sync_upload.upload_graph ?graph_e2ee repo)
+
 let create_remote_graph repo ~graph_e2ee ~graph_ready_for_use =
-  Sync_upload.create_remote_graph repo ~graph_e2ee ~graph_ready_for_use
+  watch_graph_setup repo (Sync_upload.create_remote_graph repo ~graph_e2ee ~graph_ready_for_use)
 
 let stop_upload repo = Sync_apply.set_upload_stopped repo true
 let resume_upload repo = Sync_apply.set_upload_stopped repo false
