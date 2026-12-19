@@ -29,7 +29,7 @@ check_version() {
 }
 
 installed_version() {
-  opam list --installed --short --columns=version "$1" 2>/dev/null | head -n 1
+  opam list --color=never --installed --short --columns=version "$1" 2>/dev/null | head -n 1
 }
 
 pin_toolchain() {
