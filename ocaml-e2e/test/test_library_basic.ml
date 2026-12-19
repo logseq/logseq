@@ -345,8 +345,7 @@ let () =
     let* () = E2e_assert.have_count env options 100 in
     let* () = Pw.press env "Tab" in
     let* () = Pw.wait_for env ".ls-property-select-compact [role=listbox]:focus" in
-    let jump key edge =
-      let* () = Pw.press env key in
+    let check_active edge =
       let* () = Pw.wait_for env (options ^ edge ^ "[data-highlighted]") in
       let* (visible : bool) = Pw.eval_js env {js|new Promise(resolve =>
         requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -357,9 +356,16 @@ let () =
         })))|js} in
       Fest.equal visible true Fest.expect;
       Js.Promise.resolve () in
-    let* () = jump "End" ":last-child" in
-    let* () = jump "Home" ":first-child" in
-    let* () = Pw.press_all env ["Shift+Tab"; "ArrowUp"; "Enter"] in
+    let* () = Pw.press env "End" in
+    let* () = check_active ":last-child" in
+    let* () = Pw.press env "Home" in
+    let* () = check_active ":first-child" in
+    let* () = Pw.press env "End" in
+    let* () = check_active ":last-child" in
+    let* () = Pw.press_all env ["Shift+Tab"; "End"; "Backspace"] in
+    let* () = Pw.wait_for env "#library-page-search[aria-activedescendant]" in
+    let* () = check_active ":first-child" in
+    let* () = Pw.press_all env ["ArrowUp"; "Enter"] in
     let last = options ^ ":last-child[data-highlighted]" in
     let* () = Pw.wait_for env (last ^ "[aria-selected=true]") in
     let* () = Pw.press env "Enter" in
@@ -400,6 +406,75 @@ let () =
     let* () = visit env original in
     let* () = row env "Original note" in
     E2e_assert.have_count env (main ^ ".block-title-wrap") 1);
+
+  test "library-paste-resolves-references-to-pages-in-the-same-batch" (fun env ->
+    let* () = library env in
+    let* () = nest env "Hub" "Anchor" in
+    let* () = Pw.click env (main ^ title "Anchor") in
+    let* () = paste env
+      "- First topic\n  - See [[First topic]] and [[Later topic]]\n- Later topic\n  - See [[First topic]]" in
+    let* () = row env "First topic" in
+    let* () = Pw.press_all env ["Escape"; "Escape"] in
+    let* () = row env "Later topic" in
+    let* () = Pw.refresh env in
+    let* () = row env "Later topic" in
+    let* (valid : bool) = Pw.eval_js env {js|(async () => {
+      const api = window.logseq.api
+      const pages = (await api.get_all_pages()).filter(p => ['First topic', 'Later topic'].includes(p.title))
+      if (pages.length !== 2) return false
+      const first = pages.find(p => p.title === 'First topic')
+      const later = pages.find(p => p.title === 'Later topic')
+      const note = async page => api.get_block((await api.get_page_blocks_tree(page.uuid))[0].uuid)
+      const refs = (await note(first)).refs.map(r => r.uuid)
+      return refs.includes(first.uuid) && refs.includes(later.uuid) &&
+        (await note(later)).refs.some(r => r.uuid === first.uuid)
+    })()|js} in
+    Fest.equal valid true Fest.expect;
+    Js.Promise.resolve ());
+
+  test "library-paste-updates-the-page-name-after-resolving-title-references" (fun env ->
+    let* () = library env in
+    let* () = Pw.click env "#library-new-page" in
+    let* () = Pw.wait_for env "[data-testid='block editor']:focus" in
+    let* () = paste env "- Mention [[Next]]\n- Next\n  - Linked [[Next]]" in
+    let* () = row env "Next" in
+    let* () = Pw.press_all env ["Escape"; "Escape"] in
+    let* () = Pw.refresh env in
+    let* () = row env "Next" in
+    let* (valid : bool) = Pw.eval_js env {js|(async () => {
+      const api = window.logseq.api
+      const next = await api.get_page('Next')
+      const pages = await api.get_page_blocks_tree('Library')
+      const blocks = await Promise.all(pages.map(p => api.get_block(p.uuid)))
+      const page = blocks.find(p => p.rawTitle.startsWith('Mention '))
+      return page.rawTitle === 'Mention [[' + next.uuid + ']]' && page.name === page.rawTitle.toLowerCase()
+    })()|js} in
+    Fest.equal valid true Fest.expect;
+    Js.Promise.resolve ());
+
+  test "library-paste-into-blank-page-keeps-the-page-owner-at-every-depth" (fun env ->
+    let* () = library env in
+    let* () = Pw.click env "#library-new-page" in
+    let* () = Pw.wait_for env "[data-testid='block editor']:focus" in
+    let name = {js|École|js} in
+    let* () = paste env ("- " ^ name ^ "\n  - Child\n    - Grandchild\n- Sibling\n  - Separate note") in
+    let* () = row env "Sibling" in
+    let* () = Pw.press_all env ["Escape"; "Escape"] in
+    let* () = row env name in
+    let* () = Pw.refresh env in
+    let* () = row env name in
+    let* (valid : bool) = Pw.eval_js env {js|(async () => {
+      const api = window.logseq.api
+      const page = await api.get_page('école')
+      const sibling = await api.get_page('Sibling')
+      const [child] = await api.get_page_blocks_tree(page.uuid)
+      const [other] = await api.get_page_blocks_tree(sibling.uuid)
+      return (await api.get_block(child.uuid)).pageId === page.id &&
+        (await api.get_block(child.children[0].uuid)).pageId === page.id &&
+        (await api.get_block(other.uuid)).pageId === sibling.id
+    })()|js} in
+    Fest.equal valid true Fest.expect;
+    Js.Promise.resolve ());
 
   test "library-paste-respects-the-sidebar-and-keeps-nested-content" (fun env ->
     let* notes = create env "Paste notes" in

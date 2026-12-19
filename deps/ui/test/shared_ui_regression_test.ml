@@ -5357,7 +5357,13 @@ let run_views ~registry ~profile ~finish =
     S.text_changed selector input.M.id "Async";
     S.submit selector input.M.id;
     reject 0;
-    ignore (Js.Promise.then_ (fun () ->
+    let open Promise_ext in
+    let after_rejection () =
+      (* A rejected search propagates through the success handler before catch. *)
+      Js.Promise.then_ Js.Promise.resolve (Js.Promise.resolve ())
+    in
+    ignore (
+      let* () = after_rejection () in
       S.flush selector;
       check "failed search keeps the submitted Enter from choosing immediately"
         (!chosen=[]
@@ -5368,19 +5374,26 @@ let run_views ~registry ~profile ~finish =
         (nodes selector) in
       S.press selector retry.M.id;
       resolve 1;
-      Js.Promise.then_ (fun () ->
-        S.flush selector;
-        check "Accepted search results only report choices in the visible slice"
-          (List.length !reported = 100 && List.hd (List.rev !reported) = Some "Async 99");
-        check "retrying a failed search does not replay the failed pending Enter"
-          (!chosen=[]
-           && List.exists (fun n -> n.M.kind="list-item"
-             && M.string_prop n "key"=Some "async-page") (nodes selector));
-        S.submit selector input.M.id;
-        check "a fresh Enter after retry chooses the loaded result" (!chosen=["async-page"]);
-        ignore (Lui_app.dispose selector.S.app);
-        done_ ();Js.Promise.resolve ()) (Js.Promise.resolve ()))
-      (Js.Promise.then_ Js.Promise.resolve (Js.Promise.resolve ())))
+      let* () = Js.Promise.resolve () in
+      S.flush selector;
+      check "Accepted search results only report choices in the visible slice"
+        (List.length !reported = 100 && List.hd (List.rev !reported) = Some "Async 99");
+      check "retrying a failed search does not replay the failed pending Enter"
+        (!chosen=[]
+         && List.exists (fun n -> n.M.kind="list-item"
+           && M.string_prop n "key"=Some "async-page") (nodes selector));
+      S.submit selector input.M.id;
+      check "a fresh Enter after retry chooses the loaded result" (!chosen=["async-page"]);
+      S.text_changed selector input.M.id "Next search";
+      reject 2;
+      let* () = after_rejection () in
+      S.flush selector;
+      check "A failed follow-up search releases previously matched choices for deselection"
+        (!reported = [] && not (List.exists (fun n -> n.M.kind="list-item"
+          && M.string_prop n "key"=Some "async-page") (nodes selector)));
+      ignore (Lui_app.dispose selector.S.app);
+      done_ ();
+      Js.Promise.resolve ())
   in
   let entered = ref [] in
   let raw = mount (fun _ -> Properties_select.view ~placeholder:"Raw fixture"

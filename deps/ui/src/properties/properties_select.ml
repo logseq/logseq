@@ -282,12 +282,14 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
         ignore
           ((let* found = search q in
             if Ui_effect.alive scope && Ui_effect.is_current request ticket then begin
+               let state = Runtime.signal_get st in
                Runtime.signal_set st
-                 { (Runtime.signal_get st) with
+                 { state with
                    (* an empty query keeps the live item list — committing
                       searched results here would hide ~extra_items *)
                    searched = (if String.trim q = "" then None else Some found);
-                   active = 0; searching = false; search_failed = false };
+                   active = 0; searching = false; search_failed = false;
+                   scroll_token = state.scroll_token + 1 };
                Option.iter (fun update -> update (visible ())) on_search_results;
                (* Enter pressed while the query was in flight picks the
                   top result once it lands *)
@@ -300,9 +302,11 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
            |> Js.Promise.catch (fun _ ->
                 (if Ui_effect.alive scope && Ui_effect.is_current request ticket then begin
                    pending_submit := None;
+                   let state = Runtime.signal_get st in
                    Runtime.signal_set st
-                     { (Runtime.signal_get st) with searching = false;
-                       search_failed = true }
+                     { state with searching = false; search_failed = true;
+                       searched = (if stable_selection then Some [] else state.searched) };
+                   Option.iter (fun update -> update []) on_search_results
                  end);
                 Js.Promise.resolve ()))
   in
