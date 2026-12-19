@@ -54,8 +54,16 @@ jobs:
           cp /usr/bin/pkgconf.exe /usr/bin/pkg-config.exe
           /usr/bin/pkg-config --version
 
+      - name: Restore opam deps cache
+        id: opam-deps-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: D:\opamroot
+          key: win-arm64-opam-deps-${{ env.OCAML_VERSION }}-v1
+
       - name: Restore opam switch cache
         id: opam-cache
+        if: steps.opam-deps-cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: D:\opamroot
@@ -114,6 +122,7 @@ jobs:
           pkg-config --cflags --libs sqlite3
 
       - name: Pin Dune
+        if: steps.opam-deps-cache.outputs.cache-hit != 'true'
         run: |
           # 3.24.2 release + MSVC io.h shims; pin by NAME.VERSION to keep the
           # version constraint semantics while sourcing the patched tree.
@@ -123,6 +132,7 @@ jobs:
             git+https://github.com/logseq/dune#msvc-shims-3.24.2
 
       - name: Install db-worker opam deps
+        if: steps.opam-deps-cache.outputs.cache-hit != 'true'
         working-directory: deps/db-worker
         env:
           PKG_CONFIG_PATH: /cygdrive/d/sqlite3-arm64/lib/pkgconfig
@@ -132,6 +142,13 @@ jobs:
           export PKG_CONFIG=pkg-config
           export opam_root="$(opam var root | tr -d '\r')"
           sh scripts/install-opam-deps.sh 2>&1 | tail -40
+
+      - name: Save opam deps cache
+        uses: actions/cache/save@v4
+        if: steps.opam-deps-cache.outputs.cache-hit != 'true' && steps.opam-cache.outputs.cache-hit != 'true'
+        with:
+          path: D:\opamroot
+          key: win-arm64-opam-deps-${{ env.OCAML_VERSION }}-v1
 
       - name: Build db-worker native
         working-directory: deps/db-worker
