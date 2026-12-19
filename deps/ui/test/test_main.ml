@@ -900,6 +900,9 @@ let test_title_refs () =
   let link = "[#271](https://github.com/logseq/logseq_journal/pull/271)" in
   check "Markdown issue links have no tag metadata"
     (Title_refs.scan_title link = ([], [], []));
+  check "an unfinished link inside a fence cannot hide later tags"
+    (Title_refs.scan_title "```md\n[#271](https://example.org\n```\n#outside )"
+     = (["outside"], ["outside"], ["outside"]));
   eqs "normalize ident" "HelloWorld!"
     (Title_refs.normalize_ident_name_part "Hello World!");
   eqs "normalize digit prefix" "NUM-3abc"
