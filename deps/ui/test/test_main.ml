@@ -4065,6 +4065,20 @@ let test_popups_state () =
     (Popups_state.trigger_text_of_kind Popups_state.Block_ref);
   eqs "popup ref slash" "commands"
     (Popups_state.popup_ref_of_kind Popups_state.Slash);
+  let previous_creators = !Popups_state.webview_asset_creators_hook in
+  Fun.protect ~finally:(fun () -> Popups_state.webview_asset_creators_hook := previous_creators)
+    (fun () ->
+      Popups_state.webview_asset_creators_hook := (fun () ->
+        [ "logseq-excalidraw", "excalidraw", "Excalidraw whiteboard", None
+        ; "logseq-tldraw", "tldr", "tldraw whiteboard", None
+        ; "other", "sketch", "Sketch board", None ]);
+      let items = Popups_state.slash_items ~statuses:[] ~priorities:[] ~has_heading:false in
+      let has key rows = List.exists (fun (i : Popups_state.ac_item) -> i.ai_key = key) rows in
+      check "Whiteboard creators stay out of the slash menu"
+        (not (has "webview-asset.logseq-excalidraw/excalidraw" items
+              || has "webview-asset.logseq-tldraw/tldr" items));
+      check "Other plugin creators remain searchable"
+        (has "webview-asset.other/sketch" (Popups_state.filter_slash_matches "sketch" items)));
   (* slash_items: clear-heading gated on has_heading *)
   check "slash has clear-heading"
     (List.exists
