@@ -137,12 +137,19 @@ jobs:
         working-directory: deps/db-worker
         env:
           PKG_CONFIG_PATH: /cygdrive/d/sqlite3-arm64/lib/pkgconfig
+          DATASCRIPT_SQLITE_LIB_DIR: D:/sqlite3-arm64/lib
           OPAMYES: '1'
         run: |
           export PATH="/usr/bin:$PATH"
           export PKG_CONFIG=pkg-config
           export opam_root="$(opam var root | tr -d '\r')"
-          sh scripts/install-opam-deps.sh 2>&1 | tail -40
+          for attempt in 1 2 3; do
+            if sh scripts/install-opam-deps.sh; then
+              break
+            fi
+            echo "deps install attempt $attempt failed; retrying (git cache races are transient)"
+            [ "$attempt" = 3 ] && exit 1
+          done
 
       - name: Save opam deps cache
         uses: actions/cache/save@v4
