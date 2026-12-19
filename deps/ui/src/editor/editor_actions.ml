@@ -1423,8 +1423,8 @@ let split_at_cursor uuid =
         let library = library_context () in
         let collapsed_or_leaf =
           b.Model.block_children = [] || S.is_collapsed_in ~scope:e.S.scope uuid in
-        let sibling = Option.is_some successor_scope
-          || (not focused_root && (above || library || collapsed_or_leaf)) in
+        let sibling = not focused_root &&
+          (Option.is_some successor_scope || above || library || collapsed_or_leaf) in
         let insert_target, source_scope =
           if collapsed_or_leaf
           then S.original_owner_in_scope ~scope:e.S.scope uuid
@@ -1464,6 +1464,13 @@ let split_at_cursor uuid =
           let* response = Ops.submit_result ~current context opts
             (source_ops @ [Ops.insert_blocks [next] insert_target ~sibling]
             @ if above then [ Ops.move_blocks [ insert_target ] new_uuid ~sibling:true ] else []) in
+          (* Field editors live outside the optimistic page splice. Mount the
+             successor before refocusing, without waiting for a journal refresh. *)
+          let* () =
+            if Option.is_some successor_scope && current () then
+              Subs_state.promise_of_task (Runtime.hooks.refresh_property_areas_affected
+                [Subs_state.watch_key_uuid "entity" uuid])
+            else Js.Promise.resolve () in
           Js.Promise.resolve response
         in
         mark "ops";

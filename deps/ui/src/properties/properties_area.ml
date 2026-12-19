@@ -302,7 +302,9 @@ let value_cell ~shared_columns ctx row : t =
              ~on_pointer_enter:(fun _ -> Runtime.signal_set hover true)
              ~on_pointer_leave:(fun _ -> Runtime.signal_set hover false)
              ~background:(reactive (fun focused ->
-               if focused then "var(--lx-gray-03, var(--ls-secondary-background-color))"
+               if focused && not (List.mem (D.row_type row) ["default"; "url"]
+                                  && D.row_closed_values row = [])
+               then "var(--lx-gray-03, var(--ls-secondary-background-color))"
                else "transparent") (Signal.value focus))
              ~style_class:"property-value property-value-panel-inner"
              [ V.view ~panel_indent:true ~panel_active:active ~hover:None ctx row ])

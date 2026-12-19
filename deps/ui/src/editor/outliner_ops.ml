@@ -1347,8 +1347,12 @@ let save_pending_result ?current ?(refresh_quick_add = true) save =
     let accepted = save_current save in
     if accepted then begin
       if save.context.repo = (Runtime.model ()).Model.repo then
-        Option.iter (fun stored -> S.settle_title_override save.uuid ~revision:save.revision
-            ~displayed:(normalized_title save.uuid save.title) ~stored)
+        Option.iter (fun stored ->
+            let displayed = normalized_title save.uuid save.title in
+            S.settle_title_override save.uuid ~revision:save.revision ~displayed ~stored;
+            (* Autosave advances the editor base before property snapshots
+               refresh. A subsequent clean blur skips the explicit commit. *)
+            S.notify_committed_title save.uuid displayed)
           (Wire.map_get_string bm "block/title");
       release_save save;
       if context_current save.context && Option.is_some save.editor then
