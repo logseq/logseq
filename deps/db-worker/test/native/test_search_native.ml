@@ -2489,7 +2489,19 @@ let test_fuzzy_search_multi () =
       ~extract_fns:[ (fun (a, _) -> Some a); snd ]
       data2 "delete"
   in
-  check_list "nil fields skipped" [ ("Delete Page", None) ] res (fun (a, _) -> a)
+  check_list "nil fields skipped" [ ("Delete Page", None) ] res (fun (a, _) -> a);
+  let group = Some "Time & date" in
+  let time_commands =
+    [ "Tomorrow", group; "Yesterday", group; "Today", group
+    ; "Current time", group; "Date picker", group ]
+  in
+  let ranked =
+    Search_fuzzy.fuzzy_search_multi ~limit:50
+      ~extract_fns:[ (fun (name, _) -> Some name); snd ]
+      time_commands "time"
+  in
+  check_list "name match wins an equal best-score tie" [ "Current time" ]
+    (match ranked with (name, _) :: _ -> [ name ] | [] -> []) Fun.id
 
 let () =
   test_node_picker_scope_and_reference ();

@@ -26,7 +26,27 @@ let versioned_input input text = text_input (versioned_prompt input text)
 let output_schema name =
   Js.Json.parseExn
     (Printf.sprintf
-       {|{"type":"object","properties":{"revision":{"type":"string"},"conclusion":{"type":"string"},"details":{"type":"array","items":{"type":"string"}},"tasks":{"type":"array","items":{"type":"string"}},"memory":{"type":"array","items":{"type":"string"}},"markdown_asset":{"type":"string","enum":["","%s"]}},"required":["revision","conclusion","details","tasks","memory","markdown_asset"],"additionalProperties":false}|}
+       {|{"type":"object","additionalProperties":false,
+          "required":["revision","conclusion","details","tasks","memory","markdown_asset","schedule"],
+          "properties":{
+            "revision":{"type":"string"},"conclusion":{"type":"string"},
+            "details":{"type":"array","items":{"type":"string"}},
+            "tasks":{"type":"array","items":{"type":"string"}},
+            "memory":{"type":"array","items":{"type":"string"}},
+            "markdown_asset":{"type":"string","enum":["","%s"]},
+            "schedule":{"type":["object","null"],"additionalProperties":false,
+              "required":["title","scheduled_ms","repeat"],
+              "properties":{
+                "title":{"type":"string"},"scheduled_ms":{"type":"integer"},
+                "repeat":{"type":["object","null"],"additionalProperties":false,
+                  "required":["unit","frequency","type"],
+                  "properties":{
+                    "unit":{"type":"string","enum":["minute","hour","day","week","month","year"]},
+                    "frequency":{"type":"integer","minimum":1},
+                    "type":{"type":"string","enum":["+","++",".+"]}
+                  }}
+              }}
+          }}|}
        name)
 
 let markdown_name uuid = "journal-reply-" ^ uuid ^ ".md"
@@ -44,7 +64,7 @@ let markdown_instructions report_path name =
      If no report is needed, set markdown_asset to an empty string."
     max_block_text_length max_reply_items (Js.Json.stringify (str report_path)) name
 
-let decode_reply ~thread ~name ~repair text =
+let decode_reply ~name ~repair text =
   let object_ = Json_util.object_of_json_string text |> Option.get in
   let revision, reply, memory = decode_response_object object_ in
   match Json_util.string_field object_ "markdown_asset", reply with
@@ -53,14 +73,9 @@ let decode_reply ~thread ~name ~repair text =
       (* Leave room for the space and the [[UUID]] reference added on import. *)
       if String.length reply.Bot_session.conclusion > max_block_text_length - 41
       then raise (Reply_too_large revision);
-      let attachments = Some Bot_session.{
-        session_id = thread;
-        files = [ { name; title = "Full reply (Markdown)" } ];
-      } in
+      let attachments = Some [ Bot_session.{ name; title = "Full reply (Markdown)" } ] in
       (revision, Some { reply with attachments }, memory)
   | _ -> failwith "Invalid Markdown asset in final reply"
-
-let thread_prefix = ""
 
 let valid_markdown_name name =
   let prefix = "journal-reply-" in
@@ -73,25 +88,19 @@ let remove_report directory name =
     let path = Filename.concat directory name in
     if not (Cli_unix.is_directory path) then Cli_unix.remove_tree path)
 
-let attachment_loader ~report_directory _ =
-  let load ~limit name =
-    let result =
-      if not (valid_markdown_name name) then Error "invalid Markdown report filename"
+let load_report ~report_directory ~limit name =
+  if not (valid_markdown_name name) then Error "invalid Markdown report filename"
+  else
+    let path = Filename.concat report_directory name in
+    try
+      let size = (Cli_unix.stat path).st_size in
+      if size = 0 || Cli_unix.is_directory path then Error "Markdown report is empty or missing"
+      else if size > limit then Error "Markdown report exceeds the attachment size limit"
       else
-        let path = Filename.concat report_directory name in
-        try
-          let size = (Cli_unix.stat path).st_size in
-          if size = 0 || Cli_unix.is_directory path then Error "Markdown report is empty or missing"
-          else if size > limit then Error "Markdown report exceeds the attachment size limit"
-          else
-            let payload = Cli_unix.read_binary_file path in
-            if String.length payload > limit then Error "Markdown report exceeds the attachment size limit"
-            else Ok payload
-        with _ -> Error "could not read the Markdown report"
-    in
-    Cli_effect.pure result
-  in
-  Cli_effect.pure (Ok load)
+        let payload = Cli_unix.read_binary_file path in
+        if String.length payload > limit then Error "Markdown report exceeds the attachment size limit"
+        else Ok payload
+    with _ -> Error "could not read the Markdown report"
 
 let start ~report_directory ~workspace ~thread ~on_thread ~on_progress ~memory
     (input : Bot_session.input) : Bot_session.agent_run =
@@ -138,7 +147,7 @@ let start ~report_directory ~workspace ~thread ~on_thread ~on_progress ~memory
   let repair = ref false in
   let outcome = ref None in
   let report summary =
-    on_progress Bot_session.{ input_revision = !processing; content = Summary summary }
+    on_progress Bot_session.{ input_revision = !processing; summary }
   in
   let current_turn params =
     !turn_id = None || Json_util.string_field params "turnId" = !turn_id
@@ -188,7 +197,7 @@ let start ~report_directory ~workspace ~thread ~on_thread ~on_progress ~memory
              ~progress_instructions:
                [ "For work that takes time, use the update_plan tool with short step titles in the user's language, such as Inspecting creator assignment paths.";
                  "Keep the current plan step marked in progress." ]
-             ~outline:input.outline_edn ~memory);
+             ~input ~memory);
         "outputSchema", output_schema name ]
       (require_result "turn/start" (fun result ->
         turn_id := Json_util.nested_string_field result "turn" "id";
@@ -202,7 +211,7 @@ let start ~report_directory ~workspace ~thread ~on_thread ~on_progress ~memory
         (match method_ with
         | "turn/plan/updated" when current_turn params ->
             Option.bind (Json_util.field params "plan")
-              (plan_progress ~active:"inProgress" ~title_field:"step") |> Option.iter report
+              plan_progress |> Option.iter report
         | "item/completed" when current_turn params ->
             (match Json_util.object_field params "item" with
             | Some item when Json_util.string_field item "type" = Some "agentMessage" ->
@@ -220,7 +229,7 @@ let start ~report_directory ~workspace ~thread ~on_thread ~on_progress ~memory
               let thread = Option.get !thread_id in
               (try
                 let ((revision, _, _) as result) =
-                  decode_reply ~thread ~name ~repair:!repair (Option.get !final_message)
+                  decode_reply ~name ~repair:!repair (Option.get !final_message)
                 in
                 if Hashtbl.mem sent_revisions revision then finish (Ok result)
                 else finish (Error "Codex returned an unknown input revision")

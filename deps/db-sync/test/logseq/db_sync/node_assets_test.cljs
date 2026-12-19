@@ -4,12 +4,55 @@
             ["path" :as node-path]
             [cljs.test :refer [async deftest is]]
             [logseq.db-sync.node.assets :as assets]
+            [logseq.db-sync.node.graph :as graph]
             [logseq.db-sync.node.server :as server]
+            [logseq.db-sync.protocol :as protocol]
             [logseq.db-sync.worker.asset-link :as asset-link]
+            [logseq.db-sync.worker.handler.sync :as sync]
             [promesa.core :as p]))
 
 (defn- temp-dir []
   (.mkdtempSync fs (node-path/join (os/tmpdir) "db-sync-assets-")))
+
+(deftest deleted-assets-follow-graph-lifetime
+  (async done
+         (let [dir (temp-dir)
+               bucket (assets/make-bucket (node-path/join dir "assets"))
+               deps {:config {:data-dir dir} :assets-bucket bucket}
+               registry (atom {})
+               graph-id (str (random-uuid))
+               ctx (graph/get-or-create-graph registry deps graph-id)
+               pending (atom [])
+               id (random-uuid)
+               asset-type "p ng"
+               raw-key (str graph-id "/" id "." asset-type)
+               encoded-key (str graph-id "/" id "." (js/encodeURIComponent asset-type))
+               put! #(.put bucket % (js/Uint8Array. #js [7]) #js {})
+               exists? #(.existsSync fs (node-path/join dir "assets" %))
+               submit! (fn [tx]
+                         (sync/handle-tx-batch! ctx nil [{:tx (protocol/tx->transit tx)}]
+                                                (sync/t-now ctx) {:graph-id graph-id}))]
+           (aset (.-state ctx) "waitUntil" #(swap! pending conj %))
+           (-> (p/let [_ (put! raw-key)
+                       _ (put! encoded-key)
+                       _ (put! (str graph-id "/other.png"))
+                       _ (put! "another/other.png")
+                       created (submit! [{:block/uuid id :logseq.property.asset/type asset-type}])
+                       removed (submit! [[:db/retractEntity [:block/uuid id]]])
+                       _ (p/all @pending)]
+                 (is (= "tx/batch/ok" (:type created) (:type removed)))
+                 (is (not (exists? raw-key)))
+                 (is (not (exists? encoded-key)))
+                 (is (not (exists? (str raw-key ".meta.json"))))
+                 (is (exists? (str graph-id "/other.png")))
+                 (p/let [_ (graph/delete-graph! registry deps graph-id)]
+                   (is (not (exists? graph-id)))
+                   (is (exists? "another/other.png"))))
+               (p/catch #(is false (str %)))
+               (p/finally (fn []
+                            (graph/close-graphs! registry)
+                            (.rmSync fs dir #js {:recursive true :force true})
+                            (done)))))))
 
 (deftest streamed-asset-roundtrip
   (async done
@@ -75,3 +118,17 @@
                  (is (empty? (.readdirSync fs (node-path/join dir "graph")))))
                (p/catch #(is false (str %)))
                (p/finally (fn [] (.rmSync fs dir #js {:recursive true :force true}) (done)))))))
+
+(deftest graph-close-cancels-snapshot-validation
+  (let [dir (temp-dir)
+        registry (atom {})
+        deps {:config {:data-dir dir}}
+        ctx (graph/get-or-create-graph registry deps (str (random-uuid)))
+        validation (js/AbortController.)]
+    (try
+      (set! (.-snapshot-checksum-validation ctx) validation)
+      (graph/close-graphs! registry)
+      (is (.-aborted (.-signal validation)))
+      (is (nil? (.-sql ctx)))
+      (finally
+        (.rmSync fs dir #js {:recursive true :force true})))))

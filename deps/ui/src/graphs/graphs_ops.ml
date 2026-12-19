@@ -555,7 +555,7 @@ let ask_delete_remote ~name ~uuid ~refresh =
    db-sync-upload-graph -> <get-remote-graphs -> <rtc-start!. Worker
    failures resolve as error transits — toast the known ones and skip
    list/start like the cljs rejected chain *)
-let upload repo =
+let upload ~graph_e2ee repo =
   with_transfer (Uploading repo)
     ~on_error:(fun error ->
       Ui_services.log_error ("Graph upload failed", error);
@@ -572,7 +572,8 @@ let upload repo =
       let* _ = Rtc_ops.set_sync_config () in
       let session = Rtc_flows.graph_session () in
       let* w =
-        Runtime.invoke1 "thread-api/db-sync-upload-graph" (Wire.String repo)
+        Runtime.invoke2 "thread-api/db-sync-upload-graph"
+          (Wire.String repo) (Wire.Bool graph_e2ee)
       in
       if Rtc_error.is_error w then begin
         if not (Rtc_error.report w) then
@@ -593,12 +594,26 @@ let upload repo =
       end)
 
 (* cljs repo.cljs upload-local-graph-with-confirm!: confirm dialog
-   (content-only alert) then the upload chain *)
-let ask_upload repo =
+   (content-only alert) then the upload chain. The encryption choice
+   defaults to enabled and is sent explicitly with the upload request. *)
+let ask_upload ?(initial_e2ee = true) ?(after_upload = fun () -> ()) repo =
+  let graph_e2ee = Signal.state (Signal.signal_owner (Dialogs_state.signal ())) initial_e2ee in
   Dialogs_state.ask
     ~title:""
     ~desc:(I18n.t1 "graph/upload-local-confirm-desc" (short_name repo))
-    ~on_confirm:(fun () -> ignore (upload repo))
+    ~checkbox:
+      { Dialogs_state.cc_id = "rtc-upload-graph-e2ee"
+      ; cc_label = I18n.t "graph/encrypt-data-label"
+      ; cc_checked = graph_e2ee
+      }
+    ~on_confirm:(fun () ->
+      ignore
+        ((let* () = upload ~graph_e2ee:(Runtime.signal_get graph_e2ee) repo in
+          after_upload ();
+          Js.Promise.resolve ())
+         |> Js.Promise.catch (fun error ->
+           Ui_services.log_error ("Graph upload completion failed", error);
+           Js.Promise.resolve ())))
     ()
 
 (* after a graph opens, fetch + remember its worker uuid; in-graph routes

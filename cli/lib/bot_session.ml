@@ -4,7 +4,11 @@ type turn_id = int
 type run_id = int
 type revision = int64
 
+type occurrence = { task : string; scheduled_ms : int64; journal_day : int }
+type origin = Journal | Scheduled of occurrence
+
 type input = {
+  origin : origin;
   revision : revision;
   outline_edn : string;
   human_blocks : string list;
@@ -12,13 +16,17 @@ type input = {
 }
 
 type attachment = { name : string; title : string }
-type attachments = { session_id : thread_id; files : attachment list }
+type attachments = attachment list
+
+type repeat = { unit_name : string; frequency : int; kind : string }
+type schedule = { task_title : string; scheduled_ms : int64; repeat : repeat option }
 
 type reply = {
   conclusion : string;
   details : string list;
   tasks : string list;
   attachments : attachments option;
+  schedule : schedule option;
 }
 
 type agent_run = {
@@ -27,24 +35,7 @@ type agent_run = {
   completed : (revision * reply option * string list, revision * string) result Cli_effect.t;
 }
 
-type plan_status = Pending | In_progress | Completed
-type plan_step = { step_title : string; status : plan_status }
-type progress_content = Summary of string | Plan of plan_step list
-type progress = { input_revision : revision; content : progress_content }
-type attachment_loader = limit:int -> string -> (string, string) result Cli_effect.t
-
-module type AGENT = sig
-  val thread_prefix : string
-  val start :
-    workspace:string ->
-    thread:thread_id option ->
-    on_thread:(thread_id -> unit) ->
-    on_progress:(progress -> unit) ->
-    memory:string ->
-    input ->
-    agent_run
-  val attachment_loader : thread_id -> (attachment_loader, string) result Cli_effect.t
-end
+type progress = { input_revision : revision; summary : string }
 
 type turn_result = {
   reply : reply option;
@@ -109,6 +100,15 @@ let at_startup key (input : input) =
 let snapshot state = state
 let key state = state.key
 
+let pending_schedule state =
+  match state.phase, state.latest with
+  | (Running _ | Publishing _ | Waiting_to_publish _), Some { origin = Scheduled occurrence; _ } ->
+      Some occurrence
+  | _ -> None
+
+let interrupted_schedule state =
+  match state.phase with Running Active -> pending_schedule state | _ -> None
+
 let initial state =
   match (state.latest, state.phase) with
   | None, (Running _ | Publishing _ | Waiting_to_publish _) -> Error Invalid_snapshot
@@ -125,6 +125,10 @@ let launch state ~turn input =
   { next; effects = [ start next input ] }
 
 let stage state expected result =
+  let result = match expected.origin with
+    | Scheduled _ -> { result with response_id = state.key.root }
+    | Journal -> result
+  in
   { next = { state with phase = Publishing (expected, result) };
     effects = [ Publish { turn = state.turn; run = state.run; expected; result } ] }
 
@@ -133,6 +137,7 @@ let keep state = { next = state; effects = [] }
 let same_content left right = String.equal left.legacy_digest right.legacy_digest
 
 let has_work state input =
+  if input.human_blocks = [] then false else
   match Bot_task_input.root_digest input.legacy_digest with
   | None -> true
   | Some root_digest ->
@@ -160,6 +165,11 @@ let updated_input state input =
                          pending = Block_ids.union state.pending new_ids }, effects)
 
 let observe state input =
+  let input =
+    match input.origin, pending_schedule state with
+    | Scheduled _, Some occurrence -> { input with origin = Scheduled occurrence }
+    | _ -> input
+  in
   match updated_input state input with
   | None ->
       (match state.phase with
@@ -194,7 +204,13 @@ let step state event =
   | Running _, Failed (run, applied) when run = state.run ->
       let latest = current state in
       if latest.revision > applied then launch state ~turn:state.turn latest
-      else keep { state with phase = Idle }
+      else
+        let latest =
+          match latest.origin with
+          | Scheduled _ -> None
+          | Journal -> state.latest
+        in
+        keep { state with phase = Idle; latest }
   | Running Queued, Start_deferred run when run = state.run ->
       keep { state with phase = Idle; latest = None }
   | Running Active, Finished { run; applied; result } when run = state.run ->
@@ -207,7 +223,8 @@ let step state event =
       | Root_unavailable -> keep { state with phase = Waiting_to_publish (expected, result) }
       | Committed cutoff ->
           let latest = current state in
-          if latest.revision > cutoff && not (same_content latest expected) then
+          if latest.revision > cutoff && not (same_content latest expected)
+             && has_work { state with latest = Some expected } latest then
             launch state ~turn:(state.turn + 1) latest
           else keep { state with phase = Idle;
                                  latest = Some { expected with revision = max cutoff latest.revision } }
@@ -269,29 +286,77 @@ let option decode value = if Edn_util.is_null value then None else Some (decode 
 let number value = Edn_util.int64 (Int64.of_int value)
 
 let encode_input input =
-  map [ "revision", Edn_util.int64 input.revision; "outline", str input.outline_edn;
+  let schedule = match input.origin with
+    | Journal -> Edn_util.nil
+    | Scheduled occurrence ->
+        map [ "task", str occurrence.task; "scheduled-ms", Edn_util.int64 occurrence.scheduled_ms;
+              "journal-day", number occurrence.journal_day ]
+  in
+  map [ "schedule", schedule; "revision", Edn_util.int64 input.revision; "outline", str input.outline_edn;
         "blocks", list input.human_blocks; "legacy-digest", str input.legacy_digest ]
 
 let decode_input value =
-  { revision = integer (field value "revision"); outline_edn = text (field value "outline");
+  let origin = match field value "schedule" with
+    | schedule when Edn_util.is_null schedule -> Journal
+    | schedule ->
+        Scheduled { task = text (field schedule "task");
+          scheduled_ms = integer (field schedule "scheduled-ms");
+          journal_day = Int64.to_int (integer (field schedule "journal-day")) }
+  in
+  { origin; revision = integer (field value "revision"); outline_edn = text (field value "outline");
     human_blocks = strings (field value "blocks");
     legacy_digest = text (field value "legacy-digest") }
 
 let encode_attachments attachments =
   let file { name; title } = map [ "name", str name; "title", str title ] in
-  map [ "session-id", str attachments.session_id;
-        "files", Edn_util.vector (List.map file attachments.files) ]
+  map [ "files", Edn_util.vector (List.map file attachments) ]
 
 let decode_attachments value =
   let file entry =
     { name = text (field entry "name"); title = text (field entry "title") }
   in
-  { session_id = text (field value "session-id");
-    files = List.map file (values (field value "files")) }
+  List.map file (values (field value "files"))
+
+let make_repeat ~unit_name ~frequency ~kind =
+  if frequency <= 0 || not (List.mem unit_name [ "minute"; "hour"; "day"; "week"; "month"; "year" ])
+     || not (List.mem kind [ "+"; "++"; ".+" ])
+  then invalid_arg "Invalid scheduled task recurrence";
+  { unit_name; frequency; kind }
+
+let schedule_title title =
+  let title = String.trim title in
+  if title = "" || String.length title > 2000 || String.exists (fun c -> c < ' ') title
+  then invalid_arg "Expected a nonempty one-line task title up to 2000 characters";
+  title
+
+let schedule_time ms =
+  if ms <= 0L || ms > 253402300799999L then invalid_arg "Invalid scheduled task timestamp";
+  ms
+
+let make_schedule ~title ~scheduled_ms ~repeat =
+  { task_title = schedule_title title; scheduled_ms = schedule_time scheduled_ms; repeat }
+
+let decode_schedule value =
+  let decode_repeat repeat =
+    let unit_name = text (field repeat "unit") in
+    let frequency = Edn_util.get_int repeat "frequency" |> Option.get in
+    let kind = text (field repeat "type") in
+    make_repeat ~unit_name ~frequency ~kind
+  in
+  make_schedule ~title:(text (field value "title"))
+    ~scheduled_ms:(integer (field value "scheduled_ms"))
+    ~repeat:(option decode_repeat (field value "repeat"))
+
+let encode_schedule schedule =
+  let encode_repeat repeat =
+    map [ "unit", str repeat.unit_name; "frequency", number repeat.frequency; "type", str repeat.kind ]
+  in
+  map [ "title", str schedule.task_title; "scheduled_ms", Edn_util.int64 schedule.scheduled_ms;
+        "repeat", optional encode_repeat schedule.repeat ]
 
 let encode_reply reply =
   map ([ "conclusion", str reply.conclusion; "details", list reply.details;
-         "tasks", list reply.tasks ]
+         "tasks", list reply.tasks; "schedule", optional encode_schedule reply.schedule ]
        @ Option.fold ~none:[]
            ~some:(fun attachments -> [ "attachments", encode_attachments attachments ])
            reply.attachments)
@@ -299,7 +364,8 @@ let encode_reply reply =
 let decode_reply value =
   { conclusion = text (field value "conclusion"); details = strings (field value "details");
     tasks = strings (field value "tasks");
-    attachments = Option.map decode_attachments (Edn_util.get value "attachments") }
+    attachments = Option.map decode_attachments (Edn_util.get value "attachments");
+    schedule = Option.bind (Edn_util.get value "schedule") (option decode_schedule) }
 
 let encode_result result =
   map [ "reply", optional encode_reply result.reply; "memory", list result.memory;

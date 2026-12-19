@@ -93,10 +93,40 @@
   (set! (.-graph-readers self) (inc (or (.-graph-readers self) 0)))
   (fn [] (set! (.-graph-readers self) (dec (.-graph-readers self)))))
 
+(defn- <drain-asset-deletions! [^js self ^js bucket graph-id]
+  (let [sql (.-sql self)]
+    (p/loop []
+      (when-let [deletions (seq (storage/pending-asset-deletions sql))]
+        ;; Semantic uploads use the original extension. Sync uploads use
+        ;; the URL pathname, which escapes spaces and non-ASCII characters.
+        (p/let [_ (p/all (for [[id ext] deletions
+                               :when (not (d/entity @(.-conn self) [:block/uuid id]))
+                               suffix (distinct [ext (js/encodeURI ext) (js/encodeURIComponent ext)])]
+                           (.delete bucket (str graph-id "/" id "." suffix))))]
+          (storage/complete-asset-deletions! sql deletions)
+          (p/recur))))))
+
+(defn- schedule-asset-cleanup! [^js self graph-id]
+  (when-let [bucket (some-> self .-env .-LOGSEQ_SYNC_ASSETS)]
+    (when (and (seq graph-id) (.-conn self))
+      ;; Serialize drains per graph. Failed work stays journaled for the next write.
+      (let [previous (.-assetCleanup self)
+            cleanup (-> (p/let [_ previous]
+                          (<drain-asset-deletions! self bucket graph-id))
+                        (p/catch (fn [error]
+                                   (log/error :db-sync/asset-delete-failed {:error error}))))]
+        (set! (.-assetCleanup self) cleanup)
+        (when (some-> self .-state .-waitUntil)
+          (.waitUntil (.-state self) cleanup))))))
+
 (defn- handle-semantic-request [^js self context]
   (when (.-schema-ready self)
     (maybe-collect-index-rows! self (t-now self)))
-  (let [release! (retain-graph-reader! self)]
+  (let [release-reader! (retain-graph-reader! self)
+        release! (fn []
+                   (release-reader!)
+                   (when (= "DELETE" (.-method (:request context)))
+                     (schedule-asset-cleanup! self (.get (.-searchParams (:url context)) "graph-id"))))]
     (try
       (let [response (semantic-handler/handle context)]
         (if (p/promise? response)
@@ -962,7 +992,9 @@
                  (seq successful-tx-ids) (assoc :success-tx-ids successful-tx-ids)
                  failed-tx-id (assoc :failed-tx-id failed-tx-id)
                  (seq missing-block-uuids) (assoc :missing-block-uuids missing-block-uuids)
-                 (string? checksum) (assoc :checksum checksum)))))
+                 (string? checksum) (assoc :checksum checksum))))
+           (finally
+             (schedule-asset-cleanup! self (:graph-id request-context))))
          {:type "tx/reject"
           :reason "empty tx data"})))))
 
@@ -1121,7 +1153,7 @@
              (http/bad-request "missing body")
              (let [body (js->clj result :keywordize-keys true)
                    body (http/coerce-http-request :sync/tx-batch body)
-                   graph-id (graph-id-from-request request)]
+                   graph-id (or (aget self "graph-id") (graph-id-from-request request))]
                (if (nil? body)
                  (http/bad-request "invalid tx")
                  (let [{:keys [client-revision txs t-before]} body
