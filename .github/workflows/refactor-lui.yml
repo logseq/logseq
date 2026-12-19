@@ -21,6 +21,16 @@ jobs:
     concurrency:
       group: refactor-lui-ubuntu-${{ github.ref }}
       cancel-in-progress: true
+    environment: &ci-environment
+      # GitHub requires approval for every external fork update before this job can run.
+      name: >-
+        ${{ (github.event_name != 'pull_request' ||
+             (github.event.pull_request.head.repo.id != null && github.event.pull_request.base.repo.id != null &&
+              github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id &&
+              contains(fromJSON('["NONE","FIRST_TIMER","FIRST_TIME_CONTRIBUTOR","CONTRIBUTOR"]'), github.event.pull_request.author_association)) ||
+             contains(fromJSON(vars.CI_TRUSTED_AUTHOR_IDS), github.event.pull_request.user.id))
+            && 'ci-auto' || 'ci-review' }}
+      deployment: false
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -395,6 +405,7 @@ jobs:
       # Let one branch job finish and save its switch. New pushes replace the
       # pending job, and PR updates still cancel the running job for that PR.
       cancel-in-progress: ${{ github.ref != 'refs/heads/refactor/lui' }}
+    environment: *ci-environment
     runs-on: macos-15
     timeout-minutes: 90
     steps:
