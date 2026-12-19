@@ -191,6 +191,7 @@
                               (string/includes? stored-title "[["))
         raw-title (renderer-raw-title db entity-id)
         display-title (renderer-display-title db entity-id)
+        history-summary (query-handler/block-history-summary db entity-id)
         order-list-type (block-order-list-type db entity-id)]
     (when-not (integer? entity-id)
       (fail-render-read! "Invalid canonical block entity"
@@ -243,6 +244,9 @@
 
         (string? display-title)
         (assoc :block/title display-title)
+
+        history-summary
+        (assoc :block.temp/history-summary history-summary)
 
         order-list-type
         (assoc :block.temp/order-list-index
@@ -656,30 +660,25 @@
     block (conj block)))
 
 (defn- assoc-block-metadata
-  [db conflicts-by-block commented-block-uuids now-ms render-data? block]
+  [db conflicts-by-block commented-block-uuids block]
   (let [block-id (:db/id block)
         block-uuid (:block/uuid block)]
-    (cond-> (assoc block
-                   :block.temp/refs-count (block-refs-count db block-id)
-                   :block.temp/comment-thread-present?
-                   (contains? commented-block-uuids (str block-uuid))
-                   :block.temp/sync-conflicts
-                   (vec (get conflicts-by-block block-uuid)))
-      render-data?
-      (assoc :block.temp/task-spent-time
-             (or (query-handler/task-spent-time db block-id now-ms) [])))))
+    (assoc block
+           :block.temp/refs-count (block-refs-count db block-id)
+           :block.temp/comment-thread-present?
+           (contains? commented-block-uuids (str block-uuid))
+           :block.temp/sync-conflicts
+           (vec (get conflicts-by-block block-uuid)))))
 
 (defn- assoc-result-block-metadata
-  [result db conflicts-by-block commented-block-uuids now-ms render-data? root-render-data?]
+  [result db conflicts-by-block commented-block-uuids]
   (cond-> result
     (:block result)
-    (update :block #(assoc-block-metadata db conflicts-by-block commented-block-uuids
-                                          now-ms (or render-data? root-render-data?) %))
+    (update :block #(assoc-block-metadata db conflicts-by-block commented-block-uuids %))
 
     (:children result)
     (update :children (fn [children]
-                        (mapv #(assoc-block-metadata db conflicts-by-block commented-block-uuids
-                                                     now-ms render-data? %)
+                        (mapv #(assoc-block-metadata db conflicts-by-block commented-block-uuids %)
                               children)))))
 
 (defn- get-blocks-response
@@ -700,15 +699,12 @@
                                        (comments-handler/get-comment-thread-block-uuids db)
                                        set))
           conflicts-by-block (when (seq metadata-blocks)
-                               (client-op/get-all-sync-conflicts repo))
-          now-ms (common-util/time-ms)]
+                               (client-op/get-all-sync-conflicts repo))]
       (->> (mapv (fn [request result]
                    (cond-> result
                      (get-in request [:opts :block-metadata?])
                      (assoc-result-block-metadata
-                      db conflicts-by-block commented-block-uuids now-ms
-                      (true? (get-in request [:opts :render-data?]))
-                      (true? (get-in request [:opts :root-render-data?])))))
+                      db conflicts-by-block commented-block-uuids)))
                  requests
                  results)
            (mapv #(-> %
