@@ -4811,12 +4811,12 @@ let test_tag_alias_completion (h : host) =
     | "thread-api/get-case-page" -> alias
     | "thread-api/convert-page-to-tag" -> converted := true; W.Nil
     | _ -> worker_handler h name args));
-  set_editing ~uuid:"b1" ~buffer:"#Mile" ~caret:5 ~base:"";
-  Popups_state.open_ac ~tpos:0 ~autopair:false popup Popups_state.Tag_search;
+  set_editing ~uuid:"b1" ~buffer:"Notes #Mile " ~caret:12 ~base:"";
+  Popups_state.open_ac ~tpos:6 ~autopair:false popup Popups_state.Tag_search;
   let* () = h.wait_ms 25 in
   (match (Popups_state.get popup).Popups_state.ac with
    | Some ac ->
-       Popups_state.ac_update popup ac "Mile";
+       Popups_state.ac_update popup ac "Mile ";
        let ac = Option.get (Popups_state.get popup).Popups_state.ac in
        (match List.find_opt (fun item -> item.Popups_state.ai_label = "Project -> alias: Milestone") ac.items with
         | Some item -> Popups_state.apply_item popup ac ~meta:false item
@@ -4826,8 +4826,17 @@ let test_tag_alias_completion (h : host) =
   check "choosing a tag alias attaches its source class"
     (List.mem (Ops.set_block_property "b1" "block/tags" (W.Int 42)) !ops);
   check "choosing a tag alias keeps the alias page intact" (not !converted);
+  check "tag attachment saves clean prose while retaining the separator for typing"
+    ((editing_now ()).base = "Notes" && Editor_actions.live_buffer "b1" = "Notes "
+     && not (A.buffer_needs_save "b1" "Notes"));
   Popups_state.close_ac popup;
   Popups_state.active := previous_popup;
+  stage_page h [ Test_check.block "b1" "Notes" ];
+  let* () = Ops.resync_open_editor () in
+  eqs "a matching refresh keeps the tag separator" "Notes " (editing_now ()).buffer;
+  stage_page h [ Test_check.block "b1" "Remote" ];
+  let* () = Ops.resync_open_editor () in
+  eqs "a saved separator does not block remote edits" "Remote" (editing_now ()).buffer;
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -4850,13 +4859,14 @@ let test_tag_creation_failure (h : host) =
     Popups_state.apply_tag popup ac ~existing:None ~inline:false "Atlas"
   in
   choose ();
-  check "tag completion consumes the trigger immediately" (Editor_actions.live_buffer "b1" = "Notes");
+  check "tag completion consumes the trigger and keeps the preceding space"
+    (Editor_actions.live_buffer "b1" = "Notes " && Editor_actions.caret_of "b1" = 6);
   let* () = h.wait_ms 25 in
   check "missing class identity restores the draft"
     (!attempts = 1 && Editor_actions.live_buffer "b1" = "Notes #Atlas");
   ignore (Ops.take_pending_save ());
   choose ();
-  Editor_actions.update_model "b1" (fun m -> Edit_model.splice m 5 5 " pending");
+  Editor_actions.update_model "b1" (fun m -> Edit_model.splice m m.caret m.caret "pending");
   let* () = h.wait_ms 25 in
   check "failed tag creation cannot overwrite later typing"
     (!attempts = 2 && Editor_actions.live_buffer "b1" = "Notes pending");

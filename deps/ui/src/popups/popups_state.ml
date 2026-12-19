@@ -919,7 +919,7 @@ let node_search_text item =
     (if Str_util.starts_with_ci item.ai_key "nlp:" then item.ai_english else "")
 
 let page_items_for t kind q =
-  let q = if kind = Page_ref then String.trim q else q in
+  let q = if kind = Page_ref || kind = Tag_search then String.trim q else q in
   let act_of title =
     match kind with
     | Tag_search -> Tag_create title
@@ -2015,9 +2015,14 @@ let insert_text (ac : ac) text back =
           ~anchor:caret ~focus:caret
       in
       update_model ac.auuid (fun _ -> updated_model);
-      if Option.is_none ac.title_editor
-         && updated_model.Edit_model.source <> m.Edit_model.source then
-        Outliner_ops.schedule_save ac.auuid updated_model.Edit_model.source;
+      if Option.is_none ac.title_editor && updated_model.source <> m.source then begin
+        (* Tag attachment flushes this save immediately. Keep the separator
+           in the live editor without persisting it at the end of the block. *)
+        let title = if ac.kind = Tag_search && text = "" then
+            Outliner_ops.trim_title ac.auuid updated_model.source
+          else updated_model.source in
+        Outliner_ops.schedule_save ac.auuid title
+      end;
       Editor_sink.focus_input ac.auuid
   | None -> ()
 
@@ -2111,9 +2116,9 @@ let resolve_tag ~graph ~existing title =
             | Some id -> Js.Promise.resolve (Some id)
             | None -> invalid_arg "created class has no db/id"
 
-(* Removing a tag query may leave leading or trailing whitespace. Keep
-   the caret at the insertion point when completing in the middle. *)
-let trim_after_tag ac =
+(* Page titles discard surrounding whitespace. Block editors keep the
+   separator before # so typing can continue at the insertion point. *)
+let trim_page_title_after_tag ac =
   match edit_model ac.auuid with
   | None -> ()
   | Some m ->
@@ -2127,8 +2132,7 @@ let trim_after_tag ac =
         let caret = max 0 (min (S.length trimmed) (m.caret - !leading)) in
         update_model ac.auuid (fun _ ->
           Edit_model.select (Edit_model.splice m 0 (S.length source) trimmed)
-            ~anchor:caret ~focus:caret);
-        if Option.is_none ac.title_editor then Outliner_ops.schedule_save ac.auuid trimmed
+            ~anchor:caret ~focus:caret)
       end
 
 let apply_tag t ac ~existing ~inline title =
@@ -2143,7 +2147,7 @@ let apply_tag t ac ~existing ~inline title =
         if inline && Option.is_none ac.title_editor && title <> "Page"
         then inline_tag_text ac before pos title else "" in
       insert_text ac text 0;
-      if text = "" then trim_after_tag ac;
+      if Option.is_some ac.title_editor then trim_page_title_after_tag ac;
       close_ac t;
       if not in_ref then begin
         (* Consume the query before the next keystroke. A failed write
@@ -3156,7 +3160,7 @@ let ac_keydown t ev =
             (* A literal # cannot be saved in a page title. *)
             if Option.is_some ac.title_editor && not (ac_position_closed ac) then begin
               insert_text ac "" 0;
-              trim_after_tag ac
+              trim_page_title_after_tag ac
             end;
             close_ac t;
             true

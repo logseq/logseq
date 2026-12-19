@@ -511,6 +511,7 @@
  :deeplink/open-page-error "Open link failed. Page `{1}` doesn't exist in the graph."
 
  :editor/add-content-first-warning "Please add some content first."
+ :editor/add-tag-hint "Add tag"
  :editor/auto-heading "Auto heading"
  :editor/block-search "Search for a block"
  :editor/click-to-edit "Click to edit"

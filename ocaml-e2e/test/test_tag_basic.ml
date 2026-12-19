@@ -199,6 +199,41 @@ let complete ?(inline = false) env name =
 let chip name = Printf.sprintf ".block-tag[data-tag-title='%s']" name
 
 let () =
+  journal_test "multiword tag completion trims the name and preserves the surrounding text" (fun env ->
+    let name = "Project Alpha" in
+    let query prefix =
+      let* () = Pw.click env ".block-add-button" in
+      let* () = Util.press_seq ~delay:15. env (prefix ^ " #" ^ name ^ " ") in
+      E2e_assert.is_visible_l
+        (Ls_locator.filter env ".ui__popover-content a.menu-link.chosen" ~has_text:name)
+    in
+    let* _ = query "Inline" in
+    let hint label binding =
+      E2e_assert.is_visible env
+        (Printf.sprintf ".ls-tag-search-hint > :has-text('%s') [data-shortcut-binding='%s']"
+           label binding)
+    in
+    let* _ = hint "Add tag" "enter" in
+    let* _ = hint "Show inline" (if Config.mac then "meta+enter" else "ctrl+enter") in
+    let* () = Keyboard.press env "ControlOrMeta+Enter" in
+    let* () = Pw.wait_for_hidden env ".ui__popover-content a.menu-link" in
+    let* draft = Pw.eval_js env "logseq.api.get_editing_block_content()" in
+    Fest.equal draft "Inline #[[Project Alpha]]" Fest.expect;
+    let* () = Util.exit_edit env in
+    let* _ = Util.refresh_until_graph_loaded env in
+    let* _ = E2e_assert.is_visible env "a.tag:has-text('#Project Alpha')" in
+    let* () = E2e_assert.have_count env (chip name) 0 in
+    let* _ = query "Notes" in
+    let* () = E2e_assert.have_count env ".ui__popover-content a.menu-link" 1 in
+    let* () = Keyboard.enter env in
+    let* _ = E2e_assert.is_visible env (chip name) in
+    let* () = Util.press_seq env "next" in
+    let* () = Util.exit_edit env in
+    let* _ = Util.refresh_until_graph_loaded env in
+    let* _ = E2e_assert.is_visible env ".ls-block:has-text('Notes next') .block-tag:has-text('Project Alpha')" in
+    E2e_assert.have_count env (chip name) 1)
+
+let () =
   journal_test "new tag attaches by identity across page collisions and namespaces" (fun env ->
     let* _ = Api.ls_api_call env "editor.createPage" [| Api.str "Atlas"; Api.obj [] |] in
     let* () = Pw.click env ".block-add-button" in

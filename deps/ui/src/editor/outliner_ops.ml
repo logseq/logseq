@@ -1363,8 +1363,12 @@ let save_pending_result ?current ?(refresh_quick_add = true) save =
       if context_current save.context && Option.is_some save.editor then
         S.set_silent (fun st ->
             match st.S.editing, save.editor with
-            | Some e, Some origin when e.uuid = save.uuid && e.buffer = save.title
-                && e.epoch == origin.epoch ->
+            | Some e, Some origin when e.uuid = save.uuid && e.epoch == origin.epoch
+                && (e.buffer = save.title
+                    (* A tag can commit trimmed prose while its editor keeps
+                       the space before the trigger for continued typing. *)
+                    || (not save.source && e.buffer = origin.buffer
+                        && String.trim e.buffer = save.title)) ->
                 { st with S.editing = Some { e with S.base = save.title } }
             | _ -> st)
     end;
@@ -2244,10 +2248,17 @@ let block_for_editor_resync (context : Model.t) (e : S.editing) =
 let resync_open_editor ?(force = false) () : unit Js.Promise.t =
   let context = Runtime.model () in
   let input_seq = !S.edit_input_seq in
+  (* An acknowledged tag separator is clean. Preserve it on an echo of
+     the saved title, but accept a different title from another editor. *)
+  let clean (e : S.editing) =
+    e.buffer = e.base ||
+    (Option.is_none (pending_autosave_revision e.uuid)
+     && trim_title e.uuid e.buffer = e.base)
+  in
   match S.editing () with
   | None -> Js.Promise.resolve ()
   | Some e when S.is_draft e -> Js.Promise.resolve ()
-  | Some e when e.scope = "quick-add" && not force && e.buffer <> e.base ->
+  | Some e when e.scope = "quick-add" && not force && not (clean e) ->
       Js.Promise.resolve ()
   | Some e -> (
       let* block = block_for_editor_resync context e in
@@ -2274,7 +2285,7 @@ let resync_open_editor ?(force = false) () : unit Js.Promise.t =
              display override. *)
           let* canonical_caught_up =
             if not force && context_current context
-               && e.S.buffer = e.S.base && e.S.buffer <> title
+               && clean e && e.S.base <> title
                && Option.is_some override
             then
               let base = normalized_title e.uuid e.S.base in
@@ -2292,7 +2303,7 @@ let resync_open_editor ?(force = false) () : unit Js.Promise.t =
                     force it — the user asked for the revert even when an
                     unsaved edit is in flight *)
           if not canonical_caught_up && context_current context
-             && (force || (e.S.buffer = e.S.base)) && e.S.buffer <> title
+             && (force || (clean e && e.S.base <> title)) && e.S.buffer <> title
           then
             (* Geometry may replace the model without superseding input. *)
             S.set (fun st ->
