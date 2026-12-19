@@ -1,0 +1,124 @@
+name: Windows ARM64 native
+
+# Incremental validation of the Logseq native build on aarch64-pc-windows.
+# Phase 1: opam toolchain + db-worker native. The OCaml arm64 toolchain
+# comes from the logseq/opam-overlay repository; the compiler is MSVC-based
+# and no mingw components are involved anywhere in the chain.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [win-arm64-native]
+
+defaults:
+  run:
+    shell: bash -eo pipefail -o igncr {0}
+
+env:
+  OCAML_VERSION: '5.5.2'
+  OPAMROOT: 'D:\opamroot'
+  OPAMSWITCH: 'arm64'
+
+jobs:
+  db-worker:
+    runs-on: windows-11-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore Cygwin package cache
+        uses: actions/cache/restore@v4
+        with:
+          path: C:\cygwin-packages
+          key: cygwin-packages-v1
+
+      - name: Install Cygwin
+        uses: cygwin/cygwin-install-action@v3
+        with:
+          packages: make,rsync,unzip,diffutils,patch,curl,pkgconf
+          install-dir: 'D:\cygwin'
+
+      - name: Save Cygwin package cache
+        uses: actions/cache/save@v4
+        with:
+          path: C:\cygwin-packages
+          key: cygwin-packages-v1
+
+      - name: Restore opam switch cache
+        id: opam-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: D:\opamroot
+          key: win-arm64-opam-${{ env.OCAML_VERSION }}-v1
+
+      - name: Download opam
+        run: |
+          mkdir -p /tmp/opam-bin
+          curl -fsSL --retry 3 -o /tmp/opam-bin/opam.exe \
+            "https://github.com/ocaml/opam/releases/download/2.6.1/opam-2.6.1-x86_64-windows.exe"
+          echo "2548f0592abfa728432c85ef6d08bf97c295c1859ddca61876e33884336c130c  /tmp/opam-bin/opam.exe" | sha256sum -c -
+          cp /tmp/opam-bin/opam.exe /usr/local/bin/opam.exe
+          opam version
+
+      - name: Create arm64 switch via overlay
+        if: steps.opam-cache.outputs.cache-hit != 'true'
+        run: |
+          export OPAMYES=1
+          opam init --bare --no-setup --disable-sandboxing -y \
+            git+https://github.com/ocaml/opam-repository.git
+          opam repository add --set-default ocaml-arm64 \
+            git+https://github.com/logseq/opam-overlay.git
+          opam option --global 'wrap-build-commands=[]'
+          opam option --global 'wrap-install-commands=[]'
+          opam option --global 'wrap-remove-commands=[]'
+          opam switch create arm64 \
+            --packages=ocaml-base-compiler.${OCAML_VERSION},arch-arm64,ocaml-env-msvcarm64
+          opam exec --switch=arm64 -- ocamlc -version
+
+      - name: Save opam switch cache
+        uses: actions/cache/save@v4
+        if: steps.opam-cache.outputs.cache-hit != 'true'
+        with:
+          path: D:\opamroot
+          key: win-arm64-opam-${{ env.OCAML_VERSION }}-v1
+
+      - name: Smoke native compile
+        run: |
+          cd /tmp
+          echo 'let () = print_endline "arm64 switch live"' > smoke.ml
+          opam exec --switch=arm64 -- ocamlopt -o smoke.exe smoke.ml
+          ./smoke.exe
+
+      - name: Build sqlite3 amalgamation shim
+        run: sh .github/scripts/win-arm64-sqlite3.sh
+
+      - name: Verify sqlite pkg-config detection
+        run: |
+          export PKG_CONFIG_PATH="/cygdrive/d/sqlite3-arm64/lib/pkgconfig"
+          pkg-config --exists sqlite3
+          echo "pkg-config sqlite3 OK: $(pkg-config --modversion sqlite3)"
+          pkg-config --cflags --libs sqlite3
+
+      - name: Pin Dune
+        run: opam pin add --switch=arm64 --no-action --yes dune 3.24.2
+
+      - name: Install db-worker opam deps
+        working-directory: deps/db-worker
+        env:
+          PKG_CONFIG_PATH: /cygdrive/d/sqlite3-arm64/lib/pkgconfig
+          OPAMYES: '1'
+        run: |
+          export opam_root="$(opam var root | tr -d '\r')"
+          sh scripts/install-opam-deps.sh 2>&1 | tail -40
+
+      - name: Build db-worker native
+        working-directory: deps/db-worker
+        env:
+          PKG_CONFIG_PATH: /cygdrive/d/sqlite3-arm64/lib/pkgconfig
+        run: |
+          opam exec --switch=arm64 -- dune build 2>&1 | tail -30
+
+      - name: Inspect native artifacts
+        working-directory: deps/db-worker
+        run: |
+          find _build -name "*.exe" 2>/dev/null | head -5 || echo "no exes found"
