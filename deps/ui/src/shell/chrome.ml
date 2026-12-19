@@ -516,7 +516,7 @@ let left_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
        (if Ui_services.env_publishing () then Logseq_el.nothing
         else
           reactive
-            (fun (m : Model.t) vw ->
+            (fun (_m : Model.t) vw ->
               (* below 640px the dock releases its split track and the
                  sidebar lives in the shell overlay stack instead — one
                  mount at a time, so editor scopes and the accessibility
