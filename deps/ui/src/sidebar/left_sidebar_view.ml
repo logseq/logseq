@@ -867,10 +867,6 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                 Some drop.Sidebar_state.drop_placement
             | _ -> None)))))
 
-(* cljs sidebar-content-group: .bd renders only when the group supplies a
-   child — favorites passes a child only when non-empty, recent always
-   passes a ul (so an empty Recent still shows .bd > ul.text-sm).
-   has-children rides on the items signal via class_signal. *)
 (* Include visible presentation in the key so renames/icon changes remount
    the row, while the stable uuid preserves node identity during reorder. *)
 let sidebar_page_key (p : Model.page) =
@@ -879,8 +875,55 @@ let sidebar_page_key (p : Model.page) =
   , Model.page_node_icon p )
 
 let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_class
-    ~always_bd ~recent =
+    ~recent =
   let collapsed = Sidebar_state.group_collapsed_sig st class_ in
+  let chevron collapsed =
+    Icons.name_ref
+      (if Ui_services.env_css_transform_icons () || collapsed then "chevron-right"
+       else "chevron-down")
+  in
+  let contents =
+    [ reactive
+        (fun pages ->
+          if pages = [] then
+            Ui_components.with_props
+              [ Ui_components.Prop.display `block
+              ; Ui_components.Prop.opacity 0.55
+              ; Ui_components.Prop.padding_left 8
+              ; Ui_components.Prop.padding_top 4
+              ; Ui_components.Prop.padding_bottom 8 ]
+              (text ~key:(key ^ "-empty") ~value:empty_label
+                 ~font_size:"0.75rem" ~line_height:"1rem"
+                 ~foreground:sidebar_foreground [])
+          else
+            list ~key:(key ^ "-ul") ~style_class:ul_class
+              ~data_attrs:
+                [ ( "style"
+                  , "list-style:none;padding:0;margin:0;\
+                    font-size:0.875rem" ) ]
+              [ keyed ~source:items_sig
+                  ~key:sidebar_page_key ~cmp:Stdlib.compare
+                  ~mount:(fun page_sig ->
+                    let p = Signal.get page_sig in
+                    page_item_el st p ~li_class ~recent
+                      ~key:
+                        (key ^ "-"
+                         ^ Option.value p.Model.page_uuid
+                             ~default:p.Model.page_title)) ])
+        items_sig ]
+  in
+  let body =
+    if Ui_services.env_css_animations () then
+      (* Keep the grid track mounted during the fold, but immediately
+         exclude collapsed links from focus and pointer navigation. *)
+      Ui_parts.class_signal collapsed
+        (fun c -> "bd ls-foldable-content" ^ if c then " is-collapsed" else "")
+        (box ~key:(key ^ "-bd") ~inert:(reactive Fun.id collapsed)
+           [ box ~min_height:0 contents ])
+    else
+      if_ ~test:(reactive not collapsed)
+        (box ~key:(key ^ "-bd") ~style_class:"bd" contents)
+  in
   let cls_sig =
     Signal.map2
       (fun ps collapsed ->
@@ -930,60 +973,13 @@ let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_c
                            else if pages = [] then 0.7
                            else 0.5) items_sig collapsed)
                          ~transition:"opacity 0.15s"
-                         [ (* web rotates .more 90deg on .is-expand —
-                              backends without transforms swap the icon *)
-                            reactive
-                              (fun collapsed ->
-                                (* Override the Web sidebar's 0.7 icon default. *)
-                                Ui_components.with_props
-                                  [ Ui_components.Prop.opacity 1. ]
-                                  (icon_ ~cls:"more" ~size:15
-                                    ~transition:"transform 0.2s"
-                                    ~attrs:
-                                      [ ( "style"
-                                        , "margin-left:2.5px;margin-right:10.5px"
-                                        )
-                                      ]
-                                    (if
-                                       Ui_services.env_css_transform_icons ()
-                                       || collapsed
-                                     then "chevron-right"
-                                     else "chevron-down")))
-                              collapsed
-                         ] ]))
-           ; if_ ~test:(reactive (fun groups ps ->
-                 (not (List.mem class_ groups)) && (always_bd || ps <> []))
-                 (Signal.value st.Sidebar_state.groups_collapsed) items_sig)
-               (box ~key:(key ^ "-bd") ~style_class:"bd"
-                  ~data_attrs:[ ("style", "overflow-y:auto") ]
-                  [ reactive
-                      (fun pages ->
-                        if pages = [] then
-                          Ui_components.with_props
-                            [ Ui_components.Prop.display `block
-                            ; Ui_components.Prop.opacity 0.55
-                            ; Ui_components.Prop.padding_left 8
-                            ; Ui_components.Prop.padding_top 4
-                            ; Ui_components.Prop.padding_bottom 8 ]
-                            (text ~key:(key ^ "-empty") ~value:empty_label
-                               ~font_size:"0.75rem" ~line_height:"1rem"
-                               ~foreground:sidebar_foreground [])
-                        else
-                          list ~key:(key ^ "-ul") ~style_class:ul_class
-                            ~data_attrs:
-                              [ ( "style"
-                                , "list-style:none;padding:0;margin:0;\
-                                  font-size:0.875rem" ) ]
-                            [ keyed ~source:items_sig
-                                ~key:sidebar_page_key ~cmp:Stdlib.compare
-                                ~mount:(fun page_sig ->
-                                  let p = Signal.get page_sig in
-                                  page_item_el st p ~li_class ~recent
-                                    ~key:
-                                      (key ^ "-"
-                                       ^ Option.value p.Model.page_uuid
-                                           ~default:p.Model.page_title)) ])
-                      items_sig ])
+                         [ Ui_components.with_props
+                             [ Ui_components.Prop.opacity 1. ]
+                             (icon ~style_class:"ui__icon more" ~point_size:15
+                                ~name:(reactive chevron collapsed)
+                                ~data_attrs:[ ("style", "margin-left:2.5px;margin-right:10.5px") ]
+                                []) ] ]))
+           ; body
            ]
        ])
 
@@ -991,7 +987,7 @@ let favorites_group st =
   content_group st ~key:"fav" ~class_:"favorites" ~label:(t "sidebar.left/favorites")
     ~empty_label:(t "sidebar.left/favorites-empty")
     ~items_sig:(Signal.value st.Sidebar_state.favorites)
-    ~ul_class:"favorites" ~always_bd:true
+    ~ul_class:"favorites"
     ~li_class:"favorite-item" ~recent:false
 
 let recents_group st =
@@ -999,7 +995,7 @@ let recents_group st =
     ~label:(t "sidebar.left/recent-pages")
     ~empty_label:(t "sidebar.left/recent-pages-empty")
     ~items_sig:(Signal.value st.Sidebar_state.recents)
-    ~ul_class:"" ~always_bd:true
+    ~ul_class:""
     ~li_class:"recent-item" ~recent:true
 
 (* cljs plugins.cljs hook-ui-items :toolbar — the puzzle trigger lives
