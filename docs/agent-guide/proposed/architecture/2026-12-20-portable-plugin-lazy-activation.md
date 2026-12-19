@@ -129,7 +129,7 @@ Add four top-level manifest fields: `chrome`, `commands`, `surfaces`, and `activ
 
 `surfaces` entries use the existing surface kinds `panel` and `popup` and the existing chrome values `framed` and `frameless`. `width` and `height` remain optional viewport fractions.
 
-Manifest validation parses `settings` into typed settings entries. It also rejects a contribution whose required capabilities are absent, using the same capability rules as the broker.
+Manifest validation parses `settings` into typed settings entries. It also rejects a contribution whose required capabilities are absent, using the same capability rules as the broker. An activation event carries the same capability requirements as its runtime subscription; in particular, `db` requires `graph-read` and `db-query`.
 
 `activation.startup` defaults to `false`. `activation.events` may contain only host event names that can activate a plugin: `graph`, `db`, `theme`, and `settings`. Runtime event subscription remains dynamic. The manifest list means that the plugin wants activation even when the user has not opened a surface. `activation.startup: true` or a non-empty `activation.events` requires the `background` capability. Invocation through visible chrome, editor commands, visible renderers, or asset operations does not require that capability.
 
