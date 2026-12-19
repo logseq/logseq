@@ -82,6 +82,21 @@ let row_type row =
   getk (row_prop row) "logseq.property/type"
   |> Option.value ~default:"default"
 
+let property_type_icon ident typ =
+    if ident = "block/tags" then Some "hash"
+    else if Str_util.starts_with ident "plugin." then Some "puzzle"
+    else
+      match typ with
+      | "number" -> Some "number"
+      | "date" | "datetime" -> Some "calendar"
+      | "checkbox" -> Some "checkbox"
+      | "url" -> Some "link"
+      | "property" -> Some "letter-p"
+      | "page" -> Some "page"
+      | "node" -> Some "point-filled"
+      | "asset" -> Some "letter-a"
+      | _ -> None
+
 let row_many row =
   match getk (row_prop row) "db/cardinality" with
   | Some "db.cardinality/many" | Some "many" -> true
@@ -613,6 +628,16 @@ let delete_property_value ~block_uuid ~ident ~value =
 let uuid_list uuids = W.List (List.map (fun u -> W.Uuid u) uuids)
 
 (* cljs batch ops for multi-block selection *)
+let batch_remove_property ~block_uuids ~ident =
+  if ident = "logseq.property.class/extends" then
+    (* Removing a parent resets Extends to Root. The generic batch
+       operation rejects required properties. *)
+    Sdk_util.apply_ops_for_repo ~origin:User_edit (Runtime.repo ())
+      (List.map (fun uuid ->
+        W.Array [W.Keyword "remove-block-property"; W.Array [W.Uuid uuid; W.Keyword ident]])
+        block_uuids) (W.Map [])
+  else apply "batch-remove-property" [ uuid_list block_uuids; W.Keyword ident ]
+
 let batch_set_property ~block_uuids ~ident ~value =
   apply "batch-set-property"
     [ uuid_list block_uuids; W.Keyword ident; value; W.Map [] ]

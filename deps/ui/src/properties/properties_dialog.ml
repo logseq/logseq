@@ -8,9 +8,9 @@
 
    Phases (cljs property.cljs property-input):
    1. property select — text field + property list ("New option:"
-      creates)
+      creates in set mode)
    2. type select   — property name + type list
-   3. node tags     — class select (+ "Skip choosing tag") for :node
+   3. node tags     — class select with a fixed Continue action for :node
    4. value         — select with placeholder "Set <title>" or the
                       shared calendar for date/datetime
 
@@ -107,6 +107,9 @@ let title_of prop =
 let type_of prop =
   D.getk prop "logseq.property/type" |> Option.value ~default:"default"
 
+let icon_name_of_property prop =
+  Option.value ~default:"letter-t" (D.property_type_icon (ident_of prop) (type_of prop))
+
 let is_checkbox prop = type_of prop = "checkbox"
 
 let owners d =
@@ -188,10 +191,7 @@ let add_empty_text_block d prop =
 
 (* chosen an existing property from the select *)
 let rec property_chosen d prop =
-  if d.d_remove then (
-    finish_write d (for_owners d (fun block_uuid ->
-      D.remove_block_property ~block_uuid ~ident:(ident_of prop))))
-  else if d.d_target.is_tag then (
+  if d.d_target.is_tag then (
     finish_write d (D.class_add_property ~class_uuid:d.d_target.uuid
          ~ident:(ident_of prop)))
   else if is_checkbox prop && d.d_target.uuids = [] then (
@@ -345,7 +345,7 @@ and on_type_chosen d name ty =
    switches to the anchored popover spec (32px input + 32px rows) —
    master's mod+p picker is that compact dropdown, not the roomier
    centered-card variant *)
-let async_select ~placeholder ?(compact = false) ?(presentation = Sel.Standard) ?(multiple_choices = false) ?(clear_input_on_choice = false) ?(new_case_sensitive = false) ?new_option ?on_search ?on_load_more ?selected_keys ?mixed_keys ?extra_items ?(search_delay_ms = 0)
+let async_select ~placeholder ?(compact = false) ?(presentation = Sel.Standard) ?(multiple_choices = false) ?(clear_input_on_choice = false) ?(new_case_sensitive = false) ?new_option ?validate_new ?empty_result_text ?saving ?on_search ?on_load_more ?selected_keys ?mixed_keys ?extra_items ?(search_delay_ms = 0)
     fetch : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
@@ -370,7 +370,8 @@ let async_select ~placeholder ?(compact = false) ?(presentation = Sel.Standard) 
   run ();
   let load_sig = Signal.value load_st in
   Sel.view ~placeholder ~compact ~presentation ~multiple_choices
-    ~clear_input_on_choice ~new_case_sensitive ?new_option ?on_search ?on_load_more
+    ~clear_input_on_choice ~new_case_sensitive ?new_option ?validate_new
+    ?empty_result_text ?on_search ?on_load_more
     ?selected_keys ?mixed_keys ?extra_items ~search_delay_ms
     ~items_st:
       (Logseq_el.own context
@@ -378,8 +379,8 @@ let async_select ~placeholder ?(compact = false) ?(presentation = Sel.Standard) 
             (function Ui_effect.Ready items -> items | _ -> []) load_sig))
     ~loading:
       (Logseq_el.own context
-         (Signal.map
-            (function Ui_effect.Loading -> true | _ -> false) load_sig))
+         (Signal.map2 (fun state saving -> saving || state = Ui_effect.Loading)
+            load_sig (Option.value saving ~default:(Signal.constant sched false))))
     ~failed:
       (Logseq_el.own context
          (Signal.map
@@ -401,19 +402,68 @@ let class_property_excludes =
   ; "logseq.property.user/avatar"; "logseq.property.user/email"
   ; "logseq.property.user/name" ]
 
+(* Intersect stored attributes with the normal picker’s eligible properties.
+   Rendered rows omit tags and can include inherited or empty values. *)
+let removable_property_items d =
+  let uuids = List.sort_uniq String.compare (owners d) in
+  let total = List.length uuids in
+  let repo = Runtime.repo () in
+  let* blocks = Editor_cmds.get_blocks repo uuids in
+  let* properties = D.all_properties (D.uuid_ref d.d_target.uuid) in
+  if List.length blocks <> total then failwith "Missing property owner";
+  let targets = Hashtbl.create 32 in
+  List.iter (fun block ->
+    match D.entity_uuid_of block, D.untag block with
+    | Some uuid, W.Map fields ->
+        List.iter (function
+          | W.Keyword ident, value when not (D.value_empty_p value) ->
+              let found = Option.value ~default:[] (Hashtbl.find_opt targets ident) in
+              Hashtbl.replace targets ident (uuid :: found)
+          | _ -> ()) fields
+    | _ -> failwith "Invalid property owner") blocks;
+  W.elems properties
+  |> List.filter_map (fun prop ->
+    let ident = ident_of prop in
+    match title_of prop, Hashtbl.find_opt targets ident with
+    | "", _ | _, None -> None
+    | title, Some block_uuids ->
+        let detail = if total > 1 then
+            Printf.sprintf "%d/%d" (List.length block_uuids) total else "" in
+        Some (Sel.item ~key:ident ~tip:ident ~icon:(icon_name_of_property prop)
+          ~detail ~strong:true title (fun () ->
+            if Runtime.repo () = repo then
+              finish_write d (D.batch_remove_property ~block_uuids ~ident))))
+  |> Js.Promise.resolve
+
 let prop_select_view d : t =
+  let placeholder =
+    if d.d_remove then I18n.t "property/unset-property-placeholder"
+    else if d.d_target.is_tag then
+      I18n.t1 "property/add-to-tag-placeholder" d.d_target.title
+    else I18n.t "property/add-or-change"
+  in
+  let new_option =
+    if d.d_remove then None
+    else Some (fun name -> set_phase d (Type_select name))
+  in
+  let validate_new =
+    if d.d_remove then None
+    else Some (fun name ->
+      if valid_property_name name then None
+      else Some (I18n.t "property/invalid-name-error"))
+  in
+  let empty_result_text =
+    if d.d_remove then Some (I18n.t "property/no-removable-properties") else None
+  in
   row ~gap:0 ~cross:`start
     [Ui_components.with_props [Ui_components.Prop.overflow `hidden; Ui_components.Prop.width_auto]
     (box ~min_width:210 ~height:286 ~min_height:286
-      [async_select ~placeholder:(I18n.t "property/add-or-change")
+      [async_select ~placeholder
     ~compact:true ~presentation:Sel.Property_name
     ~new_case_sensitive:true
-    ~new_option:(fun name ->
-      (* no client-side name validation: invalid names go through
-         type-select and the worker rejects the upsert with a
-         notification toast *)
-      set_phase d (Type_select name))
+    ?new_option ?validate_new ?empty_result_text
     (fun () ->
+     if d.d_remove then removable_property_items d else
      let* w =
        if d.d_target.is_tag then D.all_properties_unscoped ()
        else D.all_properties (D.uuid_ref d.d_target.uuid)
@@ -433,7 +483,8 @@ let prop_select_view d : t =
            | "" -> None
            | t ->
                Some
-                 (Sel.item ~key:(ident_of p) ~tip:(ident_of p) ~icon:"letter-t"
+                 (Sel.item ~key:(ident_of p) ~tip:(ident_of p)
+                    ~icon:(icon_name_of_property p)
                     ~strong:true t
                     (fun () -> property_chosen d p)))
          properties
@@ -484,76 +535,89 @@ let type_select_view d name : t =
                    Properties_menu.type_names)) (Signal.value expanded) ]
      ]))
 
-(* master's class-select: checkbox rows over all classes, ":no-tag"
-   skips, free text creates a class through <create-class!>, and picks
-   toggle db/add|db/retract on the property's logseq.property/classes *)
+(* master's class-select: checkbox rows over all classes, free text
+   creates a class through <create-class!>, and picks toggle
+   db/add|db/retract on the property's logseq.property/classes *)
 let node_tags_view d prop : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let scope = context.Lui_ui.ui_scope in
-  let alive () = Ui_effect.alive scope in
-  let prop_uuid =
-    match D.entity_uuid_of prop with
-    | Some u -> u
-    | None -> d.d_target.uuid
+  let repo = Runtime.repo () in
+  let alive () = Ui_effect.alive scope && Runtime.repo () = repo in
+  let prop_uuid = Option.get (D.entity_uuid_of prop) in
+  let saving = Signal.state sched false in
+  let save action =
+    if alive () && not (Runtime.signal_get saving) then begin
+      Runtime.signal_set saving true;
+      ignore ((let* () = action () in
+        if alive () then Runtime.signal_set saving false;
+        Js.Promise.resolve ())
+        |> Js.Promise.catch (fun _ ->
+          if alive () then begin
+            Runtime.signal_set saving false;
+            S.toast_error (I18n.t "property/tag-update-error")
+          end;
+          Js.Promise.resolve ()))
+    end
   in
   let selected = Signal.state sched
     (match D.getf prop "logseq.property/classes" with
      | Some values -> List.filter_map D.entity_uuid_of (W.elems values)
      | None -> []) in
   let created = Signal.state sched [] in
-  let toggle uuid =
+  let update uuid =
     let chosen = Runtime.signal_get selected in
     let add = not (List.mem uuid chosen) in
-    ignore
-      ((let* _ = D.transact
-          [W.List [W.Keyword (if add then "db/add" else "db/retract");
-            D.uuid_ref prop_uuid; W.Keyword "logseq.property/classes";
-            D.uuid_ref uuid]] in
-        if alive () then
-          Runtime.signal_set selected
-            (if add then uuid :: chosen
-             else List.filter ((<>) uuid) chosen);
-        S.refresh_all ();
-        Js.Promise.resolve ())
-       |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
+    let* _ = D.transact
+        [W.List [W.Keyword (if add then "db/add" else "db/retract");
+          D.uuid_ref prop_uuid; W.Keyword "logseq.property/classes";
+          D.uuid_ref uuid]] in
+    if alive () then begin
+      Runtime.signal_set selected
+        (if add then uuid :: chosen else List.filter ((<>) uuid) chosen);
+      S.refresh_all ()
+    end;
+    Js.Promise.resolve ()
   in
+  let toggle uuid = save (fun () -> update uuid) in
   let create title =
     let title = String.trim title in
-    if title = "" then ()
-    else
-      ignore
-        ((let* res = D.create_class title in
-          match D.create_result_uuid res with
-          | Some uuid -> (
-              toggle uuid;
-              if alive () then
-                Runtime.signal_set created
-                  (Runtime.signal_get created
-                   @ [ Sel.item ~key:uuid title (fun () -> toggle uuid) ]);
-              Js.Promise.resolve ())
-          | None -> Js.Promise.resolve ())
-         |> Js.Promise.catch (fun _ -> Js.Promise.resolve ()))
+    if title <> "" then save (fun () ->
+      let* res = D.create_class title in
+      let uuid = Option.get (D.create_result_uuid res) in
+      if not (alive ()) then Js.Promise.resolve ()
+      else begin
+        Runtime.signal_set created
+          (Runtime.signal_get created @ [ Sel.item ~key:uuid title (fun () -> toggle uuid) ]);
+        update uuid
+      end)
   in
-  async_select ~placeholder:(I18n.t "property/choose-tags")
-    ~compact:(d.d_placement <> Centered)
-    ~multiple_choices:true ~selected_keys:(Signal.value selected)
-    ~extra_items:(Signal.value created)
-    ~new_option:create
-    (fun () ->
-     let* w = D.all_classes () in
-     let items =
-       Sel.item (I18n.t "property/skip-choosing-tag") (fun () ->
-           set_phase d (Value_edit prop))
-       :: List.filter_map
-            (fun c ->
-              match title_of c, D.entity_uuid_of c with
-              | "", _ | _, None -> None
-              | t, Some uuid ->
-                  Some (Sel.item ~key:uuid t (fun () -> toggle uuid)))
-            (W.elems w)
-     in
-     Js.Promise.resolve items))
+  column ~gap:0
+    [ async_select ~placeholder:(I18n.t "property/choose-tags") ~saving:(Signal.value saving)
+        ~compact:(d.d_placement <> Centered)
+        ~multiple_choices:true ~selected_keys:(Signal.value selected)
+        ~extra_items:(Signal.value created)
+        ~new_option:create
+        (fun () ->
+          let* w = D.all_classes () in
+          W.elems w
+          |> List.filter_map
+               (fun c ->
+                  match title_of c, D.entity_uuid_of c with
+                  | "", _ | _, None -> None
+                  | t, Some uuid ->
+                      Some (Sel.item ~key:uuid t (fun () -> toggle uuid)))
+          |> Js.Promise.resolve)
+    ; row ~padding_horizontal:8 ~padding_vertical:6
+        [ Ui_components.button ~key:"continue" ~variant:`outline ~size:`sm
+            ~grow:1. ~text:(reactive (fun tags ->
+              I18n.t (if tags = [] then "property/skip-choosing-tag" else "property/continue"))
+              (Signal.value selected))
+            ~disabled:(reactive Fun.id (Signal.value saving))
+            ~on_press:(fun _ -> save (fun () ->
+              let* updated = D.entity_by_uuid prop_uuid in
+              if alive () then set_phase d (Value_edit (D.untag updated));
+              Js.Promise.resolve ())) [] ] ])
 
 let value_items ?closed_values ~on_pick prop wire_values =
   let ty = type_of prop in

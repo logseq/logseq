@@ -4745,15 +4745,11 @@ let run_views ~registry ~profile ~finish =
           ignore (Js.Global.setTimeout ~f:(fun () ->
             check (ty ^ " Escape exits only its active property cell")
               (not (List.exists (fun n -> n.M.kind="text-field") (nodes editor)));
-            check (ty ^ " Escape preserves its type-specific write policy")
-              (if ty="string" then !operations=[] else match !operations with
-                | [Wire.Array [Wire.Keyword "set-block-property";
-                    Wire.Array [Wire.Uuid "owner";Wire.Keyword "fixture/escape";Wire.Float 23.]]] -> true
-                | _ -> false);
-            if ty="string" then (
-              S.press editor (List.find (fun n -> n.M.kind="button") (nodes editor)).M.id;
-              check "Reopening a cancelled String edit restores its original value"
-                (List.exists (fun n -> n.M.kind="text-field" && M.string_prop n "text"=Some "seed") (nodes editor)));
+            check (ty ^ " Escape cancels without writing") (!operations=[]);
+            S.press editor (List.find (fun n -> n.M.kind="button") (nodes editor)).M.id;
+            let original = if ty="string" then "seed" else "7" in
+            check ("Reopening a cancelled " ^ ty ^ " edit restores its original value")
+              (List.exists (fun n -> n.M.kind="text-field" && M.string_prop n "text"=Some original) (nodes editor));
             ignore (Lui_app.dispose editor.S.app);
             Properties_value.active_editor := None;
             escape rest) 0)

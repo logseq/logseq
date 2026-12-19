@@ -67,11 +67,33 @@ let control_owned_key ev =
       | "Home" | "End" | "PageUp" | "PageDown" -> true
       | _ -> false)
 
+let table_edit_control (target : Ui_services.el) =
+  if target.Ui_services.attr "data-table-edit" = Some "true" then Some target
+  else target.Ui_services.query "[data-table-edit]"
+
+let checkbox_control (editor : Ui_services.el) =
+  if editor.Ui_services.attr "type" = Some "checkbox"
+     || editor.Ui_services.attr "role" = Some "checkbox"
+  then Some editor
+  else editor.Ui_services.query "input[type='checkbox'], [role='checkbox']"
+
+let table_cell_edit_control target =
+  match target.Ui_services.closest ".ls-table-cell" with
+  | Some _ -> table_edit_control target
+  | None -> None
+
+let table_checkbox_control target =
+  Option.bind (table_cell_edit_control target) checkbox_control
+
 let table_navigation_key ev =
   not (mods ev || ev.Ui_services.alt)
-  && List.mem (ev_key ev) ["ArrowLeft"; "ArrowRight"; "ArrowUp"; "ArrowDown"; "Enter"; "Escape"; "F2"]
   && Option.exists
-       (fun target -> target.Ui_services.attr "data-table-keyboard-nav" = Some "true")
+       (fun target ->
+         target.Ui_services.attr "data-table-keyboard-nav" = Some "true"
+         && (List.mem (ev_key ev)
+               ["ArrowLeft"; "ArrowRight"; "ArrowUp"; "ArrowDown"; "Enter"; "Escape"; "F2"]
+             || ((ev_key ev = " " || ev_key ev = "Spacebar")
+                 && table_checkbox_control target <> None)))
        ev.Ui_services.target
 
 let property_navigation_key ev =
@@ -2457,14 +2479,17 @@ let on_keydown ev =
   if Ui_services.env_native_drag () && ev_key ev = "Escape" then drag_cancel ();
   if table_navigation_key ev then begin
     (* F2 is outside the standard LUI navigation keys. Activate the same
-       editor as a pointer press, leaving links and row actions alone. *)
+       editor as a pointer press, leaving links and row actions alone.
+       Checkbox cells enter editing by focusing their control; Space then
+       toggles it without first opening the row editor. *)
     if ev_key ev = "F2" then
       Option.iter (fun (editor : Ui_services.el) ->
         ev.prevent_default ();
         ev.stop_immediate ();
-        editor.click ())
-        (Option.bind ev.target (fun target ->
-           target.Ui_services.query ".ls-table-cell:scope [data-table-edit]"))
+        match checkbox_control editor with
+        | Some checkbox -> checkbox.focus ()
+        | None -> editor.click ())
+        (Option.bind ev.target table_cell_edit_control)
   end else if property_navigation_key ev then () else
   let control = control_target ev in
   if blocked_default ~control ev then begin

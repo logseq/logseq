@@ -281,14 +281,14 @@ let hidden_rows_signal (context : Lui_ui.ui_context) =
       hidden_rows_version_state := Some s;
       Signal.value s
 
-let hidden_row_visible uuid =
-  Option.value ~default:false (Hashtbl.find_opt hidden_rows_visible uuid)
+let hidden_row_visible key =
+  Option.value ~default:false (Hashtbl.find_opt hidden_rows_visible key)
 
-let toggle_hidden_row uuid =
-  if uuid <> "" then begin
-    let next = not (hidden_row_visible uuid) in
-    if next then Hashtbl.replace hidden_rows_visible uuid true
-    else Hashtbl.remove hidden_rows_visible uuid;
+let toggle_hidden_row key =
+  if key <> "" then begin
+    let next = not (hidden_row_visible key) in
+    if next then Hashtbl.replace hidden_rows_visible key true
+    else Hashtbl.remove hidden_rows_visible key;
     match !hidden_rows_version_state with
     | Some s -> Signal.update s succ
     | None -> ()

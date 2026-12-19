@@ -10481,13 +10481,23 @@ let () = with_test_entry (fun () ->
   let view_uuid = "property-fixture-view" in
   let full_resource = ref None in
   let map fields = Wire.Map (List.map (fun (key,value) -> Wire.Keyword key,value) fields) in
-  let block uuid = map ["block/uuid",Wire.Uuid uuid;"block/title",Wire.String uuid;
-    "db/id",Wire.Int (if uuid="row-a" then 123 else 124)] in
+  let block uuid =
+    let stored =
+      if uuid="row-a" then
+        ["test/property-0",Wire.Int 42;"test/property-1",Wire.Float 7.5]
+      else
+        ["test/property-0",Wire.Int 8;"test/property-2",Wire.Int 13]
+    in
+    map (["block/uuid",Wire.Uuid uuid;"block/title",Wire.String uuid;
+      "db/id",Wire.Int (if uuid="row-a" then 123 else 124)] @ stored) in
   let metadata_request uuid = map ["id",Wire.Uuid uuid;"opts",map
     ["block-metadata?",Wire.Bool true;"children?",Wire.Bool false;
      "include-property-block?",Wire.Bool false]] in
+  let owner_request uuid = Wire.Map [Wire.String "id",Wire.Uuid uuid;
+    Wire.String "opts",map ["children?",Wire.Bool false]] in
   let render_request = Wire.Map [Wire.String "id",Wire.Uuid "row-a";
     Wire.String "opts",map ["render-data?",Wire.Bool true]] in
+  let removals = ref [] in
   let properties = List.init 30 (fun index -> Wire.Map
     [Wire.Keyword "db/ident",Wire.Keyword ("test/property-"^string_of_int index);
      Wire.Keyword "block/title",Wire.String (Printf.sprintf "Property %02d" index);
@@ -10509,10 +10519,15 @@ let () = with_test_entry (fun () ->
               "rows",Wire.Array (List.map (fun uuid -> Wire.Uuid uuid) rows);
               "count",Wire.Int 2]]]]
       | "thread-api/get-blocks",[Wire.String "property-fixture";Wire.Array requests]
-        when requests=List.map metadata_request rows ->
+        when requests=List.map metadata_request rows || requests=List.map owner_request rows ->
           Wire.Array (List.map (fun uuid -> map ["id",Wire.Uuid uuid;"block",block uuid]) rows)
       | "thread-api/get-blocks",[Wire.String "property-fixture";Wire.Array [request]]
         when request=render_request -> Wire.Array [map ["id",Wire.Uuid "row-a";"block",block "row-a"]]
+      | "thread-api/apply-outliner-ops",[Wire.String "property-fixture";
+          Wire.Array [Wire.Array [Wire.Keyword "batch-remove-property";
+            Wire.Array [Wire.List uuids;Wire.Keyword ident]]];options]
+        when Wire.get options "gen-undo-ops?"=Some (Wire.Bool true) ->
+          removals:=(uuids,ident)::!removals;map ["result",Wire.Nil]
       | _ -> failwith ("Unexpected property fixture request: "^name)));
     on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
   Runtime.read_model:=(fun () -> {Model.initial with repo=Some "property-fixture"});
@@ -10521,6 +10536,7 @@ let () = with_test_entry (fun () ->
     Runtime.app_flush:=previous_flush;Properties_dialog.current:=previous_dialog;
     Properties_dialog.current_sig:=previous_signal;Views_state.ops_ref:=previous_ops) (fun () ->
     List.iter (fun scale ->
+      removals:=[];
       Properties_dialog.current:=None;Properties_dialog.current_sig:=None;
       let inst_cell = ref None in
       let surface = A.create ~layout:(module Lui_layout) ~scale_cell:(ref scale)
@@ -10730,12 +10746,31 @@ let () = with_test_entry (fun () ->
           let unset = List.find (fun id -> Lui_store.kind store id="button"
             && Lui_store.string_prop store id "accessibility-label"=Some (I18n.t "property/unset-property")) (ids ()) in
           click unset;
+          Host.drain (); refresh ();
           expect "Unset property does not preserve its operation and selected targets"
             (match !Properties_dialog.current with
              | Some d -> d.Properties_dialog.d_remove && d.d_target.uuids=["row-a";"row-b"]
              | None -> false);
+          expect "Unset property offers only properties stored on selected rows"
+            (List.filter_map (fun id -> Lui_store.string_prop store id "key") (row_ids ())
+             = ["test/property-0";"test/property-1";"test/property-2"]);
+          expect "Unset property reports per-row coverage"
+            (List.map (fun row ->
+               List.filter_map (fun id ->
+                 if Lui_query.is_desc store id row && Lui_store.kind store id="text" then
+                   Lui_store.string_prop store id "text"
+                 else None) (ids ())) (row_ids ())
+             = [["Property 00";"2/2"];["Property 01";"1/2"];["Property 02";"1/2"]]);
           apply (A.handle surface (W.Input.Key_down (W.Input.Escape,W.Input.mods_none,false)));
           expect "Escape does not dismiss the unset picker" (not (Properties_dialog.is_open ()));
+          click unset;
+          Host.drain (); refresh ();
+          key W.Input.Arrow_down W.Input.mods_none;
+          key W.Input.Return W.Input.mods_none;
+          Host.drain (); refresh ();
+          expect "Unset property writes only to rows storing the property"
+            (!removals=[([Wire.Uuid "row-a"],"test/property-1")]);
+          expect "A successful bulk unset closes its picker" (not (Properties_dialog.is_open ()));
           click trigger;
           apply (A.handle surface (W.Input.Text_input "Fresh type fixture"));
           key W.Input.Return W.Input.mods_none;
@@ -18121,3 +18156,42 @@ let () = with_test_entry (fun () ->
   check_cell ~ident:"user.property/Type" ~ty:"string" ~value:(W.String "png")
     ~public:None ~editable:true;
   print_endline "native table property editability: OK")
+
+let () = with_test_entry (fun () ->
+  let module W = Wire in
+  let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
+  and previous_ops = !Views_state.ops_ref in
+  let writes = ref [] in
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let ident = "user.property/Approved" in
+  let property = W.Map [W.kw "db/ident",W.Keyword ident; W.kw "block/title",W.String "Approved";
+    W.kw "logseq.property/type",W.Keyword "checkbox"] in
+  let column = Option.get (Views_table.column_of_property property) in
+  let app = Lui_app.create backend () (fun () () -> ()) (fun ctx _ _ ->
+    let inst = Views_state.make ~sched:ctx.Lui_ui.ui_scheduler
+      ~kind:Views_state.KAllPages ~feature:"table-checkbox" ~owner:W.Nil in
+    let item = Signal.constant ctx.ui_scheduler ("review-row", W.Map [W.kw ident,W.Bool false]) in
+    Views_table.item_cell ~group_key:None ~reuse:false inst item column) in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);Runtime.worker:=previous_worker;
+    Runtime.read_model:=previous_model;Views_state.ops_ref:=previous_ops) (fun () ->
+    Runtime.read_model:=(fun () -> {Model.initial with repo=Some "checkbox-fixture"});
+    Views_view.install_ops ();
+    Views_state.install_ops {(Views_state.ops ()) with o_refresh=(fun _ -> ())};
+    Runtime.worker:=Some {Worker_client.invoke_fn=(fun name args ->
+      match name,args with
+      | "thread-api/apply-outliner-ops",[W.String "checkbox-fixture";W.Array ops;_] ->
+          writes:=ops @ !writes;Js.Promise.resolve W.Nil
+      | _ -> failwith ("Unexpected table checkbox request: " ^ name));
+      on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+    ignore (Lui_app.start app);ignore (Lui_app.flush app);
+    let cell = List.find (fun id -> Lui_query.data_attr store id "data-table-keyboard-nav"=Some "true")
+      (Lui_store.preorder store) in
+    ignore (Lui_app.dispatch_event app (NavigationKey (cell," ",false)));
+    Host.drain ();ignore (Lui_app.flush app);
+    check "Space on the native checkbox cell writes the new value once"
+      (!writes=[W.Array [W.Keyword "batch-set-property";W.Array [
+        W.List [W.Uuid "review-row"];W.Keyword ident;W.Bool true;W.Map []]]]);
+    print_endline "native table checkbox activation: OK"))
