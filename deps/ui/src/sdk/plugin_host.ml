@@ -1862,7 +1862,7 @@ let http_request_abort a _b _c _d =
   resolved_nil
 
 let write_assetsdir_file _a _b _c _d =
-  (* electron-only fs write; web runtime has no assets dir *)
+  (* Desktop filesystem write is unavailable in the browser runtime. *)
   resolved_nil
 
 let relaunch _a _b _c _d = resolved_nil

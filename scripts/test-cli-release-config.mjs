@@ -169,16 +169,15 @@ for (const [scriptName, command] of Object.entries(rootPackage.scripts ?? {})) {
   assertRootScriptDoesNotBuildShadowCli(scriptName, command);
 }
 
-const gulpfile = readText("gulpfile.js");
-assert.match(
-  gulpfile,
-  /pnpm cli:release/,
-  "Electron maker preparation should stage the CLI runtime",
+assert.equal(
+  fs.existsSync(path.join(repoRoot, "scripts", "prepare-desktop-runtime-js.mjs")),
+  false,
+  "Electron desktop runtime preparation should be removed",
 );
-assert.ok(
-  gulpfile.indexOf("pnpm cli:release") <
-    gulpfile.indexOf("pnpm desktop:prepare-runtime-js"),
-  "Electron maker preparation should stage the CLI before preparing desktop runtime scripts",
+assert.equal(
+  fs.existsSync(path.join(repoRoot, "deps/db-worker/desktop")),
+  false,
+  "Electron main-process sources should be removed",
 );
 
 const stageScriptPath = path.join(repoRoot, "scripts", "stage-cli-runtime.mjs");
@@ -376,40 +375,6 @@ for (const needle of ["SHADOW_IMPORT", ".shadow-cljs", "cljs-runtime"]) {
     `package preparation should reject ${needle}`,
   );
 }
-
-const prepareDesktopRuntimeScript = readText(
-  "scripts/prepare-desktop-runtime-js.mjs",
-);
-assert.match(
-  prepareDesktopRuntimeScript,
-  /static[\\/]logseq-cli\.js/,
-  "desktop runtime preparation should read the staged CLI",
-);
-assert.match(
-  prepareDesktopRuntimeScript,
-  /static[\\/]js[\\/]logseq-cli\.js/,
-  "desktop runtime preparation should write static/js/logseq-cli.js",
-);
-assert.match(
-  prepareDesktopRuntimeScript,
-  /cli[\\/]_build[\\/]default[\\/]dist[\\/]logseq-cli\.js/,
-  "desktop runtime preparation should compare the staged CLI against the cli/ bundle",
-);
-assert.match(
-  prepareDesktopRuntimeScript,
-  /fs\.chmod\(to, stats\.mode \| 0o200\)/,
-  "desktop runtime preparation should overwrite read-only staged runtime files",
-);
-assertNotContains(
-  prepareDesktopRuntimeScript,
-  'fs.rm(path.join(staticDir, "logseq-cli.js")',
-  "desktop runtime preparation should keep root staged CLI available",
-);
-assertNotContains(
-  prepareDesktopRuntimeScript,
-  'fs.rm(path.join(staticDir, "db-worker-node.js")',
-  "desktop runtime preparation should keep root staged db-worker-node available",
-);
 
 execFileSync(process.execPath, ["scripts/prepare-cli-package.mjs"], {
   cwd: repoRoot,

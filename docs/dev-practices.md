@@ -521,17 +521,6 @@ include a JS console and HTML inspector.
 
 ## FAQ
 
-If dev app launch failed after electron upgrade:
-```sh
-pnpm install
-pnpm watch
-```
-In another window:
-```sh
-cd static
-pnpm install
-cd ..
-pnpm dev-electron-app
-```
-and kill all electron process
-Then a normal start happens via `pnpm dev-electron-app`
+If the native desktop host fails to start, rebuild it with
+`pnpm ui:native:experimental:build` and check
+`deps/ui/ocaml_host/README.md`.

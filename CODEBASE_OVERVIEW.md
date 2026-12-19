@@ -1,13 +1,13 @@
 # Logseq Codebase Overview
 
-The web app, database worker, Electron main process, and CLI are implemented
+The web app, database worker, native desktop host, and CLI are implemented
 in OCaml. Melange compiles JavaScript targets; native targets use shared
 modules with platform-specific implementations of their contracts.
 
 ## Build and Test
 
-Dune compiles OCaml, Vite bundles JavaScript, and Gulp stages static resources
-and packages the desktop app. Babashka provides development tasks.
+Dune compiles OCaml, Vite bundles JavaScript, and Gulp stages static resources.
+Babashka provides development tasks.
 
 - `pnpm release`: build the LUI web app and database worker.
 - `pnpm test`: run database worker and UI tests.
@@ -26,13 +26,12 @@ The Docker workflow builds the checked-out revision before packaging it.
 - `deps/db-worker/lib/`: database operations, rendering resources, search,
   publishing export, and sync behavior.
 - `deps/db-worker/runtime/`: JavaScript and native platform implementations.
-- `deps/db-worker/desktop/`: Electron main process.
 - `deps/db-worker/test/`: native and Melange worker tests and migration fixtures.
 - `cli/`: OCaml command-line application.
 - `ocaml-e2e/`: browser application tests.
 - `cli-e2e/`: command-line integration tests.
 - `resources/`: styles, translation dictionaries, templates, and static assets.
-- `resources/package.json`: application version and desktop dependencies.
+- `resources/package.json`: application version.
 - `scripts/`: build helpers and Babashka tasks.
 - `deps/publish/`: Cloudflare publishing backend, Durable Objects, and R2.
 

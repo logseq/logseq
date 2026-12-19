@@ -127,8 +127,8 @@ its bundle and package stages reject browser SQLite/WASM code or resources.
 The packager omits source maps and Node dependencies, externalizes inline
 bootstrap scripts for the host CSP, bundles the native worker and its dynamic
 libraries with dylibbundler, then signs the complete app and creates a DMG.
-App identity is `com.logseq.desktop.web`. The experimental OCaml native and
-Electron paths remain available; ordinary browser builds retain their existing database worker.
+App identity is `com.logseq.desktop.web`. The native LUI desktop host is the
+packaged desktop app; ordinary browser builds retain their existing database worker.
 
 Native desktop data defaults to
 `~/Library/Application Support/com.logseq.desktop.web/native`, with graph SQLite
