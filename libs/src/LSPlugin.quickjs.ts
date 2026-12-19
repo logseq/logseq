@@ -661,13 +661,10 @@ function pageInsertOptions(value: unknown): PropertySet {
 }
 
 function propertyKey(value: string): string {
-  if (
-    typeof value !== 'string' ||
-    !value.length ||
-    !/^[a-zA-Z0-9_-]+$/.test(value)
-  )
-    failure('Invalid_request')
+  if (typeof value !== 'string' || !value.length) failure('Invalid_request')
   if (bytes(value) > 64) failure('Resource_limit')
+  if (value.includes('/') || value.startsWith(':')) return propertyIdent(value)
+  if (!/^[a-zA-Z0-9_-]+$/.test(value)) failure('Invalid_request')
   return value
 }
 
@@ -2109,7 +2106,8 @@ export const logseq = surface({
         name = propertyKey(key),
         copy = data(property)
       if (copy === null) failure('Invalid_request')
-      if (Array.isArray(copy) || opts?.reset || opts?.entityId) {
+      const namespaced = key.includes('/') || key.startsWith(':')
+      if (Array.isArray(copy) || opts?.reset || opts?.entityId || namespaced) {
         const options = data(opts ?? {}) as Record<string, Data>
         for (const [key, value] of Object.entries(options)) {
           if (!['reset', 'entityId'].includes(key) || typeof value !== 'boolean')

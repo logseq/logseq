@@ -510,7 +510,11 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
         let ident = match Wire.get block "db/ident" with
           | Some (Wire.Keyword key) -> key
           | _ -> stop Invalid_request in
-        if not (String.starts_with ~prefix:(property_prefix id) ident) then stop Permission_denied;
+        let plugin_owned = String.starts_with ~prefix:(property_prefix id) ident in
+        let other_plugin_owned =
+          String.starts_with ~prefix:"plugin.property." ident && not plugin_owned in
+        let private_property = Wire.get block "logseq.property/public?" = Some (Wire.Bool false) in
+        if other_plugin_owned || (not plugin_owned && private_property) then stop Permission_denied;
         Js.Promise.resolve (block, ident) in
       let editable_tag identity =
         let* block = tag identity in
@@ -574,8 +578,10 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
         | Block_tag (target, identity, add) ->
             let* block, block_uuid = get target in
             let* cls = tag identity in
+            let task_class = Wire.get cls "db/ident" = Some (Wire.Keyword "logseq.class/Task") in
             if Wire.get cls "logseq.property/built-in?" = Some (Wire.Bool true)
               && Wire.get cls "logseq.property/public?" <> Some (Wire.Bool true)
+              && not task_class
             then stop Unsupported;
             let tid = eid cls in
             let* () = if not add then Js.Promise.resolve () else
@@ -626,9 +632,13 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
             let many = Wire.get prop "db/cardinality" = Some (Wire.kw "db.cardinality/many") in
             if not many && List.length values <> 1 then stop Invalid_request;
             let convert value = match Wire.get prop "logseq.property/type", value with
-              | Some (Wire.Keyword "node"), Number_value n when entity_id && Float.floor n = n
-                  && n > 0. && n <= 2147483647. -> Wire.Int (int_of_float n)
+              | Some (Wire.Keyword ("node" | "default" | "number" | "url")), Number_value n
+                  when entity_id && Float.floor n = n && n > 0. && n <= 2147483647. ->
+                  Wire.Int (int_of_float n)
               | _, _ when entity_id -> stop Invalid_request
+              | Some (Wire.Keyword "datetime"), Number_value n
+                  when Float.floor n = n && n >= 0. && n < 253402300800000. ->
+                  Wire.Int64 (Int64.of_float n)
               | Some (Wire.Keyword ("default" | "string" | "url" | "json")), Text_value _
               | Some (Wire.Keyword "number"), Number_value _
               | Some (Wire.Keyword "checkbox"), Checkbox_value _ -> fst (property_value value)
