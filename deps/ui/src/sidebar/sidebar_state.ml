@@ -1503,6 +1503,10 @@ let restore_right_sidebar st (m : Model.t) =
                List.iter
                  (fun p -> Layout_state.open_in_strip lst p)
                  (List.rev payloads);
+               (* flush before dropping the legacy key: strip persistence
+                  is debounced, and closing the app inside that window
+                  would otherwise lose the migrated cards entirely *)
+               Layout_state.flush_persist lst;
                Ui_services.storage_remove (right_sidebar_storage_key repo)
            | None ->
                (* no tiling layout mounted (native shell) — keep the
@@ -1633,14 +1637,16 @@ let page_ref_destination el =
       | Some u when u <> "" -> Some u
       | _ -> el.Ui_services.attr "data-ref"
 
-(* reference-click modifier vocabulary (Obsidian-aligned):
-   plain     — navigate the current pane in place
-   alt       — new workspace (header tab)
-   alt+shift — split right of the main leaf
-   shift     — right strip
-   ctrl+alt or cmd+alt — floating pane (cmd+alt is the macOS spelling:
-   ctrl+click is the platform right-click gesture there) *)
+(* reference-click modifier vocabulary (Obsidian/browser-aligned):
+   plain         — navigate the current pane in place
+   mod           — new workspace (header tab): cmd on macOS, ctrl elsewhere.
+                   ctrl+click is macOS's right-click, so the platform picks the key
+   mod+alt       — split right of the main leaf (Obsidian's new-tab-group step up)
+   mod+alt+shift — floating pane (the pop-out-window analog)
+   shift         — right strip (long-standing Logseq vocabulary)
+   alt+enter stays the cmdk new-tab path, matching browser address bars *)
 let activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt ref_ =
+  let mod_ = if Ui_services.env_is_mac () then meta else ctrl in
   let open_layout fn =
     match !Layout_state.st_ref with
     | Some lst ->
@@ -1649,7 +1655,7 @@ let activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt ref_ =
         fn lst mid
     | None -> ()
   in
-  if (ctrl || meta) && alt && not shift then begin
+  if mod_ && alt && shift then begin
     Page_ops.cancel_title_navigation ();
     (match !Layout_state.st_ref with
      | Some lst ->
@@ -1657,11 +1663,11 @@ let activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt ref_ =
            ~x:160. ~y:120. ~w:640. ~h:440.
      | None -> ())
   end
-  else if alt && shift then begin
+  else if mod_ && alt then begin
     Page_ops.cancel_title_navigation ();
     open_layout (fun lst mid -> Layout_state.open_split lst mid Layout_model.H (Layout_model.Page ref_))
   end
-  else if alt then begin
+  else if mod_ then begin
     Page_ops.cancel_title_navigation ();
     (match !Layout_state.st_ref with
       | Some lst -> Layout_state.open_in_new_workspace lst (Layout_model.Page ref_)

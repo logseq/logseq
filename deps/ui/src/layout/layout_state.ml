@@ -61,6 +61,13 @@ let persist st =
       end
   | _ -> persist_now st
 
+(* synchronous flush for callers that must know the layout hit storage
+   before they mutate other keys — the debounced path would otherwise
+   leave a window where neither side is durable *)
+let flush_persist st =
+  persist_dirty := false;
+  persist_now st
+
 (* read each live pane scroller's offset into the model, so structural
    mutations and the persist that follows keep per-pane scroll *)
 (* the main leaf is the first leaf of column 0 — its content is the
@@ -148,7 +155,9 @@ let target_leaf_id layout =
 
 let payload_of_route (r : Model.route) =
   match r with
-  | Model.Page name -> Some (L.Page (Ui_services.nav_decode_uri name))
+  (* route page names are already decoded by Router.parse_path —
+     decoding again breaks literal percent signs in page names *)
+  | Model.Page name -> Some (L.Page name)
   | Model.Home | Model.Journals -> Some L.Home
   | Model.Plugin_page id -> Some (L.Plugin (id, None))
   | _ -> None
@@ -199,7 +208,7 @@ let follow_main_leaf st =
           let current = Runtime.route () in
           let same =
             match current, leaf.L.payload with
-            | Model.Page n, L.Page p -> Ui_services.nav_decode_uri n = p
+            | Model.Page n, L.Page p -> n = p
             | (Model.Home | Model.Journals), L.Home -> true
             | _ -> false
           in
@@ -374,9 +383,49 @@ let open_in_new_workspace st payload =
   if mid >= 0 then apply st (fun l -> L.navigate l mid payload)
 
 let new_workspace st = apply st L.new_workspace
-let switch_workspace st ws_id = apply st (fun l -> L.switch_workspace l ws_id)
+
+let switch_workspace st ws_id =
+  apply st (fun l -> L.switch_workspace l ws_id);
+  (* capture_scrolls ran on the outgoing workspace inside apply; the
+     incoming one's saved offsets restore now that its panes remount *)
+  let layout = Runtime.signal_get st.layout in
+  let w = L.active layout in
+  List.iter
+    (fun (leaf : L.leaf) -> if leaf.L.scroll > 0.5 then anchor_leaf st leaf.L.leaf_id)
+    (L.leaves w.L.root)
 let close_workspace st ws_id = apply st (fun l -> L.close_workspace l ws_id)
 let reorder_workspace st ws_id before_id = apply st (fun l -> L.reorder_workspace l ws_id before_id)
+
+let cycle_workspace st dir =
+  let layout = Runtime.signal_get st.layout in
+  let ids = List.map (fun (w : L.workspace) -> w.L.ws_id) layout.L.workspaces in
+  if List.length ids > 1 then begin
+    let rec find_idx i = function
+      | x :: _ when x = layout.L.active_ws -> i
+      | _ :: rest -> find_idx (i + 1) rest
+      | [] -> 0
+    in
+    let n = List.length ids in
+    let next = (((find_idx 0 ids + dir) mod n) + n) mod n in
+    switch_workspace st (List.nth ids next)
+  end
+
+(* browser/Obsidian vocabulary: mod+1..8 selects the nth tab, mod+9 the
+   last one regardless of count *)
+let select_workspace_index st i =
+  let layout = Runtime.signal_get st.layout in
+  let ids = List.map (fun (w : L.workspace) -> w.L.ws_id) layout.L.workspaces in
+  let pick =
+    if i = 8 then List.nth_opt ids (List.length ids - 1)
+    else List.nth_opt ids i
+  in
+  match pick with
+  | Some id -> switch_workspace st id
+  | None -> ()
+
+let close_active_workspace st =
+  let layout = Runtime.signal_get st.layout in
+  close_workspace st layout.L.active_ws
 
 (* ---------- init ---------- *)
 
@@ -399,6 +448,10 @@ let init (ms : Model.t Signal.signal) : t =
       model_signal := Some ms;
       Cmdk_state.nav_back_hook := (fun () -> nav_back st);
       Cmdk_state.nav_fwd_hook := (fun () -> nav_fwd st);
+      Cmdk_state.workspace_new_hook := (fun () -> new_workspace st);
+      Cmdk_state.workspace_close_hook := (fun () -> close_active_workspace st);
+      Cmdk_state.workspace_cycle_hook := (fun dir -> cycle_workspace st dir);
+      Cmdk_state.workspace_index_hook := (fun i -> select_workspace_index st i);
       Cmdk_state.page_nav_hook :=
         (fun uuid ->
           let layout = Runtime.signal_get st.layout in

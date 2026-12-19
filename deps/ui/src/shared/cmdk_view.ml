@@ -866,10 +866,14 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
           && Option.exists (fun el ->
             el.Ui_services.closest ".cp__cmdk-search-only-clear" <> None)
             (Ui_services.dom_active_element ()) in
-        if mod_key then
+        (* modifier-enter vocabulary mirrors reference clicks: mod+alt
+           splits, mod+alt+shift floats, alt alone keeps the browser
+           address-bar new-tab meaning; bare mod stays the legacy
+           open-in-sidebar action *)
+        if mod_key && ev.Svs.alt && ev.Svs.shift then S.run_highlighted_floating st
+        else if mod_key && ev.Svs.alt then S.run_highlighted_layout st ~split:true
+        else if mod_key then
           S.open_search_sidebar st
-        else if ev.Svs.ctrl && ev.Svs.alt then S.run_highlighted_floating st
-        else if ev.Svs.alt && ev.Svs.shift then S.run_highlighted_layout st ~split:true
         else if ev.Svs.alt then S.run_highlighted_layout st ~split:false
         else if ev.Svs.shift then S.run_highlighted_sidebar st
         else S.run_highlighted st;
