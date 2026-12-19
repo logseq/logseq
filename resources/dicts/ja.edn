@@ -993,8 +993,8 @@
  :keymap/unset "未設定"
  :keymap/used-by-action "以下のコマンドが使用中：{1}"
 
- :library/add-existing-pages "既存のページをライブラリに追加"
- :library/add-pages "ページを追加"
+ :library/add-existing-pages "既存のページを移動"
+ :library/add-pages "ライブラリに移動"
  :library/title "ライブラリ"
 
  :mobile/camera-access-denied "カメラアクセスが拒否されました。設定 > Logseqで有効にしてください。"

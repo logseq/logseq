@@ -465,17 +465,20 @@ type block_source =
   ; successor_scope : (string -> string) option
   ; focused_root : string option
   ; publish_blocks : (Model.block list -> unit) option
+  ; source_page_is_library : bool
   }
 
 let extra_sources : block_source list ref = ref []
 
-let make_block_source ~scope ~kind ?successor_scope ?focused_root ?publish_blocks source_blocks =
+let make_block_source ~scope ~kind ?successor_scope ?focused_root ?publish_blocks
+    ?(page_is_library = false) source_blocks =
   { source_scope = scope; source_kind = kind; source_blocks; successor_scope;
-    focused_root; publish_blocks }
+    focused_root; publish_blocks; source_page_is_library = page_is_library }
 
-let add_block_source ~scope ~kind ?successor_scope ?focused_root ?publish_blocks source_blocks =
+let add_block_source ~scope ~kind ?successor_scope ?focused_root ?publish_blocks
+    ?page_is_library source_blocks =
   extra_sources := make_block_source ~scope ~kind ?successor_scope ?focused_root
-      ?publish_blocks source_blocks :: !extra_sources
+      ?publish_blocks ?page_is_library source_blocks :: !extra_sources
 
 let block_source scope =
   List.find_opt (fun source -> source.source_scope = scope) !extra_sources
@@ -733,8 +736,10 @@ let remove_block_source ~scope =
   extra_sources := List.filter (fun source -> source.source_scope <> scope) !extra_sources;
   clear_occurrence_expansion ~scope
 
-let register_block_source ~scope ~kind ?successor_scope ?focused_root ?publish_blocks source =
-  add_block_source ~scope ~kind ?successor_scope ?focused_root ?publish_blocks source;
+let register_block_source ~scope ~kind ?successor_scope ?focused_root ?publish_blocks
+    ?page_is_library source =
+  add_block_source ~scope ~kind ?successor_scope ?focused_root ?publish_blocks
+    ?page_is_library source;
   fun () ->
     extra_sources := List.filter (fun entry ->
       entry.source_scope <> scope || entry.source_blocks != source) !extra_sources;

@@ -3201,7 +3201,7 @@ let mod_cap () =
 
 (* mirrors content.cljs block-context-menu-content. Shortcut caps match
    shortcut utils decorate-binding/print-shortcut-key output *)
-let block_entries () =
+let block_entries ~delete_label =
   let mod_ = mod_cap () in
   [ Ci_colors; Ci_headings; Ci_sep
   ; Ci_item (U.t "sidebar.right/open", Some ("shift+click", [ {js|⇧|js}; "Click" ]), "open-in-sidebar")
@@ -3217,7 +3217,7 @@ let block_entries () =
   @ [
     Ci_item (U.t "export/copy-or-export-as", None, "copy-export-as")
   ; Ci_item (U.t "editor/cut", Some ("meta+x", [ mod_; "X" ]), "cut")
-  ; Ci_item (U.t "editor/delete-selection", Some ("delete", [ "Delete" ]), "delete")
+  ; Ci_item (delete_label, Some ("delete", [ "Delete" ]), "delete")
   ; Ci_sep
   ; Ci_item (U.t "context-menu/make-a-flashcard", None, "make-flashcard")
   ; Ci_item (U.t "context-menu/toggle-number-list", None, "toggle-numbered-list")
@@ -3264,7 +3264,7 @@ let block_entries () =
 ;;
 
 (* mirrors content.cljs custom-context-menu-content (multi-select) *)
-let multi_entries ?(allow_cut = true) ?(allow_delete = true) () =
+let multi_entries ~delete_label ?(allow_cut = true) ?(allow_delete = true) () =
   let mod_ = mod_cap () in
   [ Ci_colors; Ci_headings
   ; Ci_sub (U.t "context-menu/set-icon", Sub_picker Picker_icon)
@@ -3274,7 +3274,7 @@ let multi_entries ?(allow_cut = true) ?(allow_delete = true) () =
        [ Ci_item (U.t "editor/cut", Some ("meta+x", [ mod_; "X" ]), "cut") ]
      else [])
   @ (if allow_delete then
-       [ Ci_item (U.t "editor/delete-selection", Some ("delete", [ "Delete" ]), "delete") ]
+       [ Ci_item (delete_label, Some ("delete", [ "Delete" ]), "delete") ]
      else [])
   @ [ Ci_item (U.t "ui/copy", Some ("meta+c", [ mod_; "C" ]), "copy")
   ; Ci_item (U.t "export/copy-or-export-as", None, "copy-export-as")
@@ -3384,8 +3384,11 @@ let open_cm ?allow_cut ?allow_delete ?(occurrence_id = None) ?(occurrence_type =
   let entries =
     (* cljs adds Developer tools only to the single-block menu *)
     let base =
-      if multi then multi_entries ?allow_cut ?allow_delete ()
-      else block_entries () @ dev_entries ()
+      let delete_label =
+        if Editor_actions.library_context ~scope () then U.t "library/remove-pages"
+        else U.t "editor/delete-selection" in
+      if multi then multi_entries ~delete_label ?allow_cut ?allow_delete ()
+      else block_entries ~delete_label @ dev_entries ()
     in
     let available =
       if not multi || selection_can_comment ~scope then base

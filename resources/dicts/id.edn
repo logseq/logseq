@@ -954,8 +954,8 @@
  :keymap/unset "Tidak diatur"
  :keymap/used-by-action "Digunakan oleh {1}"
 
- :library/add-existing-pages "Tambahkan halaman yang ada ke Pustaka"
- :library/add-pages "Tambah halaman"
+ :library/add-existing-pages "Pindahkan halaman yang ada"
+ :library/add-pages "Pindahkan ke Pustaka"
  :library/title "Pustaka"
 
  :mobile/camera-access-denied "Akses kamera ditolak. Aktifkan di Setelan > Logseq."

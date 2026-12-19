@@ -870,8 +870,8 @@
  :keymap/unset "Non impostata"
  :keymap/used-by-action "Usata da {1}"
 
- :library/add-existing-pages "Aggiungi pagine esistenti alla Libreria"
- :library/add-pages "Aggiungi pagine"
+ :library/add-existing-pages "Sposta pagine esistenti"
+ :library/add-pages "Sposta nella libreria"
  :library/title "Libreria"
 
  :mobile/camera-access-denied "L'accesso alla fotocamera è negato. Abilitalo in Impostazioni > Logseq."
