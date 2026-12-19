@@ -2,8 +2,8 @@
 # Build the sqlite3 amalgamation for aarch64-pc-windows inside the arm64
 # opam switch environment (clang-cl + MSVC arm64 libs) and install a
 # pkg-config shim that conf-sqlite3/ocaml-sqlite3 consume. The db-worker
-# build later overrides these symbols with its vendored copy, so the DLL
-# is only needed by tooling that links the import lib directly.
+# build later overrides these symbols with its vendored copy. A static
+# archive is used so there is no runtime DLL dependency at all.
 set -eu
 
 PREFIX=D:/sqlite3-arm64
@@ -16,7 +16,7 @@ cd "$work"
 
 curl -fsSL -o sqlite.zip "https://sqlite.org/2025/sqlite-amalgamation-$VER.zip"
 echo "$SHA256  sqlite.zip" | sha256sum -c -
-python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall()' sqlite.zip
+unzip -q sqlite.zip
 cd "sqlite-amalgamation-$VER"
 
 # opam exec supplies the MSVC environment (PATH/INCLUDE/LIB) injected by
@@ -24,11 +24,11 @@ cd "sqlite-amalgamation-$VER"
 opam exec --switch=arm64 -- env bash -c '
   set -eu
   clang-cl -O2 -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_JSON1 -DSQLITE_ENABLE_RTREE \
-    -DSQLITE_ENABLE_COLUMN_METADATA -LD sqlite3.c -Fesqlite3.dll -link -implib:sqlite3.lib
+    -DSQLITE_ENABLE_COLUMN_METADATA -c sqlite3.c -Fosqlite3.obj
+  lib -nologo -out:sqlite3.lib sqlite3.obj
 '
 
 mkdir -p "$PREFIX/bin" "$PREFIX/lib" "$PREFIX/include" "$PREFIX/lib/pkgconfig"
-cp sqlite3.dll "$PREFIX/bin/"
 cp sqlite3.lib "$PREFIX/lib/"
 cp sqlite3.h sqlite3ext.h "$PREFIX/include/"
 
