@@ -358,7 +358,7 @@ type t =
   ; caret : int               (* focus end; unit offset, codepoint-aligned *)
   ; caret_upstream : bool     (* use the preceding row at a shared wrap offset *)
   ; anchor : int option       (* selection anchor; None = collapsed *)
-  ; pointer_selection : bool  (* keep markup at its press-time visibility during a drag *)
+  ; pointer_anchor_upstream : bool option  (* row affinity at the start of a drag *)
   ; composition : (int * int) option
       (* IME marked range. Contract: composing text is NOT in [source];
          (start, stop) tracks where the marked text would sit so the
@@ -421,7 +421,7 @@ let next_word_start m =
 let rebuild m source ~caret ~anchor ~dirty =
   let next =
     { m with source; version = m.version + 1; runs = E.runs source
-    ; caret; caret_upstream = false; anchor; pointer_selection = false; composition = None; composition_text = ""
+    ; caret; caret_upstream = false; anchor; pointer_anchor_upstream = None; composition = None; composition_text = ""
     ; lines = lines_of_source source; vertical_goal_x = None; dirty }
   in
   let next_caret = snap_ref next caret ~forward:true in
@@ -439,7 +439,7 @@ let create ?(units = Bytes) source =
   ; caret = 0
   ; caret_upstream = false
   ; anchor = None
-  ; pointer_selection = false
+  ; pointer_anchor_upstream = None
   ; composition = None
   ; composition_text = ""
   ; lines = lines_of_source source
@@ -536,8 +536,8 @@ let line_bounds m =
 
 let in_reveal ?(include_start = true) m (lo, hi) =
   let inside off = (off > lo || (include_start && off = lo)) && off < hi in
-  match m.anchor with
-  | Some anchor when m.pointer_selection -> inside anchor
+  match m.anchor, m.pointer_anchor_upstream with
+  | Some anchor, Some _ -> inside anchor
   | _ ->
       inside m.caret ||
       (match selection_range m with
@@ -547,7 +547,8 @@ let in_reveal ?(include_start = true) m (lo, hi) =
 let delim_shown m (r : E.run) =
   (* An upstream caret at the opening edge still belongs to the row
      before the construct. A selection inside it can still reveal it. *)
-  r.kind = E.Delim && in_reveal ~include_start:(not m.caret_upstream) m r.reveal
+  let upstream = Option.value m.pointer_anchor_upstream ~default:m.caret_upstream in
+  r.kind = E.Delim && in_reveal ~include_start:(not upstream) m r.reveal
 
 let atomic_expanded m (r : E.run) =
   r.kind = E.Atomic
@@ -735,7 +736,7 @@ let move ?(keep_end_row = false) m d ~extend =
   in
   let caret_upstream = keep_end_row && d = End && caret = target
                        && shared_line_end caret m.lines in
-  { m with caret; caret_upstream; anchor; pointer_selection = false; vertical_goal_x = None }
+  { m with caret; caret_upstream; anchor; pointer_anchor_upstream = None; vertical_goal_x = None }
 
 let select ?(upstream = false) ?(pointer_selection = false) m ~anchor ~focus =
   let caret = snap_ref m (clamp_caret m.units m.source focus) ~forward:(focus > anchor) in
@@ -743,13 +744,15 @@ let select ?(upstream = false) ?(pointer_selection = false) m ~anchor ~focus =
   { m with
     anchor = Some (snap_ref m (clamp_caret m.units m.source anchor) ~forward:(anchor > focus))
   ; caret
-  ; pointer_selection
+  ; pointer_anchor_upstream =
+      if pointer_selection then Some (Option.value m.pointer_anchor_upstream ~default:m.caret_upstream)
+      else None
   ; caret_upstream = upstream && caret = focus
   ; vertical_goal_x = None
   }
 
 let select_all m =
-  { m with anchor = Some 0; pointer_selection = false; caret = String.length m.source
+  { m with anchor = Some 0; pointer_anchor_upstream = None; caret = String.length m.source
   ; caret_upstream = false; vertical_goal_x = None }
 
 (* --- IME composition -----------------------------------------------------------
@@ -867,7 +870,7 @@ let apply m a =
   | Caret_move d -> move m d ~extend:false
   | Select_move d -> move m d ~extend:true
   | Select_all -> select_all m
-  | Clear_selection -> { m with anchor = None; pointer_selection = false }
+  | Clear_selection -> { m with anchor = None; pointer_anchor_upstream = None }
   | Delete D_backward -> delete_backward m
   | Delete D_forward -> delete_forward m
   | Delete D_word_backward -> delete_word_backward m
