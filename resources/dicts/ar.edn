@@ -870,8 +870,8 @@
  :keymap/unset "غير محدد"
  :keymap/used-by-action "مستخدَم بواسطة {1}"
 
- :library/add-existing-pages "أضف الصفحات الموجودة إلى المكتبة"
- :library/add-pages "إضافة صفحات"
+ :library/add-existing-pages "نقل صفحات موجودة"
+ :library/add-pages "نقل إلى المكتبة"
  :library/title "المكتبة"
 
  :mobile/camera-access-denied "يتم الوصول إلى الكاميرا مرفوضة. تمكنه في الإعدادات > Logseq."

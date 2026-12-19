@@ -155,7 +155,13 @@ let install () =
               ~activationConstraints:(fun _ev _src ->
                 [| K.new_distance (K.distance_opts ~value:4.0 ()) |])
               ());
-         K.keyboard_sensor |]
+         (* Enter follows the page link. Space still picks up the row. *)
+         K.sensor_configure K.keyboard_sensor
+           (K.keyboard_opts ~preventActivation:(fun ev source ->
+              K.prevent_activation (K.sensor_defaults K.keyboard_sensor) ev source
+              || (Web_dom.ev_key ev = "Enter"
+                  && Option.exists (fun el -> Web_dom.el_matches el "a.bullet-container")
+                       (Web_dom.ev_target ev))) ()) |]
     in
     let plugins =
       K.preset_plugins K.default_preset

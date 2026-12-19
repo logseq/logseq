@@ -1582,7 +1582,13 @@ let render_head inst : t =
                          (fun (s : V.vstate) -> I.live_query (count_of s))
                          (sig_of inst)))
                  []
-           | _ -> tabs_el inst ~op) ]
+           | _ -> tabs_el inst ~op)
+        ; (if inst.V.kind = V.KAllPages then
+             Ui_components.button ~key:"open-library" ~variant:`ghost ~size:`sm
+               ~accessibility_identifier:"all-pages-library" ~icon:(`app "book-2")
+               ~text:(I.t "library/title") ~height:28 ~padding_horizontal:6
+               ~on_press:(fun _ -> Sidebar_state.push_page_route "Library") []
+           else Logseq_el.nothing) ]
     ; row ~gap:4 ~cross:`center
       [ (match inst.V.kind with
          | V.KLinkedRefs -> Ui_parts.float_prop L.Opacity

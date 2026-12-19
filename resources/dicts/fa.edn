@@ -870,8 +870,8 @@
  :keymap/unset "تنظیم‌نشده"
  :keymap/used-by-action "در حال استفاده توسط {1}"
 
- :library/add-existing-pages "افزودن صفحه‌های موجود به کتابخانه"
- :library/add-pages "افزودن صفحه‌ها"
+ :library/add-existing-pages "انتقال صفحه‌های موجود"
+ :library/add-pages "انتقال به کتابخانه"
  :library/title "کتابخانه"
 
  :mobile/camera-access-denied "دسترسی دوربین رد شده است. آن را در تنظیمات > Logseq فعال کنید."

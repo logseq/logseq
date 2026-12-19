@@ -43,7 +43,7 @@ let matches needle item =
     nl <= hl && go 0
 
 let visible_items_with_selection ?(multiple_choices = false) ?(selected_keys = [])
-    ~items ~filter ~searched ~new_option ~new_case_sensitive () =
+    ?(stable_selection = false) ~items ~filter ~searched ~new_option ~new_case_sensitive () =
   let query = String.trim filter in
   let base =
     match searched with
@@ -51,7 +51,7 @@ let visible_items_with_selection ?(multiple_choices = false) ?(selected_keys = [
     | None -> Fuzzy.fuzzy_search ~extract:(fun it -> it.it_title) ~limit:100 items query
   in
   let base =
-    if multiple_choices && query <> "" then
+    if multiple_choices && query <> "" && not stable_selection then
       let selected, unselected =
         List.partition
           (fun it -> Option.fold ~none:false ~some:(fun key -> List.mem key selected_keys) it.it_key)
@@ -107,9 +107,13 @@ type sel_state =
    marks keys selected on only some batch targets so their checkbox
    renders indeterminate. [~search_delay_ms] debounces [on_search]
    dispatches (master library uses 200ms); every input retires the
-   previous ticket so stale replies never commit. *)
+   previous ticket so stale replies never commit. [~stable_selection]
+   keeps search rank fixed and uses a single keyboard-navigable listbox
+   with visual checks instead of focusable child checkboxes. *)
 let view ~placeholder ?(compact = false) ?(presentation = Standard)
     ?(clear_input_on_choice = false) ?(multiple_choices = false)
+    ?(stable_selection = false) ?on_list_escape ?(results_max_height = 250)
+    ?input_id ?on_search_results ?(result_label = I18n.result_count)
     ?(show_empty_result = true) ?(new_case_sensitive = false)
     ?(search_delay_ms = 0) ?new_option ?validate_new ?empty_result_text
     ?selected_keys ?mixed_keys
@@ -122,6 +126,13 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
   let st = Signal.state sched
       { q = ""; searched = None; active = 0; scroll_token = 0;
         searching = false; search_failed = false } in
+  (* The input owns keyboard focus while arrows move the active option. *)
+  let list_id =
+    if stable_selection && multiple_choices then Some ("select-" ^ Ui_services.env_random_uuid ())
+    else None in
+  let compact_row_height =
+    if stable_selection && Ui_services.dom_viewport_width () <= 600. then 44 else 32 in
+  let option_id id index = id ^ "-" ^ string_of_int index in
   let request = Ui_effect.request () in
   let pending_submit = ref None in
   let expanded = ref false in
@@ -185,7 +196,8 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
   in
   let visible () =
     let s = Runtime.signal_get st in
-    visible_items_with_selection ~multiple_choices ~selected_keys:(current_selected_keys ())
+    visible_items_with_selection ~multiple_choices ~stable_selection
+      ~selected_keys:(current_selected_keys ())
       ~items:(base_items ()) ~filter:s.q ~searched:s.searched
       ~new_option:(if usable s then available_new_option s else None) ~new_case_sensitive ()
   in
@@ -265,13 +277,14 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
         let scope = context.Lui_ui.ui_scope in
         ignore
           ((let* found = search q in
-            (if Ui_effect.alive scope && Ui_effect.is_current request ticket then begin
+            if Ui_effect.alive scope && Ui_effect.is_current request ticket then begin
                Runtime.signal_set st
                  { (Runtime.signal_get st) with
                    (* an empty query keeps the live item list — committing
                       searched results here would hide ~extra_items *)
                    searched = (if String.trim q = "" then None else Some found);
                    active = 0; searching = false; search_failed = false };
+               Option.iter (fun update -> update found) on_search_results;
                (* Enter pressed while the query was in flight picks the
                   top result once it lands *)
                (match !pending_submit with
@@ -281,11 +294,13 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
              end;
              Js.Promise.resolve ())
            |> Js.Promise.catch (fun _ ->
-                (if Ui_effect.alive scope && Ui_effect.is_current request ticket then
+                (if Ui_effect.alive scope && Ui_effect.is_current request ticket then begin
+                   pending_submit := None;
                    Runtime.signal_set st
                      { (Runtime.signal_get st) with searching = false;
-                       search_failed = true });
-                Js.Promise.resolve ())))
+                       search_failed = true }
+                 end);
+                Js.Promise.resolve ()))
   in
   let schedule_search q =
     match on_search with
@@ -304,10 +319,69 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
         else dispatch ()
   in
   let retry_search () = schedule_search (Runtime.signal_get st).q in
+  let stable_option ~id ~key ~index ~actionable it title =
+    let is_checked selected = Option.exists (fun k -> List.mem k selected) it.it_key in
+    let detail = it.it_detail in
+    let accessibility_label =
+      if detail = "" then title else title ^ ", " ^ detail
+    in
+    Ui_parts.string_prop Lui_protocol.AccessibilityLabel
+      ~value:accessibility_label
+      (Ui_components.with_props
+         [Ui_components.Prop.hover_background highlight_background;
+          Ui_components.Prop.hover_foreground "var(--ls-secondary-text-color, hsl(var(--popover-foreground)))"]
+         (list_item ~key ~disabled:(not actionable)
+            ~accessibility_identifier:(option_id id index)
+            ~min_height:compact_row_height ~corner_radius:4
+            ~padding_horizontal:8 ~padding_vertical:4
+            ~selected:(reactive is_checked selected_keys_signal)
+            ~data_attrs:(reactive (fun state selected ->
+              ("tabindex", "-1")
+              :: ("role", "option")
+              :: ("aria-selected", string_of_bool (is_checked selected))
+              :: (if state.active = index then ["data-highlighted", ""] else []))
+              (Signal.value st) selected_keys_signal)
+            ~background:(reactive (fun state ->
+              if state.active = index then highlight_background else "transparent")
+              (Signal.value st))
+            ~foreground:(reactive (fun state ->
+              if state.active = index then
+                "var(--ls-secondary-text-color, hsl(var(--popover-foreground)))"
+              else "hsl(var(--popover-foreground) / 0.75)") (Signal.value st))
+            ~on_press:(fun _ ->
+              select index;
+              (* A pointer click initially focuses the option button. Keep arrow
+                 navigation on the single listbox focus target. *)
+              Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id id);
+              choose it.on_choose)
+            [ (* Keyboard scrolling can move an option under a stationary
+                 pointer. Only pointer movement should override the active row. *)
+              row ~gap:8 ~cross:`center ~grow:1. ~min_width:0
+                ~on_pointer_move:(fun _ -> select index)
+                [ row ~key:"checked" ~width:16 ~height:16
+                    ~main:`center ~cross:`center ~shrink:0.
+                    ~corner_radius:4 ~border_width:1
+                    ~border_color:"var(--lx-checkbox-border)"
+                    [ if_ ~test:(reactive is_checked selected_keys_signal)
+                        (icon ~key:"check" ~name:(`app "check")
+                           ~point_size:12 ~foreground:"hsl(var(--primary))" []) ]
+                ; column ~key:"label-wrap" ~grow:1. ~min_width:0
+                    ~cross:`stretch ~gap:0
+                    ([ text ~key:"label" ~value:title ~min_width:0
+                         ~white_space:`normal ~line_clamp:2
+                         ~text_overflow:`ellipsis ~overflow:`hidden [] ]
+                     @ (if detail = "" then [] else
+                       [ text ~key:"detail" ~value:detail ~min_width:0
+                           ~font_size:"12px" ~line_height:"16px"
+                           ~foreground:"var(--ls-secondary-text-color, hsl(var(--popover-foreground) / 0.6))"
+                           ~white_space:`nowrap ~text_overflow:`ellipsis
+                           ~overflow:`hidden [] ])) ] ]))
+  in
   let render_list s selected_key_values items_now extras_now loading_now failed_now =
          let actionable = usable s in
          let vis =
-           visible_items_with_selection ~multiple_choices ~selected_keys:selected_key_values
+           visible_items_with_selection ~multiple_choices ~stable_selection
+             ~selected_keys:selected_key_values
              ~items:(items_now @ extras_now) ~filter:s.q ~searched:s.searched
              ~new_option:(if actionable then available_new_option s else None) ~new_case_sensitive ()
          in
@@ -322,12 +396,31 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
            else title ^ "-option-" ^ string_of_int index
          in
          let style_result_list result_list =
-           if node_picker then
+           match list_id with
+           | Some id ->
+               let on_navigation_key (event : navigation_key) =
+                 match event.key with
+                 | "ArrowUp" -> navigate (-1)
+                 | "ArrowDown" -> navigate 1
+                 | "Home" -> select 0
+                 | "End" -> select (List.length vis - 1)
+                 | "Enter" | " " -> pick ()
+                 | "Escape" -> Option.iter (fun close -> close ()) on_list_escape
+                 | _ -> () in
+               box ~accessibility_identifier:id ~on_navigation_key
+                 ~data_attrs:(reactive (fun state ->
+                   ["role", "listbox"; "aria-label", placeholder; "aria-multiselectable", "true";
+                    "tabindex", (if actionable && vis <> [] then "0" else "-1")]
+                   @ if actionable && vis <> [] then
+                       ["aria-activedescendant", option_id id state.active] else [])
+                   (Signal.value st))
+                 [result_list]
+           | None when node_picker ->
              Ui_components.with_props
                ([Ui_components.Prop.max_height (node_results_max_height ())]
                 @ if vis = [] then [] else [Ui_components.Prop.padding_vertical 4])
                result_list
-           else result_list
+           | None -> result_list
          in
          let pending = s.searching || loading_now in
          let failed_now = s.search_failed || failed_now in
@@ -375,8 +468,14 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                      | _ -> I18n.t "search/no-result")
                    [] ]
              else [])
+            @ (if stable_selection && vis <> [] && actionable then
+                 [text ~padding_horizontal:8 ~font_size:"12px"
+                    ~data_attrs:["role", "status"]
+                    ~foreground:"hsl(var(--muted-foreground))"
+                    ~value:(result_label (List.length vis)) []]
+               else [])
             @ [style_result_list
-                 (list
+                 (list ?data_attrs:(Option.map (fun _ -> ["tabindex", "-1"]) list_id)
                    ~track_visible_range:(Option.is_some on_load_more)
                    ~on_visible_range:(function
                      | Range {last; _} when last >= Array.length titles - 2 -> request_more ()
@@ -388,7 +487,12 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                    ~scroll_token:(reactive (fun state -> state.scroll_token) (Signal.value st))
                    ~scroll_anchor:`nearest
                    ~height:(if vis = [] then 0
-                     else if compact then min 250 (32 * List.length vis)
+                     else if compact then
+                       let height = if stable_selection then
+                         List.fold_left (fun h item ->
+                           h + if item.it_detail = "" then compact_row_height else 48) 0 vis
+                         else 32 * List.length vis in
+                       min results_max_height height
                      else if node_picker then
                        min (node_results_max_height ())
                        ((if multiple_choices then
@@ -428,7 +532,9 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                          else selected_marker
                        in
                        let item_view =
-                         if multiple_choices then
+                         match list_id with
+                         | Some id -> stable_option ~id ~key:(item_key index) ~index ~actionable it title
+                         | None when multiple_choices ->
                            let row_height =
                              if node_picker then (if it.it_has_header then 36 else 32)
                              else 32
@@ -467,7 +573,7 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                                          ~on_toggle:(fun _ -> choose_item ()) [])
                                    ; text ~key:"label" ~value:title ~grow:1. ~min_width:0
                                        ~white_space:`nowrap ~text_overflow:`ellipsis [] ] ])
-                         else
+                         | None ->
                            Ui_components.with_props
                              [Ui_components.Prop.hover_background highlight_background;
                               Ui_components.Prop.hover_foreground "var(--ls-secondary-text-color, hsl(var(--popover-foreground)))"]
@@ -498,7 +604,7 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
             @ (if compact && vis <> [] then [box ~height:4 []] else []))
   in
   let list_view =
-    if multiple_choices then
+    if multiple_choices && not stable_selection then
       reactive
         ~equal:(fun (a, ka, ia, ea, la, fa) (b, kb, ib, eb, lb, fb) ->
           a.q = b.q && a.searched == b.searched
@@ -530,7 +636,20 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
            Ui_components.Prop.border_width 0; Ui_components.Prop.corner_radius 0;
            Ui_components.Prop.foreground "hsl(var(--foreground))";
            Ui_components.Prop.focus_shadow "none"] else [])
-       (Ui_components.text_field ~placeholder ~autofocus:true
+       (Ui_components.text_field ~placeholder ~autofocus:true ?accessibility_identifier:input_id
+         ~data_attrs:(reactive (fun state ->
+           match list_id with
+           | None -> []
+           | Some id ->
+             let expanded = not state.search_failed &&
+               match state.searched with
+               | Some results -> results <> []
+               | None -> items <> [] in
+             ["role", "combobox"; "aria-autocomplete", "list"; "aria-label", placeholder;
+              "aria-controls", id; "aria-expanded", string_of_bool expanded]
+             @ if expanded && not state.searching then
+                 ["aria-activedescendant", option_id id state.active]
+               else []) (Signal.value st))
          ~text:(reactive (fun state -> state.q) (Signal.value st))
          ?height:(if compact || node_picker then Some 32 else None)
          ?padding:(if compact || node_picker then Some 6 else None)
@@ -547,6 +666,7 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                Runtime.signal_set st
                  { state with q; active = 0; search_failed = false;
                    searched = (if String.trim q = "" then None else state.searched) };
+               if String.trim q = "" then Option.iter (fun update -> update []) on_search_results;
                schedule_search q)
          ~on_navigate:(function
            | Previous -> navigate (-1)

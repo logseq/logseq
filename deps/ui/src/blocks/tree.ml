@@ -529,7 +529,7 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
     && Ui_services.env_is_mac () in
   let bullet_surface =
     let key = "dotw-" ^ uuid and accessibility_identifier = "dot-" ^ uuid in
-    if accessible_preview_bullet then
+    if accessible_preview_bullet || (library && b.block_is_page) then
       (* The existing document click handler opens the block from this
          bullet. A link exposes the same target to AppKit's AXPress. *)
       let title =
@@ -543,7 +543,10 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
              | Atomic | Delim -> None)
         |> String.concat "" |> String.trim
       in
-      let label = if title = "" then I18n.t "block/open" else title in
+      let label =
+        if title = "" then I18n.t "block/open"
+        else if library then I18n.t1 "library/open-page" title
+        else title in
       fun ?background_signal ?data_attrs_signal children ->
         link ~key ~accessibility_identifier ~label ~url:"#" ~target:`self_
           ~main:`center ~cross:`center ~corner_radius:8 ~width:control_size

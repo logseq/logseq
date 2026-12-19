@@ -870,8 +870,8 @@
  :keymap/unset "Sin asignar"
  :keymap/used-by-action "Usado por {1}"
 
- :library/add-existing-pages "Añadir páginas existentes a la Biblioteca"
- :library/add-pages "Agregar páginas"
+ :library/add-existing-pages "Mover páginas existentes"
+ :library/add-pages "Mover a la biblioteca"
  :library/title "Biblioteca"
 
  :mobile/camera-access-denied "El acceso a la cámara está denegado. Habilítalo en Configuración > Logseq."

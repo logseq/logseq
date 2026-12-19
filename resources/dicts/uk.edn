@@ -940,8 +940,8 @@
  :keymap/unset "Не задано"
  :keymap/used-by-action "Використовується для {1}"
 
- :library/add-existing-pages "Додати наявні сторінки до Бібліотеки"
- :library/add-pages "Додати сторінки"
+ :library/add-existing-pages "Перемістити наявні сторінки"
+ :library/add-pages "Перемістити до бібліотеки"
  :library/title "Бібліотека"
 
  :mobile/camera-access-denied "Доступ до камери заборонено. Увімкніть його в Параметри > Logseq."
