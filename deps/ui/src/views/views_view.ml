@@ -695,9 +695,10 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
               ->
               commit_watch ();
               finish (fun s ->
-                let data, edited_row = V.reconcile_table_order s data in
+                let table_offset = Option.map (fun _ -> table_offset) table_rows in
+                let data, edited_row = V.reconcile_table_order s ~table_offset data in
                 { s with V.data; edited_row; blocks; columns; asset_class; all_props
-                ; table_offset = Option.map (fun _ -> table_offset) table_rows
+                ; table_offset
                 ; props_loaded = state.V.props_loaded
                                  || (table_rows = None && not (ref_kind inst))
                 ; loading = false; view_error = None
@@ -1533,7 +1534,8 @@ let ensure_full_action_rows inst on_done =
         W.Map
           (List.filter
              (fun (key, _) ->
-               key <> W.kw "initial-row-count" && key <> W.kw "all-pages-table?") fields)
+               key <> W.kw "initial-row-count" && key <> W.kw "all-pages-table?"
+               && key <> W.kw "pinned-row") fields)
     | _ -> invalid_arg "View context must be a map"
   in
   let ctx = full_ctx () in

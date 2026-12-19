@@ -3368,6 +3368,28 @@ let test_views_state () =
         { edited with group_by = Some "status" }]);
   check "An edited row removed by a filter stays removed"
     (V.reconcile_table_order edited (flat ["a"]) = (flat ["a"], None));
+  let pages = mk_view_inst "all-pages" in
+  let scrolled = V.pin_edited_row
+    { table with view_uuid = "view"; table_offset = Some 40 } "b" in
+  let context state = V.ctx_of ~state pages in
+  check "All Pages pins the absolute position, including the window offset"
+    (scrolled.edited_row = Some ("b", 41)
+     && Wire.get (context scrolled) "pinned-row" = Some (Wire.Array [Wire.Uuid "b"; Wire.Int 41]));
+  check "The same pin follows adjacent windows without moving their rows"
+    (let adjacent = { scrolled with table_offset = Some 0 } in
+     let other = Views_wire.VFlat
+       { rows = ["x"; "y"]; count = 60; previews = Hashtbl.create 0; qprops = [] } in
+     context scrolled = context adjacent
+     && V.reconcile_table_order adjacent other = (other, scrolled.edited_row));
+  let window rows = Views_wire.VFlat
+    { rows; count = 60; previews = Hashtbl.create 0; qprops = [] } in
+  check "Windowed page order is authoritative when the worker applies a tag filter"
+    (let matching = window ["a"; "b"; "c"] and excluded = window ["a"; "c"; "d"] in
+     V.reconcile_table_order scrolled matching = (matching, scrolled.edited_row)
+     && V.reconcile_table_order scrolled excluded = (excluded, None));
+  check "An explicit sort or a non-windowed table never requests a page pin"
+    (Wire.get (context { scrolled with view_ent = Some explicit }) "pinned-row" = None
+     && Wire.get (V.ctx_of ~state:edited (mk_view_inst "class-objects")) "pinned-row" = None);
   let s =
     [ { Views_state.s_id = "block/title"; s_asc = true }
     ; { s_id = "p/x"; s_asc = false } ]
