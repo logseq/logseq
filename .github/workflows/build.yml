@@ -76,6 +76,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-${{ github.job }}-
 
+      - name: Pin Dune 3.24.2
+        run: opam pin add --no-action --yes dune 3.24.2
+
       - name: Fetch db-worker OCaml deps
         working-directory: deps/db-worker
         run: sh scripts/install-opam-deps.sh
@@ -178,6 +181,9 @@ jobs:
           opam option --global 'wrap-build-commands=[]'
           opam option --global 'wrap-install-commands=[]'
           opam option --global 'wrap-remove-commands=[]'
+
+      - name: Pin Dune 3.24.2
+        run: opam pin add --no-action --yes dune 3.24.2
 
       - name: Fetch OCaml deps
         working-directory: cli
@@ -294,6 +300,9 @@ jobs:
           opam option --global 'wrap-build-commands=[]'
           opam option --global 'wrap-install-commands=[]'
           opam option --global 'wrap-remove-commands=[]'
+
+      - name: Pin Dune 3.24.2
+        run: opam pin add --no-action --yes dune 3.24.2
 
       - name: Fetch OCaml deps
         working-directory: cli

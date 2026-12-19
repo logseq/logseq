@@ -46,9 +46,6 @@
  (depends
   (ocaml (= 5.5.2))
   (melange (= 7.0.1-55))
-  (js_of_ocaml (= 6.5.0))
-  (js_of_ocaml-compiler (= 6.5.0))
-  (dune-build-info (= 3.24.2))
   melange-fetch
   melange-transit-melange
   melange-edn-melange
@@ -56,9 +53,6 @@
   stm_spec_melange
   rrbvec
   humanize)
- ; Dune pkg injects a synthetic dune 3.24; exclude every other Dune release in opam.
- (conflicts
-  (dune (or (< 3.24) (> 3.24.2) (= 3.24.0) (= 3.24.1))))
  (tags
   ("add topics" "to describe" your project)))
 

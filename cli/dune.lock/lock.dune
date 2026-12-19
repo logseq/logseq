@@ -1,6 +1,6 @@
 (lang package 0.1)
 
-(dependency_hash 25bc16f75519a2020afbbd55c9492b2f)
+(dependency_hash 05f650d4e9cac81670a1086a7a973b5b)
 
 (ocaml ocaml-base-compiler)
 

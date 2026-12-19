@@ -13,9 +13,6 @@ depends: [
   "dune" {>= "3.23"}
   "ocaml" {= "5.5.2"}
   "melange" {= "7.0.1-55"}
-  "js_of_ocaml" {= "6.5.0"}
-  "js_of_ocaml-compiler" {= "6.5.0"}
-  "dune-build-info" {= "3.24.2"}
   "melange-fetch"
   "melange-transit-melange"
   "melange-edn-melange"
@@ -24,9 +21,6 @@ depends: [
   "rrbvec"
   "humanize"
   "odoc" {with-doc}
-]
-conflicts: [
-  "dune" {< "3.24" | > "3.24.2" | = "3.24.0" | = "3.24.1"}
 ]
 build: [
   ["dune" "subst"] {dev}

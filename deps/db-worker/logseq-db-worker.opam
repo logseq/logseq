@@ -11,13 +11,9 @@ homepage: "https://logseq.com"
 doc: "https://docs.logseq.com"
 bug-reports: "https://github.com/logseq/logseq/issues"
 depends: [
+  "dune" {>= "3.23"}
   "ocaml" {= "5.5.2"}
-  "dune" {>= "3.23" & = "3.24.2"}
   "melange" {= "7.0.1-55"}
-  "js_of_ocaml" {= "6.5.0"}
-  "js_of_ocaml-compiler" {= "6.5.0"}
-  "dune-build-info" {= "3.24.2"}
-  "dune-configurator" {= "3.24.2"}
   "logseq-native-http"
   "mldoc"
   "datascript_ocaml"

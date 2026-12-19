@@ -13,5 +13,4 @@
  (synopsis "Shared threaded HTTP/1.1 server for Logseq native processes")
  (description "Small threaded POSIX HTTP server shared by the native desktop UI and db-worker daemon.")
  (depends
-  (ocaml (= 5.5.2))
-  (dune (= 3.24.2))))
+  (ocaml (= 5.5.2))))

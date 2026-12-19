@@ -24,9 +24,7 @@
  (allow_empty)
  (depends
   (ocaml (= 5.5.2))
-  (dune (= 3.24.2))
   (melange (= 7.0.1-55))
-  (dune-build-info (= 3.24.2))
   melange-fest)
  (synopsis "OCaml/Melange end-to-end test harness for the Logseq web app")
  (description

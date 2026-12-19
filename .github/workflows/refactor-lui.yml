@@ -197,7 +197,9 @@ jobs:
 
       - &root-deps
         name: Root pnpm deps
-        run: pnpm install --frozen-lockfile
+        run: |
+          opam pin add --no-action --yes dune 3.24.2
+          pnpm install --frozen-lockfile
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: true
 

@@ -20,7 +20,27 @@
  (description "Logseq UI application libraries and native host components.")
  (depends
   (ocaml (= 5.5.2))
-  (dune (= 3.24.2))
   (melange (= 7.0.1-55))
-  (dune-build-info (= 3.24.2))
-  (dune-configurator (= 3.24.2))))
+  codemirror-ml
+  digestif
+  imagelib
+  logseq-native-http
+  logseq-native-modes
+  lui
+  (mcp-kit (= 0.2.0))
+  melange-edn-core
+  melange-edn-native
+  melange-fetch
+  melange-transit-core
+  melange-transit-melange
+  melange-transit-native
+  melange-webapi
+  mtime
+  ocaml-signal
+  ptime
+  re
+  sqlite3
+  uri
+  uucp
+  yojson
+  markup))
