@@ -161,29 +161,13 @@ let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
         (reference_hover
          @ if native then [] else [ Ui_components.Prop.position `relative ])
   in
-  (* native (GenericHost) has no DOM click delegation: the anchor itself
-     carries the gesture-aware press handler — modifiers pick the tiling
-     target through the same backend-neutral dispatcher the DOM path uses *)
-  let native_press =
-    match Lui_ui.host context with
-    | Lui_protocol.GenericHost ->
-        (* the press target is the ref text itself — the same name-based
-           navigation the DOM path falls back to before data-uuid resolves *)
-        Some
-          (fun (detail : Lui_protocol.pointer_detail) ->
-            let m = detail.Lui_protocol.modifiers in
-            !page_ref_gesture_press
-              ~ctrl:(m land 1 <> 0) ~shift:(m land 2 <> 0)
-              ~meta:(m land 4 <> 0) ~alt:(m land 16 <> 0) name)
-    | _ -> None
-  in
   (match uuid_sig with
   | None ->
       (* cljs anchors carry the label as a bare text child *)
       hover
         (link ~url:(url name) ?target:link_target ~style_class:cls
            ~data_attrs:(base @ tag_style)
-           ~foreground:fg ?text:label_text ?on_press_detail:native_press label_children)
+           ~foreground:fg ?text:label_text label_children)
   | Some u_sig ->
       (* cljs sets :data-uuid on the anchor once the page entity resolves;
          attrs apply is replace-semantic so emit the whole set *)
@@ -191,7 +175,6 @@ let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
         (link ~url:(reactive (fun uuid -> url (if uuid = "" then name else uuid)) u_sig)
            ?target:link_target ~style_class:cls ?text:label_text
            ~foreground:fg
-           ?on_press_detail:native_press
            ~data_attrs:
           (reactive
              (fun u ->
