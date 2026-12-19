@@ -145,7 +145,7 @@ jobs:
 
       - name: Save opam deps cache
         uses: actions/cache/save@v4
-        if: steps.opam-deps-cache.outputs.cache-hit != 'true' && steps.opam-cache.outputs.cache-hit != 'true'
+        if: steps.opam-deps-cache.outputs.cache-hit != 'true'
         with:
           path: D:\opamroot
           key: win-arm64-opam-deps-${{ env.OCAML_VERSION }}-v1
