@@ -165,6 +165,11 @@
                         "after delete on graphs begin "
                         "insert or ignore into graph_tombstones (graph_id) values (old.graph_id);"
                         "end;"))
+   (common/<d1-run db
+                   (str "create trigger if not exists prevent_graph_recreation "
+                        "before insert on graphs "
+                        "when exists (select 1 from graph_tombstones where graph_id = new.graph_id) "
+                        "begin select raise(ignore); end;"))
    (<ensure-graph-e2ee-column! db)
    (<ensure-graph-ready-for-use-column! db)
    (common/<d1-run db
@@ -458,9 +463,8 @@
                                 (str "insert into graphs (graph_id, graph_name, user_id, schema_version, graph_e2ee, graph_ready_for_use, created_at, updated_at) "
                                      "select ?, ?, ?, ?, ?, ?, ?, ? "
                                      "where not exists (select 1 from graphs where graph_name = ? and user_id = ?) "
-                                     "and not exists (select 1 from graph_tombstones where graph_id = ?) "
                                      "on conflict(graph_id) do nothing"))
-                      graph-id graph-name user-id schema-version e2ee ready now now graph-name user-id graph-id)
+                      graph-id graph-name user-id schema-version e2ee ready now now graph-name user-id)
         membership (.bind (.prepare db
                                     (str "insert into graph_members (user_id, graph_id, role, invited_by, created_at) "
                                          "select user_id, graph_id, 'manager', user_id, ? from graphs "

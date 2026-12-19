@@ -126,6 +126,9 @@
                                 insert into graphs (graph_id) values ('live');")
                   _ (migrate! "0012_graph_tombstones.sql")
                   queued (.all (.prepare raw "select graph_id from graph_asset_cleanup"))
+                  ;; An older worker does not check tombstones before inserting.
+                  legacy-insert (.run (.prepare raw "insert into graphs (graph_id) select 'gone' where true
+                                                     on conflict(graph_id) do nothing"))
                   created (create! "new")
                   retry (create! "new")
                   _ (.exec raw "delete from graphs where graph_id = 'new'; delete from graph_asset_cleanup;")
@@ -133,6 +136,7 @@
                   new-retry (create! "new")
                   fresh (create! "replacement")
                   stale (create! "new")]
+            (is (zero? (.-changes legacy-insert)))
             (is (= ["gone"] (mapv #(aget % "graph_id") queued)))
             (is (= [true true :deleted :deleted true :deleted]
                    [created retry old-retry new-retry fresh stale])))

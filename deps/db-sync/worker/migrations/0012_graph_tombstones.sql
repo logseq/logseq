@@ -9,6 +9,14 @@ begin
   values (old.graph_id);
 end;
 
+-- Also protect against inserts from an older worker during rollout or rollback.
+create trigger if not exists prevent_graph_recreation
+before insert on graphs
+when exists (select 1 from graph_tombstones where graph_id = new.graph_id)
+begin
+  select raise(ignore);
+end;
+
 -- Before this migration a retry could recreate a graph with cleanup still
 -- queued. Do not delete that live graph's assets or mark it as deleted.
 delete from graph_asset_cleanup
