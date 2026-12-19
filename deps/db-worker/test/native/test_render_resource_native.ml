@@ -2844,6 +2844,74 @@ let test_all_pages_table_has_cells_at_every_scroll_position () =
                       (Wire.Int _ | Wire.Nil); Wire.Array _; _; _ ] -> true
        | _ -> false) cells)
 
+let test_all_pages_pinned_window () =
+  let conn, u = render_resource_fixture () in
+  let view = add_view conn "all-pages" in
+  let pages = List.init 60 (fun _ -> next_uuid ()) in
+  let page i uuid =
+    Printf.sprintf
+      "{:block/uuid %s :block/title \"Window %d\" :block/name \"window %d\" \
+        :block/tags :logseq.class/Page :block/updated-at %d}"
+      (quid uuid) i i (2000000000000 - i)
+  in
+  tx conn ("[" ^ String.concat " " (List.mapi page pages) ^ "]");
+  let edited = List.nth pages 45 in
+  let window ?position ?(input = "") ?(exclude_tag = false) offset =
+    let filters =
+      if not exclude_tag then [] else
+        [kw "filters", Wire.Map [kw "filters", Wire.Array [
+          Wire.Array [kw "block/tags"; kw "is-not"; Wire.Set [wu (u "view-owner")]]]]]
+    in
+    let fields =
+      [ kw "feature-type", kw "all-pages"; kw "all-pages-table?", Wire.Bool true
+      ; kw "sorting", Wire.Array [Wire.Map [kw "id", kw "block/updated-at"; kw "asc?", Wire.Bool false]]
+      ; kw "initial-row-count", Wire.Int 10; kw "row-offset", Wire.Int offset
+      ; kw "input", Wire.String input ]
+      @ filters @ (match position with
+        | None -> []
+        | Some index -> [kw "pinned-row", Wire.Array [wu edited; Wire.Int index]])
+    in
+    let result = call_resource_raw (db_of conn) (wkey [kw "view-data"; wu view; Wire.Map fields]) in
+    let cells = match slot_get (kw "table-rows") result.value with
+      | Some (Wire.Array cells) -> cells
+      | _ -> Alcotest.fail "Expected a bounded All Pages projection" in
+    let ids = List.map (function
+      | Wire.Array (Wire.String uuid :: _) -> uuid
+      | _ -> Alcotest.fail "Missing projected page") cells in
+    ids, cells, slot_get (kw "count") result.value
+  in
+  let before, _, count = window 40 in
+  let matching, _, _ = window ~exclude_tag:true 40 in
+  check "the edited page starts in the scrolled window"
+    (List.nth before 5 = edited && List.nth matching 5 = edited);
+  let earlier, _, _ = window ~position:5 0 in
+  check "a pin can bring a later page forward without losing its neighbor"
+    (List.nth earlier 5 = edited && List.filter ((<>) edited) earlier = list_take 9 pages);
+  tx conn (Printf.sprintf
+    "[[:db/add %s :block/tags %s] [:db/add %s :block/updated-at 2100000000000]]"
+    (uref edited) (uref (u "view-owner")) (uref edited));
+  let moved, _, _ = window 40 in
+  check "the unpinned edit sorts above this window" (not (List.mem edited moved));
+  Db_view.index_scans_reset ();
+  let pinned, cells, after_count = window ~position:45 40 in
+  check "changing the pin reuses the sorted prefix"
+    (not (Hashtbl.mem Db_view.index_scans "block/updated-at"));
+  check "the new tag is visible at the original absolute position"
+    (before = pinned && count = after_count &&
+     match List.nth cells 5 with
+     | Wire.Array [_; _; _; _; _; Wire.Array [_; _]; _; _] -> true
+     | _ -> false);
+  let joined input = List.concat_map (fun offset ->
+    let ids, _, _ = window ~position:45 ~input offset in ids) [0; 10; 20; 30; 40; 50] in
+  check "pinned windows have neither duplicates nor gaps"
+    (joined "" = pages && joined "window" = pages);
+  let filtered, _, _ = window ~position:45 ~exclude_tag:true 40 in
+  let expected, _, _ = window ~exclude_tag:true 40 in
+  check "adding the excluded tag removes the page even when pinned"
+    (filtered = expected && not (List.mem edited filtered));
+  let first, _, _ = window 0 in
+  check "release restores the normal order on the same snapshot" (List.hd first = edited)
+
 (* class-objects-view-data-returns-the-first-window-ids-without-row-snapshots-test *)
 let test_class_objects_view_data_returns_first_window_ids () =
   let conn, u = render_resource_fixture () in
@@ -3927,6 +3995,7 @@ let cases : unit Alcotest.test_case list =
       test_all_pages_view_data_returns_first_window_ids
   ; Alcotest.test_case "all-pages-table-has-cells-at-every-scroll-position-test" `Quick
       test_all_pages_table_has_cells_at_every_scroll_position
+  ; Alcotest.test_case "all-pages-pinned-window" `Quick test_all_pages_pinned_window
   ; Alcotest.test_case "class-objects-view-data-returns-the-first-window-ids-without-row-snapshots-test" `Quick
       test_class_objects_view_data_returns_first_window_ids
   ; Alcotest.test_case "all-pages-view-data-row-offset-returns-the-scrolled-window-without-remaining-ids-test" `Quick

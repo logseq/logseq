@@ -675,7 +675,7 @@ let configured_continuations finish =
         let ac : Popups_state.ac =
           {kind = Slash; anchor = None; previous_results = None;
            flip = None; flipx = None; query = ""; tpos = 0; tlen = 0;
-           items = []; chosen = 0; auuid = uuid; editor = Some editor; replaced_source = None} in
+           items = []; chosen = 0; auuid = uuid; editor = Some editor; title_editor = None; replaced_source = None} in
         let release = ref (fun () -> ()) in
         let requested = ref (fun () -> ()) in
         let dispatched = Js.Promise.make (fun ~resolve ~reject:_ ->
@@ -892,7 +892,7 @@ let tag_hover ~registry ~profile =
       if removable then begin
         check "Hover swaps only the tag prefix and retains the link"
           (not (has "hash-symbol") && (find "tag").M.id = link
-           && button_label (find "tag-x") = Some (I18n.t "block/remove-this-tag"));
+           && button_label (find "tag-x") = Some (I18n.t1 "block/remove-named-tag" "Project"));
         S.dispatch session (P.PointerLeave chip);
         check "Leaving the chip restores the hash and keeps the link"
           (resting () && (find "tag").M.id = link)
@@ -2009,7 +2009,7 @@ let run_views ~registry ~profile ~finish =
             ; flip = None; flipx = None; query = "/"; tpos = 0; tlen = 1
             ; items = [ Popups_state.mk_item ~key:"upload" ~label:"Upload"
                           (Popups_state.Noop) ]
-            ; chosen = 0; auuid = ""; editor = None; replaced_source = None });
+            ; chosen = 0; auuid = ""; editor = None; title_editor = None; replaced_source = None });
           S.flush autocomplete;
           let popup = List.find (fun node -> node.M.kind = "popover")
             (nodes autocomplete) in
@@ -2311,52 +2311,27 @@ let run_views ~registry ~profile ~finish =
      && in_app_links Logseq_el.web_profile
         = [Some "page-ref", Some "_self", Some "relative";
            Some "tag", Some "_self", Some "relative"]);
-  let install_file_host : (string -> unit Js.Promise.t) -> (unit -> unit) =
-    [%mel.raw {|function (openPath) {
-      const previous = window.apis;
-      window.apis = {openPath, doAction: () => Promise.resolve(null)};
-      return () => { if (previous === undefined) delete window.apis; else window.apis = previous; };
-    }|}] in
-  let opened = ref [] in
-  let restore_host = install_file_host (fun url -> opened := url :: !opened; Js.Promise.resolve ()) in
   let file_pdf = "FILE:///Workspace/sample%2520%23name.pdf?download=1#page=2" in
-  let expected_pdf = "assets://localhost/logseq__file/file%3A%2F%2F%2FWorkspace%2Fsample%252520%2523name.pdf?download=1#page=2" in
-  List.iter (fun (source,expected) ->
-    check "Local file previews preserve URL encoding, drives, hosts and document suffixes"
-      (Platform.file_url_to_assets_url source=expected))
-    [file_pdf,Some expected_pdf;
-     "file://C:/docs/sample.pdf",Some "assets://localhost/logseq__file/file%3A%2F%2F%2FC%3A%2Fdocs%2Fsample.pdf";
-     "file://server/share/sample.pdf",Some "assets://localhost/logseq__file/file%3A%2F%2Fserver%2Fshare%2Fsample.pdf";
-     "",None;"https://example.com/sample.pdf",None;"file://[",None];
   let local_image = mount (fun _ -> Lui_elements.column
     (Render_inline.parse "![Local](file:///tmp/image%2520.png)")) in
-  check "Markdown file images load through Electron's local-file asset protocol"
+  check "Markdown file images keep the original file URL"
     (List.exists (fun node -> match M.string_prop node "attrs" with
       | Some attrs -> let obj=Js.Json.decodeObject (Js.Json.parseExn attrs) in
           Option.bind obj (fun o -> Option.bind (Js.Dict.get o "src") Js.Json.decodeString)
-            =Some "assets://localhost/logseq__file/file%3A%2F%2F%2Ftmp%2Fimage%252520.png"
+            =Some "file:///tmp/image%2520.png"
       | None -> false) (nodes local_image));
   ignore (Lui_app.dispose local_image.S.app);
-  let local_link = mount (fun _ -> Lui_elements.column
-    (Render_inline.parse ("[Local PDF](" ^ file_pdf ^ ")"))) in
-  let local_anchor = List.find (fun n -> n.M.kind="link"
-    && M.string_prop n "url"=Some file_pdf) (nodes local_link) in
-  S.press local_link local_anchor.M.id;
-  check "File links retain their file icon and dispatch the original URL to the host opener"
-    (!opened=[file_pdf] && M.string_prop local_anchor "icon"=Some "app:file");
-  ignore (Lui_app.dispose local_link.S.app);
   let pdf = Pdf_assets.inflate_asset ~original_path:file_pdf ~href:file_pdf
     ~block_uuid:None ~block_db_id:None ~block_external_url:None in
   check "Local PDF inflation uses the preview URL without changing its original identity"
     (Option.map (fun asset -> asset.Model.pdf_url,asset.pdf_original_path) pdf
-      =Some (expected_pdf,file_pdf));
+      =Some (file_pdf,file_pdf));
   let pdf_link = mount (fun _ -> Lui_elements.column
     (Render_inline.parse ("![Local PDF](" ^ file_pdf ^ ")"))) in
   check "PDF URLs with query and fragment still render the PDF opener"
     (List.exists (fun n -> class_has n "is-pdf") (nodes pdf_link));
   ignore (Lui_app.dispose pdf_link.S.app);
-  restore_host ();
-  check "Browser previews retain file URLs instead of using an Electron-only scheme"
+  check "Browser previews retain file URLs"
     (Platform.media_url file_pdf=file_pdf);
   let install_browser_host : bool -> (string -> unit) -> (unit -> unit) =
     [%mel.raw {|function (shim, open) {
@@ -2381,7 +2356,7 @@ let run_views ~registry ~profile ~finish =
        && M.string_prop anchor "icon"=Some "app:file");
     Platform.open_url file_pdf;
     Platform.open_url "";
-    check "Browser open_url never calls Electron APIs, with or without the plugin shim"
+    check "Browser open_url uses window.open, with or without the plugin shim"
       (!browser_opened=["";file_pdf] && Platform.media_url file_pdf=file_pdf);
     ignore (Lui_app.dispose browser_link.S.app);
     restore_browser ()) [false;true];
@@ -2864,7 +2839,7 @@ let run_views ~registry ~profile ~finish =
        o_reconfigure=(fun _ _ _ -> ());
        o_refresh_src=(fun _ _ -> ()); o_create_view=(fun _ -> ());
        o_rename_box=(fun _ _ -> Lui_elements.spacer []); o_export=(fun _ -> ());
-       o_add_object=(fun _ -> ()); o_title_of_uuid=(fun _ uuid -> uuid);
+       o_add_object=(fun ?title:_ _ -> ()); o_title_of_uuid=(fun _ uuid -> uuid);
        o_load_more=(fun _ -> ()); o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};
     let rec next = function
       | [] ->
@@ -4770,15 +4745,11 @@ let run_views ~registry ~profile ~finish =
           ignore (Js.Global.setTimeout ~f:(fun () ->
             check (ty ^ " Escape exits only its active property cell")
               (not (List.exists (fun n -> n.M.kind="text-field") (nodes editor)));
-            check (ty ^ " Escape preserves its type-specific write policy")
-              (if ty="string" then !operations=[] else match !operations with
-                | [Wire.Array [Wire.Keyword "set-block-property";
-                    Wire.Array [Wire.Uuid "owner";Wire.Keyword "fixture/escape";Wire.Float 23.]]] -> true
-                | _ -> false);
-            if ty="string" then (
-              S.press editor (List.find (fun n -> n.M.kind="button") (nodes editor)).M.id;
-              check "Reopening a cancelled String edit restores its original value"
-                (List.exists (fun n -> n.M.kind="text-field" && M.string_prop n "text"=Some "seed") (nodes editor)));
+            check (ty ^ " Escape cancels without writing") (!operations=[]);
+            S.press editor (List.find (fun n -> n.M.kind="button") (nodes editor)).M.id;
+            let original = if ty="string" then "seed" else "7" in
+            check ("Reopening a cancelled " ^ ty ^ " edit restores its original value")
+              (List.exists (fun n -> n.M.kind="text-field" && M.string_prop n "text"=Some original) (nodes editor));
             ignore (Lui_app.dispose editor.S.app);
             Properties_value.active_editor := None;
             escape rest) 0)
@@ -6346,7 +6317,7 @@ let run_views ~registry ~profile ~finish =
          o_reconfigure=(fun _ _ _ -> ());
          o_refresh_src=(fun _ _ -> ());
          o_create_view=(fun _ -> ()); o_rename_box=(fun _ _ -> Lui_elements.spacer []);
-         o_export=(fun _ -> ()); o_add_object=(fun _ -> ());
+         o_export=(fun _ -> ()); o_add_object=(fun ?title:_ _ -> ());
          o_title_of_uuid=(fun _ uuid -> uuid); o_load_more=(fun _ -> ());
          o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};
       Views_head.sorting_popup inst (popup_anchor ());
@@ -6461,11 +6432,9 @@ let run_views ~registry ~profile ~finish =
   check "Table cells retain their vertical divider"
     (List.exists (fun n -> class_has n "ls-table-cell" &&
        M.string_prop n "shadow" = Some "inset -1px 0 0 hsl(var(--border))") (nodes sorting));
-  check "Flat query rows clip sticky body cells just like Master's indexed item wrappers"
-    (M.string_prop (body_of "flat-select-fixture") "overflow"=Some "hidden");
-  check "Grouped query rows preserve sticky body cells while Pages rows still scroll away"
-    (M.string_prop (body_of "grouped-select-fixture") "overflow"=None
-     && M.string_prop (body_of "pages-select-fixture") "overflow"=Some "hidden");
+  check "Pinned cells share the horizontal scroller in all table bodies"
+    (List.for_all (fun uuid -> M.string_prop (body_of uuid) "overflow" = None)
+      ["flat-select-fixture"; "grouped-select-fixture"; "pages-select-fixture"]);
   let journal = List.find (fun n -> M.string_prop n "text"=Some "group-journal-fixture") (nodes sorting) in
   let attr node key = List.assoc_opt key (P.data_attrs_decode
     (Option.value (M.string_prop node "data-attrs") ~default:"")) in
@@ -6473,7 +6442,7 @@ let run_views ~registry ~profile ~finish =
     List.for_all (fun column ->
       let cell = width_cell uuid column in
       attr cell "tabindex" = Some (if enabled then "0" else "-1")
-      && attr cell "data-table-keyboard-nav" = (if enabled then Some "true" else None))
+      && attr cell "data-table-keyboard-nav" = Some "true")
       ["block/created-at"; "block/updated-at"] in
   let select_row uuid =
     Views_state.update inst (fun state ->
@@ -6488,7 +6457,7 @@ let run_views ~registry ~profile ~finish =
     (row_tab_stops "width-a" false && row_tab_stops "width-b" true);
   Views_state.update inst Views_state.table_clear_selection;
   S.flush sorting;
-  check "Clearing selection removes all cell tab stops without replacing the cells"
+  check "Unchecked property cells retain arrow navigation without replacing the cells"
     (List.for_all (fun (uuid, original) ->
        row_tab_stops uuid false && (width_cell uuid "block/created-at").M.id = original.M.id)
        created_cells);

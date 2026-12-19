@@ -10,13 +10,27 @@ case "${1:-}" in
     files=("$rtc"/*.lean "$outliner"/*.lean)
     ;;
   Veil)
+    case "${3:-}" in
+      db-sync)
+        files=("$rtc"/veil/*.lean)
+        ;;
+      outliner)
+        files=("$outliner"/veil/*.lean)
+        ;;
+      "")
+        files=("$rtc"/veil/*.lean "$outliner"/veil/*.lean)
+        ;;
+      *)
+        echo "Usage: bash $0 Lean | Veil <veil-directory> [db-sync|outliner]" >&2
+        exit 2
+        ;;
+    esac
     cd "${2:?Expected a Veil checkout}"
     lake build Veil
-    files=("$rtc"/veil/*.lean "$outliner"/veil/*.lean)
     run=(lake env)
     ;;
   *)
-    echo "Usage: bash $0 Lean | Veil <veil-directory>" >&2
+    echo "Usage: bash $0 Lean | Veil <veil-directory> [db-sync|outliner]" >&2
     exit 2
     ;;
 esac

@@ -248,8 +248,10 @@ let commit_cal p =
   let d = day_date p in
   match p.kind with
   | Cal_insert _ ->
+      let title = Dates.journal_title_of d in
+      Ops.ensure_journal title;
       let nv, caret =
-        insert_at_trigger p ("[[" ^ Dates.journal_title_of d ^ "]]")
+        insert_at_trigger p ("[[" ^ title ^ "]]")
       in
       Ops.schedule_save p.uuid nv;
       close_popup p ~focus_caret:caret

@@ -600,20 +600,25 @@ let test_left_sidebar () =
     S.press (s ()) header.M.id;
     group
   in
+  let body_inert group value =
+    subtree_contains group (fun n ->
+      has_tok n "bd"
+      && Hashtbl.find_opt n.M.props "inert" = Some (Wv.BoolValue value))
+  in
   let recent = collapse_group "recent" in
-  check "collapsing Recent removes its body on every host"
-    (not (subtree_contains recent (fun n -> has_tok n "bd")));
+  check "collapsing Recent suspends its rows during the transition"
+    (body_inert recent true);
   check "collapsing Recent preserves Favorites" (find_where (fun n -> has_tok n "favorite-item") <> []);
   Runtime.signal_set st.Sidebar_state.recents
     [sidebar_page ~uuid:"rec-new" "Updated Recent Page"];
   check "updating a collapsed group does not expose its rows"
-    (find_where (fun n -> has_tok n "recent-item") = []);
+    (body_inert recent true);
   ignore (collapse_group "recent");
+  check "expanding Recent restores interaction" (body_inert recent false);
   at_least "text:\"Updated Recent Page\"" 1;
   let favorite = collapse_group "favorites" in
   check "Favorites collapses independently"
-    (not (subtree_contains favorite (fun n -> has_tok n "bd"))
-     && find_where (fun n -> has_tok n "recent-item") <> []);
+    (body_inert favorite true && body_inert recent false);
   ignore (collapse_group "favorites");
   at_least "text:\"Fav Page\"" 1;
   let favorites = Runtime.signal_get st.favorites and recents = Runtime.signal_get st.recents in
@@ -3012,6 +3017,65 @@ let test_empty_published_home (host : Edit_flow_test.host) =
       Js.Promise.resolve ()) navigation in
   Js.Promise.catch (fun _ -> restore (); result) result
 
+let test_upload_encryption_choice (host : Edit_flow_test.host) =
+  let repo = "logseq_db_test" in
+  let previous_worker = !Runtime.worker and previous_reader = !Runtime.read_model in
+  let upload_args = ref None in
+  let cleanup () =
+    Dialogs_state.close_confirm ();
+    Runtime.worker := previous_worker;
+    Runtime.read_model := previous_reader
+  in
+  (match previous_worker with
+   | None ->
+       check "upload encryption test worker" false;
+       Js.Promise.resolve ()
+   | Some worker ->
+       Runtime.worker := Some { worker with Worker_client.invoke_fn = (fun name args ->
+         if name = "thread-api/db-sync-upload-graph" then begin
+           upload_args := Some args;
+           Js.Promise.resolve (Wire.Map [])
+         end else worker.invoke_fn name args) };
+       Runtime.read_model := (fun () ->
+         { Model.initial with repo = Some repo; repos = [ repo ] });
+       Graphs_ops.ask_upload ~initial_e2ee:false repo;
+       flush ();
+       (match find_attr "id" "rtc-upload-graph-e2ee" with
+        | [box] ->
+            attr_eq "upload checkbox has the visible caption as its name"
+              box "aria-label" (I18n.t "graph/encrypt-data-label");
+            check "an explicit unencrypted choice starts unchecked"
+              (Hashtbl.find_opt box.M.props "checked" = Some (Wv.BoolValue false))
+        | _ -> check "existing graph upload checkbox" false);
+       Dialogs_state.close_confirm ();
+       flush ();
+       check "cancelling skips upload" (!upload_args = None);
+       Graphs_ops.ask_upload repo;
+       flush ();
+       let checkbox = find_attr "id" "rtc-upload-graph-e2ee" in
+       (match checkbox with
+        | [box] ->
+            check "local graph upload encryption defaults on"
+              (Hashtbl.find_opt box.M.props "checked" = Some (Wv.BoolValue true));
+            S.toggle (s ()) box.M.id false;
+            flush ();
+            (match List.find_opt (fun n ->
+                 n.M.kind = "button" && M.string_prop n "text" = Some (I18n.t "ui/confirm"))
+                 (M.all_nodes (tree ())) with
+             | Some confirm -> click_node confirm
+             | None -> check "local graph upload confirm button" false)
+        | _ -> check "local graph upload encryption checkbox" false);
+       let result = host.wait_ms 0
+       |> Js.Promise.then_ (fun () ->
+         check "local graph upload threads the unencrypted choice"
+           (match !upload_args with
+            | Some [ Wire.String uploaded_repo; Wire.Bool false ] -> uploaded_repo = repo
+            | _ -> false);
+         cleanup ();
+         Js.Promise.resolve ())
+       in
+       Js.Promise.catch (fun _ -> cleanup (); result) result)
+
 let test_directory_import_preview (host : Edit_flow_test.host) =
   let read () = Ui_task.resolve "- A note" in
   let file path : Ui_services.file =
@@ -3140,6 +3204,7 @@ let run ~finish =
                       let operation =
                         try Edit_flow_test.async_stage host
                             |> Js.Promise.then_ (fun () -> test_empty_published_home host)
+                            |> Js.Promise.then_ (fun () -> test_upload_encryption_choice host)
                             |> Js.Promise.then_ (fun () -> test_directory_import_preview host)
                         with error -> cleanup (); raise error
                       in

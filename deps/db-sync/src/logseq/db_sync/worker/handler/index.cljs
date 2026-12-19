@@ -50,6 +50,7 @@
   (p/do!
    (index/<graph-delete-metadata! db graph-id)
    (<delete-graph-storage! env url graph-id)
+   ;; D1 enqueues R2 cleanup atomically with removal of the graph row.
    (index/<graph-delete-index-entry! db graph-id)))
 
 (defn- transit->base64

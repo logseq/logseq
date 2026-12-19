@@ -296,16 +296,9 @@ let members_view ms ~in_settings ~repo ~session : t =
     let start_sync () =
       (* Same confirm-then-upload flow as the header cloud button, with
          a members refresh once the upload lands the remote id. *)
-      Dialogs_state.ask
-        ~title:""
-        ~desc:(I18n.t1 "graph/upload-local-confirm-desc" (Graphs_ops.short_name repo))
-        ~on_confirm:(fun () ->
-          ignore
-            ((let* () = Graphs_ops.upload repo in
-              if current () then refresh ();
-              Js.Promise.resolve ())
-             |> Js.Promise.catch (fun _ -> Js.Promise.resolve ())))
-        ()
+      Graphs_ops.ask_upload
+        ~after_upload:(fun () -> if current () then refresh ())
+        repo
     in
     let submit uuid =
       let email = String.trim (Runtime.signal_get email_st) in

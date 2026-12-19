@@ -770,11 +770,17 @@ let set_lang_pref code =
   local_storage_set "preferred-language" (storage_quote code)
 
 let document_refresh : (unit -> unit) option ref = ref None
+let document_restart : (unit -> unit) option ref = ref None
 
 let doc_reload () =
   match !document_refresh with
   | Some refresh -> refresh ()
   | None -> failwith "Native document is not mounted"
+
+let doc_restart () =
+  match !document_restart with
+  | Some restart -> restart ()
+  | None -> doc_reload ()
 
 (* wall-clock via Unix — mktime normalizes overflow the way the JS Date
    constructor does (month 13 -> January, day 0 -> previous month) *)
@@ -918,6 +924,7 @@ let install_ui_services ~paints_caret ~assert_owner ~request_flush ~dom ~timers 
         ; rm_data = body_rm_data
         ; set_title = set_document_title
         ; reload = doc_reload
+        ; restart = doc_restart
         }
     ; time =
         { now = (fun () -> Unix.gettimeofday () *. 1000.)

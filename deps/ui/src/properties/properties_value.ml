@@ -3,7 +3,7 @@
    Each cell is a semantic control per property type (web master's
    cell structure kept where it maps):
    - text:        the shared block editor, including autocomplete and
-                  soft newlines (Enter commits)
+                  soft newlines and outline splits
    - url:         a link with an inline field for empty values
    - number:      same, commit parses Float
    - checkbox:    LUI checkbox; toggle writes Bool
@@ -120,12 +120,12 @@ let () = Editor_state.close_property_editor := fun () -> !close_editor ()
 
 let set_scalar ctx ~ident ~value =
   ignore (let* _ = D.set_block_property ~block_uuid:ctx.block_uuid ~ident ~value in
-    S.refresh_entity ctx.block_uuid;
+    ctx.refresh ();
     Js.Promise.resolve ())
 
 let set_picker_value ctx ~ident ~value =
   ignore (let* _ = D.batch_set_property ~block_uuids:[ctx.block_uuid] ~ident ~value in
-    S.refresh_entity ctx.block_uuid;
+    ctx.refresh ();
     Js.Promise.resolve ())
 
 let select_reference ctx row id =
@@ -145,49 +145,43 @@ let save_text_value ctx row new_title =
   let ident = D.row_ident row |> Option.value ~default:"" in
   let value = D.row_value row in
   let title = String.trim new_title in
-  if title = "" then (
-    match D.ref_uuid value with
-    | Some uuid ->
-        D.delete_property_value ~block_uuid:ctx.block_uuid ~ident
-          ~value:(W.Uuid uuid)
-        |> ignore
-    | None when D.row_many row -> ()
-    | None ->
-        D.remove_block_property ~block_uuid:ctx.block_uuid ~ident
-        |> ignore;
-        S.refresh_all ())
-  else
-    match D.ref_uuid value with
-    | Some uuid ->
-        D.save_block ~uuid ~title |> ignore
-    | None ->
-        D.create_property_text_block ~block_uuid:ctx.block_uuid ~ident
-          ~title ~new_block_id:(Ui_services.env_random_uuid ()) ()
-        |> ignore;
-        S.refresh_all ()
+  let write action =
+    ignore (let* _ = action in
+      ctx.refresh ();
+      Js.Promise.resolve ()) in
+  match title, D.ref_uuid value with
+  | "", Some uuid ->
+      write (D.delete_property_value ~block_uuid:ctx.block_uuid ~ident ~value:(W.Uuid uuid))
+  | "", None when D.row_many row -> ()
+  | "", None -> write (D.remove_block_property ~block_uuid:ctx.block_uuid ~ident)
+  | _, Some uuid -> write (D.save_block ~uuid ~title)
+  | _, None ->
+      write (D.create_property_text_block ~block_uuid:ctx.block_uuid ~ident
+        ~title ~new_block_id:(Ui_services.env_random_uuid ()) ())
 
 let commit_or_cancel ctx row value =
   let ident = D.row_ident row |> Option.value ~default:"" in
   match D.row_type row with
   | "number" -> (
-      if String.trim value = "" then
+      if String.trim value = "" then (
         ignore (let* _ = D.remove_block_property ~block_uuid:ctx.block_uuid ~ident in
-          S.refresh_entity ctx.block_uuid;
-          Js.Promise.resolve ())
+          ctx.refresh ();
+          Js.Promise.resolve ());
+        true)
       else
         match D.number_of_text value with
-        | Some n -> set_scalar ctx ~ident ~value:(W.Float n)
-        | None -> ())
+        | Some n -> set_scalar ctx ~ident ~value:(W.Float n); true
+        | None -> false)
   | "string" | "json" ->
       ignore (let* _ =
         if String.trim value = "" then
           D.remove_block_property ~block_uuid:ctx.block_uuid ~ident
         else D.set_block_property ~block_uuid:ctx.block_uuid ~ident ~value:(W.String value)
         in
-        S.refresh_entity ctx.block_uuid;
-        Js.Promise.resolve ())
-  | _ -> save_text_value ctx row value;
-  ctx.refresh ()
+        ctx.refresh ();
+        Js.Promise.resolve ());
+      true
+  | _ -> save_text_value ctx row value; true
 
 (* ---------- date / datetime ---------- *)
 
@@ -542,7 +536,15 @@ let node_items_source ~block_uuid ~prop ~on_pick =
         if classes = [] then None else Some (scoped_class_ids data)
       in
       let* w = D.search_blocks ~limit ?node_class_ids q' in
-      Js.Promise.resolve (items_of w)
+      let found = items_of w in
+      if not scoped then Js.Promise.resolve found
+      else
+        (* Newly tagged nodes can appear in the selector before search
+           has indexed them. Keep matching suggestions selectable. *)
+        let* suggestions = initial in
+        let matches = Fuzzy.fuzzy_search ~extract:(fun it -> it.Sel.it_title)
+            ~limit suggestions q' in
+        Js.Promise.resolve (List.take limit (dedupe_by_key (found @ matches)))
     else if scoped || classes_only then
       let* items = initial in
       let results = Fuzzy.fuzzy_search ~extract:(fun it -> it.Sel.it_title) ~limit:100 items q' in
@@ -698,20 +700,27 @@ let closed_value_popup ~on_dismiss content =
 (* The label names an editable value for assistive technology. The
    displayed text is already readable, including links and line breaks. *)
 let value_attrs attrs = ("data-tooltip", "") :: attrs
+let edit_attrs attrs = ("data-table-edit", "true") :: value_attrs attrs
 
-let value_button ?data_attrs ~text ~on_press () : t =
+let value_button ?data_attrs ?(table_view = false) ~text ~on_press () : t =
   (* an empty value yields text:"" — a button with neither text nor
      accessibility label is rejected by the store and kills the mount
      batch, so keep a label plus the cljs "Empty" placeholder *)
   let empty = text = "" in
   let text = if empty then I18n.t "ui/empty" else text in
+  let content =
+    if table_view then
+      Lui_elements.text ~value:text ~min_width:0 ~white_space:`nowrap
+        ~overflow:`hidden ~text_overflow:`ellipsis []
+    else Lui_elements.text ~value:text ~white_space:`pre_wrap []
+  in
   Ui_components.with_props
     [Ui_components.Prop.height_auto; Ui_components.Prop.font_weight 400]
     (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0 ~text_alignment:`start ~label:text
        ~style_class:(if empty then "pv-scalar pdf-export-exclude" else "pv-scalar")
-       ~main:`start ~min_height:0 ~padding:0
+       ~main:`start ~min_height:0 ?min_width:(if table_view then Some 0 else None) ~padding:0
        ~foreground:"var(--ls-primary-text-color)"
-       ~data_attrs:(value_attrs (Option.value data_attrs ~default:[])) ~on_press [Lui_elements.text ~value:text ~white_space:`pre_wrap []])
+       ~data_attrs:(edit_attrs (Option.value data_attrs ~default:[])) ~on_press [content])
 
 (* Empty block-backed text properties are still click targets, but their
    visible contents are blank outside the class-schema description
@@ -722,7 +731,7 @@ let blank_value_button ?data_attrs ~on_press () : t =
        ~label:(I18n.t "ui/empty")
        ~style_class:"pv-scalar pdf-export-exclude" ~main:`start ~min_height:20 ~padding:0
        ~foreground:"var(--ls-primary-text-color)"
-       ~data_attrs:(value_attrs (Option.value data_attrs ~default:[])) ~on_press [Lui_elements.text ~value:"" []])
+       ~data_attrs:(edit_attrs (Option.value data_attrs ~default:[])) ~on_press [Lui_elements.text ~value:"" []])
 
 (* cljs property-empty-text-value shows only the property icon or
    line-dashed glyph; "Empty" is an accessibility label, not text. *)
@@ -737,12 +746,12 @@ let empty_value_button ?data_attrs row ~on_press () : t =
   Ui_components.with_props [Ui_components.Prop.height_auto]
     (Ui_components.button ~text:"" ~variant:`ghost ~grow:1.0 ~text_alignment:`start
        ~label:(I18n.t "ui/empty")
-       ~style_class:"pv-scalar empty-text-btn pdf-export-exclude" ~main:`start ~min_height:0 ~padding:0
+       ~style_class:"pv-scalar empty-text-btn pdf-export-exclude" ~main:`start ~min_height:0 ~min_width:0 ~padding:0
        ~foreground:"var(--ls-primary-text-color)"
-       ~data_attrs:(value_attrs (Option.value data_attrs ~default:[])) ~on_press [icon_el])
+       ~data_attrs:(edit_attrs (Option.value data_attrs ~default:[])) ~on_press [icon_el])
 
 (* text/number cell: ghost button <-> autofocused text_field *)
-let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
+let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ?(table_view = false) ctx row : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let ident = D.row_ident row |> Option.value ~default:"" in
@@ -761,14 +770,21 @@ let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
         || has_active_edit ctx row)
        && Editor_state.editing () = None)
   in
-  let buffer = Signal.state sched initial in
+  let buffer = Signal.state sched (if has_active_edit ctx row then edit_buffer ctx row else initial) in
+  let finish () =
+    clear_active_edit ctx row;
+    Runtime.signal_set editing false
+  in
+  let cancel () =
+    Runtime.signal_set buffer initial;
+    finish ()
+  in
+  let submit value =
+    if commit_or_cancel ctx row value then (finish (); true)
+    else (S.toast_error (I18n.t "property/invalid-number"); false)
+  in
   let commit () =
-    if not (Runtime.signal_get editing) then ()
-    else (
-      let v = Runtime.signal_get buffer in
-      clear_active_edit ctx row;
-      Runtime.signal_set editing false;
-      commit_or_cancel ctx row v)
+    if Runtime.signal_get editing && not (submit (Runtime.signal_get buffer)) then cancel ()
   in
   let open_editor ~steal () =
     !close_editor ();
@@ -779,12 +795,12 @@ let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
     if steal then !(Editor_state.close_block_editor) ()
   in
   if Runtime.signal_get editing then (
-    add_active_edit ctx row;
+    if not (has_active_edit ctx row) then add_active_edit ctx row;
     close_editor := commit);
   let display =
     let on_press _ = open_editor ~steal:true () in
     if initial = "" then empty_value_button row ~on_press ()
-    else value_button ~text:initial ~on_press ()
+    else value_button ~table_view ~text:initial ~on_press ()
   in
   let display = if bottom_pill then
       Ui_components.with_props [Ui_components.Prop.height 20;
@@ -804,7 +820,8 @@ let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
           let on_key (ev : Ui_services.ev) =
             if !live && Runtime.signal_get editing && has_active_edit ctx row
                && (ev.key = Some "Escape"
-                   || (List.mem (D.row_type row) ["number"; "string"] && List.mem ev.key [Some "ArrowUp"; Some "ArrowDown"]))
+                   || (not table_view && List.mem (D.row_type row) ["number"; "string"]
+                       && List.mem ev.key [Some "ArrowUp"; Some "ArrowDown"]))
                && not (ev.composing || ev.repeat || ev.default_prevented
                  || ev.shift || ev.ctrl || ev.meta || ev.alt)
                && not (S.overlay_open ()) then
@@ -814,19 +831,17 @@ let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
                   && target.contains focused && focused.contains target ->
                   ev.prevent_default ();
                   ev.stop_immediate ();
-                  if ev.key = Some "Escape" && D.row_type row = "string" then (
-                    clear_active_edit ctx row;
-                    Runtime.signal_set buffer initial;
-                    Runtime.signal_set editing false)
-                  else (
-                    let value = target.value () in
-                    Signal.set buffer value;
-                    set_edit_buffer ctx row value;
-                    commit ();
-                    if ev.key <> Some "Escape" then
+                  let origin = target.closest "[data-table-keyboard-nav], [data-property-nav]" in
+                  let done_editing =
+                    if ev.key = Some "Escape" && scalar then (cancel (); true)
+                    else submit (target.value ()) in
+                  if done_editing then
+                    if ev.key = Some "Escape" then
+                      Option.iter (fun (el : Ui_services.el) -> el.focus ()) origin
+                    else
                       ignore (Editor_actions.move_boundary ~horizontal:false
                         ~up:(ev.key = Some "ArrowUp") ~caret:0
-                        (`Control (ctx.jump_owner, navigation_id ctx row))))
+                        (`Control (ctx.jump_owner, navigation_id ctx row)))
               | _ -> ()
           in
           let off = (Ui_services.get ()).dom.subscribe_window_event "keydown" on_key in
@@ -841,7 +856,14 @@ let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
               | t ->
                   Signal.set buffer t;
                   set_edit_buffer ctx row t)
-            ~on_submit:(fun _ -> commit ())
+            ~on_submit:(fun _ ->
+              if Runtime.signal_get editing then
+                match Ui_services.dom_active_element () with
+                | Some field when scalar && field.attr "id" = Some field_id ->
+                    let origin = field.closest "[data-table-keyboard-nav], [data-property-nav]" in
+                    if submit (field.value ()) then
+                      Option.iter (fun (el : Ui_services.el) -> el.focus ()) origin
+                | _ -> commit ())
             [])))
      ]))
 
@@ -902,7 +924,7 @@ let editable_press ~scope detail =
          | None -> true)
   | None -> true
 
-let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
+let text_edit_cell ?(jump_target = true) ?(compact = false) ?successor_scope ?focused_root ctx row : t =
  Lui_elements.scoped (fun context ->
   Editor_state.ensure context;
   let ident = Option.get (D.row_ident row) in
@@ -924,7 +946,8 @@ let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
          (Editor_state.on_committed_title source_uuid (fun title ->
             latest_block := {!latest_block with Model.block_title = title}));
        Signal.on_dispose context.Lui_ui.ui_scope
-         (Editor_state.register_block_source ~scope ~kind:Editor_state.Field_editor ?successor_scope
+         (Editor_state.register_block_source ~scope ~kind:Editor_state.Field_editor
+            ?successor_scope ?focused_root
             (fun () -> [!latest_block]));
        latest_block) uuid
   in
@@ -997,7 +1020,13 @@ let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
                      if contains_substring title "{{cloze" then None else Some title in
                    let content =
                      match Render_inline.plain_text ~allow_newlines:true title with
+                     | Some value when compact ->
+                         text ~value ~min_width:0 ~white_space:`nowrap
+                           ~overflow:`hidden ~text_overflow:`ellipsis []
                      | Some value -> text ~value ~white_space:`pre_wrap []
+                     | None when compact ->
+                         paragraph ~as_:`Span ~truncate:true
+                           (Render_inline.parse ?self:uuid ~table:true title)
                      | None ->
                          Render_inline.title_span ~style_class:"property-value-title"
                            (Render_inline.parse ?self:uuid
@@ -1009,10 +1038,11 @@ let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
                       Ui_components.Prop.hover_background "transparent";
                       Ui_components.Prop.white_space `pre_wrap; Ui_components.Prop.user_select `text;
                       Ui_components.Prop.cursor `text]
-                     (Ui_components.button ?label ~text:"" ~variant:`ghost ~grow:1.0
+                     (Ui_components.button ?label ?tooltip:(if compact then label else None)
+                        ~text:"" ~variant:`ghost ~grow:1.0
                         ~text_alignment:`start ~style_class:"pv-scalar"
                         ~main:`start ~min_height:24 ~min_width:0 ~padding:0
-                        ~foreground:"var(--ls-primary-text-color)" ~data_attrs:(value_attrs data_attrs)
+                        ~foreground:"var(--ls-primary-text-color)" ~data_attrs:(edit_attrs data_attrs)
                         ~on_press_detail:note_mouse_press
                         ~on_press:(fun _ -> press ())
                         [ column ~grow:1.0 ~min_width:0 [ content ] ])
@@ -1026,18 +1056,22 @@ let text_edit_cell ?(jump_target = true) ?successor_scope ctx row : t =
                ~owner:ctx.jump_owner ~activate content)
          (Editor_state.editing_target_sig ()) ]))
 
+let write_checkbox ctx row checked =
+  let ident = D.row_ident row |> Option.value ~default:"" in
+  set_picker_value ctx ~ident ~value:(W.Bool checked)
+
+let toggle_checkbox ctx row =
+  let row = D.row_with_effective_value row in
+  let checked = match D.row_value row with W.Bool b -> b | _ -> false in
+  write_checkbox ctx row (not checked)
+
 let checkbox_view ?(jump_target = true) ctx row : t =
-  let value = D.row_value row in
-  let checked = match value with W.Bool b -> b | _ -> false in
-  let activate () = set_picker_value ctx
-      ~ident:(D.row_ident row |> Option.value ~default:"") ~value:(W.Bool (not checked)) in
+  let checked = match D.row_value row with W.Bool b -> b | _ -> false in
+  let activate () = toggle_checkbox ctx row in
   value_target ctx row ~enabled:jump_target ~key:("value-" ^ ctx.owner_key ^ "-" ^ D.row_title row)
     ~owner:ctx.jump_owner ~activate (Ui_components.checkbox ~checked
-    ~on_toggle:(fun ev ->
-      match ev with
-      | b ->
-          let ident = D.row_ident row |> Option.value ~default:"" in
-          set_picker_value ctx ~ident ~value:(W.Bool b))
+    ~label:(D.row_title row) ~data_attrs:["data-table-edit", "true"]
+    ~on_toggle:(write_checkbox ctx row)
     [])
 
 (* ---------- repeat column (cljs repeat-setting) ----------
@@ -1374,7 +1408,6 @@ let date_picker_pop ~anchor_target ctx ~ident ~is_datetime ~value ~on_dismiss : 
   Signal.on_dispose context.Lui_ui.ui_scope (fun () -> alive := false);
   let dismiss = on_dismiss in
   let on_dismiss () = if !alive then (alive := false; dismiss ()) in
-  (Ui_parts.string_prop Lui_protocol.AnchorTarget ~value:anchor_target
   (Ui_components.with_props [Ui_components.Prop.overflow `auto;Ui_components.card_shadow]
   (popover ~target:(Anchor {side = `below; source; align = `start; offset = 0.; align_offset = 0.})
     ~max_height:(max 0 (int_of_float (Ui_services.dom_viewport_height ())-16))
@@ -1390,7 +1423,7 @@ let date_picker_pop ~anchor_target ctx ~ident ~is_datetime ~value ~on_dismiss : 
            ~value:(W.Keyword "logseq.property/empty-placeholder") in
            S.refresh_all ();
            on_dismiss ();
-           Js.Promise.resolve ())) ~on_dismiss]))))
+           Js.Promise.resolve ())) ~on_dismiss])))
 
 let date_view ?panel_active ?(jump_target = true) ?(bottom_pill = false) ?(bottom_expanded = false) ?raw_value
     ~(hover : bool Signal.state option) ctx row : t =
@@ -1549,7 +1582,7 @@ let date_view ?panel_active ?(jump_target = true) ?(bottom_pill = false) ?(botto
             [Ui_components.Prop.hover_background "transparent"]
             (Ui_components.button ~text:"" ~variant:`ghost ~height:24 ~padding:0 ~grow:1.
                ~background:"transparent" ~label:(I18n.t "ui/edit")
-               ~style_class:"pdf-export-exclude"
+               ~data_attrs:["data-table-edit", "true"] ~style_class:"pdf-export-exclude"
                ~main:`end_ ~on_press:(fun _ -> open_picker ())
                (match panel_active with
                 | None -> []
@@ -1956,7 +1989,7 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
                                         let keys = if remove then List.filter ((<>) key) keys
                                           else if many then key :: List.filter ((<>) key) keys else [key] in
                                         if alive_popup () then Runtime.signal_set selected keys;
-                                        S.refresh_entity ctx.block_uuid;
+                                        ctx.refresh ();
                                         if not many || keys = [] then close ();
                                         Js.Promise.resolve ())))
                              | None -> None))
@@ -1965,7 +1998,7 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
                    let items = if many || D.value_empty_p current then items else items @ [ Sel.item ~icon:"x" (I18n.t "property/clear-value")
                        (fun () ->
                           ignore (let* _ = D.remove_block_property ~block_uuid:ctx.block_uuid ~ident in
-                                  S.refresh_entity ctx.block_uuid;
+                                  ctx.refresh ();
                                   Js.Promise.resolve ());
                           close ()) ] in
                    if alive_popup () then (
@@ -1997,7 +2030,7 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
             ~accessibility_identifier:anchor_id
             ?height:(if many then None else Some height) ~min_height:height
             ~padding_horizontal:0 ~padding_vertical:0 ~main:(if icon_only then `center else `start)
-            ~cross:`center ~style_class:"pv-closed-value"
+            ~cross:`center ~style_class:"pv-closed-value" ~data_attrs:["data-table-edit", "true"]
          ~on_press:(fun _ -> activate ())
          [ Lui_elements.row ~gap:4 ~cross:`center ~min_width:0 ~flex_wrap:`wrap
              (if many && not (D.value_empty_p value) then
@@ -2070,7 +2103,7 @@ let node_view ~positioned ?(jump_target = true) ?(surface = `Default) ?(bottom_p
                      if not many || (table_view && remove
                        && List.length (D.value_elems !opening_value) <= 1)
                      then close ());
-                   S.refresh_entity ctx.block_uuid;
+                   ctx.refresh ();
                    Js.Promise.resolve ()));
              let load () =
                let opening, initial_choices, on_search, expand =
@@ -2099,7 +2132,7 @@ let node_view ~positioned ?(jump_target = true) ?(surface = `Default) ?(bottom_p
                           (fun () ->
                             ignore (let* _ = D.remove_block_property ~block_uuid:ctx.block_uuid ~ident in
                               close ();
-                              S.refresh_entity ctx.block_uuid;
+                              ctx.refresh ();
                               Js.Promise.resolve ()))]
                    in
                    opening_value := value;
@@ -2191,6 +2224,7 @@ let node_view ~positioned ?(jump_target = true) ?(surface = `Default) ?(bottom_p
         ~height:table_value_height ~min_height:table_value_height ~min_width:0
         ~padding:0 ~main:`start ~style:table_picker_style
         ~style_class:"empty-text-btn pdf-export-exclude"
+        ~data_attrs:["data-table-edit", "true"]
         ~on_press:(fun _ -> activate ()) []
     else
       Ui_components.button ~text:"" ~variant:`ghost
@@ -2261,7 +2295,7 @@ let many_number_values_view ~jump_target ctx row : t =
         ignore (Js.Promise.then_ (fun _ ->
           if not (owned ()) then Js.Promise.resolve () else
           let* _ = read_selected () in
-          if owned () then S.refresh_entity ctx.block_uuid;
+          if owned () then ctx.refresh ();
           Js.Promise.resolve ()) action)
       in
       let pick id =
@@ -2304,11 +2338,20 @@ let many_number_values_view ~jump_target ctx row : t =
 let read_only_in_table property =
   Ui_services.env_publishing () || W.get property "logseq.property/public?" = Some (W.Bool false)
 
+let with_refresh ~table_view ctx =
+  let refresh () =
+    S.refresh_entity ctx.block_uuid;
+    if table_view then ctx.refresh ()
+  in
+  { ctx with refresh }
+
 (* Panel and pill controls have different hover boundaries. *)
 let rec view ?panel_active ?(jump_target = true) ?(positioned = false) ?(table_view = false)
+    ?(compact = false)
     ?(bottom_pill = false) ?(bottom_expanded = false) ?(positioned_icon_size = 18.)
     ?(panel_indent = false) ~(hover : bool Signal.state option)
     ctx row : t =
+  let ctx = with_refresh ~table_view ctx in
   let row' = D.row_with_effective_value row in
   let ty = D.row_type row' in
   let ident = D.row_ident row' |> Option.value ~default:"" in
@@ -2338,7 +2381,7 @@ let rec view ?panel_active ?(jump_target = true) ?(positioned = false) ?(table_v
   else if D.row_closed_values row' <> [] then closed_value_view ~jump_target
     ~icon_size:positioned_icon_size ~positioned ~table_view ~bottom_pill ctx row'
   else if D.row_many row' && List.mem ty ["default";"url"] then
-    if table_view then table_many_text_values_view ctx row
+    if table_view then table_many_text_values_view ~compact ctx row
     else many_text_values_view ~jump_target ~panel_indent ctx row
   else if ty = "default" && D.ref_is_page (D.row_value row) then
     let target = Option.get (D.ref_uuid (D.row_value row)) in
@@ -2353,13 +2396,13 @@ let rec view ?panel_active ?(jump_target = true) ?(positioned = false) ?(table_v
     | "checkbox" -> checkbox_view ~jump_target ctx row'
     | "number" ->
         if D.row_many row then many_number_values_view ~jump_target ctx row'
-        else scalar_edit_cell ~jump_target ~bottom_pill ctx row'
+        else scalar_edit_cell ~jump_target ~bottom_pill ~table_view ctx row'
     | "date" | "datetime" ->
         date_view ?panel_active ~jump_target ~bottom_pill ~bottom_expanded
           ~raw_value:(D.row_value row) ~hover ctx row'
     | "url" when ident <> Publish_view.published_url_ident
                  && D.ref_uuid (D.row_value row) <> None ->
-        let cell = text_edit_cell ~jump_target ctx row in
+        let cell = text_edit_cell ~compact ~jump_target ctx row in
         if panel_indent then block_value_wrap ~panel_indent cell else cell
     | "url" -> url_view ~jump_target ~panel_indent ctx row'
     | "node" | "asset" | "page" | "class" | "property" ->
@@ -2376,12 +2419,12 @@ let rec view ?panel_active ?(jump_target = true) ?(positioned = false) ?(table_v
         text ~value:display ~white_space:`pre_wrap []
     | _ ->
         let cell = if ty = "default" && not (D.row_many row)
-          then text_edit_cell ~jump_target ctx row
-          else scalar_edit_cell ~jump_target ~bottom_pill ctx row' in
+          then text_edit_cell ~compact ~jump_target ctx row
+          else scalar_edit_cell ~jump_target ~bottom_pill ~table_view ctx row' in
         (* cljs embeds every non-closed scalar value in a
            .property-block-container .ls-block row — control-wrap bullet
            + content; empty values show only .property-panel-bullet *)
-        if ty = "default" && not (D.value_empty_p (D.row_value row))
+        if not compact && ty = "default" && not (D.value_empty_p (D.row_value row))
         then block_value_wrap ~panel_indent cell
         else cell
     in
@@ -2393,11 +2436,18 @@ and many_text_values_view ~jump_target ~panel_indent ctx row : t =
   | [] -> text_edit_cell ~jump_target ctx (D.row_with_value row W.Nil)
   | values ->
       let ident = Option.get (D.row_ident row) in
-      let successor_scope uuid = text_editor_scope (occurrence ctx uuid) ident in
-      let render (owner, _, value, depth) =
-        let successor_scope = if depth = 0 && D.row_many row then Some successor_scope else None in
+      (* Schema descriptions and configured defaults expose only the root.
+         Splitting there would hide the suffix in an unrendered child. *)
+      let successor_scope =
+        if ctx.class_schema || ident = "logseq.property/default-value" then None
+        else Some (fun uuid -> text_editor_scope (occurrence ctx uuid) ident) in
+      let render (owner, uuid, value, depth) =
+        (* A single text value is the root of its own outline. Multiple
+           values and ordinary descendants can have siblings. *)
+        let focused_root =
+          if depth = 0 && not (D.row_many row) then Some uuid else None in
         let cell = block_value_wrap ~panel_indent
-            (text_edit_cell ~jump_target ?successor_scope owner (D.row_with_value row value)) in
+            (text_edit_cell ~jump_target ?successor_scope ?focused_root owner (D.row_with_value row value)) in
         if depth = 0 then cell
         else column ~margin_left:(depth * 30) ~min_width:0 [cell] in
       match values with
@@ -2407,7 +2457,7 @@ and many_text_values_view ~jump_target ~panel_indent ctx row : t =
 (* Master renders many-valued text properties as one inline, comma-separated
    table cell. The full vertical block editors live in the cell editor popup;
    mounting them directly in the fixed-height row overflows and overlaps. *)
-and table_many_text_values_view ctx row : t =
+and table_many_text_values_view ~compact ctx row : t =
  Lui_elements.scoped (fun _ ->
   let ident = D.row_ident row |> Option.value ~default:"" in
   let anchor_id =
@@ -2453,7 +2503,14 @@ and table_many_text_values_view ctx row : t =
       (Lui_elements.text ~value:"," [])
   in
   let value_parts =
-    List.concat
+    match values with
+    | (_, first) :: rest when compact ->
+        paragraph ~as_:`Span ~truncate:true ~grow:1.
+          (Render_inline.parse ~table:true (D.ref_title first))
+        :: (if rest = [] then [] else
+            [Lui_elements.text ~value:("+" ^ string_of_int (List.length rest))
+               ~foreground:"muted-foreground" ~white_space:`nowrap []])
+    | _ -> List.concat
       (List.mapi
          (fun index (_, value) ->
             let rendered =
@@ -2469,7 +2526,8 @@ and table_many_text_values_view ctx row : t =
   Ui_parts.pressable ~on_press:(fun _ -> activate ())
     (Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
        (Lui_elements.row ~grow:1. ~min_width:0 ~height:32 ~cross:`center
-          ~flex_wrap:`nowrap ~accessibility_identifier:anchor_id value_parts)))
+          ~flex_wrap:`nowrap ~accessibility_identifier:anchor_id
+          ~data_attrs:["data-table-edit", "true"] value_parts)))
 
 (* :logseq.property/icon's editing cell is the icon picker, not a
    text/closed-value editor — the {:type :id} map value can't be
@@ -2518,7 +2576,8 @@ and icon_view ?(jump_target = true) ctx row : t =
          ~foreground:"var(--ls-primary-text-color)"
          ~text:(match icon with Some _ -> "" | None -> I18n.t "ui/empty")
          ~data_attrs:
-           [ ( "style"
+           [ ("data-table-edit", "true")
+           ; ( "style"
              , "height:auto;min-height:0;padding:0;line-height:20px;\
                 justify-content:flex-start" ) ]
          ~on_press:(fun _ -> activate ())

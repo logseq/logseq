@@ -7349,6 +7349,77 @@ let test_apply_history_action_undo_replays_move_blocks_nested_lookup_ref () =
                  = Some target_parent_uuid)
           | None -> Alcotest.fail "child missing"))
 
+(* Derived asset measurement is intrinsic metadata of the asset entity. It
+   must not invalidate the user action that inserted the asset. *)
+let test_asset_measurement_does_not_invalidate_insert_undo () =
+  preserve_state (fun () ->
+      let conn, ops, parent, _c1, _c2, _c3 = setup_parent_child () in
+      let parent_uuid = ent_block_uuid parent in
+      let asset_uuid = fresh_uuid () in
+      let seed_ident ?(extra = []) ident title =
+        Datascript.Entity
+          { db_id = None
+          ; attrs =
+              [ "db/ident", One_value (Keyword ident)
+              ; "block/uuid", One_value (Uuid (fresh_uuid ()))
+              ; "block/title", One_value (String title) ]
+              @ extra }
+      in
+      ignore
+        (Datascript.transact_conn conn
+           [ seed_ident "logseq.class/Asset" "Asset"
+           ; seed_ident
+               ~extra:
+                 [ "logseq.property/type", One_value (Keyword "raw-number") ]
+               "logseq.property.asset/width" "Image width"
+           ; seed_ident
+               ~extra:
+                 [ "logseq.property/type", One_value (Keyword "raw-number") ]
+               "logseq.property.asset/height" "Image height" ]);
+      with_datascript_conns conn (Some ops) (fun () ->
+          let insert =
+            Wire.Array
+              [ kw "insert-blocks"
+              ; Wire.Array
+                  [ Wire.Array
+                      [ wire_map
+                          [ "block/uuid", Wire.Uuid asset_uuid
+                          ; "block/title", Wire.String "image"
+                          ; "logseq.property.asset/type", Wire.String "png"
+                          ; "logseq.property.asset/size", Wire.Int 70
+                          ; "logseq.property.asset/checksum", Wire.String "checksum"
+                          ; "block/tags", Wire.Set [ kw "logseq.class/Asset" ] ] ]
+                  ; Wire.Uuid parent_uuid
+                  ; wire_map
+                      [ "sibling?", Wire.Bool true
+                      ; "keep-uuid?", Wire.Bool true ] ] ]
+          in
+          ignore
+            (apply_ops conn [ insert ]
+               (local_tx_meta_with_outliner_op "insert-blocks"));
+          let inserted = List.hd (Sync_apply.pending_txs test_repo ()) in
+          let measurement_opts =
+            Cljs_map.assoc (wire_map []) "db-sync/history-transparent?"
+              (Wire.Bool true)
+          in
+          let measurement property value =
+            Wire.Array
+              [ kw "set-block-property"
+              ; Wire.Array
+                  [ Wire.Uuid asset_uuid; kw property; Wire.Int value ] ]
+          in
+          ignore
+            (apply_ops conn
+               [ measurement "logseq.property.asset/width" 1
+               ; measurement "logseq.property.asset/height" 1 ]
+               measurement_opts);
+          check "measurement stays transparent to history"
+            (not (Sync_client_op.history_blocked test_repo inserted.tx_id));
+          let undo =
+            Sync_replay.apply_history_action test_repo inserted.tx_id true []
+          in
+          check "asset insertion remains undoable" (Result.is_ok undo)))
+
 (* cljs direct-outliner-core-insert-blocks-persists-insert-blocks-outliner-op-test *)
 let test_direct_outliner_core_insert_blocks_persists_insert_blocks_op () =
   preserve_state (fun () ->
@@ -19375,7 +19446,10 @@ let test_reopen_after_snapshot_graph_create_response_was_lost ~interrupt_local_a
                   check "a new server never receives the old creation request"
                     (!create_count = requests_before_resume);
                   Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String base ]);
-                  let result = await_task (Sync_upload.upload_graph test_repo) in
+                  ignore (await_error (Sync_upload.upload_graph ~graph_e2ee:true test_repo));
+                  check "changing encryption never replays an unencrypted creation"
+                    (!create_count = requests_before_resume);
+                  let result = await_task (Sync_upload.upload_graph ~graph_e2ee:false test_repo) in
                   check "upload resumed with only one graph identity"
                     (!create_count = requests_before_resume + 1
                      && Wire.get "graph-id" result = Wire.get "graph-id" (Option.get !remote));
@@ -19445,6 +19519,8 @@ let test_reopen_during_snapshot_staging ~via_reconnect () =
           reopen (fun sql ops ->
               let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
               with_datascript_conns conn (Some ops) (fun () ->
+                  ignore (await_error (Sync_upload.upload_graph ~graph_e2ee:true test_repo));
+                  check "changing encryption cannot reset an unencrypted staging attempt" (!reset_count = 1);
                   reopened := true;
                   if via_reconnect then begin
                     Sqlite.exec ops ~sql:"delete from sync_meta where key = 'local-tx'" ~bind:[||];
@@ -19568,6 +19644,8 @@ let test_reopen_after_snapshot_receipt_was_lost ?(final_reaches_server = true) (
                   check "captured edit stays in local history while the receipt is unknown"
                     (Sync_client_op.get_local_tx_entry test_repo (List.hd !captured_tx_ids) <> None);
                   reopened := true;
+                  ignore (await_error (Sync_upload.upload_graph ~graph_e2ee:true test_repo));
+                  check "changing encryption cannot finalize an unencrypted upload" (!resumed_requests = []);
                   check "reopen resolves publication" (resume ());
                   Alcotest.(check (list string)) "recovery finalizes in one request"
                     [ "POST" ] (List.rev !resumed_requests);
@@ -21371,6 +21449,9 @@ let () =
             "apply-history-action-undo-replays-move-blocks-with-nested-lookup-ref-id"
             `Quick
             test_apply_history_action_undo_replays_move_blocks_nested_lookup_ref
+        ; Alcotest.test_case
+            "asset-measurement-does-not-invalidate-insert-undo" `Quick
+            test_asset_measurement_does_not_invalidate_insert_undo
         ; Alcotest.test_case
             "direct-outliner-core-insert-blocks-persists-insert-blocks-outliner-op"
             `Quick

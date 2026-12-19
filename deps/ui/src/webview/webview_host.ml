@@ -418,6 +418,24 @@ let install_asset_services () =
             asset_delete = (fun path -> delete_task repo path);
           }
 
+(* ---------- host projection ---------- *)
+
+let host_info () =
+  let theme_mode =
+    match Ui_services.theme_mode () with
+    | "system" -> if Ui_services.theme_prefers_dark () then "dark" else "light"
+    | mode -> mode
+  in
+  Json.Object
+    [ "graph", Json.Object [ "repo", Json.String (Runtime.repo ()) ]
+    ; "preferences", Json.Object [ "themeMode", Json.String theme_mode ]
+    ; "viewport", Json.Object
+        [ "width", Json.Number (Ui_services.dom_viewport_width ())
+        ; "height", Json.Number (Ui_services.dom_viewport_height ()) ] ]
+
+let install_host_info () =
+  Plugin_broker.host_info_hook := Some host_info
+
 (* ---------- plugin navigation ---------- *)
 
 (* main-pane navigation matches the native hook: uuids route through the
@@ -451,6 +469,7 @@ let install () =
     installed := true;
     install_message_listener ();
     install_asset_services ();
+    install_host_info ();
     (match !(Plugin_broker.navigation_hook) with
      | Some _ -> ()
      | None -> Plugin_broker.navigation_hook := Some navigation_hook);

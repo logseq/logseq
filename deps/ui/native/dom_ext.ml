@@ -457,9 +457,12 @@ let export_png_hook
 
 type export_pdf_page_size = A4_pdf | Letter_pdf
 
+(* The PDF bytes are paired with a PNG rendering of their first page when
+   the platform can rasterize PDFs. The preview is proof that the exact
+   output bytes are readable, not a separately generated approximation. *)
 let request_pdf_export
     : (export_target -> page_size:export_pdf_page_size -> current:(unit -> bool)
-        -> complete:((string option, exn) result -> unit) -> unit) ref =
+        -> complete:(((string * string option) option, exn) result -> unit) -> unit) ref =
   ref (fun _ ~page_size:_ ~current:_ ~complete -> complete (Ok None))
 
 let doc_elements_provider : (unit -> Js.Json.t list) ref =

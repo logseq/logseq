@@ -395,7 +395,7 @@ let fragment_offset_at e ctx x y =
     let i = !best in
     let lo, hi = run_at ctx i in
     let id = ctx.nodes.(i) in
-    if cls_has e id "ed-tag-ref" then tag_boundary e id ~x:wx lo hi
+    if cls_has e id "ed-tag-ref" || cls_has e id "ed-block-ref" then tag_boundary e id ~x:wx lo hi
     else
       let text =
         Option.value ~default:"" (Lui_store.string_prop e.store id "text")
@@ -589,7 +589,7 @@ let editor_hit_at e ctx x y =
          | Some index -> wraps_after lines index && offset = lines.(index).ll_line.stop
          | None -> false) in
     let tag_hit id first last =
-      if cls_has e id "ed-tag-ref" then Some (tag_boundary e id ~x:wx first last)
+      if cls_has e id "ed-tag-ref" || cls_has e id "ed-block-ref" then Some (tag_boundary e id ~x:wx first last)
       else None
     in
     { offset = source_offset ~tag_hit ~before_opening:upstream ctx group surface ~bias:`Hit offset
@@ -1215,8 +1215,13 @@ let handle_editor_pointer e state ~path input =
         Ui.set_focused e.ui e.store ctx.sink;
         editor_focus_bid := Some bid;
         let action=if clicks>=2 then
+          (* Word selection needs an interior hit even on the trailing half. *)
+          let offset =
+            match Array.find_index (fun id -> List.mem id path && cls_has e id "ed-block-ref") ctx.nodes with
+            | Some i when i < Array.length ctx.runs -> fst ctx.runs.(i) + 2
+            | _ -> hit.offset in
           event ctx "dblclick" (String_map.empty
-            |> String_map.add "offset" (IntValue hit.offset)
+            |> String_map.add "offset" (IntValue offset)
             |> String_map.add "clicks" (IntValue clicks))
           else pointer ctx hit mods.shift in
         Some ((if focused then [] else [Focus_changed ctx.sink]) @ [action]))

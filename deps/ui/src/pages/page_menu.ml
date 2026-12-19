@@ -8,13 +8,12 @@ open Promise_ext
 
 
 
-let item key label on_click = Menu_item.el ~key ~label ~on_click ()
-
 (* cljs dropdown-menu-item renders its :icon before the title *)
-let icon_item ?(data_attrs = []) key label icon_name on_click =
-  Menu_item.el ~key ~label ~data_attrs
+let icon_item ?(data_attrs = []) ?disabled key label icon_name on_click =
+  Menu_item.el ~key ~label ~data_attrs ?disabled
     ~icon:(Icons.name_ref icon_name)
     ~on_click ()
+  |> Ui_components.with_props [Ui_components.Prop.disabled_opacity 0.5]
 
 let separator key = Menu_item.separator ~key ~mv:4 ~mh:(-4) ()
 
@@ -31,7 +30,8 @@ let public_item uuid : t = Lui_elements.scoped (fun ctx ->
     Js.Promise.resolve ());
   (reactive (function
     | None -> column []
-    | Some public -> item "public" (I18n.t (if public then "page/make-private" else "page/make-public"))
+    | Some public -> icon_item "public" (I18n.t (if public then "page/make-private" else "page/make-public"))
+        (if public then "lock" else "world")
         (fun () -> Runtime.send (Action.Page_menu_set None);
           ignore (Page_ops.set_public uuid (not public)))) (Signal.value value)))
 
@@ -45,7 +45,7 @@ let page_items (p : Model.page) =
     if p.page_built_in || String.lowercase_ascii p.page_title = "contents"
        || Ui_services.env_publishing () then []
     else
-      [ item "del" (I18n.t "page/delete") (fun () ->
+      [ icon_item "del" (I18n.t "page/delete") "trash" (fun () ->
             match p.page_uuid with
             | Some u ->
                 (* cljs: permanent wording for class/property entities
@@ -74,7 +74,7 @@ let page_items (p : Model.page) =
   let fav =
     match !Sidebar_state.st_ref, p.page_uuid with
     | Some st, Some uuid ->
-        [ Menu_item.el ~key:"fav"
+        [ Menu_item.el ~key:"fav" ~icon:(Icons.name_ref "star")
             ~label:(reactive (fun favorites ->
                 if List.exists (fun (page : Model.page) -> page.page_uuid=Some uuid) favorites
                 then (I18n.t "page/unfavorite") else (I18n.t "page/add-to-favorites"))
@@ -88,7 +88,7 @@ let page_items (p : Model.page) =
     match (Runtime.model ()).Model.route with
     | Model.Block_zoom _ -> []
     | _ ->
-        [ item "exp-page" (I18n.t "export/page") (fun () ->
+        [ icon_item "exp-page" (I18n.t "export/page") "file-export" (fun () ->
               Runtime.send (Action.Page_menu_set None);
               (match p.page_uuid with
                | Some u ->
@@ -100,7 +100,7 @@ let page_items (p : Model.page) =
   in
   let publish_page = match Ui_services.env_publishing (), p.page_uuid with
     | false, Some uuid ->
-      [item "pub-page" (I18n.t "publish/dialog-title") (fun () ->
+      [icon_item "pub-page" (I18n.t "publish/dialog-title") "world" (fun () ->
         Runtime.send (Action.Page_menu_set None);
         Publish_view.open_dialog uuid p.page_db_id)]
     | _ -> []
@@ -113,7 +113,7 @@ let page_items (p : Model.page) =
     | true, _, _ -> (
         match p.page_db_id with
         | Some id ->
-            [ item "cvt2p" (I18n.t "page.convert/tag-to-page-action") (fun () ->
+            [ icon_item "cvt2p" (I18n.t "page.convert/tag-to-page-action") "file-text" (fun () ->
                   Runtime.send (Action.Page_menu_set None);
                   Runtime.flush ();
                   let repo = Runtime.repo () in
@@ -127,7 +127,7 @@ let page_items (p : Model.page) =
     | false, true, _ -> (
         match p.page_db_id with
         | Some id ->
-            [ item "cvt" (I18n.t "page/convert-to-tag") (fun () ->
+            [ icon_item "cvt" (I18n.t "page/convert-to-tag") "tag" (fun () ->
                   Runtime.send (Action.Page_menu_set None);
                   ignore (Page_ops.convert_to_tag id)) ]
         | None -> [])
@@ -139,7 +139,7 @@ let page_items (p : Model.page) =
       Ui_services.storage_get "developer-mode"
     with
     | Some "true" | Some "\"true\"" ->
-        [ item "dev-page-data" "(Dev) Show page data" (fun () ->
+        [ icon_item "dev-page-data" "(Dev) Show page data" "code" (fun () ->
               Runtime.send (Action.Page_menu_set None);
               Exporter.show_data "dev/show-page-data" p.page_uuid) ]
     | _ -> []
@@ -151,7 +151,7 @@ let page_items (p : Model.page) =
     if Settings_state.plugin_system () then
       List.map
         (fun (pid, key, label) ->
-          item ("plugin-" ^ pid ^ "-" ^ key) label (fun () ->
+          icon_item ("plugin-" ^ pid ^ "-" ^ key) label "apps" (fun () ->
               Runtime.send (Action.Page_menu_set None);
               Plugin_host.exec_simple_command
                 ~ctx:
@@ -164,14 +164,14 @@ let page_items (p : Model.page) =
   let rename =
     match p.page_uuid, p.page_built_in, p.page_journal_day with
     | Some _, false, None ->
-        [ item "rename" (I18n.t "page/rename") (fun () ->
+        [ icon_item "rename" (I18n.t "page/rename") "pencil" (fun () ->
               Runtime.send (Action.Page_menu_set None);
               Runtime.send Action.Title_edit_start;
               Runtime.flush ()) ]
     | _ -> []
   in
   let copy_url = if Platform.desktop then
-      [item "copy-url" (I18n.t "page/copy-url") (fun () ->
+      [icon_item "copy-url" (I18n.t "page/copy-url") "link" (fun () ->
         Runtime.send (Action.Page_menu_set None); Page_ops.copy_url p.page_uuid)] else [] in
   let history =
     match p.page_uuid with
@@ -308,7 +308,7 @@ let global_items () =
         Sidebar_state.open_dialog "settings")
   ]
   @ (if Settings_state.plugin_system () then
-       [ icon_item "plugins" (I18n.t "nav/plugins") "apps" (fun () ->
+       [ icon_item ~disabled:true "plugins" (I18n.t "nav/plugins") "apps" (fun () ->
              close ();
              Sidebar_state.open_dialog "plugins") ]
      else [])

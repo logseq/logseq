@@ -100,6 +100,9 @@ type doc = {
   rm_data : string -> unit;
   set_title : string -> unit;
   reload : unit -> unit;
+  (* Restart the whole document/renderer when the host has a distinct
+     process-level restart path; otherwise same effect as reload. *)
+  restart : unit -> unit;
 }
 
 type date_fields = {
@@ -427,6 +430,7 @@ val doc_set_data : string -> string -> unit
 val doc_rm_data : string -> unit
 val doc_set_title : string -> unit
 val doc_reload : unit -> unit
+val doc_restart : unit -> unit
 
 val time_now : unit -> float
 val time_local_fields : float -> date_fields

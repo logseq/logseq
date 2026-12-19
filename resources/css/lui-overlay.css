@@ -1604,8 +1604,6 @@ select.form-select {
   opacity: 1;
 }
 
-/* position:sticky is not a LUI position value; background moved to a prop */
-
 .ls-table-row div,
 .ls-table-row span,
 .ls-table-row a {
@@ -1617,13 +1615,13 @@ select.form-select {
   overflow: hidden;
 }
 
-/* row wrappers cljs pins to the same 33px */
+/* Clip individual cells only. An overflow container here would anchor
+   sticky columns to the recycled row instead of the horizontal scroller. */
 .ls-table-rows div[data-index],
 .ls-table-rows div[data-item-index] {
   height: 33px;
   min-height: 33px;
   max-height: 33px;
-  overflow: hidden;
 }
 
 .ls-table-rows div[data-viewport-type='window'] {

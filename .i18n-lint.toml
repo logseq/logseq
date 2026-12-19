@@ -12,7 +12,7 @@
 project_root = ".."
 
 # OCaml translation calls are checked through compiler-libs by the BB task.
-ocaml_source_dirs = ["deps/ui/src", "deps/ui/subs", "deps/ui/native", "deps/ui/ocaml_host", "deps/db-worker/desktop"]
+ocaml_source_dirs = ["deps/ui/src", "deps/ui/subs", "deps/ui/native", "deps/ui/ocaml_host"]
 
 # Directories to scan (relative to project_root).
 include_dirs = [
@@ -326,9 +326,6 @@ always_used_key_patterns = [
   # Default view title keys resolved dynamically via default-view-title-key-by-feature-type.
   "^:view/linked-references",
   "^:view/unlinked-references",
-  # Electron context-menu label used by the OCaml electron main
-  # (deps/db-worker/desktop/electron_context_menu.ml).
-  "^:editor/paste$",
   # Emitted as :i18n-key payloads by the OCaml db-worker daemon
   # (deps/db-worker/lib/endpoint_export.ml, worker_db_validate.ml).
   "^:export/error-unexpected$",
@@ -394,9 +391,6 @@ ignore_key_namespaces = [
   "graph.validation",
   # Left sidebar nav keys derived from tag nav entries.
   "nav",
-  # Electron main-process keys consumed by the OCaml electron main
-  # (deps/db-worker/desktop/electron_i18n.ml), outside cljs scan scope.
-  "electron",
 ]
 
 # Map attribute keys whose keyword values are translation key references.

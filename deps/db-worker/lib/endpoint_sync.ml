@@ -32,6 +32,11 @@ let arg_bool args i default =
   | Wire.Bool b -> b
   | _ -> default
 
+let arg_bool_opt args i =
+  match arg args i with
+  | Wire.Bool b -> Some b
+  | _ -> None
+
 let arg_int_opt args i =
   match arg args i with
   | Wire.Int n -> Some n
@@ -120,7 +125,7 @@ let register_db_sync_list_remote_graphs () =
 
 let register_db_sync_upload_graph () =
   Dispatcher.register "thread-api/db-sync-upload-graph" (fun args ->
-       Sync_client.upload_graph (arg_str args 0))
+       Sync_client.upload_graph ?graph_e2ee:(arg_bool_opt args 1) (arg_str args 0))
 
 let register_db_sync_create_remote_graph () =
   Dispatcher.register "thread-api/db-sync-create-remote-graph" (fun args ->

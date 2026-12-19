@@ -165,6 +165,7 @@ let run () =
         ; rm_data = (fun name -> Hashtbl.remove datasets name)
         ; set_title = (fun t -> last_title := t)
         ; reload = (fun () -> incr reloads)
+        ; restart = (fun () -> incr reloads)
         }
     ; time = Helper_scenarios.fake_time
     ; log = { error = (fun _ -> incr errors); info = (fun _ -> incr infos)

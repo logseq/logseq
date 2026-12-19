@@ -146,7 +146,11 @@ let add_new_properties env title_prefix =
               in
               let* () = Keyboard.enter env in
               Util.double_esc env
-          | "Checkbox" | "URL" -> Js.Promise.resolve ()
+          | "Checkbox" -> Js.Promise.resolve ()
+          | "URL" ->
+              let* () = Pw.wait_for env
+                (Printf.sprintf ".property-pair:has-text('%s') .ed-input:focus" property_name) in
+              Keyboard.esc env
           | "Node" ->
               let* () =
                 Pw.click_l (Util.get_by_text env "Skip choosing tag" false)

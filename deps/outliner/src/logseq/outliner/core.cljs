@@ -1189,17 +1189,26 @@
                    :else (conj result block))))
         result))))
 
-(defn- asset-replaceable-placeholder?
-  "Only discard plain, unreferenced placeholders when restoring an asset."
-  [db block]
+(defn- unreferenced-placeholder?
+  [db block extra-attrs]
   (and (not-any? (fn [[attr schema]]
                    (and (= :db.type/ref (:db/valueType schema))
                         (seq (d/datoms db :avet attr (:db/id block)))))
                  (:schema db))
-       (every? #{:db/id :block/uuid :block/title :block/parent :block/page :block/order
-                 :block/created-at :block/updated-at :block/tx-id
-                 :logseq.property/created-by-ref :logseq.property/updated-by-ref}
+       (every? (into #{:db/id :block/uuid :block/title :block/parent :block/page :block/order
+                       :block/created-at :block/updated-at :block/tx-id
+                       :logseq.property/created-by-ref :logseq.property/updated-by-ref}
+                     extra-attrs)
                (keys block))))
+
+(defn- empty-library-page?
+  [db page]
+  (and (= "" (:block/name page))
+       (string/blank? (:block/title page))
+       (ldb/internal-page? page)
+       (= 1 (count (:block/tags page)))
+       (ldb/page-in-library? db page)
+       (unreferenced-placeholder? db page #{:block/name :block/tags :block/refs})))
 
 (defn- validate-insert-tree-uuids!
   [db blocks]
@@ -1282,7 +1291,7 @@
          replace-empty-target? (and (not (ldb/asset? target-block))
                                    (or (not (ldb/asset? (first blocks)))
                                        (= (:block/uuid (first blocks)) (:block/uuid target-block))
-                                       (asset-replaceable-placeholder? db target-block))
+                                       (unreferenced-placeholder? db target-block nil))
                                    (if (and (some? replace-empty-target?)
                                         (:block/title target-block)
                                         (string/blank? (:block/title target-block)))
@@ -1523,6 +1532,19 @@
                 (every? #(contains? deleted-block-ids %) targets))))
        candidate-comments-areas))))
 
+(defn- validate-page-detachments
+  [db blocks]
+  (let [pages (filter #(and (ldb/internal-page? %) (:block/parent %)
+                            (not (string/blank? (:block/title %))))
+                      blocks)]
+    (when (seq pages)
+      ;; Two pages in separate namespaces can also collide with each other.
+      (let [tx (mapv #(vector :db/retract (:db/id %) :block/parent) pages)
+            detached-db (:db-after (d/with db tx))]
+        (doseq [page pages]
+          (outliner-validate/validate-unique-by-name-and-tags
+           detached-db (:block/title page) (d/entity detached-db (:db/id page))))))))
+
 (defn ^:api ^:large-vars/cleanup-todo delete-blocks
   "Delete blocks from the tree.
 
@@ -1553,6 +1575,7 @@
                                  :i18n-key :node/built-in-cant-delete-error
                                  :type :error}})))
     (when (seq top-level-blocks)
+      (validate-page-detachments db top-level-blocks)
       (let [from-property (:logseq.property/created-from-property start-block)
             default-value-property? (and (:logseq.property/default-value from-property)
                                          (not= (:db/id start-block)
@@ -1926,7 +1949,13 @@
                     (assoc opts :outliner-op :insert-blocks)))))
 
 (let [f (fn [conn blocks opts]
-          (delete-blocks @conn blocks opts))]
+          (if (:discard-empty-library-page? opts)
+            ;; Recheck in the worker. A concurrent edit must never turn a
+            ;; cancelled draft into a detach or a deletion of a populated page.
+            (let [db @conn
+                  drafts (filter #(empty-library-page? db %) blocks)]
+              {:tx-data (mapv #(vector :db/retractEntity (:db/id %)) drafts)})
+            (delete-blocks @conn blocks opts)))]
   (defn delete-blocks!
     [conn blocks opts]
     (op-transact! :delete-blocks f conn blocks opts)))

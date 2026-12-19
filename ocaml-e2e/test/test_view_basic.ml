@@ -11,7 +11,7 @@ let select_view_type env view_type =
   let* () = Pw.click env "button[aria-label='View Type']" in
   Pw.click_l (Pw.get_by_role env ~name:view_type "button")
 
-let seed_table_view env tag_name =
+let seed_table_view ?(status = "Open") env tag_name =
   let* container_page = Ls_page.get_page_name env in
   let* _ =
     Api.ls_api_call env "editor.createTag"
@@ -43,7 +43,7 @@ let seed_table_view env tag_name =
         go rest
   in
   let* () =
-    go [ "Alpha table object", "Open", 2.; "Beta table object", "Closed", 1. ]
+    go [ "Alpha table object", status, 2.; "Beta table object", "Closed", 1. ]
   in
   let* () = Ls_page.goto_page env tag_name in
   let* _ =
@@ -61,6 +61,147 @@ let seed_table_view env tag_name =
   in
   E2e_assert.is_visible_l
     (has_text env "Beta table object" ".ls-view-body .ls-table-row")
+
+let () =
+  Fest.Promise.test "pinned-property-stays-under-its-header-on-horizontal-scroll" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = seed_table_view ~status:"Open and waiting for a second opinion" env "table-pin-status" in
+    let* () = Pw.click_l (has_text env "Status" ".ls-table-header-cell") in
+    let* () = Pw.click_l (Util.get_by_text env "Pin" true) in
+    let* _ = E2e_assert.is_visible env ".ls-table-row .sticky-columns:has-text('Open')" in
+    let* (aligned : bool) = Pw.eval_js env
+      {|(async () => {
+        const table = document.querySelector('.ls-view-body .ls-table-rows');
+        table.style.maxWidth = '640px';
+        table.scrollLeft = 300;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const header = [...table.querySelectorAll('.ls-table-header-cell')].find(el => el.innerText === 'Status');
+        const cells = [...table.querySelectorAll('.ls-table-row .sticky-columns .ls-table-cell')]
+          .filter(el => el.innerText.startsWith('Open') || el.innerText === 'Closed');
+        const left = header.getBoundingClientRect().left;
+        return table.scrollLeft > 0 && left >= table.getBoundingClientRect().left &&
+          cells.length === 2 && cells.every(el =>
+            Math.abs(el.getBoundingClientRect().left - left) <= 1 && el.scrollHeight <= el.clientHeight + 1);
+      })()|} in
+    Fest.equal aligned true Fest.expect;
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "table-footer-saves-only-confirmed-nonempty-titles" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = seed_table_view env "table-inline-add" in
+    let new_row () = Pw.click_l (Util.get_by_text env "New" true) in
+    let* () = new_row () in
+    let* _ = E2e_assert.is_visible env ".ls-table-rows input:focus" in
+    let* () = Util.press_seq env "Discard" in
+    let* () = Keyboard.tab env in
+    let draft = Pw.q env ".ls-table-rows input[aria-label='New node']" in
+    let* _ = E2e_assert.is_visible_l draft in
+    let* value = Pw.input_value_l draft in
+    Fest.equal value "Discard" Fest.expect;
+    let* () = Playwright.focus draft in
+    let* () = Keyboard.esc env in
+    let* () = E2e_assert.have_count env ".ls-view-body .ls-table-row" 2 in
+    let* () = new_row () in
+    let* _ = E2e_assert.is_visible env ".ls-table-rows input:focus" in
+    let* () = Util.press_seq env "First inline object" in
+    let* () = Keyboard.enter env in
+    let* _ = E2e_assert.is_visible_l
+      (has_text env "First inline object" ".ls-view-body .ls-table-row") in
+    let* _ = E2e_assert.is_hidden env ".cp__right-sidebar.open" in
+    let* () = Pw.refresh env in
+    let* () = E2e_assert.have_count env ".ls-view-body .ls-table-row" 3 in
+    let* () = E2e_assert.have_count_l
+      (has_text env "First inline object" ".ls-view-body .ls-table-row") 1 in
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "table-navigation-does-not-require-row-selection" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = seed_table_view env "table-focus" in
+    let rows = Pw.q env ".ls-view-body .ls-table-row" in
+    let first = Playwright.locator_first rows in
+    let* () = Playwright.focus (Playwright.locator_locator first "[aria-label='Open']") in
+    let* _ = Playwright.wait_for_function_value (Env.page env)
+      "getComputedStyle(document.activeElement.closest('.ls-title-ghosts')).opacity === '1'" in
+    let* () = Playwright.focus
+      (Playwright.locator_locator first ".ls-table-cell:has(.table-block-title)") in
+    let* () = Keyboard.press_all env ["ArrowRight";"ArrowDown"] in
+    let* _ = E2e_assert.is_visible_l (Playwright.locator_locator
+      (Playwright.locator_last rows) ".ls-table-cell:focus:has(.tag)") in
+    let* () = Keyboard.press_all env ["ArrowUp";"ArrowLeft"] in
+    let* _ = E2e_assert.is_visible_l (Playwright.locator_locator first
+      ".ls-table-cell:focus:has(.table-block-title)") in
+    let* _ = E2e_assert.is_hidden env ".table-action-bar" in
+    let* () = Keyboard.press env "F2" in
+    let* _ = E2e_assert.is_visible env "#ls-table-block-editor textarea:focus" in
+    let* () = Keyboard.esc env in
+    let* _ = E2e_assert.is_hidden env "#ls-table-block-editor" in
+    let* _ = E2e_assert.is_visible_l (Playwright.locator_locator first
+      ".ls-table-cell:focus:has(.table-block-title)") in
+    let* () = Keyboard.enter env in
+    let* _ = E2e_assert.is_visible env ".cp__right-sidebar.open" in
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "table-multi-value-edit-and-sidebar-scrolling" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* container = Ls_page.get_page_name env in
+    let tag = "table-many-notes" in
+    let* _ = Api.ls_api_call env "editor.createTag"
+      [| Api.str tag; Api.obj [ "tagProperties", Api.arr [|
+          Api.obj [ "name", Api.str "Annotations";
+                    "schema", Api.obj [ "type", Api.str "default"; "cardinality", Api.str "many" ] ]
+        |] ] |] in
+    let rec insert n =
+      if n = 0 then Js.Promise.resolve ()
+      else
+        let* _ = Api.ls_api_call env "editor.insertBlock"
+          [| Api.str container; Api.str (Printf.sprintf "Note %d #%s" n tag);
+             Api.obj [ "properties", Api.obj
+               [ "Annotations", Api.arr [| Api.str "Alpha"; Api.str "Beta" |] ] ] |] in
+        insert (n - 1)
+    in
+    let* () = insert 60 in
+    let* () = Ls_page.goto_page env tag in
+    let* () = Playwright.focus
+      (Playwright.locator_first (has_text env "+1" ".ls-table-row .ls-table-cell")) in
+    let* () = Keyboard.press env "F2" in
+    let* _ = E2e_assert.is_visible env ".ls-table-block textarea:focus" in
+    let* () = Keyboard.esc env in
+    let* page = Api.ls_api_call env "editor.getPage" [| Api.str tag |] in
+    let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.get_raw page "uuid" |] in
+    let* _ = E2e_assert.is_visible env ".sidebar-item-list .ls-table-row" in
+    let* (aligned : bool) = Pw.eval_js env
+      {|(async () => {
+        const sidebar = document.querySelector('.sidebar-item-list');
+        const main = document.getElementById('main-content-container');
+        const previous = main.scrollTop;
+        const top = sidebar.getBoundingClientRect().top;
+        const table = sidebar.querySelector('.ls-table-rows');
+        const header = table.querySelector('.ls-table-header');
+        sidebar.scrollTop += table.getBoundingClientRect().top - top + 150;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return table.getBoundingClientRect().top < top && main.scrollTop === previous &&
+          Math.abs(header.getBoundingClientRect().top - top) <= 1;
+      })()|} in
+    Fest.equal aligned true Fest.expect;
+    let* () = Pw.click env ".toggle-right-sidebar" in
+    let* () = Pw.click env ".ls-view-head button[aria-label='Search']" in
+    (* Wait for the debounced filter to take effect before adding an excluded row. *)
+    let* () = Pw.fill_l (Pw.q env "input[placeholder='Type to search']") "Note 1" in
+    let* _ = E2e_assert.is_visible_l (has_text env "Note 1" ".ls-table-row") in
+    let* () = E2e_assert.have_count_l (has_text env "Note 2" ".ls-table-row") 0 in
+    let* () = Pw.click env ".ls-table-rows :text-is('New')" in
+    let* _ = E2e_assert.is_visible env ".ls-table-rows input:focus" in
+    let* () = Util.press_seq env "Outside results" in
+    let* () = Keyboard.enter env in
+    let* _ = E2e_assert.is_visible_l (has_text env "Outside results" ".cp__right-sidebar.open") in
+    Fixtures.validate_graph env)
 
 let regex_quote s =
   (* escape regex metacharacters (JS syntax; \Q\E is Java-only) *)
@@ -98,7 +239,7 @@ let view_action_button env icon =
     | other -> other
   in
   Playwright.locator_first
-    (Pw.q env (Printf.sprintf "button[aria-label='%s']" label))
+    (Pw.q env (Printf.sprintf ".ls-view-head button[aria-label='%s']" label))
 
 let open_view_more_actions env = Pw.click_l (view_action_button env "dots")
 
@@ -195,6 +336,162 @@ let () =
     in
     let* _ = E2e_assert.is_hidden env "[role=alertdialog]" in
     Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "all-pages-search-keeps-bulk-actions-in-scope" (fun () ->
+    let* env = env in
+    let create title = Api.ls_api_call env "editor.createPage" [| Api.str title |] in
+    let* _ = create "Orchid review A" in
+    let* _ = create "Orchid review B" in
+    let* _ = create "Outside the search" in
+    let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+    let rows = ".ls-all-pages .ls-table-row" in
+    let input = ".ls-all-pages .view-action-search input" in
+    let search query =
+      let* () = Pw.click env ".ls-all-pages button[aria-label='Search']" in
+      Pw.fill env input query in
+    let select_both () =
+      let* () = E2e_assert.have_count env rows 2 in
+      let* () = Pw.click env ".ls-all-pages [aria-label='Select all']" in
+      E2e_assert.is_visible_l (has_text env "Selected: 2" ".table-action-bar") in
+    let outside = has_text env "Outside the search" rows in
+    let* _ = E2e_assert.is_visible_l outside in
+    let* () = search "Orchid review" in
+    let* () = E2e_assert.have_count env rows 2 in
+    (* Dismiss before the pending clear has been applied by the debounce. *)
+    let* () = Pw.press_all env ["ControlOrMeta+a"; "Backspace"; "Escape"] in
+    let* _ = E2e_assert.is_hidden env input in
+    let* _ = E2e_assert.is_visible_l outside in
+    let* () = search "Orchid review" in
+    let* () = select_both () in
+    let* () = Pw.click env ".table-action-bar button[aria-label='Delete']" in
+    let* _ = E2e_assert.is_visible_l (has_text env "Total: 2" "[role=alertdialog]") in
+    let* _ = E2e_assert.is_visible_l (has_text env "Delete 2 pages" "[role=alertdialog] button") in
+    let* _ = E2e_assert.is_visible_l (has_text env "Orchid review A" "[role=alertdialog]") in
+    let* _ = E2e_assert.is_visible_l (has_text env "Orchid review B" "[role=alertdialog]") in
+    let* () = Pw.click_l (has_text env "Cancel" "[role=alertdialog] button") in
+    let* () = Pw.click env ".ls-all-pages .view-action-search button[aria-label='Close']" in
+    let* _ = E2e_assert.is_visible_l outside in
+    let* _ = E2e_assert.is_hidden env ".table-action-bar" in
+    let* () = search "no such Orchid review" in
+    let* () = Pw.click_l (Util.get_by_text env "Clear search" true) in
+    let* _ = E2e_assert.is_visible_l outside in
+    let* _ = E2e_assert.is_visible env (input ^ ":focus") in
+    let* () = Keyboard.esc env in
+    let* () = Playwright.focus (Pw.sub outside "[aria-label='Select row']") in
+    let* () = Keyboard.press env "Tab" in
+    let* _ = E2e_assert.is_visible_l (Pw.sub outside "a.page-ref:focus") in
+    let* () = Keyboard.press env "Enter" in
+    let* _ = E2e_assert.is_visible_l (has_text env "Outside the search" "[data-testid='page title']") in
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "all-pages-selection-spans-table-windows" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* _ = Pw.eval_js env
+        {|(async () => {
+            for (let i = 1; i <= 150; i++)
+              await logseq.api.create_page('Window test ' + i, {}, {redirect: false});
+          })()|} in
+      let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+      let* () = Pw.click env ".ls-all-pages button[aria-label='Search']" in
+      let* () = Pw.fill env ".ls-all-pages .view-action-search input" "Window test" in
+      let* _ = E2e_assert.is_visible_l (has_text env "150" ".ls-all-pages .views") in
+      let scroll position =
+        Pw.eval_on_element env "#main-content-container" (match position with
+          | `Top -> "el => { el.scrollTop = 0 }"
+          | `Bottom -> "el => { el.scrollTop = el.scrollHeight }") in
+      let rows = Pw.q env ".ls-all-pages .ls-table-row" in
+      let first = Playwright.locator_first rows and last = Playwright.locator_last rows in
+      let choose ?modifiers row =
+        let* () = Pw.hover_l row in
+        Pw.click_l ?modifiers (Pw.sub row "[aria-label='Select row']") in
+      let title row = Pw.text_of_l (Pw.sub row "a.page-ref") in
+      let* start = title first in
+      let* () = choose first in
+      let* () = scroll `Bottom in
+      let* () = E2e_assert.have_count_l (has_text env start ".ls-all-pages a.page-ref") 0 in
+      let* finish = title last in
+      let* () = choose last in
+      let* _ = E2e_assert.is_visible_l (has_text env "Selected: 2" ".table-action-bar") in
+      let* (in_view : bool) = Pw.eval_on_element env ".table-action-bar"
+        "el => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight }" in
+      Fest.equal in_view true Fest.expect;
+      let* () = scroll `Top in
+      let* _ = E2e_assert.is_visible_l (has_text env start ".ls-all-pages a.page-ref") in
+      let* () = Pw.click env ".table-action-bar button[aria-label='Copy']" in
+      let* _ = E2e_assert.is_hidden env ".table-action-bar" in
+      let* (content : string) = Pw.eval_js env "navigator.clipboard.readText()" in
+      Fest.equal content (start ^ "\n" ^ finish) Fest.expect;
+      let* () = choose first in
+      let* () = scroll `Bottom in
+      let* () = E2e_assert.have_count_l (has_text env start ".ls-all-pages a.page-ref") 0 in
+      let* () = choose ~modifiers:[|"Shift"|] last in
+      let* _ = E2e_assert.is_visible_l (has_text env "Selected: 150" ".table-action-bar") in
+      Fixtures.validate_graph env))
+
+external set_viewport_size : Playwright.page -> 'a Js.t -> unit Js.Promise.t =
+  "setViewportSize" [@@mel.send]
+
+let () =
+  Fest.Promise.test "all-pages-resize-starts-at-the-rendered-column-width" (fun () ->
+    let check_width width =
+      Fixtures.with_page_open (fun env ->
+        let page = Pw.page env in
+        let* () = set_viewport_size page [%mel.obj { width; height = 680 }] in
+        let* _ = Api.ls_api_call env "editor.createPage" [| Api.str "Resize sample" |] in
+        let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+        let column = has_text env "Backlinks" ".ls-all-pages .ls-table-header-cell" in
+        let measure () =
+          let* _ = E2e_assert.is_visible_l column in
+          let* rect = Playwright.bounding_box column in
+          Js.Promise.resolve (Playwright.box_width (Option.get (Js.Nullable.toOption rect))) in
+        let drag delta =
+          let* before = measure () in
+          let* x, y = Pw.bounding_xy_l (Pw.sub column ".ls-table-resize-handle") in
+          let mouse = Playwright.page_mouse page in
+          let* () = Playwright.mouse_move mouse (x +. 1.5) (y +. 16.) in
+          let* () = Playwright.mouse_down mouse in
+          let* () = Playwright.mouse_move_opts mouse (x +. 1.5 +. delta) (y +. 16.)
+            [%mel.obj { steps = 6 }] in
+          let* () = Playwright.mouse_up mouse in
+          let* after = measure () in
+          Fest.equal after (Float.round before +. delta) Fest.expect;
+          Js.Promise.resolve after in
+        let* saved = drag 10. in
+        let* () = Pw.refresh env in
+        let* restored = measure () in
+        Fest.equal restored saved Fest.expect;
+        let* _ = drag (-7.) in
+        Fixtures.validate_graph env) in
+    let* () = check_width 960 in
+    check_width 1440)
+
+let () =
+  Fest.Promise.test "all-pages-backlink-counts-at-the-scan-limit" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* _ = Pw.eval_js env
+        {|(async () => {
+            const api = logseq.api;
+            const create = title => api.create_page(title, {}, {redirect: false});
+            await create('Unlinked target');
+            await create('At limit');
+            await create('Over limit');
+            const source = await create('Reference source');
+            await api.insert_batch_block(source.uuid, Array.from({length: 501}, (_, i) => ({
+              content: 'Note ' + i + ' [[Over limit]]' + (i < 500 ? ' [[At limit]]' : '')
+            })));
+          })()|} in
+      let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+      let row title = has_text env title ".ls-all-pages .ls-table-row" in
+      let count title n =
+        E2e_assert.is_visible_l (Playwright.locator_get_by_text ~exact:true (row title) n) in
+      let* _ = count "Unlinked target" "0" in
+      let* _ = count "At limit" "500" in
+      let* _ = count "Over limit" "500+" in
+      let* () = Pw.click_l (Pw.sub (row "Over limit") "button[aria-label='Show exact backlink count']") in
+      let* _ = count "Over limit" "501" in
+      Fixtures.validate_graph env))
 
 let () =
   Fest.Promise.test "view-lifecycle-and-display-type-persistence-test"
@@ -320,6 +617,11 @@ let () =
     let* () = Util.press_seq env " table" in
     let* value = Pw.input_value_l input in
     Fest.equal value "Alpha table" Fest.expect;
+    let* () = Pw.fill_l input "missing title" in
+    let* _ = E2e_assert.is_visible_l
+      (Util.get_by_text env "No results for" false) in
+    let* () = Keyboard.esc env in
+    let* _ = E2e_assert.have_count_l (Pw.q env ".ls-view-body .ls-table-row") 2 in
     Fixtures.validate_graph env)
 
 let () =
@@ -398,8 +700,20 @@ let () =
         (has_text env "Beta table object" ".ls-view-body .ls-table-row")
     in
     let* () = Util.double_esc env in
+    let* () = Pw.click_l (view_action_button env "search") in
+    let input = Pw.q env "input[placeholder='Type to search']" in
+    let* () = Pw.fill_l input "missing title" in
+    let* () = Pw.click_l (Util.get_by_text env "Clear search" true) in
+    let* _ = E2e_assert.have_count_l (Pw.q env ".ls-view-body .ls-table-row") 2 in
+    let* _ = E2e_assert.is_visible env "input[placeholder='Type to search']:focus" in
+    let* value = Pw.input_value_l input in
+    Fest.equal value "" Fest.expect;
+    let* _ = E2e_assert.is_visible env ".filters-row" in
+    let* () = Pw.refresh env in
+    let* () = Pw.click_l (has_text env "New view" ".views > button") in
+    let* _ = E2e_assert.is_visible env ".filters-row" in
     let* () =
-      Pw.click env ".filters-row button:has(.ls-icon-x)"
+      Pw.click env ".filters-row button[aria-label='Delete']"
     in
     let* _ =
       E2e_assert.is_visible_l
@@ -517,7 +831,7 @@ let sort_table_column env column_name direction =
     Pw.click_l
       (has_text env column_name ".ls-view-body .ls-table-header-cell")
   in
-  let* () = Pw.click_l (has_text env direction "[role='menuitem']") in
+  let* () = Pw.click_l (Pw.get_by_role env ~name:direction "menuitem") in
   E2e_assert.is_visible_l
     (has_text env "Alpha table object" ".ls-view-body .ls-table-row")
 

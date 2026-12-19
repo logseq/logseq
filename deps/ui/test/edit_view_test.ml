@@ -152,7 +152,7 @@ let test_emit_structure ~env () =
          (if env.utf16 then 1 else 3)
          (String.length (List.nth vals 7));
        (* classes: plain carries no extra, delims hidden at caret 0,
-          pill non-editable, pad last *)
+          page title editable, pad last *)
        let clss =
          List.map
            (fun n -> Option.value (DM.string_prop n "style-class")
@@ -165,7 +165,7 @@ let test_emit_structure ~env () =
           && DM.contains_ic (List.nth clss 2) "ed-bold"
           && DM.contains_ic (List.nth clss 3) "ed-hidden"
           && List.nth clss 4 = "ed-r"
-          && DM.contains_ic (List.nth clss 5) "ed-pill"
+          && DM.contains_ic (List.nth clss 5) "ed-raw"
           && List.nth clss 6 = "ed-r"
           && DM.contains_ic (List.nth clss 7) "ed-pad")
    | None -> check "first child is ed-line" false);
@@ -550,19 +550,37 @@ let test_web_flow ~env () =
   let h = mount_editor ~env ~units:M.U16 (prefix ^ "\n" ^ atomic ^ "\ntail") in
   eqi "web flow does not split a multiline atomic construct" 1 (List.length (cls_nodes h "ed-pill"))
 
+let test_pointer_selection ~env () =
+  let source = "[[Page]] **bold** [link](https://example.org) tail" in
+  let h = mount_editor ~env source in
+  let pointer offset extend =
+    send h (In (E.Pointer { offset; extend; upstream = false })) in
+  pointer 1 false;
+  eqi "pointer skips opening bracket pair" 2 (ed h).M.caret;
+  pointer 7 false;
+  eqi "pointer skips closing bracket pair" 6 (ed h).M.caret;
+  pointer 4 false;
+  pointer (String.length source) true;
+  check "dragging across markup keeps the original text under the pointer"
+    (M.selection_range (ed h) = Some (4, String.length source)
+     && M.revealed_delims (ed h) = [] && List.length (cls_nodes h "ed-pill") = 1);
+  pointer 19 true;
+  eqi "dragging into a collapsed link selects the entire link"
+    (String.length source - 5) (ed h).M.caret
+
 let test_shifted_pill_click ~env () =
-  let h = mount_editor ~env ~units:M.U16 "ab\n[[Page]]" in
+  let h = mount_editor ~env ~units:M.U16 "ab\n[Page](https://example.org)" in
   let pill_id =
     match cls_nodes h "ed-pill" with
     | [pill] -> pill.DM.id
-    | _ -> failwith "expected one reference pill"
+    | _ -> failwith "expected one link pill"
   in
   send h (In (E.Insert "x"));
   check "shifted pill retains node identity" (cls_ids h "ed-pill" = [pill_id]);
   S.press h.s pill_id;
   eqi "pill click uses shifted source offset" 5 (ed h).M.caret;
-  eqs "pill click preserves source" "xab\n[[Page]]" (ed h).M.source;
-  check "pill click reveals current reference" (cls_nodes h "ed-raw" <> [])
+  eqs "pill click preserves source" "xab\n[Page](https://example.org)" (ed h).M.source;
+  check "pill click reveals current link" (cls_nodes h "ed-raw" <> [])
 
 let test_canonical_tag_pill ~env () =
   let repo = "editor-canonical-tag-test" in
@@ -619,4 +637,5 @@ let run_web ~env =
   test_u16 ();
   test_offset_shift_work ~env ();
   test_web_flow ~env ();
+  test_pointer_selection ~env ();
   test_shifted_pill_click ~env ()

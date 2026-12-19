@@ -10,7 +10,7 @@ on:
 
 env:
   NODE_VERSION: "24"
-  OCAML_VERSION: '5.5.1'
+  OCAML_VERSION: '5.5.2'
 
 jobs:
   build-and-deploy:
@@ -163,6 +163,9 @@ jobs:
         run: pnpm install --frozen-lockfile
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: true
+
+      - name: Pin Dune 3.24.2
+        run: opam pin add --no-action --yes dune 3.24.2
 
       - name: Fetch OCaml deps
         if: steps.opam-cache.outputs.cache-hit != 'true'

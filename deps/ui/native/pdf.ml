@@ -17,9 +17,22 @@ let load_generation = ref 0
 
 type panel_bounds = { top : int; width : int; height : int }
 type pager_layout = { top : int; right : int; page_count : int }
-type toolbar_layout = { node_id : int; positions : (string * (float * float)) list }
+type toolbar_layout =
+  { node_id : int
+  ; positions : (string * (float * float)) list
+  ; overflow : string list
+  }
 
 let toolbar_button_size = 28
+let pager_width = 68
+let close_icon_inset = 9
+
+let highlight_rgba = function
+  | "red" -> 239, 68, 68, 92
+  | "green" -> 34, 197, 94, 92
+  | "blue" -> 59, 130, 246, 92
+  | "purple" -> 168, 85, 247, 92
+  | _ -> 250, 204, 21, 96
 
 let toolbar_actions =
   [ "settings", "pdf/more-settings"
@@ -32,6 +45,10 @@ let toolbar_actions =
   ; "search", "pdf/search"
   ; "annots", "pdf/annotations-page"
   ; "popout", "pdf/open-in-external-window"
+  ; "more", "ui/more-actions"
+  ; "prev", "ui/previous"
+  ; "next", "ui/next"
+  ; "close", "ui/close"
   ]
 
 let toolbar_action_identifier name = "native-pdf-action-" ^ name
@@ -649,21 +666,24 @@ let command v action fields =
 
 let empty_finder = { draft = ""; match_case = false; result = None; return_focus = None }
 
-let clear_finder v =
-  command
-    (match v.panel with
-     | Finder (bounds, finder) ->
-         { v with panel = Finder (bounds, { finder with draft = ""; result = None }) }
-     | _ -> v)
-    "clear" []
+let set_find_draft draft v =
+  match v.panel with
+  | Finder (bounds, finder) when draft <> finder.draft ->
+      let panel = Finder (bounds, { finder with draft; result = None }) in
+      let v = { v with panel } in
+      (* The host owns the highlights and any in-flight search. *)
+      (match v.command with
+       | Some (_, json) when jstr json "action" = Some "find" -> command v "clear" []
+       | _ -> v)
+  | _ -> v
 
 let close_panel v =
-  let v = match v.panel with Finder _ -> clear_finder v | _ -> v in
+  let v = set_find_draft "" v in
   { v with panel = Closed }
 
 let escape_panel v =
   match v.panel with
-  | Finder (_, f) when String.trim f.draft <> "" -> clear_finder v
+  | Finder (_, f) when String.trim f.draft <> "" -> set_find_draft "" v
   | _ -> close_panel v
 
 let set_panel_view ?focus v =
@@ -686,7 +706,7 @@ let dismiss_panel close =
 let search_view v ~previous ~toggle_case =
   match v.panel with
   | Finder (bounds, f) ->
-      let f = if toggle_case then { f with match_case = not f.match_case } else f in
+      let f = if toggle_case then { f with match_case = not f.match_case; result = None } else f in
       let v = { v with panel = Finder (bounds, f) } in
       if String.trim f.draft = "" then v
       else
@@ -732,10 +752,10 @@ let toggle_panel j =
         set_panel_view { v with panel = Finder (bounds, { empty_finder with return_focus }) }
     | Some "outline", _ ->
         let v = close_panel v in
+        let bookmarks = List.map bookmark_of_json (jarr j "bookmarks") in
+        let highlights_tab = bookmarks = [] && v.hls <> [] in
         set_panel_view { v with
-          panel = Outline (bounds,
-            { bookmarks = List.map bookmark_of_json (jarr j "bookmarks");
-              highlights_tab = false; active_highlight = None; return_focus }) }
+          panel = Outline (bounds, { bookmarks; highlights_tab; active_highlight = None; return_focus }) }
     | Some "settings", _ ->
         let v = close_panel v in
         set_panel_view { v with panel = Settings (bounds, return_focus) }
@@ -747,13 +767,28 @@ let goto_bookmark (page, x, y, zoom) =
   update_view (fun v ->
     command v "bookmark" [ "page", J.number (float page); "x", J.number x; "y", J.number y ])
 
+let outline_width = 318
+
+let compact_outline bounds = bounds.width < 2 * outline_width
+
 let goto_panel_highlight id =
   with_hl id (fun _ hl ->
     persist_page hl.Model.hl_page;
     update_view (fun v ->
       match v.panel with
       | Outline (bounds, outline) ->
-          { v with ref_hl = highlight_jump hl;
+          let ref_hl = highlight_jump hl in
+          (* On a narrow page the list covers the destination. Keep the row
+             available for a second click before returning focus to the PDF. *)
+          if compact_outline bounds then
+            Dom_ext.set_timeout (fun () ->
+              match get_view () with
+              | Some { ref_hl = current; panel = Outline (bounds, o); _ }
+                when current = ref_hl && o.highlights_tab
+                     && o.active_highlight = Some id && compact_outline bounds ->
+                  dismiss_panel close_panel
+              | _ -> ()) 500;
+          { v with ref_hl;
               panel = Outline (bounds, { outline with active_highlight = Some id }) }
       | _ -> v))
 
@@ -877,9 +912,11 @@ let on_dom_event name payload =
             | _ -> None)
           (jarr j "actions")
       in
+      let overflow = List.filter_map J.decodeString (jarr j "overflow") in
       let toolbar_layout =
-        Option.map (fun id -> { node_id = int_of_float id; positions }) (jnum j "nodeId")
+        Option.map (fun id -> { node_id = int_of_float id; positions; overflow }) (jnum j "nodeId")
       in
+      ignore (Views_popup.close_if_anchor_open (toolbar_action_identifier "more"));
       update_view (fun v -> { v with pager_layout; toolbar_layout })
   | "pdf-scroll-page" ->
       (match get_view (), jnum j "pageRequest", jnum j "page" with
@@ -1048,6 +1085,47 @@ let toolbar_position name view =
   Option.bind view (fun view ->
     Option.bind view.toolbar_layout (fun layout -> List.assoc_opt name layout.positions))
 
+let toolbar_action_label name label_key =
+  I18n.t (if name = "popout" && popout_mode () then "pdf/open-in-app-window" else label_key)
+
+let toolbar_check_state view name =
+  match name with
+  | "area" -> Some (can_annotate view.asset && !Pdf_state.area_mode)
+  | "highlight" -> Some (can_annotate view.asset && !Pdf_state.highlight_mode)
+  | "search" | "outline" | "settings" ->
+      Some
+        (match name, view.panel with
+         | "search", Finder _ | "outline", Outline _ | "settings", Settings _ -> true
+         | _ -> false)
+  | _ -> None
+
+let overflow_menu_items activate view layout =
+  List.filter_map
+    (fun name ->
+      match List.assoc_opt name toolbar_actions with
+      | Some label_key when name <> "more" ->
+          let label = toolbar_action_label name label_key in
+          let select () = activate name in
+          (match toolbar_check_state view name with
+           | Some checked ->
+               Some (Views_popup.MCheck (label, checked, fun _ -> select ()))
+           | None -> Some (Views_popup.MItem (label, select)))
+      | _ -> None)
+    layout.overflow
+
+let show_overflow_menu activate identifier view layout =
+  let items = overflow_menu_items activate view layout in
+  if items <> [] then
+    match Ui_services.dom_query ("#" ^ identifier) with
+    | Some anchor ->
+        Views_popup.show_menu ~anchor ~align_end:true ~toggle:true items
+    | None -> ()
+
+let unavailable name = function
+  | Some { page; pager_layout = Some layout; _ } ->
+      (name = "prev" && page <= 1) || (name = "next" && page >= layout.page_count)
+  | _ -> false
+
 let pdf_button_style =
   Lui_elements.Slot_style.make ~focus_shadow:"inset 0 0 0 1px var(--lx-gray-11, #71717a)" ()
 
@@ -1057,27 +1135,34 @@ let toolbar_button source (name, label_key) =
   let inset coordinate view =
     Option.fold ~none:0. ~some:coordinate (position view)
   in
-  let label_key =
-    if name = "popout" && popout_mode () then "pdf/open-in-app-window" else label_key
-  in
-  let label = I18n.t label_key in
+  let label = toolbar_action_label name label_key in
   if_ ~test:(reactive (fun view -> Option.is_some (position view)) source)
     (custom (fun context parent ->
       let button_node = ref 0 in
-      let on_press () =
+      let identifier = toolbar_action_identifier name in
+      let activate action =
         match get_view () with
         | Some { repo; instance; toolbar_layout = Some layout; _ }
-          when repo = Runtime.repo () && List.mem_assoc name layout.positions ->
+          when repo = Runtime.repo () ->
             let trigger = Lui_runtime.canonical_node context.Lui_ui.ui_application !button_node in
-            !activate_toolbar_action ~node_id:layout.node_id ~instance ~trigger name
+            !activate_toolbar_action ~node_id:layout.node_id ~instance ~trigger action
         | _ -> ()
       in
-      let identifier = toolbar_action_identifier name in
+      let on_press () =
+        if name = "more" then
+          match get_view () with
+          | Some ({ toolbar_layout = Some layout; _ } as view) ->
+              show_overflow_menu activate identifier view layout
+          | _ -> ()
+        else activate name
+      in
+      (if name = "more" then
+         Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
+           ignore (Views_popup.close_if_anchor_open identifier)));
       let control =
         match name with
         | "area" | "highlight" ->
-            let mode = if name = "area" then Pdf_state.area_mode else Pdf_state.highlight_mode in
-            let checked = Option.exists (fun view -> can_annotate view.asset && !mode) in
+            let checked = Option.exists (fun view -> toolbar_check_state view name = Some true) in
             toggle_button ~key:name ~accessibility_identifier:identifier
               ~text:"" ~variant:`ghost ~label ~width:toolbar_button_size
               ~height:toolbar_button_size ~padding:0 ~border_width:0
@@ -1088,14 +1173,13 @@ let toolbar_button source (name, label_key) =
               ~text:"" ~variant:`ghost ~label ~width:toolbar_button_size
               ~height:toolbar_button_size ~padding:0 ~border_width:0
               ~corner_radius:6 ~background:"transparent" ~style:pdf_button_style
-              ~on_press []
+              ~tooltip:label ~disabled:(reactive (unavailable name) source) ~on_press []
       in
       let id = mount context ?parent
         (Ui_components.with_props
            [ Ui_components.Prop.position `absolute
-           (* The canvas paints the icons. Route gear clicks through the
-              retained button too, so Settings can restore its opener. *)
-           ; Ui_components.Prop.pointer_enabled (name = "settings") ]
+           ; Ui_components.Prop.hover_background "rgba(128,128,128,0.18)"
+           ; Ui_components.Prop.cursor `pointer ]
            (Ui_parts.float_prop Lui_protocol.InsetTop
               ~value:(reactive (inset fst) source)
               (Ui_parts.float_prop Lui_protocol.InsetRight
@@ -1161,7 +1245,7 @@ let pager_el source : Lui_elements.t =
         ~value:(reactive (layout_field ~default:0. (fun layout -> float layout.top)) source)
         (Ui_parts.float_prop Lui_protocol.InsetRight
            ~value:(reactive (layout_field ~default:0. (fun layout -> float layout.right)) source)
-           (row ~key:"pdf-pager" ~width:68 ~height:28 ~main:`center ~cross:`center ~gap:3
+           (row ~key:"pdf-pager" ~width:pager_width ~height:28 ~main:`center ~cross:`center ~gap:3
               ~on_pointer_up:select_page
               [ page_input
               ; text ~key:"pdf-page-count" ~font_size:"11px"
@@ -1174,14 +1258,20 @@ let bounds_of_view = function
 
 let panel_box source width children =
   let open Lui_elements in
+  let right view =
+    match toolbar_position "close" view with
+    | Some (_, inset) -> int_of_float inset + close_icon_inset
+    | None -> 0
+  in
   align `top_trailing
     (Ui_parts.int_prop Lui_protocol.WidthValue
        ~value:(reactive (fun v -> min width (bounds_of_view v).width) source)
        (Ui_parts.int_prop Lui_protocol.MarginTop
           ~value:(reactive (fun v -> (bounds_of_view v).top) source)
-          (column ~key:"pdf-panel" ~accessibility_identifier:"native-pdf-panel"
-             ~margin_right:6 ~background:panel_surface ~border_color:panel_border
-             ~border_width:1 ~corner_radius:8 ~padding:8 ~gap:4 children)))
+          (Ui_parts.int_prop Lui_protocol.MarginRight ~value:(reactive right source)
+             (column ~key:"pdf-panel" ~accessibility_identifier:"native-pdf-panel"
+                ~background:panel_surface ~border_color:panel_border
+                ~border_width:1 ~corner_radius:8 ~padding:8 ~gap:4 children))))
 
 let panel_icon ?(width = 26) name label on_press =
   Lui_elements.button ~key:name ~text:"" ~variant:`ghost ~width ~height:26
@@ -1226,7 +1316,7 @@ let settings_el source =
     let selected _ = Pdf_state.viewer_theme () = name in
     let label = I18n.t label in
     button ~style:pdf_button_style ~key:name ~label ~text:"" ~width:30 ~height:30
-      ~corner_radius:15 ~padding:0 ~background ~border_width:1 ~border_color:"#71717a"
+      ~corner_radius:15 ~padding:0 ~background ~border_width:1 ~border_color:"#71717a" ~tooltip:label
       ~selected:(reactive selected source) ~autofocus:(name = "light")
       ~on_press:(fun () -> set_flag "theme" name)
       [ if_ ~test:(reactive selected source)
@@ -1268,13 +1358,7 @@ let finder_of_view = function
 
 let finder_el source =
   let open Lui_elements in
-  let update_draft text =
-    update_view (fun v ->
-      match v.panel with
-      | Finder (bounds, f) when text <> f.draft ->
-          { v with panel = Finder (bounds, { f with draft = text; result = None }) }
-      | _ -> v)
-  in
+  let update_draft text = update_view (set_find_draft text) in
   let result = function
     | Some { panel = Finder (_, { result = Some (_, 0); _ }); _ } ->
         text ~key:"pdf-find-empty" ~font_size:"12px" ~foreground:"var(--lx-red-11, #dc2626)"
@@ -1353,7 +1437,7 @@ let highlight_outline_items view_s =
     ~mount:(fun item_s ->
       reactive (fun (id, hl, image_path) ->
         let open Lui_elements in
-        let color = Option.value hl.Model.hl_color ~default:"yellow" in
+        let r, g, b, _ = highlight_rgba (Option.value hl.Model.hl_color ~default:"yellow") in
         let page = I18n.sub (I18n.t "pdf/page-label") [ string_of_int hl.hl_page ] in
         list_item ~key:id ~padding:7
           ~background:(reactive (function
@@ -1361,10 +1445,10 @@ let highlight_outline_items view_s =
               | _ -> "transparent") view_s)
           ~on_press:(fun () -> goto_panel_highlight id)
           ~on_double_press:(fun () -> open_panel_highlight id)
-          [ column ~gap:4
+          [ column ~gap:4 ~grow:1. ~min_width:0 ~cross:`stretch
             [ row ~gap:6 ~cross:`center
               [ box ~width:8 ~height:8 ~corner_radius:4
-                  ~background:("var(--ls-highlight-color-" ^ color ^ ", #fef2a4)") []
+                  ~background:(Printf.sprintf "#%02x%02x%02x" r g b) []
               ; text ~grow:1. ~font_size:"12px" ~value:page []
               ; panel_icon "external-link" (I18n.t "pdf/linked-ref") (fun () -> open_panel_highlight id)
               ]
@@ -1394,12 +1478,12 @@ let outline_el source ~focus_contents bookmarks =
           | Outline (bounds, o) -> { v with panel = Outline (bounds, { o with highlights_tab = show_highlights }) }
           | _ -> v)) []
   in
-  panel_box source 318
+  panel_box source outline_width
     [ row ~gap:4
         [ tab "contents" "page/contents" false; tab "highlights" "pdf/highlights" true ]
     ; reactive ~equal:(fun before after -> is_highlights before = is_highlights after) (fun view ->
         let highlights = is_highlights view in
-        Ui_parts.int_prop Lui_protocol.HeightValue
+        Ui_parts.int_prop Lui_protocol.MaxHeight
           ~value:(reactive (fun v -> max 48 (min 358 ((bounds_of_view v).height - 48))) source)
           (scroll
              [ column ~gap:2

@@ -3995,6 +3995,124 @@ let test_move_nested_pages_up_down_click_order () =
     cases
 
 
+let test_delete_blocks_detaching_page_rejects_duplicate_root () =
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "child" }; blocks = [] }
+        ; { page = { default_page with pg_title = Some "Parent" }; blocks = [] } ]
+      ()
+  in
+  let parent = Option.get (find_page conn "Parent") in
+  let parent_uuid = uuid_of parent in
+  let nested_uuid = gen_uuid () in
+  let now_ms = int_of_float (now ()) in
+  let parent_ref = Db_test_util.(Vec [ Kw "block/uuid"; Uuid parent_uuid ]) in
+  transact_maps conn
+    [ Db_test_util.
+        [ "block/uuid", Uuid nested_uuid
+        ; "block/name", Str "child"
+        ; "block/title", Str "Child"
+        ; "block/created-at", Int64 now_ms
+        ; "block/updated-at", Int64 now_ms
+        ; "block/tags", Set_ [ Kw "logseq.class/Page" ]
+        ; "block/parent", parent_ref
+        ; "block/order", Str "a0" ] ];
+  let nested = entity_by_uuid_exn conn nested_uuid in
+  expect_notification "detaching a page must not create a duplicate root"
+    ~i18n_key:"page.validation/duplicate-name"
+    (fun () -> delete_blocks_bang conn [ nested ] ());
+  let nested_after = entity_by_uuid_exn conn nested_uuid in
+  check "rejected duplicate detachment keeps the parent"
+    (match Ldb.ref_ent nested_after "block/parent" with
+     | Some parent_after -> parent_after.id = parent.id
+     | None -> false)
+
+let test_delete_blocks_container_nested_page_rejects_duplicate_root () =
+  let container_uuid = gen_uuid () in
+  let nested_uuid = gen_uuid () in
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "collision" }; blocks = [] }
+        ; { page = { default_page with pg_title = Some "p1" }
+          ; blocks =
+              [ { default_block with
+                  b_uuid = Some container_uuid
+                ; b_title = Some "container" } ] } ]
+      ()
+  in
+  let container = entity_by_uuid_exn conn container_uuid in
+  let container_ref = Db_test_util.(Vec [ Kw "block/uuid"; Uuid container_uuid ]) in
+  let now_ms = int_of_float (now ()) in
+  transact_maps conn
+    [ Db_test_util.
+        [ "block/uuid", Uuid nested_uuid
+        ; "block/name", Str "collision"
+        ; "block/title", Str "Collision"
+        ; "block/created-at", Int64 now_ms
+        ; "block/updated-at", Int64 now_ms
+        ; "block/tags", Set_ [ Kw "logseq.class/Page" ]
+        ; "block/parent", container_ref
+        ; "block/order", Str "a0" ] ];
+  expect_notification "deleting a container must not detach a nested page into a duplicate root"
+    ~i18n_key:"page.validation/duplicate-name"
+    (fun () -> delete_blocks_bang conn [ container ] ());
+  check "rejected container deletion keeps the container"
+    (entity_by_uuid conn container_uuid <> None);
+  let nested_after = entity_by_uuid_exn conn nested_uuid in
+  check "rejected container deletion keeps the nested page parent"
+    (match Ldb.ref_ent nested_after "block/parent" with
+     | Some parent -> parent.id = container.id
+     | None -> false)
+
+let test_delete_blocks_discard_empty_library_page_rechecks_live_entity () =
+  let library_uuid = "00000004-1294-7765-6000-000000000000" in
+  let parent_ref = Db_test_util.(Vec [ Kw "block/uuid"; Uuid library_uuid ]) in
+  let insert_draft conn uuid =
+    let now_ms = int_of_float (now ()) in
+    transact_maps conn
+      [ Db_test_util.
+          [ "block/uuid", Uuid uuid
+          ; "block/name", Str ""
+          ; "block/title", Str ""
+          ; "block/created-at", Int64 now_ms
+          ; "block/updated-at", Int64 now_ms
+          ; "block/tags", Set_ [ Kw "logseq.class/Page" ]
+          ; "block/parent", parent_ref
+          ; "block/order", Str "a0" ] ];
+    entity_by_uuid_exn conn uuid
+  in
+  let discard conn draft =
+    ignore
+      (Outliner_core.delete_blocks_conn conn
+         [ Block_map.of_entity draft ]
+         [ "discard-empty-library-page?", Bool true ])
+  in
+  let conn = create_conn_with_blocks () in
+  let draft_uuid = gen_uuid () in
+  let draft = insert_draft conn draft_uuid in
+  discard conn draft;
+  check "untouched Library draft is retracted"
+    (entity_by_uuid conn draft_uuid = None);
+  let conn = create_conn_with_blocks () in
+  let saved_uuid = gen_uuid () in
+  let draft = insert_draft conn saved_uuid in
+  ignore
+    (Outliner_core.save_block_conn conn
+       [ "block/uuid", Uuid saved_uuid; "block/title", String "Saved" ]
+       Outliner_core.default_save_opts []);
+  discard conn draft;
+  match entity_by_uuid conn saved_uuid with
+  | None -> check "stale discard keeps a populated Library page" false
+  | Some saved ->
+      check "stale discard keeps a populated Library page"
+        (Ldb.string_value saved "block/title" = Some "Saved");
+      check "stale discard never detaches a populated Library page"
+        (match Ldb.ref_ent saved "block/parent" with
+         | Some parent -> Ldb.is_library parent
+         | None -> false)
+
 let core_cases : unit Alcotest.test_case list =
   [ Alcotest.test_case "insert-blocks-does-not-trust-stale-right-order" `Quick test_insert_blocks_does_not_trust_stale_right_order;
     Alcotest.test_case "insert-blocks-finds-right-order-on-1k-sibling-page" `Quick test_insert_blocks_finds_right_order_on_1k_sibling_page;
@@ -4018,6 +4136,9 @@ let core_cases : unit Alcotest.test_case list =
     Alcotest.test_case "move-blocks-up-down-click-order" `Quick test_move_blocks_up_down_click_order;
     Alcotest.test_case "move-nested-pages-up-down-click-order" `Quick test_move_nested_pages_up_down_click_order;
     Alcotest.test_case "delete-blocks-hard-retracts-subtree" `Quick test_delete_blocks_hard_retracts_subtree;
+    Alcotest.test_case "delete-blocks-detaching-page-rejects-duplicate-root" `Quick test_delete_blocks_detaching_page_rejects_duplicate_root;
+    Alcotest.test_case "delete-blocks-container-nested-page-rejects-duplicate-root" `Quick test_delete_blocks_container_nested_page_rejects_duplicate_root;
+    Alcotest.test_case "delete-blocks-discard-empty-library-page-rechecks-live-entity" `Quick test_delete_blocks_discard_empty_library_page_rechecks_live_entity;
     Alcotest.test_case "delete-blocks-removes-range-comments-when-all-targets-are-deleted" `Quick test_delete_blocks_removes_range_comments_when_all_targets_are_deleted;
     Alcotest.test_case "delete-blocks-keeps-range-comments-when-some-targets-remain" `Quick test_delete_blocks_keeps_range_comments_when_some_targets_remain;
     Alcotest.test_case "delete-blocks-rejects-built-in-entities" `Quick test_delete_blocks_rejects_built_in_entities;

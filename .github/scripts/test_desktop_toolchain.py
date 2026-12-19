@@ -1,6 +1,6 @@
 import unittest
 
-from desktop_toolchain import select_toolchain
+from desktop_toolchain import CI, select_toolchain
 
 REPO = "logseq/logseq"
 BRANCH = "master"
@@ -42,6 +42,21 @@ class SelectToolchainTest(unittest.TestCase):
         older = make_artifact(PREFIX + "older", 1, "older-sha")
         newer = make_artifact(PREFIX + "newer", 2, "newer-sha")
         self.assertEqual(self.select([newer, older], [older_run, newer_run]), newer)
+
+    def test_ci_requires_exact_key_and_trusted_branch_push(self):
+        def select(artifact, run):
+            return select_toolchain([artifact], [run], repo=REPO, branch=BRANCH,
+                                    prefix=PREFIX, key=KEY, source=CI)
+
+        push = make_run(event="push", path=".github/workflows/refactor-lui.yml")
+        exact = make_artifact()
+        self.assertEqual(select(exact, push), exact)
+        self.assertIsNone(select(make_artifact(PREFIX + "other"), push))
+        self.assertIsNone(select(exact, make_run()))
+        for changes in ({"event": "pull_request"}, {"path": WORKFLOW},
+                        {"head_branch": "other"}, {"head_sha": "other"},
+                        {"head_repository": {"full_name": "fork/logseq"}}):
+            self.assertIsNone(select(exact, {**push, **changes}))
 
     def test_rejects_ineligible_runs_artifacts_and_platforms(self):
         cases = {

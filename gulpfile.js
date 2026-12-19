@@ -14,13 +14,6 @@ const resourceSyncGlobs = [
 ]
 const rawCopySrc = (globs, options = {}) =>
   gulp.src(globs, { encoding: false, ...options })
-const staticCleanKeep = new Set([
-  'entitlements.plist',
-  'node_modules',
-  'package.json',
-  'pnpm-lock.yaml',
-])
-const staticInstallCommand = 'pnpm install --ignore-workspace --frozen-lockfile'
 
 const css = {
   watchCSS () {
@@ -50,7 +43,6 @@ const common = {
     }
 
     for (const entry of fs.readdirSync(outputPath)) {
-      if (staticCleanKeep.has(entry)) continue
       fs.rmSync(path.join(outputPath, entry), {
         recursive: true,
         force: true,
@@ -103,89 +95,6 @@ const common = {
     return gulp.watch(resourceSyncGlobs, { ignoreInitial: true },
       common.syncResourceFile)
   },
-}
-
-exports.electron = () => {
-  cp.execSync(staticInstallCommand, {
-    cwd: outputPath,
-    stdio: 'inherit',
-  })
-
-  cp.execSync('pnpm electron:dev', {
-    cwd: outputPath,
-    stdio: 'inherit',
-  })
-}
-
-const prepareElectronMaker = async () => {
-  cp.execSync('pnpm ui:build', {
-    stdio: 'inherit',
-  })
-  cp.execSync('pnpm electron:build', {
-    stdio: 'inherit',
-  })
-  cp.execSync('pnpm db-worker:build', {
-    stdio: 'inherit',
-  })
-  cp.execSync('pnpm db-worker-node:bundle', {
-    stdio: 'inherit',
-  })
-  if (process.platform !== 'win32') {
-    // macOS/Linux ship the native OCaml daemon binary; Windows keeps the
-    // JS daemon bundle staged by db-worker-node:bundle.
-    cp.execSync('pnpm db-worker-node:native', {
-      stdio: 'inherit',
-    })
-    const binDir = path.join(outputPath, 'db-worker-bin')
-    fs.mkdirSync(binDir, { recursive: true })
-    fs.copyFileSync(
-      path.join(__dirname, 'deps/db-worker/_build/default/bin/main.exe'),
-      path.join(binDir, 'main.exe'))
-  } else {
-    fs.mkdirSync(path.join(outputPath, 'db-worker-bin'), { recursive: true })
-  }
-  cp.execSync('pnpm cli:release', {
-    stdio: 'inherit',
-  })
-  cp.execSync('pnpm desktop:prepare-runtime-js', {
-    stdio: 'inherit',
-  })
-
-  const pkgPath = path.join(outputPath, 'package.json')
-  const pkg = require(pkgPath)
-  const { version } = JSON.parse(fs.readFileSync(
-    path.join(__dirname, 'resources/package.json'), 'utf8'))
-
-  if (!version) {
-    throw new Error('Missing app version in resources/package.json')
-  }
-
-  pkg.version = version
-  fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2))
-
-  if (!fs.existsSync(path.join(outputPath, 'node_modules'))) {
-    cp.execSync(staticInstallCommand, {
-      cwd: outputPath,
-      stdio: 'inherit',
-    })
-  }
-}
-
-const runStaticScript = (script) => {
-  cp.execSync(`pnpm ${script}`, {
-    cwd: outputPath,
-    stdio: 'inherit',
-  })
-}
-
-exports.electronMaker = async () => {
-  await prepareElectronMaker()
-  runStaticScript('electron:make')
-}
-
-exports.electronMakerUnsigned = async () => {
-  await prepareElectronMaker()
-  runStaticScript('electron:make-unsigned')
 }
 
 exports.clean = common.clean
