@@ -2034,15 +2034,24 @@ let () =
     in
     match plugin_private with
     | Some value ->
-        (* Plugin image policy is host metadata attached by the validated
-           tree renderer. Redirects stay disabled: following them would
-           re-enter hosts the broker never validated against the manifest. *)
-        Lui_resource_loaders.Fetch
-          { (Lui_plugin_fetch.request url) with
-            allow_private = value = "true"
-          ; follow_redirects = false
-          ; max_redirects = 0
-          }
+        let uri = Uri.of_string url in
+        (match Uri.scheme uri, Uri.host uri with
+         | Some "file", (None | Some "" | Some "localhost") ->
+             (* asset:<path> URLs are confined by the validated plugin tree
+                before the host expands them to local resource URIs. Load
+                those files through the ordinary local-image path instead of
+                the remote fetch policy. *)
+             Host_images.source_of_url url
+         | _ ->
+             (* Plugin image policy is host metadata attached by the validated
+                tree renderer. Redirects stay disabled: following them would
+                re-enter hosts the broker never validated against the manifest. *)
+             Lui_resource_loaders.Fetch
+               { (Lui_plugin_fetch.request url) with
+                 allow_private = value = "true"
+               ; follow_redirects = false
+               ; max_redirects = 0
+               })
     | None -> Host_images.source_of_url url
   in
   let images = Host_images.create ~source:plugin_image_source ~pixel_scale:(fun () -> !scale_cell)
