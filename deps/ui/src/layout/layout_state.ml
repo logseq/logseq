@@ -488,13 +488,36 @@ let init (ms : Model.t Signal.signal) : t =
              if st.repo <> None then begin
                let layout = Runtime.signal_get st.layout in
                let mid = main_leaf_id layout in
-               if st.route_follow_once || (mid <> st.last_main_leaf && st.last_main_leaf <> -1) then begin
+               (* the follow paths exist to re-point the route after
+                  layout-driven changes — they are only legitimate while
+                  nothing else has navigated. once an external navigation
+                  lands (a hash the layout system never produced, e.g.
+                  #/graphs or an in-app reference click), ownership of the
+                  route belongs to that navigation and the follow must
+                  yield, or it would rewrite the hash back to the main
+                  leaf's document *)
+               let external_navigation =
+                 match !last_synced_route with
+                 | None -> false
+                 | Some lr -> lr <> m.Model.route
+               in
+               if (not external_navigation)
+                  && (st.route_follow_once || (mid <> st.last_main_leaf && st.last_main_leaf <> -1)) then begin
                  (* boot restore OR the main leaf changed identity
                     structurally (split collapse): the route must follow
                     the new main pane — overwriting it would clobber the
-                    page the user is looking at *)
+                    page the user is looking at. non-document routes
+                    (#/graphs, settings, …) are intentional user
+                    navigation — a re-boot while standing on one must not
+                    hijack it back to the main leaf *)
                  st.route_follow_once <- false;
-                 follow_main_leaf st
+                 (match payload_of_route m.Model.route with
+                  | Some _ -> follow_main_leaf st
+                  | None -> ());
+                 (* the follow path owns this route now even when it
+                    no-ops; without the stamp the external-navigation
+                    guard above would never engage *)
+                 last_synced_route := Some m.Model.route
                end
                else sync_pane_from_route st m.Model.route;
                st.last_main_leaf <- mid
