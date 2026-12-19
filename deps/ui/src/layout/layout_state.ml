@@ -392,7 +392,11 @@ let switch_workspace st ws_id =
   let w = L.active layout in
   List.iter
     (fun (leaf : L.leaf) -> if leaf.L.scroll > 0.5 then anchor_leaf st leaf.L.leaf_id)
-    (L.leaves w.L.root)
+    (L.leaves w.L.root);
+  (* the main leaf embeds the route-driven view: switching tabs re-points
+     the route at the incoming workspace's document *)
+  follow_main_leaf st
+
 let close_workspace st ws_id = apply st (fun l -> L.close_workspace l ws_id)
 let reorder_workspace st ws_id before_id = apply st (fun l -> L.reorder_workspace l ws_id before_id)
 
