@@ -112,6 +112,9 @@ jobs:
         with:
           ocaml-compiler: ${{ env.OCAML_VERSION }}
 
+      - name: Pin Dune 3.24.2
+        run: opam pin add --no-action --yes dune 3.24.2
+
       - name: Fetch OCaml deps
         working-directory: cli
         run: opam install . --deps-only --with-test --yes
@@ -181,6 +184,9 @@ jobs:
         uses: ocaml/setup-ocaml@v3
         with:
           ocaml-compiler: ${{ env.OCAML_VERSION }}
+
+      - name: Pin Dune 3.24.2
+        run: opam pin add --no-action --yes dune 3.24.2
 
       - name: Fetch OCaml deps
         working-directory: cli
