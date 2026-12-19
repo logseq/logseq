@@ -899,6 +899,57 @@ let () =
     (wide_page.w <= frame.w -. 2. *. geom.page_margin)
 
 let () =
+  let module Viewer = Host_pdf_viewer in
+  let store = Lui_store.create () in
+  Lui_store.apply_op store (CreateExtension (1, "logseq-pdf", ""));
+  Lui_store.apply_op store (SetExtensionProp (1, "attrs",
+    StringValue {|{"path":"notes.pdf","instance":"toolbar","can_annotate":"true","toolbar_left":"142"}|}));
+  let attrs = Option.get (Viewer.attrs_of store 1) in
+  let actions = Viewer.toolbar_action_names attrs in
+  let plan width scale = Viewer.plan_toolbar ~width ~scale ~toolbar_left:142. actions in
+  let wide = plan 1200. 1. and narrow = plan 464. 1. in
+  check "A wide PDF toolbar keeps every action without overflow"
+    (wide.row_buttons = actions @ ["pager-space"; "prev"; "next"; "close"]
+     && wide.overflow_actions = []);
+  check "A narrow PDF toolbar reserves space for annotations, navigation and Close"
+    (narrow.row_buttons = ["highlight"; "area"; "outline"; "more"; "pager-space"; "prev"; "next"; "close"]
+     && narrow = plan 928. 2.);
+  for width = 226 to 700 do
+    let layout = plan (float width) 1. in
+    let buttons = layout.row_buttons in
+    let visible = List.filter (fun n -> n <> "more" && n <> "pager-space") buttons in
+    let frame = Lui_scene.rect 0. 0. (float width) 800. in
+    let rects = Viewer.button_rects (Viewer.pdf_context 1. frame) layout frame in
+    check "PDF controls fit after the window controls and keep Close last"
+      (List.hd (List.rev buttons) = "close"
+       && List.for_all (fun (_, (r : Lui_scene.rect)) -> r.x >= 150. && r.x +. r.w <= frame.w -. Viewer.toolbar_trailing) rects);
+    check "PDF tools remain reachable exactly once at each width"
+      (List.sort compare (visible @ layout.overflow_actions)
+       = List.sort compare (actions @ ["prev"; "next"; "close"])
+       && List.mem "more" buttons = (layout.overflow_actions <> [])
+       && List.mem "zoom-out" buttons = List.mem "zoom-in" buttons)
+  done
+
+let () =
+  let open Pdf in
+  let asset = Pdf_assets.inflate ~uuid:None ~db_id:None ~external_url:None ~path:"notes.pdf" in
+  let bounds = { top = 48; width = 420; height = 640 } in
+  let finder = { empty_finder with draft = "ridge"; match_case = true } in
+  let view = { asset; repo = "demo"; instance = 1; hls = []; image_paths = []; page = 1;
+    page_request = 0; pager_layout = None; toolbar_layout = None; scale = "auto";
+    ref_hl = None; panel = Finder (bounds, finder); command = None; rev = 0 } in
+  let pending = search_view view ~previous:false ~toggle_case:false in
+  let completed = { pending with panel = Finder (bounds, { finder with result = Some (1, 4) }) } in
+  let edited = set_find_draft "hill" completed in
+  check "Editing the query cancels old PDF hits but retains case matching"
+    (match edited.command, edited.panel with
+     | Some (2, json), Finder (_, f) ->
+         jstr json "action" = Some "clear" && f.draft = "hill" && f.match_case && f.result = None
+     | _ -> false);
+  check "Further edits do not enqueue redundant search cancellations"
+    (fst (Option.get (set_find_draft "" edited).command) = 2)
+
+let () =
   (* None, Sub, Up, Average and Paeth applied to five xref rows. *)
   let encoded_rows = String.concat "" [
     "\x00\x01\x00\xfa\x00";
@@ -3233,7 +3284,7 @@ let check_pdf_page_shortcuts () =
     ; CreateNode (table, Scroll)
     ; InsertChild (1, table, 1)
     ; SetExtensionProp (id, "attrs",
-        StringValue {|{"path":"page-shortcuts.pdf","instance":"shortcuts-test","page":"1"}|}) ];
+        StringValue {|{"path":"page-shortcuts.pdf","instance":"24","page":"1"}|}) ];
   let attrs = Option.get (Pdf.attrs_of store id) in
   let state = { (Pdf.state_for id attrs) with page_count = 3 } in
   Hashtbl.replace Pdf.states id state;
@@ -3316,6 +3367,17 @@ let check_pdf_page_shortcuts () =
      | Some value -> Ui_services.storage_set "ls-shortcuts" value
      | None -> Ui_services.storage_remove "ls-shortcuts");
     Keymap_data.reload_shortcuts ()) (fun () ->
+    state.toolbar_layout <- { state.toolbar_layout with layout_overflow = ["search"] };
+    let activate instance =
+      Pdf.activate_toolbar_action ~repaint:ignore store ~scale:1.
+        ~frame:(Lui_scene.rect 0. 0. 464. 640.) ~node_id:id ~instance ~trigger:12 "search";
+      Host.drain ()
+    in
+    activate 23;
+    check "A stale overflow item cannot open a panel on a replacement document" (not !find_requested);
+    activate 24;
+    check "More can activate a PDF command hidden from the toolbar" !find_requested;
+    state.keyboard_scroll_focus <- None;
     set_shortcuts {|{:pdf/next-page ["alt+j" "g pagedown"] :pdf/previous-page false}|};
     let original = press_letter 'n' alt in
     let replacement = press_letter 'j' alt in
