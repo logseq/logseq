@@ -1178,9 +1178,8 @@ let page_menu_key ev =
 let typing_text ev =
   Shortcut_key.text_event ev
   && (is_editable_target ev.Ui_services.target
-      || closest ".ed-input, .CodeMirror, .code-editor" ev.target <> None
-      || (if palette_open () then closest ".cp__cmdk-hint" ev.target = None
-          else Option.is_some (S.editing ())))
+      || closest ".ed-input, .CodeMirror, .code-editor, .cp__cmdk-search-input" ev.target <> None
+      || (Option.is_some (S.editing ()) && not (palette_open ())))
 
 let on_global_key ev =
   if page_menu_key ev then ()
