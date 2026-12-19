@@ -2398,14 +2398,16 @@ and many_text_values_view ~jump_target ~panel_indent ctx row : t =
   | [] -> text_edit_cell ~jump_target ctx (D.row_with_value row W.Nil)
   | values ->
       let ident = Option.get (D.row_ident row) in
-      let successor_scope uuid = text_editor_scope (occurrence ctx uuid) ident in
+      (* Schema descriptions and configured defaults expose only the root.
+         Splitting there would hide the suffix in an unrendered child. *)
+      let successor_scope =
+        if ctx.class_schema || ident = "logseq.property/default-value" then None
+        else Some (fun uuid -> text_editor_scope (occurrence ctx uuid) ident) in
       let render (owner, uuid, value, depth) =
         (* A single text value is the root of its own outline. Multiple
            values and ordinary descendants can have siblings. *)
         let focused_root =
           if depth = 0 && not (D.row_many row) then Some uuid else None in
-        let successor_scope =
-          if ident = "logseq.property/default-value" then None else Some successor_scope in
         let cell = block_value_wrap ~panel_indent
             (text_edit_cell ~jump_target ?successor_scope ?focused_root owner (D.row_with_value row value)) in
         if depth = 0 then cell
