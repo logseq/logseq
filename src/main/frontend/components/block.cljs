@@ -227,6 +227,13 @@
 
 (defonce *resizing-image? (atom false))
 
+(defn asset-file-system-path
+  "The file system path of a local asset's `image-src`. `fs/asset-path-normalize`
+  leaves the path percent-encoded (`URL.pathname`): a space is %20 and a
+  non-ASCII character is %XX, so the file isn't found under that name."
+  [image-src]
+  (common-util/safe-decode-uri-component image-src))
+
 (hsx/defc ^:large-vars/cleanup-todo asset-container
   [asset-block src title metadata {:keys [breadcrumb? positioned? local? full-text gallery-view? file-url]}]
   (let [asset-width (:logseq.property.asset/width asset-block)
@@ -409,11 +416,12 @@
                                    (util/stop e)
                                    (if remote-src?
                                      (js/window.apis.openExternal image-src)
-                                     (-> (fs/file-exists? image-src)
-                                         (p/then (fn [exists?]
-                                                   (if exists?
-                                                     (ipc/ipc "openFileInFolder" image-src)
-                                                     (notification/show! (t :asset/missing-file image-src) :warning)))))))}
+                                     (let [file-path (asset-file-system-path image-src)]
+                                       (-> (fs/file-exists? file-path)
+                                           (p/then (fn [exists?]
+                                                     (if exists?
+                                                       (ipc/ipc "openFileInFolder" file-path)
+                                                       (notification/show! (t :asset/missing-file file-path) :warning))))))))}
                       [:span.flex.items-center.gap-1
                        (ui/icon "folder-pin") (t (if remote-src? :asset/open-in-browser :asset/show-file-in-folder))]))))
 
