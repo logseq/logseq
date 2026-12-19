@@ -17,7 +17,7 @@
      (let [coerced (coerce/coerce coercer data {:schema schema-key :dir :response})]
        (if (= coerced coerce/invalid-coerce)
          (do
-           (js/console.error "DEBUG json-response coercion FAILED for" (pr-str schema-key) "data:" (pr-str data))
+           (js/console.error "json-response coercion FAILED for" (pr-str schema-key) "data:" (pr-str data))
            (common/json-response
             {:error "server error"}
             500))
