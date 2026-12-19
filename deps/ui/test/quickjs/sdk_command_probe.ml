@@ -131,10 +131,10 @@ let run path =
   Runtime.schedule_flush := (fun callback -> callback ());
   Editor_state.ensure (Lui_ui.context application scope);
   let popup = Popups_state.make scheduler in
-  let editing ?(tpos = 0) text =
+  let editing ?(tpos = 0) ?caret text =
     model := initial;
     let editor = Editor_state.mk_editing ~uuid ~buffer:text ~scope:"main" ~base:"seed"
-      ~caret:(String.length text) () in
+      ~caret:(Option.value caret ~default:(String.length text)) () in
     Editor_state.set_silent (fun state -> {state with editing=Some editor});
     ignore (Lui_runtime.flush application);
     Popups_state.open_ac ~tpos popup Popups_state.Slash;
@@ -150,7 +150,7 @@ let run path =
     List.find (fun handle -> command_key (command_metadata handle) = key)
       (Plugin_host.portable_commands ()) in
   let runner = load () in
-  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 22);
+  check "all registrations published" (List.length (Plugin_host.portable_commands ()) = 24);
   let run_preserving_editor key =
     let text = "/" ^ key in
     let ac = editing text in
@@ -274,6 +274,34 @@ let run path =
   check "same callback reuses initialized SDK"
     (task (Popups_state.run_portable_command popup ac greet) = Ok () && buffer () = "Hello 2 🦉");
   ignore (promise (Outliner_ops.flush_pending_save ()));
+  let prefix = "🦉中" in
+  let ac = editing ~tpos:(String.length prefix) (prefix ^ "/range") in
+  let before = buffer () in
+  check "range missing target rejects without consuming the trigger"
+    (task (Popups_state.run_portable_command popup ac (handle "range")) = Error Invalid_request
+     && buffer () = before);
+  List.iter (fun prefix ->
+    let ac = editing ~tpos:(String.length prefix) (prefix ^ "/invalid-range") in
+    let before = buffer () in
+    check "invalid UTF-16 range leaves source untouched"
+      (task (Popups_state.run_portable_command popup ac (handle "invalid-range")) = Error Invalid_request
+       && buffer () = before))
+    [""; "🦉"; "[[00000000-0000-0000-0000-000000000099]]"];
+  let ac = editing ~caret:6 ("/range\n" ^ prefix ^ "word!") in
+  check "range after the slash uses the same logical text as the SDK read"
+    (task (Popups_state.run_portable_command popup ac (handle "range")) = Ok ()
+     && buffer () = "\n" ^ prefix ^ "你好🦉!");
+  ignore (promise (Outliner_ops.flush_pending_save ()));
+  let ac = editing ~tpos:(String.length (prefix ^ "word!")) (prefix ^ "word!/range") in
+  check "range replaces only the word and consumes the reserved slash"
+    (task (Popups_state.run_portable_command popup ac (handle "range")) = Ok ()
+     && buffer () = prefix ^ "你好🦉!"
+     && (Option.get (Editor_state.editing ())).model.caret = String.length (prefix ^ "你好🦉"));
+  ignore (promise (Outliner_ops.flush_pending_save ()));
+  let _, reads = Plugin_read_services.capture ~id in
+  let saved = task (reads.get_block (Uuid uuid)) |> success |> Option.get in
+  check "range edit persisted through outliner"
+    (Json.get "content" (reply_value (Block (Some saved))) = Some (Json.String (prefix ^ "你好🦉!")));
   let replace_input = "https://example.com/repl" in
   let ac = editing ~tpos:(String.length "https://example.com") replace_input in
   check "replaceBlock consumes the reserved slash transaction"

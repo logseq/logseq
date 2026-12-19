@@ -91,6 +91,23 @@ let test_run_kinds () =
    | rs -> check "code inner literal" false;
            Js.log ("got: " ^ show_runs rs))
 
+let test_multiline_runs prefix page =
+  let before = prefix ^ "\r\nplain\n" and after = "\ntail\nend" in
+  let source = before ^ "**bold**\n[[" ^ page ^ "]]" ^ after in
+  let rs = R.runs source in
+  eqs "multiline runs preserve the exact source" source (R.recompose rs);
+  match rs with
+  | [first; opening; bold; closing; newline; reference; last] ->
+      check "merged runs keep both source boundaries"
+        (first.text = before && first.start_off = 0 && first.end_off = String.length before
+         && last.text = after && last.start_off = reference.end_off
+         && last.end_off = String.length source);
+      check "merging stops at delimiters, styled text and references"
+        (opening.kind = R.Delim && closing.kind = R.Delim
+         && bold.text = "bold" && bold.cls = "ed-bold" && newline.text = "\n"
+         && reference.kind = R.Atomic && reference.display = page)
+  | _ -> check ("unexpected multiline runs " ^ show_runs rs) false
+
 let test_page_alias_autocomplete_range () =
   let source = "[Atlas alias]([[Project Atlas]])" in
   let model = M.create source in
@@ -389,11 +406,63 @@ let test_double_click () =
     ; "one two", 4, 3, Some (0, 7)
     ]
 
+let test_document_transactions units prefix emoji word =
+  let check_document label (model : M.t) anchor head =
+    let module D = Block_document in
+    let range = D.Selection.main (D.State.selection model.document) in
+    check (label ^ " CodeMirror selection")
+      (D.Range.anchor range = anchor && D.Range.head range = head);
+    eqs (label ^ " CodeMirror document") model.source
+      (D.decode units (D.State.doc model.document))
+  in
+  let source = prefix ^ emoji ^ word ^ "\r\nend" in
+  let first = String.length prefix in
+  let last = first + String.length emoji in
+  let selected = M.select (M.create ~units source) ~anchor:last ~focus:first in
+  check_document "reversed selection" selected 3 1;
+  check "UTF-16 start and end map to host offsets"
+    (M.offset_of_utf16 selected 1 = Some first && M.offset_of_utf16 selected 3 = Some last);
+  check "partial surrogate and out-of-range offsets are rejected"
+    (List.for_all (fun pos -> M.offset_of_utf16 selected pos = None) [-1; 2; 999]);
+  let marked = M.composition_update (M.composition_begin selected first) ~text:word in
+  check_document "preedit" marked 3 1;
+  eqs "preview does not change the committed document" source marked.source;
+  eqs "preedit replaces only the selection for display" (prefix ^ word ^ word ^ "\r\nend")
+    (M.display_model marked).source;
+  let cancelled = M.composition_cancel marked in
+  check "cancel restores reversed selection"
+    (cancelled.anchor = Some last && cancelled.caret = first && cancelled.source = source);
+  let same = M.insert_text cancelled emoji in
+  check_document "identical replacement" same 3 3;
+  check "identical replacement collapses selection after the emoji"
+    (same.source = source && same.caret = last && not (M.has_selection same));
+  let committed = M.composition_commit marked "X" in
+  check_document "commit" committed 2 2;
+  eqs "composition replaces exactly the selected scalar" (prefix ^ "X" ^ word ^ "\r\nend") committed.source;
+  let moved = M.move same M.Right ~extend:true in
+  check_document "move" moved 3 4;
+  check_document "clear" (M.apply moved M.Clear_selection) 4 4;
+  let edited = M.insert_text moved "[[ref]]" in
+  eqs "edit after selection movement" (prefix ^ emoji ^ "[[ref]]\r\nend") edited.source;
+  let deleted = M.delete_backward edited in
+  check_document "delete reference" deleted 3 3;
+  eqs "reference backspace preserves Unicode and CRLF" (prefix ^ emoji ^ "\r\nend") deleted.source;
+  let updated = M.set_source deleted (word ^ emoji ^ "\r\nend") in
+  check_document "external update" updated 3 3;
+  eqs "edit after external replacement uses updated document"
+    (word ^ emoji ^ "X\r\nend") (M.insert_text updated "X").source;
+  eqs "prior snapshot remains reusable" (prefix ^ "Y" ^ word ^ "\r\nend")
+    (M.insert_text selected "Y").source
+
 let run () =
+  test_document_transactions M.Bytes "中" "🦉" "文";
+  test_document_transactions M.U16 {js|中|js} {js|🦉|js} {js|文|js};
   test_source_replacement ();
   test_double_click ();
   test_byte_exact ();
   test_run_kinds ();
+  test_multiline_runs "中文🦉" "西湖";
+  test_multiline_runs {js|中文🦉|js} {js|西湖|js};
   test_page_alias_autocomplete_range ();
   test_reveal ();
   test_utf8 ();

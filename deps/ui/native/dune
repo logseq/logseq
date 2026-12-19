@@ -125,6 +125,8 @@
 (rule
  (copy ../src/editor/edit_input.ml edit_input.ml))
 (rule
+ (copy ../src/editor/block_document.ml block_document.ml))
+(rule
  (copy ../src/editor/edit_model.ml edit_model.ml))
 (rule
  (copy ../src/editor/edit_runs.ml edit_runs.ml))
@@ -349,6 +351,7 @@
    logseq_ui_shared
    logseq_plugin_quickjs
    codemirror-ml.unicode
+   codemirror-ml.state
    ocaml-signal
    melange-transit-core
    melange-transit-native

@@ -515,6 +515,15 @@ void logseq.ready(async () => {
       { kind: 'exitEditing' },
     ]
   })
+  await register({ key: 'range', label: 'Replace word' }, async () => {
+    const source = await logseq.Editor.getEditingBlockContent()
+    if (source === null || source.includes('/range')) throw Error('Slash text leaked')
+    const start = source.indexOf('word')
+    return [{ kind: 'replaceRange', from: start, to: start + 4, text: '你好🦉' }]
+  })
+  await register({ key: 'invalid-range', label: 'Invalid range' }, () => [
+    { kind: 'replaceRange', from: 1, to: 1, text: 'never' },
+  ])
   await register({ key: 'date', label: 'Portable date' }, () => [
     { kind: 'insertText', text: 'Date' },
     { kind: 'showDatePicker' },

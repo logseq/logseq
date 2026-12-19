@@ -151,6 +151,30 @@ let () =
     (moved.caret = target && Edit_model.selection_range selected = Some (0, target))
 
 let () =
+  let insertion_cost count =
+    let line = "Plan 周末骑行 🦉 08:00" in
+    let source = String.concat "\n" (List.init count (fun _ -> line)) in
+    let pos = count / 2 * (String.length line + 1) + 5 in
+    let model = Edit_model.select (Edit_model.create source) ~anchor:pos ~focus:pos in
+    let before = Gc.allocated_bytes () in
+    let edited = Edit_model.insert_text model "中" in
+    let allocated = Gc.allocated_bytes () -. before in
+    check "The insertion changes only the requested position"
+      (edited.source = String.sub source 0 pos ^ "中" ^ String.sub source pos (String.length source - pos));
+    check "Editing a multiline plain block preserves one contiguous run"
+      (match edited.runs with
+       | [run] -> run.kind = Edit_runs.Plain && run.text = edited.source
+                  && run.start_off = 0 && run.end_off = String.length edited.source
+       | _ -> false);
+    allocated
+  in
+  let small = insertion_cost 500 in
+  let large = insertion_cost 2500 in
+  check (Printf.sprintf "Five times more lines should allocate under eight times as much (%.0f to %.0f bytes)"
+           small large)
+    (large < 8. *. small)
+
+let () =
   let store = Lui_store.create () in
   let prefix = "Source: " in
   let url = "https://example.com/one-two-three-four-five-six-seven-eight" in
@@ -15086,7 +15110,7 @@ let () = with_test_entry (fun () ->
         expect "Secondary buttons and overlaid controls must not collapse rich-editor selection"
           (not (dispatch (Lui_window.Input.Button_down (px,py,Right,1,Lui_window.Input.mods_none)) [editor])
            && not (dispatch (Lui_window.Input.Button_down (px,py,Left,1,Lui_window.Input.mods_none)) [])
-           && (Signal.sample (Signal.value (Option.get !model_cell)))=selected);
+           && Signal.sample (Signal.value (Option.get !model_cell)) == selected);
         let context=Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
         let surface=Option.get (env.text_flow context.groups.(0).group_node) in
         let lo=Host_requests.display_offset context surface (Host_requests.run_of_off context (first+1)) (first+1)

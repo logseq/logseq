@@ -17,7 +17,12 @@ type entity = Json.t
 type page_result = Json.t
 type query = { text : string; inputs : Json.t array }
 type property_ident = string
-type action = Insert_text of string | Replace_block of string | Show_date_picker | Exit_editing
+type action =
+  | Insert_text of string
+  | Replace_block of string
+  | Replace_range of { from : int; to_ : int; text : string }
+  | Show_date_picker
+  | Exit_editing
 type program = action list
 type identity = Entity_id of int | Uuid of string | Page_name of string
 type sibling_direction = Previous_sibling | Next_sibling
@@ -1744,6 +1749,11 @@ let program actions =
   let rec loop count bytes = function
     | [] -> Ok actions
     | _ when count >= max_calls -> Error Resource_limit
+    | Replace_range {from; to_; text} :: rest ->
+        if count <> 0 || from < 0 || to_ < from ||
+           (match rest with [] | [Show_date_picker] | [Exit_editing] -> false | _ -> true)
+        then Error Invalid_request
+        else let* () = validate_value (Json.String text) in Ok actions
     | (Insert_text text | Replace_block text) :: rest ->
         let bytes = bytes + String.length text in
         if bytes > max_message_bytes then Error Resource_limit
@@ -1762,6 +1772,16 @@ let decode_program value =
             (match fields, Json.get "text" (Json.Object fields) with
             | [_; _], Some (Json.String text) -> Ok (Insert_text text)
             | _ -> Error Invalid_request)
+        | Some (Json.String "replaceRange") ->
+            let offset name =
+              match List.assoc_opt name fields with
+              | Some (Json.Number n) when Float.is_integer n && n >= 0. && n <= 2147483647. ->
+                  Some (int_of_float n)
+              | _ -> None in
+            (match fields, offset "from", offset "to", List.assoc_opt "text" fields with
+             | [_; _; _; _], Some from, Some to_, Some (Json.String text) ->
+                 Ok (Replace_range {from; to_; text})
+             | _ -> Error Invalid_request)
         | Some (Json.String "replaceBlock") ->
             (match fields, Json.get "text" (Json.Object fields) with
             | [_; _], Some (Json.String text) -> Ok (Replace_block text)

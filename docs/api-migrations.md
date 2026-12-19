@@ -874,10 +874,12 @@ microtasks or interrupted execution are quiescent; those paths retire the
 runtime and withdraw its commands.
 
 Each handler must return an explicit array (`[]` is valid; `undefined` is not).
-Actions are `insertText`, `replaceBlock`, `showDatePicker` and `exitEditing`;
-the latter two must be last. `insertText` uses the configured editor input
-rules; `replaceBlock` replaces the whole editing block and is the coherent way
-to rewrite that active buffer. While a slash command is reserved, the typed
+Handlers can return `insertText`, `replaceBlock`, `replaceRange`, `showDatePicker`
+and `exitEditing`. The latter two must be last. `insertText` uses the configured
+editor input rules. `replaceBlock` replaces the whole editing block.
+`replaceRange` replaces the half-open UTF-16 interval `[from, to)` in the
+logical document with `text`. It must be the only text edit in its program.
+While a slash command is reserved, the typed
 slash trigger remains physically in the editor for coherence and validation,
 but `Editor.getEditingBlockContent()` exposes the logical document with that
 menu input removed. Results use the existing configured editor executor,

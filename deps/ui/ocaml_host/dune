@@ -102,7 +102,7 @@
  (name logseq_native_code_dynlink)
  (wrapped false)
  (modules native_code_dynlink)
- (libraries dynlink codemirror-ml.unicode)
+ (libraries dynlink codemirror-ml.unicode codemirror-ml.state)
  (enabled_if (= %{system} macosx)))
 
 (library

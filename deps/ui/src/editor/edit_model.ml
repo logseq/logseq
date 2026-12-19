@@ -24,7 +24,7 @@ module E = Edit_runs
    [Bytes] — UTF-8 encoded text (native OCaml, test corpora);
    [U16] — proper JS strings (web: Melange strings are UTF-16, so one
    "char" is one code unit and astral codepoints span two). *)
-type units = Bytes | U16
+type units = Block_document.units = Bytes | U16
 
 (* does the unit at i continue a codepoint that started before it —
    UTF-8 continuation byte, or UTF-16 low surrogate *)
@@ -351,7 +351,8 @@ let word_bounds u s off =
 (* --- model ------------------------------------------------------------------ *)
 
 type t =
-  { source : string           (* the db-stored block text *)
+  { source : string           (* flat projection for runs, LUI and persistence *)
+  ; document : Block_document.t
   ; version : int             (* bumped on every buffer change *)
   ; runs : E.run list         (* display runs over [source] *)
   ; units : units             (* what offsets count — see above *)
@@ -419,22 +420,42 @@ let next_word_start m =
   if snapped > target then skip_word_spaces ~stop_at_line_end:true m.units m.source snapped
   else snapped
 
-let rebuild m source ~caret ~anchor ~dirty =
+(* Plugins and CodeMirror address the logical document in UTF-16. Reject
+   partial scalars instead of retargeting a plugin edit to nearby text. *)
+let offset_of_utf16 m target =
+  let n = String.length m.source in
+  if target < 0 || target > n then None else
+  match m.units with
+  | U16 -> if target < n && is_cont U16 m.source target then None else Some target
+  | Bytes ->
+      let rec walk i pos =
+        if pos = target then Some i
+        else if i = n || pos > target then None
+        else
+          let width = cp_len Bytes m.source i in
+          walk (i + width) (pos + if width = 4 then 2 else 1)
+      in
+      walk 0 0
+
+let with_selection m ~caret ~anchor =
+  let document = Block_document.select m.units m.source m.document ~anchor ~caret in
+  { m with document; caret; anchor }
+
+let rebuild m transaction source ~caret ~anchor ~dirty =
+  let document = Codemirror_ml_state.Transaction.state transaction in
   let next =
-    { m with source; version = m.version + 1; runs = E.runs source
+    { m with source; document; version = m.version + 1; runs = E.runs source
     ; caret; caret_upstream = false; anchor; pending_ref_closers = 0
     ; pointer_anchor_upstream = None; composition = None; composition_text = ""
     ; lines = lines_of_source source; vertical_goal_x = None; dirty }
   in
   let next_caret = snap_ref next caret ~forward:true in
-  { next with
-    caret = next_caret
-  ; anchor =
-      Option.map (fun off -> snap_ref next off ~forward:(off > caret)) anchor
-  }
+  let anchor = Option.map (fun off -> snap_ref next off ~forward:(off > caret)) anchor in
+  with_selection next ~caret:next_caret ~anchor
 
 let create ?(units = Bytes) source =
   { source
+  ; document = Block_document.create units source
   ; version = 0
   ; runs = E.runs source
   ; units
@@ -473,7 +494,8 @@ let set_source m source =
   in
   let caret = remap m.caret in
   let anchor = Option.map remap m.anchor in
-  rebuild m source ~caret ~anchor ~dirty:None
+  let transaction = Block_document.replace m.units m.source m.document 0 old_len source in
+  rebuild m transaction source ~caret ~anchor ~dirty:None
 
 let selection_range m =
   match m.anchor with
@@ -593,7 +615,6 @@ let shape m =
    [text] must share [source]'s unit representation — the conduit hands
    over host text already in the model's units. *)
 let splice m lo hi text =
-  let n = String.length m.source in
   let lo = clamp_caret m.units m.source lo
   and hi = clamp_caret m.units m.source hi in
   let lo, hi = min lo hi, max lo hi in
@@ -602,16 +623,11 @@ let splice m lo hi text =
       let off = snap_ref m lo ~forward:true in (off, off)
     else (snap_ref m lo ~forward:false, snap_ref m hi ~forward:true)
   in
-  (* single O(n) buffer build — String.sub would copy the whole source
-     twice under Melange (bytes_of_string per call) *)
-  let tl = String.length text in
-  let b = Bytes.create (n - (hi - lo) + tl) in
-  Bytes.blit_string m.source 0 b 0 lo;
-  Bytes.blit_string text 0 b lo tl;
-  Bytes.blit_string m.source hi b (lo + tl) (n - hi);
-  let source = Bytes.unsafe_to_string b in
-  rebuild m source ~caret:(lo + tl) ~anchor:None
-    ~dirty:(Some (lo, hi - lo, tl))
+  let transaction = Block_document.replace m.units m.source m.document lo hi text in
+  let source = Block_document.project m.units m.source lo hi transaction in
+  let inserted = String.length text in
+  rebuild m transaction source ~caret:(lo + inserted) ~anchor:None
+    ~dirty:(Some (lo, hi - lo, inserted))
 
 let insert_text m text =
   match selection_range m with
@@ -738,15 +754,14 @@ let move ?(keep_end_row = false) m d ~extend =
   in
   let caret_upstream = keep_end_row && d = End && caret = target
                        && shared_line_end caret m.lines in
-  { m with caret; caret_upstream; anchor; pending_ref_closers = 0; pointer_anchor_upstream = None; vertical_goal_x = None }
+  { (with_selection m ~caret ~anchor) with caret_upstream; pending_ref_closers = 0; pointer_anchor_upstream = None; vertical_goal_x = None }
 
 let select ?(upstream = false) ?(pointer_selection = false) m ~anchor ~focus =
   let caret = snap_ref m (clamp_caret m.units m.source focus) ~forward:(focus > anchor) in
   (* The caller knows the hit row even when the line table is still pending. *)
-  { m with
-    anchor = Some (snap_ref m (clamp_caret m.units m.source anchor) ~forward:(anchor > focus))
-  ; caret
-  ; pending_ref_closers = 0
+  let anchor = Some (snap_ref m (clamp_caret m.units m.source anchor) ~forward:(anchor > focus)) in
+  { (with_selection m ~caret ~anchor) with
+    pending_ref_closers = 0
   ; pointer_anchor_upstream =
       if pointer_selection then Some (Option.value m.pointer_anchor_upstream ~default:m.caret_upstream)
       else None
@@ -755,7 +770,8 @@ let select ?(upstream = false) ?(pointer_selection = false) m ~anchor ~focus =
   }
 
 let select_all m =
-  { m with anchor = Some 0; pending_ref_closers = 0; pointer_anchor_upstream = None; caret = String.length m.source
+  { (with_selection m ~anchor:(Some 0) ~caret:(String.length m.source)) with
+    pending_ref_closers = 0; pointer_anchor_upstream = None
   ; caret_upstream = false; vertical_goal_x = None }
 
 (* IMEs may insert both sides of a pair and leave the caret inside it.
@@ -898,7 +914,7 @@ let apply m a =
   | Caret_move d -> move m d ~extend:false
   | Select_move d -> move m d ~extend:true
   | Select_all -> select_all m
-  | Clear_selection -> { m with anchor = None; pending_ref_closers = 0; pointer_anchor_upstream = None }
+  | Clear_selection -> { (with_selection m ~caret:m.caret ~anchor:None) with pending_ref_closers = 0; pointer_anchor_upstream = None }
   | Delete D_backward -> delete_backward m
   | Delete D_forward -> delete_forward m
   | Delete D_word_backward -> delete_word_backward m
