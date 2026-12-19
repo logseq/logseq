@@ -18422,7 +18422,10 @@ let test_reopen_after_snapshot_graph_create_response_was_lost ~interrupt_local_a
                   check "a new server never receives the old creation request"
                     (!create_count = requests_before_resume);
                   Worker_state.set_db_sync_config (wire_map [ "http-base", Wire.String base ]);
-                  let result = await_task (Sync_upload.upload_graph test_repo) in
+                  ignore (await_error (Sync_upload.upload_graph ~graph_e2ee:true test_repo));
+                  check "changing encryption never replays an unencrypted creation"
+                    (!create_count = requests_before_resume);
+                  let result = await_task (Sync_upload.upload_graph ~graph_e2ee:false test_repo) in
                   check "upload resumed with only one graph identity"
                     (!create_count = requests_before_resume + 1
                      && Wire.get "graph-id" result = Wire.get "graph-id" (Option.get !remote));
@@ -18492,6 +18495,8 @@ let test_reopen_during_snapshot_staging ~via_reconnect () =
           reopen (fun sql ops ->
               let conn = Option.get (Datascript.restore_conn (Graph_store.storage sql)) in
               with_datascript_conns conn (Some ops) (fun () ->
+                  ignore (await_error (Sync_upload.upload_graph ~graph_e2ee:true test_repo));
+                  check "changing encryption cannot reset an unencrypted staging attempt" (!reset_count = 1);
                   reopened := true;
                   if via_reconnect then begin
                     Sqlite.exec ops ~sql:"delete from sync_meta where key = 'local-tx'" ~bind:[||];
@@ -18615,6 +18620,8 @@ let test_reopen_after_snapshot_receipt_was_lost ?(final_reaches_server = true) (
                   check "captured edit stays in local history while the receipt is unknown"
                     (Sync_client_op.get_local_tx_entry test_repo (List.hd !captured_tx_ids) <> None);
                   reopened := true;
+                  ignore (await_error (Sync_upload.upload_graph ~graph_e2ee:true test_repo));
+                  check "changing encryption cannot finalize an unencrypted upload" (!resumed_requests = []);
                   check "reopen resolves publication" (resume ());
                   Alcotest.(check (list string)) "recovery finalizes in one request"
                     [ "POST" ] (List.rev !resumed_requests);

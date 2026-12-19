@@ -597,7 +597,7 @@ let upload ~graph_e2ee repo =
    (content-only alert) then the upload chain. The encryption choice
    defaults to enabled and is sent explicitly with the upload request. *)
 let ask_upload ?(initial_e2ee = true) ?(after_upload = fun () -> ()) repo =
-  let graph_e2ee = Signal.state (Option.get !Runtime.app_scheduler) initial_e2ee in
+  let graph_e2ee = Signal.state (Signal.signal_owner (Dialogs_state.signal ())) initial_e2ee in
   Dialogs_state.ask
     ~title:""
     ~desc:(I18n.t1 "graph/upload-local-confirm-desc" (short_name repo))

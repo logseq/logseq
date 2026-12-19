@@ -1155,6 +1155,13 @@ let test_toolbar_uploads_only_the_current_local_graph ~signed_in_at_mount =
         check "The toolbar opens the upload confirmation for the current local graph"
           (Option.map (fun (c : Dialogs_state.confirm) -> c.desc) confirmation =
            Some (I18n.t1 "graph/upload-local-confirm-desc" "Local"));
+        check "The upload dialog starts with encryption enabled on its own scheduler"
+          (match confirmation with
+           | Some { checkbox = Some checkbox; _ } ->
+               Runtime.signal_get checkbox.cc_checked
+               && Signal.signal_owner (Signal.value checkbox.cc_checked)
+                  == Signal.signal_owner (Dialogs_state.signal ())
+           | _ -> false);
         Dialogs_state.close_confirm ();
         select slow;
         select synced;

@@ -13,7 +13,8 @@ jobs:
     environment:
       name: >-
         ${{ (github.event_name != 'push' ||
-             contains(fromJSON(vars.CI_TRUSTED_AUTHOR_IDS), fromJSON(github.actor_id)))
+             (vars.CI_TRUSTED_AUTHOR_IDS != '' &&
+              contains(fromJSON(vars.CI_TRUSTED_AUTHOR_IDS), fromJSON(github.actor_id))))
             && 'ci-auto' || 'ci-review' }}
       deployment: false
     runs-on: ubuntu-latest
