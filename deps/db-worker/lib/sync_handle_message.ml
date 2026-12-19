@@ -512,8 +512,8 @@ let handle_journal_ok
                request_next remote_tx_n;
                broadcast_rtc_state client;
                verify_sync_checksum repo client remote_tx_n remote_tx_n remote_checksum (context ~repo ~typ ());
-               Sync_apply.enqueue_flush_pending repo client;
-               Sync_util.clear_last_sync_error client
+               Sync_util.clear_last_sync_error client;
+               Sync_apply.enqueue_flush_pending repo client
              end);
        Db_worker_effect.pure ())
       (fun error ->
