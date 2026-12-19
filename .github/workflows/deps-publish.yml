@@ -37,6 +37,16 @@ env:
 
 jobs:
   test:
+    environment: &ci-environment
+      # GitHub requires approval for every external fork update before this job can run.
+      name: >-
+        ${{ (github.event_name != 'pull_request' ||
+             (github.event.pull_request.head.repo.id != null && github.event.pull_request.base.repo.id != null &&
+              github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id &&
+              contains(fromJSON('["NONE","FIRST_TIMER","FIRST_TIME_CONTRIBUTOR","CONTRIBUTOR"]'), github.event.pull_request.author_association)) ||
+             contains(fromJSON(vars.CI_TRUSTED_AUTHOR_IDS), github.event.pull_request.user.id))
+            && 'ci-auto' || 'ci-review' }}
+      deployment: false
     runs-on: ubuntu-latest
 
     steps:
@@ -83,6 +93,7 @@ jobs:
         run: pnpm test
 
   build-release:
+    environment: *ci-environment
     runs-on: ubuntu-latest
 
     steps:
@@ -123,6 +134,7 @@ jobs:
         run: pnpm release
 
   lint:
+    environment: *ci-environment
     runs-on: ubuntu-latest
 
     steps:

@@ -21,6 +21,16 @@ env:
 jobs:
   typos:
     name: Spell Check with Typos
+    environment: &ci-environment
+      # GitHub requires approval for every external fork update before this job can run.
+      name: >-
+        ${{ (github.event_name != 'pull_request' ||
+             (github.event.pull_request.head.repo.id != null && github.event.pull_request.base.repo.id != null &&
+              github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id &&
+              contains(fromJSON('["NONE","FIRST_TIMER","FIRST_TIME_CONTRIBUTOR","CONTRIBUTOR"]'), github.event.pull_request.author_association)) ||
+             contains(fromJSON(vars.CI_TRUSTED_AUTHOR_IDS), github.event.pull_request.user.id))
+            && 'ci-auto' || 'ci-review' }}
+      deployment: false
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout Actions Repository
@@ -35,6 +45,7 @@ jobs:
       matrix:
         operating-system: [ubuntu-22.04]
 
+    environment: *ci-environment
     runs-on: ${{ matrix.operating-system }}
 
     steps:
@@ -99,6 +110,7 @@ jobs:
       matrix:
         operating-system: [ubuntu-22.04]
 
+    environment: *ci-environment
     runs-on: ${{ matrix.operating-system }}
 
     steps:
@@ -169,6 +181,7 @@ jobs:
         run: opam exec -- bb dev:cli-e2e --jobs 1 --verbose
 
   lint:
+    environment: *ci-environment
     runs-on: ubuntu-22.04
 
     steps:
@@ -221,6 +234,7 @@ jobs:
       matrix:
         operating-system: [ubuntu-latest]
 
+    environment: *ci-environment
     runs-on: ${{ matrix.operating-system }}
 
     steps:
