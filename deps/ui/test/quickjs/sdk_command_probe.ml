@@ -229,7 +229,7 @@ let run path =
     12, [|identity; Json.String "text"; Json.Object ["unknown", Json.Bool true]|], Invalid_request;
     12, [|identity; Json.String "text"; Json.Object ["properties", Json.Object []]|], Unsupported;
     13, [|identity; Json.String (String.make (max_string_bytes + 1) 'x')|], Resource_limit;
-    14, [|identity; Json.String "db/id"; Json.Number 3.|], Invalid_request;
+    14, [|identity; Json.String "db//id"; Json.Number 3.|], Invalid_request;
     14, [|identity; Json.String "value"; Json.Null|], Invalid_request;
     14, [|identity; Json.String "value"; Json.Array [||]|], Unsupported;
     15, [|identity; Json.String (String.make 65 'x')|], Resource_limit;
