@@ -8,25 +8,47 @@ open Lui_elements
 
 let performance_bar_height = 29
 
-(* hidden by default — the cmdk "(Dev) Toggle performance debug bar"
-   command flips the storage flag; any model update re-evaluates this *)
+(* FPS presentation telemetry is Metal-only; on hosts without it the
+   bar can only render the meaningless "n/a FPS" residue, so hide the
+   strip — reactively: Unavailable is the initial sample on every host,
+   and Metal transitions out of it once the first frame measures. *)
 let performance_bar () =
-  reactive
-    (fun (_m : Model.t) ->
-      match Ui_services.storage_get "dev-performance-bar" with
-      | Some "true" | Some "1" ->
-          column ~key:"native-performance-bar" ~accessibility_identifier:"native-performance-bar"
-            ~height:performance_bar_height ~min_height:performance_bar_height ~gap:0 ~cross:`stretch
-            ~background:"var(--ls-primary-background-color)"
-            [ box ~key:"performance-rule" ~height:1 ~background:"var(--lx-gray-05, var(--ls-border-color))" []
-            ; Ui_components.native_performance
-                ~label:(I18n.t "profiler.native/metrics-dialog-label")
-                ~unavailable:(I18n.t "profiler.native/fps-unavailable-label")
-                ~idle:(I18n.t "profiler.native/fps-idle-label")
-                ~measuring:(I18n.t "profiler.native/fps-measuring-label")
-                ~format_fps:(I18n.t1 "profiler.native/fps-label") () ]
-      | _ -> box ~key:"native-performance-bar-off" ~height:0 ~display:`none [])
-    (Runtime.model_signal ())
+  Lui_elements.custom (fun ctx parent ->
+    match Ui_services.native_performance () with
+    | None ->
+        Lui_elements.mount ctx ?parent
+          (box ~key:"native-performance-bar-off" ~display:`none [])
+    | Some service ->
+        let sample = Signal.state ctx.Lui_ui.ui_scheduler (service.current ()) in
+        let cancel =
+          service.subscribe (fun value ->
+            Signal.set sample value;
+            Ui_services.request_flush ())
+        in
+        Signal.on_dispose ctx.Lui_ui.ui_scope cancel;
+        let visible (value : Ui_services.native_performance_sample) =
+          match value.Ui_services.fps with
+          | Ui_services.Unavailable -> false
+          | Ui_services.Idle | Ui_services.Measuring | Ui_services.Measured _ -> true
+        in
+        let height_prop value = if visible value then performance_bar_height else 0 in
+        Lui_elements.mount ctx ?parent
+          (Ui_parts.int_prop Lui_protocol.HeightValue
+            ~value_signal:(Signal.map height_prop (Signal.value sample))
+          (Ui_parts.int_prop Lui_protocol.MinHeight
+            ~value_signal:(Signal.map height_prop (Signal.value sample))
+          (column ~key:"native-performance-bar" ~accessibility_identifier:"native-performance-bar"
+             ~gap:0 ~cross:`stretch
+             ~background:"var(--ls-primary-background-color)"
+             [if_ ~test:(reactive visible (Signal.value sample))
+                (column ~key:"native-performance-content" ~gap:0
+                   [box ~key:"performance-rule" ~height:1 ~background:"var(--lx-gray-05, var(--ls-border-color))" [];
+                    Ui_components.native_performance
+                      ~label:(I18n.t "profiler.native/metrics-dialog-label")
+                      ~unavailable:(I18n.t "profiler.native/fps-unavailable-label")
+                      ~idle:(I18n.t "profiler.native/fps-idle-label")
+                      ~measuring:(I18n.t "profiler.native/fps-measuring-label")
+                      ~format_fps:(I18n.t1 "profiler.native/fps-label") ()])]))))
 
 let pdf_container () =
   Lui_elements.scoped (fun context ->
