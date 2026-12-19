@@ -205,16 +205,23 @@
            ((:info logger) :embedding-server/exited {:code code
                                                      :signal signal})))))
 
+(defn server-args
+  "The embedding server's command line. `--exit-on-stdin-eof` stops it when the
+  stdin pipe closes, i.e. when the app exits, however it exits: `stop!` on quit
+  alone left a copy running after every crash or force quit."
+  [{:keys [script-path host port model-id log-file]}]
+  [script-path
+   "--host" host
+   "--port" (str port)
+   "--model" model-id
+   "--log-file" log-file
+   "--exit-on-stdin-eof"])
+
 (defn- spawn-server!
-  [{:keys [venv-python script-path host port model-id log-file logger]
-    sidecar-root :sidecar-dir}]
+  [{:keys [venv-python logger] sidecar-root :sidecar-dir :as cfg}]
   (let [proc (.spawn child-process
                      venv-python
-                     (clj->js [script-path
-                               "--host" host
-                               "--port" (str port)
-                               "--model" model-id
-                               "--log-file" log-file])
+                     (clj->js (server-args cfg))
                      #js {:cwd sidecar-root
                           :stdio "pipe"})]
     (log-stream! (.-stdout proc) (:info logger) :embedding-server)
