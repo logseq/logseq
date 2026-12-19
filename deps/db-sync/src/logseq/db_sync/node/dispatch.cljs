@@ -20,6 +20,18 @@
          (seq expected)
          (= expected actual))))
 
+(defn- internal-sync-tail?
+  "Tails that exist only for internal routing and must never be reached
+  through the public `/sync/<graph-id>/...` surface."
+  [tail]
+  (or (= tail "/semantic")
+      (string/starts-with? tail "/semantic/")
+      (= tail "/internal")
+      (string/starts-with? tail "/internal/")
+      ;; the graph handler strips one `/sync/<graph-id>` prefix, so a tail that
+      ;; is itself a sync path would reach the internal routes above
+      (string/starts-with? tail "/sync/")))
+
 (defn handle-node-fetch
   [{:keys [request env registry deps]}]
   (let [url (platform/request-url request)
@@ -49,7 +61,7 @@
           (p/let [signed-download? (when (= method "GET") (asset-link/<valid-request? request env))]
             (if (or signed-download? (admin-token-valid? request env))
               (assets-handler/handle request env)
-              (p/let [access-resp (index-handler/graph-access-response request env graph-id)]
+              (p/let [access-resp (worker-dispatch/<non-semantic-access-response request env graph-id)]
                 (if (.-ok access-resp)
                   (assets-handler/handle request env)
                   access-resp))))
@@ -61,17 +73,33 @@
       (string/starts-with? path "/sync/")
       (if-let [{:keys [graph-id tail]} (node-routes/parse-sync-path path)]
         (if (seq graph-id)
-          (p/let [admin? (admin-token-valid? request env)
-                  access-resp (when-not admin?
-                                (index-handler/graph-access-response request env graph-id))]
-            (if (or admin? (.-ok access-resp))
+          (if (= method "OPTIONS")
+            (common/options-response)
+            (cond
+              (internal-sync-tail? tail)
+              (http/not-found)
+
+              ;; Graph storage reset is an internal operation; through the
+              ;; public path it exists only for the admin token.
+              (and (= tail "/admin/reset") (not (admin-token-valid? request env)))
+              (http/not-found)
+
+              (admin-token-valid? request env)
               (let [ctx (graph/get-or-create-graph registry deps graph-id)
                     new-url (js/URL. (str (.-origin url) tail (.-search url)))]
                 (.set (.-searchParams new-url) "graph-id" graph-id)
                 (let [rewritten (platform/request (.toString new-url) request)]
                   (.set (.-headers rewritten) "x-graph-id" graph-id)
                   (sync-handler/handle-http ctx rewritten)))
-              access-resp))
+              :else
+              (p/let [access-resp (worker-dispatch/<non-semantic-access-response request env graph-id)]
+                (if (.-ok access-resp)
+                  (let [ctx (graph/get-or-create-graph registry deps graph-id)
+                        new-url (js/URL. (str (.-origin url) tail (.-search url)))]
+                    (.set (.-searchParams new-url) "graph-id" graph-id)
+                    (let [rewritten (platform/request (.toString new-url) request)]
+                      (sync-handler/handle-http ctx rewritten)))
+                  access-resp))))
           (http/bad-request "missing graph id"))
         (http/bad-request "missing graph id"))
 

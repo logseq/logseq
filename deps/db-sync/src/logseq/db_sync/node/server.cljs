@@ -64,7 +64,10 @@
 (defn- <authorized-user
   [env graph-id request]
   (p/let [claims (auth/auth-claims request env)
-          user (presence/claims->user claims)
+          ;; Tokens granted to third-party OAuth clients are confined to the
+          ;; semantic API surface; they never open a sync WebSocket.
+          user (when (and claims (not (auth/third-party-oauth-token? claims env)))
+                 (presence/claims->user claims))
           allowed? (when user (index/<user-has-access-to-graph? (aget env "DB") graph-id (:user-id user)))]
     (when allowed? user)))
 
@@ -83,7 +86,7 @@
 (defn- reject-ws-upgrade!
   [^js socket status reason]
   (.write socket
-          (str "HTTP/1.1 " status " Conflict\r\n"
+          (str "HTTP/1.1 " status " " (get {409 "Conflict" 500 "Internal Server Error"} status "Error") "\r\n"
                "Connection: close\r\n"
                "Content-Type: application/json\r\n\r\n"
                "{\"error\":\"" reason "\"}"))
@@ -116,10 +119,11 @@
   "Durable Object namespace stand-in that forwards to the local graph context."
   [registry deps]
   #js {:idFromName (fn [graph-id] graph-id)
-       :get (fn [_do-id]
+       :get (fn [do-id]
               #js {:fetch (fn [request]
                             (let [url (platform/request-url request)
-                                  graph-id (.get (.-searchParams url) "graph-id")]
+                                  ;; the id is the graph id (idFromName above)
+                                  graph-id (or (.get (.-searchParams url) "graph-id") do-id)]
                               (sync-handler/handle-http
                                (graph/get-or-create-graph registry deps graph-id)
                                request)))})})
@@ -180,9 +184,12 @@
                                            (handle-ws-connection ctx user ws-socket)))
                          (reject-ws-upgrade! socket 409 "graph not ready")))
                      (.destroy socket)))
+                 ;; an auth error (a malformed token, a JWKS fetch failure) or a
+                 ;; failed readiness check: answer, as an HTTP request gets a 500
                  (p/catch (fn [error]
                             (log/error :db-sync/ws-error error)
-                            (.destroy socket))))))
+                            (when-not (.-destroyed socket)
+                              (reject-ws-upgrade! socket 500 "server error")))))))
       (p/let [_ (js/Promise.
                  (fn [resolve]
                    (.listen server (:port cfg)

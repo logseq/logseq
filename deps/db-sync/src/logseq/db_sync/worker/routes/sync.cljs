@@ -10,7 +10,9 @@
    ["/admin/reset" {:methods {"DELETE" :sync/admin-reset}}]
    ["/tx/batch" {:methods {"POST" :sync/tx-batch}}]
    ["/tx/receipts" {:methods {"GET" :sync/tx-receipts}}]
-   ["/snapshot/upload" {:methods {"POST" :sync/snapshot-upload}}]])
+   ["/snapshot/upload" {:methods {"POST" :sync/snapshot-upload}}]
+   ;; DO-internal: the public dispatchers block `/internal/*` tails.
+   ["/internal/close-sockets" {:methods {"POST" :sync/close-sockets}}]])
 
 (def ^:private router
   (r/router route-data))

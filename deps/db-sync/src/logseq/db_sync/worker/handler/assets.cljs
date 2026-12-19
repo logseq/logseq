@@ -36,6 +36,14 @@
    "wav" "audio/wav"
    "webm" "video/webm"})
 
+(def ^:private inline-content-types
+  "Content types safe to render inline from the API origin. Everything else is
+  served as an attachment with `nosniff`, and SVG additionally gets a CSP
+  sandbox, so stored attacker-controlled HTML or script cannot execute on the
+  sync origin."
+  #{"image/png" "image/jpeg" "image/gif" "image/webp" "image/bmp"
+    "image/x-icon" "image/jxl" "image/svg+xml" "application/pdf"})
+
 (defn- response-content-type [stored-content-type asset-type]
   (or (get asset-type->content-type (string/lower-case asset-type))
       stored-content-type
@@ -383,6 +391,9 @@
                    content-type (response-content-type (.-contentType metadata) asset-type)
                    content-encoding (.-contentEncoding metadata)
                    cache-control (.-cacheControl metadata)
+                   lower-content-type (string/lower-case content-type)
+                   inline? (contains? inline-content-types lower-content-type)
+                   svg? (= "image/svg+xml" lower-content-type)
                    size (parse-size (or (.-size obj)
                                         (some-> (.-body obj) .-byteLength)))
                    content-length (cond
@@ -391,9 +402,13 @@
                                     :else nil)]
                (p/let [body (<body-with-known-length (.-body obj) size)
                        headers (cond-> {"content-type" content-type
-                                        "content-disposition" (str "inline; filename=\""
+                                        "content-disposition" (str (if inline? "inline" "attachment")
+                                                                   "; filename=\""
                                                                    (last (string/split key #"/")) "\"")
-                                        "x-asset-type" asset-type}
+                                        "x-asset-type" asset-type
+                                        "x-content-type-options" "nosniff"}
+                                 svg?
+                                 (assoc "content-security-policy" "sandbox")
                                  (and (string? content-length)
                                       (pos? (.-length content-length)))
                                  (assoc "content-length" content-length)
