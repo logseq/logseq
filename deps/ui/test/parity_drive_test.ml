@@ -416,12 +416,21 @@ let test_fullwidth_refs st =
     let pos = String.length (prefix ^ inside) in
     let model = Edit_model.select (Edit_model.create ~units:Edit_model.U16 source)
       ~anchor:pos ~focus:pos in
-    let result = Edit_model.normalize_fullwidth_ref model in
+    let result = Edit_model.normalize_fullwidth_ref ~insert_end:(String.length (prefix ^ text)) model in
     check ("normalize " ^ text ^ " at " ^ string_of_int pos)
       (result.source = prefix ^ "[[]]" ^ suffix && result.caret = String.length prefix + 2))
     [ {js|【【|js}, {js|【【|js}; {js|【【】|js}, {js|【【】|js}
     ; {js|【【】】|js}, {js|【【|js}; {js|【【】】|js}, {js|【|js}
     ; {js|【】【|js}, {js|【】【|js}; {js|【】【】|js}, {js|【】【】|js} ];
+  set_editing "b1" {js|【项目】|js};
+  type_char "b1" {js|【|js};
+  check "a single opener cannot consume punctuation from the next phrase"
+    (buffer () = {js|【【项目】|js} && ac_of st = None);
+  P.close_ac st;
+  set_editing "b1" {js|】tail|js};
+  commit {js|【【】|js};
+  check "IME completion consumes only the committed closers"
+    (buffer () = {js|[[]]】tail|js} && search P.Page_ref "");
   start ();
   compose Comp_start "";
   compose Comp_update {js|【【】】|js};
@@ -452,6 +461,25 @@ let test_fullwidth_refs st =
       (buffer () = prefix ^ " #Study" ^ suffix))
     [ (fun () -> type_char "b1" "["; type_char "b1" "[")
     ; (fun () -> commit {js|【】【】|js}) ];
+  let wrap_name name =
+    P.close_ac st;
+    set_editing "b1" name;
+    Editor_actions.update_model "b1" Edit_model.select_all;
+    type_char "b1" "[";
+    type_char "b1" "[" in
+  wrap_name "A[B]";
+  ignore (keydown st "Enter");
+  check "confirming a wrapped name consumes both closers after a literal bracket"
+    (buffer () = "[[A[B]]]" && ac_of st = None);
+  wrap_name "Today";
+  ignore (keydown st "Enter");
+  check "confirming a wrapped date name keeps the literal page name"
+    (buffer () = "[[Today]]" && ac_of st = None);
+  wrap_name "Today";
+  ignore (keydown st "ArrowDown");
+  ignore (keydown st "Enter");
+  check "an explicitly chosen journal still replaces the selection"
+    (buffer () = "[[" ^ Dates.journal_title_of (Dates.date_now ()) ^ "]]");
   start ();
   Editor_actions.update_model "b1" Edit_model.select_all;
   commit {js|【|js};

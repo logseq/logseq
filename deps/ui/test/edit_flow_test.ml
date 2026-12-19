@@ -760,6 +760,23 @@ let test_node_reference_suggestions (h : host) =
   let open_query buffer caret query =
     set_editing ~uuid:"b1" ~buffer ~caret ~base:"";
     Popups_state.open_ac ~tpos:0 ~autopair:false ~query popup Popups_state.Page_ref in
+  set_editing ~uuid:"b1" ~buffer:"Tar" ~caret:3 ~base:"";
+  A.update_model "b1" EM.select_all;
+  Editor_keys.apply_input "b1" (EI.Insert "[");
+  Editor_keys.apply_input "b1" (EI.Insert "[");
+  let* () = h.wait_ms 25 in
+  (match (Popups_state.get popup).Popups_state.ac with
+   | Some ac ->
+       let item = List.nth ac.items ac.chosen in
+       check "a prefix match from the worker does not replace wrapped text"
+         (List.exists (fun it -> it.Popups_state.ai_label = "Target Page") ac.items
+          && item.ai_act = Popups_state.Emit ("[[Tar]]", 0));
+       Popups_state.apply_item popup ac ~meta:false item;
+       check "accepting the wrapped name preserves the selection text"
+         (A.live_buffer "b1" = "[[Tar]]")
+   | None -> check "wrapped text starts a node search" false);
+  Ops.cancel_pending_save ();
+  Popups_state.close_ac popup;
   open_query "[[ Tar ]]" 7 " Tar ";
   let* () = h.wait_ms 25 in
   (match (Popups_state.get popup).Popups_state.ac with
@@ -1196,10 +1213,12 @@ let test_quick_add_resync_preserves_saved_draft (h : host) =
   let previous_worker = !Runtime.worker in
   let uuid = "quick-note" in
   let tag_uuid = "cf8930ea-8c00-40d0-a000-000000000123" in
+  let short_tag_uuid = "cf8930ea-8c00-40d0-a000-000000000125" in
   let bracket_tag_uuid = "cf8930ea-8c00-40d0-a000-000000000124" in
   let bracket_ref = "#[[" ^ bracket_tag_uuid ^ "]]" in
-  let title = "Saved Quick Add draft #[[Project Alpha]] " ^ bracket_ref in
-  let stored_title = "Saved Quick Add draft #[[" ^ tag_uuid ^ "]] " ^ bracket_ref in
+  let title = "Saved Quick Add draft #[[Project Alpha]] #[[Task]]next " ^ bracket_ref in
+  let stored_title = "Saved Quick Add draft #[[" ^ tag_uuid ^ "]] #[["
+    ^ short_tag_uuid ^ "]]next " ^ bracket_ref in
   Quick_add_state.set (fun _ ->
     { page_uuid = Some "quick-page"; blocks = [Test_check.block uuid ""] });
   S.set (fun st ->
@@ -1219,6 +1238,11 @@ let test_quick_add_resync_preserves_saved_draft (h : host) =
         Js.Promise.resolve (W.Map
           [W.kw "block/title", W.String "Project Alpha";
            W.kw "block/name", W.String "project alpha"])
+    | "thread-api/pull", [_; _; W.Array [W.Keyword "block/uuid"; W.Uuid tag]]
+      when tag = short_tag_uuid ->
+        Js.Promise.resolve (W.Map
+          [W.kw "block/title", W.String "Task";
+           W.kw "block/name", W.String "task"])
     | "thread-api/pull", [_; _; W.Array [W.Keyword "block/uuid"; W.Uuid tag]]
       when tag = bracket_tag_uuid ->
         Js.Promise.resolve (W.Map
