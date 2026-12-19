@@ -4,89 +4,53 @@ open Fest.Promise
 
 let env = Fixtures.shared_open_page ()
 
-let add_property env property_name =
-  let* () = Block.new_blocks env [ "setup" ] in
-  let* () = Pw.click_l (Util.get_by_text env "setup" true) in
-  let* () = Keyboard.press env "Control+e" in
-  let* () = Util.input_command env "Add property" in
-  let* () = Pw.click env "input[placeholder]" in
-  let* () = Util.input env property_name in
-  let* () = Pw.click_l (Util.get_by_text env "New option:" false) in
-  let* () =
-    Pw.click_l
-      (Ls_locator.and_l (Pw.q env "span") (Util.get_by_text env "Text" true))
-  in
-  let* () = Keyboard.esc env in
-  let* _v =
-    E2e_assert.is_visible env
-      (Printf.sprintf ".property-k:text('%s')" property_name)
-  in
-  Js.Promise.resolve ()
+let seed_property env property_name value =
+  let* page = Ls_page.get_page_name env in
+  let* _ = Api.ls_api_call env "editor.insertBlock"
+      [| Api.str page; Api.str "setup"; Api.obj ["properties", Api.obj [property_name, Api.str value]] |] in
+  E2e_assert.is_visible_l (Ls_locator.filter env ~has_text:property_name ".property-k")
+
+let create_tag env tag =
+  let* entity = Api.ls_api_call env "editor.createTag" [| Api.str tag |] in
+  let* () = Pw.eval_js_arg env "uuid => { location.hash = '#/page/' + uuid; }"
+      (Option.get (Api.get_string entity "uuid")) in
+  let* _ = E2e_assert.is_visible_l (Ls_locator.filter env ~has_text:tag "[data-testid='page title']") in
+  Pw.wait_for env "button:has-text('Add tag property')"
 
 let add_tag_property env property_name =
   let* () = Pw.click env "button:has-text('Add tag property')" in
-  let* () = Pw.click env "input[placeholder='Add or change property']" in
-  let* () = Util.input env property_name in
-  let* () =
-    Pw.click_l
-      (Ls_locator.filter env ~has_text:property_name
-         "a.menu-link")
-  in
-  let* _v =
-    E2e_assert.is_visible env
-      (Printf.sprintf ".property-k:text('%s')" property_name)
-  in
-  Js.Promise.resolve ()
+  let* () = Pw.fill env ".ls-property-dialog input[placeholder^='Add property to #']" property_name in
+  let* () = Pw.click_l (Ls_locator.filter env ~has_text:property_name ".ls-property-dialog button") in
+  E2e_assert.is_visible_l (Ls_locator.filter env ~has_text:property_name ".ls-table-header-cell")
 
 let open_choices_pane env property_name =
-  (* the .property-k click can be eaten by a remount — the context menu
-     then never opens. Re-click until the "Available choices" menuitem
-     is actually visible, then click it. *)
-  let choices_item =
-    Ls_locator.filter env ~has_text:"Available choices"
-      "div[role='menuitem']"
+  let* () = Pw.click_l (Ls_locator.filter env ~has_text:property_name
+      ".ls-table-header-cell:visible, .property-k:visible") in
+  let trigger = Pw.get_by_role env ~name:"Available choices" "menuitem" in
+  let rec open_menu tries =
+    let* () = Playwright.focus trigger in
+    let* () = Keyboard.press env "ArrowRight" in
+    Js.Promise.catch
+      (fun _ -> if tries > 1 then open_menu (tries - 1) else Js.Promise.reject (Failure "Choices menu did not open"))
+      (E2e_assert.is_visible_l ~timeout:1200. (Util.get_by_text env "Add choice" true))
   in
-  let rec go tries =
-    let* () =
-      Js.Promise.catch
-        (fun _ -> Js.Promise.resolve ())
-        (Pw.click_l
-           (Ls_locator.filter env ~has_text:property_name ".property-k"))
-    in
-    let* opened =
-      Js.Promise.catch
-        (fun _ -> Js.Promise.resolve false)
-        (Js.Promise.then_
-           (fun _ -> Js.Promise.resolve true)
-           (E2e_assert.is_visible_l ~timeout:5000. choices_item))
-    in
-    if opened then Pw.click_l choices_item
-    else if tries <= 1 then
-      Js.Promise.reject
-        (Failure
-           ("context menu never opened for property " ^ property_name))
-    else go (tries - 1)
-  in
-  go 4
+  open_menu 3
 
 let add_choice env property_name choice =
   let* () = open_choices_pane env property_name in
-  let* () =
-    Pw.click_l
-      (Ls_locator.filter env ~has_text:"Add choice"
-         "div[role='menuitem']")
-  in
+  let* () = Pw.click_l (Util.get_by_text env "Add choice" true) in
   let* () = Pw.fill env "input[placeholder='title']" choice in
   let* () = Pw.click env "button:has-text('Save')" in
+  let* _ = E2e_assert.is_hidden env "input[placeholder='title']" in
   Keyboard.esc env
 
 let hide_choice_for_tag env property_name choice tag =
+  let* _ = Util.refresh_until_graph_loaded env in
   let* () = open_choices_pane env property_name in
-  let* () = Util.wait_timeout env 100. in
   let* () =
     Pw.click env
       (Printf.sprintf
-         ".choices-list li:has-text('%s') button[title='More settings']"
+         "[data-choice-id]:has-text('%s') button[aria-label='More settings']"
          choice)
   in
   let* () = Util.wait_timeout env 100. in
@@ -94,7 +58,7 @@ let hide_choice_for_tag env property_name choice tag =
     Pw.click_l
       (Ls_locator.filter env
          ~has_text:("Hide for #" ^ tag)
-         "div[role='menuitem']")
+         "[role='menuitem']")
   in
   Keyboard.esc env
 
@@ -103,7 +67,7 @@ let open_property_value_select env property_name =
     Pw.click env
       (Printf.sprintf
          ".bottom-property-pill:has(.property-k:has-text('%s')) \
-          .property-value-container .jtrigger"
+          .property-value-container .pv-closed-value:visible"
          property_name)
   in
   let* _ =
@@ -114,31 +78,28 @@ let open_property_value_select env property_name =
     Pw.click env
       (Printf.sprintf "input[placeholder='Set %s']" property_name)
   in
-  let* _v = E2e_assert.is_visible env ".cp__select-results" in
+  let* _v = E2e_assert.is_visible env ".lui-popup-portal .lui-list-item" in
   Js.Promise.resolve ()
 
 let () =
   Fest.Promise.test "tag-scoped-property-choices-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in
-    let* setup_page = Ls_page.get_page_name env in
     let tag = "Device" in
     let property_name = "device-type" in
     let scoped_choice = "wired" in
     let global_choice = "wireless" in
-    let* () = add_property env property_name in
-    let* () = Ls_page.new_page env tag in
-    let* () = Ls_page.convert_to_tag env tag in
+    let* () = seed_property env property_name global_choice in
+    let* () = open_choices_pane env property_name in
+    let* () = Pw.click_l (Util.get_by_text env "Add choice" true) in
+    let* () = Pw.click_l (Util.get_by_text env "Add choices" true) in
+    let* _ = E2e_assert.is_hidden env "button:has-text('Add choices')" in
+    let* () = Keyboard.esc env in
+    let* () = create_tag env tag in
     let* _ = add_tag_property env property_name in
     let* () = add_choice env property_name scoped_choice in
     let* () = Util.wait_timeout env 100. in
     let* () = Keyboard.esc env in
-    let* () = Ls_page.goto_page env setup_page in
-    let* () = add_choice env property_name global_choice in
-    let* () = Util.wait_timeout env 100. in
-    let* () = Keyboard.esc env in
-    let* () = Ls_page.goto_page env tag in
-    let* () = Pw.click_l (Playwright.locator_first (Pw.q env "a.block-control")) in
     let* () = hide_choice_for_tag env property_name global_choice tag in
     let* () = Util.wait_timeout env 100. in
     let* () = Keyboard.esc env in
@@ -150,13 +111,13 @@ let () =
       E2e_assert.is_visible_l
         (Ls_locator.filter env
            ~has_text:scoped_choice
-           ".cp__select-results")
+           ".lui-popup-portal .lui-list-item")
     in
     let* () =
       E2e_assert.have_count_l
         (Ls_locator.filter env
            ~has_text:global_choice
-           ".cp__select-results")
+           ".lui-popup-portal .lui-list-item")
         0
     in
     Fixtures.validate_graph env)
@@ -170,15 +131,14 @@ let () =
     let property_name = "device2-type" in
     let choice_a = "wired2" in
     let choice_b = "gas" in
-    let* () = add_property env property_name in
-    let* () = Ls_page.new_page env tag_a in
-    let* () = Ls_page.convert_to_tag env tag_a in
+    let* _ = Api.ls_api_call env "editor.upsertProperty"
+        [| Api.str property_name; Api.obj ["type", Api.str "default"] |] in
+    let* () = create_tag env tag_a in
     let* _ = add_tag_property env property_name in
     let* () = add_choice env property_name choice_a in
     let* () = Util.wait_timeout env 100. in
     let* () = Keyboard.esc env in
-    let* () = Ls_page.new_page env tag_b in
-    let* () = Ls_page.convert_to_tag env tag_b in
+    let* () = create_tag env tag_b in
     let* _ = add_tag_property env property_name in
     let* () = add_choice env property_name choice_b in
     let* () = Util.wait_timeout env 100. in
@@ -190,12 +150,12 @@ let () =
     let* _ =
       E2e_assert.is_visible_l
         (Ls_locator.filter env ~has_text:choice_a
-           ".cp__select-results")
+           ".lui-popup-portal .lui-list-item")
     in
     let* () =
       E2e_assert.have_count_l
         (Ls_locator.filter env ~has_text:choice_b
-           ".cp__select-results")
+           ".lui-popup-portal .lui-list-item")
         0
     in
     let* () = Keyboard.esc env in
@@ -206,12 +166,12 @@ let () =
     let* _ =
       E2e_assert.is_visible_l
         (Ls_locator.filter env ~has_text:choice_b
-           ".cp__select-results")
+           ".lui-popup-portal .lui-list-item")
     in
     let* () =
       E2e_assert.have_count_l
         (Ls_locator.filter env ~has_text:choice_a
-           ".cp__select-results")
+           ".lui-popup-portal .lui-list-item")
         0
     in
     Fixtures.validate_graph env)
