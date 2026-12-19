@@ -320,8 +320,13 @@ let insert_blocks ?(bottom = false) ?replace_empty_target
               kw "replace-empty-target?" (Wire.Bool replace)) replace_empty_target))
     ]
 
-let delete_blocks uuids =
-  op "delete-blocks" [ uuids_list uuids; Wire.Map [] ]
+let delete_blocks ?(discard_empty_library_page = false) uuids =
+  let opts =
+    if discard_empty_library_page then
+      Wire.Map [ kw "discard-empty-library-page?" (Wire.Bool true) ]
+    else Wire.Map []
+  in
+  op "delete-blocks" [ uuids_list uuids; opts ]
 
 let paste_blocks blocks target_uuid ~cut ~sibling ~replace_empty =
   op "insert-blocks"

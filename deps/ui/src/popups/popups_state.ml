@@ -1712,6 +1712,12 @@ let whitespace cp =
   || (cp >= 0x2000 && cp <= 0x200A) || cp = 0x2028 || cp = 0x2029
   || cp = 0x202F || cp = 0x205F || cp = 0x3000 || cp = 0xFEFF
 
+let bare_slash_before_whitespace units source pos =
+  let after = pos + 1 in
+  after < S.length source && source.[pos] = '/'
+  && (pos = 0 || whitespace (Edit_model.decode_cp units source (Edit_model.prev_cp units source pos)))
+  && String.trim (S.sub source after (S.length source - after)) = ""
+
 let emoji_trigger_at units source pos =
   source.[pos] = ':'
   && (pos = 0 || whitespace (Edit_model.decode_cp units source (Edit_model.prev_cp units source pos)))
@@ -1746,6 +1752,7 @@ let on_buffer_change ?before t ~deleted uuid =
             || S.sub v ac.tpos ac.tlen <> trigger_text_of_kind ac.kind
           in
           if pos < ac.tpos + ac.tlen then close_ac t
+          else if ac.kind = Slash && not trig_missing && bare_slash_before_whitespace m.units v ac.tpos then close_ac t
           else
             (* cljs handle-last-input runs the /, [[, (( and # openers
                regardless of an open popup, so a trigger char typed

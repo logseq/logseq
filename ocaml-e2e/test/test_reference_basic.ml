@@ -144,3 +144,37 @@ let () =
     let* ac_text = inner_text env "#ui__ac-inner" in
     Fest.equal (no_raw_uuid ac_text) true Fest.expect;
     Fixtures.validate_graph env)
+
+(* clj-e2e math-as-block-link-label — display and inline math in page/
+   block-ref alias labels typeset inside the link and the link still
+   resolves to the target; plain labels stay plain text. *)
+let () =
+  Fest.Promise.test "math-as-block-link-label" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = Block.new_block env "Example target" in
+    let* target_uuid = Util.editing_uuid env in
+    let target_uuid = Option.get target_uuid in
+    let* () = Util.exit_edit env in
+    let* page_name = Ls_page.get_page_name env in
+    let insert content =
+      Api.ls_api_call env "editor.insertBlock"
+        [| Api.str page_name; Api.str content |]
+    in
+    let* _ = insert ("[$$a^2 + b^2 = c^2$$]([[" ^ target_uuid ^ "]])") in
+    let* _ = insert "$$a^2 + b^2 = c^2$$" in
+    let* _ = insert ("[plain label]([[" ^ target_uuid ^ "]])") in
+    let* _ = insert ("[$x^2$]([[" ^ target_uuid ^ "]])") in
+    let target = Printf.sprintf "#left-container a.page-ref[data-uuid='%s']" target_uuid in
+    let* () = E2e_assert.have_count env target 3 in
+    let* () = E2e_assert.have_count env (target ^ ":has(.katex)") 2 in
+    let* () = Pw.wait_for env "#left-container .math-block .katex" in
+    let* () = Pw.wait_for env (target ^ ":has-text('plain label')") in
+    let* inline_label = Pw.eval_js env
+        "getComputedStyle(document.querySelector('#left-container a.page-ref .katex-display')).display" in
+    Fest.equal inline_label "inline-block" Fest.expect;
+    let* snapshot = inner_text env "#left-container" in
+    Fest.equal (no_raw_uuid snapshot) true Fest.expect;
+    Fest.equal (Util.contains_sub snapshot "Displayed") false Fest.expect;
+    Fest.equal (Util.contains_sub snapshot "Inline") false Fest.expect;
+    Fixtures.validate_graph env)

@@ -2203,6 +2203,12 @@ a.page-title {
   }
 }
 
+.page-ref .katex-display {
+  display: inline-block;
+  margin: 0;
+  vertical-align: middle;
+}
+
 /* cljs common.css .broken — unresolved [[uuid]]/broken page ref */
 .broken {
   color: var(--lx-red-11, var(--rx-red-11));

@@ -606,24 +606,25 @@ let fuzzy_search ?(limit = 20) ?(extract_fn = fun x -> x) data query =
 let fuzzy_search_multi ?(limit = 20) ~extract_fns data query =
   data
   |> List.filter_map (fun item ->
-         let strings =
+         let field_scores =
            extract_fns
-           |> List.filter_map (fun f ->
+           |> List.map (fun f ->
                   match f item with
-                  | Some s when String.length (Unicode.trim s) > 0 -> Some s
+                  | Some s when String.length (Unicode.trim s) > 0 -> Some (score query s)
                   | _ -> None)
          in
-         let best =
-           match strings with
-           | [] -> 0.0
-           | _ -> List.fold_left (fun acc s -> Float.max acc (score query s)) 0.0 strings
-         in
-         if best > 0.0 then Some (item, best) else None)
-  |> List.sort (fun (_, a) (_, b) -> compare b a)
+         let best = List.fold_left (fun acc sc -> Float.max acc sc) 0.0
+             (List.filter_map Fun.id field_scores) in
+         let first_score = match field_scores with Some sc :: _ -> sc | _ -> 0.0 in
+         if best > 0.0 then Some (item, best, first_score) else None)
+  |> List.stable_sort (fun (_, a, fa) (_, b, fb) ->
+         match Float.compare b a with
+         | 0 -> Float.compare fb fa
+         | c -> c)
   |> (fun xs ->
        let rec take n = function
          | [] -> []
          | _ when n <= 0 -> []
-         | (x, _) :: rest -> x :: take (n - 1) rest
+         | (x, _, _) :: rest -> x :: take (n - 1) rest
        in
        take limit xs)

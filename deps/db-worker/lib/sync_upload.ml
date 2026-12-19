@@ -608,7 +608,7 @@ let create_unpublished_graph repo ~graph_e2ee =
 let update_upload_progress payload =
   Sync_log_and_state.add_rtc_log "rtc.log/upload" payload
 
-let graph_e2ee conn =
+let stored_graph_e2ee conn =
   match Ldb.get_graph_rtc_e2ee (Conn.db conn) with
   | None | Some (Bool true) -> true
   | Some _ -> false
@@ -621,7 +621,7 @@ let stage_snapshot repo ~base ~graph_id =
        || not (Option.equal ( == ) (Some ops) (Sync_state.client_ops_conn_opt repo)) then
       failwith "Graph changed while preparing its snapshot"
   in
-  let graph_e2ee = graph_e2ee source_conn in
+  let graph_e2ee = stored_graph_e2ee source_conn in
   (if graph_e2ee then
      Sync_deps.require "ensure_graph_aes_key"
        Sync_deps.ensure_graph_aes_key repo None
@@ -813,7 +813,7 @@ let run_graph_setup repo ~mode ~start : Wire.t Db_worker_effect.t =
             (finish Db_worker_effect.wakeup) (finish Db_worker_effect.reject);
           task)
 
-let upload_graph repo =
+let upload_graph ?graph_e2ee repo =
   run_graph_setup repo ~mode:Snapshot ~start:(fun base ->
       match Worker_state.datascript_conn repo with
       | None ->
@@ -821,7 +821,9 @@ let upload_graph repo =
             (Sync_util.ex_info "db-sync missing datascript conn" [ Wire.Keyword "repo", Wire.String repo ])
       | Some _ when Option.is_some (Sync_state.server_conn repo) ->
           Db_worker_effect.error (Failure "The graph already has a confirmed sync connection")
-      | Some conn -> reserve_graph_creation repo ~base ~mode:Snapshot ~e2ee:(graph_e2ee conn) (Some conn))
+      | Some conn ->
+          let e2ee = Option.value graph_e2ee ~default:(stored_graph_e2ee conn) in
+          reserve_graph_creation repo ~base ~mode:Snapshot ~e2ee (Some conn))
 
 let create_remote_graph repo ~graph_e2ee ~graph_ready_for_use =
   if graph_ready_for_use then

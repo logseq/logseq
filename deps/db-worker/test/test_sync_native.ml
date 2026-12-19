@@ -745,6 +745,49 @@ let () =
     ~finally:clear_sync_hooks
 
 let () =
+  let repo = "repo-upload-explicit-unencrypted" in
+  let preflights = ref [] and create_e2ee = ref None and rsa_calls = ref 0 in
+  let fetch url ?(meth = "GET") ?(headers = []) ?body ?response_schema:_
+      ?error_schema:_ () : Wire.t Db_worker_effect.t =
+    ignore (url, headers);
+    if meth = "GET" then
+      Db_worker_effect.pure (Wire.Map [ kw "graphs", Wire.Array [] ])
+    else begin
+      create_e2ee := Option.bind body (fun payload ->
+        Wire.get "graph-e2ee?" (Json_codec.parse payload));
+      Db_worker_effect.error (Failure "stop after graph creation request")
+    end
+  in
+  Sync_deps.fetch_json := Some fetch;
+  Sync_deps.preflight_upload_e2ee :=
+    Some (fun _repo graph_e2ee ->
+      preflights := graph_e2ee :: !preflights;
+      Db_worker_effect.pure ());
+  Sync_deps.ensure_user_rsa_keys :=
+    Some (fun _opts ->
+      incr rsa_calls;
+      Db_worker_effect.pure Wire.Nil);
+  Fun.protect
+    (fun () ->
+      with_client_ops_db repo (fun _ops ->
+        set_sync_config "https://sync.example.test";
+        set_auth_token ~token:graph_test_token ();
+        let schema = Datascript.schema_of_edn_string
+            "{:db/ident {:db/unique :db.unique/identity}}" in
+        Worker_state.set_datascript_conn repo (Datascript.create_conn ~schema ());
+        ignore
+          (await_error
+             (Dispatcher.invoke "thread-api/db-sync-upload-graph"
+                [ Wire.String repo; Wire.Bool false ]));
+        check "explicit unencrypted upload choice reaches graph creation"
+          (!preflights = [ false ]
+           && !create_e2ee = Some (Wire.Bool false)
+           && !rsa_calls = 0)))
+    ~finally:(fun () ->
+      Worker_state.drop_datascript_conn repo;
+      clear_sync_hooks ())
+
+let () =
   let log_events = ref [] in
   Broadcast.set_post_fn (fun ~kind ~payload ->
       if kind = "rtc-log" then

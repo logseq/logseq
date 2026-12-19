@@ -271,3 +271,19 @@ let () =
     in
     let* _ = E2e_assert.is_visible_l (menu_item env "Default value") in
     Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "right-click-property-name-opens-only-property-menu" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* page = Ls_page.get_page_name env in
+    let* _ = Api.ls_api_call env "editor.insertBlock"
+        [| Api.str page; Api.str "target";
+           Api.obj ["properties", Api.obj ["context-priority", Api.str "high"]] |] in
+    let* () = Pw.click_right env ".property-k:has-text('context-priority')" in
+    let* () = E2e_assert.is_visible_l (Pw.get_by_role env ~name:"Available choices" "menuitem") in
+    let* _ = E2e_assert.is_hidden env ".ls-context-menu-content" in
+    let* () = Keyboard.esc env in
+    let* () = Pw.click_right env "div[data-testid='page title']" in
+    let* _ = E2e_assert.is_visible env ".ls-context-menu-content" in
+    Keyboard.esc env)

@@ -750,7 +750,18 @@ let test_fuzzy2 () =
        ~extract_fns:[ (fun _ -> "") ] ~limit:5 data "a"
      = []);
   check "non-matching extract dropped"
-    (Fuzzy.fuzzy_search ~extract:fst ~limit:5 data "zzz" = [])
+    (Fuzzy.fuzzy_search ~extract:fst ~limit:5 data "zzz" = []);
+  let group = "Time & date" in
+  let time_commands =
+    [ "Tomorrow", group; "Yesterday", group; "Today", group
+    ; "Current time", group; "Date picker", group ]
+  in
+  eqs "multi-extract tie prefers the matching command name"
+    "Current time"
+    (fst
+       (List.hd
+          (Fuzzy.fuzzy_search_multi
+             ~extract_fns:[ fst; snd ] ~limit:50 time_commands "time")))
 
 (* ---- I18n + Commands_data ---- *)
 
