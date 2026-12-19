@@ -227,7 +227,7 @@ Startup cataloging reads manifests and package metadata. It does not read, hash,
 
 Startup plugins run after the first frame and one at a time. A direct user trigger preempts queued startup activation. An event activation lookup only visits inactive plugins that declare that event kind. Renderer activation only examines blocks that the current view mounts or makes visible.
 
-The first activation of the small fixture plugin on the Linux release reference build must show progress in the invoking control in the next rendered frame and reach Ready within 100 ms when the bundle is already on local disk. Larger bundles can exceed that runtime budget, but the host must still show progress immediately. The implementation must record activation duration, runtime memory, surface materialization count, and trigger queue drops as lifecycle probes.
+The first activation of the small fixture plugin on the Linux release reference build must show progress in the invoking control in the next rendered frame and reach Ready within 100 ms when the bundle is already on local disk. The host must let that progress frame render before evaluating the bundle. QuickJS interrupt and pump budgets remain active during activation so a large bundle cannot monopolize input handling. Larger bundles can exceed that runtime budget, but the host must still show progress immediately. The implementation must record activation duration, runtime memory, surface materialization count, and trigger queue drops as lifecycle probes.
 
 ## Security rules
 
