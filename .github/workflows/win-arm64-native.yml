@@ -44,6 +44,16 @@ jobs:
           path: C:\cygwin-packages
           key: cygwin-packages-v1
 
+      - name: Shim pkg-config from pkgconf
+        run: |
+          # cygwin's pkgconf package ships only pkgconf.exe. Consumers
+          # hardcode the name pkg-config (opam conf-sqlite3, sqlite3-ocaml's
+          # discover.ml), and the only other pkg-config on the runner is
+          # Strawberry Perl's broken perl script. pkgconf is a drop-in
+          # pkg-config replacement, so copy it under that name.
+          cp /usr/bin/pkgconf.exe /usr/bin/pkg-config.exe
+          /usr/bin/pkg-config --version
+
       - name: Restore opam switch cache
         id: opam-cache
         uses: actions/cache/restore@v4
@@ -113,6 +123,7 @@ jobs:
           OPAMYES: '1'
         run: |
           export PATH="/usr/bin:$PATH"
+          export PKG_CONFIG=pkg-config
           export opam_root="$(opam var root | tr -d '\r')"
           sh scripts/install-opam-deps.sh 2>&1 | tail -40
 
