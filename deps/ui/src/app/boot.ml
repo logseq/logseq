@@ -132,7 +132,7 @@ let switch_capture ~set_busy repo =
         Js.Promise.resolve ()))
   end
 
-type window = Main | Quick_capture of string | Settings of string
+type window = Main | Quick_capture of string option | Settings of string
 
 let run ?(window = Main) () =
   Editor_actions.after_pending_input (fun () ->
@@ -162,8 +162,8 @@ let run ?(window = Main) () =
     Runtime.send (Action.Repos_loaded repos);
     boot_mark "repos_loaded";
     match window with
-    | Main -> pick_graph repos
-    | (Quick_capture repo | Settings repo) when List.mem repo repos -> Js.Promise.resolve repo
+    | Main | Quick_capture None -> pick_graph repos
+    | (Quick_capture (Some repo) | Settings repo) when List.mem repo repos -> Js.Promise.resolve repo
     | _ -> Js.Promise.reject (Failure "Window graph is unavailable")
   in
   boot_mark "picked";
