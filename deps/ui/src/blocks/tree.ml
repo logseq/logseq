@@ -352,18 +352,22 @@ let order_elements ~library ~marker_width ~wide_order_gutter uuid b =
 
 (* cljs block-control: an untitled block between its first and last
    sibling renders a bare .bullet-container until the row is hovered *)
-let hide_empty_bullet ?siblings ~scope uuid (b : Model.block) =
-  not (S.can_fold_block b) && String.trim b.Model.block_title = ""
-  && not (Settings_state.config_bool "ui/show-empty-bullets?" ~default:false)
-  && not (Option.fold ~none:false
-            ~some:(fun created -> Ui_services.time_now () -. created < 500.)
-            b.block_created_at)
-  && match siblings with
+let interior_block ?siblings ~scope uuid =
+  match siblings with
   | Some siblings ->
       (match List.find_index (fun b -> b.Model.block_uuid = Some uuid) siblings with
        | Some i -> i > 0 && i < List.length siblings - 1
        | None -> false)
-  | None -> S.has_siblings_on_both_sides ~scope uuid
+  | None ->
+      (* Read-only previews can render a block without a backing outline. *)
+      (S.is_page_scope scope || Option.is_some (S.block_source scope)
+       || Option.is_some (S.builtin_blocks_in_scope scope))
+      && S.has_siblings_on_both_sides ~scope uuid
+
+let hide_empty_bullet ~scope uuid (b : Model.block) =
+  not (S.can_fold_block b) && String.trim b.Model.block_title = ""
+  && not (Settings_state.config_bool "ui/show-empty-bullets?" ~default:false)
+  && interior_block ~scope uuid
 
 let heading_control_offset heading =
   if Ui_services.env_native_block_controls () then
@@ -432,7 +436,6 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
     ^ if order_list then " as-order-list typed-list" else ""
   in
   let can_fold = S.can_fold_block b in
-  let empty_bullet = hide_empty_bullet ?siblings ~scope uuid b in
   let heading = block_heading_lvl b in
   let heading_attrs =
     ("data-has-children", string_of_bool can_fold)
@@ -444,6 +447,23 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
   let editing = match editing with
     | Some signal -> signal
     | None -> S.editing_occurrence ctx ~scope uuid in
+  (* Retained rows can become interior siblings without their block changing. *)
+  let empty_bullet =
+    if can_fold || String.trim b.block_title <> "" then Signal.constant ctx.ui_scheduler false
+    else
+      let hidden interior =
+        interior && not (Settings_state.config_bool "ui/show-empty-bullets?" ~default:false)
+      in
+      let settings = Settings_state.signal () in
+      Logseq_el.own ctx
+        (match siblings, !Runtime.app_scheduler with
+         | None, Some owner when owner == ctx.ui_scheduler && S.is_page_scope scope ->
+             Signal.map2 (fun _ _ -> S.is_page_scope scope && hidden (interior_block ~scope uuid))
+               (Runtime.model_signal ()) settings
+         | _ ->
+             let interior = interior_block ?siblings ~scope uuid in
+             Signal.constant ctx.ui_scheduler (hidden interior))
+  in
   (* one derived signal for all collapse-driven classes in this row —
      a fresh map per class_signal triples the subscriptions on every
      S.set publish. Owned into the row's scope so the collapse_sig
@@ -610,14 +630,14 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
                      else "transparent") cs)
                    ~data_attrs:
                      (reactive
-                        (fun editing ->
+                        (fun editing empty_bullet ->
                           [ ("data-blockid", uuid)
                           ; ("draggable", string_of_bool (not (Ui_services.env_publishing ())))
                           ; ("data-empty-bullet", string_of_bool (empty_bullet && not editing)) ]
                           (* This hover-only control keeps its existing Tab order
                              while remaining available to AppKit. *)
                           @ (if accessible_preview_bullet then [ ("tabindex", "-1") ] else []))
-                        editing)
+                        editing empty_bullet)
                    (if order_list then
                       order_elements ~library ~marker_width ~wide_order_gutter uuid b
                     else [ (match node_icon ~library b with
@@ -693,17 +713,11 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
         if not (hovered || collapsed) && (empty || Settings_state.document_mode ())
         then 0. else 1.
       in
-      if empty_bullet then
-        Ui_parts.float_prop Lui_protocol.Opacity
-          ~value:(reactive (fun collapsed hovered target _ ->
-            opacity collapsed hovered (target <> Some (uuid, scope)))
-            cs hovered (S.editing_target_sig ()) (Settings_state.signal ()))
-          bullet_control
-      else
-        Ui_parts.float_prop Lui_protocol.Opacity
-          ~value:(reactive (fun collapsed hovered _ -> opacity collapsed hovered false)
-            cs hovered (Settings_state.signal ()))
-          bullet_control
+      Ui_parts.float_prop Lui_protocol.Opacity
+        ~value:(reactive (fun collapsed hovered editing empty _ ->
+          opacity collapsed hovered (empty && not editing))
+          cs hovered editing empty_bullet (Settings_state.signal ()))
+        bullet_control
   in
   let native_heading_offset = heading_control_offset heading in
   (* threading elbow: the original plugin's curved connector
@@ -997,8 +1011,7 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
    still appear inline in the title ("#tag") are skipped — they render in
    the title itself. -- *)
 
-(* Reserve the same leading space for the right-aligned hash and the
-   13px remove icon with 2px on each side. The link stays mounted. *)
+(* Reserve the removal target so the link stays still on hover and focus. *)
 let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
   let priv = private_tag_ident ident in
   let publishing = Ui_services.env_publishing () in
@@ -1011,19 +1024,18 @@ let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
       ; Ui_components.Prop.opacity 0.7 ]
       (text ~key:("th-" ^ key) ~style_class:"hash-symbol"
          ~foreground:Ui_components.tag_link_foreground ~value:"#" []) in
-  let remove (detail : Lui_protocol.pointer_detail) =
-    if detail.button = 0 then
-      ignore (Outliner_ops.apply_and_refresh
-        [ Outliner_ops.op "delete-property-value"
-            [ Wire.Uuid owner_uuid; Wire.Keyword "block/tags"; Wire.Int dbid ] ]) in
-  let chip ?on_pointer_enter ?on_pointer_leave ~padding_left prefix =
+  let remove _ =
+    ignore (Outliner_ops.apply_and_refresh
+      [ Outliner_ops.op "delete-property-value"
+          [ Wire.Uuid owner_uuid; Wire.Keyword "block/tags"; Wire.Int dbid ] ]) in
+  let chip ?on_pointer_enter ?on_pointer_leave ?on_focus_within ~padding_left prefix =
     Ui_components.with_props
       [ Ui_components.Prop.padding_left padding_left
       ; Ui_components.Prop.padding_right 4
       ; Ui_components.Prop.hover_background "var(--lx-gray-03)" ]
       (row ~key:("tag-" ^ key) ~cross:`center ~shrink:0.
          ~style_class:"block-tag" ~corner_radius:4
-         ?on_pointer_enter ?on_pointer_leave
+         ?on_pointer_enter ?on_pointer_leave ?on_focus_within
          ~data_attrs:
            [ ("data-tag-uuid", tuuid)
            ; ("data-tag-id", string_of_int dbid)
@@ -1048,24 +1060,34 @@ let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
   else
     Lui_elements.scoped (fun context ->
       let hover = Signal.state context.Lui_ui.ui_scheduler false in
-      let set_hover value () =
-        Signal.set hover value;
-        Runtime.flush () in
+      let focused = Signal.state context.Lui_ui.ui_scheduler false in
+      let set_hover value () = Runtime.signal_set hover value in
+      (* The link blurs before Shift+Tab focuses the remove button. Keep
+         the target mounted until focus has settled within this chip. *)
+      let focus_change = Ui_effect.request () in
+      let set_focus value =
+        let ticket = Ui_effect.issue focus_change in
+        if value then Runtime.signal_set focused true
+        else ignore (Ui_effect.timeout ~scope:context.Lui_ui.ui_scope 0 (fun () ->
+          if Ui_effect.is_current focus_change ticket then Runtime.signal_set focused false))
+      in
       let prefix =
-        row ~key:("hx-" ^ key) ~width:17 ~shrink:0. ~cross:`center ~main:`end_
-          [ reactive (fun hovered ->
-              if not hovered then hash
+        row ~key:("hx-" ^ key) ~width:24 ~shrink:0. ~cross:`center ~main:`end_
+          [ reactive ~equal:(fun (h, f) (h', f') -> (h || f) = (h' || f'))
+              (fun hovered focused ->
+              if not (hovered || focused) then hash
               else
-                let label = I18n.t "block/remove-this-tag" in
+                let label = I18n.t1 "block/remove-named-tag" tag in
                 Ui_components.button ~key:("tx-" ^ key) ~style_class:"tag-x"
                   ~variant:`ghost ~text:"" ~label ~tooltip:label
                   ~style:(Slot_style.make ~hover_background:"transparent" ())
-                  ~padding:0 ~width:17 ~height:20 ~min_width:17 ~min_height:20
-                  ~main:`center ~cross:`center ~on_pointer_down:remove
+                  ~padding:0 ~width:24 ~height:24 ~min_width:24 ~min_height:24
+                  ~main:`center ~cross:`center ~on_press:remove
                   [ icon ~key:("txi-" ^ key) ~name:(`app "x") ~point_size:13 ~margin_top:1
                       ~foreground:"hsl(var(--muted-foreground))" [] ])
-              (Signal.value hover) ] in
-      chip ~padding_left:0 ~on_pointer_enter:(set_hover true)
+              (Signal.value hover) (Signal.value focused) ] in
+      chip ~padding_left:0 ~on_focus_within:set_focus
+        ~on_pointer_enter:(set_hover true)
         ~on_pointer_leave:(set_hover false) prefix)
 
 let tags_el uuid (b : Model.block) : t =

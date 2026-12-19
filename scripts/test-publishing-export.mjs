@@ -3,23 +3,6 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { resolve, join, extname } from "node:path";
 import { chromium } from "playwright";
-import { runInNewContext } from "node:vm";
-import { createRequire } from "node:module";
-
-const require = createRequire(import.meta.url);
-let apis;
-const calls = [];
-runInNewContext(readFileSync("resources/js/preload.js", "utf8"), {
-  require: name => name === "electron" ? {
-    ipcRenderer: { on() {}, once() {}, removeAllListeners() {}, removeListener() {}, invoke: (...args) => { calls.push(args); return Promise.resolve("saved"); } },
-    contextBridge: { exposeInMainWorld: (name, value) => { if (name === "apis") apis = value; } }
-  } : require(name), process, console, Buffer, URL
-});
-const saved = apis.exportPublishAssets("html", "/graph", ["asset.png"], "/output");
-assert.equal(await saved, "saved", "Export completion must reach the caller");
-assert.deepEqual(JSON.parse(JSON.stringify(calls[0])),
-  ["export-publish-assets", "html", "/graph", ["asset.png"], "/output"],
-  "Preload must match the existing desktop export channel");
 
 const root = resolve("static");
 const types = {".html":"text/html", ".js":"text/javascript", ".mjs":"text/javascript", ".css":"text/css", ".wasm":"application/wasm"};
@@ -66,7 +49,7 @@ try {
   assert.ok(!html.includes("Private export sentinel"));
   assert.match(html, /type="module" src="static\/js\/main.js"/);
   assert.deepEqual(errors, []);
-  console.log("Publishing export: desktop preload contract and LUI command with real worker passed");
+  console.log("Publishing export: LUI command with real worker passed");
 } finally {
   await browser.close();
   await new Promise(r => server.close(r));

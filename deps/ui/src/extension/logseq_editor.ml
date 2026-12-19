@@ -560,7 +560,7 @@ let select_range_el el lo hi : bool =
 (* px -> model unit offset: caretRangeFromPoint hits a text node inside
    an .ed-r element (frag lo + DOM offset) or an element boundary (the
    frag before the hit index ends there). Pads hit their [e]. *)
-let offset_at_el ?index el ~x ~y : int option =
+let offset_at_el ?index ?(word = false) el ~x ~y : int option =
   let st = state_of el in
   let r = caret_from_point x y in
   if js_nullish r then None
@@ -593,7 +593,9 @@ let offset_at_el ?index el ~x ~y : int option =
       else
         let a, b, tag = st.runs.(idx) in
         if tag = "z" then Some a (* pads hit the line-end offset *)
-        else if tag = "a" && not (js_nullish (j_closest rel ".ed-tag-ref")) then
+        else if word && tag = "a" && not (js_nullish (j_closest rel ".ed-block-ref")) then
+          Some (a + 2) (* select the UUID word, which snaps to the entire reference *)
+        else if tag = "a" && not (js_nullish (j_closest rel ".ed-tag-ref, .ed-block-ref")) then
           let rect = j_brect rel in
           Some (if 2. *. x < rect_left rect +. rect_right rect then a else b)
         else if tag = "a" then Some (a + 1) (* pill interior expands *)
@@ -737,6 +739,11 @@ let on_keydown el ev =
   let st = state_of el in
   let key = Option.value (jstr ev "key") ~default:"" in
   let meta = jbool ev "metaKey" and ctrl = jbool ev "ctrlKey" in
+  (* Option can turn I into a dead key on macOS. Leave the physical
+     DevTools shortcut to the browser before dispatching editor commands. *)
+  if meta && jbool ev "altKey" && not (ctrl || jbool ev "shiftKey")
+     && (jstr ev "code" = Some "KeyI" || String.lowercase_ascii key = "i")
+  then () else
   let passthrough = not (meta || ctrl || jbool ev "altKey")
     && !(Editor_sink.key_passthrough) st.block_id key in
   (* Native text controls keep the caret visible during repeated editing,
@@ -897,7 +904,7 @@ let on_dblclick el ev =
       match container_of el with
       | Some c when j_contains c target -> (
           match
-            offset_at_el el ~x:(jnum ev "clientX") ~y:(jnum ev "clientY")
+            offset_at_el ~word:true el ~x:(jnum ev "clientX") ~y:(jnum ev "clientY")
           with
           | Some off ->
               prevent_default ev;

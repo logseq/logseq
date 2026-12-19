@@ -11,9 +11,11 @@ browser() {
 
 native_and_rtc() {
   xvfb-run -a -s '-screen 0 1440x1000x24' node --test ocaml-e2e/_build/default/native/test_native/native/test_shared_editor_native.js
-
-  # All RTC tests use the local adapter on port 8787.
   xvfb-run -a -s '-screen 0 1440x1000x24' node ocaml-e2e/native/run-rtc-linux.cjs
+}
+
+web_rtc() {
+  # These suites each start an adapter on port 8787.
   cd ocaml-e2e
   node parallel-runner.mjs test_rtc_shared_basic --rtc-retries 0 --timeout 180 \
     --log-dir "$RUNNER_TEMP/web-shared-rtc"
@@ -27,14 +29,6 @@ worker() {
   _build/default/test/native/test_db_sync_sim_native.exe test 'history-'
 }
 
-# Keep the test logs separate and propagate failures from every process.
-browser > "$RUNNER_TEMP/browser.log" 2>&1 &
-browser_pid=$!
-native_and_rtc > "$RUNNER_TEMP/native.log" 2>&1 &
-native_pid=$!
-worker > "$RUNNER_TEMP/worker.log" 2>&1 &
-worker_pid=$!
-
 status=0
 report() {
   if ! wait "$1"; then
@@ -45,7 +39,24 @@ report() {
   cat "$RUNNER_TEMP/$2.log"
   echo "::endgroup::"
 }
-report "$browser_pid" browser
-report "$native_pid" native
-report "$worker_pid" worker
+# Each runner owns its adapter and reports both processes even on failure.
+case "${1:?Expected web or native}" in
+  web)
+    browser > "$RUNNER_TEMP/browser.log" 2>&1 &
+    browser_pid=$!
+    web_rtc > "$RUNNER_TEMP/web_rtc.log" 2>&1 &
+    rtc_pid=$!
+    report "$browser_pid" browser
+    report "$rtc_pid" web_rtc
+    ;;
+  native)
+    native_and_rtc > "$RUNNER_TEMP/native.log" 2>&1 &
+    native_pid=$!
+    worker > "$RUNNER_TEMP/worker.log" 2>&1 &
+    worker_pid=$!
+    report "$native_pid" native
+    report "$worker_pid" worker
+    ;;
+  *) exit 2 ;;
+esac
 exit "$status"

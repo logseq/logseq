@@ -3418,6 +3418,47 @@ let test_page_icon_refresh (h : host) =
   run [!response, Some (Node_icon.emoji "100");
        Error (), Some (Node_icon.emoji "100"); Ok None, None]
 
+let test_journal_property_refresh (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  let saved = h.snapshot () in
+  let note = "journal-task" in
+  let day =
+    { (Test_check.page [Test_check.block note "Plan"]) with
+      Model.page_uuid = Some "journal-day"; page_journal_day = Some 20261004 } in
+  Runtime.send (Action.Navigate_to Model.Journals);
+  Runtime.send (Action.Journals_loaded [day]);
+  set_editing ~uuid:note ~buffer:"Plan" ~base:"Plan" ~caret:2;
+  let refresh = Runtime.hooks.refresh_property_areas_affected in
+  let side = Runtime.hooks.refresh_journal_side in
+  let properties = ref [] and refs = ref 0 in
+  Runtime.hooks.refresh_property_areas_affected <- (fun keys ->
+    properties := keys :: !properties;
+    Ui_task.resolve ());
+  Runtime.hooks.refresh_journal_side <- (fun _ -> incr refs);
+  let keys prop = [W.Array [W.kw "attr"; W.kw prop];
+                   W.Array [W.kw "display-properties"; W.Uuid note]] in
+  let publish rev prop =
+    let block = W.Map [W.kw "block/uuid", W.Uuid note; W.kw "block/title", W.String "Plan";
+                       W.kw prop, W.Map [W.kw "db/id", W.Int rev]] in
+    let delta = W.Map [W.kw "rev", W.Int rev; W.kw "blocks", W.Map [W.Uuid note, block];
+                       W.kw "deleted", W.Map []; W.kw "children", W.Map [];
+                       W.kw "affected-keys", W.Array (keys prop)] in
+    Ops.refresh_route_via_delta (Some (W.Map [W.kw "delta", delta])) in
+  let status = "logseq.property/status" and priority = "logseq.property/priority" in
+  let* () = publish 1 status in
+  check "Journal TODO status refresh starts when the edit is published"
+    (!properties = [keys status]);
+  let* () = publish 2 priority in
+  check "Journal priority refresh does not wait behind a previous edit"
+    (!properties = [keys priority; keys status]);
+  eqi "Journal references stay off the edit path" 0 !refs;
+  Runtime.hooks.refresh_property_areas_affected <- refresh;
+  Runtime.hooks.refresh_journal_side <- side;
+  reset_editor ();
+  h.restore saved;
+  Js.Promise.resolve ()
+
 let test_journal_batch_page_fields (h : host) =
   let* () = settle h 40 in
   reset_editor ();
@@ -3814,36 +3855,16 @@ let test_text_selection_arrows (h : host) =
   let active = (editing_now ()).S.model in
   check "typing canonical block ref replaces selected text"
     ((editing_now ()).S.buffer = expected);
-  check "caret remains inside the completed block ref"
-    (active.EM.caret = String.length reference_body);
-  check "active block ref renders as raw source"
-    (List.exists (EM.atomic_expanded active) active.EM.runs);
-  check "active block ref supports raw in-place insertion"
-    (let edited = EM.insert_text active "x" in
-     edited.EM.source = reference_body ^ "x]]"
-     && edited.EM.caret = String.length reference_body + 1);
-  check "external source replacement restores atomic caret snapping"
-    ((EM.set_source active expected).EM.caret = String.length expected);
-  check "active block ref caret can move within the raw source"
-    ((EM.move active EM.Left ~extend:false).EM.caret
-     = String.length reference_body - 1);
-  Editor_keys.apply_input "b1" (EI.Insert "]");
-  let after_one_close = (editing_now ()).S.model in
-  check "first typed closer overtakes the existing pair"
-    (after_one_close.EM.source = expected
-     && after_one_close.EM.caret = String.length expected - 1);
-  Editor_keys.apply_input "b1" (EI.Insert "]");
-  let after_close_pair = (editing_now ()).S.model in
-  check "second typed closer completes the existing pair"
-    (after_close_pair.EM.source = expected
-     && after_close_pair.EM.caret = String.length expected);
-  check "caret at block-ref edge restores collapsed display"
-    (not (List.exists (EM.atomic_expanded after_close_pair)
-            after_close_pair.EM.runs));
+  check "a completed block ref immediately moves the caret past both closers"
+    (active.EM.caret = String.length expected);
+  check "typing after completion preserves the block identity"
+    ((EM.insert_text active "x").EM.source = expected ^ "x");
+  check "the completed block ref stays collapsed"
+    (not (List.exists (EM.atomic_expanded active) active.EM.runs));
   check "navigation from the block-ref edge remains atomic"
-    ((EM.move after_close_pair EM.Left ~extend:false).EM.caret = 0);
+    ((EM.move active EM.Left ~extend:false).EM.caret = 0);
   check "deletion from the block-ref edge remains atomic"
-    ((EM.delete_backward after_close_pair).EM.source = "");
+    ((EM.delete_backward active).EM.source = "");
   let loaded = EM.create expected in
   check "loaded block ref remains collapsed"
     (not (List.exists (EM.atomic_expanded loaded) loaded.EM.runs));
@@ -3851,6 +3872,12 @@ let test_text_selection_arrows (h : host) =
     ((EM.move loaded EM.Right ~extend:false).EM.caret = String.length expected);
   check "loaded block ref deletion remains atomic"
     ((EM.delete_forward loaded).EM.source = "");
+  for _ = 1 to 2 do
+    Editor_keys.apply_input "b1" (EI.Insert "]");
+    check "typed closers overtake the automatic pair without entering the reference"
+      ((editing_now ()).S.buffer = expected
+       && (editing_now ()).S.model.EM.caret = String.length expected)
+  done;
   Editor_keys.apply_input "b1" (EI.Insert "]");
   check "later closing bracket remains literal"
     ((editing_now ()).S.buffer = expected ^ "]");
@@ -4585,7 +4612,7 @@ let test_template_does_not_save_search_title (h : host) =
   let ac : Popups_state.ac =
     { kind = Template_search; anchor = None; previous_results = None
     ; flip = None; flipx = None; query = "Audit Template"; tpos = 0; tlen = 14
-    ; items = []; chosen = 0; auuid = "b1"; editor = None; replaced_source = None } in
+    ; items = []; chosen = 0; auuid = "b1"; editor = None; title_editor = None; replaced_source = None } in
   Popups_state.apply_template (Option.get !Popups_state.active) ac "template";
   let* () = h.wait_ms 20 in
   check "Template search text is not persisted as a content block"
@@ -4656,7 +4683,7 @@ let test_slash_cancellation_titles (h : host) =
         let ac : Popups_state.ac =
           { kind = Slash; anchor = None; previous_results = None;
             flip = None; flipx = None; query; tpos = String.length prefix;
-            tlen = 1; items = []; chosen = 0; auuid = "b1"; editor = None; replaced_source = None } in
+            tlen = 1; items = []; chosen = 0; auuid = "b1"; editor = None; title_editor = None; replaced_source = None } in
         Popups_state.set_ac popup (Some ac);
         let off_command = (Ui_services.get ()).dom.subscribe_document_event
           ~capture:true "ls:editor-command" Editor_commands.on_command in
@@ -4730,6 +4757,94 @@ let test_tag_alias_completion (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_tag_creation_failure (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "" ];
+  install_worker ~repo:h.repo h;
+  let previous_popup = !Popups_state.active in
+  let popup = Popups_state.make (Signal.scheduler ()) in
+  let attempts = ref 0 in
+  ignore (Fake_worker.install (fun name args ->
+    match name with
+    | "thread-api/apply-outliner-ops" -> incr attempts; W.Nil
+    | "thread-api/get-all-classes" -> W.List []
+    | _ -> worker_handler h name args));
+  let choose () =
+    set_editing ~uuid:"b1" ~buffer:"Notes #Atlas" ~caret:12 ~base:"";
+    Popups_state.open_ac ~tpos:6 popup Popups_state.Tag_search;
+    let ac = Option.get (Popups_state.get popup).ac in
+    Popups_state.apply_tag popup ac ~existing:None ~inline:false "Atlas"
+  in
+  choose ();
+  check "tag completion consumes the trigger immediately" (Editor_actions.live_buffer "b1" = "Notes");
+  let* () = h.wait_ms 25 in
+  check "missing class identity restores the draft"
+    (!attempts = 1 && Editor_actions.live_buffer "b1" = "Notes #Atlas");
+  ignore (Ops.take_pending_save ());
+  choose ();
+  Editor_actions.update_model "b1" (fun m -> Edit_model.splice m 5 5 " pending");
+  let* () = h.wait_ms 25 in
+  check "failed tag creation cannot overwrite later typing"
+    (!attempts = 2 && Editor_actions.live_buffer "b1" = "Notes pending");
+  ignore (Ops.take_pending_save ());
+  Popups_state.active := previous_popup;
+  reset_editor ();
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
+let test_tag_attachment_failure (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "Notes" ];
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let previous_popup = !Popups_state.active in
+  let popup = Popups_state.make (Signal.scheduler ()) in
+  let previous_quick_add = Quick_add_state.value () in
+  let attempts = ref 0 and refreshes = ref 0 in
+  let attach = Ops.set_block_property "b1" "block/tags" (W.Int 42) in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/apply-outliner-ops", [_; W.Array [op]; _] when op = attach ->
+        incr attempts;
+        if !attempts <= 2 then Js.Promise.reject (Failure "attachment rejected")
+        else Js.Promise.resolve (W.Map [])
+    | "thread-api/get-page-blocks-tree", [_; W.Uuid "quick-page"; _] ->
+        incr refreshes;
+        Js.Promise.reject (Failure "refresh rejected")
+    | _ -> worker.invoke_fn name args) };
+  let choose () =
+    set_editing ~uuid:"b1" ~buffer:"Notes #Atlas" ~caret:12 ~base:"Notes";
+    Popups_state.open_ac ~tpos:6 popup Popups_state.Tag_search;
+    let ac = Option.get (Popups_state.get popup).ac in
+    Popups_state.apply_tag popup ac ~existing:(Some 42) ~inline:false "Atlas"
+  in
+  choose ();
+  let* () = h.wait_ms 25 in
+  check "a rejected tag attachment restores the editor and pending save"
+    (!attempts = 1 && Editor_actions.live_buffer "b1" = "Notes #Atlas"
+     && Option.is_some (Ops.pending_save_for "b1"));
+  ignore (Ops.take_pending_save ());
+  choose ();
+  set_editing ~uuid:"b1" ~buffer:"Replacement" ~caret:11 ~base:"Notes";
+  let* () = h.wait_ms 25 in
+  check "a rejected attachment leaves a replacement editor alone"
+    (!attempts = 2 && Editor_actions.live_buffer "b1" = "Replacement");
+  Dialogs_state.open_ "quick-add";
+  Quick_add_state.set (fun _ ->
+    {page_uuid = Some "quick-page"; blocks = [Test_check.block "b1" "Notes"]});
+  choose ();
+  let* () = h.wait_ms 25 in
+  check "a failed refresh after successful attachment cannot restore the query"
+    (!attempts = 3 && !refreshes > 0 && Editor_actions.live_buffer "b1" = "Notes"
+     && Option.is_none (Ops.pending_save_for "b1"));
+  ignore (Ops.take_pending_save ());
+  Dialogs_state.close_named "quick-add";
+  Quick_add_state.set (fun _ -> previous_quick_add);
+  Popups_state.active := previous_popup;
+  Runtime.worker := Some worker;
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_journal_refresh_identity () =
   let row i = block (string_of_int i) "Journal row" in
   let previous = List.init 600 row in
@@ -4770,6 +4885,8 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_suggestion_selection_commits_pending_save h in
   let* () = test_node_reference_suggestions h in
   let* () = test_tag_alias_completion h in
+  let* () = test_tag_creation_failure h in
+  let* () = test_tag_attachment_failure h in
   let* () = test_query_selection_conversion h in
   let* () = test_query_navigation_conversion h in
   let* () = test_youtube_timestamp_selection h in
@@ -4817,6 +4934,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_delete_selection_history h in
   let* () = test_property_command_refresh h in
   let* () = test_page_icon_refresh h in
+  let* () = test_journal_property_refresh h in
   let* () = test_journal_batch_page_fields h in
   test_selection_direction h;
   let* () = test_selected_open h in

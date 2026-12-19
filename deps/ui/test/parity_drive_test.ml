@@ -1866,14 +1866,17 @@ let prop_row ~ident ~ty ?(many = false) ?(value = W.Nil) () : W.t =
 
 let test_property_blank_submit () =
   let base = List.length !ops_log in
-  Properties_value.commit_or_cancel prop_ctx
-    (prop_row ~ident:"user.property/many" ~ty:"default" ~many:true
-       ~value:(W.String "keep") ())
-    "";
-  Properties_value.commit_or_cancel prop_ctx
-    (prop_row ~ident:"user.property/single" ~ty:"default" ()) "";
-  Properties_value.commit_or_cancel prop_ctx
-    (prop_row ~ident:"user.property/num" ~ty:"number" ()) "";
+  check "Empty multi-value text is accepted"
+    (Properties_value.commit_or_cancel prop_ctx
+       (prop_row ~ident:"user.property/many" ~ty:"default" ~many:true
+          ~value:(W.String "keep") ())
+       "");
+  check "Empty single-value text is accepted"
+    (Properties_value.commit_or_cancel prop_ctx
+       (prop_row ~ident:"user.property/single" ~ty:"default" ()) "");
+  check "Empty number removes its value"
+    (Properties_value.commit_or_cancel prop_ctx
+       (prop_row ~ident:"user.property/num" ~ty:"number" ()) "");
   after 8 (fun () ->
       let new_ops = List.drop base !ops_log in
       let serialized =
@@ -1905,12 +1908,17 @@ let test_property_blank_submit () =
            serialized))
 
 let test_property_commits () =
+  check "Invalid number keeps the editor open"
+    (not (Properties_value.commit_or_cancel prop_ctx
+       (prop_row ~ident:"user.property/num2" ~ty:"number" ()) "abc"));
   (* number + valid text writes Float through set-block-property *)
-  Properties_value.commit_or_cancel prop_ctx
-    (prop_row ~ident:"user.property/num2" ~ty:"number" ()) "12.5";
+  check "Valid number is accepted"
+    (Properties_value.commit_or_cancel prop_ctx
+       (prop_row ~ident:"user.property/num2" ~ty:"number" ()) "12.5");
   (* string + text writes String *)
-  Properties_value.commit_or_cancel prop_ctx
-    (prop_row ~ident:"user.property/str" ~ty:"string" ()) "abc";
+  check "String is accepted"
+    (Properties_value.commit_or_cancel prop_ctx
+       (prop_row ~ident:"user.property/str" ~ty:"string" ()) "abc");
   after 8 (fun () ->
       check "number text commits Float 12.5"
         (List.exists

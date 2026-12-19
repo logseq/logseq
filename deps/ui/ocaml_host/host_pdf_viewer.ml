@@ -38,6 +38,18 @@ type geometry = {
   device_scale : float;
 }
 
+type drag_selection_key = {
+  start_page : int;
+  end_page : int;
+  start_point : float * float;
+  end_point : float * float;
+}
+
+type drag_selection_cache = {
+  cached_key : drag_selection_key;
+  cached_pages : (int * Yojson.Safe.t list) list;
+}
+
 type drag = {
   node : int;
   area : bool;
@@ -45,12 +57,13 @@ type drag = {
   y0 : float;
   mutable x1 : float;
   mutable y1 : float;
+  mutable live_selection : drag_selection_cache option;
 }
 
 type pending_area_payload = {
   pending_area_id : string;
   pending_area_page : int;
-  pending_area_rect : string;
+  pending_area_rect : Yojson.Safe.t;
   pending_area_png : string;
 }
 
@@ -86,6 +99,12 @@ type highlight_flash = {
   mutable timer : int option;
 }
 
+type toolbar_layout_state = {
+  layout_pager : (int * int) option;
+  layout_positions : (string * (float * float)) list;
+  layout_overflow : string list;
+}
+
 type viewer_state = {
   mutable anchor_page : int;
   mutable scroll_x : float;
@@ -110,7 +129,7 @@ type viewer_state = {
   mutable last_command : int option;
   mutable reveal : (int * reveal) option;
   mutable panel_bounds : (int * int * int) option;
-  mutable toolbar_layout : (int * int) option * (string * (float * float)) list;
+  mutable toolbar_layout : toolbar_layout_state;
 }
 
 let states : (int, viewer_state) Hashtbl.t = Hashtbl.create 4
@@ -274,7 +293,8 @@ let state_for id attrs =
           rendered_scale = 0.; pending_scale = None; last_jump = None;
           highlight_flash = None;
           search = None; search_job = None; last_command = None; reveal = None;
-          panel_bounds = None; toolbar_layout = (None, []) }
+          panel_bounds = None;
+          toolbar_layout = { layout_pager = None; layout_positions = []; layout_overflow = [] } }
       in
       Hashtbl.replace states id state;
       state
@@ -303,60 +323,56 @@ let request_scale id state attrs scale_text =
 
 let logical ctx value = value *. ctx.Lui_paint.scale
 
-let button_names attrs =
-  let annotation =
-    if attrs.can_annotate || attrs.can_register then [ "area"; "highlight" ] else []
-  in
-  let annots = if attrs.can_annotate || attrs.can_register then [ "annots" ] else [] in
-  [ "settings" ]
-  @ annotation
-  @ [ "zoom-out"; "zoom-in"; "auto-fit" ]
-  @ [ "outline"; "search" ]
-  @ annots
-  @ [ "popout"; "pager-space"; "prev"; "next"; "close" ]
+let toolbar_action_names attrs =
+  let annotations = attrs.can_annotate || attrs.can_register in
+  (if annotations then [ "highlight"; "area" ] else [])
+  @ [ "outline"; "search"; "zoom-out"; "zoom-in"; "auto-fit" ]
+  @ (if annotations then [ "annots" ] else [])
+  @ [ "settings"; "popout" ]
 
-let button_width scale fit = function
-  | "pager-space" -> 68. *. scale *. fit
-  | "close" -> 48. *. scale *. fit
-  | _ -> float Pdf.toolbar_button_size *. scale *. fit
+let button_width scale name =
+  float (if name = "pager-space" then Pdf.pager_width else Pdf.toolbar_button_size) *. scale
 
-let button_rows ctx attrs width =
-  let s = ctx.Lui_paint.scale in
-  let gap = 4. *. s in
-  let max_width = Float.max 0. (width -. (16. *. s)) in
-  let first_width = Float.max 0. (max_width -. (float attrs.toolbar_left *. s)) in
-  let width_of items =
-    List.fold_left (fun sum (_, width) -> sum +. width) 0. items
-    +. (gap *. float_of_int (max 0 (List.length items - 1)))
+let page_inset = 12.
+let toolbar_gap = 4.
+let toolbar_leading = 8.
+(* The close glyph has a nine-point optical inset in its 28pt hit target. *)
+let toolbar_trailing = page_inset -. float Pdf.close_icon_inset
+
+let toolbar_tail_names = [ "pager-space"; "prev"; "next"; "close" ]
+
+type toolbar_plan = {
+  row_buttons : string list;
+  overflow_actions : string list;
+}
+
+let plan_toolbar ~width ~scale ~toolbar_left action_names =
+  (* Reserve the trailing controls first. Include a gap after each button
+     and add the last gap back to the budget. *)
+  let gap = toolbar_gap in
+  let budget = width /. scale -. toolbar_left -. toolbar_leading -. toolbar_trailing +. gap in
+  let pitch name = button_width 1. name +. gap in
+  let remaining = List.fold_left (fun space name -> space -. pitch name) budget in
+  let compact_pager = [ "pager-space"; "close" ] in
+  let tail, forced_overflow =
+    if remaining ("more" :: toolbar_tail_names) >= 0. then toolbar_tail_names, []
+    else if remaining ("more" :: compact_pager) >= 0. then compact_pager, [ "prev"; "next" ]
+    else [ "close" ], [ "prev"; "next" ]
   in
-  let rec wrap available current current_width rows = function
-    | [] ->
-        if current = [] then List.rev rows else List.rev (List.rev current :: rows)
-    | (name, width) :: rest ->
-        let next_width =
-          if current = [] then width else current_width +. gap +. width
-        in
-        if next_width > available && (current <> [] || available < max_width) then
-          wrap max_width [] 0. (List.rev current :: rows) ((name, width) :: rest)
-        else wrap available ((name, width) :: current) next_width rows rest
-  in
-  let items = List.map (fun name -> name, button_width s 1. name) (button_names attrs) in
-  if width_of items <= first_width then [ items ]
+  if forced_overflow = [] && remaining (action_names @ tail) >= 0. then
+    { row_buttons = action_names @ tail; overflow_actions = [] }
   else
-    let rec split before = function
-      | [] -> (List.rev before, [])
-      | (("pager-space", _) as item) :: rest -> (List.rev before, item :: rest)
-      | item :: rest -> split (item :: before) rest
-    in
-    let actions, pager = split [] items in
-    wrap first_width [] 0. [] actions @ wrap max_width [] 0. [] pager
+    let slots = max 0 (int_of_float (remaining ("more" :: tail) /. pitch "more")) in
+    (* Keep the two zoom controls together. *)
+    let count = if slots > 0 && List.nth_opt action_names slots = Some "zoom-in" then slots - 1 else slots in
+    { row_buttons = List.take count action_names @ ("more" :: tail)
+    ; overflow_actions = List.drop count action_names @ forced_overflow }
 
-let toolbar_row_pitch = 32.
+let current_toolbar_plan ctx attrs width =
+  plan_toolbar ~width ~scale:ctx.Lui_paint.scale
+    ~toolbar_left:(float attrs.toolbar_left) (toolbar_action_names attrs)
 
-let toolbar_height ctx attrs width =
-  let s = ctx.Lui_paint.scale in
-  let rows = max 1 (List.length (button_rows ctx attrs width)) in
-  (float Chrome.header_height +. (float (rows - 1) *. toolbar_row_pitch)) *. s
+let toolbar_height ctx = float Chrome.header_height *. ctx.Lui_paint.scale
 
 let panel_bounds ctx frame toolbar_h =
   let scale = ctx.Lui_paint.scale in
@@ -388,10 +404,10 @@ let bounded_raster_scale state attrs page scale =
   let area_limit = sqrt (float (image_cache_limit / 4) /. (width *. height)) in
   Float.min scale (Float.min edge_limit area_limit)
 
-let geometry ctx attrs r =
+let geometry ctx _attrs r =
   let s = ctx.Lui_paint.scale in
-  let toolbar_h = toolbar_height ctx attrs r.w in
-  let margin = 12. *. s in
+  let toolbar_h = toolbar_height ctx in
+  let margin = page_inset *. s in
   let content = rect r.x (r.y +. toolbar_h) r.w (Float.max 0. (r.h -. toolbar_h)) in
   { toolbar_h; content; page_margin = margin; device_scale = s }
 
@@ -498,9 +514,11 @@ let remember_anchor_scale state attrs geom =
 
 let current_page state attrs = Option.value state.scroll_page ~default:attrs.page
 
+let page_available state page = page >= 1 && page <= state.page_count
+
 let step_page id state attrs step =
   let page = current_page state attrs + step in
-  if page >= 1 && page <= state.page_count then
+  if page_available state page then
     emit_fields id attrs "pdf-page" [ "page", `Int page ]
 
 let report_viewport_page id state attrs viewport pages =
@@ -639,12 +657,9 @@ let rect_of_json json =
       Some (number "x1", number "y1", number "x2", number "y2", number "w", number "h")
   | _ -> None
 
-let highlight_color = function
-  | "red" -> color 239 68 68 92
-  | "green" -> color 34 197 94 92
-  | "blue" -> color 59 130 246 92
-  | "purple" -> color 168 85 247 92
-  | _ -> color 250 204 21 96
+let highlight_color name =
+  let r, g, b, a = Pdf.highlight_rgba name in
+  color r g b a
 
 let normalized (x1, y1, x2, y2, w, h) =
   if w > 1.5 && h > 1.5 then (x1 /. w, y1 /. h, x2 /. w, y2 /. h)
@@ -673,6 +688,98 @@ let highlight_rect page value =
 let locate_box page (x1, y1, x2, y2) =
   rect (page.x +. x1 *. page.w) (page.y +. y1 *. page.h)
     ((x2 -. x1) *. page.w) ((y2 -. y1) *. page.h)
+
+let selection_fields attrs page_number (x0, y0) (x1, y1) =
+  match json_parse (Host_pdf.selection_json attrs.path page_number x0 y0 x1 y1) with
+  | Some (`Assoc fields) -> fields
+  | _ -> []
+
+let selection_text fields =
+  match List.assoc_opt "text" fields with
+  | Some (`String text) -> text
+  | _ -> ""
+
+let selection_in_page attrs page_number start finish =
+  try
+    let fields = selection_fields attrs page_number start finish in
+    let text = Pdf_selection_text.normalize (selection_text fields) in
+    if String.trim text = "" then None else Some (text, fields)
+  with _ -> None
+
+let cross_page_selection attrs ((page0, _) as start) ((page1, _) as finish) =
+  let first, last = if page0 < page1 then start, finish else finish, start in
+  try
+    let fragments =
+      Host_pdf.selection_across_pages_json attrs.path first last
+      |> List.map (fun json ->
+           match json_parse json with Some (`Assoc fields) -> fields | _ -> [])
+    in
+    let text =
+      List.map selection_text fragments
+      |> List.filter (fun text -> String.trim text <> "")
+      |> String.concat "\n" |> Pdf_selection_text.normalize
+    in
+    if String.trim text = "" then None
+    else
+      let pages = List.mapi (fun offset fields ->
+        fst first + offset, highlight_rect_values fields) fragments in
+      Some (text, pages)
+  with _ -> None
+
+let selection_pages_for_key attrs key =
+  if key.start_page <> key.end_page then
+    match cross_page_selection attrs
+        (key.start_page, key.start_point) (key.end_page, key.end_point) with
+    | Some (_, pages) -> pages
+    | None -> []
+  else
+    match selection_in_page attrs key.start_page key.start_point key.end_point with
+    | Some (_, fields) -> [ key.start_page, highlight_rect_values fields ]
+    | None -> []
+
+let live_selection_key state attrs geom drag =
+  match page_at state attrs geom drag.x0 drag.y0 with
+  | None -> None
+  | Some (start_page, start_bounds) ->
+      let end_page, end_bounds =
+        match page_at state attrs geom drag.x1 drag.y1 with
+        | Some (end_page, end_bounds) when not attrs.highlight_mode && end_page <> start_page ->
+            end_page, end_bounds
+        | _ -> start_page, start_bounds
+      in
+      Some
+        { start_page; end_page;
+          start_point = pdf_point start_bounds ~x:drag.x0 ~y:drag.y0;
+          end_point = pdf_point end_bounds ~x:drag.x1 ~y:drag.y1 }
+
+let cached_drag_selection drag key compute =
+  match drag.live_selection with
+  | Some cached when cached.cached_key = key -> cached.cached_pages
+  | _ ->
+      let pages = compute key in
+      drag.live_selection <- Some { cached_key = key; cached_pages = pages };
+      pages
+
+let live_drag_selection state attrs geom drag =
+  if drag.area || (drag.x0 = drag.x1 && drag.y0 = drag.y1) then []
+  else
+    match live_selection_key state attrs geom drag with
+    | None -> []
+    | Some key -> cached_drag_selection drag key (selection_pages_for_key attrs)
+
+let selection_fill_ops page rects alpha =
+  rects
+  |> List.filter_map (highlight_rect page)
+  |> List.map (fun box -> solid_fill (color 59 130 246 70) box alpha)
+
+let pending_area_ops state node_id page_number page alpha =
+  match state.menu with
+  | Some menu when menu.node = node_id -> (
+      match menu.pending_area with
+      | Some area when area.pending_area_page = page_number ->
+          selection_fill_ops page [area.pending_area_rect] alpha
+      | _ -> [])
+  | _ -> []
 
 let apply_reveal state attrs geom =
   match state.reveal with
@@ -792,8 +899,10 @@ let search_highlight_ops state page_number page =
       draw (first 0 (Array.length hits)) [] []
   | None -> []
 
-let dashed_border_ops tint r alpha =
-  let thickness = 3. and dash = 7. and gap = 4. in
+let area_border_ops ~dashed tint r alpha =
+  let thickness = if dashed then 3. else 2. in
+  let dash = if dashed then 7. else Float.max r.w r.h in
+  let gap = 4. in
   let horizontal y =
     let rec loop x acc =
       if x >= r.x +. r.w then List.rev acc
@@ -842,9 +951,10 @@ let highlight_ops attrs page_number page alpha flash =
                        match highlight_rect page value with
                        | None -> []
                        | Some r ->
-                           if area && attrs.dashed then dashed_border_ops tint r alpha
+                           if area && attrs.dashed then area_border_ops ~dashed:true tint r alpha
                            else if area then
-                             [ solid_fill (with_alpha tint 204) r alpha ]
+                             solid_fill (with_alpha tint 44) r alpha
+                             :: area_border_ops ~dashed:false (with_alpha tint 222) r alpha
                            else
                              [ solid_fill (with_alpha tint 128) r alpha ]))
           | _ -> [])
@@ -876,13 +986,16 @@ let menu_label attrs action =
 let menu_layout ctx frame menu =
   let scale = ctx.Lui_paint.scale in
   let actions = menu_actions menu and colors = menu_colors menu in
-  let palette_height = if colors = [] then 0. else 26. *. scale in
-  let row_height = 26. *. scale in
+  let palette_height = if colors = [] then 0. else 30. *. scale in
+  let row_height = 28. *. scale in
   let padding = 8. *. scale in
-  let width = Float.min (166. *. scale) frame.w in
+  let width = Float.min (182. *. scale) frame.w in
   let height = 2. *. padding +. palette_height +. row_height *. float (List.length actions) in
-  let x = Float.max frame.x (Float.min menu.menu_x (frame.x +. frame.w -. width)) in
-  let y = Float.max frame.y (Float.min menu.menu_y (frame.y +. frame.h -. height)) in
+  let gap = 12. *. scale in
+  let x = Float.max frame.x (Float.min (menu.menu_x -. width /. 2.) (frame.x +. frame.w -. width)) in
+  let below = menu.menu_y +. gap in
+  let y = if below +. height <= frame.y +. frame.h then below
+    else Float.max frame.y (Float.min (frame.y +. frame.h) (menu.menu_y -. gap) -. height) in
   let outer = rect x y width height in
   let left = x +. padding in
   let inner_width = width -. 2. *. padding in
@@ -925,30 +1038,33 @@ let highlight_at attrs page_number bounds x y =
   | `List items -> first (List.rev items)
   | _ -> None
 
-let button_rects ctx attrs r =
+let button_rects ctx plan r =
   let s = ctx.Lui_paint.scale in
   let size = float Pdf.toolbar_button_size *. s in
-  let gap = 4. *. s in
-  let place_row row_index row =
-    let total =
-      List.fold_left (fun sum (_, width) -> sum +. width) 0. row
-      +. (gap *. float_of_int (max 0 (List.length row - 1)))
-    in
-    let y = r.y +. ((float Chrome.header_height *. s -. size) /. 2.)
-            +. (float row_index *. toolbar_row_pitch *. s) in
-    let start = r.x +. r.w -. (8. *. s) -. total in
-    let rec loop x acc = function
-      | (name, width) :: rest ->
-          loop (x +. width +. gap) ((name, rect x y width size) :: acc) rest
-      | [] -> List.rev acc
-    in
-    loop start [] row
+  let gap = toolbar_gap *. s in
+  let row = List.map (fun name -> name, button_width s name) plan.row_buttons in
+  let total =
+    List.fold_left (fun sum (_, width) -> sum +. width) 0. row
+    +. (gap *. float_of_int (max 0 (List.length row - 1)))
   in
-  List.concat (List.mapi place_row (button_rows ctx attrs r.w))
+  let y = r.y +. ((float Chrome.header_height *. s -. size) /. 2.) in
+  let start = r.x +. r.w -. (toolbar_trailing *. s) -. total in
+  let rec loop x acc = function
+    | (name, width) :: rest ->
+        loop (x +. width +. gap) ((name, rect x y width size) :: acc) rest
+    | [] -> List.rev acc
+  in
+  loop start [] row
 
-let button_label = function
-  | "close" -> "Close"
-  | _ -> ""
+let toolbar_buttons ctx state attrs frame =
+  (* Anchor to the fitted paper edge. Zooming or scrolling to a page of a
+     different size must not move the control under the pointer. *)
+  let fitted = { attrs with scale_text = "auto" } in
+  let page = unscrolled_page state fitted (geometry ctx fitted frame) 1 in
+  let gutter = Float.max 0. (page.x -. frame.x -. page_inset *. ctx.scale) in
+  let bar = { frame with w = frame.w -. gutter } in
+  let plan = current_toolbar_plan ctx attrs bar.w in
+  plan, button_rects ctx plan bar
 
 let label_ops ctx node_id r label fg alpha =
   let ops = ctx.Lui_paint.hooks.text_ops node_id r fg label in
@@ -991,13 +1107,13 @@ let menu_ops ctx node_id frame attrs menu alpha =
   let px, py = !last_pointer in
   let hovered target = inside target (px *. scale) (py *. scale) in
   let background =
-    let radius = 4. *. scale in
+    let radius = 9. *. scale in
     [ rounded_fill (color 134 134 134 100) radius (rect outer.x (outer.y +. 2. *. scale) outer.w outer.h) alpha
     ; rounded_fill border radius outer alpha
     ; rounded_fill bg radius (rect (outer.x +. 1.) (outer.y +. 1.) (outer.w -. 2.) (outer.h -. 2.)) alpha ]
   in
   let palette = List.concat_map (fun (action, target) ->
-    let size = (if hovered target then 15.4 else 14.) *. scale in
+    let size = (if hovered target then 20. else 16.) *. scale in
     let x = target.x +. (target.w -. size) /. 2. in
     let y = target.y +. (target.h -. size) /. 2. in
     [ rounded_fill (with_alpha (highlight_color action) 255) (size /. 2.) (rect x y size size) alpha ])
@@ -1749,6 +1865,11 @@ let paint ~repaint ctx store node frame =
       state.scroll_x <- Float.max 0. state.scroll_x;
       normalize_scroll state attrs geom;
       let pages = pages_in_view state attrs geom in
+      let live_selection =
+        match state.drag with
+        | Some drag -> live_drag_selection state attrs geom drag
+        | None -> []
+      in
       remember_anchor_scale state attrs geom;
       if not (List.mem_assoc (current_page state attrs) pages) then
         report_viewport_page id state attrs geom.content pages;
@@ -1794,14 +1915,16 @@ let paint ~repaint ctx store node frame =
         @ (match state.selection with
            | None -> []
            | Some selection ->
-               Option.value (List.assoc_opt page_number selection.pages) ~default:[]
-               |> List.filter_map (highlight_rect page_dst)
-               |> List.map (fun box -> solid_fill (color 59 130 246 70) box alpha))
+               selection_fill_ops page_dst
+                 (Option.value (List.assoc_opt page_number selection.pages) ~default:[]) alpha)
+        @ pending_area_ops state id page_number page_dst alpha
+        @ selection_fill_ops page_dst
+            (Option.value (List.assoc_opt page_number live_selection) ~default:[]) alpha
       in
       let drag_ops =
         match state.drag with
         | None -> []
-        | Some drag ->
+        | Some drag when drag.area ->
             (match List.find_opt (fun (_, page) -> inside page drag.x0 drag.y0) pages with
              | None -> []
              | Some (_, page) when inside geom.content drag.x0 drag.y0 ->
@@ -1812,9 +1935,10 @@ let paint ~repaint ctx store node frame =
                  if right -. x < 1. || bottom -. y < 1. then []
                  else [ solid_fill (color 59 130 246 70) (rect x y (right -. x) (bottom -. y)) alpha ]
              | Some _ -> [])
+        | Some _ -> []
       in
       let clip = Push_clip { crect = geom.content; cradii = (0., 0., 0., 0.); ccontinuous = false } in
-      let buttons = button_rects ctx attrs frame in
+      let plan, buttons = toolbar_buttons ctx state attrs frame in
       let position br =
         let top = (br.y -. frame.y) /. ctx.scale in
         let right = (frame.x +. frame.w -. br.x -. br.w) /. ctx.scale in
@@ -1834,7 +1958,16 @@ let paint ~repaint ctx store node frame =
             Some (name, position br)
           else None) buttons
       in
-      let toolbar_layout = pager_position, actions in
+      let page = current_page state attrs in
+      let enabled = function
+        | "prev" -> page_available state (page - 1)
+        | "next" -> page_available state (page + 1)
+        | _ -> true
+      in
+      let toolbar_layout =
+        { layout_pager = pager_position; layout_positions = actions
+        ; layout_overflow = List.filter enabled plan.overflow_actions }
+      in
       if attrs.instance <> "" && toolbar_layout <> state.toolbar_layout then begin
         state.toolbar_layout <- toolbar_layout;
         let fields =
@@ -1847,26 +1980,25 @@ let paint ~repaint ctx store node frame =
           List.map (fun (name, (top, right)) ->
             `Assoc [ "name", `String name; "top", `Float top; "right", `Float right ]) actions
         in
-        emit_fields id attrs "pdf-toolbar-layout" (("actions", `List actions) :: fields)
+        let overflow = List.map (fun name -> `String name) toolbar_layout.layout_overflow in
+        emit_fields id attrs "pdf-toolbar-layout"
+          (("actions", `List actions) :: ("overflow", `List overflow) :: fields)
       end;
+      let active name =
+        (name = "highlight" && attrs.highlight_mode)
+        || (name = "area" && attrs.area_mode)
+        || name = attrs.panel
+      in
       let toolbar_ops =
-        List.concat_map
-          (fun (name, br) ->
-            let active =
-              (name = "highlight" && attrs.highlight_mode)
-              || (name = "area" && attrs.area_mode)
-              || ((name = "search" || name = "outline") && name = attrs.panel)
-            in
-            let bg = if active then color 59 130 246 90 else color 0 0 0 0 in
-            let chrome =
-              if name = "close" then label_ops ctx id br (label_of attrs "close" "Close") fg alpha
-              else if name = "pager-space" then []
-              else
-                icon_ops br
-                  (if name = "popout" && attrs.popout then "window-minimize" else name)
-                  fg alpha
-            in
-            rounded_fill bg (6. *. ctx.Lui_paint.scale) br alpha :: chrome)
+        List.concat_map (fun (name, br) ->
+          let selected = active name || (name = "more" && List.exists active plan.overflow_actions) in
+          let icon = if name = "popout" && attrs.popout then "window-minimize" else name in
+          let background =
+            if selected then [ rounded_fill (color 59 130 246 90) (6. *. ctx.scale) br alpha ]
+            else []
+          in
+          if name = "pager-space" then []
+          else background @ icon_ops br icon fg (if enabled name then alpha else alpha *. 0.32))
           buttons
       in
       let overlay_ops =
@@ -1951,13 +2083,14 @@ let payload_text payload =
   | _ -> None
 
 let emit_pending_area store node_id color area =
+  let rect = Yojson.Safe.to_string area.pending_area_rect in
   emit store node_id "pdf-hl-area"
     [ "\"id\":\"" ^ area.pending_area_id ^ "\"";
       "\"page\":" ^ string_of_int area.pending_area_page;
       "\"color\":\"" ^ color ^ "\"";
       "\"text\":\"\"";
-      "\"bounding\":" ^ area.pending_area_rect;
-      "\"rects\":[" ^ area.pending_area_rect ^ "]";
+      "\"bounding\":" ^ rect;
+      "\"rects\":[" ^ rect ^ "]";
       "\"png\":\"" ^ area.pending_area_png ^ "\"" ]
 
 let run_menu_action store node_id action ?menu hl_id =
@@ -1998,8 +2131,9 @@ let run_menu_action store node_id action ?menu hl_id =
             [ "\"color\":\"" ^ action ^ "\"" ])
   | _ -> ()
 
-let hit_button ctx attrs frame x y =
-  List.find_opt (fun (_name, rect) -> inside rect x y) (button_rects ctx attrs frame)
+let hit_button ctx state attrs frame x y =
+  let _, buttons = toolbar_buttons ctx state attrs frame in
+  List.find_opt (fun (_, rect) -> inside rect x y) buttons
 
 let change_scale attrs current_fit delta =
   let current = Option.value (numeric_scale attrs.scale_text) ~default:current_fit in
@@ -2007,10 +2141,10 @@ let change_scale attrs current_fit delta =
   Printf.sprintf "%.2f" next
 
 let master_rect_json page x1 y1 x2 y2 =
-  Printf.sprintf
-    "{\"x1\":%.6f,\"y1\":%.6f,\"x2\":%.6f,\"y2\":%.6f,\"w\":%.6f,\"h\":%.6f}"
-    (x1 *. page.w) (y1 *. page.h) (x2 *. page.w) (y2 *. page.h)
-    page.w page.h
+  `Assoc
+    [ "x1", `Float (x1 *. page.w); "y1", `Float (y1 *. page.h);
+      "x2", `Float (x2 *. page.w); "y2", `Float (y2 *. page.h);
+      "w", `Float page.w; "h", `Float page.h ]
 
 let scale_position_rect page json =
   match json with
@@ -2021,13 +2155,7 @@ let scale_position_rect page json =
         | Some (`Int value) -> float value
         | _ -> 0.
       in
-      `Assoc
-        [ "x1", `Float (number "x1" *. page.w);
-          "y1", `Float (number "y1" *. page.h);
-          "x2", `Float (number "x2" *. page.w);
-          "y2", `Float (number "y2" *. page.h);
-          "w", `Float page.w;
-          "h", `Float page.h ]
+      master_rect_json page (number "x1") (number "y1") (number "x2") (number "y2")
   | _ -> json
 
 let scale_position_fields page fields =
@@ -2043,50 +2171,17 @@ let scale_position_fields page fields =
   | Some (`List rects) -> replace "rects" (`List (List.map (scale_position_rect page) rects)) fields
   | _ -> fields
 
-let selection_fields attrs page_number (x0, y0) (x1, y1) =
-  match json_parse (Host_pdf.selection_json attrs.path page_number x0 y0 x1 y1) with
-  | Some (`Assoc fields) -> fields
-  | _ -> []
-
-let selection_text fields =
-  match List.assoc_opt "text" fields with
-  | Some (`String text) -> text
-  | _ -> ""
-
 let selection_payload attrs page_number page x0 y0 x1 y1 =
-  try
-    let fields = selection_fields attrs page_number
-        (pdf_point page ~x:x0 ~y:y0) (pdf_point page ~x:x1 ~y:y1) in
-    let text = Pdf_selection_text.normalize (selection_text fields) in
-    if String.trim text = "" then None
-    else
+  match selection_in_page attrs page_number
+      (pdf_point page ~x:x0 ~y:y0) (pdf_point page ~x:x1 ~y:y1) with
+  | None -> None
+  | Some (text, fields) ->
       let fields = List.filter (fun (key, _) -> key <> "text") fields in
       Some (Yojson.Safe.to_string (`Assoc
         ([ "id", `String (Host.random_uuid ());
            "page", `Int page_number;
            "color", `String attrs.last_color;
            "text", `String text ] @ scale_position_fields page fields)))
-  with _ -> None
-
-let cross_page_selection attrs ((page0, _) as start) ((page1, _) as finish) =
-  let first, last = if page0 < page1 then start, finish else finish, start in
-  try
-    let fragments =
-      Host_pdf.selection_across_pages_json attrs.path first last
-      |> List.map (fun json ->
-           match json_parse json with Some (`Assoc fields) -> fields | _ -> [])
-    in
-    let text =
-      List.map selection_text fragments
-      |> List.filter (fun text -> String.trim text <> "")
-      |> String.concat "\n" |> Pdf_selection_text.normalize
-    in
-    if String.trim text = "" then None
-    else
-      let pages = List.mapi (fun offset fields ->
-        fst first + offset, highlight_rect_values fields) fragments in
-      Some (text, pages)
-  with _ -> None
 
 let base64_encode input =
   let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" in
@@ -2175,7 +2270,7 @@ let toggle_panel ?return_focus id attrs ctx frame panel =
          "destination", destination;
          "children", `List (List.map encode_bookmark item.children) ] @ zoom)
   in
-  let bounds = panel_bounds ctx frame (toolbar_height ctx attrs frame.w) in
+  let bounds = panel_bounds ctx frame (toolbar_height ctx) in
   let bookmarks =
     if panel <> "outline" || attrs.panel = panel then []
     else
@@ -2199,6 +2294,9 @@ let run_toolbar_action ?return_focus id attrs state ctx frame geom = function
       request_scale id state attrs (change_scale current fit delta)
   | "auto-fit" ->
       request_scale id state attrs "auto"
+  | "prev" -> step_page id state attrs (-1)
+  | "next" -> step_page id state attrs 1
+  | "close" -> emit_fields id attrs "pdf-close" []
   | "annots" -> emit_fields id attrs "pdf-annots" []
   | ("area" | "highlight") as name ->
       let active = if name = "area" then attrs.area_mode else attrs.highlight_mode in
@@ -2212,8 +2310,10 @@ let activate_toolbar_action ~repaint store ~scale ~frame ~node_id:id ~instance ~
   | Some attrs, Some state
     when attrs.instance = string_of_int instance
          && state.key = (attrs.instance, attrs.path)
-         && List.mem_assoc name (snd state.toolbar_layout) ->
+         && (List.mem_assoc name state.toolbar_layout.layout_positions
+             || List.mem name state.toolbar_layout.layout_overflow) ->
       state.selection <- None;
+      state.keyboard_scroll_focus <- Some trigger;
       if attrs.panel <> "" && not (is_panel_trigger name) then
         emit_fields id attrs "pdf-panel-outside" [];
       if Option.is_some state.menu then state.menu <- None
@@ -2346,8 +2446,9 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
           Some ()
         end else
           let state = Hashtbl.find states id in
-          if state.selection = None && state.menu = None then None
+          if state.drag = None && state.selection = None && state.menu = None then None
           else begin
+            state.drag <- None;
             state.selection <- None;
             state.menu <- None;
             Some ()
@@ -2410,8 +2511,8 @@ let handle_input store ~scale ~rect_of ~hit_path input =
       let dx = x *. scale and dy = y *. scale in
       let path = hit_path ~x:dx ~y:dy in
       let in_panel id = panel_identifier store id
-        || Lui_store.string_prop store id "accessibility-identifier"
-           = Some (Pdf.toolbar_action_identifier "settings")
+        || Option.exists Pdf.is_toolbar_action_identifier
+             (Lui_store.string_prop store id "accessibility-identifier")
       in
       let dismissed_settings_in_viewer =
         if List.exists in_panel path then false
@@ -2423,7 +2524,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
             let frame = rect_of id in
             let is_trigger =
               in_viewer
-              && match hit_button (pdf_context scale frame) attrs frame dx dy with
+              && match hit_button (pdf_context scale frame) (Hashtbl.find states id) attrs frame dx dy with
                  | Some ("settings", _) -> true
                  | Some (name, _) -> not settings_open && is_panel_trigger name
                  | _ -> false
@@ -2448,7 +2549,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
               let dx = x *. scale and dy = y *. scale in
               let area = attrs.can_annotate && (attrs.area_mode || mods.meta || mods.shift) in
               state.selection <- None;
-              state.drag <- Some { node = id; area; x0 = dx; y0 = dy; x1 = dx; y1 = dy };
+              state.drag <- Some { node = id; area; x0 = dx; y0 = dy; x1 = dx; y1 = dy; live_selection = None };
               true))
   | Lui_window.Input.Move (x, y) -> (
       last_pointer := (x, y);
@@ -2542,13 +2643,10 @@ let handle_input store ~scale ~rect_of ~hit_path input =
                                { node = id; hl_id; copy_text = highlight_text attrs hl_id;
                                  pending_text = None; pending_area = None; menu_x = dx; menu_y = dy }
                        | None ->
-                       let hit = hit_button host_ctx attrs frame dx dy in
+                       let hit = hit_button host_ctx state attrs frame dx dy in
                        match hit with
-                       | Some ("close", _) -> emit store id "pdf-close" []
                        | Some (action, _) when List.mem_assoc action Pdf.toolbar_actions ->
                            run_toolbar_action id raw_attrs state host_ctx frame geom action
-                       | Some ("next", _) -> step_page id state attrs 1
-                       | Some ("prev", _) -> step_page id state attrs (-1)
                        | _ -> ())
                    else begin
                      state.menu <- None;

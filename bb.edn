@@ -19,24 +19,10 @@
   org.babashka/fswatcher {:version "0.0.7"}
   org.babashka/go-sqlite3 {:version "0.3.13"}}
  :tasks
- {dev:desktop-watch
-  logseq.tasks.dev.desktop/watch
-
-  libs:generate-cljs-sdk
+ {  libs:generate-cljs-sdk
   {:doc "Generate CLJS wrappers based on the JS SDK declarations"
    :requires ([logseq.libs.sdk-generator :as sdk-gen])
    :task (sdk-gen/run! (sdk-gen/parse-args *command-line-args*))}
-
-  dev:open-dev-electron-app
-  logseq.tasks.dev.desktop/open-dev-electron-app
-
-  -dev:electron-start
-  {:depends [dev:desktop-watch dev:open-dev-electron-app]}
-
-  dev:electron-start
-  {:doc "Start electron dev by watching assets and opening dev app"
-   ;; Parallel execution - https://book.babashka.org/#parallel
-   :task (run '-dev:electron-start {:parallel true})}
 
   -dev:build-publishing-frontend
   logseq.tasks.dev/build-publishing-frontend

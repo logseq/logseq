@@ -165,6 +165,11 @@ let strip_pfts text =
   go 0;
   Buffer.contents buf
 
+type pending_enter =
+  { enter_input : string
+  ; enter_fire : unit -> unit
+  }
+
 type view =
   { open_ : bool
   ; input : string
@@ -201,6 +206,7 @@ type t =
   ; composing : bool ref
   ; searching : (string * int) option ref
   ; next_search : (unit -> unit) option ref
+  ; pending_enter : pending_enter option ref
   }
 
 let initial_view =
@@ -241,7 +247,8 @@ let make ?(register = true) scheduler svs : t =
     { vs; req = Ui_effect.request (); reveal_req = Ui_effect.request ()
     ; recents_req = Ui_effect.request ()
     ; svs; source_rows = ref []; source_total = ref 0; source_query = ref ""
-    ; composing = ref false; searching = ref None; next_search = ref None }
+    ; composing = ref false; searching = ref None; next_search = ref None
+    ; pending_enter = ref None }
   in
   (* the modal palette is the singleton shortcuts dispatch through;
      sidebar cmdk blocks are independent and must not steal the refs *)
@@ -283,6 +290,7 @@ let decorate (v : view) : view =
   let highlighted =
     if v.hl >= 0 || v.mouse then v.hl
     else match List.find_map (fun g -> List.nth_opt g.gitems 0) v.groups with
+      | Some { gid = G_create; _ } when v.input <> v.results_query -> -1
       | Some it -> it.idx
       | None -> -1
   in
@@ -782,8 +790,10 @@ let node_exists ?(source_rows = []) q rows =
        source_rows
 
 (* Insert only after visibility has been computed. The containing group
-   keeps its identity/count/limit; the inserted item still belongs to Create. *)
-let insert_create_after_first_match groups =
+   keeps its identity/count/limit; the inserted item still belongs to Create.
+   Creation follows the whole first matching group rather than its first row,
+   so sibling page/block matches cannot be split apart by the create row. *)
+let append_create_to_matches groups =
   match List.find_opt (fun (g : group) -> g.gid = G_create) groups with
   | None -> groups
   | Some creation when creation.gitems = [] -> groups
@@ -791,7 +801,7 @@ let insert_create_after_first_match groups =
       let first_match matches =
         List.find_map
           (fun g ->
-            Option.map (fun it -> (g.gid, it.ikey))
+            Option.map (fun _ -> g.gid)
               (List.find_opt (fun it -> matches it.act) g.gitems))
           groups
       in
@@ -802,19 +812,12 @@ let insert_create_after_first_match groups =
       in
       (match matched with
        | None -> groups
-       | Some (gid, key) ->
+       | Some gid ->
            List.filter_map
              (fun g ->
                if g.gid = G_create then None
                else if g.gid <> gid then Some g
-               else
-                 let rec insert before = function
-                   | [] -> List.rev before
-                   | it :: rest when it.ikey = key ->
-                       List.rev_append before (it :: creation.gitems @ rest)
-                   | it :: rest -> insert (it :: before) rest
-                 in
-                 Some { g with gitems = insert [] g.gitems })
+               else Some { g with gitems = g.gitems @ creation.gitems })
              groups)
 
 let visible_groups v groups =
@@ -984,10 +987,19 @@ let search_groups ?(source_rows = []) v q rows total =
 
 let group_order ?(source_rows = []) v q rows total =
   search_groups ~source_rows v q rows total
-  |> visible_groups v |> insert_create_after_first_match
+  |> visible_groups v |> append_create_to_matches
+
+(* Search row keys include the row's result position, so they cannot carry
+   identity across a reordered async result set. Page/block identity is the
+   target uuid; other item kinds already use position-independent keys. *)
+let same_item_identity (previous : item) (it : item) =
+  previous.gid = it.gid
+  && (match previous.act, it.act with
+      | Open_page a, Open_page b | Open_block a, Open_block b -> a = b
+      | _ -> previous.ikey = it.ikey)
 
 let apply_results ?(source_rows = []) ?files ?(keep_highlight = false)
-    st q move_mode expanded rows total =
+    ?(provisional = false) st q move_mode expanded rows total =
   ignore move_mode;
   ignore expanded;
   set_in st (fun v ->
@@ -1009,7 +1021,7 @@ let apply_results ?(source_rows = []) ?files ?(keep_highlight = false)
           else v.filter_results
         in
         let groups =
-          visible_groups v all_groups |> insert_create_after_first_match
+          visible_groups v all_groups |> append_create_to_matches
           |> List.filter (fun g -> g.gitems <> [])
           |> renumber
         in
@@ -1017,7 +1029,7 @@ let apply_results ?(source_rows = []) ?files ?(keep_highlight = false)
           Option.bind highlighted (fun previous ->
               List.find_map (fun g ->
                   List.find_opt (fun (it : item) ->
-                      it.ikey = previous.ikey && it.gid = previous.gid)
+                      same_item_identity previous it)
                     g.gitems) groups)
         in
         let hl = match selected, groups with
@@ -1025,7 +1037,8 @@ let apply_results ?(source_rows = []) ?files ?(keep_highlight = false)
           | None, { gitems = it :: _; _ } :: _ -> it.idx
           | _ -> -1
         in
-        { v with groups; hl; filter_results; results_query = q })
+        if provisional then { v with groups; filter_results; hl = -1; results_query = "" }
+        else { v with groups; hl; filter_results; results_query = q })
 
 (* cljs load-results :initial — recently-updated pages from storage ids *)
 
@@ -1096,7 +1109,10 @@ let refresh ?(clear = true) st =
   let gen = Ui_effect.issue st.req in
   (* commands/filters are local — apply them synchronously so a hanging
      worker query (e.g. repo mid-transition) can't leave stale groups *)
-  if clear then apply_results ~files:[] st v.input v.move_mode v.expanded [] 0;
+  if clear then begin
+    st.pending_enter := None;
+    apply_results ~provisional:true ~files:[] st v.input v.move_mode v.expanded [] 0
+  end;
   match st.svs.Svs.repo () with
   | None -> ()
   | Some repo ->
@@ -1144,7 +1160,13 @@ let refresh ?(clear = true) st =
           let source_rows = List.filter (keep_cmdk_row v.input) source_rows in
           let rows = List.mapi (fun i row -> item_of_row row i) source_rows in
           if v.input <> !(st.source_query) then st.svs.Svs.reset_search_scroll ();
-          apply_results ~source_rows ~files st v.input v.move_mode v.expanded rows total
+          apply_results ~source_rows ~files ~keep_highlight:true
+            st v.input v.move_mode v.expanded rows total;
+          match !(st.pending_enter) with
+          | Some pending when pending.enter_input = v.input ->
+              st.pending_enter := None;
+              pending.enter_fire ()
+          | _ -> ()
         end;
         Ui_task.resolve ()
       in
@@ -1154,6 +1176,7 @@ let refresh ?(clear = true) st =
           st.searching := Some owner;
           ignore
             (let* () = Ui_task.catch (run_search ()) (fun e ->
+                 if current () then st.pending_enter := None;
                  st.svs.Svs.console_error "cmdk search failed" e;
                  Ui_task.resolve ()) in
              if !(st.searching) = Some owner then begin
@@ -1199,7 +1222,7 @@ let upsert_create ?(source_rows = []) v =
       | None -> before_filters [] others
   in
   { v with
-    groups = groups |> insert_create_after_first_match
+    groups = groups |> append_create_to_matches
              |> List.filter (fun g -> g.gitems <> []) |> renumber
   }
 
@@ -1208,6 +1231,7 @@ let search_debounce_ms = 75
 let on_input st q =
   let gen = Ui_effect.issue st.req in
   ignore (Ui_effect.issue st.reveal_req);
+  st.pending_enter := None;
   set_in st (fun v ->
       let v = { v with input = q; edited = true; hl = -1; mouse = false } in
       if v.move_mode then v else upsert_create ~source_rows:!(st.source_rows) v);
@@ -1219,6 +1243,7 @@ let on_input st q =
 let on_composition st composing =
   if (get st).open_ then (
     st.composing := composing;
+    st.pending_enter := None;
     ignore (Ui_effect.issue st.req);
     ignore (Ui_effect.issue st.reveal_req);
     if not composing then on_input st (get st).input)
@@ -1228,6 +1253,7 @@ let on_composition st composing =
 let cancel_requests st =
   st.composing := false;
   st.next_search := None;
+  st.pending_enter := None;
   ignore (Ui_effect.issue st.req);
   ignore (Ui_effect.issue st.reveal_req);
   ignore (Ui_effect.issue st.recents_req)
@@ -1306,6 +1332,7 @@ let clear_or_close st =
 (* -- highlight ------------------------------------------------------- *)
 
 let set_hl st i mouse =
+  if (get st).hl <> i then st.pending_enter := None;
   set_in st (fun v -> { v with hl = i; mouse })
 
 let move_hl st dir =
@@ -1320,7 +1347,7 @@ let move_hl st dir =
         else if dir > 0 then -1 else 0 in
       ((base + dir) mod n + n) mod n
     in
-    set_in st (fun v -> { v with hl = i; mouse = false });
+    set_hl st i false;
     st.svs.Svs.scroll_row_index i
 
 let toggle_expand st gid expand =
@@ -1699,6 +1726,7 @@ let shortcut_action cid : (unit -> unit) option =
   )
 
 let rec run_item st it =
+  st.pending_enter := None;
   let v = get st in
   if current_item v it then begin
   let reveal_gen = Ui_effect.issue st.reveal_req in
@@ -2004,9 +2032,33 @@ and run_with_lifecycle st repo (cid : string) =
   st.svs.Svs.hook_app ("after-command-invoked:" ^ cid)
 
 
-let run_highlighted st =
+(* Enter typed while the current query is still unresolved must not fall
+   through to the always-actionable Create row, nor silently activate a stale
+   page/block row. Register the keypress against the input and consume it when
+   that query's worker results land. An explicitly focused Create row still
+   runs immediately: the user pointed at creation itself. *)
+let results_pending v =
+  not (query_is_blank v.input) && v.results_query <> v.input
+
+let rec run_highlighted st =
   let v = get st in
-  match highlighted_item v with Some it -> run_item st it | None -> ()
+  let defer () =
+    if v.open_ && not !(st.composing) then
+      st.pending_enter := Some
+        { enter_input = v.input; enter_fire = (fun () -> run_highlighted st) }
+  in
+  let wait_for_results it =
+    results_pending v
+    && (match it.act with
+        | Create_page _ | Create_tag _ -> v.hl < 0
+        | Open_page _ | Open_block _ | Open_file _ | Select_theme _ -> true
+        | Set_filter _ | Run _ -> false)
+  in
+  match highlighted_item v with
+  | Some it when wait_for_results it -> defer ()
+  | Some it -> run_item st it
+  | None when results_pending v -> defer ()
+  | None -> ()
 
 let copy_highlighted_ref st =
   let v = get st in

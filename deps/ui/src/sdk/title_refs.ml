@@ -41,7 +41,29 @@ let source_ranges title =
           | Some newline -> go (newline + 1) ranges
           | None -> List.rev ranges
   in
-  go 0 []
+  let fences = go 0 [] in
+  (* A Markdown link owns its label and destination. In particular, issue
+     numbers in link labels must survive both scanning and rewriting. *)
+  let rec destination_end i =
+    if i >= n then None
+    else match title.[i] with
+      | ')' -> Some i
+      | '\n' | '\r' -> None
+      | _ -> destination_end (i + 1)
+  in
+  let rec links i opening ranges =
+    if i >= n then ranges
+    else match title.[i] with
+      | '[' -> links (i + 1) (Some i) ranges
+      | ']' when Str_util.starts_at title i "](https://"
+                 || Str_util.starts_at title i "](http://" ->
+          (match opening, destination_end (i + 2) with
+           | Some start, Some stop -> links (stop + 1) None ((start, stop + 1) :: ranges)
+           | _ -> links (i + 1) None ranges)
+      | ']' | '\n' -> links (i + 1) None ranges
+      | _ -> links (i + 1) opening ranges
+  in
+  if String.contains title '#' then links 0 None fences else fences
 
 let source_end_containing ranges i =
   match List.find_opt (fun (start, finish) -> i >= start && i < finish) ranges with

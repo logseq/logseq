@@ -13,6 +13,8 @@ type feature = string (* "all-pages" | "class-objects" | "query-result" ... *)
 
 type sort_item = { s_id : string; s_asc : bool }
 
+let default_sorting = [ { s_id = "block/updated-at"; s_asc = false } ]
+
 type filter_clause =
   { c_prop : string (* property ident or built-in column id *)
   ; c_op : string
@@ -58,6 +60,7 @@ type vstate =
   ; filters : filter_clause list
   ; input : string
   ; search_open : bool
+  ; new_row_title : string option
   ; group_by : string option
   ; group_sort_by : string option
   ; group_desc : bool option
@@ -68,6 +71,7 @@ type vstate =
   ; table_selection_epoch : int
   ; table_action_pending : int option
   ; table_anchor : string option
+  ; edited_row : (string * int) option (* UUID and absolute position in the filtered order *)
   ; table_cell_focus : (string option * string * string) option
     (* Group key, row UUID, column ID. A row can appear in multiple groups. *)
   ; table_resize : table_resize option
@@ -144,6 +148,7 @@ type inst =
   ; st : vstate Signal.state
   ; staging_current : (unit -> bool) option
   ; data_gen : int ref
+  ; mounted_repo : string
   ; pending_data : int option ref
   ; pending_selection : int option ref
   ; pending_query_source : string option ref
@@ -170,6 +175,7 @@ let empty_vstate () : vstate =
   ; filters = []
   ; input = ""
   ; search_open = false
+  ; new_row_title = None
   ; group_by = None
   ; group_sort_by = None
   ; group_desc = None
@@ -180,6 +186,7 @@ let empty_vstate () : vstate =
   ; table_selection_epoch = 0
   ; table_action_pending = None
   ; table_anchor = None
+  ; edited_row = None
   ; table_cell_focus = None
   ; table_resize = None
   ; hidden = Sset.empty
@@ -237,6 +244,7 @@ let make_with_state ?staging_current ~sched ~kind ~feature ~owner state : inst =
   ; st = Signal.state sched state
   ; staging_current
   ; data_gen = ref 0
+  ; mounted_repo = Runtime.repo ()
   ; pending_data = ref None
   ; pending_selection = ref None
   ; pending_query_source = ref None
@@ -273,7 +281,13 @@ let fetch_fresh inst gen =
   !(inst.data_gen) = gen
   && match inst.staging_current with
      | Some current -> current ()
-     | None -> (Runtime.model ()).Model.context_revision = !(inst.data_context_revision)
+     (* A restored object table can outlive the main route's initial
+        context change. Its explicit owner and mount generation remain
+        valid in the same graph. Prepared route loads use [current] above. *)
+     | None ->
+         match inst.kind with
+         | KTagPage _ | KPropertyPage _ -> Runtime.repo () = inst.mounted_repo
+         | _ -> (Runtime.model ()).Model.context_revision = !(inst.data_context_revision)
 
 let current_context () =
   let revision = (Runtime.model ()).Model.context_revision in
@@ -405,7 +419,9 @@ let move_table_resize (s : vstate) ~owner ~x =
       else if not (Float.is_finite x) then s
       else
         let width = float_of_int resize.resize_width +. x -. resize.resize_x in
-        let preview = int_of_float (Float.round (Float.max 40. (Float.min 500. width))) in
+        (* A flexible column can already be wider than the manual sizing limit. *)
+        let upper = float_of_int (max 500 resize.resize_width) in
+        let preview = int_of_float (Float.round (Float.max 40. (Float.min upper width))) in
         { s with table_resize = Some { resize with resize_preview = preview } }
   | _ -> s
 
@@ -491,6 +507,48 @@ let effective_group_by s =
   | None when s.display_type = "list" -> Some "block/page"
   | group -> group
 
+let explicitly_sorted s =
+  match s.view_ent with
+  | Some view -> (
+      match view.Views_wire.vsorting with
+      | Some wire -> sorting_of_wire wire <> []
+      | None -> false)
+  | None -> false
+
+(* The reorder guard applies only to the implicit updated-at table sort.
+   Explicit sorting or grouping must continue to move/regroup the row. *)
+let cell_pin_eligible s =
+  s.display_type = "table"
+  && effective_group_by s = None
+  && s.sorting = default_sorting
+  && not (explicitly_sorted s)
+
+let pin_edited_row s uuid =
+  let edited_row = match s.data with
+    | Views_wire.VFlat { rows; _ } when cell_pin_eligible s ->
+        let offset = Option.value s.table_offset ~default:0 in
+        Option.map (fun index -> uuid, offset + index) (List.find_index (( = ) uuid) rows)
+    | _ -> None in
+  { s with edited_row }
+
+(* A server refresh may put the edited row first. Keep it under the pointer
+   without retaining stale values or reintroducing rows removed by a filter. *)
+let reconcile_table_order s ?(table_offset = s.table_offset) data =
+  match s.edited_row, table_offset, data with
+  | Some (uuid, index), Some offset, Views_wire.VFlat flat when cell_pin_eligible s ->
+      (* The worker positions the page before slicing. A window that does
+         not cover its position cannot tell us whether it still matches. *)
+      let local = index - offset in
+      let keep = index < flat.count &&
+        (local < 0 || local >= List.length flat.rows || List.nth_opt flat.rows local = Some uuid) in
+      data, (if keep then s.edited_row else None)
+  | Some (uuid, index), None, Views_wire.VFlat flat
+    when cell_pin_eligible s && List.mem uuid flat.rows ->
+      let others = List.filter (( <> ) uuid) flat.rows in
+      let rows = List.take index others @ (uuid :: List.drop index others) in
+      Views_wire.VFlat { flat with rows }, s.edited_row
+  | _ -> data, None
+
 (* view-data context for the [:view-data uuid ctx] resource *)
 let ctx_of ?state inst : W.t =
   let s = match state with Some state -> state | None -> get inst in
@@ -525,6 +583,10 @@ let ctx_of ?state inst : W.t =
           Ui_services.dom_viewport_height () /. 33.
           |> max 0. |> ceil |> int_of_float
         in
+        let base = match s.edited_row with
+          | Some (uuid, index) when cell_pin_eligible s ->
+              (W.kw "pinned-row", W.Array [W.Uuid uuid; W.Int index]) :: base
+          | _ -> base in
         base @ [ W.kw "all-pages-table?", W.Bool true
                ; W.kw "initial-row-count", W.Int (min Views_wire.max_row_window (max 32 (n + 4))) ]
     | "class-objects", None when s.display_type = "table" && Ui_services.env_paints_caret () ->
@@ -557,7 +619,7 @@ let ctx_of ?state inst : W.t =
 (* apply persisted view-entity state — pure vstate -> vstate *)
 let apply_view_entity s (v : Views_wire.view_ent) : vstate =
   let s = if s.view_uuid = v.vu then s else
-    { (table_clear_selection s) with table_resize = None } in
+    { (table_clear_selection s) with table_resize = None; edited_row = None; new_row_title = None } in
   let display_type =
     match v.vtype with
     | "logseq.property.view/type.list" -> "list"
@@ -578,9 +640,9 @@ let apply_view_entity s (v : Views_wire.view_ent) : vstate =
           back to updated-at desc *)
        | Some w -> (
            match sorting_of_wire w with
-           | [] -> [ { s_id = "block/updated-at"; s_asc = false } ]
+           | [] -> default_sorting
            | xs -> xs)
-       | None -> [ { s_id = "block/updated-at"; s_asc = false } ])
+       | None -> default_sorting)
   ; filters = fs
   ; filters_or = or_
   ; hidden =
@@ -757,7 +819,7 @@ type ops =
   ; o_create_view : inst -> unit
   ; o_rename_box : inst -> Views_wire.view_ent -> Lui_elements.t
   ; o_export : inst -> unit
-  ; o_add_object : inst -> unit
+  ; o_add_object : ?title:string -> inst -> unit
   ; o_title_of_uuid : inst -> string -> string
   ; o_load_more : inst -> unit
   ; o_full_action_rows : inst -> ((Views_wire.view_data, string) result -> unit) -> unit
@@ -770,8 +832,24 @@ let ops () =
   | Some o -> o
   | None -> failwith "views: ops not installed"
 
+let search_input_id inst = "vsearch-" ^ string_of_int inst.id
+
+(* A changed result set invalidates both explicit selection and select-all.
+   Keep the old rows visible, but do not allow actions until the response lands. *)
+let change_result_scope inst s =
+  if inst.kind = KAllPages then
+    { (table_clear_selection s) with loading = true; table_offset = None; edited_row = None }
+  else s
+
+let clear_search inst ~close =
+  let filtered = (get inst).input <> "" in
+  update inst (fun s ->
+    let s = if filtered then change_result_scope inst s else s in
+    { s with input = ""; search_open = not close });
+  if filtered then (ops ()).o_refresh inst
+
 let set_filters inst filters filters_or =
-  update inst (fun s -> { s with filters; filters_or });
+  update inst (fun s -> { (change_result_scope inst s) with filters; filters_or });
   persist_filters inst;
   (ops ()).o_refresh inst
 

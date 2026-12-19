@@ -2188,8 +2188,15 @@ let flush_pending ?(repair = fun repo _ ->
   in
   let online = Sync_state.online () in
   let upload_stopped_state = upload_stopped repo in
+  (* A successful journal pull or socket reopen clears this diagnostic.
+     Further local edits alone cannot repair a conflicting server snapshot. *)
+  let snapshot_conflict =
+    Option.bind !(client.last_sync_error) (Wire.get "code")
+    = Some (Wire.Keyword "snapshot-journal-mismatch")
+  in
   let ready =
-    not (Sync_state.awaiting_hello client)
+    not snapshot_conflict
+    && not (Sync_state.awaiting_hello client)
     && local_tx = remote_tx
     && request = None
     && ws_open_state && online

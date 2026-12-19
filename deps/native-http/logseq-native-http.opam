@@ -10,8 +10,8 @@ homepage: "https://logseq.com"
 doc: "https://docs.logseq.com"
 bug-reports: "https://github.com/logseq/logseq/issues"
 depends: [
-  "ocaml" {>= "5.1.1"}
   "dune" {>= "3.23"}
+  "ocaml" {= "5.5.2"}
   "odoc" {with-doc}
 ]
 build: [
