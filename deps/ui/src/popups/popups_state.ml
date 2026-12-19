@@ -998,6 +998,7 @@ let page_items_for t kind q =
   in
   let items =
     match matched with
+    | _ when q = "" || exact -> matched
     | _ when kind = Tag_search -> matched @ with_new []
     | first :: rest
       when S.length first.ai_label >= S.length q
@@ -1838,7 +1839,11 @@ let insert_text (ac : ac) text back =
       let v = m.Edit_model.source in
       let n = S.length v in
       let tpos = max 0 (min ac.tpos n) in
-      let pos = max tpos (min (fst (Editor_actions.sel_span_of m)) n) in
+      (* Title navigation can move the caret beyond an open tag query.
+         Never consume existing title text after the query. *)
+      let pos = match ac.title_editor with
+        | Some _ -> min n (tpos + ac.tlen + S.length ac.query)
+        | None -> max tpos (min (fst (Editor_actions.sel_span_of m)) n) in
       (* consume the autopaired ]] sitting right after the caret *)
       let pos =
         if ac.kind = Page_ref then
@@ -2001,11 +2006,11 @@ let apply_tag t ac ~existing ~inline title =
           let* id = resolve_tag ~graph ~existing title in
           match id with
           | Some id when graph = repo () ->
-              Outliner_ops.apply_and_refresh
+              Outliner_ops.apply_result
                 [Outliner_ops.set_block_property ac.auuid "block/tags" (Wire.Int id)]
-          | _ -> Js.Promise.resolve ()
+          | _ -> Js.Promise.resolve None
         in
-        ignore (write |> Js.Promise.catch (fun error ->
+        let saved = write |> Js.Promise.catch (fun error ->
           (match completed, edit_model ac.auuid with
            | Some expected, Some current
              when graph = repo () && ac_current ac && current == expected ->
@@ -2014,7 +2019,15 @@ let apply_tag t ac ~existing ~inline title =
                  Outliner_ops.schedule_save ac.auuid before.source
            | _ -> ());
           Ui_services.log_error ("Tag completion failed", error);
-          Js.Promise.resolve ()))
+          Js.Promise.resolve None) in
+        (* A refresh error cannot undo a committed tag attachment. *)
+        ignore (saved |> Js.Promise.then_ (function
+          | Some _ as result when graph = repo () ->
+              Outliner_ops.refresh_via_delta result
+          | _ -> Js.Promise.resolve ())
+          |> Js.Promise.catch (fun error ->
+            Ui_services.log_error ("Tag refresh failed", error);
+            Js.Promise.resolve ()))
       end
   | _ -> close_ac t
 

@@ -291,3 +291,37 @@ let () =
     let* () = Pw.click env choice in
     let* _ = E2e_assert.is_visible env ".ls-dialog-block :text('Description')" in
     Keyboard.esc env)
+
+let () =
+  journal_test "title tag cancellation and completion preserve text past the query" (fun env ->
+    let* () = Pw.click env ".block-add-button" in
+    let* () = Util.press_seq ~delay:20. env "[[Brief Report" in
+    let* _ = E2e_assert.is_visible env "a.menu-link.chosen:has-text('Brief Report')" in
+    let* () = Keyboard.enter env in
+    let* () = Util.exit_edit env in
+    let* () = Pw.click env "a.page-ref:has-text('Brief Report')" in
+    let title = "[data-testid='page title']" in
+    let choose key =
+      let* () = Pw.click env (title ^ " .block-title-wrap:has-text('Brief Report')") in
+      let* () = Pw.wait_for env ".editor-wrapper textarea" in
+      let* () = Keyboard.press_in_editor ~delay:30. env "End" in
+      let rec move_left = function
+        | 0 -> Js.Promise.resolve ()
+        | n -> let* () = Keyboard.press_in_editor ~delay:20. env "ArrowLeft" in move_left (n - 1)
+      in
+      let* () = move_left (String.length "Report") in
+      let* () = Util.press_seq ~delay:20. env "#Task" in
+      let* _ = E2e_assert.is_visible env "a.menu-link.chosen:has-text('Task')" in
+      let* () = Keyboard.press_in_editor ~delay:30. env "End" in
+      let* () = Keyboard.press env key in
+      let* () = Pw.wait_for_hidden env "a.menu-link.chosen" in
+      let* () = Util.exit_edit env in
+      let* name = Ls_page.get_page_name env in
+      Fest.equal name "Brief Report" Fest.expect;
+      Js.Promise.resolve ()
+    in
+    let* () = choose "Escape" in
+    let* () = E2e_assert.have_count env (title ^ " " ^ chip "Task") 0 in
+    let* () = choose "Enter" in
+    let* _ = E2e_assert.is_visible env (title ^ " " ^ chip "Task") in
+    Js.Promise.resolve ())
