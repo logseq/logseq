@@ -154,8 +154,9 @@ let () =
     expect "Live locale changes must not accumulate navigation listeners"
       (List.length !Platform_native.hash_change_fns=navigation);
     let key value=Native_embed.with_entry_lock (fun () ->
+      let primary = if Ui_services.env_is_mac () then "metaKey" else "ctrlKey" in
       Platform.emit_event "keydown" (Js.Json.JObject
-        ["key",Js.Json.JString value;"metaKey",Js.Json.boolean (value="k")]);
+        ["key",Js.Json.JString value;primary,Js.Json.boolean (value="k")]);
       ignore (Lui_app.flush app)) in
     key "k";
     expect "Search shortcut must target the live palette after locale changes"
