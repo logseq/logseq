@@ -352,18 +352,22 @@ let order_elements ~library ~marker_width ~wide_order_gutter uuid b =
 
 (* cljs block-control: an untitled block between its first and last
    sibling renders a bare .bullet-container until the row is hovered *)
-let hide_empty_bullet ?siblings ~scope uuid (b : Model.block) =
-  not (S.can_fold_block b) && String.trim b.Model.block_title = ""
-  && not (Settings_state.config_bool "ui/show-empty-bullets?" ~default:false)
-  && not (Option.fold ~none:false
-            ~some:(fun created -> Ui_services.time_now () -. created < 500.)
-            b.block_created_at)
-  && match siblings with
+let interior_block ?siblings ~scope uuid =
+  match siblings with
   | Some siblings ->
       (match List.find_index (fun b -> b.Model.block_uuid = Some uuid) siblings with
        | Some i -> i > 0 && i < List.length siblings - 1
        | None -> false)
-  | None -> S.has_siblings_on_both_sides ~scope uuid
+  | None ->
+      (* Read-only previews can render a block without a backing outline. *)
+      (S.is_page_scope scope || Option.is_some (S.block_source scope)
+       || Option.is_some (S.builtin_blocks_in_scope scope))
+      && S.has_siblings_on_both_sides ~scope uuid
+
+let hide_empty_bullet ~scope uuid (b : Model.block) =
+  not (S.can_fold_block b) && String.trim b.Model.block_title = ""
+  && not (Settings_state.config_bool "ui/show-empty-bullets?" ~default:false)
+  && interior_block ~scope uuid
 
 let heading_control_offset heading =
   if Ui_services.env_native_block_controls () then
@@ -432,7 +436,6 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
     ^ if order_list then " as-order-list typed-list" else ""
   in
   let can_fold = S.can_fold_block b in
-  let empty_bullet = hide_empty_bullet ?siblings ~scope uuid b in
   let heading = block_heading_lvl b in
   let heading_attrs =
     ("data-has-children", string_of_bool can_fold)
@@ -444,6 +447,23 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
   let editing = match editing with
     | Some signal -> signal
     | None -> S.editing_occurrence ctx ~scope uuid in
+  (* Retained rows can become interior siblings without their block changing. *)
+  let empty_bullet =
+    if can_fold || String.trim b.block_title <> "" then Signal.constant ctx.ui_scheduler false
+    else
+      let hidden interior =
+        interior && not (Settings_state.config_bool "ui/show-empty-bullets?" ~default:false)
+      in
+      let settings = Settings_state.signal () in
+      Logseq_el.own ctx
+        (match siblings, !Runtime.app_scheduler with
+         | None, Some owner when owner == ctx.ui_scheduler && S.is_page_scope scope ->
+             Signal.map2 (fun _ _ -> S.is_page_scope scope && hidden (interior_block ~scope uuid))
+               (Runtime.model_signal ()) settings
+         | _ ->
+             let interior = interior_block ?siblings ~scope uuid in
+             Signal.constant ctx.ui_scheduler (hidden interior))
+  in
   (* one derived signal for all collapse-driven classes in this row —
      a fresh map per class_signal triples the subscriptions on every
      S.set publish. Owned into the row's scope so the collapse_sig
@@ -610,14 +630,14 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
                      else "transparent") cs)
                    ~data_attrs:
                      (reactive
-                        (fun editing ->
+                        (fun editing empty_bullet ->
                           [ ("data-blockid", uuid)
                           ; ("draggable", string_of_bool (not (Ui_services.env_publishing ())))
                           ; ("data-empty-bullet", string_of_bool (empty_bullet && not editing)) ]
                           (* This hover-only control keeps its existing Tab order
                              while remaining available to AppKit. *)
                           @ (if accessible_preview_bullet then [ ("tabindex", "-1") ] else []))
-                        editing)
+                        editing empty_bullet)
                    (if order_list then
                       order_elements ~library ~marker_width ~wide_order_gutter uuid b
                     else [ (match node_icon ~library b with
@@ -693,17 +713,11 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
         if not (hovered || collapsed) && (empty || Settings_state.document_mode ())
         then 0. else 1.
       in
-      if empty_bullet then
-        Ui_parts.float_prop Lui_protocol.Opacity
-          ~value:(reactive (fun collapsed hovered target _ ->
-            opacity collapsed hovered (target <> Some (uuid, scope)))
-            cs hovered (S.editing_target_sig ()) (Settings_state.signal ()))
-          bullet_control
-      else
-        Ui_parts.float_prop Lui_protocol.Opacity
-          ~value:(reactive (fun collapsed hovered _ -> opacity collapsed hovered false)
-            cs hovered (Settings_state.signal ()))
-          bullet_control
+      Ui_parts.float_prop Lui_protocol.Opacity
+        ~value:(reactive (fun collapsed hovered editing empty _ ->
+          opacity collapsed hovered (empty && not editing))
+          cs hovered editing empty_bullet (Settings_state.signal ()))
+        bullet_control
   in
   let native_heading_offset = heading_control_offset heading in
   (* threading elbow: the original plugin's curved connector
