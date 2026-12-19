@@ -2,7 +2,12 @@
 
 open Fest.Promise
 
-let env = Fixtures.shared_open_page ()
+let test name body =
+  Fest.Promise.test name (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* _ = E2e_assert.graph_loaded env in
+      let* () = Fixtures.new_logseq_page env in
+      body env))
 
 let seed_property env property_name value =
   let* page = Ls_page.get_page_name env in
@@ -82,9 +87,7 @@ let open_property_value_select env property_name =
   Js.Promise.resolve ()
 
 let () =
-  Fest.Promise.test "tag-scoped-property-choices-test" (fun () ->
-    let* env = env in
-    let* () = Fixtures.new_logseq_page env in
+  test "tag-scoped-property-choices-test" (fun env ->
     let tag = "Device" in
     let property_name = "device-type" in
     let scoped_choice = "wired" in
@@ -123,9 +126,7 @@ let () =
     Fixtures.validate_graph env)
 
 let () =
-  Fest.Promise.test "tag-scoped-property-choices-isolated-test" (fun () ->
-    let* env = env in
-    let* () = Fixtures.new_logseq_page env in
+  test "tag-scoped-property-choices-isolated-test" (fun env ->
     let tag_a = "Device2" in
     let tag_b = "Vehicle" in
     let property_name = "device2-type" in
