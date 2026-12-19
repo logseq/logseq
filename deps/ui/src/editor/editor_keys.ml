@@ -277,7 +277,9 @@ let autopairs =
 
 let overtype (m : Edit_model.t) text =
   let pos, _ = A.sel_span_of m in
-  if
+  if m.pending_ref_closers > 0 && text = "]" then
+    { m with pending_ref_closers = m.pending_ref_closers - 1 }
+  else if
     text <> "`" && List.exists (fun (_, closer) -> closer = text) autopairs
     && pos < String.length m.Edit_model.source
     && Edit_model.decode_cp m.Edit_model.units m.Edit_model.source
@@ -349,6 +351,12 @@ let closing_display_math_dollar source pos =
 
 let insert_autopair (m : Edit_model.t) text =
   let lo, hi = A.sel_span_of m in
+  let insert () =
+    let updated = Edit_model.insert_text m text in
+    let stop = lo + String.length text in
+    if updated.caret = stop + 2 && Str_util.starts_at updated.source stop "]]" then
+      { updated with pending_ref_closers = 2 }
+    else updated in
   let selected = String.sub m.source lo (hi - lo) in
   let selected_nonblank = String.trim selected <> "" in
   let pair closer =
@@ -368,10 +376,10 @@ let insert_autopair (m : Edit_model.t) text =
     let skipped = overtype m text in
     if skipped != m then skipped
     else if List.mem text [ "*"; "^"; "_"; "="; "+"; "/" ] && not selected_nonblank
-         || Popups_state.ac_open () then Edit_model.insert_text m text
+         || Popups_state.ac_open () then insert ()
     else
       match List.assoc_opt text autopairs with
-      | None -> Edit_model.insert_text m text
+      | None -> insert ()
       | Some closer ->
           let pos = lo in
           let prev = if pos = 0 then ' ' else m.source.[pos - 1] in
