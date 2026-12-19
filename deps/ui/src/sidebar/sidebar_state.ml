@@ -1634,11 +1634,34 @@ let page_ref_destination el =
       | _ -> el.Ui_services.attr "data-ref"
 
 (* reference-click modifier vocabulary (Obsidian-aligned):
-   plain — navigate the current pane in place
-   alt   — new workspace (header tab)
-   shift — right strip *)
-let activate_page_ref_gesture st ~ctrl:_ ~shift ~meta:_ ~alt ref_ =
-  if alt then begin
+   plain     — navigate the current pane in place
+   alt       — new workspace (header tab)
+   alt+shift — split right of the main leaf
+   shift     — right strip
+   ctrl+alt or cmd+alt — floating pane (cmd+alt is the macOS spelling:
+   ctrl+click is the platform right-click gesture there) *)
+let activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt ref_ =
+  let open_layout fn =
+    match !Layout_state.st_ref with
+    | Some lst ->
+        let layout = Runtime.signal_get lst.Layout_state.layout in
+        let mid = Layout_state.main_leaf_id layout in
+        fn lst mid
+    | None -> ()
+  in
+  if (ctrl || meta) && alt && not shift then begin
+    Page_ops.cancel_title_navigation ();
+    (match !Layout_state.st_ref with
+     | Some lst ->
+         Layout_state.open_floating lst (Layout_model.Page ref_)
+           ~x:160. ~y:120. ~w:640. ~h:440.
+     | None -> ())
+  end
+  else if alt && shift then begin
+    Page_ops.cancel_title_navigation ();
+    open_layout (fun lst mid -> Layout_state.open_split lst mid Layout_model.H (Layout_model.Page ref_))
+  end
+  else if alt then begin
     Page_ops.cancel_title_navigation ();
     (match !Layout_state.st_ref with
       | Some lst -> Layout_state.open_in_new_workspace lst (Layout_model.Page ref_)

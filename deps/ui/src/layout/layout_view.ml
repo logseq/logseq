@@ -338,16 +338,28 @@ let strip_card st (leaf : L.leaf) ~viewport_h =
                ~value:(payload_title (Pane_items.find_item leaf.leaf_id) leaf.L.payload)
                ~font_size:"13px" ~font_weight:500 []
            ; row ~key:(key ^ "-hd-btns") ~gap:2 ~cross:`center
-               [ close_btn ~key:(key ^ "-x")
+               [ Ui_components.icon_button ~key:(key ^ "-pop") ~variant:`ghost ~size:`icon
+                   ~width:20 ~height:20 ~padding:2 ~corner_radius:4
+                   ~label:(t "ui/open-in-floating") ~icon:(`app "arrow-up-right")
+                   ~foreground:"hsl(var(--muted-foreground))"
+                   ~on_press:(fun _ ->
+                     (* pop the strip pane out into a floating card —
+                        coordinates are relative to the tiling area, not
+                        the window; spawn inset where the title bar is
+                        always reachable *)
+                     Layout_state.open_floating st leaf.L.payload ~x:120. ~y:64. ~w:420. ~h:480.;
+                     Layout_state.close_strip_leaf st leaf.leaf_id)
+                   []
+               ; close_btn ~key:(key ^ "-x")
                    ~on_press:(fun () -> Layout_state.close_strip_leaf st leaf.leaf_id) ] ]
        ; column ~key:(key ^ "-bd") ~grow:1. ~min_height:0
            [ pane_body st leaf ] ])
 
 (* ---------- focused-pane overlay ---------- *)
 
-(* back/forward controls float over the focused pane's top-right corner —
-   panes carry no permanent chrome *)
-let pane_overlay st (leaf : L.leaf) =
+(* split/zoom/close/back/forward controls float over the focused pane's
+   top-right corner — panes carry no permanent chrome *)
+let pane_overlay st (leaf : L.leaf) ~is_main =
   row ~key:(Printf.sprintf "ov-%d" leaf.leaf_id) ~gap:2 ~cross:`center
     ~padding_horizontal:4 ~padding_vertical:2 ~corner_radius:6
     ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
@@ -368,7 +380,27 @@ let pane_overlay st (leaf : L.leaf) =
            else "hsl(var(--muted-foreground))")
         ~on_press:(fun _ ->
           if leaf.L.fwd <> [] then Layout_state.go_fwd st leaf.leaf_id) []
- ]
+    ; Ui_components.icon_button ~key:"ov-split" ~variant:`ghost ~size:`icon
+        ~width:20 ~height:20 ~padding:2 ~corner_radius:4
+        ~label:(t "ui/split-right") ~icon:(`app "layout-columns")
+        ~foreground:"hsl(var(--muted-foreground))"
+        ~on_press:(fun _ ->
+          Layout_state.open_split st leaf.leaf_id L.H leaf.L.payload) []
+    ; Ui_components.icon_button ~key:"ov-zoom" ~variant:`ghost ~size:`icon
+        ~width:20 ~height:20 ~padding:2 ~corner_radius:4
+        ~label:(t "ui/zoom-pane")
+        ~icon:
+          (reactive
+             (fun l ->
+               let w = L.active l in
+               `app (if w.L.zoomed = leaf.leaf_id then "minimize" else "maximize"))
+             (Signal.value st.Layout_state.layout))
+        ~foreground:"hsl(var(--muted-foreground))"
+        ~on_press:(fun _ -> Layout_state.toggle_zoom st leaf.leaf_id) []
+    ; (if is_main then box ~key:"ov-x-no" ~width:0 ~height:0 []
+       else
+         close_btn ~key:"ov-x"
+           ~on_press:(fun () -> Layout_state.close_leaf st leaf.leaf_id)) ]
 
 (* ---------- recursive tree rendering ---------- *)
 
@@ -419,9 +451,64 @@ and leaf_view st (leaf : L.leaf) ~is_main ~main_content : t =
                  [ Ui_components.Prop.position `absolute
                  ; Ui_components.Prop.inset_top 6.
                  ; Ui_components.Prop.inset_right 10. ]
-                 (box ~key:(key ^ "-ovw") [ pane_overlay st leaf ])
+                 (box ~key:(key ^ "-ovw") [ pane_overlay st leaf ~is_main ])
              else box ~key:(key ^ "-ovw-off") ~width:0 ~height:0 [])
            (Signal.value st.Layout_state.layout) ])
+
+(* ---------- floating layer ---------- *)
+
+(* drag origin keyed by flo_id: the position write re-renders the card on
+   the first move, so a per-render ref would lose the origin and freeze the
+   drag after a few pixels *)
+let floating_drag_origins : (int, float * float * float * float) Hashtbl.t =
+  Hashtbl.create 4
+
+let floating_card st (f : L.floating) : t =
+  let leaf = f.L.flo_leaf in
+  let title = payload_title (Pane_items.find_item leaf.leaf_id) leaf.L.payload in
+  Ui_components.with_props
+    [ Ui_components.Prop.pointer_enabled true
+    ; Ui_components.Prop.position `absolute
+    ; Ui_components.Prop.inset_left f.x
+    ; Ui_components.Prop.inset_top f.y
+    ; Ui_components.Prop.shadow "0 8px 30px rgb(0 0 0 / 0.18)"
+    ]
+  (box ~key:(Printf.sprintf "flo-%d" f.flo_id)
+    ~width:(int_of_float f.w) ~height:(int_of_float f.h)
+    ~background:"var(--ls-primary-background-color, hsl(var(--background)))"
+    ~border_color:"hsl(var(--border))" ~border_width:1 ~corner_radius:8
+    [ row ~key:(Printf.sprintf "floh-%d" f.flo_id) ~height:30 ~min_height:30
+        ~cross:`center ~main:`space_between ~padding_horizontal:8
+        ~background:"var(--lx-gray-02, var(--ls-secondary-background-color))"
+        [ (* the drag handle owns capture so the close button's click is
+             never retargeted away *)
+          box ~key:(Printf.sprintf "flog-%d" f.flo_id) ~grow:1. ~height:30
+            ~pointer_capture:true
+            ~data_attrs:[ ("style", "cursor:move;display:flex;align-items:center") ]
+            ~on_pointer_down:(fun (d : pointer_detail) ->
+              if d.button = 0 then
+                Hashtbl.replace floating_drag_origins f.flo_id (d.x, d.y, f.x, f.y))
+            ~on_pointer_move:(fun (d : pointer_detail) ->
+              match Hashtbl.find_opt floating_drag_origins f.flo_id with
+              | Some (ox, oy, fx, fy) ->
+                  let nx = fx +. (d.x -. ox) in
+                  let ny = fy +. (d.y -. oy) in
+                  if nx <> f.x || ny <> f.y then
+                    Layout_state.apply st (fun l ->
+                      L.move_floating l f.flo_id ~x:(Float.max 0. nx) ~y:(Float.max 0. ny))
+              | None -> ())
+            ~on_pointer_up:(fun _ -> Hashtbl.remove floating_drag_origins f.flo_id)
+            ~on_pointer_cancel:(fun _ -> Hashtbl.remove floating_drag_origins f.flo_id)
+            [ text ~key:(Printf.sprintf "flot-%d" f.flo_id) ~value:title ~font_size:"12px"
+                ~foreground:"hsl(var(--muted-foreground))" [] ]
+        ; close_btn ~key:(Printf.sprintf "flox-%d" f.flo_id)
+            ~on_press:(fun () -> Layout_state.close_floating st f.flo_id) ]
+    ; box ~key:(Printf.sprintf "flob-%d" f.flo_id) ~grow:1. ~min_height:0
+        ~data_attrs:[ ("style", "overflow:hidden") ]
+        [ pane_body st leaf ] ])
+
+let floating_overlay st (w : L.workspace) : t list =
+  List.map (floating_card st) w.L.floating
 
 (* ---------- header workspace tabs ---------- *)
 
@@ -607,6 +694,20 @@ let render st ~main_content : t =
         (column ~key:"tiling-root" ~grow:1. ~min_height:0 ~padding:8
            ~background:"var(--lx-tiling-canvas, var(--lx-gray-03, var(--ls-secondary-background-color)))"
            [ render_node st ~main_leaf_id ~main_content root ] ))
+    (Signal.value st.Layout_state.layout)
+    (Signal.value st.Layout_state.gen)
+
+(* chrome-level floating overlay: mounted on the app wrapper above the
+   tiling area AND the right dock, so a floating card can travel over
+   the strip instead of clipping at the tiling boundary *)
+let render_floating st : t =
+  reactive
+    (fun (layout : L.t) _gen ->
+      Ui_components.with_props
+        [ Ui_components.Prop.position `absolute
+        ; Ui_components.Prop.inset 0.
+        ; Ui_components.Prop.pointer_enabled false ]
+        (box ~key:"flo-layer" (floating_overlay st (L.active layout))))
     (Signal.value st.Layout_state.layout)
     (Signal.value st.Layout_state.gen)
 

@@ -2075,17 +2075,30 @@ let run_highlighted_sidebar st =
       | _ -> run_item st it)
   | None -> ()
 
-(* keyboard-first tiling gesture — backend-neutral counterpart of the
+(* keyboard-first tiling gestures — backend-neutral counterparts of the
    modifier-click dispatcher: alt+enter opens the highlighted page in a
-   new tab of the main column *)
-let run_highlighted_tab st =
+   new tab of the main column, alt+shift+enter splits it to the right *)
+(* ctrl+alt+enter opens the highlighted page as a floating pane *)
+let run_highlighted_floating st =
   let v = get st in
   match highlighted_item v with
   | Some it -> (
       match it.act with
       | (Open_page uuid | Open_block uuid) when not v.move_mode ->
           close st;
-          st.svs.Svs.layout_open_tab_uuid uuid
+          st.svs.Svs.layout_open_floating_uuid uuid
+      | _ -> run_item st it)
+  | None -> ()
+
+let run_highlighted_layout st ~split =
+  let v = get st in
+  match highlighted_item v with
+  | Some it -> (
+      match it.act with
+      | (Open_page uuid | Open_block uuid) when not v.move_mode ->
+          close st;
+          if split then st.svs.Svs.layout_open_split_uuid uuid
+          else st.svs.Svs.layout_open_tab_uuid uuid
       | _ -> run_item st it)
   | None -> ()
 
