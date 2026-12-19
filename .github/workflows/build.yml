@@ -15,7 +15,7 @@ env:
   JAVA_VERSION: '21'
   # This is the latest node version we can run.
   NODE_VERSION: '24'
-  OCAML_VERSION: '5.1.1'
+  OCAML_VERSION: '5.5.2'
   BABASHKA_VERSION: '1.12.215'
 
 jobs:
@@ -152,6 +152,9 @@ jobs:
         if: steps.clojure-deps.outputs.cache-hit != 'true'
         run: clojure -A:cljs -P
 
+      - name: Pin Dune 3.24.2
+        run: opam pin add --no-action --yes dune 3.24.2
+
       - name: Fetch OCaml deps
         working-directory: cli
         run: opam install . --deps-only --with-test --yes
@@ -267,6 +270,9 @@ jobs:
 
       - name: Install CLI Linux runtime deps
         run: sudo apt-get update && sudo apt-get install -y libsecret-1-0
+
+      - name: Pin Dune 3.24.2
+        run: opam pin add --no-action --yes dune 3.24.2
 
       - name: Fetch OCaml deps
         working-directory: cli
