@@ -380,7 +380,10 @@ let open_in_new_workspace st payload =
   apply st L.new_workspace;
   let layout = Runtime.signal_get st.layout in
   let mid = main_leaf_id layout in
-  if mid >= 0 then apply st (fun l -> L.navigate l mid payload)
+  if mid >= 0 then apply st (fun l -> L.navigate l mid payload);
+  (* the main leaf embeds the route-driven view: opening in a new tab
+     re-points the route at the new workspace's document *)
+  follow_main_leaf st
 
 let new_workspace st = apply st L.new_workspace
 
@@ -397,7 +400,11 @@ let switch_workspace st ws_id =
      the route at the incoming workspace's document *)
   follow_main_leaf st
 
-let close_workspace st ws_id = apply st (fun l -> L.close_workspace l ws_id)
+let close_workspace st ws_id =
+  apply st (fun l -> L.close_workspace l ws_id);
+  (* closing the active tab activates a sibling workspace whose main leaf
+     carries its own document — the route must follow *)
+  follow_main_leaf st
 let reorder_workspace st ws_id before_id = apply st (fun l -> L.reorder_workspace l ws_id before_id)
 
 let cycle_workspace st dir =
