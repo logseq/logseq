@@ -829,6 +829,22 @@ let () =
     Fixtures.validate_graph env)
 
 let () =
+  Fest.Promise.test "enter-after-format-keeps-the-closing-marker-on-the-first-block" (fun () ->
+    let* env = env in
+    let* () = new_editor_test_page env in
+    let* page_name = Page.get_page_name env in
+    let* () = B.open_last_block env in
+    let* () = Util.input env "Bold words" in
+    let* () = K.press env "ControlOrMeta+a" in
+    let* () = K.press env "ControlOrMeta+b" in
+    let* () = K.press env "Enter" in
+    let* () = Util.input env "next block" in
+    let* () = Util.exit_edit env in
+    let* titles = page_block_titles env page_name in
+    Fest.deep_equal titles [ "**Bold words**"; "next block" ] Fest.expect;
+    Fixtures.validate_graph env)
+
+let () =
   Fest.Promise.test "fast-enter-enter-backspace-keeps-the-new-empty-block-test" (fun () ->
     let* env = env in
     let* () = new_editor_test_page env in
