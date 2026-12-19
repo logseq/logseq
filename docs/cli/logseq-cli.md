@@ -4,6 +4,31 @@ The Logseq CLI is a Node.js program built from the `cli/` Dune, Melange, and Vit
 
 ## Build the CLI
 
+The CLI build uses the approved Logseq OCaml toolchain: OCaml 5.5.2, opam 2.6.1,
+Dune 3.24.2, Melange 7.0.1-55, and js_of_ocaml 6.5.0 (with
+js_of_ocaml-compiler 6.5.0). It also uses dune-build-info 3.24.2 and pins
+melange-fest to 0.2.0. js_of_ocaml-ppx 6.5.0 is included only if a target uses
+the ppx; the CLI dependency set does not use it. These versions are tested
+together: do not upgrade any of them independently. Toolchain changes require
+explicit coordinated approval and updates to `scripts/ocaml-toolchain.sh`, CI
+and Cloud Agent bootstraps, lock files, build docs, cache keys, and the CLI
+tests.
+
+The CLI package keeps its consumer language floors (`ocaml >= 5.1.1`,
+`dune >= 3.23`) in `cli/dune-project`; those are not the CI toolchain pins.
+After setting up the approved switch and installing dependencies in `cli/`,
+verify the actual tools before building:
+
+```bash
+# uses the selected opam switch; opam must be 2.6.1
+bash scripts/ocaml-toolchain.sh check
+# expects opam 2.6.1, ocamlc/ocamlopt 5.5.2, dune 3.24.2,
+# melange 7.0.1-55, js_of_ocaml/js_of_ocaml-compiler 6.5.0, melange-fest 0.2.0
+```
+
+The toolchain pin script uses opam version pins so dependency installs cannot
+float Dune, Melange, or js_of_ocaml. Build commands:
+
 ```bash
 pnpm cli:release
 pnpm db-worker-node:release:bundle
