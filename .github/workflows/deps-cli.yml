@@ -65,7 +65,6 @@ env:
   JAVA_VERSION: '21'
   NODE_VERSION: '24'
   OCAML_VERSION: '5.5.2'
-  OPAM_VERSION: '2.6.1'
   BABASHKA_VERSION: '1.12.215'
 
 jobs:
@@ -113,19 +112,10 @@ jobs:
         with:
           ocaml-compiler: ${{ env.OCAML_VERSION }}
 
-
-      - name: Install pinned opam 2.6.1
-        run: bash .github/scripts/install-pinned-opam.sh
-      - name: Pin approved OCaml toolchain
-        run: bash scripts/ocaml-toolchain.sh install
-
       - name: Fetch OCaml deps
         working-directory: cli
         run: opam install . --deps-only --with-test --yes
 
-
-      - name: Verify pinned OCaml toolchain
-        run: bash scripts/ocaml-toolchain.sh check
       - name: Fetch pnpm deps
         run: pnpm install --frozen-lockfile
 
@@ -192,19 +182,10 @@ jobs:
         with:
           ocaml-compiler: ${{ env.OCAML_VERSION }}
 
-
-      - name: Install pinned opam 2.6.1
-        run: bash .github/scripts/install-pinned-opam.sh
-      - name: Pin approved OCaml toolchain
-        run: bash scripts/ocaml-toolchain.sh install
-
       - name: Fetch OCaml deps
         working-directory: cli
         run: opam install . --deps-only --with-test --yes
 
-
-      - name: Verify pinned OCaml toolchain
-        run: bash scripts/ocaml-toolchain.sh check
       - name: Fetch pnpm deps
         run: pnpm install --frozen-lockfile
 

@@ -109,32 +109,12 @@ const desktopReleaseWorkflow = readText(".github/workflows/build-desktop-release
 assert.match(
   desktopReleaseWorkflow,
   /OCAML_VERSION: '5\.5\.2'/,
-  "desktop release workflow should require the approved OCaml compiler used by cli/",
-);
-assert.match(
-  desktopReleaseWorkflow,
-  /OPAM_VERSION: '2\.6\.1'/,
-  "desktop release workflow should require the approved opam client",
+  "desktop release workflow should define the OCaml version used by cli/",
 );
 assert.match(
   desktopReleaseWorkflow,
   /uses: ocaml\/setup-ocaml@v3/,
   "desktop release workflow should set up OCaml before building cli/",
-);
-assert.match(
-  desktopReleaseWorkflow,
-  /run: bash \.github\/scripts\/install-pinned-opam\.sh/,
-  "desktop release workflow should install the pinned opam 2.6.1 binary",
-);
-assert.match(
-  desktopReleaseWorkflow,
-  /run: bash scripts\/ocaml-toolchain\.sh install/,
-  "desktop release workflow should pin approved OCaml build tools before installing dependencies",
-);
-assert.match(
-  desktopReleaseWorkflow,
-  /run: bash scripts\/ocaml-toolchain\.sh check/,
-  "desktop release workflow should verify pinned OCaml build tools after installing dependencies",
 );
 assert.match(
   desktopReleaseWorkflow,

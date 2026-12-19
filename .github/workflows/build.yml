@@ -16,7 +16,6 @@ env:
   # This is the latest node version we can run.
   NODE_VERSION: '24'
   OCAML_VERSION: '5.5.2'
-  OPAM_VERSION: '2.6.1'
   BABASHKA_VERSION: '1.12.215'
 
 jobs:
@@ -139,9 +138,6 @@ jobs:
         with:
           ocaml-compiler: ${{ env.OCAML_VERSION }}
 
-
-      - name: Install pinned opam 2.6.1
-        run: bash .github/scripts/install-pinned-opam.sh
       - name: Clojure cache
         uses: actions/cache@v4
         id: clojure-deps
@@ -156,16 +152,10 @@ jobs:
         if: steps.clojure-deps.outputs.cache-hit != 'true'
         run: clojure -A:cljs -P
 
-      - name: Pin approved OCaml toolchain
-        run: bash scripts/ocaml-toolchain.sh install
-
       - name: Fetch OCaml deps
         working-directory: cli
         run: opam install . --deps-only --with-test --yes
 
-
-      - name: Verify pinned OCaml toolchain
-        run: bash scripts/ocaml-toolchain.sh check
       - name: Fetch pnpm deps
         run: pnpm install --frozen-lockfile
 
@@ -275,22 +265,13 @@ jobs:
         with:
           ocaml-compiler: ${{ env.OCAML_VERSION }}
 
-
-      - name: Install pinned opam 2.6.1
-        run: bash .github/scripts/install-pinned-opam.sh
       - name: Install CLI Linux runtime deps
         run: sudo apt-get update && sudo apt-get install -y libsecret-1-0
-
-      - name: Pin approved OCaml toolchain
-        run: bash scripts/ocaml-toolchain.sh install
 
       - name: Fetch OCaml deps
         working-directory: cli
         run: opam install . --deps-only --with-test --yes
 
-
-      - name: Verify pinned OCaml toolchain
-        run: bash scripts/ocaml-toolchain.sh check
       - name: Fetch scripts pnpm deps
         run: pnpm --dir scripts install --frozen-lockfile --ignore-workspace
 

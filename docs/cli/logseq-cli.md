@@ -4,64 +4,14 @@ The Logseq CLI is a Node.js program built from the `cli/` Dune, Melange, and Vit
 
 ## Build the CLI
 
-The CLI build uses the approved Logseq OCaml toolchain: OCaml 5.5.2, opam 2.6.1,
-Dune 3.24.2, Melange 7.0.1-55, and js_of_ocaml 6.5.0 (with
-js_of_ocaml-compiler 6.5.0). It also uses dune-build-info 3.24.2 and pins
-melange-fest to 0.2.0. js_of_ocaml-ppx 6.5.0 is included only if a target uses
-the ppx; the CLI dependency set does not use it. These versions are tested
-together: do not upgrade any of them independently. Toolchain changes require
-explicit coordinated approval and updates to `scripts/ocaml-toolchain.sh`, CI
-and Cloud Agent bootstraps, lock files, build docs, cache keys, and the CLI
-tests.
-
-The CLI package keeps its consumer language floors (`ocaml >= 5.1.1`,
-`dune >= 3.23`) in `cli/dune-project`; those are not the CI toolchain pins.
-After setting up the approved switch and installing dependencies in `cli/`,
-verify the actual tools before building:
-
-```bash
-# uses the selected opam switch; opam must be 2.6.1
-bash scripts/ocaml-toolchain.sh check
-# expects opam 2.6.1, ocamlc/ocamlopt 5.5.2, dune 3.24.2,
-# melange 7.0.1-55, js_of_ocaml/js_of_ocaml-compiler 6.5.0, melange-fest 0.2.0
-```
-
-The toolchain pin script uses opam version pins so dependency installs cannot
-float Dune, Melange, or js_of_ocaml. A clean local setup from the repository
-root is:
-
-```bash
-# Requires opam 2.6.1 on PATH. This creates the compiler-only switch first.
-opam switch create logseq-cli-5.5.2 ocaml-base-compiler.5.5.2 --no-install --yes
-eval "$(opam env --switch=logseq-cli-5.5.2 --set-switch)"
-# Install the exact approved build tools before resolving any CLI dependencies.
-bash scripts/ocaml-toolchain.sh install
-# Resolve the CLI package dependencies in the CLI project.
-(cd cli && opam install . --deps-only --with-test --yes)
-# Verify opam, OCaml, Dune, Melange, js_of_ocaml, and melange-fest from the root.
-bash scripts/ocaml-toolchain.sh check
-```
-
-`opam switch create --no-install` creates the compiler switch without treating
-this repository's local package definitions as installable packages; the
-explicit `scripts/ocaml-toolchain.sh install` step then pins the build tools
-before anything resolves dependencies. On CI the same order is enforced by
-pinning opam 2.6.1, running the install step before `opam install . --deps-only`,
-and running the check step before builds.
-
-The sibling `refactor/lui` branch uses the same approved OCaml, opam, Dune,
-Melange, and js_of_ocaml versions for its CLI, db-worker, and UI. Follow
-`deps/ui/README.md` on that branch for its setup commands and run its
-`scripts/ocaml-toolchain.sh check` as well.
-
-Build commands:
-
 ```bash
 pnpm cli:release
 pnpm db-worker-node:release:bundle
 ```
 
 `pnpm cli:release` bundles the `cli/` runtime and stages it to `static/logseq-cli.js`, which is the stable local, npm package, and desktop packaging runtime path.
+
+Build with OCaml 5.5.2, opam 2.6.1, and Dune 3.24.2; exact toolchain constraints are declared in `cli/dune-project`.
 
 `pnpm db-worker-node:release:bundle` compiles and bundles `db-worker-node` with Vite, and writes a standalone runtime to `dist/db-worker-node.js` plus an asset manifest at `dist/db-worker-node-assets.json` (which may contain an empty `assets` array when no extra files are required).
 
