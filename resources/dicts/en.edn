@@ -1079,6 +1079,7 @@
  :keymap/hint-close "Close"
  :keymap/hint-reassign "Reassign"
  :keymap/hint-remove "Remove"
+ :keymap/invalid-autocomplete-shortcut "Use a navigation key or hold Command, Control, or Alt when typing a character."
  :keymap/invalid-global-shortcut "Use a supported key with Command, Control, or Option."
  :keymap/keystroke-filter "Keystroke filter"
  :keymap/no-matching-shortcuts "No matching shortcuts"
