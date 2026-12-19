@@ -1141,7 +1141,7 @@ let page_menu_navigated () =
 
 let page_menu_items selector =
   Ui_services.dom_query_all selector
-  |> List.filter (fun item -> item.Ui_services.closest "[inert]" = None)
+  |> List.filter (fun item -> item.Ui_services.closest "[inert], :disabled" = None)
 
 let page_menu_key ev =
   match (Runtime.model ()).Model.page_menu, ev_key ev with
