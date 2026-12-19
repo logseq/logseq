@@ -7139,6 +7139,7 @@ let run_views ~registry ~profile ~finish =
   in
   let handlers : Cmdk_services.handlers option ref = ref None in
   let shortcut_actions = ref 0 in
+  let bracket_toggles = ref 0 in
   let shortcut_dialogs = ref [] in
   let highlight_toggles = ref 0 in
   let routed_commands = ref [] and legacy_selection = ref 0 in
@@ -7148,6 +7149,7 @@ let run_views ~registry ~profile ~finish =
     ; focus_input_init = (fun _ -> ())
     ; install_listeners = (fun _scope h -> handlers := Some h)
     ; toggle_left_sidebar = (fun () -> incr shortcut_actions)
+    ; config_toggle = (fun key _ -> if key = "ui/show-brackets?" then incr bracket_toggles)
     ; dialogs_open = (fun name -> shortcut_dialogs := name :: !shortcut_dialogs)
     ; settings_toggle_recent = (fun () -> incr highlight_toggles)
     ; dialogs_is_open = (fun _ -> false)
@@ -7523,6 +7525,21 @@ let run_views ~registry ~profile ~finish =
       = Some (I18n.t "cmdk.action/copy-ref")) (nodes footer)));
   ignore (Lui_app.dispose footer.S.app);
   let stroke key = Editor_keys.on_global_key (key_event key) in
+  let input = { (Ui_services.dom_body ()) with editable = (fun () -> true) } in
+  let type_text text =
+    let prevented = ref false in
+    String.iter (fun c ->
+      Editor_keys.on_global_key
+        { (key_event (String.make 1 c)) with target = Some input;
+          prevent_default = (fun () -> prevented := true) }) text;
+    check ("Typing " ^ text ^ " preserves every key") (not !prevented)
+  in
+  type_text "football tn";
+  stroke "t"; type_text "b";
+  type_text "t"; stroke "b";
+  eqi "Typing and focus changes cannot toggle brackets" 0 !bracket_toggles;
+  stroke "t"; stroke "b";
+  eqi "The brackets shortcut still works outside inputs" 1 !bracket_toggles;
   stroke "t"; stroke "l";
   eqi "default global sequence dispatches once" 1 !shortcut_actions;
   stroke "t"; stroke "p";
@@ -7570,6 +7587,16 @@ let run_views ~registry ~profile ~finish =
       (nodes binding_settings) in
     S.press binding_settings refresh.M.id
   in
+  Ui_services.storage_set "ls-shortcuts"
+    {|{:ui/toggle-left-sidebar ["meta+8"] :ui/toggle-brackets ["q"]}|};
+  refresh_bindings ();
+  type_text "q";
+  eqi "Custom single-letter bindings yield to text input" 1 !bracket_toggles;
+  let before_meta = !shortcut_actions in
+  Editor_keys.on_global_key (key_event ~meta:true "8");
+  eqi "A recorded Command binding invokes the action" (before_meta + 1) !shortcut_actions;
+  Ui_services.storage_set "ls-shortcuts" {|{:ui/toggle-left-sidebar ["f8"]}|};
+  refresh_bindings ();
   let before_replaced = !shortcut_actions in
   stroke "t"; stroke "l";
   eqi "replacing a global sequence removes its previous execution" before_replaced
