@@ -510,7 +510,7 @@ let insert_view_block ~current ?(on_error = fun () -> ())
       |> catch_write ~current ~on_error
       |> ignore end)
 
-let insert_object_block ~uuid ~page_uuid ~title ~tags ~props f =
+let insert_object_block ~on_error ~uuid ~page_uuid ~title ~tags ~props f =
   let tags_w =
     match tags with
     | [] -> []
@@ -546,8 +546,9 @@ let insert_object_block ~uuid ~page_uuid ~title ~tags ~props f =
          ])
       (W.Map [])
   in
+  Outliner_ops.check_loader_result w;
   f w; Js.Promise.resolve ())
-  |> catch_write
+  |> catch_write ~on_error
   |> ignore
 
 (* common-uuid/gen-uuid :view-block-uuid port — verbatim copy of
