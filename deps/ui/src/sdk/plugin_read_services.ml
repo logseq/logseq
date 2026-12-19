@@ -402,6 +402,7 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
           | Some property_type, Some property ->
               let compatible = match property_type, Wire.get property "logseq.property/type" with
                 | "default", Some (Wire.Keyword ("string" | "url" | "json")) -> true
+                | "number", Some (Wire.Keyword "datetime") -> true
                 | _, declared -> declared = Some (Wire.kw property_type) in
               if not compatible || Wire.get property "db/cardinality" <> Some (Wire.kw "db.cardinality/one")
               then stop Unsupported;
@@ -413,8 +414,15 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
             | None when Hashtbl.find schemas ident = None -> None
             | None -> Some (Wire.Array [Wire.kw "remove-block-property";
                 Wire.Array [Wire.Uuid uuid; Wire.kw ident]])
-            | Some value -> Some (Wire.Array [Wire.kw "set-block-property";
-                Wire.Array [Wire.Uuid uuid; Wire.kw ident; fst (property_value value)]])) changes) requests in
+            | Some value ->
+                let wire = match Hashtbl.find schemas ident, value with
+                  | Some property, Number_value number
+                    when Wire.get property "logseq.property/type" = Some (Wire.kw "datetime")
+                      && Float.floor number = number && Float.abs number <= 8640000000000000. ->
+                      Wire.Int64 (Int64.of_float number)
+                  | _ -> fst (property_value value) in
+                Some (Wire.Array [Wire.kw "set-block-property";
+                  Wire.Array [Wire.Uuid uuid; Wire.kw ident; wire]])) changes) requests in
         Js.Promise.resolve (definitions, assignments) in
       let property_ops uuid changes =
         let* definitions, assignments = property_plan [uuid, changes] in
