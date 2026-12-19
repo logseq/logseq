@@ -58,15 +58,17 @@
 
 (def ^:private start-sampler-js
   "Samples the picker's list on every frame (rAF) and on every DOM
-  mutation: its rows and which of them are highlighted."
+  mutation: its rows, which of them are highlighted, and when (ms)."
   "() => {
      const text = (a) => a.innerText.trim().replace(/\\s+/g, ' ');
      const samples = [];
+     const t0 = performance.now();
      const take = (source) => {
+       const t = Math.round(performance.now() - t0);
        const list = document.querySelector('.cp__select-results');
-       if (!list) { samples.push({source, gone: true}); return; }
+       if (!list) { samples.push({source, t, gone: true}); return; }
        const rows = [...list.querySelectorAll('a.menu-link')];
-       samples.push({source,
+       samples.push({source, t,
                      rows: rows.map(text),
                      highlighted: rows.filter((a) => a.classList.contains('chosen')).map(text)});
      };
@@ -115,7 +117,7 @@
 
 (defn- sample-str
   [samples]
-  (pr-str (map #(-> (select-keys % [:source :highlighted :rows])
+  (pr-str (map #(-> (select-keys % [:source :t :highlighted :rows])
                     (update :rows (partial take 4)))
                samples)))
 
@@ -225,17 +227,18 @@
     (k/esc)))
 
 (defn- make-tags-past-the-shown-rows!
-  "110 tags listed after Person and Task, so a cleared picker (100 rows)
-  shows Person and Task but not `ZZSelectParent`."
-  []
-  (w/eval-js "async () => {
-                for (let i = 0; i < 110; i++)
-                  await logseq.api.create_tag('ZSelectBulk' + String(i).padStart(3, '0'));
-                await logseq.api.create_tag('ZZSelectParent');
-              }"))
+  "110 tags listed after Person and Task, then `parents`, so a cleared
+  picker (100 rows) shows Person and Task but not `parents`."
+  [& parents]
+  (w/eval-js (str "async () => {
+                     for (let i = 0; i < 110; i++)
+                       await logseq.api.create_tag('ZSelectBulk' + String(i).padStart(3, '0'));
+                     for (const parent of " (json/write-value-as-string parents) ")
+                       await logseq.api.create_tag(parent);
+                   }")))
 
 (deftest a-pick-past-the-shown-rows-highlights-no-other-row
-  (make-tags-past-the-shown-rows!)
+  (make-tags-past-the-shown-rows! "ZZSelectParent")
   (open-extends-picker! "select-limit-tag" "Person")
   ;; Person first, so unchecking the other parent leaves the picker open
   (pick-by-enter! "Pers" "Person")
@@ -245,15 +248,77 @@
       (.hover parent)
       (let [samples (pick-and-sample! #(w/click parent) "ZZSelectParent")]
         (assert-only-highlighted samples #{[] ["ZZSelectParent"]}))))
-  (testing "unchecked, it's never listed again: no row, until the pick lets go of the first"
+  (testing "unchecked and saved, it's no longer listed: the pick lets go of the first row, only then"
     (filter-by! "ZZSel")
     (w/eval-js start-sampler-js)
     (k/enter)
     (let [settled? (wait-highlighted? "Person" 6000)
           samples (stop-sampler!)
-          changed (changed-under-the-pick samples)]
+          early (filter #(and (= ["Person"] (:highlighted %))
+                              (some #{"ZZSelectParent"} (:rows %)))
+                        samples)]
       (is settled? (str "the first row is highlighted again; last samples: " (sample-str (take-last 3 samples))))
       (assert-only-highlighted samples #{["ZZSelectParent"] [] ["Person"]})
-      (is (= [[] ["Person"]] (take-last 2 (dedupe (map (comp vec :highlighted) changed))))
-          "no row while the pick waits, the first one after")))
+      (is (empty? early)
+          (str "Person is highlighted while ZZSelectParent is still listed, e.g. " (sample-str (take 2 early))))))
   (k/esc))
+
+(def ^:private slow-save-ms 3000)
+
+(def ^:private slow-saves-js
+  "Delays every save, the db worker's apply-outliner-ops, by `slow-save-ms`;
+  the caller's promise still settles once it's done. `window.__fastSaves()`
+  undoes it."
+  (str "() => {
+          const send = Worker.prototype.postMessage;
+          Worker.prototype.postMessage = function (message, ...rest) {
+            let save = false;
+            try {
+              save = JSON.stringify(message?.argumentList ?? null).includes('thread-api/apply-outliner-ops');
+            } catch (_e) {}
+            if (save) setTimeout(() => send.call(this, message, ...rest), " slow-save-ms ");
+            else send.call(this, message, ...rest);
+          };
+          window.__fastSaves = () => { Worker.prototype.postMessage = send; };
+        }"))
+
+(defn- assert-waits-for-the-slow-save
+  "Over `samples`, the cleared list highlights no row until `item` is
+  listed, for as long as the save takes, then `item`."
+  [samples item]
+  (assert-only-highlighted samples #{[] [item]})
+  (let [waiting (filter #(and (not (:gone %)) (= [] (:highlighted %)))
+                        (changed-under-the-pick samples))]
+    (is (<= (- slow-save-ms 300) (- (:t (last waiting) 0) (:t (first waiting) 0)))
+        (str "no row is highlighted for the save's " slow-save-ms " ms, past any timeout; waited "
+             (- (:t (last waiting) 0) (:t (first waiting) 0)) " ms"))))
+
+(deftest a-slow-save-highlights-no-other-row
+  (testing (str "saves " slow-save-ms " ms late: a pick past the shown rows leaves no row highlighted until it's listed")
+    (make-tags-past-the-shown-rows! "ZZSelectSlowA" "ZZSelectSlowB")
+    (open-extends-picker! "select-slow-tag" "Person")
+    (pick-by-enter! "Pers" "Person")
+    (w/eval-js slow-saves-js)
+    (try
+      (testing "click"
+        (filter-by! "ZZSelectSlowA")
+        (let [parent (loc/filter rows :has-text "ZZSelectSlowA")]
+          (.hover parent)
+          (w/eval-js start-sampler-js)
+          (w/click parent)
+          (let [settled? (wait-highlighted? "ZZSelectSlowA" (+ slow-save-ms 6000))
+                samples (stop-sampler!)]
+            (is settled? (str "ZZSelectSlowA is highlighted once saved; last samples: " (sample-str (take-last 3 samples))))
+            (assert-waits-for-the-slow-save samples "ZZSelectSlowA"))))
+      (testing "↵"
+        (filter-by! "ZZSelectSlowB")
+        (is (= ["ZZSelectSlowB"] (highlighted)))
+        (w/eval-js start-sampler-js)
+        (k/enter)
+        (let [settled? (wait-highlighted? "ZZSelectSlowB" (+ slow-save-ms 6000))
+              samples (stop-sampler!)]
+          (is settled? (str "ZZSelectSlowB is highlighted once saved; last samples: " (sample-str (take-last 3 samples))))
+          (assert-waits-for-the-slow-save samples "ZZSelectSlowB")))
+      (finally
+        (w/eval-js "() => window.__fastSaves && window.__fastSaves()")))
+    (k/esc)))
