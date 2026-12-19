@@ -569,9 +569,9 @@ let wrap_model (m : Edit_model.t) marker =
       ~anchor:(lo - ml) ~focus:(hi - ml)
   else
     let updated = Edit_model.splice m lo hi (marker ^ inner ^ marker) in
-    let caret = hi + ml in
-    Edit_model.select updated
-      ~anchor:(if blank then lo + ml else caret) ~focus:caret
+    if lo = hi || blank then
+      Edit_model.select updated ~anchor:(lo + ml) ~focus:(hi + ml)
+    else updated
 
 let insert_link_model (m : Edit_model.t) =
   let lo, hi = A.sel_span_of m in
@@ -1915,13 +1915,26 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
     if real then
       Ui_services.perf_mark (Printf.sprintf "editor:queued kind=%s block=%s depth=%d"
         kind uuid (!S.pending_edit_real + 1));
+    (* A queued merge targets the original boundary. If Tab reparents
+       the empty row first, replaying it would delete the new child. *)
+    let still_applies =
+      match ev, before with
+      | Edit_input.Key ({Edit_model.key = "Backspace"; meta = false; ctrl = false; alt = false; _}, _),
+        Some e when e.S.buffer = "" ->
+          let previous = S.prev_sibling ~scope:e.S.scope e.S.uuid in
+          (fun current ->
+            current.S.buffer <> "" || current.S.uuid <> e.S.uuid ||
+            match previous, S.find_parent_in_scope ~scope:current.S.scope current.S.uuid with
+            | Some sibling, Some (Some parent, _) -> sibling.Model.block_uuid <> parent.Model.block_uuid
+            | _ -> true)
+      | _ -> (fun _ -> true) in
     let replay () =
         if real then
           Ui_services.perf_mark (Printf.sprintf "editor:replay kind=%s block=%s wait=%.1fms"
             kind uuid (Ui_services.time_now () -. queued_at));
         if context = (Runtime.repo (), Runtime.route ()) then
           match S.editing () with
-          | Some e when S.replay_current before (Some e) -> f e
+          | Some e when S.replay_current before (Some e) && still_applies e -> f e
           | Some _ -> ()
           | None -> () in
     if real then A.enqueue_after_structure replay
