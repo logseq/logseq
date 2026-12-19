@@ -1872,6 +1872,33 @@
         (is (= custom-status-uuid
                (get-in response [:value :history 2 :status-uuid])))))))
 
+(deftest block-task-time-resource-uses-latest-repeat-cycle-test
+  (when-let [api (render-resource-api)]
+    (let [{:keys [conn task-block]} (render-resource-fixture)
+          task (d/entity @conn [:block/uuid task-block])
+          resource-key [:block-task-time task-block]]
+      (d/transact! conn
+                   [{:db/id (:db/id task)
+                     :logseq.property.repeat/repeated? true}
+                    {:block/uuid (random-uuid)
+                     :block/tx-id 21
+                     :block/created-at 22000
+                     :logseq.property.history/block [:block/uuid task-block]
+                     :logseq.property.history/property :logseq.property/status
+                     :logseq.property.history/ref-value :logseq.property/status.done}
+                    {:block/uuid (random-uuid)
+                     :block/tx-id 21
+                     :block/created-at 28000
+                     :logseq.property.history/block [:block/uuid task-block]
+                     :logseq.property.history/property :logseq.property/status
+                     :logseq.property.history/ref-value :logseq.property/status.done}])
+      (with-redefs [common-util/time-ms (constantly 30000)]
+        (let [response (call-resource api conn resource-key)]
+          (is (= 6 (get-in response [:value :seconds]))
+              "Latest Done→Done is 6s, not the first Doing→Done 3s or the 27s sum")
+          (is (= 4 (count (get-in response [:value :history])))
+              "The resource still returns the full status history"))))))
+
 (deftest block-task-time-resource-has-an-authoritative-empty-value-test
   (when-let [api (render-resource-api)]
     (let [{:keys [conn journal-child-b]} (render-resource-fixture)
