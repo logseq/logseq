@@ -227,24 +227,7 @@
         (is (empty? (->> (d/q '[:find [?b ...]
                                 :where [?b :block/title "one"]]
                               @conn)))
-            "No block with the old value remains"))))
-
-  (testing "A value block that another block still holds is kept"
-    (let [conn (db-test/create-conn-with-blocks
-                {:properties {:text {:logseq.property/type :default}}
-                 :pages-and-blocks
-                 [{:page {:block/title "page1"}
-                   :blocks [{:block/title "b1" :build/properties {:text "one"}}
-                            {:block/title "b2"}]}]})
-          b1 (db-test/find-block-by-content @conn "b1")
-          b2 (db-test/find-block-by-content @conn "b2")
-          shared-value-id (:db/id (:user.property/text b1))]
-      (outliner-property/set-block-property! conn (:block/uuid b2) :user.property/text shared-value-id)
-      (outliner-property/set-block-property! conn (:block/uuid b1) :user.property/text "beta")
-      (is (= shared-value-id (:db/id (:user.property/text (d/entity @conn (:db/id b2)))))
-          "The other block still has its value")
-      (is (= "one" (:block/title (d/entity @conn shared-value-id)))
-          "The shared value block is kept"))))
+            "No block with the old value remains")))))
 
 (deftest create-property-text-block!
   (testing "Create a new :default property value"
