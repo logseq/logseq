@@ -1062,6 +1062,15 @@ let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
       let hover = Signal.state context.Lui_ui.ui_scheduler false in
       let focused = Signal.state context.Lui_ui.ui_scheduler false in
       let set_hover value () = Runtime.signal_set hover value in
+      (* The link blurs before Shift+Tab focuses the remove button. Keep
+         the target mounted until focus has settled within this chip. *)
+      let focus_change = Ui_effect.request () in
+      let set_focus value =
+        let ticket = Ui_effect.issue focus_change in
+        if value then Runtime.signal_set focused true
+        else ignore (Ui_effect.timeout ~scope:context.Lui_ui.ui_scope 0 (fun () ->
+          if Ui_effect.is_current focus_change ticket then Runtime.signal_set focused false))
+      in
       let prefix =
         row ~key:("hx-" ^ key) ~width:24 ~shrink:0. ~cross:`center ~main:`end_
           [ reactive ~equal:(fun (h, f) (h', f') -> (h || f) = (h' || f'))
@@ -1077,7 +1086,7 @@ let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
                   [ icon ~key:("txi-" ^ key) ~name:(`app "x") ~point_size:13 ~margin_top:1
                       ~foreground:"hsl(var(--muted-foreground))" [] ])
               (Signal.value hover) (Signal.value focused) ] in
-      chip ~padding_left:0 ~on_focus_within:(Runtime.signal_set focused)
+      chip ~padding_left:0 ~on_focus_within:set_focus
         ~on_pointer_enter:(set_hover true)
         ~on_pointer_leave:(set_hover false) prefix)
 

@@ -429,7 +429,7 @@ let title_editor (page : Model.page) : t =
    render even when the page has no tags (empty container). *)
 (* cljs tags-cp drops internal/private/hide-from-node class idents —
    journal pages never show a #Journal chip *)
-let title_tag_chips ~hover ~focused (page : Model.page) : t list =
+let title_tag_chips ~hover ~focused (page : Model.page) : t =
   let opt_at l i =
     match List.nth_opt l i with
     | Some x -> x
@@ -445,8 +445,8 @@ let title_tag_chips ~hover ~focused (page : Model.page) : t list =
         else Some (i, tag))
       (List.mapi (fun i tag -> (i, tag)) page.Model.page_tags)
   in
-  [ Ui_components.with_props
-      [Ui_components.Prop.font_size "14px"; Ui_components.Prop.line_height "20px"]
+  Ui_components.with_props
+    [Ui_components.Prop.font_size "14px"; Ui_components.Prop.line_height "20px"]
     (row ~key:"pt-right" ~gap:4 ~cross:`center
       ~style_class:"ls-block-right"
       [ box ~key:"ptr-ghost"
@@ -473,7 +473,6 @@ let title_tag_chips ~hover ~focused (page : Model.page) : t list =
                       visible)
                ])
       ])
-  ]
 
 (* display-mode title: #block-content-<page-uuid>.block-content >
    .block-content-inner > .block-head-wrap > .w-full.inline >
@@ -586,6 +585,9 @@ let page_plugin_slots ctx (page : Model.page) : t list =
            [])
        (Plugin_host.ui_items_of_type "pagebar")
 
+let title_tags (p : Model.page) =
+  p.page_tags, p.page_tag_idents, p.page_tag_uuids, p.page_tag_db_ids
+
 let page_title_el (m : Model.t) (page : Model.page) : t =
  Lui_elements.custom (fun ctx parent ->
   if Ui_services.env_publishing () then
@@ -597,6 +599,19 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
      mounts the editor state — the .ls-block class signal needs it *)
   let () = S.ensure ctx in
   Lui_elements.mount ctx ?parent (
+  (* Attaching a tag must not remount the editor and lose its unsaved
+     title. Refresh just the two chip slots until title editing ends. *)
+  let with_tags render =
+    if not m.editing_title then render page
+    else
+      let tags (model : Model.t) = Option.map title_tags model.route_page in
+      reactive ~equal:(fun a b -> tags a = tags b)
+        (fun (model : Model.t) ->
+          match model.route_page with
+          | Some current when current.page_uuid = page.page_uuid -> render current
+          | _ -> Logseq_el.nothing)
+        (Runtime.model_signal ())
+  in
   let page_icon = Model.page_node_icon page in
   let icon_el = Option.map (Icon_picker.icon_el ~size:38.) page_icon in
   let emoji_page_icon =
@@ -818,7 +833,8 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                           var(--ls-title-text-color))"
                                        ~style_class:"ls-page-title-container block-content-or-editor-wrap"
                                        ~data_attrs:[ ("style", "width:100%") ]
-                                    [ (if List.mem "logseq.class/Task" page.page_tag_idents then
+                                    [ with_tags (fun page ->
+                                       if List.mem "logseq.class/Task" page.page_tag_idents then
                                          Properties_area.block_left_chips
                                            ~page_title:true ~first_line:None ~scope:(scope_of_route m.route) ~uuid
                                        else Logseq_el.nothing)
@@ -864,7 +880,7 @@ let page_title_el (m : Model.t) (page : Model.page) : t =
                                                        title_content page)
                                                   ]))
                                              ]
-                                            @ title_tag_chips ~hover:caret_hover ~focused:title_focused page)
+                                            @ [ with_tags (title_tag_chips ~hover:caret_hover ~focused:title_focused) ])
                                         ]
                                     ])
                                 ]
@@ -1417,11 +1433,11 @@ let top_key ~editing (p : Model.page option) =
   | Some p ->
       Some
         ( p.page_uuid, (if editing then None else Some p.page_title)
-        , p.page_icon, Model.page_node_icon p, p.page_is_tag
+        , p.page_icon, (if editing then None else Model.page_node_icon p), p.page_is_tag
         , p.page_is_property
         , p.page_is_library, p.page_db_collapsable, p.page_parents
         , p.page_journal_day, p.page_internal, p.page_built_in, p.page_add_object
-        , p.page_tags, p.page_tag_idents, p.page_tag_uuids, p.page_tag_db_ids )
+        , (if editing then None else Some (title_tags p)) )
   | None -> None
 
 let same_page_route (a : Model.t) (b : Model.t) =

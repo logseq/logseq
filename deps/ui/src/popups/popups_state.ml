@@ -1644,6 +1644,34 @@ let query_closed_kind kind q =
 
 let query_closed ac q = query_closed_kind ac.kind q
 
+let title_tag_matches ac source =
+  let tag = "#" ^ ac.query in
+  ac.tpos >= 0 && ac.tpos + S.length tag <= S.length source
+  && S.sub source ac.tpos (S.length tag) = tag
+
+(* A title can be edited on either side of an open tag. Keep those edits
+   outside the query even when the caret moves across existing text. *)
+let update_title_tag t ac (before : Edit_model.t) (after : Edit_model.t) =
+  let start = ac.tpos + ac.tlen in
+  let stop = start + S.length ac.query in
+  let delta = S.length after.source - S.length before.source in
+  let next_stop = stop + delta in
+  if not (title_tag_matches ac before.source) then close_ac t
+  else if after.caret >= start && after.caret <= next_stop
+          && S.starts_with ~prefix:(S.sub before.source 0 start) after.source
+          && S.ends_with ~suffix:(S.sub before.source stop (S.length before.source - stop))
+               after.source then begin
+    let query = S.sub after.source start (next_stop - start) in
+    if query_closed ac query || query = " " || query = "+" then close_ac t
+    else ac_update t ac query
+  end else if after.caret <= ac.tpos + delta then begin
+    let shifted = { ac with tpos = ac.tpos + delta } in
+    if title_tag_matches shifted after.source then begin
+      set_ac t (Some shifted);
+      position_ac t shifted
+    end else close_ac t
+  end else if not (title_tag_matches ac after.source) then close_ac t
+
 (* after a buffer change in the open block editor — the model carries
    the new text/caret. Deletion can update or close a popup without
    starting a new typed trigger. *)
@@ -1660,6 +1688,10 @@ let on_buffer_change ?before t ~deleted uuid =
       let v = m.Edit_model.source in
       let pos = fst (Editor_actions.sel_span_of m) in
       match (get t).ac with
+      | Some ac when Option.is_some ac.title_editor ->
+          (match before with
+           | Some previous when ac_current ac -> update_title_tag t ac previous m
+           | _ -> close_ac t)
       | Some ac ->
           let trig_missing =
             ac.tpos + ac.tlen > S.length v
@@ -1682,11 +1714,11 @@ let on_buffer_change ?before t ~deleted uuid =
             in
             let switched =
               match (if deleted then None else c) with
-              | Some '/' when bounded && not title_input ->
+              | Some '/' when bounded ->
                   close_ac t;
                   open_for_change Slash;
                   true
-              | Some '[' when two '[' && not title_input ->
+              | Some '[' when two '[' ->
                   close_ac t;
                   open_for_change Page_ref;
                   true
@@ -2947,6 +2979,7 @@ let ac_on_enter t ac =
 let ac_position_closed ac =
   match edit_model ac.auuid with
   | None -> true
+  | Some m when Option.is_some ac.title_editor -> not (title_tag_matches ac m.source)
   | Some m ->
       let pos = fst (Editor_actions.sel_span_of m) in
       let v = m.Edit_model.source in
