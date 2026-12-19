@@ -492,7 +492,7 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
            ; Ui_components.Prop.line_height "1rem"
            ; Ui_components.Prop.padding_left 6
            ; Ui_components.Prop.padding_right 2
-           ; Ui_components.Prop.opacity 1.
+           ; Ui_components.Prop.opacity 0.8
            ; Ui_components.Prop.hover_opacity 1.
            ; Ui_components.Prop.hover_background
                "var(--lx-gray-04, \
@@ -599,7 +599,7 @@ let nav_group ms st =
                        [ Ui_components.Prop.font_size "0.875rem"
                        ; Ui_components.Prop.line_height "1.25rem"
                        ; Ui_components.Prop.font_weight 500 ]
-                       (row ~cross:`center ~grow:1. ~opacity:0.7
+                       (row ~cross:`center ~grow:1. ~opacity:0.5
                           ~style_class:"wrap-th"
                           [ (* web .wrap-th > .lui-text: sm:text-xs
                                (12px/16px) — the smaller label reads
@@ -783,7 +783,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
   let navigation_opacity element =
     if native then
       Ui_parts.float_prop Lui_protocol.Opacity
-        ~value:(reactive (fun _h -> 1.) (Signal.value hovered))
+        ~value:(reactive (fun h -> if h then 1. else 0.8) (Signal.value hovered))
         element
     else element
   in
@@ -913,7 +913,7 @@ let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_c
                              [ Ui_components.Prop.font_size "0.875rem"
                              ; Ui_components.Prop.line_height "1.25rem"
                              ; Ui_components.Prop.font_weight 500 ]
-                             (row ~cross:`center ~grow:1. ~opacity:0.7
+                             (row ~cross:`center ~grow:1. ~opacity:0.75
                                 ~style_class:"wrap-th"
                                 [ (* web .wrap-th > .lui-text:
                                      sm:text-xs (12px/16px) *)
@@ -1154,8 +1154,8 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
             [ Ui_components.Prop.position `relative
             ; Ui_components.Prop.overflow `hidden
             ; Ui_components.Prop.padding_right 16
-            ; Ui_components.Prop.opacity 1.
-            ; Ui_components.Prop.hover_opacity 1.
+            ; Ui_components.Prop.opacity 0.9
+            ; Ui_components.Prop.hover_opacity 0.9
             ; Ui_components.Prop.hover_background "var(--lx-gray-04)"
             ; Ui_components.Prop.hover_foreground "hsl(var(--foreground))"
             ; Ui_components.Prop.pressed_opacity 0.7 ]
@@ -1198,7 +1198,6 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
                           ~white_space:`nowrap ~text_overflow:`ellipsis
                           ~font_weight:500 ~font_size:"0.875rem"
                           ~line_height:"1.25rem"
-                          ~foreground:sidebar_foreground
                           ~value:(reactive name_of ms) ~grow:1. [])
                   ; Ui_components.with_props
                           [ Ui_components.Prop.position `absolute
