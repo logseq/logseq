@@ -29,6 +29,7 @@ PDFIUM_LINUX_ARCHIVES = {
 }
 PDFIUM_WINDOWS_ARCHIVES = {
     "amd64": ("pdfium-win-x64.tgz", "836a77c9053f624839c66010cddea7b675628a36b8831d2330178bb169d241b6"),
+    "arm64": ("pdfium-win-arm64.tgz", "9c659bf0cd9bdefcbf7ec0e4b1675c2961e0fdfd4ce097b411efd9742832fe06"),
 }
 WEBVIEW2_SDK = "1.0.3405.78"
 WEBVIEW2_SHA256 = "d035807b2aaba871e8c014759626f566e96934e6ce6f0587056ee81d5228c373"
@@ -270,7 +271,9 @@ def bundle_webview2_loader(binaries, resources):
     licenses = resources / "licenses/webview2"
     licenses.mkdir(parents=True)
     with zipfile.ZipFile(archive) as sdk:
-        (binaries / "WebView2Loader.dll").write_bytes(sdk.read("build/native/x64/WebView2Loader.dll"))
+        webview2_arch = {"amd64": "x64", "arm64": "arm64"}[platform.machine().lower()]
+        (binaries / "WebView2Loader.dll").write_bytes(
+            sdk.read(f"build/native/{webview2_arch}/WebView2Loader.dll"))
         for name in ("LICENSE.txt", "NOTICE.txt"):
             (licenses / name).write_bytes(sdk.read(name))
 

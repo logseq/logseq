@@ -58,6 +58,7 @@ jobs:
             "https://github.com/ocaml/opam/releases/download/2.6.1/opam-2.6.1-x86_64-windows.exe"
           echo "2548f0592abfa728432c85ef6d08bf97c295c1859ddca61876e33884336c130c  /tmp/opam-bin/opam.exe" | sha256sum -c -
           cp /tmp/opam-bin/opam.exe /usr/bin/opam.exe
+chmod +x /usr/bin/opam.exe
           opam version
 
       - name: Create arm64 switch via overlay
