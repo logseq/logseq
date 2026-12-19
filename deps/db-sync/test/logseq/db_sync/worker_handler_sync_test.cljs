@@ -420,9 +420,11 @@
                                                     {:position "append"
                                                      :blocks [{:title (str "New block links to [[Reference]], [[New Reference]], and [["
                                                                            block-id "]]")
+                                                               :refs [(str (random-uuid))]
                                                                :children [{:title "Nested block links to [[Reference]]"}]}]})
                              (semantic-json-request (str "/semantic/blocks/" block-id "?graph-id=graph-1") "PATCH"
-                                                    {:title "Edited block links to [[Reference]]"})
+                                                    {:title "Edited block links to [[Reference]]"
+                                                     :refs [(str (random-uuid))]})
                              (semantic-json-request (str "/semantic/blocks/" block-id "?graph-id=graph-1") "DELETE" nil)]]
                (-> (p/with-redefs [outliner-core/insert-blocks! (fn [_ blocks target opts]
                                                                   (swap! calls conj [:insert blocks target opts])
