@@ -718,12 +718,14 @@ let slash_items ~statuses ~priorities ~has_heading : ac_item list =
        | [] -> []
        | xs ->
            let g = Some (U.t "editor.slash/group-plugins") in
-           List.map
+           List.filter_map
              (fun (pid, ext, slash, desc) ->
-               mk_item ~key:("webview-asset." ^ pid ^ "/" ^ ext) ~label:slash
+               if ext = "excalidraw" || ext = "tldr" then None
+               else Some (
+                 mk_item ~key:("webview-asset." ^ pid ^ "/" ^ ext) ~label:slash
                  ~english:slash ~icon:"whiteboard" ?group:g
                  ~desc:(match desc with Some d -> Desc_custom d | None -> Desc_none)
-                 (Editor_cmd ("wbcreate/" ^ ext)))
+                 (Editor_cmd ("wbcreate/" ^ ext))))
              xs)
     ; List.map (fun handle ->
         let descriptor = Plugin_protocol.command_metadata handle in
