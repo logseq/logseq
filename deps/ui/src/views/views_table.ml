@@ -1006,6 +1006,32 @@ let sort_menuitem_els inst (c : V.column) =
           set_column_sort inst c asc))
     [ ((I.t "view.table/sort-ascending"), true); ((I.t "view.table/sort-descending"), false) ]
 
+let hideable_column (c : V.column) =
+  c.V.c_id <> "select" && c.V.c_id <> "id" && not c.V.c_disable_hide
+
+let set_column_hidden inst (c : V.column) hidden_flag =
+  if hideable_column c then begin
+    V.update inst (fun s ->
+        let hidden = V.effective_hidden s in
+        { s with
+          V.hidden_explicit = true
+        ; V.hidden =
+            (if hidden_flag then V.Sset.add c.V.c_id hidden
+             else V.Sset.remove c.V.c_id hidden)
+        });
+    V.persist_hidden inst;
+    refresh inst
+  end
+
+let hide_column inst (c : V.column) =
+  set_column_hidden inst c true
+
+let simple_column_menu_items inst (c : V.column) =
+  sort_menu_items inst c
+  @ (if hideable_column c then
+       [ P.MItem ((I.t "view.table/hide-in-view"), fun () -> hide_column inst c) ]
+     else [])
+
 let pinned_columns_ident = "logseq.property.table/pinned-columns"
 
 (* cljs header-cp pin option: toggles membership in the view entity's
@@ -1047,7 +1073,44 @@ let column_menuitem_els inst (c : V.column) (p : W.t) =
               toggle_pin inst c p) ]
     | None -> []
   in
-  sort @ pin
+  let hide =
+    if hideable_column c then
+      [ Properties_menu.menuitem ~icon:"eye-off"
+          (I.t "view.table/hide-in-view")
+          (fun () ->
+            Properties_state.close_overlays ();
+            hide_column inst c) ]
+    else []
+  in
+  sort @ pin @ hide
+
+(* Resolve the tag page that owns this table instance, not whichever page
+   happens to be current. The async path is invalidated by navigation,
+   a view switch/refetch, or the instance unmounting. *)
+let with_tag_owner inst ?(alive = fun () -> true) uuid f =
+  let current = V.current_view inst in
+  let generation = !(inst.V.data_gen) in
+  let live () = alive () && current () && !(inst.V.data_gen) = generation in
+  let open_owner owner_id owner_title =
+    if live () then f owner_id owner_title
+  in
+  match !Runtime.current_page with
+  | Some page when page.Model.page_uuid = Some uuid ->
+      open_owner page.Model.page_db_id page.Model.page_title
+  | _ ->
+      let open Promise_ext in
+      ignore
+        ((let* owner = Properties_data.entity_by_uuid uuid in
+          if live () then begin
+            let owner = Properties_data.untag owner in
+            open_owner
+              (Properties_data.entity_id_of owner)
+              (Option.value ~default:"" (Properties_data.entity_title_of owner))
+          end;
+          Js.Promise.resolve ())
+         |> Js.Promise.catch (fun _ ->
+           Ui_services.log_error_message "[views] property owner lookup failed";
+           Js.Promise.resolve ()))
 
 (* cljs header-cp: property columns open one .ls-property-dropdown —
    sort more-options first, then the configure list, no title *)
@@ -1071,26 +1134,10 @@ let open_property_menu inst ~anchor (c : V.column) (p : W.t) =
          ; (W.Keyword "property-id", W.Keyword c.V.c_id) ])
   in
   match inst.V.kind with
-  | V.KTagPage uuid -> (
-      match !Runtime.current_page with
-      | Some page when page.Model.page_uuid = Some uuid ->
-          open_with_owner page.Model.page_db_id page.Model.page_title
-      | _ ->
-          let open Promise_ext in
-          let repo = Runtime.repo () and route = Runtime.route () in
-          ignore
-            ((let* owner = Properties_data.entity_by_uuid uuid in
-              if Runtime.repo () = repo && Runtime.route () = route then begin
-                let owner = Properties_data.untag owner in
-                open_with_owner
-                  (Properties_data.entity_id_of owner)
-                  (Option.value
-                     ~default:"" (Properties_data.entity_title_of owner))
-              end;
-              Js.Promise.resolve ())
-             |> Js.Promise.catch (fun _ ->
-               Ui_services.log_error_message "[views] property owner lookup failed";
-               Js.Promise.resolve ())))
+  | V.KTagPage uuid ->
+      with_tag_owner inst
+        ~alive:(fun () -> anchor.Ui_services.connected ())
+        uuid open_with_owner
   | _ -> open_with_owner (Properties_data.entity_id_of p) c.V.c_name
 
 (* open the column menu with the header cell as anchor — the cell carries
@@ -1198,7 +1245,7 @@ let header_cell ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) :
                   ignore
                     (P.show_menu ~anchor
                        ~cls_prefix:"ls-property-dropdown "
-                       (sort_menu_items inst c))
+                       (simple_column_menu_items inst c))
               | None -> ()
       in
       let dragged () =
@@ -1521,10 +1568,12 @@ let dnd_live n : t =
       ; ("aria-atomic", "true") ]
     []
 
-(* class-objects tables show the add-property column in their header. *)
+(* class-objects tables show the add-property column in their header.
+   Keep the owning tag uuid: the current route page is not the owner when
+   the table is mounted in the sidebar. *)
 let show_add_property inst =
   match inst.V.kind with
-  | V.KTagPage _ -> !Runtime.current_page
+  | V.KTagPage uuid -> Some uuid
   | V.KPropertyPage _ | V.KAllPages | V.KQuery _ | V.KLinkedRefs
   | V.KUnlinkedRefs ->
       None
@@ -2133,22 +2182,23 @@ let table_header ?rows ?group_key inst cols : t =
     let items =
       List.map (cell_item free) free
       @ (match add_property with
-         | Some p ->
+         | Some owner_uuid ->
              let add_property_button =
                Ui_components.button ~variant:`ghost ~size:`sm
                  ~icon:(`app "plus") ~text:(I.t "view/new-property")
                  ~grow:1. ~main:`start ~height:32 ~padding_horizontal:8
                  ~on_press:(fun _ ->
-                   match p.Model.page_uuid with
-                   | Some uuid ->
+                   with_tag_owner inst
+                     ~alive:(fun () -> Ui_effect.alive scope)
+                     owner_uuid
+                     (fun owner_id owner_title ->
                        Properties_dialog.open_dialog
-                         { Properties_dialog.uuid
+                         { Properties_dialog.uuid = owner_uuid
                          ; uuids = []
-                         ; db_id = p.Model.page_db_id
+                         ; db_id = owner_id
                          ; is_tag = true
-                         ; title = p.Model.page_title
-                         }
-                   | None -> ()) []
+                         ; title = owner_title
+                         })) []
              in
              let header_cell =
                Ui_components.with_props

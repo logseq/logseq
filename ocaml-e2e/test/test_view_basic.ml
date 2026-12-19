@@ -192,7 +192,10 @@ let () =
     Fest.equal aligned true Fest.expect;
     let* () = Pw.click env ".toggle-right-sidebar" in
     let* () = Pw.click env ".ls-view-head button[aria-label='Search']" in
-    let* () = Pw.fill_l (Pw.q env "input[placeholder='Type to search']") "Note" in
+    (* Wait for the debounced filter to take effect before adding an excluded row. *)
+    let* () = Pw.fill_l (Pw.q env "input[placeholder='Type to search']") "Note 1" in
+    let* _ = E2e_assert.is_visible_l (has_text env "Note 1" ".ls-table-row") in
+    let* () = E2e_assert.have_count_l (has_text env "Note 2" ".ls-table-row") 0 in
     let* () = Pw.click env ".ls-table-rows :text-is('New')" in
     let* _ = E2e_assert.is_visible env ".ls-table-rows input:focus" in
     let* () = Util.press_seq env "Outside results" in

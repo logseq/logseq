@@ -595,25 +595,13 @@ let filter_popup inst anchor =
 let column_visibility_items inst =
   let s = V.get inst in
   let hidden = V.effective_hidden s in
-  List.filter
-    (fun c ->
-      c.V.c_id <> "select" && c.V.c_id <> "id" && not c.V.c_disable_hide)
-    s.V.columns
+  List.filter Views_table.hideable_column s.V.columns
   |> List.map (fun c ->
          P.MCheck
            ( c.V.c_name
            , not (V.Sset.mem c.V.c_id hidden)
            , fun checked ->
-               V.update inst (fun s ->
-                   let hidden = V.effective_hidden s in
-                   { s with
-                     V.hidden_explicit = true
-                   ; V.hidden =
-                       (if checked then V.Sset.remove c.V.c_id hidden
-                        else V.Sset.add c.V.c_id hidden)
-                   });
-               V.persist_hidden inst;
-               refresh inst ))
+               Views_table.set_column_hidden inst c (not checked) ))
 
 let groupable_columns inst =
   let s = V.get inst in
@@ -709,7 +697,27 @@ let gallery_menu_items inst =
       ~column_idents:(List.map (fun c -> c.V.c_id) columns)
       ~asset_ident:cover s.V.view_ent in
     let display_selection = ref display in
+    let publish_display selected =
+      V.update inst (fun state ->
+          if state.V.view_uuid <> s.V.view_uuid then state
+          else
+            let update view =
+              if view.Wr.vu = s.V.view_uuid then
+                { view with Wr.vgallery_display = selected }
+              else view
+            in
+            { state with
+              V.view_ent = Option.map update state.V.view_ent
+            ; V.views = List.map update state.V.views
+            })
+    in
     let after () = if current () then refresh inst in
+    let after_display selected () =
+      if current () then begin
+        publish_display selected;
+        refresh inst
+      end
+    in
     let size = Option.bind s.V.view_ent (fun view -> view.Wr.vgallery_size) in
     let cancel_custom_size_persist = ref (fun () -> ()) in
     [ P.MSub (I.t "view.gallery/display-properties",
@@ -719,10 +727,13 @@ let gallery_menu_items inst =
             let selected = if checked then c.V.c_id :: !display_selection
               else List.filter ((<>) c.V.c_id) !display_selection in
             display_selection := selected;
+            let ordered =
+              List.filter_map (fun c ->
+                if List.mem c.V.c_id selected then Some c.V.c_id else None) columns
+            in
             Views_db.set_gallery_display_properties s.V.view_uuid
               ~current:(request_current inst.V.gallery_display_request)
-              (List.filter_map (fun c ->
-                if List.mem c.V.c_id selected then Some c.V.c_id else None) columns) after end)) columns) ]
+              ordered (after_display ordered) end)) columns) ]
     @ (if cover_columns = [] then [] else
         [ P.MSub (I.t "view.gallery/cover-property",
             List.map (fun c -> P.MCheck (c.V.c_name, cover = Some c.V.c_id,

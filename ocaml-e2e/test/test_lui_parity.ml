@@ -232,7 +232,141 @@ let () =
       let* () = E2e_assert.have_count_l row 0 in
       let* () = E2e_assert.is_visible_l toggle in
       let* () = Pw.click_l toggle in
-      E2e_assert.is_visible_l row);
+      let* () = E2e_assert.is_visible_l row in
+      let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.str (uuid page) |] in
+      let* () = Pw.click env ".cp__right-sidebar button:has-text('Open properties')" in
+      let* () = Pw.click env ".cp__right-sidebar .hidden-properties-toggle-key:has-text('Show hidden properties')" in
+      let* () = E2e_assert.have_count_l row 2 in
+      let* () = Pw.click env ".cp__right-sidebar .hidden-properties-toggle-key" in
+      let* () = E2e_assert.have_count_l row 1 in
+      E2e_assert.have_count_l (Ls_locator.filter env ".cp__right-sidebar .property-pair" ~has_text:property_name) 0);
+
+  t "property-interaction-sidebar-table-target" (fun env ->
+      let create_tag name = Api.ls_api_call env "editor.createTag" [| Api.str name |] in
+      let* main = create_tag "Roadmap" in
+      let* sidebar = create_tag "Release" in
+      let* _ = Api.ls_api_call env "editor.upsertProperty"
+          [| Api.str "Estimate"; Api.obj ["type", Api.str "number"] |] in
+      let* () = visit env main in
+      let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.str (uuid sidebar) |] in
+      let* () = Pw.click env ".cp__right-sidebar button:has-text('New property')" in
+      let* () = Pw.fill env ".ls-property-dialog input" "Estimate" in
+      let* () = Pw.click env ".ls-property-dialog button:has-text('Estimate')" in
+      let* _ = E2e_assert.is_visible env ".cp__right-sidebar .ls-table-header-cell:has-text('Estimate')" in
+      E2e_assert.have_count env ".ls-table-header-cell:has-text('Estimate')" 1);
+
+  t "property-interaction-unset-only-removes-present-properties" (fun env ->
+      let* page = create_page env "bulk" in
+      let* first = append env page "First item" in
+      let* second = append env page "Next item" in
+      let* _ = Api.ls_api_call env "editor.upsertProperty"
+          [| Api.str "Approved"; Api.obj ["type", Api.str "checkbox"] |] in
+      let* _ = Api.ls_api_call env "editor.upsertBlockProperty"
+          [| Api.str (uuid second); Api.str "Approved"; Api.bool false |] in
+      let* () = edit env first in
+      let* () = Pw.press_all env ["Escape"; "Shift+ArrowDown"] in
+      let* () = Pw.click_l (Util.get_by_text env "Unset property" true) in
+      let* () = Pw.wait_for env ".ls-property-dialog button:has-text('Approved'):has-text('1/2')" in
+      let* () = Pw.fill env ".ls-property-dialog input" "Nonexistent" in
+      let* () = E2e_assert.have_count env ".ls-property-dialog button:has-text('New option')" 0 in
+      let* () = Pw.press env "Enter" in
+      let* () = Pw.fill env ".ls-property-dialog input" "Approved" in
+      let* () = Pw.click env ".ls-property-dialog button:has-text('Approved')" in
+      wait env (Printf.sprintf "async () => (await logseq.api.get_block_property('%s', 'Approved')) == null"
+        (uuid second)));
+
+  t "property-interaction-number-cancel-and-commit" (fun env ->
+      let* page = create_page env "numbers" in
+      let* _ = Api.ls_api_call env "editor.upsertProperty"
+          [| Api.str "Estimate"; Api.obj ["type", Api.str "number"] |] in
+      let* _ = Api.ls_api_call env "editor.upsertBlockProperty"
+          [| Api.str (uuid page); Api.str "Estimate"; Api.num 11. |] in
+      let selector = ".ls-page-properties .property-pair:has-text('Estimate')" in
+      let change value key =
+        let* () = Pw.click env (selector ^ " .pv-scalar") in
+        let* () = Pw.fill env (selector ^ " input") value in
+        Pw.press env key in
+      let* () = change "15" "Escape" in
+      let* () = text env (selector ^ " .pv-scalar") "11" in
+      let* () = change "" "Escape" in
+      let* () = text env (selector ^ " .pv-scalar") "11" in
+      let* () = change "22" "Enter" in
+      let* () = text env (selector ^ " .pv-scalar") "22" in
+      let* () = Pw.refresh env in
+      text env (selector ^ " .pv-scalar") "22");
+
+  t "property-interaction-table-keyboard-edit" (fun env ->
+      let* page = create_page env "records" in
+      let* tag = Api.ls_api_call env "editor.createTag" [| Api.str "Milestone";
+        Api.obj ["tagProperties", Api.arr [|
+          Api.obj ["name", Api.str "Estimate"; "schema", Api.obj ["type", Api.str "number"]];
+          Api.obj ["name", Api.str "Approved"; "schema", Api.obj ["type", Api.str "checkbox"]]
+        |]] |] in
+      let set name value = Api.ls_api_call env "editor.upsertBlockProperty"
+          [| Api.str (uuid page); Api.str name; value |] in
+      let* _ = set "block/tags" (Api.get_raw tag "id") in
+      let* _ = set "Estimate" (Api.num 11.) in
+      let* _ = set "Approved" (Api.bool false) in
+      let* () = visit env tag in
+      let cell = ".ls-table-cell:has-text('11')" in
+      let* () = Playwright.focus (Pw.q env cell) in
+      let* () = Pw.press env "F2" in
+      let* () = Pw.fill env ".ls-table-cell input:focus" "17" in
+      let* () = Pw.press env "Escape" in
+      let* () = Pw.wait_for env (cell ^ ":focus") in
+      let* () = Pw.press env "F2" in
+      let* () = Pw.fill env ".ls-table-cell input:focus" "abc" in
+      let* () = Pw.press env "Enter" in
+      let* () = Pw.fill env ".ls-table-cell input:focus" "17" in
+      let* () = Pw.press env "Enter" in
+      let* () = Pw.wait_for env ".ls-table-cell:focus:has-text('17')" in
+      let checkbox = ".ls-table-row .ls-table-cell:has(input[aria-label='Approved'])" in
+      let* () = Playwright.focus (Pw.q env checkbox) in
+      let* () = Pw.press env "F2" in
+      let* () = Pw.wait_for env (checkbox ^ " input:focus:not(:checked)") in
+      let* () = Pw.press env "Space" in
+      wait env (Printf.sprintf "async () => (await logseq.api.get_block_property('%s', 'Approved')) === true"
+        (uuid page)));
+
+  t "property-interaction-sidebar-pills" (fun env ->
+      let* page = create_page env "sidebar-pills" in
+      let* block = append env page "Review onboarding" in
+      let set name ty value =
+        let* _ = Api.ls_api_call env "editor.upsertProperty"
+            [| Api.str name; Api.obj ["type", Api.str ty] |] in
+        Api.ls_api_call env "editor.upsertBlockProperty"
+          [| Api.str (uuid block); Api.str name; value |] in
+      let* _ = set "Estimate" "number" (Api.num 3.) in
+      let* _ = set "Brief" "string" (Api.str "First run") in
+      let* _ = set "Approved" "checkbox" (Api.bool false) in
+      let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.str (uuid page) |] in
+      let sidebar = ".cp__right-sidebar " in
+      let* () = Pw.click env (sidebar ^ "#block-content-" ^ uuid block) in
+      let* () = Pw.wait_for env (sidebar ^ ".ed-input:focus") in
+      let* () = Pw.press_all env ["End"; "ArrowDown"] in
+      let* () = Pw.wait_for env (sidebar ^ ".bottom-properties-row:focus") in
+      let* () = Pw.press_all env ["ArrowRight"; "ArrowRight"] in
+      let* () = Pw.wait_for env (sidebar ^ ".bottom-property-pill:focus:has-text('Brief')") in
+      let* () = Pw.press env "Enter" in
+      let* () = Pw.wait_for env (sidebar ^ ".bottom-property-pill input:focus") in
+      wait env "document.activeElement.value === 'First run'");
+
+  t "property-interaction-reopen-deadline" (fun env ->
+      let* _ = create_page env "dates" in
+      let* () = Pw.click env "button:has-text('Set property')" in
+      let* () = Pw.fill env ".ls-property-dialog input" "Deadline" in
+      let* () = Pw.press env "Enter" in
+      let* _ = E2e_assert.is_visible env ".ui__calendar-day:focus" in
+      let* () = Pw.press_all env ["ArrowRight"; "Enter"] in
+      let row = Pw.q env ".ls-page-properties .property-pair:has-text('Deadline')" in
+      let* () = Pw.wait_for_l row in
+      let* () = Pw.press env "Escape" in
+      let* () = Pw.hover_l row in
+      let* () = Pw.click_l (Pw.sub row "button[aria-label='Edit']") in
+      let* _ = E2e_assert.is_visible env ".ls-property-date-picker .ui__calendar-day:focus" in
+      let* () = Pw.press env "Escape" in
+      let* () = Pw.click env ".ls-page-properties button:has-text('Add property')" in
+      Pw.wait_for env ".ls-property-dialog input:focus");
 
   t "preferred-date-format-survives-reload-test" (fun env ->
       let* _ = create_page env "journal-format" in

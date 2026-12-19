@@ -4048,7 +4048,7 @@ let move_boundary ~horizontal ~up ~caret origin =
       | Some _ when up -> edit ~scope ~field:false owner.container
       | Some _ -> neighbor ~scope owner.container in
   let adjacent owner matches =
-    match N.adjacent owner ~up matches with
+    match N.adjacent owner ~horizontal ~up matches with
     | Some (Some stop) -> visit stop
     | Some None -> leave owner
     | None -> None in
