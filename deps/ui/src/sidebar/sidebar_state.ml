@@ -887,51 +887,7 @@ let static_item key kind title =
 let has_item st key =
   List.exists (fun (i : item) -> i.key = key) (Runtime.signal_get st.items)
 
-
-(* tiling migration (ADR 2026-12-05): legacy sidebar entries map onto
-   layout payloads; strip panes replace the item list as the dock content *)
-let layout_payload_of_item (item : item) =
-  match item.kind with
-  | "page" | "contents" -> (
-      match item.uuid with
-      | Some u -> Some (Layout_model.Page u)
-      | None -> (
-          match item.page_ref with
-          | Some r -> Some (Layout_model.Page r)
-          | None ->
-              if item.kind = "contents" then Some Layout_model.Contents
-              else None))
-  | "block" | "block-ref" -> (
-      match item.uuid with
-      | Some u -> Some (Layout_model.Block u)
-      | None -> None)
-  | "contents-root" -> Some Layout_model.Contents
-  | "help" -> Some Layout_model.Help
-  | "search" -> Some (Layout_model.Search item.title)
-  | _ -> Some (Layout_model.Sidebar_item item.key)
-
-let open_in_layout_strip (item : item) =
-  match !Layout_state.st_ref, layout_payload_of_item item with
-  | Some lst, Some p ->
-      Layout_state.open_in_strip lst p;
-      true
-  | _ -> false
-
 let push_item st it =
-  (* passthrough kinds (shortcut-settings, rtc, …) keep their entry in the
-     legacy item list as the content store AND open a strip pane keyed to
-     it; natively-mapped payloads (page/block/contents/help/search) live
-     only in the layout strip *)
-  let passthrough =
-    match layout_payload_of_item it with
-    | Some (Layout_model.Sidebar_item _) -> true
-    | _ -> false
-  in
-  if (not passthrough) && open_in_layout_strip it then ()
-  else begin
-  (match passthrough, layout_payload_of_item it, !Layout_state.st_ref with
-   | true, Some p, Some lst -> Layout_state.open_in_strip lst p
-   | _ -> ());
   let items = Runtime.signal_get st.items in
   match List.find_opt (fun (current : item) -> current.key = it.key) items with
   | Some current ->
@@ -950,7 +906,6 @@ let push_item st it =
     (* cljs sidebar-add-block! conses the entry — newest pane is on
        TOP of the sidebar item list, not appended at the bottom *)
     set_items st (it :: items)
-  end
   end
 
 (* cljs sidebar-add-block! :search — a cmdk-block pane pinned to the
@@ -1488,35 +1443,12 @@ let restore_right_sidebar st (m : Model.t) =
               Js.Promise.resolve (Array.of_list originals)) in
       ignore (let* items = hydrated in
         if !(st.restored_repo) = Some repo && Runtime.repo () = repo then begin
-          (* tiling migration (ADR 2026-12-05): legacy right-sidebar items
-             become strip panes in the layout, once. The legacy list stays
-             empty — the dock no longer renders it — and the legacy storage
-             key is cleared so the migration never repeats. The dock open
-             state carries over through right_sidebar_open above. *)
-          (match !Layout_state.st_ref with
-           | Some lst ->
-               let payloads =
-                 List.filter_map layout_payload_of_item (Array.to_list items)
-               in
-               (* strip is newest-first; iterate reversed so the visual
-                  order matches the legacy top-to-bottom order *)
-               List.iter
-                 (fun p -> Layout_state.open_in_strip lst p)
-                 (List.rev payloads);
-               (* flush before dropping the legacy key: strip persistence
-                  is debounced, and closing the app inside that window
-                  would otherwise lose the migrated cards entirely *)
-               Layout_state.flush_persist lst;
-               Ui_services.storage_remove (right_sidebar_storage_key repo)
-           | None ->
-               (* no tiling layout mounted (native shell) — keep the
-                  legacy restore path so saved panes are not dropped *)
-               let current = Runtime.signal_get st.items in
-               let restored = Array.to_list items |> List.filter (fun (item : item) ->
-                 not (List.exists (fun (live : item) -> live.key = item.key) current)) in
-               set_items st (current @ restored);
-               persist_right_sidebar st);
-          st.restoring := false
+          let current = Runtime.signal_get st.items in
+          let restored = Array.to_list items |> List.filter (fun (item : item) ->
+            not (List.exists (fun (live : item) -> live.key = item.key) current)) in
+          set_items st (current @ restored);
+          st.restoring := false;
+          persist_right_sidebar st
         end;
         Js.Promise.resolve ())
   | _ -> ()
@@ -1637,28 +1569,28 @@ let page_ref_destination el =
       | Some u when u <> "" -> Some u
       | _ -> el.Ui_services.attr "data-ref"
 
-(* reference-click modifier vocabulary (Obsidian/browser-aligned):
-   plain — navigate the current pane in place
-   mod   — new workspace (header tab): cmd on macOS, ctrl elsewhere.
-           ctrl+click is macOS's right-click, so the platform picks the key
-   shift — right strip (long-standing Logseq vocabulary)
-   alt+enter stays the cmdk new-tab path, matching browser address bars *)
+(* workspace tab gesture vocabulary — aligned with browsers/Obsidian:
+   plain click navigates in place, mod+click opens a new tab, shift+click
+   opens the right sidebar (long-standing Logseq vocabulary) *)
 let activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt:_ ref_ =
   let mod_ = if Ui_services.env_is_mac () then meta else ctrl in
   if mod_ then begin
     Page_ops.cancel_title_navigation ();
     (match !Layout_state.st_ref with
-      | Some lst -> Layout_state.open_in_new_workspace lst (Layout_model.Page ref_)
-      | None -> ())
+     | Some lst -> Layout_state.open_in_new_workspace lst (Layout_model.Page ref_)
+     | None -> ())
   end
   else if shift then begin
     Page_ops.cancel_title_navigation ();
-    (match !Layout_state.st_ref with
-     | Some lst -> Layout_state.open_in_strip lst (Layout_model.Page ref_)
-     | None -> open_ref st ref_);
-    ensure_right_open ()
+    open_ref st ref_
   end else
     Page_ops.after_title_edit (fun () -> navigate_to_page ref_)
+
+let activate_page_ref st ev ref_ =
+  (* cljs open-page-ref: Shift opens in the sidebar. *)
+  activate_page_ref_gesture st ~ctrl:ev.Ui_services.ctrl
+    ~shift:ev.Ui_services.shift ~meta:ev.Ui_services.meta
+    ~alt:ev.Ui_services.alt ref_
 
 (* native element presses reach the dispatcher through the render_inline
    hook; the latest sidebar state is resolved at press time *)
@@ -1668,11 +1600,6 @@ let () =
       (match !st_ref with
        | Some st -> activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt target
        | None -> ())
-
-let activate_page_ref st ev ref_ =
-  activate_page_ref_gesture st ~ctrl:ev.Ui_services.ctrl
-    ~shift:ev.Ui_services.shift ~meta:ev.Ui_services.meta
-    ~alt:ev.Ui_services.alt ref_
 
 let on_doc_click st ev =
   (* in-app anchors all render href="#" (page-ref, tag, link-item,
@@ -1715,12 +1642,8 @@ let on_doc_keydown st (ev : Ui_services.ev) =
 
 let init (ms : Model.t Signal.signal) : t =
   match !st_ref with
-  (* singleton in production, but its signals belong to the mounting
-     app's scheduler — a second app in the same process (test harnesses
-     boot several) must re-create it or reactives combining its signals
-     with the new app's die inside their dynamic segments *)
-  | Some st when (match !model_signal with Some prev -> prev == ms | None -> false) -> st
-  | _ ->
+  | Some st -> st
+  | None ->
       let owner = (Signal.signal_owner (ms)) in
       let st =
         { favorites = Signal.state owner []

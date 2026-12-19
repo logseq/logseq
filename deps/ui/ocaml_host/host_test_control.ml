@@ -7,12 +7,12 @@ type selector = Id of int | Kind of string | Identifier of string
 type command =
   | Tree of selector list * bool
   | State
-  | Click of selector list * int * string list
+  | Click of selector list * int
   | Type of string
   | Keypress of string * string list
   | Navigate of string
   | Scroll of float * float * float * float * int
-  | Drag of float * float * float * float * int * int * string list
+  | Drag of float * float * float * float * int * int
   | Drop_files of string list
   | Rtc of bool
   | Export_pdf of string list * string option
@@ -133,11 +133,7 @@ let parse line =
         | None -> 1
         | Some (`Int i) when i >= 1 && i <= 3 -> i
         | Some _ -> invalid "Expected a mouse button number of 1 through 3" in
-      let modifiers = match field "modifiers" with
-        | None -> []
-        | Some (`List values) -> List.map string values
-        | Some _ -> invalid "Expected an array of modifiers" in
-      Click (target, button, modifiers)
+      Click (target, button)
   | "type" -> Type (string (required "text"))
   | "key" ->
       let modifiers = match field "modifiers" with
@@ -166,11 +162,7 @@ let parse line =
       let count name default = match field name with
         | None -> default | Some (`Int i) when i >= 1 -> i
         | Some _ -> invalid ("Expected a positive integer " ^ name) in
-      let drag_modifiers = match field "modifiers" with
-        | None -> []
-        | Some (`List values) -> List.map string values
-        | Some _ -> invalid "Expected an array of modifiers" in
-      Drag (num "x1", num "y1", num "x2", num "y2", count "steps" 24, count "holdMs" 400, drag_modifiers)
+      Drag (num "x1", num "y1", num "x2", num "y2", count "steps" 24, count "holdMs" 400)
   | "drop-files" ->
       (match required "paths" with
        | `List (_ :: _ as paths) -> Drop_files (List.map string paths)
@@ -290,7 +282,7 @@ let tick server ~now ~run =
                 let timeout = match cmd with
                   | Wait (_, _, timeout) -> timeout
                   | Invoke _ -> 10.
-                  | Drag (_, _, _, _, steps, hold_ms, _) ->
+                  | Drag (_, _, _, _, steps, hold_ms) ->
                       (* press hold + one move per frame at the fastest paint
                          cadence, plus slack for a busy host *)
                       float_of_int hold_ms /. 1000. +. (float_of_int steps /. 30.) +. 2.

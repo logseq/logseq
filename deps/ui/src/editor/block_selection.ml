@@ -93,8 +93,7 @@ let shift_range_anchor uuid =
 let modifier_select ev uuid =
   let shift = ev.Ui_services.shift in
   let meta = ev.Ui_services.meta || ev.Ui_services.ctrl in
-  if closest "a,[data-ref]" ev.Ui_services.target <> None then false
-  else if not (shift || meta) then false
+  if not (shift || meta) then false
   else (
     (* Resolve the intended selection before exit_edit so finish_exit
        preserves anchor/range (and selection_scope) instead of racing
@@ -175,7 +174,7 @@ let pointerdown ev =
     (* a press inside the editing surface is a text-selection gesture,
        not a block-range one *)
     && closest
-         ".block-editor,.block-control-wrap,.ui-fenced-code-editor,button,input,textarea,select,a,[contenteditable],[data-keep-selection],[data-ref]"
+         ".block-editor,.block-control-wrap,.ui-fenced-code-editor,button,input,textarea,select,a,[contenteditable],[data-keep-selection]"
          ev.Ui_services.target
        = None
   then
