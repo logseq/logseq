@@ -608,7 +608,7 @@ let create_unpublished_graph repo ~graph_e2ee =
 let update_upload_progress payload =
   Sync_log_and_state.add_rtc_log "rtc.log/upload" payload
 
-let graph_e2ee conn =
+let stored_graph_e2ee conn =
   match Ldb.get_graph_rtc_e2ee (Conn.db conn) with
   | None | Some (Bool true) -> true
   | Some _ -> false
@@ -621,7 +621,7 @@ let stage_snapshot repo ~base ~graph_id =
        || not (Option.equal ( == ) (Some ops) (Sync_state.client_ops_conn_opt repo)) then
       failwith "Graph changed while preparing its snapshot"
   in
-  let graph_e2ee = graph_e2ee source_conn in
+  let graph_e2ee = stored_graph_e2ee source_conn in
   (if graph_e2ee then
      Sync_deps.require "ensure_graph_aes_key"
        Sync_deps.ensure_graph_aes_key repo None
@@ -772,60 +772,89 @@ let reserve_graph_creation repo ~base ~mode ~e2ee conn =
 (* Explicit setup and RTC reconnect share an active request for the graph. *)
 let active_graph_setups = Hashtbl.create 1
 
-let run_graph_setup repo ~mode ~start : Wire.t Db_worker_effect.t =
+let run_graph_setup repo ~mode ~requested_e2ee ~start : Wire.t Db_worker_effect.t =
   Sync_state.with_graph_access (fun () ->
       let different_setup () =
         Db_worker_effect.error (Failure "Graph setup has a different creation mode")
       in
+      let conflicts actual =
+        Option.exists (fun expected -> actual <> Some expected) requested_e2ee
+      in
+      let different_encryption () =
+        Db_worker_effect.error (Failure "Graph setup has a different encryption setting")
+      in
       match Hashtbl.find_opt active_graph_setups repo with
-      | Some (active_mode, task) when active_mode = mode -> task
-      | Some _ -> different_setup ()
+      | Some (active_mode, _, _) when active_mode <> mode -> different_setup ()
+      | Some (_, e2ee, task) -> if conflicts e2ee then different_encryption () else task
       | None ->
-          let task, resolver = Db_worker_effect.wait () in
-          Hashtbl.add active_graph_setups repo (mode, task);
-          let finish respond result =
-            Sync_state.with_graph_access (fun () ->
-                Hashtbl.remove active_graph_setups repo;
-                respond resolver result)
+          let publication = Sync_client_op.snapshot_publication repo in
+          let e2ee =
+            match publication with
+            | Some { phase = Creating creation; _ } -> Some creation.e2ee
+            | Some { phase = Staging _ | Finalizing _; _ } ->
+                Option.map stored_graph_e2ee (Sync_state.confirmed_conn repo)
+            | None ->
+                (match requested_e2ee with
+                 | Some _ -> requested_e2ee
+                 | None -> Option.map stored_graph_e2ee (Worker_state.datascript_conn repo))
           in
-          Db_worker_effect.on_any
-            (Db_worker_effect.pure () >>= fun () ->
-             match http_base () with
-             | (None | Some "") as base ->
-                 Db_worker_effect.error
-                   (Sync_util.ex_info "db-sync missing base"
-                      [ Wire.Keyword "repo", Wire.String repo
-                      ; Wire.Keyword "base",
-                        Option.fold ~none:Wire.Nil ~some:(fun url -> Wire.String url) base ])
-             | Some base ->
-                 (match Sync_client_op.snapshot_publication repo with
-                  | Some { graph_id; phase = Creating creation } when creation.mode = mode ->
-                      resume_graph_creation repo ~base ~graph_id creation
-                  | Some { graph_id; phase = Staging _ } when mode = Snapshot ->
-                      stage_snapshot repo ~base ~graph_id
-                  | Some { graph_id; phase = Finalizing _ } when mode = Snapshot ->
-                      resume_snapshot_finalization repo ~graph_id ~is_current:(fun () -> true)
-                      >>= fun ready ->
-                      if ready then Db_worker_effect.pure (Wire.kw_map [ "graph-id", Wire.String graph_id ])
-                      else Db_worker_effect.error (Failure "Snapshot publication is still pending")
-                  | Some _ -> different_setup ()
-                  | None -> start base))
-            (finish Db_worker_effect.wakeup) (finish Db_worker_effect.reject);
-          task)
+          if conflicts e2ee then different_encryption ()
+          else (
+            let task, resolver = Db_worker_effect.wait () in
+            Hashtbl.add active_graph_setups repo (mode, e2ee, task);
+            let finish respond result =
+              Sync_state.with_graph_access (fun () ->
+                  Hashtbl.remove active_graph_setups repo;
+                  respond resolver result)
+            in
+            Db_worker_effect.on_any
+              (Db_worker_effect.pure () >>= fun () ->
+               match http_base () with
+               | (None | Some "") as base ->
+                   Db_worker_effect.error
+                     (Sync_util.ex_info "db-sync missing base"
+                        [ Wire.Keyword "repo", Wire.String repo
+                        ; Wire.Keyword "base",
+                          Option.fold ~none:Wire.Nil ~some:(fun url -> Wire.String url) base ])
+               | Some base ->
+                   (match publication with
+                    | Some { graph_id; phase = Creating creation } when creation.mode = mode ->
+                        resume_graph_creation repo ~base ~graph_id creation
+                    | Some { graph_id; phase = Staging _ } when mode = Snapshot ->
+                        stage_snapshot repo ~base ~graph_id
+                    | Some { graph_id; phase = Finalizing _ } when mode = Snapshot ->
+                        resume_snapshot_finalization repo ~graph_id ~is_current:(fun () -> true)
+                        >>= fun ready ->
+                        if ready then Db_worker_effect.pure (Wire.kw_map [ "graph-id", Wire.String graph_id ])
+                        else Db_worker_effect.error (Failure "Snapshot publication is still pending")
+                    | Some _ -> different_setup ()
+                    | None -> start base e2ee))
+              (finish Db_worker_effect.wakeup)
+              (fun error ->
+                Fun.protect
+                  ~finally:(fun () -> finish Db_worker_effect.reject error)
+                  (fun () ->
+                    if mode = Snapshot then
+                      update_upload_progress
+                        (Wire.kw_map
+                           [ "sub-type", Wire.Keyword "upload-completed"
+                           ; "message", Wire.String "Graph upload failed" ])));
+            task))
 
-let upload_graph repo =
-  run_graph_setup repo ~mode:Snapshot ~start:(fun base ->
-      match Worker_state.datascript_conn repo with
-      | None ->
+let upload_graph ?graph_e2ee repo =
+  run_graph_setup repo ~mode:Snapshot ~requested_e2ee:graph_e2ee ~start:(fun base e2ee ->
+      match Worker_state.datascript_conn repo, e2ee with
+      | None, _ | _, None ->
           Db_worker_effect.error
             (Sync_util.ex_info "db-sync missing datascript conn" [ Wire.Keyword "repo", Wire.String repo ])
-      | Some _ when Option.is_some (Sync_state.server_conn repo) ->
+      | Some _, Some _ when Option.is_some (Sync_state.server_conn repo) ->
           Db_worker_effect.error (Failure "The graph already has a confirmed sync connection")
-      | Some conn -> reserve_graph_creation repo ~base ~mode:Snapshot ~e2ee:(graph_e2ee conn) (Some conn))
+      | Some conn, Some e2ee ->
+          reserve_graph_creation repo ~base ~mode:Snapshot ~e2ee (Some conn))
 
 let create_remote_graph repo ~graph_e2ee ~graph_ready_for_use =
   if graph_ready_for_use then
-    run_graph_setup repo ~mode:Empty_graph ~start:(fun base ->
+    run_graph_setup repo ~mode:Empty_graph ~requested_e2ee:(Some graph_e2ee) ~start:(fun base _ ->
         reserve_graph_creation repo ~base ~mode:Empty_graph ~e2ee:graph_e2ee (Worker_state.datascript_conn repo))
   else create_unpublished_graph repo ~graph_e2ee
 
@@ -838,7 +867,7 @@ let resume_graph_setup repo ~graph_id ~is_current =
         | Staging _ | Finalizing _ -> Snapshot
       in
       Db_worker_effect.catch
-        (run_graph_setup repo ~mode ~start:(fun _ ->
+        (run_graph_setup repo ~mode ~requested_e2ee:None ~start:(fun _ _ ->
              if Sync_util.get_graph_id repo = Some graph_id then
                Db_worker_effect.pure (Wire.kw_map [ "graph-id", Wire.String graph_id ])
              else Db_worker_effect.error (Failure "Graph setup changed"))

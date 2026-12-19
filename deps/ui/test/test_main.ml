@@ -750,7 +750,18 @@ let test_fuzzy2 () =
        ~extract_fns:[ (fun _ -> "") ] ~limit:5 data "a"
      = []);
   check "non-matching extract dropped"
-    (Fuzzy.fuzzy_search ~extract:fst ~limit:5 data "zzz" = [])
+    (Fuzzy.fuzzy_search ~extract:fst ~limit:5 data "zzz" = []);
+  let group = "Time & date" in
+  let time_commands =
+    [ "Tomorrow", group; "Yesterday", group; "Today", group
+    ; "Current time", group; "Date picker", group ]
+  in
+  eqs "multi-extract tie prefers the matching command name"
+    "Current time"
+    (fst
+       (List.hd
+          (Fuzzy.fuzzy_search_multi
+             ~extract_fns:[ fst; snd ] ~limit:50 time_commands "time")))
 
 (* ---- I18n + Commands_data ---- *)
 
@@ -3907,6 +3918,21 @@ let test_popups_state () =
     (Popups_state.filter_slash_result " " items = Popups_state.Slash_close);
   (* query_closed per kind *)
   let closed kind q = Popups_state.query_closed (mk_ac kind) q in
+  check "emoji allows shortcode characters"
+    (List.for_all (fun q -> not (closed Popups_state.Emoji_search q))
+       [""; "smile"; "+1"; "-1"; "heart_eyes"; "woman-technologist"]);
+  check "emoji ends on whitespace, punctuation and a second colon"
+    (List.for_all (closed Popups_state.Emoji_search) [" "; "smile:"; ":"; ")"; "/"; "x\n"]);
+  let triggers s = Popups_state.emoji_trigger_at Edit_model.U16 s (String.length s - 1) in
+  check "emoji starts at a word boundary"
+    (List.for_all triggers [":"; "Hello :"; "line\n:"; "tab\t:"]);
+  check "emoji accepts Unicode whitespace on web and native"
+    (triggers {js|　:|js} && triggers {js| :|js}
+     && Popups_state.emoji_trigger_at Edit_model.Bytes "\227\128\128:" 3
+     && Popups_state.emoji_trigger_at Edit_model.Bytes "\194\160:" 2);
+  check "emoji leaves times, URLs, properties and inline code alone"
+    (not (List.exists triggers ["10:"; "https:"; "property:"; "::"])
+     && not (Popups_state.emoji_trigger_at Edit_model.U16 "`code :`" 6));
   check "qc page_ref"
     (closed Popups_state.Page_ref "a]" && not (closed Popups_state.Page_ref "ab"));
   check "qc page_embed" (closed Popups_state.Page_embed "]");
@@ -3955,6 +3981,16 @@ let test_popups_state () =
   check "A substring match takes precedence over creating a new tag"
     (match Popups_state.page_items_for popup Popups_state.Tag_search "yTa" with
      | [{ ai_act = Tag_apply ("MyTag", 1); _ }; { ai_act = Tag_create "yTa"; _ }] -> true
+     | _ -> false);
+  popup.Popups_state.tag_titles := [ tag_choice "Project Alpha" 4 ];
+  popup.Popups_state.tag_exact_titles := [ "Project Alpha" ];
+  check "trailing space reuses an existing multiword tag"
+    (match Popups_state.page_items_for popup Popups_state.Tag_search "Project Alpha " with
+     | [ { ai_act = Tag_apply ("Project Alpha", 4); _ } ] -> true
+     | _ -> false);
+  check "new tag trims surrounding whitespace without removing internal spaces"
+    (match Popups_state.page_items_for popup Popups_state.Tag_search "Launch Plan " with
+     | [ { ai_key = "new:Launch Plan"; ai_act = Tag_create "Launch Plan"; _ } ] -> true
      | _ -> false);
   let cards = ["Card", "logseq.class/Card"; "Cards", "logseq.class/Cards";
                "Card sample", "user.class/Card-sample"] in

@@ -142,6 +142,25 @@ let add_used_item (typ, id, name) =
                  ; (Wire.Keyword "name", Wire.String n) ])
              items)))
 
+let emoji_names = lazy (Emoji_mart.all_emojis ())
+
+let remember_emoji id =
+  let name = Option.value ~default:id (List.assoc_opt id (Lazy.force emoji_names)) in
+  add_used_item ("emoji", id, name)
+
+let recent_emojis () =
+  used_items ()
+  |> List.filter_map (function
+       | "emoji", id, name when Emoji_mart.emoji_id_valid id -> Some (id, name)
+       | _ -> None)
+
+let suggested_emoji_ids () =
+  let recent = List.map fst (recent_emojis ()) in
+  let defaults =
+    [ "smile"; "+1"; "heart"; "tada"; "rocket"; "fire"; "eyes"; "white_check_mark" ]
+  in
+  recent @ List.filter (fun id -> not (List.mem id recent)) defaults
+
 let preset_color () = Ui_services.storage_get "ls-icon-color-preset"
 
 (* ---------- picker ---------- *)
@@ -165,7 +184,7 @@ let rec chunks n xs =
 let emoji_items entries = List.map (fun (id, name) -> Emoji_item (id, name)) entries
 let tabler_items entries = List.map (fun (display, name) -> Tabler_item (display, name)) entries
 
-let emoji_inventory_rows = lazy (chunks 9 (emoji_items (Emoji_mart.all_emojis ())))
+let emoji_inventory_rows = lazy (chunks 9 (emoji_items (Lazy.force emoji_names)))
 let tabler_inventory_rows = lazy (chunks 9 (tabler_items (Array.to_list (Icon_picker_names.items ()))))
 
 let tab_name = function
@@ -223,12 +242,7 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
     chosen := true;
     close ();
     (match c with
-     | Emoji id ->
-         add_used_item
-           ( "emoji", id
-           , match List.assoc_opt id (Emoji_mart.all_emojis ()) with
-             | Some n -> n
-             | None -> id )
+     | Emoji id -> remember_emoji id
      | Tabler (id, _) ->
          let display =
            match
@@ -384,12 +398,12 @@ let picker_view ~(del : bool) ~(emoji_only : bool)
         | Tab_all ->
           used_section (used_item_data ())
           @ section (I.tf "icon/emojis-count" [string_of_int (Emoji_mart.emoji_count ())])
-              (emoji_items (take 32 (Emoji_mart.all_emojis ())))
+              (emoji_items (take 32 (Lazy.force emoji_names)))
           @ section (I.tf "icon/icons-count" [string_of_int Icon_picker_names.inventory_count])
               (tabler_items (take 48 (icon_items ())))
         | Tab_emoji ->
           (if emoji_only then
-             used_section (List.filter (function Emoji_item _ -> true | _ -> false) (used_item_data ()))
+             used_section (emoji_items (recent_emojis ()))
            else [])
           @ [ (I.tf "icon/emojis-count" [string_of_int (Emoji_mart.emoji_count ())], Lazy.force emoji_inventory_rows) ]
         | Tab_icon ->

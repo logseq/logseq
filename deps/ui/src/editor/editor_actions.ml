@@ -862,6 +862,24 @@ let rec drain_exit_input () =
         replay_focus_action action rest;
         drain_exit_input ()
 
+(* cljs insert-as-sibling?: every insert whose owning page is Library lands
+   as a sibling *page* — library children are always page-typed. The owning
+   page belongs to the edit's scope, not necessarily to the main route. *)
+let library_context ~scope () =
+  let scope = S.selection_owner_scope scope in
+  if S.is_page_scope scope then
+    Option.exists (fun p -> p.Model.page_is_library) (Runtime.model ()).Model.route_page
+  else Option.exists (fun source -> source.S.source_page_is_library) (S.block_source scope)
+
+let blank_library_entry e block buf =
+  block.Model.block_is_page && String.trim buf = ""
+  && String.trim block.block_title = "" && String.trim e.S.base = ""
+  && not (Edit_model.composing e.S.model) && library_context ~scope:e.S.scope ()
+
+let discard_library_entry uuid =
+  Option.iter Ops.release_save (Ops.take_pending_save_for uuid);
+  Ops.apply_and_refresh [ Ops.delete_blocks ~discard_empty_library_page:true [uuid] ]
+
 let rec exit_edit ~select =
   if not (Option.exists initial_click_pending (S.editing_uuid ())) then drain_exit_input ();
   let before = S.editing () in
@@ -880,6 +898,10 @@ let rec exit_edit ~select =
         last_edit_uuid := Some e.uuid;
         cancel_pending_focus ();
         let buf = Ops.trim_title e.uuid (live_buffer e.uuid) in
+        let discard =
+          Option.exists (fun b -> blank_library_entry e b buf) (S.find e.uuid)
+        in
+        let select = select && not discard in
         let finish_exit () =
           match S.editing () with
           (* same session + same buffer text: safe to exit. Physical
@@ -937,7 +959,13 @@ let rec exit_edit ~select =
         in
         (* Exit belongs to the editing session, even when its route changes
            while the save is pending. A newer session must remain intact. *)
-        let p = commit_result ~after:finish_exit e.uuid buf in
+        let p =
+          if discard then (
+            let* () = discard_library_entry e.uuid in
+            finish_exit ();
+            Js.Promise.resolve ())
+          else commit_result ~after:finish_exit e.uuid buf
+        in
         run_structure ~restore:(Some e) p (fun () -> ())
 
 (* click outside the editor commits without selecting *)
@@ -1126,15 +1154,6 @@ let drop_own_order_list uuid block buffer parent =
   | Some (Some parent, index) ->
       not (has_own_order_list parent && can_outdent_empty uuid parent index)
   | _ -> true
-
-(* cljs insert-as-sibling?: every insert whose owning page is Library lands
-   as a sibling *page* — library children are always page-typed. The owning
-   page belongs to the edit's scope, not necessarily to the main route. *)
-let library_context ~scope () =
-  let scope = S.selection_owner_scope scope in
-  if S.is_page_scope scope then
-    Option.exists (fun p -> p.Model.page_is_library) (Runtime.model ()).Model.route_page
-  else Option.exists (fun source -> source.S.source_page_is_library) (S.block_source scope)
 
 (* optimistic model edits apply to whichever store the block lives in:
    the standalone page route, or the day page inside current_journals.
@@ -1401,7 +1420,7 @@ let split_at_cursor uuid =
       mark "entry";
       let buf = e.S.buffer
       and pos, selection_end = sel_span_of e.S.model in
-      if Option.is_some successor_scope && String.trim buf = "" then
+      if blank_library_entry e b buf || (Option.is_some successor_scope && String.trim buf = "") then
         exit_edit ~select:false
       else if (ordered_block b && String.trim buf = "")
               || drop_own_order_list uuid b buf parent then (
@@ -1618,6 +1637,10 @@ let boundary_merge_allowed (source : Model.block) (target : Model.block) =
 let library_page_boundary ~scope (source : Model.block) (target : Model.block) =
   library_context ~scope () && source.block_is_page && target.block_is_page
 
+let discard_library_entry_and_focus (editing : S.editing) neighbor caret =
+  run_structure ~restore:(Some editing) (discard_library_entry editing.uuid)
+    (fun () -> enter_edit ~scope:editing.scope neighbor caret)
+
 let merge_source left right =
   let whitespace = function ' ' | '\t' | '\r' | '\n' -> true | _ -> false in
   let separator =
@@ -1687,16 +1710,15 @@ let merge_prev uuid =
       | None -> ()
       | Some prev_uuid ->
           let buf = live_buffer uuid in
-          let library_boundary = library_page_boundary ~scope:e.scope b prev in
-          let blank_previous_page () =
-            prev.block_title = "" && prev.block_children = [] && prev.block_link = None
-            && same_parent uuid prev_uuid && S.title_for prev_uuid prev.block_title = ""
-            && Ops.pending_autosave_revision prev_uuid = None in
           if preserve_empty_title b then ()
-          else if library_boundary
-                  && (buf <> "" || e.base <> "" || b.block_children <> [])
-                  && not (blank_previous_page ()) then ()
           else if ordered_block b then remove_number e buf
+          else if blank_library_entry e b buf then
+            discard_library_entry_and_focus e prev_uuid (-1)
+          else if library_page_boundary ~scope:e.scope b prev then (
+            if prev.block_title = "" && same_parent uuid prev_uuid
+               && S.title_for prev_uuid prev.block_title = ""
+               && Ops.pending_autosave_revision prev_uuid = None then
+              with_focus_after ~restore:(Some e) uuid 0 (discard_library_entry prev_uuid))
           else if not (boundary_merge_allowed b prev) then ()
           else match empty_previous_splice e prev prev_uuid with
           | Some () ->
@@ -1739,13 +1761,14 @@ let merge_prev uuid =
                       && not (Ops.is_source_block b || Ops.is_source_block prev)
                       && Ops.pending_autosave_revision uuid = None
                       && Ops.pending_autosave_revision prev_uuid = None
-                      && (library_boundary || (e.scope = "main" && Ui_services.env_paints_caret ()))
-                      && (library_boundary || not (String.contains prev.block_title '['))
+                      && e.scope = "main" && Ui_services.env_paints_caret ()
+                      && not (String.contains prev.block_title '[')
                       && S.title_for prev_uuid prev.block_title = prev.block_title ->
               (* Backspace on an empty leaf only removes the leaf. Keep
                  the previous title and hand off focus in the same splice. *)
               let before = S.consume_history_before_editing e in
-              let remove title =
+              let operation =
+                let title = prev.block_title in
                 let caret = String.length title in
                 let target = S.mk_editing ~caret ~uuid:prev_uuid ~buffer:title
                     ~scope:e.scope ~base:title () in
@@ -1756,15 +1779,7 @@ let merge_prev uuid =
                   (fun blocks -> Model.delete_in_blocks blocks uuid);
                 request_focus prev_uuid caret;
                 Ops.apply_and_refresh ~opts [Ops.delete_blocks [uuid]] in
-              let operation =
-                if not (String.contains prev.block_title '[') then remove prev.block_title
-                else
-                  let origin = Runtime.capture_reload_origin () in
-                  let* title = Ops.title_on_entry prev_uuid prev.block_title in
-                  if Option.exists Runtime.reload_origin_current origin then remove title
-                  else Js.Promise.resolve () in
               run_structure ~restore:(Some e) operation (fun () -> ())
-          | None when library_boundary -> ()
           | None -> (
             (* title_for (override ?? model): prev's commit may still be
                in flight — the debounced save's delta only lands with
@@ -1829,10 +1844,11 @@ let merge_next_now uuid =
              next-block with children cannot merge/delete across a parent
              boundary — gates both the empty-delete and the merge path *)
           if S.effective_collapsed ~scope:e.scope b
-             || (library_page_boundary ~scope:e.scope b next
-                 && (buf <> "" || e.base <> "" || b.block_children <> []))
              || b.Model.block_is_page <> next.Model.block_is_page
              || not (boundary_merge_allowed next b) then ()
+          else if library_page_boundary ~scope:e.scope b next then (
+            if blank_library_entry e b buf && not (preserve_empty_title b) then
+              discard_library_entry_and_focus e next_uuid 0)
           else if String.trim buf = "" && not (preserve_empty_title b) then (
             (* cljs input-empty + delete-concat: the empty current block
                is deleted, its children reparented to next, next is

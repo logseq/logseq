@@ -868,13 +868,6 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
 }
 
 .sidebar-content-group {
-  &:not(:hover) {
-    ::-webkit-scrollbar,
-    ::-webkit-scrollbar-thumb {
-      background-color: transparent;
-    }
-  }
-
   &-inner {
     display: flex;
     flex-direction: column;
@@ -950,8 +943,9 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
     }
 
     > .bd {
-      display: none;
-      overflow-y: auto;
+      > .lui-box {
+        overflow: clip;
+      }
 
       /* LUI emits div.lui-list > div.*-item > a.lui-link.link-item
          instead of ul > li > a */
@@ -1017,13 +1011,17 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
     }
   }
 
-  &.is-expand {
+  &.is-expand .hd .more {
+    transform: rotate(90deg);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
     .hd .more {
-      transform: rotate(90deg);
+      transition: transform 0.2s ease-in-out;
     }
 
     .bd {
-      display: block;
+      transition: grid-template-rows 0.2s ease-in-out;
     }
   }
 }
@@ -2203,6 +2201,12 @@ a.page-title {
   .asset-block-wrap {
     display: inline-block;
   }
+}
+
+.page-ref .katex-display {
+  display: inline-block;
+  margin: 0;
+  vertical-align: middle;
 }
 
 /* cljs common.css .broken — unresolved [[uuid]]/broken page ref */

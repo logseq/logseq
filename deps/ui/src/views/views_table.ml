@@ -2629,7 +2629,7 @@ let table_group_heading inst s gv : t =
   let title = group_title inst s gv in
   match Wr.group_value_uuid gv with
   | Some uuid when Hashtbl.mem s.V.blocks uuid || Hashtbl.mem s.V.ref_titles uuid ->
-      Lui_elements.mount ctx ?parent (Render_inline.page_link ~tag:false ~label:title
+      Lui_elements.mount ctx ?parent (Render_inline.page_link ~tag:false ~label:(Render_inline.Ref_label_plain title)
         ~uuid_sig:(Signal.constant ctx.Lui_ui.ui_scheduler uuid) title)
   | _ -> Lui_elements.mount ctx ?parent (text ~value:title []))
 

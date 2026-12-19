@@ -118,6 +118,36 @@ let () =
     Fest.equal indented true Fest.expect;
     Js.Promise.resolve ());
 
+  test "library-empty-entries-disappear-on-exit" (fun env ->
+    let* () = library env in
+    let discard container key =
+      let* () = Pw.wait_for env (container ^ "[data-testid='block editor']:focus") in
+      let* editing = Util.editing_uuid env in
+      let id = Option.get editing in
+      let* () = Pw.press env key in
+      let* () = E2e_assert.have_count ~timeout:5000. env
+          (container ^ "[blockid='" ^ id ^ "']") 0 in
+      let* block = Api.ls_api_call env "editor.getBlock" [| Api.str id |] in
+      Fest.equal (Js.Json.test block Js.Json.Null) true Fest.expect;
+      Js.Promise.resolve () in
+    let* () = Pw.click env "#left-container .block-add-button" in
+    let* () = discard main "Enter" in
+    let* () = Pw.click env "#library-new-page" in
+    let* () = discard main "Escape" in
+    let* () = add env "Anchor" in
+    let* anchor = get_page env "Anchor" in
+    let* notes = create env "Notes" in
+    let* () = visit env notes in
+    let* root = get_page env "Library" in
+    let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.str (uuid root) |] in
+    let sidebar_draft key =
+      let* () = Pw.click env (sidebar ^ title "Anchor") in
+      let* () = Pw.press_all env ["End"; "Enter"] in
+      let* () = Pw.wait_for env (sidebar ^ "[data-testid='block editor']:focus:not(#edit-block-" ^ uuid anchor ^ ")") in
+      discard sidebar key in
+    let* () = sidebar_draft "Enter" in
+    sidebar_draft "Escape");
+
   test "library-backspace-removes-only-the-new-blank-page" (fun env ->
     let* () = library env in
     let* () = add env "Anchor" in
@@ -145,7 +175,7 @@ let () =
     let* () = row env "Anchor" in
     E2e_assert.have_count env (main ^ ".ls-block[id^=ls-block-]") 1);
 
-  test "library-backspace-removes-blanks-on-either-side-of-a-bracketed-title" (fun env ->
+  test "library-backspace-and-delete-remove-blanks-on-either-side-of-a-bracketed-title" (fun env ->
     let* () = library env in
     let name = "Plan [draft]" in
     let* () = add env name in
@@ -155,19 +185,19 @@ let () =
       let* () = Pw.click env (main ^ title name) in
       let* () = Pw.press_all env [key; "Enter"] in
       Pw.wait_for env (main ^ "[data-testid='block editor']:focus:not(" ^ editor ^ ")") in
-    let remove_blank () =
-      let* () = Pw.press env "Backspace" in
+    let remove_blank key =
+      let* editing = Util.editing_uuid env in
+      let* () = Pw.press env key in
       let* () = E2e_assert.have_count env (main ^ ".ls-block[id^=ls-block-]") 1 in
       let* () = Pw.wait_for env (editor ^ ":focus") in
+      let* block = Api.ls_api_call env "editor.getBlock" [|Api.str (Option.get editing)|] in
+      Fest.equal (Js.Json.test block Js.Json.Null) true Fest.expect;
       let* () = Pw.press_all env ["Escape"; "Escape"] in
       row env name in
     let* () = insert_blank "End" in
-    let* () = remove_blank () in
+    let* () = remove_blank "Backspace" in
     let* () = insert_blank "Home" in
-    let* () = Pw.press_all env ["Escape"; "Escape"] in
-    let* () = Pw.click env (main ^ title name) in
-    let* () = Pw.press env "Home" in
-    let* () = remove_blank () in
+    let* () = remove_blank "Delete" in
     let* () = Pw.refresh env in
     let* () = row env name in
     let* tree = Api.ls_api_call env "editor.getPageBlocksTree" [|Api.str "Library"|] in
