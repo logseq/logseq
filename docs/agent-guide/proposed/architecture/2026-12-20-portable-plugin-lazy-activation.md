@@ -191,7 +191,7 @@ Changing settings in the manager persists the value. It activates an inactive pl
 
 Activation must preserve the original action. A trigger is a typed value, not only a plugin id. It contains the trigger kind, contribution key when one exists, invocation payload, captured context, and package generation. Renderer triggers carry the slot, macro name, arguments, and block UUID. Asset triggers carry the asset type and operation. Host event triggers carry the event payload.
 
-For editor-facing chrome triggers, the host captures selection synchronously before showing any surface. It still drains pending editor input before invoking the plugin. The activation completion replays the original key with that captured context.
+A plugin shortcut activation consumes the key event synchronously. It never falls through to text input or another handler while the plugin activates. For editor-facing chrome triggers, the host captures selection synchronously before showing any surface. It still drains pending editor input before invoking the plugin. The activation completion replays the original key with that captured context.
 
 Editor command activation captures the autocomplete trigger position, caret, selection, block identity, and editor generation before activation. The host revalidates that invocation context before replaying the command. A changed block, editor generation, focus owner, or composition state makes the invocation stale and cancels it without writing. The first activation must present a non-destructive loading affordance because there is no declared surface for most editor commands.
 
@@ -304,6 +304,7 @@ Acceptance requires behavior evidence, not only type checks:
 - a full trigger queue drops the newest invocation and records a diagnostic
 - many visible renderer slots during activation create one runtime and do not flood the invocation queue
 - command palette, shortcut, block context menu, editor command, renderer, and asset triggers each activate their owner
+- a shortcut activation consumes the original key event without falling through to editing
 - a renderer plugin that does not subscribe to `macro-render` fails activation with a key-specific diagnostic
 - an editor command invocation whose block, generation, focus owner, or composition state changed before activation completes cancels without writing
 - conflicting shortcuts, renderer tokens, and asset extensions activate no owner until the user chooses one
