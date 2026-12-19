@@ -2539,18 +2539,33 @@ let asset_block_map block =
   | None | Some Nil -> false
   | Some _ -> true
 
-let asset_replaceable_placeholder db (target : entity) =
+let unreferenced_placeholder ?(extra_attrs = []) db (target : entity) =
+  let allowed_attrs =
+    [ "block/uuid"; "block/title"; "block/parent"; "block/page"; "block/order"
+    ; "block/created-at"; "block/updated-at"; "block/tx-id"
+    ; "logseq.property/created-by-ref"; "logseq.property/updated-by-ref" ]
+    @ extra_attrs
+  in
   datoms db Eavt ~e:target.id ()
-  |> Seq.for_all (fun (d : datom) ->
-      match d.a with
-      | "block/uuid" | "block/title" | "block/parent" | "block/page" | "block/order"
-      | "block/created-at" | "block/updated-at" | "block/tx-id"
-      | "logseq.property/created-by-ref" | "logseq.property/updated-by-ref" -> true
-      | _ -> false)
+  |> Seq.for_all (fun (d : datom) -> List.mem d.a allowed_attrs)
   && not (List.exists (fun (attr, attr_schema) ->
       attr_schema.value_type = Some RefType
       && not (Seq.is_empty (datoms db Avet ~a:attr ~v:(Ref target.id) ())))
       (schema db))
+
+let asset_replaceable_placeholder db (target : entity) =
+  unreferenced_placeholder db target
+
+let empty_library_page db (page : entity) =
+  Ldb.string_value page "block/name" = Some ""
+  && (match Ldb.string_value page "block/title" with
+      | None -> true
+      | Some title -> Unicode.trim title = "")
+  && Ldb.internal_page page
+  && List.length (Ldb.values page "block/tags") = 1
+  && Entity_view.page_in_library db (Entity_view.of_entity page)
+  && unreferenced_placeholder db page
+       ~extra_attrs:[ "block/name"; "block/tags"; "block/refs" ]
 
 let lookup_block_uuid = function
   | Ref_to (Lookup_ref ("block/uuid", Uuid uuid)) -> Some uuid
@@ -3090,6 +3105,31 @@ let del_in_txs (db : db) (txs_state : txs_state) (block_uuid : string) : unit =
       txs_push txs_state (retract_txs @ detach_page_txs)
   | None -> ()
 
+let validate_page_detachments db blocks =
+  let pages =
+    List.filter
+      (fun (page : entity) ->
+        Ldb.internal_page page
+        && Ldb.value page "block/parent" <> None
+        && (match Ldb.string_value page "block/title" with
+            | Some title -> Unicode.trim title <> ""
+            | None -> false))
+      blocks
+  in
+  if pages <> [] then (
+    let retract_parents =
+      List.map
+        (fun (page : entity) -> RetractAttr (Entity_id page.id, "block/parent"))
+        pages
+    in
+    let detached_db = Datascript.db_with retract_parents db in
+    List.iter
+      (fun (page : entity) ->
+        let detached_entity = Ldb.ent_of_id detached_db page.id in
+        Outliner_validate.validate_unique_by_name_and_tags detached_db
+          (Ldb.string_value page "block/title") detached_entity None)
+      pages)
+
 (* delete-blocks *)
 let delete_blocks (db : db) (blocks : Block_map.t list) : tx_result =
   let top_level =
@@ -3119,6 +3159,7 @@ let delete_blocks (db : db) (blocks : Block_map.t list) : tx_result =
          (Outliner_validate.notification_payload
             ~message:"Built-in nodes can't be deleted."
             ~i18n_key:"node/built-in-cant-delete-error" ~i18n_args:[]));
+  validate_page_detachments db top_level;
   (match top_level with
    | [] -> ()
    | _ ->
@@ -4010,7 +4051,21 @@ let insert_blocks_result_map (r : tx_result) (bms : Block_map.t list)
 let delete_blocks_conn (conn : conn) (blocks : Block_map.t list)
     (opts_entry : Block_map.t) : tx_result option =
   op_transact "delete-blocks"
-    (fun () -> Some (delete_blocks (Conn.db conn) blocks))
+    (fun () ->
+      if Block_map.bool_attr opts_entry "discard-empty-library-page?" = Some true
+      then (
+        let db = Conn.db conn in
+        let drafts =
+          filter_top_level_blocks db blocks
+          |> List.filter (empty_library_page db)
+        in
+        Some
+          { tx_data =
+              List.map
+                (fun (page : entity) -> RetractEntity (Entity_id page.id))
+                drafts
+          ; tx_meta = [] })
+      else Some (delete_blocks (Conn.db conn) blocks))
     [ Ref 0; bmaps_arg blocks; opts_arg opts_entry ]
     conn
 

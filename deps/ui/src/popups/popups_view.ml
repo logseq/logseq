@@ -1547,6 +1547,8 @@ let place_editor_caret_at_point block_id x y =
 let handle_contextmenu st (ev : Ui_services.ev) =
   match ev.Ui_services.target with
   | None -> ()
+  | Some el when el.Ui_services.closest ".property-k.jtrigger" <> None ->
+      ev.Ui_services.prevent_default ()
   | Some el -> (
       let scope = Editor_actions.scope_of_el el in
       let selected () =

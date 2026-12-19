@@ -355,7 +355,7 @@ let test_graph_upload_replaces_main_content () =
       let run finish =
         let pending, resolve, reject = Js.Promise.pending () in
         request := pending;
-        let upload = Graphs_ops.upload repo in
+        let upload = Graphs_ops.upload ~graph_e2ee:true repo in
         settle ();
         check "The upload screen replaces the current route while upload is pending"
           (visible upload_label && not (visible route_label));

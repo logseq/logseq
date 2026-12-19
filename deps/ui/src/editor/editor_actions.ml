@@ -862,6 +862,22 @@ let rec drain_exit_input () =
         replay_focus_action action rest;
         drain_exit_input ()
 
+(* cljs insert-as-sibling?: every insert on the Library page lands as a
+   sibling *page* — library children are always page-typed *)
+let library_context () =
+  match (Runtime.model ()).Model.route_page with
+  | Some p -> p.Model.page_is_library
+  | None -> false
+
+let blank_library_entry e block buf =
+  block.Model.block_is_page && String.trim buf = ""
+  && String.trim block.block_title = "" && String.trim e.S.base = ""
+  && not (Edit_model.composing e.S.model) && library_context ()
+
+let discard_library_entry uuid =
+  Option.iter Ops.release_save (Ops.take_pending_save_for uuid);
+  Ops.apply_and_refresh [ Ops.delete_blocks ~discard_empty_library_page:true [uuid] ]
+
 let rec exit_edit ~select =
   if not (Option.exists initial_click_pending (S.editing_uuid ())) then drain_exit_input ();
   let before = S.editing () in
@@ -880,6 +896,10 @@ let rec exit_edit ~select =
         last_edit_uuid := Some e.uuid;
         cancel_pending_focus ();
         let buf = Ops.trim_title e.uuid (live_buffer e.uuid) in
+        let discard =
+          Option.exists (fun b -> blank_library_entry e b buf) (S.find e.uuid)
+        in
+        let select = select && not discard in
         let finish_exit () =
           match S.editing () with
           (* same session + same buffer text: safe to exit. Physical
@@ -937,7 +957,13 @@ let rec exit_edit ~select =
         in
         (* Exit belongs to the editing session, even when its route changes
            while the save is pending. A newer session must remain intact. *)
-        let p = commit_result ~after:finish_exit e.uuid buf in
+        let p =
+          if discard then (
+            let* () = discard_library_entry e.uuid in
+            finish_exit ();
+            Js.Promise.resolve ())
+          else commit_result ~after:finish_exit e.uuid buf
+        in
         run_structure ~restore:(Some e) p (fun () -> ())
 
 (* click outside the editor commits without selecting *)
@@ -1126,13 +1152,6 @@ let drop_own_order_list uuid block buffer parent =
   | Some (Some parent, index) ->
       not (has_own_order_list parent && can_outdent_empty uuid parent index)
   | _ -> true
-
-(* cljs insert-as-sibling?: every insert on the Library page lands as a
-   sibling *page* — library children are always page-typed *)
-let library_context () =
-  match (Runtime.model ()).Model.route_page with
-  | Some p -> p.Model.page_is_library
-  | None -> false
 
 (* optimistic model edits apply to whichever store the block lives in:
    the standalone page route, or the day page inside current_journals.
@@ -1399,7 +1418,7 @@ let split_at_cursor uuid =
       mark "entry";
       let buf = e.S.buffer
       and pos, selection_end = sel_span_of e.S.model in
-      if Option.is_some successor_scope && String.trim buf = "" then
+      if blank_library_entry e b buf || (Option.is_some successor_scope && String.trim buf = "") then
         exit_edit ~select:false
       else if (ordered_block b && String.trim buf = "")
               || drop_own_order_list uuid b buf parent then (
@@ -1681,6 +1700,9 @@ let merge_prev uuid =
           let buf = live_buffer uuid in
           if preserve_empty_title b then ()
           else if ordered_block b then remove_number e buf
+          else if blank_library_entry e b buf then
+            with_focus_after ~restore:(Some e) prev_uuid (String.length prev.block_title)
+              (discard_library_entry uuid)
           else if not (boundary_merge_allowed b prev) then ()
           else match empty_previous_splice e prev prev_uuid with
           | Some () ->

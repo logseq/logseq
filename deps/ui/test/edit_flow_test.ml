@@ -96,7 +96,8 @@ let rec block_w (b : Model.block) : W.t =
     ; W.Keyword "block/title", W.String b.Model.block_title
     ; W.Keyword "block/children",
       W.List (List.map block_w b.Model.block_children)
-    ] @ Option.to_list (Option.map (fun order_type ->
+    ] @ (if b.block_is_page then [W.Keyword "block/name", W.String b.block_title] else [])
+      @ Option.to_list (Option.map (fun order_type ->
       W.Keyword "logseq.property/order-list-type", W.String order_type) b.block_order_list))
 
 let page_w (p : Model.page) : W.t =
@@ -1433,6 +1434,55 @@ let test_fast_numbered_enter (h : host) =
     ((editing_now ()).S.uuid = inserted && List.mem "remove-block-property" (op_names ())
      && Option.is_some (S.find inserted) && current_titles () = ["test"; ""; "next"]
      && List.length (List.filter ((=) "insert-blocks") (op_names ())) = 1);
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_library_empty_entry_discard_ops (h : host) =
+  let* () = settle h 40 in
+  let stage_library blocks =
+    let p = { (Test_check.page blocks) with Model.page_is_library = true } in
+    h.stage (Some p);
+    Runtime.send (Action.Page_loaded p)
+  in
+  let entry uuid title =
+    { (Test_check.block uuid title) with Model.block_is_page = true }
+  in
+  let discard_delete_ops uuid =
+    List.filter
+      (fun op ->
+        match op with
+        | W.Array
+            [ W.Keyword "delete-blocks"
+            ; W.Array [ W.List ids; opts ] ] ->
+            List.mem (W.Uuid uuid) ids
+            && W.get opts "discard-empty-library-page?" = Some (W.Bool true)
+        | _ -> false)
+      !ops
+  in
+  stage_library [ entry "library-draft" "" ];
+  set_editing ~uuid:"library-draft" ~buffer:"" ~caret:0 ~base:"";
+  install_worker ~repo:h.repo h;
+  Editor_keys.apply_input "library-draft" (EI.Key (EM.key_ev "Enter", false));
+  let* () = h.wait_ms 25 in
+  let* () = settle h 80 in
+  check "Enter on an untouched Library entry exits editing"
+    (S.editing () = None);
+  check "Enter on an untouched Library entry emits a safe discard"
+    (List.length (discard_delete_ops "library-draft") = 1
+     && not (List.mem "insert-blocks" (op_names ())));
+  check "Enter on an untouched Library entry removes the row"
+    (current_titles () = []);
+  reset_editor ();
+  stage_library [ entry "library-existing" "Existing"; entry "library-backspace" "" ];
+  set_editing ~uuid:"library-backspace" ~buffer:"" ~caret:0 ~base:"";
+  install_worker ~repo:h.repo h;
+  Editor_keys.apply_input "library-backspace" (EI.Key (EM.key_ev "Backspace", false));
+  let* () = h.wait_ms 25 in
+  let* () = settle h 80 in
+  check "Backspace on an untouched Library entry emits a safe discard"
+    (List.length (discard_delete_ops "library-backspace") = 1);
+  check "Backspace on an untouched Library entry removes only that row"
+    (current_titles () = [ "Existing" ]);
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -4907,6 +4957,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_exit_during_input h in
   let* () = test_fast_numbered_enter h in
   let* () = test_fast_enter_backspace_empty_new_block h in
+  let* () = test_library_empty_entry_discard_ops h in
   let* () = test_delete_merge_next h in
   let* () = test_modified_delete_boundary h in
   let* () = test_continuous_delete_xfail h in

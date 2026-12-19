@@ -870,3 +870,64 @@ let () =
     let* () = Pw.click env "span.cloze" in
     let* () = Pw.wait_for env "span.cloze-revealed" in
     Fixtures.validate_graph env)
+
+(* clj-e2e slash-command-forward-delete-test — a forward delete that
+   leaves the bare "/" trigger before a whitespace tail dismisses the
+   menu without changing the query, so Enter splits the block instead of
+   being eaten by the popup. *)
+let () =
+  Fest.Promise.test "slash-command-forward-delete-test" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = Block.new_block env "x " in
+    let* () = Util.move_cursor_to_start env in
+    let* () = Util.press_seq env "/" in
+    let* () = Pw.wait_for env ".cp__commands-slash" in
+    let* before = Util.editing_uuid env in
+    let* () = Keyboard.press_in_editor env "Delete" in
+    let* _ = Util.wait_edit_content env "/ " in
+    let* () = Pw.wait_for_hidden env ".cp__commands-slash" in
+    let* () = Keyboard.enter env in
+    let* after = Util.editing_uuid env in
+    Fest.deep_equal (after <> before && after <> None) true Fest.expect;
+    let* _ = Util.wait_edit_content env "" in
+    Fixtures.validate_graph env)
+
+(* clj-e2e heading-enter-before-keyup-test — Enter selects the command
+   matching the still-held key's input, before that key's keyup. *)
+let () =
+  Fest.Promise.test "heading-enter-before-keyup-test" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = Block.new_block env "Fast heading " in
+    let* () = Util.press_seq env "/h" in
+    let* () =
+      Pw.wait_for env "a.menu-link.chosen:has-text('Heading 1')"
+    in
+    let keyboard = Playwright.page_keyboard (Pw.page env) in
+    let* () = Playwright.keyboard_down keyboard "3" in
+    let* () = Keyboard.enter env in
+    let* () = Playwright.keyboard_up keyboard "3" in
+    let* _ = Util.wait_edit_content env "Fast heading " in
+    let* () = Util.exit_edit env in
+    let* _ =
+      E2e_assert.is_visible env
+        "h3.block-title-wrap.as-heading:has-text('Fast heading')"
+    in
+    Fixtures.validate_graph env)
+
+(* cljs search_fuzzy_test: /time ranks the command named Current time
+   above the other Time & date group members. *)
+let () =
+  Fest.Promise.test "slash-time-ranking-test" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = Block.new_block env "" in
+    let* () = Util.press_seq env "/time" in
+    let* () =
+      Pw.wait_for env "a.menu-link.chosen:has-text('Current time')"
+    in
+    let* _ = E2e_assert.is_hidden env "a.menu-link.chosen:has-text('Tomorrow')" in
+    let* () = Keyboard.esc env in
+    let* () = Pw.wait_for_hidden env "#ui__ac" in
+    Fixtures.validate_graph env)

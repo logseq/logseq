@@ -661,8 +661,8 @@ let retry_asset_upload repo : unit Db_worker_effect.t =
 let rehydrate_large_titles_from_db repo graph_id =
   Sync_apply.rehydrate_large_titles_from_db repo graph_id
 
-let upload_graph repo =
-  Db_worker_effect.catch (Sync_upload.upload_graph repo) (fun error ->
+let upload_graph ?graph_e2ee repo =
+  Db_worker_effect.catch (Sync_upload.upload_graph ?graph_e2ee repo) (fun error ->
       Sync_upload.update_upload_progress
         (Wire.Map
            [ Wire.Keyword "sub-type", Wire.Keyword "upload-completed"
