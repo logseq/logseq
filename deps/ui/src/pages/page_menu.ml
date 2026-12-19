@@ -9,10 +9,11 @@ open Promise_ext
 
 
 (* cljs dropdown-menu-item renders its :icon before the title *)
-let icon_item ?(data_attrs = []) key label icon_name on_click =
-  Menu_item.el ~key ~label ~data_attrs
+let icon_item ?(data_attrs = []) ?disabled key label icon_name on_click =
+  Menu_item.el ~key ~label ~data_attrs ?disabled
     ~icon:(Icons.name_ref icon_name)
     ~on_click ()
+  |> Ui_components.with_props [Ui_components.Prop.disabled_opacity 0.5]
 
 let separator key = Menu_item.separator ~key ~mv:4 ~mh:(-4) ()
 
@@ -289,7 +290,7 @@ let global_items () =
         Sidebar_state.open_dialog "settings")
   ]
   @ (if Settings_state.plugin_system () then
-       [ icon_item "plugins" (I18n.t "nav/plugins") "apps" (fun () ->
+       [ icon_item ~disabled:true "plugins" (I18n.t "nav/plugins") "apps" (fun () ->
              close ();
              Sidebar_state.open_dialog "plugins") ]
      else [])
