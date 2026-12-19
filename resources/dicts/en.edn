@@ -1265,6 +1265,7 @@
  :page.convert/tag-to-page-duplicate "A page with the name \"{1}\" already exists."
  :page.convert/tag-to-page-has-children "This tag cannot be converted because it has tag children. All tag children must be removed or converted before converting this tag."
 
+ :page.delete/batch-confirm-action "Delete {1} pages"
  :page.delete/batch-confirm-title "Are you sure you want to delete these pages? Properties and tags will be permanently deleted and pages will be moved to Recycle."
  :page.delete/confirm-title "Are you sure you want to delete this page?"
  :page.delete/incoming-links-warning "Links from other pages to pages moved to Recycle will become plain text. Restoring a page will not restore those links."
@@ -2133,6 +2134,7 @@
 
  :view/add-new-view "Add new view"
  :view/all "All"
+ :view/clear-search "Clear search"
  :view/error "View error:"
  :view/export-edn "Export EDN"
  :view/linked-references "Linked references"
@@ -2140,6 +2142,7 @@
  :view/new-property "New property"
  :view/new-view "New view"
  :view/no-matching-rows "No rows match these filters"
+ :view/no-search-results "No results for “{1}” in this view"
  :view/rename "Rename"
  :view/results "Results:"
  :view/unlinked-references "Unlinked references"
@@ -2206,6 +2209,7 @@
  :view.table/select-row "Select row"
  :view.table/selected-count "Selected: {1}"
  :view.table/selection-actions-label "Selection actions"
+ :view.table/show-backlink-count "Show exact backlink count"
  :view.table/sort-ascending "Sort ascending"
  :view.table/sort-descending "Sort descending"
  :view.table/sort-groups-by "Sort groups by"

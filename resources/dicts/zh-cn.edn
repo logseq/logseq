@@ -1260,6 +1260,7 @@
  :page.convert/tag-to-page-duplicate "页面“{1}”已存在。"
  :page.convert/tag-to-page-has-children "此标签无法转换，因为它仍有子标签。必须先移除或转换所有子标签，才能转换此标签。"
 
+ :page.delete/batch-confirm-action "删除 {1} 个页面"
  :page.delete/batch-confirm-title "确定要删除这些页面吗？属性和标签将被永久删除，页面将被移入回收站。"
  :page.delete/confirm-title "确认要删除此页面吗？"
  :page.delete/incoming-links-warning "页面移入回收站后，其他页面中指向它的链接会变成普通文本。恢复页面时，这些链接不会恢复。"
@@ -2125,6 +2126,7 @@
 
  :view/add-new-view "添加新视图"
  :view/all "全部"
+ :view/clear-search "清除搜索"
  :view/error "视图错误："
  :view/export-edn "导出 EDN"
  :view/linked-references "已链接的引用"
@@ -2132,6 +2134,7 @@
  :view/new-property "新建属性"
  :view/new-view "新建视图"
  :view/no-matching-rows "没有符合这些筛选条件的行"
+ :view/no-search-results "当前视图中没有与“{1}”匹配的结果"
  :view/rename "重命名"
  :view/results "结果："
  :view/unlinked-references "未链接的引用"
@@ -2198,6 +2201,7 @@
  :view.table/select-row "选择行"
  :view.table/selected-count "已选中：{1}"
  :view.table/selection-actions-label "选择操作"
+ :view.table/show-backlink-count "显示准确的反向链接数量"
  :view.table/sort-ascending "升序排列"
  :view.table/sort-descending "降序排列"
  :view.table/sort-groups-by "分组排序依据"

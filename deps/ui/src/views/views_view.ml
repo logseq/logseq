@@ -153,7 +153,9 @@ let body_equal ~live_rows (a : V.vstate) (b : V.vstate) =
   && a.V.group_sort_by = b.V.group_sort_by
   && a.V.group_desc = b.V.group_desc
   && a.V.sorting = b.V.sorting
-  && (a.V.data <> Wr.VEmpty || a.V.loading = b.V.loading)
+  && (Wr.has_rows a.V.data ||
+      (a.V.loading = b.V.loading && a.V.input = b.V.input
+       && (a.V.filters = []) = (b.V.filters = [])))
   && a.V.query_rows = b.V.query_rows
   && a.V.query_scalar_rows = b.V.query_scalar_rows
   && a.V.query_view = b.V.query_view

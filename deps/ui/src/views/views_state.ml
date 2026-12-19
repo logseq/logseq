@@ -820,8 +820,24 @@ let ops () =
   | Some o -> o
   | None -> failwith "views: ops not installed"
 
+let search_input_id inst = "vsearch-" ^ string_of_int inst.id
+
+(* A changed result set invalidates both explicit selection and select-all.
+   Keep the old rows visible, but do not allow actions until the response lands. *)
+let change_result_scope inst s =
+  if inst.kind = KAllPages then
+    { (table_clear_selection s) with loading = true; table_offset = None; edited_row = None }
+  else s
+
+let clear_search inst ~close =
+  let filtered = (get inst).input <> "" in
+  update inst (fun s ->
+    let s = if filtered then change_result_scope inst s else s in
+    { s with input = ""; search_open = not close });
+  if filtered then (ops ()).o_refresh inst
+
 let set_filters inst filters filters_or =
-  update inst (fun s -> { s with filters; filters_or });
+  update inst (fun s -> { (change_result_scope inst s) with filters; filters_or });
   persist_filters inst;
   (ops ()).o_refresh inst
 
