@@ -3105,16 +3105,20 @@ let del_in_txs (db : db) (txs_state : txs_state) (block_uuid : string) : unit =
       txs_push txs_state (retract_txs @ detach_page_txs)
   | None -> ()
 
-let validate_page_detachments db blocks =
+let validate_page_detachments db txs =
   let pages =
-    List.filter
+    List.filter_map
+      (function
+        | RetractAttr (Entity_id id, "block/parent") -> Ldb.ent_of_id db id
+        | _ -> None)
+      txs
+    |> List.filter
       (fun (page : entity) ->
         Ldb.internal_page page
         && Ldb.value page "block/parent" <> None
         && (match Ldb.string_value page "block/title" with
             | Some title -> Unicode.trim title <> ""
             | None -> false))
-      blocks
   in
   if pages <> [] then (
     let retract_parents =
@@ -3159,7 +3163,6 @@ let delete_blocks (db : db) (blocks : Block_map.t list) : tx_result =
          (Outliner_validate.notification_payload
             ~message:"Built-in nodes can't be deleted."
             ~i18n_key:"node/built-in-cant-delete-error" ~i18n_args:[]));
-  validate_page_detachments db top_level;
   (match top_level with
    | [] -> ()
    | _ ->
@@ -3236,6 +3239,7 @@ let delete_blocks (db : db) (blocks : Block_map.t list) : tx_result =
          (List.filter_map
             (fun id -> page_updated_at_tx db (Some id))
             container_eids));
+  validate_page_detachments db txs_state.txs;
   { tx_data = List.rev txs_state.txs; tx_meta = [] }
 
 (* ---------- move-blocks ---------- *)

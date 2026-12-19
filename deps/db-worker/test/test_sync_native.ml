@@ -744,14 +744,28 @@ let () =
         (List.rev !calls = [ "snapshot-metadata"; "e2ee-preflight"; "snapshot-stream" ]))
     ~finally:clear_sync_hooks
 
+let record_transfer_events () =
+  let log_events = ref [] in
+  Broadcast.set_post_fn (fun ~kind ~payload ->
+      if kind = "rtc-log" then
+        match Transit_codec.of_string payload with
+        | Wire.Array [ _; m ] | Wire.List [ _; m ] ->
+            (match wire_get "sub-type" m with
+             | Some (Wire.Keyword s) -> log_events := s :: !log_events
+             | _ -> ())
+        | _ -> ());
+  log_events
+
 let () =
   let repo = "repo-upload-explicit-unencrypted" in
+  let events = record_transfer_events () in
+  let listing, resolve_listing = Db_worker_effect.wait () in
   let preflights = ref [] and create_e2ee = ref None and rsa_calls = ref 0 in
   let fetch url ?(meth = "GET") ?(headers = []) ?body ?response_schema:_
       ?error_schema:_ () : Wire.t Db_worker_effect.t =
     ignore (url, headers);
     if meth = "GET" then
-      Db_worker_effect.pure (Wire.Map [ kw "graphs", Wire.Array [] ])
+      listing
     else begin
       create_e2ee := Option.bind body (fun payload ->
         Wire.get "graph-e2ee?" (Json_codec.parse payload));
@@ -775,28 +789,36 @@ let () =
         let schema = Datascript.schema_of_edn_string
             "{:db/ident {:db/unique :db.unique/identity}}" in
         Worker_state.set_datascript_conn repo (Datascript.create_conn ~schema ());
-        ignore
-          (await_error
-             (Dispatcher.invoke "thread-api/db-sync-upload-graph"
-                [ Wire.String repo; Wire.Bool false ]));
+        let upload encrypted =
+          Dispatcher.invoke "thread-api/db-sync-upload-graph"
+            [ Wire.String repo; Wire.Bool encrypted ]
+        in
+        let first = upload false in
+        let retry = upload false in
+        let conflict = await_error (upload true) in
+        check "a conflicting encryption choice cannot join the active upload"
+          (match conflict with
+           | Failure message -> message = "Graph setup has a different encryption setting"
+           | _ -> false);
+        check "rejecting a conflicting request leaves the original upload active"
+          (not (List.mem "upload-completed" !events));
+        Db_worker_effect.wakeup resolve_listing (Wire.Map [ kw "graphs", Wire.Array [] ]);
+        let first_error = await_error first in
+        check "the same encryption choice shares the upload result"
+          (await_error retry = first_error);
+        check "an upload failure completes progress once for all callers"
+          (List.filter (String.equal "upload-completed") !events = [ "upload-completed" ]);
         check "explicit unencrypted upload choice reaches graph creation"
           (!preflights = [ false ]
            && !create_e2ee = Some (Wire.Bool false)
            && !rsa_calls = 0)))
     ~finally:(fun () ->
       Worker_state.drop_datascript_conn repo;
+      Broadcast.set_post_fn (fun ~kind:_ ~payload:_ -> ());
       clear_sync_hooks ())
 
 let () =
-  let log_events = ref [] in
-  Broadcast.set_post_fn (fun ~kind ~payload ->
-      if kind = "rtc-log" then
-        match Transit_codec.of_string payload with
-        | Wire.Array [ _; m ] | Wire.List [ _; m ] ->
-            (match wire_get "sub-type" m with
-             | Some (Wire.Keyword s) -> log_events := s :: !log_events
-             | _ -> ())
-        | _ -> ());
+  let log_events = record_transfer_events () in
   let fetch url ?(meth = "GET") ?(headers = []) ?body:_ ?response_schema
       ?error_schema:_ () : Wire.t Db_worker_effect.t =
     ignore (url, meth, headers);

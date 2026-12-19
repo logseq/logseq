@@ -4028,6 +4028,44 @@ let test_delete_blocks_detaching_page_rejects_duplicate_root () =
      | Some parent_after -> parent_after.id = parent.id
      | None -> false)
 
+let test_delete_blocks_container_nested_page_rejects_duplicate_root () =
+  let container_uuid = gen_uuid () in
+  let nested_uuid = gen_uuid () in
+  let conn =
+    create_conn_with_blocks
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "collision" }; blocks = [] }
+        ; { page = { default_page with pg_title = Some "p1" }
+          ; blocks =
+              [ { default_block with
+                  b_uuid = Some container_uuid
+                ; b_title = Some "container" } ] } ]
+      ()
+  in
+  let container = entity_by_uuid_exn conn container_uuid in
+  let container_ref = Db_test_util.(Vec [ Kw "block/uuid"; Uuid container_uuid ]) in
+  let now_ms = int_of_float (now ()) in
+  transact_maps conn
+    [ Db_test_util.
+        [ "block/uuid", Uuid nested_uuid
+        ; "block/name", Str "collision"
+        ; "block/title", Str "Collision"
+        ; "block/created-at", Int64 now_ms
+        ; "block/updated-at", Int64 now_ms
+        ; "block/tags", Set_ [ Kw "logseq.class/Page" ]
+        ; "block/parent", container_ref
+        ; "block/order", Str "a0" ] ];
+  expect_notification "deleting a container must not detach a nested page into a duplicate root"
+    ~i18n_key:"page.validation/duplicate-name"
+    (fun () -> delete_blocks_bang conn [ container ] ());
+  check "rejected container deletion keeps the container"
+    (entity_by_uuid conn container_uuid <> None);
+  let nested_after = entity_by_uuid_exn conn nested_uuid in
+  check "rejected container deletion keeps the nested page parent"
+    (match Ldb.ref_ent nested_after "block/parent" with
+     | Some parent -> parent.id = container.id
+     | None -> false)
+
 let test_delete_blocks_discard_empty_library_page_rechecks_live_entity () =
   let library_uuid = "00000004-1294-7765-6000-000000000000" in
   let parent_ref = Db_test_util.(Vec [ Kw "block/uuid"; Uuid library_uuid ]) in
@@ -4099,6 +4137,7 @@ let core_cases : unit Alcotest.test_case list =
     Alcotest.test_case "move-nested-pages-up-down-click-order" `Quick test_move_nested_pages_up_down_click_order;
     Alcotest.test_case "delete-blocks-hard-retracts-subtree" `Quick test_delete_blocks_hard_retracts_subtree;
     Alcotest.test_case "delete-blocks-detaching-page-rejects-duplicate-root" `Quick test_delete_blocks_detaching_page_rejects_duplicate_root;
+    Alcotest.test_case "delete-blocks-container-nested-page-rejects-duplicate-root" `Quick test_delete_blocks_container_nested_page_rejects_duplicate_root;
     Alcotest.test_case "delete-blocks-discard-empty-library-page-rechecks-live-entity" `Quick test_delete_blocks_discard_empty_library_page_rechecks_live_entity;
     Alcotest.test_case "delete-blocks-removes-range-comments-when-all-targets-are-deleted" `Quick test_delete_blocks_removes_range_comments_when_all_targets_are_deleted;
     Alcotest.test_case "delete-blocks-keeps-range-comments-when-some-targets-remain" `Quick test_delete_blocks_keeps_range_comments_when_some_targets_remain;

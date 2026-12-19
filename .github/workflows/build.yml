@@ -29,7 +29,8 @@ jobs:
               github.event.pull_request.head.repo.id != null &&
               github.event.pull_request.head.repo.id != github.event.repository.id &&
               contains(fromJSON('["NONE","FIRST_TIMER","FIRST_TIME_CONTRIBUTOR","CONTRIBUTOR"]'), github.event.pull_request.author_association)) ||
-             (contains(fromJSON(vars.CI_TRUSTED_AUTHOR_IDS), fromJSON(github.actor_id)) &&
+             (vars.CI_TRUSTED_AUTHOR_IDS != '' &&
+              contains(fromJSON(vars.CI_TRUSTED_AUTHOR_IDS), fromJSON(github.actor_id)) &&
               (github.event_name == 'push' ||
                contains(fromJSON(vars.CI_TRUSTED_AUTHOR_IDS), github.event.pull_request.user.id))))
             && 'ci-auto' || 'ci-review' }}
