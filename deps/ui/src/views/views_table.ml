@@ -697,8 +697,10 @@ let neighbor ~backward is_current items =
     | [] -> None in
   next (if backward then List.rev items else items)
 
-let table_cell_navigation inst ~group_key ~row_uuid ~rows ~column {key; _} =
+let table_cell_navigation ?activate inst ~group_key ~row_uuid ~rows ~column {key; _} =
   match key with
+  | " " | "Spacebar" ->
+      Option.iter (fun activate -> activate ()) activate
   | "ArrowLeft" | "ArrowRight" ->
       let state = V.get inst in
       let cells = List.filter (fun c -> c.V.c_id <> "select") (visible_columns state) in
@@ -758,6 +760,25 @@ let backlink_count inst uuid =
           ~label:(I.t "view.table/show-backlink-count") ~padding_horizontal:0 ~on_press:load [])
       (Signal.value count))
 
+let property_cell inst ~row_uuid ~blk (c : V.column) p value =
+  let row =
+    W.Map
+      [ (W.Keyword "property", p)
+      ; (W.Keyword "property-id", W.Keyword c.V.c_id)
+      ; (W.Keyword "value", value) ]
+  in
+  let pctx : Properties_value.ctx =
+    { owner_key = "view-" ^ string_of_int inst.V.id
+    ; jump_owner = Jump_state.owner
+        ~scope:("view-" ^ string_of_int inst.V.id) ~container:row_uuid
+    ; block_uuid = row_uuid
+    ; block_id = Properties_data.entity_id_of blk
+    ; refresh = refresh_cell inst row_uuid
+    ; is_page = is_page_row blk
+    ; class_schema = false }
+  in
+  pctx, row
+
 let cell_content inst ~row_uuid ~blk (c : V.column) : t =
   match c.V.c_id with
        | "select" -> select_cell inst ~row_uuid ~blk
@@ -771,22 +792,7 @@ let cell_content inst ~row_uuid ~blk (c : V.column) : t =
                (* cljs table cells are inline value editors — reuse the
                   property-panel cell on a row synthesized from the
                   column's property entity + this row's value *)
-               let row =
-                 W.Map
-                   [ (W.Keyword "property", p)
-                   ; (W.Keyword "property-id", W.Keyword c.V.c_id)
-                   ; (W.Keyword "value", cell_value blk c) ]
-               in
-               let pctx : Properties_value.ctx =
-                 { owner_key = "view-" ^ string_of_int inst.V.id
-                 ; jump_owner = Jump_state.owner
-                     ~scope:("view-" ^ string_of_int inst.V.id) ~container:row_uuid
-                 ; block_uuid = row_uuid
-                 ; block_id = Properties_data.entity_id_of blk
-                 ; refresh = refresh_cell inst row_uuid
-                 ; is_page = is_page_row blk
-                 ; class_schema = false }
-               in
+               let pctx, row = property_cell inst ~row_uuid ~blk c p (cell_value blk c) in
                let value = Properties_value.view ~table_view:true ~compact:true ~hover:None pctx row in
                (* Read-only inline fragments need a parent even in a recycled cell. *)
                if Properties_value.read_only_in_table p then inner_cell [value] else value
@@ -804,23 +810,7 @@ let cell_content inst ~row_uuid ~blk (c : V.column) : t =
                        ; (W.Keyword "block/title", W.String c.V.c_name)
                        ]
                    in
-                   let value_row =
-                     W.Map
-                       [ (W.Keyword "property", property)
-                       ; (W.Keyword "property-id", W.Keyword c.V.c_id)
-                       ; (W.Keyword "value", W.Array values)
-                       ]
-                   in
-                   let pctx : Properties_value.ctx =
-                     { owner_key = "view-" ^ string_of_int inst.V.id
-                     ; jump_owner = Jump_state.owner
-                         ~scope:("view-" ^ string_of_int inst.V.id) ~container:row_uuid
-                     ; block_uuid = row_uuid
-                     ; block_id = Properties_data.entity_id_of blk
-                     ; refresh = refresh_cell inst row_uuid
-                     ; is_page = is_page_row blk
-                     ; class_schema = false }
-                   in
+                   let pctx, value_row = property_cell inst ~row_uuid ~blk c property (W.Array values) in
                    Properties_value.node_view ~positioned:false ~jump_target:false
                      ~surface:`Tag_cell pctx value_row
                | _ -> prop_cell ~blk c))
@@ -887,13 +877,36 @@ let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item 
       let tab = if inst.V.kind = V.KAllPages && not Platform.desktop then "-1" else "0" in
       Some ["tabindex", tab; "data-table-keyboard-nav", "true"]
     else None in
+  let activate =
+    match c.V.c_prop with
+    | Some p when c.c_type = "checkbox" && not (Properties_value.read_only_in_table p) ->
+        Some (fun () ->
+          let row_uuid, blk = Signal.get item in
+          let pctx, row = property_cell inst ~row_uuid ~blk c p (cell_value blk c) in
+          Properties_value.toggle_checkbox (Properties_value.with_refresh ~table_view:true pctx) row)
+    | _ -> None in
+  (* A save can move a row between groups. Keep the logical cell while
+     the old and new groups exchange their mounted rows. *)
+  let on_focus_within focused =
+    let target = Some (group_key, fst (Signal.get item), c.V.c_id) in
+    let current = (V.get inst).V.table_cell_focus in
+    if focused <> (current = target) then
+      V.update inst (fun s -> {s with V.table_cell_focus = if focused then target else None}) in
+  let on_appear =
+    match (V.get inst).V.table_cell_focus with
+    | Some (_, uuid, ident) when ident = c.c_id && fst (Signal.get item) = uuid ->
+        Some (fun () ->
+          match Ui_services.dom_active_element () with
+          | Some active when active.tag () = "BODY" -> focus_cell inst ~group_key uuid c
+          | _ -> ())
+    | _ -> None in
   let cell =
-    row ?height ~cross:(if c.V.c_id = "file" then `start else `center)
+    row ~on_focus_within ?on_appear ?height ~cross:(if c.V.c_id = "file" then `start else `center)
       ~accessibility_identifier:(reactive (fun (uuid, _) ->
         cell_id inst ~group_key uuid c.V.c_id) item)
       ?data_attrs
       ~on_navigation_key:(fun event ->
-        table_cell_navigation inst ~group_key ~row_uuid:(fst (Signal.get item))
+        table_cell_navigation ?activate inst ~group_key ~row_uuid:(fst (Signal.get item))
           ~rows ~column:c event)
       [ content ] in
   let cell = if Option.is_some data_attrs then cell else Ui_parts.string_prop L.DataAttrs ~value_signal:attrs cell in

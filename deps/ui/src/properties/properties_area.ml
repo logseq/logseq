@@ -668,7 +668,9 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
            ~on_appear:(fun _ ->
              if !restore_control_focus then begin
                restore_control_focus := false;
-               Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id nav_id)
+               if Property_navigation.control_visible nav_id then
+                 Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id nav_id)
+               else focus_row ()
              end)
            ~on_press:(fun _ -> press ()) [])]) in
   let pill ~variant ~expanded prow =

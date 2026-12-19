@@ -1054,19 +1054,22 @@ let text_edit_cell ?(jump_target = true) ?(compact = false) ?successor_scope ctx
                ~owner:ctx.jump_owner ~activate content)
          (Editor_state.editing_target_sig ()) ]))
 
+let write_checkbox ctx row checked =
+  let ident = D.row_ident row |> Option.value ~default:"" in
+  set_picker_value ctx ~ident ~value:(W.Bool checked)
+
+let toggle_checkbox ctx row =
+  let row = D.row_with_effective_value row in
+  let checked = match D.row_value row with W.Bool b -> b | _ -> false in
+  write_checkbox ctx row (not checked)
+
 let checkbox_view ?(jump_target = true) ctx row : t =
-  let value = D.row_value row in
-  let checked = match value with W.Bool b -> b | _ -> false in
-  let activate () = set_picker_value ctx
-      ~ident:(D.row_ident row |> Option.value ~default:"") ~value:(W.Bool (not checked)) in
+  let checked = match D.row_value row with W.Bool b -> b | _ -> false in
+  let activate () = toggle_checkbox ctx row in
   value_target ctx row ~enabled:jump_target ~key:("value-" ^ ctx.owner_key ^ "-" ^ D.row_title row)
     ~owner:ctx.jump_owner ~activate (Ui_components.checkbox ~checked
     ~label:(D.row_title row) ~data_attrs:["data-table-edit", "true"]
-    ~on_toggle:(fun ev ->
-      match ev with
-      | b ->
-          let ident = D.row_ident row |> Option.value ~default:"" in
-          set_picker_value ctx ~ident ~value:(W.Bool b))
+    ~on_toggle:(write_checkbox ctx row)
     [])
 
 (* ---------- repeat column (cljs repeat-setting) ----------
@@ -2333,17 +2336,20 @@ let many_number_values_view ~jump_target ctx row : t =
 let read_only_in_table property =
   Ui_services.env_publishing () || W.get property "logseq.property/public?" = Some (W.Bool false)
 
+let with_refresh ~table_view ctx =
+  let refresh () =
+    S.refresh_entity ctx.block_uuid;
+    if table_view then ctx.refresh ()
+  in
+  { ctx with refresh }
+
 (* Panel and pill controls have different hover boundaries. *)
 let rec view ?panel_active ?(jump_target = true) ?(positioned = false) ?(table_view = false)
     ?(compact = false)
     ?(bottom_pill = false) ?(bottom_expanded = false) ?(positioned_icon_size = 18.)
     ?(panel_indent = false) ~(hover : bool Signal.state option)
     ctx row : t =
-  let refresh () =
-    S.refresh_entity ctx.block_uuid;
-    if table_view then ctx.refresh ()
-  in
-  let ctx = { ctx with refresh } in
+  let ctx = with_refresh ~table_view ctx in
   let row' = D.row_with_effective_value row in
   let ty = D.row_type row' in
   let ident = D.row_ident row' |> Option.value ~default:"" in

@@ -308,25 +308,79 @@ let () =
       let* _ = set "Estimate" (Api.num 11.) in
       let* _ = set "Approved" (Api.bool false) in
       let* () = visit env tag in
-      let cell = ".ls-table-cell:has-text('11')" in
+      let cell = ".ls-table-cell[id$='/Estimate']" in
       let* () = Playwright.focus (Pw.q env cell) in
       let* () = Pw.press env "F2" in
       let* () = Pw.fill env ".ls-table-cell input:focus" "17" in
       let* () = Pw.press env "Escape" in
-      let* () = Pw.wait_for env (cell ^ ":focus") in
+      let* () = text env (cell ^ ":focus") "11" in
       let* () = Pw.press env "F2" in
       let* () = Pw.fill env ".ls-table-cell input:focus" "abc" in
       let* () = Pw.press env "Enter" in
       let* () = Pw.fill env ".ls-table-cell input:focus" "17" in
       let* () = Pw.press env "Enter" in
-      let* () = Pw.wait_for env ".ls-table-cell:focus:has-text('17')" in
+      let* () = Pw.wait_for env (cell ^ ":focus:has-text('17')") in
       let checkbox = ".ls-table-row .ls-table-cell:has(input[aria-label='Approved'])" in
+      let* () = Pw.press env "ArrowRight" in
+      let* () = Pw.wait_for env (checkbox ^ ":focus") in
+      let* () = Pw.press env "Space" in
+      let* () = Pw.wait_for env (checkbox ^ " input:checked") in
       let* () = Playwright.focus (Pw.q env checkbox) in
       let* () = Pw.press env "F2" in
-      let* () = Pw.wait_for env (checkbox ^ " input:focus:not(:checked)") in
+      let* () = Pw.wait_for env (checkbox ^ " input:focus:checked") in
       let* () = Pw.press env "Space" in
-      wait env (Printf.sprintf "async () => (await logseq.api.get_block_property('%s', 'Approved')) === true"
+      wait env (Printf.sprintf "async () => (await logseq.api.get_block_property('%s', 'Approved')) === false"
         (uuid page)));
+
+  t "property-interaction-edit-group-key" (fun env ->
+      let* page = create_page env "grouped" in
+      let* other = append env page "Second estimate" in
+      let* tag = Api.ls_api_call env "editor.createTag" [| Api.str "Release";
+        Api.obj ["tagProperties", Api.arr [|
+          Api.obj ["name", Api.str "Estimate"; "schema", Api.obj ["type", Api.str "number"]]
+        |]] |] in
+      let seed owner estimate =
+        let* _ = Api.ls_api_call env "editor.upsertBlockProperty"
+            [| Api.str (uuid owner); Api.str "block/tags"; Api.get_raw tag "id" |] in
+        Api.ls_api_call env "editor.upsertBlockProperty"
+          [| Api.str (uuid owner); Api.str "Estimate"; Api.num estimate |] in
+      let* _ = seed other 6. in
+      let* _ = seed page 3. in
+      let* () = visit env tag in
+      let* () = Pw.click env ".ls-view-head button[aria-label='Show more']" in
+      let* () = Pw.hover_l (Pw.q env ".ui__dropdown-menu-content :text-is('Group by')") in
+      let* () = Pw.click env "[role='menuitemcheckbox']:has-text('Estimate')" in
+      let row = ".ls-table-cell[id*='-cell-g'][id*='" ^ uuid page ^ "']" in
+      let cell = row ^ "[id$='/Estimate']" in
+      let* original = Pw.attr env cell "id" in
+      let* () = Playwright.focus (Pw.q env cell) in
+      let* () = Pw.press env "F2" in
+      let* () = Pw.fill env ".ls-table-cell input:focus" "13" in
+      let* () = Pw.press env "Enter" in
+      let* () = text env (cell ^ ":focus:not([id='" ^ Option.get original ^ "'])") "13" in
+      let* () = Pw.press env "ArrowLeft" in
+      Pw.wait_for env (row ^ ":focus:not([id$='/Estimate'])"));
+
+  t "property-interaction-collapse-fitting-pill" (fun env ->
+      let* page = create_page env "fitting-pill" in
+      let* block = append env page "Review estimate" in
+      let* _ = Api.ls_api_call env "editor.upsertProperty"
+          [| Api.str "Estimate"; Api.obj ["type", Api.str "number"] |] in
+      let* _ = Api.ls_api_call env "editor.upsertBlockProperty"
+          [| Api.str (uuid block); Api.str "Estimate"; Api.num 3. |] in
+      let* () = Pw.click env ("#block-content-" ^ uuid block) in
+      let* () = Pw.wait_for env ".ed-input:focus" in
+      let* () = Pw.press_all env ["End"; "ArrowDown"] in
+      let* () = Pw.wait_for env ".bottom-properties-row:focus" in
+      let* () = Pw.press_all env ["ArrowRight"; "Enter"] in
+      let* () = Pw.wait_for env ".bottom-property-pill input:focus" in
+      let* () = Pw.press env "Escape" in
+      let* () = Pw.wait_for env ".bottom-property-pill:focus" in
+      let* () = Pw.press_all env ["ArrowRight"; "Enter"] in
+      let* () = Pw.wait_for_hidden env ".bottom-property-expand-btn[aria-expanded='true']" in
+      let* () = Pw.wait_for env ".bottom-properties-row:focus, .bottom-property-pill:focus" in
+      let* () = Pw.press env "Enter" in
+      Pw.wait_for env ".bottom-property-pill input:focus");
 
   t "property-interaction-sidebar-pills" (fun env ->
       let* page = create_page env "sidebar-pills" in

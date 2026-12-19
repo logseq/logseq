@@ -2490,12 +2490,6 @@ let on_keydown ev =
         | Some checkbox -> checkbox.focus ()
         | None -> editor.click ())
         (Option.bind ev.target table_cell_edit_control)
-    else if ev_key ev = " " || ev_key ev = "Spacebar" then
-      Option.iter (fun (checkbox : Ui_services.el) ->
-        ev.prevent_default ();
-        ev.stop_immediate ();
-        checkbox.click ())
-        (Option.bind ev.target table_checkbox_control)
   end else if property_navigation_key ev then () else
   let control = control_target ev in
   if blocked_default ~control ev then begin

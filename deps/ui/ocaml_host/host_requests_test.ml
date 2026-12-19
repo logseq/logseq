@@ -18156,3 +18156,42 @@ let () = with_test_entry (fun () ->
   check_cell ~ident:"user.property/Type" ~ty:"string" ~value:(W.String "png")
     ~public:None ~editable:true;
   print_endline "native table property editability: OK")
+
+let () = with_test_entry (fun () ->
+  let module W = Wire in
+  let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
+  and previous_ops = !Views_state.ops_ref in
+  let writes = ref [] in
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let ident = "user.property/Approved" in
+  let property = W.Map [W.kw "db/ident",W.Keyword ident; W.kw "block/title",W.String "Approved";
+    W.kw "logseq.property/type",W.Keyword "checkbox"] in
+  let column = Option.get (Views_table.column_of_property property) in
+  let app = Lui_app.create backend () (fun () () -> ()) (fun ctx _ _ ->
+    let inst = Views_state.make ~sched:ctx.Lui_ui.ui_scheduler
+      ~kind:Views_state.KAllPages ~feature:"table-checkbox" ~owner:W.Nil in
+    let item = Signal.constant ctx.ui_scheduler ("review-row", W.Map [W.kw ident,W.Bool false]) in
+    Views_table.item_cell ~group_key:None ~reuse:false inst item column) in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);Runtime.worker:=previous_worker;
+    Runtime.read_model:=previous_model;Views_state.ops_ref:=previous_ops) (fun () ->
+    Runtime.read_model:=(fun () -> {Model.initial with repo=Some "checkbox-fixture"});
+    Views_view.install_ops ();
+    Views_state.install_ops {(Views_state.ops ()) with o_refresh=(fun _ -> ())};
+    Runtime.worker:=Some {Worker_client.invoke_fn=(fun name args ->
+      match name,args with
+      | "thread-api/apply-outliner-ops",[W.String "checkbox-fixture";W.Array ops;_] ->
+          writes:=ops @ !writes;Js.Promise.resolve W.Nil
+      | _ -> failwith ("Unexpected table checkbox request: " ^ name));
+      on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+    ignore (Lui_app.start app);ignore (Lui_app.flush app);
+    let cell = List.find (fun id -> Lui_query.data_attr store id "data-table-keyboard-nav"=Some "true")
+      (Lui_store.preorder store) in
+    ignore (Lui_app.dispatch_event app (NavigationKey (cell," ",false)));
+    Host.drain ();ignore (Lui_app.flush app);
+    check "Space on the native checkbox cell writes the new value once"
+      (!writes=[W.Array [W.Keyword "batch-set-property";W.Array [
+        W.List [W.Uuid "review-row"];W.Keyword ident;W.Bool true;W.Map []]]]);
+    print_endline "native table checkbox activation: OK"))
