@@ -3831,6 +3831,12 @@ let test_text_selection_arrows (h : host) =
     ((EM.move loaded EM.Right ~extend:false).EM.caret = String.length expected);
   check "loaded block ref deletion remains atomic"
     ((EM.delete_forward loaded).EM.source = "");
+  for _ = 1 to 2 do
+    Editor_keys.apply_input "b1" (EI.Insert "]");
+    check "typed closers overtake the automatic pair without entering the reference"
+      ((editing_now ()).S.buffer = expected
+       && (editing_now ()).S.model.EM.caret = String.length expected)
+  done;
   Editor_keys.apply_input "b1" (EI.Insert "]");
   check "later closing bracket remains literal"
     ((editing_now ()).S.buffer = expected ^ "]");
