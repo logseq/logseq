@@ -41,7 +41,6 @@ strings.csv
 ssl/
 
 .calva
-resources/electron.js
 .lsp/.cache
 .clj-kondo/.cache
 .clj-kondo/babashka

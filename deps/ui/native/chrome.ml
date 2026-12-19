@@ -103,8 +103,7 @@ let home_item (ms : Model.t Signal.signal) : t =
       else home_btn ms)
     ms (Signal.value sidebar.Sidebar_state.home_page)
 
-(* cljs header.cljs back-and-forward (Electron); native desktop always
-   mounts the pair so history matches the packaged Electron chrome. *)
+(* Native desktop always mounts back/forward history controls. *)
 let back_and_forward () =
   row ~key:"nav-hist" ~cross:`center
     [ icon_btn ~key:"nav-back" ~acc:"nav-back" ~icon_name:"arrow-left"

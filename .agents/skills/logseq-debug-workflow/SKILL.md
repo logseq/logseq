@@ -13,12 +13,12 @@ Treat this as a debugging workflow, not a code-only change.
 
 Before claiming a fix, you must:
 
-1. Choose the correct *runtime repl* and say why:
-   - `:app` for renderer, DOM, UI, frontend state
-   - `:electron` for main-process, BrowserWindow, IPC, app config
-   - `:db-worker-node` for worker DB behavior, worker IPC, queries, transactions
+1. Choose the correct runtime and say why:
+   - web app for renderer, DOM, UI, frontend state
+   - native LUI desktop host for desktop window, IPC, and app config
+   - db-worker / db-worker-node for worker DB behavior, queries, transactions
    - CLI for `logseq` command behavior
-2. Reproduce the bug in *runtime REPL* before editing code.
+2. Reproduce the bug in that runtime before editing code.
 3. Capture concrete evidence from that runtime: REPL output, CLI output, logs, or a failing test that matches the real runtime path.
 4. Check relevant logs early.
 5. Apply the smallest justified fix.
@@ -53,19 +53,15 @@ If the environment blocks full verification, report:
 - Inspect only relevant inputs, branches, transformed values, outputs, and errors.
 - For async flows, inspect both sides of the async boundary.
 
-### Logseq REPL
+### Runtime checks
 
-check `logseq-repl` skill.
-
-When running under Codex, using the REPL is not enough for `:app` verification. Also use the `chrome` skill, open the `:app` target in the browser, and verify the behavior there.
+Use unit tests, worker tests, CLI commands, browser checks, or the native desktop host. When the bug is in the web UI, also open the app in the browser and verify the behavior there.
 
 ### Logs
 
-Logs are evidence. Check them early for Electron, CLI, worker, IPC, async, or persistence issues.
+Logs are evidence. Check them early for CLI, worker, IPC, async, or persistence issues.
 
 Common locations:
-- `tmp/desktop-app-repl/desktop-electron.log` (logseq-repl skill)
-- `tmp/logseq-repl/shared-shadow-watch.log` (logseq-repl skill)
 - `~/Library/Logs/Logseq/main.log`
 - `~/Library/Logs/Logseq/main.old.log`
 - `~/Library/Application Support/Logseq/configs.edn`

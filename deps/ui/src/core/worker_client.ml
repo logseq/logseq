@@ -1,8 +1,7 @@
 (* Worker client: spawn js/db-worker.js, install MagicPortal fs globals,
    Comlink surface both directions, and the postMessage dispatch loop.
    Mirrors frontend/persist_db/browser.cljs + frontend/handler/worker.cljs.
-   Under Electron there is no JS worker — Daemon_client bridges to the
-   native OCaml db-worker over IPC + HTTP/SSE. *)
+   The LUI WebView desktop host uses Desktop_client instead of a JS worker. *)
 
 open Promise_ext
 let supports_markdown_mirror = Lui_web_desktop.available
@@ -288,16 +287,6 @@ let create () =
     transport.sink <- (fun kind payload -> client.on_message kind payload);
     Desktop_client.start_events transport ~on_failure:(fun () -> !notify_worker_failure ());
     client)
-  else if Daemon_client.is_electron () then (
-    let tr = Daemon_client.create_transport () in
-    let t =
-      { invoke_fn = invoke_desktop (Daemon_client.invoke tr)
-      ; on_message = (fun _ _ -> ())
-      ; dead = tr.Daemon_client.dead
-      }
-    in
-    tr.sink <- (fun kind payload -> t.on_message kind payload);
-    t)
   else
     let worker =
       Comlink.new_module_worker

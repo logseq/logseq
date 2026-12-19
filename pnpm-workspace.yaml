@@ -4,7 +4,6 @@ shamefullyHoist: true
 
 allowBuilds:
   better-sqlite3: true
-  electron: true
   keytar: true
   canvas: false
   core-js: false

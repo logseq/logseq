@@ -2311,52 +2311,27 @@ let run_views ~registry ~profile ~finish =
      && in_app_links Logseq_el.web_profile
         = [Some "page-ref", Some "_self", Some "relative";
            Some "tag", Some "_self", Some "relative"]);
-  let install_file_host : (string -> unit Js.Promise.t) -> (unit -> unit) =
-    [%mel.raw {|function (openPath) {
-      const previous = window.apis;
-      window.apis = {openPath, doAction: () => Promise.resolve(null)};
-      return () => { if (previous === undefined) delete window.apis; else window.apis = previous; };
-    }|}] in
-  let opened = ref [] in
-  let restore_host = install_file_host (fun url -> opened := url :: !opened; Js.Promise.resolve ()) in
   let file_pdf = "FILE:///Workspace/sample%2520%23name.pdf?download=1#page=2" in
-  let expected_pdf = "assets://localhost/logseq__file/file%3A%2F%2F%2FWorkspace%2Fsample%252520%2523name.pdf?download=1#page=2" in
-  List.iter (fun (source,expected) ->
-    check "Local file previews preserve URL encoding, drives, hosts and document suffixes"
-      (Platform.file_url_to_assets_url source=expected))
-    [file_pdf,Some expected_pdf;
-     "file://C:/docs/sample.pdf",Some "assets://localhost/logseq__file/file%3A%2F%2F%2FC%3A%2Fdocs%2Fsample.pdf";
-     "file://server/share/sample.pdf",Some "assets://localhost/logseq__file/file%3A%2F%2Fserver%2Fshare%2Fsample.pdf";
-     "",None;"https://example.com/sample.pdf",None;"file://[",None];
   let local_image = mount (fun _ -> Lui_elements.column
     (Render_inline.parse "![Local](file:///tmp/image%2520.png)")) in
-  check "Markdown file images load through Electron's local-file asset protocol"
+  check "Markdown file images keep the original file URL"
     (List.exists (fun node -> match M.string_prop node "attrs" with
       | Some attrs -> let obj=Js.Json.decodeObject (Js.Json.parseExn attrs) in
           Option.bind obj (fun o -> Option.bind (Js.Dict.get o "src") Js.Json.decodeString)
-            =Some "assets://localhost/logseq__file/file%3A%2F%2F%2Ftmp%2Fimage%252520.png"
+            =Some "file:///tmp/image%2520.png"
       | None -> false) (nodes local_image));
   ignore (Lui_app.dispose local_image.S.app);
-  let local_link = mount (fun _ -> Lui_elements.column
-    (Render_inline.parse ("[Local PDF](" ^ file_pdf ^ ")"))) in
-  let local_anchor = List.find (fun n -> n.M.kind="link"
-    && M.string_prop n "url"=Some file_pdf) (nodes local_link) in
-  S.press local_link local_anchor.M.id;
-  check "File links retain their file icon and dispatch the original URL to the host opener"
-    (!opened=[file_pdf] && M.string_prop local_anchor "icon"=Some "app:file");
-  ignore (Lui_app.dispose local_link.S.app);
   let pdf = Pdf_assets.inflate_asset ~original_path:file_pdf ~href:file_pdf
     ~block_uuid:None ~block_db_id:None ~block_external_url:None in
   check "Local PDF inflation uses the preview URL without changing its original identity"
     (Option.map (fun asset -> asset.Model.pdf_url,asset.pdf_original_path) pdf
-      =Some (expected_pdf,file_pdf));
+      =Some (file_pdf,file_pdf));
   let pdf_link = mount (fun _ -> Lui_elements.column
     (Render_inline.parse ("![Local PDF](" ^ file_pdf ^ ")"))) in
   check "PDF URLs with query and fragment still render the PDF opener"
     (List.exists (fun n -> class_has n "is-pdf") (nodes pdf_link));
   ignore (Lui_app.dispose pdf_link.S.app);
-  restore_host ();
-  check "Browser previews retain file URLs instead of using an Electron-only scheme"
+  check "Browser previews retain file URLs"
     (Platform.media_url file_pdf=file_pdf);
   let install_browser_host : bool -> (string -> unit) -> (unit -> unit) =
     [%mel.raw {|function (shim, open) {
@@ -2381,7 +2356,7 @@ let run_views ~registry ~profile ~finish =
        && M.string_prop anchor "icon"=Some "app:file");
     Platform.open_url file_pdf;
     Platform.open_url "";
-    check "Browser open_url never calls Electron APIs, with or without the plugin shim"
+    check "Browser open_url uses window.open, with or without the plugin shim"
       (!browser_opened=["";file_pdf] && Platform.media_url file_pdf=file_pdf);
     ignore (Lui_app.dispose browser_link.S.app);
     restore_browser ()) [false;true];

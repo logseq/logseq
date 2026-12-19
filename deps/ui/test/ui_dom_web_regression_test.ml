@@ -146,46 +146,17 @@ let backup_folder : unit -> Js.Json.t = [%mel.raw {|
   }
 |}]
 
-let desktop_fixture : unit -> Js.Json.t = [%mel.raw {|
-  function () {
-    return {
-      on(channel, callback) { this[channel] = callback; },
-      invoke(channel, [response]) { this.pending.get(channel)(response); return Promise.resolve(); },
-      pending: new Map(),
-      request(id, method, args) {
-        return new Promise(resolve => {
-          this.pending.set("electron.server/sync!" + id, resolve);
-          this.invokeLogseqAPI({syncId: id, method, args});
-        });
-      }
-    };
-  }
-|}]
-
-let desktop_calls_and_backups ~finish =
+let backup_pruning ~finish =
   let open Promise_ext in
   let folder = backup_folder () in
-  let apis = desktop_fixture () in
-  let request id method_ =
-    Daemon_client.meth_promise apis "request"
-      [|Js.Json.number id; Js.Json.string method_; Js.Json.array [|Js.Json.string "title"|]|] in
-  Daemon_client.install_api_listener apis
-    ["get_page_data", (fun arg _ _ _ -> Js.Promise.resolve arg);
-     "move_blocks", (fun _ _ _ _ -> Js.Promise.reject (Failure "invalid target"))];
   let task =
-    let page = request 1. "cli@get_page_data" in
-    let move = request 2. "cli@move_blocks" in
-    let* error = move in
-    let* title = page in
-    check "Desktop API replies keep their request IDs" (Js.Json.decodeString title = Some "title");
-    check "Rejected writes return an error" (Daemon_client.json_field "error" error <> None);
     let* () = Ui_dom_web.truncate_old_versions_js folder in
     check "Backup pruning removes only old numbered files, keeping twelve"
       (Js.Json.stringify (Daemon_client.getf folder "removed") = {|["101.db.sqlite","100.db.sqlite"]|});
     Js.Promise.resolve () in
   ignore (task |> Js.Promise.catch (fun error ->
-    check "Desktop and backup requests complete" false;
-    Ui_services.log_error ("Desktop and backup requests failed", error);
+    check "Backup pruning completes" false;
+    Ui_services.log_error ("Backup pruning failed", error);
     Js.Promise.resolve ()) |> Js.Promise.then_ (fun () -> finish (); Js.Promise.resolve ()))
 
 let worker_call_lifetime ~finish =
