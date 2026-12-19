@@ -133,7 +133,7 @@ Manifest validation parses `settings` into typed settings entries. It also rejec
 
 `activation.startup` defaults to `false`. `activation.events` may contain only host event names that can activate a plugin: `graph`, `db`, `theme`, and `settings`. Runtime event subscription remains dynamic. The manifest list means that the plugin wants activation even when the user has not opened a surface. `activation.startup: true` or a non-empty `activation.events` requires the `background` capability. Invocation through visible chrome, editor commands, visible renderers, or asset operations does not require that capability.
 
-Chrome entries and editor commands from different plugins can coexist because the host knows their owners. Identical shortcut bindings conflict. Renderer tokens and owned asset types also conflict because one token or type can have only one implementation. The catalog marks the conflicting contribution disabled for every owner and shows every owner in the manager. The user can explicitly choose one owner. The host persists that choice across restarts while the conflicting owner set is unchanged.
+Chrome entries and editor commands from different plugins can coexist because the host knows their owners. Identical shortcut bindings conflict. Renderer tokens conflict when two exact tokens are equal or when either prefix token is a prefix of the other. Owned asset types conflict when they claim the same extension. One token or type can have only one implementation. The catalog marks the conflicting contribution disabled for every owner and shows every owner in the manager. The user can explicitly choose one owner. The host persists that choice across restarts while the conflicting owner set is unchanged.
 
 A non-theme manifest is invalid when it has no activation path. A valid activation path is at least one chrome entry, editor command, renderer, owned asset type, activation event, or `activation.startup: true`. Unknown fields, duplicate `(kind, key)` chrome pairs, duplicate editor command keys, duplicate surface keys, dangling surface references, and malformed bindings remain hard manifest errors.
 
@@ -218,7 +218,7 @@ Lazy activation must not move startup cost into input latency or repeated linear
 The catalog is indexed when the package store is scanned. Lookup paths use indexes rather than walking every package:
 
 - normalized shortcut binding to candidate owners, with modifiers sorted in one canonical order
-- renderer token to owner or conflict, with exact and prefix tokens indexed separately
+- renderer token to owner or conflict, with exact tokens indexed by equality and prefix tokens indexed for prefix-overlap lookup
 - asset extension to owner or conflict
 - activation event kind to inactive interested plugins
 - plugin id plus surface key to surface metadata
