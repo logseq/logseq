@@ -891,11 +891,16 @@ let fold_ctrl_to_mod ms =
   if Ui_services.env_is_mac () then ms
   else List.sort_uniq compare (List.map (function "ctrl" -> "mod" | m -> m) ms)
 
-let canonical_binding b =
-  match List.rev (String.split_on_char '+' b) with
-  | key :: ms ->
-      String.concat "+" (List.sort compare (fold_ctrl_to_mod ms) @ [ key ])
-  | [] -> b
+(* The recorder stores Command as meta. Resolve aliases just as Keymap
+   does, then use the same modifier names as stroke_of and plugin bindings. *)
+let binding_strokes binding =
+  Keymap_data.strokes ~mac:(Ui_services.env_is_mac ()) binding
+  |> List.map (fun stroke ->
+       match List.rev (String.split_on_char '+' stroke) with
+       | key :: ms ->
+           let ms = List.map (function "meta" -> "mod" | m -> m) ms in
+           String.concat "+" (List.sort compare (fold_ctrl_to_mod ms) @ [key])
+       | [] -> stroke)
 
 (* (binding stroke sequence, command id) — one row per binding.
    Uses dispatch_items so handler-only shortcuts (master registers them
@@ -908,11 +913,7 @@ let chord_table () =
           match Keymap_data.handler row, Keymap_data.effective_shortcut cid with
           | ("auto-complete" | "pdf" | "system-global"), _ -> []
           | _, Commands_data.Binds bs ->
-              List.map
-                (fun b ->
-                   ( List.map canonical_binding (String.split_on_char ' ' b)
-                   , cid ))
-                bs
+              List.map (fun b -> binding_strokes b, cid) bs
           | _ -> [])
 
 let cached_chords = ref (-1, [])
@@ -940,8 +941,7 @@ let rec is_prefix xs ys =
   | _ -> false
 
 let binding_has_stroke stroke binding =
-  List.exists (( = ) stroke)
-    (List.map canonical_binding (String.split_on_char ' ' binding))
+  List.mem stroke (binding_strokes binding)
 
 let binding_known stroke =
   let table, _ = current_chords () in
@@ -1178,6 +1178,12 @@ let page_menu_key ev =
       end
   | _ -> false
 
+let typing_text ev =
+  Shortcut_key.text_event ev
+  && (Option.is_some (S.editing ()) || is_editable_target ev.Ui_services.target
+      || closest ".ed-input, .CodeMirror, .code-editor" ev.target <> None
+      || palette_open ())
+
 let on_global_key ev =
   if page_menu_key ev then ()
   else if not ev.Ui_services.default_prevented
@@ -1189,9 +1195,9 @@ let on_global_key ev =
   else if ev.Ui_services.default_prevented || input_composing ev
      || closest ".pswp" ev.Ui_services.target <> None
      || control_owned_key ev || table_navigation_key ev || property_navigation_key ev
+     || ac_popup_open () || typing_text ev
   then cancel_pending_chord ()
-  (* the open cmdk palette owns every key *)
-  else if not (ac_popup_open ()) then
+  else
     match stroke_of ev with
     | None -> ()
     | Some stroke ->
@@ -1305,7 +1311,8 @@ let on_global_key ev =
 (* -- normal-mode keys (block selection) -- *)
 
 let blocked_default ~control ev =
-  if not (Keymap_data.has_custom_shortcuts ()) || control || input_composing ev || ac_popup_open () then false
+  if not (Keymap_data.has_custom_shortcuts ()) || control || input_composing ev
+     || ac_popup_open () || typing_text ev then false
   else match stroke_of ev with
   | None -> false
   | Some stroke ->
@@ -1317,7 +1324,7 @@ let blocked_default ~control ev =
           let contains = function
             | Commands_data.Binds bindings ->
                 List.exists (fun binding ->
-                    List.map canonical_binding (String.split_on_char ' ' binding) = [stroke]) bindings
+                    binding_strokes binding = [stroke]) bindings
             | _ -> false
           in
           Keymap_data.custom row && contains (Keymap_data.default_shortcut cid)
@@ -1420,7 +1427,7 @@ let on_normal_key ev =
         | Commands_data.Binds bindings ->
             List.exists
               (fun binding ->
-                List.map canonical_binding (String.split_on_char ' ' binding) = [ "shift+/" ])
+                binding_strokes binding = [ "shift+/" ])
               bindings
         | _ -> false
       in
@@ -1575,8 +1582,9 @@ type vertical_retry =
 let pending_vertical : vertical_retry option ref = ref None
 
 let quick_add_key_event (key : Edit_model.key_event) =
-  not key.synthetic &&
-  quick_add_shortcut ~key:(shortcut_key_str key.key) ~meta:key.meta
+  not key.synthetic
+  && not (Shortcut_key.is_text ~key:key.key ~meta:key.meta ~ctrl:key.ctrl ~alt:key.alt)
+  && quick_add_shortcut ~key:(shortcut_key_str key.key) ~meta:key.meta
     ~ctrl:key.ctrl ~shift:key.shift ~alt:key.alt
 
 let same_vertical_session p e =
