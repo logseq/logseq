@@ -112,8 +112,11 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
     ?(reorder_rows = []) ?drag_state ?(drag_list = "main")
     row : t =
  Lui_elements.custom (fun context parent ->
-  if Ui_services.env_publishing () then
-    Lui_elements.mount context ?parent (text ~style_class:"property-k" ~value:(D.row_title row) [])
+  if Ui_services.env_publishing () || ctx.read_only then
+    Lui_elements.mount context ?parent
+      (Lui_elements.row ~gap:4 ~cross:`center
+         [ property_icon row
+         ; text ~style_class:"property-k" ~value:(D.row_title row) [] ])
   else
   let anchor_id = "property-key-" ^ ctx.owner_key ^ "-" ^ Option.get (D.row_ident row) in
   let icon_anchor_id = anchor_id ^ "-icon" in
@@ -147,7 +150,7 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
   let pointer = Drag_drop.Pointer.create () in
   let drag_down (detail : pointer_detail) =
     match drag_state with
-    | Some state when detail.button = 0 && active_ident <> ""
+    | Some state when detail.button = 0 && active_ident <> "" && not ctx.read_only
                       && List.length property_idents > 1
                       && Runtime.signal_get state = None ->
         let repo = Runtime.repo () in
@@ -733,7 +736,7 @@ let block_data context uuid =
 
 let block_state context uuid = (block_data context uuid).a_state
 
-let block_ctx ~scope ~owner_key uuid key : V.ctx =
+let block_ctx ?(read_only = false) ~scope ~owner_key uuid key : V.ctx =
   { owner_key
   ; jump_owner = Jump_state.owner ~scope ~container:uuid
   ; block_uuid = uuid
@@ -741,6 +744,7 @@ let block_ctx ~scope ~owner_key uuid key : V.ctx =
   ; refresh = (fun () -> S.refresh_key key)
   ; is_page = false
   ; class_schema = false
+  ; read_only
   }
 
 (* The reactive child range owns the insertion point even when empty. *)
@@ -858,6 +862,86 @@ let block_right_chips ~scope ~uuid : t =
                  d.right))
        (Signal.value st)
        ~equal:(fun (a : S.area_data) (b : S.area_data) -> a.right = b.right)))
+
+(* Static temporal property surfaces used by read-only page history. They
+   carry already-decoded rows and never consult the live worker-backed area
+   registry. Values and property keys are rendered through their normal
+   production views with mutation controls disabled by the context. *)
+let static_block_ctx ~scope ~slot uuid : V.ctx =
+  let key = "history-block:" ^ uuid in
+  block_ctx ~read_only:true ~scope ~owner_key:("history:" ^ scope ^ ":" ^ slot ^ ":" ^ uuid) uuid key
+
+let static_block_area ~scope ~uuid (d : S.area_data) : t =
+  if d.rows = [] && d.hidden = [] then empty_block_properties
+  else
+    let ctx = static_block_ctx ~scope ~slot:"panel" uuid in
+    Ui_components.with_props [ Ui_components.Prop.padding_left 45 ]
+      (column ~gap:2 ~style_class:"ls-block-content-indent"
+         [ column ~key:("parea-history-" ^ uuid)
+             ~accessibility_identifier:("history-props-" ^ uuid)
+             ~style_class:"ls-properties-area ls-block-properties"
+             ~margin_top:2 ~margin_left:7
+             [ panel_view ctx ~owner_is_tag:false ~owner_title:""
+                 ~can_toggle:(can_toggle_hidden ctx ~below_rows:d.below)
+                 d ] ])
+
+let static_page_area ~scope ~uuid (d : S.area_data) : t =
+  if d.rows = [] && d.hidden = [] && d.below = [] then empty_block_properties
+  else
+    let key = "history-page:" ^ uuid in
+    let ctx =
+      { (static_block_ctx ~scope ~slot:"page" uuid) with
+        V.owner_key = "history:" ^ scope ^ ":page:" ^ uuid
+      ; is_page = true
+      ; refresh = (fun () -> S.refresh_key key) }
+    in
+    column ~key:("parea-history-page-" ^ uuid)
+      ~accessibility_identifier:("history-page-props-" ^ uuid)
+      ~style_class:"ls-page-properties ls-properties-area"
+      ((if d.rows = [] && d.hidden = [] then []
+        else
+          [ panel_view ctx ~owner_is_tag:false ~owner_title:""
+              ~can_toggle:false d ])
+       @ [ pills_view ctx ~owner_is_tag:false ~owner_title:"" d.below ])
+
+let static_block_below_pills ~scope ~uuid (d : S.area_data) : t =
+  if d.below = [] then empty_block_properties
+  else pills_view (static_block_ctx ~scope ~slot:"below" uuid)
+    ~owner_is_tag:false ~owner_title:"" d.below
+
+let static_block_left_chips ~page_title ~first_line ~scope ~uuid (d : S.area_data) : t =
+  if d.left = [] then empty_block_properties
+  else
+    let ctx = static_block_ctx ~scope ~slot:"left" uuid in
+    let min_height, margin_top =
+      match first_line with
+      | Some (height, offset) -> Some height, offset
+      | None -> None, 15
+    in
+    row ~gap:4 ~cross:`center ~margin_top ?min_height ~shrink:0.
+      ~style_class:"positioned-properties block-left"
+      (List.map
+         (fun r ->
+           row ~gap:2 ~cross:`center ~style_class:"property-value-inner"
+             [ Ui_components.with_props
+                 [ Ui_components.Prop.grow 0. ]
+                 (V.view ~positioned:true
+                    ~positioned_icon_size:(if page_title then 24. else 18.)
+                    ~hover:None ctx r) ])
+         d.left)
+
+let static_block_right_chips ~scope ~uuid (d : S.area_data) : t =
+  if d.right = [] then empty_block_properties
+  else
+    let ctx = static_block_ctx ~scope ~slot:"right" uuid in
+    row ~gap:2 ~cross:`center ~style_class:"positioned-properties block-right"
+      (List.map
+         (fun r ->
+           row ~gap:2 ~cross:`center ~style_class:"property-value-inner"
+             [ Ui_components.with_props
+                 [ Ui_components.Prop.grow 0. ]
+                 (V.view ~positioned:true ~hover:None ctx r) ])
+         d.right)
 
 (* ---------- title actions ---------- *)
 
@@ -1060,6 +1144,7 @@ let page_ctx ~scope (p : Model.page) key uuid : V.ctx =
   ; refresh = (fun () -> S.refresh_key key)
   ; is_page = true
   ; class_schema = false
+  ; read_only = false
   }
 
 (* the properties block inside the title's .ls-block — a holder div
@@ -1212,6 +1297,7 @@ let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
     ; refresh = (fun () -> S.refresh_key key)
     ; is_page = true
     ; class_schema = false
+    ; read_only = false
     }
   in
     (reactive

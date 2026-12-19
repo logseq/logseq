@@ -76,7 +76,6 @@ let history_tx_sql =
   ^ "outliner_op text,"
   ^ "tx_id text,"
   ^ "username text,"
-  ^ "reverse_tx text not null,"
   ^ "primary key (source, version)"
   ^ ")"
 
@@ -87,6 +86,46 @@ let history_page_sql =
   ^ "version integer not null,"
   ^ "primary key (source, page_uuid, version)"
   ^ ")"
+
+let history_entity_version_sql =
+  "create table if not exists history_entity_version ("
+  ^ "source text not null,"
+  ^ "version integer not null,"
+  ^ "eid integer not null,"
+  ^ "uuid text,"
+  ^ "page_eid integer,"
+  ^ "parent_eid integer,"
+  ^ "page_uuid text,"
+  ^ "parent_uuid text,"
+  ^ "payload text,"
+  ^ "baseline_page_eid integer,"
+  ^ "baseline_parent_eid integer,"
+  ^ "baseline_page_uuid text,"
+  ^ "baseline_parent_uuid text,"
+  ^ "baseline_payload text,"
+  ^ "title text,"
+  ^ "block_order text,"
+  ^ "baseline_title text,"
+  ^ "baseline_block_order text,"
+  ^ "outline_excluded integer not null default 0,"
+  ^ "baseline_outline_excluded integer not null default 0,"
+  ^ "primary key (source, version, eid)"
+  ^ ")"
+
+let history_entity_asof_index_sql =
+  "create index if not exists idx_history_entity_asof on history_entity_version(source, uuid, version desc)"
+
+let history_entity_page_index_sql =
+  "create index if not exists idx_history_entity_page on history_entity_version(source, page_uuid, version)"
+
+let history_entity_baseline_page_index_sql =
+  "create index if not exists idx_history_entity_baseline_page on history_entity_version(source, baseline_page_uuid, version)"
+
+let history_entity_parent_index_sql =
+  "create index if not exists idx_history_entity_parent on history_entity_version(source, parent_uuid, version)"
+
+let history_entity_baseline_parent_index_sql =
+  "create index if not exists idx_history_entity_baseline_parent on history_entity_version(source, baseline_parent_uuid, version)"
 
 let history_created_at_index_sql =
   "create index if not exists idx_history_tx_created_at on history_tx(created_at)"
@@ -142,12 +181,46 @@ let ensure_schema (db : Sqlite.db) =
           {|update client_ops set pending = 0, failed = 1, history_blocked = 1, history_id = tx_id
               where pending = 1 and history_id is null and undo_redo in ('undo', 'redo')|};
         Sqlite.exec db ~sql:sync_conflicts_sql ~bind:[||];
+        if Sqlite.query db
+             ~sql:"select 1 from pragma_table_info('history_tx') where name = 'reverse_tx'"
+             ~bind:[||] <> [] then begin
+          Sqlite.exec db ~sql:"drop table if exists history_page" ~bind:[||];
+          Sqlite.exec db ~sql:"drop table if exists history_entity_version" ~bind:[||];
+          Sqlite.exec db ~sql:"drop table if exists history_tx" ~bind:[||]
+        end;
         Sqlite.exec db ~sql:history_tx_sql ~bind:[||];
         if Sqlite.query db
              ~sql:"select 1 from pragma_table_info('history_tx') where name = 'username'"
              ~bind:[||] = [] then
           Sqlite.exec db ~sql:"alter table history_tx add column username text" ~bind:[||];
         Sqlite.exec db ~sql:history_page_sql ~bind:[||];
+        Sqlite.exec db ~sql:history_entity_version_sql ~bind:[||];
+        List.iter
+          (fun (name, definition) ->
+            if Sqlite.query db
+                 ~sql:"select 1 from pragma_table_info('history_entity_version') where name = ?"
+                 ~bind:[| Sqlite.Text name |] = [] then
+              Sqlite.exec db ~sql:("alter table history_entity_version add column " ^ definition) ~bind:[||])
+          [ "uuid", "uuid text"
+          ; "page_uuid", "page_uuid text"
+          ; "parent_uuid", "parent_uuid text"
+          ; "baseline_page_eid", "baseline_page_eid integer"
+          ; "baseline_parent_eid", "baseline_parent_eid integer"
+          ; "baseline_page_uuid", "baseline_page_uuid text"
+          ; "baseline_parent_uuid", "baseline_parent_uuid text"
+          ; "baseline_payload", "baseline_payload text"
+          ; "title", "title text"
+          ; "block_order", "block_order text"
+          ; "baseline_title", "baseline_title text"
+          ; "baseline_block_order", "baseline_block_order text"
+          ; "outline_excluded", "outline_excluded integer not null default 0"
+          ; "baseline_outline_excluded", "baseline_outline_excluded integer not null default 0" ];
+        Sqlite.exec db ~sql:"delete from history_entity_version where uuid is null" ~bind:[||];
+        Sqlite.exec db ~sql:history_entity_asof_index_sql ~bind:[||];
+        Sqlite.exec db ~sql:history_entity_page_index_sql ~bind:[||];
+        Sqlite.exec db ~sql:history_entity_baseline_page_index_sql ~bind:[||];
+        Sqlite.exec db ~sql:history_entity_parent_index_sql ~bind:[||];
+        Sqlite.exec db ~sql:history_entity_baseline_parent_index_sql ~bind:[||];
         Sqlite.exec db ~sql:history_created_at_index_sql ~bind:[||];
         Sqlite.exec db ~sql:pending_index_sql ~bind:[||];
         Sqlite.exec db ~sql:failed_index_sql ~bind:[||];

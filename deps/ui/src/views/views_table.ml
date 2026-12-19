@@ -714,7 +714,7 @@ let cell_content inst ~row_uuid ~blk (c : V.column) : t =
                  ; block_id = Properties_data.entity_id_of blk
                  ; refresh = (fun () -> refresh inst)
                  ; is_page = is_page_row blk
-                 ; class_schema = false }
+                 ; class_schema = false; read_only = false }
                in
                let value = Properties_value.view ~table_view:true ~hover:None pctx row in
                (* Read-only inline fragments need a parent even in a recycled cell. *)
@@ -748,7 +748,7 @@ let cell_content inst ~row_uuid ~blk (c : V.column) : t =
                      ; block_id = Properties_data.entity_id_of blk
                      ; refresh = (fun () -> refresh inst)
                      ; is_page = is_page_row blk
-                     ; class_schema = false }
+                     ; class_schema = false; read_only = false }
                    in
                    Properties_value.node_view ~positioned:false ~jump_target:false
                      ~surface:`Tag_cell pctx value_row
@@ -2860,7 +2860,7 @@ let gallery_card ?rows inst ~width ~height ~config (row_uuid, blk) : t =
                             ~scope:("view-" ^ string_of_int inst.V.id) ~container:row_uuid
                         ; block_uuid = row_uuid; block_id = Properties_data.entity_id_of blk
                         ; refresh = (fun () -> refresh inst); is_page = is_page_row blk
-                        ; class_schema = false } in
+                        ; class_schema = false; read_only = false } in
                       Some (box ~height:20 ~min_width:0 ~opacity:0.9 ~style_class:"ls-gallery-card-property"
                         [Properties_value.view ~table_view:true ~hover:None pctx row])
                 | _ -> None) display in

@@ -12231,18 +12231,336 @@ let test_reverse_tx_data_delete_recreate_same_uuid_reversible () =
             (Option.map ent_block_uuid (Ldb.ref_ent restored "block/parent")
              = Some page_uuid))
 
-(* Production local page-history integration: transaction-time reverse rows
-   are persisted, indexed by page, and replayed without touching live conn. *)
+let test_history_projection_payload_decryption () =
+  preserve_state (fun () ->
+      Sync_deps.decrypt_text_value :=
+        Some (fun _ value -> Db_worker_effect.pure ("plain:" ^ value));
+      let payload =
+        Transit_codec.to_string
+          (Wire.Map
+             [ Wire.keyword "block/title", Wire.String "cipher-title"
+             ; Wire.keyword "block/name", Wire.String "cipher-name"
+             ; Wire.keyword "block/order", Wire.String "a1" ])
+      in
+      let decrypted =
+        await_task
+          (History_sync.decrypt_payload_text (Wire.String "key") payload)
+        |> Transit_codec.of_string
+      in
+      check "title decrypted"
+        (Wire.get "block/title" decrypted = Some (Wire.String "plain:cipher-title"));
+      check "name decrypted"
+        (Wire.get "block/name" decrypted = Some (Wire.String "plain:cipher-name"));
+      check "unencrypted field unchanged"
+        (Wire.get "block/order" decrypted = Some (Wire.String "a1"));
+      let row =
+        await_task
+          (History_sync.decrypt_projection_row (Wire.String "key")
+             (Wire.Map
+                [ Wire.String "payload", Wire.String payload
+                ; Wire.String "baseline-payload", Wire.String payload
+                ; Wire.String "title", Wire.String "cipher-title"
+                ; Wire.String "baseline-title", Wire.String "cipher-title" ]))
+      in
+      let row_payload =
+        Option.value (Wire.get "payload" row) ~default:Wire.Nil
+        |> function
+        | Wire.String value -> Transit_codec.of_string value
+        | _ -> Wire.Nil
+      in
+      check "string-keyed row payload replaced"
+        (Wire.get "block/title" row_payload = Some (Wire.String "plain:cipher-title"));
+      check "lightweight title decrypted"
+        (Wire.get "title" row = Some (Wire.String "plain:cipher-title")))
+
+let test_history_projection_hydration_round_trip () =
+  preserve_state (fun () ->
+      let ops = new_client_ops_db () in
+      with_client_ops_db ops (fun () ->
+          Worker_state.set_db_sync_config
+            (wire_map [ "http-base", Wire.String "https://sync.example.test" ]);
+          Sync_client_op.update_graph_uuid test_repo (Some "graph-1");
+          let page_uuid = fresh_uuid () in
+          let block_uuid = fresh_uuid () in
+          let target_uuid = fresh_uuid () in
+          let wrapper_uuid = fresh_uuid () in
+          let payload =
+            Transit_codec.to_string
+              (wire_map
+                 [ "block/title", Wire.String "remote title"
+                 ; "block/order", Wire.String "a1"
+                 ; ( "block/refs"
+                   , Wire.Array
+                       [ Wire.Map
+                           [ Wire.Keyword "db/id", Wire.Int 99
+                           ; Wire.Keyword "block/uuid", Wire.Uuid wrapper_uuid ] ] ) ])
+          in
+          let row =
+            Wire.Map
+              [ Wire.String "version", Wire.Int 7
+              ; Wire.String "eid", Wire.Int 42
+              ; Wire.String "uuid", Wire.String block_uuid
+              ; Wire.String "page-eid", Wire.Int 1
+              ; Wire.String "parent-eid", Wire.Int 1
+              ; Wire.String "page-uuid", Wire.String page_uuid
+              ; Wire.String "parent-uuid", Wire.String page_uuid
+              ; Wire.String "payload", Wire.String payload
+              ; Wire.String "title", Wire.String "remote title"
+              ; Wire.String "block-order", Wire.String "a1" ]
+          in
+          let large_block_uuid = fresh_uuid () in
+          let asset_uuid = fresh_uuid () in
+          let large_title = String.make 5000 'x' in
+          let object_ref =
+            match Sync_large_title.large_title_object_wire asset_uuid "txt" with
+            | Wire.Map entries ->
+                Wire.Map
+                  (( Wire.Keyword "title-checksum"
+                   , Wire.String (Db_sync_checksum.title_checksum large_title) )
+                   :: entries)
+            | obj -> obj
+          in
+          let large_payload =
+            Transit_codec.to_string
+              (wire_map
+                 [ "block/title", Wire.String ""
+                 ; "block/order", Wire.String "a2"
+                 ; Db_sync_checksum.large_title_object_attr, object_ref ])
+          in
+          let large_row =
+            Wire.Map
+              [ Wire.String "version", Wire.Int 8
+              ; Wire.String "eid", Wire.Int 43
+              ; Wire.String "uuid", Wire.String large_block_uuid
+              ; Wire.String "page-eid", Wire.Int 1
+              ; Wire.String "parent-eid", Wire.Int 1
+              ; Wire.String "page-uuid", Wire.String page_uuid
+              ; Wire.String "parent-uuid", Wire.String page_uuid
+              ; Wire.String "payload", Wire.String large_payload
+              ; Wire.String "title", Wire.String ""
+              ; Wire.String "block-order", Wire.String "a2" ]
+          in
+          let wrapper_payload =
+            Transit_codec.to_string
+              (wire_map
+                 [ "block/title", Wire.String target_uuid
+                 ; "block/order", Wire.String "y1" ])
+          in
+          let wrapper_row =
+            Wire.Map
+              [ Wire.String "version", Wire.Int 8
+              ; Wire.String "eid", Wire.Int 44
+              ; Wire.String "uuid", Wire.String wrapper_uuid
+              ; Wire.String "payload", Wire.String wrapper_payload
+              ; Wire.String "title", Wire.String target_uuid ]
+          in
+          let target_payload =
+            Transit_codec.to_string
+              (wire_map
+                 [ "block/title", Wire.String "referenced target"
+                 ; "block/order", Wire.String "z1" ])
+          in
+          let target_row =
+            Wire.Map
+              [ Wire.String "version", Wire.Int 8
+              ; Wire.String "eid", Wire.Int 45
+              ; Wire.String "uuid", Wire.String target_uuid
+              ; Wire.String "payload", Wire.String target_payload
+              ; Wire.String "title", Wire.String "referenced target" ]
+          in
+          let calls = ref [] in
+          Sync_deps.fetch_json :=
+            Some
+              (fun url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+                calls := url :: !calls;
+                let rows =
+                  if contains_sub url "/history/entity-projection" then
+                    if contains_sub url wrapper_uuid then [ wrapper_row ] else [ target_row ]
+                  else [ row; large_row ]
+                in
+                Db_worker_effect.pure
+                  (wire_map
+                     [ "rows", Wire.Array rows
+                     ; "head-version", Wire.Int 8
+                     ; "retention-before", Wire.Int 0 ]));
+          Native_test_hooks.install_http
+            ~send:(fun request ->
+              check "large title asset url"
+                (request.method_ = "GET"
+                 && request.url = Sync_large_title.asset_url
+                      "https://sync.example.test" "graph-1" asset_uuid "txt");
+              Db_worker_effect.pure
+                { Native_test_hooks.status = 200; headers = []; body = large_title })
+            ~send_binary:(fun _ ->
+              Db_worker_effect.error (Failure "unexpected binary large-title download"));
+          Fun.protect
+            ~finally:Native_test_hooks.restore_http
+            (fun () ->
+              await_unit
+                (History_sync.ensure_page_projection test_repo ~page_uuid ~head:7));
+          let expected_url =
+            "https://sync.example.test/sync/graph-1/history/page-projection?page="
+            ^ page_uuid ^ "&after=0"
+          in
+          let entity_url uuid =
+            "https://sync.example.test/sync/graph-1/history/entity-projection?after=0&uuid="
+            ^ uuid
+          in
+          let expected_calls = [ entity_url target_uuid; entity_url wrapper_uuid; expected_url ] in
+          check "projection and recursive reference endpoints" (!calls = expected_calls);
+          let rows =
+            Sync_client_op.rows (History_store.db test_repo)
+              "select version, eid, uuid, page_uuid, parent_uuid, title, block_order, payload from history_entity_version where source = ? order by eid asc"
+              [ Sqlite.Text History_store.source_server ]
+          in
+          check "page and recursive reference rows hydrated" (List.length rows = 4);
+          (match rows with
+           | [ stored; stored_large; stored_wrapper; stored_target ] ->
+               check "hydrated version" (Sync_client_op.col_int stored 0 = 7);
+               check "hydrated uuid" (Sync_client_op.col_text_opt stored 2 = Some block_uuid);
+               check "hydrated page" (Sync_client_op.col_text_opt stored 3 = Some page_uuid);
+               check "hydrated parent" (Sync_client_op.col_text_opt stored 4 = Some page_uuid);
+               check "hydrated title" (Sync_client_op.col_text_opt stored 5 = Some "remote title");
+               check "hydrated order" (Sync_client_op.col_text_opt stored 6 = Some "a1");
+               check "payload copied without decode"
+                 (Sync_client_op.col_text_opt stored 7 = Some payload);
+               check "large title column rehydrated"
+                 (Sync_client_op.col_text_opt stored_large 5 = Some large_title);
+               let large_payload_wire =
+                 match Sync_client_op.col_text_opt stored_large 7 with
+                 | Some value -> Transit_codec.of_string value
+                 | None -> Wire.Nil
+               in
+               check "large title payload rehydrated"
+                 (Wire.get "block/title" large_payload_wire = Some (Wire.String large_title));
+               check "node value wrapper row hydrated"
+                 (Sync_client_op.col_text_opt stored_wrapper 2 = Some wrapper_uuid);
+               check "referenced target row hydrated"
+                 (Sync_client_op.col_text_opt stored_target 2 = Some target_uuid);
+               check "referenced target title hydrated"
+                 (Sync_client_op.col_text_opt stored_target 5 = Some "referenced target")
+           | _ -> ());
+          await_unit
+            (History_sync.ensure_page_projection test_repo ~page_uuid ~head:7);
+          check "watermark deduplicates hydration" (!calls = expected_calls)))
+
+let test_history_projection_shared_class_dependencies_register_per_page () =
+  preserve_state (fun () ->
+      let ops = new_client_ops_db () in
+      with_client_ops_db ops (fun () ->
+          Worker_state.set_db_sync_config
+            (wire_map [ "http-base", Wire.String "https://sync.example.test" ]);
+          Sync_client_op.update_graph_uuid test_repo (Some "graph-1");
+          let page1_uuid = fresh_uuid () in
+          let page2_uuid = fresh_uuid () in
+          let block1_uuid = fresh_uuid () in
+          let block2_uuid = fresh_uuid () in
+          let class_uuid = fresh_uuid () in
+          let parent_class_uuid = fresh_uuid () in
+          let ref_map uuid =
+            Wire.Map
+              [ Wire.Keyword "db/id", Wire.Int 990
+              ; Wire.Keyword "block/uuid", Wire.Uuid uuid ]
+          in
+          let entity_row ?(version = 8) ?baseline_payload eid uuid payload title =
+            let fields =
+              [ Wire.String "version", Wire.Int version
+              ; Wire.String "eid", Wire.Int eid
+              ; Wire.String "uuid", Wire.String uuid
+              ; Wire.String "payload", Wire.String payload
+              ; Wire.String "title", Wire.String title ]
+            in
+            let fields =
+              match baseline_payload with
+              | Some payload -> fields @ [ Wire.String "baseline-payload", Wire.String payload ]
+              | None -> fields
+            in
+            Wire.Map fields
+          in
+          let page_row eid page_uuid block_uuid class_uuid =
+            let payload =
+              Transit_codec.to_string
+                (wire_map
+                   [ "block/title", Wire.String "block"
+                   ; "block/order", Wire.String "a1"
+                   ; "block/refs", Wire.Array [ ref_map class_uuid ] ])
+            in
+            Wire.Map
+              [ Wire.String "version", Wire.Int 8
+              ; Wire.String "eid", Wire.Int eid
+              ; Wire.String "uuid", Wire.String block_uuid
+              ; Wire.String "page-uuid", Wire.String page_uuid
+              ; Wire.String "parent-uuid", Wire.String page_uuid
+              ; Wire.String "payload", Wire.String payload
+              ; Wire.String "title", Wire.String "block" ]
+          in
+          let page1_row = page_row 101 page1_uuid block1_uuid class_uuid in
+          let page2_row = page_row 102 page2_uuid block2_uuid class_uuid in
+          let class_payload =
+            Transit_codec.to_string
+              (wire_map [ "block/title", Wire.String "SharedClass" ])
+          in
+          let class_baseline_payload =
+            Transit_codec.to_string
+              (wire_map
+                 [ "block/title", Wire.String "SharedClass"
+                 ; "logseq.property.class/extends", Wire.Array [ ref_map parent_class_uuid ] ])
+          in
+          let parent_payload =
+            Transit_codec.to_string
+              (wire_map [ "block/title", Wire.String "ParentClass" ])
+          in
+          let class_row =
+            entity_row ~version:9 ~baseline_payload:class_baseline_payload 103
+              class_uuid class_payload "SharedClass"
+          in
+          let parent_row = entity_row ~version:9 104 parent_class_uuid parent_payload "ParentClass" in
+          Sync_deps.fetch_json :=
+            Some
+              (fun url ?meth:_ ?headers:_ ?body:_ ?response_schema:_ ?error_schema:_ () ->
+                let entity_projection = contains_sub url "/history/entity-projection" in
+                let rows =
+                  if entity_projection then
+                    (if contains_sub url class_uuid then [ class_row ] else [])
+                    @ (if contains_sub url parent_class_uuid then [ parent_row ] else [])
+                  else if contains_sub url page1_uuid then [ page1_row ]
+                  else [ page2_row ]
+                in
+                Db_worker_effect.pure
+                  (wire_map
+                     [ "rows", Wire.Array rows
+                     ; "head-version", Wire.Int (if entity_projection then 9 else 8)
+                     ; "retention-before", Wire.Int 0 ]));
+          await_unit
+            (History_sync.ensure_page_projection test_repo ~page_uuid:page1_uuid ~head:8);
+          await_unit
+            (History_sync.ensure_page_projection test_repo ~page_uuid:page2_uuid ~head:8);
+          let db = History_store.db test_repo in
+          let refs_key = History_sync.projection_refs_meta_key page2_uuid in
+          let ref_meta uuid = History_sync.projection_ref_meta_key refs_key uuid in
+          check "shared class direct reference registered"
+            (Sync_client_op.get_meta db (ref_meta class_uuid) = Some "1");
+          check "shared class dependency registered for second page"
+            (Sync_client_op.get_meta db (ref_meta parent_class_uuid) = Some "1")))
+
+(* Production local Time Machine integration: transaction-time temporal rows
+   preserve page membership intervals without replaying or mutating live conn. *)
 let test_page_history_local_replay_endpoint () =
   preserve_state (fun () ->
       wire_no_e2ee ();
       let conn =
         Db_test_util.create_conn_with_blocks
+          ~properties:
+            [ ( "user.property/time-machine"
+              , { Db_test_util.default_property with p_type = "default" } ) ]
           ~pages_and_blocks:
             [ { Db_test_util.page =
                   { Db_test_util.default_page with pg_title = Some "page 1" }
               ; blocks =
-                  [ { Db_test_util.default_block with b_title = Some "v0" } ] } ]
+                  [ { Db_test_util.default_block with b_title = Some "v0" } ] }
+            ; { Db_test_util.page =
+                  { Db_test_util.default_page with pg_title = Some "page 2" }
+              ; blocks = [] } ]
           ()
       in
       let ops = new_client_ops_db () in
@@ -12254,19 +12572,68 @@ let test_page_history_local_replay_endpoint () =
       let page_uuid =
         ent_block_uuid (Option.get (Ldb.ref_ent block "block/page"))
       in
+      let page2_uuid =
+        ent_block_uuid
+          (Option.get (Db_test_util.find_page_by_title (Datascript.db conn) "page 2"))
+      in
       with_datascript_conns conn (Some ops) (fun () ->
+          let block_ref = block_uuid_lookup (Wire.Uuid block_uuid) in
           let edit title =
             Option.get
               (Db_transact.transact conn
-                 [ db_add
-                     (block_uuid_lookup (Wire.Uuid block_uuid))
-                     "block/title" (Wire.String title) ]
+                 [ db_add block_ref "block/title" (Wire.String title) ]
                  [ "outliner-op", Keyword "save-block" ])
           in
+          let move_to page_uuid' =
+            let page_ref = block_uuid_lookup (Wire.Uuid page_uuid') in
+            Option.get
+              (Db_transact.transact conn
+                 [ db_add block_ref "block/page" page_ref
+                 ; db_add block_ref "block/parent" page_ref ]
+                 [ "outliner-op", Keyword "move-blocks" ])
+          in
           let report1 = edit "v1" in
-          let report2 = edit "v2" in
+          ignore (edit "v2");
+          let report3 = move_to page2_uuid in
+          let report4 = move_to page_uuid in
+          let property_value_uuid = fresh_uuid () in
+          let property_ent =
+            Option.get
+              (Datascript.entity (Datascript.db conn)
+                 (Ident "user.property/time-machine"))
+          in
+          let property_report =
+            Option.get
+              (Db_transact.transact conn
+                 [ db_add (Wire.Int (-3)) "block/uuid" (Wire.Uuid property_value_uuid)
+                 ; db_add (Wire.Int (-3)) "block/title" (Wire.String "history property value")
+                 ; db_add (Wire.Int (-3)) "block/page" (block_uuid_lookup (Wire.Uuid page_uuid))
+                 ; db_add (Wire.Int (-3)) "block/parent" block_ref
+                 ; db_add (Wire.Int (-3)) "block/order" (Wire.String "a0")
+                 ; db_add (Wire.Int (-3)) "logseq.property/created-from-property" (Wire.Int property_ent.id)
+                 ; db_add (Wire.Int (-3)) "block/created-at" (Wire.Int 1700000000000)
+                 ; db_add (Wire.Int (-3)) "block/updated-at" (Wire.Int 1700000000000) ]
+                 [ "outliner-op", Keyword "save-block"; "skip-validate-db?", Bool true ])
+          in
+          let recreate_report =
+            Option.get
+              (Db_transact.transact conn
+                 [ db_retract_entity block_ref
+                 ; db_add (Wire.Int (-2)) "block/uuid" (Wire.Uuid block_uuid)
+                 ; db_add (Wire.Int (-2)) "block/title" (Wire.String "recreated")
+                 ; db_add (Wire.Int (-2)) "block/page" (block_uuid_lookup (Wire.Uuid page_uuid))
+                 ; db_add (Wire.Int (-2)) "block/parent" (block_uuid_lookup (Wire.Uuid page_uuid))
+                 ; db_add (Wire.Int (-2)) "block/order" (Wire.String "a1")
+                 ; db_add (Wire.Int (-2)) "block/created-at" (Wire.Int 1700000000000)
+                 ; db_add (Wire.Int (-2)) "block/updated-at" (Wire.Int 1700000000000) ]
+                 [ "outliner-op", Keyword "save-block"; "skip-validate-db?", Bool true ])
+          in
+          let baseline_target = report1.db_before.max_tx in
           let target = report1.db_after.max_tx in
-          let head = report2.db_after.max_tx in
+          let moved_out_target = report3.db_after.max_tx in
+          let recreate_target = recreate_report.db_after.max_tx in
+          let property_target = property_report.db_after.max_tx in
+          let head = report4.db_after.max_tx in
           let versions =
             await_wire
               (Endpoint_history.list_page_history
@@ -12277,12 +12644,6 @@ let test_page_history_local_replay_endpoint () =
           in
           check "versions include edits"
             (List.mem target version_numbers && List.mem head version_numbers);
-          let result =
-            await_wire
-              (Endpoint_history.get_page_history_version
-                 [ Wire.String test_repo; Wire.Uuid page_uuid; Wire.Int target ])
-          in
-          let tree = Option.value (Wire.get "tree" result) ~default:Wire.Nil in
           let rec contains_text needle w =
             match w with
             | Wire.String s -> s = needle
@@ -12294,13 +12655,296 @@ let test_page_history_local_replay_endpoint () =
                   kvs
             | _ -> false
           in
-          check "historical title" (contains_text "v1" tree);
-          check "later title absent" (not (contains_text "v2" tree));
+          let tree_at version =
+            let result =
+              await_wire
+                (Endpoint_history.get_page_history_version
+                   [ Wire.String test_repo; Wire.Uuid page_uuid; Wire.Int version ])
+            in
+            Option.value (Wire.get "tree" result) ~default:Wire.Nil
+          in
+          let preview_at version =
+            let result =
+              await_wire
+                (Endpoint_history.get_page_history_preview
+                   [ Wire.String test_repo; Wire.Uuid page_uuid; Wire.Int version ])
+            in
+            Option.value (Wire.get "rows" result) ~default:Wire.Nil
+          in
+          let baseline_tree = tree_at baseline_target in
+          let historical_tree = tree_at target in
+          let moved_out_tree = tree_at moved_out_target in
+          let head_tree = tree_at head in
+          check "baseline title" (contains_text "v0" baseline_tree);
+          check "baseline later title absent" (not (contains_text "v1" baseline_tree));
+          check "historical title" (contains_text "v1" historical_tree);
+          check "later title absent" (not (contains_text "v2" historical_tree));
+          check "moved-out page empty" (not (contains_text "v2" moved_out_tree));
+          check "moved-back head title" (contains_text "v2" head_tree);
+          check "preview baseline title" (contains_text "v0" (preview_at baseline_target));
+          check "preview historical title" (contains_text "v1" (preview_at target));
+          check "preview later title absent" (not (contains_text "v2" (preview_at target)));
+          check "preview moved-out page empty" (not (contains_text "v2" (preview_at moved_out_target)));
+          check "delete-recreate target tree" (contains_text "recreated" (tree_at recreate_target));
+          check "delete-recreate target preview" (contains_text "recreated" (preview_at recreate_target));
+          check "property value excluded from tree"
+            (not (contains_text "history property value" (tree_at property_target)));
+          check "property value excluded from preview"
+            (not (contains_text "history property value" (preview_at property_target)));
           check "live title unchanged"
             (Ldb.value
                (Option.get (ent_by_block_uuid (Datascript.db conn) block_uuid))
                "block/title"
-             = Some (String "v2"))))
+             = Some (String "recreated"))))
+
+(* Time Machine reference values are temporal snapshots, not live lookups.
+   Renames and deletions of tags, property values, and referenced pages after
+   the captured version must not rewrite or blank that earlier version. *)
+let test_page_history_reference_snapshot_isolation () =
+  preserve_state (fun () ->
+      wire_no_e2ee ();
+      let conn =
+        Db_test_util.create_conn_with_blocks
+          ~properties:
+            [ ( "user.property/time-machine"
+              , { Db_test_util.default_property with p_type = "default" } )
+            ; ( "user.property/time-machine-many"
+              , { Db_test_util.default_property with
+                  p_type = "default"
+                ; p_cardinality_many = true } )
+            ; ( "plugin.property._test/time-machine-node"
+              , { Db_test_util.default_property with p_type = "node" } )
+            ; ( "user.property/time-machine-uuid-text"
+              , { Db_test_util.default_property with p_type = "default" } ) ]
+          ~pages_and_blocks:
+            [ { Db_test_util.page =
+                  { Db_test_util.default_page with pg_title = Some "page 1" }
+              ; blocks =
+                  [ { Db_test_util.default_block with b_title = Some "root" } ] } ]
+          ()
+      in
+      let ops = new_client_ops_db () in
+      let root =
+        Option.get
+          (Db_test_util.find_block_by_content (Datascript.db conn) "root")
+      in
+      let root_uuid = ent_block_uuid root in
+      let root_ref = block_uuid_lookup (Wire.Uuid root_uuid) in
+      let page_uuid =
+        ent_block_uuid (Option.get (Ldb.ref_ent root "block/page"))
+      in
+      let page_ref = block_uuid_lookup (Wire.Uuid page_uuid) in
+      let ref_page_uuid = fresh_uuid () in
+      let tag_uuid = fresh_uuid () in
+      let value_uuid = fresh_uuid () in
+      let many_value_uuid = fresh_uuid () in
+      let node_target_uuid = fresh_uuid () in
+      let node_wrapper_uuid = fresh_uuid () in
+      let default_target_uuid = fresh_uuid () in
+      let default_wrapper_uuid = fresh_uuid () in
+      let ref_page_ref = block_uuid_lookup (Wire.Uuid ref_page_uuid) in
+      let tag_ref = block_uuid_lookup (Wire.Uuid tag_uuid) in
+      let value_ref = block_uuid_lookup (Wire.Uuid value_uuid) in
+      let many_value_ref = block_uuid_lookup (Wire.Uuid many_value_uuid) in
+      let node_target_ref = block_uuid_lookup (Wire.Uuid node_target_uuid) in
+      let default_target_ref = block_uuid_lookup (Wire.Uuid default_target_uuid) in
+      with_datascript_conns conn (Some ops) (fun () ->
+          let transact items =
+            Option.get
+              (Db_transact.transact conn items
+                 [ "outliner-op", Keyword "save-block"; "skip-validate-db?", Bool true ])
+          in
+          let setup_report =
+            transact
+              [ db_add (Wire.Int (-10)) "block/uuid" (Wire.Uuid ref_page_uuid)
+              ; db_add (Wire.Int (-10)) "block/title" (Wire.String "RefBefore")
+              ; db_add (Wire.Int (-10)) "block/name" (Wire.String "refbefore")
+              ; db_add (Wire.Int (-11)) "block/uuid" (Wire.Uuid tag_uuid)
+              ; db_add (Wire.Int (-11)) "block/title" (Wire.String "TagBefore")
+              ; db_add (Wire.Int (-11)) "block/name" (Wire.String "tagbefore")
+              ; db_add (Wire.Int (-12)) "block/uuid" (Wire.Uuid value_uuid)
+              ; db_add (Wire.Int (-12)) "block/title" (Wire.String "ValueBefore")
+              ; db_add (Wire.Int (-13)) "block/uuid" (Wire.Uuid many_value_uuid)
+              ; db_add (Wire.Int (-13)) "block/title" (Wire.String "ManyBefore")
+              ; db_add (Wire.Int (-14)) "block/uuid" (Wire.Uuid node_target_uuid)
+              ; db_add (Wire.Int (-14)) "block/title" (Wire.String "NodeBefore")
+              ; db_add (Wire.Int (-15)) "block/uuid" (Wire.Uuid node_wrapper_uuid)
+              ; db_add (Wire.Int (-15)) "block/title" (Wire.String node_target_uuid)
+              ; db_add (Wire.Int (-15)) "logseq.property/created-from-property"
+                  (Wire.Keyword "plugin.property._test/time-machine-node")
+              ; db_add (Wire.Int (-16)) "block/uuid" (Wire.Uuid default_target_uuid)
+              ; db_add (Wire.Int (-16)) "block/title" (Wire.String "DefaultTargetBefore")
+              ; db_add (Wire.Int (-17)) "block/uuid" (Wire.Uuid default_wrapper_uuid)
+              ; db_add (Wire.Int (-17)) "block/title" (Wire.String default_target_uuid)
+              ; db_add (Wire.Int (-17)) "logseq.property/created-from-property"
+                  (Wire.Keyword "user.property/time-machine-uuid-text")
+              ; db_add root_ref "block/title"
+                  (Wire.String
+                     ("see [[" ^ ref_page_uuid ^ "]] #[["
+                      ^ tag_uuid ^ "]]"))
+              ; db_add root_ref "block/refs" (Wire.Int (-10))
+              ; db_add root_ref "block/tags" (Wire.Int (-11))
+              ; db_add root_ref "user.property/time-machine" (Wire.Int (-12))
+              ; db_add root_ref "user.property/time-machine-many" (Wire.Int (-13))
+              ; db_add root_ref "plugin.property._test/time-machine-node" (Wire.Int (-15))
+              ; db_add root_ref "user.property/time-machine-uuid-text" (Wire.Int (-17))
+              ; db_add page_ref "user.property/time-machine" (Wire.Int (-12)) ]
+          in
+          let rename_report =
+            transact
+              [ db_add page_ref "block/title" (Wire.String "Renamed Page")
+              ; db_add ref_page_ref "block/title" (Wire.String "RefAfter")
+              ; db_add tag_ref "block/title" (Wire.String "TagAfter")
+              ; db_add tag_ref "block/name" (Wire.String "tagafter")
+              ; db_add value_ref "block/title" (Wire.String "ValueAfter")
+              ; db_add many_value_ref "block/title" (Wire.String "ManyAfter")
+              ; db_add node_target_ref "block/title" (Wire.String "NodeAfter")
+              ; db_add default_target_ref "block/title" (Wire.String "DefaultTargetAfter") ]
+          in
+          let delete_report =
+            transact
+              [ db_retract_entity ref_page_ref
+              ; db_retract_entity tag_ref
+              ; db_retract_entity value_ref
+              ; db_retract_entity many_value_ref
+              ; db_retract_entity node_target_ref
+              ; db_retract_entity default_target_ref
+              ; db_retract_entity (Wire.Keyword "user.property/time-machine") ]
+          in
+          ignore (transact [ db_retract_entity root_ref ]);
+          let setup_version = setup_report.db_after.max_tx in
+          let rename_version = rename_report.db_after.max_tx in
+          let delete_version = delete_report.db_after.max_tx in
+          let response_at version =
+            await_wire
+              (Endpoint_history.get_page_history_version
+                 [ Wire.String test_repo; Wire.Uuid page_uuid; Wire.Int version ])
+          in
+          let tree_at version =
+            response_at version
+            |> fun result -> Option.value (Wire.get "tree" result) ~default:Wire.Nil
+          in
+          let page_at version =
+            response_at version
+            |> fun result -> Option.value (Wire.get "page" result) ~default:Wire.Nil
+          in
+          let preview_title_at version =
+            await_wire
+              (Endpoint_history.get_page_history_preview
+                 [ Wire.String test_repo; Wire.Uuid page_uuid; Wire.Int version ])
+            |> fun result -> Wire.get "page-title" result
+          in
+          let string_contains haystack needle =
+            let hn = String.length haystack and nn = String.length needle in
+            let rec loop index =
+              index + nn <= hn
+              && (String.sub haystack index nn = needle || loop (index + 1))
+            in
+            nn = 0 || loop 0
+          in
+          let rec contains_text needle w =
+            match w with
+            | Wire.String s -> string_contains s needle
+            | Wire.Array xs | Wire.List xs | Wire.Set xs ->
+                List.exists (contains_text needle) xs
+            | Wire.Map kvs ->
+                List.exists
+                  (fun (key, value) -> contains_text needle key || contains_text needle value)
+                  kvs
+            | _ -> false
+          in
+          let setup_tree = tree_at setup_version in
+          let rename_tree = tree_at rename_version in
+          let delete_tree = tree_at delete_version in
+          let setup_page = page_at setup_version in
+          let rename_page = page_at rename_version in
+          check "deleted page ref keeps historical title and target identity"
+            (contains_text ("[RefBefore]([[" ^ ref_page_uuid ^ "]])") setup_tree);
+          check "historical page ref does not become a live name lookup"
+            (not (contains_text "[[RefBefore]]" setup_tree));
+          check "deleted tag keeps historical title"
+            (contains_text "TagBefore" setup_tree);
+          check "historical tag reference keeps uuid form"
+            (contains_text ("#[[" ^ tag_uuid ^ "]]") setup_tree);
+          check "historical tag reference does not become a live name lookup"
+            (not (contains_text "#tagbefore" setup_tree));
+          check "deleted property value keeps historical title"
+            (contains_text "ValueBefore" setup_tree);
+          check "deleted cardinality-many property value keeps historical title"
+            (contains_text "ManyBefore" setup_tree);
+          check "deleted node property target keeps historical title"
+            (contains_text "NodeBefore" setup_tree);
+          check "non-node uuid text value is not resolved through its target"
+            (contains_text default_target_uuid setup_tree);
+          check "non-node uuid text target title does not leak into historical value"
+            (not (contains_text "DefaultTargetBefore" setup_tree));
+          check "page ref rename resolves without touching the referencing block"
+            (contains_text ("[RefAfter]([[" ^ ref_page_uuid ^ "]])") rename_tree);
+          check "tag rename resolves without touching the referencing block"
+            (contains_text "TagAfter" rename_tree);
+          check "renamed historical tag reference keeps uuid form"
+            (contains_text ("#[[" ^ tag_uuid ^ "]]") rename_tree);
+          check "renamed historical tag reference does not become a name lookup"
+            (not (contains_text "#tagafter" rename_tree));
+          check "property value rename resolves without touching the referencing block"
+            (contains_text "ValueAfter" rename_tree);
+          check "cardinality-many property rename resolves without touching the referencing block"
+            (contains_text "ManyAfter" rename_tree);
+          check "node property target rename resolves without touching the referencing block"
+            (contains_text "NodeAfter" rename_tree);
+          check "non-node uuid text value remains uuid text after target rename"
+            (contains_text default_target_uuid rename_tree);
+          check "non-node uuid text target rename does not leak into historical value"
+            (not (contains_text "DefaultTargetAfter" rename_tree));
+          check "delete version no longer shows prior page title"
+            (not (contains_text ("[RefAfter]([[" ^ ref_page_uuid ^ "]])") delete_tree));
+          check "delete version no longer shows prior tag title"
+            (not (contains_text "TagAfter" delete_tree));
+          check "delete version no longer shows prior property title"
+            (not (contains_text "ValueAfter" delete_tree));
+          check "delete version no longer shows prior cardinality-many title"
+            (not (contains_text "ManyAfter" delete_tree));
+          check "delete version no longer shows prior node target title"
+            (not (contains_text "NodeAfter" delete_tree));
+          check "setup version keeps original page title"
+            (contains_text "page 1" setup_page);
+          check "setup version does not leak renamed page title"
+            (not (contains_text "Renamed Page" setup_page));
+          check "rename version resolves page title temporally"
+            (contains_text "Renamed Page" rename_page);
+          check "preview keeps original page title"
+            (preview_title_at setup_version = Some (Wire.String "page 1"));
+          check "preview resolves renamed page title temporally"
+            (preview_title_at rename_version = Some (Wire.String "Renamed Page"));
+          check "page temporal properties are included"
+            (contains_text "ValueBefore" setup_page);
+          check "historical root block is absent from the live db"
+            (ent_by_block_uuid (Datascript.db conn) root_uuid = None);
+          let root_wire =
+            match setup_tree with
+            | Wire.Array (root :: _) -> root
+            | _ -> Wire.Nil
+          in
+          let display_rows =
+            match Wire.get "block.temp/display-properties" root_wire with
+            | Some display -> (
+                match Wire.get "full-properties" display with
+                | Some rows -> List.length (Wire.as_seq rows)
+                | None -> -1)
+            | None -> -1
+          in
+          let below_properties =
+            match Wire.get "block.temp/positioned-properties" root_wire with
+            | Some positioned -> (
+                match Wire.get "block-below" positioned with
+                | Some rows -> List.length (Wire.as_seq rows)
+                | None -> -1)
+            | None -> -1
+          in
+          check "temporal panel includes direct scalar properties after property deletion" (display_rows = 3);
+          check "property definition is absent from the live db"
+            (Datascript.entity (Datascript.db conn) (Ident "user.property/time-machine") = None);
+          check "temporal node property is positioned below the block" (below_properties = 1)))
 
 (* SCRATCH history probe retained by user request. *)
 let test_scratch_history_reverse_random_access () =
@@ -20986,8 +21630,20 @@ let () =
             "reverse-tx-data-delete-recreate-same-uuid-reversible" `Quick
             test_reverse_tx_data_delete_recreate_same_uuid_reversible
         ; Alcotest.test_case
+            "history-projection-payload-decryption" `Quick
+            test_history_projection_payload_decryption
+        ; Alcotest.test_case
             "page-history-local-replay-endpoint" `Quick
             test_page_history_local_replay_endpoint
+        ; Alcotest.test_case
+            "page-history-reference-snapshot-isolation" `Quick
+            test_page_history_reference_snapshot_isolation
+        ; Alcotest.test_case
+            "history-projection-hydration-round-trip" `Quick
+            test_history_projection_hydration_round_trip
+        ; Alcotest.test_case
+            "history-projection-shared-class-deps-per-page" `Quick
+            test_history_projection_shared_class_dependencies_register_per_page
         ; Alcotest.test_case
             "scratch-history-reverse-random-access" `Quick
             test_scratch_history_reverse_random_access

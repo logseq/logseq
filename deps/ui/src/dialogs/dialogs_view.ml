@@ -30,7 +30,6 @@ let body_of name (ms : Model.t Signal.signal) : t =
   | "export" | "export-graph" -> Exporter.body ms
   | "export-page" -> Export_view.body ms
   | "publish-page" -> Publish_view.body ms
-  | "page-history" -> History_view.body ms
   | "sync-server" -> Settings_url_view.sync_body ms
   | "publish-server" -> Settings_url_view.publish_body ms
   | "server-tokens" -> Settings_server_view.tokens_body ms
@@ -64,9 +63,6 @@ let dialog_spec name =
       [Ui_components.Prop.accessibility_label (I18n.t "server.config/title")]
   | "plugin-readme" -> 24, Ui_components.dialog_width, [Ui_components.Prop.max_height_viewport 0.86]
   | "export-page" -> 24, Ui_components.dialog_width, [Ui_components.Prop.max_height_viewport 0.8]
-  | "page-history" -> 24, (fun viewport -> Float.min 980. (viewport *. 0.9)),
-      [ Ui_components.Prop.max_height_viewport 0.9
-      ; Ui_components.Prop.accessibility_label (I18n.t "page/history") ]
   | "new-graph" | "add-graph" -> 24, (fun _ -> 500.), []
   | "login" -> 24, (fun viewport ->
       if viewport >= 640. then 490. else viewport *. 0.7 +. 50.),

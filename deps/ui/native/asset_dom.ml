@@ -1632,7 +1632,10 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
            media_player ~uuid ~source ~label ~is_video ~audio_webm b
          else Lui_elements.text ~value:file []) ]))
 
-let block_view uuid (b : Model.block) : Lui_elements.t =
+let block_view ?(editable = true) uuid (b : Model.block) : Lui_elements.t =
+  (* Native asset rendering has no resize handles or asset action bar, so the
+     read-only flag only keeps the same call contract as web rendering. *)
+  let _ = editable in
   let content = block_view_content uuid b in
   match b.block_asset_type, b.block_asset_url with
   | Some ext, (None | Some "") when ext <> "" ->

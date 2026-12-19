@@ -449,6 +449,7 @@ let title_tag_chips ~hover ~focused (page : Model.page) : t list =
                       (fun (i, tag) ->
                         Tree.tag_chip
                           ~key:("p" ^ string_of_int i)
+                          ~editable:true
                           ~owner_uuid:
                             (Option.value page.Model.page_uuid ~default:"")
                           ~tag
@@ -1505,6 +1506,7 @@ let recycled_page_view () =
 let page_view_live (ms : Model.t Signal.signal) : t =
  Lui_elements.custom (fun ctx parent ->
   let m0 = Signal.get ms in
+  let history = History_view.ensure ms in
   let outline = Outline_viewport_state.ensure ctx ms in
   let scope = scope_of_route m0.route in
   let library = m0.route = Model.Library ||
@@ -1556,11 +1558,23 @@ let page_view_live (ms : Model.t Signal.signal) : t =
   Lui_elements.mount ctx ?parent (Ui_parts.class_signal ms page_cls
     (column ~key:"page" ~min_width:0 ~padding_horizontal:8
       ~data_attrs:(reactive wrap_attrs_of ms)
-      [ (if object_page then heading () else Logseq_el.nothing)
-      ; Flat_outliner.view ~state:outline ~library
-          ~header:(fun ~source:_ -> if object_page then Logseq_el.nothing else heading ())
-          ~single_block_min_height:(60 - 28) ~footer ()
-      ; Selection_bar.view ~model:ms () ])))
+      [ reactive
+          (fun historical ->
+            if historical then
+              box ~key:"page-history-mode" ~display:`contents
+                [ History_view.inline_heading history
+                ; History_blocks.inline_content history ]
+            else
+              box ~key:"page-live-mode" ~display:`contents
+                [ (if object_page then heading () else Logseq_el.nothing)
+                ; Flat_outliner.view ~state:outline ~library
+                    ~header:(fun ~source:_ -> if object_page then Logseq_el.nothing else heading ())
+                    ~single_block_min_height:(60 - 28) ~footer () ])
+          (Signal.value history.History_view.historical)
+      ; if_ ~test:(reactive Option.is_some (Signal.value history.History_view.target))
+          (box ~key:"time-machine-bottom-space" ~height:104 [])
+      ; Selection_bar.view ~model:ms ()
+      ; History_view.panel history ])))
 
 let page_view_ms (ms : Model.t Signal.signal) : t =
   reactive

@@ -801,7 +801,7 @@
   [sql db {:keys [tx-id outliner-op]}]
   (when tx-id
     (let [new-t (inc (storage/get-t sql))]
-      (storage/append-tx! sql new-t (protocol/tx->transit []) (common/now-ms) outliner-op tx-id (protocol/tx->transit []) [])
+      (storage/append-tx! sql new-t (protocol/tx->transit []) (common/now-ms) outliner-op tx-id [] nil)
       (storage/set-t! sql new-t)
       (when (nil? (storage/get-checksum sql))
         (storage/set-verified-checksum! sql (sync-checksum/recompute-checksum db)))
@@ -993,20 +993,6 @@
        :limit (min limit history-max-limit)
        :min-created-at (- (common/now-ms) storage/history-retention-ms)})))
 
-(defn- handle-history-pull
-  [^js self request ^js url]
-  (let [graph-id (graph-id-from-request request)]
-    (if-let [{:keys [before limit min-created-at]} (history-query self url)]
-      (p/let [ready-for-sync? (<ready-for-sync? self graph-id)]
-        (if (and ready-for-sync? (snapshot-upload-finished? self))
-          (do
-            (storage/prune-history-if-due! (.-sql self) storage/history-retention-ms (common/now-ms))
-            (http/json-response :sync/history-pull
-                                {:type "history/pull/ok"
-                                 :txs (storage/fetch-history-page (.-sql self) before min-created-at limit)}))
-          (http/error-response "graph not ready" 409)))
-      (http/bad-request "invalid history query"))))
-
 (defn- handle-page-history
   [^js self request ^js url]
   (let [graph-id (graph-id-from-request request)
@@ -1024,6 +1010,64 @@
                                             (.-sql self) (string/lower-case page-uuid) before min-created-at limit)}))
           (http/error-response "graph not ready" 409)))
       (http/bad-request "invalid page history query"))))
+
+(defn- handle-page-history-projection
+  [^js self request ^js url]
+  (let [graph-id (graph-id-from-request request)
+        params (.-searchParams url)
+        page-uuid (.get params "page")
+        raw-after (.get params "after")
+        after (if (some? raw-after) (parse-int raw-after) 0)]
+    (if-not (and (common-util/uuid-string? page-uuid)
+                 (number? after)
+                 (not (neg? after)))
+      (http/bad-request "invalid page history projection query")
+      (p/let [ready-for-sync? (<ready-for-sync? self graph-id)]
+        (if-not (and ready-for-sync? (snapshot-upload-finished? self))
+          (http/error-response "graph not ready" 409)
+          (do
+            (storage/prune-history-if-due! (.-sql self) storage/history-retention-ms (common/now-ms))
+            (ensure-conn! self)
+            (let [conn (.-conn self)
+                  page-uuid (string/lower-case page-uuid)
+                  page (d/entity @conn [:block/uuid (uuid page-uuid)])
+                  page-eid (:db/id page)
+                  head (t-now self)]
+              (if (nil? page-eid)
+                (http/not-found)
+                (http/json-response :sync/page-history-projection
+                                    {:type "history/page-projection/ok"
+                                     :rows (storage/fetch-page-projection-rows
+                                            (.-sql self) page-uuid (min after head))
+                                     :retention-before (storage/history-retention-before
+                                                        (.-sql self) (- (common/now-ms) storage/history-retention-ms))
+                                     :head-version head
+                                     :page-uuid page-uuid})))))))))
+
+(defn- handle-entity-history-projection
+  [^js self request ^js url]
+  (let [graph-id (graph-id-from-request request)
+        params (.-searchParams url)
+        raw-after (.get params "after")
+        after (if (some? raw-after) (parse-int raw-after) 0)
+        uuids (mapv string/lower-case (array-seq (.getAll params "uuid")))]
+    (if-not (and (number? after)
+                 (not (neg? after))
+                 (<= 1 (count uuids) 128)
+                 (every? common-util/uuid-string? uuids))
+      (http/bad-request "invalid entity history projection query")
+      (p/let [ready-for-sync? (<ready-for-sync? self graph-id)]
+        (if-not (and ready-for-sync? (snapshot-upload-finished? self))
+          (http/error-response "graph not ready" 409)
+          (do
+            (storage/prune-history-if-due! (.-sql self) storage/history-retention-ms (common/now-ms))
+            (http/json-response :sync/entity-history-projection
+                                {:type "history/entity-projection/ok"
+                                 :rows (storage/fetch-entity-projection-rows
+                                        (.-sql self) (distinct uuids) (min after (t-now self)))
+                                 :retention-before (storage/history-retention-before
+                                                    (.-sql self) (- (common/now-ms) storage/history-retention-ms))
+                                 :head-version (t-now self)})))))))
 
 (defn- handle-sync-tx-receipts [^js self request ^js url]
   (let [params (.-searchParams url)
@@ -1396,11 +1440,14 @@
     :sync/pull
     (handle-sync-pull self request url)
 
-    :sync/history-pull
-    (handle-history-pull self request url)
-
     :sync/page-history
     (handle-page-history self request url)
+
+    :sync/page-history-projection
+    (handle-page-history-projection self request url)
+
+    :sync/entity-history-projection
+    (handle-entity-history-projection self request url)
 
     :sync/checksum-diagnostics
     (handle-sync-checksum-diagnostics self request)

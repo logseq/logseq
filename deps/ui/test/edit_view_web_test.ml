@@ -42,7 +42,7 @@ let test_loaded_asset () =
   let view _context _model _send = Lui_elements.scoped (fun context ->
     let ready = Asset_dom.ready_for uuid "png" context in
     Signal.set ready true;
-    (Asset_dom.asset_container uuid b))
+    (Asset_dom.asset_container ~editable:true uuid b))
   in
   (try
      let s = S.mount ~profile:Logseq_editor.web_profile ~initial:()

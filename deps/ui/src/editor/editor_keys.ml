@@ -1426,10 +1426,18 @@ let on_normal_key ev =
       | "y" when mods ev ->
           ev.Ui_services.prevent_default ();
           A.redo ()
+      | "c" when mods ev && History_selection.active_selection () ->
+          (* Native copy events do not fire for a body-focused custom block
+             selection, so the read-only history path writes its temporal
+             clipboard payload directly from the key chord. *)
+          ev.Ui_services.prevent_default ();
+          ignore (History_selection.copy_selected ())
       | "c" when ev.Ui_services.meta ->
           (* editor/copy and copy-text share the text-copy path *)
           ev.Ui_services.prevent_default ();
           run_cid "editor/copy"
+      | "x" when mods ev && not shift && History_selection.active_selection () ->
+          ev.Ui_services.prevent_default ()
       | "x" when ev.Ui_services.meta && not shift ->
           ev.Ui_services.prevent_default ();
           run_cid "editor/cut"
@@ -2682,7 +2690,10 @@ let on_copy ev =
            else String.sub e.S.buffer lo (hi - lo));
         ev.Ui_services.prevent_default ())
     | Some _ -> ()
-    | None -> if not (is_editable_target ev.Ui_services.target) then A.copy_selection ev
+    | None ->
+        if not (is_editable_target ev.Ui_services.target)
+           && not (History_selection.copy_selection ev) then
+          A.copy_selection ev
 
 let on_cut ev =
   if Ui_services.env_publishing () then () else begin
@@ -2696,7 +2707,10 @@ let on_cut ev =
         if lo <> hi then (
           ignore (A.cut_editing_text e.S.uuid)))
     | Some _ -> ()
-    | None -> if not (is_editable_target ev.Ui_services.target) then A.cut_selection ev
+    | None ->
+        if not (is_editable_target ev.Ui_services.target)
+           && not (History_selection.cut_selection ev) then
+          A.cut_selection ev
 
   end
 
@@ -3125,8 +3139,14 @@ let install_once () =
              block range selection (cljs clears selection instead) *)
           && closest ".ui-fenced-code-editor" (ev.Ui_services.target)
              = None
-        then Block_selection.pointerdown ev);
+        then
+          if not (History_selection.pointerdown ev) then
+            Block_selection.pointerdown ev);
     Ui_services.dom_on_document_event ~capture:true "pointermove"
-      (fun ev -> if not (Ui_services.env_publishing ()) && S.ready () then Block_selection.pointermove ev);
+      (fun ev ->
+        if not (Ui_services.env_publishing ()) && S.ready ()
+           && not (History_selection.pointermove ev) then
+          Block_selection.pointermove ev);
     Ui_services.dom_on_document_event ~capture:true "pointerup"
-      (fun _ev -> Block_selection.pointerup ()))
+      (fun _ev ->
+        if not (History_selection.pointerup ()) then Block_selection.pointerup ()))
