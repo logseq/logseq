@@ -12,7 +12,8 @@
             [logseq.e2e.locator :as loc]
             [logseq.e2e.page :as page]
             [logseq.e2e.util :as util]
-            [wally.main :as w]))
+            [wally.main :as w])
+  (:import (com.microsoft.playwright Page$WaitForFunctionOptions TimeoutError)))
 
 (use-fixtures :once fixtures/open-page)
 
@@ -43,8 +44,17 @@
   "Type `query` into the picker and wait for the list it filters to."
   [query]
   (util/press-seq query {:delay 20})
-  (w/wait-for (loc/filter rows :has-text "New option"))
-  (util/wait-timeout 300))
+  (.waitForFunction (w/get-page)
+                    "(query) => document.querySelector('.cp__select-input').value === query"
+                    query)
+  ;; the query reaches the list a debounce later
+  (util/wait-timeout 400))
+
+(defn- highlighted
+  "The texts of the picker's highlighted rows."
+  []
+  (vec (w/eval-js "() => [...document.querySelectorAll('.cp__select-results a.menu-link.chosen')]
+                     .map((a) => a.innerText.trim())")))
 
 (def ^:private start-sampler-js
   "Samples the picker's list on every frame (rAF) and on every DOM
@@ -78,19 +88,23 @@
   (json/read-value (w/eval-js "() => window.__stopSelectSampler()")
                    json/keyword-keys-object-mapper))
 
-(defn- wait-settled!
-  "Until the picker shows its cleared query and `item` on top, highlighted."
-  [item]
-  (.waitForFunction (w/get-page)
-                    "(item) => {
-                       const first = document.querySelector('.cp__select-results a.menu-link');
-                       return document.querySelector('.cp__select-input').value === ''
-                         && first && first.innerText.trim() === item
-                         && first.classList.contains('chosen');
-                     }"
-                    item)
-  ;; trailing frames
-  (util/wait-timeout 300))
+(defn- wait-highlighted?
+  "Whether, within `timeout` ms, the picker shows its cleared query with the
+  row reading `item` highlighted."
+  [item timeout]
+  (try
+    (.waitForFunction (w/get-page)
+                      "(item) => {
+                         const chosen = document.querySelector('.cp__select-results a.menu-link.chosen');
+                         return document.querySelector('.cp__select-input').value === ''
+                           && chosen && chosen.innerText.trim() === item;
+                       }"
+                      item
+                      (.setTimeout (Page$WaitForFunctionOptions.) (double timeout)))
+    ;; trailing frames
+    (util/wait-timeout 300)
+    true
+    (catch TimeoutError _e false)))
 
 (defn- changed-under-the-pick
   "The samples showing the list other than filtered as it was at the pick:
@@ -98,6 +112,12 @@
   [samples]
   (let [filtered (:rows (first samples))]
     (remove #(or (:gone %) (= filtered (:rows %))) samples)))
+
+(defn- sample-str
+  [samples]
+  (pr-str (map #(-> (select-keys % [:source :highlighted :rows])
+                    (update :rows (partial take 4)))
+               samples)))
 
 (defn- assert-only-highlighted
   "Every sample of the list changed under the pick highlights `allowed`."
@@ -107,16 +127,27 @@
     (is (seq changed) "the list was sampled after the pick changed it")
     (is (empty? wrong)
         (str (count wrong) " of " (count changed) " samples highlight another row, e.g. "
-             (pr-str (map #(select-keys % [:source :highlighted :rows]) (take 3 wrong)))))))
+             (sample-str (take 3 wrong))))))
 
 (defn- pick-and-sample!
   "Pick with `pick!` while sampling; the samples until the list settles
-  with `item` on top."
+  with `item` highlighted."
   [pick! item]
   (w/eval-js start-sampler-js)
   (pick!)
-  (wait-settled! item)
-  (stop-sampler!))
+  (let [settled? (wait-highlighted? item 5000)
+        samples (stop-sampler!)]
+    (is settled? (str item " is highlighted once the pick is saved; last samples: "
+                      (sample-str (take-last 3 samples))))
+    samples))
+
+(defn- pick-by-enter!
+  "Filter by `query`, ↵ its highlighted row `item`, until the list settles."
+  [query item]
+  (filter-by! query)
+  (is (= [item] (highlighted)))
+  (k/enter)
+  (is (wait-highlighted? item 5000)))
 
 (deftest click-keeps-the-pick-highlighted
   (testing "clicking Person in the filtered Extends picker: no frame highlights another row of the cleared list"
@@ -151,3 +182,78 @@
         (let [samples (pick-and-sample! #(w/click new-option) new-tag)]
           (assert-only-highlighted samples #{[] [new-tag]}))))
     (k/esc)))
+
+(deftest new-option-is-found-by-the-tag-it-makes
+  (testing "New option “SelectTrim ” (a trailing space) makes SelectTrim: that row gets the highlight"
+    (open-extends-picker! "select-trim-tag" "Person")
+    ;; Person first: the new tag lists second, so falling back to the
+    ;; first row doesn't pass for finding it
+    (pick-by-enter! "Pers" "Person")
+    (util/press-seq "SelectTrim " {:delay 20})
+    (let [new-option (loc/filter rows :has-text "New option")]
+      (w/wait-for new-option)
+      (.hover new-option)
+      (let [samples (pick-and-sample! #(w/click new-option) "SelectTrim")]
+        (assert-only-highlighted samples #{[] ["SelectTrim"]})))
+    (k/esc)))
+
+(deftest a-new-query-after-a-pick-highlights-its-first-row
+  (testing "↵ unchecks Person, which sorts down; filtered to Card next, Card is highlighted and ↵ picks it"
+    (ls-api-call! :editor.createTag "Animal")
+    (open-extends-picker! "select-requery-tag" "Person")
+    (pick-by-enter! "Pers" "Person")
+    (pick-by-enter! "Anim" "Animal")
+    (pick-by-enter! "Pers" "Person")
+    (filter-by! "Card")
+    (is (= ["Card"] (highlighted)))
+    (k/enter)
+    (w/wait-for (loc/filter ".property-value" :has-text "Card"))
+    (k/esc)))
+
+(deftest closing-the-picker-ends-the-pick
+  (testing "reopened after a pick, the picker highlights its first row, not the pick"
+    (open-extends-picker! "select-reopen-tag" "Person")
+    (pick-by-enter! "Pers" "Person")
+    ;; Person, Task: the pick lists second
+    (pick-by-enter! "Task" "Task")
+    (k/esc)
+    (w/wait-for-not-visible ".cp__select-input")
+    (w/click (.first (loc/filter ".property-value" :has-text "Person")))
+    (w/wait-for (loc/filter rows :has-text "Task"))
+    (util/wait-timeout 300)
+    (is (= ["Person"] (highlighted)))
+    (k/esc)))
+
+(defn- make-tags-past-the-shown-rows!
+  "110 tags listed after Person and Task, so a cleared picker (100 rows)
+  shows Person and Task but not `ZZSelectParent`."
+  []
+  (w/eval-js "async () => {
+                for (let i = 0; i < 110; i++)
+                  await logseq.api.create_tag('ZSelectBulk' + String(i).padStart(3, '0'));
+                await logseq.api.create_tag('ZZSelectParent');
+              }"))
+
+(deftest a-pick-past-the-shown-rows-highlights-no-other-row
+  (make-tags-past-the-shown-rows!)
+  (open-extends-picker! "select-limit-tag" "Person")
+  ;; Person first, so unchecking the other parent leaves the picker open
+  (pick-by-enter! "Pers" "Person")
+  (testing "picking a tag the cleared list doesn't show: no row until it's listed, then it"
+    (filter-by! "ZZSel")
+    (let [parent (loc/filter rows :has-text "ZZSelectParent" :has-not-text "New option")]
+      (.hover parent)
+      (let [samples (pick-and-sample! #(w/click parent) "ZZSelectParent")]
+        (assert-only-highlighted samples #{[] ["ZZSelectParent"]}))))
+  (testing "unchecked, it's never listed again: no row, until the pick lets go of the first"
+    (filter-by! "ZZSel")
+    (w/eval-js start-sampler-js)
+    (k/enter)
+    (let [settled? (wait-highlighted? "Person" 6000)
+          samples (stop-sampler!)
+          changed (changed-under-the-pick samples)]
+      (is settled? (str "the first row is highlighted again; last samples: " (sample-str (take-last 3 samples))))
+      (assert-only-highlighted samples #{["ZZSelectParent"] [] ["Person"]})
+      (is (= [[] ["Person"]] (take-last 2 (dedupe (map (comp vec :highlighted) changed))))
+          "no row while the pick waits, the first one after")))
+  (k/esc))
