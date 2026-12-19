@@ -37,11 +37,12 @@ let readdir path = wrap (fun () -> Array.to_list (Sys.readdir path))
 let remove path =
   wrap (fun () ->
       let rec rm path =
-        if Sys.file_exists path then
-          if Sys.is_directory path then begin
+        match Unix.lstat path with
+        | { st_kind = Unix.S_DIR; _ } ->
             Array.iter (fun f -> rm (Filename.concat path f)) (Sys.readdir path);
             Unix.rmdir path
-          end else Sys.remove path
+        | _ -> Sys.remove path
+        | exception Unix.Unix_error (Unix.ENOENT, _, _) -> ()
       in
       rm path)
 
