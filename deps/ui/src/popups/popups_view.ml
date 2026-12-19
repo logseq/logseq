@@ -2040,8 +2040,8 @@ let render (_ms : Model.t Signal.signal) : t =
     Logseq_el.own context
       (Signal.map (fun (v : S.view) ->
           match v.S.ac with
-          | Some {anchor=None; _} | Some {previous_results=Some (_, []); _} | None -> false
-          | Some _ -> true)
+          | Some {anchor=None; _} | Some {previous_results=Some (_, []); _} -> false
+          | ac -> S.ac_visible ac)
          (Signal.value (st.S.vs)))
   in
   let body =

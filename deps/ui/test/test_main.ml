@@ -3909,12 +3909,16 @@ let test_popups_state () =
        [""; "smile"; "+1"; "-1"; "heart_eyes"; "woman-technologist"]);
   check "emoji ends on whitespace, punctuation and a second colon"
     (List.for_all (closed Popups_state.Emoji_search) [" "; "smile:"; ":"; ")"; "/"; "x\n"]);
-  let triggers s = Popups_state.emoji_trigger_at s (String.length s - 1) in
+  let triggers s = Popups_state.emoji_trigger_at Edit_model.U16 s (String.length s - 1) in
   check "emoji starts at a word boundary"
     (List.for_all triggers [":"; "Hello :"; "line\n:"; "tab\t:"]);
+  check "emoji accepts Unicode whitespace on web and native"
+    (triggers {js|　:|js} && triggers {js| :|js}
+     && Popups_state.emoji_trigger_at Edit_model.Bytes "\227\128\128:" 3
+     && Popups_state.emoji_trigger_at Edit_model.Bytes "\194\160:" 2);
   check "emoji leaves times, URLs, properties and inline code alone"
     (not (List.exists triggers ["10:"; "https:"; "property:"; "::"])
-     && not (Popups_state.emoji_trigger_at "`code :`" 6));
+     && not (Popups_state.emoji_trigger_at Edit_model.U16 "`code :`" 6));
   check "qc page_ref"
     (closed Popups_state.Page_ref "a]" && not (closed Popups_state.Page_ref "ab"));
   check "qc page_embed" (closed Popups_state.Page_embed "]");
