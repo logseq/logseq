@@ -20,6 +20,7 @@ type ac_kind =
     Slash | Page_ref | Page_embed | Block_ref | Tag_search
   | Template_search | Embed_ref
 type item_action =
+  | Journal of string * bool
   | Emit of string * int (* ls:editor-insert {text, back} *)
   | Emit_exit of string (* ls:editor-insert {text, exit} — cljs clear-edit! *)
   | Switch of ac_kind (* reopen as another autocomplete *)
@@ -493,7 +494,7 @@ let trigger_text_of_kind = function
 
 let journal_offset days =
   let d = Dates.shift_day (Dates.date_now ()) days in
-  "[[" ^ Dates.journal_title_of d ^ "]]"
+  Journal (Dates.journal_title_of d, false)
 ;;
 
 let current_time () =
@@ -622,12 +623,12 @@ let slash_items ~statuses ~priorities ~has_heading : ac_item list =
 
     ; group_items "editor.slash/group-time-and-date"
         [ "date.nlp/tomorrow", "tomorrow"
-          , Desc_key "editor.slash/tomorrow-desc", Emit (journal_offset 1, 0)
+          , Desc_key "editor.slash/tomorrow-desc", journal_offset 1
         ; "date.nlp/yesterday", "yesterday"
           , Desc_key "editor.slash/yesterday-desc"
-          , Emit (journal_offset (-1), 0)
+          , journal_offset (-1)
         ; "date.nlp/today", "calendar", Desc_key "editor.slash/today-desc"
-          , Emit ("[[" ^ Dates.today () ^ "]]", 0)
+          , journal_offset 0
         ; "editor.slash/current-time", "clock"
           , Desc_key "editor.slash/current-time-desc"
           , Emit (current_time (), 0)
@@ -861,9 +862,7 @@ let nlp_items kind =
     let title = Dates.journal_title_of (nlp_date_of en) in
     mk_item ~key:("nlp:" ^ en) ~label:(U.t (nlp_i18n_key en)) ~english:en
       ~node:true ~node_icon:("calendar", false) ~icon:"calendar"
-      (match kind with
-       | Page_embed -> Emit ("{{embed [[" ^ title ^ "]]}}", 0)
-       | _ -> Emit ("[[" ^ title ^ "]]", 0))) nlp_en_names
+      (Journal (title, kind = Page_embed))) nlp_en_names
 
 let node_search_text item =
   item.ai_label ^ " " ^
@@ -2741,7 +2740,7 @@ let run_portable_command t ac handle =
 
 let apply_item t ac ~meta it =
   let draft_allowed = match it.ai_act with
-    | Emit _ | Noop -> true
+    | Journal _ | Emit _ | Noop -> true
     | Switch kind -> draft_ac_kind kind
     | _ -> false in
   if not (ac_current ac) || (draft_editing () && not draft_allowed) then close_ac t else
@@ -2779,6 +2778,11 @@ let apply_item t ac ~meta it =
       erase_trigger_text ac;
       close_ac t;
       Editor_embed.insert ~target_id ""
+  | Journal (title, embed) ->
+      if not (draft_editing ()) then Outliner_ops.ensure_journal title;
+      let reference = "[[" ^ title ^ "]]" in
+      insert_text ac (if embed then "{{embed " ^ reference ^ "}}" else reference) 0;
+      close_ac t
   | Emit (text, back) -> insert_text ac text back; close_ac t
   | Emit_exit text -> emit ~exit:true ac.auuid ac.tpos text; close_ac t
   | Editor_cmd "youtube-timestamp" ->

@@ -358,6 +358,7 @@ type t =
   ; caret : int               (* focus end; unit offset, codepoint-aligned *)
   ; caret_upstream : bool     (* use the preceding row at a shared wrap offset *)
   ; anchor : int option       (* selection anchor; None = collapsed *)
+  ; pointer_selection : bool  (* keep markup at its press-time visibility during a drag *)
   ; composition : (int * int) option
       (* IME marked range. Contract: composing text is NOT in [source];
          (start, stop) tracks where the marked text would sit so the
@@ -394,6 +395,10 @@ let is_uuid_tag cls = List.mem "ed-tag-ref" (String.split_on_char ' ' cls)
 let is_block_ref (r : E.run) =
   r.kind = E.Atomic && List.mem "ed-block-ref" (String.split_on_char ' ' r.cls)
 
+let editable_page_ref (r : E.run) =
+  r.kind = E.Atomic && r.page_ref_range = None
+  && List.mem "ed-page-ref" (String.split_on_char ' ' r.cls)
+
 let interior_block_ref (r : E.run) off =
   is_block_ref r && r.start_off < off && off < r.end_off
 
@@ -424,7 +429,7 @@ let next_word_start m =
 let rebuild m source ~caret ~anchor ~dirty =
   let next =
     { m with source; version = m.version + 1; runs = E.runs source
-    ; caret; caret_upstream = false; anchor; composition = None; composition_text = ""
+    ; caret; caret_upstream = false; anchor; pointer_selection = false; composition = None; composition_text = ""
     ; lines = lines_of_source source; vertical_goal_x = None; dirty }
   in
   let next_caret =
@@ -446,6 +451,7 @@ let create ?(units = Bytes) source =
   ; caret = 0
   ; caret_upstream = false
   ; anchor = None
+  ; pointer_selection = false
   ; composition = None
   ; composition_text = ""
   ; lines = lines_of_source source
@@ -541,11 +547,14 @@ let line_bounds m =
    range. *)
 
 let in_reveal ?(include_start = true) m (lo, hi) =
-  ((m.caret > lo || (include_start && m.caret = lo)) && m.caret < hi)
-  ||
-  (match selection_range m with
-   | Some (s, e) -> s < hi && e > lo
-   | None -> false)
+  let inside off = (off > lo || (include_start && off = lo)) && off < hi in
+  match m.anchor with
+  | Some anchor when m.pointer_selection -> inside anchor
+  | _ ->
+      inside m.caret ||
+      (match selection_range m with
+       | Some (s, e) -> s < hi && e > lo
+       | None -> false)
 
 let delim_shown m (r : E.run) =
   (* An upstream caret at the opening edge still belongs to the row
@@ -555,7 +564,20 @@ let delim_shown m (r : E.run) =
 let atomic_expanded m (r : E.run) =
   r.kind = E.Atomic
   && not (is_uuid_tag r.cls)
-  && (if is_block_ref r then interior_block_ref r m.caret else in_reveal m r.reveal)
+  && (editable_page_ref r ||
+      if is_block_ref r then interior_block_ref r m.caret else in_reveal m r.reveal)
+
+(* A pointer cannot split a page delimiter or leave half of a collapsed
+   link selected. Keyboard moves still reach each editable character. *)
+let pointer_offset ?(extend = false) m off =
+  match List.find_opt (fun (r : E.run) ->
+    r.kind = E.Atomic && r.start_off < off && off < r.end_off) m.runs with
+  | Some r when editable_page_ref r ->
+      max (r.start_off + 2) (min (r.end_off - 2) off)
+  | Some r when extend && not (atomic_expanded m r) ->
+      if Option.value m.anchor ~default:m.caret <= r.start_off then r.end_off
+      else r.start_off
+  | _ -> off
 
 let revealed_delims m =
   List.filter (delim_shown m) m.runs
@@ -725,20 +747,21 @@ let move ?(keep_end_row = false) m d ~extend =
   in
   let caret_upstream = keep_end_row && d = End && caret = target
                        && shared_line_end caret m.lines in
-  { m with caret; caret_upstream; anchor; vertical_goal_x = None }
+  { m with caret; caret_upstream; anchor; pointer_selection = false; vertical_goal_x = None }
 
-let select ?(upstream = false) m ~anchor ~focus =
+let select ?(upstream = false) ?(pointer_selection = false) m ~anchor ~focus =
   let caret = snap_ref m (clamp_caret m.units m.source focus) ~forward:(focus > anchor) in
   (* The caller knows the hit row even when the line table is still pending. *)
   { m with
     anchor = Some (snap_ref m (clamp_caret m.units m.source anchor) ~forward:(anchor > focus))
   ; caret
+  ; pointer_selection
   ; caret_upstream = upstream && caret = focus
   ; vertical_goal_x = None
   }
 
 let select_all m =
-  { m with anchor = Some 0; caret = String.length m.source
+  { m with anchor = Some 0; pointer_selection = false; caret = String.length m.source
   ; caret_upstream = false; vertical_goal_x = None }
 
 (* --- IME composition -----------------------------------------------------------
@@ -856,7 +879,7 @@ let apply m a =
   | Caret_move d -> move m d ~extend:false
   | Select_move d -> move m d ~extend:true
   | Select_all -> select_all m
-  | Clear_selection -> { m with anchor = None }
+  | Clear_selection -> { m with anchor = None; pointer_selection = false }
   | Delete D_backward -> delete_backward m
   | Delete D_forward -> delete_forward m
   | Delete D_word_backward -> delete_word_backward m
