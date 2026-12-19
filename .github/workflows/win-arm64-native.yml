@@ -94,6 +94,10 @@ jobs:
 
       - name: Verify sqlite pkg-config detection
         run: |
+          # cygwin bin must win over the runner's Strawberry Perl, whose
+          # pkg-config perl script is broken in this environment
+          export PATH="/usr/bin:$PATH"
+          echo "== probe =="; ls /usr/bin/pkg* 2>/dev/null; which pkg-config pkgconf 2>/dev/null
           export PKG_CONFIG_PATH="/cygdrive/d/sqlite3-arm64/lib/pkgconfig"
           pkg-config --exists sqlite3
           echo "pkg-config sqlite3 OK: $(pkg-config --modversion sqlite3)"
@@ -108,6 +112,7 @@ jobs:
           PKG_CONFIG_PATH: /cygdrive/d/sqlite3-arm64/lib/pkgconfig
           OPAMYES: '1'
         run: |
+          export PATH="/usr/bin:$PATH"
           export opam_root="$(opam var root | tr -d '\r')"
           sh scripts/install-opam-deps.sh 2>&1 | tail -40
 
