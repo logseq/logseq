@@ -138,6 +138,11 @@ jobs:
         env:
           PKG_CONFIG_PATH: /cygdrive/d/sqlite3-arm64/lib/pkgconfig
           DATASCRIPT_SQLITE_LIB_DIR: D:/sqlite3-arm64/lib
+          # multiple pins share one git repo (melange-edn x3, melange-transit x3);
+          # parallel fetches race pushing identical cache refs on Windows.
+          # OPAMJOBS serialises package-level actions incl. fetches; per-package
+          # dune builds still use all cores.
+          OPAMJOBS: '1' 
           OPAMYES: '1'
         run: |
           export PATH="/usr/bin:$PATH"
