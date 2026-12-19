@@ -67,9 +67,9 @@ let control_owned_key ev =
       | "Home" | "End" | "PageUp" | "PageDown" -> true
       | _ -> false)
 
-let table_horizontal_navigation_key ev =
+let table_navigation_key ev =
   not (mods ev || ev.Ui_services.alt)
-  && (ev_key ev = "ArrowLeft" || ev_key ev = "ArrowRight")
+  && List.mem (ev_key ev) ["ArrowLeft"; "ArrowRight"; "ArrowUp"; "ArrowDown"; "Enter"; "Escape"; "F2"]
   && Option.exists
        (fun target -> target.Ui_services.attr "data-table-keyboard-nav" = Some "true")
        ev.Ui_services.target
@@ -1158,7 +1158,7 @@ let on_global_key ev =
     ev.Ui_services.stop_immediate ())
   else if ev.Ui_services.default_prevented || input_composing ev
      || closest ".pswp" ev.Ui_services.target <> None
-     || control_owned_key ev || table_horizontal_navigation_key ev || property_navigation_key ev
+     || control_owned_key ev || table_navigation_key ev || property_navigation_key ev
   then cancel_pending_chord ()
   (* the open cmdk palette owns every key *)
   else if not (ac_popup_open ()) then
@@ -2455,7 +2455,17 @@ let consume_drag_click () =
 
 let on_keydown ev =
   if Ui_services.env_native_drag () && ev_key ev = "Escape" then drag_cancel ();
-  if table_horizontal_navigation_key ev || property_navigation_key ev then () else
+  if table_navigation_key ev then begin
+    (* F2 is outside the standard LUI navigation keys. Activate the same
+       editor as a pointer press, leaving links and row actions alone. *)
+    if ev_key ev = "F2" then
+      Option.iter (fun (editor : Ui_services.el) ->
+        ev.prevent_default ();
+        ev.stop_immediate ();
+        editor.click ())
+        (Option.bind ev.target (fun target ->
+           target.Ui_services.query ".table-title-caption, .pv-scalar, .empty-text-btn"))
+  end else if property_navigation_key ev then () else
   let control = control_target ev in
   if blocked_default ~control ev then begin
     ev.Ui_services.prevent_default ();

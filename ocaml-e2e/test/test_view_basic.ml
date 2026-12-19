@@ -11,7 +11,7 @@ let select_view_type env view_type =
   let* () = Pw.click env "button[aria-label='View Type']" in
   Pw.click_l (Pw.get_by_role env ~name:view_type "button")
 
-let seed_table_view env tag_name =
+let seed_table_view ?(status = "Open") env tag_name =
   let* container_page = Ls_page.get_page_name env in
   let* _ =
     Api.ls_api_call env "editor.createTag"
@@ -43,7 +43,7 @@ let seed_table_view env tag_name =
         go rest
   in
   let* () =
-    go [ "Alpha table object", "Open", 2.; "Beta table object", "Closed", 1. ]
+    go [ "Alpha table object", status, 2.; "Beta table object", "Closed", 1. ]
   in
   let* () = Ls_page.goto_page env tag_name in
   let* _ =
@@ -61,6 +61,84 @@ let seed_table_view env tag_name =
   in
   E2e_assert.is_visible_l
     (has_text env "Beta table object" ".ls-view-body .ls-table-row")
+
+let () =
+  Fest.Promise.test "pinned-property-stays-under-its-header-on-horizontal-scroll" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = seed_table_view ~status:"Open and waiting for a second opinion" env "table-pin-status" in
+    let* () = Pw.click_l (has_text env "Status" ".ls-table-header-cell") in
+    let* () = Pw.click_l (Util.get_by_text env "Pin" true) in
+    let* _ = E2e_assert.is_visible env ".ls-table-row .sticky-columns:has-text('Open')" in
+    let* (aligned : bool) = Pw.eval_js env
+      {|(async () => {
+        const table = document.querySelector('.ls-view-body .ls-table-rows');
+        table.style.maxWidth = '640px';
+        table.scrollLeft = 300;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const header = [...table.querySelectorAll('.ls-table-header-cell')].find(el => el.innerText === 'Status');
+        const cells = [...table.querySelectorAll('.ls-table-row .sticky-columns .ls-table-cell')]
+          .filter(el => el.innerText.startsWith('Open') || el.innerText === 'Closed');
+        const left = header.getBoundingClientRect().left;
+        return table.scrollLeft > 0 && left >= table.getBoundingClientRect().left &&
+          cells.length === 2 && cells.every(el =>
+            Math.abs(el.getBoundingClientRect().left - left) <= 1 && el.scrollHeight <= el.clientHeight + 1);
+      })()|} in
+    Fest.equal aligned true Fest.expect;
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "table-footer-saves-only-confirmed-nonempty-titles" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = seed_table_view env "table-inline-add" in
+    let new_row () = Pw.click_l (Util.get_by_text env "New" true) in
+    let* () = new_row () in
+    let* _ = E2e_assert.is_visible env ".ls-table-rows input:focus" in
+    let* () = Util.press_seq env "Discard" in
+    let* () = Keyboard.esc env in
+    let* () = E2e_assert.have_count env ".ls-view-body .ls-table-row" 2 in
+    let* () = new_row () in
+    let* _ = E2e_assert.is_visible env ".ls-table-rows input:focus" in
+    let* () = Util.press_seq env "First inline object" in
+    let* () = Keyboard.enter env in
+    let* _ = E2e_assert.is_visible_l
+      (has_text env "First inline object" ".ls-view-body .ls-table-row") in
+    let* _ = E2e_assert.is_hidden env ".cp__right-sidebar.open" in
+    let* () = Pw.refresh env in
+    let* () = E2e_assert.have_count env ".ls-view-body .ls-table-row" 3 in
+    let* () = E2e_assert.have_count_l
+      (has_text env "First inline object" ".ls-view-body .ls-table-row") 1 in
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "table-navigation-does-not-require-row-selection" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = seed_table_view env "table-focus" in
+    let rows = Pw.q env ".ls-view-body .ls-table-row" in
+    let first = Playwright.locator_first rows in
+    let* () = Playwright.focus (Playwright.locator_locator first "[aria-label='Open']") in
+    let* _ = Playwright.wait_for_function_value (Env.page env)
+      "getComputedStyle(document.activeElement.closest('.ls-title-ghosts')).opacity === '1'" in
+    let* () = Playwright.focus
+      (Playwright.locator_locator first ".ls-table-cell:has(.table-block-title)") in
+    let* () = Keyboard.press_all env ["ArrowRight";"ArrowDown"] in
+    let* _ = E2e_assert.is_visible_l (Playwright.locator_locator
+      (Playwright.locator_last rows) ".ls-table-cell:focus:has(.tag)") in
+    let* () = Keyboard.press_all env ["ArrowUp";"ArrowLeft"] in
+    let* _ = E2e_assert.is_visible_l (Playwright.locator_locator first
+      ".ls-table-cell:focus:has(.table-block-title)") in
+    let* _ = E2e_assert.is_hidden env ".table-action-bar" in
+    let* () = Keyboard.press env "F2" in
+    let* _ = E2e_assert.is_visible env "#ls-table-block-editor textarea:focus" in
+    let* () = Keyboard.esc env in
+    let* _ = E2e_assert.is_hidden env "#ls-table-block-editor" in
+    let* _ = E2e_assert.is_visible_l (Playwright.locator_locator first
+      ".ls-table-cell:focus:has(.table-block-title)") in
+    let* () = Keyboard.enter env in
+    let* _ = E2e_assert.is_visible env ".cp__right-sidebar.open" in
+    Fixtures.validate_graph env)
 
 let regex_quote s =
   (* escape regex metacharacters (JS syntax; \Q\E is Java-only) *)
@@ -98,7 +176,7 @@ let view_action_button env icon =
     | other -> other
   in
   Playwright.locator_first
-    (Pw.q env (Printf.sprintf "button[aria-label='%s']" label))
+    (Pw.q env (Printf.sprintf ".ls-view-head button[aria-label='%s']" label))
 
 let open_view_more_actions env = Pw.click_l (view_action_button env "dots")
 
@@ -320,6 +398,11 @@ let () =
     let* () = Util.press_seq env " table" in
     let* value = Pw.input_value_l input in
     Fest.equal value "Alpha table" Fest.expect;
+    let* () = Pw.fill_l input "missing title" in
+    let* _ = E2e_assert.is_visible_l
+      (Util.get_by_text env "No results for" false) in
+    let* () = Keyboard.esc env in
+    let* _ = E2e_assert.have_count_l (Pw.q env ".ls-view-body .ls-table-row") 2 in
     Fixtures.validate_graph env)
 
 let () =
@@ -398,8 +481,20 @@ let () =
         (has_text env "Beta table object" ".ls-view-body .ls-table-row")
     in
     let* () = Util.double_esc env in
+    let* () = Pw.click_l (view_action_button env "search") in
+    let input = Pw.q env "input[placeholder='Type to search']" in
+    let* () = Pw.fill_l input "missing title" in
+    let* () = Pw.click_l (Util.get_by_text env "Clear search" true) in
+    let* _ = E2e_assert.have_count_l (Pw.q env ".ls-view-body .ls-table-row") 2 in
+    let* _ = E2e_assert.is_visible env "input[placeholder='Type to search']:focus" in
+    let* value = Pw.input_value_l input in
+    Fest.equal value "" Fest.expect;
+    let* _ = E2e_assert.is_visible env ".filters-row" in
+    let* () = Pw.refresh env in
+    let* () = Pw.click_l (has_text env "New view" ".views > button") in
+    let* _ = E2e_assert.is_visible env ".filters-row" in
     let* () =
-      Pw.click env ".filters-row button:has(.ls-icon-x)"
+      Pw.click env ".filters-row button[aria-label='Delete']"
     in
     let* _ =
       E2e_assert.is_visible_l
@@ -517,7 +612,7 @@ let sort_table_column env column_name direction =
     Pw.click_l
       (has_text env column_name ".ls-view-body .ls-table-header-cell")
   in
-  let* () = Pw.click_l (has_text env direction "[role='menuitem']") in
+  let* () = Pw.click_l (Pw.get_by_role env ~name:direction "menuitem") in
   E2e_assert.is_visible_l
     (has_text env "Alpha table object" ".ls-view-body .ls-table-row")
 

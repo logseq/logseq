@@ -20,7 +20,7 @@ let anchor_source anchor =
       else Target anchor
   | _ -> Target anchor
 
-type session = { uuid : string; popup_id : int; return_scope : string }
+type session = { uuid : string; popup_id : int; return_scope : string; return_cell : string option }
 let active : session option ref = ref None
 
 let owns session = match !active with
@@ -33,7 +33,15 @@ let retire session =
     S.set (fun state -> if state.S.selection_scope = scope
       then {state with S.selection_scope = session.return_scope} else state);
     S.remove_block_source ~scope;
-    P.close_entry session.popup_id
+    P.close_entry session.popup_id;
+    (* A refresh may have recycled the cell. Resolve its identity after
+       dismissal and never move focus away from a new pointer target. *)
+    Option.iter (fun id ->
+      Ui_services.timers_later ~ms:0 (fun () ->
+        match Ui_services.dom_active_element () with
+        | Some el when el.tag () = "BODY" || el.id () = "edit-block-" ^ session.uuid ->
+            Option.iter (fun cell -> cell.Ui_services.focus ()) (Ui_services.dom_by_id id)
+        | _ -> ())) session.return_cell
   end
 
 let rec close session =
@@ -66,7 +74,10 @@ let rec show ~anchor ~column_width (block : Model.block) =
   | None, None ->
       P.close_all ();
       let uuid = Option.get block.Model.block_uuid in
-      let session = { uuid; popup_id = !(P.next_id) + 1;
+      let return_cell = Option.bind (Ui_services.dom_active_element ()) (fun cell ->
+        if cell.attr "data-table-keyboard-nav" = Some "true"
+        then Some (cell.id ()) else None) in
+      let session = { uuid; return_cell; popup_id = !(P.next_id) + 1;
         return_scope = (S.read ()).S.selection_scope } in
       active := Some session;
       S.add_block_source ~scope ~kind:S.Field_editor (fun () -> [block]);

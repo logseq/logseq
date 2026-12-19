@@ -60,6 +60,7 @@ type vstate =
   ; filters : filter_clause list
   ; input : string
   ; search_open : bool
+  ; new_row_title : string option
   ; group_by : string option
   ; group_sort_by : string option
   ; group_desc : bool option
@@ -173,6 +174,7 @@ let empty_vstate () : vstate =
   ; filters = []
   ; input = ""
   ; search_open = false
+  ; new_row_title = None
   ; group_by = None
   ; group_sort_by = None
   ; group_desc = None
@@ -607,7 +609,7 @@ let ctx_of ?state inst : W.t =
 (* apply persisted view-entity state — pure vstate -> vstate *)
 let apply_view_entity s (v : Views_wire.view_ent) : vstate =
   let s = if s.view_uuid = v.vu then s else
-    { (table_clear_selection s) with table_resize = None; edited_row = None } in
+    { (table_clear_selection s) with table_resize = None; edited_row = None; new_row_title = None } in
   let display_type =
     match v.vtype with
     | "logseq.property.view/type.list" -> "list"
@@ -807,7 +809,7 @@ type ops =
   ; o_create_view : inst -> unit
   ; o_rename_box : inst -> Views_wire.view_ent -> Lui_elements.t
   ; o_export : inst -> unit
-  ; o_add_object : inst -> unit
+  ; o_add_object : ?title:string -> inst -> unit
   ; o_title_of_uuid : inst -> string -> string
   ; o_load_more : inst -> unit
   ; o_full_action_rows : inst -> ((Views_wire.view_data, string) result -> unit) -> unit
@@ -819,6 +821,13 @@ let ops () =
   match !ops_ref with
   | Some o -> o
   | None -> failwith "views: ops not installed"
+
+let search_input_id inst = "vsearch-" ^ string_of_int inst.id
+
+let clear_search inst ~close =
+  let was_filtered = String.trim (get inst).input <> "" in
+  update inst (fun s -> {s with input = ""; search_open = not close});
+  if was_filtered then (ops ()).o_refresh inst
 
 let set_filters inst filters filters_or =
   update inst (fun s -> { s with filters; filters_or });
