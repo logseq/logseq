@@ -61,22 +61,17 @@
       (string/starts-with? path "/sync/")
       (if-let [{:keys [graph-id tail]} (node-routes/parse-sync-path path)]
         (if (seq graph-id)
-          (if (= method "OPTIONS")
-            (common/options-response)
-            (if (admin-token-valid? request env)
+          (p/let [admin? (admin-token-valid? request env)
+                  access-resp (when-not admin?
+                                (index-handler/graph-access-response request env graph-id))]
+            (if (or admin? (.-ok access-resp))
               (let [ctx (graph/get-or-create-graph registry deps graph-id)
                     new-url (js/URL. (str (.-origin url) tail (.-search url)))]
                 (.set (.-searchParams new-url) "graph-id" graph-id)
                 (let [rewritten (platform/request (.toString new-url) request)]
+                  (.set (.-headers rewritten) "x-graph-id" graph-id)
                   (sync-handler/handle-http ctx rewritten)))
-              (p/let [access-resp (index-handler/graph-access-response request env graph-id)]
-                (if (.-ok access-resp)
-                  (let [ctx (graph/get-or-create-graph registry deps graph-id)
-                        new-url (js/URL. (str (.-origin url) tail (.-search url)))]
-                    (.set (.-searchParams new-url) "graph-id" graph-id)
-                    (let [rewritten (platform/request (.toString new-url) request)]
-                      (sync-handler/handle-http ctx rewritten)))
-                  access-resp))))
+              access-resp))
           (http/bad-request "missing graph id"))
         (http/bad-request "missing graph id"))
 

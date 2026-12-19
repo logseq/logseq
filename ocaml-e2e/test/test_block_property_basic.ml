@@ -409,33 +409,14 @@ let () =
         (fun invalid_name ->
           let* () = B.open_last_block env in
           let* () = Util.input_command env "Add property" in
-          let* () = Pw.click env "input[placeholder]" in
-          let* () = Util.input env invalid_name in
-          let* () =
-            Pw.click_l (Util.get_by_text env "New option:" false)
-          in
-          let* () =
-            Pw.click_l
-              (Loc.and_l (Pw.q env "span")
-                 (Util.get_by_text env "Text" true))
-          in
-          let* () =
-            Assert.is_visible_l
-              (Loc.filter env ".ui__toast.error"
-                 ~has_text:"invalid property name")
-          in
-          let* () =
-            iter_seq
-              (fun message ->
-                let toast =
-                  Loc.filter env ".ui__toast.error"
-                    ~has_text:message
-                in
-                let* vis = Pw.visible_l toast in
-                if vis then Pw.click_l (Pw.sub toast ".ui__toast-close")
-                else Js.Promise.resolve ())
-              [ "Property failed to create"; "invalid property name" ]
-          in
+          let input = ".ls-property-dialog input" in
+          let* () = Pw.fill env input invalid_name in
+          let* () = Assert.is_visible_l
+              (Loc.filter env ".ls-property-dialog" ~has_text:"Invalid property name") in
+          let* () = Assert.have_count_l (Util.get_by_text env "New option:" false) 0 in
+          let* () = K.enter env in
+          let* () = Pw.fill env input "Corrected name" in
+          let* () = Assert.is_visible_l (Util.get_by_text env "New option:" false) in
           K.esc env)
         [ "[[bad"; "#bad" ]
     in

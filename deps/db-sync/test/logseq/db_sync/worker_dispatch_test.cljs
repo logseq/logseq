@@ -9,6 +9,7 @@
             [logseq.db-sync.worker.dispatch :as dispatch]
             [logseq.db-sync.worker.handler.assets :as assets-handler]
             [logseq.db-sync.worker.handler.index :as index-handler]
+            [logseq.db-sync.worker.handler.sync :as sync-handler]
             [logseq.db-sync.worker.http :as http]
             [promesa.core :as p]))
 
@@ -112,6 +113,21 @@
               #js {:fetch (fn [request]
                             (swap! requests conj request)
                             (p/resolved (ok-json-response)))})})
+
+(deftest sync-settings-use-the-routed-graph-for-http-and-websocket-test
+  (async done
+    (let [forwarded (atom [])
+          env #js {"DB_SYNC_ADMIN_TOKEN" "test-admin-token"
+                   "LOGSEQ_SYNC_DO" (capturing-do-namespace forwarded)}
+          request (fn [path headers]
+                    (js/Request. (str "http://localhost/sync/graph-1" path "?graph-id=other")
+                                 #js {:headers (clj->js (assoc headers "x-db-sync-admin-token" "test-admin-token"))}))]
+      (-> (p/let [_ (dispatch/handle-worker-fetch (request "/pull" {"x-graph-id" "other"}) env)
+                  _ (dispatch/handle-worker-fetch (request "" {"upgrade" "websocket"}) env)]
+            (is (= ["graph-1" "graph-1"] (mapv sync-handler/graph-id-from-request @forwarded)))
+            (is (common/upgrade-request? (second @forwarded))))
+          (p/catch (fn [error] (is false (str error))))
+          (p/finally done)))))
 
 (deftest openapi-document-describes-semantic-api-and-oauth-scopes-test
   (async done

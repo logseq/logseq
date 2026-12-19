@@ -92,6 +92,17 @@ let title_span ?key ?(attrs = []) ~style_class children =
    hover previews (popups_view a[data-ref]) and cljs-parity selectors
    (a.tag[data-ref][data-uuid][draggable] > span; link's
    .lui-link-content satisfies the child span) *)
+let reference_hover =
+  [ Ui_components.Prop.hover_background "var(--lx-accent-03, var(--ls-tertiary-background-color))"
+  ; Ui_components.Prop.hover_foreground "var(--lx-accent-12, var(--ls-link-text-hover-color))" ]
+
+(* mldoc/reference-label: a plain-text alias stays a bare string; a label
+   whose inline parse matched non-plain constructs (math, emphasis, ...)
+   keeps its parsed elements so they typeset inside the link. *)
+type ref_label =
+  | Ref_label_plain of string
+  | Ref_label_rich of t
+
 let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
  Lui_elements.scoped (fun context ->
   let name = String.trim name in
@@ -103,10 +114,11 @@ let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
     | _ -> "#" in
   let native = Lui_ui.host context = Lui_protocol.GenericHost in
   let link_target = if native then None else Some `self_ in
-  let txt =
+  let label_text, label_children =
     match label with
-    | Some l when String.trim l <> "" -> l
-    | _ -> if tag then "#" ^ name else name
+    | Some (Ref_label_plain l) when String.trim l <> "" -> Some l, []
+    | Some (Ref_label_rich content) -> None, [content]
+    | _ -> Some (if tag then "#" ^ name else name), []
   in
   let cls =
     (if preview then "preview-ref-link " else "")
@@ -139,8 +151,7 @@ let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
         ; Ui_components.Prop.line_height "1.42857" ] element
     else
       Ui_components.with_props
-        ([ Ui_components.Prop.hover_foreground
-             "var(--lx-accent-11, var(--ls-link-text-hover-color))" ]
+        (reference_hover
          @ if native then [] else [ Ui_components.Prop.position `relative ])
   in
   (match uuid_sig with
@@ -149,13 +160,13 @@ let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
       hover
         (link ~url:(url name) ?target:link_target ~style_class:cls
            ~data_attrs:(base @ tag_style)
-           ~foreground:fg ~text:txt [])
+           ~foreground:fg ?text:label_text label_children)
   | Some u_sig ->
       (* cljs sets :data-uuid on the anchor once the page entity resolves;
          attrs apply is replace-semantic so emit the whole set *)
       hover
         (link ~url:(reactive (fun uuid -> url (if uuid = "" then name else uuid)) u_sig)
-           ?target:link_target ~style_class:cls ~text:txt
+           ?target:link_target ~style_class:cls ?text:label_text
            ~foreground:fg
            ~data_attrs:
           (reactive
@@ -163,7 +174,7 @@ let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
                tag_style
                @ if u = "" then base else ("data-uuid", u) :: base)
              u_sig)
-           [])))
+           label_children)))
 
 (* ---- pull memoization ----
    Every [[name]]/uuid anchor used to fire its own thread-api/pull per
@@ -2511,17 +2522,34 @@ and try_bracket ~find ~refs ~self ~table ~query_function s i =
             in
             (match page_ref_target with
              | Some (target, target_start, target_end) ->
-                 let alias_label =
+                 let raw_label =
                    if String.trim label = "" then None else Some label
+                 in
+                 let alias_label =
+                   match raw_label with
+                   | None -> None
+                   | Some raw ->
+                       let pieces =
+                         parse_phrasing ~refs ~self ~table:true ~query_function raw
+                       in
+                       if List.for_all (function Plain _ -> true | _ -> false) pieces then
+                         Some (Ref_label_plain raw)
+                       else
+                         Some
+                           (Ref_label_rich
+                              (row ~display:`contents
+                                 (List.map (render_phrasing ~display_math_row:false) pieces)))
                  in
                  Some
                    ( page_ref ?label:alias_label ~refs ~self ~table target
                    , k + 1 - i
                    , Rs_page_alias
-                       (Option.value alias_label ~default:target,
+                       (Option.value raw_label ~default:target,
                         target_start, target_end) )
              | None ->
-                 let label_content = parse ~refs ~self ~table ?query_function label in
+                 (* Keep the outer link as the only navigation target. The
+                    text-only tag renderer also handles stored #[[uuid]] labels. *)
+                 let label_content = parse ~refs ~self ~table:true ?query_function label in
                  Some
                    ( (* The link accepts standard children. A transparent row
                         keeps rich label nodes inside the clickable link. *)
@@ -2618,10 +2646,7 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
         in
         let reference_link =
           Ui_components.with_props
-               [ ( Ui_components.Prop.hover_foreground
-                     "var(--lx-accent-11, \
-                      var(--ls-link-text-hover-color))" )
-               ; Ui_components.Prop.position `relative ]
+               (Ui_components.Prop.position `relative :: reference_hover)
                (link ~url:"#" ~target:`self_
                   ~style_class:"preview-ref-link page-ref"
                   ~foreground:
@@ -2632,7 +2657,8 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
                   (hl_prefix
                    @
                    match alias_label with
-                   | Some label -> [ text ~value:label [] ]
+                   | Some (Ref_label_plain label) -> [ text ~value:label [] ]
+                   | Some (Ref_label_rich content) -> [content]
                    | None when is_page -> [ text ~value:title [] ]
                    | None ->
                        [ row ~display:`contents

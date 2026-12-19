@@ -6,10 +6,17 @@ on:
 
 env:
   NODE_VERSION: '24'
-  OCAML_VERSION: '5.5.1'
+  OCAML_VERSION: '5.5.2'
 
 jobs:
   build-and-deploy:
+    environment:
+      name: >-
+        ${{ (github.event_name != 'push' ||
+             (vars.CI_TRUSTED_AUTHOR_IDS != '' &&
+              contains(fromJSON(vars.CI_TRUSTED_AUTHOR_IDS), fromJSON(github.actor_id))))
+            && 'ci-auto' || 'ci-review' }}
+      deployment: false
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -61,6 +68,9 @@ jobs:
       - name: Fetch pnpm deps
         run: pnpm install --frozen-lockfile
 
+      - name: Pin Dune 3.24.2
+        run: opam pin add --no-action --yes dune 3.24.2
+
       - name: Fetch OCaml deps
         working-directory: deps/db-worker
         run: sh scripts/install-opam-deps.sh
@@ -82,8 +92,8 @@ jobs:
 
       - name: Set Build Environment Variables
         run: |
-          echo "ENABLE_FILE_SYNC_PRODUCTION=true" >> $GITHUB_ENV
-          echo "ENABLE_RTC_SYNC_PRODUCTION=true" >> $GITHUB_ENV
+          echo "ENABLE_FILE_SYNC_PRODUCTION=true" >> "$GITHUB_ENV"
+          echo "ENABLE_RTC_SYNC_PRODUCTION=true" >> "$GITHUB_ENV"
 
       - name: Build Released-Web
         run: |

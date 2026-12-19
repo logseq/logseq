@@ -887,7 +887,9 @@ let tooltip_content ~key ~at ~visible children : t =
       (with_props
         [ Prop.z_index 50
         ; Prop.position `fixed
-        ; Prop.inset_left (fst at)
+        (* Measure with the full available width. A fixed bubble at the
+           trigger can shrink to the remaining width and wrap. *)
+        ; Prop.inset_left (if visible then fst at else 5.)
         ; Prop.inset_top (snd at)
         ; Prop.font_size "0.75rem"
         ; Prop.line_height "16px"
@@ -1094,14 +1096,17 @@ let color_swatch ~key ~size ~background ~on_press ?(selected = false)
 (* `.bottom-property-pill` — 24px rounded chip (key + ":" + value):
    gray-03 fill, inset 1px ring, nowrap. The class stays as the
    native/web hook; visuals ride typed props. *)
-let property_pill ?(expanded = false) ~key children : t =
+let property_pill ~expanded ~key ~id ~navigate children : t =
   with_props
     [ ( Prop.shadow "inset 0 0 0 1px var(--lx-gray-06, var(--ls-border-color))" )
+    ; Prop.focus_shadow "inset 0 0 0 2px hsl(var(--ring))"
     ; Prop.font_size "0.875rem"
     ; Prop.line_height "20px"
     ; Prop.overflow `hidden
     ]
     (row ~key ~style_class:"bottom-property-pill"
+       ~accessibility_identifier:id ~on_navigation_key:navigate
+       ~data_attrs:["tabindex", "-1"; "data-property-nav", id]
        ~cross:(if expanded then `start else `center) ~gap:4
        ?height:(if expanded then None else Some 24)
        ~shrink:(if expanded then 1. else 0.) ~padding_vertical:2
@@ -1390,14 +1395,17 @@ let calendar_grid ~week_starts_on ~month_label ~day_label ~year ~month ~day ~tab
   let cell ~outside y m d =
     let focused = (not outside) && day = Some d in
     let is_today = (y * 10000) + (m * 100) + d = today in
+    let active_bg = "hsl(var(--foreground))" in
+    let active_fg = "hsl(var(--background))" in
     with_props
-      ([
-         Prop.font_size "0.875rem";
-         Prop.font_weight 400;
-         Prop.hover_background
-           "var(--lx-gray-03, var(--ls-menu-hover-color, hsl(var(--muted))))";
-       ]
-      @ if outside then [ Prop.opacity 0.55 ] else [])
+      ([ Prop.font_size "0.875rem"; Prop.font_weight 400 ]
+       @ if focused then
+           [ Prop.hover_background active_bg; Prop.hover_foreground active_fg;
+             Prop.focus_within_background active_bg;
+             Prop.focus_shadow "0 0 0 2px hsl(var(--background)), 0 0 0 4px hsl(var(--ring))" ]
+         else
+           Prop.hover_background "var(--lx-gray-03, var(--ls-menu-hover-color, hsl(var(--muted))))"
+           :: (if outside then [ Prop.opacity 0.55 ] else []))
       (button
          ~key:(Printf.sprintf "%04d-%02d-%02d" y m d)
          ~style_class:"ui__calendar-day" ~variant:`ghost
@@ -1406,14 +1414,12 @@ let calendar_grid ~week_starts_on ~month_label ~day_label ~year ~month ~day ~tab
          ~width:36 ~height:36 ~padding:0 ~corner_radius:6
          ~autofocus:focused
          ~background:
-           (if focused then
-              "var(--lx-accent-09, var(--ls-link-text-color, \
-               hsl(var(--primary))))"
+           (if focused then active_bg
             else if is_today then "var(--lx-calendar-today-background)"
             else "transparent")
          ~foreground:
            (if outside then "var(--lx-gray-07, var(--ls-secondary-text-color))"
-            else if focused then "#fff"
+            else if focused then active_fg
             else if is_today then "var(--lx-calendar-today-foreground)"
             else "inherit")
          ~text:(string_of_int d)

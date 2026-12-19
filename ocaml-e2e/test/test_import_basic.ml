@@ -14,7 +14,13 @@ let open_import env =
       (Ls_locator.filter env ~has_text:"Import"
          "[role='menuitem']")
   in
-  Pw.wait_for env ".importer"
+  Pw.wait_for env "#import-options"
+
+let choose_file env id path =
+  let chooser = Playwright.wait_for_event (Env.page env) "filechooser" in
+  let* () = Pw.click env (Printf.sprintf "#%s" id) in
+  let* chooser = chooser in
+  Playwright.file_chooser_set_files chooser [| path |]
 
 let () =
   Fest.Promise.test
@@ -42,21 +48,21 @@ let () =
          ; "#import-debug-transit"; "#import-db-edn" ]
     in
     let* () =
-      Playwright.set_input_files (Pw.q env "#import-db-edn") invalid_file
+      choose_file env "import-db-edn" invalid_file
     in
-    let* () = Pw.wait_for env "#modal-headline" in
+    let* () = Pw.wait_for env ".ls-prompt-headline" in
     let* () =
       Pw.click_l
         (Ls_locator.filter env ~has_text:"Submit" "button")
     in
-    let* _ = E2e_assert.is_visible env ".ui__toast" in
-    let* _ = E2e_assert.is_visible env "#modal-headline" in
+    let* () = E2e_assert.is_visible_l (Util.get_by_text env "Empty graph name." true) in
+    let* _ = E2e_assert.is_visible env ".ls-prompt-headline" in
     let* () = Pw.fill env ".form-input" graph_name in
     let* () =
       Pw.click_l
         (Ls_locator.filter env ~has_text:"Submit" "button")
     in
-    let* () = Pw.wait_for env ".ui__toast" in
+    let* () = E2e_assert.is_visible_l (Util.get_by_text env "The given EDN file is not valid EDN." false) in
     let* _ = E2e_assert.is_hidden env ".ui__loading, .loading-graph" in
     let* g2 = Api.ls_api_call env "app.getCurrentGraph" [||] in
     Fest.deep_equal g2 current_graph Fest.expect;
@@ -67,3 +73,30 @@ let () =
            "#main-content-container")
     in
     Fixtures.validate_graph env)
+
+let imported_favorites env =
+  let* open_ = Pw.visible env "#left-sidebar.is-open" in
+  let* () = if open_ then Js.Promise.resolve () else Pw.click env "#left-menu" in
+  let selector = "#left-sidebar .favorites .favorite-item" in
+  let* () = E2e_assert.have_count ~timeout:15000. env selector 5 in
+  let* titles = Pw.all_text env selector in
+  let actual = Array.to_list titles |> List.map String.trim |> List.sort String.compare in
+  Fest.deep_equal actual ["Alpha"; "Dec 10th, 2026"; "Instant Nudeln"; "Projects"; "bar"] Fest.expect;
+  Js.Promise.resolve ()
+
+let () =
+  Fest.Promise.test "imported-favorites-appear-before-and-after-reload" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = open_import env in
+    let folder = Node.Path.join2 (process_cwd Node.Process.process)
+        "resources/og-favorites-graph" in
+    let* () = choose_file env "import-file-graph" folder in
+    let* () = Pw.click_l (Pw.get_by_role env ~name:"Confirm" "button") in
+    let name = "og-favorites-" ^ Js.String.make (Js.Date.now ()) in
+    let* () = Pw.fill env ".form-input" name in
+    let* () = Pw.click_l (Ls_locator.filter env ~has_text:"Submit" "button") in
+    let* () = E2e_assert.is_visible_l ~timeout:60000. (Util.get_by_text env "Import finished!" true) in
+    let* () = imported_favorites env in
+    let* _ = Util.refresh_until_graph_loaded env in
+    imported_favorites env)

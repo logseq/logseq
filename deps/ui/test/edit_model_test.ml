@@ -127,7 +127,7 @@ let test_reveal () =
   let sel = M.select m ~anchor:0 ~focus:4 in
   eqi "selection overlap reveals" 2 (List.length (M.revealed_delims sel));
   (* atomic expand: strict interior only *)
-  let m2 = M.create "x [[p]] y" in
+  let m2 = M.create "x [p](https://example.org) y" in
   let at =
     List.find (fun (r : R.run) -> r.kind = R.Atomic) m2.M.runs
   in

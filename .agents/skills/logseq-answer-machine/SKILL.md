@@ -39,7 +39,7 @@ Use this skill to answer questions from the Logseq repo itself. Produce evidence
 Choose the narrowest tool that can verify the claim.
 
 - **CLI behavior**: Load `.agents/skills/logseq-cli/SKILL.md` before running or interpreting `logseq` commands. Use disposable graphs or explicit user-approved graph paths for mutating commands.
-- **Desktop, renderer, Electron, or db-worker-node internals**: Load `.agents/skills/logseq-repl/SKILL.md` and use the correct REPL target for focused probes.
+- **Desktop, renderer, or db-worker-node internals**: Use unit tests, worker tests, browser checks, or the native LUI desktop host for focused probes.
 - **Web app behavior**: Use the `Chrome` skill when browser cookies/profile state or the web UI is needed.
 - **Desktop UI behavior**: Use the `computer-use` skill when the local Desktop app window must be operated directly.
 - **Temporary logging**: Add only targeted logs when REPL/UI observation cannot expose the needed state. Revert all logging changes and re-check the diff before finalizing.

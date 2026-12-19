@@ -790,7 +790,7 @@ let keymap_pane ?state ?(placement = `Standalone) () : t =
         ~query:model.km_query ~filter:model.km_filter
         ~label:keymap_label
     in
-    let grouped = String.trim model.km_query = "" in
+    let grouped = List.exists (function Keymap_data.Category _ -> true | _ -> false) items in
     let group category rows =
       let collapsed = grouped && List.mem category model.km_collapsed in
       let toggle _ =
@@ -808,16 +808,16 @@ let keymap_pane ?state ?(placement = `Standalone) () : t =
            (List.rev_map (fun (row : Keymap_data.row) ->
               keymap_row st editing ~key:("km-command-" ^ category ^ "-" ^ row.title)
                 ~anchor:(identifier ^ "-" ^ Ui_services.uri_encode_component category ^ "-" ^ Keymap_data.command_id row.title) row) rows)] in
-      let help = if category = "Global" && not collapsed then
+      let help = if not collapsed && List.exists (fun (row : Keymap_data.row) ->
+          Keymap_data.command_id row.title = Keymap_data.quick_capture_id) rows then
           [Ui_components.form_desc ~key:"global-help" ~value:(T.t "keymap/global-help")]
         else [] in
       column ~key:("group-" ^ category) ~min_width:0 ~gap:5 (header @ body @ help)
     in
     let rec sections category rows acc = function
-      | Keymap_data.Category next :: rest when grouped ->
+      | Keymap_data.Category next :: rest ->
           let acc = if category = "" then acc else group category rows :: acc in
           sections next [] acc rest
-      | Keymap_data.Category _ :: rest -> sections category rows acc rest
       | Keymap_data.Shortcut row :: rest -> sections category (row :: rows) acc rest
       | [] -> List.rev (group category rows :: acc)
     in

@@ -43,7 +43,8 @@ jobs:
       channel: ${{ steps.meta.outputs.channel }}
       lui: ${{ steps.meta.outputs.lui }}
       pins: ${{ steps.meta.outputs.pins }}
-      runners: ${{ steps.meta.outputs.runners }}
+      web-inputs: ${{ steps.meta.outputs.web-inputs }}
+      native-only: ${{ steps.meta.outputs.native-only }}
       fingerprint: ${{ steps.meta.outputs.fingerprint }}
       sign: ${{ steps.meta.outputs.sign }}
     steps:
@@ -60,13 +61,19 @@ jobs:
           WINDOWS_RUN: ${{ inputs.windows-run }}
         run: |
           set -euo pipefail
-          runners='["macos-15","macos-15-intel","ubuntu-24.04","ubuntu-24.04-arm","windows-2025"]'
+          # WebView2 needs the Linux x64 frontend and the signed Windows worker.
+          select_runners() {
+            jq -cn --arg os "$ONLY" --args '$ARGS.positional | map(select($os == "all" or . == $os))' "$@"
+          }
+          web_inputs=$(select_runners ubuntu-24.04 windows-2025)
+          native_only=$(select_runners macos-15 macos-15-intel ubuntu-24.04-arm)
           if [[ "$ONLY" == webview ]]; then
             [[ "$FRONTEND_RUN" =~ ^[0-9]+$ && "$WINDOWS_RUN" =~ ^[0-9]+$ ]]
-          elif [[ "$ONLY" != all ]]; then
-            runners=$(jq -ce --arg os "$ONLY" 'map(select(. == $os)) | select(length == 1)' <<< "$runners")
+          else
+            [[ "$web_inputs" != '[]' || "$native_only" != '[]' ]]
           fi
-          echo "runners=$runners" >> "$GITHUB_OUTPUT"
+          echo "web-inputs=$web_inputs" >> "$GITHUB_OUTPUT"
+          echo "native-only=$native_only" >> "$GITHUB_OUTPUT"
           # Code signing applies to trusted desktop builds independently of publication.
           sign=false
           if [[ "$GITHUB_REPOSITORY" == logseq/logseq &&
@@ -110,26 +117,26 @@ jobs:
 
   build:
     needs: prepare
-    permissions:
+    permissions: &build-permissions
       contents: read
       actions: read
-    if: inputs.only != 'webview'
+    if: needs.prepare.outputs.web-inputs != '[]'
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.prepare.outputs.runners) }}
+        os: ${{ fromJSON(needs.prepare.outputs.web-inputs) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
-    env:
+    env: &build-env
       LOGSEQ_NATIVE_BUILD: ${{ needs.prepare.outputs.build }}
       LOGSEQ_NATIVE_CHANNEL: ${{ needs.prepare.outputs.channel }}
       TAG: ${{ needs.prepare.outputs.tag }}
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       DIST: deps/ui/_build/native-experimental
-    defaults:
+    defaults: &build-defaults
       run:
         shell: bash
-    steps:
+    steps: &build-steps
       - name: Identify runner architecture
         run: echo "ARCH=$(echo "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_ENV"
       - name: Enable Windows symlinks and long paths
@@ -288,6 +295,8 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           for dir in deps/db-worker deps/ui libs; do pnpm --dir "$dir" install --ignore-workspace --frozen-lockfile; done
+      - name: Pin Dune 3.24.2
+        run: opam pin add --no-action --yes dune 3.24.2
       - name: Install worker dependencies
         id: worker
         if: steps.deps.outputs.cache-hit != 'true' && !startsWith(steps.deps.outputs.cache-matched-key, 'worker-')
@@ -495,6 +504,20 @@ jobs:
           if-no-files-found: error
 
 
+  native-only:
+    needs: prepare
+    permissions: *build-permissions
+    if: needs.prepare.outputs.native-only != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.prepare.outputs.native-only) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env: *build-env
+    defaults: *build-defaults
+    steps: *build-steps
+
   webview:
     needs: [prepare, build]
     if: >-
@@ -574,15 +597,26 @@ jobs:
           if ((Get-FileHash wv.zip).Hash -ne "921c004bd1764b585496b2eb3eec0a59a9a98e698246f1d9a3f1c08d1d84ebd5") { throw 'Invalid WebView2 archive' }
           Expand-Archive wv.zip "$env:RUNNER_TEMP\wv"
           $cyg = Join-Path (opam var root) '.cygwin'
-          if (!(Test-Path "$cyg\root\bin\x86_64-w64-mingw32-g++.exe")) {
+          $mingw = "$cyg\root\usr\x86_64-w64-mingw32\sys-root\mingw"
+          # setup-ocaml can restore a compiler linked against zstd without
+          # restoring the corresponding MinGW development files.
+          if (!(Test-Path "$cyg\root\bin\x86_64-w64-mingw32-g++.exe") -or !(Test-Path "$mingw\lib\libzstd*.a")) {
+            # Use the same unattended Cygwin installation and package cache as opam.
             $setup = Start-Process "$cyg\setup-x86_64.exe" -Wait -PassThru -ArgumentList @(
-              '--quiet-mode', '--no-shortcuts', '--no-startmenu', '--no-desktop', '--root', "$cyg\root",
-              '--packages', 'mingw64-x86_64-gcc-g++'
+              '--root', "$cyg\root", '--quiet-mode', 'noinput', '--no-shortcuts', '--no-startmenu',
+              '--no-desktop', '--no-admin', '--no-version-check', '--no-write-registry',
+              '--symlink-type', 'native', '--local-package-dir', "$cyg\cache",
+              '--only-site', '--site', 'https://cygwin.mirror.constant.com/',
+              '--packages', 'mingw64-x86_64-gcc-g++,mingw64-x86_64-zstd,mingw64-x86_64-libffi'
             )
-            if ($setup.ExitCode) { throw 'Failed to install MinGW C++' }
+            if ($setup.ExitCode) {
+              Get-Content "$cyg\root\var\log\setup.log.full" -Tail 60
+              throw "Cygwin setup exited with code $($setup.ExitCode)"
+            }
           }
+          if (!(Test-Path "$mingw\lib\libzstd*.a")) { throw 'Missing MinGW zstd library' }
           "$cyg\root\bin" >> $env:GITHUB_PATH
-          "$cyg\root\usr\x86_64-w64-mingw32\sys-root\mingw\bin" >> $env:GITHUB_PATH
+          "$mingw\bin" >> $env:GITHUB_PATH
       - name: Install WebView2 host dependencies
         if: steps.web-deps.outputs.cache-hit != 'true'
         run: |
@@ -623,7 +657,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [prepare, build, webview]
+    needs: [prepare, build, native-only, webview]
     if: inputs.build-target != 'non-release'
     runs-on: ubuntu-24.04
     permissions:

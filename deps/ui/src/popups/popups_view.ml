@@ -160,7 +160,10 @@ let ac_node_label_el (v : S.view) (it : S.ac_item) : t =
 (* cljs item-render: div[title?|has-help] > (icon+strong.font-normal |
    bare text), with a trailing glyph when the command has help. *)
 let ac_label_el ~chosen (v : S.view) (it : S.ac_item) : t =
-  if it.S.ai_node then ac_node_label_el v it
+  if Option.exists (fun ac -> ac.S.kind = S.Emoji_search) v.S.ac then
+    row ~cross:`center ~gap:8
+      [ Logseq_emoji.el ~name:it.ai_key (); text ~value:it.ai_label [] ]
+  else if it.S.ai_node then ac_node_label_el v it
   else (
     let txt =
       match it.S.ai_info with
@@ -410,6 +413,26 @@ let ac_inner (st : S.t) : t =
 let available_below ?(inset = 5.) y =
   Float.max 0. (Ui_services.dom_viewport_height () -. y -. inset)
 
+let tag_search_hints () =
+  let hint (command, label) =
+    match Keymap_data.bindings command with
+    | [] -> None
+    | first :: _ ->
+        let binding = Keymap_data.binding_of_data ~mac:(Ui_services.env_is_mac ()) first in
+        Some (row ~key:command ~cross:`center ~gap:6
+          [ Settings_shortcuts.keymap_binding ~key:"keys" binding
+          ; text ~key:"label" ~value:label [] ])
+  in
+  Ui_components.with_props
+    [ Ui_components.Prop.font_size "0.875rem"
+    ; Ui_components.Prop.line_height "20px" ]
+    (row ~key:"ac-hint" ~style_class:"ls-tag-search-hint"
+       ~cross:`center ~flex_wrap:`wrap ~gap:16 ~opacity:0.5
+       ~margin_vertical:8 ~padding_horizontal:4
+       (List.filter_map hint
+          [ "auto-complete/complete", U.t "editor/add-tag-hint"
+          ; "auto-complete/meta-complete", U.t "editor/display-tag-inline-hint" ]))
+
 (* cljs shui composed-popup bakes popup-transition-class into the
    PopoverContent classes; LUI authors them as rules on
    .ui__popover-content et al. (lui-overlay.css), so the emit side only
@@ -433,7 +456,7 @@ let ac_popover (st : S.t) : t =
   Signal.on_dispose context.Lui_ui.ui_scope stop_resize;
   (* cljs PopoverContent: ui__popover-content + card + transition
      classes. Master mounts #ui__ac around the autocomplete list only;
-     the tag inline-hint is a sibling of #ui__ac (not a child), so probes
+     the tag hints are siblings of #ui__ac, so probes
      of #ui__ac do not see the hint text. The .ui__popover-content content
      node is an inner box because the overlay CSS keys
      [data-editor-popup-ref]/[data-side] on that class. *)
@@ -455,6 +478,8 @@ let ac_popover (st : S.t) : t =
                         At_target { x; y; owner = "quick-add" }
                     | Some editor ->
                         At_target { x; y; owner = "editor-edit-block-" ^ editor.Editor_state.uuid }
+                    | None when Option.is_some a.S.title_editor ->
+                        At_target { x; y; owner = "editor-edit-block-" ^ a.S.auuid }
                     | None -> At (x, y))
                | _ -> At (0., 0.))
              vs)
@@ -480,7 +505,7 @@ let ac_popover (st : S.t) : t =
             ~value:(reactive
               (fun (v : S.view) ->
                 match v.S.ac with
-                | Some { S.kind = S.Slash; _ } -> 288
+                | Some { S.kind = S.Slash | S.Emoji_search; _ } -> 288
                 | _ -> 512)
               vs)
           (box ~key:"ac-c"
@@ -507,7 +532,7 @@ let ac_popover (st : S.t) : t =
                             , S.popup_ref_of_kind a.S.kind )
                           ; ( "style"
                             , (match a.S.kind with
-                               | S.Slash -> "width:288px"
+                               | S.Slash | S.Emoji_search -> "width:288px"
                                | _ ->
                                    "width:512px;max-width:calc(100vw \
                                     - 16px)")
@@ -519,42 +544,15 @@ let ac_popover (st : S.t) : t =
             [ (* cljs: #ui__ac wraps only the autocomplete list *)
               box ~key:"ac-root" ~accessibility_identifier:"ui__ac"
                 [ ac_inner st ]
-            ; (* cljs page-search-aux: mod+enter hint under the tag list,
-                 sibling of #ui__ac — not inside it *)
-              if_
-                ~test:
-                  (Logseq_el.own context
-                     (Signal.map
-                        (fun (v : S.view) ->
-                          match v.S.ac with
-                          | Some a ->
-                              a.S.kind = S.Tag_search
-                              && a.S.query <> ""
-                              && String.lowercase_ascii a.S.query <> "page"
-                          | None -> false)
-                        vs))
-                (Ui_components.with_props
-                   [ Ui_components.Prop.font_size "0.875rem"
-                   ; Ui_components.Prop.line_height "20px" ]
-                   (row ~key:"ac-hint" ~style_class:"ls-tag-search-hint"
-                      ~cross:`center ~gap:8 ~opacity:0.5
-                      ~data_attrs:
-                        [ ("style", "margin:8px 0;padding:0 0.25rem") ]
-                   [ (* shui/shortcut "mod+enter" → combo glow container;
-                        a row, not text — native text elements only lay
-                        out text-kind children *)
-                     row ~key:"scw"
-                       [ Ui_components.shortcut_combo ~key:"sc" ~glow:true
-                           [ Ui_components.keycap ~key:"k0" ~boxed:false
-                               ~glow:true ~min_slot:20
-                               ~value:(Settings_controls.print_key
-                                 (if Ui_services.env_is_mac () then "mod" else "ctrl"))
-                           ; Ui_components.keycap_separator ~key:"sep1"
-                           ; Ui_components.keycap ~key:"k1" ~boxed:false
-                               ~glow:true ~min_slot:20
-                               ~value:{js|⏎|js} ] ]
-                   ; text ~key:"ht"
-                       ~value:(U.t "editor/display-tag-inline-hint") [] ]))
+            ; if_ ~test:(reactive
+                (fun (v : S.view) ->
+                  match v.S.ac with
+                  | Some { kind = S.Tag_search; title_editor = None; query; _ } ->
+                      let name = String.trim query in
+                      name <> "" && String.lowercase_ascii name <> "page"
+                  | _ -> false)
+                vs)
+                (scoped (fun _ -> tag_search_hints ()))
             ]))
      ])))
 ;;
@@ -1541,6 +1539,8 @@ let place_editor_caret_at_point block_id x y =
 let handle_contextmenu st (ev : Ui_services.ev) =
   match ev.Ui_services.target with
   | None -> ()
+  | Some el when el.Ui_services.closest ".property-k.jtrigger" <> None ->
+      ev.Ui_services.prevent_default ()
   | Some el -> (
       let scope = Editor_actions.scope_of_el el in
       let selected () =
@@ -2034,8 +2034,8 @@ let render (_ms : Model.t Signal.signal) : t =
     Logseq_el.own context
       (Signal.map (fun (v : S.view) ->
           match v.S.ac with
-          | Some {anchor=None; _} | Some {previous_results=Some (_, []); _} | None -> false
-          | Some _ -> true)
+          | Some {anchor=None; _} | Some {previous_results=Some (_, []); _} -> false
+          | ac -> S.ac_visible ac)
          (Signal.value (st.S.vs)))
   in
   let body =

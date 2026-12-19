@@ -7,13 +7,11 @@ module Playwright = Playwright
 
 let env = Fixtures.shared_open_page ()
 
-(* Opens the plugins dialog via the More menu *)
 let open_plugins_dialog env =
   let* () = Util.double_esc env in
-  let* () = Pw.click env ".toolbar-dots-btn" in
-  let* () =
-    Pw.click env ".ui__dropdown-menu-item:has-text('Plugins')"
-  in
+  let* _ = Assert.in_normal_mode env in
+  let* () = K.press env "t" in
+  let* () = K.press env "p" in
   Pw.wait_for env ".cp__plugins-page"
 
 (* Switches to the Marketplace tab in the plugins dialog *)
@@ -96,6 +94,17 @@ let set_journals_calendar_enabled env enabled =
     else Js.Promise.resolve ()
   in
   Assert.is_visible_l card
+
+let () =
+  Fest.Promise.test "plugins-more-menu-item-is-disabled" (fun () ->
+      let* env = env in
+      let* () = Fixtures.new_logseq_page env in
+      let* () = Pw.click env ".toolbar-dots-btn" in
+      let* _ = Assert.is_visible env ".ls-dots-menu [role='menuitem']:disabled:has-text('Plugins')" in
+      let* () = Playwright.focus (Pw.get_by_role env "menuitem" ~name:"Settings") in
+      let* () = K.press env "ArrowDown" in
+      let* () = Pw.wait_for env ".ls-dots-menu [role='menuitem']:focus:has-text('Appearance')" in
+      K.esc env)
 
 let () =
   Fest.Promise.test "marketplace-search-autofocus-test" (fun () ->

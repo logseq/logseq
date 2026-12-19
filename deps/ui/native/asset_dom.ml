@@ -481,6 +481,9 @@ let measure_asset_image measurement =
   if width > 0. && height > 0. then begin
     ignore
       (Outliner_ops.apply_maintenance
+         ~options:
+           (W.Map
+              [ W.Keyword "db-sync/history-transparent?", W.Bool true ])
          [ Outliner_ops.set_block_property measurement.measure_uuid
              "logseq.property.asset/width" (W.Int (int_of_float width))
          ; Outliner_ops.set_block_property measurement.measure_uuid
@@ -1395,20 +1398,16 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
                             if z then zoomed_image () else unzoomed_image ())
                           (Signal.value zoomed)
                       ; nav "lb-next" (I18n.t "ui/next") "chevron-right" 1 ] ])
-           ; Lui_elements.overlay ~key:"lb-counter" ~alignment:`top_leading
-               ~padding:16
-               [ Lui_elements.text ~key:"lb-counter-text" ~foreground:"#fff"
-                   ~margin_top:32
-                   ~font_size:"13px"
-                   ~value:(reactive
-                           (fun i ->
-                             Printf.sprintf "%d / %d" (i + 1) count)
-                           (Signal.value index))
-                   [] ]
            ; Lui_elements.overlay ~key:"lb-chrome" ~alignment:`top_trailing
                ~padding:16
-               [ Lui_elements.row ~key:"lb-toolbar" ~gap:8
-                   [ Ui_parts.string_prop Lui_protocol.AccessibilityLabel
+               [ Lui_elements.row ~key:"lb-toolbar" ~gap:4 ~padding:4 ~cross:`center
+                   ~corner_radius:10 ~background:"rgba(0,0,0,0.76)"
+                   ((if count <= 1 then [] else
+                       [ Lui_elements.text ~key:"lb-counter-text" ~foreground:"#fff"
+                           ~padding_horizontal:8 ~font_size:"13px"
+                           ~value:(reactive (fun i -> Printf.sprintf "%d / %d" (i + 1) count)
+                                     (Signal.value index)) [] ])
+                    @ [ Ui_parts.string_prop Lui_protocol.AccessibilityLabel
                        ~value:(reactive zoom_label (Signal.value zoomed))
                        (Lui_elements.icon_button ~key:"lb-zoom" ~variant:`ghost ~size:`icon
                           ~style:(Lui_elements.Slot_style.make
@@ -1418,13 +1417,12 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
                                    if z then `app "zoom-out" else `app "zoom-in")
                                  (Signal.value zoomed))
                           ~label:(zoom_label false)
-                          ~foreground:"#fff" ~background:"rgba(0,0,0,0.35)"
+                          ~foreground:"#fff"
                           ~on_press:(fun _ -> toggle_zoom ()) [])
                    ; Lui_elements.icon_button ~key:"lb-close" ~variant:`ghost
                        ~size:`icon ~icon:(`app "x") ~label:(I18n.t "ui/close")
-                       ~autofocus:true
-                       ~foreground:"#fff" ~background:"rgba(0,0,0,0.35)"
-                       ~on_press:(fun _ -> close ()) [] ] ] ] ] ])))
+                       ~autofocus:true ~foreground:"#fff"
+                       ~on_press:(fun _ -> close ()) [] ]) ] ] ] ])))
 
 let show_image_lightbox ~sources ~start ~alt =
   ignore
@@ -1572,28 +1570,50 @@ let block_view_content uuid (b : Model.block) : Lui_elements.t =
                ~selector:".asset-container img"
                ~clicked:!clicked ~source ~alt:file in
            let width, height = image_block_dimensions b in
-           Ui_parts.pressable
-             ~on_press:(fun _ -> open_ ())
-             (Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
-                ~on_navigation_key:(fun nav ->
-                  match nav.Lui_elements.key with
-                  | "Enter" | " " -> open_ ()
-                  | _ -> ())
-                [ (Lui_elements.custom (fun context parent ->
-                    let node =
-                      Lui_elements.mount context ?parent
-                        (Lui_elements.image ~url:source
-                           ~accessibility_identifier:("asset-img-" ^ uuid)
-                           ~alt:file ~width ~height ~loading:`lazy_ [])
-                    in
-                    (match b.Model.block_asset_width, b.Model.block_asset_height with
-                     | None, _ | _, None ->
-                         register_asset_measurement node uuid source;
-                         Signal.on_dispose context.Lui_ui.ui_scope
-                           (fun () -> finish_asset_measurement node)
-                     | _ -> ());
-                    clicked := Some node;
-                    node)) ])
+           let image_node =
+             Lui_elements.custom (fun context parent ->
+               let node =
+                 Lui_elements.mount context ?parent
+                   (Lui_elements.image ~url:source
+                      ~accessibility_identifier:("asset-img-" ^ uuid)
+                      ~alt:file ~width ~height ~loading:`lazy_ [])
+               in
+               (match b.Model.block_asset_width, b.Model.block_asset_height with
+                | None, _ | _, None ->
+                    register_asset_measurement node uuid source;
+                    Signal.on_dispose context.Lui_ui.ui_scope
+                      (fun () -> finish_asset_measurement node)
+                | _ -> ());
+               clicked := Some node;
+               node)
+           in
+           let open_key nav =
+             match nav.Lui_elements.key with
+             | "Enter" | " " -> open_ ()
+             | _ -> ()
+           in
+           let container =
+             if width < 32 || height < 32 then
+               Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
+                 ~min_height:32 ~cross:`center ~gap:8
+                 ~on_navigation_key:open_key
+                 [ Lui_elements.row ~key:("asset-lb-frame-" ^ uuid)
+                     ~min_width:32 ~min_height:32 ~main:`center ~cross:`center
+                     ~background:"var(--lx-gray-02, var(--rx-gray-02))"
+                     ~border_width:1
+                     ~border_color:"var(--lx-gray-06, var(--rx-gray-06))"
+                     ~corner_radius:6
+                     [ image_node ]
+                 ; Lui_elements.text ~key:("asset-lb-name-" ^ uuid)
+                     ~value:(if b.Model.block_title = "" then file else b.Model.block_title)
+                     ~font_size:"0.8125rem"
+                     ~foreground:"var(--lx-gray-11, var(--rx-gray-11))" [] ]
+             else
+               Lui_elements.row ~key:("asset-lb-open-" ^ uuid)
+                 ~on_navigation_key:open_key
+                 [ image_node ]
+           in
+           Ui_parts.pressable ~on_press:(fun _ -> open_ ()) container
          end
          else if audio_extension ext || video_extension ext then
            let source = media_playback_source source in

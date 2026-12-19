@@ -15,6 +15,7 @@ type item =
   ; it_key : string option
   ; it_tip : string (* ident / sublabel *)
   ; it_icon : string (* tabler icon before the title, "" = none *)
+  ; it_detail : string
   ; it_new : bool (* renders via the "New option:" affordance *)
   ; it_checked : bool
   ; it_has_header : bool
@@ -24,10 +25,10 @@ type item =
 
 type presentation = Standard | Node_picker | Property_name
 
-let item ?key ?(tip = "") ?(icon = "") ?(strong = false) ?(checked = false)
+let item ?key ?(tip = "") ?(icon = "") ?(detail = "") ?(strong = false) ?(checked = false)
     ?(has_header = false) title on_choose =
-  { it_title = title; it_key = key; it_tip = tip; it_icon = icon; it_new = false
-  ; it_strong = strong; it_checked = checked; it_has_header = has_header; on_choose
+  { it_title = title; it_key = key; it_tip = tip; it_icon = icon; it_detail = detail
+  ; it_new = false; it_strong = strong; it_checked = checked; it_has_header = has_header; on_choose
   }
 
 let matches needle item =
@@ -67,8 +68,9 @@ let visible_items_with_selection ?(multiple_choices = false) ?(selected_keys = [
   match new_option with
   | Some on_new when query <> "" && not exact ->
       let fresh =
-        { it_title = query; it_key = Some "__new__"; it_tip = ""; it_icon = ""; it_strong = false
-        ; it_checked = false; it_has_header = false; it_new = true; on_choose = (fun () -> on_new query)
+        { it_title = query; it_key = Some "__new__"; it_tip = ""; it_icon = ""; it_detail = ""
+        ; it_strong = false; it_checked = false; it_has_header = false; it_new = true
+        ; on_choose = (fun () -> on_new query)
         }
       in
       (* Literal matches lead; a new choice precedes sparse-only matches. *)
@@ -109,7 +111,8 @@ type sel_state =
 let view ~placeholder ?(compact = false) ?(presentation = Standard)
     ?(clear_input_on_choice = false) ?(multiple_choices = false)
     ?(show_empty_result = true) ?(new_case_sensitive = false)
-    ?(search_delay_ms = 0) ?new_option ?selected_keys ?mixed_keys
+    ?(search_delay_ms = 0) ?new_option ?validate_new ?empty_result_text
+    ?selected_keys ?mixed_keys
     ?extra_items ?items_st ?loading ?failed ?on_retry ?(on_enter_text = None)
     ?on_load_more ?(on_search = None) items : t =
  Lui_elements.scoped (fun context ->
@@ -172,11 +175,19 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
     not (state.searching || state.search_failed
          || Signal.get loading_sig || Signal.get failed_sig)
   in
+  let new_error state =
+    match validate_new with
+    | Some validate when String.trim state.q <> "" -> validate (String.trim state.q)
+    | _ -> None
+  in
+  let available_new_option state =
+    match new_error state with Some _ -> None | None -> new_option
+  in
   let visible () =
     let s = Runtime.signal_get st in
     visible_items_with_selection ~multiple_choices ~selected_keys:(current_selected_keys ())
       ~items:(base_items ()) ~filter:s.q ~searched:s.searched
-      ~new_option:(if usable s then new_option else None) ~new_case_sensitive ()
+      ~new_option:(if usable s then available_new_option s else None) ~new_case_sensitive ()
   in
   let choose on_choose =
     let state = Runtime.signal_get st in
@@ -298,8 +309,9 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
          let vis =
            visible_items_with_selection ~multiple_choices ~selected_keys:selected_key_values
              ~items:(items_now @ extras_now) ~filter:s.q ~searched:s.searched
-             ~new_option:(if actionable then new_option else None) ~new_case_sensitive ()
+             ~new_option:(if actionable then available_new_option s else None) ~new_case_sensitive ()
          in
+         let invalid_new = new_error s in
          let titles = Array.of_list (List.map (fun it -> Option.value it.it_key ~default:it.it_title) vis) in
          let counts = Hashtbl.create (Array.length titles) in
          Array.iter (fun title -> Hashtbl.replace counts title
@@ -347,10 +359,20 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
          column ~gap:0
            ((if compact && vis <> [] then [box ~height:4 []] else [])
             @ (match status_row with Some row -> [row] | None -> [])
-            @ (if show_empty_result && vis = [] && String.trim s.q <> ""
-                   && not pending && not failed_now then
+            @ (match invalid_new with
+               | Some message ->
+                   [ text ~key:"select-new-error" ~value:message
+                       ~foreground:"hsl(var(--destructive, #b91c1c))"
+                       ~padding_horizontal:8 ~padding_vertical:4 [] ]
+               | None -> [])
+            @ (if show_empty_result && vis = [] && invalid_new = None
+                   && not pending && not failed_now
+                   && (String.trim s.q <> ""
+                       || (Option.is_some empty_result_text && (items_now @ extras_now) = [])) then
                [ text ~key:"select-empty"
-                   ~value:(I18n.t "search/no-result")
+                   ~value:(match empty_result_text with
+                     | Some value when String.trim s.q = "" -> value
+                     | _ -> I18n.t "search/no-result")
                    [] ]
              else [])
             @ [style_result_list
@@ -397,6 +419,11 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                                        (Icons.icon ~size:(if property_name then 15. else if it.it_icon = "x" then 14. else 18.) it.it_icon) ])
                                 @ [ text ~value:title ~grow:1.0 ~min_width:0
                                       ~white_space:(if property_name then `nowrap else `normal) [] ]
+                                @ (if it.it_detail = "" then [] else
+                                    [ Ui_components.with_props [Ui_components.Prop.margin_left 8]
+                                        (text ~value:it.it_detail ~font_size:"12px"
+                                          ~foreground:"var(--ls-secondary-text-color, hsl(var(--popover-foreground) / 0.6))"
+                                          []) ])
                                 @ selected_marker) ]
                          else selected_marker
                        in

@@ -168,13 +168,13 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     assert(read.textContent.includes('first line') && !read.textContent.includes('second line'), {value: read.textContent});
   });
   await test('Regression: block references navigate and select as immutable units', async () => {
-    const {target} = await blockReferenceFixture('reference content');
+    await blockReferenceFixture('reference content');
     key('Home', {metaKey: true});
     for (let i = 0; i < 7; i++) key('ArrowRight');
     key('ArrowRight');
-    assert(input().__lsEd.caret_off === 47, {offset: input().__lsEd.caret_off, target: target.uuid});
+    await wait(() => input().__lsEd.caret_off === 47);
     key('ArrowLeft');
-    assert(input().__lsEd.caret_off === 7, {offset: input().__lsEd.caret_off});
+    await wait(() => input().__lsEd.caret_off === 7);
     key('ArrowRight', {shiftKey: true}); insert('replacement');
     assert(text() === 'prefix replacement suffix', {value: text()});
   });

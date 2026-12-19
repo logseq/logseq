@@ -125,6 +125,18 @@ let dialog_view name (ms : Model.t Signal.signal) : t =
          @ (if name = "graph-open" || name = "graph-remove" then []
             else [ dialog_close ~key:"dlg-close" (fun () -> Dialogs_state.close_named name) ]) ))
 
+let confirm_checkbox_view ~key (c : Dialogs_state.confirm_checkbox) =
+  let toggle () = Runtime.signal_set c.cc_checked (not (Runtime.signal_get c.cc_checked)) in
+  row ~key ~cross:`center ~gap:4 ~margin_bottom:16
+    [ Ui_components.checkbox ~key:(key ^ "-input")
+        ~accessibility_identifier:c.cc_id ~data_attrs:[ "aria-label", c.cc_label ]
+        ~style_class:"ui__checkbox"
+        ~checked_signal:(Signal.value c.cc_checked)
+        ~on_toggle:(Runtime.signal_set c.cc_checked) []
+    ; Ui_components.with_props [ Ui_components.Prop.opacity 0.7 ]
+        (text ~key:(key ^ "-label") ~font_size:"0.875rem" ~value:c.cc_label
+           ~on_press:(fun _ -> toggle ()) []) ]
+
 (* cljs AlertDialog (shui dialog-confirm!): outside presses do NOT
    dismiss — Escape and the footer buttons are the only way out *)
 let confirm_view (c : Dialogs_state.confirm) =
@@ -164,6 +176,9 @@ let confirm_view (c : Dialogs_state.confirm) =
         @ (if c.details = "" then [] else
             [ scroll ~key:"cfrm-details" ~orientation:`vertical ~max_height:200
                 [ text ~key:"cfrm-paths" ~value:c.details ~white_space:`pre_wrap [] ] ])
+        @ (match c.Dialogs_state.checkbox with
+           | None -> []
+           | Some checkbox -> [ confirm_checkbox_view ~key:"cfrm-checkbox" checkbox ])
         @ [ (* cljs dialog-confirm footer buttons are :size :sm *)
             Ui_components.alert_dialog_footer ~key:"cfrm-f"
               [ Ui_components.button ~key:"cfrm-cancel"
@@ -377,7 +392,8 @@ let tag_view (tag : Dialogs_state.tag) : t =
     [ column ~gap:16
         [ heading ~level:`h1 ~value:tag.title []
         ; Properties_area.tag_dialog_area ~scope:"tag-dialog"
-            ~uuid:tag.uuid ~db_id:tag.db_id ~title:tag.title ]
+            ~uuid:tag.uuid ~db_id:tag.db_id ~title:tag.title
+        ; Properties_dialog.dialog_host_view ]
     ; dialog_close ~key:"tag-dialog-close" Dialogs_state.close_tag ]
 
 let render ?(quick_capture = false) (ms : Model.t Signal.signal) : t =

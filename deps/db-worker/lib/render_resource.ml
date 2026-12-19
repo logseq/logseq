@@ -2103,7 +2103,7 @@ let view_feature_types =
 
 let view_context_keys =
   [ "feature-type"; "sorting"; "filters"; "input"; "group-by-property-ident"
-  ; "initial-row-count"; "row-offset"; "query-row-uuids"; "all-pages-table?" ]
+  ; "initial-row-count"; "row-offset"; "query-row-uuids"; "all-pages-table?"; "pinned-row" ]
 
 let all_pages_table_columns =
   [ "block/uuid"; "block/name"; "block/title"; "block/tags"; "block/created-at"
@@ -2231,6 +2231,11 @@ let require_view_context (context : Wire.t) : (Wire.t * Wire.t) list =
                   = Some (Wire.keyword "all-pages")
                 && List.mem "initial-row-count" keys
                 && not (List.mem "group-by-property-ident" keys)
+            | None -> true
+            | _ -> false)
+        && (match List.assoc_opt (Wire.keyword "pinned-row") kvs with
+            | Some (Wire.Array [Wire.Uuid _; Wire.Int index]) ->
+                index >= 0 && List.mem "all-pages-table?" keys
             | None -> true
             | _ -> false)
         && (match List.assoc_opt (Wire.keyword "query-row-uuids") kvs with

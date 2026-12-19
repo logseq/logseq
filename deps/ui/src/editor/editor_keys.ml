@@ -67,11 +67,33 @@ let control_owned_key ev =
       | "Home" | "End" | "PageUp" | "PageDown" -> true
       | _ -> false)
 
-let table_horizontal_navigation_key ev =
+let table_edit_control (target : Ui_services.el) =
+  if target.Ui_services.attr "data-table-edit" = Some "true" then Some target
+  else target.Ui_services.query "[data-table-edit]"
+
+let checkbox_control (editor : Ui_services.el) =
+  if editor.Ui_services.attr "type" = Some "checkbox"
+     || editor.Ui_services.attr "role" = Some "checkbox"
+  then Some editor
+  else editor.Ui_services.query "input[type='checkbox'], [role='checkbox']"
+
+let table_cell_edit_control target =
+  match target.Ui_services.closest ".ls-table-cell" with
+  | Some _ -> table_edit_control target
+  | None -> None
+
+let table_checkbox_control target =
+  Option.bind (table_cell_edit_control target) checkbox_control
+
+let table_navigation_key ev =
   not (mods ev || ev.Ui_services.alt)
-  && (ev_key ev = "ArrowLeft" || ev_key ev = "ArrowRight")
   && Option.exists
-       (fun target -> target.Ui_services.attr "data-table-keyboard-nav" = Some "true")
+       (fun target ->
+         target.Ui_services.attr "data-table-keyboard-nav" = Some "true"
+         && (List.mem (ev_key ev)
+               ["ArrowLeft"; "ArrowRight"; "ArrowUp"; "ArrowDown"; "Enter"; "Escape"; "F2"]
+             || ((ev_key ev = " " || ev_key ev = "Spacebar")
+                 && table_checkbox_control target <> None)))
        ev.Ui_services.target
 
 let property_navigation_key ev =
@@ -255,7 +277,9 @@ let autopairs =
 
 let overtype (m : Edit_model.t) text =
   let pos, _ = A.sel_span_of m in
-  if
+  if m.pending_ref_closers > 0 && text = "]" then
+    { m with pending_ref_closers = m.pending_ref_closers - 1 }
+  else if
     text <> "`" && List.exists (fun (_, closer) -> closer = text) autopairs
     && pos < String.length m.Edit_model.source
     && Edit_model.decode_cp m.Edit_model.units m.Edit_model.source
@@ -327,6 +351,12 @@ let closing_display_math_dollar source pos =
 
 let insert_autopair (m : Edit_model.t) text =
   let lo, hi = A.sel_span_of m in
+  let insert () =
+    let updated = Edit_model.insert_text m text in
+    let stop = lo + String.length text in
+    if updated.caret = stop + 2 && Str_util.starts_at updated.source stop "]]" then
+      { updated with pending_ref_closers = 2 }
+    else updated in
   let selected = String.sub m.source lo (hi - lo) in
   let selected_nonblank = String.trim selected <> "" in
   let pair closer =
@@ -346,10 +376,10 @@ let insert_autopair (m : Edit_model.t) text =
     let skipped = overtype m text in
     if skipped != m then skipped
     else if List.mem text [ "*"; "^"; "_"; "="; "+"; "/" ] && not selected_nonblank
-         || Popups_state.ac_open () then Edit_model.insert_text m text
+         || Popups_state.ac_open () then insert ()
     else
       match List.assoc_opt text autopairs with
-      | None -> Edit_model.insert_text m text
+      | None -> insert ()
       | Some closer ->
           let pos = lo in
           let prev = if pos = 0 then ' ' else m.source.[pos - 1] in
@@ -1111,7 +1141,7 @@ let page_menu_navigated () =
 
 let page_menu_items selector =
   Ui_services.dom_query_all selector
-  |> List.filter (fun item -> item.Ui_services.closest "[inert]" = None)
+  |> List.filter (fun item -> item.Ui_services.closest "[inert], :disabled" = None)
 
 let page_menu_key ev =
   match (Runtime.model ()).Model.page_menu, ev_key ev with
@@ -1158,7 +1188,7 @@ let on_global_key ev =
     ev.Ui_services.stop_immediate ())
   else if ev.Ui_services.default_prevented || input_composing ev
      || closest ".pswp" ev.Ui_services.target <> None
-     || control_owned_key ev || table_horizontal_navigation_key ev || property_navigation_key ev
+     || control_owned_key ev || table_navigation_key ev || property_navigation_key ev
   then cancel_pending_chord ()
   (* the open cmdk palette owns every key *)
   else if not (ac_popup_open ()) then
@@ -2010,6 +2040,14 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
             if vertical_retry && visual_line_key kev then
               vertical_outcome := Vertical_noop;
             edit_key ~route ~conduit ~repeat ~vertical_outcome uuid kev m0
+        | Edit_input.Insert text | Edit_input.Composition (Comp_end, text)
+          when (text = {js|【|js} || text = {js|（|js})
+               && Edit_model.has_selection m0 && not (Popups_state.ac_open ()) ->
+            let lo, hi = A.sel_span_of m0 in
+            if String.trim (String.sub m0.source lo (hi - lo)) = "" then
+              Edit_input.handle ~route ~conduit m0 ev
+            else insert_autopair (Edit_model.composition_cancel m0)
+              (if text = {js|【|js} then "[" else "(")
         | Edit_input.Insert text -> insert_autopair m0 text
         | Edit_input.Blur when S.is_draft e && Edit_model.composing m0 -> m0
         | Edit_input.Delete Edit_input.Del_backward ->
@@ -2017,6 +2055,15 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
             if paired != m0 then paired else Edit_input.handle ~route ~conduit m0 ev
         | _ -> Edit_input.handle ~route ~conduit m0 ev
       in
+      (* IME preedit belongs to the host. Normalize committed brackets
+         before publishing the buffer, scheduling a save or opening search. *)
+      let m' = match ev with
+        | Edit_input.Insert text | Edit_input.Composition (Comp_end, text)
+          when (Str_util.ends_with text {js|【|js} || Str_util.ends_with text {js|】|js})
+               && Popups_state.accepts_fullwidth_ref () ->
+            let insert_end = fst (A.sel_span_of m0) + String.length text in
+            Edit_model.normalize_fullwidth_ref ~insert_end m'
+        | _ -> m' in
       let numbered = match ev with
         | Edit_input.Insert text -> starts_numbered_list uuid m0 text
         | _ -> false in
@@ -2455,7 +2502,20 @@ let consume_drag_click () =
 
 let on_keydown ev =
   if Ui_services.env_native_drag () && ev_key ev = "Escape" then drag_cancel ();
-  if table_horizontal_navigation_key ev || property_navigation_key ev then () else
+  if table_navigation_key ev then begin
+    (* F2 is outside the standard LUI navigation keys. Activate the same
+       editor as a pointer press, leaving links and row actions alone.
+       Checkbox cells enter editing by focusing their control; Space then
+       toggles it without first opening the row editor. *)
+    if ev_key ev = "F2" then
+      Option.iter (fun (editor : Ui_services.el) ->
+        ev.prevent_default ();
+        ev.stop_immediate ();
+        match checkbox_control editor with
+        | Some checkbox -> checkbox.focus ()
+        | None -> editor.click ())
+        (Option.bind ev.target table_cell_edit_control)
+  end else if property_navigation_key ev then () else
   let control = control_target ev in
   if blocked_default ~control ev then begin
     ev.Ui_services.prevent_default ();

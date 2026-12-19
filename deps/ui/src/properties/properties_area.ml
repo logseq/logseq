@@ -80,21 +80,7 @@ let property_icon row =
     if Str_util.starts_with ident ":" then String.sub ident 1 (String.length ident - 1)
     else ident
   in
-  let name =
-    if ident = "block/tags" then Some "hash"
-    else if Str_util.starts_with ident "plugin." then Some "puzzle"
-    else
-      match D.row_type row with
-      | "number" -> Some "number"
-      | "date" | "datetime" -> Some "calendar"
-      | "checkbox" -> Some "checkbox"
-      | "url" -> Some "link"
-      | "property" -> Some "letter-p"
-      | "page" -> Some "page"
-      | "node" -> Some "point-filled"
-      | "asset" -> Some "letter-a"
-      | _ -> None
-  in
+  let name = D.property_type_icon ident (D.row_type row) in
   match Node_icon.own (D.row_prop row), name with
   | Some icon, _ -> Icon_picker.icon_el ~size:15. icon
   | None, Some n ->
@@ -217,6 +203,7 @@ let key_cell (ctx : V.ctx) ~owner_is_tag ~owner_title ?(icon = true)
          ~text:(D.row_title row)
          ~accessibility_identifier:anchor_id
          ~on_pointer_down:drag_down
+         ~on_context_menu:(fun _ -> open_key ())
          ~on_press:(fun _ -> if not (Drag_drop.Pointer.dragged pointer) then open_key ())
          []))
      ]))
@@ -249,10 +236,11 @@ let value_binding ctx row =
       ctx, description
     else ctx, row
 
-let navigate_value owner id activate (event : Lui_elements.navigation_key) =
+let navigate_value ?on_escape owner id activate (event : Lui_elements.navigation_key) =
     if not (event.shift || S.overlay_open ()) then
       match event.key with
       | "Enter" | " " -> activate ()
+      | "Escape" -> Option.iter (fun escape -> escape ()) on_escape
       | "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" as key ->
           ignore (Editor_actions.move_boundary
             ~horizontal:(key = "ArrowLeft" || key = "ArrowRight")
@@ -302,7 +290,9 @@ let value_cell ~shared_columns ctx row : t =
              ~on_pointer_enter:(fun _ -> Runtime.signal_set hover true)
              ~on_pointer_leave:(fun _ -> Runtime.signal_set hover false)
              ~background:(reactive (fun focused ->
-               if focused then "var(--lx-gray-03, var(--ls-secondary-background-color))"
+               if focused && not (List.mem (D.row_type row) ["default"; "url"]
+                                  && D.row_closed_values row = [])
+               then "var(--lx-gray-03, var(--ls-secondary-background-color))"
                else "transparent") (Signal.value focus))
              ~style_class:"property-value property-value-panel-inner"
              [ V.view ~panel_indent:true ~panel_active:active ~hover:None ctx row ])
@@ -368,11 +358,11 @@ let reorderable_rows_view (ctx : V.ctx) ~owner_is_tag ~owner_title ?key_width ~d
         let row = Signal.get row_sig in
         panel_row ctx ~owner_is_tag ~owner_title ?key_width ~reorder_rows:rows ~drag_state ~drag_list row))
 
-(* Hidden-row disclosure is per block, matching master's
-   *show-hidden-properties-block-ids*. It is independent from the global
-   `p a` worker visibility command. *)
+(* Hidden-row disclosure belongs to one mounted panel occurrence: a page
+   in the main outliner and the same page in a sidebar toggle separately.
+   It is independent from the global `p a` worker visibility command. *)
 let toggle_row (ctx : V.ctx) : t =
-  let visible = S.hidden_row_visible ctx.block_uuid in
+  let visible = S.hidden_row_visible ctx.owner_key in
   let label =
     I18n.t
       (if visible then "property/collapse-hidden-properties"
@@ -390,7 +380,7 @@ let toggle_row (ctx : V.ctx) : t =
             ~min_height:28 ~foreground:"var(--ls-primary-text-color)"
             ~grow:1. ~min_width:0 ~padding:0
             ~label ~text:label
-            ~on_press:(fun _ -> S.toggle_hidden_row ctx.block_uuid)
+            ~on_press:(fun _ -> S.toggle_hidden_row ctx.owner_key)
             []
         ]
     ])
@@ -470,7 +460,7 @@ let panel_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle d : t =
   let drag_state = Signal.state context.Lui_ui.ui_scheduler None in
   let editing_sig = Editor_state.editing_target_sig () in
   let rows_for_drag drag =
-    let show_hidden = S.hidden_row_visible ctx.block_uuid in
+    let show_hidden = S.hidden_row_visible ctx.owner_key in
     let editing = Signal.get editing_sig in
     let active = active_hidden_row ctx editing d in
     let rows, _ =
@@ -498,14 +488,14 @@ let panel_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle d : t =
   Property_navigation.register ~is_page:ctx.is_page context.ui_scope ctx.jump_owner Panel (fun () ->
     let active = active_hidden_row ctx (Signal.get editing_sig) d in
     let _, revealed = visible_panel_rows
-        ~show_hidden:(S.hidden_row_visible ctx.block_uuid && not owner_is_tag) active d in
+        ~show_hidden:(S.hidden_row_visible ctx.owner_key && not owner_is_tag) active d in
     let extra = if owner_is_tag then d.class_rows else revealed in
     List.concat_map (fun row ->
       let owner, row = value_binding ctx row in
       V.navigation_stops owner row) (Signal.get rows_sig @ extra));
   let row_key row = Option.value (D.row_ident row) ~default:"" in
   let labels = Logseq_el.own context (Signal.map (fun _ ->
-        let shown = S.hidden_row_visible ctx.block_uuid && not owner_is_tag in
+        let shown = S.hidden_row_visible ctx.owner_key && not owner_is_tag in
         let active = active_hidden_row ctx (Signal.get editing_sig) d in
         let rows, revealed = visible_panel_rows ~show_hidden:shown active d in
         let labels = List.map D.row_title (rows @ revealed) in
@@ -534,33 +524,27 @@ let panel_view (ctx : V.ctx) ~owner_is_tag ~owner_title ~can_toggle d : t =
           let editing = Signal.get editing_sig in
           Logseq_el.fragment
             (panel_aux_children ctx ~owner_is_tag ~owner_title ~can_toggle ~key_width
-               ~show_hidden:(S.hidden_row_visible ctx.block_uuid)
+               ~show_hidden:(S.hidden_row_visible ctx.owner_key)
                (active_hidden_row ctx editing d) d))
         (Signal.value foreign_version)
     ])
 
 (* ---------- pills (block-below) ---------- *)
 
-(* cljs bottom-property-pill-cp: inline-flex pill = [key + ":"] row
-   then .bottom-property-content value — all on one line *)
-let pill_view ?(expanded = false) ?(truncated = false) (ctx : V.ctx)
-    ~owner_is_tag ~owner_title prow : t =
+let pill_view ?(expanded = false) (ctx : V.ctx)
+    ~escape ~activate ~owner_is_tag ~owner_title prow : t =
  Lui_elements.custom (fun context parent ->
   let hover = Signal.state context.Lui_ui.ui_scheduler false in
+  let id = V.navigation_id ctx prow in
+  let navigate = navigate_value ~on_escape:escape ctx.jump_owner id activate in
   (* The checkbox focus ring extends beyond the value row. The pill
      still clips its contents at the outer edge. *)
   let kind = D.row_type prow in
   let value_overflow = if kind = "checkbox" then `visible else `hidden in
   let value = V.view ~bottom_pill:true ~bottom_expanded:expanded ~hover:(Some hover) ctx prow in
-  let value =
-    if truncated && List.mem kind ["number"; "checkbox"] then
-      (* Numeric text and the checkbox indicator both need their full width. *)
-      view_that_fits ~grow:1. ~width:0 ~min_width:0 ~orientation:`horizontal
-        [value; box ~width:0 ~height:0 []]
-    else value
-  in
   let node = Lui_elements.mount context ?parent (Ui_components.property_pill ~expanded
     ~key:("pp-" ^ Option.value (D.row_ident prow) ~default:"x")
+    ~id ~navigate
     [ Lui_elements.row ~gap:0 ~cross:`center ~shrink:0.
         [ key_cell ctx ~owner_is_tag ~owner_title ~icon:false prow
         ; text ~value:":"
@@ -592,56 +576,129 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
   let expanded = Signal.state_at context.Lui_ui.ui_scheduler context.Lui_ui.ui_state_scope
       bottom_pills_expanded false in
   let id = "bottom-nav-" ^ ctx.V.owner_key in
-  Property_navigation.register context.ui_scope ctx.jump_owner Pills
-    (fun () -> [Control {id; edit=false}]);
-  let focused = Signal.state context.ui_scheduler false in
-  let navigate = navigate_value ctx.jump_owner id (fun () ->
-    let variant = if Runtime.signal_get expanded then "expanded" else "natural" in
-    let owner = {ctx with V.owner_key = ctx.owner_key ^ ":bottom:" ^ variant} in
-    ignore (Jump_state.activate_property (V.navigation_id owner (List.hd below_rows)))) in
+  let focus_row () =
+    Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id id)
+  in
+  let variant_ctx variant =
+    {ctx with V.owner_key = ctx.V.owner_key ^ ":bottom:" ^ variant}
+  in
+  let control_button_id is_expanded =
+    "bottom-pills-control-" ^ ctx.V.owner_key
+    ^ (if is_expanded then "-collapse" else "-expand")
+  in
+  let control_nav_id is_expanded = control_button_id is_expanded ^ "-nav" in
+  let visible_pill_ids () =
+    let expanded_now = Runtime.signal_get expanded in
+    List.filter_map Fun.id
+      (List.mapi
+         (fun index prow ->
+           let variants =
+             if expanded_now then ["expanded"]
+             else ["natural"; "fit-" ^ string_of_int index]
+           in
+           List.find_map
+             (fun variant ->
+               let target_id = V.navigation_id (variant_ctx variant) prow in
+               if Property_navigation.control_visible target_id then Some target_id
+               else None)
+             variants)
+         below_rows)
+  in
+  let visible_control_id () =
+    let is_expanded = Runtime.signal_get expanded in
+    let nav_id = control_nav_id is_expanded in
+    if Property_navigation.control_visible nav_id then Some nav_id else None
+  in
   let restore_control_focus = ref false in
+  let toggle_expanded is_expanded =
+    restore_control_focus := true;
+    Runtime.signal_set expanded (not is_expanded)
+  in
+  (* Growing an input can switch the fitting candidate and unmount its
+     editor. Activate the stable expanded occurrence for scalar edits. *)
+  let pending_activation = ref None in
+  let activate prow target_id =
+    if not (Runtime.signal_get expanded)
+       && List.mem (D.row_type prow) ["number"; "string"; "json"] then begin
+      pending_activation := Some (V.navigation_id (variant_ctx "expanded") prow);
+      Runtime.signal_set expanded true
+    end else ignore (Jump_state.activate_property target_id)
+  in
+  let activate_row () =
+    match visible_pill_ids () with
+    | target_id :: _ -> activate (List.hd below_rows) target_id
+    | [] -> toggle_expanded (Runtime.signal_get expanded)
+  in
+  let pill_stop target_id : Property_navigation.stop =
+    Property_navigation.Control {id = target_id; edit = false}
+  in
+  Property_navigation.register context.ui_scope ctx.jump_owner Pills
+    (fun () ->
+      let overflow =
+        match visible_control_id () with
+        | Some nav_id -> [pill_stop nav_id]
+        | None -> []
+      in
+      pill_stop id :: (List.map pill_stop (visible_pill_ids ()) @ overflow));
+  let focused = Signal.state context.ui_scheduler false in
+  let navigate = navigate_value ctx.jump_owner id activate_row in
   let control is_expanded =
-    let control_id = "bottom-pills-control-" ^ ctx.V.owner_key
-      ^ (if is_expanded then "-collapse" else "-expand") in
-    Lui_elements.row ~shrink:0. ~cross:`center
-      [Ui_components.with_props
-        [Ui_components.Prop.font_size "0.75rem"; Ui_components.Prop.line_height "16px";
-         Ui_components.Prop.font_weight 500;
-         Ui_components.Prop.shadow "inset 0 0 0 1px var(--ls-border-color)"]
-      (Ui_components.button ~variant:`secondary ~size:`sm ~height:24 ~min_height:24
-        ~gap:4 ~padding_horizontal:8 ~padding_vertical:0 ~corner_radius:9999
-        ~background:"var(--ls-secondary-background-color)" ~foreground:"var(--ls-primary-text-color)"
-        ~style_class:"bottom-property-control-btn bottom-property-expand-btn pdf-export-exclude"
-        ~accessibility_identifier:control_id
-        ~label:(I18n.t (if is_expanded then "property/collapse-bottom-pills" else "property/expand-bottom-pills"))
-        ~text:(I18n.t (if is_expanded then "property/collapse-bottom-pills" else "property/expand-bottom-pills"))
-        ~icon:(if is_expanded then `chevron_up else `chevron_down)
-        ~data_attrs:["aria-expanded", string_of_bool is_expanded; "data-bottom-row-nav", "true"]
-        ~on_appear:(fun _ ->
-          if !restore_control_focus then begin
-            restore_control_focus := false;
-            Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id control_id)
-          end)
-        ~on_press:(fun _ ->
-          restore_control_focus := true;
-          Runtime.signal_set expanded (not is_expanded)) [])] in
-  let pill ?(truncated = false) ~variant ~expanded prow =
-    let ctx = {ctx with V.owner_key = ctx.V.owner_key ^ ":bottom:" ^ variant} in
-    pill_view ~expanded ~truncated ctx ~owner_is_tag ~owner_title prow in
+    let button_id = control_button_id is_expanded in
+    let nav_id = control_nav_id is_expanded in
+    let press () = toggle_expanded is_expanded in
+    Ui_components.with_props
+      [ Ui_components.Prop.corner_radius 9999
+      ; Ui_components.Prop.focus_shadow "0 0 0 2px hsl(var(--ring))"
+      ]
+      (Lui_elements.row ~shrink:0. ~cross:`center
+         ~accessibility_identifier:nav_id
+         ~data_attrs:["tabindex", "-1"; "data-property-nav", nav_id]
+         ~on_navigation_key:(navigate_value ~on_escape:focus_row ctx.jump_owner nav_id press)
+         [Ui_components.with_props
+           [Ui_components.Prop.font_size "0.75rem"; Ui_components.Prop.line_height "16px";
+            Ui_components.Prop.font_weight 500;
+            Ui_components.Prop.shadow "inset 0 0 0 1px var(--ls-border-color)"]
+         (Ui_components.button ~variant:`secondary ~size:`sm ~height:24 ~min_height:24
+           ~gap:4 ~padding_horizontal:8 ~padding_vertical:0 ~corner_radius:9999
+           ~background:"var(--ls-secondary-background-color)" ~foreground:"var(--ls-primary-text-color)"
+           ~style_class:"bottom-property-control-btn bottom-property-expand-btn pdf-export-exclude"
+           ~accessibility_identifier:button_id
+           ~label:(I18n.t (if is_expanded then "property/collapse-bottom-pills" else "property/expand-bottom-pills"))
+           ~text:(I18n.t (if is_expanded then "property/collapse-bottom-pills" else "property/expand-bottom-pills"))
+           ~icon:(if is_expanded then `chevron_up else `chevron_down)
+           ~data_attrs:["aria-expanded", string_of_bool is_expanded;
+                        "data-bottom-row-nav", "true"; "data-property-nav", nav_id]
+           ~on_appear:(fun _ ->
+             if !restore_control_focus then begin
+               restore_control_focus := false;
+               if Property_navigation.control_visible nav_id then
+                 Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id nav_id)
+               else focus_row ()
+             end)
+           ~on_press:(fun _ -> press ()) [])]) in
+  let pill ~variant ~expanded prow =
+    let owner = variant_ctx variant in
+    pill_view ~expanded ~escape:focus_row ~activate:(fun () -> activate prow (V.navigation_id owner prow))
+      owner ~owner_is_tag ~owner_title prow in
   let strip ~variant ~expanded rows =
     Lui_elements.row ~gap:8 ~cross:`center ~min_width:0
       ~flex_wrap:(if expanded then `wrap else `nowrap)
       ~style_class:"bottom-properties-pills-strip"
+      ~on_appear:(fun _ ->
+        if expanded then Option.iter (fun target_id ->
+          pending_activation := None;
+          ignore (Jump_state.activate_property target_id)) !pending_activation)
       (List.map (pill ~variant ~expanded) rows) in
   let collapsed () =
     let slot value = Ui_components.with_props [Ui_components.Prop.overflow `hidden]
       (Lui_elements.row ~width:0 ~grow:1. ~min_width:0 [value]) in
-    let truncate index prow =
-      let truncated = pill ~variant:("truncate-" ^ string_of_int index)
-        ~expanded:false ~truncated:true prow in
-      Lui_elements.row ~min_width:0
-        [slot (Ui_parts.float_prop Lui_protocol.ShrinkValue ~value:1.
-           (Ui_components.with_props [Ui_components.Prop.grow 1.] truncated))] in
+    let overflow_count count =
+      Lui_elements.row ~shrink:0. ~cross:`center
+        [ text ~value:(I18n.t1 "property/bottom-pills-overflow-count" (string_of_int count))
+            ~font_size:"0.75rem" ~line_height:"16px" ~white_space:`nowrap
+            ~foreground:"var(--ls-secondary-text-color, hsl(var(--muted-foreground)))" [] ]
+    in
+    let total = List.length below_rows in
     let rec fitting index = function
       | [] -> Logseq_el.nothing
       | prow :: rest ->
@@ -652,16 +709,12 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
                 [natural; slot (column ~grow:1. ~min_width:0 ~margin_left:8
                   [fitting (index + 1) rest])] in
           view_that_fits ~min_width:0 ~orientation:`horizontal
-            [preferred; truncate index prow] in
-    (* The outer fit already tried the only pill at its natural width. *)
-    let overflow = match below_rows with
-      | [prow] -> truncate 0 prow
-      | rows -> fitting 0 rows in
+            [preferred; overflow_count (total - index); Logseq_el.nothing] in
     view_that_fits ~min_width:0 ~orientation:`horizontal
       [ strip ~variant:"natural" ~expanded:false below_rows
       ; Lui_elements.row ~gap:6 ~cross:`center ~min_width:0
           [ Ui_components.with_props [Ui_components.Prop.width 0; Ui_components.Prop.grow 1.]
-              overflow
+              (fitting 0 below_rows)
           ; control false ] ] in
   (Ui_components.with_props
     [ Ui_components.Prop.font_size "0.875rem"; Ui_components.Prop.overflow `hidden ]
@@ -692,7 +745,7 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
 
 (* cljs new-property: .ls-new-property > secondary sm button with a
    plus icon *)
-let new_property_btn (ctx : V.ctx) ~for_class ~owner_title : t =
+let new_property_btn ?(hosted_in_dialog = false) (ctx : V.ctx) ~for_class ~owner_title : t =
   row ~gap:0 ~style_class:"ls-new-property pdf-export-exclude"
     ~margin_top:(if for_class then 0 else 8)
     [ (Lui_elements.custom (fun context parent ->
@@ -702,6 +755,7 @@ let new_property_btn (ctx : V.ctx) ~for_class ~owner_title : t =
            it can paint. *)
         let trigger_key = "new-property-" ^ ctx.owner_key in
         Lui_elements.mount context ?parent (Properties_dialog.trigger ~key:trigger_key
+          ~hosted_in_dialog
           ~remove:false
           ~target:(fun () -> Some
             { Properties_dialog.uuid = ctx.block_uuid
@@ -1006,7 +1060,7 @@ let title_actions ~(hover : bool Signal.state) ?(slots : t list = [])
 
 (* ---------- class schema section (tag pages) ---------- *)
 
-let class_section (ctx : V.ctx) ~owner_title (class_rows : W.t list) : t =
+let class_section (ctx : V.ctx) ?(hosted_in_dialog = false) ~owner_title (class_rows : W.t list) : t =
   column ~gap:4 ~margin_top:8
     [ Ui_components.with_props
         [ Ui_components.Prop.font_size "0.875rem" ]
@@ -1032,7 +1086,7 @@ let class_section (ctx : V.ctx) ~owner_title (class_rows : W.t list) : t =
     ; column ~gap:4
         [ reorderable_rows_view ctx ~owner_is_tag:true ~owner_title ~drag_list:"class" class_rows
         ; column ~margin_left:20
-            [ new_property_btn ctx ~for_class:true ~owner_title ]
+            [ new_property_btn ctx ~for_class:true ~hosted_in_dialog ~owner_title ]
         ]
     ]
 
@@ -1225,11 +1279,11 @@ let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
               ~accessibility_identifier:("sbprops-" ^ uuid)
               ~style_class:"ls-page-properties ls-properties-area"
               (panel_view ctx ~owner_is_tag:is_tag ~owner_title:title
-                 ~can_toggle:(can_toggle_hidden ctx ~below_rows:[])
+                 ~can_toggle:true
                  d
                ::
                (if is_tag then
-                  [ class_section ctx ~owner_title:title d.class_rows ]
+                  [ class_section ctx ~hosted_in_dialog:tag_dialog ~owner_title:title d.class_rows ]
                 else
                   [ new_property_btn ctx ~for_class:false
                       ~owner_title:title ]))

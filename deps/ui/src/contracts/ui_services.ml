@@ -130,6 +130,9 @@ type doc = {
   set_title : string -> unit;
   (* Window title — a no-op where the host owns the window chrome. *)
   reload : unit -> unit;
+  (* Restart the whole document/renderer when the host has a distinct
+     process-level restart path; otherwise same effect as reload. *)
+  restart : unit -> unit;
 }
 
 (* Wall-clock fields in the host's local timezone. [month] is the
@@ -541,6 +544,7 @@ let doc_set_data name value = (get ()).doc.set_data name value
 let doc_rm_data name = (get ()).doc.rm_data name
 let doc_set_title t = (get ()).doc.set_title t
 let doc_reload () = (get ()).doc.reload ()
+let doc_restart () = (get ()).doc.restart ()
 
 let time_now () = (get ()).time.now ()
 let time_local_fields ms = (get ()).time.local_fields ms

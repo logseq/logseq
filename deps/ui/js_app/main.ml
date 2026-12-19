@@ -254,23 +254,7 @@ let main root =
   ignore (flush ());
   Lui_web.mount renderer (Lui_app.root_node app) root;
   Logseq_virt.sync ();
-  if Daemon_client.is_electron () then
-    Exporter.save_publishing := (fun repo html assets ->
-      let* runtime = Daemon_client.ipc
-        [ Wire.String "db-worker-runtime"; Wire.String repo; Wire.Map [] ] in
-      let graph_dir = match Wire.map_get_string runtime "root-dir" with
-        | Some dir -> dir
-        | None -> failwith "Publishing graph directory missing" in
-      let apis = Daemon_client.getf Daemon_client.window_ "apis" in
-      let* _ = Daemon_client.meth_promise apis "exportPublishAssets"
-        [| Js.Json.string html; Js.Json.string graph_dir
-         ; Js.Json.array (Array.of_list (List.map Js.Json.string assets))
-         ; Js.Json.null |] in
-      Js.Promise.resolve ());
   Sdk_api.install ();
-  if Daemon_client.is_electron () then
-    Daemon_client.install_api_listener
-      (Daemon_client.getf Daemon_client.window_ "apis") Sdk_api.api_methods;
   Webview_host.install ();
   Webview_builtins.register ();
   Properties_view.install ();

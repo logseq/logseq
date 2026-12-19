@@ -4,6 +4,12 @@
    { detail: { name } }. 'ls:close-dialog' closes the topmost layer.
    Escape key closes the topmost layer too. *)
 
+type confirm_checkbox =
+  { cc_id : string
+  ; cc_label : string
+  ; cc_checked : bool Signal.state
+  }
+
 type confirm =
   { title : string
   ; desc : string
@@ -13,6 +19,7 @@ type confirm =
   ; autofocus_confirm : bool
   ; confirm_label : string
   ; cancel_label : string
+  ; checkbox : confirm_checkbox option
   ; on_confirm : unit -> unit
   }
 
@@ -192,10 +199,10 @@ let close_all () =
 
 let ask ~title ~desc ?warning ?(details = "") ?(destructive = false)
     ?autofocus_confirm ?(confirm_label = I18n.t "ui/confirm")
-    ?(cancel_label = I18n.t "ui/cancel") ~on_confirm () =
+    ?(cancel_label = I18n.t "ui/cancel") ?checkbox ~on_confirm () =
   let autofocus_confirm = Option.value autofocus_confirm ~default:(not destructive) in
   set (fun d -> { d with confirm = Some { title; desc; warning; details;
-      destructive; autofocus_confirm; confirm_label; cancel_label; on_confirm };
+      destructive; autofocus_confirm; confirm_label; cancel_label; checkbox; on_confirm };
     order = push_layer Confirm d.order })
 
 let close_confirm () = set (fun d -> { d with confirm = None })

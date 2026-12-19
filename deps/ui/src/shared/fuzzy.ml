@@ -198,24 +198,29 @@ let score_prepared query original_s =
 let score oquery ostr = score_prepared (prepare oquery) (prepare ostr)
 
 (* cljs fuzzy-search-multi: max score over the extract fns, keep score>
-   0, stable sort by score desc, take `limit` *)
+   0, stable sort by score desc then first-field score desc, take
+   `limit` *)
 let fuzzy_search_multi ~extract_fns ~limit data query =
   data
   |> List.filter_map (fun item ->
-         let s =
+         let field_scores =
            extract_fns
-           |> List.filter_map (fun f ->
+           |> List.map (fun f ->
                   match f item with
                   | "" -> None
                   | s -> Some (score query s))
-           |> List.fold_left Float.max 0.0
          in
-         if s > 0.0 then Some (item, s) else None)
-  |> List.stable_sort (fun (_, a) (_, b) -> Float.compare b a)
+         let best = List.filter_map Fun.id field_scores |> List.fold_left Float.max 0.0 in
+         let first_score = match field_scores with Some s :: _ -> s | _ -> 0.0 in
+         if best > 0.0 then Some (item, best, first_score) else None)
+  |> List.stable_sort (fun (_, a, fa) (_, b, fb) ->
+         match Float.compare b a with
+         | 0 -> Float.compare fb fa
+         | c -> c)
   |> (fun xs ->
        let rec take n = function
          | [] -> []
-         | (it, _) :: tl when n > 0 -> it :: take (n - 1) tl
+         | (it, _, _) :: tl when n > 0 -> it :: take (n - 1) tl
          | _ -> []
        in
        take limit xs)

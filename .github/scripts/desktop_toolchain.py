@@ -1,18 +1,20 @@
-"""Find reusable switches from this branch's desktop workflow dispatches."""
+"""Find reusable switches from desktop releases and LUI CI."""
 
 import json
 import os
 import subprocess
+import sys
 
 
-WORKFLOW = ".github/workflows/build-desktop-release.yml"
+RELEASE = (".github/workflows/build-desktop-release.yml", "workflow_dispatch")
+CI = (".github/workflows/refactor-lui.yml", "push")
 
 
-def select_toolchain(artifacts, runs, *, repo, branch, prefix, key):
+def select_toolchain(artifacts, runs, *, repo, branch, prefix, key, source=RELEASE):
     trusted = {
         (run["id"], run["head_sha"])
         for run in runs
-        if run["event"] == "workflow_dispatch" and run["path"] == WORKFLOW
+        if (run["path"], run["event"]) == source
         and run["head_branch"] == branch and run["head_repository"]
         and run["head_repository"]["full_name"] == repo
     }
@@ -20,8 +22,10 @@ def select_toolchain(artifacts, runs, *, repo, branch, prefix, key):
     for artifact in artifacts:
         if artifact["expired"] or not artifact["name"].startswith(prefix):
             continue
-        source = artifact["workflow_run"]
-        if (source["id"], source["head_sha"]) not in trusted:
+        if source == CI and artifact["name"] != key:
+            continue
+        origin = artifact["workflow_run"]
+        if (origin["id"], origin["head_sha"]) not in trusted:
             continue
         if artifact["name"] == key:
             return artifact
@@ -38,20 +42,27 @@ def api(endpoint, **fields):
 
 
 def main():
+    source = CI if sys.argv[1:] == ["--ci"] else RELEASE
+    workflow, event = source
     branch = os.environ["GITHUB_REF_NAME"]
-    family = "toolchain-" + os.environ["SWITCH_FAMILY"]
-    prefix = family + os.environ["SWITCH_PREFIX"]
+    if source == CI:
+        branch = os.environ.get("GITHUB_BASE_REF") or branch
+        family = "toolchain-"
+        prefix = family
+    else:
+        family = "toolchain-" + os.environ["SWITCH_FAMILY"]
+        prefix = family + os.environ["SWITCH_PREFIX"]
     key = family + os.environ["SWITCH_KEY"]
-    runs = api("workflows/build-desktop-release.yml/runs", branch=branch,
-               event="workflow_dispatch", per_page=100)["workflow_runs"]
+    runs = api(f"workflows/{os.path.basename(workflow)}/runs", branch=branch,
+               event=event, per_page=100)["workflow_runs"]
 
     def select(artifacts):
         return select_toolchain(artifacts, runs, repo=os.environ["GITHUB_REPOSITORY"],
-                                branch=branch, prefix=prefix, key=key)
+                                branch=branch, prefix=prefix, key=key, source=source)
 
     # The repository can produce hundreds of unrelated artifacts per day.
     match = select(api("artifacts", name=key, per_page=100)["artifacts"])
-    if not match:
+    if not match and source == RELEASE:
         # Reuse the compiler after a pin change. The caller reinstalls the
         # locked dependencies unless the entire key matched.
         for run in runs[:10]:
@@ -60,7 +71,7 @@ def main():
                 if match:
                     break
     if match:
-        print(f"Restoring {match['name']} from run {match['workflow_run']['id']}")
+        print(f"Found {match['name']} from run {match['workflow_run']['id']}")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print(f"run={match['workflow_run']['id']}", file=output)
             print(f"artifact={match['id']}", file=output)

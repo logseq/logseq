@@ -2347,50 +2347,75 @@ let get_all_page_ids db : entity_id list =
     (fun (d : datom) -> if Hashtbl.mem excluded d.e then None else Some d.e)
     (List.of_seq (datoms db Avet ~a:"block/name" ()))
 
-(* The full sorted page list is a pure function of (db, sorting): on
-   storage-backed indexes computing it costs one sort-value seek per page,
-   so keep the last computed list per db snapshot — same shape as the
-   exclude-ids memo above. *)
-let all_pages_sorted_memo :
-    (Datascript.db * sorting_item list * entity_id array) option ref =
-  ref None
+(* The shared sort stays canonical. Only the ranks between the page's
+   current and requested positions shift by one. Remember one search cursor
+   per immutable order so adjacent windows never rescan a deep prefix. *)
+let page_window db match_page get =
+  let cursor = ref None in
+  let resolve uuid =
+    match !cursor with
+    | Some (key, eid, rank) when key = uuid -> Some (eid, rank)
+    | _ ->
+        match uuid_to_eid db uuid with
+        | Some eid when match_page eid -> Some (eid, 0)
+        | _ -> None in
+  let normal offset length = List.init length (fun i -> get (offset + i)) in
+  fun pin offset length ->
+    match pin with
+    | None -> normal offset length
+    | Some (uuid, target) ->
+        match resolve uuid with
+        | None -> normal offset length
+        | Some (eid, start) ->
+            let stop = offset + length in
+            let rec locate i =
+              if i >= stop || get i = eid then i else locate (i + 1) in
+            let rank = locate start in
+            cursor := Some (uuid, eid, rank);
+            if max rank target < offset || min rank target >= stop then normal offset length
+            else List.init length (fun i ->
+              let index = offset + i in
+              if index = target then eid
+              else if rank <= index && index < target then get (index + 1)
+              else if target < index && index <= rank then get (index - 1)
+              else get index)
 
 (* Cache only the ranks reached by viewport requests. A distant seek grows
    this prefix once; subsequent windows inside it don't repeat the AVET walk. *)
-let all_pages_rank_memo :
-    (Datascript.db * sorting_item list
-     * entity_id Dynarray.t * entity_id Seq.t ref) option ref =
-  ref None
+let all_pages_rank_memo = ref None
+let all_pages_sorted_memo = ref None
 
-let all_pages_indexed_window db match_page sorting offset length =
+let indexed_page_window db match_page (_, eids) =
+  let ranks = Dynarray.create () and pending = ref eids in
+  let exception Missing_rank in
+  let rec get index =
+    if index < Dynarray.length ranks then Dynarray.get ranks index
+    else match !pending () with
+      | Seq.Nil -> raise_notrace Missing_rank
+      | Seq.Cons (id, rest) ->
+          Dynarray.add_last ranks id;
+          pending := rest;
+          get index in
+  let window = page_window db match_page get in
+  fun pin offset length ->
+    (* A missing sort key needs the full sort with its nil tie-breakers. *)
+    try Some (window pin offset length) with Missing_rank -> None
+
+let all_pages_indexed_window db match_page sorting offset length pin =
   let cursor =
     match !all_pages_rank_memo with
-    | Some (cached_db, cached_sorting, ranks, pending)
-        when cached_db == db && cached_sorting = sorting -> Some (ranks, pending)
+    | Some (cached_db, cached_sorting, read)
+        when cached_db == db && cached_sorting = sorting -> Some read
     | _ ->
-        let cursor = Option.map (fun (_, eids) -> Dynarray.create (), ref eids)
+        let cursor = Option.map (indexed_page_window db match_page)
             (avet_sorted_eids db match_page sorting) in
-        all_pages_rank_memo := Option.map (fun (ranks, pending) ->
-            db, sorting, ranks, pending) cursor;
+        all_pages_rank_memo := Option.map (fun read -> db, sorting, read) cursor;
         cursor
   in
-  Option.bind cursor (fun (ranks, pending) ->
-    let stop = offset + length in
-    let rec fill () =
-      if Dynarray.length ranks >= stop then
-        Some (List.init length (fun i -> Dynarray.get ranks (offset + i)))
-      else
-        match !pending () with
-        | Seq.Nil -> None
-        | Seq.Cons (id, rest) ->
-            Dynarray.add_last ranks id;
-            pending := rest;
-            fill ()
-    in
-    fill ())
+  Option.bind cursor (fun read -> read pin offset length)
 
 (* view/first-window-feature-row-data *)
-let first_window_feature_row_data db (feat_type : string) (class_id : entity_id option)
+let first_window_feature_row_data ?pin db (feat_type : string) (class_id : entity_id option)
     (sorting : sorting_item list) (row_limit : int option) (row_offset : int option) :
     (int * entity_id list) option =
   match feat_type with
@@ -2399,7 +2424,9 @@ let first_window_feature_row_data db (feat_type : string) (class_id : entity_id 
       let offset = min count (Option.value ~default:0 row_offset) in
       let length = min (count - offset) (Option.value ~default:count row_limit) in
       let match_page e = Hashtbl.mem pages e in
-      let window eids = List.init length (fun i -> eids.(offset + i)) in
+      let pin = match pin with
+        | Some (_, index) when index < count -> pin
+        | _ -> None in
       let use_avet =
         match row_limit with
         | Some l -> l < count
@@ -2407,11 +2434,11 @@ let first_window_feature_row_data db (feat_type : string) (class_id : entity_id 
       in
       let data = match !all_pages_sorted_memo with
         | _ when length = 0 -> []
-        | Some (cached_db, cached_sorting, eids)
-            when cached_db == db && cached_sorting = sorting -> window eids
+        | Some (cached_db, cached_sorting, window)
+            when cached_db == db && cached_sorting = sorting -> window pin offset length
         | _ ->
             let indexed =
-              if use_avet then all_pages_indexed_window db match_page sorting offset length
+              if use_avet then all_pages_indexed_window db match_page sorting offset length pin
               else None in
             match indexed with
             | Some rows -> rows
@@ -2427,10 +2454,10 @@ let first_window_feature_row_data db (feat_type : string) (class_id : entity_id 
                   | Some rows -> rows
                   | None -> sort_eids_by_sorting db eids sorting
                 in
-                let sorted = Array.of_list sorted in
+                let window = page_window db match_page (Array.get (Array.of_list sorted)) in
                 all_pages_rank_memo := None;
-                all_pages_sorted_memo := Some (db, sorting, sorted);
-                window sorted in
+                all_pages_sorted_memo := Some (db, sorting, window);
+                window pin offset length in
       Some (count, data)
   | "class-objects" ->
       (match class_id with
@@ -2735,23 +2762,31 @@ let narrow_by_time db compiled eids =
         (seek db Avet ~a ~v:(Int64 (Time.epoch_ms_to_int64 ts)) ())
 
 (* view/filter-eids *)
-let filter_eids db eids ~or_ compiled input =
-  if Unicode.trim input = "" && compiled = [] then eids
+let filter_eids db eids ~or_ compiled input pin =
+  if Unicode.trim input = "" && compiled = [] then eids, None
   else begin
     let empty_id = Db_class.ident_eid db "logseq.property/empty-placeholder" in
     let check =
       if or_ then List.exists else List.for_all
     in
-    List.filter
-      (fun eid ->
-         title_matches_input db eid input
-         && (compiled = []
-            || check (fun c -> eid_clause_match db eid c empty_id) compiled))
-      eids
+    let matches eid =
+      title_matches_input db eid input
+      && (compiled = [] || check (fun c -> eid_clause_match db eid c empty_id) compiled) in
+    match pin with
+    | None -> List.filter matches eids, None
+    | Some (id, _) ->
+        (* Reserve the edited page only if it passes the same predicates.
+           Exclude it in this pass instead of copying the filtered result. *)
+        let reserved = ref None in
+        let others = List.filter (fun eid ->
+          if not (matches eid) then false
+          else if eid <> id then true
+          else (reserved := pin; false)) eids in
+        others, !reserved
   end
 
 (* view/get-feature-row-data *)
-let get_feature_row_data db (feat_type : string) (class_id : entity_id option)
+let get_feature_row_data ?pin db (feat_type : string) (class_id : entity_id option)
     (sorting : sorting_item list) (filters : view_filters) (input : string)
     (row_limit : int option) (row_offset : int option) : (int * entity_id list) option =
   let first_window =
@@ -2759,7 +2794,7 @@ let get_feature_row_data db (feat_type : string) (class_id : entity_id option)
   in
   match
     if first_window then
-      first_window_feature_row_data db feat_type class_id sorting row_limit row_offset
+      first_window_feature_row_data ?pin db feat_type class_id sorting row_limit row_offset
     else None
   with
   | Some r -> Some r
@@ -2775,10 +2810,25 @@ let get_feature_row_data db (feat_type : string) (class_id : entity_id option)
       in
       (match eids_opt with
        | Some eids ->
-           let filtered = filter_eids db eids ~or_:filters.vf_or compiled input in
-           Some
-             ( List.length filtered,
-               take_sorted_eids db filtered sorting row_limit row_offset )
+           let pin = Option.bind pin (fun (uuid, index) ->
+             Option.map (fun eid -> eid, index) (uuid_to_eid db uuid)) in
+           let filtered, reserved = filter_eids db eids ~or_:filters.vf_or compiled input pin in
+           let count = List.length filtered in
+           (match reserved, row_limit with
+            | Some (eid, index), Some limit when index <= count ->
+                (* A pin before the window shifts its offset. A pin inside
+                   the window takes one slot from the sorted results. *)
+                let offset = Option.value ~default:0 row_offset in
+                let local = index - offset in
+                let insert = local >= 0 && local < limit in
+                let rows = take_sorted_eids db filtered sorting
+                    (Some (if insert then limit - 1 else limit))
+                    (Some (if local < 0 then offset - 1 else offset)) in
+                let rows = if insert then list_take local rows @ (eid :: list_drop local rows) else rows in
+                Some (count + 1, rows)
+            | Some (eid, _), _ ->
+                Some (count + 1, take_sorted_eids db (eid :: filtered) sorting row_limit row_offset)
+            | _ -> Some (count, take_sorted_eids db filtered sorting row_limit row_offset))
        | None -> None)
 
 (* view/maybe-limit-rows *)
@@ -3337,7 +3387,11 @@ let get_view_data db (view_id_opt : entity_id option) (opt : Wire.t) : Wire.t =
       match feat_type with
       | Some ("all-pages" | "class-objects") as ft
         when (not is_query) && group_by_ident = None ->
-          get_feature_row_data db (Option.get ft) class_id sorting filters input
+          let pin = match ft, row_limit, opt_v "pinned-row" with
+            | Some "all-pages", Some _, Some (Wire.Array [Wire.Uuid uuid; Wire.Int index]) when index >= 0 ->
+                Some (uuid, index)
+            | _ -> None in
+          get_feature_row_data ?pin db (Option.get ft) class_id sorting filters input
             row_limit row_offset
       | _ -> None
     in

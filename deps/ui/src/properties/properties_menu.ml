@@ -429,20 +429,25 @@ let supports_position m =
   && not (prop_type m = "default" && closed_values m = []
     && D.row_position m.row = "properties")
 
-(* delete confirmation rides the shared dialog stack *)
+let removes_from_tag m = m.owner_is_tag || D.row_is_class_schema m.row
+
 let delete_confirm_dialog m ~close =
-  let title = I18n.t "property/delete-from-node" in
-  let desc =
-    I18n.t1
-      (if m.owner_is_tag then "property/delete-from-tag-confirm"
-       else "property/delete-from-node-confirm")
-      (prop_title m)
+  let from_tag = removes_from_tag m in
+  let title, desc, confirm_label =
+    if from_tag then
+      I18n.t1 "property/remove-from-tag-confirm-title" m.owner_title,
+      I18n.t1 "property/delete-from-tag-confirm" (prop_title m),
+      I18n.t "property/remove-from-tag-action"
+    else
+      I18n.t "property/delete-from-node",
+      I18n.t1 "property/delete-from-node-confirm" (prop_title m),
+      I18n.t "ui/confirm"
   in
   let repo = Runtime.repo () in
-  Dialogs_state.ask ~title ~desc ~destructive:true
+  Dialogs_state.ask ~title ~desc ~confirm_label ~destructive:true
     ~on_confirm:(fun () ->
       if Runtime.repo () = repo then begin
-        if D.row_is_class_schema m.row || m.owner_is_tag then
+        if from_tag then
           ignore
             (D.class_remove_property ~class_uuid:m.owner_uuid
                ~ident:(prop_ident m))
@@ -923,15 +928,22 @@ let choices_pane_view m hover : t =
     @ (match D.entity_uuid_of choice with
        | Some cu ->
            [ Ui_components.menu_item ~variant:`destructive ~text:(I18n.t "ui/delete")
+               ~disabled:(D.getb (D.untag choice) "logseq.property/built-in?")
                ~on_press:(fun _ ->
-                 ignore (let* result = D.delete_closed_value ~ident:(prop_ident m)
-                     ~choice_uuid:cu in
-                   Outliner_ops.check_loader_result result;
-                   close ();
-                   refresh ();
-                   Js.Promise.resolve ()))
-               []
-           ]
+                 let repo = Runtime.repo () in
+                 close ();
+                 Dialogs_state.ask ~destructive:true
+                   ~title:(I18n.t1 "property.choice/delete-confirm-title" (D.ref_title choice))
+                   ~desc:(I18n.t1 "property.choice/delete-confirm-desc" (prop_title m))
+                   ~confirm_label:(I18n.t "ui/delete")
+                   ~on_confirm:(fun () ->
+                     if Runtime.repo () = repo then
+                       ignore (let* result = D.delete_closed_value ~ident:(prop_ident m)
+                           ~choice_uuid:cu in
+                         Outliner_ops.check_loader_result result;
+                         refresh ();
+                         Js.Promise.resolve ())) ())
+               [] ]
        | None -> [])
   in
   let choice_editor choice trigger =
@@ -1400,13 +1412,13 @@ let main_items coordinator context m ~update ~close =
     @ (if m.has_owner && D.row_supports_choices m.row
           && List.length (closed_values m) >= 2 then
          [ plain_row (show_as_checkbox_item m) ] else [])
-    @ (if not m.has_owner || (not (m.owner_is_tag || D.row_is_class_schema m.row)
+    @ (if not m.has_owner || (not (removes_from_tag m)
        && List.mem (prop_ident m)
             ["logseq.property.class/extends"; "logseq.property.class/properties"]) then [] else
        [ plain_row (Ui_components.menu_item ~variant:`destructive ~icon:(Icons.name_ref "x")
           ~text:
             (I18n.t
-               (if m.owner_is_tag then "property/delete-from-tag"
+               (if removes_from_tag m then "property/delete-from-tag"
                 else "property/delete-from-node"))
           ~on_press:(fun _ -> delete_confirm_dialog m ~close)
           [])

@@ -1,0 +1,7 @@
+{
+  "platform": "windows",
+  "shell": "bash",
+  "baseInstall": "cd /tmp\nif [ -f /c/agent/repos/logseq/.cursor/base-install.windows.sh ]; then bash /c/agent/repos/logseq/.cursor/base-install.windows.sh; elif [ -f /agent/repos/logseq/.cursor/base-install.windows.sh ]; then bash /agent/repos/logseq/.cursor/base-install.windows.sh; else echo 'missing .cursor/base-install.windows.sh' >&2; exit 1; fi",
+  "install": "[ ! -d 'C:/agent/repos/logseq' ] || cd 'C:/agent/repos/logseq' || exit $?\nbash .cursor/install.sh",
+  "start": "[ ! -d 'C:/agent/repos/logseq' ] || cd 'C:/agent/repos/logseq' || exit $?\nbash .cursor/start.sh"
+}

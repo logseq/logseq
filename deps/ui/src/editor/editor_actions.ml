@@ -205,6 +205,7 @@ let resolve_initial_click (request : S.focus_request) (editing : S.editing) =
       else match click_offset request.S.focus_uuid point with
       | None -> false
       | Some offset ->
+          let offset = Edit_model.pointer_offset editing.S.model offset in
           let model = Edit_model.select editing.S.model ~anchor:offset ~focus:offset in
           S.set_silent (fun st ->
               match st.S.editing with
@@ -861,6 +862,22 @@ let rec drain_exit_input () =
         replay_focus_action action rest;
         drain_exit_input ()
 
+(* cljs insert-as-sibling?: every insert on the Library page lands as a
+   sibling *page* — library children are always page-typed *)
+let library_context () =
+  match (Runtime.model ()).Model.route_page with
+  | Some p -> p.Model.page_is_library
+  | None -> false
+
+let blank_library_entry e block buf =
+  block.Model.block_is_page && String.trim buf = ""
+  && String.trim block.block_title = "" && String.trim e.S.base = ""
+  && not (Edit_model.composing e.S.model) && library_context ()
+
+let discard_library_entry uuid =
+  Option.iter Ops.release_save (Ops.take_pending_save_for uuid);
+  Ops.apply_and_refresh [ Ops.delete_blocks ~discard_empty_library_page:true [uuid] ]
+
 let rec exit_edit ~select =
   if not (Option.exists initial_click_pending (S.editing_uuid ())) then drain_exit_input ();
   let before = S.editing () in
@@ -879,6 +896,10 @@ let rec exit_edit ~select =
         last_edit_uuid := Some e.uuid;
         cancel_pending_focus ();
         let buf = Ops.trim_title e.uuid (live_buffer e.uuid) in
+        let discard =
+          Option.exists (fun b -> blank_library_entry e b buf) (S.find e.uuid)
+        in
+        let select = select && not discard in
         let finish_exit () =
           match S.editing () with
           (* same session + same buffer text: safe to exit. Physical
@@ -936,7 +957,13 @@ let rec exit_edit ~select =
         in
         (* Exit belongs to the editing session, even when its route changes
            while the save is pending. A newer session must remain intact. *)
-        let p = commit_result ~after:finish_exit e.uuid buf in
+        let p =
+          if discard then (
+            let* () = discard_library_entry e.uuid in
+            finish_exit ();
+            Js.Promise.resolve ())
+          else commit_result ~after:finish_exit e.uuid buf
+        in
         run_structure ~restore:(Some e) p (fun () -> ())
 
 (* click outside the editor commits without selecting *)
@@ -1125,13 +1152,6 @@ let drop_own_order_list uuid block buffer parent =
   | Some (Some parent, index) ->
       not (has_own_order_list parent && can_outdent_empty uuid parent index)
   | _ -> true
-
-(* cljs insert-as-sibling?: every insert on the Library page lands as a
-   sibling *page* — library children are always page-typed *)
-let library_context () =
-  match (Runtime.model ()).Model.route_page with
-  | Some p -> p.Model.page_is_library
-  | None -> false
 
 (* optimistic model edits apply to whichever store the block lives in:
    the standalone page route, or the day page inside current_journals.
@@ -1398,7 +1418,7 @@ let split_at_cursor uuid =
       mark "entry";
       let buf = e.S.buffer
       and pos, selection_end = sel_span_of e.S.model in
-      if Option.is_some successor_scope && String.trim buf = "" then
+      if blank_library_entry e b buf || (Option.is_some successor_scope && String.trim buf = "") then
         exit_edit ~select:false
       else if (ordered_block b && String.trim buf = "")
               || drop_own_order_list uuid b buf parent then (
@@ -1423,8 +1443,8 @@ let split_at_cursor uuid =
         let library = library_context () in
         let collapsed_or_leaf =
           b.Model.block_children = [] || S.is_collapsed_in ~scope:e.S.scope uuid in
-        let sibling = Option.is_some successor_scope
-          || (not focused_root && (above || library || collapsed_or_leaf)) in
+        let sibling = not focused_root &&
+          (Option.is_some successor_scope || above || library || collapsed_or_leaf) in
         let insert_target, source_scope =
           if collapsed_or_leaf
           then S.original_owner_in_scope ~scope:e.S.scope uuid
@@ -1464,6 +1484,13 @@ let split_at_cursor uuid =
           let* response = Ops.submit_result ~current context opts
             (source_ops @ [Ops.insert_blocks [next] insert_target ~sibling]
             @ if above then [ Ops.move_blocks [ insert_target ] new_uuid ~sibling:true ] else []) in
+          (* Field editors live outside the optimistic page splice. Mount the
+             successor before refocusing, without waiting for a journal refresh. *)
+          let* () =
+            if Option.is_some successor_scope && current () then
+              Subs_state.promise_of_task (Runtime.hooks.refresh_property_areas_affected
+                [Subs_state.watch_key_uuid "entity" uuid])
+            else Js.Promise.resolve () in
           Js.Promise.resolve response
         in
         mark "ops";
@@ -1673,6 +1700,9 @@ let merge_prev uuid =
           let buf = live_buffer uuid in
           if preserve_empty_title b then ()
           else if ordered_block b then remove_number e buf
+          else if blank_library_entry e b buf then
+            with_focus_after ~restore:(Some e) prev_uuid (String.length prev.block_title)
+              (discard_library_entry uuid)
           else if not (boundary_merge_allowed b prev) then ()
           else match empty_previous_splice e prev prev_uuid with
           | Some () ->
@@ -3492,27 +3522,59 @@ let () = paste_from_clipboard_hook := paste_from_clipboard
 
 (* ---- misc ---- *)
 
+(* Only delay a native outline reveal when newly visible rows need data.
+   The next click cancels the reveal, even while the batch is in flight. *)
+let pending_expansions = Hashtbl.create 4
+
+let reveal_children ~scope uuid block reveal =
+  let key = S.collapse_key scope uuid in
+  if not (Ui_services.env_native_block_controls () && S.is_page_scope scope) then reveal ()
+  else if Hashtbl.mem pending_expansions key then Hashtbl.remove pending_expansions key
+  else
+    let height = Outliner_projection.initial_viewport_stop (Ui_services.dom_viewport_height ()) in
+    let rows, _ = Outliner_projection.block_prefix ~scope ~height
+      ~collapsed:(S.effective_collapsed ~scope) (S.children_of block) in
+    let missing = List.filter_map (fun row ->
+      match row.Model.block_uuid with
+      | Some id when Properties_state.block_needs_area row
+                     && not (Properties_state.block_area_primed id) -> Some id
+      | _ -> None) rows in
+    if missing = [] then reveal () else
+    let context = Runtime.model () in
+    let token = ref () in
+    Hashtbl.replace pending_expansions key token;
+    let owned () = Option.exists ((==) token) (Hashtbl.find_opt pending_expansions key) in
+    let current () = owned () && Ops.context_current context in
+    let finish () =
+      let active = current () in
+      if owned () then Hashtbl.remove pending_expansions key;
+      if active && Option.exists (S.effective_collapsed ~scope) (find_outliner_block ~scope uuid)
+      then reveal ();
+      Js.Promise.resolve ()
+    in
+    ignore (Properties_state.prime_block_areas ~current missing
+      |> Js.Promise.then_ finish
+      |> Js.Promise.catch (fun error ->
+           Platform.console_error ("Property preload failed", error);
+           finish ()))
+
 let toggle_collapse_block ~scope ~persist (b : Model.block) =
   match b.Model.block_uuid with
   | Some uuid when S.can_fold_block b ->
-      if b.Model.block_default_collapsed
-         && not (S.is_collapsed_in ~scope uuid)
-         && S.effective_collapsed ~scope b
-      then
-        (* view-default collapse (page child on a non-Library page): a
-           click expands it locally without persisting — cljs
-           temp-collapsed? takes precedence over the default *)
-        S.set (fun st ->
-            { st with
-              S.expanded_ui =
-                S.String_set.add (S.collapse_key scope uuid)
-                  st.S.expanded_ui
-            })
-      else
-        let now = not (S.effective_collapsed ~scope b) in
-        S.set_collapsed ~scope uuid now;
-        if persist && not (Ui_services.env_publishing ()) then
-          ignore (Ops.apply [ Ops.collapse_expand [ (uuid, now) ] ])
+      let collapse = not (S.effective_collapsed ~scope b) in
+      let apply () =
+        if not collapse && b.block_default_collapsed && not (S.is_collapsed_in ~scope uuid)
+        then
+          (* A view-default expansion is local to the occurrence. *)
+          S.set (fun st ->
+            { st with S.expanded_ui = S.String_set.add (S.collapse_key scope uuid) st.S.expanded_ui })
+        else begin
+          S.set_collapsed ~scope uuid collapse;
+          if persist && not (Ui_services.env_publishing ()) then
+            ignore (Ops.apply [ Ops.collapse_expand [ (uuid, collapse) ] ])
+        end
+      in
+      if collapse then apply () else reveal_children ~scope uuid b apply
   | _ -> ()
 
 let toggle_collapse ?(scope = "main") uuid =
@@ -3521,6 +3583,7 @@ let toggle_collapse ?(scope = "main") uuid =
   | None -> ()
 
 let set_collapsed ?(scope = "main") uuid collapsed =
+  Hashtbl.remove pending_expansions (S.collapse_key scope uuid);
   match find_outliner_block ~scope uuid with
   | Some b when S.can_fold_block b ->
       S.set_collapsed ~scope uuid collapsed;
@@ -4015,7 +4078,7 @@ let move_boundary ~horizontal ~up ~caret origin =
       | Some _ when up -> edit ~scope ~field:false owner.container
       | Some _ -> neighbor ~scope owner.container in
   let adjacent owner matches =
-    match N.adjacent owner ~up matches with
+    match N.adjacent owner ~horizontal ~up matches with
     | Some (Some stop) -> visit stop
     | Some None -> leave owner
     | None -> None in
