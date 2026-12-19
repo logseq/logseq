@@ -7,6 +7,10 @@ on:
     branches: ['refactor/lui', 'refactor/lui-parity']
   workflow_dispatch:
 
+permissions:
+  contents: read
+  actions: read
+
 env:
   NODE_VERSION: '22'
   OCAML_VERSION: '5.5.2'
@@ -17,11 +21,17 @@ jobs:
     uses: ./.github/workflows/rtc-verification.yml
 
   ubuntu:
-    name: Build & test (ubuntu)
+    name: Build & test (ubuntu, ${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [web, native, sdk]
     concurrency:
-      group: refactor-lui-ubuntu-${{ github.ref }}
+      group: refactor-lui-ubuntu-${{ matrix.suite }}-${{ github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-24.04
+    env:
+      SUITE: ${{ matrix.suite }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -164,67 +174,74 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-opam-rlui-${{ env.OCAML_VERSION }}-
 
-      - &setup-ocaml
-        name: Set up OCaml
-        if: steps.opam-cache.outputs.cache-hit != 'true'
-        uses: ocaml/setup-ocaml@v3
-        with:
-          ocaml-compiler: ${{ env.OCAML_VERSION }}
-          cache: ${{ steps.opam-cache.outputs.cache-matched-key == '' }}
+      # Keep one exact switch outside the repository-wide cache eviction cycle.
+      # Only branch pushes publish archives. Never overlay a partial restore.
+      - &find-switch
+        name: Find archived OCaml switch
+        id: archive
+        if: (github.event_name == 'push' && (runner.os == 'macOS' || env.SUITE == 'native')) || !steps.opam-cache.outputs.cache-matched-key
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SWITCH_KEY: ${{ steps.opam-cache.outputs.cache-primary-key }}
+        run: python3 .github/scripts/desktop_toolchain.py --ci
 
-      - &use-switch
-        name: Use cached OCaml switch
-        if: steps.opam-cache.outputs.cache-hit == 'true'
-        shell: bash
-        run: |
-          # A complete switch needs only the opam executable. Skip repository updates.
-          case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64)
-              platform=x86_64-linux
-              sha=b533d393a6967150d6ef41cb3d71e147e93ecbabeb59e921aa412c0ae79ebe3d ;;
-            macOS-ARM64)
-              platform=arm64-macos
-              sha=3e7f67bda3ba0bf72f597917b17dc337ed5a1bd48224df8b747bb35ce05c569e ;;
-            *) exit 1 ;;
-          esac
-          mkdir -p "$RUNNER_TEMP/opam-bin"
-          cd "$RUNNER_TEMP/opam-bin"
-          curl -fsSL --retry 3 "https://github.com/ocaml/opam/releases/download/2.6.1/opam-2.6.1-$platform" -o opam
-          echo "$sha  opam" | shasum -a 256 -c -
-          chmod +x opam
-          test "$(./opam exec --switch="$GITHUB_WORKSPACE" -- ocamlc -version)" = "$OCAML_VERSION"
-          echo "$PWD" >> "$GITHUB_PATH"
+      - &download-switch
+        name: Download archived OCaml switch
+        if: "!steps.opam-cache.outputs.cache-matched-key && steps.archive.outputs.artifact"
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ steps.archive.outputs.artifact }}
+          run-id: ${{ steps.archive.outputs.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/desktop-switch
+          merge-multiple: true
+
+      - &restore-switch
+        name: Unpack archived OCaml switch
+        id: unpack
+        if: "!steps.opam-cache.outputs.cache-matched-key && steps.archive.outputs.artifact"
+        run: bash .github/scripts/desktop-switch-archive.sh restore
+
+      - &setup-ocaml
+        name: Install opam and select local switch
+        env:
+          CACHE_HIT: ${{ steps.opam-cache.outputs.cache-matched-key != '' || steps.unpack.outcome == 'success' }}
+        run: bash .github/scripts/desktop-opam.sh
 
       - &root-deps
         name: Root pnpm deps
-        run: |
-          opam pin add --no-action --yes dune 3.24.2
-          pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: true
 
-      # Restore keys can provide a reusable but stale switch. Always run the
-      # idempotent dependency install so newly declared packages are present.
-      - name: opam deps (db-worker + ui)
+      # Only exact keys cover all locked revisions, recipes and native HTTP sources.
+      - &opam-deps
+        name: opam deps (db-worker + ui)
+        if: steps.opam-cache.outputs.cache-hit != 'true' && steps.unpack.outcome != 'success'
+        env:
+          OPAM_INSTALL_LOCKED_PINS: '1'
         run: |
+          opam pin add --no-action --yes dune 3.24.2
           (cd deps/db-worker && sh scripts/install-opam-deps.sh)
           (cd deps/ui && sh scripts/install-opam-deps.sh)
-          opam install -y uri
-          opam list --pinned
-
-      - &prune-opam
-        name: Prune opam cache artifacts
-        if: steps.opam-cache.outputs.cache-hit != 'true'
-        run: opam clean --all-switches --download-cache --logs --repo-cache --untracked --unused-repositories
+          opam exec -- ocamlfind query lui.host
+          opam clean --all-switches --download-cache --logs --repo-cache --untracked --unused-repositories
 
       - &save-opam
         name: Save opam switch cache
         uses: actions/cache/save@v4
-        if: steps.opam-cache.outputs.cache-hit != 'true'
+        if: steps.opam-cache.outputs.cache-hit != 'true' && (runner.os == 'macOS' || env.SUITE == 'native')
         with:
           path: |
             ~/.opam
             _opam
+          key: ${{ steps.opam-cache.outputs.cache-primary-key }}
+
+      - &archive-switch
+        name: Archive OCaml switch
+        if: github.event_name == 'push' && (runner.os == 'macOS' || env.SUITE == 'native') && !steps.archive.outputs.artifact
+        uses: ./.github/actions/save-desktop-switch
+        with:
           key: ${{ steps.opam-cache.outputs.cache-primary-key }}
 
       - &js-deps
@@ -250,6 +267,7 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-rlui-build-${{ env.OCAML_VERSION }}-
 
       - name: Build deps/db-worker
+        if: matrix.suite == 'native'
         working-directory: deps/db-worker
         run: opam exec -- dune build @default test/native/test_db_native.exe test/native/test_db_sync_sim_native.exe
 
@@ -260,22 +278,23 @@ jobs:
           echo "OCAMLPARAM=_,cclib=-L$(dirname "$system_archive")" >> "$GITHUB_ENV"
 
       - name: Build deps/ui
+        if: matrix.suite == 'native'
         working-directory: deps/ui
         run: opam exec -- dune build
 
       - &quickjs
         name: QuickJS SDK contract
-        run: |
-          pnpm --dir libs run typecheck:quickjs
-          sh deps/ui/scripts/check-quickjs-sdk.sh
+        if: runner.os == 'macOS' || env.SUITE == 'sdk'
+        run: sh deps/ui/scripts/check-quickjs-sdk.sh
 
       - name: Prune non-incremental native artifacts
+        if: matrix.suite == 'native'
         run: rm -rf deps/ui/_build/native-experimental
 
       - &save-build
         name: Save incremental build cache
         uses: actions/cache/save@v4
-        if: steps.build-cache.outputs.cache-hit != 'true'
+        if: steps.build-cache.outputs.cache-hit != 'true' && (runner.os == 'macOS' || env.SUITE == 'native')
         with:
           path: |
             deps/db-worker/_build
@@ -283,28 +302,36 @@ jobs:
           key: ${{ steps.build-cache.outputs.cache-primary-key }}
 
       - name: CSS build
+        if: matrix.suite == 'web'
         run: pnpm gulp:build
 
       - name: db-worker bundle
+        if: matrix.suite == 'web'
         run: pnpm db-worker:build
 
       - name: Web bundle (vite)
+        if: matrix.suite == 'web'
         run: pnpm ui:build
 
       - name: Cache-safe asset contract
+        if: matrix.suite == 'web'
         run: node deps/ui/scripts/test-cache-safe-assets.mjs
 
       - name: Build ocaml-e2e shared runners
+        if: matrix.suite != 'sdk'
         working-directory: ocaml-e2e
-        run: opam exec -- dune build @test/test_node @native/test_native
+        run: opam exec -- dune build ${{ matrix.suite == 'web' && '@test/test_node' || '@native/test_native' }}
 
       - name: Install Playwright browser
+        if: matrix.suite == 'web'
         run: pnpm exec playwright install --with-deps chromium
 
       - name: CodeMirror ML browser contract
+        if: matrix.suite == 'web'
         run: node deps/ui/scripts/test-codemirror-ml-web.mjs
 
       - name: Serve app build for shared E2E
+        if: matrix.suite == 'web'
         run: |
           nohup node scripts/serve-static.mjs 3002 > "$RUNNER_TEMP/static-server.log" 2>&1 &
           for _ in {1..30}; do
@@ -316,6 +343,7 @@ jobs:
           exit 1
 
       - name: Set up Java for db-sync
+        if: matrix.suite != 'sdk'
         uses: actions/setup-java@v4
         with:
           distribution: zulu
@@ -324,11 +352,13 @@ jobs:
           cache-dependency-path: 'deps/**/deps.edn'
 
       - name: Set up Clojure for db-sync
+        if: matrix.suite != 'sdk'
         uses: DeLaGuardo/setup-clojure@13.5
         with:
           cli: '1.12.4.1618'
 
       - name: Resolve db-sync dependencies
+        if: matrix.suite != 'sdk'
         working-directory: deps/db-sync
         shell: bash
         run: |
@@ -339,7 +369,8 @@ jobs:
             clojure -Sforce -P -Sdeps '{:mvn/repos {"central" {:url "https://maven-central.storage-download.googleapis.com/maven2/"}}}' -M:cljs
           fi
 
-      - name: Build db-sync and test the UI
+      - name: Build db-sync and run native UI tests
+        if: matrix.suite != 'sdk'
         shell: bash
         run: |
           (
@@ -348,23 +379,27 @@ jobs:
             pnpm build:node-adapter
           ) &
           server_pid=$!
-          (cd deps/ui && node _build/default/test/ui_test/test/test_main.js)
-          xvfb-run -a -s '-screen 0 1600x1000x24' node --test ocaml-e2e/smoke/linux-x11.cjs
-          fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
-          (cd deps/ui && SDL_VIDEO_DRIVER=x11 OCAMLRUNPARAM=b xvfb-run -a opam exec -- dune runtest)
+          if [[ "$SUITE" == native ]]; then
+            (cd deps/ui && node _build/default/test/ui_test/test/test_main.js)
+            xvfb-run -a -s '-screen 0 1600x1000x24' node --test ocaml-e2e/smoke/linux-x11.cjs
+            fc-match --format '%{family} | %{file}\n' 'sans:charset=4e2d'
+            (cd deps/ui && SDL_VIDEO_DRIVER=x11 OCAMLRUNPARAM=b xvfb-run -a opam exec -- dune runtest)
+          fi
           wait "$server_pid"
 
-      - name: Run browser, native, RTC and worker regressions
+      - name: Run ${{ matrix.suite }} regressions
+        if: matrix.suite != 'sdk'
         timeout-minutes: 12
-        run: bash .github/scripts/linux-regressions.sh
+        run: bash .github/scripts/linux-regressions.sh "$SUITE"
 
       - name: Upload Linux regression logs on failure
-        if: failure()
+        if: failure() && matrix.suite != 'sdk'
         uses: actions/upload-artifact@v4
         with:
-          name: linux-regression-logs
+          name: linux-regression-logs-${{ matrix.suite }}
           path: |
             ${{ runner.temp }}/browser.log
+            ${{ runner.temp }}/web_rtc.log
             ${{ runner.temp }}/native.log
             ${{ runner.temp }}/worker.log
             ${{ runner.temp }}/web-shared-rtc
@@ -372,6 +407,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Check bundled image runtimes
+        if: matrix.suite == 'sdk'
         run: |
           output="$RUNNER_TEMP/logseq-native-package"
           python3 deps/ui/ocaml_host/build.py --output "$output"
@@ -392,9 +428,7 @@ jobs:
     name: Experimental native host (macOS)
     concurrency:
       group: refactor-lui-macos-${{ github.ref }}
-      # Let one branch job finish and save its switch. New pushes replace the
-      # pending job, and PR updates still cancel the running job for that PR.
-      cancel-in-progress: ${{ github.ref != 'refs/heads/refactor/lui' }}
+      cancel-in-progress: true
     runs-on: macos-15
     timeout-minutes: 90
     steps:
@@ -457,26 +491,21 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-opam-rlui-v2-${{ env.OCAML_VERSION }}-${{ steps.opam-compat.outputs.fingerprint }}-
 
-      - *setup-ocaml
+      - *find-switch
 
-      - *use-switch
+      - *download-switch
+
+      - *restore-switch
+
+      - *setup-ocaml
 
       - *root-deps
 
-      # Restore keys can provide a reusable but stale switch. Always run the
-      # idempotent dependency install so newly declared packages are present.
-      - name: opam deps (db-worker + ui)
-        env:
-          OPAM_INSTALL_LOCKED_PINS: '1'
-        run: |
-          (cd deps/db-worker && sh scripts/install-opam-deps.sh)
-          (cd deps/ui && sh scripts/install-opam-deps.sh)
-          opam install -y uri
-          opam list --pinned
-
-      - *prune-opam
+      - *opam-deps
 
       - *save-opam
+
+      - *archive-switch
 
       - *js-deps
 
@@ -485,7 +514,10 @@ jobs:
       - *quickjs
 
       - name: Test experimental native host
-        run: opam exec -- dune runtest --root deps/ui ocaml_host -j 1
+        # Compile shared libraries in parallel before running host tests serially.
+        run: |
+          opam exec -- dune build --root deps/ui ocaml_host/logseq_native_host_services.cmxa
+          opam exec -- dune runtest --root deps/ui ocaml_host -j 1
 
       - name: Build experimental native release
         run: python3 deps/ui/ocaml_host/build.py
