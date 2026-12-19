@@ -3756,7 +3756,7 @@ let mk_ac kind =
   { Popups_state.kind; anchor = None; previous_results = None
   ; flip = None; flipx = None; query = ""
   ; tpos = 0; tlen = 0
-  ; items = []; chosen = 0; auuid = ""; editor = None; replaced_source = None }
+  ; items = []; chosen = 0; auuid = ""; editor = None; title_editor = None; replaced_source = None }
 
 let test_popups_state () =
   let base = Ui_services.dom_body () in
@@ -3940,6 +3940,10 @@ let test_popups_state () =
   check "non-empty tag query can match Page class"
     (let items = Popups_state.page_items_for popup Popups_state.Tag_search "Pag" in
      List.exists (fun it -> it.Popups_state.ai_label = "Page") items);
+  check "A substring match takes precedence over creating a new tag"
+    (match Popups_state.page_items_for popup Popups_state.Tag_search "yTa" with
+     | [{ ai_act = Tag_apply ("MyTag", 1); _ }; { ai_act = Tag_create "yTa"; _ }] -> true
+     | _ -> false);
   let cards = ["Card", "logseq.class/Card"; "Cards", "logseq.class/Cards";
                "Card sample", "user.class/Card-sample"] in
   popup.Popups_state.tag_titles :=

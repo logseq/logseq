@@ -4626,7 +4626,7 @@ let test_template_does_not_save_search_title (h : host) =
   let ac : Popups_state.ac =
     { kind = Template_search; anchor = None; previous_results = None
     ; flip = None; flipx = None; query = "Audit Template"; tpos = 0; tlen = 14
-    ; items = []; chosen = 0; auuid = "b1"; editor = None; replaced_source = None } in
+    ; items = []; chosen = 0; auuid = "b1"; editor = None; title_editor = None; replaced_source = None } in
   Popups_state.apply_template (Option.get !Popups_state.active) ac "template";
   let* () = h.wait_ms 20 in
   check "Template search text is not persisted as a content block"
@@ -4697,7 +4697,7 @@ let test_slash_cancellation_titles (h : host) =
         let ac : Popups_state.ac =
           { kind = Slash; anchor = None; previous_results = None;
             flip = None; flipx = None; query; tpos = String.length prefix;
-            tlen = 1; items = []; chosen = 0; auuid = "b1"; editor = None; replaced_source = None } in
+            tlen = 1; items = []; chosen = 0; auuid = "b1"; editor = None; title_editor = None; replaced_source = None } in
         Popups_state.set_ac popup (Some ac);
         let off_command = (Ui_services.get ()).dom.subscribe_document_event
           ~capture:true "ls:editor-command" Editor_commands.on_command in
@@ -4771,6 +4771,41 @@ let test_tag_alias_completion (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_tag_creation_failure (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "" ];
+  install_worker ~repo:h.repo h;
+  let previous_popup = !Popups_state.active in
+  let popup = Popups_state.make (Signal.scheduler ()) in
+  let attempts = ref 0 in
+  ignore (Fake_worker.install (fun name args ->
+    match name with
+    | "thread-api/apply-outliner-ops" -> incr attempts; W.Nil
+    | "thread-api/get-all-classes" -> W.List []
+    | _ -> worker_handler h name args));
+  let choose () =
+    set_editing ~uuid:"b1" ~buffer:"Notes #Atlas" ~caret:12 ~base:"";
+    Popups_state.open_ac ~tpos:6 popup Popups_state.Tag_search;
+    let ac = Option.get (Popups_state.get popup).ac in
+    Popups_state.apply_tag popup ac ~existing:None ~inline:false "Atlas"
+  in
+  choose ();
+  check "tag completion consumes the trigger immediately" (Editor_actions.live_buffer "b1" = "Notes");
+  let* () = h.wait_ms 25 in
+  check "missing class identity restores the draft"
+    (!attempts = 1 && Editor_actions.live_buffer "b1" = "Notes #Atlas");
+  ignore (Ops.take_pending_save ());
+  choose ();
+  Editor_actions.update_model "b1" (fun m -> Edit_model.splice m 5 5 " pending");
+  let* () = h.wait_ms 25 in
+  check "failed tag creation cannot overwrite later typing"
+    (!attempts = 2 && Editor_actions.live_buffer "b1" = "Notes pending");
+  ignore (Ops.take_pending_save ());
+  Popups_state.active := previous_popup;
+  reset_editor ();
+  install_worker ~repo:h.repo h;
+  Js.Promise.resolve ()
+
 let test_journal_refresh_identity () =
   let row i = block (string_of_int i) "Journal row" in
   let previous = List.init 600 row in
@@ -4811,6 +4846,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_suggestion_selection_commits_pending_save h in
   let* () = test_node_reference_suggestions h in
   let* () = test_tag_alias_completion h in
+  let* () = test_tag_creation_failure h in
   let* () = test_query_selection_conversion h in
   let* () = test_query_navigation_conversion h in
   let* () = test_youtube_timestamp_selection h in

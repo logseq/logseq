@@ -148,6 +148,7 @@ type inst =
   ; st : vstate Signal.state
   ; staging_current : (unit -> bool) option
   ; data_gen : int ref
+  ; mounted_repo : string
   ; pending_data : int option ref
   ; pending_selection : int option ref
   ; pending_query_source : string option ref
@@ -243,6 +244,7 @@ let make_with_state ?staging_current ~sched ~kind ~feature ~owner state : inst =
   ; st = Signal.state sched state
   ; staging_current
   ; data_gen = ref 0
+  ; mounted_repo = Runtime.repo ()
   ; pending_data = ref None
   ; pending_selection = ref None
   ; pending_query_source = ref None
@@ -279,7 +281,13 @@ let fetch_fresh inst gen =
   !(inst.data_gen) = gen
   && match inst.staging_current with
      | Some current -> current ()
-     | None -> (Runtime.model ()).Model.context_revision = !(inst.data_context_revision)
+     (* A restored object table can outlive the main route's initial
+        context change. Its explicit owner and mount generation remain
+        valid in the same graph. Prepared route loads use [current] above. *)
+     | None ->
+         match inst.kind with
+         | KTagPage _ | KPropertyPage _ -> Runtime.repo () = inst.mounted_repo
+         | _ -> (Runtime.model ()).Model.context_revision = !(inst.data_context_revision)
 
 let current_context () =
   let revision = (Runtime.model ()).Model.context_revision in

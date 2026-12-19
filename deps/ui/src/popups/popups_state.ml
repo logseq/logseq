@@ -120,6 +120,7 @@ type ac =
   ; auuid : string (* editing uuid the popup was opened on — a remount
      swaps editing_uuid before the position check can run *)
   ; editor : Editor_state.editing option
+  ; title_editor : Edit_view.standalone_editor option
   ; replaced_source : string option
   }
 
@@ -130,18 +131,39 @@ let displayed_results ac =
 
 let draft_editing () = Option.fold ~none:false ~some:Editor_state.is_draft (Editor_state.editing ())
 let draft_ac_kind = function Page_ref | Block_ref -> true | _ -> false
+let title_editing uuid = Option.is_some (Edit_view.standalone_for_block uuid)
+
 let ac_current ac =
-  let live = Editor_state.editing () in
-  Editor_state.replay_current ac.editor live
-  && match ac.editor, live with
-     | Some before, Some after -> before.epoch == after.epoch
-         && before.uuid = after.uuid && before.scope = after.scope
-     | _ -> true
+  match ac.title_editor with
+  | Some owner -> Option.exists ((==) owner) (Edit_view.standalone_for_block ac.auuid)
+  | None ->
+      let live = Editor_state.editing () in
+      Editor_state.replay_current ac.editor live
+      && match ac.editor, live with
+         | Some before, Some after -> before.epoch == after.epoch
+             && before.uuid = after.uuid && before.scope = after.scope
+         | _ -> true
+
+let ac_has_editor ac =
+  ac.auuid = "" ||
+  if Option.is_some ac.title_editor then ac_current ac
+  else Editor_state.editing_uuid () = Some ac.auuid
+
+let edit_model uuid =
+  match Edit_view.standalone_for_block uuid with
+  | Some editor -> Some (editor.read_model ())
+  | None -> Editor_actions.edit_model uuid
+
+let update_model uuid apply =
+  match Edit_view.standalone_for_block uuid with
+  | Some editor -> editor.update_model apply
+  | None -> Editor_actions.update_model uuid apply
 
 let ac_height_limit kind ~flipped available =
   let inset, cap =
     match kind, flipped with
     | Slash, true -> 60., 460.
+    | Tag_search, _ -> 20., 288.
     | _ -> 20., 480.
   in
   Float.max 0. (Float.min (available -. inset) cap)
@@ -340,8 +362,7 @@ let ac_attached () =
   match !active with
   | Some t -> (
       match (get t).ac with
-      | Some ac ->
-        ac.auuid = "" || Editor_state.editing_uuid () = Some ac.auuid
+      | Some ac -> ac_has_editor ac
       | None -> false)
   | None -> false
 
@@ -387,6 +408,15 @@ let close_ac t =
   Keymap_data.reset_chord ac_keys;
   invalidate_ac t;
   set_ac t None
+
+let close_ac_attached uuid =
+  match !active with
+  | Some t ->
+      (match (get t).ac with
+       | Some ac when ac.auuid = uuid -> close_ac t
+       | _ -> ())
+  | None -> ()
+
 let close_cm t =
   cm_focus_return := None;
   t.cm_space_epoch := None;
@@ -951,8 +981,7 @@ let page_items_for t kind q =
         List.exists (fun ti -> title_eq ti q) !(t.tag_exact_titles)
     | _ -> List.exists (fun ti -> title_eq ti q) !(t.page_exact_titles)
   in
-  (* cljs matched-pages-with-new-page: the "New tag/page" row goes after a
-     leading starts-with match, else first *)
+  (* Tag completion prefers reuse. Page completion retains its prefix rule. *)
   let with_new xs =
     if q <> "" && not exact then
       let label =
@@ -969,6 +998,7 @@ let page_items_for t kind q =
   in
   let items =
     match matched with
+    | _ when kind = Tag_search -> matched @ with_new []
     | first :: rest
       when S.length first.ai_label >= S.length q
            && S.equal
@@ -1536,7 +1566,7 @@ let ac_update t ac q =
     if ac.kind = Block_ref then run_block_search t ac)
 ;;
 
-let open_ac ?tpos ?(autopair = true) ?(query = "") ?replaced_source t kind =
+let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source t kind =
   if not (draft_editing ()) || draft_ac_kind kind then begin
   invalidate_ac t;
   if kind = Slash then latest_matched_slash_q := "";
@@ -1549,20 +1579,32 @@ let open_ac ?tpos ?(autopair = true) ?(query = "") ?replaced_source t kind =
     t.tag_page_class := [];
     t.tag_exact_titles := [];
     t.templates := []);
-  let auuid = Option.value (Editor_state.editing_uuid ()) ~default:"" in
+  let auuid =
+    match auuid with
+    | Some uuid -> uuid
+    | None -> Option.value (Editor_state.editing_uuid ()) ~default:""
+  in
   let tlen = trigger_len_of_kind kind in
-  let tpos = Option.value tpos ~default:(fst (Editor_actions.sel_span auuid) - tlen) in
+  let tpos =
+    match tpos, edit_model auuid with
+    | Some pos, _ -> pos
+    | None, Some model -> fst (Editor_actions.sel_span_of model) - tlen
+    | None, None -> 0
+  in
+  let title_editor = Edit_view.standalone_for_block auuid in
   let ac =
     { kind; anchor = None
     ; flip = None; flipx = None; query = ""
     ; tpos; tlen
-    ; items = []; previous_results = None; chosen = 0; auuid; editor = Editor_state.editing (); replaced_source }
+    ; items = []; previous_results = None; chosen = 0; auuid
+    ; editor = (if Option.is_some title_editor then None else Editor_state.editing ())
+    ; title_editor; replaced_source }
   in
   (* cljs autopair: typing [[ inputs ]] immediately with the caret kept
      inside the brackets; insert_text consumes the ghost pair on choice *)
   (match kind with
    | Page_ref when autopair ->
-       (match Editor_actions.edit_model auuid with
+       (match edit_model auuid with
         | Some m ->
             let source = m.Edit_model.source in
             let source_len = S.length source in
@@ -1571,7 +1613,7 @@ let open_ac ?tpos ?(autopair = true) ?(query = "") ?replaced_source t kind =
             let close_pos = if sel_start = pos then sel_end else pos in
             if not (close_pos + 1 < source_len
                     && S.sub source close_pos 2 = "]]") then
-              Editor_actions.update_model auuid (fun _ ->
+              update_model auuid (fun _ ->
                   let updated = Edit_model.splice m close_pos close_pos "]]" in
                   match m.Edit_model.anchor with
                   | Some anchor ->
@@ -1609,8 +1651,9 @@ let on_buffer_change ?before t ~deleted uuid =
     match Edit_model.selection_range model with
     | Some _ -> Some model.source
     | _ -> None) in
-  let open_for_change kind = open_ac ?replaced_source t kind in
-  match Editor_actions.edit_model uuid with
+  let open_for_change kind = open_ac ~auuid:uuid ?replaced_source t kind in
+  let title_input = title_editing uuid in
+  match edit_model uuid with
   | None -> ()
   | Some m ->
       let v = m.Edit_model.source in
@@ -1638,11 +1681,11 @@ let on_buffer_change ?before t ~deleted uuid =
             in
             let switched =
               match (if deleted then None else c) with
-              | Some '/' when bounded ->
+              | Some '/' when bounded && not title_input ->
                   close_ac t;
                   open_for_change Slash;
                   true
-              | Some '[' when two '[' ->
+              | Some '[' when two '[' && not title_input ->
                   close_ac t;
                   open_for_change Page_ref;
                   true
@@ -1722,9 +1765,10 @@ let on_buffer_change ?before t ~deleted uuid =
             let ref_before =
               pos >= 3 && S.get v (pos - 2) = ']' && S.get v (pos - 3) = ']'
             in
-            if c = '/' && (line_starts_with '/' || word_before || url_before) then
+            if c = '/' && not title_input
+               && (line_starts_with '/' || word_before || url_before) then
               open_for_change Slash
-            else if c = '[' && two then open_for_change Page_ref
+            else if c = '[' && two && not title_input then open_for_change Page_ref
             else if
               c = '#' && (line_starts_with '#' || word_before || ref_before)
               && not (pos < S.length v && S.get v pos = '+')
@@ -1756,8 +1800,9 @@ let on_model_input ?before ?(typing = true) ~deleted uuid =
   | Some t when not typing -> close_ac t
   | Some t ->
       let edited_reference =
-        match (get t).ac, Editor_actions.edit_model uuid with
-        | None, Some m when not deleted && not (Edit_model.has_selection m) ->
+        match (get t).ac, edit_model uuid with
+        | None, Some m
+          when not deleted && not (title_editing uuid) && not (Edit_model.has_selection m) ->
             Option.map (fun range -> m, range) (page_reference_at m m.caret)
         | _ -> None
       in
@@ -1766,7 +1811,7 @@ let on_model_input ?before ?(typing = true) ~deleted uuid =
       | Some (m, range) ->
           let start = range.start_off + 2 in
           let query = S.sub m.source start (m.caret - start) in
-          open_ac ~tpos:range.start_off ~autopair:false ~query t Page_ref
+          open_ac ~auuid:uuid ~tpos:range.start_off ~autopair:false ~query t Page_ref
 
 (* Navigation invalidates the query prefix. Only a buffer change may
    start a search, even when the new caret is inside another reference. *)
@@ -1788,7 +1833,7 @@ let detail_obj pairs = Json.Object pairs;;
    to cljs's ls:editor-insert handler *)
 let insert_text (ac : ac) text back =
   if ac_current ac then
-  match Editor_actions.edit_model ac.auuid with
+  match edit_model ac.auuid with
   | Some m ->
       let v = m.Edit_model.source in
       let n = S.length v in
@@ -1812,8 +1857,9 @@ let insert_text (ac : ac) text back =
           (Edit_model.splice m tpos pos text)
           ~anchor:caret ~focus:caret
       in
-      Editor_actions.update_model ac.auuid (fun _ -> updated_model);
-      if updated_model.Edit_model.source <> m.Edit_model.source then
+      update_model ac.auuid (fun _ -> updated_model);
+      if Option.is_none ac.title_editor
+         && updated_model.Edit_model.source <> m.Edit_model.source then
         Outliner_ops.schedule_save ac.auuid updated_model.Edit_model.source;
       Editor_sink.focus_input ac.auuid
   | None -> ()
@@ -1847,7 +1893,7 @@ let emit_cmd ?range command extra =
    hand focus back to the input — a clicked menu-link steals focus to
    its anchor, and Switch keeps no literal text (cljs [:editor/input ""]) *)
 let erase_trigger_text (ac : ac) =
-  match Editor_actions.edit_model ac.auuid with
+  match edit_model ac.auuid with
   | Some m ->
       let v = m.Edit_model.source in
       let n = S.length v in
@@ -1859,7 +1905,7 @@ let erase_trigger_text (ac : ac) =
         then pos + 2
         else pos
       in
-      Editor_actions.update_model ac.auuid (fun _ ->
+      update_model ac.auuid (fun _ ->
           Edit_model.select
             (Edit_model.splice m tpos pos "")
             ~anchor:tpos ~focus:tpos);
@@ -1890,90 +1936,87 @@ let inline_tag_text ac title =
   then "#[[" ^ last_part ^ "]]"
   else "#" ^ last_part
 
-(* cljs tag-on-chosen-handler: strip the "#query" fragment, then either
-   keep "#title" inline (existing page) or attach the tag as a class via
-   block/tags (existing class or a new "New tag" class). The "New tag"
-   row always takes the class path even when a plain page exists. *)
+(* A class can share its title with a page, and a namespace path is
+   stored under its leaf name. Only the creation result identifies it. *)
+let resolve_tag ~graph ~existing title =
+  match existing with
+  | Some id -> Js.Promise.resolve (Some id)
+  | None ->
+      let current () = graph = repo () in
+      let* result = Outliner_ops.apply_result ~current ~flush_save:false
+        [Outliner_ops.create_class title] in
+      match result with
+      | None -> Js.Promise.resolve None
+      | Some result ->
+          let uuid = match Cmdk_state.created_uuid result with
+            | Some uuid -> uuid
+            | None -> invalid_arg "create-class returned no UUID" in
+          let* tag = Runtime.invoke2 "thread-api/get-case-page"
+            (Wire.String graph) (Wire.Uuid uuid) in
+          Outliner_ops.check_loader_result tag;
+          if not (current ()) then Js.Promise.resolve None
+          else match Wire.map_get_int tag "db/id" with
+            | Some id -> Js.Promise.resolve (Some id)
+            | None -> invalid_arg "created class has no db/id"
+
+(* Removing a tag query may leave leading or trailing whitespace. Keep
+   the caret at the insertion point when completing in the middle. *)
+let trim_after_tag ac =
+  match edit_model ac.auuid with
+  | None -> ()
+  | Some m ->
+      let source = m.Edit_model.source in
+      let trimmed = Outliner_ops.trim_title ac.auuid source in
+      if trimmed <> source then begin
+        let leading = ref 0 in
+        while !leading < S.length source && Char.code source.[!leading] <= 32 do
+          incr leading
+        done;
+        let caret = max 0 (min (S.length trimmed) (m.caret - !leading)) in
+        update_model ac.auuid (fun _ ->
+          Edit_model.select (Edit_model.splice m 0 (S.length source) trimmed)
+            ~anchor:caret ~focus:caret);
+        if Option.is_none ac.title_editor then Outliner_ops.schedule_save ac.auuid trimmed
+      end
+
 let apply_tag t ac ~existing ~inline title =
-  match Editor_state.editing () with
-  | Some editing when editing.uuid = ac.auuid ->
-      let buuid = editing.uuid in
-      let repo_v = repo () in
-      let attach_tag dbid =
-        let ops =
-          [ Outliner_ops.set_block_property buuid "block/tags" (Wire.Int dbid) ]
-        in
-        if repo_v = repo () then
-          ignore (Outliner_ops.apply_and_refresh ops)
-      in
-      (* cljs tag-in-page-auto-complete?: "#" typed inside a [[ pair
-         still erases the query but skips the tag/class attach — the
-         page-ref autocomplete owns that context *)
-      let tag_in_ref () =
-        match Editor_actions.edit_model buuid with
-        | Some m ->
-            let v = m.Edit_model.source in
-            let pos = fst (Editor_actions.sel_span_of m) in
-            pos + 2 <= S.length v && S.sub v pos 2 = "]]"
-        | None -> false
-      in
-      let insert () =
-        (* cljs: class items erase "#q" on enter but insert "#wrapped"
-           on mod+enter (inline-tag?; the Page class is exempt) *)
-        let text =
-          if inline && title <> "Page" then inline_tag_text ac title else ""
-        in
-        emit ac.auuid ac.tpos text;
-        (* cljs add-tag -> save-block-aux! trims; class tagging with
-           text="" otherwise leaves the space before '#'. Preserve the
-           completion caret (adjusted for leading trim) so typing after
-           `#Tag` before existing text does not jump to the block end. *)
-        if text = "" then
-          match Editor_actions.edit_model buuid with
-          | Some m ->
-              let source = m.Edit_model.source in
-              let trimmed = Outliner_ops.trim_title buuid source in
-              if trimmed <> source then begin
-                let before_caret = fst (Editor_actions.sel_span_of m) in
-                let leading =
-                  let n = String.length source in
-                  let i = ref 0 in
-                  while !i < n && Char.code source.[!i] <= 32 do incr i done;
-                  !i
-                in
-                let caret =
-                  max 0 (min (String.length trimmed) (before_caret - leading))
-                in
-                Editor_actions.update_model buuid (fun _ ->
-                    Edit_model.select
-                      (Edit_model.splice m 0 (String.length source) trimmed)
-                      ~anchor:caret ~focus:caret);
-                Outliner_ops.schedule_save buuid trimmed
-              end
-          | None -> ()
-      in
-      insert ();
+  match edit_model ac.auuid with
+  | Some before when ac_current ac ->
+      let graph = repo () in
+      let pos = fst (Editor_actions.sel_span_of before) in
+      (* A surrounding page reference owns the tag query inside it. *)
+      let in_ref = Option.is_none ac.title_editor &&
+        pos + 2 <= S.length before.source && S.sub before.source pos 2 = "]]" in
+      let text =
+        if inline && Option.is_none ac.title_editor && title <> "Page"
+        then inline_tag_text ac title else "" in
+      insert_text ac text 0;
+      if text = "" then trim_after_tag ac;
       close_ac t;
-      if not (tag_in_ref ()) then (
-        match existing with
-        | Some class_id -> attach_tag class_id
-        | None ->
-            ignore
-              (let* _ =
-                 Outliner_request.submit ~origin:User_edit Runtime.invoke3
-                   (Wire.String repo_v)
-                   (Wire.Array [ Outliner_ops.create_class title ])
-                   (Wire.Map [])
-               in
-               if repo_v <> repo () then Js.Promise.resolve ()
-               else
-                 let* e =
-                   Runtime.invoke2 "thread-api/get-case-page"
-                     (Wire.String repo_v) (Wire.String title)
-                 in
-                 Option.iter attach_tag (Wire.map_get_int e "db/id");
-                 Js.Promise.resolve ()))
-  | _ -> ()
+      if not in_ref then begin
+        (* Consume the query before the next keystroke. A failed write
+           must never overwrite a later edit or a replacement editor. *)
+        let completed = edit_model ac.auuid in
+        let write =
+          let* id = resolve_tag ~graph ~existing title in
+          match id with
+          | Some id when graph = repo () ->
+              Outliner_ops.apply_and_refresh
+                [Outliner_ops.set_block_property ac.auuid "block/tags" (Wire.Int id)]
+          | _ -> Js.Promise.resolve ()
+        in
+        ignore (write |> Js.Promise.catch (fun error ->
+          (match completed, edit_model ac.auuid with
+           | Some expected, Some current
+             when graph = repo () && ac_current ac && current == expected ->
+               update_model ac.auuid (fun _ -> before);
+               if Option.is_none ac.title_editor then
+                 Outliner_ops.schedule_save ac.auuid before.source
+           | _ -> ());
+          Ui_services.log_error ("Tag completion failed", error);
+          Js.Promise.resolve ()))
+      end
+  | _ -> close_ac t
 
 let apply_template t ac uuid =
   match Editor_state.editing_uuid () with
@@ -2774,7 +2817,7 @@ let apply_item t ac ~meta it =
        | Page_ref -> insert_text ac "[[]]" 2
        | Embed_ref -> insert_text ac "" 0
        | _ -> erase_trigger_text ac);
-      open_ac ~tpos:ac.tpos ~autopair:false ?replaced_source:ac.replaced_source t kind
+      open_ac ~auuid:ac.auuid ~tpos:ac.tpos ~autopair:false ?replaced_source:ac.replaced_source t kind
   | Embed_target target_id ->
       erase_trigger_text ac;
       close_ac t;
@@ -2889,7 +2932,7 @@ let ac_on_enter t ac =
    the model caret moved before the trigger, or the buffer shows a
    completed closer in the query *)
 let ac_position_closed ac =
-  match Editor_actions.edit_model ac.auuid with
+  match edit_model ac.auuid with
   | None -> true
   | Some m ->
       let pos = fst (Editor_actions.sel_span_of m) in
@@ -2905,15 +2948,13 @@ let ac_keydown t ev =
   else match (get t).ac with
   | None -> false
   | Some ac when Option.fold ~none:false ~some:Edit_model.composing
-      (Editor_actions.edit_model ac.auuid) -> false
+      (edit_model ac.auuid) -> false
   | Some ac ->
       (* the ac outlives its editor sink on remount — Enter/Tab reach
          apply_chosen before the position check could close it, eating
          the key forever; once the editing session it opened on is gone
          the popup is dead, so close it and let the key through *)
-      if
-        ac.auuid <> "" && Editor_state.editing_uuid () <> Some ac.auuid
-      then (
+      if not (ac_has_editor ac) then (
         close_ac t;
         false)
       else (
@@ -2938,6 +2979,11 @@ let ac_keydown t ev =
             (* cljs: Escape only dismisses the popup — the block stays
                in edit mode (the editor's own Escape exits editing on
                the next press) *)
+            (* A literal # cannot be saved in a page title. *)
+            if Option.is_some ac.title_editor && not (ac_position_closed ac) then begin
+              insert_text ac "" 0;
+              trim_after_tag ac
+            end;
             close_ac t;
             true
         | _ ->
@@ -3220,19 +3266,15 @@ let open_cm_link_block t ~scope ~ax ~atop ~abot ~block_id =
     ~highlighted:(Some (Main_item 0))
 ;;
 
-(* cljs block-tag popup (block.cljs): Go to #tag (mod+click) / Open in
+(* Tag menu: Open #tag (click) / Open in
    sidebar (shift+click) / Remove tag — the last hidden for private
    class idents *)
 let tag_entries ~title ~priv =
   [ Ci_item
-      ( "Go to #" ^ title
-      , Some
-          ( "mod+click"
-          , [ mod_cap (); "Click" ] )
-      , "go-to-tag" )
+      ( U.t1 "ui/open-named" ("#" ^ title), None, "go-to-tag" )
   ; Ci_item
       ( U.t "sidebar.right/open"
-      , Some ("shift+click", [ {js|⇧|js}; "Click" ])
+      , Some ("shift+click", [ {js|⇧|js}; U.t "ui/click" ])
       , "open-tag-sidebar" ) ]
   @ if priv then []
     else [ Ci_item (U.t "block/remove-tag", None, "remove-tag") ]

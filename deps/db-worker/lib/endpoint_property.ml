@@ -1060,6 +1060,15 @@ let register_validate_property_value () =
 
 (* handler/property.cljs convert-tag-to-page-tx *)
 let convert_tag_to_page_tx db (class_id : entity_id) : Wire.t list =
+  let class_uuid =
+    match entity db (Entity_id class_id) with
+    | Some class_tag ->
+        (match Ldb.uuid_value class_tag "block/uuid" with
+         | Some uuid -> uuid
+         | None ->
+             invalid_arg "convert-tag-to-page: class entity missing :block/uuid")
+    | None -> invalid_arg "convert-tag-to-page: class entity not found"
+  in
   let objects = Db_class.get_class_objects db class_id in
   let page_txs =
     [ Wire.Array [ Wire.keyword "db/retract"; Wire.Int class_id; Wire.keyword "db/ident" ]
@@ -1082,8 +1091,7 @@ let convert_tag_to_page_tx db (class_id : entity_id) : Wire.t list =
         let title =
           match Ldb.string_value obj "block/title" with
           | Some t ->
-              Db_content.replace_tag_refs_with_page_refs t
-                (Ldb.ref_ents obj "block/tags")
+              Db_content.replace_tag_ref_with_page_ref t ~uuid:class_uuid
           | None -> invalid_arg "class object missing :block/title"
         in
         [ Wire.Map

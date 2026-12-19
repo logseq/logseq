@@ -373,7 +373,8 @@ let tag_view (tag : Dialogs_state.tag) : t =
     [ column ~gap:16
         [ heading ~level:`h1 ~value:tag.title []
         ; Properties_area.tag_dialog_area ~scope:"tag-dialog"
-            ~uuid:tag.uuid ~db_id:tag.db_id ~title:tag.title ]
+            ~uuid:tag.uuid ~db_id:tag.db_id ~title:tag.title
+        ; Properties_dialog.dialog_host_view ]
     ; dialog_close ~key:"tag-dialog-close" Dialogs_state.close_tag ]
 
 let render ?(quick_capture = false) (ms : Model.t Signal.signal) : t =
