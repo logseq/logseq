@@ -456,8 +456,8 @@ let control_wrap ?on_toggle ?siblings ?hover ?editing ?threading ?active_chain
       in
       let settings = Settings_state.signal () in
       Logseq_el.own ctx
-        (match siblings with
-         | None when S.is_page_scope scope ->
+        (match siblings, !Runtime.app_scheduler with
+         | None, Some owner when owner == ctx.ui_scheduler && S.is_page_scope scope ->
              Signal.map2 (fun _ _ -> S.is_page_scope scope && hidden (interior_block ~scope uuid))
                (Runtime.model_signal ()) settings
          | _ ->
