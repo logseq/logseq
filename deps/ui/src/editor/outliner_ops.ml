@@ -1454,6 +1454,16 @@ let apply ?opts ops =
    title is auto-tagged :logseq.class/Journal by the worker *)
 let apply_create_page title = apply [ create_page title ]
 
+(* Resolve a calendar command before its debounced title save. The worker
+   assigns the journal UUID by day. Flushing here would save the slash query. *)
+let ensure_journal title =
+  ignore (apply_maintenance
+    [op "create-page" [Wire.String title; Wire.Map [kw "journal?" (Wire.Bool true)]]]
+    |> Js.Promise.catch (fun error ->
+         Ui_services.log_error ("Journal creation failed", error);
+         Toast.error (I18n.t "ui/save-changes-error");
+         Js.Promise.resolve ()))
+
 (* While an editor is open a per-op fetch+rebuild starves keystroke
    dispatch under RTC traffic (~200-300ms of whole-page reconcile per
    call). Every apply already produces a sync-db-changes broadcast that

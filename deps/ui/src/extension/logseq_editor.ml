@@ -593,7 +593,7 @@ let offset_at_el ?index el ~x ~y : int option =
       else
         let a, b, tag = st.runs.(idx) in
         if tag = "z" then Some a (* pads hit the line-end offset *)
-        else if tag = "a" && not (js_nullish (j_closest rel ".ed-tag-ref")) then
+        else if tag = "a" && not (js_nullish (j_closest rel ".ed-tag-ref, .ed-block-ref")) then
           let rect = j_brect rel in
           Some (if 2. *. x < rect_left rect +. rect_right rect then a else b)
         else if tag = "a" then Some (a + 1) (* pill interior expands *)

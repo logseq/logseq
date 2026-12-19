@@ -288,11 +288,12 @@ let handle ~route ~conduit m (ev : event) : Edit_model.t =
   | Focus -> route.focused true; m
   | Blur -> route.focused false; Edit_model.composition_cancel m
   | Pointer { offset; extend; upstream } ->
+      let offset = Edit_model.pointer_offset ~extend m offset in
       let anchor =
         if extend then Option.value m.Edit_model.anchor ~default:m.caret
         else offset
       in
-      Edit_model.select ~upstream m ~anchor ~focus:offset
+      Edit_model.select ~upstream ~pointer_selection:extend m ~anchor ~focus:offset
   | Dblclick (off, clicks) ->
       let anchor, focus =
         if clicks >= 3 then Edit_model.line_bounds_at m off

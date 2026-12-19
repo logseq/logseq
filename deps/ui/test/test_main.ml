@@ -897,6 +897,9 @@ let test_title_refs () =
   eq "scan_title hash deduped" [ "y" ] hash
     (String.concat ",");
   check "scan_title empty" (Title_refs.scan_title "plain" = ([], [], []));
+  let link = "[#271](https://github.com/logseq/logseq_journal/pull/271)" in
+  check "Markdown issue links have no tag metadata"
+    (Title_refs.scan_title link = ([], [], []));
   eqs "normalize ident" "HelloWorld!"
     (Title_refs.normalize_ident_name_part "Hello World!");
   eqs "normalize digit prefix" "NUM-3abc"
@@ -917,6 +920,9 @@ let test_title_refs () =
     ; { Title_refs.name = "foobar"; uuid = "u3"; is_tag = true
       ; is_hash = true; fresh = true; entity = Wire.Nil } ]
   in
+  eqs "only rewrite the tag outside the Markdown link"
+    "[#y](https://example.org) #[[u2]]"
+    (Title_refs.rewrite_title "[#y](https://example.org) #y" resolved);
   eqs "rewrite page + bare tag" "a [[u1]] #[[u2]]"
     (Title_refs.rewrite_title "a [[X]] #y" resolved);
   eqs "rewrite #[[name]]" "#[[u1]]"

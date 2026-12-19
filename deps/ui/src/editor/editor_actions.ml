@@ -205,6 +205,7 @@ let resolve_initial_click (request : S.focus_request) (editing : S.editing) =
       else match click_offset request.S.focus_uuid point with
       | None -> false
       | Some offset ->
+          let offset = Edit_model.pointer_offset editing.S.model offset in
           let model = Edit_model.select editing.S.model ~anchor:offset ~focus:offset in
           S.set_silent (fun st ->
               match st.S.editing with

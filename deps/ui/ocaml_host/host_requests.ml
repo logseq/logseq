@@ -395,7 +395,7 @@ let fragment_offset_at e ctx x y =
     let i = !best in
     let lo, hi = run_at ctx i in
     let id = ctx.nodes.(i) in
-    if cls_has e id "ed-tag-ref" then tag_boundary e id ~x:wx lo hi
+    if cls_has e id "ed-tag-ref" || cls_has e id "ed-block-ref" then tag_boundary e id ~x:wx lo hi
     else
       let text =
         Option.value ~default:"" (Lui_store.string_prop e.store id "text")
@@ -589,7 +589,7 @@ let editor_hit_at e ctx x y =
          | Some index -> wraps_after lines index && offset = lines.(index).ll_line.stop
          | None -> false) in
     let tag_hit id first last =
-      if cls_has e id "ed-tag-ref" then Some (tag_boundary e id ~x:wx first last)
+      if cls_has e id "ed-tag-ref" || cls_has e id "ed-block-ref" then Some (tag_boundary e id ~x:wx first last)
       else None
     in
     { offset = source_offset ~tag_hit ~before_opening:upstream ctx group surface ~bias:`Hit offset
