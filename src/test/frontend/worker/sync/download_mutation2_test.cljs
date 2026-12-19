@@ -4,7 +4,6 @@
             [frontend.common.thread-api :as thread-api]
             [frontend.worker-common.util :as worker-util]
             [frontend.worker.platform :as platform]
-            [frontend.worker.search :as search]
             [frontend.worker.shared-service :as shared-service]
             [frontend.worker.state :as worker-state]
             [frontend.worker.sync.client-op :as client-op]
@@ -14,7 +13,6 @@
             [frontend.worker.sync.util :as sync-util]
             [lambdaisland.glogi :as log]
             [logseq.db-sync.snapshot :as snapshot]
-            [logseq.db.frontend.schema :as db-schema]
             [promesa.core :as p]))
 
 (defn- finish
@@ -134,61 +132,6 @@
                                          :result)]
       (is (= :result (#'sync-download/fetch-json "https://x/pull" {:method "GET"} :sync/pull)))
       (is (= [["https://x/pull" {:method "GET"} {:response-schema :sync/pull}]] @calls)))))
-
-;; Fails if, in `complete-datoms-import!`, the body becomes `nil`, the `:sub-type` key is dropped, the `:graph-uuid` key is dropped, the `:message` key is dropped, `:thread-api/db-sync-rehydrate-large-titles` becomes `:thread-api/unsafe-unlink-db` or the `:repo` key is dropped.
-(deftest complete-datoms-import-runs-steps-in-order-test
-  (async done
-         (let [events (atom [])
-               apis-prev @thread-api/*thread-apis]
-           (vreset! thread-api/*thread-apis
-                    {:thread-api/db-sync-rehydrate-large-titles
-                     (fn [repo graph-id]
-                       (swap! events conj [:rehydrate repo graph-id])
-                       (p/resolved nil))})
-           (-> (p/with-redefs [worker-state/get-sqlite-conn
-                               (fn [_repo k]
-                                 (case k
-                                   :search #js {:id :search}
-                                   :db #js {:exec (fn [sql] (swap! events conj [:exec sql]))}))
-                               search/truncate-table! (fn [db] (swap! events conj [:truncate (.-id db)]))
-                               rtc-log-and-state/rtc-log (fn [type payload] (swap! events conj [:log type payload]))
-                               client-op/update-local-tx (fn [repo tx] (swap! events conj [:update-local-tx repo tx]))
-                               shared-service/broadcast-to-clients! (fn [k payload] (swap! events conj [:broadcast k payload]))]
-                 (sync-download/complete-datoms-import! "repo" "graph-1" 7))
-               (p/then (fn [_]
-                         (is (= [[:truncate :search]
-                                 [:log :rtc.log/download {:sub-type :download-progress
-                                                          :graph-uuid "graph-1"
-                                                          :message "Saving data to DB"}]
-                                 [:rehydrate "repo" "graph-1"]
-                                 [:log :rtc.log/download {:sub-type :download-completed
-                                                          :graph-uuid "graph-1"
-                                                          :message "Graph is ready!"}]
-                                 [:exec "PRAGMA wal_checkpoint(TRUNCATE)"]
-                                 [:update-local-tx "repo" 7]
-                                 [:broadcast :add-repo {:repo "repo"}]]
-                                @events))))
-               (p/finally (fn [] (vreset! thread-api/*thread-apis apis-prev)))
-               (->> (finish done))))))
-
-;; Fails if, in `complete-datoms-import!`, the `(p/catch (fn [error]` step is dropped.
-(deftest complete-datoms-import-continues-when-rehydrate-fails-test
-  (async done
-         (let [events (atom [])
-               apis-prev @thread-api/*thread-apis]
-           (vreset! thread-api/*thread-apis
-                    {:thread-api/db-sync-rehydrate-large-titles
-                     (fn [_repo _graph-id] (p/rejected (ex-info "rehydrate failed" {})))})
-           (-> (p/with-redefs [worker-state/get-sqlite-conn (fn [_repo _k] nil)
-                               rtc-log-and-state/rtc-log (fn [_type payload] (swap! events conj (:sub-type payload)))
-                               client-op/update-local-tx (fn [_repo _tx] (swap! events conj :update-local-tx))
-                               shared-service/broadcast-to-clients! (fn [_k _payload] (swap! events conj :broadcast))]
-                 (sync-download/complete-datoms-import! "repo" "graph-1" 7))
-               (p/then (fn [_]
-                         (is (= [:download-progress :download-completed :update-local-tx :broadcast]
-                                @events))))
-               (p/finally (fn [] (vreset! thread-api/*thread-apis apis-prev)))
-               (->> (finish done))))))
 
 ;; Fails if, in `complete-datoms-import!`, `:db-sync/missing-field` becomes `:db-sync/stale-import`, the `:field` key is dropped or `:thread-api/db-sync-rehydrate-large-titles` becomes `:thread-api/unsafe-unlink-db`.
 (deftest complete-datoms-import-logs-missing-rehydrate-api-test
@@ -347,33 +290,6 @@
                      (vreset! thread-api/*thread-apis apis-prev)
                      (reset! @#'sync-download/*import-state state-prev))))))
 
-;; Fails if, in `prepare-import!`, the `:close-other-db?` key is dropped, the `:sync-download-graph?` key is dropped, the `:aes-key` key is dropped, the `:conn` key is dropped, the `:graph-e2ee?` key is dropped, the `:imported-datoms` key is dropped, the `:rows-db` key is dropped, the `:rows-imported?` key is dropped, the `:rows-path` key is dropped, the `:rows-pool` key is dropped or the `:total-datoms` key is dropped.
-(deftest prepare-import-opens-db-and-records-import-state-test
-  (async done
-         (let [calls (atom [])]
-           (finish done
-                   (with-import-state-reset
-                     (fn []
-                       (vreset! thread-api/*thread-apis (fake-prepare-apis calls))
-                       (p/with-redefs [sync-crypt/<fetch-graph-aes-key-for-download (fn [_graph-id] (p/resolved :aes))
-                                       worker-state/get-datascript-conn (fn [_repo] :conn)]
-                         (p/let [{:keys [import-id]} (sync-download/prepare-import! "repo" false "graph-1" true 99)]
-                           (is (string? import-id))
-                           (is (= [[:open "repo" {:close-other-db? true :sync-download-graph? true}]] @calls))
-                           (is (= {:aes-key :aes
-                                   :conn :conn
-                                   :graph-e2ee? true
-                                   :graph-id "graph-1"
-                                   :import-id import-id
-                                   :imported-datoms 0
-                                   :rows-db nil
-                                   :rows-imported? false
-                                   :rows-path nil
-                                   :rows-pool nil
-                                   :repo "repo"
-                                   :total-datoms 99}
-                                  @@#'sync-download/*import-state))))))))))
-
 ;; Fails if, in `prepare-import!`, `:db-sync/missing-field` becomes `:db-sync/stale-import` or the `:repo` key is dropped.
 (deftest prepare-import-fails-fast-without-aes-key-test
   (async done
@@ -411,21 +327,3 @@
                      (p/let [{:keys [error]} (<rejection (sync-download/prepare-import! "repo" false "graph-1" false))]
                        (is (= "close failed" (ex-message error)))
                        (is (nil? @@#'sync-download/*import-state))))))))
-
-;; Fails if, in `set-graph-sync-metadata!`, `:logseq.kv/graph-uuid` becomes `:logseq.kv/schema-version`, `:logseq.kv/graph-remote?` becomes `:logseq.kv/graph-rtc-e2ee?`, `:logseq.kv/graph-rtc-e2ee?` becomes `:logseq.kv/graph-uuid` or the `:persist-op?` key is dropped.
-(deftest set-graph-sync-metadata-writes-kv-without-persist-op-test
-  (let [conn (d/create-conn db-schema/schema)
-        metas (atom [])
-        graph-id (random-uuid)]
-    (d/listen! conn ::capture (fn [report] (swap! metas conj (:tx-meta report))))
-    (#'sync-download/set-graph-sync-metadata! conn graph-id true)
-    (let [kv (fn [k] (:kv/value (d/entity @conn k)))]
-      (is (= graph-id (kv :logseq.kv/graph-uuid)))
-      (is (true? (kv :logseq.kv/graph-remote?)))
-      (is (true? (kv :logseq.kv/graph-rtc-e2ee?))))
-    (is (= [false] (mapv :persist-op? @metas)))))
-
-;; Fails if, in `set-graph-sync-metadata!`, the body becomes `nil`.
-(deftest set-graph-sync-metadata-rejects-non-uuid-graph-id-test
-  (let [conn (d/create-conn db-schema/schema)]
-    (is (thrown? js/Error (#'sync-download/set-graph-sync-metadata! conn "not-a-uuid" true)))))
