@@ -356,7 +356,7 @@ let header (ms : Model.t Signal.signal) ~(tabs : t) =
       !native_inset_clearance
         (row ~key:"head-leading" ~height:header_height ~min_height:header_height ~cross:`center
            ~padding_horizontal:8
-           [ left_menu_button () ])
+           [ spacer ~key:"head-leading-sp" ~width:32 ~height:header_height ~min_height:header_height [] ])
     ; Ui_components.with_props [ Ui_components.Prop.padding_right 6 ]
       (row ~key:"head-r" ~grow:1. ~min_width:0 ~main:`space_between ~cross:`center
         ~gap:8 ~style_class:"r"
@@ -880,6 +880,8 @@ and shell_inner (ms : Model.t Signal.signal) st lst : t =
         if Lui_ui.host host_ctx = Lui_protocol.GenericHost then
           box ~key:"native-extras" ~display:`none []
         else Logseq_el.nothing)
+    ; (if Ui_services.env_publishing () then Logseq_el.nothing
+       else leading_overlay)
     ; overlays ms
     ; (if Ui_services.env_publishing () then Logseq_el.nothing
        else Drag_drop.Preview.view ~flush:Runtime.flush)

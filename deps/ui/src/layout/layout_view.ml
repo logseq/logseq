@@ -256,7 +256,7 @@ let pane_body _st (leaf : L.leaf) =
                              | None -> [])
                            (Signal.value sst.Sidebar_state.items))
                     in
-                    Right_sidebar_view.item_body ~blocks sst 0 it) ]
+                    Right_sidebar_view.item_body ~blocks sst leaf.leaf_id it) ]
           | None -> box ~key ~grow:1. [])
       | None -> box ~key ~grow:1. [])
   | _ -> (
@@ -298,7 +298,7 @@ let pane_body _st (leaf : L.leaf) =
                                Logseq_el.own ctx
                                  (Signal.constant ctx.Lui_ui.ui_scheduler [])
                          in
-                         Right_sidebar_view.item_body ?search ~blocks sst 0 it)
+                         Right_sidebar_view.item_body ?search ~blocks sst leaf.leaf_id it)
                    | None -> blocks_body ~key:(key ^ "-bd") scope it) ] ]
       | None -> box ~key ~grow:1. [])
 

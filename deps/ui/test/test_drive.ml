@@ -305,11 +305,19 @@ let test_leading_toolbar_ownership () =
                  eqi (id ^ " keeps the same mounted node") previous control.M.id;
                  Hashtbl.replace control_ids id control.M.id
                | None -> Hashtbl.replace control_ids id control.M.id);
-              check (id ^ " belongs to the fixed leading overlay")
-                (inside_fixed_leading_overlay control);
-              check (id ^ " is absent from the header and sidebar toolbars")
-                (not (inside "cp__header" control)
-                 && not (inside "left-sidebar-top" control))) found)
+              if id = "search-button" then begin
+                (* the tiling header deliberately keeps search inline
+                   ahead of the tab strip it opens tabs from — only the
+                   menu control floats in the fixed leading overlay *)
+                check (id ^ " sits inline in the tiling header")
+                  (inside "cp__header" control)
+              end else begin
+                check (id ^ " belongs to the fixed leading overlay")
+                  (inside_fixed_leading_overlay control);
+                check (id ^ " is absent from the header and sidebar toolbars")
+                  (not (inside "cp__header" control)
+                   && not (inside "left-sidebar-top" control))
+              end) found)
             ["left-menu"; "search-button"];
           click_sel "prop:accessibility-identifier=\"left-menu\"";
           flush ()) [false;true;false;true]) [1280.;500.;1280.])
@@ -1364,6 +1372,11 @@ let ent_for uuid : W.t =
           ; kw "block/title", W.String ("Row " ^ uuid)
           ]
 
+(* tests register flat descendant entity wires per root uuid here; the
+   get-blocks fixture splices them into the pair's `children` in the
+   nest_get_blocks shape (block/parent-uuid + block/order) *)
+let blocks_fixture_children : (string, W.t list) Hashtbl.t = Hashtbl.create 4
+
 let blocks_response = function
   | Some (W.Array reqs) ->
       W.List
@@ -1378,7 +1391,8 @@ let blocks_response = function
              W.Map
                [ W.Keyword "id", id
                ; W.Keyword "block", ent_for u
-               ; W.Keyword "children", W.Array []
+               ; W.Keyword "children",
+                 W.Array (Option.value (Hashtbl.find_opt blocks_fixture_children u) ~default:[])
                ])
            reqs)
   | _ -> W.List []

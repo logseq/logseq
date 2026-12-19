@@ -111,7 +111,24 @@ let drop_leaf_source leaf_id =
   match Hashtbl.find_opt leaf_sources leaf_id with
   | Some src ->
       src.unregister ();
-      Hashtbl.remove leaf_sources leaf_id
+      Hashtbl.remove leaf_sources leaf_id;
+      (* closing the pane retires its ownership: an edit or selection
+         anchored in the dead scope must not survive invisible — the
+         legacy sidebar's remove_item path did the same through
+         retire_missing_sources *)
+      let scope = "sidebar-" ^ pane_scope leaf_id in
+      if Editor_state.ready () then begin
+        (match Editor_state.editing () with
+         | Some editing when editing.Editor_state.scope = scope ->
+             Editor_actions.exit_edit ~select:false
+         | _ -> ());
+        if Editor_state.selection_scope () = scope then
+          Editor_actions.clear_selection
+            ~scope:(match Runtime.route () with
+              | Model.Block_zoom uuid -> "zoom-" ^ uuid
+              | _ -> "main")
+            ()
+      end
   | None -> ()
 
 let rekey_item leaf_id (it : Sidebar_state.item) =
