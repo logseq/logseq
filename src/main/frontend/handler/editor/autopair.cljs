@@ -1,5 +1,6 @@
 (ns ^:no-doc frontend.handler.editor.autopair
-  (:require [frontend.commands :as commands]
+  (:require [clojure.string :as string]
+            [frontend.commands :as commands]
             [frontend.context.i18n :refer [t]]
             [frontend.handler.notification :as notification]
             [frontend.state :as state]
@@ -41,6 +42,29 @@
   (assoc autopair-map
          ":" ":"))
 
+(defn inside-inline-code?
+  "Check the current line up to `pos`, including an unfinished code span.
+  Escaped backticks outside code are literal; inside code only a backtick run
+  of the opening width closes the span."
+  [value pos]
+  (when (and (string? value) (number? pos) (<= 0 pos (count value)))
+    (let [prefix (subs value 0 pos)
+          line (subs prefix (inc (or (string/last-index-of prefix "\n") -1)))
+          outside-code (js/RegExp. #"\\[\s\S]|`+" "g")
+          inside-code (js/RegExp. "`+" "g")]
+      (loop [from 0 code-width nil]
+        (let [pattern (if code-width inside-code outside-code)]
+          (set! (.-lastIndex pattern) from)
+          (if-let [match (.exec pattern line)]
+            (let [token (aget match 0)
+                  width (count token)]
+              (recur (.-lastIndex pattern)
+                     (cond
+                       code-width (when-not (= width code-width) code-width)
+                       (= "`" (.charAt token 0)) width
+                       :else nil)))
+            (some? code-width)))))))
+
 (defn autopair
   [input-id prefix _format _option]
   (let [suffix (get autopair-map prefix)
@@ -56,7 +80,8 @@
                                                                    [(subs new-value prefix-pos (+ prefix-pos 2))
                                                                     (+ prefix-pos 2)]))})]
         (cond
-          (= prefix page-ref/left-brackets)
+          (and (= prefix page-ref/left-brackets)
+               (not (inside-inline-code? (.-value input) (cursor/pos input))))
           (do
             (commands/handle-step [:editor/search-page])
             (state/set-editor-action-data! {:pos (cursor/get-caret-pos input)

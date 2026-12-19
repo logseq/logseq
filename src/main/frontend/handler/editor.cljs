@@ -3499,9 +3499,11 @@
 (defn- apply-bracket-trigger!
   [input {:keys [value pos]} command-step]
   (state/set-block-content-and-last-pos! (.-id input) value pos)
-  (commands/handle-step command-step)
+  (when command-step
+    (commands/handle-step command-step))
   (cursor/move-cursor-to input pos)
-  (state/set-editor-action-data! {:pos (cursor/get-caret-pos input)}))
+  (when command-step
+    (state/set-editor-action-data! {:pos (cursor/get-caret-pos input)})))
 
 (defn- default-case-for-keyup-handler
   [input current-pos k code is-processed?]
@@ -3519,12 +3521,15 @@
         (cond
           (and block-ref-edit
                (not (editor-autopair/wrapped-by? input page-ref/left-brackets page-ref/right-brackets)))
-          (apply-bracket-trigger! input block-ref-edit [:editor/search-page])
+          (apply-bracket-trigger! input block-ref-edit
+                                  (when-not (editor-autopair/inside-inline-code? (:value block-ref-edit) (:pos block-ref-edit))
+                                    [:editor/search-page]))
 
           ;; When you type text inside square brackets
           (and (not non-enter-processed?)
                (not (contains? #{"ArrowDown" "ArrowLeft" "ArrowRight" "ArrowUp" "Escape"} k))
-               (editor-autopair/wrapped-by? input page-ref/left-brackets page-ref/right-brackets))
+               (editor-autopair/wrapped-by? input page-ref/left-brackets page-ref/right-brackets)
+               (not (editor-autopair/inside-inline-code? value current-pos)))
           (let [orig-pos (cursor/get-caret-pos input)
                 square-pos (string/last-index-of (subs value 0 (:pos orig-pos)) page-ref/left-brackets)
                 pos (+ square-pos 2)
