@@ -517,8 +517,19 @@ let close_workspace st ws_id =
   | _ ->
       let workspaces = List.filter (fun w -> w.ws_id <> ws_id) st.workspaces in
       let active_ws =
-        if st.active_ws = ws_id then
-          match workspaces with w :: _ -> w.ws_id | [] -> st.active_ws
+        if st.active_ws = ws_id then begin
+          (* browser convention: the right neighbor takes over, falling
+             back to the left neighbor at the end of the strip *)
+          let rec pick prev = function
+            | [] -> st.active_ws
+            | x :: rest when x.ws_id = ws_id ->
+              (match rest with
+               | r :: _ -> r.ws_id
+               | [] -> (match prev with Some p -> p | None -> x.ws_id))
+            | x :: rest -> pick (Some x.ws_id) rest
+          in
+          pick None st.workspaces
+        end
         else st.active_ws
       in
       { st with workspaces; active_ws }
