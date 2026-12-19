@@ -51,3 +51,6 @@ fi
 if [ -x node_modules/.bin/playwright ] || [ -f node_modules/.bin/playwright.cmd ]; then
   pnpm exec playwright install chromium
 fi
+
+# Browser db-worker the LUI UI loads as js/db-worker.js.
+bash "$(dirname "$0")/build-browser-worker.sh"

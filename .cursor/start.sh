@@ -3,4 +3,7 @@
 set -euo pipefail
 # shellcheck source=/dev/null
 source "$(dirname "$0")/ocaml-env.sh"
+if [ ! -f static/js/db-worker.js ]; then
+  bash "$(dirname "$0")/build-browser-worker.sh"
+fi
 exec pnpm watch

@@ -8,6 +8,15 @@ export PATH="${HOME}/bin:${PATH}"
 
 if [ "${OS:-}" = Windows_NT ] || echo "$os" | grep -qiE 'MINGW|MSYS|CYGWIN'; then
   export OPAMROOT="${OPAMROOT:-C:/.opam}"
+  # pnpm otherwise launches package scripts via cmd.exe, which cannot run
+  # POSIX paths such as ../../node_modules/.bin/vite in ui:vite-watch.
+  if command -v cygpath >/dev/null 2>&1 && command -v bash >/dev/null 2>&1; then
+    export npm_config_script_shell
+    npm_config_script_shell=$(cygpath -w "$(command -v bash)")
+  elif command -v bash >/dev/null 2>&1; then
+    export npm_config_script_shell
+    npm_config_script_shell=$(command -v bash)
+  fi
   if [ -d /c/msys64/mingw64/bin ]; then
     export PATH="/c/msys64/mingw64/bin:${PATH}"
   fi
