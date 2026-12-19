@@ -252,7 +252,7 @@ let () =
     let* _ = E2e_assert.is_visible env product in
     let* () = Playwright.focus (Pw.q env (product ^ " a")) in
     let* () = E2e_assert.is_visible_l remove in
-    let* () = Playwright.focus remove in
+    let* () = Keyboard.shift_tab env in
     let* () = Keyboard.press env "Space" in
     let* () = E2e_assert.have_count env product 0 in
     let* _ = Util.refresh_until_graph_loaded env in
@@ -301,27 +301,40 @@ let () =
     let* () = Util.exit_edit env in
     let* () = Pw.click env "a.page-ref:has-text('Brief Report')" in
     let title = "[data-testid='page title']" in
-    let choose key =
-      let* () = Pw.click env (title ^ " .block-title-wrap:has-text('Brief Report')") in
+    let choose ~original ~suffix ~edit ~expected key =
+      let* () = Pw.click env
+        (Printf.sprintf "%s .block-title-wrap:has-text('%s')" title original) in
       let* () = Pw.wait_for env ".editor-wrapper textarea" in
       let* () = Keyboard.press_in_editor ~delay:30. env "End" in
       let rec move_left = function
         | 0 -> Js.Promise.resolve ()
         | n -> let* () = Keyboard.press_in_editor ~delay:20. env "ArrowLeft" in move_left (n - 1)
       in
-      let* () = move_left (String.length "Report") in
-      let* () = Util.press_seq ~delay:20. env "#Task" in
+      let* () = move_left (String.length suffix) in
+      let* () = Util.press_seq ~delay:20. env (if suffix = "" then " #Task" else "#Task") in
       let* _ = E2e_assert.is_visible env "a.menu-link.chosen:has-text('Task')" in
-      let* () = Keyboard.press_in_editor ~delay:30. env "End" in
+      let* () = edit () in
       let* () = Keyboard.press env key in
       let* () = Pw.wait_for_hidden env "a.menu-link.chosen" in
       let* () = Util.exit_edit env in
-      let* name = Ls_page.get_page_name env in
-      Fest.equal name "Brief Report" Fest.expect;
+      let* name = Ls_page.wait_page_name env expected in
+      Fest.equal name expected Fest.expect;
       Js.Promise.resolve ()
     in
-    let* () = choose "Escape" in
+    let append text () =
+      let* () = Keyboard.press_in_editor ~delay:30. env "End" in
+      Util.press_seq ~delay:20. env text
+    in
+    let* () = choose ~original:"Brief Report" ~suffix:"Report" ~edit:(append "s")
+      ~expected:"Brief Reports" "Escape" in
+    let* () = choose ~original:"Brief Reports" ~suffix:""
+      ~edit:(fun () ->
+        let* () = Keyboard.press_in_editor ~delay:30. env "Home" in
+        let* () = Util.press_seq ~delay:20. env "Weekly " in
+        Keyboard.press_in_editor ~delay:30. env "Home")
+      ~expected:"Weekly Brief Reports" "Escape" in
     let* () = E2e_assert.have_count env (title ^ " " ^ chip "Task") 0 in
-    let* () = choose "Enter" in
+    let* () = choose ~original:"Weekly Brief Reports" ~suffix:"Reports" ~edit:(append " 2026")
+      ~expected:"Weekly Brief Reports 2026" "Enter" in
     let* _ = E2e_assert.is_visible env (title ^ " " ^ chip "Task") in
     Js.Promise.resolve ())
