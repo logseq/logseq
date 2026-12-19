@@ -708,7 +708,7 @@
  :flashcard/select-cards "Välj kort"
  :flashcard/shortcut-tooltip "Kortkommando: {1}"
 
- :flashcard.empty/desc "Du kan lägga till \"{1}\" i valfritt block för att göra det till ett kort, eller köra \"/cloze\" för att lägga till lucktexter."
+ :flashcard.empty/desc "Du kan lägga till \"{1}\" i valfritt block för att göra det till ett kort, eller köra \"/Lucktext\" för att lägga till lucktexter."
  :flashcard.empty/no-due-desc "Du har gått igenom alla kort för den här sökfrågan. Kom tillbaka senare eller öva igen nu."
  :flashcard.empty/no-due-title "Inga kort att repetera"
  :flashcard.empty/title "Dags att skapa ett kort!"
@@ -1956,7 +1956,7 @@
  :ui/copy-all "Kopiera allt"
  :ui/copy-to-clipboard "Kopiera till urklipp"
  :ui/create "Skapa"
- :ui/date-natural-language-placeholder "t.ex. Nästa vecka"
+ :ui/date-natural-language-placeholder "t.ex. \"Next week\" (på engelska)"
  :ui/delete "Ta bort"
  :ui/deleted "Borttaget"
  :ui/dont-remind-me-again "Påminn mig inte igen"
