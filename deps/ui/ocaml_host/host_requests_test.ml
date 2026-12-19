@@ -9828,6 +9828,10 @@ let () = with_test_entry (fun () ->
             left_width=state 246.;right_fraction=state 0.3;viewport_w=state 1000.;
             restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
           sidebar:=Some st;Sidebar_state.st_ref:=Some st;Sidebar_state.model_signal:=Some ms;
+          (* production pushes sidebar items into the tiling strip, so the
+             harness mounts layout state and its pane loader for the strip
+             lifecycle assertions — the shell normally wires both *)
+          Pane_items.init (Layout_state.init ms);
           Sidebar_state.bind_editor_sources st context;
           let inst=Views_state.make ~sched:context.Lui_ui.ui_scheduler
             ~kind:(if property_type="tag" then Views_state.KTagPage "new-property-owner"
@@ -9872,15 +9876,33 @@ let () = with_test_entry (fun () ->
         (!complete) ();
         for _=1 to 20 do Host.drain ();ignore (Lui_app.flush app) done;
         expect "Table New loads its actual block into the sidebar"
-          (match Runtime.signal_get (Option.get !sidebar).items,!inserted with
-           | [item],Some uuid -> item.Sidebar_state.uuid=Some uuid
-             && List.exists (fun block -> block.Model.block_uuid=Some uuid) item.blocks
-           | _ -> false);
+          (match !inserted with
+           | Some uuid ->
+               (match !Layout_state.st_ref with
+                | Some lst ->
+                    let layout = Runtime.signal_get lst.Layout_state.layout in
+                    List.exists (fun (leaf : Layout_model.leaf) ->
+                      leaf.Layout_model.payload = Layout_model.Block uuid)
+                      layout.Layout_model.strip
+                | None -> false)
+           | None -> false);
         expect "Table New edits the loaded sidebar block without stealing focus after navigation"
           (match Editor_state.editing (),!inserted with
            | None,_ -> leave_page
-           | Some editing,Some uuid -> not leave_page && editing.Editor_state.uuid=uuid
-               && editing.scope=Sidebar_state.item_scope (List.hd (Runtime.signal_get (Option.get !sidebar).items))
+           | Some editing,Some uuid ->
+               let strip_scope =
+                 match !Layout_state.st_ref with
+                 | Some lst ->
+                     let layout = Runtime.signal_get lst.Layout_state.layout in
+                     (match List.find_opt (fun (leaf : Layout_model.leaf) ->
+                        leaf.Layout_model.payload = Layout_model.Block uuid)
+                        layout.Layout_model.strip with
+                      | Some leaf -> "sidebar-pane-" ^ string_of_int leaf.Layout_model.leaf_id
+                      | None -> "")
+                 | None -> ""
+               in
+               not leave_page && editing.Editor_state.uuid=uuid
+               && editing.scope=strip_scope && strip_scope <> ""
                && editing.model.Edit_model.source=""
            | _ -> false))) ["number",false,false;"checkbox",true,false;"string",true,true;
       "tag",false,false;"tag",true,false]);

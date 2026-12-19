@@ -134,6 +134,16 @@ let drop_leaf_source leaf_id =
 let rekey_item leaf_id (it : Sidebar_state.item) =
   { it with Sidebar_state.key = pane_scope leaf_id }
 
+(* push_item already resolved the item (blocks included) before the strip
+   leaf exists — seeding it synchronously mirrors the legacy sidebar, where
+   the pushed item carries its blocks into the source registration at push
+   time. Without it an immediate enter_edit finds no block in the pane
+   scope and is silently dropped before the async refresh resolves. *)
+let seed_leaf leaf_id ~repo (it : Sidebar_state.item) =
+  let rekeyed = rekey_item leaf_id it in
+  Hashtbl.replace items leaf_id rekeyed;
+  ensure_leaf_source leaf_id ~repo rekeyed
+
 let item_of_payload repo payload : Sidebar_state.item option Js.Promise.t =
   match payload with
   | L.Page uuid -> (
@@ -330,7 +340,12 @@ let refresh_all st =
 let hook_installed = ref false
 
 (* follow graph switches: pane content is per-repo *)
+let install_seeder () =
+  Sidebar_state.strip_pane_seeder :=
+    (fun leaf_id ~repo it -> seed_leaf leaf_id ~repo it)
+
 let init st =
+  install_seeder ();
   scheduler_ref := Some (Signal.signal_owner (Signal.value st.Layout_state.layout));
   ignore
     (Signal.subscribe ~emit_initial:true (Signal.value st.Layout_state.layout)

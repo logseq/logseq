@@ -918,10 +918,21 @@ let layout_payload_of_item (item : item) =
   | "search" -> Some (Layout_model.Search item.title)
   | _ -> Some (Layout_model.Sidebar_item item.key)
 
+(* pane_items depends on this module, so the seeding entry is a hook it
+   installs at init time instead of a direct call *)
+let strip_pane_seeder : (int -> repo:string -> item -> unit) ref =
+  ref (fun _ ~repo:_ _ -> ())
+
 let open_in_layout_strip (item : item) =
   match !Layout_state.st_ref, layout_payload_of_item item with
   | Some lst, Some p ->
       Layout_state.open_in_strip lst p;
+      (match List.find_opt
+               (fun (l : Layout_model.leaf) -> l.Layout_model.payload = p)
+               (Runtime.signal_get lst.Layout_state.layout).Layout_model.strip with
+       | Some leaf ->
+           !strip_pane_seeder leaf.Layout_model.leaf_id ~repo:(Runtime.repo ()) item
+       | None -> ());
       true
   | _ -> false
 
