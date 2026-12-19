@@ -130,6 +130,10 @@ let () =
          (L.leaf_count st2 = L.leaf_count st);
        check "roundtrip keeps workspaces"
          (List.length st2.L.workspaces = List.length st.L.workspaces);
+       (* new_workspace remaps every leaf id in the clone, so main_id
+          lives only in the original workspace — switch back before the
+          history lookup *)
+       let st2 = L.switch_workspace st2 ws0 in
        check "roundtrip keeps nav history"
          (match L.find_leaf_in st2 main_id with
           | Some l -> l.L.back <> []
