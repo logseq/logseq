@@ -377,7 +377,7 @@ let repos_menu st (ms : Model.t Signal.signal) : t =
             else icon_ "refresh")
           loading ]
   in
-  Ui_components.menu_surface (popover ~key:"repos-menu" ~target:(Anchor { side = `below; source = Parent;
+  Ui_components.menu_surface (popover ~key:"repos-menu" ~target:(Anchor { side = `below; source = Target "graph-selector";
                                                           align = `start; offset = 0.; align_offset = (-4.) })
     ~role:`menu ~min_width:300 ~max_width:400
     ~data_attrs:["data-app-menu", "true"]
@@ -1159,7 +1159,8 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
             ; Ui_components.Prop.hover_background "var(--lx-gray-04)"
             ; Ui_components.Prop.hover_foreground "hsl(var(--foreground))"
             ; Ui_components.Prop.pressed_opacity 0.7 ]
-            (Ui_components.button ~text:"" ~key:"gsel-a" ~variant:`ghost ~grow:1. ~height:32
+            (Ui_components.button ~text:"" ~key:"gsel-a" ~accessibility_identifier:"graph-selector"
+               ~variant:`ghost ~grow:1. ~height:32
                ~label:(t "graph.switch/select-prompt")
                ~foreground:"hsl(var(--foreground))"
                ~main:`start ~cross:`center
