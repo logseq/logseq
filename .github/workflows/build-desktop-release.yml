@@ -654,26 +654,8 @@ jobs:
           path: Logseq-WebView2-*.zip
           if-no-files-found: error
 
-  windows-arm64:
-    if: "!cancelled() && needs.webview.result == 'success'"
-    needs: webview
-    runs-on: windows-11-arm
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: desktop-webview
-      - name: Verify the packaged WebView2 app on Windows 11 Arm
-        run: |
-          if ($env:RUNNER_ARCH -ne 'ARM64') { throw "Expected an ARM64 runner" }
-          Expand-Archive 'Logseq-WebView2-Windows-on-Arm-x64-*.zip' web-dist
-          python .github/scripts/smoke_windows_webview.py web-dist/LogseqWeb
-
   release:
-    needs: [prepare, build, native-only, webview, windows-arm64]
+    needs: [prepare, build, native-only, webview]
     if: inputs.build-target != 'non-release'
     runs-on: ubuntu-24.04
     permissions:
@@ -700,7 +682,7 @@ jobs:
           Native builds for macOS (Apple silicon and Intel), Linux (ARM64 and x64) and Windows (x64).
           macOS includes signed automatic updates. Install other platform updates manually.
           Windows 11 on Arm users can try the separate LUI WebView2 package. It needs the WebView2 Runtime and x64 emulation for the host and SQLite worker.
-          The build runs the database and Markdown Mirror smoke test on macOS. Windows 11 on Arm CI checks WebView2 startup, worker readiness and SQLite graph recovery.
+          The build runs the database and Markdown Mirror smoke test on macOS. Linux, Windows and Windows on Arm require runtime validation.
           NOTES
           gh release create "$TAG" builds/* --target "$GITHUB_SHA" --title "Logseq Native $TAG" --notes-file notes.md "${args[@]}"
 

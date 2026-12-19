@@ -106,9 +106,7 @@ The workflow starts in draft mode. Each release uses its own
   These packages require manual upgrades.
 - The Windows on Arm ZIP launches `LogseqWeb/app.exe` with Microsoft
   Edge WebView2. Both the host and worker are x64 binaries and require
-  Windows 11 x64 emulation. Before release, a Windows 11 ARM64 runner
-  launches the archived app with a clean WebView2 profile, checks the
-  Demo worker and reopens its SQLite graph after terminating the app.
+  Windows 11 x64 emulation. Validate this build on Windows on Arm.
   The WebView host supports Markdown Mirror. The scheduled native snapshot
   service runs only in the self-drawn host.
 
