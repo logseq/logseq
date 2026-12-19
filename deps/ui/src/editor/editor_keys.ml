@@ -1286,6 +1286,7 @@ let on_global_key ev =
                                || String.ends_with ~suffix:"+right" stroke
                                || String.ends_with ~suffix:"+up" stroke
                                || String.ends_with ~suffix:"+down" stroke))
+                      && not (palette_open ())
                       && Plugin_host.fire_shortcut_chord stroke then begin
                       (* a plugin shortcut claimed the dead stroke —
                          host bindings always win because this only runs
