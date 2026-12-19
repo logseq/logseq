@@ -943,6 +943,53 @@ let pull_page_subtree db (root_id : entity_id) =
   in
   loop [] [root_id]
 
+let page_blocks_tree_wire db ref_t option =
+  match ref_t with
+  | Some ref_t -> (
+      match Cljs_map.get option "initial-limit" with
+      | Some w when wire_truthy w ->
+          get_page_block_index db ref_t w
+      | _ -> (
+          match Ldb.get_page db (Ds_wire.value_of_transit ref_t) with
+          | Some page -> Outliner_tree.cached_page_tree db page.id (fun () ->
+              (* the cljs UI renders a page's children by
+                 :block/_parent traversal, so include blocks that
+                 lost :block/page when tagged #Page (block->page
+                 conversion retracts :block/page but keeps
+                 :block/parent) *)
+              match Ldb.value page "block/uuid" with
+              | Some (Uuid _) ->
+                  let perf = Sys.getenv_opt "LOGSEQ_PERF" <> None in
+                  let t0 = Time.monotonic_now () in
+                  let blocks = pull_page_subtree db page.id in
+                  let t1 = Time.monotonic_now () in
+                  let tree =
+                    Outliner_tree.page_blocks_vec_tree db blocks page
+                  in
+                  let t2 = Time.monotonic_now () in
+                  if perf then
+                    Printf.eprintf
+                      "[perf] get-page-blocks-tree entities=%d \
+                       pull=%.0fms tree=%.0fms\n\
+                       %!"
+                      (List.length blocks)
+                      (Time.diff_monotonic_ms t0 t1)
+                      (Time.diff_monotonic_ms t1 t2);
+                  Wire.Array tree
+              | _ ->
+                  let blocks = Ldb.get_page_blocks db page.id in
+                  let extras =
+                    page_parent_subtree db page
+                      (List.map
+                         (fun (p : pulled_entity) -> p.pulled_id)
+                         blocks)
+                  in
+                  Wire.Array
+                    (Outliner_tree.page_blocks_vec_tree db
+                       (blocks @ extras) page))
+          | None -> Wire.nil))
+  | None -> Wire.nil
+
 (* :thread-api/get-page-blocks-tree *)
 let get_page_blocks_tree args =
   with_conn args (fun db ->
@@ -952,52 +999,7 @@ let get_page_blocks_tree args =
         | Some (Wire.Map _ as m) -> m
         | _ -> Wire.Map []
       in
-      Db_worker_effect.pure
-        (match ref_t with
-         | Some ref_t -> (
-             match Cljs_map.get option "initial-limit" with
-             | Some w when wire_truthy w ->
-                 get_page_block_index db ref_t w
-             | _ -> (
-                 match Ldb.get_page db (Ds_wire.value_of_transit ref_t) with
-                 | Some page -> Outliner_tree.cached_page_tree db page.id (fun () ->
-                     (* the cljs UI renders a page's children by
-                        :block/_parent traversal, so include blocks that
-                        lost :block/page when tagged #Page (block->page
-                        conversion retracts :block/page but keeps
-                        :block/parent) *)
-                     match Ldb.value page "block/uuid" with
-                     | Some (Uuid _) ->
-                         let perf = Sys.getenv_opt "LOGSEQ_PERF" <> None in
-                         let t0 = Time.monotonic_now () in
-                         let blocks = pull_page_subtree db page.id in
-                         let t1 = Time.monotonic_now () in
-                         let tree =
-                           Outliner_tree.page_blocks_vec_tree db blocks page
-                         in
-                         let t2 = Time.monotonic_now () in
-                         if perf then
-                           Printf.eprintf
-                             "[perf] get-page-blocks-tree entities=%d \
-                              pull=%.0fms tree=%.0fms\n\
-                              %!"
-                             (List.length blocks)
-                             (Time.diff_monotonic_ms t0 t1)
-                             (Time.diff_monotonic_ms t1 t2);
-                         Wire.Array tree
-                     | _ ->
-                         let blocks = Ldb.get_page_blocks db page.id in
-                         let extras =
-                           page_parent_subtree db page
-                             (List.map
-                                (fun (p : pulled_entity) -> p.pulled_id)
-                                blocks)
-                         in
-                         Wire.Array
-                           (Outliner_tree.page_blocks_vec_tree db
-                              (blocks @ extras) page))
-                 | None -> Wire.nil))
-         | None -> Wire.nil))
+      Db_worker_effect.pure (page_blocks_tree_wire db ref_t option))
 
 let register_get_page_blocks_tree () =
   Read_query.register "thread-api/get-page-blocks-tree" get_page_blocks_tree

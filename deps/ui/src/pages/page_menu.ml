@@ -173,6 +173,14 @@ let page_items (p : Model.page) =
   let copy_url = if Platform.desktop then
       [item "copy-url" (I18n.t "page/copy-url") (fun () ->
         Runtime.send (Action.Page_menu_set None); Page_ops.copy_url p.page_uuid)] else [] in
+  let history =
+    match p.page_uuid with
+    | Some uuid ->
+        [ icon_item "history" (I18n.t "page/history") "history" (fun () ->
+              Runtime.send (Action.Page_menu_set None);
+              History_view.open_dialog ~page_uuid:uuid ~page_title:p.page_title) ]
+    | None -> []
+  in
   let public = if Platform.desktop then Option.to_list (Option.map public_item p.page_uuid) else [] in
   (* cljs header.cljs: a zoomed block is not a page entity, so only the
      favorite/publish fallback entries belong in its page menu. *)
@@ -183,7 +191,7 @@ let page_items (p : Model.page) =
   in
   if zoomed_block then fav @ publish_page
   else
-    fav @ rename @ copy_url @ del @ export_page @ publish_page @ public @ convert @ dev
+    fav @ rename @ history @ copy_url @ del @ export_page @ publish_page @ public @ convert @ dev
     @ plugin_items
 
 (* Keep separators and the first/last non-separator graphemes intact. *)

@@ -35,6 +35,16 @@
                         ");"))
   (ensure-tx-log-column! sql "outliner_op")
   (ensure-tx-log-column! sql "tx_id")
+  (ensure-tx-log-column! sql "reverse_tx")
+  (ensure-tx-log-column! sql "username")
+  (common/sql-exec sql
+                   (str "create table if not exists tx_page ("
+                        "t INTEGER not null,"
+                        "page_uuid TEXT not null,"
+                        "primary key (t, page_uuid)"
+                        ");"))
+  (common/sql-exec sql "create index if not exists tx_page_page_t on tx_page(page_uuid, t desc)")
+  (common/sql-exec sql "create index if not exists tx_log_created_at on tx_log(created_at)")
   (common/sql-exec sql
                    (str "create table if not exists sync_meta ("
                         "key TEXT primary key,"
@@ -215,15 +225,98 @@
   (when (string? value)
     (keyword value)))
 
-(defn append-tx! [sql t tx-str created-at outliner-op tx-id]
-  (common/sql-exec sql
-                   (str "insert into tx_log (t, tx, created_at, outliner_op, tx_id) values (?, ?, ?, ?, ?)"
-                        " on conflict(t) do update set tx = excluded.tx, created_at = excluded.created_at, outliner_op = excluded.outliner_op, tx_id = excluded.tx_id")
-                   t
-                   tx-str
-                   created-at
-                   (outliner-op->sql outliner-op)
-                   (when tx-id (str tx-id))))
+(defn append-tx!
+  ([sql t tx-str created-at outliner-op tx-id]
+   (append-tx! sql t tx-str created-at outliner-op tx-id nil [] nil))
+  ([sql t tx-str created-at outliner-op tx-id reverse-tx-str page-uuids]
+   (append-tx! sql t tx-str created-at outliner-op tx-id reverse-tx-str page-uuids nil))
+  ([sql t tx-str created-at outliner-op tx-id reverse-tx-str page-uuids username]
+   (common/sql-exec sql
+                    (str "insert into tx_log (t, tx, reverse_tx, created_at, outliner_op, tx_id, username) values (?, ?, ?, ?, ?, ?, ?)"
+                         " on conflict(t) do update set tx = excluded.tx, reverse_tx = excluded.reverse_tx, created_at = excluded.created_at, outliner_op = excluded.outliner_op, tx_id = excluded.tx_id, username = excluded.username")
+                    t
+                    tx-str
+                    reverse-tx-str
+                    created-at
+                    (outliner-op->sql outliner-op)
+                    (when tx-id (str tx-id))
+                    (when (string? username) username))
+   (common/sql-exec sql "delete from tx_page where t = ?" t)
+   (doseq [page-uuid (distinct page-uuids)]
+     (common/sql-exec sql "insert or ignore into tx_page (t, page_uuid) values (?, ?)" t page-uuid))))
+
+(defn- ref-attr? [db-before db-after attr]
+  (or (= :db.type/ref (get-in (d/schema db-after) [attr :db/valueType]))
+      (= :db.type/ref (get-in (d/schema db-before) [attr :db/valueType]))))
+
+(defn- ref-entity-id [value]
+  (cond
+    (integer? value) value
+    (and (map? value) (integer? (:db/id value))) (:db/id value)
+    :else nil))
+
+(defn- has-tag? [entity tag-ident]
+  (some (fn [tag]
+          (or (= (:db/ident tag) tag-ident)
+              (= tag tag-ident)))
+        (:block/tags entity)))
+
+(defn- page-entity? [entity]
+  (or (some? (:block/name entity))
+      (some? (:db/ident entity))
+      (has-tag? entity :logseq.class/Page)
+      (has-tag? entity :logseq.class/Journal)
+      (has-tag? entity :logseq.class/Tag)
+      (has-tag? entity :logseq.class/Property)))
+
+(defn- containing-page-ids [db entity-id]
+  (let [entity (d/entity db entity-id)
+        direct-page-id (some-> entity :block/page ref-entity-id)]
+    (loop [current-id entity-id
+           seen #{}
+           depth 0
+           pages (if (integer? direct-page-id) #{direct-page-id} #{})]
+      (if (and (integer? current-id)
+               (not (contains? seen current-id))
+               (< depth 64))
+        (if-let [entity (d/entity db current-id)]
+          (let [parent-id (ref-entity-id (:block/parent entity))
+                pages (if (page-entity? entity) (conj pages current-id) pages)]
+            (recur parent-id (conj seen current-id) (inc depth) pages))
+          pages)
+        pages))))
+
+(defn- tx-page-uuids
+  "User-page ownership touched by a raw tx report, in either direction.
+
+  The index is derived at write time because reverse replay needs page
+  membership as it changed across moves, creation, and deletion."
+  [db-before db-after tx-data]
+  (let [touched (reduce
+                 (fn [ids datom]
+                   (let [ids (conj ids (:e datom))]
+                     (if (and (integer? (:v datom))
+                              (ref-attr? db-before db-after (:a datom)))
+                       (conj ids (:v datom))
+                       ids)))
+                 #{}
+                 tx-data)
+        page-ids (reduce
+                  (fn [pages entity-id]
+                    (reduce
+                     (fn [pages db]
+                       (into pages (containing-page-ids db entity-id)))
+                     pages
+                     [db-before db-after]))
+                  #{}
+                  touched)]
+    (into []
+          (keep (fn [page-id]
+                  (let [before-page (d/entity db-before page-id)
+                        after-page (d/entity db-after page-id)
+                        page-uuid (or (:block/uuid after-page) (:block/uuid before-page))]
+                    (when page-uuid (str page-uuid)))))
+          page-ids)))
 
 (defn- tx-log-entry [row]
   (cond-> {:t (aget row "t")
@@ -237,6 +330,68 @@
          (common/sql-exec sql
                           "select t, tx, outliner_op, tx_id from tx_log where t > ? order by t asc"
                           since-t))))
+
+(defn- history-entry [row]
+  (cond-> {:t (aget row "t")
+           :reverse-tx (aget row "reverse_tx")
+           :created-at (aget row "created_at")
+           :outliner-op (sql->outliner-op (aget row "outliner_op"))
+           :page-uuids (if-let [pages (aget row "page_uuids")]
+                         (into [] (filter some?) (js->clj (js/JSON.parse pages)))
+                         [])}
+    (some? (aget row "tx_id")) (assoc :tx-id (uuid (aget row "tx_id")))
+    (some? (aget row "username")) (assoc :username (aget row "username"))))
+
+(defn fetch-history-page [sql before-t min-created-at limit]
+  (mapv history-entry
+        (common/get-sql-rows
+         (common/sql-exec sql
+                          (str "select tx_log.t, tx_log.reverse_tx, tx_log.created_at, tx_log.outliner_op, tx_log.tx_id, tx_log.username,"
+                               " json_group_array(tx_page.page_uuid) as page_uuids"
+                               " from tx_log left join tx_page on tx_page.t = tx_log.t"
+                               " where tx_log.t <= ? and tx_log.created_at >= ?"
+                               " group by tx_log.t"
+                               " order by tx_log.t desc limit ?")
+                          before-t min-created-at limit))))
+
+(defn prune-history-before!
+  "Expire reverse replay data without deleting the forward sync journal."
+  [sql created-before]
+  (with-sql-transaction!
+   sql
+   (fn []
+     (common/sql-exec sql
+                      "delete from tx_page where t in (select t from tx_log where created_at < ?)"
+                      created-before)
+     (common/sql-exec sql
+                      "update tx_log set reverse_tx = null where created_at < ? and reverse_tx is not null"
+                      created-before))))
+
+(def history-retention-ms (* 365 24 60 60 1000))
+(def ^:private history-prune-interval-ms (* 24 60 60 1000))
+
+(defn prune-history-if-due!
+  [sql retention-ms now-ms]
+  (let [last-prune (some-> (get-meta sql :history-last-prune-at) (js/parseInt 10))]
+    (when (or (not (js/Number.isFinite last-prune))
+              (>= (- now-ms last-prune) history-prune-interval-ms))
+      (prune-history-before! sql (- now-ms retention-ms))
+      (set-meta! sql :history-last-prune-at now-ms))))
+
+(defn fetch-page-history-versions [sql page-uuid before-t min-created-at limit]
+  (mapv (fn [row]
+          (cond-> {:t (aget row "t")
+                   :created-at (aget row "created_at")
+                   :outliner-op (sql->outliner-op (aget row "outliner_op"))}
+            (some? (aget row "tx_id")) (assoc :tx-id (uuid (aget row "tx_id")))
+            (some? (aget row "username")) (assoc :username (aget row "username"))))
+        (common/get-sql-rows
+         (common/sql-exec sql
+                          (str "select tx_log.t, tx_log.created_at, tx_log.outliner_op, tx_log.tx_id, tx_log.username"
+                               " from tx_page join tx_log on tx_log.t = tx_page.t"
+                               " where tx_page.page_uuid = ? and tx_page.t <= ? and tx_log.created_at >= ?"
+                               " order by tx_page.t desc limit ?")
+                          page-uuid before-t min-created-at limit))))
 
 (defn fetch-tx-receipts [sql through tx-ids]
   (if (zero? through)
@@ -340,15 +495,21 @@
   (when-not (or (:db-sync/skip-tx-log? tx-meta)
                 (empty? tx-data))
     (let [created-at (common/now-ms)
+          _ (prune-history-if-due! sql history-retention-ms created-at)
           normalized-data (->> tx-data
                                (db-normalize/normalize-tx-data db-after db-before)
                                vec)
-          tx-str (common/write-transit normalized-data)]
+          reverse-data (->> tx-data
+                            (db-normalize/reverse-tx-data db-before db-after)
+                            vec)
+          tx-str (common/write-transit normalized-data)
+          reverse-tx-str (common/write-transit reverse-data)
+          page-uuids (tx-page-uuids db-before db-after tx-data)]
       (with-sql-transaction!
         sql
         (fn []
           (let [new-t (inc (get-t sql))]
-            (append-tx! sql new-t tx-str created-at (:outliner-op tx-meta) (:tx-id tx-meta))
+            (append-tx! sql new-t tx-str created-at (:outliner-op tx-meta) (:tx-id tx-meta) reverse-tx-str page-uuids (:username tx-meta))
             (set-t! sql new-t)
             ;; The report describes the graph mutation, including datoms
             ;; omitted or rewritten for transport.

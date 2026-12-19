@@ -34,6 +34,8 @@
 (def ^:private snapshot-upload-receipt-key :snapshot-upload-receipt)
 (def ^:private large-tx-min-items 500)
 (def ^:private large-tx-max-chunk-items 500)
+(def ^:private history-default-limit 1024)
+(def ^:private history-max-limit 4096)
 ;; 10m
 ;; (def ^:private snapshot-multipart-part-size (* 10 1024 1024))
 
@@ -799,7 +801,7 @@
   [sql db {:keys [tx-id outliner-op]}]
   (when tx-id
     (let [new-t (inc (storage/get-t sql))]
-      (storage/append-tx! sql new-t (protocol/tx->transit []) (common/now-ms) outliner-op tx-id)
+      (storage/append-tx! sql new-t (protocol/tx->transit []) (common/now-ms) outliner-op tx-id (protocol/tx->transit []) [])
       (storage/set-t! sql new-t)
       (when (nil? (storage/get-checksum sql))
         (storage/set-verified-checksum! sql (sync-checksum/recompute-checksum db)))
@@ -977,6 +979,51 @@
         (if (and ready-for-sync? (snapshot-upload-finished? self))
           (http/json-response :sync/pull (pull-response self since))
           (http/error-response "graph not ready" 409))))))
+
+(defn- history-query
+  [^js self ^js url]
+  (let [params (.-searchParams url)
+        raw-before (.get params "before")
+        raw-limit (.get params "limit")
+        before (if (some? raw-before) (parse-int raw-before) (t-now self))
+        limit (if (some? raw-limit) (parse-int raw-limit) history-default-limit)]
+    (when (and (number? before) (not (neg? before))
+               (number? limit) (pos? limit))
+      {:before before
+       :limit (min limit history-max-limit)
+       :min-created-at (- (common/now-ms) storage/history-retention-ms)})))
+
+(defn- handle-history-pull
+  [^js self request ^js url]
+  (let [graph-id (graph-id-from-request request)]
+    (if-let [{:keys [before limit min-created-at]} (history-query self url)]
+      (p/let [ready-for-sync? (<ready-for-sync? self graph-id)]
+        (if (and ready-for-sync? (snapshot-upload-finished? self))
+          (do
+            (storage/prune-history-if-due! (.-sql self) storage/history-retention-ms (common/now-ms))
+            (http/json-response :sync/history-pull
+                                {:type "history/pull/ok"
+                                 :txs (storage/fetch-history-page (.-sql self) before min-created-at limit)}))
+          (http/error-response "graph not ready" 409)))
+      (http/bad-request "invalid history query"))))
+
+(defn- handle-page-history
+  [^js self request ^js url]
+  (let [graph-id (graph-id-from-request request)
+        page-uuid (.get (.-searchParams url) "page")]
+    (if-let [{:keys [before limit min-created-at]}
+             (when (common-util/uuid-string? page-uuid)
+               (history-query self url))]
+      (p/let [ready-for-sync? (<ready-for-sync? self graph-id)]
+        (if (and ready-for-sync? (snapshot-upload-finished? self))
+          (do
+            (storage/prune-history-if-due! (.-sql self) storage/history-retention-ms (common/now-ms))
+            (http/json-response :sync/page-history
+                                {:type "history/page/ok"
+                                 :versions (storage/fetch-page-history-versions
+                                            (.-sql self) (string/lower-case page-uuid) before min-created-at limit)}))
+          (http/error-response "graph not ready" 409)))
+      (http/bad-request "invalid page history query"))))
 
 (defn- handle-sync-tx-receipts [^js self request ^js url]
   (let [params (.-searchParams url)
@@ -1348,6 +1395,12 @@
 
     :sync/pull
     (handle-sync-pull self request url)
+
+    :sync/history-pull
+    (handle-history-pull self request url)
+
+    :sync/page-history
+    (handle-page-history self request url)
 
     :sync/checksum-diagnostics
     (handle-sync-checksum-diagnostics self request)
