@@ -2464,7 +2464,7 @@ let on_keydown ev =
         ev.stop_immediate ();
         editor.click ())
         (Option.bind ev.target (fun target ->
-           target.Ui_services.query ".table-title-caption, .pv-scalar, .empty-text-btn"))
+           target.Ui_services.query ".ls-table-cell:scope [data-table-edit]"))
   end else if property_navigation_key ev then () else
   let control = control_target ev in
   if blocked_default ~control ev then begin

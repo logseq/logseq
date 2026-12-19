@@ -689,6 +689,7 @@ let closed_value_popup ~on_dismiss content =
 (* The label names an editable value for assistive technology. The
    displayed text is already readable, including links and line breaks. *)
 let value_attrs attrs = ("data-tooltip", "") :: attrs
+let edit_attrs attrs = ("data-table-edit", "true") :: value_attrs attrs
 
 let value_button ?data_attrs ~text ~on_press () : t =
   (* an empty value yields text:"" — a button with neither text nor
@@ -702,7 +703,7 @@ let value_button ?data_attrs ~text ~on_press () : t =
        ~style_class:(if empty then "pv-scalar pdf-export-exclude" else "pv-scalar")
        ~main:`start ~min_height:0 ~padding:0
        ~foreground:"var(--ls-primary-text-color)"
-       ~data_attrs:(value_attrs (Option.value data_attrs ~default:[])) ~on_press [Lui_elements.text ~value:text ~white_space:`pre_wrap []])
+       ~data_attrs:(edit_attrs (Option.value data_attrs ~default:[])) ~on_press [Lui_elements.text ~value:text ~white_space:`pre_wrap []])
 
 (* Empty block-backed text properties are still click targets, but their
    visible contents are blank outside the class-schema description
@@ -713,7 +714,7 @@ let blank_value_button ?data_attrs ~on_press () : t =
        ~label:(I18n.t "ui/empty")
        ~style_class:"pv-scalar pdf-export-exclude" ~main:`start ~min_height:20 ~padding:0
        ~foreground:"var(--ls-primary-text-color)"
-       ~data_attrs:(value_attrs (Option.value data_attrs ~default:[])) ~on_press [Lui_elements.text ~value:"" []])
+       ~data_attrs:(edit_attrs (Option.value data_attrs ~default:[])) ~on_press [Lui_elements.text ~value:"" []])
 
 (* cljs property-empty-text-value shows only the property icon or
    line-dashed glyph; "Empty" is an accessibility label, not text. *)
@@ -730,7 +731,7 @@ let empty_value_button ?data_attrs row ~on_press () : t =
        ~label:(I18n.t "ui/empty")
        ~style_class:"pv-scalar empty-text-btn pdf-export-exclude" ~main:`start ~min_height:0 ~padding:0
        ~foreground:"var(--ls-primary-text-color)"
-       ~data_attrs:(value_attrs (Option.value data_attrs ~default:[])) ~on_press [icon_el])
+       ~data_attrs:(edit_attrs (Option.value data_attrs ~default:[])) ~on_press [icon_el])
 
 (* text/number cell: ghost button <-> autofocused text_field *)
 let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ctx row : t =
@@ -1010,7 +1011,7 @@ let text_edit_cell ?(jump_target = true) ?(compact = false) ?successor_scope ctx
                         ~text:"" ~variant:`ghost ~grow:1.0
                         ~text_alignment:`start ~style_class:"pv-scalar"
                         ~main:`start ~min_height:24 ~min_width:0 ~padding:0
-                        ~foreground:"var(--ls-primary-text-color)" ~data_attrs:(value_attrs data_attrs)
+                        ~foreground:"var(--ls-primary-text-color)" ~data_attrs:(edit_attrs data_attrs)
                         ~on_press_detail:note_mouse_press
                         ~on_press:(fun _ -> press ())
                         [ column ~grow:1.0 ~min_width:0 [ content ] ])
@@ -2189,6 +2190,7 @@ let node_view ~positioned ?(jump_target = true) ?(surface = `Default) ?(bottom_p
         ~height:table_value_height ~min_height:table_value_height ~min_width:0
         ~padding:0 ~main:`start ~style:table_picker_style
         ~style_class:"empty-text-btn pdf-export-exclude"
+        ~data_attrs:["data-table-edit", "true"]
         ~on_press:(fun _ -> activate ()) []
     else
       Ui_components.button ~text:"" ~variant:`ghost
@@ -2478,7 +2480,8 @@ and table_many_text_values_view ~compact ctx row : t =
   Ui_parts.pressable ~on_press:(fun _ -> activate ())
     (Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
        (Lui_elements.row ~grow:1. ~min_width:0 ~height:32 ~cross:`center
-          ~flex_wrap:`nowrap ~accessibility_identifier:anchor_id value_parts)))
+          ~flex_wrap:`nowrap ~accessibility_identifier:anchor_id
+          ~data_attrs:["data-table-edit", "true"] value_parts)))
 
 (* :logseq.property/icon's editing cell is the icon picker, not a
    text/closed-value editor — the {:type :id} map value can't be
@@ -2527,7 +2530,8 @@ and icon_view ?(jump_target = true) ctx row : t =
          ~foreground:"var(--ls-primary-text-color)"
          ~text:(match icon with Some _ -> "" | None -> I18n.t "ui/empty")
          ~data_attrs:
-           [ ( "style"
+           [ ("data-table-edit", "true")
+           ; ( "style"
              , "height:auto;min-height:0;padding:0;line-height:20px;\
                 justify-content:flex-start" ) ]
          ~on_press:(fun _ -> activate ())

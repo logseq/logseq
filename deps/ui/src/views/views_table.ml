@@ -512,7 +512,7 @@ let block_title_cell inst item (c : V.column) : t =
       ~value:(reactive (fun hover focus -> if hover || focus then 48 else 0)
         (Signal.value hovered) (Signal.value focused))
       (press (row ~grow:1. ~min_width:0 ~height:32 ~cross:`center
-                ~style_class:"table-title-caption" [content])) in
+                ~data_attrs:["data-table-edit", "true"] [content])) in
   Ui_components.with_props
     [Ui_components.Prop.position `relative;Ui_components.Prop.overflow `hidden]
     (bind_edit @@ row ~cross:`center ~grow:1. ~min_width:0 ~height:32 ~max_height:32
@@ -2137,12 +2137,11 @@ let add_row_control inst : t =
     let editor () = Lui_elements.scoped (fun ctx ->
       let current = V.current_view inst in
       let input_id = Printf.sprintf "view-%d-add-row-input" inst.V.id in
-      let commit ~again =
+      let commit () =
         let s = V.get inst in
         match s.V.new_row_title with
         | Some title when current () && Ui_effect.alive ctx.Lui_ui.ui_scope ->
-            (* Clear before submitting so a subsequent blur cannot insert twice. *)
-            let repeat = again && s.V.filters = [] && String.trim s.V.input = "" in
+            let repeat = s.V.filters = [] && String.trim s.V.input = "" in
             set (if repeat then Some "" else None);
             if String.trim title <> "" then (V.ops ()).V.o_add_object ~title inst
         | _ -> ()
@@ -2150,15 +2149,14 @@ let add_row_control inst : t =
       Ui_services.dom_subscribe_field_key ~scope:ctx.Lui_ui.ui_scope ~identifier:input_id
         (function
           | "Escape" -> set None; true
-          | "Enter" -> commit ~again:true; true
+          | "Enter" -> commit (); true
           | _ -> false);
       strip [Ui_components.input ~accessibility_identifier:input_id
         ~label:(I.t "node/new") ~placeholder:(I.t "node/new")
         ~text:(reactive (fun s -> Option.value s.V.new_row_title ~default:"") (sig_of inst))
-        ~autofocus:true ~submit_on_blur:true ~grow:1. ~min_width:0 ~height:22
+        ~autofocus:true ~grow:1. ~min_width:0 ~height:22
         ~padding_horizontal:4 ~padding_vertical:0 ~border_width:0
-        ~on_input:(fun title -> set (Some title))
-        ~on_submit:(fun _ -> commit ~again:false) []]) in
+        ~on_input:(fun title -> set (Some title)) []]) in
     reactive ~equal:(fun a b -> Option.is_some a.V.new_row_title = Option.is_some b.V.new_row_title)
       (fun s -> match s.V.new_row_title with
         | None -> trigger (fun () -> set (Some ""))

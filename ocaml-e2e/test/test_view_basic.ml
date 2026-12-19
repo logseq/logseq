@@ -96,6 +96,12 @@ let () =
     let* () = new_row () in
     let* _ = E2e_assert.is_visible env ".ls-table-rows input:focus" in
     let* () = Util.press_seq env "Discard" in
+    let* () = Keyboard.tab env in
+    let draft = Pw.q env ".ls-table-rows input[aria-label='New node']" in
+    let* _ = E2e_assert.is_visible_l draft in
+    let* value = Pw.input_value_l draft in
+    Fest.equal value "Discard" Fest.expect;
+    let* () = Playwright.focus draft in
     let* () = Keyboard.esc env in
     let* () = E2e_assert.have_count env ".ls-view-body .ls-table-row" 2 in
     let* () = new_row () in
@@ -138,6 +144,60 @@ let () =
       ".ls-table-cell:focus:has(.table-block-title)") in
     let* () = Keyboard.enter env in
     let* _ = E2e_assert.is_visible env ".cp__right-sidebar.open" in
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "table-multi-value-edit-and-sidebar-scrolling" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* container = Ls_page.get_page_name env in
+    let tag = "table-many-notes" in
+    let* _ = Api.ls_api_call env "editor.createTag"
+      [| Api.str tag; Api.obj [ "tagProperties", Api.arr [|
+          Api.obj [ "name", Api.str "Annotations";
+                    "schema", Api.obj [ "type", Api.str "default"; "cardinality", Api.str "many" ] ]
+        |] ] |] in
+    let rec insert n =
+      if n = 0 then Js.Promise.resolve ()
+      else
+        let* _ = Api.ls_api_call env "editor.insertBlock"
+          [| Api.str container; Api.str (Printf.sprintf "Note %d #%s" n tag);
+             Api.obj [ "properties", Api.obj
+               [ "Annotations", Api.arr [| Api.str "Alpha"; Api.str "Beta" |] ] ] |] in
+        insert (n - 1)
+    in
+    let* () = insert 60 in
+    let* () = Ls_page.goto_page env tag in
+    let* () = Playwright.focus
+      (Playwright.locator_first (has_text env "+1" ".ls-table-row .ls-table-cell")) in
+    let* () = Keyboard.press env "F2" in
+    let* _ = E2e_assert.is_visible env ".ls-table-block textarea:focus" in
+    let* () = Keyboard.esc env in
+    let* page = Api.ls_api_call env "editor.getPage" [| Api.str tag |] in
+    let* _ = Api.ls_api_call env "editor.openInRightSidebar" [| Api.get_raw page "uuid" |] in
+    let* _ = E2e_assert.is_visible env ".sidebar-item-list .ls-table-row" in
+    let* (aligned : bool) = Pw.eval_js env
+      {|(async () => {
+        const sidebar = document.querySelector('.sidebar-item-list');
+        const main = document.getElementById('main-content-container');
+        const previous = main.scrollTop;
+        const top = sidebar.getBoundingClientRect().top;
+        const table = sidebar.querySelector('.ls-table-rows');
+        const header = table.querySelector('.ls-table-header');
+        sidebar.scrollTop += table.getBoundingClientRect().top - top + 150;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return table.getBoundingClientRect().top < top && main.scrollTop === previous &&
+          Math.abs(header.getBoundingClientRect().top - top) <= 1;
+      })()|} in
+    Fest.equal aligned true Fest.expect;
+    let* () = Pw.click env ".toggle-right-sidebar" in
+    let* () = Pw.click env ".ls-view-head button[aria-label='Search']" in
+    let* () = Pw.fill_l (Pw.q env "input[placeholder='Type to search']") "Note" in
+    let* () = Pw.click env ".ls-table-rows :text-is('New')" in
+    let* _ = E2e_assert.is_visible env ".ls-table-rows input:focus" in
+    let* () = Util.press_seq env "Outside results" in
+    let* () = Keyboard.enter env in
+    let* _ = E2e_assert.is_visible_l (has_text env "Outside results" ".cp__right-sidebar.open") in
     Fixtures.validate_graph env)
 
 let regex_quote s =

@@ -1642,10 +1642,13 @@ let add_new_object ?title inst =
           | Some _ ->
               load_view_data inst ~after:(fun () ->
                 let s = V.get inst in
-                if same_context () && s.V.view_error = None && not (V.more_object_rows inst s.V.data)
+                if same_context () && s.V.view_error = None
                    && (s.V.filters <> [] || String.trim s.V.input <> "")
                    && not (List.mem uuid (row_uuids_of s.V.data)) then begin
-                  Toast.success (I.t "view.table/row-outside-results");
+                  (* A partial page cannot tell us whether the new row matches. *)
+                  Toast.success (if V.more_object_rows inst s.V.data
+                    then I.t "view.table/row-added"
+                    else I.t "view.table/row-outside-results");
                   Sidebar_state.open_uuid (Option.get (Sidebar_state.current ())) uuid
                 end))
   in
