@@ -358,7 +358,11 @@ let interior_block ?siblings ~scope uuid =
       (match List.find_index (fun b -> b.Model.block_uuid = Some uuid) siblings with
        | Some i -> i > 0 && i < List.length siblings - 1
        | None -> false)
-  | None -> S.has_siblings_on_both_sides ~scope uuid
+  | None ->
+      (* Read-only previews can render a block without a backing outline. *)
+      (S.is_page_scope scope || Option.is_some (S.block_source scope)
+       || Option.is_some (S.builtin_blocks_in_scope scope))
+      && S.has_siblings_on_both_sides ~scope uuid
 
 let hide_empty_bullet ~scope uuid (b : Model.block) =
   not (S.can_fold_block b) && String.trim b.Model.block_title = ""
