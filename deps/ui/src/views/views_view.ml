@@ -695,7 +695,8 @@ let rec load_view_data ?(fetch_limit = 0) ?(row_offset = 0) ?(built_in=false)
               ->
               commit_watch ();
               finish (fun s ->
-                { s with V.data; blocks; columns; asset_class; all_props
+                let data, edited_row = V.reconcile_table_order s data in
+                { s with V.data; edited_row; blocks; columns; asset_class; all_props
                 ; table_offset = Option.map (fun _ -> table_offset) table_rows
                 ; props_loaded = state.V.props_loaded
                                  || (table_rows = None && not (ref_kind inst))

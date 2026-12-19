@@ -899,6 +899,128 @@ let () =
     (wide_page.w <= frame.w -. 2. *. geom.page_margin)
 
 let () =
+  let module Pdf = Host_pdf_viewer in
+  let key = Pdf.{ start_page = 1; end_page = 1; start_point = (0.1, 0.2); end_point = (0.4, 0.2) } in
+  let drag = Pdf.{ node = 1; area = false; x0 = 0.; y0 = 0.; x1 = 0.; y1 = 0.; live_selection = None } in
+  let calls = ref 0 in
+  let compute (key : Pdf.drag_selection_key) =
+    incr calls;
+    [ (key.start_page, [ `Assoc [ ("end", `Float (fst key.end_point)) ] ]) ]
+  in
+  let first = Pdf.cached_drag_selection drag key compute in
+  let second = Pdf.cached_drag_selection drag key compute in
+  let moved = Pdf.{ start_page = 1; end_page = 1; start_point = (0.1, 0.2); end_point = (0.5, 0.2) } in
+  ignore (Pdf.cached_drag_selection drag moved compute);
+  check "PDF live selection bounds are computed once for an unchanged pointer range"
+    (!calls = 2 && first == second)
+
+let () =
+  let module Pdf = Host_pdf_viewer in
+  let store = Lui_store.create () in
+  let id = 1 in
+  Lui_store.apply_op store (CreateExtension (id, "logseq-pdf", ""));
+  Lui_store.apply_op store
+    (SetExtensionProp (id, "attrs",
+       StringValue {|{"path":"selection-geometry-fixture.pdf","page":"1","scale":"page-actual"}|}));
+  let attrs = Option.get (Pdf.attrs_of store id) in
+  let state = { (Pdf.state_for id attrs) with page_count = 2 } in
+  Hashtbl.replace Pdf.states id state;
+  Hashtbl.replace state.page_sizes 1 (300., 200.);
+  Hashtbl.replace state.page_sizes 2 (300., 200.);
+  Fun.protect ~finally:(fun () -> Hashtbl.remove Pdf.states id) (fun () ->
+    let frame = Lui_scene.rect 0. 0. 640. 640. in
+    let geom = Pdf.geometry (Pdf.pdf_context 1. frame) attrs frame in
+    let pages = Pdf.pages_in_view state attrs geom in
+    let page1 = List.assoc 1 pages and page2 = List.assoc 2 pages in
+    let point (page : Lui_scene.rect) nx ny = (page.x +. nx *. page.w, page.y +. ny *. page.h) in
+    let key_between start finish =
+      Option.get
+        (Pdf.live_selection_key state attrs geom
+           Pdf.{ node = id; area = false;
+                 x0 = fst start; y0 = snd start; x1 = fst finish; y1 = snd finish;
+                 live_selection = None })
+    in
+    let forward = key_between (point page1 0.2 0.25) (point page1 0.7 0.25) in
+    let reverse = key_between (point page1 0.7 0.25) (point page1 0.2 0.25) in
+    let multiline = key_between (point page1 0.2 0.25) (point page1 0.7 0.65) in
+    let across = key_between (point page1 0.2 0.6) (point page2 0.7 0.25) in
+    let reverse_across = key_between (point page2 0.7 0.25) (point page1 0.2 0.6) in
+    check "PDF live selection geometry covers horizontal, reverse, multiline and cross-page drags"
+      (forward.start_page = 1 && forward.end_page = 1
+       && fst forward.start_point < fst forward.end_point
+       && snd forward.start_point = snd forward.end_point
+       && reverse.start_page = 1 && reverse.end_page = 1
+       && fst reverse.start_point > fst reverse.end_point
+       && multiline.start_page = 1 && multiline.end_page = 1
+       && snd multiline.start_point < snd multiline.end_point
+       && across.start_page = 1 && across.end_page = 2
+       && reverse_across.start_page = 2 && reverse_across.end_page = 1))
+
+let () =
+  let module Pdf = Host_pdf_viewer in
+  let store = Lui_store.create () in
+  let id = 1 in
+  Lui_store.apply_op store (CreateExtension (id, "logseq-pdf", ""));
+  Lui_store.apply_op store
+    (SetExtensionProp (id, "attrs",
+       StringValue {|{"path":"selection-paint-fixture.pdf","page":"1","scale":"page-actual"}|}));
+  let attrs = Option.get (Pdf.attrs_of store id) in
+  let state = Pdf.state_for id attrs in
+  Hashtbl.replace state.page_sizes 1 (300., 200.);
+  Fun.protect ~finally:(fun () -> Hashtbl.remove Pdf.states id) (fun () ->
+    let frame = Lui_scene.rect 0. 0. 640. 640. in
+    let ctx = Pdf.pdf_context 1. frame in
+    let geom = Pdf.geometry ctx attrs frame in
+    let page = Pdf.unscrolled_page state attrs geom 1 in
+    let node = Option.get (Lui_store.find_opt store id) in
+    let x0 = page.x +. 0.2 *. page.w and x1 = page.x +. 0.7 *. page.w in
+    let y = page.y +. 0.3 *. page.h in
+    let drag = Pdf.{ node = id; area = false; x0; y0 = y; x1; y1 = y; live_selection = None } in
+    state.drag <- Some drag;
+    let key = Option.get (Pdf.live_selection_key state attrs geom drag) in
+    let glyph_rect =
+      `Assoc [ "x1", `Float 0.22; "y1", `Float 0.25;
+               "x2", `Float 0.68; "y2", `Float 0.38;
+               "w", `Float 1.; "h", `Float 1. ]
+    in
+    drag.live_selection <- Some Pdf.{ cached_key = key; cached_pages = [ (1, [ glyph_rect ]) ] };
+    let paint_ops () = Pdf.paint ~repaint:ignore ctx store node frame in
+    let blue_fills ops =
+      List.filter_map
+        (function
+          | Lui_scene.Fill fill
+            when fill.fcolor.r = 59 && fill.fcolor.g = 130
+                 && fill.fcolor.b = 246 && fill.fcolor.a = 70 -> Some fill.frect
+          | _ -> None)
+        ops
+    in
+    let close a b = abs_float (a -. b) < 0.001 in
+    let rect_close (a : Lui_scene.rect) (b : Lui_scene.rect) =
+      close a.Lui_scene.x b.x && close a.y b.y && close a.w b.w && close a.h b.h
+    in
+    let has_rect ops expected = List.exists (fun actual -> rect_close actual expected) (blue_fills ops) in
+    let expected_selection = Option.get (Pdf.highlight_rect page glyph_rect) in
+    check "A horizontal PDF drag paints cached glyph bounds before mouse-up"
+      (has_rect (paint_ops ()) expected_selection);
+    state.drag <- None;
+    let area_rect = Pdf.master_rect_json page 0.2 0.3 0.7 0.65 in
+    state.menu <-
+      Some Pdf.{ node = id; hl_id = ""; copy_text = None; pending_text = None;
+                 pending_area =
+                   Some Pdf.{ pending_area_id = "area"; pending_area_page = 1;
+                              pending_area_rect = area_rect; pending_area_png = "" };
+                 menu_x = 0.; menu_y = 0. };
+    let expected_area =
+      Lui_scene.rect (page.x +. 0.2 *. page.w) (page.y +. 0.3 *. page.h)
+        (0.5 *. page.w) (0.35 *. page.h)
+    in
+    check "A pending PDF area remains painted while its color palette is open"
+      (has_rect (paint_ops ()) expected_area);
+    state.menu <- None;
+    check "Dismissing a pending PDF area also removes its preview"
+      (blue_fills (paint_ops ()) = []))
+
+let () =
   let module Viewer = Host_pdf_viewer in
   let store = Lui_store.create () in
   Lui_store.apply_op store (CreateExtension (1, "logseq-pdf", ""));
@@ -929,6 +1051,23 @@ let () =
        && List.mem "more" buttons = (layout.overflow_actions <> [])
        && List.mem "zoom-out" buttons = List.mem "zoom-in" buttons)
   done
+
+let () =
+  let open Model in
+  let block = empty_block ~uuid:"area" ~title:"Date" ~is_page:false in
+  let preview w h =
+    let hl_bounding = { hl_x1 = 20.; hl_y1 = 8.; hl_x2 = 20. +. w; hl_y2 = 8. +. h;
+                        hl_w = 800.; hl_h = 1200. } in
+    let hl = { hl_bounding; hl_id = None; hl_page = 1; hl_rects = [];
+               hl_text = ""; hl_image = Some 1L; hl_color = None } in
+    Pdf_annotation.preview_size { block with block_hl = Some hl }
+  in
+  check "Area annotations reserve the crop aspect ratio before image decoding"
+    (preview 600. 300. None = (Some 320, Some 160)
+     && preview 300. 600. None = (Some 100, Some 200)
+     && preview 64. 32. None = (Some 64, Some 32)
+     && preview 64. 32. (Some 200) = (Some 200, Some 100)
+     && preview 0. 50. None = (None, None))
 
 let () =
   let open Pdf in
@@ -3474,7 +3613,7 @@ let check_pdf_page_shortcuts () =
     let focused_space = press space " " 0 in
     let focused_space_scroll = state.scroll_y in
     Lui_window.Ui.set_focused ui store 0;
-    state.drag <- Some Pdf.{ node = id; area = false; x0 = 0.; y0 = 0.; x1 = 0.; y1 = 0. };
+    state.drag <- Some Pdf.{ node = id; area = false; x0 = 0.; y0 = 0.; x1 = 0.; y1 = 0.; live_selection = None };
     state.scroll_y <- 0.;
     let drag_arrow = press arrow_down "ArrowDown" 0 in
     let drag_scroll = state.scroll_y in

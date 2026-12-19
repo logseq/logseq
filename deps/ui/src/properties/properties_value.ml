@@ -119,12 +119,12 @@ let () = Editor_state.close_property_editor := fun () -> !close_editor ()
 
 let set_scalar ctx ~ident ~value =
   ignore (let* _ = D.set_block_property ~block_uuid:ctx.block_uuid ~ident ~value in
-    S.refresh_entity ctx.block_uuid;
+    ctx.refresh ();
     Js.Promise.resolve ())
 
 let set_picker_value ctx ~ident ~value =
   ignore (let* _ = D.batch_set_property ~block_uuids:[ctx.block_uuid] ~ident ~value in
-    S.refresh_entity ctx.block_uuid;
+    ctx.refresh ();
     Js.Promise.resolve ())
 
 let select_reference ctx row id =
@@ -144,26 +144,19 @@ let save_text_value ctx row new_title =
   let ident = D.row_ident row |> Option.value ~default:"" in
   let value = D.row_value row in
   let title = String.trim new_title in
-  if title = "" then (
-    match D.ref_uuid value with
-    | Some uuid ->
-        D.delete_property_value ~block_uuid:ctx.block_uuid ~ident
-          ~value:(W.Uuid uuid)
-        |> ignore
-    | None when D.row_many row -> ()
-    | None ->
-        D.remove_block_property ~block_uuid:ctx.block_uuid ~ident
-        |> ignore;
-        S.refresh_all ())
-  else
-    match D.ref_uuid value with
-    | Some uuid ->
-        D.save_block ~uuid ~title |> ignore
-    | None ->
-        D.create_property_text_block ~block_uuid:ctx.block_uuid ~ident
-          ~title ~new_block_id:(Ui_services.env_random_uuid ()) ()
-        |> ignore;
-        S.refresh_all ()
+  let write action =
+    ignore (let* _ = action in
+      ctx.refresh ();
+      Js.Promise.resolve ()) in
+  match title, D.ref_uuid value with
+  | "", Some uuid ->
+      write (D.delete_property_value ~block_uuid:ctx.block_uuid ~ident ~value:(W.Uuid uuid))
+  | "", None when D.row_many row -> ()
+  | "", None -> write (D.remove_block_property ~block_uuid:ctx.block_uuid ~ident)
+  | _, Some uuid -> write (D.save_block ~uuid ~title)
+  | _, None ->
+      write (D.create_property_text_block ~block_uuid:ctx.block_uuid ~ident
+        ~title ~new_block_id:(Ui_services.env_random_uuid ()) ())
 
 let commit_or_cancel ctx row value =
   let ident = D.row_ident row |> Option.value ~default:"" in
@@ -171,7 +164,7 @@ let commit_or_cancel ctx row value =
   | "number" -> (
       if String.trim value = "" then
         ignore (let* _ = D.remove_block_property ~block_uuid:ctx.block_uuid ~ident in
-          S.refresh_entity ctx.block_uuid;
+          ctx.refresh ();
           Js.Promise.resolve ())
       else
         match D.number_of_text value with
@@ -183,10 +176,9 @@ let commit_or_cancel ctx row value =
           D.remove_block_property ~block_uuid:ctx.block_uuid ~ident
         else D.set_block_property ~block_uuid:ctx.block_uuid ~ident ~value:(W.String value)
         in
-        S.refresh_entity ctx.block_uuid;
+        ctx.refresh ();
         Js.Promise.resolve ())
-  | _ -> save_text_value ctx row value;
-  ctx.refresh ()
+  | _ -> save_text_value ctx row value
 
 (* ---------- date / datetime ---------- *)
 
@@ -1955,7 +1947,7 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
                                         let keys = if remove then List.filter ((<>) key) keys
                                           else if many then key :: List.filter ((<>) key) keys else [key] in
                                         if alive_popup () then Runtime.signal_set selected keys;
-                                        S.refresh_entity ctx.block_uuid;
+                                        ctx.refresh ();
                                         if not many || keys = [] then close ();
                                         Js.Promise.resolve ())))
                              | None -> None))
@@ -1964,7 +1956,7 @@ let closed_value_view ?(jump_target = true) ?(icon_size = 18.) ~positioned ~tabl
                    let items = if many || D.value_empty_p current then items else items @ [ Sel.item ~icon:"x" (I18n.t "property/clear-value")
                        (fun () ->
                           ignore (let* _ = D.remove_block_property ~block_uuid:ctx.block_uuid ~ident in
-                                  S.refresh_entity ctx.block_uuid;
+                                  ctx.refresh ();
                                   Js.Promise.resolve ());
                           close ()) ] in
                    if alive_popup () then (
@@ -2069,7 +2061,7 @@ let node_view ~positioned ?(jump_target = true) ?(surface = `Default) ?(bottom_p
                      if not many || (table_view && remove
                        && List.length (D.value_elems !opening_value) <= 1)
                      then close ());
-                   S.refresh_entity ctx.block_uuid;
+                   ctx.refresh ();
                    Js.Promise.resolve ()));
              let load () =
                let opening, initial_choices, on_search, expand =
@@ -2098,7 +2090,7 @@ let node_view ~positioned ?(jump_target = true) ?(surface = `Default) ?(bottom_p
                           (fun () ->
                             ignore (let* _ = D.remove_block_property ~block_uuid:ctx.block_uuid ~ident in
                               close ();
-                              S.refresh_entity ctx.block_uuid;
+                              ctx.refresh ();
                               Js.Promise.resolve ()))]
                    in
                    opening_value := value;
@@ -2260,7 +2252,7 @@ let many_number_values_view ~jump_target ctx row : t =
         ignore (Js.Promise.then_ (fun _ ->
           if not (owned ()) then Js.Promise.resolve () else
           let* _ = read_selected () in
-          if owned () then S.refresh_entity ctx.block_uuid;
+          if owned () then ctx.refresh ();
           Js.Promise.resolve ()) action)
       in
       let pick id =
@@ -2308,6 +2300,11 @@ let rec view ?panel_active ?(jump_target = true) ?(positioned = false) ?(table_v
     ?(bottom_pill = false) ?(bottom_expanded = false) ?(positioned_icon_size = 18.)
     ?(panel_indent = false) ~(hover : bool Signal.state option)
     ctx row : t =
+  let refresh () =
+    S.refresh_entity ctx.block_uuid;
+    if table_view then ctx.refresh ()
+  in
+  let ctx = { ctx with refresh } in
   let row' = D.row_with_effective_value row in
   let ty = D.row_type row' in
   let ident = D.row_ident row' |> Option.value ~default:"" in

@@ -1867,6 +1867,14 @@ let test_cmdk_view () =
     (Cmdk_state.item_dom_key i1 <> Cmdk_state.item_dom_key i2);
   check "dom key stable"
     (Cmdk_state.item_dom_key i1 = Cmdk_state.item_dom_key i1);
+  check "highlight identity survives result positions"
+    (Cmdk_state.same_item_identity
+       { i1 with Cmdk_state.ikey = "node-u-0" }
+       { i1 with Cmdk_state.ikey = "node-u-4" });
+  check "highlight identity rejects another target"
+    (not
+       (Cmdk_state.same_item_identity i1
+          { i1 with Cmdk_state.act = Cmdk_state.Open_page "other" }));
   (* node_exists suppresses the Create row *)
   let source_rows =
     [ wmap [ "block/uuid", Wire.Uuid "u"
@@ -1884,19 +1892,19 @@ let test_cmdk_view () =
     Cmdk_state.upsert_create
       { Cmdk_state.initial_view with input = "x"; groups = [ g1 ] }
   in
-  check "upsert create after first page unfiltered"
+  check "upsert create follows the matching group unfiltered"
     (List.length v2.groups = 1
     && List.map (fun (it : Cmdk_state.item) -> it.gid) (List.hd v2.groups).gitems
-       = [ Cmdk_state.G_nodes; Cmdk_state.G_create; Cmdk_state.G_nodes ]);
+       = [ Cmdk_state.G_nodes; Cmdk_state.G_nodes; Cmdk_state.G_create ]);
   let v3 =
     Cmdk_state.upsert_create
       { Cmdk_state.initial_view with input = "x"; groups = [ g1 ]
                                    ; filter = Some Cmdk_state.G_nodes }
   in
-  check "upsert create after first page when filtered"
+  check "upsert create follows the matching group when filtered"
     (List.length v3.groups = 1
     && List.map (fun (it : Cmdk_state.item) -> it.gid) (List.hd v3.groups).gitems
-       = [ Cmdk_state.G_nodes; Cmdk_state.G_create; Cmdk_state.G_nodes ]);
+       = [ Cmdk_state.G_nodes; Cmdk_state.G_nodes; Cmdk_state.G_create ]);
   let source_row title = wmap
     ["block/uuid", Wire.Uuid title; "page?", Wire.Bool true;
      "block.temp/original-title", Wire.String title] in
@@ -1910,7 +1918,7 @@ let test_cmdk_view () =
       (List.concat_map (fun (group : Cmdk_state.group) ->
         List.map (fun (item : Cmdk_state.item) -> item.gid) group.gitems) result.groups = expected))
     ["Source", ["Source archive"; "Source notes"],
-        [Cmdk_state.G_nodes; Cmdk_state.G_create; Cmdk_state.G_nodes];
+        [Cmdk_state.G_nodes; Cmdk_state.G_nodes; Cmdk_state.G_create];
      "Source", ["Source"; "Source archive"], [Cmdk_state.G_nodes; Cmdk_state.G_nodes];
      "Source", [], [Cmdk_state.G_create];
      "", [], []]
@@ -2009,6 +2017,94 @@ let test_cmdk_filter_dispatch ~finish =
       C.services_ref := previous_services;
       Signal.stabilize scheduler;
       finish ())))) )
+
+let test_cmdk_enter_pending ~finish =
+  let module C = Cmdk_state in
+  let previous_services = !C.services_ref in
+  let previous_hash = Ui_services.nav_hash () in
+  let scheduler = Signal.scheduler () in
+  let base = Cmdk_host.services () in
+  let timers = ref [] and created = ref [] in
+  let hit_search, release_hit, _ = Ui_task.pending () in
+  let create_search, _, _ = Ui_task.pending () in
+  let row uuid title =
+    wmap
+      [ "block/uuid", Wire.Uuid uuid
+      ; "block/title", Wire.String title
+      ; "page?", Wire.Bool true ]
+  in
+  let services =
+    { base with
+      repo = (fun () -> Some "cmdk-fixture")
+    ; exit_edit = (fun () -> ())
+    ; mark_nav = (fun () -> ())
+    ; nav_hash = Fun.id
+    ; set_input_value = (fun _ -> ())
+    ; focus_search_input = (fun () -> ())
+    ; focus_input_init = (fun _ -> ())
+    ; scroll_row_index = (fun _ -> ())
+    ; reset_search_scroll = (fun () -> ())
+    ; set_timeout = (fun f ms -> timers := (ms, f) :: !timers)
+    ; create_page_op =
+        (fun title ->
+          created := title :: !created;
+          base.create_page_op title)
+    ; invoke =
+        (fun name args ->
+          match name, args with
+          | "thread-api/search-blocks", [_; Wire.String "needle"; _] -> hit_search
+          | "thread-api/search-blocks", [_; Wire.String "brand new"; _] -> create_search
+          | "thread-api/search-blocks", [_; Wire.String _; _] ->
+              Ui_task.resolve (wmap [ "items", Wire.Array []; "matched-count", Wire.Int 0 ])
+          | _ -> Ui_task.resolve (Wire.Array [])) }
+  in
+  C.services_ref := Some services;
+  let st = C.make ~register:false scheduler services in
+  let fire_debounce () =
+    List.iter
+      (fun (ms, f) -> if ms = C.search_debounce_ms then f ())
+      (List.rev !timers)
+  in
+  let cancel_pending label cancel =
+    let other = C.make ~register:false scheduler services in
+    C.set other { C.initial_view with open_ = true; filter = Some C.G_nodes };
+    C.on_input other "brand new";
+    C.run_highlighted other;
+    cancel other;
+    check label (!(other.pending_enter) = None && !created = []);
+    C.close other
+  in
+  cancel_pending "Changing input cancels deferred Enter" (fun s -> C.on_input s "changed");
+  cancel_pending "Dismissing a filter cancels deferred Enter" (fun s -> ignore (C.clear_or_close s));
+  cancel_pending "Hovering Create cannot redirect an earlier Enter" (fun s -> C.set_hl s 0 true);
+  C.set st { C.initial_view with open_ = true };
+  C.on_input st "needle";
+  C.run_highlighted st;
+  check "Fast Enter is held instead of creating while search is pending"
+    (!created = [] && !(st.C.pending_enter) <> None && (C.get st).open_);
+  fire_debounce ();
+  release_hit
+    (wmap
+       [ "items", Wire.Array [ row "page-hit" "Needle" ]
+       ; "matched-count", Wire.Int 1 ]);
+  ignore (Ui_services.timers_timeout (fun () ->
+      check "Fast Enter opens the arriving match"
+        (!created = [] && not (C.get st).open_
+         && Str_util.contains (Ui_services.nav_hash ()) "page/page-hit");
+      (* Explicitly focusing Create still means creation, even while the
+         worker search for that input is unresolved. *)
+      let explicit = C.make ~register:false scheduler services in
+      Ui_services.nav_set_hash "#/";
+      C.set explicit { C.initial_view with open_ = true };
+      C.on_input explicit "brand new";
+      C.move_hl explicit 1;
+      C.run_highlighted explicit;
+      check "Explicit Create remains immediate while search is pending"
+        (!created = [ "brand new" ]);
+      C.services_ref := previous_services;
+      Ui_services.nav_set_hash previous_hash;
+      Signal.stabilize scheduler;
+      finish ()) 0)
 
 let test_cmdk_empty_page_url ~finish =
   let module C = Cmdk_state in
@@ -3254,6 +3350,24 @@ let vget inst =
   Views_state.get inst
 
 let test_views_state () =
+  let module V = Views_state in
+  let flat rows = Views_wire.VFlat
+    { rows; count = List.length rows; previews = Hashtbl.create 0; qprops = [] } in
+  let table = { (V.empty_vstate ()) with data = flat ["a"; "b"; "c"];
+    sorting = V.default_sorting } in
+  let edited = V.pin_edited_row table "b" in
+  let refreshed = flat ["b"; "a"; "c"] in
+  let explicit = Option.get (Views_wire.decode_view_ent (wmap
+    ["block/uuid", Wire.Uuid "view";
+     "logseq.property.table/sorting", V.sorting_to_wire V.default_sorting])) in
+  check "An edited task keeps its position through consecutive implicit sort refreshes"
+    (V.reconcile_table_order edited refreshed = (table.data, Some ("b", 1)));
+  check "Leaving the table, explicit sorting and grouping honor server order"
+    (List.for_all (fun state -> V.reconcile_table_order state refreshed = (refreshed, None))
+       [table; { edited with view_ent = Some explicit };
+        { edited with group_by = Some "status" }]);
+  check "An edited row removed by a filter stays removed"
+    (V.reconcile_table_order edited (flat ["a"]) = (flat ["a"], None));
   let s =
     [ { Views_state.s_id = "block/title"; s_asc = true }
     ; { s_id = "p/x"; s_asc = false } ]
@@ -6144,6 +6258,7 @@ let () =
   Theme_web_test.custom_css_graph_switch ~finish:(fun () ->
   test_cards_retry ~finish:(fun () ->
   test_cmdk_filter_dispatch ~finish:(fun () ->
+  test_cmdk_enter_pending ~finish:(fun () ->
   test_cmdk_block_reveal ~finish:(fun () ->
   test_cmdk_empty_page_url ~finish:(fun () ->
   test_cmdk_sidebar_recents ~finish:(fun () ->
@@ -6157,4 +6272,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ())))))))))))))))
+          test_editor_cmds ()))))))))))))))))

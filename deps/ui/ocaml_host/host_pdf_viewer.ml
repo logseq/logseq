@@ -38,6 +38,18 @@ type geometry = {
   device_scale : float;
 }
 
+type drag_selection_key = {
+  start_page : int;
+  end_page : int;
+  start_point : float * float;
+  end_point : float * float;
+}
+
+type drag_selection_cache = {
+  cached_key : drag_selection_key;
+  cached_pages : (int * Yojson.Safe.t list) list;
+}
+
 type drag = {
   node : int;
   area : bool;
@@ -45,12 +57,13 @@ type drag = {
   y0 : float;
   mutable x1 : float;
   mutable y1 : float;
+  mutable live_selection : drag_selection_cache option;
 }
 
 type pending_area_payload = {
   pending_area_id : string;
   pending_area_page : int;
-  pending_area_rect : string;
+  pending_area_rect : Yojson.Safe.t;
   pending_area_png : string;
 }
 
@@ -675,6 +688,98 @@ let highlight_rect page value =
 let locate_box page (x1, y1, x2, y2) =
   rect (page.x +. x1 *. page.w) (page.y +. y1 *. page.h)
     ((x2 -. x1) *. page.w) ((y2 -. y1) *. page.h)
+
+let selection_fields attrs page_number (x0, y0) (x1, y1) =
+  match json_parse (Host_pdf.selection_json attrs.path page_number x0 y0 x1 y1) with
+  | Some (`Assoc fields) -> fields
+  | _ -> []
+
+let selection_text fields =
+  match List.assoc_opt "text" fields with
+  | Some (`String text) -> text
+  | _ -> ""
+
+let selection_in_page attrs page_number start finish =
+  try
+    let fields = selection_fields attrs page_number start finish in
+    let text = Pdf_selection_text.normalize (selection_text fields) in
+    if String.trim text = "" then None else Some (text, fields)
+  with _ -> None
+
+let cross_page_selection attrs ((page0, _) as start) ((page1, _) as finish) =
+  let first, last = if page0 < page1 then start, finish else finish, start in
+  try
+    let fragments =
+      Host_pdf.selection_across_pages_json attrs.path first last
+      |> List.map (fun json ->
+           match json_parse json with Some (`Assoc fields) -> fields | _ -> [])
+    in
+    let text =
+      List.map selection_text fragments
+      |> List.filter (fun text -> String.trim text <> "")
+      |> String.concat "\n" |> Pdf_selection_text.normalize
+    in
+    if String.trim text = "" then None
+    else
+      let pages = List.mapi (fun offset fields ->
+        fst first + offset, highlight_rect_values fields) fragments in
+      Some (text, pages)
+  with _ -> None
+
+let selection_pages_for_key attrs key =
+  if key.start_page <> key.end_page then
+    match cross_page_selection attrs
+        (key.start_page, key.start_point) (key.end_page, key.end_point) with
+    | Some (_, pages) -> pages
+    | None -> []
+  else
+    match selection_in_page attrs key.start_page key.start_point key.end_point with
+    | Some (_, fields) -> [ key.start_page, highlight_rect_values fields ]
+    | None -> []
+
+let live_selection_key state attrs geom drag =
+  match page_at state attrs geom drag.x0 drag.y0 with
+  | None -> None
+  | Some (start_page, start_bounds) ->
+      let end_page, end_bounds =
+        match page_at state attrs geom drag.x1 drag.y1 with
+        | Some (end_page, end_bounds) when not attrs.highlight_mode && end_page <> start_page ->
+            end_page, end_bounds
+        | _ -> start_page, start_bounds
+      in
+      Some
+        { start_page; end_page;
+          start_point = pdf_point start_bounds ~x:drag.x0 ~y:drag.y0;
+          end_point = pdf_point end_bounds ~x:drag.x1 ~y:drag.y1 }
+
+let cached_drag_selection drag key compute =
+  match drag.live_selection with
+  | Some cached when cached.cached_key = key -> cached.cached_pages
+  | _ ->
+      let pages = compute key in
+      drag.live_selection <- Some { cached_key = key; cached_pages = pages };
+      pages
+
+let live_drag_selection state attrs geom drag =
+  if drag.area || (drag.x0 = drag.x1 && drag.y0 = drag.y1) then []
+  else
+    match live_selection_key state attrs geom drag with
+    | None -> []
+    | Some key -> cached_drag_selection drag key (selection_pages_for_key attrs)
+
+let selection_fill_ops page rects alpha =
+  rects
+  |> List.filter_map (highlight_rect page)
+  |> List.map (fun box -> solid_fill (color 59 130 246 70) box alpha)
+
+let pending_area_ops state node_id page_number page alpha =
+  match state.menu with
+  | Some menu when menu.node = node_id -> (
+      match menu.pending_area with
+      | Some area when area.pending_area_page = page_number ->
+          selection_fill_ops page [area.pending_area_rect] alpha
+      | _ -> [])
+  | _ -> []
 
 let apply_reveal state attrs geom =
   match state.reveal with
@@ -1760,6 +1865,11 @@ let paint ~repaint ctx store node frame =
       state.scroll_x <- Float.max 0. state.scroll_x;
       normalize_scroll state attrs geom;
       let pages = pages_in_view state attrs geom in
+      let live_selection =
+        match state.drag with
+        | Some drag -> live_drag_selection state attrs geom drag
+        | None -> []
+      in
       remember_anchor_scale state attrs geom;
       if not (List.mem_assoc (current_page state attrs) pages) then
         report_viewport_page id state attrs geom.content pages;
@@ -1805,14 +1915,16 @@ let paint ~repaint ctx store node frame =
         @ (match state.selection with
            | None -> []
            | Some selection ->
-               Option.value (List.assoc_opt page_number selection.pages) ~default:[]
-               |> List.filter_map (highlight_rect page_dst)
-               |> List.map (fun box -> solid_fill (color 59 130 246 70) box alpha))
+               selection_fill_ops page_dst
+                 (Option.value (List.assoc_opt page_number selection.pages) ~default:[]) alpha)
+        @ pending_area_ops state id page_number page_dst alpha
+        @ selection_fill_ops page_dst
+            (Option.value (List.assoc_opt page_number live_selection) ~default:[]) alpha
       in
       let drag_ops =
         match state.drag with
         | None -> []
-        | Some drag ->
+        | Some drag when drag.area ->
             (match List.find_opt (fun (_, page) -> inside page drag.x0 drag.y0) pages with
              | None -> []
              | Some (_, page) when inside geom.content drag.x0 drag.y0 ->
@@ -1823,6 +1935,7 @@ let paint ~repaint ctx store node frame =
                  if right -. x < 1. || bottom -. y < 1. then []
                  else [ solid_fill (color 59 130 246 70) (rect x y (right -. x) (bottom -. y)) alpha ]
              | Some _ -> [])
+        | Some _ -> []
       in
       let clip = Push_clip { crect = geom.content; cradii = (0., 0., 0., 0.); ccontinuous = false } in
       let plan, buttons = toolbar_buttons ctx state attrs frame in
@@ -1970,13 +2083,14 @@ let payload_text payload =
   | _ -> None
 
 let emit_pending_area store node_id color area =
+  let rect = Yojson.Safe.to_string area.pending_area_rect in
   emit store node_id "pdf-hl-area"
     [ "\"id\":\"" ^ area.pending_area_id ^ "\"";
       "\"page\":" ^ string_of_int area.pending_area_page;
       "\"color\":\"" ^ color ^ "\"";
       "\"text\":\"\"";
-      "\"bounding\":" ^ area.pending_area_rect;
-      "\"rects\":[" ^ area.pending_area_rect ^ "]";
+      "\"bounding\":" ^ rect;
+      "\"rects\":[" ^ rect ^ "]";
       "\"png\":\"" ^ area.pending_area_png ^ "\"" ]
 
 let run_menu_action store node_id action ?menu hl_id =
@@ -2027,10 +2141,10 @@ let change_scale attrs current_fit delta =
   Printf.sprintf "%.2f" next
 
 let master_rect_json page x1 y1 x2 y2 =
-  Printf.sprintf
-    "{\"x1\":%.6f,\"y1\":%.6f,\"x2\":%.6f,\"y2\":%.6f,\"w\":%.6f,\"h\":%.6f}"
-    (x1 *. page.w) (y1 *. page.h) (x2 *. page.w) (y2 *. page.h)
-    page.w page.h
+  `Assoc
+    [ "x1", `Float (x1 *. page.w); "y1", `Float (y1 *. page.h);
+      "x2", `Float (x2 *. page.w); "y2", `Float (y2 *. page.h);
+      "w", `Float page.w; "h", `Float page.h ]
 
 let scale_position_rect page json =
   match json with
@@ -2041,13 +2155,7 @@ let scale_position_rect page json =
         | Some (`Int value) -> float value
         | _ -> 0.
       in
-      `Assoc
-        [ "x1", `Float (number "x1" *. page.w);
-          "y1", `Float (number "y1" *. page.h);
-          "x2", `Float (number "x2" *. page.w);
-          "y2", `Float (number "y2" *. page.h);
-          "w", `Float page.w;
-          "h", `Float page.h ]
+      master_rect_json page (number "x1") (number "y1") (number "x2") (number "y2")
   | _ -> json
 
 let scale_position_fields page fields =
@@ -2063,50 +2171,17 @@ let scale_position_fields page fields =
   | Some (`List rects) -> replace "rects" (`List (List.map (scale_position_rect page) rects)) fields
   | _ -> fields
 
-let selection_fields attrs page_number (x0, y0) (x1, y1) =
-  match json_parse (Host_pdf.selection_json attrs.path page_number x0 y0 x1 y1) with
-  | Some (`Assoc fields) -> fields
-  | _ -> []
-
-let selection_text fields =
-  match List.assoc_opt "text" fields with
-  | Some (`String text) -> text
-  | _ -> ""
-
 let selection_payload attrs page_number page x0 y0 x1 y1 =
-  try
-    let fields = selection_fields attrs page_number
-        (pdf_point page ~x:x0 ~y:y0) (pdf_point page ~x:x1 ~y:y1) in
-    let text = Pdf_selection_text.normalize (selection_text fields) in
-    if String.trim text = "" then None
-    else
+  match selection_in_page attrs page_number
+      (pdf_point page ~x:x0 ~y:y0) (pdf_point page ~x:x1 ~y:y1) with
+  | None -> None
+  | Some (text, fields) ->
       let fields = List.filter (fun (key, _) -> key <> "text") fields in
       Some (Yojson.Safe.to_string (`Assoc
         ([ "id", `String (Host.random_uuid ());
            "page", `Int page_number;
            "color", `String attrs.last_color;
            "text", `String text ] @ scale_position_fields page fields)))
-  with _ -> None
-
-let cross_page_selection attrs ((page0, _) as start) ((page1, _) as finish) =
-  let first, last = if page0 < page1 then start, finish else finish, start in
-  try
-    let fragments =
-      Host_pdf.selection_across_pages_json attrs.path first last
-      |> List.map (fun json ->
-           match json_parse json with Some (`Assoc fields) -> fields | _ -> [])
-    in
-    let text =
-      List.map selection_text fragments
-      |> List.filter (fun text -> String.trim text <> "")
-      |> String.concat "\n" |> Pdf_selection_text.normalize
-    in
-    if String.trim text = "" then None
-    else
-      let pages = List.mapi (fun offset fields ->
-        fst first + offset, highlight_rect_values fields) fragments in
-      Some (text, pages)
-  with _ -> None
 
 let base64_encode input =
   let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/" in
@@ -2371,8 +2446,9 @@ let handle_key store ~ui ~scale ~rect_of ?key_name input =
           Some ()
         end else
           let state = Hashtbl.find states id in
-          if state.selection = None && state.menu = None then None
+          if state.drag = None && state.selection = None && state.menu = None then None
           else begin
+            state.drag <- None;
             state.selection <- None;
             state.menu <- None;
             Some ()
@@ -2473,7 +2549,7 @@ let handle_input store ~scale ~rect_of ~hit_path input =
               let dx = x *. scale and dy = y *. scale in
               let area = attrs.can_annotate && (attrs.area_mode || mods.meta || mods.shift) in
               state.selection <- None;
-              state.drag <- Some { node = id; area; x0 = dx; y0 = dy; x1 = dx; y1 = dy };
+              state.drag <- Some { node = id; area; x0 = dx; y0 = dy; x1 = dx; y1 = dy; live_selection = None };
               true))
   | Lui_window.Input.Move (x, y) -> (
       last_pointer := (x, y);

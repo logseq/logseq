@@ -13,6 +13,8 @@ type feature = string (* "all-pages" | "class-objects" | "query-result" ... *)
 
 type sort_item = { s_id : string; s_asc : bool }
 
+let default_sorting = [ { s_id = "block/updated-at"; s_asc = false } ]
+
 type filter_clause =
   { c_prop : string (* property ident or built-in column id *)
   ; c_op : string
@@ -68,6 +70,7 @@ type vstate =
   ; table_selection_epoch : int
   ; table_action_pending : int option
   ; table_anchor : string option
+  ; edited_row : (string * int) option
   ; table_cell_focus : (string option * string * string) option
     (* Group key, row UUID, column ID. A row can appear in multiple groups. *)
   ; table_resize : table_resize option
@@ -180,6 +183,7 @@ let empty_vstate () : vstate =
   ; table_selection_epoch = 0
   ; table_action_pending = None
   ; table_anchor = None
+  ; edited_row = None
   ; table_cell_focus = None
   ; table_resize = None
   ; hidden = Sset.empty
@@ -491,6 +495,40 @@ let effective_group_by s =
   | None when s.display_type = "list" -> Some "block/page"
   | group -> group
 
+let explicitly_sorted s =
+  match s.view_ent with
+  | Some view -> (
+      match view.Views_wire.vsorting with
+      | Some wire -> sorting_of_wire wire <> []
+      | None -> false)
+  | None -> false
+
+(* The reorder guard applies only to the implicit updated-at table sort.
+   Explicit sorting or grouping must continue to move/regroup the row. *)
+let cell_pin_eligible s =
+  s.display_type = "table"
+  && effective_group_by s = None
+  && s.sorting = default_sorting
+  && not (explicitly_sorted s)
+
+let pin_edited_row s uuid =
+  let edited_row = match s.data with
+    | Views_wire.VFlat { rows; _ } when cell_pin_eligible s ->
+        Option.map (fun index -> uuid, index) (List.find_index (( = ) uuid) rows)
+    | _ -> None in
+  { s with edited_row }
+
+(* A server refresh may put the edited row first. Keep it under the pointer
+   without retaining stale values or reintroducing rows removed by a filter. *)
+let reconcile_table_order s data =
+  match s.edited_row, data with
+  | Some (uuid, index), Views_wire.VFlat flat
+    when cell_pin_eligible s && List.mem uuid flat.rows ->
+      let others = List.filter (( <> ) uuid) flat.rows in
+      let rows = List.take index others @ (uuid :: List.drop index others) in
+      Views_wire.VFlat { flat with rows }, s.edited_row
+  | _ -> data, None
+
 (* view-data context for the [:view-data uuid ctx] resource *)
 let ctx_of ?state inst : W.t =
   let s = match state with Some state -> state | None -> get inst in
@@ -557,7 +595,7 @@ let ctx_of ?state inst : W.t =
 (* apply persisted view-entity state — pure vstate -> vstate *)
 let apply_view_entity s (v : Views_wire.view_ent) : vstate =
   let s = if s.view_uuid = v.vu then s else
-    { (table_clear_selection s) with table_resize = None } in
+    { (table_clear_selection s) with table_resize = None; edited_row = None } in
   let display_type =
     match v.vtype with
     | "logseq.property.view/type.list" -> "list"
@@ -578,9 +616,9 @@ let apply_view_entity s (v : Views_wire.view_ent) : vstate =
           back to updated-at desc *)
        | Some w -> (
            match sorting_of_wire w with
-           | [] -> [ { s_id = "block/updated-at"; s_asc = false } ]
+           | [] -> default_sorting
            | xs -> xs)
-       | None -> [ { s_id = "block/updated-at"; s_asc = false } ])
+       | None -> default_sorting)
   ; filters = fs
   ; filters_or = or_
   ; hidden =

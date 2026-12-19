@@ -86,14 +86,28 @@ let copy_image_to_clipboard asset_uuid =
          (fun _ -> Ui_task.resolve ()))
   with _ -> ()
 
+(* Reserve the captured aspect ratio before the asset lookup and decode. *)
+let preview_size (b : Model.block) width =
+  match b.block_hl with
+  | Some { hl_bounding = r; _ } when r.hl_x2 > r.hl_x1 && r.hl_y2 > r.hl_y1 ->
+      let w = r.hl_x2 -. r.hl_x1 and h = r.hl_y2 -. r.hl_y1 in
+      let scale = match width with
+        | Some px -> float px /. w
+        | None -> min 1. (min (320. /. w) (200. /. h)) in
+      let pixels n = Some (max 1 (int_of_float (Float.round (n *. scale)))) in
+      pixels w, pixels h
+  | _ -> width, None
+
 let area_display (b : Model.block) context : Lui_elements.t =
   let open Lui_elements in
   let st = hl_img_sig b context in
   reactive ~equal:( = ) (fun (r : hl_img option) ->
       match r with
-      | None -> spacer ~key:"hla-none" ~height:0 ~grow:0. []
+      | None ->
+          let width, height = preview_size b None in
+          box ~key:"hla-none" ?width ?height ~corner_radius:6 ~background:"hsl(var(--muted))" []
       | Some r ->
-          let width = (r : hl_img).width in
+          let width, height = preview_size b r.width in
           let clicked = ref None in
           let hovered = Signal.state context.Lui_ui.ui_scheduler false in
           let control icon label on_press =
@@ -102,16 +116,16 @@ let area_display (b : Model.block) context : Lui_elements.t =
               ~data_attrs:[ ("tabindex", "-1") ] ~icon:(`app icon)
               ~on_press:(fun () -> on_press ()) []
           in
-          overlay ~key:"hl-a" ~style_class:"hl-area" ~margin_top:4
+          overlay ~key:"hl-a" ~style_class:"hl-area"
             ~on_pointer_enter:(fun () -> Runtime.signal_set hovered true)
             ~on_pointer_leave:(fun () -> Runtime.signal_set hovered false)
             [ box ~key:"hl-asset" ~style_class:"asset-container"
                 ~on_pointer_down:(fun _ -> Pdf_assets.open_block_ref b)
                 [ (Lui_elements.custom (fun context parent ->
                     let node =
-                      Lui_elements.mount context ?parent (image ~key:"hl-img" ~url:r.src ?width
+                      Lui_elements.mount context ?parent (image ~key:"hl-img" ~url:r.src ?width ?height
                         ~border_color:"var(--ls-border-color)" ~border_width:1 ~corner_radius:6
-                        ~alt:(r.asset_uuid ^ ".png")
+                        ~label:b.block_title
                         ~accessibility_identifier:
                           ("hl-area-img-" ^ Option.value b.Model.block_uuid ~default:"")
                         []) in
@@ -129,7 +143,7 @@ let area_display (b : Model.block) context : Lui_elements.t =
                    ; control "maximize" "asset/maximize" (fun () ->
                        Asset_dom.open_image_lightbox ~numbering:`Document_order
                          ~selector:".hl-area img" ~clicked:!clicked ~source:r.src
-                         ~alt:(r.asset_uuid ^ ".png"))
+                         ~alt:b.block_title)
                    ])
             ]) (Signal.value st)
 
@@ -137,7 +151,6 @@ let prefix_el (b : Model.block) : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
   let revision = colored_revision context in
   let open Lui_elements in
-  let area = b.Model.block_hl_type = Some "area" in
   let page =
     "P" ^ (match b.Model.block_hl_page with Some p -> string_of_int p | None -> "?")
   in
@@ -157,9 +170,4 @@ let prefix_el (b : Model.block) : Lui_elements.t =
         marker ^ " " ^ page) (Signal.value revision))
       ~on_pointer_down:(fun _ -> Pdf_assets.open_block_ref b) []
   in
-  let prefix =
-    if area && b.Model.block_hl_image <> None then
-      column ~key:"pf" ~cross:`start [ link; area_display b context ]
-    else link
-  in
-  Lui_elements.mount context ?parent prefix)
+  Lui_elements.mount context ?parent link)

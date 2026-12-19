@@ -689,6 +689,15 @@ let file_cell inst c ~row_uuid blk =
     let label = Wr.asset_file_label ~title ~uuid:row_uuid ~ext in
     inner_cell [text ~value:label ~white_space:`nowrap ~overflow:`hidden ~text_overflow:`ellipsis []]
 
+let refresh_cell inst row_uuid =
+  let view_uuid = (V.get inst).V.view_uuid and repo = Runtime.repo () in
+  fun () ->
+    if Runtime.repo () = repo && (V.get inst).V.view_uuid = view_uuid
+       && !(inst.V.pending_selection) = None then begin
+      V.update inst (fun s -> V.pin_edited_row s row_uuid);
+      refresh inst
+    end
+
 let cell_content inst ~row_uuid ~blk (c : V.column) : t =
   match c.V.c_id with
        | "select" -> select_cell inst ~row_uuid ~blk
@@ -712,7 +721,7 @@ let cell_content inst ~row_uuid ~blk (c : V.column) : t =
                      ~scope:("view-" ^ string_of_int inst.V.id) ~container:row_uuid
                  ; block_uuid = row_uuid
                  ; block_id = Properties_data.entity_id_of blk
-                 ; refresh = (fun () -> refresh inst)
+                 ; refresh = refresh_cell inst row_uuid
                  ; is_page = is_page_row blk
                  ; class_schema = false }
                in
@@ -746,7 +755,7 @@ let cell_content inst ~row_uuid ~blk (c : V.column) : t =
                          ~scope:("view-" ^ string_of_int inst.V.id) ~container:row_uuid
                      ; block_uuid = row_uuid
                      ; block_id = Properties_data.entity_id_of blk
-                     ; refresh = (fun () -> refresh inst)
+                     ; refresh = refresh_cell inst row_uuid
                      ; is_page = is_page_row blk
                      ; class_schema = false }
                    in
@@ -2141,7 +2150,13 @@ let retains_flat_table inst (s : V.vstate) =
 
 let table_el ?(paginate = false) inst (s : V.vstate) : t =
   let cols = visible_columns s in
-  box ~style_class:"ls-table" ~grow:1.
+  let leave _ =
+    (* Moving into a picker also leaves the table's hit area. *)
+    if (V.get inst).V.edited_row <> None && not (Properties_state.view_overlay_open ()) then begin
+      V.update inst (fun s -> { s with V.edited_row = None });
+      refresh inst
+    end in
+  box ~style_class:"ls-table" ~grow:1. ~on_pointer_leave:leave
     [ (* .ls-table-rows font sweep migrated to props *)
       Ui_components.with_props
         [ Ui_components.Prop.font_size "0.875rem"

@@ -174,9 +174,16 @@ let jump anchor =
           match locate state uuid with
           | None -> retry ()
           | Some target ->
-              if Option.fold ~none:false ~some:(fun previous ->
-                   previous.key <> target.key || previous.scope <> target.scope) !chosen
-              then stop () else begin
+              (* While expanding a collapsed path the first projection can
+                 contain only an ancestor. Follow the exact row once it mounts
+                 in the same scope, preserving the original navigation intent. *)
+              let changed = Option.exists (fun previous ->
+                previous.key <> target.key || previous.scope <> target.scope) !chosen in
+              let resolved = changed && state.native_windowed && Option.is_none !attempt
+                && Option.exists (fun previous -> previous.scope = target.scope) !chosen
+                && P.key_for_uuid (Signal.get state.projection) ~scope:target.scope ~uuid = Some target.key in
+              if changed && not resolved then stop () else begin
+                if resolved then web_requested := false;
                 chosen := Some target;
                 let exact () = current ()
                   && Option.fold ~none:false ~some:(fun now ->
