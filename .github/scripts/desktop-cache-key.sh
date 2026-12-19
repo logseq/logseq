@@ -7,10 +7,9 @@ set -euo pipefail
 # shellcheck disable=SC2088
 root='~/.opam'
 : "${ImageOS:?Missing runner image name}"
-: "${OPAM_VERSION:?Missing OPAM_VERSION}"
 case "$RUNNER_OS-$RUNNER_ARCH" in
   Linux-X64)
-    key="Linux-opam-rlui-$OCAML_VERSION-opam$OPAM_VERSION-$(git -C .release-lui rev-parse HEAD)-$PIN_HASH-$RECIPES"
+    key="Linux-opam-rlui-$OCAML_VERSION-$(git -C .release-lui rev-parse HEAD)-$PIN_HASH-$RECIPES"
     ;;
   macOS-ARM64)
     compatibility=$(
@@ -19,15 +18,15 @@ case "$RUNNER_OS-$RUNNER_ARCH" in
         xcodebuild -version
         xcrun --show-sdk-version
         brew list --versions pkg-config sqlite3 gmp libffi dylibbundler sdl3 webp | sort
-        cat .release-lui/lui.opam deps/db-worker/logseq-db-worker.opam deps/ui/dune-project scripts/ocaml-toolchain.sh
+        cat .release-lui/lui.opam deps/db-worker/logseq-db-worker.opam deps/ui/dune-project
         sed -E 's/#[0-9a-f]{40}([^0-9a-f]|$)/#<commit>\1/g; s/^(DATASCRIPT_SHA=)[0-9a-f]{40}$/\1<commit>/' \
           deps/db-worker/dune-project deps/db-worker/scripts/install-opam-deps.sh deps/ui/scripts/install-opam-deps.sh
       } | shasum -a 256 | awk '{print $1}'
     )
-    key="macOS-ARM64-opam-rlui-v2-$OCAML_VERSION-opam$OPAM_VERSION-$compatibility-$PIN_HASH-$RECIPES"
+    key="macOS-ARM64-opam-rlui-v2-$OCAML_VERSION-$compatibility-$PIN_HASH-$RECIPES"
     ;;
   *)
-    prefix="desktop-opam-v1-$ImageOS-$RUNNER_ARCH-$OCAML_VERSION-opam$OPAM_VERSION-"
+    prefix="desktop-opam-v1-$ImageOS-$RUNNER_ARCH-$OCAML_VERSION-"
     key="$prefix$PIN_HASH-$RECIPES"
     if [[ "$RUNNER_OS" == Windows || "$RUNNER_OS" == macOS ]]; then
       # Allow revision bumps, but never carry removed pins or a different
@@ -35,7 +34,6 @@ case "$RUNNER_OS-$RUNNER_ARCH" in
       compatibility=$(
         {
           printf '%s\n' "$prefix"
-          printf 'opam=%s\n' "$OPAM_VERSION"
           if [[ "$RUNNER_OS" == Windows ]]; then
             cat "$SDL3_DIR/include/SDL3/SDL_version.h" "$LIBWEBP_DIR/lib/pkgconfig/libwebp.pc"
           else
@@ -45,7 +43,7 @@ case "$RUNNER_OS-$RUNNER_ARCH" in
           fi
           sed -E 's/#[0-9a-f]{40}([^0-9a-f]|$)/#<commit>\1/g; s/^(DATASCRIPT_SHA=)[0-9a-f]{40}$/\1<commit>/' \
             deps/db-worker/dune-project deps/db-worker/logseq-db-worker.opam deps/ui/dune-project \
-            scripts/ocaml-toolchain.sh deps/db-worker/scripts/install-opam-deps.sh deps/ui/scripts/install-opam-deps.sh
+            deps/db-worker/scripts/install-opam-deps.sh deps/ui/scripts/install-opam-deps.sh
         } | python3 -c 'import hashlib, sys; sys.stdout.write(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:24])'
       )
       echo "prefix=$prefix"

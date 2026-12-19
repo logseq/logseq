@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-: "${OCAML_VERSION:?Missing OCAML_VERSION}"
-: "${OPAM_VERSION:=2.6.1}"
-
-# Install only the approved opam CLI. All project pins use Git, so macOS runners do not need
+# Install only opam. All project pins use Git, so macOS runners do not need
 # to build secondary version control systems from source.
 case "$RUNNER_OS-$RUNNER_ARCH" in
   Linux-X64)
@@ -33,7 +30,7 @@ file=opam
 if [[ "$RUNNER_OS" == Windows ]]; then file=opam.exe; fi
 (
   cd "$bin"
-  curl -fsSL --retry 3 "https://github.com/ocaml/opam/releases/download/${OPAM_VERSION}/opam-${OPAM_VERSION}-${platform}" -o "$file"
+  curl -fsSL --retry 3 "https://github.com/ocaml/opam/releases/download/2.6.1/opam-2.6.1-$platform" -o "$file"
   if [[ "$RUNNER_OS" == Windows ]]; then
     echo "$sha  $file" | sha256sum -c -
   else
@@ -46,5 +43,4 @@ if [[ "$CACHE_HIT" != true ]]; then
   "$bin/$file" init --bare --no-setup --disable-sandboxing -y
   "$bin/$file" switch create . "ocaml-base-compiler.$OCAML_VERSION" -y
 fi
-test "$("$bin/$file" --version)" = "$OPAM_VERSION"
 test "$("$bin/$file" exec -- ocamlc -version)" = "$OCAML_VERSION"

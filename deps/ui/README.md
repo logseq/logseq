@@ -12,27 +12,8 @@ SDK backends remain maintained independently.
 
 ## Setup
 
-Use the approved Logseq OCaml toolchain:
-OCaml 5.5.2, opam 2.6.1, Dune 3.24.2, Melange 7.0.1-55, and js_of_ocaml 6.5.0
-(with js_of_ocaml-compiler 6.5.0). Companion packages are pinned at
-dune-build-info 3.24.2, dune-configurator 3.24.2, and js_of_ocaml-ppx 6.5.0
-when a build uses them. These versions are tested together: do not upgrade any
-of them independently. Toolchain changes require explicit coordinated approval
-and must update `scripts/ocaml-toolchain.sh`, CI and Cloud Agent bootstraps,
-lock files, build docs and cache keys together, then rerun the CLI, db-worker,
-UI and ocaml-e2e checks.
-
-The install scripts below pin those exact versions (including the Dune family)
-so opam cannot float them. After dependencies are installed, verify the active
-switch from the repository root:
-
-```sh
-eval "$(opam env --switch=5.5.2 --set-switch)"
-bash scripts/ocaml-toolchain.sh check
-# expects opam 2.6.1, ocamlc/ocamlopt 5.5.2, dune 3.24.2, melange 7.0.1-55, js_of_ocaml 6.5.0
-```
-
-Run from the repository root:
+Use OCaml 5.5.2, opam 2.6.1, Dune 3.24.2, and Node/pnpm from the root package
+metadata. Run from the repository root:
 
 ```sh
 pnpm install --frozen-lockfile

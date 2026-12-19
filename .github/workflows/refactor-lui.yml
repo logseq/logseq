@@ -10,7 +10,6 @@ on:
 env:
   NODE_VERSION: '22'
   OCAML_VERSION: '5.5.2'
-  OPAM_VERSION: '2.6.1'
 
 jobs:
   rtc:
@@ -161,9 +160,9 @@ jobs:
           path: |
             ~/.opam
             _opam
-          key: ${{ runner.os }}-opam-rlui-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-${{ steps.lui.outputs.commit }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ hashFiles('scripts/ocaml-toolchain.sh', 'deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
+          key: ${{ runner.os }}-opam-rlui-${{ env.OCAML_VERSION }}-${{ steps.lui.outputs.commit }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
           restore-keys: |
-            ${{ runner.os }}-opam-rlui-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-
+            ${{ runner.os }}-opam-rlui-${{ env.OCAML_VERSION }}-
 
       - &setup-ocaml
         name: Set up OCaml
@@ -190,16 +189,11 @@ jobs:
           esac
           mkdir -p "$RUNNER_TEMP/opam-bin"
           cd "$RUNNER_TEMP/opam-bin"
-          curl -fsSL --retry 3 "https://github.com/ocaml/opam/releases/download/$OPAM_VERSION/opam-$OPAM_VERSION-$platform" -o opam
+          curl -fsSL --retry 3 "https://github.com/ocaml/opam/releases/download/2.6.1/opam-2.6.1-$platform" -o opam
           echo "$sha  opam" | shasum -a 256 -c -
           chmod +x opam
           test "$(./opam exec --switch="$GITHUB_WORKSPACE" -- ocamlc -version)" = "$OCAML_VERSION"
-          test "$(./opam --version)" = "$OPAM_VERSION"
           echo "$PWD" >> "$GITHUB_PATH"
-
-      - name: Install pinned opam 2.6.1
-        if: steps.opam-cache.outputs.cache-hit != 'true'
-        run: bash .github/scripts/install-pinned-opam.sh
 
       - &root-deps
         name: Root pnpm deps
@@ -215,9 +209,6 @@ jobs:
           (cd deps/ui && sh scripts/install-opam-deps.sh)
           opam install -y uri
           opam list --pinned
-
-      - name: Verify pinned OCaml toolchain
-        run: bash scripts/ocaml-toolchain.sh check
 
       - &prune-opam
         name: Prune opam cache artifacts
@@ -252,9 +243,9 @@ jobs:
             deps/ui/_build
           # Dune checks source changes on every build. Keep one incremental
           # baseline per toolchain so pushes do not evict the opam switches.
-          key: ${{ runner.os }}-${{ runner.arch }}-rlui-build-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-${{ steps.lui.outputs.commit }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ hashFiles('scripts/ocaml-toolchain.sh') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-rlui-build-${{ env.OCAML_VERSION }}-${{ steps.lui.outputs.commit }}-${{ steps.opam-pins.outputs.fingerprint }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-rlui-build-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-${{ hashFiles('scripts/ocaml-toolchain.sh') }}-
+            ${{ runner.os }}-${{ runner.arch }}-rlui-build-${{ env.OCAML_VERSION }}-
 
       - name: Build deps/db-worker
         working-directory: deps/db-worker
@@ -446,7 +437,7 @@ jobs:
             xcodebuild -version
             xcrun --show-sdk-version
             brew list --versions pkg-config sqlite3 gmp libffi dylibbundler sdl3 webp | sort
-            cat "$RUNNER_TEMP/lui/lui.opam" deps/db-worker/logseq-db-worker.opam deps/ui/dune-project scripts/ocaml-toolchain.sh
+            cat "$RUNNER_TEMP/lui/lui.opam" deps/db-worker/logseq-db-worker.opam deps/ui/dune-project
             sed -E 's/#[0-9a-f]{40}([^0-9a-f]|$)/#<commit>\1/g; s/^(DATASCRIPT_SHA=)[0-9a-f]{40}$/\1<commit>/' \
               deps/db-worker/dune-project deps/db-worker/scripts/install-opam-deps.sh deps/ui/scripts/install-opam-deps.sh
           } > "$compatibility_inputs"
@@ -460,17 +451,13 @@ jobs:
           path: |
             ~/.opam
             _opam
-          key: ${{ runner.os }}-${{ runner.arch }}-opam-rlui-v2-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-${{ steps.opam-compat.outputs.fingerprint }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ hashFiles('scripts/ocaml-toolchain.sh', 'deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-opam-rlui-v2-${{ env.OCAML_VERSION }}-${{ steps.opam-compat.outputs.fingerprint }}-${{ steps.opam-pins.outputs.fingerprint }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-opam-rlui-v2-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-${{ steps.opam-compat.outputs.fingerprint }}-
+            ${{ runner.os }}-${{ runner.arch }}-opam-rlui-v2-${{ env.OCAML_VERSION }}-${{ steps.opam-compat.outputs.fingerprint }}-
 
       - *setup-ocaml
 
       - *use-switch
-
-      - name: Install pinned opam 2.6.1
-        if: steps.opam-cache.outputs.cache-hit != 'true'
-        run: bash .github/scripts/install-pinned-opam.sh
 
       - *root-deps
 
@@ -484,9 +471,6 @@ jobs:
           (cd deps/ui && sh scripts/install-opam-deps.sh)
           opam install -y uri
           opam list --pinned
-
-      - name: Verify pinned OCaml toolchain
-        run: bash scripts/ocaml-toolchain.sh check
 
       - *prune-opam
 

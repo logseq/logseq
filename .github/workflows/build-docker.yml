@@ -9,7 +9,6 @@ on:
 env:
   NODE_VERSION: '24'
   OCAML_VERSION: '5.5.2'
-  OPAM_VERSION: '2.6.1'
   BABASHKA_VERSION: '1.12.215'
 
 jobs:
@@ -47,9 +46,6 @@ jobs:
           ocaml-compiler: ${{ env.OCAML_VERSION }}
           dune-cache: true
 
-
-      - name: Install pinned opam 2.6.1
-        run: bash .github/scripts/install-pinned-opam.sh
       - name: Fetch pnpm deps
         run: pnpm install --frozen-lockfile
 

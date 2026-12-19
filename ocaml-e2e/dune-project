@@ -22,7 +22,12 @@
 (package
  (name logseq-e2e)
  (allow_empty)
- (depends melange-fest)
+ (depends
+  (ocaml (= 5.5.2))
+  (dune (= 3.24.2))
+  (melange (= 7.0.1-55))
+  (dune-build-info (= 3.24.2))
+  melange-fest)
  (synopsis "OCaml/Melange end-to-end test harness for the Logseq web app")
  (description
   "Melange port of the clj-e2e Playwright suite. Drives the built Logseq app\n   through the playwright npm package and node:test."))

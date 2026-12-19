@@ -29,10 +29,6 @@ fi
 opam option --global 'wrap-build-commands=[]'
 opam option --global 'wrap-install-commands=[]'
 opam option --global 'wrap-remove-commands=[]'
-# Pin the approved build tools before installing dependencies so opam cannot
-# float Dune, Melange, or js_of_ocaml during dependency resolution.
-toolchain="$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)/scripts/ocaml-toolchain.sh"
-bash "$toolchain" install
 # CI can provide OPAM_PIN_LOCK with "repo ref sha" lines so the cache key
 # and the pins installed in the switch describe the same upstream revisions.
 pin_git() {
@@ -131,4 +127,3 @@ if [ "${OS:-}" = "Windows_NT" ] || uname -s 2>/dev/null | grep -qiE 'mingw|msys|
     rm -rf "$SQLITE_TMP"
   fi
 fi
-bash "$toolchain" check

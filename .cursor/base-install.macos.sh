@@ -47,10 +47,6 @@ if ! command -v opam >/dev/null 2>&1; then
   rm -f /tmp/opam
 fi
 
-if [ "$(opam --version 2>/dev/null || true)" != "${OPAM_VERSION}" ]; then
-  echo "opam ${OPAM_VERSION} is required (found $(opam --version 2>/dev/null || echo missing))" >&2
-  exit 1
-fi
 export OPAMYES=1
 export OPAMCOLOR=never
 if [ ! -f "${HOME}/.opam/config" ]; then

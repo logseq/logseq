@@ -23,7 +23,6 @@ env:
   JAVA_VERSION: '21'
   NODE_VERSION: '24'
   OCAML_VERSION: '5.5.2'
-  OPAM_VERSION: '2.6.1'
 
 jobs:
   build:
@@ -63,17 +62,14 @@ jobs:
           ocaml-compiler: ${{ env.OCAML_VERSION }}
           dune-cache: true
 
-
-      - name: Install pinned opam 2.6.1
-        run: bash .github/scripts/install-pinned-opam.sh
       - name: Restore opam switch cache
         id: opam-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.opam
-          key: ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-${{ github.job }}-${{ hashFiles('scripts/ocaml-toolchain.sh', 'deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/*.opam', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/*.opam', 'cli/*.opam', 'ocaml-e2e/*.opam') }}
+          key: ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-${{ github.job }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/*.opam', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/*.opam', 'cli/*.opam', 'ocaml-e2e/*.opam') }}
           restore-keys: |
-            ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-${{ github.job }}-
+            ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-${{ github.job }}-
 
       - name: Clojure cache
         uses: actions/cache@v4

@@ -3,3 +3,24 @@
 (using melange 1.0)
 
 (name logseq-ui)
+
+(source (github logseq/logseq))
+(authors "Logseq contributors")
+(maintainers https://github.com/logseq/issues)
+(license AGPL-3.0-or-later)
+(homepage https://logseq.com)
+(documentation https://docs.logseq.com)
+
+(generate_opam_files true)
+
+(package
+ (name logseq-ui)
+ (allow_empty)
+ (synopsis "Logseq UI built with OCaml, Melange, and LUI")
+ (description "Logseq UI application libraries and native host components.")
+ (depends
+  (ocaml (= 5.5.2))
+  (dune (= 3.24.2))
+  (melange (= 7.0.1-55))
+  (dune-build-info (= 3.24.2))
+  (dune-configurator (= 3.24.2))))
