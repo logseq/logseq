@@ -3968,6 +3968,16 @@ let test_popups_state () =
     (match Popups_state.page_items_for popup Popups_state.Tag_search "yTa" with
      | [{ ai_act = Tag_apply ("MyTag", 1); _ }; { ai_act = Tag_create "yTa"; _ }] -> true
      | _ -> false);
+  popup.Popups_state.tag_titles := [ tag_choice "Project Alpha" 4 ];
+  popup.Popups_state.tag_exact_titles := [ "Project Alpha" ];
+  check "trailing space reuses an existing multiword tag"
+    (match Popups_state.page_items_for popup Popups_state.Tag_search "Project Alpha " with
+     | [ { ai_act = Tag_apply ("Project Alpha", 4); _ } ] -> true
+     | _ -> false);
+  check "new tag trims surrounding whitespace without removing internal spaces"
+    (match Popups_state.page_items_for popup Popups_state.Tag_search "Launch Plan " with
+     | [ { ai_key = "new:Launch Plan"; ai_act = Tag_create "Launch Plan"; _ } ] -> true
+     | _ -> false);
   let cards = ["Card", "logseq.class/Card"; "Cards", "logseq.class/Cards";
                "Card sample", "user.class/Card-sample"] in
   popup.Popups_state.tag_titles :=

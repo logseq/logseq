@@ -509,6 +509,7 @@
  :deeplink/open-page-error "打开链接失败。页面 `{1}` 不存在于当前图谱中。"
 
  :editor/add-content-first-warning "请先添加一些内容。"
+ :editor/add-tag-hint "添加标签"
  :editor/auto-heading "自动标题"
  :editor/block-search "搜索块"
  :editor/click-to-edit "点击以编辑"
