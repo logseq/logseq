@@ -4806,6 +4806,59 @@ let test_tag_creation_failure (h : host) =
   install_worker ~repo:h.repo h;
   Js.Promise.resolve ()
 
+let test_tag_attachment_failure (h : host) =
+  let* () = settle h 40 in
+  stage_page h [ Test_check.block "b1" "Notes" ];
+  install_worker ~repo:h.repo h;
+  let worker = Option.get !Runtime.worker in
+  let previous_popup = !Popups_state.active in
+  let popup = Popups_state.make (Signal.scheduler ()) in
+  let previous_quick_add = Quick_add_state.value () in
+  let attempts = ref 0 and refreshes = ref 0 in
+  let attach = Ops.set_block_property "b1" "block/tags" (W.Int 42) in
+  Runtime.worker := Some {worker with Worker_client.invoke_fn = (fun name args ->
+    match name, args with
+    | "thread-api/apply-outliner-ops", [_; W.Array [op]; _] when op = attach ->
+        incr attempts;
+        if !attempts <= 2 then Js.Promise.reject (Failure "attachment rejected")
+        else Js.Promise.resolve (W.Map [])
+    | "thread-api/get-page-blocks-tree", [_; W.Uuid "quick-page"; _] ->
+        incr refreshes;
+        Js.Promise.reject (Failure "refresh rejected")
+    | _ -> worker.invoke_fn name args) };
+  let choose () =
+    set_editing ~uuid:"b1" ~buffer:"Notes #Atlas" ~caret:12 ~base:"Notes";
+    Popups_state.open_ac ~tpos:6 popup Popups_state.Tag_search;
+    let ac = Option.get (Popups_state.get popup).ac in
+    Popups_state.apply_tag popup ac ~existing:(Some 42) ~inline:false "Atlas"
+  in
+  choose ();
+  let* () = h.wait_ms 25 in
+  check "a rejected tag attachment restores the editor and pending save"
+    (!attempts = 1 && Editor_actions.live_buffer "b1" = "Notes #Atlas"
+     && Option.is_some (Ops.pending_save_for "b1"));
+  ignore (Ops.take_pending_save ());
+  choose ();
+  set_editing ~uuid:"b1" ~buffer:"Replacement" ~caret:11 ~base:"Notes";
+  let* () = h.wait_ms 25 in
+  check "a rejected attachment leaves a replacement editor alone"
+    (!attempts = 2 && Editor_actions.live_buffer "b1" = "Replacement");
+  Dialogs_state.open_ "quick-add";
+  Quick_add_state.set (fun _ ->
+    {page_uuid = Some "quick-page"; blocks = [Test_check.block "b1" "Notes"]});
+  choose ();
+  let* () = h.wait_ms 25 in
+  check "a failed refresh after successful attachment cannot restore the query"
+    (!attempts = 3 && !refreshes > 0 && Editor_actions.live_buffer "b1" = "Notes"
+     && Option.is_none (Ops.pending_save_for "b1"));
+  ignore (Ops.take_pending_save ());
+  Dialogs_state.close_named "quick-add";
+  Quick_add_state.set (fun _ -> previous_quick_add);
+  Popups_state.active := previous_popup;
+  Runtime.worker := Some worker;
+  reset_editor ();
+  Js.Promise.resolve ()
+
 let test_journal_refresh_identity () =
   let row i = block (string_of_int i) "Journal row" in
   let previous = List.init 600 row in
@@ -4847,6 +4900,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_node_reference_suggestions h in
   let* () = test_tag_alias_completion h in
   let* () = test_tag_creation_failure h in
+  let* () = test_tag_attachment_failure h in
   let* () = test_query_selection_conversion h in
   let* () = test_query_navigation_conversion h in
   let* () = test_youtube_timestamp_selection h in
