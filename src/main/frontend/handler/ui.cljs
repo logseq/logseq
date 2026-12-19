@@ -184,7 +184,8 @@
     (cond
       (>= @current-idx 1)
       (swap! current-idx dec)
-      (= @current-idx 0)
+      ;; -1: no row chosen
+      (<= @current-idx 0)
       (reset! current-idx (dec (count matched)))
       :else nil)
     (when-let [element (gdom/getElement (str "ac-" @current-idx))]
@@ -215,8 +216,7 @@
         current-idx (get state :frontend.ui/current-idx)]
     (util/stop e)
     (if (and (seq matched)
-             (> (count matched)
-                @current-idx))
+             (< -1 @current-idx (count matched)))
       (on-chosen (nth matched @current-idx) e)
       (and on-enter (on-enter state)))))
 
@@ -227,8 +227,7 @@
         current-idx (get state :frontend.ui/current-idx)]
     (util/stop e)
     (if (and (seq matched)
-             (> (count matched)
-                @current-idx))
+             (< -1 @current-idx (count matched)))
       ((or on-shift-chosen on-chosen) (nth matched @current-idx) false)
       (and on-enter (on-enter state)))))
 

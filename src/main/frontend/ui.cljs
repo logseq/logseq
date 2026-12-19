@@ -543,15 +543,42 @@
            header
            grouped?
            id-prefix
-           item-props-fn]
+           item-props-fn
+           pinned]
     :as opts}]
   ;; A caller that handles the keys itself passes `:*current-idx`, the
   ;; atom it moves the chosen row with; no shortcut handler is installed
   ;; then. `:item-props-fn` (fn [item idx chosen?]) adds attributes to a row.
+  ;; `:pinned` {:item? (fn [item]) :new? bool} is a pick that stays the
+  ;; chosen row while `matched` changes under it (a select clearing its
+  ;; query, then re-sorting once the pick is saved), until the user moves
+  ;; the chosen row or its item isn't listed. A `:new?` item, one the pick
+  ;; makes, isn't listed yet: no row is chosen until it is. A new map is a
+  ;; new pick.
   (let [*own-idx (hooks/use-memo #(atom 0) [])
         *caller-idx (:*current-idx opts)
         *current-idx (or *caller-idx *own-idx)
         [current-idx] (hooks/use-atom *current-idx)
+        ;; [pin idx]: the row the pin last chose, ::let-go once it doesn't
+        *pin (hooks/use-ref nil)
+        [pin-of pin-idx] (hooks/deref *pin)
+        ;; In this render already, so no frame shows another row chosen
+        pinned-idx (when (and pinned
+                              (or (not (identical? pinned pin-of))
+                                  (= current-idx pin-idx)))
+                     (or (first (keep-indexed (fn [idx item] (when ((:item? pinned) item) idx))
+                                              (if grouped?
+                                                (mapcat val (group-by :group matched))
+                                                matched)))
+                         (when (:new? pinned) -1)))
+        chosen-idx (or pinned-idx current-idx)
+        _ (hooks/use-layout-effect!
+           (fn []
+             (when pinned
+               (hooks/set-ref! *pin [pinned (or pinned-idx ::let-go)])
+               ;; the keys move on from the row shown chosen
+               (when (and pinned-idx (not= pinned-idx @*current-idx))
+                 (reset! *current-idx pinned-idx)))))
         shortcut-state {:matched matched
                         :opts opts
                         ::current-idx *current-idx}
@@ -566,7 +593,7 @@
                             {:key react-key
                              ;; mouse-move event to indicate that cursor moved by user
                              :on-mouse-move  #(reset! *current-idx idx)}
-                            (let [chosen? (= current-idx idx)]
+                            (let [chosen? (= chosen-idx idx)]
                               (menu-link
                                (merge
                                 {:id (str (or id-prefix "ac") "-" react-key)

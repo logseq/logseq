@@ -128,8 +128,19 @@
   (let [*input (hooks/use-memo #(atom "") [])
         *toggle (hooks/use-memo #(atom nil) [])
         *selected-choices (hooks/use-memo #(atom (set (:selected-choices opts))) [])
+        ;; the last pick, kept the highlighted row (see ui/auto-complete's `:pinned`)
+        *pinned (hooks/use-memo #(atom nil) [])
         [input] (hooks/use-atom *input)
         [selected-choices] (hooks/use-atom *selected-choices)
+        [pinned] (hooks/use-atom *pinned)
+        _ (hooks/use-effect!
+           (fn []
+             ;; a query typed after the pick ends it
+             (add-watch *input ::unpin (fn [_ _ old new]
+                                         (when (not= old new)
+                                           (reset! *pinned nil))))
+             #(remove-watch *input ::unpin))
+           [])
         _ (hooks/use-effect!
            (fn []
              (let [choices (set (:selected-choices opts))]
@@ -191,6 +202,17 @@
                          (when clear-input-on-chosen?
                            (reset! *input ""))
                          (let [chosen (extract-chosen-fn raw-chosen)]
+                           ;; The list changes under the pick: the query is
+                           ;; cleared now, and the caller's write re-sorts it
+                           ;; frames later. Its row stays the highlighted one,
+                           ;; not whichever lands where it was. A new option
+                           ;; is found by its text once it exists.
+                           (reset! *pinned
+                                   (if (= raw-chosen new-option)
+                                     (let [text (exact-transform-fn input)]
+                                       {:item? #(= text (exact-transform-fn (str (extract-fn %))))
+                                        :new? true})
+                                     {:item? #(= chosen (extract-chosen-fn %))}))
                            (if multiple-choices?
                              (if (selected-choices chosen)
                                (do
@@ -240,6 +262,7 @@
                                    :item-renderer-config (when (not item-cp)
                                                            (create-item-renderer-config multiple-choices? *selected-choices extract-chosen-fn))
                                    :on-chosen choose-result!
+                                   :pinned pinned
                                    :empty-placeholder (empty-placeholder t)})
 
                                  (when (and multiple-choices? (fn? on-apply))
