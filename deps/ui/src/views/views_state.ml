@@ -411,7 +411,9 @@ let move_table_resize (s : vstate) ~owner ~x =
       else if not (Float.is_finite x) then s
       else
         let width = float_of_int resize.resize_width +. x -. resize.resize_x in
-        let preview = int_of_float (Float.round (Float.max 40. (Float.min 500. width))) in
+        (* A flexible column can already be wider than the manual sizing limit. *)
+        let upper = float_of_int (max 500 resize.resize_width) in
+        let preview = int_of_float (Float.round (Float.max 40. (Float.min upper width))) in
         { s with table_resize = Some { resize with resize_preview = preview } }
   | _ -> s
 
@@ -824,13 +826,22 @@ let ops () =
 
 let search_input_id inst = "vsearch-" ^ string_of_int inst.id
 
+(* A changed result set invalidates both explicit selection and select-all.
+   Keep the old rows visible, but do not allow actions until the response lands. *)
+let change_result_scope inst s =
+  if inst.kind = KAllPages then
+    { (table_clear_selection s) with loading = true; table_offset = None; edited_row = None }
+  else s
+
 let clear_search inst ~close =
-  let was_filtered = String.trim (get inst).input <> "" in
-  update inst (fun s -> {s with input = ""; search_open = not close});
-  if was_filtered then (ops ()).o_refresh inst
+  let filtered = (get inst).input <> "" in
+  update inst (fun s ->
+    let s = if filtered then change_result_scope inst s else s in
+    { s with input = ""; search_open = not close });
+  if filtered then (ops ()).o_refresh inst
 
 let set_filters inst filters filters_or =
-  update inst (fun s -> { s with filters; filters_or });
+  update inst (fun s -> { (change_result_scope inst s) with filters; filters_or });
   persist_filters inst;
   (ops ()).o_refresh inst
 

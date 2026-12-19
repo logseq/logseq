@@ -10616,6 +10616,11 @@ let () = with_test_entry (fun () ->
         let trigger = List.find (fun id -> Lui_store.kind store id="button"
           && Lui_store.string_prop store id "accessibility-label"=Some (I18n.t "property/set-property")) (ids ()) in
         click trigger;
+        expect "Bulk property selection must wait for All Pages results"
+          (not (Properties_dialog.is_open ()));
+        Views_state.update (Option.get !inst_cell)
+          (fun state -> {state with Views_state.loading=false});refresh ();
+        click trigger;
         let popup = List.find_opt (fun id -> Lui_store.kind store id="popover") (ids ()) in
         expect "Bulk property selection must open an anchored popover" (Option.is_some popup);
         Option.iter (fun popup ->

@@ -128,19 +128,28 @@ let is_node_table (inst : V.inst) =
   | V.KTagPage _ | V.KPropertyPage _ -> true
   | _ -> false
 
+let flex_column inst c =
+  if inst.V.kind = V.KAllPages then
+    (* Native horizontal scrolling uses the natural widths of all columns. *)
+    not Platform.desktop &&
+    (c.V.c_id = "block/title" || c.V.c_id = "block/tags" || c.V.c_id = "block.temp/refs-count")
+  else is_node_table inst && c.V.c_id <> "select"
+
 (* Tag and property views can grow many property columns.  Their default
    columns share the available width by grow weight instead of imposing
    fixed pixel widths that clip the trailing columns; explicitly resized
    columns keep their pixel width and grow weight zero. *)
 let column_layout_width (inst : V.inst) (s : V.vstate) (c : V.column) =
-  if is_node_table inst && c.V.c_id <> "select" then
+  if flex_column inst c then
     match V.Smap.find_opt c.V.c_id s.V.sized with
     | Some width -> width
     | None -> 0
   else column_width s c
 
-let node_column_weight (c : V.column) =
+let node_column_weight inst (c : V.column) =
   match c.V.c_id with
+  | "block/title" when inst.V.kind = V.KAllPages -> 500
+  | "block.temp/refs-count" when inst.V.kind = V.KAllPages -> 110
   | "block/title" -> 300
   | "block/created-at" | "block/updated-at" -> 260
   | _ -> if c.V.c_type = "datetime" then 260 else 165
@@ -152,22 +161,23 @@ let node_column_min_width (c : V.column) =
   | _ -> if c.V.c_type = "datetime" then 150 else 110
 
 let column_layout_min_width (inst : V.inst) (s : V.vstate) (c : V.column) =
-  if is_node_table inst && c.V.c_id <> "select" then
+  if flex_column inst c then
     match V.Smap.find_opt c.V.c_id s.V.sized with
     | Some width -> width
     | None -> node_column_min_width c
   else column_layout_width inst s c
 
 let bind_column_layout inst c ~width_signal elem =
-  let min_width_signal =
-    Signal.map (fun s -> column_layout_min_width inst s c) (sig_of inst) in
   let elem =
     Ui_parts.int_prop L.WidthValue ~value_signal:width_signal
-      (Ui_parts.int_prop L.MinWidth ~value_signal:min_width_signal elem)
+      (Ui_parts.int_prop L.MinWidth
+         ~value:(reactive (fun s -> column_layout_min_width inst s c) (sig_of inst)) elem)
   in
-  if is_node_table inst && c.V.c_id <> "select" then
+  if flex_column inst c then
     Ui_parts.float_prop L.GrowValue
-      ~value:(float_of_int (node_column_weight c))
+      ~value:(reactive (fun width ->
+        if inst.V.kind = V.KAllPages && width <> 0 then 0.
+        else float_of_int (node_column_weight inst c)) width_signal)
       elem
   else elem
 
@@ -279,8 +289,8 @@ let build_columns ?state (inst : V.inst) (properties : W.t list) : V.column list
   in
   match inst.V.kind with
   | V.KAllPages ->
-      [ (select_column ()); (page_title_column ()); (refs_count_column ()); (tags_column ())
-      ; (created_column ()); (updated_column ()) ]
+      [ select_column (); page_title_column (); updated_column (); refs_count_column ()
+      ; tags_column (); created_column () ]
   | V.KTagPage _ | V.KPropertyPage _ ->
       (* cljs objects.cljs: Asset-class tag pages get a "File" column
          before the logseq property columns *)
@@ -402,16 +412,37 @@ let all_row_uuids (s : V.vstate) =
       if V.Sset.mem uuid !seen then false
       else (seen := V.Sset.add uuid !seen; true)) rows
 
+let selection_loading inst (s : V.vstate) = inst.V.kind = V.KAllPages && s.V.loading
+
 let select_row ?rows inst ~uuid ~checked ~shift =
-  V.update inst (fun state ->
-      let rows = Option.value rows ~default:(all_row_uuids state) in
-      V.table_select_row state ~rows ~uuid ~checked ~shift)
+  let state = V.get inst in
+  let visible = match rows with Some rows -> rows | None -> all_row_uuids state in
+  let select rows =
+    V.update inst (fun s ->
+      V.table_select_row { s with V.table_action_pending = None } ~rows ~uuid ~checked ~shift) in
+  match shift, rows, state.V.table_offset, state.V.table_anchor with
+  | true, None, Some _, Some anchor when V.table_row_selected state anchor
+      && not (List.mem anchor visible) ->
+      let epoch = state.V.table_selection_epoch + 1 in
+      V.update inst (fun s -> { s with V.table_selection_epoch = epoch; table_action_pending = Some epoch });
+      let current () = (V.get inst).V.table_action_pending = Some epoch in
+      (V.ops ()).V.o_full_action_rows inst (function
+        | Ok data when current () -> select (all_row_uuids { state with V.data })
+        | Error _ when current () ->
+            V.update inst (fun s -> { s with V.table_action_pending = None });
+            Toast.error (I.t "view/error")
+        | _ -> ())
+  | _ -> select visible
 
 (* The selection target is 32 points; its centered 16-point chrome
-   appears while hovered or checked. *)
-let checkbox_control ~jtrigger ~id ~aria_label ~visible ~shown ~mixed ~on_toggle : t =
-  Ui_parts.float_prop L.Opacity
-    ~value:(reactive (fun visible mixed -> if visible || mixed then 1. else 0.) visible mixed)
+   appears while hovered, focused or checked. *)
+let checkbox_control inst ~jtrigger ~id ~aria_label ~visible ~shown ~mixed ~on_toggle : t =
+  Lui_elements.scoped (fun ctx ->
+  let focused = Signal.state ctx.Lui_ui.ui_scheduler false in
+  box ~on_focus_within:(Runtime.signal_set focused)
+    [Ui_parts.float_prop L.Opacity
+      ~value:(reactive (fun visible mixed focus -> if visible || mixed || focus then 1. else 0.)
+        visible mixed (Signal.value focused))
     (Ui_components.with_props
        [Ui_components.Prop.hover_opacity 1.
        ;Ui_components.Prop.indicator_border_color "var(--lx-checkbox-border)"
@@ -419,19 +450,19 @@ let checkbox_control ~jtrigger ~id ~aria_label ~visible ~shown ~mixed ~on_toggle
       (Lui_elements.checkbox ~accessibility_identifier_signal:id ~label:aria_label
         ~width:32 ~height:32 ~gap:0 ~main:`center ~cross:`center
         ~border_color:"hsl(var(--primary))"
-        ~transition:"opacity 150ms"
         ~style_class:(if jtrigger then "jtrigger" else "")
+        ~disabled:(reactive (selection_loading inst) (sig_of inst))
         ~checked_signal:shown
         ~indeterminate_signal:mixed
         ~on_toggle_detail:(fun {checked; modifiers} ->
           on_toggle checked (modifiers land 2 <> 0))
-        []))
+        []))])
 
 (* cljs row-checkbox: label.jtrigger > shui checkbox *)
 let checkbox_el ?(mixed = fun _ -> false) inst ~jtrigger ~id ~aria_label ~shown ~on_toggle : t =
  Lui_elements.scoped (fun ctx ->
   let source = sig_of inst in
-  (checkbox_control ~jtrigger ~id:(Signal.constant ctx.ui_scheduler id) ~aria_label
+  (checkbox_control inst ~jtrigger ~id:(Signal.constant ctx.ui_scheduler id) ~aria_label
     ~visible:(Logseq_el.own ctx (Signal.map shown source))
     ~shown:(Logseq_el.own ctx (Signal.map shown source))
     ~mixed:(Logseq_el.own ctx (Signal.map mixed source)) ~on_toggle))
@@ -449,7 +480,7 @@ let select_row_control ?hovered ?rows inst item : t =
     | Some hovered ->
         Logseq_el.own ctx (Signal.map2 (fun hovered selected -> hovered || selected) hovered shown)
     | None -> shown in
-  checkbox_control ~jtrigger:true ~id ~aria_label:(I.t "view.table/select-row")
+  checkbox_control inst ~jtrigger:true ~id ~aria_label:(I.t "view.table/select-row")
       ~visible ~shown ~mixed:(Signal.constant ctx.ui_scheduler false)
       ~on_toggle:(fun checked shift ->
         select_row ?rows inst ~uuid:(fst (Signal.get item)) ~checked ~shift))
@@ -553,10 +584,12 @@ let title_cell inst ~row_uuid ~blk (c : V.column) : t =
       page_title_cell
         (Lui_elements.scoped (fun ctx ->
           link ~min_width:0 ~style_class:"page-ref"
+          ~url:(Runtime.nav_hash ("#/page/" ^ Ui_services.uri_encode_component page_name))
+          ~target:`self_
           ~text:(reactive Fun.id (Editor_state.title_signal ctx (Some row_uuid) title))
           ~data_attrs:
             ([ ("data-ref", String.lowercase_ascii page_name)
-             ; ("tabindex", "0"); ("draggable", "true") ]
+             ; ("data-tooltip", title); ("draggable", "true") ]
              @ if row_uuid <> "" then [ ("data-uuid", row_uuid) ]
                else [])
           []))
@@ -706,11 +739,32 @@ let refresh_cell inst row_uuid =
       refresh inst
     end
 
+(* The compact projection omits counts above Render_snapshot.block_refs_count_scan_limit.
+   Only an explicit request for the exact count should pay for an unbounded scan. *)
+let backlink_count inst uuid =
+  Lui_elements.scoped (fun ctx ->
+    let count = Signal.state ctx.Lui_ui.ui_scheduler None in
+    let current = V.current_view inst in
+    let live () = Ui_effect.alive ctx.ui_scope && current () in
+    let fail () = if live () then Toast.error (I.t "view/error") in
+    let load () =
+      Views_db.snapshots [Views_db.resource_ref_count uuid] ~on_error:fail ~f:(fun snap ->
+        if live () then match Views_db.snapshot_value snap (Views_db.key_ref_count uuid) with
+          | Some (W.Int n) -> Runtime.signal_set count (Some n)
+          | _ -> fail ()) in
+    reactive (function
+      | Some n -> text ~value:(string_of_int n) []
+      | None -> Ui_components.button ~variant:`ghost ~size:`sm ~text:"500+"
+          ~label:(I.t "view.table/show-backlink-count") ~padding_horizontal:0 ~on_press:load [])
+      (Signal.value count))
+
 let cell_content inst ~row_uuid ~blk (c : V.column) : t =
   match c.V.c_id with
        | "select" -> select_cell inst ~row_uuid ~blk
        | "block/title" -> title_cell inst ~row_uuid ~blk c
        | "file" -> file_cell inst c ~row_uuid blk
+       | "block.temp/refs-count" when inst.V.kind = V.KAllPages
+           && W.get blk c.V.c_id = Some W.Nil -> backlink_count inst row_uuid
        | _ -> (
            match c.V.c_prop with
            | Some p ->
@@ -809,6 +863,7 @@ let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item 
       | "block/title" when inst.V.kind = V.KAllPages ->
           reactive (fun (row_uuid, blk) -> title_cell inst ~row_uuid ~blk c) item
       | "block/title" -> block_title_cell inst item c
+      | "block.temp/refs-count" when inst.V.kind = V.KAllPages -> reactive content_of item
       | ("block.temp/refs-count" | "block/created-at" | "block/updated-at")
         when c.V.c_prop = None ->
           text ~value:(reactive (fun (_, blk) ->
@@ -827,7 +882,10 @@ let item_cell ?shown ?in_row ?(rows = fun () -> []) ~reuse ~group_key inst item 
   let select = c.V.c_id = "select" in
   let data_attrs =
     if select then Some ["tabindex", "-1"; "data-table-row-select", "true"]
-    else if c.V.c_id = "block/title" then Some ["tabindex", "0"; "data-table-keyboard-nav", "true"]
+    else if c.V.c_id = "block/title" then
+      (* The page link owns the tab stop. Arrow keys can still focus its cell. *)
+      let tab = if inst.V.kind = V.KAllPages && not Platform.desktop then "-1" else "0" in
+      Some ["tabindex", tab; "data-table-keyboard-nav", "true"]
     else None in
   let cell =
     row ?height ~cross:(if c.V.c_id = "file" then `start else `center)
@@ -872,17 +930,14 @@ let sortable c =
        [ "select"; "id"; "block/page" ])
 
 let header_select_cell ?rows ?(id = "header-checkbox") inst : t =
-  let row_uuids s = Option.value rows ~default:(all_row_uuids s) in
-  let shown (s : V.vstate) =
-    let uuids = row_uuids s in
-    uuids <> [] && List.for_all (V.table_row_selected s) uuids &&
-      (match rows, s.V.data with
-       | None, Wr.VFlat { count; _ } when count > List.length uuids -> s.V.table_select_all
-       | _ -> true)
-  in
-  let mixed (s : V.vstate) =
-    not (shown s) && List.exists (V.table_row_selected s) (row_uuids s)
-  in
+  let counts (s : V.vstate) =
+    match rows, s.V.data with
+    | None, Wr.VFlat { count; _ } -> selected_row_count s, count
+    | _ ->
+        let uuids = match rows with Some rows -> rows | None -> all_row_uuids s in
+        List.length (List.filter (V.table_row_selected s) uuids), List.length uuids in
+  let shown s = let selected, total = counts s in selected > 0 && selected = total in
+  let mixed s = let selected, total = counts s in selected > 0 && selected < total in
   row ~cross:`center ~main:`center ~width:32 ~height:32
     [ checkbox_el ~mixed inst ~jtrigger:false ~id ~shown
         ~aria_label:(I.t "view.table/select-all")
@@ -1044,7 +1099,15 @@ let header_cell_id ?group_key inst (c : V.column) =
   let group = match group_key with Some key -> key ^ "-" | None -> "" in
   "vhc-" ^ string_of_int inst.V.id ^ "-" ^ group ^ c.V.c_id
 
-let resize_handle inst (c : V.column) : t =
+let resize_handle ?group_key inst (c : V.column) : t =
+ (* Read geometry once at pointer-down. An unsized column has a grow
+    weight, so its configured width is not the visible drag origin. *)
+ let start_width s =
+   if inst.V.kind = V.KAllPages && flex_column inst c && not (V.Smap.mem c.V.c_id s.V.sized) then
+     Option.bind (Ui_services.dom_by_id (header_cell_id ?group_key inst c)) (fun header ->
+       let _, _, width, _ = header.Ui_services.rect () in
+       if width > 0. then Some (int_of_float (Float.round width)) else None)
+   else Some (column_width s c) in
  Lui_elements.custom (fun context parent ->
   let mounted_node = ref None in
   let finish owner commit =
@@ -1083,8 +1146,9 @@ let resize_handle inst (c : V.column) : t =
         ~on_pointer_down:(fun detail ->
           if detail.L.button = 0 then
               let owner = Option.get !mounted_node in
-              V.update inst (fun s -> V.start_table_resize s ~owner
-                ~column:c.V.c_id ~x:detail.L.x ~width:(column_width s c)))
+              Option.iter (fun width ->
+                V.update inst (fun s -> V.start_table_resize s ~owner
+                  ~column:c.V.c_id ~x:detail.L.x ~width)) (start_width (V.get inst)))
         ~on_pointer_move:(fun detail ->
               let owner = Option.get !mounted_node in
               V.update inst (fun s -> V.move_table_resize s ~owner ~x:detail.L.x))
@@ -1160,7 +1224,7 @@ let header_cell ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) :
                 [ Ui_components.with_props
                     [ Ui_components.Prop.overflow `hidden ]
                     (header_button inst c)
-                ; resize_handle inst c ]))
+                ; resize_handle ?group_key inst c ]))
       in
       cell)
 
@@ -1168,7 +1232,7 @@ let header_cell ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) :
 
 let with_full_selection inst ~scope action =
   let initial = V.get inst in
-  if initial.V.table_action_pending = None then begin
+  if initial.V.table_action_pending = None && not (selection_loading inst initial) then begin
     let epoch = initial.V.table_selection_epoch + 1 in
     let gen = !(inst.V.data_gen) in
     let revision = (Runtime.model ()).Model.context_revision in
@@ -1200,7 +1264,8 @@ let with_full_selection inst ~scope action =
       | Ok data when current () ->
           let state = { initial with V.data } in
           let uuids = selected_row_uuids state in
-          if uuids = [] then finish ()
+          if initial.V.table_offset <> None && List.length uuids <> selected_row_count initial then fail ()
+          else if uuids = [] then finish ()
           else Views_db.get_blocks uuids ~metadata:true ~on_error:fail (fun entities ->
             if current () then begin
               let blocks = Hashtbl.create (List.length uuids) in
@@ -1215,7 +1280,9 @@ let with_full_selection inst ~scope action =
               end
             end else finish ())
       | Ok _ -> finish () in
-    if initial.V.table_select_all then (V.ops ()).V.o_full_action_rows inst rows_loaded
+    let offscreen = initial.V.table_offset <> None &&
+      List.length (selected_row_uuids initial) <> selected_row_count initial in
+    if initial.V.table_select_all || offscreen then (V.ops ()).V.o_full_action_rows inst rows_loaded
     else rows_loaded (Ok initial.V.data)
   end
 
@@ -1278,7 +1345,10 @@ let delete_selected inst s current () =
       let details =
         List.mapi (fun index name -> Printf.sprintf "%d. %s" (index + 1) name) names
         |> String.concat "\n" in
-      Dialogs_state.ask ~title:(I.t "page.delete/batch-confirm-title")
+      let confirm_label = match pages with
+        | [_] -> I.t "page/delete"
+        | _ -> I.t1 "page.delete/batch-confirm-action" (string_of_int (List.length pages)) in
+      Dialogs_state.ask ~title:(I.t "page.delete/batch-confirm-title") ~confirm_label
         ~warning:(I.t "page.delete/incoming-links-warning")
         ~desc:(I.total (List.length pages)) ~details ~destructive:true
         ~on_confirm:do_delete ()
@@ -2872,7 +2942,7 @@ let gallery_asset_cover inst ~width ~height ~captioned value : t =
         (column ~width ~height ~main:`end_ ~cross:`center
            [reactive preview (Signal.value resolved)]))
 
-let gallery_card ?rows inst ~width ~height ~config (row_uuid, blk) : t =
+let gallery_card ?rows inst ~compact ~width ~height ~config (row_uuid, blk) : t =
  Lui_elements.scoped (fun context ->
   let first_line value = String.trim value |> String.split_on_char '\n' |> List.hd in
   let caption = Wr.prop_text (cell_value blk (title_column ())) in
@@ -2886,13 +2956,14 @@ let gallery_card ?rows inst ~width ~height ~config (row_uuid, blk) : t =
   let selected (s : V.vstate) = V.table_row_selected s row_uuid in
   (Ui_parts.string_prop L.BorderColorValue
     ~value:(reactive (fun s -> if selected s then "hsl(var(--primary))"
-      else "transparent") (sig_of inst))
+      else if compact then "hsl(var(--border))" else "transparent") (sig_of inst))
   (Ui_parts.string_prop L.StyleClass
     ~value:(reactive (fun s -> "ls-card-item content" ^
       if selected s then " is-selected" else "") (sig_of inst))
   (Ui_components.with_props
     [ Ui_components.Prop.position `relative
-    ; Ui_components.Prop.hover_border "hsl(var(--border))" ]
+    ; Ui_components.Prop.hover_border
+        (if compact then "hsl(var(--muted-foreground))" else "hsl(var(--border))") ]
   (column ~key:row_uuid ~accessibility_identifier:("gallery-card-" ^ row_uuid)
     ~corner_radius:6 ~border_width:1 ~width ~height ~shrink:0.
     ~on_pointer_enter:(fun _ -> set_hover true)
@@ -2900,7 +2971,7 @@ let gallery_card ?rows inst ~width ~height ~config (row_uuid, blk) : t =
     [ (let s, (cover, display) = config in
         let values = List.filter_map (fun ident ->
               if ident = "block/title" then
-                Some (Lui_elements.text ~on_press:(fun _ -> open_node ())
+                Some (Lui_elements.text ?on_press:(if compact then None else Some (fun _ -> open_node ()))
                   ~font_size:"14px" ~font_weight:500 ~line_height:"20px"
                   ~white_space:`nowrap ~style_class:"ls-gallery-card-title"
                   ~overflow:`hidden ~text_overflow:`ellipsis
@@ -2956,7 +3027,20 @@ let gallery_card ?rows inst ~width ~height ~config (row_uuid, blk) : t =
                   (row ~cross:`center ~main:`center ~width:32 ~height:32 ~min_width:0
                      ~style_class:"jtrigger" ~data_attrs:["data-table-row-select","true"]
                      [select_cell ~hovered:(Signal.value hovered) ?rows inst ~row_uuid ~blk])]) in
-        Ui_components.with_props [Ui_components.Prop.overflow `hidden]
+        if compact then
+          let updated = updated_column () in
+          let date = fmt_cell_value updated (cell_value blk updated) in
+          box ~grow:1. ~min_width:0
+            [ Ui_components.button ~key:"open-card" ~variant:`ghost ~text:""
+                ~label:(I.t1 "ui/open-named" title) ~tooltip:"" ~main:`start
+                ~width:(max 1 (width - 36)) ~height:(height - 2) ~padding_horizontal:12
+                ~on_press:(fun _ -> open_node ())
+                [column ~gap:4 ~min_width:0
+                   (values @ [text ~value:date ~font_size:"12px"
+                     ~foreground:"hsl(var(--muted-foreground))" ~white_space:`nowrap
+                     ~overflow:`hidden ~text_overflow:`ellipsis []])]
+            ; select ]
+        else Ui_components.with_props [Ui_components.Prop.overflow `hidden]
         (column ~min_height:0 ~min_width:0
           [ column ~height:media_height ~main:`end_ ~cross:`center ~min_width:0
               ((if media = [] then
@@ -2970,6 +3054,10 @@ let gallery_card ?rows inst ~width ~height ~config (row_uuid, blk) : t =
 let render_gallery inst (s : V.vstate) : t =
  Lui_elements.scoped (fun ctx ->
   let card_width, card_height = Wr.gallery_dimensions s.V.view_ent in
+  let config = gallery_configuration inst s in
+  let compact = inst.V.kind = V.KAllPages && config = (None, ["block/title"])
+    && Option.bind s.V.view_ent (fun v -> v.Wr.vgallery_size) <> Some "custom" in
+  let card_height, row_gap = if compact then 72, 12 else card_height, Wr.gallery_row_gap in
   let gallery_width = inst.V.gallery_width in
   let layout = Logseq_el.own ctx (Signal.map
     (fun width -> Wr.gallery_columns ~width ~card_width, min card_width width)
@@ -2993,7 +3081,7 @@ let render_gallery inst (s : V.vstate) : t =
   let grid_body (columns, width) =
     if width = 0 then spacer ~height:card_height [] else
     let ws = windowed inst s in
-    let config = ws, gallery_configuration inst ws in
+    let config = ws, config in
     let grid ?rows key items =
       let rec chunks i acc remaining = match remaining with
         | [] -> List.rev acc
@@ -3001,10 +3089,10 @@ let render_gallery inst (s : V.vstate) : t =
             let cards = List.take columns remaining in
             let render () =
               row ~main:`space_between ~gap:Wr.gallery_column_gap ~min_width:0
-                ~margin_bottom:Wr.gallery_row_gap
-                (List.map (gallery_card ?rows inst ~width ~height:card_height ~config) cards) in
+                ~margin_bottom:row_gap
+                (List.map (gallery_card ?rows inst ~compact ~width ~height:card_height ~config) cards) in
             chunks (i + 1) ((key ^ "-" ^ string_of_int i,
-              float_of_int (card_height + Wr.gallery_row_gap), render) :: acc)
+              float_of_int (card_height + row_gap), render) :: acc)
               (List.drop columns remaining) in
       chunks 0 [] items in
     let group i value rows =
@@ -3090,7 +3178,7 @@ let result_body ?list_row_prefix inst (s : V.vstate) : t =
   let empty = Wr.row_count s.V.data = 0 in
   let status message extra =
     row ~key:"view-result-status" ~gap:8 ~cross:`center ~padding:8
-      (text ~value:message ~min_width:0 ~white_space:`nowrap ~overflow:`hidden
+      (text ~value:message ~data_attrs:["role", "status"] ~min_width:0 ~white_space:`nowrap ~overflow:`hidden
          ~text_overflow:`ellipsis ~foreground:"hsl(var(--muted-foreground))" [] :: extra) in
   match s.V.view_error with
   | Some error -> error_el ~title:(I.t "view/error") ~content:error

@@ -335,6 +335,162 @@ let () =
     Fixtures.validate_graph env)
 
 let () =
+  Fest.Promise.test "all-pages-search-keeps-bulk-actions-in-scope" (fun () ->
+    let* env = env in
+    let create title = Api.ls_api_call env "editor.createPage" [| Api.str title |] in
+    let* _ = create "Orchid review A" in
+    let* _ = create "Orchid review B" in
+    let* _ = create "Outside the search" in
+    let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+    let rows = ".ls-all-pages .ls-table-row" in
+    let input = ".ls-all-pages .view-action-search input" in
+    let search query =
+      let* () = Pw.click env ".ls-all-pages button[aria-label='Search']" in
+      Pw.fill env input query in
+    let select_both () =
+      let* () = E2e_assert.have_count env rows 2 in
+      let* () = Pw.click env ".ls-all-pages [aria-label='Select all']" in
+      E2e_assert.is_visible_l (has_text env "Selected: 2" ".table-action-bar") in
+    let outside = has_text env "Outside the search" rows in
+    let* _ = E2e_assert.is_visible_l outside in
+    let* () = search "Orchid review" in
+    let* () = E2e_assert.have_count env rows 2 in
+    (* Dismiss before the pending clear has been applied by the debounce. *)
+    let* () = Pw.press_all env ["ControlOrMeta+a"; "Backspace"; "Escape"] in
+    let* _ = E2e_assert.is_hidden env input in
+    let* _ = E2e_assert.is_visible_l outside in
+    let* () = search "Orchid review" in
+    let* () = select_both () in
+    let* () = Pw.click env ".table-action-bar button[aria-label='Delete']" in
+    let* _ = E2e_assert.is_visible_l (has_text env "Total: 2" "[role=alertdialog]") in
+    let* _ = E2e_assert.is_visible_l (has_text env "Delete 2 pages" "[role=alertdialog] button") in
+    let* _ = E2e_assert.is_visible_l (has_text env "Orchid review A" "[role=alertdialog]") in
+    let* _ = E2e_assert.is_visible_l (has_text env "Orchid review B" "[role=alertdialog]") in
+    let* () = Pw.click_l (has_text env "Cancel" "[role=alertdialog] button") in
+    let* () = Pw.click env ".ls-all-pages .view-action-search button[aria-label='Close']" in
+    let* _ = E2e_assert.is_visible_l outside in
+    let* _ = E2e_assert.is_hidden env ".table-action-bar" in
+    let* () = search "no such Orchid review" in
+    let* () = Pw.click_l (Util.get_by_text env "Clear search" true) in
+    let* _ = E2e_assert.is_visible_l outside in
+    let* _ = E2e_assert.is_visible env (input ^ ":focus") in
+    let* () = Keyboard.esc env in
+    let* () = Playwright.focus (Pw.sub outside "[aria-label='Select row']") in
+    let* () = Keyboard.press env "Tab" in
+    let* _ = E2e_assert.is_visible_l (Pw.sub outside "a.page-ref:focus") in
+    let* () = Keyboard.press env "Enter" in
+    let* _ = E2e_assert.is_visible_l (has_text env "Outside the search" "[data-testid='page title']") in
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "all-pages-selection-spans-table-windows" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* _ = Pw.eval_js env
+        {|(async () => {
+            for (let i = 1; i <= 150; i++)
+              await logseq.api.create_page('Window test ' + i, {}, {redirect: false});
+          })()|} in
+      let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+      let* () = Pw.click env ".ls-all-pages button[aria-label='Search']" in
+      let* () = Pw.fill env ".ls-all-pages .view-action-search input" "Window test" in
+      let* _ = E2e_assert.is_visible_l (has_text env "150" ".ls-all-pages .views") in
+      let scroll position =
+        Pw.eval_on_element env "#main-content-container" (match position with
+          | `Top -> "el => { el.scrollTop = 0 }"
+          | `Bottom -> "el => { el.scrollTop = el.scrollHeight }") in
+      let rows = Pw.q env ".ls-all-pages .ls-table-row" in
+      let first = Playwright.locator_first rows and last = Playwright.locator_last rows in
+      let choose ?modifiers row =
+        let* () = Pw.hover_l row in
+        Pw.click_l ?modifiers (Pw.sub row "[aria-label='Select row']") in
+      let title row = Pw.text_of_l (Pw.sub row "a.page-ref") in
+      let* start = title first in
+      let* () = choose first in
+      let* () = scroll `Bottom in
+      let* () = E2e_assert.have_count_l (has_text env start ".ls-all-pages a.page-ref") 0 in
+      let* finish = title last in
+      let* () = choose last in
+      let* _ = E2e_assert.is_visible_l (has_text env "Selected: 2" ".table-action-bar") in
+      let* (in_view : bool) = Pw.eval_on_element env ".table-action-bar"
+        "el => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight }" in
+      Fest.equal in_view true Fest.expect;
+      let* () = scroll `Top in
+      let* _ = E2e_assert.is_visible_l (has_text env start ".ls-all-pages a.page-ref") in
+      let* () = Pw.click env ".table-action-bar button[aria-label='Copy']" in
+      let* _ = E2e_assert.is_hidden env ".table-action-bar" in
+      let* (content : string) = Pw.eval_js env "navigator.clipboard.readText()" in
+      Fest.equal content (start ^ "\n" ^ finish) Fest.expect;
+      let* () = choose first in
+      let* () = scroll `Bottom in
+      let* () = E2e_assert.have_count_l (has_text env start ".ls-all-pages a.page-ref") 0 in
+      let* () = choose ~modifiers:[|"Shift"|] last in
+      let* _ = E2e_assert.is_visible_l (has_text env "Selected: 150" ".table-action-bar") in
+      Fixtures.validate_graph env))
+
+external set_viewport_size : Playwright.page -> 'a Js.t -> unit Js.Promise.t =
+  "setViewportSize" [@@mel.send]
+
+let () =
+  Fest.Promise.test "all-pages-resize-starts-at-the-rendered-column-width" (fun () ->
+    let check_width width =
+      Fixtures.with_page_open (fun env ->
+        let page = Pw.page env in
+        let* () = set_viewport_size page [%mel.obj { width; height = 680 }] in
+        let* _ = Api.ls_api_call env "editor.createPage" [| Api.str "Resize sample" |] in
+        let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+        let column = has_text env "Backlinks" ".ls-all-pages .ls-table-header-cell" in
+        let measure () =
+          let* _ = E2e_assert.is_visible_l column in
+          let* rect = Playwright.bounding_box column in
+          Js.Promise.resolve (Playwright.box_width (Option.get (Js.Nullable.toOption rect))) in
+        let drag delta =
+          let* before = measure () in
+          let* x, y = Pw.bounding_xy_l (Pw.sub column ".ls-table-resize-handle") in
+          let mouse = Playwright.page_mouse page in
+          let* () = Playwright.mouse_move mouse (x +. 1.5) (y +. 16.) in
+          let* () = Playwright.mouse_down mouse in
+          let* () = Playwright.mouse_move_opts mouse (x +. 1.5 +. delta) (y +. 16.)
+            [%mel.obj { steps = 6 }] in
+          let* () = Playwright.mouse_up mouse in
+          let* after = measure () in
+          Fest.equal after (Float.round before +. delta) Fest.expect;
+          Js.Promise.resolve after in
+        let* saved = drag 10. in
+        let* () = Pw.refresh env in
+        let* restored = measure () in
+        Fest.equal restored saved Fest.expect;
+        let* _ = drag (-7.) in
+        Fixtures.validate_graph env) in
+    let* () = check_width 960 in
+    check_width 1440)
+
+let () =
+  Fest.Promise.test "all-pages-backlink-counts-at-the-scan-limit" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* _ = Pw.eval_js env
+        {|(async () => {
+            const api = logseq.api;
+            const create = title => api.create_page(title, {}, {redirect: false});
+            await create('Unlinked target');
+            await create('At limit');
+            await create('Over limit');
+            const source = await create('Reference source');
+            await api.insert_batch_block(source.uuid, Array.from({length: 501}, (_, i) => ({
+              content: 'Note ' + i + ' [[Over limit]]' + (i < 500 ? ' [[At limit]]' : '')
+            })));
+          })()|} in
+      let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+      let row title = has_text env title ".ls-all-pages .ls-table-row" in
+      let count title n =
+        E2e_assert.is_visible_l (Playwright.locator_get_by_text ~exact:true (row title) n) in
+      let* _ = count "Unlinked target" "0" in
+      let* _ = count "At limit" "500" in
+      let* _ = count "Over limit" "500+" in
+      let* () = Pw.click_l (Pw.sub (row "Over limit") "button[aria-label='Show exact backlink count']") in
+      let* _ = count "Over limit" "501" in
+      Fixtures.validate_graph env))
+
+let () =
   Fest.Promise.test "view-lifecycle-and-display-type-persistence-test"
     (fun () ->
     let* env = env in

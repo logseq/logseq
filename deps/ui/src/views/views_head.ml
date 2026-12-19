@@ -163,6 +163,7 @@ let view_tab inst (v_sig : Wr.view_ent Signal.signal) : t =
                      && count_of s > 0)
                    isig))
            (text ~font_size:"0.75rem" ~line_height:"1rem"
+              ~data_attrs:(if inst.V.kind = V.KAllPages then ["aria-live", "polite"] else [])
               ~foreground:"hsl(var(--muted-foreground))"
               ~value_signal:
                 (Logseq_el.own ctx
@@ -910,21 +911,23 @@ let search_items inst : t list =
              ~on_appear:(fun () ->
                Option.iter (fun el -> el.Ui_services.focus ()) (Ui_services.dom_by_id input_id))
              ~background:"transparent" ~padding_horizontal:12 ~padding_vertical:0
-             ~on_input:(fun ev ->
-               match ev with
-               | v ->
-                   let view_uuid = (V.get inst).V.view_uuid in
-                   V.update inst (fun s -> { s with V.input = v });
-                   deb (fun () ->
-                       let s = V.get inst in
-                       if not (Signal.scope_is_disposed ctx.Lui_ui.ui_scope)
-                          && (s.V.search_open || String.trim s.V.input <> "")
-                          && s.V.view_uuid = view_uuid
-                          && s.V.input = v then begin
-                         if inst.V.kind = V.KLinkedRefs && s.V.refs_total = 0 then
-                           load_ref_count inst;
-                         refresh inst
-                       end))
+             ~on_input:(fun v ->
+               if v = "" then V.clear_search inst ~close:false
+               else begin
+                 let view_uuid = (V.get inst).V.view_uuid in
+                 if inst.V.kind = V.KAllPages then ignore (V.new_fetch inst);
+                 V.update inst (fun s -> { (V.change_result_scope inst s) with V.input = v });
+                 deb (fun () ->
+                     let s = V.get inst in
+                     if not (Signal.scope_is_disposed ctx.Lui_ui.ui_scope)
+                        && (s.V.search_open || String.trim s.V.input <> "")
+                        && s.V.view_uuid = view_uuid
+                        && s.V.input = v then begin
+                       if inst.V.kind = V.KLinkedRefs && s.V.refs_total = 0 then
+                         load_ref_count inst;
+                       refresh inst
+                     end)
+               end)
              [])))))
   ; (Lui_elements.scoped (fun ctx ->
      (if_ ~test:(open_cond ctx)
