@@ -287,8 +287,7 @@ let () =
     Js.Promise.resolve ());
 
   test "library-remove-and-undo-preserve-the-page-and-its-body" (fun env ->
-    let* () = Pw.eval_js env "void (location.hash = '#/all-pages')" in
-    let* () = Pw.click env "#all-pages-library" in
+    let* () = library env in
     let* () = add env "Keep contents" in
     let* page = get_page env "Keep contents" in
     let* content = append env page "Still here" in
