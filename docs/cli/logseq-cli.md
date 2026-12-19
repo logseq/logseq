@@ -11,6 +11,8 @@ pnpm db-worker-node:release:bundle
 
 `pnpm cli:release` bundles the `cli/` runtime and stages it to `static/logseq-cli.js`, which is the stable local, npm package, and desktop packaging runtime path.
 
+Build with OCaml 5.5.2, opam 2.6.1, and Dune 3.24.2; compiler and Melange constraints are declared in `cli/dune-project`.
+
 `pnpm db-worker-node:release:bundle` compiles and bundles `db-worker-node` with Vite, and writes a standalone runtime to `dist/db-worker-node.js` plus an asset manifest at `dist/db-worker-node-assets.json` (which may contain an empty `assets` array when no extra files are required).
 
 ## db-worker-node lifecycle

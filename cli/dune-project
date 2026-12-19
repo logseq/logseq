@@ -22,8 +22,8 @@
  (synopsis "A short synopsis")
  (description "A longer description")
  (depends
-  (ocaml (>= 5.1.1))
-  melange
+  (ocaml (= 5.5.2))
+  (melange (= 7.0.1-55))
   melange-fetch
   melange-transit-melange
   melange-edn-melange
