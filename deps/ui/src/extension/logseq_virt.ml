@@ -642,6 +642,37 @@ let update_versions versions ~key_of ~same_item old items =
   end;
   !dirty
 
+(* The horizontal table scroller captures CSS sticky positioning. Follow the
+   virtualizer's vertical viewport without creating a second scroll region. *)
+let attach_table_header ctx list_el scroll_el =
+  match D.el_closest list_el ".ls-table-rows" with
+  | None -> ()
+  | Some table ->
+      Option.iter (fun header ->
+        let update () =
+          let top = rect_top (bounding_rect scroll_el) -. rect_top (bounding_rect table) in
+          let offset = Float.max 0. (Float.min top (D.el_client_height list_el)) in
+          D.el_style_set_property header "translate" (Printf.sprintf "0 %.2fpx" offset)
+        in
+        let on_scroll _ = update () in
+        let on_focus event =
+          Option.iter (fun el ->
+            if D.is_element el && D.el_get_attr el "data-table-keyboard-nav" = Some "true" then begin
+              let top = rect_top (bounding_rect scroll_el) +. rect_height (bounding_rect header) in
+              let delta = rect_top (bounding_rect el) -. top in
+              if delta < 0. then D.el_set_scroll_top scroll_el (scroll_top scroll_el +. delta)
+            end) (D.ev_target event) in
+        let resize = new_resize_observer (fun _ -> update ()) in
+        resize_observe resize table;
+        D.el_on table "focusin" on_focus;
+        D.el_on scroll_el "scroll" on_scroll;
+        Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
+          resize_disconnect resize;
+          D.el_remove_listener table "focusin" on_focus;
+          D.el_remove_listener scroll_el "scroll" on_scroll;
+          D.el_style_set_property header "translate" ""))
+        (query_selector table ".ls-table-header")
+
 (* Attach after the host commits the list element, before the browser paints
    the first window. The list scope owns cleanup. *)
 let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
@@ -649,6 +680,14 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
     ?(previews = false) ?on_projection_measure ?on_projection_width same_item on_end =
   match get_by_id list_id, get_by_id scroll_parent_id with
   | Some list_el, Some scroll_el ->
+      (* The sidebar's inner list owns vertical scrolling. Measure rows,
+         position the header and reveal keyboard focus in the same pane. *)
+      let scroll_el =
+        if scroll_parent_id = "main-content-container"
+           && Option.is_some (D.el_closest list_el ".ls-table-rows") then
+          Option.value (D.el_closest list_el ".sidebar-item-list") ~default:scroll_el
+        else scroll_el in
+      attach_table_header ctx list_el scroll_el;
       let scrollbar_label = get_attr list_el "data-scrollbar-label" in
       let fixed_rows = Option.is_some scrollbar_label in
       let cleanup_scrollbar =
@@ -999,6 +1038,7 @@ let attach (ctx : Lui_ui.ui_context) st margin list_id scroll_parent_id
 let attach_window ctx ~list_id ~label ~entry_href ~row_height ~request ~on_viewport =
   match get_by_id list_id, get_by_id "main-content-container" with
   | Some list_el, Some scroll_el ->
+      attach_table_header ctx list_el scroll_el;
       let marker = "data-windowed-scroll" in
       D.el_set_attr scroll_el marker "";
       let origin () =
@@ -1048,6 +1088,9 @@ let attach_window ctx ~list_id ~label ~entry_href ~row_height ~request ~on_viewp
           || ((key = "Home" || key = "End") && D.is_element el
               && D.el_get_attr el "href" = Some entry_href) in
         if Option.exists scroll_key_target source
+           && not ((key = "ArrowUp" || key = "ArrowDown")
+              && Option.exists (fun el -> D.is_element el
+                && D.el_get_attr el "data-table-keyboard-nav" = Some "true") source)
            && not (D.ev_default_prevented event || D.is_editable_target source
                 || D.ev_alt event || D.ev_meta event || D.ev_ctrl event)
         then

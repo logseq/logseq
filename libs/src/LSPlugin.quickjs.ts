@@ -1283,6 +1283,7 @@ export const ui = surface({
       offsetY?: unknown
       scale?: unknown
       panEnabled?: boolean
+      zoomEnabled?: boolean
       cursor?: unknown
       onPointer?: UiEventHandler
       onWheel?: UiEventHandler
@@ -1292,13 +1293,14 @@ export const ui = surface({
     children?: unknown[]
   ): UiTree {
     if (Array.isArray(props)) return frozenNode('canvas', { children: props })
-    checkedKeys(props as UiProps, ['children', 'background', 'offsetX', 'offsetY', 'scale', 'panEnabled', 'cursor', 'onPointer', 'onWheel', 'onViewport', 'onMeasure'])
+    checkedKeys(props as UiProps, ['children', 'background', 'offsetX', 'offsetY', 'scale', 'panEnabled', 'zoomEnabled', 'cursor', 'onPointer', 'onWheel', 'onViewport', 'onMeasure'])
     if (
       (props.onViewport !== undefined && typeof props.onViewport !== 'function') ||
       (props.onPointer !== undefined && typeof props.onPointer !== 'function') ||
       (props.onWheel !== undefined && typeof props.onWheel !== 'function') ||
       (props.onMeasure !== undefined && typeof props.onMeasure !== 'function') ||
       (props.panEnabled !== undefined && typeof props.panEnabled !== 'boolean') ||
+      (props.zoomEnabled !== undefined && typeof props.zoomEnabled !== 'boolean') ||
       /* state refs unwrap at serialization time, so only validate plain
          strings here; resolved values are still validated host-side */
       (typeof props.cursor === 'string' && props.cursor !== 'pencil')

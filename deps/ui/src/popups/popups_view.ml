@@ -160,7 +160,10 @@ let ac_node_label_el (v : S.view) (it : S.ac_item) : t =
 (* cljs item-render: div[title?|has-help] > (icon+strong.font-normal |
    bare text), with a trailing glyph when the command has help. *)
 let ac_label_el ~chosen (v : S.view) (it : S.ac_item) : t =
-  if it.S.ai_node then ac_node_label_el v it
+  if Option.exists (fun ac -> ac.S.kind = S.Emoji_search) v.S.ac then
+    row ~cross:`center ~gap:8
+      [ Logseq_emoji.el ~name:it.ai_key (); text ~value:it.ai_label [] ]
+  else if it.S.ai_node then ac_node_label_el v it
   else (
     let txt =
       match it.S.ai_info with
@@ -455,6 +458,8 @@ let ac_popover (st : S.t) : t =
                         At_target { x; y; owner = "quick-add" }
                     | Some editor ->
                         At_target { x; y; owner = "editor-edit-block-" ^ editor.Editor_state.uuid }
+                    | None when Option.is_some a.S.title_editor ->
+                        At_target { x; y; owner = "editor-edit-block-" ^ a.S.auuid }
                     | None -> At (x, y))
                | _ -> At (0., 0.))
              vs)
@@ -480,7 +485,7 @@ let ac_popover (st : S.t) : t =
             ~value:(reactive
               (fun (v : S.view) ->
                 match v.S.ac with
-                | Some { S.kind = S.Slash; _ } -> 288
+                | Some { S.kind = S.Slash | S.Emoji_search; _ } -> 288
                 | _ -> 512)
               vs)
           (box ~key:"ac-c"
@@ -507,7 +512,7 @@ let ac_popover (st : S.t) : t =
                             , S.popup_ref_of_kind a.S.kind )
                           ; ( "style"
                             , (match a.S.kind with
-                               | S.Slash -> "width:288px"
+                               | S.Slash | S.Emoji_search -> "width:288px"
                                | _ ->
                                    "width:512px;max-width:calc(100vw \
                                     - 16px)")
@@ -529,6 +534,7 @@ let ac_popover (st : S.t) : t =
                           match v.S.ac with
                           | Some a ->
                               a.S.kind = S.Tag_search
+                              && Option.is_none a.S.title_editor
                               && a.S.query <> ""
                               && String.lowercase_ascii a.S.query <> "page"
                           | None -> false)
@@ -2034,8 +2040,8 @@ let render (_ms : Model.t Signal.signal) : t =
     Logseq_el.own context
       (Signal.map (fun (v : S.view) ->
           match v.S.ac with
-          | Some {anchor=None; _} | Some {previous_results=Some (_, []); _} | None -> false
-          | Some _ -> true)
+          | Some {anchor=None; _} | Some {previous_results=Some (_, []); _} -> false
+          | ac -> S.ac_visible ac)
          (Signal.value (st.S.vs)))
   in
   let body =

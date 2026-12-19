@@ -295,6 +295,8 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           for dir in deps/db-worker deps/ui libs; do pnpm --dir "$dir" install --ignore-workspace --frozen-lockfile; done
+      - name: Pin Dune 3.24.2
+        run: opam pin add --no-action --yes dune 3.24.2
       - name: Install worker dependencies
         id: worker
         if: steps.deps.outputs.cache-hit != 'true' && !startsWith(steps.deps.outputs.cache-matched-key, 'worker-')

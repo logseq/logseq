@@ -1,0 +1,6 @@
+{
+  "platform": "macos",
+  "baseInstall": "cd /tmp\nbash /agent/repos/logseq/.cursor/base-install.macos.sh",
+  "install": "[ ! -d '/agent/repos/logseq' ] || cd '/agent/repos/logseq' || exit $?\nbash .cursor/install.sh",
+  "start": "[ ! -d '/agent/repos/logseq' ] || cd '/agent/repos/logseq' || exit $?\nbash .cursor/start.sh"
+}

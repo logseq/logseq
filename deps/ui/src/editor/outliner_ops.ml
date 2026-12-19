@@ -1347,8 +1347,12 @@ let save_pending_result ?current ?(refresh_quick_add = true) save =
     let accepted = save_current save in
     if accepted then begin
       if save.context.repo = (Runtime.model ()).Model.repo then
-        Option.iter (fun stored -> S.settle_title_override save.uuid ~revision:save.revision
-            ~displayed:(normalized_title save.uuid save.title) ~stored)
+        Option.iter (fun stored ->
+            let displayed = normalized_title save.uuid save.title in
+            S.settle_title_override save.uuid ~revision:save.revision ~displayed ~stored;
+            (* Autosave advances the editor base before property snapshots
+               refresh. A subsequent clean blur skips the explicit commit. *)
+            S.notify_committed_title save.uuid displayed)
           (Wire.map_get_string bm "block/title");
       release_save save;
       if context_current save.context && Option.is_some save.editor then
@@ -1449,6 +1453,16 @@ let apply ?opts ops =
 (* cljs <create! title via outliner-op create-page — a journal-formatted
    title is auto-tagged :logseq.class/Journal by the worker *)
 let apply_create_page title = apply [ create_page title ]
+
+(* Resolve a calendar command before its debounced title save. The worker
+   assigns the journal UUID by day. Flushing here would save the slash query. *)
+let ensure_journal title =
+  ignore (apply_maintenance
+    [op "create-page" [Wire.String title; Wire.Map [kw "journal?" (Wire.Bool true)]]]
+    |> Js.Promise.catch (fun error ->
+         Ui_services.log_error ("Journal creation failed", error);
+         Toast.error (I18n.t "ui/save-changes-error");
+         Js.Promise.resolve ()))
 
 (* While an editor is open a per-op fetch+rebuild starves keystroke
    dispatch under RTC traffic (~200-300ms of whole-page reconcile per
@@ -1682,33 +1696,16 @@ let refresh_journals_via_delta ?owner (delta : Wire.t) : unit Js.Promise.t =
          if current () then S.prune_overrides touched;
          Js.Promise.resolve ())
 
-(* Journals/Home counterpart of apply_queued: each delta belongs to
-   the journal page whose tree consumes it. The owner is found via a
-   uuid -> journal index over the delta's address keys (canon rows,
-   tombstones, membership-patch parents) — a non-owner journal can't
-   consume the patches and apply_to_page fails on it, so candidates
-   are tried in order. Fold + publish inside the apply queue, like
-   apply_queued. Returns false when any delta can't splice — the
-   caller falls back to a full reload *)
-(* Post-op side refreshes (linked refs, property areas) are eventual-
-   consistency reads on the same comlink channel the next edit op and
-   its canon-row fetch must use. Firing them synchronously per op
-   stalls the edit path on long pages: trailing-debounce so a burst
-   (rapid Enters) only pays one refresh pass at the end. *)
+(* Batch linked references so rapid Enters share a worker read per journal.
+   Visible block properties refresh as soon as the edit is published. *)
 let side_refresh_pending : Model.page list ref = ref []
-let side_refresh_props = ref false
-let side_refresh_affected : Wire.t list ref = ref []
-let side_refresh_affected_unknown = ref false
 let side_refresh_armed = ref false
 let side_refresh_context : Model.t option ref = ref None
 
-let request_side_refresh ~props ~affected owners =
+let request_side_refresh owners =
   (match !side_refresh_context with
    | Some context when not (context_current context) ->
-       side_refresh_pending := [];
-       side_refresh_props := false;
-       side_refresh_affected := [];
-       side_refresh_affected_unknown := false
+       side_refresh_pending := []
    | _ -> ());
   side_refresh_context := Some (Runtime.model ());
   side_refresh_pending :=
@@ -1721,11 +1718,6 @@ let request_side_refresh ~props ~affected owners =
         then acc
         else p :: acc)
       !side_refresh_pending owners;
-  if props then begin
-    side_refresh_props := true;
-    if affected = [] then side_refresh_affected_unknown := true
-    else side_refresh_affected := List.rev_append affected !side_refresh_affected
-  end;
   if not !side_refresh_armed then begin
     side_refresh_armed := true;
     ignore
@@ -1734,19 +1726,10 @@ let request_side_refresh ~props ~affected owners =
            side_refresh_armed := false;
            let owners = !side_refresh_pending in
            side_refresh_pending := [];
-           let props = !side_refresh_props in
-           side_refresh_props := false;
-           let affected =
-             if !side_refresh_affected_unknown then [] else !side_refresh_affected
-           in
-           side_refresh_affected := [];
-           side_refresh_affected_unknown := false;
            let context = !side_refresh_context in
            side_refresh_context := None;
            match context with
            | Some context when context_current context ->
-               if props then
-                 ignore (Runtime.hooks.refresh_property_areas_affected affected);
                List.iter
                  (fun p -> Runtime.hooks.refresh_journal_side p)
                  owners
@@ -1754,6 +1737,14 @@ let request_side_refresh ~props ~affected owners =
          250)
   end
 
+(* Journals/Home counterpart of apply_queued: each delta belongs to
+   the journal page whose tree consumes it. The owner is found via a
+   uuid -> journal index over the delta's address keys (canon rows,
+   tombstones, membership-patch parents) — a non-owner journal can't
+   consume the patches and apply_to_page fails on it, so candidates
+   are tried in order. Fold + publish inside the apply queue, like
+   apply_queued. Returns false when any delta can't splice — the
+   caller falls back to a full reload *)
 let splice_journals_for ?owner ?(strict = false) ~props (deltas : Wire.t list) :
     bool Js.Promise.t =
   let owner = refresh_owner_for owner in
@@ -1902,7 +1893,9 @@ let splice_journals_for ?owner ?(strict = false) ~props (deltas : Wire.t list) :
                    send_refresh ?owner (Action.Journals_spliced journals);
                    if current () then begin
                      S.prune_overrides touched;
-                     request_side_refresh ~props ~affected (List.map (Array.get arr) !owners)
+                     if props then
+                       ignore (Runtime.hooks.refresh_property_areas_affected affected);
+                     request_side_refresh (List.map (Array.get arr) !owners)
                    end
                  end;
                  Ui_task.resolve ok

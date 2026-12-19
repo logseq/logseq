@@ -9,15 +9,23 @@ permissions:
 
 jobs:
   verify:
-    name: ${{ matrix.check }}
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        check: [Lean, Veil]
+        include:
+          - name: Lean
+            check: Lean
+          - name: Veil db-sync
+            check: Veil
+            target: db-sync
+          - name: Veil outliner
+            check: Veil
+            target: outliner
     concurrency:
-      group: rtc-${{ github.workflow }}-${{ matrix.check }}-${{ github.ref }}
+      group: rtc-${{ github.workflow }}-${{ matrix.name }}-${{ github.ref }}
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
@@ -49,5 +57,5 @@ jobs:
           path: ${{ runner.temp }}/veil/.lake
           key: veil-${{ runner.os }}-${{ runner.arch }}-${{ steps.veil.outputs.revision }}
 
-      - name: Run ${{ matrix.check }} checks
-        run: bash deps/db-sync/formal/check.sh "${{ matrix.check }}" "$RUNNER_TEMP/veil"
+      - name: Run ${{ matrix.name }} checks
+        run: bash deps/db-sync/formal/check.sh "${{ matrix.check }}" "$RUNNER_TEMP/veil" ${{ matrix.target }}

@@ -474,22 +474,25 @@ let create ?previous ?(reuse_roots = false) ~expanded ~children_of sections =
   | Some projection -> projection
   | None -> create_full ?previous ~expanded ~children_of sections
 
-let page_prefix ~height (page : Model.page) =
+let block_prefix ~scope ~collapsed ~height blocks =
   let rec prefix remaining visible = function
     | [] -> remaining, visible
     | _ when remaining <= 0. -> remaining, visible
     | block :: siblings ->
-        let block = Editor_state.rendered_block ~scope:"main" block in
+        let block = Editor_state.rendered_block ~scope block in
         let remaining = remaining -. estimated_block_height_for block in
         let visible = block :: visible in
         let remaining, visible =
-          if block.Model.block_default_collapsed then remaining, visible
+          if collapsed block then remaining, visible
           else prefix remaining visible (Editor_state.children_of block) in
         prefix remaining visible siblings
   in
-  let available = height -. estimated_heading_height in
-  let remaining, visible = prefix available [] page.page_blocks in
+  let remaining, visible = prefix height [] blocks in
   List.rev visible, remaining
+
+let page_prefix ~height (page : Model.page) =
+  block_prefix ~scope:"main" ~collapsed:(fun b -> b.Model.block_default_collapsed)
+    ~height:(height -. estimated_heading_height) page.page_blocks
 
 let initial_page_window ~height page =
   let visible, remaining = page_prefix ~height:(initial_viewport_stop height) page in

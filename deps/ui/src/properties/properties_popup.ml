@@ -57,9 +57,12 @@ let open_at_key ~key ?(role = `dialog) ?(cls = "") ?width ?padding ?anchor_sourc
     ?anchor_offset:anchor_offset_override
     ?anchor_alignment_offset:anchor_alignment_offset_override
     ?(right = false) ~x ~y (content : t) =
-  (* cap at the space left below the anchor so long menus scroll instead
-     of overflowing the viewport (radix's available-height behaviour) *)
+  (* Vertical anchors measure both sides in LUI. A below-only limit
+     would shrink the menu before the positioner can flip it. *)
   let avail = Ui_services.dom_viewport_height () -. y -. 8. in
+  let available_height =
+    if Option.is_some anchor_source && not right && not fill_available then None
+    else Some (Float.max avail 120.) in
   let target =
     match anchor_source with
     | None -> At (x, y)
@@ -86,7 +89,7 @@ let open_at_key ~key ?(role = `dialog) ?(cls = "") ?width ?padding ?anchor_sourc
                      Some [ "data-overlay-modal", "true"
                           ; "data-dismiss-on-backdrop", "true" ]
                    else None)
-      ~available_height:(Float.max avail 120.)
+      ?available_height
       ~transition:Ui_components.popover_transition
       ~on_dismiss:(fun _ -> S.remove_view_overlay key)
       [ content ])

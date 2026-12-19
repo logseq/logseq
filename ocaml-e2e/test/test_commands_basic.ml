@@ -121,6 +121,53 @@ let () =
     Fixtures.validate_graph env)
 
 let () =
+  Fest.Promise.test "editor-emoji-completion-test" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = Block.new_block env "Launch!" in
+    let* () = Keyboard.arrow_left env in
+    let* () = Util.press_seq env " :" in
+    let* () = Pw.wait_for env "#ui__ac .menu-link.chosen" in
+    let* () = Util.press_seq env "roc" in
+    let* () = Pw.wait_for env "#ui__ac .chosen:has-text(':rock:')" in
+    let* uuid = Api.editing_uuid env in
+    let* () = E2e_driver_web.wait_block_committed env (Option.get uuid) "Launch :roc!" in
+    let* () = Keyboard.arrow_down env in
+    let* () = Pw.wait_for env "#ui__ac .chosen:has-text(':rocket:')" in
+    let* () = Keyboard.enter env in
+    let* () = Pw.wait_for_hidden env "#ui__ac" in
+    let* () = Util.press_seq env " now" in
+    let* _ = Util.wait_edit_content env {js|Launch 🚀 now!|js} in
+    let* () = Util.press_seq env " :smile" in
+    let* () = Pw.wait_for env "#ui__ac .chosen:has-text(':smile:')" in
+    let* () = Keyboard.esc env in
+    let* () = Pw.wait_for_hidden env "#ui__ac" in
+    let* _ = Util.wait_edit_content env {js|Launch 🚀 now :smile!|js} in
+    let* () = Util.press_seq env " :roc" in
+    let* () = Pw.wait_for env "#ui__ac .chosen:has-text(':rock:')" in
+    let* () = Keyboard.arrow_right env in
+    let* () = Pw.wait_for_hidden env "#ui__ac" in
+    let* _ = Util.wait_edit_content env {js|Launch 🚀 now :smile :roc!|js} in
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "editor-emoji-picker-history-test" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let* () = Block.new_block env "Meet at 10" in
+    let* () = Util.press_seq env {js|:30　:booksz|js} in
+    let* () = Pw.wait_for_hidden env "#ui__ac" in
+    let* () = Keyboard.backspace env in
+    let* () = Pw.click env "#ui__ac .menu-link:has-text(':books:')" in
+    let* _ = Util.wait_edit_content env {js|Meet at 10:30　📚|js} in
+    let* () = Util.press_seq env " :" in
+    let* () = Pw.wait_for env "#ui__ac .chosen:has-text(':books:')" in
+    let* () = Util.press_seq env ":" in
+    let* () = Pw.wait_for_hidden env "#ui__ac" in
+    let* _ = Util.wait_edit_content env {js|Meet at 10:30　📚 ::|js} in
+    Fixtures.validate_graph env)
+
+let () =
   Fest.Promise.test "slash-command-group-headings-test" (fun () ->
     let* env = env in
     let* () = Fixtures.new_logseq_page env in

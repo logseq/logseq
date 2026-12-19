@@ -2697,6 +2697,52 @@ let test_convert_tag_to_page () =
            (Ldb.ref_ids class_ "block/tags"))
   | None -> Alcotest.fail "converted entity missing"
 
+let test_convert_tag_to_page_preserves_unrelated_inline_tag () =
+  let alpha_uuid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+  and beta_uuid = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+  and object_uuid = "dddddddd-dddd-dddd-dddd-dddddddddddd" in
+  let object_title =
+    "one #[[" ^ alpha_uuid ^ "]] two #[[" ^ beta_uuid ^ "]]"
+  in
+  let conn =
+    create_conn_with_blocks
+      ~classes:
+        [ "Alpha", { default_class with c_uuid = Some alpha_uuid }
+        ; "Beta", { default_class with c_uuid = Some beta_uuid } ]
+      ~pages_and_blocks:
+        [ { page = { default_page with pg_title = Some "p1" }
+          ; blocks =
+              [ { default_block with
+                    b_title = Some object_title
+                  ; b_uuid = Some object_uuid
+                  ; b_tags = [ "Alpha"; "Beta" ] } ] } ]
+      ()
+  in
+  register_conn conn;
+  let alpha_id, beta_id =
+    match
+      entity_at_uuid (db_of conn) alpha_uuid,
+      entity_at_uuid (db_of conn) beta_uuid
+    with
+    | Some alpha, Some beta -> alpha.id, beta.id
+    | _ -> Alcotest.fail "tag classes missing"
+  in
+  let result =
+    api "convert-tag-to-page" [ Wire.String test_repo; Wire.Int alpha_id ]
+  in
+  check "convert-tag-to-page result" (result = Wire.Nil);
+  match entity_at_uuid (db_of conn) object_uuid with
+  | Some obj ->
+      let expected_title =
+        "one [[" ^ alpha_uuid ^ "]] two #[[" ^ beta_uuid ^ "]]"
+      in
+      check "only target inline tag becomes a page ref"
+        (Ldb.string_value obj "block/title" = Some expected_title);
+      let tag_ids = Ldb.ref_ids obj "block/tags" in
+      check "converted tag removed" (not (List.mem alpha_id tag_ids));
+      check "unrelated inline tag remains attached" (List.mem beta_id tag_ids)
+  | None -> Alcotest.fail "tagged object missing"
+
 (* (deftest validate-block-tag-rejects-invalid-parent-test ...) *)
 let test_validate_block_tag_rejects_invalid_parent () =
   let conn =
@@ -4320,6 +4366,8 @@ let cases =
   ; Alcotest.test_case "get-view-filter-data-resolves-filter-options-test" `Quick
       test_get_view_filter_data
   ; Alcotest.test_case "convert-tag-to-page-test" `Quick test_convert_tag_to_page
+  ; Alcotest.test_case "convert-tag-to-page-preserves-unrelated-inline-tag" `Quick
+      test_convert_tag_to_page_preserves_unrelated_inline_tag
   ; Alcotest.test_case "validate-block-tag-rejects-invalid-parent-test" `Quick
       test_validate_block_tag_rejects_invalid_parent
   ; Alcotest.test_case "validate-block-tag-invalidates-tag-conversion-on-date-or-status-prop-test" `Quick

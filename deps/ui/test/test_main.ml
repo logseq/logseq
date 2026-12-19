@@ -898,6 +898,12 @@ let test_title_refs () =
   eq "scan_title hash deduped" [ "y" ] hash
     (String.concat ",");
   check "scan_title empty" (Title_refs.scan_title "plain" = ([], [], []));
+  let link = "[#271](https://github.com/logseq/logseq_journal/pull/271)" in
+  check "Markdown issue links have no tag metadata"
+    (Title_refs.scan_title link = ([], [], []));
+  check "an unfinished link inside a fence cannot hide later tags"
+    (Title_refs.scan_title "```md\n[#271](https://example.org\n```\n#outside )"
+     = (["outside"], ["outside"], ["outside"]));
   eqs "normalize ident" "HelloWorld!"
     (Title_refs.normalize_ident_name_part "Hello World!");
   eqs "normalize digit prefix" "NUM-3abc"
@@ -918,6 +924,9 @@ let test_title_refs () =
     ; { Title_refs.name = "foobar"; uuid = "u3"; is_tag = true
       ; is_hash = true; fresh = true; entity = Wire.Nil } ]
   in
+  eqs "only rewrite the tag outside the Markdown link"
+    "[#y](https://example.org) #[[u2]]"
+    (Title_refs.rewrite_title "[#y](https://example.org) #y" resolved);
   eqs "rewrite page + bare tag" "a [[u1]] #[[u2]]"
     (Title_refs.rewrite_title "a [[X]] #y" resolved);
   eqs "rewrite #[[name]]" "#[[u1]]"
@@ -1868,6 +1877,14 @@ let test_cmdk_view () =
     (Cmdk_state.item_dom_key i1 <> Cmdk_state.item_dom_key i2);
   check "dom key stable"
     (Cmdk_state.item_dom_key i1 = Cmdk_state.item_dom_key i1);
+  check "highlight identity survives result positions"
+    (Cmdk_state.same_item_identity
+       { i1 with Cmdk_state.ikey = "node-u-0" }
+       { i1 with Cmdk_state.ikey = "node-u-4" });
+  check "highlight identity rejects another target"
+    (not
+       (Cmdk_state.same_item_identity i1
+          { i1 with Cmdk_state.act = Cmdk_state.Open_page "other" }));
   (* node_exists suppresses the Create row *)
   let source_rows =
     [ wmap [ "block/uuid", Wire.Uuid "u"
@@ -1885,19 +1902,19 @@ let test_cmdk_view () =
     Cmdk_state.upsert_create
       { Cmdk_state.initial_view with input = "x"; groups = [ g1 ] }
   in
-  check "upsert create after first page unfiltered"
+  check "upsert create follows the matching group unfiltered"
     (List.length v2.groups = 1
     && List.map (fun (it : Cmdk_state.item) -> it.gid) (List.hd v2.groups).gitems
-       = [ Cmdk_state.G_nodes; Cmdk_state.G_create; Cmdk_state.G_nodes ]);
+       = [ Cmdk_state.G_nodes; Cmdk_state.G_nodes; Cmdk_state.G_create ]);
   let v3 =
     Cmdk_state.upsert_create
       { Cmdk_state.initial_view with input = "x"; groups = [ g1 ]
                                    ; filter = Some Cmdk_state.G_nodes }
   in
-  check "upsert create after first page when filtered"
+  check "upsert create follows the matching group when filtered"
     (List.length v3.groups = 1
     && List.map (fun (it : Cmdk_state.item) -> it.gid) (List.hd v3.groups).gitems
-       = [ Cmdk_state.G_nodes; Cmdk_state.G_create; Cmdk_state.G_nodes ]);
+       = [ Cmdk_state.G_nodes; Cmdk_state.G_nodes; Cmdk_state.G_create ]);
   let source_row title = wmap
     ["block/uuid", Wire.Uuid title; "page?", Wire.Bool true;
      "block.temp/original-title", Wire.String title] in
@@ -1911,7 +1928,7 @@ let test_cmdk_view () =
       (List.concat_map (fun (group : Cmdk_state.group) ->
         List.map (fun (item : Cmdk_state.item) -> item.gid) group.gitems) result.groups = expected))
     ["Source", ["Source archive"; "Source notes"],
-        [Cmdk_state.G_nodes; Cmdk_state.G_create; Cmdk_state.G_nodes];
+        [Cmdk_state.G_nodes; Cmdk_state.G_nodes; Cmdk_state.G_create];
      "Source", ["Source"; "Source archive"], [Cmdk_state.G_nodes; Cmdk_state.G_nodes];
      "Source", [], [Cmdk_state.G_create];
      "", [], []]
@@ -2010,6 +2027,94 @@ let test_cmdk_filter_dispatch ~finish =
       C.services_ref := previous_services;
       Signal.stabilize scheduler;
       finish ())))) )
+
+let test_cmdk_enter_pending ~finish =
+  let module C = Cmdk_state in
+  let previous_services = !C.services_ref in
+  let previous_hash = Ui_services.nav_hash () in
+  let scheduler = Signal.scheduler () in
+  let base = Cmdk_host.services () in
+  let timers = ref [] and created = ref [] in
+  let hit_search, release_hit, _ = Ui_task.pending () in
+  let create_search, _, _ = Ui_task.pending () in
+  let row uuid title =
+    wmap
+      [ "block/uuid", Wire.Uuid uuid
+      ; "block/title", Wire.String title
+      ; "page?", Wire.Bool true ]
+  in
+  let services =
+    { base with
+      repo = (fun () -> Some "cmdk-fixture")
+    ; exit_edit = (fun () -> ())
+    ; mark_nav = (fun () -> ())
+    ; nav_hash = Fun.id
+    ; set_input_value = (fun _ -> ())
+    ; focus_search_input = (fun () -> ())
+    ; focus_input_init = (fun _ -> ())
+    ; scroll_row_index = (fun _ -> ())
+    ; reset_search_scroll = (fun () -> ())
+    ; set_timeout = (fun f ms -> timers := (ms, f) :: !timers)
+    ; create_page_op =
+        (fun title ->
+          created := title :: !created;
+          base.create_page_op title)
+    ; invoke =
+        (fun name args ->
+          match name, args with
+          | "thread-api/search-blocks", [_; Wire.String "needle"; _] -> hit_search
+          | "thread-api/search-blocks", [_; Wire.String "brand new"; _] -> create_search
+          | "thread-api/search-blocks", [_; Wire.String _; _] ->
+              Ui_task.resolve (wmap [ "items", Wire.Array []; "matched-count", Wire.Int 0 ])
+          | _ -> Ui_task.resolve (Wire.Array [])) }
+  in
+  C.services_ref := Some services;
+  let st = C.make ~register:false scheduler services in
+  let fire_debounce () =
+    List.iter
+      (fun (ms, f) -> if ms = C.search_debounce_ms then f ())
+      (List.rev !timers)
+  in
+  let cancel_pending label cancel =
+    let other = C.make ~register:false scheduler services in
+    C.set other { C.initial_view with open_ = true; filter = Some C.G_nodes };
+    C.on_input other "brand new";
+    C.run_highlighted other;
+    cancel other;
+    check label (!(other.pending_enter) = None && !created = []);
+    C.close other
+  in
+  cancel_pending "Changing input cancels deferred Enter" (fun s -> C.on_input s "changed");
+  cancel_pending "Dismissing a filter cancels deferred Enter" (fun s -> ignore (C.clear_or_close s));
+  cancel_pending "Hovering Create cannot redirect an earlier Enter" (fun s -> C.set_hl s 0 true);
+  C.set st { C.initial_view with open_ = true };
+  C.on_input st "needle";
+  C.run_highlighted st;
+  check "Fast Enter is held instead of creating while search is pending"
+    (!created = [] && !(st.C.pending_enter) <> None && (C.get st).open_);
+  fire_debounce ();
+  release_hit
+    (wmap
+       [ "items", Wire.Array [ row "page-hit" "Needle" ]
+       ; "matched-count", Wire.Int 1 ]);
+  ignore (Ui_services.timers_timeout (fun () ->
+      check "Fast Enter opens the arriving match"
+        (!created = [] && not (C.get st).open_
+         && Str_util.contains (Ui_services.nav_hash ()) "page/page-hit");
+      (* Explicitly focusing Create still means creation, even while the
+         worker search for that input is unresolved. *)
+      let explicit = C.make ~register:false scheduler services in
+      Ui_services.nav_set_hash "#/";
+      C.set explicit { C.initial_view with open_ = true };
+      C.on_input explicit "brand new";
+      C.move_hl explicit 1;
+      C.run_highlighted explicit;
+      check "Explicit Create remains immediate while search is pending"
+        (!created = [ "brand new" ]);
+      C.services_ref := previous_services;
+      Ui_services.nav_set_hash previous_hash;
+      Signal.stabilize scheduler;
+      finish ()) 0)
 
 let test_cmdk_empty_page_url ~finish =
   let module C = Cmdk_state in
@@ -3257,6 +3362,46 @@ let vget inst =
   Views_state.get inst
 
 let test_views_state () =
+  let module V = Views_state in
+  let flat rows = Views_wire.VFlat
+    { rows; count = List.length rows; previews = Hashtbl.create 0; qprops = [] } in
+  let table = { (V.empty_vstate ()) with data = flat ["a"; "b"; "c"];
+    sorting = V.default_sorting } in
+  let edited = V.pin_edited_row table "b" in
+  let refreshed = flat ["b"; "a"; "c"] in
+  let explicit = Option.get (Views_wire.decode_view_ent (wmap
+    ["block/uuid", Wire.Uuid "view";
+     "logseq.property.table/sorting", V.sorting_to_wire V.default_sorting])) in
+  check "An edited task keeps its position through consecutive implicit sort refreshes"
+    (V.reconcile_table_order edited refreshed = (table.data, Some ("b", 1)));
+  check "Leaving the table, explicit sorting and grouping honor server order"
+    (List.for_all (fun state -> V.reconcile_table_order state refreshed = (refreshed, None))
+       [table; { edited with view_ent = Some explicit };
+        { edited with group_by = Some "status" }]);
+  check "An edited row removed by a filter stays removed"
+    (V.reconcile_table_order edited (flat ["a"]) = (flat ["a"], None));
+  let pages = mk_view_inst "all-pages" in
+  let scrolled = V.pin_edited_row
+    { table with view_uuid = "view"; table_offset = Some 40 } "b" in
+  let context state = V.ctx_of ~state pages in
+  check "All Pages pins the absolute position, including the window offset"
+    (scrolled.edited_row = Some ("b", 41)
+     && Wire.get (context scrolled) "pinned-row" = Some (Wire.Array [Wire.Uuid "b"; Wire.Int 41]));
+  check "The same pin follows adjacent windows without moving their rows"
+    (let adjacent = { scrolled with table_offset = Some 0 } in
+     let other = Views_wire.VFlat
+       { rows = ["x"; "y"]; count = 60; previews = Hashtbl.create 0; qprops = [] } in
+     context scrolled = context adjacent
+     && V.reconcile_table_order adjacent other = (other, scrolled.edited_row));
+  let window rows = Views_wire.VFlat
+    { rows; count = 60; previews = Hashtbl.create 0; qprops = [] } in
+  check "Windowed page order is authoritative when the worker applies a tag filter"
+    (let matching = window ["a"; "b"; "c"] and excluded = window ["a"; "c"; "d"] in
+     V.reconcile_table_order scrolled matching = (matching, scrolled.edited_row)
+     && V.reconcile_table_order scrolled excluded = (excluded, None));
+  check "An explicit sort or a non-windowed table never requests a page pin"
+    (Wire.get (context { scrolled with view_ent = Some explicit }) "pinned-row" = None
+     && Wire.get (V.ctx_of ~state:edited (mk_view_inst "class-objects")) "pinned-row" = None);
   let s =
     [ { Views_state.s_id = "block/title"; s_asc = true }
     ; { s_id = "p/x"; s_asc = false } ]
@@ -3623,7 +3768,7 @@ let mk_ac kind =
   { Popups_state.kind; anchor = None; previous_results = None
   ; flip = None; flipx = None; query = ""
   ; tpos = 0; tlen = 0
-  ; items = []; chosen = 0; auuid = ""; editor = None; replaced_source = None }
+  ; items = []; chosen = 0; auuid = ""; editor = None; title_editor = None; replaced_source = None }
 
 let test_popups_state () =
   let base = Ui_services.dom_body () in
@@ -3762,6 +3907,21 @@ let test_popups_state () =
     (Popups_state.filter_slash_result " " items = Popups_state.Slash_close);
   (* query_closed per kind *)
   let closed kind q = Popups_state.query_closed (mk_ac kind) q in
+  check "emoji allows shortcode characters"
+    (List.for_all (fun q -> not (closed Popups_state.Emoji_search q))
+       [""; "smile"; "+1"; "-1"; "heart_eyes"; "woman-technologist"]);
+  check "emoji ends on whitespace, punctuation and a second colon"
+    (List.for_all (closed Popups_state.Emoji_search) [" "; "smile:"; ":"; ")"; "/"; "x\n"]);
+  let triggers s = Popups_state.emoji_trigger_at Edit_model.U16 s (String.length s - 1) in
+  check "emoji starts at a word boundary"
+    (List.for_all triggers [":"; "Hello :"; "line\n:"; "tab\t:"]);
+  check "emoji accepts Unicode whitespace on web and native"
+    (triggers {js|　:|js} && triggers {js| :|js}
+     && Popups_state.emoji_trigger_at Edit_model.Bytes "\227\128\128:" 3
+     && Popups_state.emoji_trigger_at Edit_model.Bytes "\194\160:" 2);
+  check "emoji leaves times, URLs, properties and inline code alone"
+    (not (List.exists triggers ["10:"; "https:"; "property:"; "::"])
+     && not (Popups_state.emoji_trigger_at Edit_model.U16 "`code :`" 6));
   check "qc page_ref"
     (closed Popups_state.Page_ref "a]" && not (closed Popups_state.Page_ref "ab"));
   check "qc page_embed" (closed Popups_state.Page_embed "]");
@@ -3807,6 +3967,10 @@ let test_popups_state () =
   check "non-empty tag query can match Page class"
     (let items = Popups_state.page_items_for popup Popups_state.Tag_search "Pag" in
      List.exists (fun it -> it.Popups_state.ai_label = "Page") items);
+  check "A substring match takes precedence over creating a new tag"
+    (match Popups_state.page_items_for popup Popups_state.Tag_search "yTa" with
+     | [{ ai_act = Tag_apply ("MyTag", 1); _ }; { ai_act = Tag_create "yTa"; _ }] -> true
+     | _ -> false);
   let cards = ["Card", "logseq.class/Card"; "Cards", "logseq.class/Cards";
                "Card sample", "user.class/Card-sample"] in
   popup.Popups_state.tag_titles :=
@@ -6141,12 +6305,13 @@ let () =
      the summary + exit must wait for that stage. The parity suite runs
      first: it mounts its own app session and cleans up on its own drain
      stage, so it does not depend on the shared drive mount. *)
-  Ui_dom_web_regression_test.desktop_calls_and_backups ~finish:(fun () ->
+  Ui_dom_web_regression_test.backup_pruning ~finish:(fun () ->
   Ui_dom_web_regression_test.worker_call_lifetime ~finish:(fun () ->
   Ui_dom_web_regression_test.page_rename_route ~finish:(fun () ->
   Theme_web_test.custom_css_graph_switch ~finish:(fun () ->
   test_cards_retry ~finish:(fun () ->
   test_cmdk_filter_dispatch ~finish:(fun () ->
+  test_cmdk_enter_pending ~finish:(fun () ->
   test_cmdk_block_reveal ~finish:(fun () ->
   test_cmdk_empty_page_url ~finish:(fun () ->
   test_cmdk_sidebar_recents ~finish:(fun () ->
@@ -6160,4 +6325,4 @@ let () =
           (* after the drive mount + deferred assertions — Editor_state's
              cell and Platform_web services exist by then; the summary
              runs at the end of the scenario's own drain stage *)
-          test_editor_cmds ())))))))))))))))
+          test_editor_cmds ()))))))))))))))))

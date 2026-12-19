@@ -306,29 +306,11 @@ let replace_ignore_case s ~pattern ~replacement =
     ~f:(fun ~match_:_ ~groups:_ ~offset:_ ~input:_ -> replacement)
     s
 
-(* content/replace-tag-refs-with-page-refs — "Replace tag refs in content
-   with page refs e.g. #[[UUID]] -> [[UUID]]". Upstream runs the identical
-   "#id-ref -> id-ref" replacement twice (the second was presumably meant
-   to replace bare #tag references but is passed id-ref again) — kept
-   1:1. *)
-let replace_tag_refs_with_page_refs (content : string) (tags : entity list)
-    : string =
-  let content =
-    List.fold_left
-      (fun c (tag : entity) ->
-        match uuid_of tag with
-        | Some u ->
-            let id_ref = page_ref u in
-            let c =
-              replace_ignore_case c ~pattern:("#" ^ id_ref)
-                ~replacement:id_ref
-            in
-            replace_ignore_case c ~pattern:("#" ^ id_ref)
-              ~replacement:id_ref
-        | None -> c)
-      content (sort_refs tags)
-  in
-  Unicode.trim content
+(* Replace one target tag ref with a page ref, preserving all other
+   content unchanged: #[[UUID]] -> [[UUID]]. *)
+let replace_tag_ref_with_page_ref (content : string) ~(uuid : string) : string =
+  let id_ref = page_ref uuid in
+  replace_ignore_case content ~pattern:("#" ^ id_ref) ~replacement:id_ref
 
 (* common-util/clear-markdown-heading — strip leading "#"s + whitespace *)
 let clear_markdown_heading (s : string) : string =
@@ -481,7 +463,7 @@ let replace_tags_with_id_refs (content : string) (tags : (attr * value) list lis
        (sort_ref_maps tags))
 
 (* db-content/replace-tag-refs-with-page-refs — extracted-ref-map version
-   for the import pipeline (the entity version above serves endpoints). *)
+   for the import pipeline. *)
 let replace_tag_refs_with_page_refs_maps (content : string)
     (tags : (attr * value) list list) : string =
   Unicode.trim

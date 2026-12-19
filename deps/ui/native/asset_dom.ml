@@ -1398,20 +1398,16 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
                             if z then zoomed_image () else unzoomed_image ())
                           (Signal.value zoomed)
                       ; nav "lb-next" (I18n.t "ui/next") "chevron-right" 1 ] ])
-           ; Lui_elements.overlay ~key:"lb-counter" ~alignment:`top_leading
-               ~padding:16
-               [ Lui_elements.text ~key:"lb-counter-text" ~foreground:"#fff"
-                   ~margin_top:32
-                   ~font_size:"13px"
-                   ~value:(reactive
-                           (fun i ->
-                             Printf.sprintf "%d / %d" (i + 1) count)
-                           (Signal.value index))
-                   [] ]
            ; Lui_elements.overlay ~key:"lb-chrome" ~alignment:`top_trailing
                ~padding:16
-               [ Lui_elements.row ~key:"lb-toolbar" ~gap:8
-                   [ Ui_parts.string_prop Lui_protocol.AccessibilityLabel
+               [ Lui_elements.row ~key:"lb-toolbar" ~gap:4 ~padding:4 ~cross:`center
+                   ~corner_radius:10 ~background:"rgba(0,0,0,0.76)"
+                   ((if count <= 1 then [] else
+                       [ Lui_elements.text ~key:"lb-counter-text" ~foreground:"#fff"
+                           ~padding_horizontal:8 ~font_size:"13px"
+                           ~value:(reactive (fun i -> Printf.sprintf "%d / %d" (i + 1) count)
+                                     (Signal.value index)) [] ])
+                    @ [ Ui_parts.string_prop Lui_protocol.AccessibilityLabel
                        ~value:(reactive zoom_label (Signal.value zoomed))
                        (Lui_elements.icon_button ~key:"lb-zoom" ~variant:`ghost ~size:`icon
                           ~style:(Lui_elements.Slot_style.make
@@ -1421,13 +1417,12 @@ let image_lightbox_view ~sources ~start ~alt : Lui_elements.t =
                                    if z then `app "zoom-out" else `app "zoom-in")
                                  (Signal.value zoomed))
                           ~label:(zoom_label false)
-                          ~foreground:"#fff" ~background:"rgba(0,0,0,0.35)"
+                          ~foreground:"#fff"
                           ~on_press:(fun _ -> toggle_zoom ()) [])
                    ; Lui_elements.icon_button ~key:"lb-close" ~variant:`ghost
                        ~size:`icon ~icon:(`app "x") ~label:(I18n.t "ui/close")
-                       ~autofocus:true
-                       ~foreground:"#fff" ~background:"rgba(0,0,0,0.35)"
-                       ~on_press:(fun _ -> close ()) [] ] ] ] ] ])))
+                       ~autofocus:true ~foreground:"#fff"
+                       ~on_press:(fun _ -> close ()) [] ]) ] ] ] ])))
 
 let show_image_lightbox ~sources ~start ~alt =
   ignore

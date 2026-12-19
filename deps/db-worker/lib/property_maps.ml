@@ -34,7 +34,7 @@ let entity_direct_map db (e : entity) (keys : string list) : Wire.t =
     (Plain_value.entity_forward_map ~properties:keys ~include_derived db e)
 
 let display_property_value_keys =
-  [ "db/id"; "db/ident"; "block/title"; "block/uuid"; "block/order"
+  [ "db/id"; "db/ident"; "block/title"; "block/uuid"; "block/order"; "logseq.property/built-in?"
   ; "logseq.property/value"; "logseq.property/icon"
   ; "logseq.property/choice-checkbox-state"
   ; "logseq.property/choice-classes"; "logseq.property/deleted-at" ]

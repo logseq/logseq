@@ -604,7 +604,12 @@ let repair_confirmed_base ?through repo (client : Sync_state.client) =
   else
     Db_worker_effect.pure () >>= fun () ->
     Worker_log.warn "db-sync/repair-confirmed-base" [ "repo", repo ];
-    Sync_download.repair_graph ?through ~is_current repo >>= fun _ ->
+    let expected_checksum =
+      match through with
+      | None -> Sync_apply.latest_remote_checksum repo
+      | Some _ -> None
+    in
+    Sync_download.repair_graph ?through ?expected_checksum ~is_current repo >>= fun _ ->
     Sync_state.with_graph_access (fun () ->
         (* Installing the replacement closes the previous client.
            Preserve a session started while the graph was reopening. *)
@@ -617,9 +622,13 @@ let repair_upload_base repo (client : Sync_state.client) =
       Sync_state.with_graph_access (fun () ->
           if client_is_active client && !(client.conn_gen) = generation then begin
             Sync_util.set_last_sync_error client error;
-            match client.ws with
-            | Some ws -> Sync_state.ws_endpoint_close ws
-            | None -> Db_worker_effect.pure ()
+            match Wire.get "code" (Sync_util.ex_data error), client.ws with
+            | Some (Wire.Keyword "snapshot-journal-mismatch"), _ ->
+                (* Leave the socket open for a newer journal position. *)
+                broadcast_rtc_state_client client;
+                Db_worker_effect.pure ()
+            | _, Some ws -> Sync_state.ws_endpoint_close ws
+            | _, None -> Db_worker_effect.pure ()
           end else Db_worker_effect.pure ())
       >>= fun () -> Db_worker_effect.error error)
 

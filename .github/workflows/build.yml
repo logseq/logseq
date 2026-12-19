@@ -15,7 +15,7 @@ env:
   JAVA_VERSION: '21'
   # This is the latest node version we can run.
   NODE_VERSION: '24'
-  OCAML_VERSION: '5.5.1'
+  OCAML_VERSION: '5.5.2'
   BABASHKA_VERSION: '1.12.215'
 
 jobs:
@@ -75,6 +75,9 @@ jobs:
           key: ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-${{ github.job }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/*.opam', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/*.opam', 'cli/*.opam') }}
           restore-keys: |
             ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-${{ github.job }}-
+
+      - name: Pin Dune 3.24.2
+        run: opam pin add --no-action --yes dune 3.24.2
 
       - name: Fetch db-worker OCaml deps
         working-directory: deps/db-worker
@@ -178,6 +181,9 @@ jobs:
           opam option --global 'wrap-build-commands=[]'
           opam option --global 'wrap-install-commands=[]'
           opam option --global 'wrap-remove-commands=[]'
+
+      - name: Pin Dune 3.24.2
+        run: opam pin add --no-action --yes dune 3.24.2
 
       - name: Fetch OCaml deps
         working-directory: cli
@@ -294,6 +300,9 @@ jobs:
           opam option --global 'wrap-build-commands=[]'
           opam option --global 'wrap-install-commands=[]'
           opam option --global 'wrap-remove-commands=[]'
+
+      - name: Pin Dune 3.24.2
+        run: opam pin add --no-action --yes dune 3.24.2
 
       - name: Fetch OCaml deps
         working-directory: cli

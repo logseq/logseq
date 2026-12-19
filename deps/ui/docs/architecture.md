@@ -9,7 +9,7 @@ desktop release path remain available. The Web DOM contract is documented in
 ## Build & run
 
 ```sh
-# one-time, from the repository root with an OCaml 5.5.x switch selected:
+# one-time, from the repository root with an OCaml 5.5.2 switch selected:
 pnpm install --frozen-lockfile # includes postcss for Dune theme generators
 pnpm --dir deps/db-worker install --ignore-workspace --frozen-lockfile
 pnpm --dir deps/ui install --ignore-workspace --frozen-lockfile

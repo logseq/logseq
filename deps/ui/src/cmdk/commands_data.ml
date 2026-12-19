@@ -2,7 +2,7 @@
    shortcut.handler/editor-global + global-prevent-default +
    global-non-editing-only (modules/shortcut/config.cljs). cljs drops
    :inactive entries when the config is built (build-category-map) —
-   on web that removes the electron-only bindings, plugins-file/github
+   on web that removes the desktop-only bindings, plugins-file/github
    installers, and dev/* — so this table omits them too, except dev/*
    entries that stay gated on developer-mode at query time like cljs.
 

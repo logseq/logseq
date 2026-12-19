@@ -21,17 +21,16 @@ Use the routing tables below to load the most specific matching rule files.
 
 Prefer concrete findings backed by code paths, invariants, tests, or runtime behavior. Do not list speculative issues unless you can explain the failure mode and affected scenario.
 
-Every actionable finding with an executable Logseq behavior path must be validated through at least one real Logseq interaction path before it is included in the final review. Use `logseq-repl`, `logseq-cli`, `chrome`, or `computer-use` depending on the touched surface. For implementation plans, docs-only changes, static configuration errors, missing migrations, schema/protocol invariant breaks, or other findings without an executable behavior path, validate through code paths, invariant evidence, tests, build/lint output, or documented contracts and state why runtime interaction does not apply.
+Every actionable finding with an executable Logseq behavior path must be validated through at least one real Logseq interaction path before it is included in the final review. Use `logseq-cli`, `chrome`, or `computer-use` depending on the touched surface. For implementation plans, docs-only changes, static configuration errors, missing migrations, schema/protocol invariant breaks, or other findings without an executable behavior path, validate through code paths, invariant evidence, tests, build/lint output, or documented contracts and state why runtime interaction does not apply.
 
 ## Read these first
 
 1. Root `AGENTS.md` for repository rules and test commands.
 2. `.agents/skills/logseq-i18n/SKILL.md` when reviewing shipped user-facing UI text or translation dictionaries.
 3. `.agents/skills/logseq-cli/SKILL.md` when review requires running or interpreting the Logseq CLI.
-4. `.agents/skills/logseq-repl/SKILL.md` when review requires Desktop renderer, Electron main-process, or db-worker-node runtime checks.
-5. `Chrome` skill when testing web-app behavior in Chrome.
-6. `computer-use` skill when testing Desktop app UI interactions that require operating the local application window.
-7. `.agents/skills/logseq-debug-workflow/SKILL.md` when review uncovers a bug that needs deeper runtime reproduction.
+4. `Chrome` skill when testing web-app behavior in Chrome.
+5. `computer-use` skill when testing Desktop app UI interactions that require operating the local application window.
+6. `.agents/skills/logseq-debug-workflow/SKILL.md` when review uncovers a bug that needs deeper runtime reproduction.
 
 ## Workflow
 
@@ -40,7 +39,7 @@ Every actionable finding with an executable Logseq behavior path must be validat
 Collect:
 
 - changed files and touched namespaces
-- target runtime: renderer, Electron main process, db-worker-node, CLI, mobile, server/worker, tests, docs
+- target runtime: renderer, native desktop, db-worker-node, CLI, mobile, server/worker, tests, docs
 - changed public contracts: APIs, CLI output, DB schema, `frontend.worker.db.migrate/schema-version->updates`, migration `migrate-updates`, protocol messages, translations, config, or persisted data
 - dependencies and libraries involved
 
@@ -79,7 +78,6 @@ Then read every matching module below.
 | i18n, translation dictionaries, user-facing text, notification text, translated attributes | [`rules/modules/i18n.md`](./rules/modules/i18n.md) |
 | Frontend UI state, renderer components, dialogs, settings, pages, interaction behavior | [`rules/modules/frontend-ui.md`](./rules/modules/frontend-ui.md) |
 | Editor commands, shortcuts, selection/cursor behavior | [`rules/modules/editor-commands.md`](./rules/modules/editor-commands.md) |
-| Electron main process, IPC, app lifecycle, file system, windows | [`rules/modules/electron-main.md`](./rules/modules/electron-main.md) |
 | Import/export, publishing, Markdown/EDN conversion | [`rules/modules/import-export.md`](./rules/modules/import-export.md) |
 | Search, indexing, query performance, cache invalidation | [`rules/modules/search-indexing.md`](./rules/modules/search-indexing.md) |
 | Mobile/Capacitor platform behavior | [`rules/modules/mobile.md`](./rules/modules/mobile.md) |
@@ -124,9 +122,9 @@ Wait for all pass subagents before writing the final review. Then:
 6. Preserve the System Additions inventory and its necessity assessments separately from findings. An addition alone is not an issue, but supported simplification findings must not be discarded merely because the code works or has no measured runtime regression.
 
 For executable behavior paths, validate with an appropriate Logseq interaction path:
-   - `logseq-repl` for ClojureScript functions, DataScript state, importer/exporter behavior, renderer state, Electron, or worker runtime behavior.
    - `logseq-cli` for CLI command behavior, db-worker-node graph interactions, command output, and graph mutations.
-   - `chrome` or `computer-use` for UI, keyboard, accessibility, browser-visible rendering, Electron window behavior, and user workflows.
+   - `chrome` or `computer-use` for UI, keyboard, accessibility, browser-visible rendering, native desktop windows, and user workflows.
+   - unit tests, worker tests, or targeted logs for DataScript, importer/exporter, and db-worker runtime behavior.
 For findings without an executable behavior path, validate with code-path evidence, schema/protocol invariants, migration evidence, tests, build/lint output, or documented contracts. Record the exact command, REPL expression, UI workflow, or static evidence and the observed result. If no applicable check can be run, do not present the item as a confirmed finding; either continue investigating, downgrade it to a clearly labeled question, or explain the blocker.
 
 ### 5. Run targeted runtime verification
@@ -136,7 +134,7 @@ After static code inspection, exercise the reviewed functionality in the runtime
 Use these skills and surfaces:
 
 - **Web app** — use the `Chrome` skill to drive the web UI, inspect rendered state, and check console errors for the reviewed path.
-- **Desktop app** — use `.agents/skills/logseq-repl/SKILL.md` for `:app`, `:electron`, and `:db-worker-node` probes; use `computer-use` for UI interactions that must happen in the Desktop app window.
+- **Desktop app** — use `computer-use` for UI interactions that must happen in the native Desktop app window.
 - **Logseq CLI** — use `.agents/skills/logseq-cli/SKILL.md` to inspect live command options/examples and run the reviewed CLI behavior.
 
 Prefer isolated test graphs, temporary root directories, or disposable app state when verification needs writes. Do not mutate a user's real graph unless the review request explicitly requires it and the user has approved the target data.
@@ -188,6 +186,6 @@ Add a short verification summary after findings or after the no-findings stateme
 - Did you run the migration validation pass and explicitly decide whether the reviewed change requires `frontend.worker.db.migrate/schema-version->updates`, migration `migrate-updates`, a `logseq.db.frontend.schema/version` bump, or migration tests?
 - Did System Additions assess actual consumers, benefit versus maintenance cost, and simpler alternatives across all ten categories, with dispositions and actionable cleanup findings rather than only an inventory?
 - Did you check tests and name exact missing test coverage?
-- Did every actionable finding have applicable validation evidence, using `logseq-repl`, `logseq-cli`, `chrome`, or `computer-use` for executable behavior paths and static/protocol/build evidence for non-executable findings?
+- Did every actionable finding have applicable validation evidence, using `logseq-cli`, `chrome`, or `computer-use` for executable behavior paths and static/protocol/build evidence for non-executable findings?
 - Did you avoid asking for broad rewrites when a targeted fix is enough?
 - Did you mention any verification you could not perform?

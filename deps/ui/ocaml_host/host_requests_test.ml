@@ -899,6 +899,196 @@ let () =
     (wide_page.w <= frame.w -. 2. *. geom.page_margin)
 
 let () =
+  let module Pdf = Host_pdf_viewer in
+  let key = Pdf.{ start_page = 1; end_page = 1; start_point = (0.1, 0.2); end_point = (0.4, 0.2) } in
+  let drag = Pdf.{ node = 1; area = false; x0 = 0.; y0 = 0.; x1 = 0.; y1 = 0.; live_selection = None } in
+  let calls = ref 0 in
+  let compute (key : Pdf.drag_selection_key) =
+    incr calls;
+    [ (key.start_page, [ `Assoc [ ("end", `Float (fst key.end_point)) ] ]) ]
+  in
+  let first = Pdf.cached_drag_selection drag key compute in
+  let second = Pdf.cached_drag_selection drag key compute in
+  let moved = Pdf.{ start_page = 1; end_page = 1; start_point = (0.1, 0.2); end_point = (0.5, 0.2) } in
+  ignore (Pdf.cached_drag_selection drag moved compute);
+  check "PDF live selection bounds are computed once for an unchanged pointer range"
+    (!calls = 2 && first == second)
+
+let () =
+  let module Pdf = Host_pdf_viewer in
+  let store = Lui_store.create () in
+  let id = 1 in
+  Lui_store.apply_op store (CreateExtension (id, "logseq-pdf", ""));
+  Lui_store.apply_op store
+    (SetExtensionProp (id, "attrs",
+       StringValue {|{"path":"selection-geometry-fixture.pdf","page":"1","scale":"page-actual"}|}));
+  let attrs = Option.get (Pdf.attrs_of store id) in
+  let state = { (Pdf.state_for id attrs) with page_count = 2 } in
+  Hashtbl.replace Pdf.states id state;
+  Hashtbl.replace state.page_sizes 1 (300., 200.);
+  Hashtbl.replace state.page_sizes 2 (300., 200.);
+  Fun.protect ~finally:(fun () -> Hashtbl.remove Pdf.states id) (fun () ->
+    let frame = Lui_scene.rect 0. 0. 640. 640. in
+    let geom = Pdf.geometry (Pdf.pdf_context 1. frame) attrs frame in
+    let pages = Pdf.pages_in_view state attrs geom in
+    let page1 = List.assoc 1 pages and page2 = List.assoc 2 pages in
+    let point (page : Lui_scene.rect) nx ny = (page.x +. nx *. page.w, page.y +. ny *. page.h) in
+    let key_between start finish =
+      Option.get
+        (Pdf.live_selection_key state attrs geom
+           Pdf.{ node = id; area = false;
+                 x0 = fst start; y0 = snd start; x1 = fst finish; y1 = snd finish;
+                 live_selection = None })
+    in
+    let forward = key_between (point page1 0.2 0.25) (point page1 0.7 0.25) in
+    let reverse = key_between (point page1 0.7 0.25) (point page1 0.2 0.25) in
+    let multiline = key_between (point page1 0.2 0.25) (point page1 0.7 0.65) in
+    let across = key_between (point page1 0.2 0.6) (point page2 0.7 0.25) in
+    let reverse_across = key_between (point page2 0.7 0.25) (point page1 0.2 0.6) in
+    check "PDF live selection geometry covers horizontal, reverse, multiline and cross-page drags"
+      (forward.start_page = 1 && forward.end_page = 1
+       && fst forward.start_point < fst forward.end_point
+       && snd forward.start_point = snd forward.end_point
+       && reverse.start_page = 1 && reverse.end_page = 1
+       && fst reverse.start_point > fst reverse.end_point
+       && multiline.start_page = 1 && multiline.end_page = 1
+       && snd multiline.start_point < snd multiline.end_point
+       && across.start_page = 1 && across.end_page = 2
+       && reverse_across.start_page = 2 && reverse_across.end_page = 1))
+
+let () =
+  let module Pdf = Host_pdf_viewer in
+  let store = Lui_store.create () in
+  let id = 1 in
+  Lui_store.apply_op store (CreateExtension (id, "logseq-pdf", ""));
+  Lui_store.apply_op store
+    (SetExtensionProp (id, "attrs",
+       StringValue {|{"path":"selection-paint-fixture.pdf","page":"1","scale":"page-actual"}|}));
+  let attrs = Option.get (Pdf.attrs_of store id) in
+  let state = Pdf.state_for id attrs in
+  Hashtbl.replace state.page_sizes 1 (300., 200.);
+  Fun.protect ~finally:(fun () -> Hashtbl.remove Pdf.states id) (fun () ->
+    let frame = Lui_scene.rect 0. 0. 640. 640. in
+    let ctx = Pdf.pdf_context 1. frame in
+    let geom = Pdf.geometry ctx attrs frame in
+    let page = Pdf.unscrolled_page state attrs geom 1 in
+    let node = Option.get (Lui_store.find_opt store id) in
+    let x0 = page.x +. 0.2 *. page.w and x1 = page.x +. 0.7 *. page.w in
+    let y = page.y +. 0.3 *. page.h in
+    let drag = Pdf.{ node = id; area = false; x0; y0 = y; x1; y1 = y; live_selection = None } in
+    state.drag <- Some drag;
+    let key = Option.get (Pdf.live_selection_key state attrs geom drag) in
+    let glyph_rect =
+      `Assoc [ "x1", `Float 0.22; "y1", `Float 0.25;
+               "x2", `Float 0.68; "y2", `Float 0.38;
+               "w", `Float 1.; "h", `Float 1. ]
+    in
+    drag.live_selection <- Some Pdf.{ cached_key = key; cached_pages = [ (1, [ glyph_rect ]) ] };
+    let paint_ops () = Pdf.paint ~repaint:ignore ctx store node frame in
+    let blue_fills ops =
+      List.filter_map
+        (function
+          | Lui_scene.Fill fill
+            when fill.fcolor.r = 59 && fill.fcolor.g = 130
+                 && fill.fcolor.b = 246 && fill.fcolor.a = 70 -> Some fill.frect
+          | _ -> None)
+        ops
+    in
+    let close a b = abs_float (a -. b) < 0.001 in
+    let rect_close (a : Lui_scene.rect) (b : Lui_scene.rect) =
+      close a.Lui_scene.x b.x && close a.y b.y && close a.w b.w && close a.h b.h
+    in
+    let has_rect ops expected = List.exists (fun actual -> rect_close actual expected) (blue_fills ops) in
+    let expected_selection = Option.get (Pdf.highlight_rect page glyph_rect) in
+    check "A horizontal PDF drag paints cached glyph bounds before mouse-up"
+      (has_rect (paint_ops ()) expected_selection);
+    state.drag <- None;
+    let area_rect = Pdf.master_rect_json page 0.2 0.3 0.7 0.65 in
+    state.menu <-
+      Some Pdf.{ node = id; hl_id = ""; copy_text = None; pending_text = None;
+                 pending_area =
+                   Some Pdf.{ pending_area_id = "area"; pending_area_page = 1;
+                              pending_area_rect = area_rect; pending_area_png = "" };
+                 menu_x = 0.; menu_y = 0. };
+    let expected_area =
+      Lui_scene.rect (page.x +. 0.2 *. page.w) (page.y +. 0.3 *. page.h)
+        (0.5 *. page.w) (0.35 *. page.h)
+    in
+    check "A pending PDF area remains painted while its color palette is open"
+      (has_rect (paint_ops ()) expected_area);
+    state.menu <- None;
+    check "Dismissing a pending PDF area also removes its preview"
+      (blue_fills (paint_ops ()) = []))
+
+let () =
+  let module Viewer = Host_pdf_viewer in
+  let store = Lui_store.create () in
+  Lui_store.apply_op store (CreateExtension (1, "logseq-pdf", ""));
+  Lui_store.apply_op store (SetExtensionProp (1, "attrs",
+    StringValue {|{"path":"notes.pdf","instance":"toolbar","can_annotate":"true","toolbar_left":"142"}|}));
+  let attrs = Option.get (Viewer.attrs_of store 1) in
+  let actions = Viewer.toolbar_action_names attrs in
+  let plan width scale = Viewer.plan_toolbar ~width ~scale ~toolbar_left:142. actions in
+  let wide = plan 1200. 1. and narrow = plan 464. 1. in
+  check "A wide PDF toolbar keeps every action without overflow"
+    (wide.row_buttons = actions @ ["pager-space"; "prev"; "next"; "close"]
+     && wide.overflow_actions = []);
+  check "A narrow PDF toolbar reserves space for annotations, navigation and Close"
+    (narrow.row_buttons = ["highlight"; "area"; "outline"; "more"; "pager-space"; "prev"; "next"; "close"]
+     && narrow = plan 928. 2.);
+  for width = 226 to 700 do
+    let layout = plan (float width) 1. in
+    let buttons = layout.row_buttons in
+    let visible = List.filter (fun n -> n <> "more" && n <> "pager-space") buttons in
+    let frame = Lui_scene.rect 0. 0. (float width) 800. in
+    let rects = Viewer.button_rects (Viewer.pdf_context 1. frame) layout frame in
+    check "PDF controls fit after the window controls and keep Close last"
+      (List.hd (List.rev buttons) = "close"
+       && List.for_all (fun (_, (r : Lui_scene.rect)) -> r.x >= 150. && r.x +. r.w <= frame.w -. Viewer.toolbar_trailing) rects);
+    check "PDF tools remain reachable exactly once at each width"
+      (List.sort compare (visible @ layout.overflow_actions)
+       = List.sort compare (actions @ ["prev"; "next"; "close"])
+       && List.mem "more" buttons = (layout.overflow_actions <> [])
+       && List.mem "zoom-out" buttons = List.mem "zoom-in" buttons)
+  done
+
+let () =
+  let open Model in
+  let block = empty_block ~uuid:"area" ~title:"Date" ~is_page:false in
+  let preview w h =
+    let hl_bounding = { hl_x1 = 20.; hl_y1 = 8.; hl_x2 = 20. +. w; hl_y2 = 8. +. h;
+                        hl_w = 800.; hl_h = 1200. } in
+    let hl = { hl_bounding; hl_id = None; hl_page = 1; hl_rects = [];
+               hl_text = ""; hl_image = Some 1L; hl_color = None } in
+    Pdf_annotation.preview_size { block with block_hl = Some hl }
+  in
+  check "Area annotations reserve the crop aspect ratio before image decoding"
+    (preview 600. 300. None = (Some 320, Some 160)
+     && preview 300. 600. None = (Some 100, Some 200)
+     && preview 64. 32. None = (Some 64, Some 32)
+     && preview 64. 32. (Some 200) = (Some 200, Some 100)
+     && preview 0. 50. None = (None, None))
+
+let () =
+  let open Pdf in
+  let asset = Pdf_assets.inflate ~uuid:None ~db_id:None ~external_url:None ~path:"notes.pdf" in
+  let bounds = { top = 48; width = 420; height = 640 } in
+  let finder = { empty_finder with draft = "ridge"; match_case = true } in
+  let view = { asset; repo = "demo"; instance = 1; hls = []; image_paths = []; page = 1;
+    page_request = 0; pager_layout = None; toolbar_layout = None; scale = "auto";
+    ref_hl = None; panel = Finder (bounds, finder); command = None; rev = 0 } in
+  let pending = search_view view ~previous:false ~toggle_case:false in
+  let completed = { pending with panel = Finder (bounds, { finder with result = Some (1, 4) }) } in
+  let edited = set_find_draft "hill" completed in
+  check "Editing the query cancels old PDF hits but retains case matching"
+    (match edited.command, edited.panel with
+     | Some (2, json), Finder (_, f) ->
+         jstr json "action" = Some "clear" && f.draft = "hill" && f.match_case && f.result = None
+     | _ -> false);
+  check "Further edits do not enqueue redundant search cancellations"
+    (fst (Option.get (set_find_draft "" edited).command) = 2)
+
+let () =
   (* None, Sub, Up, Average and Paeth applied to five xref rows. *)
   let encoded_rows = String.concat "" [
     "\x00\x01\x00\xfa\x00";
@@ -3233,7 +3423,7 @@ let check_pdf_page_shortcuts () =
     ; CreateNode (table, Scroll)
     ; InsertChild (1, table, 1)
     ; SetExtensionProp (id, "attrs",
-        StringValue {|{"path":"page-shortcuts.pdf","instance":"shortcuts-test","page":"1"}|}) ];
+        StringValue {|{"path":"page-shortcuts.pdf","instance":"24","page":"1"}|}) ];
   let attrs = Option.get (Pdf.attrs_of store id) in
   let state = { (Pdf.state_for id attrs) with page_count = 3 } in
   Hashtbl.replace Pdf.states id state;
@@ -3316,6 +3506,17 @@ let check_pdf_page_shortcuts () =
      | Some value -> Ui_services.storage_set "ls-shortcuts" value
      | None -> Ui_services.storage_remove "ls-shortcuts");
     Keymap_data.reload_shortcuts ()) (fun () ->
+    state.toolbar_layout <- { state.toolbar_layout with layout_overflow = ["search"] };
+    let activate instance =
+      Pdf.activate_toolbar_action ~repaint:ignore store ~scale:1.
+        ~frame:(Lui_scene.rect 0. 0. 464. 640.) ~node_id:id ~instance ~trigger:12 "search";
+      Host.drain ()
+    in
+    activate 23;
+    check "A stale overflow item cannot open a panel on a replacement document" (not !find_requested);
+    activate 24;
+    check "More can activate a PDF command hidden from the toolbar" !find_requested;
+    state.keyboard_scroll_focus <- None;
     set_shortcuts {|{:pdf/next-page ["alt+j" "g pagedown"] :pdf/previous-page false}|};
     let original = press_letter 'n' alt in
     let replacement = press_letter 'j' alt in
@@ -3412,7 +3613,7 @@ let check_pdf_page_shortcuts () =
     let focused_space = press space " " 0 in
     let focused_space_scroll = state.scroll_y in
     Lui_window.Ui.set_focused ui store 0;
-    state.drag <- Some Pdf.{ node = id; area = false; x0 = 0.; y0 = 0.; x1 = 0.; y1 = 0. };
+    state.drag <- Some Pdf.{ node = id; area = false; x0 = 0.; y0 = 0.; x1 = 0.; y1 = 0.; live_selection = None };
     state.scroll_y <- 0.;
     let drag_arrow = press arrow_down "ArrowDown" 0 in
     let drag_scroll = state.scroll_y in
@@ -4803,7 +5004,8 @@ let () = with_test_entry (fun () ->
            left_width=state 246.; right_fraction=state 0.3; viewport_w=state 1440.;
            restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
         Left_sidebar_view.content_group st ~key:"native-recent" ~class_:"recent"
-          ~label:"Recent" ~items_sig:(Signal.value st.recents)
+          ~label:"Recent" ~empty_label:"No recent pages yet"
+          ~items_sig:(Signal.value st.recents)
           ~li_class:"recent-item" ~ul_class:"" ~always_bd:true ~recent:true) in
   ignore (Lui_app.start app); ignore (Lui_app.flush app);
   Runtime.app_flush := (fun () -> ignore (Lui_app.flush app));
@@ -9468,7 +9670,7 @@ let () = with_test_entry (fun () ->
   Views_view.install_ops ();
   let add_calls = ref [] in
   Views_state.install_ops {(Views_state.ops ()) with
-    o_add_object=(fun inst -> add_calls:=inst.Views_state.id::!add_calls)};
+    o_add_object=(fun ?title:_ inst -> add_calls:=inst.Views_state.id::!add_calls)};
   Fun.protect ~finally:(fun () -> Views_state.ops_ref:=previous_ops) (fun () ->
     List.iter (fun scale -> List.iter (fun width -> List.iter (fun count ->
       let host = Lui_host.create ~hooks:Lui_paint.default_hooks ~layout:(module Lui_layout)
@@ -10279,13 +10481,23 @@ let () = with_test_entry (fun () ->
   let view_uuid = "property-fixture-view" in
   let full_resource = ref None in
   let map fields = Wire.Map (List.map (fun (key,value) -> Wire.Keyword key,value) fields) in
-  let block uuid = map ["block/uuid",Wire.Uuid uuid;"block/title",Wire.String uuid;
-    "db/id",Wire.Int (if uuid="row-a" then 123 else 124)] in
+  let block uuid =
+    let stored =
+      if uuid="row-a" then
+        ["test/property-0",Wire.Int 42;"test/property-1",Wire.Float 7.5]
+      else
+        ["test/property-0",Wire.Int 8;"test/property-2",Wire.Int 13]
+    in
+    map (["block/uuid",Wire.Uuid uuid;"block/title",Wire.String uuid;
+      "db/id",Wire.Int (if uuid="row-a" then 123 else 124)] @ stored) in
   let metadata_request uuid = map ["id",Wire.Uuid uuid;"opts",map
     ["block-metadata?",Wire.Bool true;"children?",Wire.Bool false;
      "include-property-block?",Wire.Bool false]] in
+  let owner_request uuid = Wire.Map [Wire.String "id",Wire.Uuid uuid;
+    Wire.String "opts",map ["children?",Wire.Bool false]] in
   let render_request = Wire.Map [Wire.String "id",Wire.Uuid "row-a";
     Wire.String "opts",map ["render-data?",Wire.Bool true]] in
+  let removals = ref [] in
   let properties = List.init 30 (fun index -> Wire.Map
     [Wire.Keyword "db/ident",Wire.Keyword ("test/property-"^string_of_int index);
      Wire.Keyword "block/title",Wire.String (Printf.sprintf "Property %02d" index);
@@ -10307,10 +10519,15 @@ let () = with_test_entry (fun () ->
               "rows",Wire.Array (List.map (fun uuid -> Wire.Uuid uuid) rows);
               "count",Wire.Int 2]]]]
       | "thread-api/get-blocks",[Wire.String "property-fixture";Wire.Array requests]
-        when requests=List.map metadata_request rows ->
+        when requests=List.map metadata_request rows || requests=List.map owner_request rows ->
           Wire.Array (List.map (fun uuid -> map ["id",Wire.Uuid uuid;"block",block uuid]) rows)
       | "thread-api/get-blocks",[Wire.String "property-fixture";Wire.Array [request]]
         when request=render_request -> Wire.Array [map ["id",Wire.Uuid "row-a";"block",block "row-a"]]
+      | "thread-api/apply-outliner-ops",[Wire.String "property-fixture";
+          Wire.Array [Wire.Array [Wire.Keyword "batch-remove-property";
+            Wire.Array [Wire.List uuids;Wire.Keyword ident]]];options]
+        when Wire.get options "gen-undo-ops?"=Some (Wire.Bool true) ->
+          removals:=(uuids,ident)::!removals;map ["result",Wire.Nil]
       | _ -> failwith ("Unexpected property fixture request: "^name)));
     on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
   Runtime.read_model:=(fun () -> {Model.initial with repo=Some "property-fixture"});
@@ -10319,6 +10536,7 @@ let () = with_test_entry (fun () ->
     Runtime.app_flush:=previous_flush;Properties_dialog.current:=previous_dialog;
     Properties_dialog.current_sig:=previous_signal;Views_state.ops_ref:=previous_ops) (fun () ->
     List.iter (fun scale ->
+      removals:=[];
       Properties_dialog.current:=None;Properties_dialog.current_sig:=None;
       let inst_cell = ref None in
       let surface = A.create ~layout:(module Lui_layout) ~scale_cell:(ref scale)
@@ -10413,6 +10631,11 @@ let () = with_test_entry (fun () ->
         expect "A second inline Add property press does not close the popup" (not (Properties_dialog.is_open ()));
         let trigger = List.find (fun id -> Lui_store.kind store id="button"
           && Lui_store.string_prop store id "accessibility-label"=Some (I18n.t "property/set-property")) (ids ()) in
+        click trigger;
+        expect "Bulk property selection must wait for All Pages results"
+          (not (Properties_dialog.is_open ()));
+        Views_state.update (Option.get !inst_cell)
+          (fun state -> {state with Views_state.loading=false});refresh ();
         click trigger;
         let popup = List.find_opt (fun id -> Lui_store.kind store id="popover") (ids ()) in
         expect "Bulk property selection must open an anchored popover" (Option.is_some popup);
@@ -10523,12 +10746,31 @@ let () = with_test_entry (fun () ->
           let unset = List.find (fun id -> Lui_store.kind store id="button"
             && Lui_store.string_prop store id "accessibility-label"=Some (I18n.t "property/unset-property")) (ids ()) in
           click unset;
+          Host.drain (); refresh ();
           expect "Unset property does not preserve its operation and selected targets"
             (match !Properties_dialog.current with
              | Some d -> d.Properties_dialog.d_remove && d.d_target.uuids=["row-a";"row-b"]
              | None -> false);
+          expect "Unset property offers only properties stored on selected rows"
+            (List.filter_map (fun id -> Lui_store.string_prop store id "key") (row_ids ())
+             = ["test/property-0";"test/property-1";"test/property-2"]);
+          expect "Unset property reports per-row coverage"
+            (List.map (fun row ->
+               List.filter_map (fun id ->
+                 if Lui_query.is_desc store id row && Lui_store.kind store id="text" then
+                   Lui_store.string_prop store id "text"
+                 else None) (ids ())) (row_ids ())
+             = [["Property 00";"2/2"];["Property 01";"1/2"];["Property 02";"1/2"]]);
           apply (A.handle surface (W.Input.Key_down (W.Input.Escape,W.Input.mods_none,false)));
           expect "Escape does not dismiss the unset picker" (not (Properties_dialog.is_open ()));
+          click unset;
+          Host.drain (); refresh ();
+          key W.Input.Arrow_down W.Input.mods_none;
+          key W.Input.Return W.Input.mods_none;
+          Host.drain (); refresh ();
+          expect "Unset property writes only to rows storing the property"
+            (!removals=[([Wire.Uuid "row-a"],"test/property-1")]);
+          expect "A successful bulk unset closes its picker" (not (Properties_dialog.is_open ()));
           click trigger;
           apply (A.handle surface (W.Input.Text_input "Fresh type fixture"));
           key W.Input.Return W.Input.mods_none;
@@ -15322,7 +15564,8 @@ let () = with_test_entry (fun () ->
           let items = Signal.value (if recent then st.recents else st.favorites) in
           Lui_elements.column ~width:240
             [Left_sidebar_view.content_group st ~key:"node-icons" ~class_:"favorites"
-               ~label:"sidebar/favorites" ~items_sig:items ~li_class:"favorite-item"
+               ~label:"sidebar/favorites" ~empty_label:"No favorites yet"
+               ~items_sig:items ~li_class:"favorite-item"
                ~ul_class:"" ~always_bd:true ~recent;
              reactive (fun pages -> Lui_elements.column (List.map (fun page ->
                Right_sidebar_view.item_title (Sidebar_state.item_of_page page)) pages)) items]) in
@@ -17913,3 +18156,42 @@ let () = with_test_entry (fun () ->
   check_cell ~ident:"user.property/Type" ~ty:"string" ~value:(W.String "png")
     ~public:None ~editable:true;
   print_endline "native table property editability: OK")
+
+let () = with_test_entry (fun () ->
+  let module W = Wire in
+  let previous_worker = !Runtime.worker and previous_model = !Runtime.read_model
+  and previous_ops = !Views_state.ops_ref in
+  let writes = ref [] in
+  let store = Lui_store.create () in
+  let backend = {backend_profile=profile MacOS GenericHost;
+    apply_batch=(fun batch -> Lui_store.apply_batch store batch; true)} in
+  let ident = "user.property/Approved" in
+  let property = W.Map [W.kw "db/ident",W.Keyword ident; W.kw "block/title",W.String "Approved";
+    W.kw "logseq.property/type",W.Keyword "checkbox"] in
+  let column = Option.get (Views_table.column_of_property property) in
+  let app = Lui_app.create backend () (fun () () -> ()) (fun ctx _ _ ->
+    let inst = Views_state.make ~sched:ctx.Lui_ui.ui_scheduler
+      ~kind:Views_state.KAllPages ~feature:"table-checkbox" ~owner:W.Nil in
+    let item = Signal.constant ctx.ui_scheduler ("review-row", W.Map [W.kw ident,W.Bool false]) in
+    Views_table.item_cell ~group_key:None ~reuse:false inst item column) in
+  Fun.protect ~finally:(fun () ->
+    ignore (Lui_app.dispose app);Runtime.worker:=previous_worker;
+    Runtime.read_model:=previous_model;Views_state.ops_ref:=previous_ops) (fun () ->
+    Runtime.read_model:=(fun () -> {Model.initial with repo=Some "checkbox-fixture"});
+    Views_view.install_ops ();
+    Views_state.install_ops {(Views_state.ops ()) with o_refresh=(fun _ -> ())};
+    Runtime.worker:=Some {Worker_client.invoke_fn=(fun name args ->
+      match name,args with
+      | "thread-api/apply-outliner-ops",[W.String "checkbox-fixture";W.Array ops;_] ->
+          writes:=ops @ !writes;Js.Promise.resolve W.Nil
+      | _ -> failwith ("Unexpected table checkbox request: " ^ name));
+      on_message=(fun _ _ -> ());dead=Js.Promise.make (fun ~resolve:_ ~reject:_ -> ())};
+    ignore (Lui_app.start app);ignore (Lui_app.flush app);
+    let cell = List.find (fun id -> Lui_query.data_attr store id "data-table-keyboard-nav"=Some "true")
+      (Lui_store.preorder store) in
+    ignore (Lui_app.dispatch_event app (NavigationKey (cell," ",false)));
+    Host.drain ();ignore (Lui_app.flush app);
+    check "Space on the native checkbox cell writes the new value once"
+      (!writes=[W.Array [W.Keyword "batch-set-property";W.Array [
+        W.List [W.Uuid "review-row"];W.Keyword ident;W.Bool true;W.Map []]]]);
+    print_endline "native table checkbox activation: OK"))
