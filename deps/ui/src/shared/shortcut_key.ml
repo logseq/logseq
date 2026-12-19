@@ -28,6 +28,16 @@ let normalize key =
 
 let of_event ev = normalize (Option.value ~default:"" ev.Ui_services.key)
 
+(* Shift alone still produces text. Named keyboard keys use ASCII names,
+   while a text key can be a multi-byte character or a grapheme. *)
+let is_text ~key ~meta ~ctrl ~alt =
+  not (meta || ctrl || alt)
+  && (String.length key = 1 || (key <> "" && Char.code key.[0] >= 128)
+      || key = "Dead" || key = "Process" || key = "Unidentified")
+
+let text_event (ev : Ui_services.ev) =
+  is_text ~key:(Option.value ev.key ~default:"") ~meta:ev.meta ~ctrl:ev.ctrl ~alt:ev.alt
+
 (* Match the shared shortcut labels in logseq.shui.shortcut. *)
 let display_label ~mac key =
   let key =

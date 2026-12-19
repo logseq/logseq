@@ -3138,7 +3138,7 @@ let ac_keydown t ev =
          | Some ("Enter" | "ArrowUp" | "ArrowDown" | "Tab") -> close_ac t; false
          | _ -> false)
       else (
-        match Keymap_data.match_event ac_keys
+        match Keymap_data.match_event ~editing:true ac_keys
             ~ids:["auto-complete/next"; "auto-complete/prev"; "auto-complete/complete";
               "auto-complete/meta-complete"; "auto-complete/shift-complete"] ev with
         | Keymap_data.Command "auto-complete/next" -> move_chosen t 1; true
