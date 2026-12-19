@@ -204,11 +204,19 @@
       (into [] (remove (partial attached-to-page? db-after attached-by-id)) candidate-ids))
     candidate-ids))
 
+(defn- imported-data-tx?
+  "An EDN import retracts all current entities before adding the imported ones, which
+  reuse entity ids. Cleaning up what refers to the retracted entities would delete
+  imported data such as property history."
+  [tx-meta]
+  (:logseq.db.sqlite.export/imported-data? tx-meta))
+
 (defn expand-delete-blocks-tx
   "Adds retracts for the descendants of retracted blocks that `txs` leave
   without a path to a page."
-  [db txs {:keys [outliner-op]}]
-  (if (= :delete-blocks outliner-op)
+  [db txs {:keys [outliner-op] :as tx-meta}]
+  (if (and (= :delete-blocks outliner-op)
+           (not (imported-data-tx? tx-meta)))
     (let [subtree-ids (->> (retracted-entities db txs)
                            (filter block-entity?)
                            (mapcat block-subtree-entities)
@@ -267,5 +275,6 @@
 (defn update-refs-history
   "When an entity is deleted, related property history, views and reactions
    are deleted"
-  [db txs {:keys [skip-ref-title-rewrite?]}]
-  (seq (build-cleanup-tx db txs skip-ref-title-rewrite?)))
+  [db txs {:keys [skip-ref-title-rewrite?] :as opts}]
+  (when-not (imported-data-tx? opts)
+    (seq (build-cleanup-tx db txs skip-ref-title-rewrite?))))
