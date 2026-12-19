@@ -215,6 +215,22 @@ let () =
     Js.Promise.resolve ())
 
 let () =
+  journal_test "bracketed inline tags keep the following word separate" (fun env ->
+    let* () = Pw.click env ".block-add-button" in
+    let* () = Util.press_seq env "next" in
+    let* () = Keyboard.press_in_editor env "Home" in
+    let* () = Util.press_seq env "#[[Project" in
+    let* () = Pw.wait_for env "#ui__ac a.chosen:has-text('Project')" in
+    let* () = Keyboard.press_in_editor env "ControlOrMeta+Enter" in
+    let* () = Pw.wait_for_hidden env "#ui__ac" in
+    let* content = Util.edit_content env in
+    Fest.deep_equal content "#[[Project]]next" Fest.expect;
+    let* () = Util.exit_edit env in
+    let* _ = Util.refresh_until_graph_loaded env in
+    let* _ = E2e_assert.is_visible env ".block-title-wrap:has-text('next') a.tag[data-ref='project']" in
+    Js.Promise.resolve ())
+
+let () =
   journal_test "converting one tag preserves other inline tags" (fun env ->
     let journal = Pw.url env in
     let* () = Pw.click env ".block-add-button" in

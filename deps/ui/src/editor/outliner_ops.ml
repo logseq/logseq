@@ -2089,6 +2089,9 @@ let resume_pending_save () =
     | None -> ()
 
 
+let tag_ends_at source stop =
+  stop = String.length source || Title_refs.is_name_end source.[stop]
+
 (* Rewrite page UUIDs to editable names; block references retain identity.
    Reuse metadata loaded by the renderer and resolve only cache misses. *)
 let title_for_edit (title : string) : string Js.Promise.t =
@@ -2144,7 +2147,7 @@ let title_for_edit (title : string) : string Js.Promise.t =
               | None -> ()
               | Some t ->
                   let bare_tag =
-                    has_hash && not (String.exists Title_refs.is_name_end t)
+                    has_hash && tag_ends_at title e && not (String.exists Title_refs.is_name_end t)
                   in
                   let bracketed_end = t ^ "]]" in
                   (* Keep the UUID if the label would close the ref early. *)

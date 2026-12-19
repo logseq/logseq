@@ -1115,6 +1115,29 @@ let emoji_items ids =
        mk_item ~key:id ~label:(":" ^ id ^ ":") (Insert_emoji id))
   |> renumber
 
+(* An untouched selection is already a complete reference. Give its
+   literal name priority over prefix matches and journal shortcuts. *)
+let wrapped_end ac m =
+  match Edit_model.selection_range m with
+  | Some (lo, hi) when lo = ac.tpos + ac.tlen && hi - lo = S.length ac.query
+                       && Str_util.starts_at m.source hi "]]" -> Some (hi + 2)
+  | _ -> None
+
+let wrapped_page ac =
+  ac.kind = Page_ref && Option.is_some (Option.bind (edit_model ac.auuid) (wrapped_end ac))
+
+let wrapped_page_results ac items =
+  let literal = Emit ("[[" ^ ac.query ^ "]]", 0) in
+  let first = mk_item ~key:"selection" ~label:ac.query ~node:true
+      ~node_icon:("file", true) literal in
+  let items = renumber (first :: List.filter (fun it ->
+    it.ai_act <> literal && not (Str_util.starts_with it.ai_key "new:")) items) in
+  (* Keep an explicit keyboard choice when the worker fills in the list. *)
+  let chosen = match List.nth_opt ac.items ac.chosen with
+    | Some old -> List.find_index (fun it -> it.ai_key = old.ai_key) items
+    | None -> None in
+  { ac with items; chosen = Option.value chosen ~default:0; previous_results = None }
+
 let refresh_items t ac =
   match ac.kind with
   | Slash ->
@@ -1143,6 +1166,8 @@ let refresh_items t ac =
                (slash_pool ~statuses:[] ~priorities:[]) with
        | Slash_close -> { ac with items = []; chosen = 0 }
        | Slash_items items -> { ac with items })
+  | Page_ref when wrapped_page ac ->
+      wrapped_page_results ac (page_items_for t ac.kind ac.query)
   | Page_ref | Page_embed | Tag_search ->
       { ac with items = page_items_for t ac.kind ac.query }
   | Template_search -> { ac with items = template_items_for t ac.query }
@@ -1274,7 +1299,10 @@ let run_node_search t ac =
                 else new_items @ matched
             end
           in
-          set_ac t (Some { a with items = renumber items; chosen = 0; previous_results = None })
+          let next =
+            if wrapped_page a then wrapped_page_results a items
+            else { a with items = renumber items; chosen = 0; previous_results = None } in
+          set_ac t (Some next)
       | None -> ());
      Js.Promise.resolve ())
      |> Js.Promise.catch (fun e ->
@@ -1320,7 +1348,8 @@ let load_titles t kind =
           (* The title index only affects whether creation is offered.
              Its arrival must not restart or replace the node search. *)
           let normalized = S.lowercase_ascii (String.trim query) in
-          if List.exists (fun title -> S.lowercase_ascii title = normalized) !(t.page_exact_titles) then
+          if not (wrapped_page ac) &&
+             List.exists (fun title -> S.lowercase_ascii title = normalized) !(t.page_exact_titles) then
             let items = List.filter (fun item -> not (Str_util.starts_with_ci item.ai_key "new:")) ac.items in
             set_ac t (Some { ac with items = renumber items; chosen = 0 })
       | Some ({ kind = Page_ref | Page_embed | Tag_search; _ } as ac) ->
@@ -1938,6 +1967,17 @@ let () = Editor_state.caret_changed := on_caret_move
 
 let detail_obj pairs = Json.Object pairs;;
 
+let reference_end ac (m : Edit_model.t) pos =
+  (* A selected name can itself end in a bracket. The selection gives
+     the exact span even when the parser sees an earlier closing pair. *)
+  match wrapped_end ac m with
+  | Some stop -> stop
+  | None ->
+      match page_reference_at m pos with
+      | Some range when range.start_off + 2 = ac.tpos + ac.tlen -> range.end_off
+      | _ when Str_util.starts_at m.source pos "]]" -> pos + 2
+      | _ -> pos
+
 (* replace [tpos, caret) with text in the editing model — equivalent
    to cljs's ls:editor-insert handler *)
 let insert_text (ac : ac) text back =
@@ -1955,10 +1995,7 @@ let insert_text (ac : ac) text back =
       (* consume the autopaired ]] sitting right after the caret *)
       let pos =
         if ac.kind = Page_ref || bracketed_tag ac then
-          match page_reference_at m pos with
-          | Some range when range.start_off + 2 = tpos + ac.tlen -> range.end_off
-          | _ when pos + 1 < n && S.sub v pos 2 = "]]" -> pos + 2
-          | _ -> pos
+          reference_end ac m pos
         else if ac.kind = Embed_ref
            && pos + 1 < n && S.sub v pos 2 = "]]"
         then pos + 2
@@ -2029,24 +2066,19 @@ let erase_trigger_text (ac : ac) =
    inline: "#last-part" (page-ref-wrapped when the last namespace part
    has whitespace, or not wrapped at all when the "#" already sits
    inside a [[ pair]). *)
-let inline_tag_text ac title =
+let inline_tag_text ac (m : Edit_model.t) pos title =
   let last_part =
     match String.rindex_opt title '/' with
     | Some i -> S.sub title (i + 1) (S.length title - i - 1)
     | None -> title
   in
-  let v, pos =
-    match Editor_actions.edit_model ac.auuid with
-    | Some m ->
-        ( m.Edit_model.source
-        , fst (Editor_actions.sel_span_of m) )
-    | None -> ("", 0)
-  in
-  if not (bracketed_tag ac) && pos >= 2 && pos <= S.length v && S.sub v (pos - 2) 2 = "[["
-  then "#" ^ last_part
-  else if
-    S.exists (fun c -> c = ' ' || c = '\t' || c = '\n') last_part
-  then "#[[" ^ last_part ^ "]]"
+  let needs_boundary =
+    bracketed_tag ac &&
+    not (Outliner_ops.tag_ends_at m.source (reference_end ac m pos)) in
+  if not (bracketed_tag ac) && Str_util.starts_at m.source (pos - 2) "[[" then
+    "#" ^ last_part
+  else if needs_boundary || S.exists (fun c -> c = ' ' || c = '\t' || c = '\n') last_part then
+    "#[[" ^ last_part ^ "]]"
   else "#" ^ last_part
 
 (* A class can share its title with a page, and a namespace path is
@@ -2102,7 +2134,7 @@ let apply_tag t ac ~existing ~inline title =
         pos + 2 <= S.length before.source && S.sub before.source pos 2 = "]]" in
       let text =
         if inline && Option.is_none ac.title_editor && title <> "Page"
-        then inline_tag_text ac title else "" in
+        then inline_tag_text ac before pos title else "" in
       insert_text ac text 0;
       if text = "" then trim_after_tag ac;
       close_ac t;

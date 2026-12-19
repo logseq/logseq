@@ -2061,7 +2061,8 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
         | Edit_input.Insert text | Edit_input.Composition (Comp_end, text)
           when (Str_util.ends_with text {js|【|js} || Str_util.ends_with text {js|】|js})
                && Popups_state.accepts_fullwidth_ref () ->
-            Edit_model.normalize_fullwidth_ref m'
+            let insert_end = fst (A.sel_span_of m0) + String.length text in
+            Edit_model.normalize_fullwidth_ref ~insert_end m'
         | _ -> m' in
       let numbered = match ev with
         | Edit_input.Insert text -> starts_numbered_list uuid m0 text

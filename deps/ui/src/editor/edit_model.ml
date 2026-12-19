@@ -763,12 +763,15 @@ let select_all m =
 let fullwidth_ref_patterns =
   [ {js|【【】】|js}; {js|【】【】|js}; {js|【【】|js}; {js|【】【|js}; {js|【【|js} ]
 
-let normalize_fullwidth_ref m =
+let normalize_fullwidth_ref ~insert_end m =
   let find pattern =
     let len = String.length pattern in
     let rec search start =
       if start < 0 || start + len < m.caret then None
-      else if Str_util.starts_at m.source start pattern then Some (start, start + len)
+      (* A previous opener can be on the left. Only closers or openers
+         supplied by this edit may be consumed to the right of the caret. *)
+      else if start + len <= insert_end && Str_util.starts_at m.source start pattern
+      then Some (start, start + len)
       else search (start - String.length {js|【|js})
     in
     search (m.caret - String.length {js|【|js})
