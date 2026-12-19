@@ -70,7 +70,7 @@ type vstate =
   ; table_selection_epoch : int
   ; table_action_pending : int option
   ; table_anchor : string option
-  ; edited_row : (string * int) option
+  ; edited_row : (string * int) option (* UUID and absolute position in the filtered order *)
   ; table_cell_focus : (string option * string * string) option
     (* Group key, row UUID, column ID. A row can appear in multiple groups. *)
   ; table_resize : table_resize option
@@ -514,15 +514,23 @@ let cell_pin_eligible s =
 let pin_edited_row s uuid =
   let edited_row = match s.data with
     | Views_wire.VFlat { rows; _ } when cell_pin_eligible s ->
-        Option.map (fun index -> uuid, index) (List.find_index (( = ) uuid) rows)
+        let offset = Option.value s.table_offset ~default:0 in
+        Option.map (fun index -> uuid, offset + index) (List.find_index (( = ) uuid) rows)
     | _ -> None in
   { s with edited_row }
 
 (* A server refresh may put the edited row first. Keep it under the pointer
    without retaining stale values or reintroducing rows removed by a filter. *)
-let reconcile_table_order s data =
-  match s.edited_row, data with
-  | Some (uuid, index), Views_wire.VFlat flat
+let reconcile_table_order s ?(table_offset = s.table_offset) data =
+  match s.edited_row, table_offset, data with
+  | Some (uuid, index), Some offset, Views_wire.VFlat flat when cell_pin_eligible s ->
+      (* The worker positions the page before slicing. A window that does
+         not cover its position cannot tell us whether it still matches. *)
+      let local = index - offset in
+      let keep = index < flat.count &&
+        (local < 0 || local >= List.length flat.rows || List.nth_opt flat.rows local = Some uuid) in
+      data, (if keep then s.edited_row else None)
+  | Some (uuid, index), None, Views_wire.VFlat flat
     when cell_pin_eligible s && List.mem uuid flat.rows ->
       let others = List.filter (( <> ) uuid) flat.rows in
       let rows = List.take index others @ (uuid :: List.drop index others) in
@@ -563,6 +571,10 @@ let ctx_of ?state inst : W.t =
           Ui_services.dom_viewport_height () /. 33.
           |> max 0. |> ceil |> int_of_float
         in
+        let base = match s.edited_row with
+          | Some (uuid, index) when cell_pin_eligible s ->
+              (W.kw "pinned-row", W.Array [W.Uuid uuid; W.Int index]) :: base
+          | _ -> base in
         base @ [ W.kw "all-pages-table?", W.Bool true
                ; W.kw "initial-row-count", W.Int (min Views_wire.max_row_window (max 32 (n + 4))) ]
     | "class-objects", None when s.display_type = "table" && Ui_services.env_paints_caret () ->
