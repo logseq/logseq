@@ -42,13 +42,15 @@ let matches needle item =
     in
     nl <= hl && go 0
 
+let result_limit = 100
+
 let visible_items_with_selection ?(multiple_choices = false) ?(selected_keys = [])
     ?(stable_selection = false) ~items ~filter ~searched ~new_option ~new_case_sensitive () =
   let query = String.trim filter in
   let base =
     match searched with
-    | Some found -> List.take 100 found
-    | None -> Fuzzy.fuzzy_search ~extract:(fun it -> it.it_title) ~limit:100 items query
+    | Some found -> List.take result_limit found
+    | None -> Fuzzy.fuzzy_search ~extract:(fun it -> it.it_title) ~limit:result_limit items query
   in
   let base =
     if multiple_choices && query <> "" && not stable_selection then
@@ -256,14 +258,16 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                Js.Promise.resolve ()))
     | _ -> ()
   in
+  let jump index =
+    let state = Runtime.signal_get st in
+    Runtime.signal_set st { state with active = index; scroll_token = state.scroll_token + 1 }
+  in
   let navigate direction =
     let count = List.length (visible ()) in
     if count > 0 then begin
       let s = Runtime.signal_get st in
       if direction > 0 && s.active >= count - 3 then request_more ();
-      Runtime.signal_set st
-        { s with active = (s.active + direction + count) mod count;
-          scroll_token = s.scroll_token + 1 }
+      jump ((s.active + direction + count) mod count)
     end
   in
   (* Latest-wins query dispatch: the input issues a ticket up front so a
@@ -284,7 +288,7 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                       searched results here would hide ~extra_items *)
                    searched = (if String.trim q = "" then None else Some found);
                    active = 0; searching = false; search_failed = false };
-               Option.iter (fun update -> update found) on_search_results;
+               Option.iter (fun update -> update (visible ())) on_search_results;
                (* Enter pressed while the query was in flight picks the
                   top result once it lands *)
                (match !pending_submit with
@@ -402,8 +406,8 @@ let view ~placeholder ?(compact = false) ?(presentation = Standard)
                  match event.key with
                  | "ArrowUp" -> navigate (-1)
                  | "ArrowDown" -> navigate 1
-                 | "Home" -> select 0
-                 | "End" -> select (List.length vis - 1)
+                 | "Home" when vis <> [] -> jump 0
+                 | "End" when vis <> [] -> jump (List.length vis - 1)
                  | "Enter" | " " -> pick ()
                  | "Escape" -> Option.iter (fun close -> close ()) on_list_escape
                  | _ -> () in

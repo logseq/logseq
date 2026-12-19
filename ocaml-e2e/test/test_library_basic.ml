@@ -109,6 +109,13 @@ let () =
     Fest.equal sibling_parent (Api.get_int root "id") Fest.expect;
     let* titles = Pw.all_text env (main ^ ".block-title-wrap") in
     Fest.deep_equal (Array.to_list titles) ["Enter Parent"; "Enter Nested"; "Enter Sibling"] Fest.expect;
+    let* (indented : bool) = Pw.eval_js env {js|(() => {
+      const [parent, child, sibling] = Array.from(
+        document.querySelectorAll('#left-container .page-blocks-inner .block-title-wrap'),
+        el => el.getBoundingClientRect().left)
+      return child > parent && sibling === parent
+    })()|js} in
+    Fest.equal indented true Fest.expect;
     Js.Promise.resolve ());
 
   test "library-backspace-removes-only-the-new-blank-page" (fun env ->
@@ -137,6 +144,36 @@ let () =
     let* () = library env in
     let* () = row env "Anchor" in
     E2e_assert.have_count env (main ^ ".ls-block[id^=ls-block-]") 1);
+
+  test "library-backspace-removes-blanks-on-either-side-of-a-bracketed-title" (fun env ->
+    let* () = library env in
+    let name = "Plan [draft]" in
+    let* () = add env name in
+    let* page = get_page env name in
+    let editor = "#edit-block-" ^ uuid page in
+    let insert_blank key =
+      let* () = Pw.click env (main ^ title name) in
+      let* () = Pw.press_all env [key; "Enter"] in
+      Pw.wait_for env (main ^ "[data-testid='block editor']:focus:not(" ^ editor ^ ")") in
+    let remove_blank () =
+      let* () = Pw.press env "Backspace" in
+      let* () = E2e_assert.have_count env (main ^ ".ls-block[id^=ls-block-]") 1 in
+      let* () = Pw.wait_for env (editor ^ ":focus") in
+      let* () = Pw.press_all env ["Escape"; "Escape"] in
+      row env name in
+    let* () = insert_blank "End" in
+    let* () = remove_blank () in
+    let* () = insert_blank "Home" in
+    let* () = Pw.press_all env ["Escape"; "Escape"] in
+    let* () = Pw.click env (main ^ title name) in
+    let* () = Pw.press env "Home" in
+    let* () = remove_blank () in
+    let* () = Pw.refresh env in
+    let* () = row env name in
+    let* tree = Api.ls_api_call env "editor.getPageBlocksTree" [|Api.str "Library"|] in
+    Fest.deep_equal (List.map uuid (Array.to_list (Option.get (Js.Json.decodeArray tree))))
+      [uuid page] Fest.expect;
+    Js.Promise.resolve ());
 
   test "library-boundaries-preserve-page-identity-and-children" (fun env ->
     let* () = library env in
@@ -209,6 +246,20 @@ let () =
     let* restored = parent_id env child in
     Fest.equal restored before Fest.expect;
     Js.Promise.resolve ());
+
+  test "library-picker-resolves-references-in-paths-and-retained-choices" (fun env ->
+    let* target = create env "Field Notes" in
+    let* parent = create env ("Notes [[" ^ uuid target ^ "]]") in
+    let* child = create env "Nested entry" in
+    let* _ = Api.ls_api_call env "editor.moveBlock"
+        [| Api.str (uuid child); Api.str (uuid parent); Api.obj ["children", Api.bool true] |] in
+    let* () = library env in
+    let* () = Pw.click env "#library-add-pages" in
+    let* () = Pw.fill env "#library-page-search" "Nested entry" in
+    let* () = Pw.wait_for env "[role=option]:has-text('Notes [[Field Notes]]')" in
+    let* () = Pw.press env "Enter" in
+    let* () = Pw.fill env "#library-page-search" "" in
+    Pw.wait_for env "button[aria-label$='Notes [[Field Notes]] / Nested entry']");
 
   test "library-picker-moves-a-parent-and-child-together" (fun env ->
     let* hub = create env "Main hub" in
@@ -292,7 +343,23 @@ let () =
     let* () = Pw.fill env "input[placeholder='Search pages']" "Cedar" in
     let options = ".ls-property-select-compact [role=option]" in
     let* () = E2e_assert.have_count env options 100 in
-    let* () = Pw.press_all env ["ArrowUp"; "Enter"] in
+    let* () = Pw.press env "Tab" in
+    let* () = Pw.wait_for env ".ls-property-select-compact [role=listbox]:focus" in
+    let jump key edge =
+      let* () = Pw.press env key in
+      let* () = Pw.wait_for env (options ^ edge ^ "[data-highlighted]") in
+      let* (visible : bool) = Pw.eval_js env {js|new Promise(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          const list = document.querySelector('.ls-property-select-compact [role=listbox]')
+          const box = list.getBoundingClientRect()
+          const row = list.querySelector('[data-highlighted]').getBoundingClientRect()
+          resolve(row.top >= box.top - 1 && row.bottom <= box.bottom + 1)
+        })))|js} in
+      Fest.equal visible true Fest.expect;
+      Js.Promise.resolve () in
+    let* () = jump "End" ":last-child" in
+    let* () = jump "Home" ":first-child" in
+    let* () = Pw.press_all env ["Shift+Tab"; "ArrowUp"; "Enter"] in
     let last = options ^ ":last-child[data-highlighted]" in
     let* () = Pw.wait_for env (last ^ "[aria-selected=true]") in
     let* () = Pw.press env "Enter" in
@@ -307,6 +374,32 @@ let () =
     let* () = Pw.wait_for env (options ^ ":first-child[aria-selected=true]") in
     let* () = Pw.press env "Escape" in
     Pw.wait_for env "#library-add-pages:focus");
+
+  test "library-paste-keeps-conflicting-pages-and-their-notes-reachable" (fun env ->
+    let* original = create env "Field Notes" in
+    let* _ = append env original "Original note" in
+    let* () = library env in
+    let* () = nest env "Project Atlas" "Project Brief" in
+    let* () = Pw.click env (main ^ title "Project Brief") in
+    let* () = paste env "- Field Notes\n  - Note child\n- Field Notes\n  - Another note" in
+    let* () = row env "Field Notes (2)" in
+    let* () = Pw.press_all env ["Escape"; "Escape"] in
+    let* () = row env "Field Notes (3)" in
+    let* () = Pw.refresh env in
+    let* () = row env "Field Notes (2)" in
+    let* () = row env "Field Notes (3)" in
+    let* parent = get_page env "Project Atlas" in
+    let check name note =
+      let* page = get_page env name in
+      let* owner = parent_id env page in
+      Fest.equal owner (Api.get_int parent "id") Fest.expect;
+      let* () = visit env page in
+      row env note in
+    let* () = check "Field Notes (2)" "Note child" in
+    let* () = check "Field Notes (3)" "Another note" in
+    let* () = visit env original in
+    let* () = row env "Original note" in
+    E2e_assert.have_count env (main ^ ".block-title-wrap") 1);
 
   test "library-paste-respects-the-sidebar-and-keeps-nested-content" (fun env ->
     let* notes = create env "Paste notes" in

@@ -1688,9 +1688,14 @@ let merge_prev uuid =
       | Some prev_uuid ->
           let buf = live_buffer uuid in
           let library_boundary = library_page_boundary ~scope:e.scope b prev in
+          let blank_previous_page () =
+            prev.block_title = "" && prev.block_children = [] && prev.block_link = None
+            && same_parent uuid prev_uuid && S.title_for prev_uuid prev.block_title = ""
+            && Ops.pending_autosave_revision prev_uuid = None in
           if preserve_empty_title b then ()
           else if library_boundary
-                  && (buf <> "" || e.base <> "" || b.block_children <> []) then ()
+                  && (buf <> "" || e.base <> "" || b.block_children <> [])
+                  && not (blank_previous_page ()) then ()
           else if ordered_block b then remove_number e buf
           else if not (boundary_merge_allowed b prev) then ()
           else match empty_previous_splice e prev prev_uuid with
@@ -1735,13 +1740,12 @@ let merge_prev uuid =
                       && Ops.pending_autosave_revision uuid = None
                       && Ops.pending_autosave_revision prev_uuid = None
                       && (library_boundary || (e.scope = "main" && Ui_services.env_paints_caret ()))
-                      && not (String.contains prev.block_title '[')
+                      && (library_boundary || not (String.contains prev.block_title '['))
                       && S.title_for prev_uuid prev.block_title = prev.block_title ->
               (* Backspace on an empty leaf only removes the leaf. Keep
                  the previous title and hand off focus in the same splice. *)
               let before = S.consume_history_before_editing e in
-              let operation =
-                let title = prev.block_title in
+              let remove title =
                 let caret = String.length title in
                 let target = S.mk_editing ~caret ~uuid:prev_uuid ~buffer:title
                     ~scope:e.scope ~base:title () in
@@ -1752,6 +1756,13 @@ let merge_prev uuid =
                   (fun blocks -> Model.delete_in_blocks blocks uuid);
                 request_focus prev_uuid caret;
                 Ops.apply_and_refresh ~opts [Ops.delete_blocks [uuid]] in
+              let operation =
+                if not (String.contains prev.block_title '[') then remove prev.block_title
+                else
+                  let origin = Runtime.capture_reload_origin () in
+                  let* title = Ops.title_on_entry prev_uuid prev.block_title in
+                  if Option.exists Runtime.reload_origin_current origin then remove title
+                  else Js.Promise.resolve () in
               run_structure ~restore:(Some e) operation (fun () -> ())
           | None when library_boundary -> ()
           | None -> (

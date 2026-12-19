@@ -2026,6 +2026,27 @@ let block_map_is_page (db : db) (m : Block_map.t) : bool =
     [ "logseq.class/Page"; "logseq.class/Journal"; "logseq.class/Tag"
     ; "logseq.class/Property" ]
 
+(* Library text paste creates new pages. A link to an existing page
+   would hide the pasted subtree in the page-only outline. Reserve names
+   for the entire batch, including rows not yet in the database. *)
+let pasted_page_namer () =
+  let next = Hashtbl.create 8 in
+  fun db title block ->
+    let base = Ldb.page_name_sanity_lc title in
+    let rec choose n =
+      let candidate = if n = 1 then title else Printf.sprintf "%s (%d)" title n in
+      let name = Ldb.page_name_sanity_lc candidate in
+      if Hashtbl.mem next name || Option.is_some (Ldb.get_page db (String name))
+      then choose (n + 1)
+      else begin
+        Hashtbl.replace next base (n + 1);
+        if name <> base then Hashtbl.replace next name 2;
+        let block = Block_map.put block "block/name" (String name) in
+        if n = 1 then block else Block_map.put block "block/title" (String candidate)
+      end
+    in
+    choose (Option.value (Hashtbl.find_opt next base) ~default:1)
+
 (* cljs build-insert-block-tx — :block/name is not unique, so pasting a
    copied page entity would create a duplicate page; link to the
    existing page instead. *)
@@ -2163,6 +2184,7 @@ let insert_blocks_aux (db : db) (blocks : Block_map.t list)
   (* the db before any of this insert's page_txs — refs resolving to pages
      minted earlier in the loop must not pin their ephemeral :db/id *)
   let base_db = Some db in
+  let name_page = lazy (pasted_page_namer ()) in
   let rec loop (db : db) (idx : int) (bs : Block_map.t list) acc =
     match bs with
     | [] -> List.rev acc
@@ -2269,10 +2291,14 @@ let insert_blocks_aux (db : db) (blocks : Block_map.t list)
                | _ -> Block_map.dissoc result [ "db/id" ]
              in
              let result =
-               build_insert_block_tx db block result uuid'
-                 (match parent with Some p -> p | None -> Nil)
-                 (match order with Some o -> o | None -> "")
-                 target_page opts.outliner_op
+               match opts.outliner_op, opts.outliner_real_op, mget_str block "block/title" with
+               | Some "paste", Some "paste-text", Some title when Option.is_some (mget_str block "block/name") ->
+                   Lazy.force name_page db title (Block_map.dissoc result ["block/page"])
+               | _ ->
+                   build_insert_block_tx db block result uuid'
+                     (match parent with Some p -> p | None -> Nil)
+                     (match order with Some o -> o | None -> "")
+                     target_page opts.outliner_op
              in
              let db' =
                if page_txs <> [] then

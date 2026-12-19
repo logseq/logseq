@@ -68,10 +68,17 @@ let localization () =
        "settings.sync-server/url","Translated Sync server";
        "page/not-found-title","Translated Not Found";
        "library/add-existing-pages","Translated Add Pages";
+       "library/add-pages","Translated Move";
        "view.table/select-column","Translated Select column";
        "cmdk/current-page-badge","Translated Current Page badge"];
     Hashtbl.replace I18n.locale_tbls "zh-CN" (Some dictionary);
     Platform.local_storage_set "preferred-language" "\"zh-CN\"";
+    check "Library keeps the localized action when count-specific forms are unavailable"
+      (List.map I18n.library_move_label [0;1;2]
+       = ["Translated Move";"Translated Move (1)";"Translated Move (2)"]);
+    Hashtbl.add dictionary "library/move-many" "Move translated {1}";
+    eqs "Library uses the localized count form when available" "Move translated 2"
+      (I18n.library_move_label 2);
     check "Locale fixture loads after application modules initialize"
       (I18n.t "settings/general"="Translated General");
     List.iter (fun (operator,label) ->
@@ -5326,7 +5333,9 @@ let run_views ~registry ~profile ~finish =
     let search q = Js.Promise.make (fun ~resolve ~reject ->
       pending:= !pending @ [q,resolve,reject]) in
     let chosen = ref [] in
+    let reported = ref [] in
     let selector = mount (fun _ -> Properties_select.view ~placeholder:"Failed search fixture"
+      ~on_search_results:(fun items -> reported := List.map (fun it -> it.Properties_select.it_key) items)
       ~compact:true ~multiple_choices:true ~stable_selection:true
       ~on_search:(Some search) []) in
     let input = List.find (fun n -> n.M.kind="text-field") (nodes selector) in
@@ -5336,7 +5345,10 @@ let run_views ~registry ~profile ~finish =
     in
     let resolve index =
       let _,resolve,_ = List.nth !pending index in
-      resolve [result_item ()] [@u]
+      let more = List.init Properties_select.result_limit (fun i ->
+        let title = "Async " ^ string_of_int (i+1) in
+        Properties_select.item ~key:title title ignore) in
+      resolve (result_item () :: more) [@u]
     in
     let reject index =
       let _,_,reject = List.nth !pending index in
@@ -5358,6 +5370,8 @@ let run_views ~registry ~profile ~finish =
       resolve 1;
       Js.Promise.then_ (fun () ->
         S.flush selector;
+        check "Accepted search results only report choices in the visible slice"
+          (List.length !reported = 100 && List.hd (List.rev !reported) = Some "Async 99");
         check "retrying a failed search does not replay the failed pending Enter"
           (!chosen=[]
            && List.exists (fun n -> n.M.kind="list-item"

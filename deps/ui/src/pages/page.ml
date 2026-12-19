@@ -1279,7 +1279,7 @@ let library_page_picker ~repo ~library_uuid ~anchor ~close =
     let selected = Signal.state context.Lui_ui.ui_scheduler [] in
     let selection = Signal.value selected in
     let input_id = "library-page-search" in
-    let limit = 100 in
+    let limit = Properties_select.result_limit in
     let result_label count =
       if count = limit then I18n.t1 "library/result-limit" (string_of_int limit)
       else I18n.result_count count in
@@ -1336,14 +1336,18 @@ let library_page_picker ~repo ~library_uuid ~anchor ~close =
         Js.Promise.resolve (List.filter_map (fun result ->
           match Wire.map_get_uuid result "block/uuid", Wire.map_get_string result "block/title" with
           | Some uuid, Some title ->
-              let path = Cmdk_state.breadcrumb_of result in
+              let path = Option.map (fun path ->
+                match Wire.get result "block.temp/breadcrumb-ref-titles" with
+                | Some (Wire.Map entries) ->
+                    let refs = List.filter_map (function
+                      | Wire.Uuid id, Wire.String name -> Some (id, name)
+                      | _ -> None) entries in
+                    Title_refs.rewrite_page_refs path refs
+                | _ -> path) (Cmdk_state.breadcrumb_of result) in
               let label = match path with None -> title | Some parent -> parent ^ " / " ^ title in
               Some (Properties_select.item ~key:uuid ?detail:path title (toggle uuid label))
           | _ -> None) (Wire.elems results)) in
-    let move_label = function
-      | [] -> I18n.t "library/add-pages"
-      | [_] -> I18n.t "library/move-one"
-      | pages -> I18n.t1 "library/move-many" (string_of_int (List.length pages)) in
+    let move_label pages = I18n.library_move_label (List.length pages) in
     column ~min_width:0 ~gap:8
       [ Properties_select.view ~compact:true ~multiple_choices:true ~stable_selection:true
           ~input_id ~on_search_results ~result_label ~results_max_height ~on_list_escape:close
