@@ -1274,16 +1274,38 @@ let not_found_view name : t =
             ~value:((I18n.page_not_found ()) ^ name) [] ]
     ]
 
-let library_page_picker ~repo ~library_uuid ~close =
+let library_page_picker ~repo ~library_uuid ~anchor ~close =
   Lui_elements.scoped (fun context ->
     let selected = Signal.state context.Lui_ui.ui_scheduler [] in
+    let selection = Signal.value selected in
+    let input_id = "library-page-search" in
+    let limit = Properties_select.result_limit in
+    let result_label count =
+      if count = limit then I18n.t1 "library/result-limit" (string_of_int limit)
+      else I18n.result_count count in
+    (* Only repeat a choice when it is outside the current search results.
+       Update on accepted replies so stale searches cannot hide a choice. *)
+    let matches = Signal.state context.ui_scheduler S.String_set.empty in
+    let on_search_results items =
+      Runtime.signal_set matches
+        (S.String_set.of_list (List.filter_map (fun item -> item.Properties_select.it_key) items)) in
+    let other_pages = Logseq_el.own context (Signal.map2 (fun pages found ->
+      List.rev (List.filter (fun (uuid, _) -> not (S.String_set.mem uuid found)) pages))
+      selection (Signal.value matches)) in
+    (* Leave room for the field, counts, action and at least one selected
+       page on the side of the trigger with more space. *)
+    let _, top, _, height = anchor.Ui_services.rect () in
+    let available = max top (Ui_services.dom_viewport_height () -. top -. height) in
+    let results_max_height = min 250 (max 88 (int_of_float available - 240)) in
+    let selected_keys = Logseq_el.own context (Signal.map (List.map fst) selection) in
     let saving = Signal.state context.ui_scheduler false in
     let alive () = Ui_effect.alive context.ui_scope && Runtime.repo () = repo in
-    let toggle uuid () =
+    let toggle uuid label () =
       if alive () && not (Runtime.signal_get saving) then
-        let keys = Runtime.signal_get selected in
+        let pages = Runtime.signal_get selected in
         Runtime.signal_set selected
-          (if List.mem uuid keys then List.filter ((<>) uuid) keys else uuid :: keys)
+          (if List.mem_assoc uuid pages then List.remove_assoc uuid pages
+           else (uuid, label) :: pages)
     in
     let apply () =
       match Runtime.signal_get selected with
@@ -1295,7 +1317,7 @@ let library_page_picker ~repo ~library_uuid ~close =
             Js.Promise.resolve () in
           ignore ((let* result =
             Outliner_ops.apply_result
-              [Outliner_ops.move_blocks_bottom (List.rev pages) library_uuid] in
+              [Outliner_ops.move_blocks_bottom (List.rev_map fst pages) library_uuid] in
             if alive () && Option.is_some result then close ();
             finish ())
             |> Js.Promise.catch (fun _ -> finish ()))
@@ -1307,45 +1329,77 @@ let library_page_picker ~repo ~library_uuid ~close =
         let* results = Runtime.invoke3 "thread-api/search-blocks"
           (Wire.String repo) (Wire.String query)
           (Wire.Map [Wire.kw "enable-snippet?", Wire.Bool false;
+                     Wire.kw "include-breadcrumb?", Wire.Bool true;
                      Wire.kw "page-only?", Wire.Bool true;
+                     Wire.kw "limit", Wire.Int limit;
                      Wire.kw "library-page-search?", Wire.Bool true]) in
         Js.Promise.resolve (List.filter_map (fun result ->
           match Wire.map_get_uuid result "block/uuid", Wire.map_get_string result "block/title" with
           | Some uuid, Some title ->
-              Some (Properties_select.item ~key:uuid title (toggle uuid))
+              let path = Option.map (fun path ->
+                match Wire.get result "block.temp/breadcrumb-ref-titles" with
+                | Some (Wire.Map entries) ->
+                    let refs = List.filter_map (function
+                      | Wire.Uuid id, Wire.String name -> Some (id, name)
+                      | _ -> None) entries in
+                    Title_refs.rewrite_page_refs path refs
+                | _ -> path) (Cmdk_state.breadcrumb_of result) in
+              let label = match path with None -> title | Some parent -> parent ^ " / " ^ title in
+              Some (Properties_select.item ~key:uuid ?detail:path title (toggle uuid label))
           | _ -> None) (Wire.elems results)) in
-    column ~min_height:120 ~min_width:224 ~gap:8
-      [ Properties_select.view ~compact:true ~multiple_choices:true ~search_delay_ms:200
-          ~placeholder:(I18n.t "library/add-pages") ~selected_keys:(Signal.value selected)
+    let move_label pages = I18n.library_move_label (List.length pages) in
+    column ~min_width:0 ~gap:8
+      [ Properties_select.view ~compact:true ~multiple_choices:true ~stable_selection:true
+          ~input_id ~on_search_results ~result_label ~results_max_height ~on_list_escape:close
+          ~search_delay_ms:200 ~placeholder:(I18n.t "library/search-pages") ~selected_keys
           ~on_search:(Some search) []
-      ; text ~key:"library-move-summary" ~font_size:"0.75rem" ~padding_horizontal:8
-          ~foreground:"hsl(var(--muted-foreground))"
-          ~value:(I18n.t "library/add-pages-move") []
-      ; row ~cross:`center ~gap:8 ~padding:4
-          [ text ~grow:1. ~font_size:"0.75rem"
-              ~foreground:"hsl(var(--muted-foreground))"
-              ~value:(reactive (function [] -> "" | pages -> I18n.selected_count (List.length pages))
-                 (Signal.value selected)) []
-          ; Ui_components.button ~size:`sm ~variant:`primary
-              ~label:(I18n.t "library/add-pages") ~text:(I18n.t "library/add-pages")
-              ~disabled:(reactive (fun selected saving -> selected = [] || saving)
-                (Signal.value selected) (Signal.value saving))
-              ~on_press:(fun _ -> apply ()) [] ] ])
+      ; text ~font_size:"0.75rem" ~padding_horizontal:8
+          ~foreground:"hsl(var(--muted-foreground))" ~value:(I18n.t "library/add-pages-move") []
+      ; Ui_components.with_props
+          [Ui_components.Prop.focus_shadow
+             "0 0 0 2px hsl(var(--background)), 0 0 0 4px hsl(var(--ring))"]
+          (Ui_components.button ~size:`sm ~variant:`primary ~margin_horizontal:4
+             ~data_attrs:["aria-live", "polite"; "aria-atomic", "true"]
+             ~text:(reactive move_label selection)
+             ~disabled:(reactive (fun pages busy -> pages = [] || busy)
+               selection (Signal.value saving))
+             ~on_press:(fun _ -> apply ()) [])
+      ; if_ ~test:(reactive ((<>) []) other_pages)
+          (scroll ~orientation:`vertical ~max_height:112
+             [ column ~padding_horizontal:4
+                 [ keyed ~source:other_pages ~key:fst ~cmp:String.compare
+                     ~mount:(fun item ->
+                       let uuid, label = Signal.get item in
+                       row ~cross:`center ~min_width:0 ~gap:4 ~margin_left:4
+                         [ text ~grow:1. ~min_width:0 ~font_size:"0.8125rem"
+                             ~value:label ~white_space:`normal []
+                         ; Ui_components.icon_button ~size:`sm ~variant:`ghost
+                             ~icon:(`app "x") ~label:(I18n.t1 "library/deselect-page" label)
+                             ~disabled:(reactive (Signal.value saving))
+                             ~on_press:(fun _ ->
+                               toggle uuid label ();
+                               Option.iter (fun el -> el.Ui_services.focus ())
+                                 (Ui_services.dom_by_id input_id)) [] ]) ] ]) ])
 
 let library_add_pages_button library_uuid : t =
   let anchor_id = "library-add-pages" in
-  row ~key:"lib-add" ~main:`start ~padding_horizontal:4 ~margin_top:16
-    [ Ui_components.with_props
+  row ~key:"lib-add" ~flex_wrap:`wrap ~main:`start ~cross:`center ~gap:8 ~padding_horizontal:4 ~margin_top:16
+    [ Ui_components.button ~accessibility_identifier:"library-new-page"
+        ~variant:`secondary ~size:`sm ~icon:(`app "plus")
+        ~text:(I18n.t "library/new-page")
+        ~on_press:(fun _ -> Editor_actions.append_block ~for_page:library_uuid ~library:true ()) []
+    ; Ui_components.with_props
         [ Ui_components.Prop.hover_foreground "hsl(var(--foreground))" ]
         (Ui_components.button ~key:"lib-add-btn" ~accessibility_identifier:anchor_id
-           ~variant:`secondary ~size:`sm ~icon:(`app "plus") ~main:`start
+           ~variant:`ghost ~size:`sm ~main:`start
            ~foreground:"hsl(var(--muted-foreground))"
-           ~text:(I18n.t "library/add-existing-pages") ~style_class:"ui__button"
+           ~text:(I18n.t "library/add-existing-pages")
            ~on_press:(fun _ ->
              Option.iter (fun anchor ->
                Properties_popup.toggle_value anchor_id (fun ~key ~generation ->
                  ignore (Properties_popup.open_anchored ~key ~generation ~keep_anchor:true
-                   ~padding:4 anchor (library_page_picker ~repo:(Runtime.repo ()) ~library_uuid
+                   ~width:(min 360 (int_of_float (Ui_services.dom_viewport_width ()) - 16))
+                   ~padding:4 anchor (library_page_picker ~anchor ~repo:(Runtime.repo ()) ~library_uuid
                      ~close:(fun () -> Properties_state.remove_view_overlay key)))))
                (Ui_services.dom_by_id anchor_id))
            []) ]
@@ -1397,7 +1451,8 @@ let title_row (m : Model.t) (page : Model.page) : t =
    transparent to .page-inner's grid so its children lay out like the
    direct rows the static build emitted *)
 let library_add_pages (page : Model.page) =
-  Option.to_list (Option.map library_add_pages_button page.page_uuid)
+  if Ui_services.env_publishing () then []
+  else Option.to_list (Option.map library_add_pages_button page.page_uuid)
 
 let top_view (m : Model.t) : t =
   match m.route_page with

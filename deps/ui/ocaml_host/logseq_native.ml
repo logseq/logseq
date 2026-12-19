@@ -40,15 +40,15 @@ external present_accessory : int -> unit = "logseq_native_present_accessory"
 external style_quick_capture : int -> unit = "logseq_native_style_quick_capture"
 external prepare_capture_pipe : Unix.file_descr -> unit = "logseq_native_prepare_capture_pipe"
 
-let quick_capture_repo =
+let quick_capture_window =
   if Host_platform.is_macos && Array.mem "--quick-capture" Sys.argv then Capture_service.launch_editor ();
   let rec find i =
     if i >= Array.length Sys.argv then None
     else if Sys.argv.(i) <> "--quick-capture" then find (i + 1)
     else if not Host_platform.is_macos then invalid_arg "Quick capture requires macOS"
-    else if i + 1 = Array.length Sys.argv then Some (Capture_service.preferred_repo ())
+    else if i + 1 = Array.length Sys.argv then Some (Boot.Quick_capture (Capture_service.preferred_repo ()))
     else if Sys.argv.(i + 1) = "" then invalid_arg "Empty capture graph"
-    else Some Sys.argv.(i + 1)
+    else Some (Boot.Quick_capture (Some Sys.argv.(i + 1)))
   in
   find 1
 
@@ -1458,13 +1458,13 @@ let () =
     | Some x, Some y -> Some (x, y)
     | _ -> None
   in
-  let window = match quick_capture_repo, Settings_window.repo with
-    | Some repo, None -> Boot.Quick_capture repo
+  let window = match quick_capture_window, Settings_window.repo with
+    | Some window, None -> window
     | None, Some repo -> Boot.Settings repo
     | None, None -> Boot.Main
     | Some _, Some _ -> invalid_arg "A window cannot be both Settings and Quick Capture"
   in
-  let capture_window = Option.is_some quick_capture_repo in
+  let capture_window = Option.is_some quick_capture_window in
   let mac_main_window = Host_platform.is_macos && not capture_window &&
     not Settings_window.is_child && not offscreen_test in
   if Host_platform.is_macos then

@@ -870,8 +870,8 @@
  :keymap/unset "Nie ustawione"
  :keymap/used-by-action "Używany przez {1}"
 
- :library/add-existing-pages "Dodaj istniejące strony do Biblioteki"
- :library/add-pages "Dodaj strony"
+ :library/add-existing-pages "Przenieś istniejące strony"
+ :library/add-pages "Przenieś do biblioteki"
  :library/title "Biblioteka"
 
  :mobile/camera-access-denied "Dostęp do aparatu jest zablokowany. Włącz go w Ustawieniach > Logseq."

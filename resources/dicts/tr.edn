@@ -949,8 +949,8 @@
  :keymap/unset "Atanmamış"
  :keymap/used-by-action "Kullanan {1}"
 
- :library/add-existing-pages "Mevcut sayfaları Kütüphane'ye ekle"
- :library/add-pages "Sayfa ekle"
+ :library/add-existing-pages "Mevcut sayfaları taşı"
+ :library/add-pages "Kütüphaneye taşı"
  :library/title "Kütüphane"
 
  :mobile/camera-access-denied "Kamera erişimi reddedildi. Ayarlar > Logseq'te etkinleştirin."

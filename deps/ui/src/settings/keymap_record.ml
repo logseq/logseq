@@ -31,6 +31,16 @@ let key ev =
            @ (if Shortcut_key.shift_held ev then [ "shift" ] else [])
            @ [ key ]))
 
+let usable_while_typing stroke =
+  match List.rev (String.split_on_char '+' stroke) with
+  | key :: mods ->
+      let key = match key with
+        | "space" -> " " | "open-square-bracket" -> "[" | "close-square-bracket" -> "]"
+        | key -> key in
+      not (Shortcut_key.is_text ~key ~meta:(List.mem "meta" mods)
+             ~ctrl:(List.mem "ctrl" mods) ~alt:(List.mem "alt" mods))
+  | [] -> false
+
 let update ~strokes ~committed ev =
   if ev.Ui_services.composing then Ignore
   else

@@ -50,6 +50,26 @@ let assert_class_navigations env =
   go pairs
 
 let () =
+  Fest.Promise.test "sidebar-toggles-keep-matching-icon-sizes" (fun () ->
+    let* env = env in
+    let* () = Fixtures.new_logseq_page env in
+    let check_sizes () =
+      let* () = Pw.wait_for env ".toggle-right-sidebar svg" in
+      let* () = Pw.wait_for env "#left-menu svg" in
+      let* (sizes : int array) = Pw.eval_js env {js|
+        ["#left-menu", ".toggle-right-sidebar"].flatMap(selector => {
+          const button = document.querySelector(selector)
+          const icon = button.querySelector("svg").getBoundingClientRect()
+          return [button.offsetWidth, button.offsetHeight, icon.width, icon.height]
+        })
+      |js} in
+      Fest.deep_equal (Array.to_list sizes) [32; 32; 20; 20; 32; 32; 20; 20] Fest.expect;
+      Js.Promise.resolve () in
+    let* () = check_sizes () in
+    let* () = Pw.click env "#left-menu" in
+    let* () = check_sizes () in
+    Pw.click env "#left-menu");
+
   Fest.Promise.test
     "selected-class-navigations-survive-graph-lifecycle-test" (fun () ->
     let* env = env in

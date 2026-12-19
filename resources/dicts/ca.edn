@@ -870,8 +870,8 @@
  :keymap/unset "No definit"
  :keymap/used-by-action "Usat per {1}"
 
- :library/add-existing-pages "Afegeix pàgines existents a la Biblioteca"
- :library/add-pages "Afegeix pàgines"
+ :library/add-existing-pages "Mou pàgines existents"
+ :library/add-pages "Mou a la biblioteca"
  :library/title "Biblioteca"
 
  :mobile/camera-access-denied "L'accés a la càmera està denegat. Habilita-la a Configuració > Logseq."

@@ -643,7 +643,9 @@ let wait_order_list env uuid present =
 let press_keys_in_one_turn env keys =
   (* cljs dispatches these regression keys synchronously in one browser
      turn. Keeping that timing is the point of the test: each key must be
-     observed while the preceding Enter insertion is still pending. *)
+     observed while the preceding Enter insertion is still pending.
+     Resolve focus for every event, as the browser does. A synchronous
+     split can unmount the previous textarea before the next keydown. *)
   let json =
     "["
     ^ String.concat "," (List.map Pw.json_stringify keys)
@@ -663,7 +665,6 @@ let press_keys_in_one_turn env keys =
       };\
       const codeOf = (key) => key === ' ' ? 'Space' : key === '.' ? 'Period' :\
         /^[0-9]$/.test(key) ? ('Digit' + key) : key.length === 1 ? ('Key' + key.toUpperCase()) : key;\
-      const target = document.activeElement;\
       for (const key of keys) {\
         const keyCode = keyCodeOf(key);\
         const fire = (type) => {\
@@ -673,7 +674,7 @@ let press_keys_in_one_turn env keys =
           event.code = codeOf(key);\
           event.keyCode = keyCode;\
           event.which = keyCode;\
-          target.dispatchEvent(event);\
+          document.activeElement.dispatchEvent(event);\
         };\
         fire('keydown');\
         fire('keyup');\
@@ -826,6 +827,22 @@ let () =
     let* () = marker first "1" in
     let* () = marker second "2" in
     let* () = wait_order_list env plain false in
+    Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "enter-after-format-keeps-the-closing-marker-on-the-first-block" (fun () ->
+    let* env = env in
+    let* () = new_editor_test_page env in
+    let* page_name = Page.get_page_name env in
+    let* () = B.open_last_block env in
+    let* () = Util.input env "Bold words" in
+    let* () = K.press env "ControlOrMeta+a" in
+    let* () = K.press env "ControlOrMeta+b" in
+    let* () = K.press env "Enter" in
+    let* () = Util.input env "next block" in
+    let* () = Util.exit_edit env in
+    let* titles = page_block_titles env page_name in
+    Fest.deep_equal titles [ "**Bold words**"; "next block" ] Fest.expect;
     Fixtures.validate_graph env)
 
 let () =

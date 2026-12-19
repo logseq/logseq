@@ -870,8 +870,8 @@
  :keymap/unset "Ikke satt"
  :keymap/used-by-action "Brukt av {1}"
 
- :library/add-existing-pages "Legg til eksisterende sider i Bibliotek"
- :library/add-pages "Legg til sider"
+ :library/add-existing-pages "Flytt eksisterende sider"
+ :library/add-pages "Flytt til biblioteket"
  :library/title "Bibliotek"
 
  :mobile/camera-access-denied "Kameratilgang nektet. Aktiver den i Innstillinger > Logseq."

@@ -936,8 +936,8 @@
  :keymap/unset "未設定"
  :keymap/used-by-action "被以下命令佔用：{1}"
 
- :library/add-existing-pages "將現有頁面加入頁面庫"
- :library/add-pages "新增頁面"
+ :library/add-existing-pages "移入現有頁面"
+ :library/add-pages "移至頁面庫"
  :library/title "頁面庫"
 
  :mobile/camera-access-denied "已拒絕相機存取。請在「設定」>「Logseq」中啟用。"

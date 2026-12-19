@@ -870,8 +870,8 @@
  :keymap/unset "Nenastaveno"
  :keymap/used-by-action "Používáno {1}"
 
- :library/add-existing-pages "Pridať existujúce stránky do Knižnice"
- :library/add-pages "Pridať stránky"
+ :library/add-existing-pages "Presunúť existujúce stránky"
+ :library/add-pages "Presunúť do knižnice"
  :library/title "Knižnica"
 
  :mobile/camera-access-denied "Prístup fotoaparátu je zamietnutý. Povolte ho v Nastavení > Logseq."

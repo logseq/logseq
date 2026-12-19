@@ -815,7 +815,9 @@ let handle_keydown st (ev : Svs.key_ev) : Svs.key_answer =
   let no = { Svs.prevent = false; stop = false } in
   let matches = st.S.svs.Svs.matches_shortcut in
   let mod_key = if st.S.svs.Svs.is_mac () then ev.Svs.meta else ev.Svs.ctrl in
-  if ev.Svs.composing && ev.Svs.key = "Enter" then no
+  (* The document shortcut handler owns printable bindings outside inputs. *)
+  if ev.Svs.composing || Shortcut_key.is_text ~key:ev.key ~meta:ev.meta ~ctrl:ev.ctrl ~alt:ev.alt
+  then no
   else if not v.S.sidebar
           && (matches "go/search" ev || matches "command-palette/toggle" ev) then begin
     if v.S.open_ then (if matches "command-palette/toggle" ev then S.close st)

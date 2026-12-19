@@ -286,8 +286,9 @@ let match_key ?timeout_ms chord ~ids ~key ~meta ~ctrl ~shift ~alt =
     | Some (id, _) -> Command id
     | None -> if longer then Prefix else No_match
 
-let match_event chord ~ids ev =
-  if ev.Ui_services.composing || ev.Ui_services.default_prevented then
+let match_event ?(editing = false) chord ~ids ev =
+  if ev.Ui_services.composing || ev.Ui_services.default_prevented
+     || (editing && Shortcut_key.text_event ev) then
     (reset_chord chord; No_match)
   else
     match_key chord ~ids ~key:(Option.value ev.key ~default:"")

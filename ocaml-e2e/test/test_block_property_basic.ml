@@ -136,15 +136,14 @@ let () =
   Fest.Promise.test
     "unlinked-reference-filter-and-breadcrumb-test" (fun () ->
     let* env = env in
-    let* () = Fixtures.new_logseq_page env in
     let target = "reference sample target" in
     let include_page = "reference include" in
     let exclude_page = "reference exclude" in
-    let* () = Page.new_page env target in
-    let* parent =
-      Api.ls_api_call env "editor.appendBlockInPage"
-        [| Json.string target; Json.string "target nested parent" |]
+    let seed name text =
+      let* _ = Api.ls_api_call env "editor.createPage" [| Json.string name |] in
+      Api.ls_api_call env "editor.appendBlockInPage" [| Json.string name; Json.string text |]
     in
+    let* parent = seed target "target nested parent" in
     let parent_uuid = Option.get (Api.get_string parent "uuid") in
     let* child =
       Api.ls_api_call env "editor.insertBlock"
@@ -153,10 +152,8 @@ let () =
            Api.obj [ ("sibling", Json.boolean false) ] |]
     in
     let child_uuid = Option.get (Api.get_string child "uuid") in
-    let* () = Page.new_page env include_page in
-    let* () = B.new_block env (target ^ " plain mention") in
-    let* () = Page.new_page env exclude_page in
-    let* () = B.new_block env (target ^ " another mention") in
+    let* _ = seed include_page (target ^ " plain mention") in
+    let* _ = seed exclude_page (target ^ " another mention") in
     let* () = Page.goto_page env target in
     let* () =
       Pw.click env ".unlinked-references .ls-foldable-title-control"
@@ -167,7 +164,7 @@ let () =
            ~has_text:include_page)
     in
     let* () =
-      Pw.click env ".unlinked-references button:has(.ls-icon-search)"
+      Pw.click env ".unlinked-references .view-action-search button[aria-label='Search']"
     in
     let* () =
       Pw.fill env ".unlinked-references .view-action-search input"

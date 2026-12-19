@@ -522,7 +522,10 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
   let id = Keymap_data.command_id r.title in
   let global_capture = id = Keymap_data.quick_capture_id in
   let valid_shortcut value =
-    not global_capture || Option.is_some (Keymap_data.quick_capture_hotkey value) in
+    if global_capture then Option.is_some (Keymap_data.quick_capture_hotkey value)
+    else if Keymap_data.handler r = "auto-complete" then
+      List.for_all Keymap_record.usable_while_typing (String.split_on_char ' ' value)
+    else true in
   let draft = Signal.state ctx.Lui_ui.ui_scheduler ([], false) in
   let saved = Signal.state ctx.ui_scheduler (Keymap_data.revision (), None, "") in
   let timer = ref None in
@@ -624,7 +627,8 @@ let keymap_editor ~anchor st editing (r : Keymap_data.row) : t =
             let value = String.concat " " strokes in
             column ~gap:4 ~min_width:0
               (if strokes <> [] && not (valid_shortcut value) then
-                 [text ~value:(T.t "keymap/invalid-global-shortcut") []]
+                 [text ~value:(T.t (if global_capture then "keymap/invalid-global-shortcut"
+                                    else "keymap/invalid-autocomplete-shortcut")) []]
                else ((if Keymap_data.already_bound id value then
                   [text ~value:(T.t "keymap/already-bound") []]
                 else []) @
