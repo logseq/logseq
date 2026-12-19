@@ -30,19 +30,19 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: C:\cygwin-packages
-          key: cygwin-packages-v2
+          key: cygwin-packages-v3
 
       - name: Install Cygwin
         uses: cygwin/cygwin-install-action@v3
         with:
-          packages: make,rsync,unzip,diffutils,patch,curl,pkgconf,git
+          packages: make,rsync,unzip,diffutils,patch,curl,pkgconf,git,ca-certificates
           install-dir: 'D:\cygwin'
 
       - name: Save Cygwin package cache
         uses: actions/cache/save@v4
         with:
           path: C:\cygwin-packages
-          key: cygwin-packages-v2
+          key: cygwin-packages-v3
 
       - name: Shim pkg-config from pkgconf
         run: |
