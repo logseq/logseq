@@ -410,9 +410,9 @@ let right_sidebar (ms : Model.t Signal.signal) =
        ; Ui_components.Prop.user_select `none
        ; Ui_components.Prop.overflow `hidden ]
        (Ui_parts.int_prop Lui_protocol.MinWidth
-          ~value:(reactive (fun (m : Model.t) (layout : Layout_model.t) ->
-            if m.right_sidebar_open && layout.strip <> [] then 320 else 0)
-            ms (Signal.value (Layout_state.ensure ms).Layout_state.layout))
+          ~value:(reactive (fun (m : Model.t) ->
+            if m.right_sidebar_open then 320 else 0)
+            ms)
         (Ui_parts.int_prop Lui_protocol.MaxWidth
           ~value:(reactive (fun viewport -> int_of_float (viewport *. Sidebar_state.right_fraction_max))
             (Signal.value (Sidebar_state.ensure ms).Sidebar_state.viewport_w))
@@ -456,10 +456,10 @@ let left_sidebar (ms : Model.t Signal.signal) (st : Sidebar_state.t) =
                 (Signal.value st.Sidebar_state.left_width) (Signal.value st.Sidebar_state.viewport_w))
               ~background:"var(--left-sidebar-bg-color)"
               ~style_class:"left-sidebar-inner as-container"
-              [ row ~key:"ls-top" ~height:header_height ~min_height:header_height ~cross:`center
-                  ~style_class:"left-sidebar-top"
-                  [ spacer ~key:"sidebar-leading" [] ]
-              ; Ui_components.with_props [Ui_components.Prop.position `relative]
+              [ (* no ls-top reservation: the full-width header above the
+                   dock already owns the menu controls — a second 48pt row
+                   here would double the titlebar clearance *)
+                Ui_components.with_props [Ui_components.Prop.position `relative]
                   (column ~key:"ls-wrap" ~grow:1. ~min_height:0 ~margin_top:4
                     ~style_class:"wrap"
                     [ column ~key:"ls-head" ~gap:4 ~margin_bottom:4
@@ -512,12 +512,9 @@ let right_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
        ~gap:0 ~resize_handle_width:3 ~resize_handle_offset:2.5
        ~sizing:
          (reactive
-            (fun (m : Model.t) fraction (layout : Layout_model.t) ->
-              Fraction
-                (if m.Model.right_sidebar_open && layout.strip <> [] then 1. -. fraction
-                 else 1.))
-            ms (Signal.value st.Sidebar_state.right_fraction)
-            (Signal.value (Layout_state.ensure ms).Layout_state.layout))
+            (fun (m : Model.t) fraction ->
+              Fraction (if m.Model.right_sidebar_open then 1. -. fraction else 1.))
+            ms (Signal.value st.Sidebar_state.right_fraction))
        ~motion:{duration_ms=150; easing=`standard; origin=None}
        ~on_resize:(Sidebar_state.on_right_split_resize st)
        first second)
@@ -848,8 +845,11 @@ and shell_inner (ms : Model.t Signal.signal) st lst : t =
                        sidebar is open *)
                     if m.right_sidebar_open then "hidden" else "visible")
                   (Ui_components.with_props
-                     [ Ui_components.Prop.height_viewport 1.
-                     ; Ui_components.Prop.position `relative ]
+                     [ (* no height_viewport here — the header now lives
+                          above the panes row in app-col, so a full-height
+                          claim would overflow the window bottom by the
+                          header height *)
+                       Ui_components.Prop.position `relative ]
                      (column ~key:"left-container"
                         ~accessibility_identifier:"left-container"
                         ~grow:1.
