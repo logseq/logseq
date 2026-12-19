@@ -140,7 +140,7 @@
   (z/lazy
    (fn []
      (z/object
-      #js {:title (-> (z/string) (.describe "Block content. [[Page name]] links a page and creates it if missing; [[uuid]] links an existing node. #tags are kept as text."))
+      #js {:title (-> (z/string) (.describe "Block content. [[Page name]] links a page and creates it if missing; [[uuid]] links an existing node. #tags and code are kept as text."))
            :uuid (-> (z/string) .optional (.describe "Optional new uuid for the block"))
            :children (-> (z/array block-node-schema) .optional (.describe "Child blocks"))}))))
 
