@@ -4803,7 +4803,8 @@ let () = with_test_entry (fun () ->
            left_width=state 246.; right_fraction=state 0.3; viewport_w=state 1440.;
            restored_repo=ref None;restoring=ref true;history_repo=ref None;history_state=ref None} in
         Left_sidebar_view.content_group st ~key:"native-recent" ~class_:"recent"
-          ~label:"Recent" ~items_sig:(Signal.value st.recents)
+          ~label:"Recent" ~empty_label:"No recent pages yet"
+          ~items_sig:(Signal.value st.recents)
           ~li_class:"recent-item" ~ul_class:"" ~always_bd:true ~recent:true) in
   ignore (Lui_app.start app); ignore (Lui_app.flush app);
   Runtime.app_flush := (fun () -> ignore (Lui_app.flush app));
@@ -15322,7 +15323,8 @@ let () = with_test_entry (fun () ->
           let items = Signal.value (if recent then st.recents else st.favorites) in
           Lui_elements.column ~width:240
             [Left_sidebar_view.content_group st ~key:"node-icons" ~class_:"favorites"
-               ~label:"sidebar/favorites" ~items_sig:items ~li_class:"favorite-item"
+               ~label:"sidebar/favorites" ~empty_label:"No favorites yet"
+               ~items_sig:items ~li_class:"favorite-item"
                ~ul_class:"" ~always_bd:true ~recent;
              reactive (fun pages -> Lui_elements.column (List.map (fun page ->
                Right_sidebar_view.item_title (Sidebar_state.item_of_page page)) pages)) items]) in
