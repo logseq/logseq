@@ -3418,6 +3418,47 @@ let test_page_icon_refresh (h : host) =
   run [!response, Some (Node_icon.emoji "100");
        Error (), Some (Node_icon.emoji "100"); Ok None, None]
 
+let test_journal_property_refresh (h : host) =
+  let* () = settle h 40 in
+  reset_editor ();
+  let saved = h.snapshot () in
+  let note = "journal-task" in
+  let day =
+    { (Test_check.page [Test_check.block note "Plan"]) with
+      Model.page_uuid = Some "journal-day"; page_journal_day = Some 20261004 } in
+  Runtime.send (Action.Navigate_to Model.Journals);
+  Runtime.send (Action.Journals_loaded [day]);
+  set_editing ~uuid:note ~buffer:"Plan" ~base:"Plan" ~caret:2;
+  let refresh = Runtime.hooks.refresh_property_areas_affected in
+  let side = Runtime.hooks.refresh_journal_side in
+  let properties = ref [] and refs = ref 0 in
+  Runtime.hooks.refresh_property_areas_affected <- (fun keys ->
+    properties := keys :: !properties;
+    Ui_task.resolve ());
+  Runtime.hooks.refresh_journal_side <- (fun _ -> incr refs);
+  let keys prop = [W.Array [W.kw "attr"; W.kw prop];
+                   W.Array [W.kw "display-properties"; W.Uuid note]] in
+  let publish rev prop =
+    let block = W.Map [W.kw "block/uuid", W.Uuid note; W.kw "block/title", W.String "Plan";
+                       W.kw prop, W.Map [W.kw "db/id", W.Int rev]] in
+    let delta = W.Map [W.kw "rev", W.Int rev; W.kw "blocks", W.Map [W.Uuid note, block];
+                       W.kw "deleted", W.Map []; W.kw "children", W.Map [];
+                       W.kw "affected-keys", W.Array (keys prop)] in
+    Ops.refresh_route_via_delta (Some (W.Map [W.kw "delta", delta])) in
+  let status = "logseq.property/status" and priority = "logseq.property/priority" in
+  let* () = publish 1 status in
+  check "Journal TODO status refresh starts when the edit is published"
+    (!properties = [keys status]);
+  let* () = publish 2 priority in
+  check "Journal priority refresh does not wait behind a previous edit"
+    (!properties = [keys priority; keys status]);
+  eqi "Journal references stay off the edit path" 0 !refs;
+  Runtime.hooks.refresh_property_areas_affected <- refresh;
+  Runtime.hooks.refresh_journal_side <- side;
+  reset_editor ();
+  h.restore saved;
+  Js.Promise.resolve ()
+
 let test_journal_batch_page_fields (h : host) =
   let* () = settle h 40 in
   reset_editor ();
@@ -4817,6 +4858,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_delete_selection_history h in
   let* () = test_property_command_refresh h in
   let* () = test_page_icon_refresh h in
+  let* () = test_journal_property_refresh h in
   let* () = test_journal_batch_page_fields h in
   test_selection_direction h;
   let* () = test_selected_open h in
