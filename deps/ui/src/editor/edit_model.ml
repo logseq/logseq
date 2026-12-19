@@ -399,10 +399,7 @@ let editable_page_ref (r : E.run) =
   r.kind = E.Atomic && r.page_ref_range = None
   && List.mem "ed-page-ref" (String.split_on_char ' ' r.cls)
 
-let interior_block_ref (r : E.run) off =
-  is_block_ref r && r.start_off < off && off < r.end_off
-
-let snap_ref_strict m off ~forward =
+let snap_ref m off ~forward =
   let rec find = function
     | [] -> off
     | (r : E.run) :: rest ->
@@ -412,11 +409,6 @@ let snap_ref_strict m off ~forward =
         else find rest
   in
   find m.runs
-
-let snap_ref m off ~forward =
-  match List.find_opt (fun r -> interior_block_ref r m.caret) m.runs with
-  | Some r when interior_block_ref r off -> off
-  | _ -> snap_ref_strict m off ~forward
 
 let next_word_start m =
   let target = word_right ~skip_trailing_space:true m.units m.source m.caret in
@@ -432,15 +424,11 @@ let rebuild m source ~caret ~anchor ~dirty =
     ; caret; caret_upstream = false; anchor; pointer_selection = false; composition = None; composition_text = ""
     ; lines = lines_of_source source; vertical_goal_x = None; dirty }
   in
-  let next_caret =
-    match dirty with
-    | Some _ when List.exists (fun r -> interior_block_ref r caret) next.runs -> caret
-    | _ -> snap_ref_strict next caret ~forward:true
-  in
+  let next_caret = snap_ref next caret ~forward:true in
   { next with
     caret = next_caret
   ; anchor =
-      Option.map (fun off -> snap_ref_strict next off ~forward:(off > caret)) anchor
+      Option.map (fun off -> snap_ref next off ~forward:(off > caret)) anchor
   }
 
 let create ?(units = Bytes) source =
@@ -564,8 +552,8 @@ let delim_shown m (r : E.run) =
 let atomic_expanded m (r : E.run) =
   r.kind = E.Atomic
   && not (is_uuid_tag r.cls)
-  && (editable_page_ref r ||
-      if is_block_ref r then interior_block_ref r m.caret else in_reveal m r.reveal)
+  && not (is_block_ref r)
+  && (editable_page_ref r || in_reveal m r.reveal)
 
 (* A pointer cannot split a page delimiter or leave half of a collapsed
    link selected. Keyboard moves still reach each editable character. *)

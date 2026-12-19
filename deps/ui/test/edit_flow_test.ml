@@ -3855,36 +3855,16 @@ let test_text_selection_arrows (h : host) =
   let active = (editing_now ()).S.model in
   check "typing canonical block ref replaces selected text"
     ((editing_now ()).S.buffer = expected);
-  check "caret remains inside the completed block ref"
-    (active.EM.caret = String.length reference_body);
-  check "active block ref renders as raw source"
-    (List.exists (EM.atomic_expanded active) active.EM.runs);
-  check "active block ref supports raw in-place insertion"
-    (let edited = EM.insert_text active "x" in
-     edited.EM.source = reference_body ^ "x]]"
-     && edited.EM.caret = String.length reference_body + 1);
-  check "external source replacement restores atomic caret snapping"
-    ((EM.set_source active expected).EM.caret = String.length expected);
-  check "active block ref caret can move within the raw source"
-    ((EM.move active EM.Left ~extend:false).EM.caret
-     = String.length reference_body - 1);
-  Editor_keys.apply_input "b1" (EI.Insert "]");
-  let after_one_close = (editing_now ()).S.model in
-  check "first typed closer overtakes the existing pair"
-    (after_one_close.EM.source = expected
-     && after_one_close.EM.caret = String.length expected - 1);
-  Editor_keys.apply_input "b1" (EI.Insert "]");
-  let after_close_pair = (editing_now ()).S.model in
-  check "second typed closer completes the existing pair"
-    (after_close_pair.EM.source = expected
-     && after_close_pair.EM.caret = String.length expected);
-  check "caret at block-ref edge restores collapsed display"
-    (not (List.exists (EM.atomic_expanded after_close_pair)
-            after_close_pair.EM.runs));
+  check "a completed block ref immediately moves the caret past both closers"
+    (active.EM.caret = String.length expected);
+  check "typing after completion preserves the block identity"
+    ((EM.insert_text active "x").EM.source = expected ^ "x");
+  check "the completed block ref stays collapsed"
+    (not (List.exists (EM.atomic_expanded active) active.EM.runs));
   check "navigation from the block-ref edge remains atomic"
-    ((EM.move after_close_pair EM.Left ~extend:false).EM.caret = 0);
+    ((EM.move active EM.Left ~extend:false).EM.caret = 0);
   check "deletion from the block-ref edge remains atomic"
-    ((EM.delete_backward after_close_pair).EM.source = "");
+    ((EM.delete_backward active).EM.source = "");
   let loaded = EM.create expected in
   check "loaded block ref remains collapsed"
     (not (List.exists (EM.atomic_expanded loaded) loaded.EM.runs));
