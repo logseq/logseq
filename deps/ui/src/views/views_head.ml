@@ -875,12 +875,8 @@ let load_ref_count inst =
    Toolbar and preserves the reference's zero-gap search controls. *)
 let search_items inst : t list =
   let deb = Ui_services.timers_debounce 300 in
-  let input_id = "vsearch-" ^ string_of_int inst.V.id in
-  let close_search () =
-    let was_filtered = String.trim (V.get inst).V.input <> "" in
-    V.update inst (fun s -> {s with V.input = ""; search_open = false});
-    if was_filtered then refresh inst
-  in
+  let input_id = V.search_input_id inst in
+  let close_search () = V.clear_search inst ~close:true in
   let open_cond ctx =
     Logseq_el.own ctx
       (Signal.map (fun (s : V.vstate) -> s.V.search_open || String.trim s.V.input <> "") (sig_of inst))

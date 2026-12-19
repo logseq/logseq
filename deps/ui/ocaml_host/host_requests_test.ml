@@ -9670,7 +9670,7 @@ let () = with_test_entry (fun () ->
   Views_view.install_ops ();
   let add_calls = ref [] in
   Views_state.install_ops {(Views_state.ops ()) with
-    o_add_object=(fun inst -> add_calls:=inst.Views_state.id::!add_calls)};
+    o_add_object=(fun ?title:_ inst -> add_calls:=inst.Views_state.id::!add_calls)};
   Fun.protect ~finally:(fun () -> Views_state.ops_ref:=previous_ops) (fun () ->
     List.iter (fun scale -> List.iter (fun width -> List.iter (fun count ->
       let host = Lui_host.create ~hooks:Lui_paint.default_hooks ~layout:(module Lui_layout)

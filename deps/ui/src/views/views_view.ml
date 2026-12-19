@@ -153,7 +153,9 @@ let body_equal ~live_rows (a : V.vstate) (b : V.vstate) =
   && a.V.group_sort_by = b.V.group_sort_by
   && a.V.group_desc = b.V.group_desc
   && a.V.sorting = b.V.sorting
-  && (a.V.data <> Wr.VEmpty || a.V.loading = b.V.loading)
+  && (Wr.has_rows a.V.data ||
+      (a.V.loading = b.V.loading && a.V.input = b.V.input
+       && (a.V.filters = []) = (b.V.filters = [])))
   && a.V.query_rows = b.V.query_rows
   && a.V.query_scalar_rows = b.V.query_scalar_rows
   && a.V.query_view = b.V.query_view
@@ -1616,23 +1618,39 @@ let export_edn inst =
         Ui_services.log_error_message ("[views] full export rows unavailable: " ^ message);
         Toast.error (I.t "view/error"))
 
-let add_new_object inst =
+let add_new_object ?title inst =
   let repo = Db.repo () in
   let same_context = V.current_view inst in
+  let on_error () =
+    if same_context () then
+      Option.iter (fun draft ->
+        V.update inst (fun s ->
+          match s.V.new_row_title with
+          | None | Some "" -> {s with V.new_row_title = Some draft}
+          | Some _ -> s)) title in
   let insert owner_uuid ~tags ~props =
     if same_context () then
       let uuid = Ui_services.env_random_uuid () in
-      Db.insert_object_block ~uuid ~page_uuid:owner_uuid ~title:"" ~tags ~props (fun _ ->
-        if same_context () then begin
-          (* Open the sidebar first — refresh can sync-fail when the
-             worker rejects get-render-snapshots (tests, offline), and
-             must not block the edit handoff. *)
-          Sidebar_state.open_uuid ~edit:true (Option.get (Sidebar_state.current ())) uuid;
-          (* cljs class-objects view-data updates with the insert;
-             refresh so + New shows the row without waiting on
-             debounced sync-db-changes. *)
-          (try refresh inst with _ -> ())
-        end)
+      Db.insert_object_block ~on_error ~uuid ~page_uuid:owner_uuid
+        ~title:(Option.value title ~default:"") ~tags ~props (fun _ ->
+        if same_context () then
+          match title with
+          | None ->
+              (* Open the editor even when refreshing the table fails. *)
+              Sidebar_state.open_uuid ~edit:true (Option.get (Sidebar_state.current ())) uuid;
+              (try refresh inst with _ -> ())
+          | Some _ ->
+              load_view_data inst ~after:(fun () ->
+                let s = V.get inst in
+                if same_context () && s.V.view_error = None
+                   && (s.V.filters <> [] || String.trim s.V.input <> "")
+                   && not (List.mem uuid (row_uuids_of s.V.data)) then begin
+                  (* A partial page cannot tell us whether the new row matches. *)
+                  Toast.success (if V.more_object_rows inst s.V.data
+                    then I.t "view.table/row-added"
+                    else I.t "view.table/row-outside-results");
+                  Sidebar_state.open_uuid (Option.get (Sidebar_state.current ())) uuid
+                end))
   in
   match inst.V.kind with
   | V.KTagPage _ when (V.get inst).V.asset_class ->
@@ -1655,7 +1673,7 @@ let add_new_object inst =
             Js.Promise.resolve (W.Int (Option.get (W.map_get_int placeholder "db/id")))
         in
         insert owner_uuid ~tags:[] ~props:[ident,value];
-        Js.Promise.resolve ()) |> Db.catch_write)
+        Js.Promise.resolve ()) |> Db.catch_write ~on_error)
   | _ -> ()
 
 let install_ops () =

@@ -2839,7 +2839,7 @@ let run_views ~registry ~profile ~finish =
        o_reconfigure=(fun _ _ _ -> ());
        o_refresh_src=(fun _ _ -> ()); o_create_view=(fun _ -> ());
        o_rename_box=(fun _ _ -> Lui_elements.spacer []); o_export=(fun _ -> ());
-       o_add_object=(fun _ -> ()); o_title_of_uuid=(fun _ uuid -> uuid);
+       o_add_object=(fun ?title:_ _ -> ()); o_title_of_uuid=(fun _ uuid -> uuid);
        o_load_more=(fun _ -> ()); o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};
     let rec next = function
       | [] ->
@@ -6321,7 +6321,7 @@ let run_views ~registry ~profile ~finish =
          o_reconfigure=(fun _ _ _ -> ());
          o_refresh_src=(fun _ _ -> ());
          o_create_view=(fun _ -> ()); o_rename_box=(fun _ _ -> Lui_elements.spacer []);
-         o_export=(fun _ -> ()); o_add_object=(fun _ -> ());
+         o_export=(fun _ -> ()); o_add_object=(fun ?title:_ _ -> ());
          o_title_of_uuid=(fun _ uuid -> uuid); o_load_more=(fun _ -> ());
          o_full_action_rows=(fun _ reply -> reply (Error "Full action rows are not installed"))};
       Views_head.sorting_popup inst (popup_anchor ());
@@ -6436,11 +6436,9 @@ let run_views ~registry ~profile ~finish =
   check "Table cells retain their vertical divider"
     (List.exists (fun n -> class_has n "ls-table-cell" &&
        M.string_prop n "shadow" = Some "inset -1px 0 0 hsl(var(--border))") (nodes sorting));
-  check "Flat query rows clip sticky body cells just like Master's indexed item wrappers"
-    (M.string_prop (body_of "flat-select-fixture") "overflow"=Some "hidden");
-  check "Grouped query rows preserve sticky body cells while Pages rows still scroll away"
-    (M.string_prop (body_of "grouped-select-fixture") "overflow"=None
-     && M.string_prop (body_of "pages-select-fixture") "overflow"=Some "hidden");
+  check "Pinned cells share the horizontal scroller in all table bodies"
+    (List.for_all (fun uuid -> M.string_prop (body_of uuid) "overflow" = None)
+      ["flat-select-fixture"; "grouped-select-fixture"; "pages-select-fixture"]);
   let journal = List.find (fun n -> M.string_prop n "text"=Some "group-journal-fixture") (nodes sorting) in
   let attr node key = List.assoc_opt key (P.data_attrs_decode
     (Option.value (M.string_prop node "data-attrs") ~default:"")) in
@@ -6448,7 +6446,7 @@ let run_views ~registry ~profile ~finish =
     List.for_all (fun column ->
       let cell = width_cell uuid column in
       attr cell "tabindex" = Some (if enabled then "0" else "-1")
-      && attr cell "data-table-keyboard-nav" = (if enabled then Some "true" else None))
+      && attr cell "data-table-keyboard-nav" = Some "true")
       ["block/created-at"; "block/updated-at"] in
   let select_row uuid =
     Views_state.update inst (fun state ->
@@ -6463,7 +6461,7 @@ let run_views ~registry ~profile ~finish =
     (row_tab_stops "width-a" false && row_tab_stops "width-b" true);
   Views_state.update inst Views_state.table_clear_selection;
   S.flush sorting;
-  check "Clearing selection removes all cell tab stops without replacing the cells"
+  check "Unchecked property cells retain arrow navigation without replacing the cells"
     (List.for_all (fun (uuid, original) ->
        row_tab_stops uuid false && (width_cell uuid "block/created-at").M.id = original.M.id)
        created_cells);
