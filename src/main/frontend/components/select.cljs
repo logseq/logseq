@@ -3,7 +3,8 @@
   select-config to add a new use or select-type for this component. To use the
   new select-type, create an event that calls `select/dialog-select!` with the
   select-type. See the :graph/open command for a full example."
-  (:require [clojure.string :as string]
+  (:require [clojure.set :as set]
+            [clojure.string :as string]
             [frontend.components.combobox :as combobox]
             [frontend.config :as config]
             [frontend.context.i18n :refer [t]]
@@ -52,6 +53,24 @@
    :breadcrumb-fn (fn [item] (:header item))
    :on-pointer-down util/stop-propagation
    :gap-size 3})
+
+(def ^:private pin-wait-ms
+  "How long a pick waits to be listed before it lets go of the highlight."
+  2000)
+
+(defn- pinned-item-fn
+  "Whether an item is the pinned pick's: by its value; for a new option,
+  which the pick makes, by the value the caller lists as chosen since the
+  pick, else by its title, trimmed as making it trims."
+  [{:keys [new? value text before]} selected-choices extract-fn extract-chosen-fn exact-transform-fn]
+  (if new?
+    (let [made (set/difference (set selected-choices) before)
+          title #(exact-transform-fn (string/trim (str %)))
+          text' (title text)]
+      (fn [item]
+        (or (contains? made (extract-chosen-fn item))
+            (= text' (title (extract-fn item))))))
+    #(= value (extract-chosen-fn %))))
 
 (hsx/defc search-input
   [*input {:keys [prompt-key input-default-placeholder input-opts on-input]}]
@@ -128,7 +147,7 @@
   (let [*input (hooks/use-memo #(atom "") [])
         *toggle (hooks/use-memo #(atom nil) [])
         *selected-choices (hooks/use-memo #(atom (set (:selected-choices opts))) [])
-        ;; the last pick, kept the highlighted row (see ui/auto-complete's `:pinned`)
+        ;; the last pick, kept the highlighted row (see choose-result!)
         *pinned (hooks/use-memo #(atom nil) [])
         [input] (hooks/use-atom *input)
         [selected-choices] (hooks/use-atom *selected-choices)
@@ -197,6 +216,26 @@
                              (cons new-option search-result'))
                            (remove nil?)))
                         search-result')
+        pin-item? (when pinned
+                    (pinned-item-fn pinned (:selected-choices opts) extract-fn extract-chosen-fn exact-transform-fn))
+        pin-listed? (boolean (and pinned (some pin-item? search-result)))
+        ;; Listed, or to be: past the shown rows, or being made. Picked
+        ;; from a list the caller has since replaced, it isn't.
+        pin-awaited? (boolean (and pinned
+                                   (or pin-listed?
+                                       (:new? pinned)
+                                       (some pin-item? full-choices))))
+        _ (hooks/use-effect!
+           (fn []
+             (cond
+               (and pinned (not pin-awaited?))
+               (reset! *pinned nil)
+
+               ;; not for ever
+               (and pinned (not pin-listed?))
+               (let [timer (js/setTimeout #(compare-and-set! *pinned pinned nil) pin-wait-ms)]
+                 #(js/clearTimeout timer))))
+           [pinned pin-awaited? pin-listed?])
         choose-result! (fn [raw-chosen e]
                          (util/stop-propagation e)
                          (when clear-input-on-chosen?
@@ -204,15 +243,18 @@
                          (let [chosen (extract-chosen-fn raw-chosen)]
                            ;; The list changes under the pick: the query is
                            ;; cleared now, and the caller's write re-sorts it
-                           ;; frames later. Its row stays the highlighted one,
-                           ;; not whichever lands where it was. A new option
-                           ;; is found by its text once it exists.
+                           ;; frames later. Its row stays the highlighted one
+                           ;; (none while it isn't listed), not whichever lands
+                           ;; where it was. A new query, closing or reopening
+                           ;; the list, or a pick never listed ends it.
                            (reset! *pinned
                                    (if (= raw-chosen new-option)
-                                     (let [text (exact-transform-fn input)]
-                                       {:item? #(= text (exact-transform-fn (str (extract-fn %))))
-                                        :new? true})
-                                     {:item? #(= chosen (extract-chosen-fn %))}))
+                                     {:id (random-uuid)
+                                      :new? true
+                                      :text input
+                                      :before (set (:selected-choices opts))}
+                                     {:id (random-uuid)
+                                      :value chosen}))
                            (if multiple-choices?
                              (if (selected-choices chosen)
                                (do
@@ -262,7 +304,8 @@
                                    :item-renderer-config (when (not item-cp)
                                                            (create-item-renderer-config multiple-choices? *selected-choices extract-chosen-fn))
                                    :on-chosen choose-result!
-                                   :pinned pinned
+                                   :pinned (when pin-awaited?
+                                             {:id (:id pinned) :item? pin-item?})
                                    :empty-placeholder (empty-placeholder t)})
 
                                  (when (and multiple-choices? (fn? on-apply))
@@ -282,7 +325,8 @@
         (if (fn? input-container) input-container (fn [] input-container))
         results-container-f
         {:initial-open? initial-open?
-         :*toggle-fn *toggle})
+         :*toggle-fn *toggle
+         :on-toggle (fn [_] (reset! *pinned nil))})
        [:<>
         (if (fn? input-container) (input-container) input-container)
         (results-container-f)])]))

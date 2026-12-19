@@ -549,36 +549,41 @@
   ;; A caller that handles the keys itself passes `:*current-idx`, the
   ;; atom it moves the chosen row with; no shortcut handler is installed
   ;; then. `:item-props-fn` (fn [item idx chosen?]) adds attributes to a row.
-  ;; `:pinned` {:item? (fn [item]) :new? bool} is a pick that stays the
-  ;; chosen row while `matched` changes under it (a select clearing its
-  ;; query, then re-sorting once the pick is saved), until the user moves
-  ;; the chosen row or its item isn't listed. A `:new?` item, one the pick
-  ;; makes, isn't listed yet: no row is chosen until it is. A new map is a
-  ;; new pick.
+  ;; `:pinned` {:id any :item? (fn [item])} is a pick that stays the chosen
+  ;; row while `matched` changes under it (a select clearing its query,
+  ;; then re-sorting once the pick is saved): its item's row wherever it
+  ;; is, and no row while it isn't listed, until the user moves the chosen
+  ;; row. Another `:id` is another pick. Dropped by the caller before
+  ;; that, the chosen row is the first again.
   (let [*own-idx (hooks/use-memo #(atom 0) [])
         *caller-idx (:*current-idx opts)
         *current-idx (or *caller-idx *own-idx)
         [current-idx] (hooks/use-atom *current-idx)
-        ;; [pin idx]: the row the pin last chose, ::let-go once it doesn't
+        ;; [pin-id idx]: the row the pin last chose, ::let-go once the user moved
         *pin (hooks/use-ref nil)
-        [pin-of pin-idx] (hooks/deref *pin)
+        [pin-id pin-idx] (hooks/deref *pin)
+        holding? (and (some? pin-id) (= current-idx pin-idx))
         ;; In this render already, so no frame shows another row chosen
         pinned-idx (when (and pinned
-                              (or (not (identical? pinned pin-of))
-                                  (= current-idx pin-idx)))
+                              (or (not= (:id pinned) pin-id) holding?))
                      (or (first (keep-indexed (fn [idx item] (when ((:item? pinned) item) idx))
                                               (if grouped?
                                                 (mapcat val (group-by :group matched))
                                                 matched)))
-                         (when (:new? pinned) -1)))
-        chosen-idx (or pinned-idx current-idx)
+                         -1))
+        dropped? (and (nil? pinned) holding?)
+        chosen-idx (cond pinned-idx pinned-idx
+                         dropped? 0
+                         :else current-idx)
         _ (hooks/use-layout-effect!
            (fn []
-             (when pinned
-               (hooks/set-ref! *pin [pinned (or pinned-idx ::let-go)])
-               ;; the keys move on from the row shown chosen
-               (when (and pinned-idx (not= pinned-idx @*current-idx))
-                 (reset! *current-idx pinned-idx)))))
+             (cond
+               pinned (hooks/set-ref! *pin [(:id pinned) (or pinned-idx ::let-go)])
+               dropped? (hooks/set-ref! *pin nil))
+             ;; the keys move on from the row shown chosen
+             (when (and (or pinned-idx dropped?)
+                        (not= chosen-idx @*current-idx))
+               (reset! *current-idx chosen-idx))))
         shortcut-state {:matched matched
                         :opts opts
                         ::current-idx *current-idx}
