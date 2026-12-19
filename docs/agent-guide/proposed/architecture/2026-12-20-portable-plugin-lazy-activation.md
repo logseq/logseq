@@ -233,12 +233,12 @@ The first activation of the small fixture plugin on the Linux release reference 
 
 The manifest parser is a security boundary because it runs before plugin JavaScript. Validation must be total, bounded, and shared with plugin tooling:
 
-- the manifest is limited to 64 KiB
+- the manifest is limited to 64 KiB and JSON nesting depth is limited to 16
 - `chrome` has at most 64 total entries, `commands` at most 32, `surfaces` at most 16, `settings` at most 64 entries, `renderers` at most 16, and `assetTypes` at most 16
 - key, label, binding, icon, surface, settings, renderer, and asset fields reuse the existing protocol validators and length limits
-- labels reject control characters
+- labels and other single-line user-visible strings reject control characters
 - icon names must resolve to the host icon registry
-- unknown fields, duplicate keys, dangling references, malformed bindings, and invalid capability combinations are hard errors
+- unknown fields, duplicate object members, duplicate contribution keys, dangling references, malformed bindings, and invalid capability combinations are hard errors
 - validation finishes before the host reads or executes the bundle
 
 Static contributions must not widen capabilities silently. Chrome, editor commands, surfaces, and renderers require `editor-command`. Owned asset types require `assets`. Any passive activation through `activation.startup` or `activation.events` requires a new `background` capability. Install consent and the plugin manager must display that capability as background execution. Invocation through visible chrome, editor commands, visible renderers, or asset operations does not require `background`.
