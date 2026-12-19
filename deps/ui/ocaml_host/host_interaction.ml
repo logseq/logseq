@@ -690,13 +690,13 @@ let pointer_cursor ?(shift=false) ui store rects node =
            || kind = "textarea" || kind = "input"
            || kind = "search-field" || kind = "secure-field"
         then "text"
-        else if Lui_query.presented_overlay store id then "default"
-        else if Lui_store.bool_prop store id "press-enabled"
-                || Lui_query.focus_candidate store id && kind <> "row" && kind <> "box"
-        then "pointer"
+        else if kind = "link" || kind = "button" || kind = "menu-item"
+                || kind = "toggle" || kind = "checkbox"
+        then "default"
         else if kind = "split" &&
           (let x,y=Lui_window.Ui.pointer ui in
            Lui_window.Ui.split_handle ui store rects id ~x ~y) then "col-resize"
+        else if Lui_query.presented_overlay store id then "default"
         else
           match Lui_store.parent store id with
           | Some p -> up p (depth + 1)
@@ -704,5 +704,5 @@ let pointer_cursor ?(shift=false) ui store rects node =
   in
   if Lui_window.Ui.resizing_split ui then "col-resize"
   else match up node 0 with
-    | "pointer" when not (Lui_query.chain_enabled store node) -> "default"
+    | "pointer" -> "default"
     | cursor -> cursor
