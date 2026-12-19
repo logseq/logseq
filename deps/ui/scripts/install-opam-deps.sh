@@ -78,7 +78,10 @@ opam install -y logseq-native-http mcp-kit.0.2.0 lui codemirror-ml logseq-native
   melange-transit-core melange-transit-melange melange-transit-native \
   melange-edn-core melange-edn-melange melange-edn-native \
   yojson ptime uri digestif mtime markup
-# Path pins keep the same package version, so a restored cached switch would
-# otherwise keep the previously compiled transport. Reinstall it after the
-# dependency solve so dependents always compile against this checkout.
-opam reinstall -y logseq-native-http
+# Path and git pins keep the same package version, so a switch restored
+# through the cache fallback keys would otherwise keep the previously
+# compiled artifacts even after the pin target changed (`opam install` is a
+# no-op for already-installed packages, and locked-pin mode deliberately
+# skips update/upgrade). Reinstall them after the dependency solve so
+# dependents always compile against this checkout.
+opam reinstall -y logseq-native-http lui
