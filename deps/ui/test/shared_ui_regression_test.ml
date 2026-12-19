@@ -675,7 +675,7 @@ let configured_continuations finish =
         let ac : Popups_state.ac =
           {kind = Slash; anchor = None; previous_results = None;
            flip = None; flipx = None; query = ""; tpos = 0; tlen = 0;
-           items = []; chosen = 0; auuid = uuid; editor = Some editor; replaced_source = None} in
+           items = []; chosen = 0; auuid = uuid; editor = Some editor; title_editor = None; replaced_source = None} in
         let release = ref (fun () -> ()) in
         let requested = ref (fun () -> ()) in
         let dispatched = Js.Promise.make (fun ~resolve ~reject:_ ->
@@ -892,7 +892,7 @@ let tag_hover ~registry ~profile =
       if removable then begin
         check "Hover swaps only the tag prefix and retains the link"
           (not (has "hash-symbol") && (find "tag").M.id = link
-           && button_label (find "tag-x") = Some (I18n.t "block/remove-this-tag"));
+           && button_label (find "tag-x") = Some (I18n.t1 "block/remove-named-tag" "Project"));
         S.dispatch session (P.PointerLeave chip);
         check "Leaving the chip restores the hash and keeps the link"
           (resting () && (find "tag").M.id = link)
@@ -2009,7 +2009,7 @@ let run_views ~registry ~profile ~finish =
             ; flip = None; flipx = None; query = "/"; tpos = 0; tlen = 1
             ; items = [ Popups_state.mk_item ~key:"upload" ~label:"Upload"
                           (Popups_state.Noop) ]
-            ; chosen = 0; auuid = ""; editor = None; replaced_source = None });
+            ; chosen = 0; auuid = ""; editor = None; title_editor = None; replaced_source = None });
           S.flush autocomplete;
           let popup = List.find (fun node -> node.M.kind = "popover")
             (nodes autocomplete) in

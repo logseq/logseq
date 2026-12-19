@@ -77,13 +77,9 @@ let () =
       E2e_assert.is_visible env
         ".ls-block .block-title-wrap a.tag:has-text('#tag-test-1')"
     in
-    let* () =
-      E2e_assert.have_count_l
-        (Ls_locator.filter env
-           ~has_text:uuid_re
-           ".ls-block .block-title-wrap")
-        0
-    in
+    let* titles = Pw.all_text env ".ls-block .block-title-wrap" in
+    let pattern = Js.Re.fromString uuid_re in
+    Fest.equal (Array.exists (fun str -> Js.Re.test ~str pattern) titles) false Fest.expect;
     Fixtures.validate_graph env)
 
 let () =
@@ -136,7 +132,8 @@ let () =
     let object_page = "page-tag-object" in
     let* () = Ls_page.new_page env tag_name in
     let* () = Keyboard.esc env in
-    let* () = Ls_page.convert_to_tag env tag_name in
+    let* () = Pw.click env ".toolbar-dots-btn" in
+    let* () = Pw.click env "[role='menuitem']:has-text('Convert to Tag')" in
     let* _ =
       E2e_assert.is_visible env "div[data-testid='page title'] :text('Tag')"
     in
@@ -144,7 +141,8 @@ let () =
     let* () = Block.save_block env "Tagged object" in
     let* () = Util.set_tag env tag_name in
     let* () = Keyboard.esc env in
-    let* () = Ls_page.goto_page env tag_name in
+    let object_url = Pw.url env in
+    let* () = Pw.click env ".block-tag[data-tag-title='page-tag-conversion'] a" in
     let* _ =
       E2e_assert.is_visible_l
         (Ls_locator.filter env
@@ -166,16 +164,130 @@ let () =
            "[role='menuitem']")
     in
     let* () =
-      Pw.click env "div[role='alertdialog'] button:text('Confirm')"
+      Pw.click env "[role='alertdialog'] button:has-text('Confirm')"
     in
     let* () =
       E2e_assert.have_count env "button:text('Add tag property')" 0
     in
-    let* () = E2e_assert.have_count env ".ls-view-body" 0 in
-    let* () = Ls_page.goto_page env object_page in
+    let* () = E2e_assert.have_count env ".page-tabs .ls-view-body" 0 in
+    let* _ = Pw.navigate env object_url in
+    let* _ = E2e_assert.is_visible env ".block-title-wrap:text('Tagged object')" in
     let* () =
       E2e_assert.have_count env
         (Printf.sprintf ".block-tag :text('%s')" tag_name)
         0
     in
     Fixtures.validate_graph env)
+
+let journal_test name f =
+  Fest.Promise.test name (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = f env in
+      Fixtures.validate_graph env))
+
+let complete ?(inline = false) env name =
+  let* () = Util.press_seq env ~delay:15. (" #" ^ name) in
+  let* () = E2e_assert.is_visible_l
+    (Ls_locator.filter env ".ui__popover-content a.menu-link.chosen" ~has_text:name) in
+  let* () = Keyboard.press env (if inline then "ControlOrMeta+Enter" else "Enter") in
+  Pw.wait_for_hidden env ".ui__popover-content a.menu-link"
+
+let chip name = Printf.sprintf ".block-tag[data-tag-title='%s']" name
+
+let () =
+  journal_test "new tag attaches by identity across page collisions and namespaces" (fun env ->
+    let* _ = Api.ls_api_call env "editor.createPage" [| Api.str "Atlas"; Api.obj [] |] in
+    let* () = Pw.click env ".block-add-button" in
+    let* () = Util.press_seq env "Notes" in
+    let* () = complete env "Atlas" in
+    let* _ = E2e_assert.is_visible env (chip "Atlas") in
+    let* () = complete env "Work/Client" in
+    let* _ = E2e_assert.is_visible env (chip "Client") in
+    let* () = Util.exit_edit env in
+    let* _ = Util.refresh_until_graph_loaded env in
+    let* _ = E2e_assert.is_visible env (chip "Client") in
+    let* () = Pw.click env (chip "Atlas" ^ " a") in
+    let* _ = E2e_assert.is_visible env ".ls-view-body:has-text('Notes')" in
+    Js.Promise.resolve ())
+
+let () =
+  journal_test "converting one tag preserves other inline tags" (fun env ->
+    let journal = Pw.url env in
+    let* () = Pw.click env ".block-add-button" in
+    let* () = Util.press_seq env "one" in
+    let* () = complete ~inline:true env "Alpha" in
+    let* () = Util.press_seq env " two" in
+    let* () = complete ~inline:true env "Beta" in
+    let* () = Util.exit_edit env in
+    let* _ = E2e_assert.is_visible env "a.tag:has-text('#Beta')" in
+    let* () = Pw.click env "a.tag:has-text('#Alpha')" in
+    let* _ = E2e_assert.is_visible env ".ls-view-body:has-text('one')" in
+    let* () = Pw.click env ".toolbar-dots-btn" in
+    let* () = Pw.click env "[role=menuitem]:has-text('Convert Tag to Page')" in
+    let* () = Pw.click env "[role=alertdialog] button:has-text('Confirm')" in
+    let* () = E2e_assert.have_count env ".page-tabs .ls-view-body" 0 in
+    let* _ = Pw.navigate env journal in
+    let* _ = E2e_assert.is_visible env "a.page-ref:has-text('Alpha')" in
+    let* _ = E2e_assert.is_visible env "a.tag:has-text('#Beta')" in
+    E2e_assert.have_count env (chip "Beta") 0)
+
+let () =
+  journal_test "tag removal cancels outside and activates from the keyboard" (fun env ->
+    let* () = Pw.click env ".block-add-button" in
+    let* () = Util.press_seq env "Proposal" in
+    let* () = complete env "Product" in
+    let* _ = E2e_assert.is_visible env (chip "Product") in
+    let* () = complete env "Release" in
+    let* _ = E2e_assert.is_visible env (chip "Release") in
+    let* () = Util.exit_edit env in
+    let product = chip "Product" in
+    let remove = Pw.q env (product ^ " .tag-x") in
+    let mouse = Playwright.page_mouse (Pw.page env) in
+    let* () = Pw.hover_l (Pw.q env product) in
+    let* () = Pw.hover_l remove in
+    let* () = Playwright.mouse_down mouse in
+    let* () = Playwright.mouse_move mouse 20. 450. in
+    let* () = Playwright.mouse_up mouse in
+    let* _ = Util.refresh_until_graph_loaded env in
+    let* _ = E2e_assert.is_visible env product in
+    let* () = Playwright.focus (Pw.q env (product ^ " a")) in
+    let* () = E2e_assert.is_visible_l remove in
+    let* () = Playwright.focus remove in
+    let* () = Keyboard.press env "Space" in
+    let* () = E2e_assert.have_count env product 0 in
+    let* _ = Util.refresh_until_graph_loaded env in
+    let* _ = E2e_assert.is_visible env (chip "Release") in
+    E2e_assert.have_count env product 0)
+
+let () =
+  journal_test "restored tag sidebar loads its object table" (fun env ->
+    let* () = Pw.click env ".block-add-button" in
+    let* () = Util.press_seq env "Proposal" in
+    let* () = complete env "Product" in
+    let* _ = E2e_assert.is_visible env (chip "Product") in
+    let* () = Util.exit_edit env in
+    let* () = Pw.click_l ~modifiers:[|"Shift"|] (Pw.q env (chip "Product" ^ " a")) in
+    let table = ".cp__right-sidebar .ls-view-body:has-text('Proposal')" in
+    let* _ = E2e_assert.is_visible env table in
+    let* _ = Util.refresh_until_graph_loaded env in
+    let* _ = E2e_assert.is_visible env table in
+    Js.Promise.resolve ())
+
+let () =
+  journal_test "new tag dialog keeps its property picker open" (fun env ->
+    let* () = Keyboard.press env "ControlOrMeta+k" in
+    let* _ = E2e_assert.is_visible env ".cp__cmdk-search-input" in
+    let* () = Util.press_seq ~delay:25. env "#MeetingNotes" in
+    let* _ = E2e_assert.is_visible env ".search-results :text('Create tag called')" in
+    let* () = Keyboard.enter env in
+    let add = ".ls-dialog-block button:has-text('Add property')" in
+    let choice = ".ls-property-dialog :text('Description')" in
+    let* () = Pw.click env add in
+    let* _ = E2e_assert.is_visible env choice in
+    let* () = Keyboard.esc env in
+    let* _ = E2e_assert.is_visible env add in
+    let* _ = E2e_assert.is_hidden env choice in
+    let* () = Pw.click env add in
+    let* () = Pw.click env choice in
+    let* _ = E2e_assert.is_visible env ".ls-dialog-block :text('Description')" in
+    Keyboard.esc env)

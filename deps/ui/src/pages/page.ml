@@ -252,6 +252,7 @@ let title_editor (page : Model.page) : t =
   S.set_standalone_editor (Some (uuid, initial_title));
   Signal.on_dispose ctx.Lui_ui.ui_scope (fun () ->
     placing_click := false;
+    Popups_state.close_ac_attached uuid;
     S.set_standalone_editor None);
   let place_click () =
     match click with
@@ -369,7 +370,18 @@ let title_editor (page : Model.page) : t =
             ignore (Editor_actions.move_boundary ~horizontal:(key = "ArrowRight")
                       ~up:false ~caret (`Page owner));
           Js.Promise.resolve ())
-    | _ -> update_model (fun conduit m -> Edit_input.handle ~route ~conduit m ev)
+    | _ ->
+        let before = read_model () in
+        update_model (fun conduit m -> Edit_input.handle ~route ~conduit m ev);
+        let after = read_model () in
+        if after.Edit_model.source <> before.Edit_model.source then
+          Popups_state.on_model_input ~before
+            ~deleted:
+              (match ev with
+               | Edit_input.Delete _
+               | Edit_input.Key ({key = "Backspace" | "Delete"; _}, _) -> true
+               | _ -> false)
+            uuid
   in
   let standalone =
     { Edit_view.read_model

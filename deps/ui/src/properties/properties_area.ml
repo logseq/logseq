@@ -744,7 +744,7 @@ let pills_view ctx ~owner_is_tag ~owner_title below_rows : t =
 
 (* cljs new-property: .ls-new-property > secondary sm button with a
    plus icon *)
-let new_property_btn (ctx : V.ctx) ~for_class ~owner_title : t =
+let new_property_btn ?(hosted_in_dialog = false) (ctx : V.ctx) ~for_class ~owner_title : t =
   row ~gap:0 ~style_class:"ls-new-property pdf-export-exclude"
     ~margin_top:(if for_class then 0 else 8)
     [ (Lui_elements.custom (fun context parent ->
@@ -754,6 +754,7 @@ let new_property_btn (ctx : V.ctx) ~for_class ~owner_title : t =
            it can paint. *)
         let trigger_key = "new-property-" ^ ctx.owner_key in
         Lui_elements.mount context ?parent (Properties_dialog.trigger ~key:trigger_key
+          ~hosted_in_dialog
           ~remove:false
           ~target:(fun () -> Some
             { Properties_dialog.uuid = ctx.block_uuid
@@ -1058,7 +1059,7 @@ let title_actions ~(hover : bool Signal.state) ?(slots : t list = [])
 
 (* ---------- class schema section (tag pages) ---------- *)
 
-let class_section (ctx : V.ctx) ~owner_title (class_rows : W.t list) : t =
+let class_section (ctx : V.ctx) ?(hosted_in_dialog = false) ~owner_title (class_rows : W.t list) : t =
   column ~gap:4 ~margin_top:8
     [ Ui_components.with_props
         [ Ui_components.Prop.font_size "0.875rem" ]
@@ -1084,7 +1085,7 @@ let class_section (ctx : V.ctx) ~owner_title (class_rows : W.t list) : t =
     ; column ~gap:4
         [ reorderable_rows_view ctx ~owner_is_tag:true ~owner_title ~drag_list:"class" class_rows
         ; column ~margin_left:20
-            [ new_property_btn ctx ~for_class:true ~owner_title ]
+            [ new_property_btn ctx ~for_class:true ~hosted_in_dialog ~owner_title ]
         ]
     ]
 
@@ -1281,7 +1282,7 @@ let compact_page_area ~tag_dialog ~scope ~uuid ~db_id ~title ~is_tag : t =
                  d
                ::
                (if is_tag then
-                  [ class_section ctx ~owner_title:title d.class_rows ]
+                  [ class_section ctx ~hosted_in_dialog:tag_dialog ~owner_title:title d.class_rows ]
                 else
                   [ new_property_btn ctx ~for_class:false
                       ~owner_title:title ]))

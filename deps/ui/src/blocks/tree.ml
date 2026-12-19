@@ -1011,8 +1011,7 @@ let content_or_editor ?page_title ?query_function ?highlight ~editable ~editing 
    still appear inline in the title ("#tag") are skipped — they render in
    the title itself. -- *)
 
-(* Reserve the same leading space for the right-aligned hash and the
-   13px remove icon with 2px on each side. The link stays mounted. *)
+(* Reserve the removal target so the link stays still on hover and focus. *)
 let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
   let priv = private_tag_ident ident in
   let publishing = Ui_services.env_publishing () in
@@ -1025,19 +1024,18 @@ let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
       ; Ui_components.Prop.opacity 0.7 ]
       (text ~key:("th-" ^ key) ~style_class:"hash-symbol"
          ~foreground:Ui_components.tag_link_foreground ~value:"#" []) in
-  let remove (detail : Lui_protocol.pointer_detail) =
-    if detail.button = 0 then
-      ignore (Outliner_ops.apply_and_refresh
-        [ Outliner_ops.op "delete-property-value"
-            [ Wire.Uuid owner_uuid; Wire.Keyword "block/tags"; Wire.Int dbid ] ]) in
-  let chip ?on_pointer_enter ?on_pointer_leave ~padding_left prefix =
+  let remove _ =
+    ignore (Outliner_ops.apply_and_refresh
+      [ Outliner_ops.op "delete-property-value"
+          [ Wire.Uuid owner_uuid; Wire.Keyword "block/tags"; Wire.Int dbid ] ]) in
+  let chip ?on_pointer_enter ?on_pointer_leave ?on_focus_within ~padding_left prefix =
     Ui_components.with_props
       [ Ui_components.Prop.padding_left padding_left
       ; Ui_components.Prop.padding_right 4
       ; Ui_components.Prop.hover_background "var(--lx-gray-03)" ]
       (row ~key:("tag-" ^ key) ~cross:`center ~shrink:0.
          ~style_class:"block-tag" ~corner_radius:4
-         ?on_pointer_enter ?on_pointer_leave
+         ?on_pointer_enter ?on_pointer_leave ?on_focus_within
          ~data_attrs:
            [ ("data-tag-uuid", tuuid)
            ; ("data-tag-id", string_of_int dbid)
@@ -1062,24 +1060,25 @@ let tag_chip ~key ~owner_uuid ~tag ~tuuid ~ident ~dbid : t =
   else
     Lui_elements.scoped (fun context ->
       let hover = Signal.state context.Lui_ui.ui_scheduler false in
-      let set_hover value () =
-        Signal.set hover value;
-        Runtime.flush () in
+      let focused = Signal.state context.Lui_ui.ui_scheduler false in
+      let set_hover value () = Runtime.signal_set hover value in
       let prefix =
-        row ~key:("hx-" ^ key) ~width:17 ~shrink:0. ~cross:`center ~main:`end_
-          [ reactive (fun hovered ->
-              if not hovered then hash
+        row ~key:("hx-" ^ key) ~width:24 ~shrink:0. ~cross:`center ~main:`end_
+          [ reactive ~equal:(fun (h, f) (h', f') -> (h || f) = (h' || f'))
+              (fun hovered focused ->
+              if not (hovered || focused) then hash
               else
-                let label = I18n.t "block/remove-this-tag" in
+                let label = I18n.t1 "block/remove-named-tag" tag in
                 Ui_components.button ~key:("tx-" ^ key) ~style_class:"tag-x"
                   ~variant:`ghost ~text:"" ~label ~tooltip:label
                   ~style:(Slot_style.make ~hover_background:"transparent" ())
-                  ~padding:0 ~width:17 ~height:20 ~min_width:17 ~min_height:20
-                  ~main:`center ~cross:`center ~on_pointer_down:remove
+                  ~padding:0 ~width:24 ~height:24 ~min_width:24 ~min_height:24
+                  ~main:`center ~cross:`center ~on_press:remove
                   [ icon ~key:("txi-" ^ key) ~name:(`app "x") ~point_size:13 ~margin_top:1
                       ~foreground:"hsl(var(--muted-foreground))" [] ])
-              (Signal.value hover) ] in
-      chip ~padding_left:0 ~on_pointer_enter:(set_hover true)
+              (Signal.value hover) (Signal.value focused) ] in
+      chip ~padding_left:0 ~on_focus_within:(Runtime.signal_set focused)
+        ~on_pointer_enter:(set_hover true)
         ~on_pointer_leave:(set_hover false) prefix)
 
 let tags_el uuid (b : Model.block) : t =

@@ -40,7 +40,7 @@ type phase =
   | Value_edit of W.t (* property entity *)
 
 type placement = Centered | Point of float * float
-  | Anchor_rect of (float * float * float * float) | Trigger of string
+  | Anchor_rect of (float * float * float * float) | Trigger of string | Dialog_trigger of string
 
 (* one open dialog at a time (cljs treats it as the single active
    modal); the signal is created lazily by the overlay view's context *)
@@ -981,27 +981,31 @@ let trigger_popover key d phase =
           ~on_dismiss:(fun _ -> close ())
           [ dialog_content ~compact_width:224 ~phase d ]))
 
-(* the dialog rendered inside .cp__overlays: with an anchor point it
-   is the anchored ui__popover-content dropdown master uses (title
-   actions, properties-area buttons); without one it stays a centered
-   card like cljs's unanchored command-palette fallback *)
-let view : t =
+(* Portaled popovers inherit modal ownership from their logical parent.
+   Keep the picker under its dialog, outside the replaceable button row. *)
+let host ~in_dialog : t =
  Lui_elements.scoped (fun context ->
-  open_scope := Some context.Lui_ui.ui_scope;
-  Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
-      match !open_scope with
-      | Some scope when scope == context.Lui_ui.ui_scope ->
-          open_scope := None;
-          retire_open ()
-      | _ -> ());
+  if not in_dialog then begin
+    open_scope := Some context.Lui_ui.ui_scope;
+    Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
+        match !open_scope with
+        | Some scope when scope == context.Lui_ui.ui_scope ->
+            open_scope := None;
+            retire_open ()
+        | _ -> ());
+  end;
   let s = state_signal context.Lui_ui.ui_scheduler in
+  let owns = function
+    | Dialog_trigger _ -> in_dialog
+    | Centered | Point _ | Anchor_rect _ | Trigger _ -> not in_dialog in
   (reactive ~equal:(==)
      (fun dopt ->
         match dopt with
-        | None -> column ~gap:2 []
+        | None -> if in_dialog then Logseq_el.nothing else column ~gap:2 []
+        | Some d when not (owns d.d_placement) -> Logseq_el.nothing
         | Some d -> with_phase d (fun phase ->
             match d.d_placement with
-            | Trigger key -> trigger_popover key d phase
+            | Trigger key | Dialog_trigger key -> trigger_popover key d phase
             | (Point _ | Anchor_rect _) as placement ->
                 let target = match placement with
                   | Point (x, y) -> At (x, y)
@@ -1009,7 +1013,7 @@ let view : t =
                       let x, y, width, height = Properties_popup.virtual_anchor_rect rect in
                       Anchor {side = `below; source = Rect {x; y; width; height};
                         align = `start; offset = 0.; align_offset = 0.}
-                  | Centered | Trigger _ -> assert false in
+                  | Centered | Trigger _ | Dialog_trigger _ -> assert false in
                 Ui_components.with_props
                   [Ui_components.Prop.font_size "14px";
                    Ui_components.Prop.line_height "20px";
@@ -1046,6 +1050,9 @@ let view : t =
                   ]))
      (Signal.value s)))
 
+let view = host ~in_dialog:false
+let dialog_host_view = host ~in_dialog:true
+
 (* ---------- open ---------- *)
 
 (* a second open replaces the dialog — cljs treats it as the single
@@ -1065,11 +1072,12 @@ let open_at ?(on_close = fun () -> ()) ~remove ~phase placement target =
 let open_dialog ?on_close ?(remove = false) ?(phase = Prop_select) ?anchor target =
   open_at ?on_close ~remove ~phase (match anchor with Some (x,y) -> Point (x,y) | None -> Centered) target
 
-(* Trigger-owned dialogs render in the global overlay and anchor to
+(* Trigger-owned dialogs render outside their button row and anchor to
    this accessibility identifier, so panel reconciliation cannot unmount
    the dialog together with the button row. *)
-let trigger ~key ?margin_left ~remove ~target make_button : t =
+let trigger ~key ?margin_left ?(hosted_in_dialog = false) ~remove ~target make_button : t =
  Lui_elements.scoped (fun context ->
+  let placement = if hosted_in_dialog then Dialog_trigger key else Trigger key in
   Hashtbl.replace live_triggers key
     (1 + Option.value ~default:0 (Hashtbl.find_opt live_triggers key));
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
@@ -1077,10 +1085,10 @@ let trigger ~key ?margin_left ~remove ~target make_button : t =
      | Some count when count > 1 -> Hashtbl.replace live_triggers key (count - 1)
      | _ -> Hashtbl.remove live_triggers key);
     match !current with
-    | Some d when d.d_placement = Trigger key ->
+    | Some d when d.d_placement = placement ->
         (* Properties panels refresh asynchronously and can replace the
            trigger while a picker is still in its first flush. The dialog
-           itself is mounted globally, so keep it alive when a trigger with
+           itself is mounted separately, so keep it alive when a trigger with
            the same semantic key reappears; close only when no instance
            survives reconciliation (navigation, collapse, removal). *)
         ignore
@@ -1096,9 +1104,9 @@ let trigger ~key ?margin_left ~remove ~target make_button : t =
      ~accessibility_identifier:key
      ~border_width:0 ~corner_radius:0
      [ make_button (fun () -> match !current with
-         | Some d when d.d_placement = Trigger key -> close ()
+         | Some d when d.d_placement = placement -> close ()
          | _ -> match target () with
-           | Some target -> open_at ~remove ~phase:Prop_select (Trigger key) target
+           | Some target -> open_at ~remove ~phase:Prop_select placement target
            | None -> ())
      ]))
 

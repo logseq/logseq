@@ -455,6 +455,8 @@ let ac_popover (st : S.t) : t =
                         At_target { x; y; owner = "quick-add" }
                     | Some editor ->
                         At_target { x; y; owner = "editor-edit-block-" ^ editor.Editor_state.uuid }
+                    | None when Option.is_some a.S.title_editor ->
+                        At_target { x; y; owner = "editor-edit-block-" ^ a.S.auuid }
                     | None -> At (x, y))
                | _ -> At (0., 0.))
              vs)
@@ -529,6 +531,7 @@ let ac_popover (st : S.t) : t =
                           match v.S.ac with
                           | Some a ->
                               a.S.kind = S.Tag_search
+                              && Option.is_none a.S.title_editor
                               && a.S.query <> ""
                               && String.lowercase_ascii a.S.query <> "page"
                           | None -> false)
