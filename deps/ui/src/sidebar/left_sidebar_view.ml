@@ -457,6 +457,7 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
   let item =
     if opens_dialog then
       button ~text:"" ~label:title ~variant:`ghost ~main:`start ~cross:`center
+        ~container_relative_frame:`horizontal ~text_alignment:`start
         ~padding:0 ~gap:0 ~border_width:0 ~corner_radius:6 ~height:32
         ~background:"transparent" ~style_class ~on_pointer_enter ~on_pointer_leave
         ~on_press:(fun _ -> on_click ()) children
@@ -959,7 +960,8 @@ let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_c
                       (fun pages ->
                         if pages = [] then
                           Ui_components.with_props
-                            [ Ui_components.Prop.opacity 0.55
+                            [ Ui_components.Prop.display `block
+                            ; Ui_components.Prop.opacity 0.55
                             ; Ui_components.Prop.padding_left 8
                             ; Ui_components.Prop.padding_top 4
                             ; Ui_components.Prop.padding_bottom 8 ]
