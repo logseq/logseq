@@ -7,7 +7,7 @@ cd /tmp
 
 CLOJURE_VERSION="1.12.4.1618"
 BABASHKA_VERSION="1.12.215"
-OCAML_VERSION="5.5.1"
+OCAML_VERSION="5.5.2"
 OPAM_VERSION="2.6.1"
 OPAM_SHA256="3e7f67bda3ba0bf72f597917b17dc337ed5a1bd48224df8b747bb35ce05c569e"
 BB_SHA256="a7e791110f3f873e3e26264eb471701d0bb5d8e1d1377b7d3132559fc4296417"
@@ -47,6 +47,10 @@ if ! command -v opam >/dev/null 2>&1; then
   rm -f /tmp/opam
 fi
 
+if [ "$(opam --version 2>/dev/null || true)" != "${OPAM_VERSION}" ]; then
+  echo "opam ${OPAM_VERSION} is required (found $(opam --version 2>/dev/null || echo missing))" >&2
+  exit 1
+fi
 export OPAMYES=1
 export OPAMCOLOR=never
 if [ ! -f "${HOME}/.opam/config" ]; then

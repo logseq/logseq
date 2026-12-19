@@ -26,6 +26,10 @@ if [ "${OS:-}" = Windows_NT ] && [ -n "${SDL3_DIR:-}" ]; then
   export PKG_CONFIG_PATH="$sdl_pkg_config_path${PKG_CONFIG_PATH:+;$PKG_CONFIG_PATH}"
   pkg-config --exists sdl3
 fi
+# Keep the shared switch on the approved toolchain; pins prevent opam
+# dependency installs from floating Dune, Melange, or js_of_ocaml.
+toolchain="$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)/scripts/ocaml-toolchain.sh"
+bash "$toolchain" install
 # CI can provide OPAM_PIN_LOCK with "repo ref sha" lines so the cache key
 # and the pins installed in the switch describe the same upstream revisions.
 pin_git() {
@@ -82,3 +86,4 @@ opam install -y logseq-native-http mcp-kit.0.2.0 lui codemirror-ml logseq-native
 # otherwise keep the previously compiled transport. Reinstall it after the
 # dependency solve so dependents always compile against this checkout.
 opam reinstall -y logseq-native-http
+bash "$toolchain" check

@@ -56,7 +56,8 @@ env:
   CLOJURE_VERSION: '1.12.4.1618'
   JAVA_VERSION: '21'
   NODE_VERSION: '24'
-  OCAML_VERSION: '5.5.1'
+  OCAML_VERSION: '5.5.2'
+  OPAM_VERSION: '2.6.1'
   BABASHKA_VERSION: '1.12.215'
 
 jobs:
@@ -105,14 +106,17 @@ jobs:
           ocaml-compiler: ${{ env.OCAML_VERSION }}
           dune-cache: true
 
+
+      - name: Install pinned opam 2.6.1
+        run: bash .github/scripts/install-pinned-opam.sh
       - name: Restore opam switch cache
         id: opam-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.opam
-          key: ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-${{ github.job }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/*.opam', 'cli/*.opam') }}
+          key: ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-${{ github.job }}-${{ hashFiles('scripts/ocaml-toolchain.sh', 'deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/*.opam', 'cli/*.opam') }}
           restore-keys: |
-            ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-${{ github.job }}-
+            ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-${{ github.job }}-
 
       - name: Disable opam sandboxing
         run: |
@@ -120,10 +124,16 @@ jobs:
           opam option --global 'wrap-install-commands=[]'
           opam option --global 'wrap-remove-commands=[]'
 
+      - name: Pin approved OCaml toolchain
+        run: bash scripts/ocaml-toolchain.sh install
+
       - name: Fetch OCaml deps
         working-directory: cli
         run: opam install . --deps-only --with-test --yes
 
+
+      - name: Verify pinned OCaml toolchain
+        run: bash scripts/ocaml-toolchain.sh check
       - name: Fetch db-worker OCaml deps
         working-directory: deps/db-worker
         run: sh scripts/install-opam-deps.sh
@@ -213,14 +223,17 @@ jobs:
           ocaml-compiler: ${{ env.OCAML_VERSION }}
           dune-cache: true
 
+
+      - name: Install pinned opam 2.6.1
+        run: bash .github/scripts/install-pinned-opam.sh
       - name: Restore opam switch cache
         id: opam-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.opam
-          key: ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-${{ github.job }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/*.opam', 'cli/*.opam') }}
+          key: ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-${{ github.job }}-${{ hashFiles('scripts/ocaml-toolchain.sh', 'deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/*.opam', 'cli/*.opam') }}
           restore-keys: |
-            ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-${{ github.job }}-
+            ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-${{ github.job }}-
 
       - name: Disable opam sandboxing
         run: |
@@ -228,10 +241,16 @@ jobs:
           opam option --global 'wrap-install-commands=[]'
           opam option --global 'wrap-remove-commands=[]'
 
+      - name: Pin approved OCaml toolchain
+        run: bash scripts/ocaml-toolchain.sh install
+
       - name: Fetch OCaml deps
         working-directory: cli
         run: opam install . --deps-only --with-test --yes
 
+
+      - name: Verify pinned OCaml toolchain
+        run: bash scripts/ocaml-toolchain.sh check
       - name: Fetch db-worker OCaml deps
         working-directory: deps/db-worker
         run: sh scripts/install-opam-deps.sh

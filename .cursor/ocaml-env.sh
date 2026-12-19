@@ -49,7 +49,7 @@ if [ "$os" = Darwin ] && command -v brew >/dev/null 2>&1; then
 fi
 
 if command -v opam >/dev/null 2>&1; then
-  eval "$(opam env --switch=5.5.1 --set-switch 2>/dev/null || opam env 2>/dev/null || true)"
+  eval "$(opam env --switch=5.5.2 --set-switch 2>/dev/null || opam env 2>/dev/null || true)"
 fi
 
 if [ -d "${HOME}/.local/sdl3/lib/pkgconfig" ]; then

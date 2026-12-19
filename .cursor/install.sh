@@ -48,6 +48,10 @@ if [ -f deps/ui/scripts/install-opam-deps.sh ]; then
   )
 fi
 
+if [ -f scripts/ocaml-toolchain.sh ] && command -v opam >/dev/null 2>&1; then
+  bash scripts/ocaml-toolchain.sh check
+fi
+
 if [ -x node_modules/.bin/playwright ] || [ -f node_modules/.bin/playwright.cmd ]; then
   pnpm exec playwright install chromium
 fi

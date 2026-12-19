@@ -131,8 +131,18 @@ pages. Changes to these files do not flow back into SQLite.
 
 ## Build
 
-Use OCaml 5.5.2 and the LUI revision pinned by the repository installer.
-The opt-in build and test commands are:
+Use the approved Logseq OCaml toolchain: OCaml 5.5.2, opam 2.6.1, Dune 3.24.2,
+Melange 7.0.1-55, and js_of_ocaml 6.5.0 (with js_of_ocaml-compiler 6.5.0), with
+dune-build-info 3.24.2, dune-configurator 3.24.2, and js_of_ocaml-ppx 6.5.0
+when used. Native-only host compilation invokes OCaml and Dune; Web frontend
+targets in the same UI project also invoke Melange and js_of_ocaml, so keep the
+whole switch on these exact versions. Do not upgrade any tool independently.
+Toolchain changes require explicit coordinated approval and updates to
+`scripts/ocaml-toolchain.sh`, CI/Cloud Agent bootstraps, lock files, build docs,
+and cache keys, followed by the CLI, db-worker, UI and ocaml-e2e checks. Verify
+the active switch with `bash scripts/ocaml-toolchain.sh check` after installing
+dependencies and before builds. Use the LUI revision pinned by the repository
+installer. The opt-in build and test commands are:
 
 ```sh
 pnpm ui:native:experimental:build

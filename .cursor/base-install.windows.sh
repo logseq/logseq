@@ -7,13 +7,17 @@ set -euo pipefail
 cd /tmp
 
 BABASHKA_VERSION="1.12.215"
-OCAML_VERSION="5.5.1"
+OCAML_VERSION="5.5.2"
 OPAM_VERSION="2.6.1"
 OPAM_SHA256="2548f0592abfa728432c85ef6d08bf97c295c1859ddca61876e33884336c130c"
 BB_SHA256="66ab1f79956482475c676f8baf451bffcb953d4e50b027577ef57835dd783840"
 SDL3_VERSION="3.4.18"
 SDL3_SHA256="049b9dd711e3fb3f8d84feb998dfec54a75e17cf539c4a80ff4d058d839771cf"
 
+if [ "$(opam --version 2>/dev/null || true)" != "${OPAM_VERSION}" ]; then
+  echo "opam ${OPAM_VERSION} is required (found $(opam --version 2>/dev/null || echo missing))" >&2
+  exit 1
+fi
 export OPAMYES=1
 export OPAMCOLOR=never
 # Native Windows package builds exceed MAX_PATH under a default user .opam.

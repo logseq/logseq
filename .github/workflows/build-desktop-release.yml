@@ -32,6 +32,7 @@ permissions:
 
 env:
   OCAML_VERSION: '5.5.2'
+  OPAM_VERSION: '2.6.1'
 
 jobs:
   prepare:
@@ -246,7 +247,7 @@ jobs:
         env:
           PINS: ${{ needs.prepare.outputs.pins }}
           PIN_HASH: ${{ needs.prepare.outputs.fingerprint }}
-          RECIPES: ${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
+          RECIPES: ${{ hashFiles('scripts/ocaml-toolchain.sh', 'deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/dune-project', 'deps/db-worker/logseq-db-worker.opam', 'deps/native-http/*', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/dune-project') }}
         run: |
           test -n "$PINS"
           echo "$PINS" | base64 --decode > release-pins.txt
@@ -325,6 +326,8 @@ jobs:
         env:
           OPAM_INSTALL_LOCKED_PINS: '1'
         run: sh scripts/install-opam-deps.sh
+      - name: Verify pinned OCaml toolchain
+        run: bash scripts/ocaml-toolchain.sh check
       - name: Preserve completed Windows worker dependencies on UI setup failure
         if: failure() && runner.os == 'Windows' && steps.worker.outcome == 'success'
         uses: actions/cache/save@v4
@@ -574,8 +577,8 @@ jobs:
         uses: ./.github/actions/restore-desktop-switch
         with:
           root: C:/.opam
-          prefix: desktop-web-windows-2025-${{ runner.arch }}-${{ env.OCAML_VERSION }}-
-          key: &web-key desktop-web-windows-2025-${{ runner.arch }}-${{ env.OCAML_VERSION }}-${{ hashFiles('.release-lui/platform/desktop/lui-desktop.opam') }}
+          prefix: desktop-web-windows-2025-${{ runner.arch }}-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-
+          key: &web-key desktop-web-windows-2025-${{ runner.arch }}-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-${{ hashFiles('scripts/ocaml-toolchain.sh', '.release-lui/platform/desktop/lui-desktop.opam') }}
       - uses: ocaml/setup-ocaml@v3
         if: "!steps.web-deps.outputs.cache-matched-key"
         with:
@@ -621,6 +624,12 @@ jobs:
           opam install -y ./.release-lui/platform/desktop/lui-desktop.opam --deps-only
           if ($LASTEXITCODE) { throw 'Failed to install LUI host dependencies' }
           opam install -y ctypes-foreign re
+      - name: Verify pinned OCaml compiler and opam client
+        shell: bash
+        run: |
+          test "$(opam --version)" = "2.6.1"
+          test "$(opam exec -- ocamlc -version)" = "5.5.2"
+
       - name: Assemble LUI Web for Windows 11 on Arm under x64 emulation
         run: |
           tar -xzf web-frontend.tar.gz

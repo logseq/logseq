@@ -10,7 +10,8 @@ on:
 
 env:
   NODE_VERSION: "24"
-  OCAML_VERSION: '5.5.1'
+  OCAML_VERSION: '5.5.2'
+  OPAM_VERSION: '2.6.1'
 
 jobs:
   build-and-deploy:
@@ -147,6 +148,9 @@ jobs:
         with:
           ocaml-compiler: ${{ env.OCAML_VERSION }}
 
+
+      - name: Install pinned opam 2.6.1
+        run: bash .github/scripts/install-pinned-opam.sh
       - name: Restore opam switch cache
         id: opam-cache
         uses: actions/cache/restore@v4
@@ -154,10 +158,10 @@ jobs:
           path: |
             ~/.opam
             _opam
-          key: ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-${{ github.job }}-${{ steps.pins.outputs.lui-commit }}-${{ steps.pins.outputs.fingerprint }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/*.opam', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/*.opam', 'cli/*.opam') }}
+          key: ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-${{ github.job }}-${{ steps.pins.outputs.lui-commit }}-${{ steps.pins.outputs.fingerprint }}-${{ hashFiles('scripts/ocaml-toolchain.sh', 'deps/db-worker/scripts/install-opam-deps.sh', 'deps/db-worker/*.opam', 'deps/ui/scripts/install-opam-deps.sh', 'deps/ui/*.opam', 'cli/*.opam') }}
           restore-keys: |
-            ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-${{ github.job }}-${{ steps.pins.outputs.lui-commit }}-
-            ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-${{ github.job }}-
+            ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-${{ github.job }}-${{ steps.pins.outputs.lui-commit }}-
+            ${{ runner.os }}-opam-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-${{ github.job }}-
 
       - name: Install pnpm deps
         run: pnpm install --frozen-lockfile
@@ -204,10 +208,10 @@ jobs:
           path: |
             deps/db-worker/_build
             deps/ui/_build
-          key: ${{ runner.os }}-${{ runner.arch }}-deploy-build-${{ env.OCAML_VERSION }}-${{ steps.pins.outputs.lui-commit }}-${{ steps.pins.outputs.fingerprint }}-${{ steps.pins.outputs.source-sha }}
+          key: ${{ runner.os }}-${{ runner.arch }}-deploy-build-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-${{ steps.pins.outputs.lui-commit }}-${{ steps.pins.outputs.fingerprint }}-${{ hashFiles('scripts/ocaml-toolchain.sh') }}-${{ steps.pins.outputs.source-sha }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-deploy-build-${{ env.OCAML_VERSION }}-${{ steps.pins.outputs.lui-commit }}-${{ steps.pins.outputs.fingerprint }}-
-            ${{ runner.os }}-${{ runner.arch }}-deploy-build-${{ env.OCAML_VERSION }}-
+            ${{ runner.os }}-${{ runner.arch }}-deploy-build-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-${{ steps.pins.outputs.lui-commit }}-${{ steps.pins.outputs.fingerprint }}-${{ hashFiles('scripts/ocaml-toolchain.sh') }}-
+            ${{ runner.os }}-${{ runner.arch }}-deploy-build-${{ env.OCAML_VERSION }}-opam-${{ env.OPAM_VERSION }}-
 
       - name: Build web + workers
         run: |

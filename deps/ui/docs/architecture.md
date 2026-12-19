@@ -9,7 +9,12 @@ desktop release path remain available. The Web DOM contract is documented in
 ## Build & run
 
 ```sh
-# one-time, from the repository root with an OCaml 5.5.x switch selected:
+# one-time, from the repository root with the approved switch selected.
+# Approved toolchain: OCaml 5.5.2, opam 2.6.1, Dune 3.24.2, Melange 7.0.1-55,
+# js_of_ocaml 6.5.0 (compiler 6.5.0); companions dune-build-info 3.24.2,
+# dune-configurator 3.24.2, js_of_ocaml-ppx 6.5.0 when used. Do not upgrade
+# independently; coordinated approval and lock/CI/docs/cache/test refresh are
+# required. Check with `bash scripts/ocaml-toolchain.sh check` after install.
 pnpm install --frozen-lockfile # includes postcss for Dune theme generators
 pnpm --dir deps/db-worker install --ignore-workspace --frozen-lockfile
 pnpm --dir deps/ui install --ignore-workspace --frozen-lockfile
