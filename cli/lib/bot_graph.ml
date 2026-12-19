@@ -243,21 +243,9 @@ let references node uuid =
     List.exists (fun ref_ -> Edn_util.get_string ref_ "block/uuid" = Some uuid) (values refs))
     (Edn_util.get node.raw "block/refs")
 
-let scheduled_task_label = "Scheduled task: "
-let scheduled_task_link uuid = scheduled_task_label ^ "[[" ^ uuid ^ "]]"
+let scheduled_task_link uuid = "[View scheduled task]([[" ^ uuid ^ "]])"
 
-let is_scheduled_result ~bot_page ~scheduled node =
-  authored_by bot_page node &&
-  List.exists (fun child ->
-    authored_by bot_page child &&
-    Option.exists (fun title ->
-      String.starts_with ~prefix:scheduled_task_label title &&
-      List.exists (fun source ->
-        title = scheduled_task_link source.uuid
-        && references child source.uuid && Option.is_some (scheduled_time source)) scheduled)
-      (Edn_util.get_string child.raw "block/title")) node.children
-
-let journal config repo ~(bot_page : page) ~scheduled =
+let journal config repo ~(bot_page : page) =
   journal_page config repo (journal_day (Time.now ())) >>= function
   | None -> Cli_effect.pure []
   | Some today ->
@@ -266,7 +254,7 @@ let journal config repo ~(bot_page : page) ~scheduled =
       children ~bot_pages config repo today
       |> Cli_effect.map (List.filter (fun node ->
         Option.is_none (Edn_util.get node.raw "logseq.property.node/display-type")
-        && (if node.bot_authored then is_scheduled_result ~bot_page ~scheduled node
+        && (if node.bot_authored then authored_by bot_page node
             else references node bot_page.uuid)))
 
 let rec journal_tasks ~claimed nodes =

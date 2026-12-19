@@ -83,7 +83,7 @@ let observation bot config ~bot_page =
   let repo = bot.repo in
   Bot_graph.revision config repo >>= fun revision ->
   Bot_graph.schedule config repo ~bot_page >>= fun scheduled ->
-  Bot_graph.journal config repo ~bot_page ~scheduled >>= fun roots ->
+  Bot_graph.journal config repo ~bot_page >>= fun roots ->
   Bot_graph.revision config repo >>= fun observed ->
   Cli_effect.pure
     (if observed <> revision then None
@@ -111,8 +111,7 @@ type source = { node : Bot_graph.node; input : Session.input; pending : Bot_grap
 
 let source bot config bot_page ~root revision = function
   | Session.Journal ->
-      Bot_graph.schedule config bot.repo ~bot_page >>= fun scheduled ->
-      Bot_graph.journal config bot.repo ~bot_page ~scheduled |> Cli_effect.map (fun roots ->
+      Bot_graph.journal config bot.repo ~bot_page |> Cli_effect.map (fun roots ->
         List.find_opt (fun (node : Bot_graph.node) -> node.uuid = root) roots
         |> Option.map (fun node ->
           let (_, pending as current_tasks) = tasks bot bot_page node in
