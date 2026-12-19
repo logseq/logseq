@@ -919,7 +919,7 @@ let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_c
       Ui_parts.class_signal collapsed
         (fun c -> "bd ls-foldable-content" ^ if c then " is-collapsed" else "")
         (box ~key:(key ^ "-bd") ~inert:(reactive Fun.id collapsed)
-           [ box ~min_height:0 contents ])
+           [ box ~min_width:0 ~min_height:0 contents ])
     else
       if_ ~test:(reactive not collapsed)
         (box ~key:(key ^ "-bd") ~style_class:"bd" contents)
