@@ -86,7 +86,7 @@ let field_width = 200
 let field_height = 30
 
 let switch_el_signal ?label ~key ~on_signal ~on_checked () =
-  Ui_components.choice_feedback @@
+  Ui_components.with_props [Ui_components.Prop.cursor `pointer] @@
   switch_ ~key ?label ~style_class:"ui__switch" ~width:32 ~min_width:32 ~height:18
     ~padding:3 ~border_width:0 ~corner_radius:9
     ~background:(reactive (fun on -> if on then "hsl(var(--primary))" else "var(--lx-gray-07, hsl(var(--input)))") on_signal)

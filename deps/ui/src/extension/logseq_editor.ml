@@ -737,6 +737,11 @@ let on_keydown el ev =
   let st = state_of el in
   let key = Option.value (jstr ev "key") ~default:"" in
   let meta = jbool ev "metaKey" and ctrl = jbool ev "ctrlKey" in
+  (* Option can turn I into a dead key on macOS. Leave the physical
+     DevTools shortcut to the browser before dispatching editor commands. *)
+  if meta && jbool ev "altKey" && not (ctrl || jbool ev "shiftKey")
+     && (jstr ev "code" = Some "KeyI" || String.lowercase_ascii key = "i")
+  then () else
   let passthrough = not (meta || ctrl || jbool ev "altKey")
     && !(Editor_sink.key_passthrough) st.block_id key in
   (* Native text controls keep the caret visible during repeated editing,

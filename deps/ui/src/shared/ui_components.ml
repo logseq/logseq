@@ -887,7 +887,9 @@ let tooltip_content ~key ~at ~visible children : t =
       (with_props
         [ Prop.z_index 50
         ; Prop.position `fixed
-        ; Prop.inset_left (fst at)
+        (* Measure with the full available width. A fixed bubble at the
+           trigger can shrink to the remaining width and wrap. *)
+        ; Prop.inset_left (if visible then fst at else 5.)
         ; Prop.inset_top (snd at)
         ; Prop.font_size "0.75rem"
         ; Prop.line_height "16px"
