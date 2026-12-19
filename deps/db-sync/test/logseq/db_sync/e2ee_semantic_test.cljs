@@ -242,6 +242,31 @@
              (p/catch #(is false (str %)))
              (p/finally done))))
 
+(deftest encrypted-semantic-creator-does-not-store-plaintext-identity-test
+  (async done
+         (-> (p/let [key (<key)
+                     title (<encrypt key "Secret")
+                     name (<encrypt key "secret")
+                     conn (sqlite-export/create-conn)
+                     ctx (self conn)
+                     actor (random-uuid)
+                     req (request "/semantic/pages" "POST" {:title title :name name})]
+               (.set (.-headers req) "x-logseq-sync-actor"
+                     (js/encodeURIComponent (js/JSON.stringify #js {"sub" (str actor)
+                                                                   "cognito:username" "Creator"
+                                                                   "email" "creator@example.com"})))
+               (p/let [response (sync/handle-http ctx req)
+                       body (.json response)
+                       page (d/entity @conn [:block/uuid (uuid (aget body "uuid"))])
+                       creator (:logseq.property/created-by-ref page)]
+                 (is (= 201 (.-status response)))
+                 (is (= actor (:block/uuid creator)))
+                 (is (empty? (d/datoms @conn :avet :logseq.property.user/email "creator@example.com")))
+                 (is (empty? (d/datoms @conn :avet :logseq.property.user/name "Creator")))
+                 (is (empty? (d/datoms @conn :avet :block/title "Creator")))))
+             (p/catch #(is false (str %)))
+             (p/finally done))))
+
 (deftest encrypted-titles-cannot-be-edited-through-property-routes-test
   (async done
     (-> (p/let [key (<key)
