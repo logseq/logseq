@@ -536,6 +536,8 @@ let plugin_host_info () =
       , Json.Object
           [ "width", Json.Number (Ui_services.dom_viewport_width ())
           ; "height", Json.Number (Ui_services.dom_viewport_height ()) ] )
+    ; ( "features"
+      , Json.Object [ "canvasZoom", Json.Bool true ] )
     ]
 
 let () =

@@ -258,7 +258,7 @@ let rec fingerprint node buffer =
       num (String.length source_group); chr ':'; str source_group; chr ',';
       num activation_delay_ms; chr ','; num activation_tolerance_px; chr ',';
       fingerprint source_child buffer
-  | Canvas { children = _; background; offset_x; offset_y; scale; pan_enabled; cursor; on_pointer; on_wheel; on_viewport; on_measure } ->
+  | Canvas { children = _; background; offset_x; offset_y; scale; pan_enabled; zoom_enabled; cursor; on_pointer; on_wheel; on_viewport; on_measure } ->
       (* canvas children are deliberately EXCLUDED: they reconcile through
          the keyed collection inside the canvas renderer, so a child
          update (a pen stroke gaining points mid-gesture) never remounts
@@ -270,6 +270,7 @@ let rec fingerprint node buffer =
       chr 'N';
       opt color background; chr ','; flt offset_x; chr ','; flt offset_y; chr ','; flt scale; chr ',';
       str (if pan_enabled then "1" else "0"); chr ',';
+      str (if zoom_enabled then "1" else "0"); chr ',';
       opt (fun value -> str (canvas_cursor_name value)) cursor; chr ',';
       str (match on_pointer with Some _ -> "1" | None -> "0");
       str (match on_wheel with Some _ -> "1" | None -> "0");
@@ -585,31 +586,48 @@ let path_paint_element_viewport ctx viewport_s origin_x origin_y commands stroke
   match path_bbox commands with
   | None -> []
   | Some (minx, miny, maxx, maxy) ->
-      let margin = (stroke_width /. 2.) +. 1. in
-      let local_x = minx -. margin and local_y = miny -. margin in
-      let width = max 1 (int_of_float (Float.ceil (maxx -. minx +. (2. *. margin)))) in
-      let height = max 1 (int_of_float (Float.ceil (maxy -. miny +. (2. *. margin)))) in
-      let ops =
-        [ Lui_elements.stroke_path
-            ~commands:(Array.to_list commands |> List.map (shift_command local_x local_y))
-            ~color:stroke ~width:stroke_width ~cap:`round ~join:`round ]
-      in
+      let half_stroke = stroke_width /. 2. in
       let x_signal =
         Logseq_el.own ctx
           (Signal.map
-             (fun (offset_x, _, _) -> offset_x +. origin_x +. local_x)
+             (fun (offset_x, _, zoom) ->
+               offset_x +. ((origin_x +. minx -. half_stroke) *. zoom) -. 1.)
              viewport_s)
       in
       let y_signal =
         Logseq_el.own ctx
           (Signal.map
-             (fun (_, offset_y, _) -> offset_y +. origin_y +. local_y)
+             (fun (_, offset_y, zoom) ->
+               offset_y +. ((origin_y +. miny -. half_stroke) *. zoom) -. 1.)
              viewport_s)
       in
+      let zoom_s =
+        Logseq_el.own ctx
+          (Signal.cutoff ( = ) (Signal.map (fun (_, _, zoom) -> zoom) viewport_s))
+      in
       [ positioned_element_signal x_signal y_signal
-          (Ui_components.with_props
-             [ Ui_components.Prop.pointer_enabled false ]
-             (Lui_elements.paint ~width ~height ~ops [])) ]
+          (box ~style_class:"plugin-canvas-path"
+             [ reactive
+                 (fun zoom ->
+                   let scaled = scaled_commands zoom commands in
+                   let scaled_stroke = stroke_width *. zoom in
+                   let local_x = ((minx -. half_stroke) *. zoom) -. 1. in
+                   let local_y = ((miny -. half_stroke) *. zoom) -. 1. in
+                   let width =
+                     max 1 (int_of_float (Float.ceil (((maxx -. minx) +. stroke_width) *. zoom +. 2.)))
+                   in
+                   let height =
+                     max 1 (int_of_float (Float.ceil (((maxy -. miny) +. stroke_width) *. zoom +. 2.)))
+                   in
+                   let ops =
+                     [ Lui_elements.stroke_path
+                         ~commands:(Array.to_list scaled |> List.map (shift_command local_x local_y))
+                         ~color:stroke ~width:scaled_stroke ~cap:`round ~join:`round ]
+                   in
+                   Ui_components.with_props
+                     [ Ui_components.Prop.pointer_enabled false ]
+                     (Lui_elements.paint ~width ~height ~ops []))
+                 zoom_s ]) ]
 
 let canvas_container ?key ?background ?wheel_key ?plugin_cursor ?on_pointer_down ?on_pointer_move ?on_pointer_up ?on_pointer_cancel children =
   let data_attrs =
@@ -627,7 +645,7 @@ let canvas_container ?key ?background ?wheel_key ?plugin_cursor ?on_pointer_down
   Ui_components.with_props
     [ Ui_components.Prop.position `relative
     ; Ui_components.Prop.overflow `hidden ]
-    (box ?key ~grow:1. ~container_relative_frame:`both ?background
+    (box ?key ~grow:1. ~min_width:0 ~min_height:0 ~container_relative_frame:`both ?background
        ~style_class:"plugin-canvas" ~pointer_capture:true ~data_attrs
        ?on_pointer_down ?on_pointer_move ?on_pointer_up ?on_pointer_cancel children)
 
@@ -1285,7 +1303,7 @@ let rec render_signaled dispatch tree_s path node =
         ~value:(reactive (fun tree -> match at_path tree path with
           | Some (Progress progress) -> progress.value | _ -> value) tree_s)
         []
-  | Canvas { children; background; offset_x; offset_y; scale; pan_enabled; cursor; on_wheel; _ } ->
+  | Canvas { children; background; offset_x; offset_y; scale; pan_enabled; zoom_enabled; cursor; on_wheel; _ } ->
       Lui_elements.scoped (fun ctx ->
         let scheduler = ctx.Lui_ui.ui_scheduler in
         let viewport_st = Signal.state scheduler (offset_x, offset_y, scale) in
@@ -1348,10 +1366,16 @@ let rec render_signaled dispatch tree_s path node =
           fire (function Canvas canvas -> canvas.on_viewport | _ -> None)
             (viewport_args (Runtime.signal_get viewport_st))
         in
+        let debounce_viewport = Ui_services.timers_debounce 80 in
+        let schedule_viewport () =
+          debounce_viewport (fun () ->
+            if not !disposed then fire_viewport ())
+        in
+        let pan_dirty = ref false in
         let wheel_key =
-          match on_wheel with
-          | None -> None
-          | Some _ ->
+          match on_wheel, zoom_enabled with
+          | None, false -> None
+          | _ ->
               (* Wheel delivery is deferred and coalescing, never direct.
                  The native host hit-test path invokes [dispatch_wheel]
                  synchronously from raw input processing, outside the
@@ -1390,15 +1414,34 @@ let rec render_signaled dispatch tree_s path node =
               Some
                 (register_wheel_handler ctx.Lui_ui.ui_scope
                    (fun ~x ~y ~delta_x ~delta_y ~ctrl ~shift ~alt ~meta ->
-                     pending_wheel := Some
-                       (match !pending_wheel with
-                        | Some (_, _, acc_x, acc_y, _, _, _, _) ->
-                            (x, y, acc_x +. delta_x, acc_y +. delta_y, ctrl, shift, alt, meta)
-                        | None -> (x, y, delta_x, delta_y, ctrl, shift, alt, meta));
-                     if not !wheel_scheduled then begin
-                       wheel_scheduled := true;
-                       (!Runtime.schedule_flush) deliver_wheel
-                     end))
+                     if zoom_enabled && delta_y <> 0. then begin
+                       let offset_x, offset_y, scale = Runtime.signal_get viewport_st in
+                       let magnitude = Float.abs delta_y in
+                       let units = if magnitude >= 20. then magnitude /. 100. else magnitude in
+                       let scaled_units = Float.min 2. units *. Float.of_int (compare delta_y 0.) in
+                       let next_scale = Float.min 32. (Float.max 0.05 (scale *. exp (scaled_units *. 0.18))) in
+                       if next_scale <> scale then begin
+                         let world_x = (x -. offset_x) /. scale in
+                         let world_y = (y -. offset_y) /. scale in
+                         Runtime.signal_set viewport_st
+                           ( x -. (world_x *. next_scale)
+                           , y -. (world_y *. next_scale)
+                           , next_scale );
+                         schedule_viewport ()
+                       end
+                     end;
+                     (match on_wheel with
+                      | Some _ ->
+                          pending_wheel := Some
+                            (match !pending_wheel with
+                             | Some (_, _, acc_x, acc_y, _, _, _, _) ->
+                                 (x, y, acc_x +. delta_x, acc_y +. delta_y, ctrl, shift, alt, meta)
+                             | None -> (x, y, delta_x, delta_y, ctrl, shift, alt, meta));
+                          if not !wheel_scheduled then begin
+                            wheel_scheduled := true;
+                            (!Runtime.schedule_flush) deliver_wheel
+                          end
+                      | None -> ())))
         in
         let on_pointer_down (detail : Lui_protocol.pointer_detail) =
           if pan_enabled then
@@ -1408,20 +1451,28 @@ let rec render_signaled dispatch tree_s path node =
           let x, y = world_point (Runtime.signal_get viewport_st) detail in
           let previous = !last_pointer in
           last_pointer := Some (x, y);
-          (match !pan_start with
-           | Some (start_x, start_y, (start_offset_x, start_offset_y, start_scale))
-             when pan_enabled && detail.target_class = "plugin-canvas" ->
-               Runtime.signal_set viewport_st
-                 ( start_offset_x +. (detail.x -. start_x)
-                 , start_offset_y +. (detail.y -. start_y)
-                 , start_scale );
-               fire_viewport ()
-           | Some _ | None -> ());
-          fire (function Canvas canvas -> canvas.on_pointer | _ -> None)
-            (canvas_pointer_args "move" previous x y detail)
+          let panning =
+            match !pan_start with
+            | Some (start_x, start_y, (start_offset_x, start_offset_y, start_scale))
+              when pan_enabled && detail.target_class = "plugin-canvas" ->
+                Runtime.signal_set viewport_st
+                  ( start_offset_x +. (detail.x -. start_x)
+                  , start_offset_y +. (detail.y -. start_y)
+                  , start_scale );
+                pan_dirty := true;
+                schedule_viewport ();
+                true
+            | Some _ | None -> false
+          in
+          if not panning then
+            fire (function Canvas canvas -> canvas.on_pointer | _ -> None)
+              (canvas_pointer_args "move" previous x y detail)
         and on_pointer_up (detail : Lui_protocol.pointer_detail) =
           pan_start := None;
-          fire_pointer "up" detail
+          let finish_pan = !pan_dirty in
+          pan_dirty := false;
+          fire_pointer "up" detail;
+          if finish_pan then fire_viewport ()
         and on_pointer_cancel (detail : Lui_protocol.pointer_detail) =
           pan_start := None;
           last_pointer := None;
@@ -1468,15 +1519,21 @@ let rec render_signaled dispatch tree_s path node =
                                offset_y +. (canvas_node_position_axis tree path key `y y *. zoom))
                              tree_s viewport_s)
                       in
+                      let zoom_s =
+                        Logseq_el.own child_ctx
+                          (Signal.cutoff ( = ) (Signal.map (fun (_, _, zoom) -> zoom) viewport_s))
+                      in
                       let on_frame =
                         if measure then Some (note_measurement key) else None
                       in
                       positioned_canvas_node_signal ?on_frame key x_signal y_signal
-                        (render_signaled dispatch tree_s (path @ [Canvas_key key]) (scale_node scale child)))
+                        (reactive
+                           (fun zoom ->
+                             render_signaled dispatch tree_s (path @ [Canvas_key key]) (scale_node zoom child))
+                           zoom_s))
                 | Canvas_path { x; y; commands; stroke; stroke_width; _ } ->
                     Lui_elements.scoped (fun child_ctx ->
-                      match path_paint_element_viewport child_ctx viewport_s (x *. scale) (y *. scale)
-                        (scaled_commands scale commands) stroke (stroke_width *. scale) with
+                      match path_paint_element_viewport child_ctx viewport_s x y commands stroke stroke_width with
                       | element :: _ -> element
                       | [] -> spacer [])) ]
         in
