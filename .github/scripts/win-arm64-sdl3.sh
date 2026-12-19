@@ -2,20 +2,22 @@
 # Build SDL3 for aarch64-pc-windows with MSVC inside the arm64 opam switch
 # environment and install it in the MinGW-SDK-compatible layout that
 # ocaml_host/build.py expects (bin/SDL3.dll, lib, include, lib/pkgconfig).
-# SDL3 upstream supports MSVC arm64 officially; the build uses the Ninja
+# Version matches the x64 desktop build (SDL3-devel-3.4.18-mingw). SDL3
+# upstream supports MSVC arm64 officially; the build uses the Ninja
 # generator and clang-cl from the VS2026 LLVM directory, both present in
 # the switch environment.
 set -eu
 
 PREFIX=D:/sdl3-arm64
-SDL_VERSION=3.2.16
-SHA256=verify-at-integration-time
+SDL_VERSION=3.4.18
+SHA256=9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 
 curl -fsSL -o sdl3.tgz "https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VERSION/SDL3-$SDL_VERSION.tar.gz"
+echo "$SHA256  sdl3.tgz" | sha256sum -c -
 mkdir src && tar xzf sdl3.tgz -C src --strip-components=1
 
 opam exec --switch=arm64 -- env bash -c '

@@ -138,3 +138,14 @@ jobs:
         working-directory: deps/db-worker
         run: |
           find _build -name "*.exe" 2>/dev/null | head -5 || echo "no exes found"
+
+      - name: Upload opam failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: opam-build-logs
+          path: |
+            D:\opamroot\arm64\.opam-switch\build\*\_build\log
+            D:\opamroot\log\
+          if-no-files-found: ignore
+          compression-level: 0
