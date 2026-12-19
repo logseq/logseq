@@ -345,6 +345,11 @@ let ac_open () =
   | Some t -> ac_visible (get t).ac
   | None -> false
 
+let accepts_fullwidth_ref () =
+  match Option.bind !active (fun t -> (get t).ac) with
+  | None | Some { kind = Tag_search; title_editor = None; _ } -> true
+  | Some _ -> false
+
 (* Resolve popup ownership from the event target's ancestors. Web
    popovers use a portal; native editor popovers retain their own roots
    without a DOM portal or coordinate hit-test. *)
@@ -1598,7 +1603,12 @@ let ac_update t ac q =
     if ac.kind = Block_ref then run_block_search t ac)
 ;;
 
-let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source t kind =
+let tag_ref_trigger = "#[["
+
+let bracketed_tag ac = ac.kind = Tag_search && ac.tlen = S.length tag_ref_trigger
+
+let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source
+    ?(tag_ref = false) t kind =
   if not (draft_editing ()) || draft_ac_kind kind then begin
   invalidate_ac t;
   if kind = Slash then latest_matched_slash_q := "";
@@ -1616,7 +1626,7 @@ let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source t kin
     | Some uuid -> uuid
     | None -> Option.value (Editor_state.editing_uuid ()) ~default:""
   in
-  let tlen = trigger_len_of_kind kind in
+  let tlen = if tag_ref then S.length tag_ref_trigger else trigger_len_of_kind kind in
   let tpos =
     match tpos, edit_model auuid with
     | Some pos, _ -> pos
@@ -1634,26 +1644,24 @@ let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source t kin
   in
   (* cljs autopair: typing [[ inputs ]] immediately with the caret kept
      inside the brackets; insert_text consumes the ghost pair on choice *)
-  (match kind with
-   | Page_ref when autopair ->
-       (match edit_model auuid with
-        | Some m ->
-            let source = m.Edit_model.source in
-            let source_len = S.length source in
-            let pos = ac.tpos + tlen in
-            let sel_start, sel_end = Editor_actions.sel_span_of m in
-            let close_pos = if sel_start = pos then sel_end else pos in
-            if not (close_pos + 1 < source_len
-                    && S.sub source close_pos 2 = "]]") then
-              update_model auuid (fun _ ->
-                  let updated = Edit_model.splice m close_pos close_pos "]]" in
-                  match m.Edit_model.anchor with
-                  | Some anchor ->
-                      Edit_model.select updated ~anchor ~focus:m.Edit_model.caret
-                  | None ->
-                      Edit_model.select updated ~anchor:close_pos ~focus:close_pos)
-        | None -> ())
-   | _ -> ());
+  if autopair && (kind = Page_ref || tag_ref) then
+    (match edit_model auuid with
+     | Some m ->
+         let source = m.Edit_model.source in
+         let source_len = S.length source in
+         let pos = ac.tpos + tlen in
+         let sel_start, sel_end = Editor_actions.sel_span_of m in
+         let close_pos = if sel_start = pos then sel_end else pos in
+         if not (close_pos + 1 < source_len
+                 && S.sub source close_pos 2 = "]]") then
+           update_model auuid (fun _ ->
+               let updated = Edit_model.splice m close_pos close_pos "]]" in
+               match m.Edit_model.anchor with
+               | Some anchor ->
+                   Edit_model.select updated ~anchor ~focus:m.Edit_model.caret
+               | None ->
+                   Edit_model.select updated ~anchor:close_pos ~focus:close_pos)
+     | None -> ());
   (match kind with
    | Page_ref | Page_embed -> load_titles t kind
    | Tag_search -> load_tag_titles t
@@ -1666,6 +1674,15 @@ let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source t kin
   end
 ;;
 
+(* The query always begins after [[. In #[[...]] the tag owns the
+   whole expression, including the hash and both closing brackets. *)
+let open_reference ?replaced_source t uuid source ~start ~stop ~autopair =
+  let query = S.sub source (start + 2) (stop - start - 2) in
+  if Str_util.starts_at source (start - 1) tag_ref_trigger && not (draft_editing ()) then
+    open_ac ~auuid:uuid ~tpos:(start - 1) ~autopair ~query ?replaced_source
+      ~tag_ref:true t Tag_search
+  else open_ac ~auuid:uuid ~tpos:start ~autopair ~query ?replaced_source t Page_ref
+
 let query_closed_kind kind q =
   match kind with
   | Page_ref | Page_embed -> S.contains q ']'
@@ -1677,7 +1694,8 @@ let query_closed_kind kind q =
   | Slash | Tag_search | Template_search | Embed_ref -> S.contains q '\n'
 ;;
 
-let query_closed ac q = query_closed_kind ac.kind q
+let query_closed ac q =
+  query_closed_kind ac.kind q || (bracketed_tag ac && S.contains q ']')
 
 let title_tag_matches ac source =
   let tag = "#" ^ ac.query in
@@ -1734,7 +1752,10 @@ let on_buffer_change ?before t ~deleted uuid =
   | None -> ()
   | Some m ->
       let v = m.Edit_model.source in
-      let pos = fst (Editor_actions.sel_span_of m) in
+      let pos, stop = Editor_actions.sel_span_of m in
+      let open_typed_reference () =
+        open_reference ?replaced_source t uuid v ~start:(pos - 2) ~stop ~autopair:true
+      in
       match (get t).ac with
       | Some ac when Option.is_some ac.title_editor ->
           (match before with
@@ -1743,7 +1764,8 @@ let on_buffer_change ?before t ~deleted uuid =
       | Some ac ->
           let trig_missing =
             ac.tpos + ac.tlen > S.length v
-            || S.sub v ac.tpos ac.tlen <> trigger_text_of_kind ac.kind
+            || S.sub v ac.tpos ac.tlen <>
+               (if bracketed_tag ac then tag_ref_trigger else trigger_text_of_kind ac.kind)
           in
           if pos < ac.tpos + ac.tlen then close_ac t
           else
@@ -1768,7 +1790,7 @@ let on_buffer_change ?before t ~deleted uuid =
                   true
               | Some '[' when two '[' ->
                   close_ac t;
-                  open_for_change Page_ref;
+                  open_typed_reference ();
                   true
               (* cljs autopairs "(" -> "()" and warns to use [[ instead —
                  "((" never opens block-ref search; the typed char just
@@ -1852,7 +1874,7 @@ let on_buffer_change ?before t ~deleted uuid =
               open_for_change Slash
             else if not title_input && emoji_trigger_at m.units v (pos - 1) then
               open_for_change Emoji_search
-            else if c = '[' && two && not title_input then open_for_change Page_ref
+            else if c = '[' && two && not title_input then open_typed_reference ()
             else if
               c = '#' && (line_starts_with '#' || word_before || ref_before)
               && not (pos < S.length v && S.get v pos = '+')
@@ -1869,9 +1891,13 @@ let page_reference_at (m : Edit_model.t) pos : page_ref_range option =
           Option.value r.page_ref_range ~default:(r.start_off, r.end_off)
         in
         if r.start_off > pos then None
-        else if r.kind = Edit_runs.Atomic && start_off + 2 <= pos
-                && pos <= end_off - 2 && Str_util.contains r.cls "ed-page-ref"
-        then Some { start_off; end_off }
+        else if r.kind <> Edit_runs.Atomic || pos > end_off - 2 then find rest
+        else if start_off + 2 <= pos && Str_util.contains r.cls "ed-page-ref" then
+          Some { start_off; end_off }
+        else if start_off + S.length tag_ref_trigger <= pos
+                && Str_util.contains r.cls "ed-tag"
+                && Str_util.starts_at m.source start_off tag_ref_trigger then
+          Some { start_off = start_off + 1; end_off }
         else find rest
   in
   find m.runs
@@ -1893,9 +1919,7 @@ let on_model_input ?before ?(typing = true) ~deleted uuid =
       match edited_reference with
       | None -> on_buffer_change ?before t ~deleted uuid
       | Some (m, range) ->
-          let start = range.start_off + 2 in
-          let query = S.sub m.source start (m.caret - start) in
-          open_ac ~auuid:uuid ~tpos:range.start_off ~autopair:false ~query t Page_ref
+          open_reference t uuid m.source ~start:range.start_off ~stop:m.caret ~autopair:false
 
 (* Navigation invalidates the query prefix. Only a buffer change may
    start a search, even when the new caret is inside another reference. *)
@@ -1903,7 +1927,8 @@ let on_caret_move uuid =
   match !active with
   | Some t ->
       (match (get t).ac with
-       | Some { kind = Page_ref | Emoji_search; auuid; _ } when auuid = uuid -> close_ac t
+       | Some ac when ac.auuid = uuid &&
+           (ac.kind = Page_ref || ac.kind = Emoji_search || bracketed_tag ac) -> close_ac t
        | _ -> ())
   | None -> ()
 
@@ -1929,9 +1954,9 @@ let insert_text (ac : ac) text back =
         | None -> max tpos (min (fst (Editor_actions.sel_span_of m)) n) in
       (* consume the autopaired ]] sitting right after the caret *)
       let pos =
-        if ac.kind = Page_ref then
+        if ac.kind = Page_ref || bracketed_tag ac then
           match page_reference_at m pos with
-          | Some range when range.start_off = tpos -> range.end_off
+          | Some range when range.start_off + 2 = tpos + ac.tlen -> range.end_off
           | _ when pos + 1 < n && S.sub v pos 2 = "]]" -> pos + 2
           | _ -> pos
         else if ac.kind = Embed_ref
@@ -2017,7 +2042,7 @@ let inline_tag_text ac title =
         , fst (Editor_actions.sel_span_of m) )
     | None -> ("", 0)
   in
-  if pos >= 2 && pos <= S.length v && S.sub v (pos - 2) 2 = "[["
+  if not (bracketed_tag ac) && pos >= 2 && pos <= S.length v && S.sub v (pos - 2) 2 = "[["
   then "#" ^ last_part
   else if
     S.exists (fun c -> c = ' ' || c = '\t' || c = '\n') last_part
@@ -2073,7 +2098,7 @@ let apply_tag t ac ~existing ~inline title =
       let graph = repo () in
       let pos = fst (Editor_actions.sel_span_of before) in
       (* A surrounding page reference owns the tag query inside it. *)
-      let in_ref = Option.is_none ac.title_editor &&
+      let in_ref = not (bracketed_tag ac) && Option.is_none ac.title_editor &&
         pos + 2 <= S.length before.source && S.sub before.source pos 2 = "]]" in
       let text =
         if inline && Option.is_none ac.title_editor && title <> "Page"

@@ -758,6 +758,28 @@ let select_all m =
   { m with anchor = Some 0; pending_ref_closers = 0; pointer_anchor_upstream = None; caret = String.length m.source
   ; caret_upstream = false; vertical_goal_x = None }
 
+(* IMEs may insert both sides of a pair and leave the caret inside it.
+   Prefer the longest matching sequence that straddles or ends at the caret. *)
+let fullwidth_ref_patterns =
+  [ {js|【【】】|js}; {js|【】【】|js}; {js|【【】|js}; {js|【】【|js}; {js|【【|js} ]
+
+let normalize_fullwidth_ref m =
+  let find pattern =
+    let len = String.length pattern in
+    let rec search start =
+      if start < 0 || start + len < m.caret then None
+      else if Str_util.starts_at m.source start pattern then Some (start, start + len)
+      else search (start - String.length {js|【|js})
+    in
+    search (m.caret - String.length {js|【|js})
+  in
+  if has_selection m then m
+  else match List.find_map find fullwidth_ref_patterns with
+    | None -> m
+    | Some (start, stop) ->
+        let caret = start + 2 in
+        select (splice m start stop "[[]]") ~anchor:caret ~focus:caret
+
 (* --- IME composition -----------------------------------------------------------
    Contract: the conduit does NOT insert marked text into [source];
    the model tracks the virtual [start, stop) range the marked text
