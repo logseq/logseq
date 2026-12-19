@@ -887,9 +887,10 @@ let edit_key ~route ~conduit ~repeat ?vertical_outcome uuid
    a held Ctrl and a binding's "ctrl" both fold onto "mod", so
    mod+shift+p (command palette), mod+shift+k, ... fire on Linux and
    Windows *)
-let fold_ctrl_to_mod ms =
-  if Ui_services.env_is_mac () then ms
-  else List.sort_uniq compare (List.map (function "ctrl" -> "mod" | m -> m) ms)
+let canonical_stroke ms key =
+  let primary = if Ui_services.env_is_mac () then "meta" else "ctrl" in
+  let ms = List.map (fun m -> if m = primary then "mod" else m) ms in
+  String.concat "+" (List.sort compare ms @ [key])
 
 (* The recorder stores Command as meta. Resolve aliases just as Keymap
    does, then use the same modifier names as stroke_of and plugin bindings. *)
@@ -897,9 +898,7 @@ let binding_strokes binding =
   Keymap_data.strokes ~mac:(Ui_services.env_is_mac ()) binding
   |> List.map (fun stroke ->
        match List.rev (String.split_on_char '+' stroke) with
-       | key :: ms ->
-           let ms = List.map (function "meta" -> "mod" | m -> m) ms in
-           String.concat "+" (List.sort compare (fold_ctrl_to_mod ms) @ [key])
+       | key :: ms -> canonical_stroke ms key
        | [] -> stroke)
 
 (* (binding stroke sequence, command id) — one row per binding.
@@ -1051,11 +1050,9 @@ let stroke_of ev =
         (if shift_held ev then [ "shift" ] else [])
         @ (if ev.Ui_services.alt then [ "alt" ] else [])
         @ (if ev.Ui_services.ctrl then [ "ctrl" ] else [])
-        @ (if ev.Ui_services.meta then [ "mod" ] else [])
+        @ (if ev.Ui_services.meta then [ "meta" ] else [])
       in
-      let stroke_for key =
-        String.concat "+" (List.sort compare (fold_ctrl_to_mod ms) @ [ key ])
-      in
+      let stroke_for = canonical_stroke ms in
       let semantic = stroke_for key in
       match physical_key with
       | None -> Some semantic
