@@ -64,10 +64,9 @@ jobs:
         if: steps.opam-cache.outputs.cache-hit != 'true'
         run: |
           export OPAMYES=1
-          opam init --bare --no-setup --disable-sandboxing -y \
-            git+https://github.com/ocaml/opam-repository.git
-          opam repository add --set-default ocaml-arm64 \
-            git+https://github.com/logseq/opam-overlay.git
+          opam init -a -y --bare --disable-sandboxing
+          # with no switch yet, --set-default is required for the repo to register
+          opam repository add ocaml-arm64 https://github.com/logseq/opam-overlay.git --rank=1 --set-default
           opam option --global 'wrap-build-commands=[]'
           opam option --global 'wrap-install-commands=[]'
           opam option --global 'wrap-remove-commands=[]'
