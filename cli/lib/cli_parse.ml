@@ -55,7 +55,7 @@ let boolean_option = function
   | "fix" | "force" | "include-built-in" | "include-journal" | "journal-only"
   | "include-hidden" | "with-properties" | "with-extends" | "with-classes"
   | "with-type" | "page-hierarchy" | "linked-references" | "ref-id-footer"
-  | "progress" | "upload-keys" | "pretty-print" | "dry-run" ->
+  | "progress" | "upload-keys" | "pretty-print" | "dry-run" | "no-repeat" ->
       true
   | _ -> false
 
@@ -342,6 +342,12 @@ let allowed_options_for_path path =
   else if path2 path "debug" "pull" then
     option_names [| "id"; "uuid"; "ident" |]
   else if path2 path "bot" "listen" then option_names [| "bot"; "workspace"; "agent" |]
+  else if path3 path "bot" "scheduled" "list" then option_names [| "bot" |]
+  else if path3 path "bot" "scheduled" "create" then
+    option_names [| "bot"; "content"; "scheduled"; "repeat" |]
+  else if path3 path "bot" "scheduled" "update" then
+    option_names [| "bot"; "uuid"; "content"; "scheduled"; "repeat"; "no-repeat" |]
+  else if path3 path "bot" "scheduled" "cancel" then option_names [| "bot"; "uuid" |]
   else if path1 path "doctor" then option_names [| "dev-script" |]
   else if path1 path "login" then option_names [| "username"; "password" |]
   else if
@@ -1132,6 +1138,22 @@ let parse ?stdin argv =
                           | Ok ident -> Some ident
                           | Error _ -> None);
                     })))
+    | [| "bot"; "scheduled"; ("list" | "create" | "update" | "cancel" as verb) |] ->
+        let field key =
+          if option_present key options then
+            Some (Option.value ~default:"" (option_value key options))
+          else None
+        in
+        let command = match verb with
+          | "list" -> Bot.List_tasks
+          | "cancel" -> Bot.Cancel_task (field "uuid")
+          | "create" -> Bot.Create_task
+          | _ -> Bot.Update_task (field "uuid")
+        in
+        make [| "bot"; "scheduled"; verb |]
+          (Bot (Bot.Parsed_scheduled {
+            command; name = field "bot"; content = field "content"; scheduled = field "scheduled";
+            repeat = field "repeat"; no_repeat = bool_option_value "no-repeat" options = Some true }))
     | [| "bot"; "listen" |] ->
         let name = option_value "bot" options in
         let workspace =

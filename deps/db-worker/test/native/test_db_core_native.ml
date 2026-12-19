@@ -2697,6 +2697,18 @@ let test_convert_tag_to_page () =
            (Ldb.ref_ids class_ "block/tags"))
   | None -> Alcotest.fail "converted entity missing"
 
+let test_inline_tag_display_boundaries () =
+  let uuid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" in
+  let conn = create_conn_with_blocks
+      ~classes:[ "Project", { default_class with c_uuid = Some uuid } ]
+      ~pages_and_blocks:[] () in
+  let tag = Option.get (entity_at_uuid (db_of conn) uuid) in
+  let token = "#[[" ^ uuid ^ "]]" in
+  let title = token ^ "next " ^ token ^ ", " ^ token ^ " " ^ token in
+  Alcotest.(check string) "only shorten tags at a name boundary"
+    "#[[Project]]next #Project, #Project #Project"
+    (Db_content.id_ref_to_title_ref ~preserve_bracketed_tags:true title [tag])
+
 let test_convert_tag_to_page_preserves_unrelated_inline_tag () =
   let alpha_uuid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
   and beta_uuid = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -4366,6 +4378,7 @@ let cases =
   ; Alcotest.test_case "get-view-filter-data-resolves-filter-options-test" `Quick
       test_get_view_filter_data
   ; Alcotest.test_case "convert-tag-to-page-test" `Quick test_convert_tag_to_page
+  ; Alcotest.test_case "inline-tag-display-boundaries" `Quick test_inline_tag_display_boundaries
   ; Alcotest.test_case "convert-tag-to-page-preserves-unrelated-inline-tag" `Quick
       test_convert_tag_to_page_preserves_unrelated_inline_tag
   ; Alcotest.test_case "validate-block-tag-rejects-invalid-parent-test" `Quick

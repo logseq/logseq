@@ -96,7 +96,8 @@ let rec block_w (b : Model.block) : W.t =
     ; W.Keyword "block/title", W.String b.Model.block_title
     ; W.Keyword "block/children",
       W.List (List.map block_w b.Model.block_children)
-    ] @ Option.to_list (Option.map (fun order_type ->
+    ] @ (if b.block_is_page then [W.Keyword "block/name", W.String b.block_title] else [])
+      @ Option.to_list (Option.map (fun order_type ->
       W.Keyword "logseq.property/order-list-type", W.String order_type) b.block_order_list))
 
 let page_w (p : Model.page) : W.t =
@@ -759,6 +760,23 @@ let test_node_reference_suggestions (h : host) =
   let open_query buffer caret query =
     set_editing ~uuid:"b1" ~buffer ~caret ~base:"";
     Popups_state.open_ac ~tpos:0 ~autopair:false ~query popup Popups_state.Page_ref in
+  set_editing ~uuid:"b1" ~buffer:"Tar" ~caret:3 ~base:"";
+  A.update_model "b1" EM.select_all;
+  Editor_keys.apply_input "b1" (EI.Insert "[");
+  Editor_keys.apply_input "b1" (EI.Insert "[");
+  let* () = h.wait_ms 25 in
+  (match (Popups_state.get popup).Popups_state.ac with
+   | Some ac ->
+       let item = List.nth ac.items ac.chosen in
+       check "a prefix match from the worker does not replace wrapped text"
+         (List.exists (fun it -> it.Popups_state.ai_label = "Target Page") ac.items
+          && item.ai_act = Popups_state.Emit ("[[Tar]]", 0));
+       Popups_state.apply_item popup ac ~meta:false item;
+       check "accepting the wrapped name preserves the selection text"
+         (A.live_buffer "b1" = "[[Tar]]")
+   | None -> check "wrapped text starts a node search" false);
+  Ops.cancel_pending_save ();
+  Popups_state.close_ac popup;
   open_query "[[ Tar ]]" 7 " Tar ";
   let* () = h.wait_ms 25 in
   (match (Popups_state.get popup).Popups_state.ac with
@@ -1195,10 +1213,12 @@ let test_quick_add_resync_preserves_saved_draft (h : host) =
   let previous_worker = !Runtime.worker in
   let uuid = "quick-note" in
   let tag_uuid = "cf8930ea-8c00-40d0-a000-000000000123" in
+  let short_tag_uuid = "cf8930ea-8c00-40d0-a000-000000000125" in
   let bracket_tag_uuid = "cf8930ea-8c00-40d0-a000-000000000124" in
   let bracket_ref = "#[[" ^ bracket_tag_uuid ^ "]]" in
-  let title = "Saved Quick Add draft #[[Project Alpha]] " ^ bracket_ref in
-  let stored_title = "Saved Quick Add draft #[[" ^ tag_uuid ^ "]] " ^ bracket_ref in
+  let title = "Saved Quick Add draft #[[Project Alpha]] #[[Task]]next " ^ bracket_ref in
+  let stored_title = "Saved Quick Add draft #[[" ^ tag_uuid ^ "]] #[["
+    ^ short_tag_uuid ^ "]]next " ^ bracket_ref in
   Quick_add_state.set (fun _ ->
     { page_uuid = Some "quick-page"; blocks = [Test_check.block uuid ""] });
   S.set (fun st ->
@@ -1218,6 +1238,11 @@ let test_quick_add_resync_preserves_saved_draft (h : host) =
         Js.Promise.resolve (W.Map
           [W.kw "block/title", W.String "Project Alpha";
            W.kw "block/name", W.String "project alpha"])
+    | "thread-api/pull", [_; _; W.Array [W.Keyword "block/uuid"; W.Uuid tag]]
+      when tag = short_tag_uuid ->
+        Js.Promise.resolve (W.Map
+          [W.kw "block/title", W.String "Task";
+           W.kw "block/name", W.String "task"])
     | "thread-api/pull", [_; _; W.Array [W.Keyword "block/uuid"; W.Uuid tag]]
       when tag = bracket_tag_uuid ->
         Js.Promise.resolve (W.Map
@@ -1433,6 +1458,55 @@ let test_fast_numbered_enter (h : host) =
     ((editing_now ()).S.uuid = inserted && List.mem "remove-block-property" (op_names ())
      && Option.is_some (S.find inserted) && current_titles () = ["test"; ""; "next"]
      && List.length (List.filter ((=) "insert-blocks") (op_names ())) = 1);
+  reset_editor ();
+  Js.Promise.resolve ()
+
+let test_library_empty_entry_discard_ops (h : host) =
+  let* () = settle h 40 in
+  let stage_library blocks =
+    let p = { (Test_check.page blocks) with Model.page_is_library = true } in
+    h.stage (Some p);
+    Runtime.send (Action.Page_loaded p)
+  in
+  let entry uuid title =
+    { (Test_check.block uuid title) with Model.block_is_page = true }
+  in
+  let discard_delete_ops uuid =
+    List.filter
+      (fun op ->
+        match op with
+        | W.Array
+            [ W.Keyword "delete-blocks"
+            ; W.Array [ W.List ids; opts ] ] ->
+            List.mem (W.Uuid uuid) ids
+            && W.get opts "discard-empty-library-page?" = Some (W.Bool true)
+        | _ -> false)
+      !ops
+  in
+  stage_library [ entry "library-draft" "" ];
+  set_editing ~uuid:"library-draft" ~buffer:"" ~caret:0 ~base:"";
+  install_worker ~repo:h.repo h;
+  Editor_keys.apply_input "library-draft" (EI.Key (EM.key_ev "Enter", false));
+  let* () = h.wait_ms 25 in
+  let* () = settle h 80 in
+  check "Enter on an untouched Library entry exits editing"
+    (S.editing () = None);
+  check "Enter on an untouched Library entry emits a safe discard"
+    (List.length (discard_delete_ops "library-draft") = 1
+     && not (List.mem "insert-blocks" (op_names ())));
+  check "Enter on an untouched Library entry removes the row"
+    (current_titles () = []);
+  reset_editor ();
+  stage_library [ entry "library-existing" "Existing"; entry "library-backspace" "" ];
+  set_editing ~uuid:"library-backspace" ~buffer:"" ~caret:0 ~base:"";
+  install_worker ~repo:h.repo h;
+  Editor_keys.apply_input "library-backspace" (EI.Key (EM.key_ev "Backspace", false));
+  let* () = h.wait_ms 25 in
+  let* () = settle h 80 in
+  check "Backspace on an untouched Library entry emits a safe discard"
+    (List.length (discard_delete_ops "library-backspace") = 1);
+  check "Backspace on an untouched Library entry removes only that row"
+    (current_titles () = [ "Existing" ]);
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -4737,12 +4811,12 @@ let test_tag_alias_completion (h : host) =
     | "thread-api/get-case-page" -> alias
     | "thread-api/convert-page-to-tag" -> converted := true; W.Nil
     | _ -> worker_handler h name args));
-  set_editing ~uuid:"b1" ~buffer:"#Mile" ~caret:5 ~base:"";
-  Popups_state.open_ac ~tpos:0 ~autopair:false popup Popups_state.Tag_search;
+  set_editing ~uuid:"b1" ~buffer:"Notes #Mile " ~caret:12 ~base:"";
+  Popups_state.open_ac ~tpos:6 ~autopair:false popup Popups_state.Tag_search;
   let* () = h.wait_ms 25 in
   (match (Popups_state.get popup).Popups_state.ac with
    | Some ac ->
-       Popups_state.ac_update popup ac "Mile";
+       Popups_state.ac_update popup ac "Mile ";
        let ac = Option.get (Popups_state.get popup).Popups_state.ac in
        (match List.find_opt (fun item -> item.Popups_state.ai_label = "Project -> alias: Milestone") ac.items with
         | Some item -> Popups_state.apply_item popup ac ~meta:false item
@@ -4752,8 +4826,17 @@ let test_tag_alias_completion (h : host) =
   check "choosing a tag alias attaches its source class"
     (List.mem (Ops.set_block_property "b1" "block/tags" (W.Int 42)) !ops);
   check "choosing a tag alias keeps the alias page intact" (not !converted);
+  check "tag attachment saves clean prose while retaining the separator for typing"
+    ((editing_now ()).base = "Notes" && Editor_actions.live_buffer "b1" = "Notes "
+     && not (A.buffer_needs_save "b1" "Notes"));
   Popups_state.close_ac popup;
   Popups_state.active := previous_popup;
+  stage_page h [ Test_check.block "b1" "Notes" ];
+  let* () = Ops.resync_open_editor () in
+  eqs "a matching refresh keeps the tag separator" "Notes " (editing_now ()).buffer;
+  stage_page h [ Test_check.block "b1" "Remote" ];
+  let* () = Ops.resync_open_editor () in
+  eqs "a saved separator does not block remote edits" "Remote" (editing_now ()).buffer;
   reset_editor ();
   Js.Promise.resolve ()
 
@@ -4776,13 +4859,14 @@ let test_tag_creation_failure (h : host) =
     Popups_state.apply_tag popup ac ~existing:None ~inline:false "Atlas"
   in
   choose ();
-  check "tag completion consumes the trigger immediately" (Editor_actions.live_buffer "b1" = "Notes");
+  check "tag completion consumes the trigger and keeps the preceding space"
+    (Editor_actions.live_buffer "b1" = "Notes " && Editor_actions.caret_of "b1" = 6);
   let* () = h.wait_ms 25 in
   check "missing class identity restores the draft"
     (!attempts = 1 && Editor_actions.live_buffer "b1" = "Notes #Atlas");
   ignore (Ops.take_pending_save ());
   choose ();
-  Editor_actions.update_model "b1" (fun m -> Edit_model.splice m 5 5 " pending");
+  Editor_actions.update_model "b1" (fun m -> Edit_model.splice m m.caret m.caret "pending");
   let* () = h.wait_ms 25 in
   check "failed tag creation cannot overwrite later typing"
     (!attempts = 2 && Editor_actions.live_buffer "b1" = "Notes pending");
@@ -4907,6 +4991,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_exit_during_input h in
   let* () = test_fast_numbered_enter h in
   let* () = test_fast_enter_backspace_empty_new_block h in
+  let* () = test_library_empty_entry_discard_ops h in
   let* () = test_delete_merge_next h in
   let* () = test_modified_delete_boundary h in
   let* () = test_continuous_delete_xfail h in

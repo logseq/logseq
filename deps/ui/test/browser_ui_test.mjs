@@ -649,10 +649,11 @@ test('sidebar group headings match the reference and collapse their content', ()
   for (let cycle = 0; cycle < 2; cycle += 1) {
     browser('click', '.sidebar-content-group.recent .hd');
     browser('wait', '--fn', "!document.querySelector('.sidebar-content-group.recent').classList.contains('is-expand')");
-    assert.equal(evaluate("document.querySelector('.sidebar-content-group.recent .bd')"), null,
-      'Collapsed groups must remove interactive rows, including their keyboard targets');
+    browser('wait', '--fn', "document.querySelector('.sidebar-content-group.recent .bd').offsetHeight === 0");
+    assert.equal(evaluate("document.querySelector('.sidebar-content-group.recent .bd').inert"), true,
+      'Collapsed groups must exclude their rows from keyboard navigation');
     browser('click', '.sidebar-content-group.recent .hd');
-    browser('wait', '--fn', "document.querySelector('.sidebar-content-group.recent .bd') !== null");
+    browser('wait', '--fn', "document.querySelector('.sidebar-content-group.recent .bd:not([inert])')?.offsetHeight > 0");
   }
 });
 const assertExited = () => {

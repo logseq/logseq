@@ -86,12 +86,12 @@ let () =
     Fest.equal content (Some "Enter Parent") Fest.expect;
     let* () = Util.move_cursor_to_end env in
     let* () = Keyboard.press_in_editor env "Enter" in
-    let* () = Util.type_in_editor env "Enter Sibling" in
+    let* () = Playwright.press_sequentially (Pw.q env "[data-testid='block editor']:focus") "Enter Sibling" in
     let* () = Util.exit_edit env in
     let* () = Ls_page.goto_page env "Library" in
     let title sel =
       Ls_locator.filter env ~has_text:sel
-        ".ls-page-blocks .block-title-wrap"
+        "#left-container .page-blocks-inner .block-title-wrap"
     in
     let* _ = E2e_assert.is_visible_l ~timeout:15000. (title "Enter Parent") in
     let* _ = E2e_assert.is_visible_l ~timeout:15000. (title "Enter Nested") in
@@ -100,7 +100,7 @@ let () =
       Pw.eval_js env
         "(() => {\n\
         \           const title = (t) => \
-         [...document.querySelectorAll('.ls-page-blocks .block-title-wrap')]\n\
+         [...document.querySelectorAll('#left-container .page-blocks-inner .block-title-wrap')]\n\
         \             .find(el => el.textContent.trim() === t);\n\
         \           const x = (t) => title(t).getBoundingClientRect().x;\n\
         \           return {\n\
@@ -156,3 +156,26 @@ let () =
     let* after = parent_id () in
     Fest.equal after (Api.get_int library "id") Fest.expect;
     Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "library-empty-entries-disappear-on-exit" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* page = Api.ls_api_call env "editor.getPage" [| Api.str "Library" |] in
+      let* () = Pw.eval_js_arg env "uuid => { location.hash = '#/page/' + uuid }"
+          (Option.get (Api.get_string page "uuid")) in
+      let* () = Pw.wait_for env "#library-add-pages" in
+      let draft key =
+        let* () = Pw.click env "#left-container .block-add-button" in
+        let* () = Pw.wait_for env "[data-testid='block editor']:focus" in
+        let* uuid = Util.editing_uuid env in
+        let uuid = Option.get uuid in
+        let* () = Pw.press_all env [key] in
+        let* () = E2e_assert.have_count ~timeout:5000. env
+            ("#left-container [blockid='" ^ uuid ^ "']") 0 in
+        let* block = Api.ls_api_call env "editor.getBlock" [| Api.str uuid |] in
+        Fest.equal (Js.Json.test block Js.Json.Null) true Fest.expect;
+        Js.Promise.resolve ()
+      in
+      let* () = draft "Enter" in
+      let* () = draft "Escape" in
+      Fixtures.validate_graph env))

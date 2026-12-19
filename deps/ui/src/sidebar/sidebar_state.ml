@@ -1737,8 +1737,12 @@ let on_doc_keydown st (ev : Ui_services.ev) =
 
 let init (ms : Model.t Signal.signal) : t =
   match !st_ref with
-  | Some st -> st
-  | None ->
+  (* singleton in production, but its signals belong to the mounting
+     app's scheduler — a second app in the same process (test harnesses
+     boot several) must re-create it or reactives combining its signals
+     with the new app's die inside their dynamic segments *)
+  | Some st when (match !model_signal with Some prev -> prev == ms | None -> false) -> st
+  | _ ->
       let owner = (Signal.signal_owner (ms)) in
       let st =
         { favorites = Signal.state owner []

@@ -435,8 +435,12 @@ let close_active_workspace st =
 
 let init (ms : Model.t Signal.signal) : t =
   match !st_ref with
-  | Some st -> st
-  | None ->
+  (* the state is a process-wide singleton in production, but its signals
+     belong to the mounting app's scheduler — a second app in the same
+     process (test harnesses boot many) must re-create it or the reactive
+     combinators mixing both schedulers throw *)
+  | Some st when (match !model_signal with Some prev -> prev == ms | None -> false) -> st
+  | _ ->
       let owner = Signal.signal_owner ms in
       let st =
         {

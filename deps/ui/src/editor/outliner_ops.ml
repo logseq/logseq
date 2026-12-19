@@ -290,7 +290,18 @@ let block_map_parsed ?page uuid title =
   invalidate_autosave uuid;
   block_map_parsed_source ?page ~origin_repo ~source:(source_block uuid) uuid title
 
+(* An acknowledged tag separator belongs to the live editor. A matching
+   refresh should leave it intact and a block move should save the base. *)
+let editor_is_clean (e : S.editing) =
+  e.buffer = e.base ||
+  (Option.is_none (pending_autosave_revision e.uuid)
+   && trim_title e.uuid e.buffer = e.base)
+
 let save_block_parsed ?(retract_attributes = true) uuid title =
+  let title = match S.editing () with
+    | Some e when e.uuid = uuid && e.buffer = title && editor_is_clean e -> e.base
+    | _ -> title
+  in
   let* bm = block_map_parsed uuid title in
   let opts = if retract_attributes then []
     else [kw "retract-attributes?" (Wire.Bool false)] in
@@ -320,8 +331,13 @@ let insert_blocks ?(bottom = false) ?replace_empty_target
               kw "replace-empty-target?" (Wire.Bool replace)) replace_empty_target))
     ]
 
-let delete_blocks uuids =
-  op "delete-blocks" [ uuids_list uuids; Wire.Map [] ]
+let delete_blocks ?(discard_empty_library_page = false) uuids =
+  let opts =
+    if discard_empty_library_page then
+      Wire.Map [ kw "discard-empty-library-page?" (Wire.Bool true) ]
+    else Wire.Map []
+  in
+  op "delete-blocks" [ uuids_list uuids; opts ]
 
 let paste_blocks blocks target_uuid ~cut ~sibling ~replace_empty =
   op "insert-blocks"
@@ -1358,8 +1374,12 @@ let save_pending_result ?current ?(refresh_quick_add = true) save =
       if context_current save.context && Option.is_some save.editor then
         S.set_silent (fun st ->
             match st.S.editing, save.editor with
-            | Some e, Some origin when e.uuid = save.uuid && e.buffer = save.title
-                && e.epoch == origin.epoch ->
+            | Some e, Some origin when e.uuid = save.uuid && e.epoch == origin.epoch
+                && (e.buffer = save.title
+                    (* A tag can commit trimmed prose while its editor keeps
+                       the space before the trigger for continued typing. *)
+                    || (not save.source && e.buffer = origin.buffer
+                        && String.trim e.buffer = save.title)) ->
                 { st with S.editing = Some { e with S.base = save.title } }
             | _ -> st)
     end;
@@ -2089,6 +2109,9 @@ let resume_pending_save () =
     | None -> ()
 
 
+let tag_ends_at source stop =
+  stop = String.length source || Title_refs.is_name_end source.[stop]
+
 (* Rewrite page UUIDs to editable names; block references retain identity.
    Reuse metadata loaded by the renderer and resolve only cache misses. *)
 let title_for_edit (title : string) : string Js.Promise.t =
@@ -2144,7 +2167,7 @@ let title_for_edit (title : string) : string Js.Promise.t =
               | None -> ()
               | Some t ->
                   let bare_tag =
-                    has_hash && not (String.exists Title_refs.is_name_end t)
+                    has_hash && tag_ends_at title e && not (String.exists Title_refs.is_name_end t)
                   in
                   let bracketed_end = t ^ "]]" in
                   (* Keep the UUID if the label would close the ref early. *)
@@ -2239,7 +2262,7 @@ let resync_open_editor ?(force = false) () : unit Js.Promise.t =
   match S.editing () with
   | None -> Js.Promise.resolve ()
   | Some e when S.is_draft e -> Js.Promise.resolve ()
-  | Some e when e.scope = "quick-add" && not force && e.buffer <> e.base ->
+  | Some e when e.scope = "quick-add" && not force && not (editor_is_clean e) ->
       Js.Promise.resolve ()
   | Some e -> (
       let* block = block_for_editor_resync context e in
@@ -2266,7 +2289,7 @@ let resync_open_editor ?(force = false) () : unit Js.Promise.t =
              display override. *)
           let* canonical_caught_up =
             if not force && context_current context
-               && e.S.buffer = e.S.base && e.S.buffer <> title
+               && editor_is_clean e && e.S.base <> title
                && Option.is_some override
             then
               let base = normalized_title e.uuid e.S.base in
@@ -2284,7 +2307,7 @@ let resync_open_editor ?(force = false) () : unit Js.Promise.t =
                     force it — the user asked for the revert even when an
                     unsaved edit is in flight *)
           if not canonical_caught_up && context_current context
-             && (force || (e.S.buffer = e.S.base)) && e.S.buffer <> title
+             && (force || (editor_is_clean e && e.S.base <> title)) && e.S.buffer <> title
           then
             (* Geometry may replace the model without superseding input. *)
             S.set (fun st ->

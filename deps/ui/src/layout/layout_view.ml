@@ -238,8 +238,6 @@ let pane_body _st (leaf : L.leaf) =
               (Runtime.signal_get sst.Sidebar_state.items)
           with
           | Some it ->
-              let repo = Runtime.repo () in
-              ensure_source ~scope ~repo it.Sidebar_state.blocks;
               scroll ~key ~orientation:`vertical ~grow:1. ~min_height:0 ~min_width:0
                 ~style_class:"scrollbar-spacing"
                 ~accessibility_identifier:(Printf.sprintf "pscroll-%d" leaf.leaf_id)
@@ -264,8 +262,6 @@ let pane_body _st (leaf : L.leaf) =
   | _ -> (
       match Pane_items.find_item leaf.leaf_id with
       | Some it ->
-          let repo = Runtime.repo () in
-          ensure_source ~scope ~repo it.Sidebar_state.blocks;
           scroll ~key ~orientation:`vertical ~grow:1. ~min_height:0 ~min_width:0
             ~style_class:"scrollbar-spacing"
             ~accessibility_identifier:(Printf.sprintf "pscroll-%d" leaf.leaf_id)
@@ -292,18 +288,15 @@ let pane_body _st (leaf : L.leaf) =
                            else None
                          in
                          let blocks =
-                           Logseq_el.own ctx
-                             (Signal.map
-                                (fun (items : Sidebar_state.item list) ->
-                                  match
-                                    List.find_opt
-                                      (fun (candidate : Sidebar_state.item) ->
-                                        candidate.Sidebar_state.key = it.Sidebar_state.key)
-                                      items
-                                  with
-                                  | Some current -> current.Sidebar_state.blocks
-                                  | None -> [])
-                                (Signal.value sst.Sidebar_state.items))
+                           (* natively-mapped pane items never join the
+                              legacy items list: their blocks publish into
+                              the per-leaf source pane_items registered
+                              when the item loaded *)
+                           match Pane_items.blocks_signal leaf.leaf_id with
+                           | Some sig_ -> Logseq_el.own ctx sig_
+                           | None ->
+                               Logseq_el.own ctx
+                                 (Signal.constant ctx.Lui_ui.ui_scheduler [])
                          in
                          Right_sidebar_view.item_body ?search ~blocks sst 0 it)
                    | None -> blocks_body ~key:(key ^ "-bd") scope it) ] ]

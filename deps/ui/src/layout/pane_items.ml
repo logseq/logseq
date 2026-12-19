@@ -18,6 +18,102 @@ let find_item leaf_id = Hashtbl.find_opt items leaf_id
 
 let pane_scope leaf_id = Printf.sprintf "pane-%d" leaf_id
 
+(* ---------- per-leaf reactive block sources ----------
+   natively-mapped pane/strip items never enter the legacy sidebar items
+   list, so the reactive blocks derivation that list provides cannot
+   see them. Each leaf instead owns the same machinery sidebar_state
+   gives legacy items: a registered outliner block source whose publish
+   path writes back into a per-leaf signal the pane view reads. Without
+   this the strip card renders its properties/linked references but an
+   empty document tree, and edits neither write nor propagate. *)
+type leaf_source =
+  { repo : string
+  ; blocks : Model.block list ref
+  ; state : Model.block list Signal.state
+  ; unregister : unit -> unit
+  }
+
+let leaf_sources : (pane_cache_key, leaf_source) Hashtbl.t = Hashtbl.create 8
+let scheduler_ref : Signal.scheduler option ref = ref None
+
+let blocks_signal leaf_id =
+  match Hashtbl.find_opt leaf_sources leaf_id with
+  | Some src -> Some (Signal.value src.state)
+  | None -> None
+
+let publish_leaf_blocks leaf_id src next =
+  src.blocks := next;
+  (match Hashtbl.find_opt items leaf_id with
+   | Some it ->
+       Hashtbl.replace items leaf_id
+         { it with
+           Sidebar_state.blocks = next
+         ; page =
+             Option.map
+               (fun page -> { page with Model.page_blocks = next })
+               it.Sidebar_state.page
+         }
+   | None -> ());
+  Runtime.signal_set src.state next
+
+let ensure_leaf_source leaf_id ~repo (it : Sidebar_state.item) =
+  match Hashtbl.find_opt leaf_sources leaf_id with
+  | Some src when src.repo = repo ->
+      (* a refresh landed new blocks: keep optimistic local edits the
+         same way sidebar_state's refresh merge does *)
+      let merged = Model.merge_blocks !(src.blocks) it.Sidebar_state.blocks in
+      src.blocks := merged;
+      (match Hashtbl.find_opt items leaf_id with
+       | Some cur ->
+           Hashtbl.replace items leaf_id
+             { cur with
+               Sidebar_state.blocks = merged
+             ; page =
+                 Option.map
+                   (fun page -> { page with Model.page_blocks = merged })
+                   cur.Sidebar_state.page
+             }
+       | None -> ());
+      Runtime.signal_set src.state merged
+  | _ ->
+      (match Hashtbl.find_opt leaf_sources leaf_id with
+       | Some old -> old.unregister ()
+       | None -> ());
+      match !scheduler_ref with
+      | None -> ()
+      | Some scheduler ->
+          let blocks = ref it.Sidebar_state.blocks in
+          let state = Signal.state scheduler it.Sidebar_state.blocks in
+          let focused_root =
+            match it.Sidebar_state.kind with
+            | "block" | "block-ref" -> it.Sidebar_state.uuid
+            | _ -> None
+          in
+          (* the view derives its editing scope from the rekeyed item
+             through Sidebar_state.item_scope ("sidebar-pane-N") — the
+             source must register under the same scope or edits, collapse
+             keys and selection lookup in the pane find nothing *)
+          let scope = Sidebar_state.item_scope it in
+          let unregister =
+            Editor_state.register_block_source ~scope ~kind:Editor_state.Outliner
+              ?focused_root
+              ~publish_blocks:(fun next ->
+                match Hashtbl.find_opt leaf_sources leaf_id with
+                | Some current -> publish_leaf_blocks leaf_id current next
+                | None -> ())
+              (fun () ->
+                if Runtime.repo () = repo then !blocks else [])
+          in
+          let src = { repo; blocks; state; unregister } in
+          Hashtbl.replace leaf_sources leaf_id src
+
+let drop_leaf_source leaf_id =
+  match Hashtbl.find_opt leaf_sources leaf_id with
+  | Some src ->
+      src.unregister ();
+      Hashtbl.remove leaf_sources leaf_id
+  | None -> ()
+
 let rekey_item leaf_id (it : Sidebar_state.item) =
   { it with Sidebar_state.key = pane_scope leaf_id }
 
@@ -87,7 +183,11 @@ let load_pane st leaf_id payload =
   (match Hashtbl.find_opt payloads key with
    | Some p when p <> payload ->
        Hashtbl.remove items key;
-       Hashtbl.remove loading key
+       Hashtbl.remove loading key;
+       (* a navigation reuses the leaf for a different document — merging
+          the previous payload's blocks into the new item would corrupt
+          both, so the block source starts over *)
+       drop_leaf_source key
    | _ -> ());
   Hashtbl.replace payloads key payload;
   if (not (Hashtbl.mem items key)) && not (Hashtbl.mem loading key) then
@@ -105,7 +205,16 @@ let load_pane st leaf_id payload =
            Hashtbl.remove loading key;
            (match item with
             | Some it when st.Layout_state.repo = Some repo ->
-                Hashtbl.replace items key (rekey_item leaf_id it);
+                let rekeyed = rekey_item leaf_id it in
+                Hashtbl.replace items key rekeyed;
+                (match payload with
+                 | L.Sidebar_item _ ->
+                     (* passthrough kinds read their blocks live from the
+                        legacy items list, which sidebar_state already gives
+                        reactive sources — a second source here would
+                        double-publish edits *)
+                     ()
+                 | _ -> ensure_leaf_source leaf_id ~repo rekeyed);
                 Runtime.signal_set st.Layout_state.gen
                   (Runtime.signal_get st.Layout_state.gen + 1);
                 (* re-anchor the pane's scroll position once content is
@@ -153,9 +262,21 @@ let ensure_loads st =
   if st.Layout_state.repo <> !seen_repo then begin
     seen_repo := st.Layout_state.repo;
     Hashtbl.reset items;
-    Hashtbl.reset loading
+    Hashtbl.reset loading;
+    Hashtbl.iter (fun _ src -> src.unregister ()) leaf_sources;
+    Hashtbl.reset leaf_sources
   end;
+  (* drop sources of closed leaves so their edits stop writing and the
+     registrations do not accumulate *)
   let layout = Runtime.signal_get st.Layout_state.layout in
+  let live = Hashtbl.create 8 in
+  let mark (leaf : L.leaf) = Hashtbl.replace live leaf.leaf_id () in
+  List.iter mark (L.all_leaves layout);
+  List.iter mark layout.strip;
+  List.iter (fun (f : L.floating) -> mark f.flo_leaf) (L.active layout).L.floating;
+  Hashtbl.iter
+    (fun leaf_id _ -> if not (Hashtbl.mem live leaf_id) then drop_leaf_source leaf_id)
+    (Hashtbl.copy leaf_sources);
   let walk (leaf : L.leaf) = load_pane st leaf.leaf_id leaf.L.payload in
   List.iter walk (L.all_leaves layout);
   List.iter walk layout.strip;
@@ -178,8 +299,11 @@ let refresh_all st =
                   (let* fresh = Sidebar_state.refresh_item repo it in
                    Hashtbl.remove loading key;
                    if st.Layout_state.repo = Some repo then (
-                     Hashtbl.replace items key
-                       (rekey_item key fresh);
+                     let rekeyed = rekey_item key fresh in
+                     Hashtbl.replace items key rekeyed;
+                     (match Hashtbl.find_opt payloads key with
+                      | Some (L.Sidebar_item _) -> ()
+                      | _ -> ensure_leaf_source key ~repo rekeyed);
                      Runtime.signal_set st.Layout_state.gen
                        (Runtime.signal_get st.Layout_state.gen + 1));
                    Js.Promise.resolve ()))
@@ -190,6 +314,7 @@ let hook_installed = ref false
 
 (* follow graph switches: pane content is per-repo *)
 let init st =
+  scheduler_ref := Some (Signal.signal_owner (Signal.value st.Layout_state.layout));
   ignore
     (Signal.subscribe ~emit_initial:true (Signal.value st.Layout_state.layout)
        (fun _ -> ensure_loads st));

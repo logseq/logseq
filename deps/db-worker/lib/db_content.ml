@@ -30,12 +30,22 @@ let get_matched_ids (content : string) : string list =
     (fun acc u -> if u <> "" && not (List.mem u acc) then acc @ [ u ] else acc)
     [] (loop 0 [])
 
+(* Match the editor's Title_refs.is_name_end. A display title can be
+   edited again, so shortening #[[tag]]next would change the tag. *)
+let tag_ends_at s stop =
+  stop = String.length s ||
+  match s.[stop] with
+  | ' ' | '\t' | '\n' | '\r' | '#' | '[' | ']' | '(' | ')' | '{' | '}'
+  | '<' | '>' | '"' | '\'' | '`' | ',' | ';' | '|' | '^' -> true
+  | _ -> false
+
 (* Literal replacement. Display titles can leave tagged occurrences intact. *)
-let replace_all ?(skip_tagged = false) s ~pattern ~replacement =
+let replace_all ?(skip_tagged = false) ?(require_tag_end = false) s ~pattern ~replacement =
   let n = String.length s and m = String.length pattern in
   let b = Buffer.create n in
   let rec loop i =
     if i + m <= n && String.sub s i m = pattern
+       && (not require_tag_end || tag_ends_at s (i + m))
        && not (skip_tagged && i > 0 && s.[i - 1] = '#') then begin
       Buffer.add_string b replacement;
       loop (i + m)
@@ -93,7 +103,8 @@ let id_ref_to_title_ref ?(preserve_bracketed_tags = false)
             in
             let c =
               if not keep_tag && not (contains_space title) then
-                replace_all c ~pattern:("#" ^ page_ref u)
+                replace_all ~require_tag_end:preserve_bracketed_tags c
+                  ~pattern:("#" ^ page_ref u)
                   ~replacement:("#" ^ title)
               else c
             in
