@@ -94,8 +94,12 @@ let () =
           let* () =
             Pw.click env "div[data-testid='page title'] .block-title-wrap"
           in
-          let* () = Util.move_cursor_to_end env in
-          let* () = Util.press_seq env (" #" ^ tag_name) in
+          let* () = Pw.wait_for env "[data-testid='page title'] .editor-wrapper textarea:focus" in
+          let* () = Keyboard.press_in_editor ~delay:30. env "End" in
+          let* () = Util.press_seq env " " in
+          let* draft = Pw.eval_js env "logseq.api.get_editing_block_content()" in
+          Fest.equal draft (page_name ^ " ") Fest.expect;
+          let* () = Util.press_seq env ("#" ^ tag_name) in
           let* _ =
             E2e_assert.is_visible_l
               (Ls_locator.filter env ~has_text:tag_name
@@ -304,7 +308,7 @@ let () =
     let choose ~original ~suffix ~edit ~expected key =
       let* () = Pw.click env
         (Printf.sprintf "%s .block-title-wrap:has-text('%s')" title original) in
-      let* () = Pw.wait_for env ".editor-wrapper textarea" in
+      let* () = Pw.wait_for env "[data-testid='page title'] .editor-wrapper textarea:focus" in
       let* () = Keyboard.press_in_editor ~delay:30. env "End" in
       let rec move_left = function
         | 0 -> Js.Promise.resolve ()
