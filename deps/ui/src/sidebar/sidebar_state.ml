@@ -1637,12 +1637,15 @@ let page_ref_destination el =
       | Some u when u <> "" -> Some u
       | _ -> el.Ui_services.attr "data-ref"
 
-(* reference-click modifier vocabulary (Obsidian-aligned):
+(* reference-click modifier vocabulary (Obsidian/browser-aligned):
    plain — navigate the current pane in place
-   alt   — new workspace (header tab)
-   shift — right strip *)
-let activate_page_ref_gesture st ~ctrl:_ ~shift ~meta:_ ~alt ref_ =
-  if alt then begin
+   mod   — new workspace (header tab): cmd on macOS, ctrl elsewhere.
+           ctrl+click is macOS's right-click, so the platform picks the key
+   shift — right strip (long-standing Logseq vocabulary)
+   alt+enter stays the cmdk new-tab path, matching browser address bars *)
+let activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt:_ ref_ =
+  let mod_ = if Ui_services.env_is_mac () then meta else ctrl in
+  if mod_ then begin
     Page_ops.cancel_title_navigation ();
     (match !Layout_state.st_ref with
       | Some lst -> Layout_state.open_in_new_workspace lst (Layout_model.Page ref_)

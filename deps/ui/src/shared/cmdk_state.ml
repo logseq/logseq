@@ -18,6 +18,11 @@ let nav_back_hook : (unit -> unit) ref = ref (fun () -> Ui_services.nav_back ())
    handled, false falls back to the route hash *)
 let page_nav_hook : (string -> bool) ref = ref (fun _ -> false)
 let nav_fwd_hook : (unit -> unit) ref = ref (fun () -> Ui_services.nav_forward ())
+(* installed by Layout_state.init — header-tab workspace commands *)
+let workspace_new_hook : (unit -> unit) ref = ref (fun () -> ())
+let workspace_close_hook : (unit -> unit) ref = ref (fun () -> ())
+let workspace_cycle_hook : (int -> unit) ref = ref (fun _ -> ())
+let workspace_index_hook : (int -> unit) ref = ref (fun _ -> ())
 
 module Find_in_page = struct
   type state =
@@ -1708,6 +1713,19 @@ let shortcut_action cid : (unit -> unit) option =
   | "misc/copy" -> Some (fun () -> st.svs.Svs.copy_selection ())
   | "go/backward" -> Some (fun () -> !nav_back_hook ())
   | "go/forward" -> Some (fun () -> !nav_fwd_hook ())
+  | "tabs/new" -> Some (fun () -> !workspace_new_hook ())
+  | "tabs/close" -> Some (fun () -> !workspace_close_hook ())
+  | "tabs/next" -> Some (fun () -> !workspace_cycle_hook 1)
+  | "tabs/prev" -> Some (fun () -> !workspace_cycle_hook (-1))
+  | "tabs/select-1" -> Some (fun () -> !workspace_index_hook 0)
+  | "tabs/select-2" -> Some (fun () -> !workspace_index_hook 1)
+  | "tabs/select-3" -> Some (fun () -> !workspace_index_hook 2)
+  | "tabs/select-4" -> Some (fun () -> !workspace_index_hook 3)
+  | "tabs/select-5" -> Some (fun () -> !workspace_index_hook 4)
+  | "tabs/select-6" -> Some (fun () -> !workspace_index_hook 5)
+  | "tabs/select-7" -> Some (fun () -> !workspace_index_hook 6)
+  | "tabs/select-8" -> Some (fun () -> !workspace_index_hook 7)
+  | "tabs/select-last" -> Some (fun () -> !workspace_index_hook 8)
   | "sidebar/clear" -> Some st.svs.Svs.sidebar_clear
   | "sidebar/close-top" -> Some st.svs.Svs.sidebar_close_top
   | "ui/toggle-contents" -> Some st.svs.Svs.sidebar_ensure_contents
