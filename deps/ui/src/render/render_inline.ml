@@ -92,6 +92,10 @@ let title_span ?key ?(attrs = []) ~style_class children =
    hover previews (popups_view a[data-ref]) and cljs-parity selectors
    (a.tag[data-ref][data-uuid][draggable] > span; link's
    .lui-link-content satisfies the child span) *)
+let reference_hover =
+  [ Ui_components.Prop.hover_background "var(--lx-accent-03, var(--ls-tertiary-background-color))"
+  ; Ui_components.Prop.hover_foreground "var(--lx-accent-12, var(--ls-link-text-hover-color))" ]
+
 let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
  Lui_elements.scoped (fun context ->
   let name = String.trim name in
@@ -139,8 +143,7 @@ let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
         ; Ui_components.Prop.line_height "1.42857" ] element
     else
       Ui_components.with_props
-        ([ Ui_components.Prop.hover_foreground
-             "var(--lx-accent-11, var(--ls-link-text-hover-color))" ]
+        (reference_hover
          @ if native then [] else [ Ui_components.Prop.position `relative ])
   in
   (match uuid_sig with
@@ -2521,7 +2524,9 @@ and try_bracket ~find ~refs ~self ~table ~query_function s i =
                        (Option.value alias_label ~default:target,
                         target_start, target_end) )
              | None ->
-                 let label_content = parse ~refs ~self ~table ?query_function label in
+                 (* Keep the outer link as the only navigation target. The
+                    text-only tag renderer also handles stored #[[uuid]] labels. *)
+                 let label_content = parse ~refs ~self ~table:true ?query_function label in
                  Some
                    ( (* The link accepts standard children. A transparent row
                         keeps rich label nodes inside the clickable link. *)
@@ -2618,10 +2623,7 @@ and resolved_ref ?label ~refs ~self ?(table = false) uuid : t =
         in
         let reference_link =
           Ui_components.with_props
-               [ ( Ui_components.Prop.hover_foreground
-                     "var(--lx-accent-11, \
-                      var(--ls-link-text-hover-color))" )
-               ; Ui_components.Prop.position `relative ]
+               (Ui_components.Prop.position `relative :: reference_hover)
                (link ~url:"#" ~target:`self_
                   ~style_class:"preview-ref-link page-ref"
                   ~foreground:
