@@ -28,6 +28,12 @@ let normalize key =
 
 let of_event ev = normalize (Option.value ~default:"" ev.Ui_services.key)
 
+(* Command on macOS and Control elsewhere are the platform shortcut modifier. *)
+let canonical_stroke ms key =
+  let primary = if Ui_services.env_is_mac () then "meta" else "ctrl" in
+  let ms = List.map (fun m -> if m = primary then "mod" else m) ms in
+  String.concat "+" (List.sort_uniq compare ms @ [key])
+
 (* Shift alone still produces text. Named keyboard keys use ASCII names,
    while a text key can be a multi-byte character or a grapheme. *)
 let is_text ~key ~meta ~ctrl ~alt =
