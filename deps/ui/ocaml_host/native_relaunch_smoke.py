@@ -29,9 +29,9 @@ def check_relaunch(source, root, managed=False):
     metadata = plistlib.loads(info.read_bytes())
     metadata["CFBundleIdentifier"] = "com.logseq.reopen." + root.name
     state = root / "Library/Application Support/logseq" if managed else root / "state"
-    state.mkdir(parents=True)
+    state.mkdir(mode=0o700, parents=True)
     for folder in ("graphs", "root"):
-        (root / folder).mkdir()
+        (root / folder).mkdir(mode=0o700)
     env = dict(LOGSEQ_UI_STATE_DIR=str(root / "state"), LOGSEQ_GRAPHS_DIR=str(root / "graphs"),
                LOGSEQ_ROOT_DIR=str(root / "root"), LOGSEQ_NO_LOGIN_DAEMON="1")
     if managed:
@@ -66,8 +66,17 @@ def check_relaunch(source, root, managed=False):
         if managed:
             check_recovery(app, state, env, fifo, processes)
             return
+        with subprocess.Popen([app / "Contents/MacOS/LogseqNative", "--capture-parent-pipe",
+                               "--quick-capture"], env={**os.environ, **env, "LOGSEQ_NATIVE_TEST_DIR": str(root)},
+                              stdin=subprocess.PIPE) as panel:
+            try:
+                smoke = Path(__file__).with_name("native_test_control_smoke.mjs")
+                subprocess.run(["node", smoke, root / "control.sock", "--quick-capture"], check=True, timeout=60)
+            finally:
+                panel.stdin.close()
+                if panel.wait(timeout=5) != 0:
+                    raise RuntimeError("First capture exited abnormally")
         reopen()
-        wait_for(lambda: (root / "graphs/Demo/db.sqlite").exists(), "Missing test graph")
         quit_main()
         reopen()
         quit_main()
