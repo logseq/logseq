@@ -417,9 +417,10 @@ let capture_editor_impl ?selected_override ?editing_transform ~id () =
             | Some value ->
                 let wire = match Hashtbl.find schemas ident, value with
                   | Some property, Number_value number
-                    when Wire.get property "logseq.property/type" = Some (Wire.kw "datetime")
-                      && Float.floor number = number && Float.abs number <= 8640000000000000. ->
-                      Wire.Int64 (Int64.of_float number)
+                    when Wire.get property "logseq.property/type" = Some (Wire.kw "datetime") ->
+                      if Float.floor number <> number || Float.abs number > 8640000000000000.
+                      then stop Invalid_request
+                      else Wire.Int64 (Int64.of_float number)
                   | _ -> fst (property_value value) in
                 Some (Wire.Array [Wire.kw "set-block-property";
                   Wire.Array [Wire.Uuid uuid; Wire.kw ident; wire]])) changes) requests in
