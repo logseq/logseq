@@ -243,8 +243,7 @@ let references node uuid =
     List.exists (fun ref_ -> Edn_util.get_string ref_ "block/uuid" = Some uuid) (values refs))
     (Edn_util.get node.raw "block/refs")
 
-let scheduled_task_label = {js|[查看定时任务]|js}
-let scheduled_task_link uuid = scheduled_task_label ^ "([[" ^ uuid ^ "]])"
+let scheduled_task_link uuid = "[View scheduled task]([[" ^ uuid ^ "]])"
 
 let journal config repo ~(bot_page : page) =
   journal_page config repo (journal_day (Time.now ())) >>= function
