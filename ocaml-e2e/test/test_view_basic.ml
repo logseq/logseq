@@ -287,6 +287,43 @@ let () =
       let* _ = E2e_assert.is_visible_l (has_text env "Selected: 150" ".table-action-bar") in
       Fixtures.validate_graph env))
 
+external set_viewport_size : Playwright.page -> 'a Js.t -> unit Js.Promise.t =
+  "setViewportSize" [@@mel.send]
+
+let () =
+  Fest.Promise.test "all-pages-resize-starts-at-the-rendered-column-width" (fun () ->
+    let check_width width =
+      Fixtures.with_page_open (fun env ->
+        let page = Pw.page env in
+        let* () = set_viewport_size page [%mel.obj { width; height = 680 }] in
+        let* _ = Api.ls_api_call env "editor.createPage" [| Api.str "Resize sample" |] in
+        let* _ = Api.ls_api_call env "app.pushState" [| Api.str "all-pages"; Api.obj [] |] in
+        let column = has_text env "Backlinks" ".ls-all-pages .ls-table-header-cell" in
+        let measure () =
+          let* _ = E2e_assert.is_visible_l column in
+          let* rect = Playwright.bounding_box column in
+          Js.Promise.resolve (Playwright.box_width (Option.get (Js.Nullable.toOption rect))) in
+        let drag delta =
+          let* before = measure () in
+          let* x, y = Pw.bounding_xy_l (Pw.sub column ".ls-table-resize-handle") in
+          let mouse = Playwright.page_mouse page in
+          let* () = Playwright.mouse_move mouse (x +. 1.5) (y +. 16.) in
+          let* () = Playwright.mouse_down mouse in
+          let* () = Playwright.mouse_move_opts mouse (x +. 1.5 +. delta) (y +. 16.)
+            [%mel.obj { steps = 6 }] in
+          let* () = Playwright.mouse_up mouse in
+          let* after = measure () in
+          Fest.equal after (Float.round before +. delta) Fest.expect;
+          Js.Promise.resolve after in
+        let* saved = drag 10. in
+        let* () = Pw.refresh env in
+        let* restored = measure () in
+        Fest.equal restored saved Fest.expect;
+        let* _ = drag (-7.) in
+        Fixtures.validate_graph env) in
+    let* () = check_width 960 in
+    check_width 1440)
+
 let () =
   Fest.Promise.test "all-pages-backlink-counts-at-the-scan-limit" (fun () ->
     Fixtures.with_page_open (fun env ->

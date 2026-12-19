@@ -1084,7 +1084,15 @@ let header_cell_id ?group_key inst (c : V.column) =
   let group = match group_key with Some key -> key ^ "-" | None -> "" in
   "vhc-" ^ string_of_int inst.V.id ^ "-" ^ group ^ c.V.c_id
 
-let resize_handle inst (c : V.column) : t =
+let resize_handle ?group_key inst (c : V.column) : t =
+ (* Read geometry once at pointer-down. An unsized column has a grow
+    weight, so its configured width is not the visible drag origin. *)
+ let start_width s =
+   if inst.V.kind = V.KAllPages && flex_column inst c && not (V.Smap.mem c.V.c_id s.V.sized) then
+     Option.bind (Ui_services.dom_by_id (header_cell_id ?group_key inst c)) (fun header ->
+       let _, _, width, _ = header.Ui_services.rect () in
+       if width > 0. then Some (int_of_float (Float.round width)) else None)
+   else Some (column_width s c) in
  Lui_elements.custom (fun context parent ->
   let mounted_node = ref None in
   let finish owner commit =
@@ -1123,8 +1131,9 @@ let resize_handle inst (c : V.column) : t =
         ~on_pointer_down:(fun detail ->
           if detail.L.button = 0 then
               let owner = Option.get !mounted_node in
-              V.update inst (fun s -> V.start_table_resize s ~owner
-                ~column:c.V.c_id ~x:detail.L.x ~width:(column_width s c)))
+              Option.iter (fun width ->
+                V.update inst (fun s -> V.start_table_resize s ~owner
+                  ~column:c.V.c_id ~x:detail.L.x ~width)) (start_width (V.get inst)))
         ~on_pointer_move:(fun detail ->
               let owner = Option.get !mounted_node in
               V.update inst (fun s -> V.move_table_resize s ~owner ~x:detail.L.x))
@@ -1200,7 +1209,7 @@ let header_cell ?rows ?start_drag ?drag_pointer ?group_key inst (c : V.column) :
                 [ Ui_components.with_props
                     [ Ui_components.Prop.overflow `hidden ]
                     (header_button inst c)
-                ; resize_handle inst c ]))
+                ; resize_handle ?group_key inst c ]))
       in
       cell)
 
