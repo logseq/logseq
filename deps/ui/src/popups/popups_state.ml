@@ -18,10 +18,11 @@ module U = I18n
 
 type ac_kind =
     Slash | Page_ref | Page_embed | Block_ref | Tag_search
-  | Template_search | Embed_ref
+  | Template_search | Embed_ref | Emoji_search
 type item_action =
   | Journal of string * bool
   | Emit of string * int (* ls:editor-insert {text, back} *)
+  | Insert_emoji of string
   | Emit_exit of string (* ls:editor-insert {text, exit} — cljs clear-edit! *)
   | Switch of ac_kind (* reopen as another autocomplete *)
   | Editor_cmd of string (* ls:editor-command {command, block, from, to} *)
@@ -357,13 +358,17 @@ let any_open () =
   || Properties_state.overlay_open ()
   || !Runtime.editor_popup_open
 
+(* While the picker loads, the previous rows are visible but cannot be
+   selected. Let the editor handle navigation and block splits. *)
+let emoji_pending ac = ac.kind = Emoji_search && ac.items = []
+
 (* popup bound to the block currently being edited (unanchored popups
    like cmdk-spawned search count as attached too) *)
 let ac_attached () =
   match !active with
   | Some t -> (
       match (get t).ac with
-      | Some ac -> ac_has_editor ac
+      | Some ac -> ac_has_editor ac && not (emoji_pending ac)
       | None -> false)
   | None -> false
 
@@ -494,19 +499,20 @@ let fetch_preview repo name : preview_content Js.Promise.t =
 
 let ac_class_of_kind = function
   | Slash -> "cp__commands-slash"
-  | Page_ref | Page_embed | Tag_search | Template_search | Embed_ref
+  | Page_ref | Page_embed | Tag_search | Template_search | Embed_ref | Emoji_search
       -> "black"
   | Block_ref -> "ac-block-search"
 ;;
 
 let trigger_len_of_kind = function
-  | Slash | Tag_search | Template_search -> 1
+  | Slash | Tag_search | Template_search | Emoji_search -> 1
   | Page_ref | Page_embed | Block_ref -> 2
   | Embed_ref -> 0 (* only reachable via Switch — no typed trigger *)
 
 (* cljs data-editor-popup-ref values drive popup sizing in editor.css *)
 let popup_ref_of_kind = function
   | Slash -> "commands"
+  | Emoji_search -> "emoji-search"
   | Page_ref | Page_embed | Embed_ref | Template_search -> "page-search"
   | Block_ref -> "block-search"
   | Tag_search -> "page-search-hashtag"
@@ -517,6 +523,7 @@ let trigger_text_of_kind = function
   | Embed_ref -> ""
   | Block_ref -> "(("
   | Tag_search -> "#"
+  | Emoji_search -> ":"
   | Slash | Template_search -> "/"
 ;;
 
@@ -1089,6 +1096,12 @@ let node_search_items ~kind rows query =
       (ranked @ unmatched) in
   pages @ blocks
 
+let emoji_items ids =
+  ids |> take 8
+  |> List.map (fun id ->
+       mk_item ~key:id ~label:(":" ^ id ^ ":") (Insert_emoji id))
+  |> renumber
+
 let refresh_items t ac =
   match ac.kind with
   | Slash ->
@@ -1121,6 +1134,7 @@ let refresh_items t ac =
       { ac with items = page_items_for t ac.kind ac.query }
   | Template_search -> { ac with items = template_items_for t ac.query }
   | Embed_ref -> { ac with items = [] }
+  | Emoji_search -> { ac with items = emoji_items (Icon_picker.suggested_emoji_ids ()) }
   | Block_ref -> ac (* filled asynchronously by run_block_search *)
 ;;
 
@@ -1537,7 +1551,19 @@ let position_ac t ac =
 
 let ac_update t ac q =
   incr t.gen;
-  if ac.kind = Slash then
+  if ac.kind = Emoji_search && q <> "" then begin
+    let gen = !(t.gen) in
+    let previous_results = Some (displayed_results ac) in
+    set_ac t (Some { ac with query = q; items = []; chosen = 0; previous_results });
+    Emoji_mart.search q (fun entries ->
+      match (get t).ac with
+      | Some current when gen = !(t.gen) && ac_current current ->
+          if entries = [] then close_ac t
+          else
+            let items = emoji_items (List.map fst entries) in
+            set_ac t (Some { current with items; previous_results = None })
+      | _ -> ())
+  end else if ac.kind = Slash then
     match
       filter_slash_result q
         (slash_items ~statuses:[] ~priorities:[]
@@ -1626,7 +1652,7 @@ let open_ac ?auuid ?tpos ?(autopair = true) ?(query = "") ?replaced_source t kin
    | Page_ref | Page_embed -> load_titles t kind
    | Tag_search -> load_tag_titles t
    | Template_search -> load_templates t
-   | Block_ref | Embed_ref | Slash -> ());
+   | Block_ref | Embed_ref | Slash | Emoji_search -> ());
   set_cm t None;
   if query = "" then set_ac t (Some (refresh_items t ac))
   else ac_update t ac query;
@@ -1638,6 +1664,10 @@ let query_closed_kind kind q =
   match kind with
   | Page_ref | Page_embed -> S.contains q ']'
   | Block_ref -> S.contains q ')'
+  | Emoji_search ->
+      not (S.for_all (function
+        | 'a'..'z' | 'A'..'Z' | '0'..'9' | '_' | '-' | '+' -> true
+        | _ -> false) q)
   | Slash | Tag_search | Template_search | Embed_ref -> S.contains q '\n'
 ;;
 
@@ -1670,6 +1700,14 @@ let update_title_tag t ac (before : Edit_model.t) (after : Edit_model.t) =
       position_ac t shifted
     end else close_ac t
   end else if not (title_tag_matches ac after.source) then close_ac t
+
+let emoji_trigger_at source pos =
+  source.[pos] = ':'
+  && (pos = 0 || match source.[pos - 1] with ' ' | '\t' | '\n' -> true | _ -> false)
+  && not (List.exists (fun (run : Edit_runs.run) ->
+       run.start_off <= pos && pos < run.end_off
+       && List.mem "ed-code" (S.split_on_char ' ' run.cls))
+       (Edit_runs.runs source))
 
 (* after a buffer change in the open block editor — the model carries
    the new text/caret. Deletion can update or close a popup without
@@ -1731,6 +1769,7 @@ let on_buffer_change ?before t ~deleted uuid =
               | _ -> false
             in
             if switched then ()
+            else if trig_missing && ac.kind = Emoji_search then close_ac t
             else if trig_missing then
               (* cljs ac state isn't tied to the trigger still being in
                  the buffer: a whole-buffer replacement wipes the
@@ -1800,6 +1839,8 @@ let on_buffer_change ?before t ~deleted uuid =
             if c = '/' && not title_input
                && (line_starts_with '/' || word_before || url_before) then
               open_for_change Slash
+            else if not title_input && emoji_trigger_at v (pos - 1) then
+              open_for_change Emoji_search
             else if c = '[' && two && not title_input then open_for_change Page_ref
             else if
               c = '#' && (line_starts_with '#' || word_before || ref_before)
@@ -1851,7 +1892,7 @@ let on_caret_move uuid =
   match !active with
   | Some t ->
       (match (get t).ac with
-       | Some { kind = Page_ref; auuid; _ } when auuid = uuid -> close_ac t
+       | Some { kind = Page_ref | Emoji_search; auuid; _ } when auuid = uuid -> close_ac t
        | _ -> ())
   | None -> ()
 
@@ -2871,6 +2912,11 @@ let apply_item t ac ~meta it =
       let reference = "[[" ^ title ^ "]]" in
       insert_text ac (if embed then "{{embed " ^ reference ^ "}}" else reference) 0;
       close_ac t
+  | Insert_emoji id ->
+      Option.iter (fun glyph ->
+        insert_text ac glyph 0;
+        Icon_picker.remember_emoji id) (Emoji_mart.emoji_char id);
+      close_ac t
   | Emit (text, back) -> insert_text ac text back; close_ac t
   | Emit_exit text -> emit ~exit:true ac.auuid ac.tpos text; close_ac t
   | Editor_cmd "youtube-timestamp" ->
@@ -2969,7 +3015,7 @@ let ac_on_enter t ac =
       Editor_actions.set_caret ac.auuid (pos + 2);
       close_ac t
   | Template_search -> close_ac t
-  | Slash | Tag_search -> ()
+  | Slash | Tag_search | Emoji_search -> ()
 ;;
 
 (* true if the keydown was consumed by the open popup *)
@@ -3004,7 +3050,12 @@ let ac_keydown t ev =
          apply_chosen before the position check could close it, eating
          the key forever; once the editing session it opened on is gone
          the popup is dead, so close it and let the key through *)
-      if not (ac_has_editor ac) then (
+      if not (ac_has_editor ac)
+         || (emoji_pending ac
+             && match ev.Ui_services.key with
+                | Some ("Enter" | "ArrowUp" | "ArrowDown" | "Tab") -> true
+                | _ -> false)
+      then (
         close_ac t;
         false)
       else (
