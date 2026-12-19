@@ -3,7 +3,7 @@
    Each cell is a semantic control per property type (web master's
    cell structure kept where it maps):
    - text:        the shared block editor, including autocomplete and
-                  soft newlines (Enter commits)
+                  soft newlines and outline splits
    - url:         a link with an inline field for empty values
    - number:      same, commit parses Float
    - checkbox:    LUI checkbox; toggle writes Bool
@@ -923,7 +923,7 @@ let editable_press ~scope detail =
          | None -> true)
   | None -> true
 
-let text_edit_cell ?(jump_target = true) ?(compact = false) ?successor_scope ctx row : t =
+let text_edit_cell ?(jump_target = true) ?(compact = false) ?successor_scope ?focused_root ctx row : t =
  Lui_elements.scoped (fun context ->
   Editor_state.ensure context;
   let ident = Option.get (D.row_ident row) in
@@ -945,7 +945,8 @@ let text_edit_cell ?(jump_target = true) ?(compact = false) ?successor_scope ctx
          (Editor_state.on_committed_title source_uuid (fun title ->
             latest_block := {!latest_block with Model.block_title = title}));
        Signal.on_dispose context.Lui_ui.ui_scope
-         (Editor_state.register_block_source ~scope ~kind:Editor_state.Field_editor ?successor_scope
+         (Editor_state.register_block_source ~scope ~kind:Editor_state.Field_editor
+            ?successor_scope ?focused_root
             (fun () -> [!latest_block]));
        latest_block) uuid
   in
@@ -2432,11 +2433,18 @@ and many_text_values_view ~jump_target ~panel_indent ctx row : t =
   | [] -> text_edit_cell ~jump_target ctx (D.row_with_value row W.Nil)
   | values ->
       let ident = Option.get (D.row_ident row) in
-      let successor_scope uuid = text_editor_scope (occurrence ctx uuid) ident in
-      let render (owner, _, value, depth) =
-        let successor_scope = if depth = 0 && D.row_many row then Some successor_scope else None in
+      (* Schema descriptions and configured defaults expose only the root.
+         Splitting there would hide the suffix in an unrendered child. *)
+      let successor_scope =
+        if ctx.class_schema || ident = "logseq.property/default-value" then None
+        else Some (fun uuid -> text_editor_scope (occurrence ctx uuid) ident) in
+      let render (owner, uuid, value, depth) =
+        (* A single text value is the root of its own outline. Multiple
+           values and ordinary descendants can have siblings. *)
+        let focused_root =
+          if depth = 0 && not (D.row_many row) then Some uuid else None in
         let cell = block_value_wrap ~panel_indent
-            (text_edit_cell ~jump_target ?successor_scope owner (D.row_with_value row value)) in
+            (text_edit_cell ~jump_target ?successor_scope ?focused_root owner (D.row_with_value row value)) in
         if depth = 0 then cell
         else column ~margin_left:(depth * 30) ~min_width:0 [cell] in
       match values with

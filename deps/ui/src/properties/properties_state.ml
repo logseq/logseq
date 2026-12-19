@@ -629,6 +629,7 @@ let area_displays_value data uuid =
     | W.Array values | W.List values | W.Set values ->
         List.exists references values
     | value -> D.ref_uuid value = Some uuid
+        || Option.exists references (D.getf (D.untag value) "block/children")
   in
   let row_hit row = references (D.row_effective_value row) in
   List.exists (List.exists row_hit)
