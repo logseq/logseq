@@ -1053,12 +1053,7 @@ let resolve_page_refs (db : db) ?(base_db : db option) ?pasted_pages
       if replacements <> [] then
         let block =
           match mget_str block "block/title" with
-          | Some t ->
-              let title = replace_refs t in
-              let block = Block_map.put block "block/title" (String title) in
-              if Option.is_some pasted_pages && Block_map.mem block "block/name" then
-                Block_map.put block "block/name" (String (Ldb.page_name_sanity_lc title))
-              else block
+          | Some t -> Block_map.put block "block/title" (String (replace_refs t))
           | None -> block
         in
         match mget_str block "block/raw-title" with
@@ -2042,28 +2037,31 @@ let block_map_is_page (db : db) (m : Block_map.t) : bool =
     [ "logseq.class/Page"; "logseq.class/Journal"; "logseq.class/Tag"
     ; "logseq.class/Property" ]
 
-(* The Markdown extractor emits page roots and their notes in preorder.
-   Reserve each final name and UUID before resolving any references, so
-   forward references and notes under a reused blank page share the same
-   identity as their destination. *)
-let prepare_library_paste db uuid_tbl blocks =
-  let pages = Hashtbl.create 8 in
-  let next = Hashtbl.create 8 in
-  let reserve uuid title =
-    let base = Ldb.page_name_sanity_lc title in
-    let rec choose n =
-      let candidate = if n = 1 then title else Printf.sprintf "%s (%d)" title n in
-      let name = Ldb.page_name_sanity_lc candidate in
-      if Hashtbl.mem pages name || Option.is_some (Ldb.get_page db (String name))
-      then choose (n + 1)
-      else begin
-        Hashtbl.replace next base (n + 1);
-        Hashtbl.add pages name uuid;
-        candidate, name
-      end
-    in
-    choose (Option.value (Hashtbl.find_opt next base) ~default:1)
+type library_paste =
+  { pages_by_name : (string, string) Hashtbl.t
+  ; next_suffix : (string, int) Hashtbl.t }
+
+let reserve_pasted_page db paste uuid title block =
+  let base = Ldb.page_name_sanity_lc title in
+  let rec choose n =
+    let candidate = if n = 1 then title else Printf.sprintf "%s (%d)" title n in
+    let name = Ldb.page_name_sanity_lc candidate in
+    if Hashtbl.mem paste.pages_by_name name || Option.is_some (Ldb.get_page db (String name))
+    then choose (n + 1)
+    else begin
+      Hashtbl.replace paste.next_suffix base (n + 1);
+      Hashtbl.add paste.pages_by_name name uuid;
+      let block = Block_map.put block "block/name" (String name) in
+      Block_map.put block "block/title" (String candidate)
+    end
   in
+  choose (Option.value (Hashtbl.find_opt paste.next_suffix base) ~default:1)
+
+(* The Markdown extractor emits page roots and their notes in preorder.
+   Reserve names before resolving references so forward links and notes
+   under a reused blank page use the destination UUID. *)
+let prepare_library_paste db uuid_tbl blocks =
+  let paste = { pages_by_name = Hashtbl.create 8; next_suffix = Hashtbl.create 8 } in
   let _, blocks = List.fold_left_map (fun owner block ->
     match mget_int block "block/level" with
     | Some 1 ->
@@ -2072,10 +2070,8 @@ let prepare_library_paste db uuid_tbl blocks =
           | Some id, Some title -> Hashtbl.find uuid_tbl id, title
           | _ -> invalid_arg "Missing Library page UUID or title"
         in
-        let title, name = reserve uuid title in
         let block = Block_map.dissoc block ["block/page"] in
-        let block = Block_map.put block "block/name" (String name) in
-        Some uuid, Block_map.put block "block/title" (String title)
+        Some uuid, reserve_pasted_page db paste uuid title block
     | _ ->
         match owner with
         | Some uuid ->
@@ -2083,7 +2079,7 @@ let prepare_library_paste db uuid_tbl blocks =
             owner, Block_map.put block "block/page" page
         | None -> invalid_arg "Missing Library page for pasted note") None blocks
   in
-  blocks, Some pages
+  blocks, Some paste
 
 (* cljs build-insert-block-tx — :block/name is not unique, so pasting a
    copied page entity would create a duplicate page; link to the
@@ -2222,12 +2218,13 @@ let insert_blocks_aux (db : db) (blocks : Block_map.t list)
   (* the db before any of this insert's page_txs — refs resolving to pages
      minted earlier in the loop must not pin their ephemeral :db/id *)
   let base_db = Some db in
-  let blocks, pasted_pages =
+  let blocks, library_paste =
     match opts.outliner_op, opts.outliner_real_op, blocks with
     | Some "paste", Some "paste-text", first :: _ when Block_map.mem first "block/name" ->
         prepare_library_paste db uuid_tbl blocks
     | _ -> blocks, None
   in
+  let pasted_pages = Option.map (fun paste -> paste.pages_by_name) library_paste in
   let rec loop (db : db) (idx : int) (bs : Block_map.t list) acc =
     match bs with
     | [] -> List.rev acc
@@ -2334,7 +2331,15 @@ let insert_blocks_aux (db : db) (blocks : Block_map.t list)
                | _ -> Block_map.dissoc result [ "db/id" ]
              in
              let result =
-               match pasted_pages with
+               match library_paste with
+               | Some paste when top_level ->
+                   (* Distinct temporary references in two titles can resolve
+                      to the same page. Recheck uniqueness after the rewrite. *)
+                   (match mget_str block "block/title", mget_str block "block/name" with
+                    | Some title, Some name when Ldb.page_name_sanity_lc title <> name ->
+                        Hashtbl.remove paste.pages_by_name name;
+                        reserve_pasted_page db paste uuid' title result
+                    | _ -> result)
                | Some _ -> result
                | None ->
                    build_insert_block_tx db block result uuid'

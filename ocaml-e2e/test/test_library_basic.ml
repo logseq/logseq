@@ -436,7 +436,7 @@ let () =
     let* () = library env in
     let* () = Pw.click env "#library-new-page" in
     let* () = Pw.wait_for env "[data-testid='block editor']:focus" in
-    let* () = paste env "- Mention [[Next]]\n- Next\n  - Linked [[Next]]" in
+    let* () = paste env "- Mention [[Next]]\n- Mention [[Next]]\n- Next\n  - Linked [[Next]]" in
     let* () = row env "Next" in
     let* () = Pw.press_all env ["Escape"; "Escape"] in
     let* () = Pw.refresh env in
@@ -446,8 +446,9 @@ let () =
       const next = await api.get_page('Next')
       const pages = await api.get_page_blocks_tree('Library')
       const blocks = await Promise.all(pages.map(p => api.get_block(p.uuid)))
-      const page = blocks.find(p => p.rawTitle.startsWith('Mention '))
-      return page.rawTitle === 'Mention [[' + next.uuid + ']]' && page.name === page.rawTitle.toLowerCase()
+      const title = 'Mention [[' + next.uuid + ']]'
+      return [title, title + ' (2)'].every(expected =>
+        blocks.some(p => p.rawTitle === expected && p.name === expected.toLowerCase()))
     })()|js} in
     Fest.equal valid true Fest.expect;
     Js.Promise.resolve ());
@@ -457,7 +458,11 @@ let () =
     let* () = Pw.click env "#library-new-page" in
     let* () = Pw.wait_for env "[data-testid='block editor']:focus" in
     let name = {js|École|js} in
-    let* () = paste env ("- " ^ name ^ "\n  - Child\n    - Grandchild\n- Sibling\n  - Separate note") in
+    let* () = paste env {js|- École
+  - Child
+    - Grandchild
+- Sibling
+  - Separate note|js} in
     let* () = row env "Sibling" in
     let* () = Pw.press_all env ["Escape"; "Escape"] in
     let* () = row env name in
@@ -469,12 +474,28 @@ let () =
       const sibling = await api.get_page('Sibling')
       const [child] = await api.get_page_blocks_tree(page.uuid)
       const [other] = await api.get_page_blocks_tree(sibling.uuid)
+      const grandchild = await api.get_block(child.children[0].uuid)
       return (await api.get_block(child.uuid)).pageId === page.id &&
-        (await api.get_block(child.children[0].uuid)).pageId === page.id &&
+        grandchild.pageId === page.id && grandchild.rawTitle === 'Grandchild' &&
         (await api.get_block(other.uuid)).pageId === sibling.id
     })()|js} in
     Fest.equal valid true Fest.expect;
     Js.Promise.resolve ());
+
+  test "library-paste-keeps-multibyte-titles-and-notes-intact" (fun env ->
+    let* () = library env in
+    let* () = add env "Paste target" in
+    let* () = Pw.click env (main ^ title "Paste target") in
+    let* () = paste env {js|- 书籍📗
+  - 阅读笔记
+- 第二页
+  - Another note|js} in
+    let* () = row env {js|书籍📗|js} in
+    let* () = Pw.press_all env ["Escape"; "Escape"] in
+    let* () = row env {js|第二页|js} in
+    let* page = get_page env {js|书籍📗|js} in
+    let* () = visit env page in
+    row env {js|阅读笔记|js});
 
   test "library-paste-respects-the-sidebar-and-keeps-nested-content" (fun env ->
     let* notes = create env "Paste notes" in
