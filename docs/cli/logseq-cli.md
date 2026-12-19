@@ -27,7 +27,34 @@ bash scripts/ocaml-toolchain.sh check
 ```
 
 The toolchain pin script uses opam version pins so dependency installs cannot
-float Dune, Melange, or js_of_ocaml. Build commands:
+float Dune, Melange, or js_of_ocaml. A clean local setup from the repository
+root is:
+
+```bash
+# Requires opam 2.6.1 on PATH. This creates the compiler-only switch first.
+opam switch create logseq-cli-5.5.2 ocaml-base-compiler.5.5.2 --no-install --yes
+eval "$(opam env --switch=logseq-cli-5.5.2 --set-switch)"
+# Install the exact approved build tools before resolving any CLI dependencies.
+bash scripts/ocaml-toolchain.sh install
+# Resolve the CLI package dependencies in the CLI project.
+(cd cli && opam install . --deps-only --with-test --yes)
+# Verify opam, OCaml, Dune, Melange, js_of_ocaml, and melange-fest from the root.
+bash scripts/ocaml-toolchain.sh check
+```
+
+`opam switch create --no-install` creates the compiler switch without treating
+this repository's local package definitions as installable packages; the
+explicit `scripts/ocaml-toolchain.sh install` step then pins the build tools
+before anything resolves dependencies. On CI the same order is enforced by
+pinning opam 2.6.1, running the install step before `opam install . --deps-only`,
+and running the check step before builds.
+
+The sibling `refactor/lui` branch uses the same approved OCaml, opam, Dune,
+Melange, and js_of_ocaml versions for its CLI, db-worker, and UI. Follow
+`deps/ui/README.md` on that branch for its setup commands and run its
+`scripts/ocaml-toolchain.sh check` as well.
+
+Build commands:
 
 ```bash
 pnpm cli:release
