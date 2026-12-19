@@ -256,7 +256,7 @@ let home_button ms =
    is empty (state/sidebar-add-content-when-open!) *)
 let right_toggle_button ms =
   Ui_components.header_right_sidebar_toggle
-  (icon_btn ~key:"rs-toggle" ~id:"" ~shortcut_id:"ui/toggle-right-sidebar"
+  (icon_btn ~key:"rs-toggle" ~id:"rs-toggle" ~shortcut_id:"ui/toggle-right-sidebar"
     ~cls:(ghost_btn_cls ~tail:"toggle-right-sidebar" ())
     ~icon:"layout-sidebar-right"
     ~tip:(I18n.t "command.ui/toggle-right-sidebar") ~tip_side:"left"
@@ -824,7 +824,19 @@ and shell_inner (ms : Model.t Signal.signal) st lst : t =
       ^ (if m.left_sidebar_open then " ls-left-sidebar-open" else "")
       ^ (if wide_mode then " ls-wide-mode" else "")
       ^ (if Pdf_state.hl_colored () then " ls-hl-colored" else ""))
-    (Ui_components.with_props [Ui_components.Prop.height_viewport 1.]
+    (Ui_components.with_props
+       [ Ui_components.Prop.height_viewport 1.
+       ; (* view.ml also applies these body tokens to the shell root, but
+            shell_inner remounts on every document refresh — the fresh
+            wrapper node must carry them itself or the application
+            typography and body colors are lost after the first refresh *)
+         Ui_components.Prop.foreground Ui_theme.application_foreground
+       ; Ui_components.Prop.background
+           "var(--lx-gray-01, var(--ls-primary-background-color, hsl(var(--background))))"
+       ; Ui_components.Prop.font_size "var(--ls-page-text-size)"
+       ; Ui_components.Prop.font_weight Ui_theme.typography.weight_regular
+       ; Ui_components.Prop.line_height "var(--lx-line-height)"
+       ]
      (stack ~key:"wrapper" ~accessibility_identifier:"app-container-wrapper"
        ~min_height:0
        ~style_class:"theme-container-inner"

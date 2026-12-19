@@ -1104,8 +1104,22 @@ let open_uuid ?(edit = false) st uuid =
       (match item with
        | Some item ->
            push_item st item;
-           if edit && context = (Runtime.repo (), Runtime.route ()) then
-             Editor_actions.enter_edit ~scope:(item_scope item) uuid 0
+           if edit && context = (Runtime.repo (), Runtime.route ()) then begin
+             (* a natively-mapped payload lives only in the layout strip —
+                editing must target the pane's rekeyed scope or the enter
+                lands in a source-less legacy scope and never opens *)
+             let strip_scope =
+               match layout_payload_of_item item, !Layout_state.st_ref with
+               | Some p, Some lst when (match p with Layout_model.Sidebar_item _ -> false | _ -> true) -> (
+                   let layout = Runtime.signal_get lst.Layout_state.layout in
+                   match List.find_opt (fun (l : Layout_model.leaf) -> l.Layout_model.payload = p) layout.Layout_model.strip with
+                   | Some leaf -> Some (Printf.sprintf "sidebar-pane-%d" leaf.Layout_model.leaf_id)
+                   | None -> None)
+               | _ -> None
+             in
+             let scope = match strip_scope with Some s -> s | None -> item_scope item in
+             Editor_actions.enter_edit ~scope uuid 0
+           end
        | None -> ());
       Js.Promise.resolve ())
 
