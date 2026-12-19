@@ -12,7 +12,7 @@ The manifest becomes the authoritative source for host-visible contributions. Ru
 
 When a plugin surface becomes hidden, the host may destroy its surface tree. Hiding or destroying a surface does not unload the runtime. Runtime unload remains tied to disable, uninstall, update, crash handling, reload, explicit stop, or application shutdown.
 
-This ADR covers non-theme QuickJS packages in the plugin package store. Themes keep their existing lifecycle. Built-in webview island plugins already use static manifest registration and keep their existing mount lifecycle.
+This ADR covers non-theme QuickJS packages in the plugin package store. Themes keep their existing lifecycle. Built-in webview island plugins already use static manifest registration and keep their existing mount lifecycle; their asset ownership remains part of the shared conflict catalog.
 
 ## Problem
 
@@ -243,7 +243,7 @@ The manifest parser is a security boundary because it runs before plugin JavaScr
 
 Static contributions must not widen capabilities silently. Chrome, editor commands, surfaces, and renderers require `editor-command`. Owned asset types require `assets`. Any passive activation through `activation.startup` or `activation.events` requires a new `background` capability. Install consent and the plugin manager must display that capability as background execution. Invocation through visible chrome, editor commands, visible renderers, or asset operations does not require `background`.
 
-Conflict resolution must not create an ownership-hijacking path. Identical shortcut bindings, renderer tokens, and asset extensions across enabled plugins disable the conflicting contribution for every owner until the user resolves the conflict in the manager. The manager shows every conflicting owner. There is no sorted-order winner.
+Conflict resolution must not create an ownership-hijacking path. Built-in host-owned asset types are reserved; a package-store plugin cannot override them. Identical shortcut bindings, renderer tokens, and asset extensions across enabled package-store plugins disable the conflicting contribution for every owner until the user resolves the conflict in the manager. The manager shows every conflicting owner. There is no sorted-order winner.
 
 Updates must not bypass consent. The host computes a consent fingerprint from capabilities, network domains, `background` activation, renderer tokens, and owned asset types. When an update changes that fingerprint, the package remains Cataloged with a consent gate. No trigger activates it until the user accepts the new consent. An update that does not change the fingerprint follows the normal hot-update lifecycle.
 
