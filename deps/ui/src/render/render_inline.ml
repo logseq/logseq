@@ -93,8 +93,7 @@ let title_span ?key ?(attrs = []) ~style_class children =
    (a.tag[data-ref][data-uuid][draggable] > span; link's
    .lui-link-content satisfies the child span) *)
 let reference_hover =
-  [ Ui_components.Prop.cursor `pointer
-  ; Ui_components.Prop.hover_background "var(--lx-accent-03, var(--ls-tertiary-background-color))"
+  [ Ui_components.Prop.hover_background "var(--lx-accent-03, var(--ls-tertiary-background-color))"
   ; Ui_components.Prop.hover_foreground "var(--lx-accent-12, var(--ls-link-text-hover-color))" ]
 
 let page_link ~(tag : bool) ?label ?uuid_sig ?(preview = false) name : t =
