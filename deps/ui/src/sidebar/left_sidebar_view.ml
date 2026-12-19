@@ -877,7 +877,7 @@ let sidebar_page_key (p : Model.page) =
   , Model.navigation_title p
   , Model.page_node_icon p )
 
-let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
+let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_class
     ~always_bd ~recent =
   let collapsed = Sidebar_state.group_collapsed_sig st class_ in
   let cls_sig =
@@ -955,32 +955,47 @@ let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
                  (Signal.value st.Sidebar_state.groups_collapsed) items_sig)
                (box ~key:(key ^ "-bd") ~style_class:"bd"
                   ~data_attrs:[ ("style", "overflow-y:auto") ]
-                  [ (list ~key:(key ^ "-ul") ~style_class:ul_class
-                      ~data_attrs:
-                        [ ( "style"
-                          , "list-style:none;padding:0;margin:0;\
-                            font-size:0.875rem" ) ]
-                      [ keyed ~source:items_sig
-                          ~key:sidebar_page_key ~cmp:Stdlib.compare
-                          ~mount:(fun page_sig ->
-                            let p = Signal.get page_sig in
-                            page_item_el st p ~li_class ~recent
-                              ~key:
-                                (key ^ "-"
-                                 ^ Option.value p.Model.page_uuid
-                                     ~default:p.Model.page_title)) ]) ])
+                  [ reactive
+                      (fun pages ->
+                        if pages = [] then
+                          Ui_components.with_props
+                            [ Ui_components.Prop.opacity 0.55
+                            ; Ui_components.Prop.padding_left 8
+                            ; Ui_components.Prop.padding_top 4
+                            ; Ui_components.Prop.padding_bottom 8 ]
+                            (text ~key:(key ^ "-empty") ~value:empty_label
+                               ~font_size:"0.75rem" ~line_height:"1rem"
+                               ~foreground:sidebar_foreground [])
+                        else
+                          list ~key:(key ^ "-ul") ~style_class:ul_class
+                            ~data_attrs:
+                              [ ( "style"
+                                , "list-style:none;padding:0;margin:0;\
+                                  font-size:0.875rem" ) ]
+                            [ keyed ~source:items_sig
+                                ~key:sidebar_page_key ~cmp:Stdlib.compare
+                                ~mount:(fun page_sig ->
+                                  let p = Signal.get page_sig in
+                                  page_item_el st p ~li_class ~recent
+                                    ~key:
+                                      (key ^ "-"
+                                       ^ Option.value p.Model.page_uuid
+                                           ~default:p.Model.page_title)) ])
+                      items_sig ])
            ]
        ])
 
 let favorites_group st =
   content_group st ~key:"fav" ~class_:"favorites" ~label:(t "sidebar.left/favorites")
+    ~empty_label:(t "sidebar.left/favorites-empty")
     ~items_sig:(Signal.value st.Sidebar_state.favorites)
-    ~ul_class:"favorites" ~always_bd:false
+    ~ul_class:"favorites" ~always_bd:true
     ~li_class:"favorite-item" ~recent:false
 
 let recents_group st =
   content_group st ~key:"recent" ~class_:"recent"
     ~label:(t "sidebar.left/recent-pages")
+    ~empty_label:(t "sidebar.left/recent-pages-empty")
     ~items_sig:(Signal.value st.Sidebar_state.recents)
     ~ul_class:"" ~always_bd:true
     ~li_class:"recent-item" ~recent:true

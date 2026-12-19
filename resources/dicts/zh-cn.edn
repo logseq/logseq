@@ -1948,8 +1948,10 @@
  :shortcut.category/toggle "切换"
 
  :sidebar.left/favorites "收藏页面"
+ :sidebar.left/favorites-empty "暂无收藏页面"
  :sidebar.left/navigations "导航"
  :sidebar.left/recent-pages "最近使用"
+ :sidebar.left/recent-pages-empty "暂无最近页面"
 
  :sidebar.right/close "关闭"
  :sidebar.right/close-all "关闭全部"
