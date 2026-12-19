@@ -1031,7 +1031,7 @@ let fetch_page_parents repo uuid : Model.block list Js.Promise.t =
 let fetch_unlinked_exists ~stale:(is_stale : unit -> bool)
     (p : Model.page) =
   match (Runtime.model ()).Model.repo, p.Model.page_uuid with
-  | Some repo, Some uuid ->
+  | Some repo, Some uuid when not (p.page_is_tag || p.page_is_property) ->
       let rk =
         Wire.Array
           [ Wire.Keyword "block-unlinked-ref-exists"; Wire.Uuid uuid ]

@@ -548,6 +548,7 @@ let rec load_page_ref ?(accept_missing = false) for_route ref_v =
         (Ui_services.dom_body ()).Ui_services.set_attr "data-page"
           p''.Model.page_title;
         (Ui_services.perf_mark "router:page-loaded"; Runtime.send (Action.Page_loaded p''));
+        Outliner_ops.fetch_unlinked_exists ~stale:is_stale p'';
         (* block-ref-count scans every referring entity. The linked-refs
            view kicks it after its own get-blocks is queued, so the
            count cannot run ahead of the first rows. *)
@@ -775,7 +776,9 @@ let navigate ?boot_config ?sidebar_page requested =
              maybe_fill_journals ~current:owns_route ()
          | Model.Block_zoom uuid, Some (Action.Page_loaded page) ->
              finish_zoom_edit ~scope:("zoom-" ^ uuid) page
-         | _, Some (Action.Page_loaded page) -> finish_zoom_edit ~scope:"main" page
+         | _, Some (Action.Page_loaded page) ->
+             Outliner_ops.fetch_unlinked_exists ~stale:(fun () -> not (owns_route ())) page;
+             finish_zoom_edit ~scope:"main" page
          | _ -> ())
       end;
       Js.Promise.resolve () in
