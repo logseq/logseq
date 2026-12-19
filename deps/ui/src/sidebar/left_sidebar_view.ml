@@ -492,7 +492,7 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
            ; Ui_components.Prop.line_height "1rem"
            ; Ui_components.Prop.padding_left 6
            ; Ui_components.Prop.padding_right 2
-           ; Ui_components.Prop.opacity 0.8
+           ; Ui_components.Prop.opacity 1.
            ; Ui_components.Prop.hover_opacity 1.
            ; Ui_components.Prop.hover_background
                "var(--lx-gray-04, \
@@ -599,7 +599,7 @@ let nav_group ms st =
                        [ Ui_components.Prop.font_size "0.875rem"
                        ; Ui_components.Prop.line_height "1.25rem"
                        ; Ui_components.Prop.font_weight 500 ]
-                       (row ~cross:`center ~grow:1. ~opacity:0.5
+                       (row ~cross:`center ~grow:1. ~opacity:0.7
                           ~style_class:"wrap-th"
                           [ (* web .wrap-th > .lui-text: sm:text-xs
                                (12px/16px) — the smaller label reads
@@ -783,7 +783,7 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
   let navigation_opacity element =
     if native then
       Ui_parts.float_prop Lui_protocol.Opacity
-        ~value:(reactive (fun h -> if h then 1. else 0.8) (Signal.value hovered))
+        ~value:(reactive (fun _h -> 1.) (Signal.value hovered))
         element
     else element
   in
@@ -877,7 +877,7 @@ let sidebar_page_key (p : Model.page) =
   , Model.navigation_title p
   , Model.page_node_icon p )
 
-let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
+let content_group st ~key ~class_ ~label ~empty_label ~items_sig ~li_class ~ul_class
     ~always_bd ~recent =
   let collapsed = Sidebar_state.group_collapsed_sig st class_ in
   let cls_sig =
@@ -913,7 +913,7 @@ let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
                              [ Ui_components.Prop.font_size "0.875rem"
                              ; Ui_components.Prop.line_height "1.25rem"
                              ; Ui_components.Prop.font_weight 500 ]
-                             (row ~cross:`center ~grow:1. ~opacity:0.75
+                             (row ~cross:`center ~grow:1. ~opacity:0.7
                                 ~style_class:"wrap-th"
                                 [ (* web .wrap-th > .lui-text:
                                      sm:text-xs (12px/16px) *)
@@ -955,32 +955,47 @@ let content_group st ~key ~class_ ~label ~items_sig ~li_class ~ul_class
                  (Signal.value st.Sidebar_state.groups_collapsed) items_sig)
                (box ~key:(key ^ "-bd") ~style_class:"bd"
                   ~data_attrs:[ ("style", "overflow-y:auto") ]
-                  [ (list ~key:(key ^ "-ul") ~style_class:ul_class
-                      ~data_attrs:
-                        [ ( "style"
-                          , "list-style:none;padding:0;margin:0;\
-                            font-size:0.875rem" ) ]
-                      [ keyed ~source:items_sig
-                          ~key:sidebar_page_key ~cmp:Stdlib.compare
-                          ~mount:(fun page_sig ->
-                            let p = Signal.get page_sig in
-                            page_item_el st p ~li_class ~recent
-                              ~key:
-                                (key ^ "-"
-                                 ^ Option.value p.Model.page_uuid
-                                     ~default:p.Model.page_title)) ]) ])
+                  [ reactive
+                      (fun pages ->
+                        if pages = [] then
+                          Ui_components.with_props
+                            [ Ui_components.Prop.opacity 0.55
+                            ; Ui_components.Prop.padding_left 8
+                            ; Ui_components.Prop.padding_top 4
+                            ; Ui_components.Prop.padding_bottom 8 ]
+                            (text ~key:(key ^ "-empty") ~value:empty_label
+                               ~font_size:"0.75rem" ~line_height:"1rem"
+                               ~foreground:sidebar_foreground [])
+                        else
+                          list ~key:(key ^ "-ul") ~style_class:ul_class
+                            ~data_attrs:
+                              [ ( "style"
+                                , "list-style:none;padding:0;margin:0;\
+                                  font-size:0.875rem" ) ]
+                            [ keyed ~source:items_sig
+                                ~key:sidebar_page_key ~cmp:Stdlib.compare
+                                ~mount:(fun page_sig ->
+                                  let p = Signal.get page_sig in
+                                  page_item_el st p ~li_class ~recent
+                                    ~key:
+                                      (key ^ "-"
+                                       ^ Option.value p.Model.page_uuid
+                                           ~default:p.Model.page_title)) ])
+                      items_sig ])
            ]
        ])
 
 let favorites_group st =
   content_group st ~key:"fav" ~class_:"favorites" ~label:(t "sidebar.left/favorites")
+    ~empty_label:(t "sidebar.left/favorites-empty")
     ~items_sig:(Signal.value st.Sidebar_state.favorites)
-    ~ul_class:"favorites" ~always_bd:false
+    ~ul_class:"favorites" ~always_bd:true
     ~li_class:"favorite-item" ~recent:false
 
 let recents_group st =
   content_group st ~key:"recent" ~class_:"recent"
     ~label:(t "sidebar.left/recent-pages")
+    ~empty_label:(t "sidebar.left/recent-pages-empty")
     ~items_sig:(Signal.value st.Sidebar_state.recents)
     ~ul_class:"" ~always_bd:true
     ~li_class:"recent-item" ~recent:true
@@ -1139,8 +1154,8 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
             [ Ui_components.Prop.position `relative
             ; Ui_components.Prop.overflow `hidden
             ; Ui_components.Prop.padding_right 16
-            ; Ui_components.Prop.opacity 0.9
-            ; Ui_components.Prop.hover_opacity 0.9
+            ; Ui_components.Prop.opacity 1.
+            ; Ui_components.Prop.hover_opacity 1.
             ; Ui_components.Prop.hover_background "var(--lx-gray-04)"
             ; Ui_components.Prop.hover_foreground "hsl(var(--foreground))"
             ; Ui_components.Prop.pressed_opacity 0.7 ]
@@ -1183,6 +1198,7 @@ let graphs_selector st (ms : Model.t Signal.signal) : t =
                           ~white_space:`nowrap ~text_overflow:`ellipsis
                           ~font_weight:500 ~font_size:"0.875rem"
                           ~line_height:"1.25rem"
+                          ~foreground:sidebar_foreground
                           ~value:(reactive name_of ms) ~grow:1. [])
                   ; Ui_components.with_props
                           [ Ui_components.Prop.position `absolute

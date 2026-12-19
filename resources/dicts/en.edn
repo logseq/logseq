@@ -1987,8 +1987,10 @@
  :shortcut.category/toggle "Toggle"
 
  :sidebar.left/favorites "Favorites"
+ :sidebar.left/favorites-empty "No favorites yet"
  :sidebar.left/navigations "Navigations"
  :sidebar.left/recent-pages "Recent"
+ :sidebar.left/recent-pages-empty "No recent pages yet"
 
  :sidebar.right/close "Close"
  :sidebar.right/close-all "Close all"

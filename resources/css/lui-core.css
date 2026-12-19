@@ -713,12 +713,8 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
 #left-sidebar {
   a:not(:has(.item)),
   .item {
-    opacity: 0.8;
+    opacity: 1;
     color: hsl(var(--foreground));
-
-    &:hover {
-      opacity: 1;
-    }
   }
 
   :is(.favorite-item, .recent-item):not(:hover):not(:focus-within)
@@ -727,7 +723,7 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
   }
 
   :is(.favorite-item, .recent-item):not(:hover) > .sidebar-page-navigation {
-    opacity: 0.8;
+    opacity: 1;
   }
 
   /* Match Chromium master's 12px glyph viewport and row-relative
@@ -907,7 +903,7 @@ html[data-theme="dark"] #left-sidebar > .shade-mask {
         font-size: 0.875rem;
         line-height: 1.25rem;
         font-weight: 500;
-        opacity: 0.5;
+        opacity: 0.7;
 
         > .ui__icon {
           position: relative;
