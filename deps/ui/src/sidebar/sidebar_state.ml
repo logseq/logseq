@@ -1503,6 +1503,10 @@ let restore_right_sidebar st (m : Model.t) =
                List.iter
                  (fun p -> Layout_state.open_in_strip lst p)
                  (List.rev payloads);
+               (* flush before dropping the legacy key: strip persistence
+                  is debounced, and closing the app inside that window
+                  would otherwise lose the migrated cards entirely *)
+               Layout_state.flush_persist lst;
                Ui_services.storage_remove (right_sidebar_storage_key repo)
            | None ->
                (* no tiling layout mounted (native shell) — keep the
