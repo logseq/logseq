@@ -410,9 +410,9 @@ let right_sidebar (ms : Model.t Signal.signal) =
        ; Ui_components.Prop.user_select `none
        ; Ui_components.Prop.overflow `hidden ]
        (Ui_parts.int_prop Lui_protocol.MinWidth
-          ~value:(reactive (fun (m : Model.t) ->
-            if m.right_sidebar_open then 320 else 0)
-            ms)
+          ~value:(reactive (fun (m : Model.t) vw ->
+            if m.right_sidebar_open && vw >= 640. then 320 else 0)
+            ms (Signal.value (Sidebar_state.ensure ms).Sidebar_state.viewport_w))
         (Ui_parts.int_prop Lui_protocol.MaxWidth
           ~value:(reactive (fun viewport -> int_of_float (viewport *. Sidebar_state.right_fraction_max))
             (Signal.value (Sidebar_state.ensure ms).Sidebar_state.viewport_w))
@@ -428,50 +428,68 @@ let right_sidebar (ms : Model.t Signal.signal) =
    the split kind's divider replaced the hand-rolled resizer. The
    sidebar's own top row hosts the toggle + search buttons while
    docked-open (the header only mounts its copies when closed). *)
-let left_sidebar (ms : Model.t Signal.signal) (st : Sidebar_state.t) =
+let left_sidebar ?(overlay = false) (ms : Model.t Signal.signal) (st : Sidebar_state.t) =
+  let inner_col key_prefix =
+    Ui_components.with_props
+      [Ui_components.Prop.position `relative;Ui_components.Prop.overflow `auto;
+       Ui_components.Prop.z_index 3]
+      (column ~key:(key_prefix ^ "-inner") ~grow:1. ~min_height:0
+         ~min_width:(reactive Sidebar_state.left_inner_width
+           (Signal.value st.Sidebar_state.left_width) (Signal.value st.Sidebar_state.viewport_w))
+         ~max_width:(reactive Sidebar_state.left_inner_width
+           (Signal.value st.Sidebar_state.left_width) (Signal.value st.Sidebar_state.viewport_w))
+         ~background:"var(--left-sidebar-bg-color)"
+         ~style_class:"left-sidebar-inner as-container"
+         [ (* no ls-top reservation: the full-width header above the
+              dock already owns the menu controls — a second 48pt row
+              here would double the titlebar clearance *)
+           Ui_components.with_props [Ui_components.Prop.position `relative]
+             (column ~key:(key_prefix ^ "-wrap") ~grow:1. ~min_height:0 ~margin_top:4
+               ~style_class:"wrap"
+               [ column ~key:(key_prefix ^ "-head") ~gap:4 ~margin_bottom:4
+                   ~style_class:"sidebar-header-container"
+                   [ Left_sidebar_view.graphs_selector st ms
+                   ; Left_sidebar_view.nav_group ms st ]
+               ; Left_sidebar_view.contents ms ]) ])
+  in
+  let dock_row key_prefix with_shade =
+    row ~key:"ls-dock" ~container_relative_frame:`both ~grow:1. ~min_height:0 ~cross:`stretch
+      ([ inner_col key_prefix
+       ; box ~key:"ls-border" ~width:1
+           ~background:"var(--lx-gray-03, var(--ls-tertiary-background-color))" [] ]
+       @ if with_shade then
+           [ Ui_parts.pressable
+               ~on_press:(fun _ -> Runtime.send Action.Toggle_left_sidebar)
+               (box ~key:"shade" ~grow:1.
+                  ~background:"var(--ls-mask-color, rgba(0, 0, 0, 0.32))"
+                  ~style_class:"shade-mask" []) ]
+         else [])
+  in
   Ui_parts.class_signal ms
     (fun (m : Model.t) ->
       "cp__sidebar-left-layout"
       ^ if m.left_sidebar_open then " is-open" else "")
     (Ui_parts.int_prop Lui_protocol.MinWidth
        ~value:(reactive (fun (m : Model.t) viewport ->
-         if Sidebar_state.left_docked m.left_sidebar_open viewport then Sidebar_state.left_width_min else 0)
+         if overlay then int_of_float viewport
+         else if Sidebar_state.left_docked m.left_sidebar_open viewport then Sidebar_state.left_width_min else 0)
          ms (Signal.value st.Sidebar_state.viewport_w))
      (Ui_parts.int_prop Lui_protocol.MaxWidth
        ~value:(reactive (fun viewport ->
-         if viewport>=640. then Sidebar_state.left_width_max else int_of_float viewport)
+         if overlay || viewport<640. then int_of_float viewport else Sidebar_state.left_width_max)
          (Signal.value st.Sidebar_state.viewport_w))
      (Ui_components.with_props [ Ui_components.Prop.height_viewport 1. ]
      (box ~key:"left-sidebar" ~accessibility_identifier:"left-sidebar"
        ~inert:(reactive (fun (m : Model.t) -> not m.left_sidebar_open) ms)
        ~min_height:0 ~style_class:"cp__sidebar-left-layout"
-       [ row ~key:"ls-dock" ~container_relative_frame:`both ~min_height:0 ~cross:`stretch
-         [ Ui_components.with_props
-           [Ui_components.Prop.position `relative;Ui_components.Prop.overflow `auto;
-            Ui_components.Prop.z_index 3]
-           (column ~key:"ls-inner" ~grow:1. ~min_height:0
-              ~min_width:(reactive Sidebar_state.left_inner_width
-                (Signal.value st.Sidebar_state.left_width) (Signal.value st.Sidebar_state.viewport_w))
-              ~max_width:(reactive Sidebar_state.left_inner_width
-                (Signal.value st.Sidebar_state.left_width) (Signal.value st.Sidebar_state.viewport_w))
-              ~background:"var(--left-sidebar-bg-color)"
-              ~style_class:"left-sidebar-inner as-container"
-              [ (* no ls-top reservation: the full-width header above the
-                   dock already owns the menu controls — a second 48pt row
-                   here would double the titlebar clearance *)
-                Ui_components.with_props [Ui_components.Prop.position `relative]
-                  (column ~key:"ls-wrap" ~grow:1. ~min_height:0 ~margin_top:4
-                    ~style_class:"wrap"
-                    [ column ~key:"ls-head" ~gap:4 ~margin_bottom:4
-                        ~style_class:"sidebar-header-container"
-                        [ Left_sidebar_view.graphs_selector st ms
-                        ; Left_sidebar_view.nav_group ms st ]
-                    ; Left_sidebar_view.contents ms ]) ])
-       ; box ~key:"ls-border" ~width:1
-           ~background:"var(--lx-gray-03, var(--ls-tertiary-background-color))" [] ]
-       ; Ui_parts.pressable
-           ~on_press:(fun _ -> Runtime.send Action.Toggle_left_sidebar)
-           (box ~key:"shade" ~style_class:"shade-mask" []) ]))))
+       [ (* the overlay form stacks the dock row at full height so the
+            shade cross-stretches beside the 74-percent panel; the stack
+            is what gives the row its height — a bare row inside the box
+            collapses to its content and the shade paints nothing *)
+         (if overlay then
+            stack ~key:"ls-stack" ~grow:1. ~min_height:0
+              [ dock_row "ls" true ]
+          else dock_row "ls" false) ]))))
 
 (* The left dock retains pixels while the right dock or window resizes.
    Below 640px it becomes an overlay and releases its split track. *)
@@ -496,7 +514,19 @@ let left_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
        ~motion:{duration_ms=150; easing=`standard; origin=None}
        ~on_resize:(Sidebar_state.on_left_split_resize st)
        (if Ui_services.env_publishing () then Logseq_el.nothing
-        else left_sidebar ms st)
+        else
+          reactive
+            (fun (m : Model.t) vw ->
+              (* below 640px the dock releases its split track and the
+                 sidebar lives in the shell overlay stack instead — one
+                 mount at a time, so editor scopes and the accessibility
+                 identifier never duplicate *)
+              (* the docked split track owns the sidebar at >=640px even
+                 while closed (width 0 keeps the close animation alive);
+                 below it the sidebar lives in the shell overlay stack *)
+              if vw >= 640. then left_sidebar ms st
+              else Logseq_el.nothing)
+            ms (Signal.value st.Sidebar_state.viewport_w))
        content)
 
 (* docked right split: the right dock is the SECOND pane, so the split
@@ -512,9 +542,12 @@ let right_split (ms : Model.t Signal.signal) (st : Sidebar_state.t)
        ~gap:0 ~resize_handle_width:3 ~resize_handle_offset:2.5
        ~sizing:
          (reactive
-            (fun (m : Model.t) fraction ->
-              Fraction (if m.Model.right_sidebar_open then 1. -. fraction else 1.))
-            ms (Signal.value st.Sidebar_state.right_fraction))
+            (fun (m : Model.t) fraction vw ->
+              (* below 640px the right dock has no overlay form — the track
+                 collapses entirely instead of squeezing the detail frame *)
+              Fraction (if m.Model.right_sidebar_open && vw >= 640. then 1. -. fraction else 1.))
+            ms (Signal.value st.Sidebar_state.right_fraction)
+            (Signal.value st.Sidebar_state.viewport_w))
        ~motion:{duration_ms=150; easing=`standard; origin=None}
        ~on_resize:(Sidebar_state.on_right_split_resize st)
        first second)
@@ -882,6 +915,19 @@ and shell_inner (ms : Model.t Signal.signal) st lst : t =
         else Logseq_el.nothing)
     ; (if Ui_services.env_publishing () then Logseq_el.nothing
        else leading_overlay)
+    ; (if Ui_services.env_publishing () then Logseq_el.nothing
+       else
+         reactive
+           (fun (m : Model.t) vw ->
+             if m.Model.left_sidebar_open && vw < 640. then
+               Ui_components.with_props
+                 [ Ui_components.Prop.position `fixed
+                 ; Ui_components.Prop.inset_top 0.
+                 ; Ui_components.Prop.inset_left 0.
+                 ; Ui_components.Prop.z_index 20 ]
+                 (left_sidebar ~overlay:true ms st)
+             else spacer ~key:"ls-overlay-none" [])
+           ms (Signal.value st.Sidebar_state.viewport_w))
     ; overlays ms
     ; (if Ui_services.env_publishing () then Logseq_el.nothing
        else Drag_drop.Preview.view ~flush:Runtime.flush)

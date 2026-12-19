@@ -16342,7 +16342,7 @@ let () = with_test_entry (fun () ->
         refresh ();
         let find name=List.find (fun id -> Lui_store.string_prop store id "accessibility-identifier"=Some name)
           (Lui_store.preorder store) in
-        let left=find "left-sidebar" and detail=find "left-container" and right=find "right-sidebar"
+        let detail=find "left-container"
         and fps=find "native-performance-fps" and toggle=find "native-performance-toggle"
         and more=find "toolbar-dots-btn" and right_toggle=find "rs-toggle" in
         Lui_store.apply_op store (SetProp(detail,BackgroundValue,StringValue "#123456"));
@@ -16355,6 +16355,15 @@ let () = with_test_entry (fun () ->
           Lui_host.resize (A.host surface) ~width:(int_of_float (width*.scale)) ~height:(int_of_float (720.*.scale)) ~scale;
           List.iter (fun (left_open,right_open) ->
             set_model (fun model -> {model with left_sidebar_open=left_open;right_sidebar_open=right_open});
+            (* the narrow overlay is a separate mount in the shell stack —
+               crossing the 640px boundary swaps element identities, so the
+               frame lookups must refresh per iteration *)
+            (* narrow+closed mounts no left sidebar at all — the overlay
+               only exists while open *)
+            let left=(match List.find_opt (fun id -> Lui_store.string_prop store id
+                "accessibility-identifier"=Some "left-sidebar") (Lui_store.preorder store) with
+              | Some id -> id | None -> -1)
+            and detail=find "left-container" and right=find "right-sidebar" in
             let tag=Printf.sprintf "width=%.0f scale=%.0f left=%b right=%b" width scale left_open right_open in
             expect ("Diagnostics are clipped: "^tag) (bounded width (rect fps) && bounded width (rect toggle));
             expect ("More control is clipped: "^tag) (bounded width (rect more));
