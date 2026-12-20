@@ -496,6 +496,12 @@ let accept_loop (server : server) (listen_fd : Unix.file_descr) : unit =
           with
           | Some (client_fd, _addr) ->
               (try Unix.clear_nonblock client_fd with Unix.Unix_error _ -> ());
+              (* small request/response writes over loopback otherwise
+                 stall on Nagle holding a segment until the peer's
+                 delayed ACK arrives; the daemon answers in chunked
+                 pieces, so every response tail would pay up to one
+                 delayed-ACK timeout on keep-alive connections *)
+              (try Unix.setsockopt client_fd Unix.TCP_NODELAY true with Unix.Unix_error _ -> ());
               (match (try Some (Unix.dup ~cloexec:true client_fd) with Unix.Unix_error _ -> None) with
                | None ->
                    (try Unix.close client_fd with Unix.Unix_error _ -> ());
