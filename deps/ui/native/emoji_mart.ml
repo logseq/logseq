@@ -31,8 +31,13 @@ let all_entries = lazy (
 let all_emojis () : (string * string) list = Lazy.force all_entries
 
 let entries_by_name = lazy (
+  (* first match wins, mirroring the web lookup — replace would keep the
+     last of several entries that share a display name *)
   let entries = Hashtbl.create (Array.length table) in
-  Array.iter (fun ((eid, name, _, _) as entry) -> Hashtbl.replace entries name entry) table;
+  Array.iter
+    (fun ((eid, name, _, _) as entry) ->
+       if not (Hashtbl.mem entries name) then Hashtbl.add entries name entry)
+    table;
   entries)
 
 (* name -> emoji id, matching the web lookup over the same generated table;
