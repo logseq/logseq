@@ -27,6 +27,9 @@ let choose_select_item env label =
     (Ls_locator.filter env ~has_text:label
        ".cp__select-results .ls-view-select-option")
 
+let click_query_option env label =
+  Pw.click env (Printf.sprintf ".query-builder-picker .ls-view-select-option[aria-label='%s']" label)
+
 let select_choice_texts env =
   let* texts =
     Playwright.all_text_contents
@@ -173,8 +176,8 @@ let () =
       let* () = Pw.click env ".ls-query-setting" in
       let* _ = E2e_assert.is_visible_l clause in
       let* () = Pw.click_l (Util.query_last env ".cp__query-builder .jtrigger") in
-      let* () = Pw.click env ".query-builder-picker [aria-label='Page reference']" in
-      let* () = choose_select_item env "Example" in
+      let* () = click_query_option env "Page reference" in
+      let* () = click_query_option env "Example" in
       let matches = Ls_locator.filter env ~has_text:"[[Example]]" ".cp__query-builder .query-clause" in
       let* () = E2e_assert.have_count_l matches 2 in
       let* _ = Util.refresh_until_graph_loaded env in
@@ -202,7 +205,7 @@ let () =
         [| Api.get_raw page "uuid"; Api.str (String.concat " " names) |] in
       let* () = Fixtures.new_logseq_page env in
       let* () = start_query_filter env in
-      let* () = Pw.click env ".query-builder-picker [aria-label='Page reference']" in
+      let* () = click_query_option env "Page reference" in
       let* () = E2e_assert.have_count env ".query-builder-picker .ls-view-select-option" 100 in
       let* shown = select_choice_texts env in
       let target = List.init 125 (fun i -> Printf.sprintf "Picker control %03d" i)
@@ -227,11 +230,9 @@ let () =
         [| Api.str "ReviewScore"; Api.arr [| Api.get_raw value "uuid" |] |] in
       let* () = Fixtures.new_logseq_page env in
       let* () = start_query_filter env in
-      let choose label =
-        Pw.click env (Printf.sprintf ".query-builder-picker [aria-label='%s']" label) in
-      let* () = choose "Property" in
-      let* () = choose "ReviewScore" in
-      let* () = choose "5" in
+      let* () = click_query_option env "Property" in
+      let* () = click_query_option env "ReviewScore" in
+      let* () = click_query_option env "5" in
       let check () =
         let rows = ".custom-query-results .ls-table-row" in
         let* () = E2e_assert.have_count env rows 1 in
