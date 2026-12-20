@@ -322,3 +322,71 @@
       (finally
         (w/eval-js "() => window.__fastSaves && window.__fastSaves()")))
     (k/esc)))
+
+(deftest overlapping-saves-highlight-only-the-new-option
+  (testing (str "saves " slow-save-ms " ms late: New option picked while an earlier pick saves; only the new tag gets the highlight")
+    (ls-api-call! :editor.createTag "ZZSelectOverlap")
+    (open-extends-picker! "select-overlap-tag" "Person")
+    (w/eval-js slow-saves-js)
+    (try
+      (filter-by! "ZZSelectOverlap")
+      (is (= ["ZZSelectOverlap"] (highlighted)))
+      (k/enter)
+      (let [new-tag (str "SelectOverlapNew" (string/join (take 6 (str (random-uuid)))))]
+        ;; ZZSelectOverlap's save lands after this pick
+        (util/press-seq new-tag {:delay 20})
+        (let [new-option (loc/filter rows :has-text "New option")]
+          (w/wait-for new-option)
+          (.hover new-option)
+          (w/eval-js start-sampler-js)
+          (w/click new-option)
+          (let [settled? (wait-highlighted? new-tag (+ (* 2 slow-save-ms) 8000))
+                samples (stop-sampler!)]
+            (is settled? (str new-tag " is highlighted once made; last samples: " (sample-str (take-last 3 samples))))
+            (is (some #(= "ZZSelectOverlap" (first (:rows %))) (changed-under-the-pick samples))
+                "ZZSelectOverlap's save landed (it sorts first, as chosen) while the new tag's was pending")
+            (assert-only-highlighted samples #{[] [new-tag]}))))
+      (finally
+        (w/eval-js "() => window.__fastSaves && window.__fastSaves()")))
+    (k/esc)))
+
+(def ^:private fail-next-save-js
+  "Answers the next save, the db worker's apply-outliner-ops, with the
+  worker's reply for a failed one, so the caller's promise rejects; then
+  saves go through again. `window.__fastSaves()` undoes it before that."
+  "() => {
+     const send = Worker.prototype.postMessage;
+     Worker.prototype.postMessage = function (message, ...rest) {
+       let save = false;
+       try {
+         save = JSON.stringify(message?.argumentList ?? null).includes('thread-api/apply-outliner-ops');
+       } catch (_e) {}
+       if (!save) return send.call(this, message, ...rest);
+       Worker.prototype.postMessage = send;
+       const data = {id: message.id, type: 'RAW',
+                     value: '[\"^ \",\"~:ex-data\",[\"^ \",\"~:select-test\",\"failed\"],\"~:ex-message\",\"The select test fails this save\"]'};
+       setTimeout(() => this.dispatchEvent(new MessageEvent('message', {data})), 400);
+     };
+     window.__fastSaves = () => { Worker.prototype.postMessage = send; };
+   }")
+
+(deftest a-failed-save-highlights-the-first-row-again
+  (make-tags-past-the-shown-rows! "ZZSelectFail")
+  (open-extends-picker! "select-fail-tag" "Person")
+  (pick-by-enter! "Pers" "Person")
+  (testing "picking a tag the cleared list doesn't show, whose save fails: the first row is highlighted again"
+    (w/eval-js fail-next-save-js)
+    (try
+      (filter-by! "ZZSelectFail")
+      (w/eval-js start-sampler-js)
+      (k/enter)
+      (let [settled? (wait-highlighted? "Person" 5000)
+            samples (stop-sampler!)]
+        (is settled? (str "Person, the first row, is highlighted once the save fails; last samples: "
+                          (sample-str (take-last 3 samples))))
+        (assert-only-highlighted samples #{[] ["Person"]}))
+      (finally
+        (w/eval-js "() => window.__fastSaves && window.__fastSaves()"))))
+  (testing "↵ acts on it: unchecks Person, the only parent"
+    (k/enter)
+    (w/wait-for (loc/filter ".property-value" :has-text "Root Tag"))))
