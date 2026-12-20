@@ -341,14 +341,15 @@ let () =
     Fixtures.with_page_open (fun env ->
       let* () = seed_reference_view env in
       let open_filter () = Pw.click env "button[aria-label='Page filter']" in
-      let option name = Pw.q env (".ls-ref-btn[aria-label='" ^ name ^ "']") in
+      let option ?(scope = ".ls-filters") name =
+        Pw.q env (scope ^ " .ls-ref-btn[aria-label='" ^ name ^ "']") in
       let count expected = E2e_assert.is_visible_l (has_text env expected ".views") in
       let school = {js|École|js} in
       let* () = open_filter () in
       let* () = Pw.click_l (option "Alpha") in
       let* _ = count "1/3" in
       let* () = Pw.click_l (option "Alpha") in
-      let* _ = E2e_assert.is_hidden env ".cp__filters .ls-ref-btn" in
+      let* () = E2e_assert.is_visible_l (option ~scope:".ls-filters-refs" "Alpha") in
       let* () = Pw.click_l (option "Alpha") in
       let* _ = count "1/3" in
       let* () = Keyboard.esc env in
@@ -364,8 +365,7 @@ let () =
       let* () = open_filter () in
       let* _ = E2e_assert.have_count_l (option school) 1 in
       let* () = Pw.click_l (option school) in
-      let* _ = E2e_assert.is_hidden env ".cp__filters .ls-ref-btn" in
-      let* _ = E2e_assert.is_visible_l (option school) in
+      let* () = E2e_assert.is_visible_l (option ~scope:".ls-filters-refs" school) in
       let* () = Pw.click_l ~modifiers:[|"Shift"|] (option "Page") in
       let* _ = count "0/3" in
       let* () = Pw.click_l (option "Page") in
@@ -662,7 +662,7 @@ let () =
         {|(async () => {
             const api = logseq.api;
             await api.create_page("Target", {}, {redirect: false});
-            const page = await api.create_page("Source", {}, {redirect: false});
+            const page = await api.create_page("Source".repeat(16), {}, {redirect: false});
             await api.insert_batch_block(page.uuid, Array.from({length: 125}, (_, i) =>
               ({content: "[[Target]] [[Facet " + i + "]]"})));
           })()|} in
@@ -674,10 +674,19 @@ let () =
       let* _ = Playwright.wait_for_function_value page
         {|(() => {
           const {left, right} = document.querySelector('.ls-filters').getBoundingClientRect();
-          return left >= 0 && right <= innerWidth && document.querySelectorAll('.ls-ref-btn').length < 100;
+          const options = [...document.querySelectorAll('.ls-ref-btn')];
+          return left >= 0 && right <= innerWidth && options.length < 100 &&
+            options.every(option => option.getBoundingClientRect().right <= right);
         })()|} in
-      let* () = Pw.fill env ".cp__filters-input" "Facet 124" in
+      let search = ".ls-filters input" in
+      let* () = Pw.fill env search "Facet 124" in
       let* _ = E2e_assert.is_visible env ".ls-ref-btn[aria-label='Facet 124']" in
+      let* _ = E2e_assert.is_hidden env ".ls-ref-btn[aria-label='Page']" in
+      let* () = Pw.click env ".ls-filters button[aria-label='Clear search']" in
+      let* _ = E2e_assert.is_visible env (search ^ ":focus") in
+      let* value = Pw.input_value env search in
+      Fest.equal value "" Fest.expect;
+      let* _ = E2e_assert.is_visible env ".ls-filters-refs .ls-ref-btn[aria-label='Page']" in
       Fixtures.validate_graph env))
 
 let () =
