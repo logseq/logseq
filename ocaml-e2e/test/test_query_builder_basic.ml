@@ -211,3 +211,32 @@ let () =
       let* _ = E2e_assert.is_visible_l
         (Ls_locator.filter env ~has_text:target ".cp__query-builder .query-clause") in
       Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "query-builder-number-choice-matches-after-reload" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* page = Api.ls_api_call env "editor.createPage" [| Api.str "Scores" |] in
+      let* _ = Api.ls_api_call env "editor.upsertProperty"
+        [| Api.str "ReviewScore"; Api.obj ["type", Api.str "number"] |] in
+      let* block = Api.ls_api_call env "editor.insertBlock"
+        [| Api.get_raw page "uuid"; Api.str "Scored row";
+           Api.obj ["properties", Api.obj ["ReviewScore", Api.num 5.]] |] in
+      let* value = Api.ls_api_call env "editor.getBlockProperty"
+        [| Api.get_raw block "uuid"; Api.str "ReviewScore" |] in
+      let* _ = Api.ls_api_call env "editor.addPropertyValueChoices"
+        [| Api.str "ReviewScore"; Api.arr [| Api.get_raw value "uuid" |] |] in
+      let* () = Fixtures.new_logseq_page env in
+      let* () = start_query_filter env in
+      let choose label =
+        Pw.click env (Printf.sprintf ".query-builder-picker [aria-label='%s']" label) in
+      let* () = choose "Property" in
+      let* () = choose "ReviewScore" in
+      let* () = choose "5" in
+      let check () =
+        let rows = ".custom-query-results .ls-table-row" in
+        let* () = E2e_assert.have_count env rows 1 in
+        E2e_assert.is_visible_l (Ls_locator.filter env ~has_text:"Scored row" rows) in
+      let* _ = check () in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* _ = check () in
+      Fixtures.validate_graph env))
