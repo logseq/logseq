@@ -89,13 +89,25 @@ let () =
     check_closed control;
     close_in (fst control);
     let queued = query () in
+    let release () =
+      ignore (await (ipc [Wire.String "releaseDbWorkerRuntime"; Wire.String repo]))
+    in
+    release ();
     let first, first_call = List.hd held in
     send first "Transfer-Encoding: chunked\r\n\r\n4\r\nnull\r\n0\r\n\r\n";
     if await first_call <> Wire.Nil then failwith "valid nil failed";
     ignore (request first);
-    ignore (await (ipc [Wire.String "releaseDbWorkerRuntime"; Wire.String repo]));
     List.iter (fun (socket, call) ->
       send socket "Content-Length: 4\r\n\r\ntrue";
       if await call <> Wire.Bool true then failwith "release lost an accepted request";
       check_closed socket;
-      close_in (fst socket)) ((first, queued) :: List.tl held))
+      close_in (fst socket)) ((first, queued) :: List.tl held);
+    Hashtbl.add attached (attachment_key repo) (Unix.getpid (), port, base);
+    let next = query () in
+    let fresh = accept listener in
+    ignore (request fresh);
+    send fresh "Content-Length: 4\r\n\r\ntrue";
+    if await next <> Wire.Bool true then failwith "reopening a released endpoint failed";
+    release ();
+    check_closed fresh;
+    close_in (fst fresh))
