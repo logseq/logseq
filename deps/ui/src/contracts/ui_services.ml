@@ -354,6 +354,7 @@ type el = {
   set_scroll_top : float -> unit;
   scroll_height : unit -> float;
   client_height : unit -> float;
+  scroll_width : unit -> float;
   id : unit -> string;
   tag : unit -> string;
   editable : unit -> bool;

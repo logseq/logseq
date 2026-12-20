@@ -128,3 +128,28 @@ let search (q : string) (f : (string * string) list -> unit) =
       |> Js.Promise.catch (fun e ->
              Ui_services.log_error ("emoji search failed", e);
              Js.Promise.resolve (f [])))
+
+(* name -> emoji id over the bundled mart dataset; grouped by display
+   :name like cljs name->emoji, with exact ids resolving to themselves *)
+let emoji_id_of_name name =
+  try
+    match Js.Json.decodeObject (Lazy.force mart_emojis) with
+    | Some dict ->
+        (* first match wins — several mart entries share a display name
+           (person/man/woman variants) and plugin-visible behavior has
+           always resolved to the first entry in dataset order *)
+        Js.Dict.entries dict |> Array.to_list
+        |> List.find_map (fun (_key, j) ->
+               (match
+                  Js.Json.decodeString (Web_dom.js_get j "id")
+                with
+                | Some id when id = name -> Some id
+                | _ ->
+                    (match
+                       Js.Json.decodeString (Web_dom.js_get j "name")
+                     with
+                     | Some n when n = name ->
+                         Js.Json.decodeString (Web_dom.js_get j "id")
+                     | _ -> None)))
+    | None -> None
+  with _ -> None

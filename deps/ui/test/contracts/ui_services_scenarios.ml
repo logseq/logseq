@@ -251,6 +251,7 @@ let run () =
            ; set_scroll_top = (fun _ -> ())
            ; scroll_height = (fun () -> 0.)
            ; client_height = (fun () -> 0.)
+           ; scroll_width = (fun () -> 0.)
            ; id = (fun () -> "")
            ; tag = (fun () -> "")
            ; editable = (fun () -> false)

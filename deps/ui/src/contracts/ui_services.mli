@@ -277,6 +277,11 @@ type el = {
   set_scroll_top : float -> unit;
   scroll_height : unit -> float;
   client_height : unit -> float;
+  (* Rendered content width including the clipped overflow — the DOM
+     scrollWidth. Hosts without a measurable overflow (native snapshots)
+     answer the visible width, so `scroll_width > offset_width` is the
+     portable truncation test. *)
+  scroll_width : unit -> float;
   id : unit -> string;
   tag : unit -> string;
   editable : unit -> bool;

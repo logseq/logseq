@@ -53,17 +53,6 @@ let note ~repo ~asset_id ~direction ~loaded ~total =
 
 (* cljs asset-transfer-counts: distinct assets still in flight
    (loaded != total) per direction — returns (uploads, downloads) *)
-let transfer_counts (repo : string) : int * int =
-  match Hashtbl.find_opt table repo with
-  | None -> (0, 0)
-  | Some t ->
-      Hashtbl.fold
-        (fun _ p (up, down) ->
-          if p.ap_loaded = p.ap_total then (up, down)
-          else if p.ap_direction = "upload" then (up + 1, down)
-          else if p.ap_direction = "download" then (up, down + 1)
-          else (up, down))
-        t (0, 0)
 
 let in_flight (repo : string) : t list =
   match Hashtbl.find_opt table repo with

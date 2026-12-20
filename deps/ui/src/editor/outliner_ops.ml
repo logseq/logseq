@@ -1488,9 +1488,6 @@ let ensure_journal title =
    defer to that instead of paying the refresh inline. Structural callers
    keep [refresh_page]: follow-up steps (e.g. enter_edit on an inserted
    block) must see the new model. *)
-let refresh_page_deferred () : unit Js.Promise.t =
-  if S.ready () && S.editing () <> None then Js.Promise.resolve ()
-  else refresh_page ()
 
 (* the stale-commit guard for a spliced page — the resolve/fill_embeds
    roundtrips may outlive the page they were started on *)
