@@ -518,12 +518,14 @@ type ws_drag_state = {
   mutable wd_dragged : bool;
   mutable wd_ws : int;
   mutable wd_slots : (float * float * float * float) array option;
+  mutable wd_measuring : bool;
+  mutable wd_latest_x : float;
   mutable wd_last_before : int;
 }
 
 let the_ws_drag = {
   wd_origin = None; wd_dragged = false; wd_ws = 0; wd_slots = None;
-  wd_last_before = min_int;
+  wd_measuring = false; wd_latest_x = 0.; wd_last_before = min_int;
 }
 
 (* each header tab is a workspace: click switches, drag reorders
@@ -543,7 +545,8 @@ let workspace_tab st (w : L.workspace) ~active =
   in
   Lui_elements.scoped (fun context ->
     let hovered = Signal.state context.Lui_ui.ui_scheduler false in
-    let live_reorder x =
+    let rec live_reorder () =
+      let x = the_ws_drag.wd_latest_x in
       let commit slots =
         (* positional insertion index from the frozen drag-start slots:
            how many slot midpoints sit left of the cursor. Comparing an
@@ -565,10 +568,13 @@ let workspace_tab st (w : L.workspace) ~active =
       in
       match the_ws_drag.wd_slots with
       | Some slots -> commit slots
-      | None ->
+      | None when not the_ws_drag.wd_measuring ->
         (* slots are the OTHER tabs' drag-start positions: the insertion
            index counted over their midpoints maps directly onto the
-           arrangement with the dragged tab removed *)
+           arrangement with the dragged tab removed. One measurement per
+           drag: extra move events only refresh wd_latest_x, and the
+           completion commits that latest position *)
+        the_ws_drag.wd_measuring <- true;
         let layout = Runtime.signal_get st.Layout_state.layout in
         let others0 = List.filter (fun (ow : L.workspace) -> ow.ws_id <> w.ws_id) layout.L.workspaces in
         let tasks =
@@ -578,10 +584,14 @@ let workspace_tab st (w : L.workspace) ~active =
         Ui_effect.task ~scope:context.Lui_ui.ui_scope
           (Ui_task.all (Array.of_list tasks))
           ~ok:(fun slots ->
-            the_ws_drag.wd_slots <- Some slots;
-            the_ws_drag.wd_last_before <- w.ws_id;
-            commit slots)
-          ~error:(fun _ -> ())
+            the_ws_drag.wd_measuring <- false;
+            if the_ws_drag.wd_ws = w.ws_id then begin
+              the_ws_drag.wd_slots <- Some slots;
+              the_ws_drag.wd_last_before <- w.ws_id;
+              live_reorder ()
+            end)
+          ~error:(fun _ -> the_ws_drag.wd_measuring <- false)
+      | None -> ()
     in
     Ui_components.with_props
       [ Ui_components.Prop.overflow `hidden ]
@@ -611,6 +621,8 @@ let workspace_tab st (w : L.workspace) ~active =
                  the_ws_drag.wd_ws <- w.ws_id;
                  the_ws_drag.wd_dragged <- false;
                  the_ws_drag.wd_slots <- None;
+                 the_ws_drag.wd_measuring <- false;
+                 the_ws_drag.wd_latest_x <- d.x;
                  the_ws_drag.wd_last_before <- min_int;
                  the_ws_drag.wd_origin <- Some (d.x, d.y)
                end)
@@ -620,7 +632,8 @@ let workspace_tab st (w : L.workspace) ~active =
                   | Some (ox, oy) when Float.abs (d.x -. ox) +. Float.abs (d.y -. oy) >= 6. ->
                       the_ws_drag.wd_dragged <- true
                   | _ -> ());
-                 if the_ws_drag.wd_dragged then live_reorder d.x
+                 the_ws_drag.wd_latest_x <- d.x;
+                 if the_ws_drag.wd_dragged then live_reorder ()
                end)
              ~on_pointer_up:(fun (d : pointer_detail) ->
                if d.button = 1 then Layout_state.close_workspace st w.ws_id;
