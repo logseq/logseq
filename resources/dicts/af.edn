@@ -103,7 +103,6 @@
  :block/status-history "Statusgeskiedenis"
  :block/untitled-query "Naamlose navraag"
 
- :block.macro/embed-deprecated "{{embed}} is verouderd. Gebruik in plaas daarvan die opdrag '/Node embed'."
  :block.macro/namespace-deprecated "{{namespace}} is verouderd. Gebruik die funksie {1}."
  :block.macro/query-deprecated "{{query}} is verouderd. Gebruik in plaas daarvan die opdrag '/Query'."
  :block.macro/unsupported-name "Makronaam word nie ondersteun nie: {1}"
@@ -443,7 +442,6 @@
  :editor/new-tag "Nuwe etiket"
  :editor/no-block-selected-warning "Geen blok gekies nie"
  :editor/paste "Plak"
- :editor/reference-node-use-page-ref "Gebruik `[[]]` om na 'n nodus te verwys."
  :editor/remove-heading "Verwyder opskrif"
  :editor/search-for-node "Soek 'n node"
  :editor/search-for-tag "Soek 'n tag"
@@ -717,7 +715,6 @@
  :help/about-title "Oor"
  :help/ask-community "Vra die gemeenskap"
  :help/awesome-logseq "Awesome Logseq"
- :help/block-reference "Blok verwysing"
  :help/blog "Blog"
  :help/bug "Rapporteer fout op GitHub"
  :help/changelog "Veranderingslog"

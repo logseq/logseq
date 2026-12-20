@@ -103,7 +103,6 @@
  :block/status-history "História stavov"
  :block/untitled-query "Nepomenovaný dopyt"
 
- :block.macro/embed-deprecated "{{embed}} je zastarané. Miesto toho použite príkaz '/Node embed'."
  :block.macro/namespace-deprecated "{{namespace}} je zastarané. Miesto toho použite funkciu {1}."
  :block.macro/query-deprecated "{{query}} je zastarané. Miesto toho použite príkaz '/Query'."
  :block.macro/unsupported-name "Nepodporovaný názov makra: {1}"
@@ -443,7 +442,6 @@
  :editor/new-tag "Nový štítok"
  :editor/no-block-selected-warning "Žiadne bloky nevybrány"
  :editor/paste "Vložiť"
- :editor/reference-node-use-page-ref "Ak chcete odkazovať na uzol, použite `[[]]`."
  :editor/remove-heading "Odstrániť nadpis"
  :editor/search-for-node "Vyhľadať uzol"
  :editor/search-for-tag "Vyhľadať značku"
@@ -717,7 +715,6 @@
  :help/about-title "O aplikácii"
  :help/ask-community "Opýtajte sa komunity"
  :help/awesome-logseq "Awesome Logseq"
- :help/block-reference "Referencia na blok"
  :help/blog "Blog"
  :help/bug "Nahlásiť chybu na GitHube"
  :help/changelog "Zoznam zmien"

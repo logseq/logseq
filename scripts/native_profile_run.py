@@ -69,15 +69,12 @@ def clone_graph(source, target):
 
 
 def query_count(runtime):
-    payload = {"method": "thread-api/q", "args": ["logseq_db_demo", [
-        "[:find (count ?b) . :where [?b :block/uuid]]"]]}
-    request = urllib.request.Request(f"http://127.0.0.1:{runtime['port']}/v1/invoke",
-                                     json.dumps(payload).encode(), {"Content-Type": "application/json"})
+    args = ["logseq_db_demo", ["[:find (count ?b) . :where [?b :block/uuid]]"]]
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{runtime['port']}/v1/invoke?method=thread-api%2Fq",
+        json.dumps(args).encode(), {"Content-Type": "application/transit+json"})
     with urllib.request.urlopen(request, timeout=5) as response:
-        body = json.load(response)
-    if not body["ok"]:
-        raise ValueError(f"Graph count query failed: {body}")
-    value = json.loads(body["resultTransit"])
+        value = json.load(response)
     if value[0] != "~#'" or type(value[1]) is not int:
         raise ValueError("Unexpected graph count result")
     return value[1]

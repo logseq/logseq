@@ -135,8 +135,6 @@
 (rule
  (copy ../src/editor/editor_cmds.ml editor_cmds.ml))
 (rule
- (copy ../src/editor/editor_embed.ml editor_embed.ml))
-(rule
  (copy ../src/editor/editor_keys.ml editor_keys.ml))
 (rule
  (copy ../src/editor/editor_selectors.ml editor_selectors.ml))

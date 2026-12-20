@@ -311,68 +311,6 @@ let block_subtree_entities (root : entity) : entity list =
   in
   go [ root ] Int_set.empty []
 
-(* delete-blocks/replace-ref-with-deleted-block-title *)
-let replace_ref_with_deleted_block_title (block : entity)
-    (raw_title : string) : string =
-  let block_content =
-    if Ldb.asset block then ""
-    else
-      match Ldb.raw_title block.db block with
-      | Some (String s) -> s
-      | _ -> ""
-  in
-  let uuid_str =
-    match Ldb.value block "block/uuid" with
-    | Some (Uuid u) -> u
-    | Some (String s) -> s
-    | _ -> ""
-  in
-  let title = raw_title in
-  let escape s =
-    String.concat ""
-      (List.map
-         (fun c ->
-            if String.contains "()[]{}^$.|?*+\\" c then
-              Printf.sprintf "\\%c" c
-            else String.make 1 c)
-         (List.of_seq (String.to_seq s)))
-  in
-  let sub_first pat s =
-    (* cljs embed pattern carries (?i) *)
-    Regexp.replace (Regexp.compile ~caseless:true pat)
-      ~f:(fun ~match_:_ ~groups:_ ~offset:_ ~input:_ -> block_content)
-      s
-  in
-  (* cljs string/replace on a string replaces every occurrence in one
-     pass over the original (inserted text is not re-scanned) *)
-  let sub_all needle s =
-    let nl = String.length needle in
-    let buf = Buffer.create (String.length s) in
-    let rec scan i =
-      if i + nl > String.length s then
-        Buffer.add_string buf (String.sub s i (String.length s - i))
-      else if String.sub s i nl = needle then begin
-        Buffer.add_string buf block_content;
-        scan (i + nl)
-      end else begin
-        Buffer.add_char buf s.[i];
-        scan (i + 1)
-      end
-    in
-    scan 0;
-    Buffer.contents buf
-  in
-  (* embed uses a regex (first match; caseless Regexp covers (?i));
-     block-ref and page-ref use plain strings (all matches) *)
-  let title =
-    sub_first
-      (Printf.sprintf "\\{\\{embed \\(\\(%s\\)\\)\\s?\\}\\}" (escape uuid_str))
-      title
-  in
-  let title = sub_all ("((" ^ uuid_str ^ "))") title in
-  let title = sub_all ("[[" ^ uuid_str ^ "]]") title in
-  title
-
 (* referrer title at datom level: only a journal-day-bearing referrer
    pays an entity materialization for the is_journal tag check (the
    cljs raw-title journal branch). *)
@@ -422,7 +360,7 @@ let build_retracted_tx ?(extra_retract_ids : int list = [])
                Some
                  (List.fold_left
                     (fun rt block ->
-                       replace_ref_with_deleted_block_title block rt)
+                       Delete_blocks.replace_ref_with_deleted_block_title ~block rt)
                     rt retracted_blocks)
            | _ -> None
        in

@@ -302,6 +302,11 @@ let dedup_ids ids =
 
 let affected_page_ids ~(db_before : db) ~(db_after : db) ~(tx_data : datom list)
     : entity_id list =
+  let changed = List.map (fun (d : datom) -> d.e) tx_data |> dedup_ids in
+  let hosts db =
+    let _, placements = Db_reference.rendering_ancestors db changed in
+    Db_reference.IdSet.elements placements |> List.filter_map (page_id_for_entity db)
+  in
   List.concat_map
     (fun (d : datom) ->
        let base =
@@ -324,6 +329,8 @@ let affected_page_ids ~(db_before : db) ~(db_after : db) ~(tx_data : datom list)
        then base @ referring_page_ids db_after d.e
        else base)
     tx_data
+  |> List.rev_append (hosts db_before)
+  |> List.rev_append (hosts db_after)
   |> dedup_ids
 
 (* ---------- enabled / platform ---------- *)
@@ -509,8 +516,7 @@ type block_line_info =
   ; code_block : bool
   ; status : string option
   ; tag_tokens : string list
-  ; marker : string
-  ; embed_target : entity option }
+  ; marker : string }
 
 let order_list_number (block : entity) : bool =
   let content =
@@ -523,15 +529,6 @@ let order_list_number (block : entity) : bool =
   in
   Option.value ~default:"" (Option.map Unicode.lowercase content)
   = "number"
-
-let embed_target (block : entity) : entity option =
-  match Ldb.ref_ent block "block/link" with
-  | Some target ->
-      if Option.is_some (Ldb.value target "block/uuid")
-         && not (Ldb.is_page target)
-      then Some target
-      else None
-  | None -> None
 
 let content_first_line content =
   match split_lines (Option.value ~default:"" content) with
@@ -634,66 +631,30 @@ let block_line_info db (block : entity) marker : block_line_info =
   ; code_block = code_block block
   ; status
   ; tag_tokens = mirror_tag_tokens block
-  ; marker
-  ; embed_target = embed_target block }
-
-let property_derived_block (block : entity) : bool =
-  Option.is_some (Ldb.value block "logseq.property/created-from-property")
-  || Option.is_some (Ldb.value block "block/closed-value-property")
-
-let outline_children (block : entity) : entity list =
-  Ldb.ref_ents block "block/_parent"
-  |> List.filter (fun c -> not (property_derived_block c))
-  |> Ldb.sort_by_order
-
-let page_root_blocks (page : entity) : entity list = outline_children page
-
-(* flattened pre-order with sibling ordering numbers. visited guards
-   :block/parent cycles — a malformed cyclic chain must not hang the
-   mirror render. *)
-let block_line_infos db (blocks : entity list) : block_line_info list =
-  let visited = Hashtbl.create 16 in
-  let rec loop number result = function
-    | [] -> List.rev result
-    | block :: more ->
-        let ordered = order_list_number block in
-        let marker = if ordered then string_of_int number ^ "." else "-" in
-        let info = block_line_info db block marker in
-        let children =
-          if Hashtbl.mem visited block.id then []
-          else begin
-            Hashtbl.add visited block.id ();
-            loop 1 [] (outline_children block)
-          end
-        in
-        loop
-          (if ordered then number + 1 else 1)
-          (List.rev_append (List.rev children) (info :: result))
-          more
-  in
-  loop 1 [] blocks
+  ; marker }
 
 let rendered_block_line_infos db (page : entity) : block_line_info list =
-  block_line_infos db (page_root_blocks page)
+  let rec loop ancestors number result = function
+    | [] -> result
+    | host :: more ->
+        let block, _, children, path =
+          Export_file.export_occurrence host Export_file.default_tree_opts ancestors in
+        let ordered = order_list_number host in
+        let marker = if ordered then string_of_int number ^ "." else "-" in
+        let info = block_line_info db block marker in
+        let result = loop path 1 (info :: result) children in
+        loop ancestors (if ordered then number + 1 else 1) result more
+  in
+  loop (Db_reference.IdSet.singleton page.id) 1 [] (Ldb.get_children page)
+  |> List.rev
 
 (* ---------- decorate rendered content ---------- *)
-
-let line_level spaces (opts : opts) =
-  let indent_width = max 1 (String.length "  ") in
-  let _ = opts in
-  1 + (String.length spaces / indent_width)
 
 let render_ctx (opts : opts) : Export_file.context =
   { Export_file.mirror_context with
     date_formatter = opts.date_formatter }
 
-let block_content db block_uuid ~init_level (opts : opts) : string =
-  Export_file.block_to_content db ~block_uuid
-    ~opts:{ Export_file.default_tree_opts with init_level }
-    ~ctx:(render_ctx opts)
-
-let rec decorate_rendered_content db content line_infos (opts : opts)
-    ~initial_lines ~insert_blank_before_first_block : string list =
+let rec decorate_rendered_content content line_infos ~initial_lines : string list =
   let lines_in = split_lines content in
   let rec loop lines infos out seen_block property_indent in_code_block =
     match lines with
@@ -712,16 +673,16 @@ let rec decorate_rendered_content db content line_infos (opts : opts)
                (match infos with
                 | info :: rest_infos when rendered_line_matches_block (Some info) title ->
                     let out' =
-                      if insert_blank_before_first_block && not seen_block then
+                      if not seen_block then
                         "" :: out
                       else out
                     in
-                    let out'' =
-                      List.rev_append
-                        (decorate_block_line db info line ~spaces ~title opts)
-                        out'
-                    in
-                    loop more rest_infos out'' true None
+                    let content =
+                      decorate_block_content ~status:info.status ~tag_tokens:info.tag_tokens
+                        (Some title) in
+                    let line = spaces ^ info.marker
+                      ^ (if str_blank content then "" else " " ^ content) in
+                    loop more rest_infos (line :: out') true None
                       (info.code_block && code_fence_block_line title)
                 | _ ->
                     loop more infos (line :: out) seen_block property_indent
@@ -754,41 +715,14 @@ and property_line_indent line : int option =
            Some (String.length (group_str m 1))
        | _ -> None)
 
-and decorate_block_line db (info : block_line_info) line ~spaces ~title
-    (opts : opts) : string list =
-  let _ = line in
-  match info.embed_target with
-  | Some target ->
-      (match Ldb.value target "block/uuid" with
-       | Some (Uuid u) ->
-           let content =
-             block_content db u
-               ~init_level:(Some (line_level spaces opts))
-               opts
-           in
-           decorate_rendered_content db content
-             (block_line_infos db [ target ])
-             opts ~initial_lines:[] ~insert_blank_before_first_block:false
-       | _ -> [ line ])
-  | None ->
-      let content =
-        decorate_block_content ~status:info.status ~tag_tokens:info.tag_tokens
-          (Some title)
-      in
-      [ spaces ^ info.marker
-        ^ (if str_blank content then "" else " " ^ content) ]
-
 (* id:: line + decorated content *)
-let add_page_id_to_rendered_content db (page : entity) content (opts : opts)
-    : string =
+let add_page_id_to_rendered_content db (page : entity) content : string =
   let lines =
-    decorate_rendered_content db content (rendered_block_line_infos db page)
-      opts
+    decorate_rendered_content content (rendered_block_line_infos db page)
       ~initial_lines:
         [ (match Ldb.value page "block/uuid" with
            | Some (Uuid u) -> id_property_line u
            | _ -> "id:: ") ]
-      ~insert_blank_before_first_block:true
   in
   String.concat "\n" lines
 
@@ -799,7 +733,7 @@ let render_page_content db (page : entity) (opts : opts) : string =
       ~opts:{ Export_file.default_tree_opts with include_page_properties = true }
       ~ctx:(render_ctx opts)
   in
-  add_page_id_to_rendered_content db page content opts
+  add_page_id_to_rendered_content db page content
 
 (* ---------- page selection ---------- *)
 

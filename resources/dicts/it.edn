@@ -103,7 +103,6 @@
  :block/status-history "Cronologia stato"
  :block/untitled-query "Query senza titolo"
 
- :block.macro/embed-deprecated "{{embed}} è deprecato. Usa il comando '/Node embed' invece."
  :block.macro/namespace-deprecated "{{namespace}} è deprecato. Usa la funzionalità {1} invece."
  :block.macro/query-deprecated "{{query}} è deprecato. Usa il comando '/Query' invece."
  :block.macro/unsupported-name "Nome macro non supportato: {1}"
@@ -443,7 +442,6 @@
  :editor/new-tag "Nuovo tag"
  :editor/no-block-selected-warning "Nessun blocco selezionato"
  :editor/paste "Incolla"
- :editor/reference-node-use-page-ref "Per fare riferimento a un nodo, utilizza `[[]]`."
  :editor/remove-heading "Rimuovi titolo"
  :editor/search-for-node "Cerca un nodo"
  :editor/search-for-tag "Cerca un tag"
@@ -717,7 +715,6 @@
  :help/about-title "Chi siamo"
  :help/ask-community "Chiedi alla comunità"
  :help/awesome-logseq "Awesome Logseq"
- :help/block-reference "Riferimento di blocco"
  :help/blog "blog di Logseq"
  :help/bug "Segnala un problema"
  :help/changelog "Registro delle modifiche"

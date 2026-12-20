@@ -103,7 +103,6 @@
  :block/status-history "Historial d'estat"
  :block/untitled-query "Consulta sense títol"
 
- :block.macro/embed-deprecated "{{embed}} està deprecat. Utilitza la comanda '/Node embed' en seu lloc."
  :block.macro/namespace-deprecated "{{namespace}} està deprecat. Utilitza la funcionalitat {1} en seu lloc."
  :block.macro/query-deprecated "{{query}} està deprecat. Utilitza la comanda '/Query' en seu lloc."
  :block.macro/unsupported-name "Nom de macro no suportat: {1}"
@@ -443,7 +442,6 @@
  :editor/new-tag "Nova etiqueta"
  :editor/no-block-selected-warning "Cap bloc seleccionat"
  :editor/paste "Enganxar"
- :editor/reference-node-use-page-ref "Per referenciar un node, utilitzeu `[[]]`."
  :editor/remove-heading "Eliminar títol"
  :editor/search-for-node "Cerca un node"
  :editor/search-for-tag "Cerca una etiqueta"
@@ -717,7 +715,6 @@
  :help/about-title "Quant a"
  :help/ask-community "Preguntar a la comunitat"
  :help/awesome-logseq "Awesome Logseq"
- :help/block-reference "Referència de bloc"
  :help/blog "Blog de Logseq"
  :help/bug "Informar d'un error a GitHub"
  :help/changelog "Registre de canvis"

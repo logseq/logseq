@@ -156,7 +156,6 @@
  :block.comments/save-error "コメントを保存できませんでした。"
  :block.comments/yesterday-at "昨日 {1}"
 
- :block.macro/embed-deprecated "{{embed}}は非推奨です。代わりに'/ノード埋め込み'コマンドを使用してください。"
  :block.macro/namespace-deprecated "{{namespace}}は非推奨です。代わりに{1}機能を使用してください。"
  :block.macro/query-deprecated "{{query}}は非推奨です。代わりに'/クエリ'コマンドを使用してください。"
  :block.macro/unsupported-name "サポートされていないマクロ名：{1}"
@@ -501,7 +500,6 @@
  :editor/new-tag "新しいタグ"
  :editor/no-block-selected-warning "ブロックが選択されていません"
  :editor/paste "貼り付け"
- :editor/reference-node-use-page-ref "ノードを参照するには `[[]]` を使用してください。"
  :editor/remove-heading "見出しを削除"
  :editor/search-for-node "ノードを検索"
  :editor/search-for-tag "タグを検索"
@@ -798,7 +796,6 @@
  :help/about-title "Logseqについて"
  :help/ask-community "コミュニティに質問"
  :help/awesome-logseq "素晴らしきLogseq"
- :help/block-reference "ブロック参照"
  :help/blog "Logseq ブログ"
  :help/bug "バグ報告"
  :help/changelog "更新履歴"

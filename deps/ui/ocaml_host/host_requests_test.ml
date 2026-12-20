@@ -13799,8 +13799,8 @@ let () = with_test_entry (fun () ->
     let ids=Lui_store.preorder store in
     check "Native shortcut help must include both real tables"
       (List.length (List.filter (fun id -> Lui_store.kind store id="table") ids)=2);
-    check "Native shortcut help must include all six triggers and ten syntax examples"
-      (List.length (List.filter (fun id -> Lui_store.kind store id="table-row") ids)=18);
+    check "Native shortcut help must include five triggers and ten syntax examples"
+      (List.length (List.filter (fun id -> Lui_store.kind store id="table-row") ids)=17);
     let search=List.find (fun id -> Lui_store.string_prop store id "placeholder"=Some (I18n.t "keymap/search-placeholder")) ids in
     let scrolls=List.filter (fun id -> Lui_store.kind store id="scroll") ids in
     check "The sidebar must own scrolling for its embedded keymap" (List.length scrolls=1);
@@ -18246,3 +18246,34 @@ let () = with_test_entry (fun () ->
       (!writes=[W.Array [W.Keyword "batch-set-property";W.Array [
         W.List [W.Uuid "review-row"];W.Keyword ident;W.Bool true;W.Map []]]]);
     print_endline "native table checkbox activation: OK"))
+
+let () = with_test_entry (fun () ->
+  let enter ~shift model =
+    Editor_keys.edit_key ~route:Edit_input.no_route ~conduit:Edit_input.no_conduit
+      ~repeat:false "typed-fence" (Edit_model.key_ev ~shift "Enter") model in
+  let tick model = Editor_keys.insert_autopair model "`" in
+  let paired = Edit_model.create "" |> tick |> tick |> tick in
+  List.iter (fun (shift, lang) ->
+    let model = Edit_model.insert_text paired lang |> enter ~shift in
+    let typed = Edit_model.insert_text model "x" in
+    check "Typing a fenced block leaves the closing backticks on their own line"
+      (typed.source = "```" ^ lang ^ "\nx\n```" && Render.src_block typed.source = Some (lang, "x")))
+    [false, "js"; true, ""];
+  let inline = Edit_model.create "prefix ``````" |> Edit_model.select ~anchor:10 ~focus:10 in
+  check "A newline in inline text is still a single newline"
+    ((enter ~shift:true inline).source = "prefix ```\n```");
+  print_endline "native typed fence newline: OK")
+
+let () =
+  List.iter (fun (url, name) ->
+    let source = Editor_actions.paste_source_text ~text:url ~html:"" in
+    check "Media paste preserves the embed source" (source = "{{" ^ name ^ " " ^ url ^ "}}");
+    check "The editor shows the complete URL for a pasted embed"
+      (match Edit_runs.runs source with
+       | [{ kind = Edit_runs.Atomic; display; _ }] -> display = url
+       | _ -> false))
+    [ "https://www.youtube.com/watch?v=M7lc1UVf-VE&t=60", "video"
+    ; "https://youtu.be/M7lc1UVf-VE?t=60", "video"
+    ; "https://twitter.com/jack/status/20", "twitter"
+    ; "https://x.com/jack/status/20", "twitter" ];
+  print_endline "native media paste: OK"

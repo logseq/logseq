@@ -6,6 +6,22 @@
             [logseq.db.common.delete-blocks :as delete-blocks]
             [logseq.db.test.helper :as db-test]))
 
+(deftest delete-rewrites-only-node-references
+  (let [conn (db-test/create-conn-with-blocks
+              {:pages-and-blocks [{:page {:block/title "Page"}
+                                   :blocks [{:block/title "Target"} {:block/title "Source"}]}]})
+        target (db-test/find-block-by-content @conn "Target")
+        source (db-test/find-block-by-content @conn "Source")
+        id (:block/uuid target)
+        literal (str "((" id ")) {{embed ((" id "))}}")
+        title (str "[[" id "]] " literal " [[" id "]]")]
+    (d/transact! conn [[:db/add (:db/id source) :block/title title]
+                       [:db/add (:db/id source) :block/raw-title title]
+                       [:db/add (:db/id source) :block/refs (:db/id target)]])
+    (let [tx [[:db/retractEntity (:db/id target)]]]
+      (d/transact! conn (concat tx (delete-blocks/update-refs-history @conn tx {}))))
+    (is (= (str "Target " literal " Target") (:block/title (d/entity @conn (:db/id source)))))))
+
 (deftest delete-blocks-removes-reactions
   (testing "reactions targeting deleted blocks are retracted"
     (let [conn (db-test/create-conn-with-blocks

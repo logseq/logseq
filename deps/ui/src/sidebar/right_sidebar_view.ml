@@ -603,7 +603,6 @@ let shortcut_help () =
      t "help/search",row ~main:`end_ [Settings_shortcuts.shortcut_hint
        ~render:Settings_shortcuts.reference_binding ~key:"search-shortcut" "go/search"];
      t "help/reference-autocomplete",keycap "[[]]";
-     t "help/block-reference",keycap "(())";
      t "help/open-link-in-sidebar",gesture "help/open-link-in-sidebar-action";
      t "help/context-menu",gesture "help/context-menu-action"] in
   let mono="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" in

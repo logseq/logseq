@@ -259,9 +259,8 @@ let ac_item_el ~key (st : S.t) (item_sig : S.ac_item Signal.signal) : t =
 let ac_empty_placeholder (v : S.view) : t =
   let label =
     match v.S.ac with
-    | Some { kind = S.Page_ref | S.Page_embed; _ } ->
+    | Some { kind = S.Page_ref; _ } ->
         U.t "editor/search-for-node"
-    | Some { kind = S.Embed_ref; _ } -> U.t "editor/block-search"
     | Some { kind = S.Tag_search; _ } -> U.t "editor/search-for-tag"
     | Some { kind = S.Template_search; _ } ->
         U.t "editor/search-template-placeholder"
@@ -1230,7 +1229,7 @@ let pv_popover (st : S.t) (p : S.pv) : t =
     [ Ui_components.with_props
         [Ui_components.Prop.padding_left 28; Ui_components.Prop.padding_bottom 64;
          Ui_components.Prop.font_weight 500]
-      (column ~key:"pvw" ~style_class:"tippy-wrapper as-page" ~width:600
+      (scroll ~orientation:`vertical ~key:"pvw" ~style_class:"tippy-wrapper as-page" ~width:600
         ~min_width:200 ~padding:8
         ~margin_left:(-20) ~data_attrs:[ ("tabindex", "-1") ]
         [ column ~key:"pvp" ~style_class:"page"
