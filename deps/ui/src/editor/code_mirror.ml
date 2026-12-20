@@ -805,6 +805,7 @@ let install () =
   if not !installed then begin
     installed := true;
     S.code_buffer_of := live_value;
+    S.code_instance_live := (fun uuid -> block_instance_for_uuid uuid <> None);
     S.code_focus := focus_block;
     ()
   end

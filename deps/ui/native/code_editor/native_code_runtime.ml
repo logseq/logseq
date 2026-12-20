@@ -623,7 +623,10 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
         ignore (Textarea.propose editor ~revision:!revision ~previous_text
             ?edit ~source ~anchor ~head ());
         publish_change before)
-    ; focus_changed = (fun focused -> content_focused := focused; sync_focus ())
+    ; focus_changed = (fun focused ->
+        content_focused := focused;
+        sync_focus ();
+        with_entry (fun () -> (!binding).notify_focus focused))
     ; key_down = (fun key (mods : Input.mods) ~repeat ->
         match key with
         | Input.Other (28 | 29 as scancode) when mods.ctrl || mods.meta ->
@@ -656,6 +659,15 @@ let connect_editor (mount : mount) ui store ~node ~leaf ~window_focused ~with_en
               publish_change previous;
               outcome.prevent_default
             end else false
+        | Input.Escape when not (mods.ctrl || mods.meta || mods.alt || mods.shift) ->
+            (* Master: cm surfaces own Escape — persist, arm raw-mode reenter,
+               exit. The conduit's key channel implements the shared semantics;
+               consuming the key here also keeps the native focus-clearing
+               default from racing it. *)
+            let mount = !binding in
+            let source = storage_text mount editor (Textarea.snapshot editor).text in
+            with_entry (fun () -> mount.key_event ~key:"Escape" ~source);
+            true
         | _ -> false)
     }
   in
@@ -812,6 +824,10 @@ let wraps node =
       Some (effective_options_of !(current.binding)).Code_mirror_options.line_wrapping
   | None -> None
 
+let has_instance uuid =
+  Hashtbl.fold (fun _ current acc -> acc || (!(current.binding)).uuid = uuid)
+    mounted_editors false
+
 let refresh_options () =
   Hashtbl.iter (fun _ current -> reconfigure_editor current) mounted_editors
 
@@ -856,6 +872,6 @@ let install () =
   Native_code_backend.register
     { languages = Grammar_catalog.languages; normalize_source
     ; projected_text; folding; highlighting
-    ; wraps; has_focus; bracket_marks; sync_window_focus; dispose_mounted; layout
+    ; wraps; has_instance; has_focus; bracket_marks; sync_window_focus; dispose_mounted; layout
     ; unfold_placeholder; line_count; accessibility_snapshot; accessibility_edit
     ; accessibility_fold; connect_mounted; set_line_wrap_override; refresh_options }

@@ -1019,6 +1019,10 @@ let code_buffer_of : (string -> string option) ref = ref (fun _ -> None)
 let code_focus : (caret:int -> string -> bool) ref =
   ref (fun ~caret:_ _ -> false)
 
+(* Live CodeMirror instance presence for a block uuid — decides the
+   raw-mode reenter on Escape. Wired per-platform by Code_mirror.install. *)
+let code_instance_live : (string -> bool) ref = ref (fun _ -> false)
+
 (* cljs :editor/raw-mode-block — Esc from CodeMirror re-enters the
    plain block editor for this uuid instead of remounting CM *)
 let raw_code_uuid : string option ref = ref None

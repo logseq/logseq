@@ -10,6 +10,8 @@ type mount = {
   read_only : bool;
   publish : string -> unit;
   mirror_source : string -> unit;
+  notify_focus : bool -> unit;
+  key_event : key:string -> source:string -> unit;
 }
 
 type highlight_span = { first : int; last : int; style : string }
@@ -30,6 +32,7 @@ type t = {
   unfold_placeholder : node:int -> first:int -> unit;
   line_count : int -> int option;
   wraps : int -> bool option;
+  has_instance : string -> bool;
   accessibility_snapshot : Lui_store.t -> int -> (accessibility_snapshot * bool) option;
   accessibility_edit : Lui_window.Ui.t -> Lui_store.t -> int -> accessibility_snapshot ->
     ?edit:Lui_event_payloads.edit -> anchor:int -> head:int -> unit -> accessibility_snapshot option;
