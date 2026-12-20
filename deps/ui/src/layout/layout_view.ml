@@ -492,12 +492,9 @@ let workspace_tab st (w : L.workspace) ~active =
           ~error:(fun _ -> ())
     in
     Ui_components.with_props
-      [ Ui_components.Prop.overflow `hidden
-      ; Ui_components.Prop.shadow
-          (if active then "0 1px 3px rgb(0 0 0 / 0.10), 0 1px 2px rgb(0 0 0 / 0.06)"
-           else "none") ]
+      [ Ui_components.Prop.overflow `hidden ]
       (row ~key ~accessibility_identifier:key
-         ~cross:`center ~height:26 ~padding_horizontal:10 ~corner_radius:8
+         ~cross:`center ~height:26 ~padding_horizontal:12 ~corner_radius:13
          ~max_width:180
          ~transition:"background-color 150ms ease-out, layout 150ms ease-out"
          ~background:(reactive (fun l hov ->
