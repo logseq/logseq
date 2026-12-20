@@ -236,6 +236,16 @@ let pages_by_name db page_name : datom list =
              |> Option.exists (fun title -> page_name_sanity_lc title = name))
   | matches -> matches
 
+(* Resolve a namespace segment with the same key precedence as a page. *)
+let page_name_matches db segment =
+  let name = page_name_sanity_lc segment in
+  if String.contains name final_sigma.[0] then
+    let module Ids = Set.Make (Int) in
+    let ids = pages_by_name db segment |> List.map (fun d -> d.e) |> Ids.of_list in
+    fun page -> Ids.mem page.id ids
+  else
+    fun page -> string_value page "block/name" = Some name
+
 (* initial-data/get-first-page-by-title — oldest page? id for :block/title. *)
 let first_page_by_title db page_name : entity_id option =
   datoms db Avet ~a:"block/title" ~v:(String page_name) ()
@@ -362,12 +372,12 @@ let get_page_by_ns_path db (s : string) : entity option =
   | [] | [ _ ] -> None
   | leaf :: rest ->
       (* rest is already nearest-first (the split was reversed) *)
-      let parents_lc = List.map page_name_sanity_lc rest in
+      let parents = List.map (page_name_matches db) rest in
       let rec chain_matches (e : entity) = function
         | [] -> true
-        | name :: names ->
+        | matches :: names ->
             (match ref_ent e "block/parent" with
-             | Some p when string_value p "block/name" = Some name
+             | Some p when matches p
                            && not (expired_recycled_page p) ->
                  chain_matches p names
              | _ -> false)
@@ -376,7 +386,7 @@ let get_page_by_ns_path db (s : string) : entity option =
         (fun (d : datom) ->
           match ent_of_id db d.e with
           | Some e when is_page e && not (expired_recycled_page e)
-                        && chain_matches e parents_lc ->
+                        && chain_matches e parents ->
               Some e
           | _ -> None)
         (pages_by_name db leaf)

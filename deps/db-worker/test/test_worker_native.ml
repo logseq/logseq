@@ -620,9 +620,13 @@ let () =
      let conn = conn_from_db (empty_db ~schema:(Db_schema.schema ()) ()) in
      ignore (transact_conn_string conn
        {|[{:db/id 1 :block/title "ΟΣ" :block/name "οσ"}
-          {:db/id 2 :block/title "ασ" :block/name "ασ"}]|});
+          {:db/id 2 :block/title "ασ" :block/name "ασ"}
+          {:db/id 3 :db/ident :logseq.class/Page}
+          {:db/id 4 :block/name "notes" :block/parent 1 :block/tags [3]}]|});
      Ldb.first_page_by_name (db conn) "ΟΣ" = Some 1
-     && Ldb.first_page_by_name (db conn) "ας" = None);
+     && Ldb.first_page_by_name (db conn) "ας" = None
+     && Option.is_some (Ldb.get_page (db conn) (String "ΟΣ/Notes"))
+     && Option.is_some (Outliner_page.get_page_by_parent_name (db conn) "ΟΣ" "Notes" false));
   check "filename stops before an incomplete UTF-8 scalar"
     (let prefix = String.make 254 'a' in
      Sanitize_filename.of_string (prefix ^ "中") = prefix);
