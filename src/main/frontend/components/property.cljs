@@ -617,6 +617,9 @@
         [show-new-property-config?] (hooks/use-atom *show-new-property-config?)
         [show-class-select?] (hooks/use-atom *show-class-select?)
         [property-schema] (hooks/use-atom *property-schema)
+        ;; A new property is set up on a toolbar (below)
+        toolbar? (boolean (and property-key
+                               (or (nil? property) show-new-property-config? show-class-select?)))
         batch? (pv/batch-operation?)
         hide-property-key? (or (pv/direct-value-picker-type? (:logseq.property/type property))
                                (= (:db/ident property) :logseq.property/icon)
@@ -627,6 +630,13 @@
                                 (not (seq (:property/closed-values property))))
                                (and property (ldb/class? property)))]
     (hooks/set-ref! latest-args-ref [block *property-key opts])
+    ;; Before it paints: the Add property row lays the toolbar over itself
+    ;; (`use-add-property-morph`), and it shows nowhere else first.
+    (hooks/use-layout-effect!
+     (fn []
+       (when toolbar?
+         (some-> (:on-toolbar opts) (apply []))))
+     [toolbar?])
     (hooks/use-effect!
      (fn []
        (state/set-editor-action! :property-input)
@@ -660,8 +670,7 @@
        (let [step (cond
                     (or (nil? property) show-new-property-config?) :type
                     show-class-select? :tag
-                    :else :value)
-             toolbar? (not= step :value)]
+                    :else :value)]
          [:div.ls-property-add.gap-1.flex.flex-1.flex-row.items-center
           {:class (when toolbar? "is-toolbar")
            :data-step (name step)}
@@ -835,6 +844,69 @@
           (.getBoundingClientRect)
           (.-left)))
 
+(defn- add-property-morph-content-props
+  "Popup content props that lay a popover over `trigger`, the row's button,
+   whose `label` it takes the place of. `gesture-tail?` tells the rest of the
+   gesture that opened it (`opening-gesture-tail-fn`)."
+  [^js trigger ^js label gesture-tail?]
+  (let [trigger-rect (.getBoundingClientRect trigger)
+        label-rect (.getBoundingClientRect label)
+        label-style (js/getComputedStyle label)
+        px #(str % "px")]
+    {:class add-property-morph-class
+     :side "bottom"
+     ;; Bottom side, pulled back up by the row's height: the popover's
+     ;; top-left corner lands on the row's.
+     :sideOffset (- (.-height trigger-rect))
+     :avoidCollisions false
+     ;; Reposition every frame, not only on scroll and resize events: the
+     ;; row moves its anchor while a dialog re-centres or a page scrolls,
+     ;; and nothing else would tell floating-ui.
+     :updatePositionStrategy "always"
+     :withoutAnimation true
+     ;; Esc closes only the combobox, not a dialog the row lives in.
+     :onEscapeKeyDown (fn [^js e] (.stopPropagation e))
+     ;; shui hands focus back to the row 16ms after closing. Should the
+     ;; combobox still be there then (a dialog busy opening), its focus
+     ;; trap takes focus back, and it drops to the page when the combobox
+     ;; goes. This runs once it has gone: focus the row if nothing is.
+     :onCloseAutoFocus (fn [^js e]
+                         (let [^js active js/document.activeElement]
+                           (when (and (or (nil? active) (= active js/document.body))
+                                      (.-isConnected trigger))
+                             (.preventDefault e)
+                             (.focus trigger))))
+     ;; shui's popup closes unless this returns false.
+     :onPointerDownOutside (fn [^js e]
+                             (if (gesture-tail? (.. e -detail -originalEvent))
+                               (let [^js focused js/document.activeElement]
+                                 (.preventDefault e)
+                                 ;; The press still moves focus out.
+                                 (js/setTimeout #(.focus focused) 0)
+                                 false)
+                               true))
+     :onClickCapture (fn [^js e]
+                       (when (gesture-tail? e)
+                         (.preventDefault e)
+                         (.stopPropagation e)))
+     ;; A JS object: shui camel-cases the keys of nested maps, which
+     ;; custom properties don't survive.
+     :style #js {;; The new property's toolbar puts its controls on the
+                 ;; values' column, measured from the inside of the
+                 ;; popover's 1px border.
+                 "--apm-value-x" (some-> (property-value-column-x trigger)
+                                         (- (.-left trigger-rect) 1)
+                                         px)
+                 "--apm-trigger-width" (px (.-width trigger-rect))
+                 "--apm-trigger-height" (px (.-height trigger-rect))
+                 ;; First guess at the input text offset, assuming a 1px
+                 ;; popover border; `pin-add-property-morph-text!` measures it.
+                 "--apm-text-x-guess" (px (- (.-left label-rect) (.-left trigger-rect) 1))
+                 "--apm-text-y-guess" (px (- (.-top label-rect) (.-top trigger-rect) 1))
+                 "--apm-font-size" (.-fontSize label-style)
+                 "--apm-font-weight" (.-fontWeight label-style)
+                 "--apm-line-height" (.-lineHeight label-style)}}))
+
 (defn- add-property-morph-popup-opts
   "Popup options that lay the combobox over `trigger`, the row's button, opened
    by `opening-click`. Nil when the row has no label to hand over or the
@@ -845,77 +917,42 @@
     (make-room-for-add-property-morph! trigger)
     (when (or (add-property-morph-fits? trigger)
               (make-dialog-room-for-add-property-morph! trigger))
-      (let [trigger-rect (.getBoundingClientRect trigger)
-            label-rect (.getBoundingClientRect label)
-            label-style (js/getComputedStyle label)
-            gesture-tail? (opening-gesture-tail-fn opening-click)
-            px #(str % "px")]
-        {:id id
-         :align "start"
-         :auto-side? false
-         ;; It made its room above (`make-room-for-add-property-morph!`),
-         ;; once, before opening, and measures it to the boundary's box,
-         ;; which the room shui adds at a boundary's end never changes.
-         ;; shui's own making room would scroll the dialog body a second
-         ;; time, so it stays out of it until a date picker takes over the
-         ;; popover (`hand-over-add-property-morph-room!`).
-         :make-room? false
-         :on-before-hide on-before-hide
-         :on-after-hide on-after-hide
-         :content-props
-         {:class add-property-morph-class
-          :side "bottom"
-          ;; Bottom side, pulled back up by the row's height: the popover's
-          ;; top-left corner lands on the row's.
-          :sideOffset (- (.-height trigger-rect))
-          :avoidCollisions false
-          ;; Reposition every frame, not only on scroll and resize events: the
-          ;; row moves its anchor while a dialog re-centres or a page scrolls,
-          ;; and nothing else would tell floating-ui.
-          :updatePositionStrategy "always"
-          :withoutAnimation true
-          ;; Esc closes only the combobox, not a dialog the row lives in.
-          :onEscapeKeyDown (fn [^js e] (.stopPropagation e))
-          ;; shui hands focus back to the row 16ms after closing. Should the
-          ;; combobox still be there then (a dialog busy opening), its focus
-          ;; trap takes focus back, and it drops to the page when the combobox
-          ;; goes. This runs once it has gone: focus the row if nothing is.
-          :onCloseAutoFocus (fn [^js e]
-                              (let [^js active js/document.activeElement]
-                                (when (and (or (nil? active) (= active js/document.body))
-                                           (.-isConnected trigger))
-                                  (.preventDefault e)
-                                  (.focus trigger))))
-          ;; shui's popup closes unless this returns false.
-          :onPointerDownOutside (fn [^js e]
-                                  (if (gesture-tail? (.. e -detail -originalEvent))
-                                    (let [^js focused js/document.activeElement]
-                                      (.preventDefault e)
-                                      ;; The press still moves focus out.
-                                      (js/setTimeout #(.focus focused) 0)
-                                      false)
-                                    true))
-          :onClickCapture (fn [^js e]
-                            (when (gesture-tail? e)
-                              (.preventDefault e)
-                              (.stopPropagation e)))
-          ;; A JS object: shui camel-cases the keys of nested maps, which
-          ;; custom properties don't survive.
-          :style #js {;; The new property's toolbar puts its controls on the
-                      ;; values' column, measured from the inside of the
-                      ;; popover's 1px border.
-                      "--apm-value-x" (some-> (property-value-column-x trigger)
-                                              (- (.-left trigger-rect) 1)
-                                              px)
-                      "--apm-trigger-width" (px (.-width trigger-rect))
-                      "--apm-trigger-height" (px (.-height trigger-rect))
-                      ;; First guess at the input text offset, assuming a 1px
-                      ;; popover border; `pin-add-property-morph-text!` measures it.
-                      "--apm-text-x-guess" (px (- (.-left label-rect) (.-left trigger-rect) 1))
-                      "--apm-text-y-guess" (px (- (.-top label-rect) (.-top trigger-rect) 1))
-                      "--apm-font-size" (.-fontSize label-style)
-                      "--apm-font-weight" (.-fontWeight label-style)
-                      "--apm-line-height" (.-lineHeight label-style)}}}))))
+      {:id id
+       :align "start"
+       :auto-side? false
+       ;; It made its room above (`make-room-for-add-property-morph!`),
+       ;; once, before opening, and measures it to the boundary's box,
+       ;; which the room shui adds at a boundary's end never changes.
+       ;; shui's own making room would scroll the dialog body a second
+       ;; time, so it stays out of it until a date picker takes over the
+       ;; popover (`hand-over-add-property-morph-room!`).
+       :make-room? false
+       :on-before-hide on-before-hide
+       :on-after-hide on-after-hide
+       :content-props (add-property-morph-content-props
+                       trigger label (opening-gesture-tail-fn opening-click))})))
+
+(defn- lay-add-property-toolbar-over-row!
+  "The ordinary combobox `popup-id`, opened from `trigger` when the morph had
+   no room, has turned into a new property's toolbar: lays it over the row,
+   as the morph's toolbar is, so the toolbar sits on the row the property
+   will take rather than on the row above it or below the row. False when
+   the popup has gone."
+  [popup-id ^js trigger]
+  (let [^js label (.querySelector trigger ".ls-new-property-label")]
+    (if-let [[_ config] (and label (shui-popup/get-popup popup-id))]
+      (let [rect (.getBoundingClientRect trigger)]
+        ;; One update: the toolbar is placed in the frame it appears in.
+        (shui-popup/upsert-popup!
+         {:id popup-id
+          :auto-side? false
+          ;; Same position `popup-show!` takes from an element
+          :position [(.-left rect) (.-top rect) (.-width rect) (.-height rect)]
+          :content-props (merge (:content-props config)
+                                (add-property-morph-content-props
+                                 trigger label (constantly false)))})
+        true)
+      false)))
 
 (defn- add-property-morph-content
   []
@@ -1198,9 +1235,13 @@
    the row has moved below the property it added, so the row never flashes in
    its old place.
 
-   `(open! trigger click)` returns popup options that open the combobox over
-   `trigger`, or nil for the ordinary way. `(open?)` is true from then until
-   the combobox closes.
+   `(open! trigger click)` returns `{:popup-opts :morph? :on-toolbar}`: popup
+   options that open the combobox over `trigger` (`:morph?`), or else the
+   ordinary way, below or above the row. A new property's toolbar is laid
+   over the row either way: the ordinary combobox moves there when it turns
+   into one (`:on-toolbar`, called by `property-input`), and from then on it
+   is the morph's, the row its band. `(open?)` is true from the combobox
+   being over the row until it closes.
 
    While open, the combobox moves with the row (a scroll, a resized window
    re-centring a dialog): it stands in for the row, and what was typed stays.
@@ -1229,27 +1270,45 @@
                          (add-property-morph-before-hide! *session (hooks/deref *root) e)
                          nil)
         on-after-hide (fn []
-                        (if (:dismissed? @*session)
+                        ;; An ordinary combobox that never was over the row
+                        ;; (it closed before any toolbar) has nothing to hold.
+                        (if (or (:dismissed? @*session) (nil? (:trigger @*session)))
                           (hand-back!)
                           (set-morph! :settling)))
+        on-placed #(set-morph! (fn [m] (if (= m :open) :covered m)))
+        start-session! (fn [^js trigger]
+                         (let [rect (.getBoundingClientRect trigger)]
+                           (swap! *session assoc
+                                  :open? true
+                                  :trigger trigger
+                                  :anchor [(.-left rect) (.-top rect)]
+                                  :top (.-top (.getBoundingClientRect (hooks/deref *root)))
+                                  :on-placed on-placed)))
+        hooks-opts {:id popup-id
+                    :on-before-hide on-before-hide
+                    :on-after-hide on-after-hide}
         open! (fn [^js trigger ^js opening-click]
-                (when-let [popup-opts (add-property-morph-popup-opts
-                                       trigger
-                                       opening-click
-                                       {:id popup-id
-                                        :on-before-hide on-before-hide
-                                        :on-after-hide on-after-hide})]
-                  (clear-add-property-morph-ghost! (:ghost @*session))
-                  (let [rect (.getBoundingClientRect trigger)
-                        on-placed #(set-morph! (fn [m] (if (= m :open) :covered m)))]
-                    (reset! *session {:open? true
-                                      :trigger trigger
-                                      :anchor [(.-left rect) (.-top rect)]
-                                      :top (.-top (.getBoundingClientRect (hooks/deref *root)))
-                                      :on-placed on-placed
-                                      :cancel-pin (pin-add-property-morph-text! trigger on-placed)}))
-                  (set-morph! :open)
-                  popup-opts))]
+                (clear-add-property-morph-ghost! (:ghost @*session))
+                (if-let [popup-opts (add-property-morph-popup-opts trigger opening-click hooks-opts)]
+                  (do
+                    (reset! *session nil)
+                    (start-session! trigger)
+                    (swap! *session assoc :cancel-pin (pin-add-property-morph-text! trigger on-placed))
+                    (set-morph! :open)
+                    {:popup-opts popup-opts
+                     :morph? true})
+                  (do
+                    (reset! *session {:ordinary trigger})
+                    (set-morph! nil)
+                    {:popup-opts hooks-opts
+                     ;; The toolbar takes the row: placed over it in the
+                     ;; frame it appears in, and the row turns into its band.
+                     :on-toolbar (fn []
+                                   (when (and (identical? trigger (:ordinary @*session))
+                                              (not (:open? @*session))
+                                              (lay-add-property-toolbar-over-row! popup-id trigger))
+                                     (start-session! trigger)
+                                     (set-morph! :covered)))})))]
     (hooks/use-effect!
      (fn []
        (case morph
@@ -1297,16 +1356,22 @@
               ;; before the combobox covers the row.
               (when-not (or (morph-open?)
                             (.hasAttribute trigger "data-popup-active"))
-                (let [popup-opts (when-not (or icon-only? (util/mobile?))
-                                   (open-morph! trigger e))]
+                (let [{:keys [popup-opts morph? on-toolbar]}
+                      (when-not (or icon-only? (util/mobile?))
+                        (open-morph! trigger e))]
                   (state/pub-event! [:editor/new-property
                                      (cond-> (merge opts {:block block
                                                           :target trigger})
                                        popup-opts
-                                       (assoc :popup-opts popup-opts
-                                              ;; The label becomes the placeholder,
-                                              ;; so they are the same string.
-                                              :select-opts (assoc (:select-opts opts)
+                                       (assoc :popup-opts popup-opts)
+
+                                       on-toolbar
+                                       (assoc :on-toolbar on-toolbar)
+
+                                       morph?
+                                       ;; The label becomes the placeholder,
+                                       ;; so they are the same string.
+                                       (assoc :select-opts (assoc (:select-opts opts)
                                                                   :input-default-placeholder (t :property/add-new))))])))))
           button
           (shui/button
