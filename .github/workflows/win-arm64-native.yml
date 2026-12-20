@@ -194,9 +194,13 @@ jobs:
           ccflags="$(opam exec --switch=arm64 -- ocamlc -config-var ocamlc_cflags 2>/dev/null | tr -d '\r')"
           wdir="$(cygpath -w "$probe_dir" 2>/dev/null || echo "$probe_dir")"
           echo "probe: stdlib=$stdlib_dir cc=$cc"
-          cd "$probe_dir" && echo "probe compile via cmd.exe:"
-          cmd.exe /c "$cc $ccflags -I $stdlib_dir -Fotest.obj -c test.c" 2>&1 | head -8 && echo PROBE-CMD-RC=$?
-          ls test.obj 2>/dev/null && echo PROBE-OBJ-EXISTS || echo PROBE-OBJ-MISSING
+          ( cd "$probe_dir" && echo "probe compile via cmd.exe:"
+            cmd.exe /c "$cc $ccflags -I $stdlib_dir -Fotest.obj -c test.c" 2>&1 | head -8 && echo PROBE-CMD-RC=$?
+            ls test.obj 2>/dev/null && echo PROBE-OBJ-EXISTS || echo PROBE-OBJ-MISSING )
+          # cfg.exe runs inside opam's build env, not this step env. Probe
+          # whether bare clang-cl resolves there: that env is what ocaml-env
+          # msvc reconstitutes via setenv.
+          opam exec --switch=arm64 -- sh -c 'which clang-cl && clang-cl --version | head -1' 2>&1 | head -3
           for attempt in 1 2 3; do
             if sh scripts/install-opam-deps.sh; then
               break
