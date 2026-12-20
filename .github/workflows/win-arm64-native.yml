@@ -85,7 +85,8 @@ jobs:
           export OPAMYES=1
           # the deps-cache restore is a superset of the switch cache: when it
           # hits, the arm64 switch already exists and creation must be skipped
-          if opam switch list --short 2>/dev/null | grep -qx arm64; then
+          echo "switch list probe: [$(opam switch list --short 2>&1 | tr -d '\r' | tr '\n' ' ')]"
+          if opam switch list --short 2>/dev/null | tr -d '\r' | grep -qx arm64; then
             echo "switch arm64 already present, skipping creation"
             exit 0
           fi
