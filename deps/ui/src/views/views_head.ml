@@ -452,10 +452,11 @@ let filter_options inst fields =
    one clause and preserves its current operator and selection. *)
 let filter_value_phase inst ~anchor ?index (c : V.column) =
   let current = V.current_view inst in
-  let filters = (V.get inst).V.filters in
+  let state = V.get inst in
+  let filters = state.V.filters in
   let ident = c.V.c_id in
   let timestamp = c.V.c_type = "datetime" in
-  let initial=Option.map (fun index -> List.nth (V.get inst).V.filters index) index in
+  let initial=Option.map (List.nth filters) index in
   let operator=match initial with Some clause -> clause.V.c_op
     | None -> if timestamp then "after" else "is" in
   let prop_w =
@@ -465,9 +466,11 @@ let filter_value_phase inst ~anchor ?index (c : V.column) =
         [ (W.kw "db/ident", W.Keyword ident)
         ; (W.kw "logseq.property/type", W.Keyword c.V.c_type) ]
   in
-  let opts = filter_options inst [W.kw "operator",W.Keyword operator] in
+  let opts = filter_options inst
+      ((W.kw "operator", W.Keyword operator) :: V.query_row_options inst state) in
   Views_db.get_view_filter_data ~opts prop_w (fun data ->
-    if current () && (V.get inst).V.filters = filters then
+    if current () && (V.get inst).V.filters = filters
+       && (V.get inst).V.query_rows = state.V.query_rows then
       let multiple=match initial with
         | None -> W.get data "value-source"=Some (W.Keyword "property-values")
         | Some _ -> (match W.get data "many?" with Some (W.Bool many) -> many
