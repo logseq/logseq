@@ -12,6 +12,8 @@ module BodyInit = struct
 end
 
 type http_method = Get | Post | Put | Delete
+type requestMethod = http_method
+type bodyInit = BodyInit.t
 type request_redirect = Follow | Error
 
 module RequestInit = struct
@@ -33,6 +35,8 @@ module Response = struct
     try Js.Promise.resolve (Js.Json.parseExn r.body)
     with e -> Js.Promise.reject e
 end
+
+type response = Response.t
 
 let request ?(follow_redirects = true) ~(meth : string) ~(headers : (string * string) array)
     ~(body : string option) (url : string) : Response.t Js.Promise.t =
