@@ -1436,8 +1436,9 @@ let delete_selected inst s current () =
 let copy_selected inst s current =
   let ids = selected_row_uuids s in
   let block uuid = Hashtbl.find s.V.blocks uuid in
+  let is_page uuid = is_page_row (block uuid) in
   let copy =
-    if List.for_all (fun uuid -> is_page_row (block uuid)) ids then
+    if List.for_all is_page ids then
       let titles = List.map (fun uuid -> Wr.prop_text (cell_value (block uuid) (title_column ()))) ids in
       Ui_task.bind (Ui_services.clipboard_write_text (String.concat "\n" titles))
         (fun () -> Ui_task.resolve None)
@@ -1451,7 +1452,7 @@ let copy_selected inst s current =
           Option.fold ~none:false ~some:(fun id -> V.Sset.mem id selected)
             (W.map_get_uuid parent "block/uuid")) parents) in
       let data = Editor_actions.block_clipboard ~repo:(Runtime.repo ()) ~cut:false
-          (List.filter root ids) in
+          ~include_page_content:(List.exists is_page ids) (List.filter root ids) in
       Ui_task.bind (Ui_services.clipboard_write_blocks ~cut:false data) (fun () ->
         Ui_task.bind data (fun content -> Ui_task.resolve (Some content)))
   in
