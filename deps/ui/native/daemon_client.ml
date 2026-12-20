@@ -898,7 +898,10 @@ let invoke_serve ep conn job =
   let connect () =
     let addr = Unix.ADDR_INET (Unix.inet_addr_of_string ep.ep_host, ep.ep_port) in
     let ic, oc = Unix.open_connection addr in
-    Unix.set_close_on_exec (Unix.descr_of_in_channel ic);
+    let fd = Unix.descr_of_in_channel ic in
+    Unix.set_close_on_exec fd;
+    (try Unix.setsockopt fd Unix.TCP_NODELAY true
+     with Unix.Unix_error _ -> ());
     conn := Some (ic, oc);
     (ic, oc)
   in
@@ -968,16 +971,15 @@ let endpoint_for host port =
           ep)
 
 let endpoint_post ep job =
-  Mutex.lock ep.ep_mutex;
-  if not ep.ep_started then begin
-    ep.ep_started <- true;
-    for _ = 1 to invoke_worker_count do
-      ignore (Thread.create (invoke_worker ep) ())
-    done
-  end;
-  Queue.add job ep.ep_queue;
-  Condition.signal ep.ep_cond;
-  Mutex.unlock ep.ep_mutex
+  Mutex.protect ep.ep_mutex (fun () ->
+      if not ep.ep_started then begin
+        for _ = 1 to invoke_worker_count do
+          ignore (Thread.create (invoke_worker ep) ())
+        done;
+        ep.ep_started <- true
+      end;
+      Queue.add job ep.ep_queue;
+      Condition.signal ep.ep_cond)
 
 type sse_state =
   { stopped : bool Atomic.t
