@@ -474,10 +474,14 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
      tab order and register their click closure for the document
      keydown dispatch in Sidebar_state. *)
   let needs_kb =
-    (match href, on_shift_click with
-     | Some _, _ -> false
-     | None, None when opens_dialog -> false
-     | _ -> true)
+    (* the document keydown dispatch targets these rows through
+       closest/query, which native snapshot hosts cannot run — there the
+       row must stay out of the tab order rather than focusable-but-inert *)
+    (not (Ui_services.env_native_block_controls ()))
+    && (match href, on_shift_click with
+        | Some _, _ -> false
+        | None, None when opens_dialog -> false
+        | _ -> true)
   in
   if needs_kb then
     Sidebar_state.register_kb_action key (fun shift ->
