@@ -481,7 +481,7 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
     ?(show_check = false)
     ?(selected_values = [])
     ?(input_padding_horizontal = 8)
-    ?(width = 224) ?(fit_results = false)
+    ?(width = 224) ?(fit_results = false) ?limit
     ?on_apply ?(extra : (unit -> t option) option)
     ?(wrap_cls = "") ?(align_end = false) ?(footer = [])
     ?(custom_content = fun _ -> None) ?(toggle = false)
@@ -500,15 +500,18 @@ let show_select ~(anchor : U.el) ~items ~placeholder ?(multiple = false)
     and csig = Signal.value (chosen)
     and ssig = (Signal.value (sel_values)) in
     let filter q choices =
-      if q = "" then choices
-      else
-        let matches = List.filter (fun it -> Fuzzy.score q it.si_label > 0.) choices in
-        if prefer_exact_match then
-          let query = String.lowercase_ascii q in
-          let exact, others = List.partition
-              (fun it -> String.lowercase_ascii it.si_label = query) matches in
-          exact @ others
-        else matches
+      match limit with
+      | Some n when q = "" -> List.take n choices
+      | Some limit -> Fuzzy.fuzzy_search ~extract:(fun it -> it.si_label) ~limit choices q
+      | None when q = "" -> choices
+      | None ->
+          let matches = List.filter (fun it -> Fuzzy.score q it.si_label > 0.) choices in
+          if prefer_exact_match then
+            let query = String.lowercase_ascii q in
+            let exact, others = List.partition
+                (fun it -> String.lowercase_ascii it.si_label = query) matches in
+            exact @ others
+          else matches
     in
     let filtered = Logseq_el.own context (Signal.map2 filter qsig source) in
     let bounded count picked = max 0 (min picked (count - 1)) in

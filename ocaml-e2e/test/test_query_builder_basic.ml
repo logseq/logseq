@@ -19,7 +19,9 @@ let start_query_filter env =
   Pw.wait_for env ".query-builder-picker .cp__select-input"
 
 let choose_select_item env label =
-  let* () = Pw.click env ".query-builder-picker .cp__select-input:visible" in
+  let input = ".query-builder-picker .cp__select-input:visible" in
+  let* () = E2e_assert.have_count env input 1 in
+  let* () = Pw.click env input in
   let* () = Util.input env label in
   Pw.click_l
     (Ls_locator.filter env ~has_text:label
@@ -153,4 +155,59 @@ let () =
       let* () = Pw.click env ".ls-query-setting" in
       let* () = Pw.wait_for_hidden env ".cp__query-builder" in
       let* () = E2e_assert.have_count env rows 1 in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "query-builder-literal-hash-survives-reload" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* _ = Api.ls_api_call env "editor.createPage" [| Api.str "Example" |] in
+      let* () = Fixtures.new_logseq_page env in
+      let* () = start_query_filter env in
+      let* () = choose_select_item env "Full text search" in
+      let literal = {|ticket #123 "[[Example]]"|} in
+      let* () = Pw.fill env "#query-builder-search" literal in
+      let* () = Keyboard.enter env in
+      let clause = Ls_locator.filter env ~has_text:literal ".cp__query-builder .query-clause" in
+      let* _ = E2e_assert.is_visible_l clause in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* () = Pw.click env ".ls-query-setting" in
+      let* _ = E2e_assert.is_visible_l clause in
+      let* () = Pw.click_l (Util.query_last env ".cp__query-builder .jtrigger") in
+      let* () = Pw.click env ".query-builder-picker [aria-label='Page reference']" in
+      let* () = choose_select_item env "Example" in
+      let matches = Ls_locator.filter env ~has_text:"[[Example]]" ".cp__query-builder .query-clause" in
+      let* () = E2e_assert.have_count_l matches 2 in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* () = Pw.click env ".ls-query-setting" in
+      let* () = E2e_assert.have_count_l matches 2 in
+      let* _ = E2e_assert.is_visible_l clause in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "query-builder-unknown-property-ending-in-slash" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = Fixtures.new_logseq_page env in
+      let* () = Block.new_block env {|(property "foo/" bar)|} in
+      let* () = Util.input_command env "query" in
+      let* _ = E2e_assert.is_visible_l
+        (Ls_locator.filter env ~has_text:"foo/" ".cp__query-builder .query-clause") in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "query-builder-page-limit-applies-after-search" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* page = Api.ls_api_call env "editor.createPage" [| Api.str "Picker pages" |] in
+      let names = List.init 125 (fun i -> Printf.sprintf "[[Picker control %03d]]" i) in
+      let* _ = Api.ls_api_call env "editor.insertBlock"
+        [| Api.get_raw page "uuid"; Api.str (String.concat " " names) |] in
+      let* () = Fixtures.new_logseq_page env in
+      let* () = start_query_filter env in
+      let* () = Pw.click env ".query-builder-picker [aria-label='Page reference']" in
+      let* () = E2e_assert.have_count env ".query-builder-picker .ls-view-select-option" 100 in
+      let* shown = select_choice_texts env in
+      let target = List.init 125 (fun i -> Printf.sprintf "Picker control %03d" i)
+        |> List.find (fun title -> not (List.mem title shown)) in
+      let* () = choose_select_item env target in
+      let* _ = E2e_assert.is_visible_l
+        (Ls_locator.filter env ~has_text:target ".cp__query-builder .query-clause") in
       Fixtures.validate_graph env))

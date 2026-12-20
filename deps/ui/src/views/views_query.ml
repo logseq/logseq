@@ -445,18 +445,25 @@ let watch_function context inst expression =
    tagged parent. The first refresh_block may still be in flight when
    the user commits, so the uuid is resolved through the parent's
    logseq.property/query ref on demand instead of guessed. *)
-let save_src ?(after = fun () -> ()) inst src =
+let save_src ?(after = fun () -> ()) ~advanced inst src =
   let current = V.current_context () in
-  let after () = if current () then after () in
+  let repo = Runtime.repo () in
+  let same_graph () = Runtime.repo () = repo in
+  let save uuid =
+    let open Promise_ext in
+    ignore ((let* op = Outliner_ops.save_query_source ~advanced uuid src in
+      Db.apply_ops ~current:same_graph [op] (fun () -> if current () then after ());
+      Js.Promise.resolve ()) |> Db.catch_write ~current)
+  in
   match inst.V.kind with
   | V.KQuery { block_uuid } ->
       let s = V.get inst in
       if s.V.query_block_uuid <> "" then
-        Db.save_block_title s.V.query_block_uuid src after
+        save s.V.query_block_uuid
       else
         Db.pull_many "[{:logseq.property/query [:block/uuid]}]" [ block_uuid ]
           (fun ents ->
-            if current () then
+            if same_graph () then
             match ents with
             | b :: _ -> (
                 match query_value_block b with
@@ -465,7 +472,7 @@ let save_src ?(after = fun () -> ()) inst src =
                     | Some u ->
                         V.update inst (fun s ->
                             { s with V.query_block_uuid = u });
-                        Db.save_block_title u src after
+                        save u
                     | None -> ())
                 | None -> ())
             | [] -> ())
@@ -487,7 +494,7 @@ let cm_host ?(advanced = false) inst : Lui_elements.t =
       match !pending_save with
       | Some src ->
           pending_save := None;
-          if Runtime.repo () = repo then save_src inst src
+          if Runtime.repo () = repo then save_src ~advanced inst src
       | None -> ()
     in
     Signal.on_dispose ctx.Lui_ui.ui_scope flush_save;

@@ -2167,6 +2167,7 @@ let run_query t ac ~advanced =
         Editor_actions.update_model buuid (fun _ -> Edit_model.set_source cleared_model title);
         conversion_buffer := title
       end;
+      let context = Runtime.model () in
       let repo_v = repo () in
       let fetch_query_uuid () =
         Runtime.invoke2 "thread-api/get-blocks" (Wire.String repo_v)
@@ -2212,11 +2213,12 @@ let run_query t ac ~advanced =
                     "logseq.property.code/lang" (Wire.String "clojure") ]
               [ (quuid, "") ]
           else
-            Outliner_ops.apply_parsed
-              ~rest:
-                [ Outliner_ops.set_block_property buuid "block/tags"
-                    (Wire.Keyword "logseq.class/Query") ]
-              [ (quuid, query_title); (buuid, "") ] in
+            let* query = Outliner_ops.save_query_source ~advanced:false quuid query_title in
+            let* host = Outliner_ops.save_block_parsed buuid "" in
+            let* _ = Outliner_ops.apply_result_for context
+              [ query; host; Outliner_ops.set_block_property buuid "block/tags"
+                  (Wire.Keyword "logseq.class/Query") ] in
+            Js.Promise.resolve () in
           if editor_current () then begin
             Editor_actions.last_edit_uuid := Some buuid;
             Editor_actions.cancel_pending_focus ();
