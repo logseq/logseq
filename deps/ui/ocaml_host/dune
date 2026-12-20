@@ -182,6 +182,11 @@
    logseq_native_code_runtime))
 
 (test
+ (name daemon_client_test)
+ (modules daemon_client_test)
+ (libraries logseq_ui_native unix threads.posix))
+
+(test
  (name native_desktop_server_test)
  (modules native_desktop_server_test)
  (action
