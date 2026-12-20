@@ -558,6 +558,47 @@ let list_repo_names () : Wire.t list =
    server-list / `attached`. *)
 let attach_mu = Mutex.create ()
 
+let invoke_worker_count = 4
+(* Retire idle pools before the Node daemon's 30-second keep-alive timeout. *)
+let invoke_idle_ms = 20_000
+
+type invoke_job =
+  { job_method : string
+  ; job_body : string
+  ; job_respond : (int * Wire.t, exn) Result.t -> unit
+  }
+
+type invoke_endpoint =
+  { ready : Condition.t
+  ; jobs : invoke_job Queue.t
+  ; mutable retired : bool
+  ; mutable outstanding : int
+  ; mutable idle_timer : int option
+  }
+
+(* Lookup and enqueue share the retirement lock. Once detached, the old
+   workers drain only the requests already accepted by that endpoint. *)
+let invoke_endpoints : (string * int, invoke_endpoint) Hashtbl.t = Hashtbl.create 4
+let invoke_endpoints_mutex = Mutex.create ()
+
+let retire_endpoint key ep =
+  Hashtbl.remove invoke_endpoints key;
+  ep.retired <- true;
+  Option.iter Host.clear_timeout ep.idle_timer;
+  Condition.broadcast ep.ready
+
+let release_endpoint host port =
+  let key = host, port in
+  Mutex.protect invoke_endpoints_mutex (fun () ->
+      Option.iter (retire_endpoint key) (Hashtbl.find_opt invoke_endpoints key))
+
+let detach key =
+  match Hashtbl.find_opt attached key with
+  | None -> ()
+  | Some (_, port, _) ->
+      Hashtbl.remove attached key;
+      release_endpoint "127.0.0.1" port
+
 let last_repo_path () = Filename.concat (root_dir ()) "last-repo"
 
 let record_last_repo (repo : string) : unit =
@@ -577,8 +618,8 @@ let ensure_attached (repo : string) =
       match Hashtbl.find_opt attached key with
       | Some (pid, port, base)
         when probe_daemon ~pid ~port ~key = Probe_reusable -> base, None
-      | cached ->
-          if Option.is_some cached then Hashtbl.remove attached key;
+      | _ ->
+          detach key;
           let (pid, port, base), spawned =
             match find_live_daemon key with
             | Some (pid, port, base) ->
@@ -750,9 +791,7 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
           (* detach only — the daemon keeps the repo open so a later
              attach (or the next app launch) is instant *)
           let key = attachment_key repo in
-          Mutex.lock attach_mu;
-          Hashtbl.remove attached key;
-          Mutex.unlock attach_mu;
+          Mutex.protect attach_mu (fun () -> detach key);
           Host.enqueue (fun () -> resolve Wire.Nil)
       | _ -> Host.enqueue (fun () -> resolve Wire.Nil)
     with e ->
@@ -767,68 +806,53 @@ let ipc (args : Wire.t list) : Wire.t Js.Promise.t =
 
 (* minimal blocking HTTP over a socket; localhost only *)
 let read_post_response ic =
-  (* status line *)
-  let status_line = input_line ic in
+  let line () =
+    let s = input_line ic in
+    if not (String.ends_with ~suffix:"\r" s) then failwith "Invalid HTTP line";
+    String.sub s 0 (String.length s - 1)
+  in
   let status =
-    match String.split_on_char ' ' status_line with
-    | _ :: code :: _ -> Option.value (int_of_string_opt code) ~default:0
-    | _ -> 0
+    match String.split_on_char ' ' (line ()) with
+    | _ :: code :: _ -> int_of_string code
+    | _ -> failwith "Invalid HTTP status"
   in
-  (* headers *)
-  let rec headers acc =
-    let line = input_line ic in
-    if line = "" || line = "\r" then acc
-    else headers (line :: acc)
+  let rec headers length chunked =
+    match line () with
+    | "" -> length, chunked
+    | header ->
+        let i = String.index header ':' in
+        let key = String.lowercase_ascii (String.sub header 0 i) in
+        let value = String.trim (String.sub header (i + 1) (String.length header - i - 1)) in
+        match key with
+        | "content-length" -> headers (Some (int_of_string value)) chunked
+        | "transfer-encoding" ->
+            if String.lowercase_ascii value <> "chunked" then
+              failwith "Unsupported HTTP transfer encoding";
+            headers length true
+        | _ -> headers length chunked
   in
-  let headers = headers [] in
-  let header_value prefix =
-    List.find_map
-      (fun h ->
-         let l = String.lowercase_ascii h in
-         if String.length l > String.length prefix
-            && String.sub l 0 (String.length prefix) = prefix
-         then
-           match String.index_opt l ':' with
-           | Some i ->
-               Some
-                 (String.trim
-                    (String.sub l (i + 1) (String.length l - i - 1)))
-           | None -> None
-         else None)
-      headers
+  let length, chunked = headers None false in
+  let body =
+    if chunked then begin
+      let buf = Buffer.create 4096 in
+      let rec chunks () =
+        let size = List.hd (String.split_on_char ';' (line ())) in
+        match int_of_string ("0x" ^ size) with
+        | 0 ->
+            ignore (headers None false);
+            Buffer.contents buf
+        | n ->
+            Buffer.add_channel buf ic n;
+            if line () <> "" then failwith "Invalid HTTP chunk terminator";
+            chunks ()
+      in
+      chunks ()
+    end else
+      match length with
+      | Some n -> really_input_string ic n
+      | None -> failwith "Missing HTTP response length"
   in
-  let content_length =
-    Option.bind (header_value "content-length:") int_of_string_opt
-  in
-  let chunked = header_value "transfer-encoding:" = Some "chunked" in
-  let buf = Buffer.create 4096 in
-  if chunked then begin
-    (* chunked transfer-encoding: "<hex>\r\n<data>\r\n" until "0\r\n" *)
-    let rec chunks () =
-      let size_line = String.trim (input_line ic) in
-      match int_of_string_opt ("0x" ^ size_line) with
-      | Some 0 -> ignore (try input_line ic with _ -> "")
-      | Some n -> (
-          Buffer.add_channel buf ic n;
-          ignore (input_line ic);
-          (* trailing CRLF *)
-          chunks ())
-      | None -> ()
-    in
-    (try chunks () with End_of_file -> ())
-  end
-  else begin
-    match content_length with
-    | Some n -> Buffer.add_channel buf ic n
-    | None -> (
-        (* no length and not chunked: body extends to connection close *)
-        try
-          while true do
-            Buffer.add_channel buf ic 8192
-          done
-        with End_of_file -> ())
-  end;
-  (status, Buffer.contents buf)
+  status, body
 
 let http_post ~timeout ~(host : string) ~(port : int) ~(path : string)
     ~(body : string) : (int * string) =
@@ -853,37 +877,6 @@ let http_post ~timeout ~(host : string) ~(port : int) ~(path : string)
 
 (* ---------- persistent invoke transport ---------- *)
 
-(* Invokes used to each spawn an OS thread opening a fresh TCP
-   connection that the `Connection: close` header then threw away. The
-   daemon writes chunked responses and never closes idle keep-alive
-   connections, so a small pool of long-lived worker threads — each
-   owning one persistent connection — serves every invoke without
-   per-request socket or thread creation. At most one request is ever
-   in flight on a connection, which keeps HTTP/1.1 response ordering
-   trivially correct. *)
-let invoke_worker_count = 4
-
-type invoke_job =
-  { job_timeout : float option
-  ; job_method : string
-  ; job_body : string
-  ; job_respond : (int * string, exn) Result.t -> unit
-  }
-
-type invoke_endpoint =
-  { ep_mutex : Mutex.t
-  ; ep_cond : Condition.t
-  ; ep_host : string
-  ; ep_port : int
-  ; ep_queue : invoke_job Queue.t
-  ; mutable ep_started : bool
-  }
-
-let invoke_endpoints : (string * int, invoke_endpoint) Hashtbl.t =
-  Hashtbl.create 4
-
-let invoke_endpoints_mutex = Mutex.create ()
-
 let url_encode s =
   let buf = Buffer.create (String.length s) in
   String.iter
@@ -905,99 +898,89 @@ let invoke_write_request oc ~(host : string) ~(port : int) ~(method_ : string) b
   output_string oc req;
   flush oc
 
-let invoke_serve ep conn job =
-  let close_conn () =
-    match !conn with
-    | Some (ic, _) ->
-        close_in_noerr ic;
-        conn := None
-    | None -> ()
-  in
+let close_conn conn =
+  Option.iter (fun (ic, _) -> close_in_noerr ic) !conn;
+  conn := None
+
+let invoke_serve ?timeout (host, port) conn job =
   let connect () =
-    let addr = Unix.ADDR_INET (Unix.inet_addr_of_string ep.ep_host, ep.ep_port) in
+    let addr = Unix.ADDR_INET (Unix.inet_addr_of_string host, port) in
     let ic, oc = Unix.open_connection addr in
+    conn := Some (ic, oc);
     let fd = Unix.descr_of_in_channel ic in
     Unix.set_close_on_exec fd;
-    (try Unix.setsockopt fd Unix.TCP_NODELAY true
-     with Unix.Unix_error _ -> ());
-    conn := Some (ic, oc);
-    (ic, oc)
+    (try Unix.setsockopt fd Unix.TCP_NODELAY true with Unix.Unix_error _ -> ());
+    Option.iter (fun seconds ->
+        Unix.setsockopt_float fd Unix.SO_RCVTIMEO seconds;
+        Unix.setsockopt_float fd Unix.SO_SNDTIMEO seconds) timeout;
+    ic, oc
   in
-  let rec run retry_allowed =
-    let ic, oc =
-      match !conn with
-      | Some c -> c
-      | None -> connect ()
-    in
-    let fd = Unix.descr_of_in_channel ic in
-    let seconds = Option.value job.job_timeout ~default:0.0 in
-    Unix.setsockopt_float fd Unix.SO_RCVTIMEO seconds;
-    Unix.setsockopt_float fd Unix.SO_SNDTIMEO seconds;
-    match
-      (try Ok (invoke_write_request oc ~host:ep.ep_host ~port:ep.ep_port ~method_:job.job_method job.job_body)
-       with e -> Error e)
-    with
-    | Error e ->
-        (* A write failure means the server cannot hold a complete
-           request — a truncated body never parses — so re-issuing on a
-           fresh connection cannot duplicate the invoke. *)
-        close_conn ();
-        if retry_allowed then run false else job.job_respond (Error e)
-    | Ok () -> (
-        match (try Ok (read_post_response ic) with e -> Error e) with
-        | Ok resp -> job.job_respond (Ok resp)
-        | Error e ->
-            (* The daemon may already have processed the request; never
-               retry after a read failure. *)
-            close_conn ();
-            job.job_respond (Error e))
+  let rec run retry =
+    let ic, oc = match !conn with Some c -> c | None -> connect () in
+    match invoke_write_request oc ~host ~port ~method_:job.job_method job.job_body with
+    | exception _ when retry ->
+        close_conn conn;
+        run false
+    | () ->
+        (* Once written, a mutation may have committed. Never replay a read
+           or decode failure, and never reuse a partially consumed stream. *)
+        let status, body = read_post_response ic in
+        status, Transit.of_string body
   in
-  (try run true
-   with e ->
-     close_conn ();
-     job.job_respond (Error e))
+  let result =
+    try Ok (run true) with e -> close_conn conn; Error e
+  in
+  job.job_respond result
 
-let invoke_worker ep () =
+let invoke_worker key ep () =
   let conn = ref None in
   let rec loop () =
-    Mutex.lock ep.ep_mutex;
-    while Queue.is_empty ep.ep_queue do
-      Condition.wait ep.ep_cond ep.ep_mutex
-    done;
-    let job = Queue.pop ep.ep_queue in
-    Mutex.unlock ep.ep_mutex;
-    invoke_serve ep conn job;
-    loop ()
+    let next =
+      Mutex.protect invoke_endpoints_mutex (fun () ->
+          while Queue.is_empty ep.jobs && not ep.retired do
+            Condition.wait ep.ready invoke_endpoints_mutex
+          done;
+          Queue.take_opt ep.jobs)
+    in
+    match next with
+    | None -> close_conn conn
+    | Some job ->
+        invoke_serve key conn job;
+        Mutex.protect invoke_endpoints_mutex (fun () ->
+            ep.outstanding <- ep.outstanding - 1;
+            if ep.outstanding = 0 && not ep.retired then begin
+              (* Background opens can have no matching foreground release. *)
+              let expire () =
+                Mutex.protect invoke_endpoints_mutex (fun () ->
+                    if ep.outstanding = 0 && not ep.retired then retire_endpoint key ep)
+              in
+              ep.idle_timer <- Some (Host.set_timeout expire invoke_idle_ms)
+            end);
+        loop ()
   in
   loop ()
 
-let endpoint_for host port =
+let endpoint_post key job =
   Mutex.protect invoke_endpoints_mutex (fun () ->
-      match Hashtbl.find_opt invoke_endpoints (host, port) with
-      | Some ep -> ep
-      | None ->
-          let ep =
-            { ep_mutex = Mutex.create ()
-            ; ep_cond = Condition.create ()
-            ; ep_host = host
-            ; ep_port = port
-            ; ep_queue = Queue.create ()
-            ; ep_started = false
-            }
-          in
-          Hashtbl.add invoke_endpoints (host, port) ep;
-          ep)
-
-let endpoint_post ep job =
-  Mutex.protect ep.ep_mutex (fun () ->
-      if not ep.ep_started then begin
-        for _ = 1 to invoke_worker_count do
-          ignore (Thread.create (invoke_worker ep) ())
-        done;
-        ep.ep_started <- true
-      end;
-      Queue.add job ep.ep_queue;
-      Condition.signal ep.ep_cond)
+      let ep =
+        match Hashtbl.find_opt invoke_endpoints key with
+        | Some ep -> ep
+        | None ->
+            let ep =
+              { ready = Condition.create (); jobs = Queue.create ()
+              ; retired = false; outstanding = 0; idle_timer = None }
+            in
+            Hashtbl.add invoke_endpoints key ep;
+            for _ = 1 to invoke_worker_count do
+              ignore (Thread.create (invoke_worker key ep) ())
+            done;
+            ep
+      in
+      Option.iter Host.clear_timeout ep.idle_timer;
+      ep.idle_timer <- None;
+      ep.outstanding <- ep.outstanding + 1;
+      Queue.add job ep.jobs;
+      Condition.signal ep.ready)
 
 type sse_state =
   { stopped : bool Atomic.t
@@ -1084,22 +1067,8 @@ let host_port base_url =
 let download_error code =
   Wire.Tagged ("error", Wire.Map [ Wire.kw "code", Wire.kw code ])
 
-(* error maps arrive with keyword keys from the exception path and
-   string keys from the repo-validation path; accept either *)
-let error_field (name : string) (w : Wire.t) : Wire.t option =
-  match w with
-  | Wire.Map kvs ->
-      List.find_map
-        (fun (k, v) ->
-           match k with
-           | Wire.Keyword s when s = name -> Some v
-           | Wire.String s when s = name -> Some v
-           | _ -> None)
-        kvs
-  | _ -> None
-
 let error_string name w =
-  match error_field name w with
+  match Wire.get w name with
   | Some (Wire.String s) -> Some s
   | Some (Wire.Keyword s) -> Some s
   | _ -> None
@@ -1117,36 +1086,29 @@ let post_request ?timeout (base_url : string) (name : string) (args : Wire.t lis
           ("[daemon] invoke " ^ name ^ " transport error: "
           ^ Printexc.to_string e);
         Host.enqueue (fun () -> reject e)
-    | Ok (status, resp) -> (
+    | Ok (status, value) ->
         boot_mark ("invoke " ^ name ^ " done");
-        try
-          if status < 200 || status >= 300 then begin
-            let error = try Transit.of_string resp with _ -> Wire.Nil in
-            let message = Option.value (error_string "message" error) ~default:"" in
-            prerr_endline ("[daemon] invoke " ^ name ^ " failed: " ^ message);
-            let detail = "db-worker daemon " ^ name ^ ": " ^ message in
-            Host.enqueue (fun () ->
-                match error_string "code" error with
-                | Some "validation-error" -> reject (Validation_error detail)
-                | Some "graph-download-in-progress" ->
-                    resolve (download_error "graph-download-in-progress")
-                | _ -> reject (Failure detail))
-          end
-          else
-            let result = try Transit.of_string resp with _ -> Wire.Nil in
-            Host.enqueue (fun () -> resolve result)
-        with e ->
-          prerr_endline
-            ("[daemon] invoke " ^ name ^ " transport error: "
-            ^ Printexc.to_string e);
-          Host.enqueue (fun () -> reject e))
+        if status >= 200 && status < 300 then Host.enqueue (fun () -> resolve value)
+        else
+          let message = Option.value (error_string "message" value) ~default:(string_of_int status) in
+          let detail = "db-worker daemon " ^ name ^ ": " ^ message in
+          prerr_endline detail;
+          Host.enqueue (fun () ->
+              match error_string "code" value with
+              | Some "validation-error" -> reject (Validation_error detail)
+              | Some "graph-download-in-progress" ->
+                  resolve (download_error "graph-download-in-progress")
+              | _ -> reject (Failure detail))
   in
-  endpoint_post (endpoint_for host port)
-    { job_timeout = timeout
-    ; job_method = name
-    ; job_body = body
-    ; job_respond = respond
-    };
+  let job = { job_method = name; job_body = body; job_respond = respond } in
+  (match timeout with
+   | None -> endpoint_post (host, port) job
+   | Some seconds ->
+       (* Logout must reach the daemon even if all pooled requests stall. *)
+       ignore (Thread.create (fun () ->
+           let conn = ref None in
+           Fun.protect ~finally:(fun () -> close_conn conn) (fun () ->
+               invoke_serve ~timeout:seconds (host, port) conn job)) ()));
   p
 
 (* Stamp only native graph-worker auth publications. A refresh token is
@@ -1250,7 +1212,7 @@ let ordered_write_method = function
   | _ -> false
 
 (* The browser worker receives postMessage calls in issue order. Native
-   invokes otherwise spawn one HTTP thread per call, so a later write can
+   invokes run on different connections, so a later write can
    reach the daemon first and overwrite an earlier edit. Chain the write
    endpoints whose callers rely on that ordering; reads keep their
    concurrency, including the daemon's explicit sync-yield reads. *)
@@ -1294,12 +1256,8 @@ let sse_thread ~host ~port ~state ~on_ready ~emit =
                      if kind = "local-graph-gone" then
                        (match Wire.get payload "repo" with
                         | Some (Wire.String deleted_repo) ->
-                            Mutex.lock attach_mu;
-                            Fun.protect
-                              ~finally:(fun () -> Mutex.unlock attach_mu)
-                              (fun () ->
-                                 Hashtbl.remove attached
-                                   (attachment_key deleted_repo))
+                            Mutex.protect attach_mu (fun () ->
+                                detach (attachment_key deleted_repo))
                         | _ -> ());
                      Host.enqueue (fun () ->
                          if not (Atomic.get state.stopped) then emit kind payload)
@@ -1537,6 +1495,7 @@ let shutdown_download_worker base exited =
   let host, port = host_port base in
   ignore (Thread.create (fun () ->
       try
+        release_endpoint host port;
         let status, _ = http_post ~timeout:None ~host ~port ~path:"/v1/shutdown" ~body:"" in
         if status <> 200 then failwith "Download worker shutdown rejected";
         (* Shutdown acknowledges before releasing graph ownership. Keep
