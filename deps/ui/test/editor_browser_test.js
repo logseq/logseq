@@ -1027,23 +1027,87 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     const saved = await logseq.api.get_block(host.uuid);
     assert(!saved.link && !saved.refs?.length, saved);
   });
+  const pasteEmbed = async uuid => {
+    const graph = (await logseq.api.get_current_graph()).url;
+    const data = new DataTransfer();
+    data.setData('text/plain', '[[' + uuid + ']]');
+    data.setData('application/logseq', '{:graph ' + JSON.stringify(graph)
+      + ' :embed-block? true :blocks [{:block/uuid #uuid "' + uuid + '"}]}');
+    input().dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+  };
+  await test('Node embed: Markdown bullets link only bracketed UUIDs', async () => {
+    const {page, blocks: [, literal, target]} = await fixture(['host', 'literal', 'target']);
+    key('End');
+    paste(input(), '- ((' + literal.uuid + ')) [[' + target.uuid + ']]\n- Next');
+    const rows = () => logseq.api.get_page_blocks_tree(page.uuid);
+    await wait(async () => (await rows()).length === 5);
+    const saved = await logseq.api.get_block((await rows())[1].uuid);
+    assert(saved.content.includes('((' + literal.uuid + '))')
+      && saved.refs?.length === 1 && saved.refs[0].id === target.id, saved);
+  });
+  await test('Node embed: mutual page links are rejected without losing edits', async () => {
+    const a = await fixture(['one']);
+    const b = await fixture(['two']);
+    key('End');
+    await pasteEmbed(a.page.uuid);
+    await wait(async () => (await logseq.api.get_page_blocks_tree(b.page.uuid))[1]?.link);
+    await wait(() => document.querySelector('.embed-block'));
+    location.hash = '#/page/' + a.page.uuid;
+    const id = 'block-content-' + a.blocks[0].uuid;
+    await wait(() => document.getElementById(id) && document.body.innerText.includes('Linked references')
+      && !document.getElementById(id).closest('.embed-block'));
+    document.getElementById(id).click();
+    await wait(() => text() === 'one');
+    key('End');
+    insert(' edited');
+    await pasteEmbed(b.page.uuid);
+    await wait(() => document.body.innerText.includes('You can’t embed a node'));
+    const rows = await logseq.api.get_page_blocks_tree(a.page.uuid);
+    assert(rows.length === 1 && rows[0].content === 'one edited' && !rows[0].link, rows);
+  });
   await test('Node embed: structured paste replaces an empty host with a link', async () => {
     const {page, blocks: [host, source]} = await fixture(['host', 'source']);
-    const graph = (await logseq.api.get_current_graph()).url;
     await select(0, 4);
     key('Backspace');
     await wait(() => text() === '');
-    const data = new DataTransfer();
-    data.setData('text/plain', '[[' + source.uuid + ']]');
-    data.setData('application/logseq', '{:graph ' + JSON.stringify(graph)
-      + ' :embed-block? true :blocks [{:block/uuid #uuid "' + source.uuid + '"}]}');
-    input().dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+    await pasteEmbed(source.uuid);
     await wait(async () => (await logseq.api.get_page_blocks_tree(page.uuid))[0]?.link);
     const tree = await logseq.api.get_page_blocks_tree(page.uuid);
     assert(tree.length === 2 && tree[0].link.id === source.id
       && tree[1].uuid === source.uuid && !tree[0].content, {host: host.uuid, tree});
   });
   if (globalThis.ClipboardItem?.supports?.('web application/logseq')) {
+    await test('Node embed: cutting a placement keeps the source and pastes a link', async () => {
+      const {page, blocks: [host, source]} = await fixture(['host', 'source']);
+      const rows = () => logseq.api.get_page_blocks_tree(page.uuid);
+      key('End');
+      await pasteEmbed(source.uuid);
+      const bullet = () => document.querySelector('.embed-block .bullet-container');
+      await wait(bullet);
+      const write = navigator.clipboard.write;
+      let item;
+      try {
+        navigator.clipboard.write = async items => { item = items[0]; };
+        bullet().dispatchEvent(new MouseEvent('contextmenu', {button: 2, bubbles: true, cancelable: true}));
+        const cut = () => [...document.querySelectorAll('.lui-menu-item-label')].find(el => el.textContent === 'Cut');
+        await wait(cut);
+        cut().click();
+        await wait(async () => item && (await rows()).length === 2);
+        const remaining = await rows();
+        assert(remaining[1].uuid === source.uuid && !remaining[1].link, remaining);
+        document.getElementById('block-content-' + host.uuid).click();
+        await wait(() => text() === 'host');
+        key('End');
+        const data = new DataTransfer();
+        data.setData('text/plain', await (await item.getType('text/plain')).text());
+        data.setData('application/logseq', await (await item.getType('web application/logseq')).text());
+        input().dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+        await wait(async () => (await rows())[1]?.link?.id === source.id);
+        assert((await rows())[2].uuid === source.uuid, await rows());
+      } finally {
+        navigator.clipboard.write = write;
+      }
+    });
     await test('Node embed: copy saves edits and paste preserves an empty parent', async () => {
       const {page, blocks: [host, source]} = await fixture(['host', 'source'], true);
       const clipboard = navigator.clipboard;
@@ -1077,6 +1141,43 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
         const tree = await logseq.api.get_page_blocks_tree(page.uuid);
         assert(!tree[0].link && tree[0].children[0].content === 'child'
           && tree[1].link.id === source.id && tree[2].uuid === source.uuid, tree);
+      } finally {
+        clipboard.write = write;
+      }
+    });
+  } else if (globalThis.ClipboardItem) {
+    await test('Node embed: HTML clipboard distinguishes an ordinary copy of the same reference', async () => {
+      const {page, blocks: [source, host]} = await fixture(['source', 'host']);
+      const rows = () => logseq.api.get_page_blocks_tree(page.uuid);
+      const clipboard = navigator.clipboard;
+      const write = clipboard.write;
+      let item;
+      try {
+        clipboard.write = async items => { item = items[0]; };
+        key('e', {metaKey: true, shiftKey: true});
+        await wait(() => item);
+        const plain = await (await item.getType('text/plain')).text();
+        const html = await (await item.getType('text/html')).text();
+        const openHost = async () => {
+          document.getElementById('block-content-' + host.uuid).click();
+          await wait(() => text() === 'host');
+          key('End');
+        };
+        key('Escape');
+        await wait(() => !input());
+        await openHost();
+        const data = new DataTransfer();
+        data.setData('text/plain', plain);
+        data.setData('text/html', html);
+        input().dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));
+        await wait(() => document.querySelector('.embed-block'));
+        assert((await rows())[2].link.id === source.id, await rows());
+        await openHost();
+        paste(input(), plain);
+        await wait(() => text().includes('source'));
+        key('Escape');
+        await wait(async () => (await rows())[1].content === 'host' + plain);
+        assert((await rows()).length === 3, await rows());
       } finally {
         clipboard.write = write;
       }

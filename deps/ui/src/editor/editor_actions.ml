@@ -2847,8 +2847,7 @@ let decode_block_clipboard ~repo data =
             Wire.Map (List.filter (fun (k, _) -> clipboard_attr k) (clipboard_attrs block))) blocks))
   | _ | exception Edn.Parse_error _ -> None
 
-let block_clipboard ~repo ~cut roots =
-  let ids = List.filter_map (fun b -> b.Model.block_uuid) roots in
+let block_clipboard ~repo ~cut ids =
   let uuids = Wire.List (List.map (fun u -> Wire.Uuid u) ids) in
   let children_opts = Wire.Map (List.map (fun key -> Wire.kw key, Wire.Bool true)
       ["all?"; "children?"; "include-collapsed-children?"; "include-property-block?"]) in
@@ -2921,8 +2920,13 @@ let save_embed_buffer uuid buffer =
     let* saved = Ops.save_pending_result (Ops.accept_save uuid buffer) in
     Js.Promise.resolve (Option.is_some saved)
 
+let embed_marker uuid = "data-logseq-embed=\"" ^ uuid ^ "\""
+
 let copy_embed uuid =
-  match S.editing () with
+  let custom = Option.is_some (Ui_services.clipboard_read_blocks ()) in
+  if not (custom || Ui_services.clipboard_supports_html ()) then
+    Toast.warning (I18n.t "editor/cannot-copy-embed")
+  else match S.editing () with
   | Some e when e.S.uuid = uuid && not (S.is_draft e) ->
       let repo = Runtime.repo () in
       let current = clipboard_action_current ~strict_state:false () in
@@ -2931,13 +2935,16 @@ let copy_embed uuid =
          if not saved || not (current ()) then Js.Promise.reject Ui_task.Cancelled
          else
            let text = "[[" ^ uuid ^ "]]" in
+           let html = if custom then text
+             else "<span " ^ embed_marker uuid ^ ">" ^ text ^ "</span>" in
            Js.Promise.resolve
-             { Ui_services.text; html = text; logseq = encode_embed_clipboard ~repo uuid })
+             { Ui_services.text; html; logseq = encode_embed_clipboard ~repo uuid })
       in
-      (* An ordinary reference has identical plain text. Only structured
-         clipboard data can distinguish an embed from a subsequent copy. *)
       let written = Ui_services.clipboard_write_blocks ~cut:false data in
-      ignore (after_clipboard_write ~current written (fun () -> S.clipboard := None))
+      ignore (Ui_task.bind (after_clipboard_write ~current written ignore) (fun () ->
+          Ui_task.bind data (fun content ->
+              if current () then S.clipboard := (if custom then None else Some content);
+              Ui_task.resolve ())))
   | _ -> ()
 
 let cut_editing_text uuid =
@@ -2982,7 +2989,16 @@ let write_selection_copy ?(capture = fun () -> ()) ?(edit_previous = true) ~plai
           (String.concat "\n" (List.map (fun b -> b.Model.block_title) blocks))
           (fun () -> S.clipboard := None))
       else
-        let data = block_clipboard ~repo:(Runtime.repo ()) ~cut blocks in
+        (* Moving a projected root must leave its source subtree in place. *)
+        let roots = List.filter_map (fun b -> b.Model.block_uuid) blocks in
+        let ids, cut_ids =
+          if S.selection_owner_scope snapshot.scope = snapshot.scope then
+            roots, snapshot.uuids
+          else
+            let placements = List.map (structural_uuid ~scope:snapshot.scope) roots in
+            placements, placements
+        in
+        let data = block_clipboard ~repo:(Runtime.repo ()) ~cut ids in
         let written = Ui_services.clipboard_write_blocks ~cut data in
         ignore (Ui_task.bind (after_clipboard_write ~current written ignore) (fun () ->
           Ui_task.bind data (fun content ->
@@ -2990,7 +3006,7 @@ let write_selection_copy ?(capture = fun () -> ()) ?(edit_previous = true) ~plai
                 S.clipboard := Some content;
                 if cut then
                   delete_selected_uuids ~edit_previous ~selected:snapshot.selection ~scope:snapshot.scope
-                    ~before snapshot.uuids);
+                    ~before cut_ids);
               Ui_task.resolve ())))
 
 let cut_block_text uuid =
@@ -3262,15 +3278,7 @@ let insert_link host target =
     | None ->
         if current () then Toast.warning (I18n.t "block/not-found-warning");
         Js.Promise.resolve None
-    | Some id when current () ->
-        let is_target b = b.Model.block_db_id = Some id in
-        let* parents = Ops.fetch_page_parents repo host in
-        if not (current ()) then Js.Promise.resolve None
-        else if Option.exists is_target (S.find host) || List.exists is_target parents then (
-          Toast.error (I18n.t "editor/cannot-embed-ancestor");
-          Js.Promise.resolve None)
-        else Js.Promise.resolve (Some id)
-    | Some _ -> Js.Promise.resolve None
+    | Some _ -> Js.Promise.resolve target_id
   in
   ignore
     (let* saved = match buffer with
@@ -3595,12 +3603,15 @@ let paste_blocks ~clipboard ev =
       match clipboard with
       | Some payload ->
           ev.Ui_services.prevent_default ();
-          (match List.rev (selected_uuids ()), payload with
-           | host :: _, Clipboard_embed uuid -> insert_link host (`Uuid uuid)
-           | host :: _, Clipboard_blocks (cut, blocks) ->
-               ignore (paste_copied_blocks (cut, blocks) host
-                         ~sibling:true ~replace_empty:false)
-           | [], _ -> ())
+          (match List.rev (selected_uuids ()) with
+           | [] -> ()
+           | uuid :: _ ->
+               let host = structural_uuid ~scope:(S.selection_scope ()) uuid in
+               match payload with
+               | Clipboard_embed target -> insert_link host (`Uuid target)
+               | Clipboard_blocks (cut, blocks) ->
+                   ignore (paste_copied_blocks (cut, blocks) host
+                             ~sibling:true ~replace_empty:false))
       | None ->
           paste_external ev
             ~text:(ev.Ui_services.clipboard_get "text/plain")
@@ -3619,8 +3630,13 @@ let paste_from_clipboard ~cached ev =
   else
   let cached =
     Option.bind cached (fun content ->
-        if content.Ui_services.text = text
-        then decode content.logseq else None) in
+        if content.Ui_services.text <> text then None
+        else match decode content.logseq with
+          (* A later ordinary copy can have exactly the same plain text. *)
+          | Some (Clipboard_embed uuid)
+            when not (contains_sub (ev.Ui_services.clipboard_get "text/html") (embed_marker uuid)) ->
+              None
+          | payload -> payload) in
   match cached, Ui_services.clipboard_read_blocks () with
   | Some _ as clipboard, _ -> paste_blocks ~clipboard ev
   | None, None -> paste_blocks ~clipboard:None ev

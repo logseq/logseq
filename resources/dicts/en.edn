@@ -514,6 +514,7 @@
  :editor/auto-heading "Auto heading"
  :editor/block-search "Search for a block"
  :editor/cannot-embed-ancestor "You can’t embed a node inside itself or one of its descendants."
+ :editor/cannot-copy-embed "This browser can’t copy embeds. Use the /Node embed command instead."
  :editor/click-to-edit "Click to edit"
  :editor/code-language-placeholder "Choose language"
  :editor/collapse-block-children "Collapse all"

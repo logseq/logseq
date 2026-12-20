@@ -512,6 +512,7 @@
  :editor/auto-heading "自动标题"
  :editor/block-search "搜索块"
  :editor/cannot-embed-ancestor "不能将节点嵌入自身或其子孙节点中。"
+ :editor/cannot-copy-embed "此浏览器不支持复制嵌入。请使用 /Node embed 命令。"
  :editor/click-to-edit "点击以编辑"
  :editor/code-language-placeholder "选择语言"
  :editor/collapse-block-children "折叠所有子块"

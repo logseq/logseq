@@ -302,6 +302,11 @@ let dedup_ids ids =
 
 let affected_page_ids ~(db_before : db) ~(db_after : db) ~(tx_data : datom list)
     : entity_id list =
+  let changed = List.map (fun (d : datom) -> d.e) tx_data |> dedup_ids in
+  let hosts db =
+    let _, placements = Db_reference.rendering_ancestors db changed in
+    Db_reference.IdSet.elements placements |> List.filter_map (page_id_for_entity db)
+  in
   List.concat_map
     (fun (d : datom) ->
        let base =
@@ -324,6 +329,8 @@ let affected_page_ids ~(db_before : db) ~(db_after : db) ~(tx_data : datom list)
        then base @ referring_page_ids db_after d.e
        else base)
     tx_data
+  |> List.rev_append (hosts db_before)
+  |> List.rev_append (hosts db_after)
   |> dedup_ids
 
 (* ---------- enabled / platform ---------- *)
@@ -632,7 +639,7 @@ let rendered_block_line_infos db (page : entity) : block_line_info list =
     | host :: more ->
         let block, _, children, path =
           Export_file.export_occurrence host Export_file.default_tree_opts ancestors in
-        let ordered = order_list_number block in
+        let ordered = order_list_number host in
         let marker = if ordered then string_of_int number ^ "." else "-" in
         let info = block_line_info db block marker in
         let result = loop path 1 (info :: result) children in

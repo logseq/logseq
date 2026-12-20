@@ -13761,8 +13761,8 @@ let () = with_test_entry (fun () ->
     let ids=Lui_store.preorder store in
     check "Native shortcut help must include both real tables"
       (List.length (List.filter (fun id -> Lui_store.kind store id="table") ids)=2);
-    check "Native shortcut help must include all six triggers and ten syntax examples"
-      (List.length (List.filter (fun id -> Lui_store.kind store id="table-row") ids)=18);
+    check "Native shortcut help must include five triggers and ten syntax examples"
+      (List.length (List.filter (fun id -> Lui_store.kind store id="table-row") ids)=17);
     let search=List.find (fun id -> Lui_store.string_prop store id "placeholder"=Some (I18n.t "keymap/search-placeholder")) ids in
     let scrolls=List.filter (fun id -> Lui_store.kind store id="scroll") ids in
     check "The sidebar must own scrolling for its embedded keymap" (List.length scrolls=1);
