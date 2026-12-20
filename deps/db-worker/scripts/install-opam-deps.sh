@@ -101,6 +101,11 @@ pin_tar mirage-crypto-ec.2.4.1 https://github.com/logseq/mirage-crypto/archive/$
 # single-pin repo: no cache race, and git pins keep dune subst working
 opam pin add -y -n alcotest.1.10.2 git+https://github.com/logseq/alcotest-1#msvc-shims-1.10.2
 opam pin add -y -n eio.1.7 git+https://github.com/logseq/eio#msvc-shims-1.7
+# eio_windows lives in the same repo but must be pinned separately to receive
+# the fork's MSVC fixes; tarball pin avoids the same-repo git cache race.
+EIO_SHA=163dcd9b0d364cff74b9998d19e50ba996679428
+pin_tar eio_windows.1.7 https://github.com/logseq/eio/archive/${EIO_SHA}.tar.gz
+
 if [ "${OPAM_INSTALL_LOCKED_PINS:-}" != 1 ]; then
   pin_tar angstrom https://github.com/logseq/angstrom/archive/refs/heads/fork.tar.gz
   pin_tar xmlm https://github.com/logseq/xmlm/archive/refs/heads/master.tar.gz
