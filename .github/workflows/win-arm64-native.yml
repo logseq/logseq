@@ -145,7 +145,12 @@ jobs:
           VI=/cygdrive/d/vcpkg-installed/arm64-windows
           cp "$VI/include/gmp.h" /cygdrive/d/opamroot/arm64/lib/ocaml/
           cp "$VI"/lib/gmp*.lib /cygdrive/d/opamroot/arm64/lib/ocaml/
-          ls -la /cygdrive/d/opamroot/arm64/lib/ocaml/gmp* | head -3
+          # vcpkg's arm64-windows triplet builds gmp SHARED: the .lib files are
+          # import libs and every zarith-linked executable needs gmp.dll at
+          # runtime (missing DLL = 0xc0000135, killed ca-certs-nss build).
+          # The switch bin dir is on PATH in opam build envs and opam exec.
+          cp "$VI"/bin/gmp*.dll /cygdrive/d/opamroot/arm64/bin/ 2>/dev/null || echo "WARN: no gmp dlls found"
+          ls -la /cygdrive/d/opamroot/arm64/lib/ocaml/gmp* /cygdrive/d/opamroot/arm64/bin/gmp* 2>/dev/null | head -5
 
       - name: Save vcpkg gmp cache
         uses: actions/cache/save@v4
