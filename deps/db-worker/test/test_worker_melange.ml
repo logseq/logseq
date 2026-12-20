@@ -32,10 +32,19 @@ let () =
     let rows = Wire.Array [Wire.String text] in
     let json = Transit_codec.to_string rows in
     Fest.deep_equal (Transit_codec.of_string json) rows Fest.expect;
+    Fest.deep_equal (Db_sync_snapshot.decode_rows (Db_sync_snapshot.encode_rows rows))
+      [Wire.String text] Fest.expect;
     let payload = Buffer.create 32 in
     List.iter (fun cp -> Buffer.add_utf_8_uchar payload (Uchar.of_int cp))
       [0x5b; 0x22; 0xc2; 0xa3; 0x4e2d; 0x1f600; 0x22; 0x5d];
-    Fest.deep_equal (Db_sync_snapshot.decode_rows (Buffer.contents payload))
+    let header = "\000\000\000" ^ String.make 1 (Char.chr (Buffer.length payload)) in
+    let state = Db_sync_snapshot.framed_state () in
+    let frame = header ^ Buffer.contents payload in
+    let split = 11 in (* After the first UTF-8 byte of the CJK scalar. *)
+    Fest.deep_equal (Db_sync_snapshot.parse_framed_chunk state (String.sub frame 0 split))
+      [] Fest.expect;
+    Fest.deep_equal
+      (Db_sync_snapshot.parse_framed_chunk state (String.sub frame split (String.length frame - split)))
       [Wire.String text] Fest.expect);
   Fest.test "escaped JSON and EDN strings decode to text" (fun () ->
     let escaped = {|"\u4e2d\ud83d\ude00"|} in
