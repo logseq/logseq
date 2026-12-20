@@ -124,6 +124,16 @@ let () =
     let* () = seed_table_view env "table-focus" in
     let rows = Pw.q env ".ls-view-body .ls-table-row" in
     let first = Playwright.locator_first rows in
+    let last_cell = Playwright.locator_last (Playwright.locator_locator first ".ls-table-cell") in
+    let* () = Playwright.focus last_cell in
+    let* () = Keyboard.press env "ArrowRight" in
+    let* _ = E2e_assert.is_visible_l (Playwright.locator_locator
+      (Playwright.locator_last rows) ".ls-table-cell:focus:has(.table-block-title)") in
+    let* () = Keyboard.press env "ArrowLeft" in
+    let* focused = Pw.eval_js env
+      {|Array.from(document.querySelector('.ls-view-body .ls-table-row')
+          .querySelectorAll('.ls-table-cell')).at(-1) === document.activeElement|} in
+    Fest.equal focused true Fest.expect;
     let* () = Playwright.focus (Playwright.locator_locator first "[aria-label='Open']") in
     let* _ = Playwright.wait_for_function_value (Env.page env)
       "getComputedStyle(document.activeElement.closest('.ls-title-ghosts')).opacity === '1'" in
@@ -243,6 +253,25 @@ let view_action_button env icon =
 
 let open_view_more_actions env = Pw.click_l (view_action_button env "dots")
 
+let () =
+  Fest.Promise.test "deadline-empty-filter-reopens-its-value-picker" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* page = Api.ls_api_call env "editor.createPage" [| Api.str "Deadline check" |] in
+      let* _ = Api.ls_api_call env "editor.insertBlock"
+        [| Api.str (Option.get (Api.get_string page "uuid")); Api.str "Review #Task" |] in
+      let* task = Api.ls_api_call env "editor.getPage" [| Api.str "Task" |] in
+      let* _ = Api.ls_api_call env "app.pushState"
+        [| Api.str "page"; Api.obj ["name", Api.str (Option.get (Api.get_string task "uuid"))] |] in
+      let* () = Pw.click_l (view_action_button env "filter") in
+      let* () = Pw.click_l (has_text env "Deadline" ".ls-view-select-option") in
+      let* () = Pw.click_l (Util.get_by_text env "Is Empty" true) in
+      let* () = Util.double_esc env in
+      let* () = Pw.click_l (has_text env "Empty" ".filters-row button") in
+      let* _ = E2e_assert.is_visible env ".cp__select-input[placeholder='Deadline']" in
+      let* () = Pw.click_l (Playwright.locator_last (Util.get_by_text env "Empty" true)) in
+      let* _ = E2e_assert.is_visible_l (has_text env "Review" ".ls-table-row") in
+      Fixtures.validate_graph env))
+
 let open_view_submenu env label =
   let item_index =
     match label with
@@ -294,6 +323,199 @@ let open_view_submenu env label =
     let* _ = opened () in
     Js.Promise.resolve ()
   end
+
+let seed_reference_view env =
+  let* _ = Pw.eval_js env
+    {|(async () => {
+        const api = logseq.api;
+        await api.create_page("Target", {}, {redirect: false});
+        for (const name of ["Alpha", "Beta", "\u00c9cole"]) {
+          const page = await api.create_page(name, {}, {redirect: false});
+          await api.insert_block(page.uuid, name + " links [[Target]]");
+        }
+      })()|} in
+  Ls_page.goto_page env "Target"
+
+let () =
+  Fest.Promise.test "linked-view-toggle-and-restore-reference-filters" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = seed_reference_view env in
+      let open_filter () = Pw.click env "button[aria-label='Page filter']" in
+      let option ?(scope = ".ls-filters") name =
+        Pw.q env (scope ^ " .ls-ref-btn[aria-label='" ^ name ^ "']") in
+      let count expected = E2e_assert.is_visible_l (has_text env expected ".views") in
+      let school = {js|École|js} in
+      let* () = open_filter () in
+      let* () = Pw.click_l (option "Alpha") in
+      let* _ = count "1/3" in
+      let* () = Pw.click_l (option "Alpha") in
+      let* () = E2e_assert.is_visible_l (option ~scope:".ls-filters-refs" "Alpha") in
+      let* () = Pw.click_l (option "Alpha") in
+      let* _ = count "1/3" in
+      let* () = Keyboard.esc env in
+      let* _ = E2e_assert.is_hidden env ".ls-filters" in
+      let* () = open_filter () in
+      let* () = Pw.click_l (option "Alpha") in
+      let* _ = E2e_assert.is_visible_l (option "Beta") in
+      let* () = Pw.click_l ~modifiers:[|"Shift"|] (option school) in
+      let* _ = count "2/3" in
+      let* () = Keyboard.esc env in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* _ = count "2/3" in
+      let* () = open_filter () in
+      let* _ = E2e_assert.have_count_l (option school) 1 in
+      let* () = Pw.click_l (option school) in
+      let* () = E2e_assert.is_visible_l (option ~scope:".ls-filters-refs" school) in
+      let* () = Pw.click_l ~modifiers:[|"Shift"|] (option "Page") in
+      let* _ = count "0/3" in
+      let* () = Pw.click_l (option "Page") in
+      let* _ = E2e_assert.is_visible_l (has_text env (school ^ " links") ".ls-view-body") in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "linked-view-deselect-group-sort" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = seed_reference_view env in
+      let check_sort name =
+        let* () = open_view_more_actions env in
+        let* () = Pw.hover_l (Playwright.locator_last (Util.get_by_text env "Sort groups by" true)) in
+        E2e_assert.is_visible_l (has_text env name "[role=menuitemcheckbox][aria-checked=true]") in
+      let toggle () =
+        let* () = Pw.click_l (has_text env "Page name" "[role=menuitemcheckbox]") in
+        Util.double_esc env in
+      let* _ = check_sort "Journal date" in
+      let* _ = toggle () in
+      let* _ = check_sort "Page name" in
+      let select name =
+        let* () = Pw.click_l (has_text env name "[role=menuitemcheckbox]") in
+        let checked = "[role=menuitemcheckbox][aria-checked=true]" in
+        let* _ = E2e_assert.have_count env checked 1 in
+        E2e_assert.is_visible_l (has_text env name checked) in
+      let* _ = select "Page updated date" in
+      let* _ = select "Page name" in
+      let* _ = toggle () in
+      let* _ = check_sort "Journal date" in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "table-number-enter-edits-and-saves" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = seed_table_view env "Editable" in
+      let cell = ".ls-table-cell:has(:text-is('2'))" in
+      let* () = Playwright.focus (Pw.q env cell) in
+      let* () = Keyboard.press_all env ["ArrowLeft"; "ArrowRight"; "Enter"] in
+      let* () = Pw.fill env ".ls-table-cell input:focus" "17" in
+      let* () = Keyboard.enter env in
+      let* _ = E2e_assert.is_visible env ".ls-table-cell:has(:text-is('17'))" in
+      let* _ = E2e_assert.is_hidden env ".cp__right-sidebar.open" in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* _ = E2e_assert.is_visible env ".ls-table-cell:has(:text-is('17'))" in
+      Fixtures.validate_graph env))
+
+let seed_view_properties env =
+  let* _ = Pw.eval_js env
+    {|(async () => {
+        const api = logseq.api;
+        await api.create_tag("Candidates", {tagProperties: [
+          {name: "Reviewed", schema: {type: "checkbox"}},
+          {name: "Reviewer", schema: {type: "node"}},
+          {name: "Cover", schema: {type: "url"}}
+        ]});
+        const records = await api.create_page("Records", {}, {redirect: false});
+        for (const name of ["First", "Second"]) {
+          const owner = await api.create_page(name + " owner", {}, {redirect: false});
+          const review = await api.insert_block(owner.uuid, "Review");
+          await api.insert_block(records.uuid, name + " #Candidates", {properties: {
+            Reviewed: name === "First", Reviewer: review.id, Cover: location.origin + "/img/credits.png"
+          }});
+        }
+      })()|} in
+  Ls_page.goto_page env "Candidates"
+
+let choose_view_filter env field label =
+  let* () = Pw.click_l (view_action_button env "filter") in
+  let* () = Pw.click_l (has_text env field ".ls-view-select-option") in
+  let* () = Pw.click_l (has_text env label ".ls-view-select-option") in
+  Keyboard.esc env
+
+let () =
+  Fest.Promise.test "table-checkbox-filter-keeps-operand" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = seed_view_properties env in
+      let* () = choose_view_filter env "Reviewed" "true" in
+      let* _ = E2e_assert.have_count env ".ls-table-row" 1 in
+      let* () = Pw.click_l (Util.get_by_text env "is" true) in
+      let* () = Pw.click_l (Util.get_by_text env "is not" true) in
+      let* _ = E2e_assert.is_visible_l (has_text env "Second" ".ls-table-row") in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* _ = E2e_assert.is_visible_l (has_text env "true" ".filters-row") in
+      let* _ = E2e_assert.have_count env ".ls-table-row" 1 in
+      let* _ = E2e_assert.is_visible_l (has_text env "Second" ".ls-table-row") in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "table-node-filter-distinguishes-owners" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = seed_view_properties env in
+      let label = "Review (First owner)" in
+      let* () = choose_view_filter env "Reviewer" label in
+      let* _ = E2e_assert.have_count env ".ls-table-row" 1 in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* _ = E2e_assert.is_visible_l (has_text env label ".filters-row") in
+      let* _ = E2e_assert.is_visible_l (has_text env "First" ".ls-table-row") in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "table-node-filter-same-page-paths" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* _ = Pw.eval_js env
+        {|(async () => {
+            const api = logseq.api;
+            await api.create_tag("Records", {tagProperties: [{name: "Reviewer", schema: {type: "node"}}]});
+            const page = await api.create_page("Projects", {}, {redirect: false});
+            const records = await api.create_page("Samples", {}, {redirect: false});
+            for (const section of ["Design", "Release"]) {
+              const parent = await api.insert_block(page.uuid, section);
+              for (const name of (section === "Design" ? ["Draft", "Layout"] : ["Launch"])) {
+                const target = await api.insert_block(parent.uuid, "Review", {sibling: false});
+                await api.insert_block(records.uuid, name + " #Records", {properties: {Reviewer: target.id}});
+              }
+            }
+          })()|} in
+      let* () = Ls_page.goto_page env "Records" in
+      let* () = Pw.click_l (view_action_button env "filter") in
+      let* () = Pw.click_l (has_text env "Reviewer" ".ls-view-select-option") in
+      let* _ = E2e_assert.have_count env ".ls-view-select-option" 3 in
+      let* names = Pw.eval_js env
+        {|new Set([...document.querySelectorAll(".ls-view-select-option")].map(e => e.innerText)).size|} in
+      Fest.equal names 3 Fest.expect;
+      let label = "Review (Projects / Release)" in
+      let* () = Pw.click_l (has_text env label ".ls-view-select-option") in
+      let* () = Keyboard.esc env in
+      let* _ = E2e_assert.have_count env ".ls-table-row" 1 in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* _ = E2e_assert.is_visible_l (has_text env label ".filters-row") in
+      let* _ = E2e_assert.is_visible_l (has_text env "Launch" ".ls-table-row") in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "gallery-url-covers-load-after-reload" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* () = seed_view_properties env in
+      let* () = select_view_type env "Gallery View" in
+      let loaded () = Playwright.wait_for_function_value (Env.page env)
+          {|(() => {
+            const images = document.querySelectorAll('.ls-view-body img[src$="/img/credits.png"]');
+            return images.length === 2 && [...images].every(image => image.naturalWidth > 0);
+          })()|} in
+      let* _ = loaded () in
+      let* () = open_view_more_actions env in
+      let* () = Pw.hover_l (Util.get_by_text env "Cover property" true) in
+      let* () = Pw.click_l (has_text env "Cover" "[role=menuitemcheckbox]") in
+      let* _ = Util.double_esc env in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* _ = loaded () in
+      Fixtures.validate_graph env))
 
 let () =
   Fest.Promise.test "table-row-selection-shows-action-bar-test" (fun () ->
@@ -432,6 +654,60 @@ let () =
 
 external set_viewport_size : Playwright.page -> 'a Js.t -> unit Js.Promise.t =
   "setViewportSize" [@@mel.send]
+
+let () =
+  Fest.Promise.test "linked-view-search-beyond-visible-reference-options" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* _ = Pw.eval_js env
+        {|(async () => {
+            const api = logseq.api;
+            await api.create_page("Target", {}, {redirect: false});
+            const page = await api.create_page("Source".repeat(16), {}, {redirect: false});
+            await api.insert_batch_block(page.uuid, Array.from({length: 125}, (_, i) =>
+              ({content: "[[Target]] [[Facet " + i + "]]"})));
+          })()|} in
+      let* () = Ls_page.goto_page env "Target" in
+      let page = Pw.page env in
+      let* () = set_viewport_size page [%mel.obj {width = 480; height = 740}] in
+      let* () = Pw.click env "button[aria-label='Page filter']" in
+      let* _ = E2e_assert.is_visible env ".ls-ref-btn" in
+      let* _ = Playwright.wait_for_function_value page
+        {|(() => {
+          const {left, right} = document.querySelector('.ls-filters').getBoundingClientRect();
+          const options = [...document.querySelectorAll('.ls-ref-btn')];
+          return left >= 0 && right <= innerWidth && options.length < 100 &&
+            options.every(option => option.getBoundingClientRect().right <= right);
+        })()|} in
+      let search = ".ls-filters input" in
+      let* () = Pw.fill env search "Facet 124" in
+      let* _ = E2e_assert.is_visible env ".ls-ref-btn[aria-label='Facet 124']" in
+      let* _ = E2e_assert.is_hidden env ".ls-ref-btn[aria-label='Page']" in
+      let* () = Pw.click env ".ls-filters button[aria-label='Clear search']" in
+      let* _ = E2e_assert.is_visible env (search ^ ":focus") in
+      let* value = Pw.input_value env search in
+      Fest.equal value "" Fest.expect;
+      let* _ = E2e_assert.is_visible env ".ls-filters-refs .ls-ref-btn[aria-label='Page']" in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "all-pages-overflowing-tabs-keep-view-actions-visible" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let page = Pw.page env in
+      let* () = set_viewport_size page [%mel.obj {width = 940; height = 750}] in
+      let* _ = Api.ls_api_call env "app.pushState" [|Api.str "all-pages"; Api.obj []|] in
+      let rec add n =
+        if n > 10 then Js.Promise.resolve () else
+        let* () = Pw.click env ".views .ls-add-view" in
+        let* _ = E2e_assert.have_count_l (has_text env "New view" ".views button") n in
+        add (n + 1) in
+      let* () = add 1 in
+      let* _ = Playwright.wait_for_function_value page
+        {|(() => {
+          const tabs = document.querySelector('.ls-view-head-left');
+          const filter = document.querySelector('.ls-view-head button[aria-label="Filter"]');
+          return tabs.scrollWidth > tabs.clientWidth && filter.getBoundingClientRect().right <= innerWidth;
+        })()|} in
+      Fixtures.validate_graph env))
 
 let () =
   Fest.Promise.test "journal-and-page-use-the-default-reading-width" (fun () ->
@@ -661,7 +937,7 @@ let () =
     let* () =
       Pw.click_l (has_text env "File Size" ".cp__select-results .ls-view-select-option")
     in
-    let zero_choice = Playwright.locator_last (Util.get_by_text env "0" true) in
+    let zero_choice = Pw.q env ".cp__select-results .ls-view-select-option[aria-label='0']" in
     let* _ = E2e_assert.is_visible_l zero_choice in
     let* () = Pw.click_l zero_choice in
     let* () = Util.double_esc env in
@@ -922,3 +1198,77 @@ let () =
     let after = Pw.url env in
     Fest.equal (after <> before) true Fest.expect;
     Fixtures.validate_graph env)
+
+let () =
+  Fest.Promise.test "table-copy-keeps-child-blocks" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* page = Api.ls_api_call env "editor.createPage" [| Api.str "Copy check" |] in
+      let* _ = Api.ls_api_call env "editor.insertBatchBlock"
+        [| Api.get_raw page "uuid"; Api.arr [| Api.obj [
+            "content", Api.str "Copy parent #Task";
+            "children", Api.arr [| Api.obj [ "content", Api.str "Copy child #Task" ] |] ] |] |] in
+      let* task = Api.ls_api_call env "editor.getPage" [| Api.str "Task" |] in
+      let* _ = Api.ls_api_call env "app.pushState"
+        [| Api.str "page"; Api.obj ["name", Api.get_raw task "uuid"] |] in
+      let select title =
+        let row = has_text env title ".ls-table-row" in
+        let* () = Playwright.hover row in
+        Pw.click_l (Playwright.locator_locator row "[aria-label='Select row']") in
+      let copy () =
+        let* () = Pw.click env ".table-action-bar [aria-label='Copy']" in
+        let* _ = E2e_assert.is_hidden env ".table-action-bar" in
+        let* copied = Pw.eval_js env
+          {|(async () => {
+            const [item] = await navigator.clipboard.read();
+            const formats = ['text/plain', 'text/html', 'web application/logseq'];
+            const contents = await Promise.all(formats.map(async type => (await item.getType(type)).text()));
+            return contents.every(value => value.includes('Copy parent') && value.split('Copy child').length === 2);
+          })()|} in
+        Fest.equal copied true Fest.expect;
+        Js.Promise.resolve () in
+      let* () = select "Copy parent" in
+      let* () = copy () in
+      let* () = Util.clipboard_write env "Before copying both rows" in
+      let* () = select "Copy child" in
+      let* () = select "Copy parent" in
+      let* () = copy () in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "table-copy-mixed-pages-and-descendant" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* tag = Api.ls_api_call env "editor.createTag" [| Api.str "Plan" |] in
+      let add_page title =
+        let* page = Api.ls_api_call env "editor.createPage"
+          [| Api.str title; Api.obj []; Api.obj ["redirect", Api.bool false] |] in
+        let* _ = Api.ls_api_call env "editor.addBlockTag"
+          [| Api.get_raw page "uuid"; Api.get_raw tag "uuid" |] in
+        Js.Promise.resolve page in
+      let* projects = add_page "Projects" in
+      let* _ = add_page "Notes" in
+      let* _ = Api.ls_api_call env "editor.insertBlock"
+        [| Api.get_raw projects "uuid"; Api.str "Draft #Plan" |] in
+      let* _ = Api.ls_api_call env "app.pushState"
+        [| Api.str "page"; Api.obj ["name", Api.get_raw tag "uuid"] |] in
+      let select title =
+        let row = Pw.q env (Printf.sprintf ".ls-table-row:has(.table-block-title:has-text('%s'))" title) in
+        let* () = Playwright.hover row in
+        Pw.click_l (Playwright.locator_locator row "[aria-label='Select row']") in
+      let* () = select "Projects" in
+      let* () = select "Notes" in
+      let* () = select "Draft" in
+      let* _ = E2e_assert.is_visible_l (has_text env "Selected: 3" ".table-action-bar") in
+      let* () = Pw.click env ".table-action-bar [aria-label='Copy']" in
+      let* _ = E2e_assert.is_hidden env ".table-action-bar" in
+      let* copies = Pw.eval_js env
+        {|(async () => {
+          const [item] = await navigator.clipboard.read();
+          const formats = ['text/plain', 'text/html', 'web application/logseq'];
+          return Promise.all(formats.map(async type => {
+            const text = await (await item.getType(type)).text();
+            const titles = type === 'web application/logseq' ? ['Draft'] : ['Projects', 'Notes', 'Draft'];
+            return titles.every(title => text.split(title).length === 2);
+          }));
+        })()|} in
+      Fest.deep_equal copies [| true; true; true |] Fest.expect;
+      Fixtures.validate_graph env))

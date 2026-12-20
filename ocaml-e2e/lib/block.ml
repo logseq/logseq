@@ -877,9 +877,10 @@ let assert_blocks_visible env blocks =
   let rec go = function
     | [] -> Js.Promise.resolve ()
     | b :: rest ->
-        let* _ =
-          E2e_assert.is_visible env
-            (Printf.sprintf ".ls-page-blocks .ls-block :text('%s')" b)
+        let* () =
+          E2e_assert.is_visible_l
+            (Ls_locator.filter env "#left-container .page-blocks-inner .block-title-wrap"
+               ~has_text:b)
         in
         go rest
   in
@@ -930,8 +931,8 @@ let wait_editor_text env text =
      editor to (re)appear. *)
   let* _ = Util.wait_editing_uuid env in
   let* () = E2e_assert.have_count ~timeout:45000. env Util.editor_q 1 in
-  Pw.wait_for env
-    (Printf.sprintf ".editor-wrapper textarea:text('%s')" text)
+  let* _ = Util.wait_edit_content env text in
+  Js.Promise.resolve ()
 
 let copy env = Keyboard.press env ~delay:100. "ControlOrMeta+c"
 

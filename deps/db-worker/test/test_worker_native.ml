@@ -611,6 +611,28 @@ let sqlite_transaction_cases =
             sqlite_check_reusable db)) ]
 
 let () =
+  check "capitalize whole scalars in journal titles"
+    (Date_time_util.capitalize_all "中文  éCOLE 𐐨" = "中文  École 𐐀");
+  check "page keys apply contextual final sigma"
+    (Unicode.lowercase "ΟΣ ΟΣΑ ΌΣ́" = "ος οσα ός́");
+  check "page lookup validates legacy sigma keys against the stored title"
+    (let open Datascript in
+     let conn = conn_from_db (empty_db ~schema:(Db_schema.schema ()) ()) in
+     ignore (transact_conn_string conn
+       {|[{:db/id 1 :block/title "ΟΣ" :block/name "οσ"}
+          {:db/id 2 :block/title "ασ" :block/name "ασ"}
+          {:db/id 3 :db/ident :logseq.class/Page}
+          {:db/id 4 :block/name "notes" :block/parent 1 :block/tags [3]}]|});
+     Ldb.first_page_by_name (db conn) "ΟΣ" = Some 1
+     && Ldb.first_page_by_name (db conn) "ας" = None
+     && Option.is_some (Ldb.get_page (db conn) (String "ΟΣ/Notes"))
+     && Option.is_some (Outliner_page.get_page_by_parent_name (db conn) "ΟΣ" "Notes" false));
+  check "filename stops before an incomplete UTF-8 scalar"
+    (let prefix = String.make 254 'a' in
+     Sanitize_filename.of_string (prefix ^ "中") = prefix);
+  check "limited empty-pattern split keeps the suffix after an astral character"
+    (Edn_eval.split_regex "😀ab" "" 3 =
+     Datascript.[String ""; String "😀"; String "ab"]);
   List.iter
     (fun (name, f) ->
        try f (); check name true

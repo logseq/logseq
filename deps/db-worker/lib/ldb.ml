@@ -214,10 +214,37 @@ let page_name_sanity_lc s = page_name_sanity (Unicode.lowercase s)
 
 (* ---------- initial-data helpers ---------- *)
 
+(* Native used to lowercase every capital sigma to U+03C3. Only accept
+   an older key if the stored title normalizes to the requested name. *)
+let final_sigma = Unicode.of_utf16_units [| 0x03c2 |]
+
 (* entity-util/get-pages-by-name *)
 let pages_by_name db page_name : datom list =
-  List.of_seq
-    (datoms db Avet ~a:"block/name" ~v:(String (page_name_sanity_lc page_name)) ())
+  let lookup name =
+    List.of_seq (datoms db Avet ~a:"block/name" ~v:(String name) ())
+  in
+  let name = page_name_sanity_lc page_name in
+  match lookup name with
+  | [] when String.contains name final_sigma.[0] ->
+      let units = Unicode.utf16_units name in
+      if not (Array.mem 0x03c2 units) then []
+      else
+        let legacy = Array.map (function 0x03c2 -> 0x03c3 | u -> u) units in
+        lookup (Unicode.of_utf16_units legacy)
+        |> List.filter (fun d ->
+             Option.bind (ent_of_id db d.e) (fun e -> string_value e "block/title")
+             |> Option.exists (fun title -> page_name_sanity_lc title = name))
+  | matches -> matches
+
+(* Resolve a namespace segment with the same key precedence as a page. *)
+let page_name_matches db segment =
+  let name = page_name_sanity_lc segment in
+  if String.contains name final_sigma.[0] then
+    let module Ids = Set.Make (Int) in
+    let ids = pages_by_name db segment |> List.map (fun d -> d.e) |> Ids.of_list in
+    fun page -> Ids.mem page.id ids
+  else
+    fun page -> string_value page "block/name" = Some name
 
 (* initial-data/get-first-page-by-title — oldest page? id for :block/title. *)
 let first_page_by_title db page_name : entity_id option =
@@ -345,12 +372,12 @@ let get_page_by_ns_path db (s : string) : entity option =
   | [] | [ _ ] -> None
   | leaf :: rest ->
       (* rest is already nearest-first (the split was reversed) *)
-      let parents_lc = List.map page_name_sanity_lc rest in
+      let parents = List.map (page_name_matches db) rest in
       let rec chain_matches (e : entity) = function
         | [] -> true
-        | name :: names ->
+        | matches :: names ->
             (match ref_ent e "block/parent" with
-             | Some p when string_value p "block/name" = Some name
+             | Some p when matches p
                            && not (expired_recycled_page p) ->
                  chain_matches p names
              | _ -> false)
@@ -359,7 +386,7 @@ let get_page_by_ns_path db (s : string) : entity option =
         (fun (d : datom) ->
           match ent_of_id db d.e with
           | Some e when is_page e && not (expired_recycled_page e)
-                        && chain_matches e parents_lc ->
+                        && chain_matches e parents ->
               Some e
           | _ -> None)
         (pages_by_name db leaf)
@@ -737,13 +764,12 @@ let page_exists_ids db (page_name : string) (tag_idents : string list) : entity_
          (fun t -> t = "logseq.class/Tag" || t = "logseq.class/Property")
          tag_set
   in
-  let attr = if only_class_tags then "block/title" else "block/name" in
-  let name_v = if only_class_tags then page_name else page_name_sanity_lc page_name in
-  let candidate_ids =
-    datoms db Avet ~a:attr ~v:(String name_v) ()
-    |> List.of_seq
-    |> List.map (fun d -> d.e)
+  let candidates =
+    if only_class_tags then
+      datoms db Avet ~a:"block/title" ~v:(String page_name) () |> List.of_seq
+    else pages_by_name db page_name
   in
+  let candidate_ids = List.map (fun d -> d.e) candidates in
   match tag_set with
   | [] ->
       (* cljs binds [?tag-ident ...] to the empty collection — the query

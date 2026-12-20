@@ -80,7 +80,7 @@ let value_after_operator_change (operator : string) (value : Wire.t) : Wire.t =
   in
   match operator with
   | "is" | "is-not" ->
-      (match value with Wire.Set _ | Wire.Keyword "empty" -> value | _ -> Wire.Nil)
+      (match value with Wire.Bool _ | Wire.Set _ | Wire.Keyword "empty" -> value | _ -> Wire.Nil)
   | "text-contains" | "text-not-contains" ->
       (match value with Wire.String _ -> value | _ -> Wire.Nil)
   | "number-gt" | "number-lt" | "number-gte" | "number-lte" ->
@@ -149,8 +149,13 @@ let view_filter_data (db : db) (option : Wire.t) : Wire.t =
           | _ -> None
         in
         let query_entity_ids =
-          match Wire.get "query-entity-ids" option with
-          | Some (Wire.Array xs) | Some (Wire.List xs) | Some (Wire.Set xs) ->
+          match Wire.get "query-row-uuids" option, Wire.get "query-entity-ids" option with
+          | Some (Wire.Array rows), _ ->
+              Some (List.filter_map (function
+                | Wire.Uuid uuid -> Datascript.entid db "block/uuid" (Uuid uuid)
+                | _ -> invalid_arg "expected query row UUID") rows)
+          | Some _, _ -> invalid_arg "expected query row UUID array"
+          | None, Some (Wire.Array xs | Wire.List xs | Wire.Set xs) ->
               Some
                 (List.filter_map
                    (function Wire.Int i -> Some i | _ -> None)

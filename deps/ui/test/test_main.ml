@@ -22,6 +22,19 @@ let () =
 
 let () = Platform_web.install ~request_flush:Runtime.flush ~dom:Ui_dom_web.ops ~timers:Ui_dom_web.timers ~files:Ui_dom_web.files
 
+let () =
+  let text = {js|中😀|js} in
+  let escaped = {|"\u4e2d\ud83d\ude00"|} in
+  check "command history decodes escaped Unicode" (Cmdk_json.decode escaped = Cmdk_json.Str text);
+  check "layout decodes escaped Unicode" (Layout_json.parse escaped = Some (`String text));
+  check "layout rejects an unmatched surrogate" (Layout_json.parse {|"\ud83d\u0041"|} = None);
+  eqs "collaborator initials preserve a ZWJ sequence" {js|👩‍💻|js}
+    (Collaborators.initials {js|👩‍💻 Li|js});
+  let prefix = String.make 25 'a' in
+  eqs "tab clipping preserves an astral character at the cutoff"
+    (prefix ^ {js|😀…|js})
+    (Layout_view.truncate_title (prefix ^ {js|😀|js} ^ String.make 30 'b'))
+
 let () = Shared_ui_regression_test.mounted_property_value_refresh ~profile:Logseq_el.web_profile
 
 (* document listeners attach through the services dom channel, so they
@@ -3342,12 +3355,12 @@ let test_views_wire () =
 (* ---- views_db ---- *)
 
 let test_views_db () =
-  check "utf16 ascii" (Views_db.utf16_units "ab" = [ 0x61; 0x62 ]);
-  check "utf16 2-byte" (Views_db.utf16_units "\xc3\xa9" = [ 0xE9 ]);
+  check "utf16 ascii" (Ui_unicode.utf16_units "ab" = [| 0x61; 0x62 |]);
+  check "utf16 accented text" (Ui_unicode.utf16_units {js|é|js} = [| 0xE9 |]);
   check "utf16 surrogate pair"
-    (Views_db.utf16_units "\xf0\x9f\x98\x80" = [ 0xD83D; 0xDE00 ]);
+    (Ui_unicode.utf16_units {js|😀|js} = [| 0xD83D; 0xDE00 |]);
   check "utf16 mixed"
-    (Views_db.utf16_units "a\xc3\xa9b" = [ 0x61; 0xE9; 0x62 ]);
+    (Ui_unicode.utf16_units {js|aé中|js} = [| 0x61; 0xE9; 0x4E2D |]);
   eqi "hash empty" 0 (Views_db.hash_string "");
   eqi "hash known answer" 1968171120 (Views_db.hash_string "abc");
   check "hash deterministic"

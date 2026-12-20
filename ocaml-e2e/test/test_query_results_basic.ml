@@ -482,3 +482,46 @@ let () =
       let* () = check_query_fold env ~expand:false in
       let* () = check_query_fold env ~expand:true in
       Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "advanced-query-uuid-survives-reload" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* page = Api.ls_api_call env "editor.createPage" [| Api.str "Query source" |] in
+      let* block = Api.ls_api_call env "editor.insertBlock"
+        [| Api.get_raw page "uuid"; Api.str "Known UUID result" |] in
+      let* () = Fixtures.new_logseq_page env in
+      let* () = create_query env (Printf.sprintf
+        {|{:query [:find (pull ?b [*]) :where [?b :block/uuid #uuid "%s"]]}|}
+        (Option.get (Api.get_string block "uuid"))) in
+      let* _ = assert_query_count env 1 in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* _ = E2e_assert.is_visible_l (scalar_with env "Live query (1)") in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "query-view-tags-use-all-unfiltered-query-rows" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* page = Api.ls_api_call env "editor.createPage" [| Api.str "Tasks" |] in
+      let* _ = Api.ls_api_call env "editor.insertBatchBlock"
+        [| Api.get_raw page "uuid"; Api.arr (Array.map (fun content ->
+             Api.obj ["content", Api.str content])
+             [| "Morning #Task #Sunrise"; "Evening #Task #Sunset"; "Other #Unrelated" |]) |] in
+      let* () = Fixtures.new_logseq_page env in
+      let* () = Block.new_block env "(tags [[Task]])" in
+      let* () = Util.input_command env "query" in
+      let* () = E2e_assert.have_count env ".custom-query-results .ls-table-row" 2 in
+      let* () = Pw.click env ".custom-query-results button[aria-label='Filter']" in
+      let option label = Pw.q env (Printf.sprintf ".ls-view-select-option[aria-label='%s']" label) in
+      let* () = Pw.click_l (option "Tags") in
+      let* _ = E2e_assert.is_visible_l (option "Sunset") in
+      let* () = E2e_assert.have_count_l (option "Unrelated") 0 in
+      let* () = Pw.click_l (option "Sunrise") in
+      let* () = Util.double_esc env in
+      let* () = E2e_assert.have_count_l (row_with env "Evening") 0 in
+      let* _ = E2e_assert.is_visible_l (row_with env "Morning") in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* _ = E2e_assert.is_visible_l (row_with env "Morning") in
+      let* () = E2e_assert.have_count_l (row_with env "Evening") 0 in
+      let* () = Pw.click env ".filters-row button:has-text('Sunrise')" in
+      let* _ = E2e_assert.is_visible_l (option "Sunset") in
+      Fixtures.validate_graph env))

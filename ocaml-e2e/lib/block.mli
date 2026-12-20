@@ -12,7 +12,7 @@ val new_blocks : Env.t -> string list -> unit Js.Promise.t
 val delete_blocks : Env.t -> unit Js.Promise.t
 val assert_blocks_visible : Env.t -> string list -> unit Js.Promise.t
 val jump_to_block : Env.t -> string -> unit Js.Promise.t
-val wait_editor_text : Env.t -> string -> 'a Js.Promise.t
+val wait_editor_text : Env.t -> string -> unit Js.Promise.t
 val copy : Env.t -> unit Js.Promise.t
 val paste : Env.t -> unit Js.Promise.t
 val undo : Env.t -> unit Js.Promise.t

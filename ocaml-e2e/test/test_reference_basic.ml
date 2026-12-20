@@ -117,13 +117,11 @@ let () =
     let* () = Block.new_block env "" in
     let* () = Block.paste env in
     let* () = Util.exit_edit env in
-    let* () =
-      Block.assert_blocks_visible env [ "ref target"; "ref target" ]
-    in
+    let* () = Block.assert_blocks_visible env [ "[[ref target]]" ] in
     (* cmdk search *)
     let* () = Util.search env "ref target" in
     let* _ =
-      E2e_assert.is_visible env ".cp__cmdk :text('ref target')"
+      E2e_assert.is_visible env ".cp__cmdk .cp__cmdk-item-main-text:has-text('[[ref target]]')"
     in
     let* cmdk_text = inner_text env ".cp__cmdk" in
     Fest.equal (no_raw_uuid cmdk_text) true Fest.expect;
@@ -136,10 +134,8 @@ let () =
     let* () = Util.press_seq env "[[" in
     let* () = Util.wait_timeout env 300. in
     let* () = Util.press_seq env "ref" in
-    let* () = Util.wait_timeout env 800. in
-    let* _ = E2e_assert.is_visible env "#ui__ac-inner" in
     let* _ =
-      E2e_assert.is_visible env "#ui__ac-inner :text('ref target')"
+      E2e_assert.is_visible env "#ui__ac-inner .ls-ac-node-row:has-text('[[ref target]]')"
     in
     let* ac_text = inner_text env "#ui__ac-inner" in
     Fest.equal (no_raw_uuid ac_text) true Fest.expect;

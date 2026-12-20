@@ -266,6 +266,38 @@ let get_blocks uuids ?(metadata = false) ?(children_for = fun _ -> No_children)
          Js.Promise.resolve ())
   |> ignore
 
+(* A node value can be a property block whose title is the target UUID.
+   Resolve the targets in one batch and keep the property UUID for matching. *)
+let pull_node_labels ~on_error choices f =
+  let targets = List.map (fun (uuid, title) ->
+    uuid, if W.is_uuid_string title then title else uuid) choices in
+  let ids = List.map snd targets |> List.sort_uniq String.compare in
+  let labels = Hashtbl.create (List.length choices) in
+  if ids = [] then f labels
+  else get_blocks ids ~on_error ~breadcrumb_for:(fun _ -> true) (fun nodes ->
+    let titles = Hashtbl.create (List.length nodes) in
+    let counts = Hashtbl.create (List.length nodes) in
+    List.iter (fun node ->
+      match W.map_get_uuid node "block/uuid", W.map_get_string node "block/title" with
+      | Some uuid, Some title ->
+          let path = Option.fold ~none:[] ~some:W.elems (W.get node "block.temp/reference-breadcrumb")
+            |> List.filter_map (fun parent -> W.map_get_string parent "block/title") in
+          let label = match path with
+            | [] -> title
+            | _ -> title ^ " (" ^ String.concat " / " path ^ ")" in
+          Hashtbl.replace titles uuid (label, node);
+          let count = Option.value ~default:0 (Hashtbl.find_opt counts label) in
+          Hashtbl.replace counts label (count + 1)
+      | _ -> ()) nodes;
+    List.iter (fun (uuid, target) ->
+      match Hashtbl.find_opt titles target with
+      | Some (label, node) ->
+          let label = if Hashtbl.find counts label = 1 then label
+            else label ^ " #" ^ string_of_int (Option.get (W.map_get_int node "db/id")) in
+          Hashtbl.replace labels uuid label
+      | None -> ()) targets;
+    f labels)
+
 let q query_edn f =
   (let* w =
     Runtime.invoke2 "thread-api/q" (W.String (repo ()))
@@ -385,34 +417,22 @@ let includes_prop = "logseq.property.linked-references/includes"
 
 let excludes_prop = "logseq.property.linked-references/excludes"
 
-(* pull the owner page's included/excluded ref pages — (block/name,
+(* pull the owner page's included/excluded ref pages — (db/id,
    block/title) pairs like cljs db-reference/get-filters *)
 let pull_ref_filters ?(on_error = fun () -> ()) owner_uuid f =
   pull_many ~on_error
     ("[:db/id {:" ^ includes_prop
-   ^ " [:db/id :block/name :block/title]} {:" ^ excludes_prop
-   ^ " [:db/id :block/name :block/title]}]")
+   ^ " [:db/id :block/title]} {:" ^ excludes_prop
+   ^ " [:db/id :block/title]}]")
     [ owner_uuid ] (fun rows ->
-      let names prop =
+      let pages prop =
         match rows with
-        | [ page ] -> (
-            match W.get page prop with
-            | Some vs ->
-                List.filter_map
-                  (fun e ->
-                    match W.map_get_string e "block/name" with
-                    | Some n ->
-                        Some
-                          ( n
-                          , Option.value
-                              (W.map_get_string e "block/title")
-                              ~default:n )
-                    | None -> None)
-                  (W.elems vs)
-            | None -> [])
-        | _ -> []
-      in
-      f (names includes_prop, names excludes_prop))
+        | [ page ] ->
+            Option.fold ~none:[] ~some:W.elems (W.get page prop)
+            |> List.map (fun e ->
+                Option.get (W.map_get_int e "db/id"), Option.get (W.map_get_string e "block/title"))
+        | _ -> [] in
+      f (pages includes_prop, pages excludes_prop))
 
 (* page-handler/db-based-save-filter!: add -> set-block-property,
    remove -> delete-property-value *)
@@ -554,36 +574,6 @@ let insert_object_block ~on_error ~uuid ~page_uuid ~title ~tags ~props f =
 (* common-uuid/gen-uuid :view-block-uuid port — verbatim copy of
    deps/db-worker/lib/common_uuid.ml (murmur3 hashUnencodedChars over
    UTF-16 units). *)
-let utf16_units (s : string) : int list =
-  let n = String.length s in
-  let rec decode i acc =
-    if i >= n then List.rev acc
-    else
-      let b = Char.code s.[i] in
-      if b < 0x80 then decode (i + 1) (b :: acc)
-      else if b < 0xE0 then
-        let cp = ((b land 0x1F) lsl 6) lor (Char.code s.[i + 1] land 0x3F) in
-        decode (i + 2) (cp :: acc)
-      else if b < 0xF0 then
-        let cp =
-          ((b land 0x0F) lsl 12)
-          lor ((Char.code s.[i + 1] land 0x3F) lsl 6)
-          lor (Char.code s.[i + 2] land 0x3F)
-        in
-        decode (i + 3) (cp :: acc)
-      else
-        let cp =
-          ((b land 0x07) lsl 18)
-          lor ((Char.code s.[i + 1] land 0x3F) lsl 12)
-          lor ((Char.code s.[i + 2] land 0x3F) lsl 6)
-          lor (Char.code s.[i + 3] land 0x3F)
-        in
-        let hi = 0xD800 + ((cp - 0x10000) lsr 10) in
-        let lo = 0xDC00 + ((cp - 0x10000) land 0x3FF) in
-        decode (i + 4) (lo :: hi :: acc)
-  in
-  decode 0 []
-
 let hash_string (s : string) : int =
   let mix_k1 k1 =
     let k1 = Int32.mul k1 0xcc9e2d51l in
@@ -595,7 +585,7 @@ let hash_string (s : string) : int =
     Int32.shift_left h1 13 |> Int32.logor (Int32.shift_right_logical h1 19)
     |> fun r -> Int32.add (Int32.mul r 5l) 0xe6546b64l
   in
-  let units = Array.of_list (utf16_units s) in
+  let units = Ui_unicode.utf16_units s in
   let n = Array.length units in
   let h = ref 0l in
   let i = ref 1 in
