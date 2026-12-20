@@ -661,16 +661,17 @@ let main_tab_strip st : t =
   reactive
     (fun (layout : L.t) _gen ->
       row ~key:"ws-strip" ~height:32 ~min_height:32 ~cross:`center ~gap:2
-        ~padding_horizontal:4
+        ~padding_horizontal:4 ~shrink:1. ~min_width:0
         ~style_class:"ls-tab-strip"
         (List.map
            (fun (w : L.workspace) -> workspace_tab st w ~active:(w.ws_id = layout.L.active_ws))
            layout.L.workspaces
-         @ [ Ui_components.icon_button ~key:"ws-new" ~variant:`ghost ~size:`icon
-               ~width:20 ~height:20 ~padding:2 ~corner_radius:4
-               ~label:(t "ui/new-tab") ~icon:(`app "plus")
-               ~foreground:"hsl(var(--muted-foreground))"
-               ~on_press:(fun _ -> Layout_state.new_workspace st) [] ]))
+         @ [ box ~key:"ws-new-wrap" ~shrink:0. ~cross:`center
+               [ Ui_components.icon_button ~key:"ws-new" ~variant:`ghost ~size:`icon
+                   ~width:20 ~height:20 ~padding:2 ~corner_radius:4
+                   ~label:(t "ui/new-tab") ~icon:(`app "plus")
+                   ~foreground:"hsl(var(--muted-foreground))"
+                   ~on_press:(fun _ -> Layout_state.new_workspace st) [] ] ]))
     (Signal.value st.Layout_state.layout)
     (Signal.value st.Layout_state.gen)
 
