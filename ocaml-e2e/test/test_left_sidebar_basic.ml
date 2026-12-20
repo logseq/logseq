@@ -110,3 +110,91 @@ let () =
     let* () = set_navigation env ~label:"Assets" ~checked:false in
     (* :each validate-graph *)
     Fixtures.validate_graph env)
+
+
+(* Keyboard activation and truncation tooltip coverage for the rows the
+   browser cannot activate natively (pressable div rows). *)
+let () =
+  Fest.Promise.test "sidebar-keyboard-activation-and-truncated-title-tooltip-test"
+    (fun () ->
+    let* env = env in
+    let suffix = Util.random_uuid () in
+    let page_a = "kb-target-" ^ suffix in
+    let page_b = "kb-away-" ^ suffix in
+    let long_page =
+      "kb-truncated-" ^ suffix
+      ^ "-with-a-very-long-title-that-overflows-the-sidebar-width"
+    in
+    let favorite () = Keyboard.press env "ControlOrMeta+Shift+f" in
+    let* () = Ls_page.new_page env page_a in
+    let* () = favorite () in
+    let* () = Util.exit_edit env in
+    let* () = Ls_page.new_page env long_page in
+    let* () = favorite () in
+    let* () = Util.exit_edit env in
+    let* () = Ls_page.new_page env page_b in
+    let* () = Util.exit_edit env in
+    let* () =
+      let* visible = Pw.visible env "#left-sidebar.is-open" in
+      if visible then Js.Promise.resolve ()
+      else Pw.click env "#left-menu"
+    in
+    let* () = Pw.wait_for env ".favorites .favorite-item" in
+    let focus_row_js name =
+      Printf.sprintf
+        "(() => { const rows = [...document.querySelectorAll('.favorites [tabindex]')];          const row = rows.find(r => r.textContent.includes('%s'));          if (!row) return 'missing'; row.focus();          return document.activeElement === row ? 'focused' : 'unfocused'; })()"
+        name
+    in
+    (* Enter on a focused favorite row navigates to the page *)
+    let* (focus_state : string) = Pw.eval_js env (focus_row_js page_a) in
+    Fest.equal focus_state "focused" Fest.expect;
+    let* () = Keyboard.press env "Enter" in
+    let deadline = Js.Date.now () +. 8000. in
+    let rec wait_name want =
+      let* name = Ls_page.get_page_name env in
+      if name = want || Js.Date.now () > deadline then Js.Promise.resolve name
+      else
+        let* () = Util.wait_timeout env 150. in
+        wait_name want
+    in
+    let* name = wait_name page_a in
+    Fest.equal name page_a Fest.expect;
+    (* Enter on a pressable nav row runs the same navigation as its click *)
+    let* (nav_hash_before : string) =
+      Pw.eval_js env "(() => location.hash)()"
+    in
+    let* (nav_focus : string) =
+      Pw.eval_js env
+        "(() => { const row = document.querySelector('.sidebar-navigations [data-kb-action]');          if (!row) return 'missing'; row.focus();          return document.activeElement === row ? 'focused' : 'unfocused'; })()"
+    in
+    Fest.equal nav_focus "focused" Fest.expect;
+    let* () = Keyboard.press env "Enter" in
+    let rec wait_hash_change () =
+      let* (h : string) = Pw.eval_js env "(() => location.hash)()" in
+      if h <> nav_hash_before || Js.Date.now () > deadline then
+        Js.Promise.resolve h
+      else
+        let* () = Util.wait_timeout env 150. in
+        wait_hash_change ()
+    in
+    let* nav_hash_after = wait_hash_change () in
+    if nav_hash_after = nav_hash_before then
+      failwith "nav row Enter did not navigate";
+    (* hover measurement: only the truncated title earns data-tooltip *)
+    let hover_title_js name =
+      Printf.sprintf
+        "(() => { const spans = [...document.querySelectorAll('#left-sidebar .page-title')];          const span = spans.find(s => s.textContent.includes('%s'));          if (!span) return 'missing';          span.dispatchEvent(new MouseEvent('mousemove', {bubbles: true}));          return 'hovered'; })()"
+        name
+    in
+    let tip_of_js name =
+      Printf.sprintf
+        "(() => { const spans = [...document.querySelectorAll('#left-sidebar .page-title')];          const span = spans.find(s => s.textContent.includes('%s'));          return span ? (span.getAttribute('data-tooltip') || '') : 'missing'; })()"
+        name
+    in
+    let* (_ : string) = Pw.eval_js env (hover_title_js long_page) in
+    let* (long_tip : string) = Pw.eval_js env (tip_of_js long_page) in
+    Fest.equal long_tip long_page Fest.expect;
+    let* (_ : string) = Pw.eval_js env (hover_title_js page_a) in
+    let* (short_tip : string) = Pw.eval_js env (tip_of_js page_a) in
+    Fest.equal short_tip "" Fest.expect;
+    Js.Promise.resolve ())

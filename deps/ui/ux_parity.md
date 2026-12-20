@@ -1934,6 +1934,7 @@ neither category claims the underlying operating system can never support them.
 | Unpacked plugins | LUI web cannot load unpacked plugins, so the unpacked hint/badge and reload control are not provided. |
 | Native plugin logs | Native host has no plugin logger; web installed-card logging still needs live verification. |
 | Plugin thumbnails | Master replaces failed remote images with its folder SVG. The typed image kind exposes load notifications but no error event, so that failure fallback is not supported yet. |
+| Sidebar keyboard activation and truncation tooltips (native) | Web sidebar rows now activate on Enter/Space and measure title overflow for hover tooltips. The native snapshot DOM cannot run closest/query lookups or read scrollWidth, so both behaviors are web-only; native rows retain their existing SDL Enter dispatch for page references. |
 
 ## 3. Not yet aligned (known, pending)
 
@@ -1969,6 +1970,7 @@ neither category claims the underlying operating system can never support them.
 | Marketplace controls | Table77 accepts the control dimensions: an 81px statistics block at Master's x position, 7px footer inset, 181x15 contribution hitbox and normal-weight Install control. Statistics retain an 18px start inset, 16px icons and 12px item padding; Install uses 13px unit line-height and 4px padding. Width remains content-sized, not fixed to an English label. The last vertical offsets are source-repaired: a 3px inset inside the Marketplace's fixed-height list viewport moves the grid without resizing the dialog or changing Installed; the absolute contribution wrapper moves down 2.5px without changing its hitbox or horizontal alignment. These position adjustments await rebuilt-browser verification. Empty filter (unmatched search) matches Master: dialog, tabs and toolbar remain, the content area is empty and the search stays editable. Search margins, toolbar actions and filter/sort dots follow Master's source. |
 | Login | Table74 measured LUI 488×390 versus Master 490×405.97; link RGB(16,107,163) versus RGB(27,104,152). Source now includes the dialog's two border pixels in its responsive width, uses Master's accent-first link token, and models the footer paragraph's 8px vertical margins, 16px top padding and 24px line boxes without a form gap before it. Authentication logic is unchanged. Exact geometry/tone and shared dialog opening still need browser acceptance. |
 | Signup validation | Native email-validity and required-field validation behavior is not aligned. Entry-screen appearance does not establish submission parity. |
+| Sidebar scroll shadow | Master adds `is-scrolled` to the sidebar contents container when scrollTop exceeds 2px, painting a separating shadow below the sticky group headers. The LUI scroll container carries no scroll-position listener yet, so long favorite/recent lists scroll without that visual separation. |
 
 ### Source-repaired or reviewed, still awaiting integrated acceptance
 

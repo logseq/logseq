@@ -469,7 +469,25 @@ let nav_link ~sched ~key ~class_ ~active ~title ~icon_name ?shortcut ?on_shift_c
           Some "var(--lx-gray-04, var(--ls-quaternary-background-color))" else None)
         children
   in
+  (* Links and real buttons activate through the browser; the
+     pressable div rows would be focusable-but-inert, so they join the
+     tab order and register their click closure for the document
+     keydown dispatch in Sidebar_state. *)
+  let needs_kb =
+    (match href, on_shift_click with
+     | Some _, _ -> false
+     | None, None when opens_dialog -> false
+     | _ -> true)
+  in
+  if needs_kb then
+    Sidebar_state.register_kb_action key (fun shift ->
+      (* mirror arm_press: shift activates the sidebar-open action *)
+      match shift, on_shift_click with
+      | true, Some shift_click -> shift_click ()
+      | _ -> on_click ());
   (box ~key ~style_class:(class_ ^ act)
+    ~data_attrs:(if needs_kb then
+        [ ("tabindex", "0"); ("data-kb-action", key) ] else [])
     [ (match href, on_shift_click with
        | Some url, _ -> (fun content ->
            (* cljs sidebar-item always navigates via the SPA path; web
@@ -845,7 +863,13 @@ let page_item_el st (p : Model.page) ~li_class ~recent ~key =
                   ~foreground:"hsl(var(--foreground))"
                   ~font_size:sidebar_link_font_size ~line_height:"1.25rem"
                   ~white_space:`nowrap ~text_overflow:`ellipsis ~grow:1.
-                  ~min_width:0 []) ]
+                  ~min_width:0
+                  (* the hover-time truncation measurement in
+                     Sidebar_state.on_measure_mousemove promotes this
+                     into data-tooltip only when the title actually
+                     overflows its clipped span *)
+                  ~data_attrs:[("data-full-title", Model.navigation_title p)]
+                  []) ]
             ; mask ]))
         (* The menu button is outside the navigation target. *)
         ; Ui_components.with_props
