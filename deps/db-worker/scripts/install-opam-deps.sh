@@ -99,7 +99,7 @@ pin_tar mirage-crypto-pk.2.4.1 https://github.com/logseq/mirage-crypto/archive/$
 pin_tar mirage-crypto-ec.2.4.1 https://github.com/logseq/mirage-crypto/archive/${MC_SHA}.tar.gz
 # alcotest fork: MSVC underscore fd duplication calls
 # single-pin repo: no cache race, and git pins keep dune subst working
-opam pin add -y -n alcotest.1.10.2 git+https://github.com/logseq/alcotest-1#msvc-shims-1.10.2
+opam pin add -y -n alcotest.1.10.2 git+https://github.com/logseq/alcotest-1#e5f94227083f817f32c0f82652ffa4837c1e20f5
 opam pin add -y -n eio.1.7 git+https://github.com/logseq/eio#msvc-shims-1.7
 # eio_windows lives in the same repo but must be pinned separately to receive
 # the fork's MSVC fixes; tarball pin avoids the same-repo git cache race.
