@@ -58,6 +58,8 @@ let server_rows : t =
   | Some (service, state) ->
       C.group ~key:"developer-services"
         [ C.toggle_row_signal ~key:"httpsrv" ~label:(T.t "server/title")
+            ~label_extra:[text ~margin_left:8 ~font_size:"0.75rem" ~foreground:Ui_components.control_secondary
+                ~value:(reactive (fun (s : Ui_services.server_state) -> status_label s.server_status) state) []]
             ~on_signal:(reactive (fun (state : Ui_services.server_state) ->
                 state.server_feature_enabled) state)
             ~on_checked:service.server_set_feature_enabled ()
@@ -121,7 +123,7 @@ let config_body (_ms : Model.t Signal.signal) : t =
                 if apply_result result then begin
                   Dialogs_state.close_named "server-config";
                   if before.server_host <> host || before.server_port <> port then
-                    ignore (service.Ui_services.server_restart ())
+                    ignore (apply_result (service.Ui_services.server_restart ()))
                 end
           in
           column ~key:"server-config" ~gap:16 ~cross:`stretch ~min_width:420
@@ -317,7 +319,7 @@ let server_menu ~service ~(state : Ui_services.server_state) close =
          server_menu_item ~key:"sm-start" ~icon_name:"player-play"
            ~label:(T.t "server/start") (fun () ->
              close ();
-             ignore (service.Ui_services.server_restart ())))
+             ignore (apply_result (service.Ui_services.server_restart ()))))
     ; server_menu_item ~key:"sm-tokens" ~icon_name:"key"
         ~label:(T.t "server.token/title") (fun () ->
           close ();

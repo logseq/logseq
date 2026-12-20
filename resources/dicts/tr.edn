@@ -156,7 +156,6 @@
  :block.comments/save-error "Yorum kaydedilemedi."
  :block.comments/yesterday-at "Dün {1}"
 
- :block.macro/embed-deprecated "{{embed}} kullanımdan kaldırılmıştır. Bunun yerine '/Node embed' komutunu kullanın."
  :block.macro/namespace-deprecated "{{namespace}} kullanımdan kaldırılmıştır. Bunun yerine {1} özelliğini kullanın."
  :block.macro/query-deprecated "{{query}} kullanımdan kaldırılmıştır. Bunun yerine '/Query' komutunu kullanın."
  :block.macro/unsupported-name "Desteklenmeyen makro adı: {1}"
@@ -500,7 +499,6 @@
  :editor/new-tag "Yeni etiket"
  :editor/no-block-selected-warning "Blok seçilmedi"
  :editor/paste "Yapıştır"
- :editor/reference-node-use-page-ref "Bir düğüme başvurmak için lütfen `[[]]` kullanın."
  :editor/remove-heading "Başlığı kaldır"
  :editor/search-for-node "Düğüm ara"
  :editor/search-for-tag "Bir etiket ara"
@@ -791,7 +789,6 @@
  :help/about-title "Hakkında"
  :help/ask-community "Topluluğa sor"
  :help/awesome-logseq "Awesome Logseq"
- :help/block-reference "Blok referansı"
  :help/blog "Blog"
  :help/bug "GitHub'da hata bildir"
  :help/changelog "Değişiklik günlüğü"

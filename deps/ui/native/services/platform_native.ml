@@ -941,7 +941,8 @@ let install_ui_services ~paints_caret ~assert_owner ~request_flush ~dom ~timers 
             (fun s -> Uri.pct_encode ~component:`Query_value s)
         }
     ; clipboard =
-        { copy = Host.clipboard_write
+        { supports_html = false
+        ; copy = Host.clipboard_write
         ; write_text = clipboard_write_text
         ; write_blocks = (fun ~cut data ->
             Ui_task.bind data (clipboard_write_block_data ~cut))

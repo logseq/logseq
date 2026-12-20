@@ -1019,6 +1019,44 @@ let test_page_mirror_does_not_treat_numbered_content_lines_as_blocks_test () =
         "- intro #Project\n  1. continuation\n- ``` #Snippet\n  1. code line\n  ```\n- TODO second #Next")
 
 (* (deftest page-mirror-renders-embedded-node-content-and-tags-test ...) *)
+let test_incremental_page_embed () =
+  with_mirror_fs (fun () ->
+      let conn = conn_with_blocks ~pages_and_blocks:
+        [ pb "Overview" ~children:[ blk "" () ] ()
+        ; pb "Projects" ~children:[ blk "Draft" () ] () ] () in
+      let db = db_of conn in
+      let placement = first_block (page_by_title db "Overview")
+      and target = page_by_title db "Projects" in
+      ignore (Datascript.transact_conn_string conn
+        (Printf.sprintf "[{:db/id %d :block/link %d}]" placement.id target.id));
+      MM.set_enabled repo true;
+      let db = db_of conn in
+      let page = page_by_title db "Overview" in
+      ignore (mirror_page db page ());
+      let check_mirror title =
+        check_file "embedded page reflects child edits" (page_path "pages/Overview.md")
+          (Some (page_marker (uuid_of page) ^ "\n\n- Projects\n  - " ^ title)) in
+      check_mirror "Draft";
+      ignore (handle_tx_report (edit_block_title conn (first_block target) "Done") ());
+      check_mirror "Done")
+
+let test_embed_list_marker () =
+  with_mirror_fs (fun () ->
+      let numbered title = blk title
+        ~properties:[ "logseq.property/order-list-type", Str "number" ] () in
+      let conn = conn_with_blocks ~pages_and_blocks:
+        [ pb "List" ~children:[ blk "" (); numbered "Next" ] ()
+        ; pb "Items" ~children:[ numbered "Item" ] () ]
+        ~properties:[ "logseq.property/order-list-type",
+          Db_test_util.{ default_property with p_type = "default" } ]
+        ~pre_txs:hidden_built_in_property_pre_txs () in
+      let db = db_of conn in
+      let first page = List.hd (Ldb.get_children (page_by_title db page)) in
+      ignore (Datascript.transact_conn_string conn
+        (Printf.sprintf "[{:db/id %d :block/link %d}]" (first "List").id (first "Items").id));
+      check_mirrored_content "placement owns numbering" conn "List"
+        "pages/List.md" "- Item\n1. Next")
+
 let test_page_mirror_renders_embedded_node_content_and_tags_test () =
   with_mirror_fs (fun () ->
       let target_uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -1121,7 +1159,23 @@ let test_page_mirror_exports_default_property_value_children_test () =
         (Some
              (page_marker page_uuid ^ "\n"
               ^ "* notes::\n  - page value\n    - page value child\n\n"
-              ^ "- body\n  * notes::\n    - block value\n      - child of value\n        - grandchild\n- after")))
+              ^ "- body\n  * notes::\n    - block value\n      - child of value\n        - grandchild\n- after"));
+      (* A property child can link back to the block that owns the value. *)
+      let body = block_by_content db "body" in
+      ignore (Datascript.transact_conn_string conn
+                (Printf.sprintf "[[:db/add %d :block/link %d]]" child_of_value.id body.id));
+      let db = db_of conn in
+      let opts = Export_file.default_tree_opts and ctx = Export_file.mirror_context in
+      let block_uuid = uuid_of body in
+      let markdown = Export_file.block_to_content db ~block_uuid ~opts ~ctx in
+      Alcotest.(check string) "property embed cycle stops and preserves host children"
+        "- body\n  * notes::\n    - block value\n      - body\n        - grandchild" markdown;
+      let nodes = Export_file.structured_tree db ~block_uuid ~opts ~ctx in
+      let rec preorder (node : Export_file.export_node) =
+        node.export_content :: List.concat_map preorder node.export_children in
+      Alcotest.(check (list string)) "structured export follows the same path"
+        ["body\n* notes::"; "block value"; "body"; "grandchild"]
+        (List.concat_map preorder nodes))
 
 (* (deftest page-mirror-does-not-export-url-property-value-children-test ...) *)
 let test_page_mirror_does_not_export_url_property_value_children_test () =
@@ -1928,6 +1982,9 @@ let cases : unit Alcotest.test_case list =
       "page-mirror-does-not-treat-numbered-content-lines-as-blocks-test"
       `Quick
       test_page_mirror_does_not_treat_numbered_content_lines_as_blocks_test
+  ; Alcotest.test_case
+      "incremental-page-embed" `Quick test_incremental_page_embed
+  ; Alcotest.test_case "embed-list-marker" `Quick test_embed_list_marker
   ; Alcotest.test_case
       "page-mirror-renders-embedded-node-content-and-tags-test" `Quick
       test_page_mirror_renders_embedded_node_content_and_tags_test

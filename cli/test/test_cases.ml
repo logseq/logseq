@@ -355,13 +355,12 @@ let () =
         write_file input "{:pages-and-blocks []}";
         let imported = ref false in
         let server =
-          invoke_server (fun body ->
-              if
-                Js.String.includes
-                  ~search:
-                    (if import_type = "edn" then "thread-api/import-edn"
-                     else "thread-api/import-db-binary")
-                  body
+          invoke_server (fun method_ _body ->
+              let expected =
+                if import_type = "edn" then "thread-api/import-edn"
+                else "thread-api/import-db-binary"
+              in
+              if method_ = expected
               then (
                 imported := true;
                 reply)
@@ -1507,9 +1506,9 @@ let () =
         "[\"~#set\",[[\"~:logseq.kv/graph-created-at\",1700000000],[\"~:logseq.kv/schema-version\",77],[\"~:logseq.kv/custom\",\"demo\"]]]"
       in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr request_count;
-            if not (Js.String.includes ~search:"thread-api/q" body) then
+            if not (method_ = "thread-api/q") then
               fail_test ("unexpected invoke method: " ^ body);
             if not (Js.String.includes ~search:"logseq_db_alpha" body) then
               fail_test ("missing repo in request: " ^ body);
@@ -1602,13 +1601,18 @@ let () =
                 | "GET", "/healthz" ->
                     write_json res 200
                       "{\"repo\":\"logseq_db_alpha\",\"status\":\"ready\",\"host\":\"127.0.0.1\",\"pid\":1,\"owner-source\":\"cli\",\"root-dir\":\"/tmp/logseq-cli\",\"revision\":\"test-revision\"}"
-                | "POST", "/v1/invoke" ->
+                | "POST", url when invoke_url url ->
                     incr request_count;
-                    if not (Js.String.includes ~search:"thread-api/q" !body)
-                    then fail_test ("unexpected invoke method: " ^ !body);
+                    let method_ =
+                      match query_param url "method" with
+                      | Some m -> Js.Global.decodeURIComponent m
+                      | None -> ""
+                    in
+                    if method_ <> "thread-api/q" then
+                      fail_test ("unexpected invoke method: " ^ method_);
                     if not (Js.String.includes ~search:"logseq_db_alpha" !body)
                     then fail_test ("missing repo in request: " ^ !body);
-                    write_json res 200 (json_response result_transit)
+                    write_transit res 200 result_transit
                 | _ -> write_json res 404 (error_response "not found")))
       in
       with_server server (fun base_url ->
@@ -1652,9 +1656,9 @@ let () =
         "[" ^ Vec.string_concat "," (Vec.init 700 row) ^ "]"
       in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr request_count;
-            if not (Js.String.includes ~search:"thread-api/cli-list-pages" body)
+            if not (method_ = "thread-api/cli-list-pages")
             then fail_test ("unexpected invoke method: " ^ body);
             result_transit)
       in
@@ -1688,11 +1692,11 @@ let () =
         "[{\"~:block/updated-at\":1779715760691,\"~:logseq.property.asset/checksum\":\"abc123\",\"~:logseq.property.asset/size\":4096,\"~:block/title\":\"logo.png\",\"~:block/created-at\":1777063533827,\"~:db/id\":10,\"~:logseq.property.asset/type\":\"png\"}]"
       in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr request_count;
             match !request_count with
             | 1
-              when Js.String.includes ~search:"thread-api/pull" body
+              when method_ = "thread-api/pull"
                    && Js.String.includes ~search:"logseq.class/Asset" body ->
                 "[\"^ \",\"~:db/id\",77]"
             | 2 -> result_transit
@@ -1748,8 +1752,8 @@ let () =
         "[{\"~:logseq.property/priority\":\"~:logseq.property/priority.high\",\"~:block/title\":\"Ship\",\"~:logseq.property/status\":\"~:logseq.property/status.todo\",\"~:block/created-at\":40000,\"~:block/updated-at\":90000,\"~:db/id\":12,\"~:block/uuid\":\"u1\"}]"
       in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/cli-list-tasks" body then
+        invoke_server (fun method_ body ->
+            if method_ = "thread-api/cli-list-tasks" then
               result_transit
             else (
               fail_test ("unexpected request: " ^ body);
@@ -1835,7 +1839,7 @@ let () =
         ^ "]"
       in
       let server =
-        invoke_server (fun _body ->
+        invoke_server (fun _method_ _body ->
             incr request_count;
             result_transit)
       in
@@ -1876,23 +1880,22 @@ let () =
     (fun () ->
       let step = ref 0 in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
-            | 1 when Js.String.includes ~search:"thread-api/q" body ->
+            | 1 when method_ = "thread-api/q" ->
                 "[\"~#list\",[\"~:logseq.property/status.todo\"]]"
             | 2
-              when Js.String.includes ~search:"thread-api/pull" body
+              when method_ = "thread-api/pull"
                    && Js.String.includes ~search:"logseq.class/Task" body ->
                 "[\"^ \",\"~:db/id\",77]"
             | 3
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"taskhome" body ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\"]]"
             | 4
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 expect_named_contains "batch transaction label" body "~:apply-outliner-ops";
                 if
                   Js.String.includes ~search:"2026-02-10T08:00:00.000Z" body
@@ -1949,20 +1952,20 @@ let () =
   test_promise "upsert page reports missing update property name" (fun () ->
       let step = ref 0 in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
             | 1
-              when Js.String.includes ~search:"thread-api/pull" body
+              when method_ = "thread-api/pull"
                    && not (Js.String.includes ~search:"missing-prop" body) ->
                 "[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"atomicpage\"]"
             | 2
-              when Js.String.includes ~search:"thread-api/pull" body
+              when method_ = "thread-api/pull"
                    && Js.String.includes ~search:"missing-prop" body ->
                 "null"
             | 3
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"missing-prop" body ->
                 "[]"
             | _ ->
@@ -2025,38 +2028,36 @@ let () =
       let add_ident = "user.property/status" in
       let remove_ident = "user.property/owner" in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
             | 1
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"project" body ->
                 "[]"
             | 2
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 if not (Js.String.includes ~search:"create-page" body) then
                   fail_test ("missing tag create op: " ^ body);
                 "[]"
             | 3
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"project" body ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"~u22222222-2222-4222-8222-222222222222\",\"~:block/name\",\"project\",\"~:block/tags\",[[\"^ \
                  \",\"~:db/ident\",\"~:logseq.class/Tag\"]]]]"
             | 4
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"status" body ->
                 "[[\"^ \
                  \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/status\",\"~:logseq.property/type\",\"default\"]]"
             | 5
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"owner" body ->
                 "[[\"^ \
                  \",\"~:db/id\",78,\"~:db/ident\",\"~:user.property/owner\",\"~:logseq.property/type\",\"default\"]]"
             | 6
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 if not (Js.String.includes ~search:"class-add-property" body)
                 then fail_test ("missing class-add-property op: " ^ body);
                 if not (Js.String.includes ~search:"class-remove-property" body)
@@ -2101,21 +2102,21 @@ let () =
   test_promise "upsert tag reports missing schema property name" (fun () ->
       let step = ref 0 in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
             | 1
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"project" body ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"~u22222222-2222-4222-8222-222222222222\",\"~:block/name\",\"project\",\"~:block/tags\",[[\"^ \
                  \",\"~:db/ident\",\"~:logseq.class/Tag\"]]]]"
             | 2
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"missing-prop" body ->
                 "[]"
             | 3
-              when Js.String.includes ~search:"thread-api/pull" body
+              when method_ = "thread-api/pull"
                    && Js.String.includes ~search:"missing-prop" body ->
                 "null"
             | _ ->
@@ -2163,17 +2164,17 @@ let () =
   test_promise "upsert tag reports missing schema property ident" (fun () ->
       let step = ref 0 in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
             | 1
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"project" body ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"~u22222222-2222-4222-8222-222222222222\",\"~:block/name\",\"project\",\"~:block/tags\",[[\"^ \
                  \",\"~:db/ident\",\"~:logseq.class/Tag\"]]]]"
             | 2
-              when Js.String.includes ~search:"thread-api/pull" body
+              when method_ = "thread-api/pull"
                    && Js.String.includes ~search:"user.property/missing-prop"
                         body ->
                 "null"
@@ -2225,26 +2226,25 @@ let () =
       let step = ref 0 in
       let property_ident = "user.property/node-prop" in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
             | 1
-              when Js.String.includes ~search:"thread-api/pull" body
+              when method_ = "thread-api/pull"
                    && not (Js.String.includes ~search:"node-prop" body) ->
                 "[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"nodehome\"]"
             | 2
-              when Js.String.includes ~search:"thread-api/pull" body
+              when method_ = "thread-api/pull"
                    && Js.String.includes ~search:"node-prop" body ->
                 "null"
             | 3
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"node-prop" body ->
                 "[[\"^ \
                  \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/node-prop\",\"~:logseq.property/type\",\"default\"]]"
             | 4
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 if not (Js.String.includes ~search:property_ident body) then
                   fail_test ("missing resolved property ident: " ^ body);
                 "[]"
@@ -2281,22 +2281,21 @@ let () =
       let step = ref 0 in
       let property_ident = "user.property/inline-note" in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
             | 1
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"inline-note" body ->
                 "[[\"^ \
                  \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/inline-note\",\"~:logseq.property/type\",\"default\"]]"
             | 2
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"home" body ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
             | 3
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 if not (Js.String.includes ~search:"insert-blocks" body) then
                   fail_test ("missing insert-blocks op: " ^ body);
                 if not (Js.String.includes ~search:"batch-set-property" body)
@@ -2339,27 +2338,26 @@ let () =
     "upsert block --blocks resolves closed default property values" (fun () ->
       let step = ref 0 in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
             | 1
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"status" body ->
                 "[[\"^ \
                  \",\"~:db/id\",70,\"~:db/ident\",\"~:logseq.property/status\",\"~:logseq.property/type\",\"~:default\",\"~:db/valueType\",\"~:db.type/ref\"]]"
             | 2
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"closed-value-property" body ->
                 "[[\"^ \
                  \",\"~:db/id\",76,\"~:db/ident\",\"~:logseq.property/status.todo\",\"~:block/title\",\"todo\"]]"
             | 3
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"home" body ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
             | 4
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 if not (Js.String.includes ~search:"batch-set-property" body)
                 then fail_test ("missing batch-set-property op: " ^ body);
                 if not (Js.String.includes ~search:"logseq.property/status" body)
@@ -2405,26 +2403,25 @@ let () =
     (fun () ->
       let step = ref 0 in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
             | 1
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"note" body ->
                 "[[\"^ \
                  \",\"~:db/id\",70,\"~:db/ident\",\"~:user.property/note\",\"~:logseq.property/type\",\"~:default\",\"~:db/valueType\",\"~:db.type/ref\"]]"
             | 2
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"closed-value-property" body ->
                 "[]"
             | 3
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"home" body ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
             | 4
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 if not (Js.String.includes ~search:"batch-set-property" body)
                 then fail_test ("missing batch-set-property op: " ^ body);
                 (* Open default values must stay raw strings — the worker
@@ -2467,17 +2464,16 @@ let () =
   test_promise "upsert block --blocks accepts tab-separated markdown" (fun () ->
       let step = ref 0 in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
             | 1
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"home" body ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
             | 2
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 if not (Js.String.includes ~search:"insert-blocks" body) then
                   fail_test ("missing insert-blocks op: " ^ body);
                 (* The parsed titles prove the outline became two blocks —
@@ -2523,17 +2519,16 @@ let () =
       let step = ref 0 in
       let captured_apply_body = ref None in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
             | 1
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"home" body ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\"]]"
             | 2
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 captured_apply_body := Some body;
                 "[\"^ \",\"~:cli/created-block-ids\",[10]]"
             | _ ->
@@ -2586,16 +2581,20 @@ let () =
                 req_on_data req "data" (fun[@u] chunk -> body := !body ^ chunk);
                 req_on_end req "end" (fun[@u] () ->
                     incr requests;
-                    if Js.String.includes ~search:"thread-api/pull" !body then
-                      write_json res 200
-                        (json_response
-                           "[\"^ \
-                            \",\"~:db/id\",233,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000233\"]")
-                    else if
-                      Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                        !body
-                    then write_json res 500 (error_response message)
-                    else write_json res 400 (error_response !body)))
+                    let method_ =
+                      match query_param (req_url req) "method" with
+                      | Some m -> Js.Global.decodeURIComponent m
+                      | None -> ""
+                    in
+                    if method_ = "thread-api/pull" then
+                      write_transit res 200
+                        "[\"^ \
+                         \",\"~:db/id\",233,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000233\"]"
+                    else if method_ = "thread-api/apply-outliner-ops" then
+                      write_transit res 500
+                        ("[\"^ \",\"~:message\","
+                         ^ Js.Json.stringify (Js.Json.string message) ^ "]")
+                    else write_transit res 400 "\"~bad-request\""))
           in
           with_server server (fun base_url ->
               let* output =
@@ -2641,20 +2640,19 @@ let () =
       let step = ref 0 in
       let captured_apply_body = ref None in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
             | 1
-              when Js.String.includes ~search:"thread-api/pull" body
+              when method_ = "thread-api/pull"
                    && Js.String.includes ~search:"233" body ->
                 "[\"^ \
                  \",\"~:db/id\",233,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000233\"]"
-            | 2 when Js.String.includes ~search:"thread-api/cli-list-tags" body
+            | 2 when method_ = "thread-api/cli-list-tags"
               ->
                 "[[\"^ \",\"~:db/id\",200,\"~:block/title\",\"Tag A\"]]"
             | 3
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 captured_apply_body := Some body;
                 "[]"
             | _ ->
@@ -2704,27 +2702,26 @@ let () =
       let ref_uuid = "22222222-2222-4222-8222-222222222222" in
       let property_ident = "user.property/related" in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
             | 1
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"related" body ->
                 "[[\"^ \
                  \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/related\",\"~:logseq.property/type\",\"~:node\"]]"
             | 2
-              when Js.String.includes ~search:"thread-api/pull" body
+              when method_ = "thread-api/pull"
                    && Js.String.includes ~search:ref_uuid body ->
                 "[\"^ \
                  \",\"~:db/id\",88,\"~:block/uuid\",\"22222222-2222-4222-8222-222222222222\"]"
             | 3
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"home" body ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
             | 4
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 if not (Js.String.includes ~search:property_ident body) then
                   fail_test ("missing related property ident: " ^ body);
                 if not (Js.String.includes ~search:"88" body) then
@@ -2769,27 +2766,26 @@ let () =
       let ref_uuid = "22222222-2222-4222-8222-222222222222" in
       let property_ident = "user.property/related" in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
             | 1
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"related" body ->
                 "[[\"^ \
                  \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/related\",\"~:logseq.property/type\",\"~:node\"]]"
             | 2
-              when Js.String.includes ~search:"thread-api/pull" body
+              when method_ = "thread-api/pull"
                    && Js.String.includes ~search:ref_uuid body ->
                 "[\"^ \
                  \",\"~:db/id\",88,\"~:block/uuid\",\"22222222-2222-4222-8222-222222222222\"]"
             | 3
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"home" body ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
             | 4
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 expect_named_contains "raw editor operation" body "logseq.outliner/insert-blocks-input";
                 expect_named_contains "inline tag text" body "#Comments";
                 if not (Js.String.includes ~search:property_ident body) then
@@ -2836,32 +2832,31 @@ let () =
       let seen = Hashtbl.create 5 in
       let property_ident = "user.property/duedate" in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             let mark key = Hashtbl.replace seen key () in
             match () with
             | _ when Js.String.includes ~search:"logseq.outliner/preview-ops" body ->
                 mark "preview"; "[]"
             | _
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"duedate" body ->
                 mark "prop";
                 "[[\"^ \
                  \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/duedate\",\"~:logseq.property/type\",\"~:date\"]]"
             | _
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"2026-09-23" body ->
                 mark "date";
                 "[[\"^ \
                  \",\"~:db/id\",99,\"~:block/uuid\",\"33333333-3333-4333-8333-333333333333\",\"~:block/name\",\"2026-09-23\"]]"
             | _
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"home" body ->
                 mark "home";
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
             | _
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 mark "apply";
                 expect_named_contains "batch transaction label" body "~:apply-outliner-ops";
                 if not (Js.String.includes ~search:property_ident body) then
@@ -2906,22 +2901,21 @@ let () =
       let step = ref 0 in
       let property_ident = "user.property/meeting" in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
             | 1
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"meeting" body ->
                 "[[\"^ \
                  \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/meeting\",\"~:logseq.property/type\",\"~:datetime\"]]"
             | 2
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"home" body ->
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
             | 3
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 if not (Js.String.includes ~search:property_ident body) then
                   fail_test ("missing meeting property ident: " ^ body);
                 if not (Js.String.includes ~search:"1790157600000" body) then
@@ -2962,15 +2956,15 @@ let () =
   test_promise "upsert block create rejects invalid datetime property values"
     (fun () ->
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             if
-              Js.String.includes ~search:"thread-api/q" body
+              method_ = "thread-api/q"
               && Js.String.includes ~search:"meeting" body
             then
               "[[\"^ \
                \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/meeting\",\"~:logseq.property/type\",\"~:datetime\"]]"
             else if
-              Js.String.includes ~search:"thread-api/apply-outliner-ops" body
+              method_ = "thread-api/apply-outliner-ops"
             then (
               fail_test ("apply-outliner-ops should not run: " ^ body);
               "")
@@ -3002,14 +2996,14 @@ let () =
   test_promise "upsert block rejects old workers before creating missing targets" (fun () ->
       let created = ref 0 in
       let preview_seen = ref false in
-      let server = invoke_server (fun body ->
+      let server = invoke_server (fun method_ body ->
           if Js.String.includes ~search:"logseq.outliner/preview-ops" body then (
             preview_seen := true;
             failwith "unsupported input operation")
           else if Js.String.includes ~search:"create-page" body then (
             incr created;
             failwith "must not create before checking worker")
-          else if Js.String.includes ~search:"thread-api/q" body then "[]"
+          else if method_ = "thread-api/q" then "[]"
           else failwith "unsupported input operation") in
       with_server server (fun base_url ->
           let* output = run_cli_p ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
@@ -3024,30 +3018,28 @@ let () =
       let step = ref 0 in
       let page_uuid = "33333333-3333-4333-8333-333333333333" in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
             | 2 when Js.String.includes ~search:"logseq.outliner/preview-ops" body -> "[]"
             | (1 | 3)
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"my page" body ->
                 "[]"
             | 4
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 if not (Js.String.includes ~search:"create-page" body) then
                   fail_test ("missing create-page op: " ^ body);
                 if not (Js.String.includes ~search:"My Page" body) then
                   fail_test
                     ("create-page lost original title case: " ^ body);
                 "[null,\"~u" ^ page_uuid ^ "\"]"
-            | 5 when Js.String.includes ~search:"thread-api/pull" body ->
+            | 5 when method_ = "thread-api/pull" ->
                 "[\"^ \
                  \",\"~:db/id\",50,\"~:block/uuid\",\"~u" ^ page_uuid
                 ^ "\",\"~:block/name\",\"my page\"]"
             | 6
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 if not (Js.String.includes ~search:"insert-blocks" body) then
                   fail_test ("missing insert-blocks op: " ^ body);
                 if not (Js.String.includes ~search:page_uuid body) then
@@ -3091,22 +3083,21 @@ let () =
       let seen = Hashtbl.create 6 in
       let created_uuid = ref "" in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             let mark key = Hashtbl.replace seen key () in
             match () with
             | _ when Js.String.includes ~search:"logseq.outliner/preview-ops" body ->
                 mark "preview"; "[]"
             | _
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"db/valueType" body ->
                 mark "orphan-query"; "[]"
             | _
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"missingpage" body ->
                 mark "name-query"; "[]"
             | _
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body
+              when method_ = "thread-api/apply-outliner-ops"
                    && Js.String.includes ~search:"create-page" body ->
                 mark "create";
                 let at = Js.String.indexOf ~search:"~u" body in
@@ -3116,8 +3107,7 @@ let () =
                   Js.String.slice ~start:(at + 2) ~end_:(at + 38) body;
                 "[null,\"~u" ^ !created_uuid ^ "\"]"
             | _
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body
+              when method_ = "thread-api/apply-outliner-ops"
                    && Js.String.includes ~search:"delete-page" body ->
                 mark "delete";
                 if not (Js.String.includes ~search:!created_uuid body) then
@@ -3130,11 +3120,10 @@ let () =
                     ^ body);
                 "[]"
             | _
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 mark "apply-failed";
                 failwith "worker apply failed"
-            | _ when Js.String.includes ~search:"thread-api/pull" body ->
+            | _ when method_ = "thread-api/pull" ->
                 mark "pull";
                 "[\"^ \
                  \",\"~:db/id\",77,\"~:block/uuid\",\"~u" ^ !created_uuid
@@ -3184,11 +3173,11 @@ let () =
       let live_uuid = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa" in
       let dead_uuid = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb" in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             let mark key = Hashtbl.replace seen key () in
             match () with
             | _
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"home" body ->
                 mark "name-query";
                 "[[\"^ \
@@ -3197,8 +3186,7 @@ let () =
                      \",\"~:db/id\",43,\"~:block/uuid\",\"~u" ^ dead_uuid
                 ^ "\",\"~:block/name\",\"home\",\"~:logseq.property/deleted-at\",1]]"
             | _
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 mark "apply";
                 if Js.String.includes ~search:"create-page" body then
                   fail_test ("unexpected create-page for live name: " ^ body);
@@ -3238,21 +3226,20 @@ let () =
   test_promise "upsert block --content delegates hashtag parsing to worker" (fun () ->
       let seen = Hashtbl.create 4 in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             let mark key = Hashtbl.replace seen key () in
             match () with
             | _ when Js.String.includes ~search:"cli-list-tags" body ->
                 fail_test ("unexpected tag resolution for --content: " ^ body);
                 ""
             | _
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"home" body ->
                 mark "home";
                 "[[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]"
             | _
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 mark "apply";
                 expect_named_contains "raw editor operation" body "logseq.outliner/insert-blocks-input";
                 if not (Js.String.includes ~search:"#RealTag" body) then
@@ -3293,23 +3280,22 @@ let () =
       let step = ref 0 in
       let property_ident = "user.property/reproducible-steps" in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
             | 1
-              when Js.String.includes ~search:"thread-api/pull" body
+              when method_ = "thread-api/pull"
                    && not (Js.String.includes ~search:"reproducible" body) ->
                 "[\"^ \
                  \",\"~:db/id\",42,\"~:block/uuid\",\"11111111-1111-1111-1111-111111111111\",\"~:block/title\",\"Alpha \
                  block\"]"
             | 2
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"reproducible steps" body ->
                 "[[\"^ \
                  \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/reproducible-steps\",\"~:logseq.property/type\",\"default\"]]"
             | 3
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 if not (Js.String.includes ~search:property_ident body) then
                   fail_test ("missing update property ident: " ^ body);
                 if not (Js.String.includes ~search:"Step 1" body) then
@@ -3348,15 +3334,15 @@ let () =
       let step = ref 0 in
       let property_ident = "user.property/node-prop" in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
             | 1
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"node-prop" body ->
                 "[[\"^ \
                  \",\"~:db/id\",77,\"~:db/ident\",\"~:user.property/node-prop\",\"~:logseq.property/type\",\"default\"]]"
-            | 2 when Js.String.includes ~search:"thread-api/cli-list-nodes" body
+            | 2 when method_ = "thread-api/cli-list-nodes"
               ->
                 if not (Js.String.includes ~search:property_ident body) then
                   fail_test ("missing list property ident: " ^ body);
@@ -3396,21 +3382,20 @@ let () =
       write_file source_path "asset";
       let step = ref 0 in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr step;
             match !step with
             | 1
-              when Js.String.includes ~search:"thread-api/pull" body
+              when method_ = "thread-api/pull"
                    && Js.String.includes ~search:"logseq.class/Asset" body ->
                 "[\"^ \",\"~:db/id\",77]"
             | 2
-              when Js.String.includes ~search:"thread-api/q" body
+              when method_ = "thread-api/q"
                    && Js.String.includes ~search:"home" body ->
                 "[\"~#list\",[[\"^ \
                  \",\"~:db/id\",1,\"~:block/uuid\",\"~u11111111-1111-1111-1111-111111111111\",\"~:block/name\",\"home\"]]]"
             | 3
-              when Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body ->
+              when method_ = "thread-api/apply-outliner-ops" ->
                 if not (Js.String.includes ~search:expected_checksum body) then
                   fail_test "missing asset checksum";
                 if
@@ -3525,13 +3510,13 @@ let () =
       in
       let index = ref 0 in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun actual_method body ->
             if !index >= Array.length responses then
               fail_test ("unexpected extra request: " ^ body);
             let method_, transit = responses.(!index) in
             incr index;
-            if not (Js.String.includes ~search:method_ body) then
-              fail_test (Printf.sprintf "expected %s, got %s" method_ body);
+            if actual_method <> method_ then
+              fail_test (Printf.sprintf "expected %s, got %s" method_ actual_method);
             transit)
       in
       with_server server (fun base_url ->
@@ -3582,13 +3567,13 @@ let () =
       in
       let index = ref 0 in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun actual_method body ->
             if !index >= Array.length responses then
               fail_test ("unexpected extra request: " ^ body);
             let method_, transit = responses.(!index) in
             incr index;
-            if not (Js.String.includes ~search:method_ body) then
-              fail_test (Printf.sprintf "expected %s, got %s" method_ body);
+            if actual_method <> method_ then
+              fail_test (Printf.sprintf "expected %s, got %s" method_ actual_method);
             transit)
       in
       with_server server (fun base_url ->
@@ -3634,13 +3619,13 @@ let () =
       in
       let index = ref 0 in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun actual_method body ->
             if !index >= Array.length responses then
               fail_test ("unexpected extra request: " ^ body);
             let method_, transit = responses.(!index) in
             incr index;
-            if not (Js.String.includes ~search:method_ body) then
-              fail_test (Printf.sprintf "expected %s, got %s" method_ body);
+            if actual_method <> method_ then
+              fail_test (Printf.sprintf "expected %s, got %s" method_ actual_method);
             transit)
       in
       with_server server (fun base_url ->
@@ -3763,13 +3748,13 @@ let () =
         "[[[\"^ \"," ^ Vec.string_concat "," !child_fields ^ "]]]"
       in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun actual_method body ->
             if !index >= Array.length expected_methods then
               fail_test ("unexpected extra request: " ^ body);
             let expected_method = expected_methods.(!index) in
-            if not (Js.String.includes ~search:expected_method body) then
+            if actual_method <> expected_method then
               fail_test
-                (Printf.sprintf "expected %s, got %s" expected_method body);
+                (Printf.sprintf "expected %s, got %s" expected_method actual_method);
             let current = !index in
             incr index;
             if current = 1 then q_transit body else static_transits.(current))
@@ -3832,8 +3817,8 @@ let () =
       test_promise ("sync grant-access " ^ label) (fun () ->
           let root = temp_dir "logseq-cli-grant-" in
           let server =
-            invoke_server (fun body ->
-                if Js.String.includes ~search:"db-sync-grant-graph-access" body
+            invoke_server (fun method_ _body ->
+                if method_ = "thread-api/db-sync-grant-graph-access"
                 then response
                 else "null")
           in
@@ -3883,32 +3868,21 @@ let () =
     ^ "\",\"~:graph-e2ee?\",false,\"~:schema-version\",\"65.40\"]"
   in
   let invoke_args body =
-    match Json_util.object_of_json_string body with
-    | Some object_ -> (
-        match
-          Option.bind (Js.Dict.get object_ "argsTransit") Js.Json.decodeString
-        with
-        | Some args -> Transit_melange.Transit.Json.(of_string args |> to_edn)
-        | None ->
-            fail_test ("missing invoke argsTransit: " ^ body);
-            Edn_util.vector_vec Vec.empty)
-    | None ->
-        fail_test ("invalid invoke JSON body: " ^ body);
-        Edn_util.vector_vec Vec.empty
+    Transit_melange.Transit.Json.(of_string body |> to_edn)
   in
   let sync_invoke_response ?(graph_ids = [ sync_graph_id ]) download_requests
-      body =
-    if Js.String.includes ~search:"thread-api/set-db-sync-config" body then
+      method_ body =
+    if method_ = "thread-api/set-db-sync-config" then
       Some "true"
     else if
-      Js.String.includes ~search:"thread-api/db-sync-list-remote-graphs" body
+      method_ = "thread-api/db-sync-list-remote-graphs"
     then
       Some
         ("[" ^ String.concat "," (List.map sync_remote_graph_transit graph_ids)
        ^ "]")
-    else if Js.String.includes ~search:"thread-api/q" body then Some "0"
+    else if method_ = "thread-api/q" then Some "0"
     else if
-      Js.String.includes ~search:"thread-api/db-sync-download-graph-by-id" body
+      method_ = "thread-api/db-sync-download-graph-by-id"
     then (
       incr download_requests;
       Some "true")
@@ -3923,8 +3897,8 @@ let () =
         [ sync_graph_id; "22222222-2222-2222-2222-222222222222" ]
       in
       let server =
-        invoke_server (fun body ->
-            Option.get (sync_invoke_response ~graph_ids download_requests body))
+        invoke_server (fun method_ body ->
+            Option.get (sync_invoke_response ~graph_ids download_requests method_ body))
       in
       with_server server (fun base_url ->
           let* output =
@@ -3946,12 +3920,11 @@ let () =
       let download_requests = ref 0 in
       let download_body = ref None in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             if
-              Js.String.includes
-                ~search:"thread-api/db-sync-download-graph-by-id" body
+              method_ = "thread-api/db-sync-download-graph-by-id"
             then download_body := Some body;
-            Option.get (sync_invoke_response download_requests body))
+            Option.get (sync_invoke_response download_requests method_ body))
       in
       with_server server (fun base_url ->
           let* output =
@@ -3989,11 +3962,12 @@ let () =
           let download_requests = ref 0 in
           let message = "Download failed: snapshot checksum mismatch" in
           let server =
-            invoke_server (fun body ->
-                let response = sync_invoke_response download_requests body in
+            invoke_server (fun method_ body ->
+                let response =
+                  sync_invoke_response download_requests method_ body
+                in
                 if
-                  Js.String.includes
-                    ~search:"thread-api/db-sync-download-graph-by-id" body
+                  method_ = "thread-api/db-sync-download-graph-by-id"
                 then
                   "[\"~#" ^ tag ^ "\",[\"^ \",\"~:message\",\"" ^ message ^ "\""
                   ^ (if tag = "error" then
@@ -4032,21 +4006,23 @@ let () =
                 "\"status\":\"ok\"";
               Js.Promise.resolve pass)))
     [| "error"; "js/Error" |];
-  test_promise "invoke response decodes JSON escaped resultTransit" (fun () ->
+  test_promise "invoke response decodes bare transit result" (fun () ->
       let server =
         create_server (fun[@u] req res ->
             let body = ref "" in
             req_set_encoding req "utf8";
             req_on_data req "data" (fun[@u] chunk -> body := !body ^ chunk);
             req_on_end req "end" (fun[@u] () ->
-                if req_method req <> "POST" || req_url req <> "/v1/invoke" then
-                  write_json res 404 (error_response "not found")
-                else if
-                  not
-                    (Js.String.includes ~search:"thread-api/cli-list-pages"
-                       !body)
-                then write_json res 400 (error_response "unexpected request")
-                else write_json res 200 "{\"resultTransit\":\"\\u005b\\u005d\"}"))
+                let method_ =
+                  match query_param (req_url req) "method" with
+                  | Some m -> Js.Global.decodeURIComponent m
+                  | None -> ""
+                in
+                if req_method req <> "POST" || not (invoke_url (req_url req))
+                then write_json res 404 (error_response "not found")
+                else if method_ <> "thread-api/cli-list-pages" then
+                  write_json res 400 (error_response "unexpected request")
+                else write_transit res 200 "[]"))
       in
       with_server server (fun base_url ->
           let* output =
@@ -4054,7 +4030,7 @@ let () =
               ~env:[| ("LOGSEQ_CLI_BASE_URL", base_url) |]
               [| "--graph"; "alpha"; "--output"; "json"; "list"; "page" |]
           in
-          ignore (expect_cli_exit_zero "json escaped resultTransit" output);
+          ignore (expect_cli_exit_zero "bare transit result" output);
           if
             Js.String.includes
               ~search:"{\"status\":\"ok\",\"data\":{\"items\":[]}}"
@@ -4080,26 +4056,34 @@ let () =
                     if delay_events_response then
                       set_timeout (fun () -> handle_events res) 100
                     else handle_events res)
-                  else if req_method req = "POST" && req_url req = "/v1/invoke"
-                  then
+                  else if
+                    req_method req = "POST" && invoke_url (req_url req)
+                  then (
+                    let method_ =
+                      match query_param (req_url req) "method" with
+                      | Some m -> Js.Global.decodeURIComponent m
+                      | None -> ""
+                    in
                     try
-                      match sync_invoke_response download_requests !body with
+                      match
+                        sync_invoke_response download_requests method_ !body
+                      with
                       | Some result_transit
                         when delay_download_response
-                             && Js.String.includes
-                                  ~search:
-                                    "thread-api/db-sync-download-graph-by-id"
-                                  !body ->
+                             && method_
+                                = "thread-api/db-sync-download-graph-by-id" ->
                           set_timeout
-                            (fun () ->
-                              write_json res 200 (json_response result_transit))
+                            (fun () -> write_transit res 200 result_transit)
                             100
                       | Some result_transit ->
-                          write_json res 200 (json_response result_transit)
+                          write_transit res 200 result_transit
                       | None -> ()
                     with exn ->
-                      write_json res 400
-                        (error_response (Printexc.to_string exn))
+                      write_transit res 400
+                        ("[\"^ \",\"~:message\","
+                         ^ Js.Json.stringify
+                             (Js.Json.string (Printexc.to_string exn))
+                         ^ "]"))
                   else write_json res 404 (error_response "not found")))
         in
         with_server server (fun base_url ->
@@ -4219,18 +4203,17 @@ let () =
       let verified = ref false in
       let output = ref None in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/q" body then
+        invoke_server (fun method_ body ->
+            if method_ = "thread-api/q" then
               (* Match Datascript: only the symbol dot makes a scalar find. *)
               if Js.String.includes ~search:"~$." body then "true"
               else "[\"~#set\",[[true]]]"
             else if
-              Js.String.includes
-                ~search:"thread-api/verify-and-save-e2ee-password" body
+              method_ = "thread-api/verify-and-save-e2ee-password"
             then (
               verified := true;
               "null")
-            else if Js.String.includes ~search:"thread-api/db-sync-status" body
+            else if method_ = "thread-api/db-sync-status"
             then "{\"~:ws-state\":\"~:open\",\"~:last-error\":null}"
             else "null")
       in
@@ -4269,12 +4252,13 @@ let () =
       let root = temp_dir "logseq-cli-sync-upload-no-password-" in
       let invoke_calls = ref Vec.empty in
       let server =
-        invoke_server (fun body ->
-            invoke_calls := Vec.push_front !invoke_calls body;
-            if Js.String.includes ~search:"thread-api/get-e2ee-password" body
+        invoke_server (fun method_ body ->
+            invoke_calls := Vec.push_front !invoke_calls (method_ ^ "
+" ^ body);
+            if method_ = "thread-api/get-e2ee-password"
             then
               fail_test ("sync upload unexpectedly requested password: " ^ body);
-            if Js.String.includes ~search:"thread-api/db-sync-upload-graph" body
+            if method_ = "thread-api/db-sync-upload-graph"
             then "{\"~:graph-id\":\"graph-1\"}"
             else "null")
       in
@@ -4309,17 +4293,18 @@ let () =
       let config_path = Node.Path.join [| root; "cli.edn" |] in
       let invoke_calls = ref Vec.empty in
       let method_names = ref Vec.empty in
-      let record_method body method_name =
-        if Js.String.includes ~search:method_name body then
+      let record_method actual method_name =
+        if actual = method_name then
           method_names := Vec.push_back !method_names method_name
       in
       let server =
-        invoke_server (fun body ->
-            invoke_calls := Vec.push_front !invoke_calls body;
-            record_method body "thread-api/db-sync-ensure-user-rsa-keys";
-            record_method body "thread-api/verify-and-save-e2ee-password";
-            record_method body "thread-api/db-sync-upload-graph";
-            if Js.String.includes ~search:"thread-api/db-sync-upload-graph" body
+        invoke_server (fun method_ body ->
+            invoke_calls := Vec.push_front !invoke_calls (method_ ^ "
+" ^ body);
+            record_method method_ "thread-api/db-sync-ensure-user-rsa-keys";
+            record_method method_ "thread-api/verify-and-save-e2ee-password";
+            record_method method_ "thread-api/db-sync-upload-graph";
+            if method_ = "thread-api/db-sync-upload-graph"
             then "{\"~:graph-id\":\"graph-1\"}"
             else "null")
       in
@@ -4355,10 +4340,7 @@ let () =
           then
             if
               Vec.exists
-                (fun body ->
-                  Js.String.includes
-                    ~search:"thread-api/db-sync-ensure-user-rsa-keys" body
-                  && Js.String.includes ~search:"ensure-server" body
+                (fun body -> Js.String.includes ~search:"thread-api/db-sync-ensure-user-rsa-keys" body && Js.String.includes ~search:"ensure-server" body
                   && Js.String.includes ~search:"pw" body)
                 !invoke_calls
             then Js.Promise.resolve pass
@@ -4379,9 +4361,9 @@ let () =
           method_names := Vec.push_back !method_names method_name
       in
       let server =
-        invoke_server (fun body ->
-            record_method body "thread-api/verify-and-save-e2ee-password";
-            record_method body "thread-api/db-sync-ensure-user-rsa-keys";
+        invoke_server (fun method_ _body ->
+            record_method method_ "thread-api/verify-and-save-e2ee-password";
+            record_method method_ "thread-api/db-sync-ensure-user-rsa-keys";
             "null")
       in
       with_server server (fun base_url ->
@@ -4420,8 +4402,8 @@ let () =
       let root = temp_dir "logseq-cli-sync-status-" in
       let auth_updated = ref false in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/sync-app-state" body then
+        invoke_server (fun method_ _body ->
+            if method_ = "thread-api/sync-app-state" then
               auth_updated := true;
             "[\"^ \",\"~:ws-state\",\"~:open\"]")
       in
@@ -4446,8 +4428,9 @@ let () =
       let config_path = Node.Path.join [| root; "cli.edn" |] in
       let invoke_calls = ref Vec.empty in
       let server =
-        invoke_server (fun body ->
-            invoke_calls := Vec.push_front !invoke_calls body;
+        invoke_server (fun method_ body ->
+            invoke_calls := Vec.push_front !invoke_calls (method_ ^ "
+" ^ body);
             "null")
       in
       with_server server (fun base_url ->
@@ -4476,9 +4459,7 @@ let () =
           ignore (expect_cli_exit_zero "sync ensure-keys auth" result);
           if
             Vec.exists
-              (fun body ->
-                Js.String.includes ~search:"thread-api/sync-app-state" body
-                && Js.String.includes ~search:"auth/id-token" body
+              (fun body -> Js.String.includes ~search:"thread-api/sync-app-state" body && Js.String.includes ~search:"auth/id-token" body
                 && Js.String.includes ~search:"id-token" body
                 && Js.String.includes ~search:"auth/refresh-token" body
                 && Js.String.includes ~search:"auth/oauth-token-url" body
@@ -4499,16 +4480,15 @@ let () =
                 req_on_data req "data" (fun[@u] chunk -> body := !body ^ chunk);
                 req_on_end req "end" (fun[@u] () ->
                     incr request_count;
-                    if
-                      not
-                        (Js.String.includes ~search:"thread-api/cli-list-pages"
-                           !body)
-                    then
+                    let method_ =
+                      match query_param (req_url req) "method" with
+                      | Some m -> Js.Global.decodeURIComponent m
+                      | None -> ""
+                    in
+                    if method_ <> "thread-api/cli-list-pages" then
                       write_json res 400 (error_response "unexpected request")
                     else
-                      set_timeout
-                        (fun () -> write_json res 200 (json_response "[]"))
-                        500))
+                      set_timeout (fun () -> write_transit res 200 "[]") 500))
           in
           server_listen server 0 "127.0.0.1" (fun[@u] () ->
               let port = (server_address server)##port in

@@ -1838,6 +1838,7 @@ let query_title_el ~block_uuid ~title =
 type prepared =
   { kind : V.inst_kind
   ; owner : W.t
+  ; create_on_mount : bool
   ; state : V.vstate
   ; collapse : current:(unit -> bool) -> unit
   }
@@ -1850,7 +1851,7 @@ let prepare ~current ~kind ~owner =
     let ready (state, collapse) =
       if current () && not !settled then begin
         settled := true;
-        resolve { kind; owner; state; collapse } [@u]
+        resolve { kind; owner; state; collapse; create_on_mount = false } [@u]
       end
     in
     load_views inst
@@ -1922,6 +1923,7 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
            | V.KLinkedRefs, Some prepared when prepared.state.V.view_uuid <> "" ->
                Views_head.load_ref_filters inst;
                kick_page_extras inst
+           | V.KUnlinkedRefs, Some {create_on_mount=true; _} -> (V.ops ()).V.o_create_view inst
            | _, Some _ -> ()
            | _, None ->
                load_views inst ~on_done:(fun () ->
@@ -1939,7 +1941,7 @@ let view_with_virtualization ~page_title ~initial ~virtualize ~kind ~owner : t =
              && state.V.view_uuid <> "" then begin
             if Hashtbl.length journal_refs >= 32 then Hashtbl.clear journal_refs;
             Hashtbl.replace journal_refs (repo, owner)
-              {kind; owner; state; collapse=(fun ~current:_ -> ())}
+              {kind; owner; create_on_mount=false; state; collapse=(fun ~current:_ -> ())}
           end;
           remove_live (); incr inst.V.data_gen; Views_builder.drop_tree inst);
   (match inst.V.kind with
@@ -1996,7 +1998,7 @@ let route_view ~virtualize ~kind ~owner : t =
         (match owner with
          | W.Uuid u when Db.Journal_refs.find (Db.Journal_refs.table repo) u
                          = Some Empty_catalog_and_no_refs ->
-             Some {kind; owner; state=empty_linked_refs (V.empty_vstate ());
+             Some {kind; owner; create_on_mount=false; state=empty_linked_refs (V.empty_vstate ());
                    collapse=(fun ~current:_ -> ())}
          | _ -> Hashtbl.find_opt journal_refs (repo, owner))
     | initial -> initial in

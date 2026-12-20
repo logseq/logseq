@@ -5630,7 +5630,7 @@ let () =
      | _ -> ());
     match input with
     | Input.Key_down (Input.Escape, mods, false)
-      when capture_window && mods = Input.mods_none
+      when (capture_window || Settings_window.is_child) && mods = Input.mods_none
            && Ui.overlay_top ui = 0 && Ui.open_menu ui = 0
            && (current_ime ()).Lui_ime.marked_text = ""
            && not (Keyboard_capture.active ()) ->

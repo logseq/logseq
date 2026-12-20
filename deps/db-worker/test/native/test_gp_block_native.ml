@@ -175,7 +175,7 @@ let extract_properties (properties : (string * string) list)
         Vector [ String k; String v; mldoc_ast ])
       properties
   in
-  match Gp_block.extract_properties triples user_config with
+  match Gp_block.extract_properties ~db_graph_mode:false triples user_config with
   | Some r -> r
   | None -> Gp_block.empty_properties_result
 
@@ -389,8 +389,30 @@ let test_get_page_reference_file_link_formatted_labels () =
     ; "- [**k**](a.md)", "k"
     ; "- [*k*](a.md)", "k" ]
 
+let test_db_paste_refs () =
+  let legacy = "11111111-1111-4111-8111-111111111111"
+  and linked = "22222222-2222-4222-8222-222222222222" in
+  let content = Printf.sprintf "- ((%s)) [[%s]]" legacy linked in
+  let ast = Clj_value.coll_items (Gp_mldoc.to_edn_format ~content ~format:"markdown") in
+  let extract db_graph_mode =
+    let db = db_of (Db_test_util.create_conn_with_blocks ()) in
+    let opts : Gp_block.extract_options =
+      { user_config = []; block_pattern = "-"; date_formatter = None; db; db_graph_mode
+      ; export_to_db_graph_flag = false; remove_properties = false; remove_logbook = false
+      ; remove_deadline_scheduled = false; page_name = None; filename_format = None
+      ; resolve_uuid_fn = (fun _ _ _ _ -> None); skip_journal = false } in
+    let block = List.hd (Gp_block.extract_blocks ast content "markdown" opts) in
+    Clj_value.coll_items (Option.get (Block_map.attr_value block "block/refs"))
+  in
+  let lookup id = Vector [Keyword "block/uuid"; Uuid id] in
+  let refs = extract true in
+  check "DB paste ignores file references" (not (List.mem (lookup legacy) refs));
+  check "DB paste keeps bracketed references" (List.mem (lookup linked) refs);
+  check "file import reads file references" (List.mem (lookup legacy) (extract false))
+
 let cases =
-  [ Alcotest.test_case "with-parent-and-order-normalizes-irregular-outdent" `Quick
+  [ Alcotest.test_case "db-paste-refs" `Quick test_db_paste_refs
+  ; Alcotest.test_case "with-parent-and-order-normalizes-irregular-outdent" `Quick
       test_with_parent_and_order_normalizes_irregular_outdent
   ; Alcotest.test_case "test-fix-duplicate-id" `Quick test_fix_duplicate_id
   ; Alcotest.test_case "test-extract-properties" `Quick test_extract_properties

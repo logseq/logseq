@@ -151,11 +151,6 @@ let json_string json k =
   | Some v -> (match Js.Json.decodeString v with Some s -> s | None -> "")
   | None -> ""
 
-let json_bool json k =
-  match json_field json k with
-  | Some v -> (match Js.Json.decodeBoolean v with Some b -> b | None -> false)
-  | None -> false
-
 (* cljs (get-in parsed ks) *)
 let json_get_in json ks =
   List.fold_left
@@ -165,10 +160,13 @@ let json_get_in json ks =
        | None -> None)
     (Some json) ks
 
-let json_string_in json ks =
-  match json_get_in json ks with
-  | Some v -> (match Js.Json.decodeString v with Some s -> s | None -> "")
-  | None -> ""
+let invoke_error body expected_code =
+  let error = Transit_codec.of_string body in
+  Fest.expect
+  |> Fest.equal (Wire.get "code" error = Some (Wire.Keyword expected_code)) true;
+  match Wire.get "message" error with
+  | Some (Wire.String message) -> message
+  | _ -> failwith "Expected an invoke error message"
 
 (* cljs (pr-str s) on a plain string *)
 let pr_str_str s = "\"" ^ s ^ "\""
@@ -235,25 +233,17 @@ let http_request ~host ~port ~meth ~path ?(headers = []) ?body () =
 let http_get host port path = http_request ~host ~port ~meth:"GET" ~path ()
 
 let invoke_raw host port method_str args =
-  let payload =
-    Js.Json.stringify
-      (Js.Json.object_
-         (Js.Dict.fromList
-            [ "method", Js.Json.string method_str
-            ; "argsTransit",
-              Js.Json.string (Transit_codec.to_string (Wire.Array args)) ]))
-  in
-  http_request ~host ~port ~meth:"POST" ~path:"/v1/invoke"
-    ~headers:[ "Content-Type", "application/json" ]
-    ~body:(`String payload) ()
+  http_request ~host ~port ~meth:"POST"
+    ~path:("/v1/invoke?method=" ^ Js.Global.encodeURIComponent method_str)
+    ~headers:[ "Content-Type", "application/transit+json" ]
+    ~body:(`String (Transit_codec.to_string (Wire.Array args)))
+    ()
 
 let invoke host port method_str args =
   let* status, body = invoke_raw host port method_str args in
   Fest.expect |> Fest.equal status 200;
-  let parsed = Js.Json.parseExn body in
-  Fest.expect |> Fest.equal (json_bool parsed "ok") true;
   Js.Promise.resolve
-    (match json_string parsed "resultTransit" with
+    (match body with
      | "" -> Wire.Nil
      | s -> Transit_codec.of_string s)
 
@@ -1364,12 +1354,8 @@ let () =
        let* status, body =
          invoke_raw d.host d.port "thread-api/db-sync-status" []
        in
-       let parsed = Js.Json.parseExn body in
        Fest.expect |> Fest.equal status 400;
-       Fest.expect |> Fest.equal (json_bool parsed "ok") false;
-       Fest.expect
-       |> Fest.equal (json_string_in parsed [ "error"; "code" ])
-            "missing-repo";
+       Fest.expect |> Fest.equal (invoke_error body "missing-repo") "repo is required";
        let* _ =
          invoke d.host d.port "thread-api/create-or-open-db"
            [ str repo; Wire.Map [] ]
@@ -2248,12 +2234,11 @@ let () =
        let* () = stop_daemon_opt daemon_a in
        let* d = start_daemon ~root_dir:data_dir ~repo:repo_b () in
        daemon_b := Some d;
-       let* status, body =
+       let* status, _body =
          invoke_import_db_binary_raw d.host d.port repo_b
            (Node.Buffer.fromStringWithEncoding binary_bytes
               ~encoding:`binary)
        in
-       let parsed = Js.Json.parseExn body in
        let* _ =
          invoke d.host d.port "thread-api/create-or-open-db"
            [ str repo_b; Wire.Map [] ]
@@ -2263,7 +2248,6 @@ let () =
            (q_args repo_b title_query [ str "Raw SQLite Import Page" ])
        in
        Fest.expect |> Fest.equal status 200;
-       Fest.expect |> Fest.equal (json_bool parsed "ok") true;
        Fest.expect |> Fest.equal (seq_nonempty result) true;
        stop_two daemon_a daemon_b)
       |> Js.Promise.catch (fun e ->
@@ -2378,9 +2362,8 @@ let () =
          invoke_raw d.host d.port "thread-api/create-or-open-db"
            [ str requested_repo; Wire.Map [] ]
        in
-       let parsed = Js.Json.parseExn body in
        Fest.expect |> Fest.equal status 200;
-       Fest.expect |> Fest.equal (json_bool parsed "ok") true;
+       ignore (Transit_codec.of_string body);
        stop_daemon_opt daemon);
 
   (* ---- db-worker-node-repo-mismatch-test ---- *)
@@ -2395,12 +2378,8 @@ let () =
         invoke_raw d.host d.port "thread-api/create-or-open-db"
           [ str other_repo; Wire.Map [] ]
       in
-      let parsed = Js.Json.parseExn body in
       Fest.expect |> Fest.equal status 409;
-      Fest.expect |> Fest.equal (json_bool parsed "ok") false;
-      Fest.expect
-      |> Fest.equal (json_string_in parsed [ "error"; "code" ])
-           "repo-mismatch";
+      ignore (invoke_error body "repo-mismatch");
       stop_daemon_opt daemon);
 
   (* ---- db-worker-node-lock-prevents-multiple-daemons ---- *)
@@ -2622,13 +2601,10 @@ let () =
                       ; Wire.Map [] ] ] ]
           ; Wire.Map [] ]
       in
-      let parsed = Js.Json.parseExn body in
       Fest.expect |> Fest.equal status 400;
-      Fest.expect |> Fest.equal (json_bool parsed "ok") false;
       Fest.expect
       |> Fest.equal
-           (contains (json_string_in parsed [ "error"; "message" ])
-              "Can't set tag")
+           (contains (invoke_error body "validation-error") "Can't set tag")
            true;
       stop_daemon_opt daemon);
 
@@ -2652,15 +2628,10 @@ let () =
                [ str
                    "[:find (pull ?e ...) :where [?e :block/title \"Status\"]]" ] ]
        in
-       let parsed = Js.Json.parseExn body in
        Fest.expect |> Fest.equal status 400;
-       Fest.expect |> Fest.equal (json_bool parsed "ok") false;
-       Fest.expect
-       |> Fest.equal (json_string_in parsed [ "error"; "code" ])
-            "invalid-query";
        Fest.expect
        |> Fest.equal
-            (contains (json_string_in parsed [ "error"; "message" ])
+            (contains (invoke_error body "invalid-query")
                "Query for unknown vars")
             true;
        stop_daemon_opt daemon);
