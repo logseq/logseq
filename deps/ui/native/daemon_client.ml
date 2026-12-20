@@ -859,6 +859,7 @@ let invoke_worker_count = 4
 
 type invoke_job =
   { job_timeout : float option
+  ; job_method : string
   ; job_body : string
   ; job_respond : (int * string, exn) Result.t -> unit
   }
@@ -877,12 +878,23 @@ let invoke_endpoints : (string * int, invoke_endpoint) Hashtbl.t =
 
 let invoke_endpoints_mutex = Mutex.create ()
 
-let invoke_write_request oc ~(host : string) ~(port : int) body =
+let url_encode s =
+  let buf = Buffer.create (String.length s) in
+  String.iter
+    (fun c ->
+       match c with
+       | 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '-' | '_' | '.' | '~' ->
+           Buffer.add_char buf c
+       | _ -> Buffer.add_string buf (Printf.sprintf "%%%02X" (Char.code c)))
+    s;
+  Buffer.contents buf
+
+let invoke_write_request oc ~(host : string) ~(port : int) ~(method_ : string) body =
   let req =
     Printf.sprintf
-      "POST /v1/invoke HTTP/1.1\r\nHost: %s:%d\r\nContent-Type: \
-       application/json\r\nContent-Length: %d\r\n\r\n%s"
-      host port (String.length body) body
+      "POST /v1/invoke?method=%s HTTP/1.1\r\nHost: %s:%d\r\nContent-Type: \
+       application/transit+json\r\nContent-Length: %d\r\n\r\n%s"
+      (url_encode method_) host port (String.length body) body
   in
   output_string oc req;
   flush oc
@@ -916,7 +928,7 @@ let invoke_serve ep conn job =
     Unix.setsockopt_float fd Unix.SO_RCVTIMEO seconds;
     Unix.setsockopt_float fd Unix.SO_SNDTIMEO seconds;
     match
-      (try Ok (invoke_write_request oc ~host:ep.ep_host ~port:ep.ep_port job.job_body)
+      (try Ok (invoke_write_request oc ~host:ep.ep_host ~port:ep.ep_port ~method_:job.job_method job.job_body)
        with e -> Error e)
     with
     | Error e ->
@@ -1066,16 +1078,31 @@ let host_port base_url =
 let download_error code =
   Wire.Tagged ("error", Wire.Map [ Wire.kw "code", Wire.kw code ])
 
+(* error maps arrive with keyword keys from the exception path and
+   string keys from the repo-validation path; accept either *)
+let error_field (name : string) (w : Wire.t) : Wire.t option =
+  match w with
+  | Wire.Map kvs ->
+      List.find_map
+        (fun (k, v) ->
+           match k with
+           | Wire.Keyword s when s = name -> Some v
+           | Wire.String s when s = name -> Some v
+           | _ -> None)
+        kvs
+  | _ -> None
+
+let error_string name w =
+  match error_field name w with
+  | Some (Wire.String s) -> Some s
+  | Some (Wire.Keyword s) -> Some s
+  | _ -> None
+
 let post_request ?timeout (base_url : string) (name : string) (args : Wire.t list)
     : Wire.t Js.Promise.t =
   let p, resolve, reject = Js.Promise.pending () in
   let host, port = host_port base_url in
-  let body =
-    Yojson.Safe.to_string
-      (`Assoc
-        [ "method", `String name
-        ; "argsTransit", `String (Transit.to_string (Wire.Array args)) ])
-  in
+  let body = Transit.to_string (Wire.Array args) in
   boot_mark ("invoke " ^ name);
   let respond result =
     match result with
@@ -1087,35 +1114,20 @@ let post_request ?timeout (base_url : string) (name : string) (args : Wire.t lis
     | Ok (status, resp) -> (
         boot_mark ("invoke " ^ name ^ " done");
         try
-          let j = Js.Json.parseExn resp in
-          let ok =
-            match json_field "ok" j with
-            | Some v -> Js.Json.decodeBoolean v = Some true
-            | None -> false
-          in
-          if not ok || status < 200 || status >= 300 then
-            let field name =
-              Option.bind (json_field "error" j)
-                (fun e -> Option.bind (json_field name e) Js.Json.decodeString)
-            in
-            let message = Option.value (field "message") ~default:"" in
+          if status < 200 || status >= 300 then begin
+            let error = try Transit.of_string resp with _ -> Wire.Nil in
+            let message = Option.value (error_string "message" error) ~default:"" in
             prerr_endline ("[daemon] invoke " ^ name ^ " failed: " ^ message);
             let detail = "db-worker daemon " ^ name ^ ": " ^ message in
             Host.enqueue (fun () ->
-                match field "code" with
+                match error_string "code" error with
                 | Some "validation-error" -> reject (Validation_error detail)
                 | Some "graph-download-in-progress" ->
                     resolve (download_error "graph-download-in-progress")
                 | _ -> reject (Failure detail))
+          end
           else
-            let result =
-              match json_field "resultTransit" j with
-              | Some rt -> (
-                  match Js.Json.decodeString rt with
-                  | Some s -> Transit.of_string s
-                  | None -> Wire.Nil)
-              | None -> Wire.Nil
-            in
+            let result = try Transit.of_string resp with _ -> Wire.Nil in
             Host.enqueue (fun () -> resolve result)
         with e ->
           prerr_endline
@@ -1124,7 +1136,11 @@ let post_request ?timeout (base_url : string) (name : string) (args : Wire.t lis
           Host.enqueue (fun () -> reject e))
   in
   endpoint_post (endpoint_for host port)
-    { job_timeout = timeout; job_body = body; job_respond = respond };
+    { job_timeout = timeout
+    ; job_method = name
+    ; job_body = body
+    ; job_respond = respond
+    };
   p
 
 (* Stamp only native graph-worker auth publications. A refresh token is
