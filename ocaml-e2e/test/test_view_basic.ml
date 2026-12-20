@@ -386,6 +386,13 @@ let () =
       let* _ = check_sort "Journal date" in
       let* _ = toggle () in
       let* _ = check_sort "Page name" in
+      let select name =
+        let* () = Pw.click_l (has_text env name "[role=menuitemcheckbox]") in
+        let checked = "[role=menuitemcheckbox][aria-checked=true]" in
+        let* _ = E2e_assert.have_count env checked 1 in
+        E2e_assert.is_visible_l (has_text env name checked) in
+      let* _ = select "Page updated date" in
+      let* _ = select "Page name" in
       let* _ = toggle () in
       let* _ = check_sort "Journal date" in
       Fixtures.validate_graph env))
@@ -456,6 +463,39 @@ let () =
       let* _ = Util.refresh_until_graph_loaded env in
       let* _ = E2e_assert.is_visible_l (has_text env label ".filters-row") in
       let* _ = E2e_assert.is_visible_l (has_text env "First" ".ls-table-row") in
+      Fixtures.validate_graph env))
+
+let () =
+  Fest.Promise.test "table-node-filter-same-page-paths" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let* _ = Pw.eval_js env
+        {|(async () => {
+            const api = logseq.api;
+            await api.create_tag("Records", {tagProperties: [{name: "Reviewer", schema: {type: "node"}}]});
+            const page = await api.create_page("Projects", {}, {redirect: false});
+            const records = await api.create_page("Samples", {}, {redirect: false});
+            for (const section of ["Design", "Release"]) {
+              const parent = await api.insert_block(page.uuid, section);
+              for (const name of (section === "Design" ? ["Draft", "Layout"] : ["Launch"])) {
+                const target = await api.insert_block(parent.uuid, "Review", {sibling: false});
+                await api.insert_block(records.uuid, name + " #Records", {properties: {Reviewer: target.id}});
+              }
+            }
+          })()|} in
+      let* () = Ls_page.goto_page env "Records" in
+      let* () = Pw.click_l (view_action_button env "filter") in
+      let* () = Pw.click_l (has_text env "Reviewer" ".ls-view-select-option") in
+      let* _ = E2e_assert.have_count env ".ls-view-select-option" 3 in
+      let* names = Pw.eval_js env
+        {|new Set([...document.querySelectorAll(".ls-view-select-option")].map(e => e.innerText)).size|} in
+      Fest.equal names 3 Fest.expect;
+      let label = "Review (Projects / Release)" in
+      let* () = Pw.click_l (has_text env label ".ls-view-select-option") in
+      let* () = Keyboard.esc env in
+      let* _ = E2e_assert.have_count env ".ls-table-row" 1 in
+      let* _ = Util.refresh_until_graph_loaded env in
+      let* _ = E2e_assert.is_visible_l (has_text env label ".filters-row") in
+      let* _ = E2e_assert.is_visible_l (has_text env "Launch" ".ls-table-row") in
       Fixtures.validate_graph env))
 
 let () =

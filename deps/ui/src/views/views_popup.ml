@@ -17,6 +17,7 @@ open Lui_elements
 type menu_item =
   | MItem of string * (unit -> unit)
   | MCheck of string * bool * (bool -> unit)
+  | MLiveCheck : string * 'a Signal.signal * ('a -> bool) * (unit -> unit) -> menu_item
   | MCheckGroup of string * string * bool * (bool -> unit)
   | MSub of string * menu_item list
   | MCustom of string * Lui_elements.t
@@ -293,8 +294,7 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
         cls ^ base ^ if st.mf = fidx then " chosen" else "")
       elem
   in
-  let check_item group label init on fidx =
-    upd (fun st -> { st with mcheck = (fidx, init) :: st.mcheck });
+  let check_row label fidx on_press =
     cls_of "ui__dropdown-menu-checkbox-item" fidx
       (Ui_components.menu_item ~key:(item_rid scope fidx)
          ~accessibility_identifier:(item_rid scope fidx)
@@ -302,39 +302,43 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
          ~selection_placement:`leading ~gap:8
          ~padding_horizontal:8 ~padding_vertical:6 ~corner_radius:4
          ~checked_signal:(map (fun st -> checked_of st fidx) msig)
-         ~on_press:(fun _ ->
-           match group with
-           | Some group ->
-               let peers =
-                 List.filter_map
-                   (fun (idx, peer_group) ->
-                     if idx <> fidx && peer_group = group then Some idx else None)
-                   check_groups
-               in
-               upd (fun st ->
-                   let kept =
-                     List.filter
-                       (fun (idx, _) -> idx <> fidx && not (List.mem idx peers))
-                       st.mcheck
-                   in
-                   { st with
-                     mcheck =
-                       (fidx, true)
-                       :: List.map (fun idx -> (idx, false)) peers
-                       @ kept
-                   });
-               on true
-           | None ->
-               let v = not (checked_of (Signal.get_state mst) fidx) in
-               upd (fun st ->
-                   { st with
-                     mcheck =
-                       (fidx, v)
-                       :: List.filter (fun (idx, _) -> idx <> fidx) st.mcheck
-                   });
-               on v)
+         ~on_press
          ~on_pointer_enter:(fun _ -> upd (fun st -> { st with mf = fidx }))
          ~text:label [])
+  in
+  let check_item group label init on fidx =
+    upd (fun st -> { st with mcheck = (fidx, init) :: st.mcheck });
+    check_row label fidx (fun _ ->
+      match group with
+      | Some group ->
+          let peers =
+            List.filter_map
+              (fun (idx, peer_group) ->
+                if idx <> fidx && peer_group = group then Some idx else None)
+              check_groups
+          in
+          upd (fun st ->
+              let kept =
+                List.filter
+                  (fun (idx, _) -> idx <> fidx && not (List.mem idx peers))
+                  st.mcheck
+              in
+              { st with
+                mcheck =
+                  (fidx, true)
+                  :: List.map (fun idx -> (idx, false)) peers
+                  @ kept
+              });
+          on true
+      | None ->
+          let v = not (checked_of (Signal.get_state mst) fidx) in
+          upd (fun st ->
+              { st with
+                mcheck =
+                  (fidx, v)
+                  :: List.filter (fun (idx, _) -> idx <> fidx) st.mcheck
+              });
+          on v)
   in
   let view_of ((it, fidx) : menu_item * int) : t =
     match it with
@@ -358,6 +362,12 @@ let rec menu_level_scoped ~scope ~cls ~register ~on_back (items : menu_item list
                on ())
              ~on_pointer_enter:(fun _ -> upd (fun st -> { st with mf = fidx }))
              ~text:label [])
+    | MLiveCheck (label, state, selected, choose) ->
+        let checked = Lui_ui.map context selected state in
+        ignore (Signal.own context.Lui_ui.ui_scope
+          (Signal.subscribe ~emit_initial:true checked (fun value ->
+             upd (fun st -> {st with mcheck = (fidx, value) :: List.remove_assoc fidx st.mcheck}))));
+        check_row label fidx (fun _ -> choose ())
     | MCheck (label, init, on) ->
         check_item None label init on fidx
     | MCheckGroup (group, label, init, on) ->
@@ -414,6 +424,8 @@ let rec native_menu_items : 'kind.
     | MSep -> divider ~key []
     | MItem (text, on) ->
         menu_item ~key ~text ~on_press:(run on) []
+    | MLiveCheck (text, state, selected, choose) ->
+        menu_item ~key ~text ~checked:(selected (Signal.sample state)) ~on_press:(run choose) []
     | MCheck (text, checked, on) ->
         menu_item ~key ~text ~checked
           ~on_press:(run (fun () -> on (not checked))) []
