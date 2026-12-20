@@ -162,7 +162,7 @@ jobs:
           # pin/update sequence, so the fix rides in the tree itself.
           opam pin remove --switch=arm64 --no-action --yes dune 2>/dev/null || true
           opam pin add --switch=arm64 --no-action --yes dune.3.24.2 \
-            git+https://github.com/logseq/dune#msvc-shims-3.24.2
+            git+https://github.com/logseq/dune#7502972
 
       - name: Install db-worker opam deps
         if: steps.opam-deps-cache.outputs.cache-hit != 'true'
