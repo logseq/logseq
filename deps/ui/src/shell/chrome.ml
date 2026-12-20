@@ -413,7 +413,7 @@ let header_breadcrumb_items (m : Model.t) =
       @ [ "leaf", page.page_title, href page.page_uuid ]
   | _ -> []
 
-let header (ms : Model.t Signal.signal) ~(tabs : t) =
+let header (ms : Model.t Signal.signal) =
   if Ui_services.env_publishing () then
     row ~accessibility_identifier:"head" ~style_class:"cp__header"
       ~gap:12 ~cross:`center
@@ -423,10 +423,14 @@ let header (ms : Model.t Signal.signal) ~(tabs : t) =
   else
   (* resolved: cljs's inline fontSize:50 on .cp__header is dropped —
      no typed-prop equivalent and the icon kind sizes itself *)
-  row ~key:"head" ~accessibility_identifier:"head"
+  Lui_elements.scoped (fun context ->
+    let head_hover = Signal.state context.Lui_ui.ui_scheduler false in
+    row ~key:"head" ~accessibility_identifier:"head"
     ~style_class:"cp__header"
     ~main:`space_between ~cross:`center
     ~height:header_height ~min_height:header_height
+    ~on_pointer_enter:(fun _ -> Signal.set head_hover true)
+    ~on_pointer_leave:(fun _ -> Signal.set head_hover false)
     ~data_attrs:[ ("style", "line-height:1;white-space:nowrap") ]
     [ (* the menu control lives in the fixed leading_overlay so it
          never moves while the sidebar animates; this spacer reserves
@@ -443,7 +447,7 @@ let header (ms : Model.t Signal.signal) ~(tabs : t) =
         [ Ui_components.with_props [ Ui_components.Prop.overflow `hidden ]
           (row ~key:"head-mid" ~grow:1. ~min_width:0 ~cross:`center ~gap:8
             [ search_button ()
-            ; tabs
+            ; Layout_view.main_tab_strip (Layout_state.ensure ms) ~hovered:head_hover
             ; reactive
                 ~equal:(fun a b ->
                   (a.Model.route = b.Model.route && a.route_page == b.route_page)
@@ -472,7 +476,7 @@ let header (ms : Model.t Signal.signal) ~(tabs : t) =
               Left_sidebar_view.plugins_toolbar ms
             ; dots_button; right_toggle_button ms ])
         ])
-    ]
+    ])
 
 (* cljs right_sidebar.cljs: #right-sidebar.cp__right-sidebar.h-screen
    carries .open/.closed; only renders contents while open. The pane
@@ -913,7 +917,7 @@ let leading_overlay : t =
           ~padding_horizontal:8
           [ left_menu_button () ]))))
 
-let topbar ms = header ms ~tabs:(Layout_view.main_tab_strip (Layout_state.ensure ms))
+let topbar ms = header ms
 
 let dots_btn = dots_button
 let search_btn = search_button
@@ -960,7 +964,7 @@ and shell_inner (ms : Model.t Signal.signal) st lst : t =
         if Lui_ui.host host_ctx = Lui_protocol.GenericHost then Logseq_el.nothing
         else skip_to_main)
     ; column ~key:"app-col" ~grow:1. ~min_height:0
-        [ header ms ~tabs:(Layout_view.main_tab_strip (Layout_state.ensure ms))
+        [ header ms
         ; row ~key:"app" ~accessibility_identifier:"app-container" ~grow:1. ~min_height:0
         [ Lui_elements.scoped (fun host_ctx ->
             if Lui_ui.host host_ctx = Lui_protocol.GenericHost then !native_pane_prefix ()
