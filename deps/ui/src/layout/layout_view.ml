@@ -492,14 +492,18 @@ let workspace_tab st (w : L.workspace) ~active =
           ~error:(fun _ -> ())
     in
     Ui_components.with_props
-      [ Ui_components.Prop.overflow `hidden ]
+      [ Ui_components.Prop.overflow `hidden
+      ; Ui_components.Prop.shadow
+          (if active then "0 1px 3px rgb(0 0 0 / 0.10), 0 1px 2px rgb(0 0 0 / 0.06)"
+           else "none") ]
       (row ~key ~accessibility_identifier:key
-         ~cross:`center ~height:24 ~padding_horizontal:9 ~corner_radius:7
+         ~cross:`center ~height:26 ~padding_horizontal:10 ~corner_radius:8
          ~max_width:180
          ~transition:"background-color 150ms ease-out, layout 150ms ease-out"
-         ~background:
-           (if active then "var(--ls-primary-background-color, hsl(var(--background)))"
-            else "transparent")
+         ~background:(reactive (fun l hov ->
+           if l.L.active_ws = w.ws_id then "var(--ls-primary-background-color, hsl(var(--background)))"
+           else if hov then "hsl(var(--foreground) / 0.06)"
+           else "transparent") (Signal.value st.Layout_state.layout) (Signal.value hovered))
          ~on_pointer_enter:(fun _ -> Signal.set hovered true)
          ~on_pointer_leave:(fun _ -> Signal.set hovered false)
          [ (* the drag/activation surface is its own row: the close button
@@ -567,7 +571,6 @@ let main_tab_strip st : t =
       row ~key:"ws-strip" ~height:32 ~min_height:32 ~cross:`center ~gap:4
         ~padding_horizontal:4
         ~style_class:"ls-tab-strip"
-        ~background:"var(--lx-gray-04, var(--ls-tertiary-background-color, hsl(var(--secondary))))"
         (List.map
            (fun (w : L.workspace) -> workspace_tab st w ~active:(w.ws_id = layout.L.active_ws))
            layout.L.workspaces
