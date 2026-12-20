@@ -555,10 +555,10 @@ let workspace_tab st (w : L.workspace) ~active =
                if List.length l.L.workspaces <= 1 || (not active && not hov) then
                  box ~key:"wx-no" ~width:0 ~height:0 []
                else
-                 row ~key:"wxw" ~shrink:0. ~width:18 ~height:26
+                 row ~key:"wxw" ~shrink:0. ~width:16 ~height:26
                    ~main:`center ~cross:`center
                    [ Ui_components.icon_button ~key:"wx" ~variant:`ghost ~size:`icon
-                       ~width:16 ~height:16 ~padding:2 ~corner_radius:8
+                       ~width:14 ~height:14 ~padding:2 ~corner_radius:7
                        ~label:(t "ui/close-tab") ~icon:(`app "x")
                        ~foreground:"hsl(var(--muted-foreground))"
                        ~on_press:(fun _ -> Layout_state.close_workspace st w.ws_id) [] ])
