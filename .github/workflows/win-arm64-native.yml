@@ -130,6 +130,13 @@ jobs:
           (cd /cygdrive/c/vcpkg && ./vcpkg.exe install gmp:arm64-windows --x-install-root=D:/vcpkg-installed 2>&1 | tail -15)
           echo "=== artifacts:"
           find /cygdrive/d/vcpkg-installed/arm64-windows -name "gmp.h" -o -name "gmp*.lib" 2>/dev/null | head -4
+          # stage into the switch: every C-stub compile already carries
+          # -I <switch>/lib/ocaml, and flexlink resolves -l against the
+          # ocaml library directory, so both probes and links succeed.
+          VI=/cygdrive/d/vcpkg-installed/arm64-windows
+          cp "$VI/include/gmp.h" /cygdrive/d/opamroot/arm64/lib/ocaml/
+          cp "$VI"/lib/gmp*.lib /cygdrive/d/opamroot/arm64/lib/ocaml/
+          ls -la /cygdrive/d/opamroot/arm64/lib/ocaml/gmp* | head -3
 
       - name: Pin Dune
         if: steps.opam-deps-cache.outputs.cache-hit != 'true'
