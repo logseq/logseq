@@ -315,6 +315,22 @@ let home_button ms =
             ())
     ms (Signal.value sidebar.Sidebar_state.home_page)
 
+(* base native chrome: the desktop host always mounts back/forward
+   history controls; the browser supplies its own on web *)
+let back_and_forward () =
+  Lui_elements.scoped (fun context ->
+    if Lui_ui.host context = Lui_protocol.GenericHost then
+      row ~key:"nav-hist" ~cross:`center
+        [ icon_btn ~key:"nav-back" ~id:"nav-back" ~cls:"navigation nav-left"
+            ~shortcut_id:"go/backward" ~icon:"arrow-left"
+            ~tip:(I18n.t "header/go-back")
+            ~on_click:(fun _ -> Ui_services.nav_back ()) ()
+        ; icon_btn ~key:"nav-fwd" ~id:"nav-fwd" ~cls:"navigation nav-right"
+            ~shortcut_id:"go/forward" ~icon:"arrow-right"
+            ~tip:(I18n.t "header/go-forward")
+            ~on_click:(fun _ -> Ui_services.nav_forward ()) () ]
+    else spacer ~key:"nav-hist-none" [])
+
 (* cljs open-right-sidebar! seeds a "contents" item when the sidebar
    is empty (state/sidebar-add-content-when-open!) *)
 let right_toggle_button ms =
@@ -419,7 +435,8 @@ let header (ms : Model.t Signal.signal) ~(tabs : t) =
       !native_inset_clearance
         (row ~key:"head-leading" ~height:header_height ~min_height:header_height ~cross:`center
            ~padding_horizontal:8
-           [ spacer ~key:"head-leading-sp" ~width:32 ~height:header_height ~min_height:header_height [] ])
+           [ spacer ~key:"head-leading-sp" ~width:32 ~height:header_height ~min_height:header_height []
+           ; back_and_forward () ])
     ; Ui_components.with_props [ Ui_components.Prop.padding_right 6 ]
       (row ~key:"head-r" ~grow:1. ~min_width:0 ~main:`space_between ~cross:`center
         ~gap:8 ~style_class:"r"
