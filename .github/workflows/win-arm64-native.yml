@@ -248,7 +248,7 @@ jobs:
           export PATH="/usr/bin:$PATH"
           # --no-buffer streams test output live; timeout caps hangs (pipe-tail
           # would otherwise swallow all evidence when killed).
-          timeout 600 opam exec --switch=arm64 -- dune runtest test/native --no-buffer 2>&1 | tail -60
+          timeout 600 opam exec --switch=arm64 -- dune runtest test/native --no-buffer 2>&1 | tail -250
           echo "runtest rc=$?"
 
       - name: Inspect native artifacts
