@@ -776,6 +776,25 @@ let restart_caret_blink el =
   | Some current -> Array.iter (fun a -> animation_time a 0.) current
   | None -> ()
 
+external key_target : Js.Json.t -> W.Element.t option = "target"
+  [@@mel.get] [@@mel.return nullable]
+
+(* Document shortcuts consume arrows and deletion before they reach the
+   textarea. Observe the target in capture, without dispatching the key. *)
+let restart_caret_on_keydown ev =
+  match key_target ev with
+  | Some el ->
+      (match Js.Undefined.toOption (state_get el) with
+       | Some st when not (st.composing || Web_dom.ev_composing ev) ->
+           let key = Web_dom.ev_key ev in
+           if List.mem key command_keys
+              || (Web_dom.ev_ctrl ev && not (Web_dom.ev_meta ev)
+                  && List.mem (String.lowercase_ascii key)
+                       [ "a"; "b"; "d"; "e"; "f"; "h"; "k"; "n"; "p"; "t"; "u"; "w" ])
+           then restart_caret_blink el
+       | _ -> ())
+  | None -> ()
+
 let on_keydown el ev =
   let st = state_of el in
   let key = Option.value (jstr ev "key") ~default:"" in
@@ -787,13 +806,6 @@ let on_keydown el ev =
   then () else
   let passthrough = not (meta || ctrl || jbool ev "altKey")
     && !(Editor_sink.key_passthrough) st.block_id key in
-  (* Native text controls keep the caret visible during repeated editing,
-     including readline movement and keys that cannot move past an edge. *)
-  if not (st.composing || jbool ev "isComposing")
-     && (List.mem key command_keys
-         || (ctrl && not meta && List.mem (String.lowercase_ascii key)
-               [ "a"; "b"; "d"; "e"; "f"; "h"; "k"; "n"; "p"; "t"; "u"; "w" ]))
-  then restart_caret_blink el;
   if not (st.composing || jbool ev "isComposing") then emit_now el "key"
     (String_map.empty
     |> String_map.add "key" (StringValue key)

@@ -2302,8 +2302,12 @@ let dispatch_command cid =
         | "editor/up" -> "ArrowUp" | "editor/down" -> "ArrowDown"
         | "editor/left" -> "ArrowLeft" | _ -> "ArrowRight"
       in
-      apply_input ?frame:!S.active_frame editing.S.uuid
-        (Edit_input.Key (Edit_model.key_ev key, false))
+      (* Web shortcuts bypass the surface event handler and its synchronous
+         flush. Publish the measured caret with the movement in one pass. *)
+      let move () = apply_input ?frame:!S.active_frame editing.S.uuid
+          (Edit_input.Key (Edit_model.key_ev key, false)) in
+      if Ui_services.env_edit_units () = `U16 then Runtime.publish_together move
+      else move ()
   | Some _, "editor/insert-link" -> update insert_link_model
   | Some editing, ("editor/follow-link" | "editor/open-link-in-sidebar") ->
       follow_link editing.S.model ~sidebar:(cid = "editor/open-link-in-sidebar")

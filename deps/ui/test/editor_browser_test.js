@@ -467,6 +467,23 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     for (let i = 0; i < 12; i++) { states.add(getComputedStyle(caret).opacity); await pause(100); }
     assert(states.has('0') && states.has('1'), {states: [...states]});
   });
+  await test('Regression: vertical caret movement is visible when its new row paints', async () => {
+    await fixture(['first line\nsecond line']); key('Home', {metaKey: true});
+    const caret = document.querySelector('.ed-caret');
+    const move = async (direction, before, sign) => {
+      caret.getAnimations()[0].currentTime = 750;
+      await new Promise(requestAnimationFrame);
+      assert(getComputedStyle(caret).opacity === '0', {direction, phase: 'hidden', opacity: getComputedStyle(caret).opacity});
+      key(direction);
+      await new Promise(requestAnimationFrame);
+      const after = caret.getBoundingClientRect().y;
+      const opacity = getComputedStyle(caret).opacity;
+      assert((after - before) * sign > 10 && opacity === '1', {direction, before, after, opacity});
+      return after;
+    };
+    const second = await move('ArrowDown', caret.getBoundingClientRect().y, 1);
+    await move('ArrowUp', second, -1);
+  });
   for (const [name, modifiers] of [
     ['f', {ctrlKey: true}], ['b', {ctrlKey: true}],
     ['a', {ctrlKey: true}], ['e', {ctrlKey: true}],
