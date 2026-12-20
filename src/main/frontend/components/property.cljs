@@ -44,8 +44,8 @@
   (p/let [repo (state/get-current-repo)
           id-or-name (or block-uuid id-or-name*)
           ;; Both conditions necessary so that a class can add its own page
-          ;; properties. A node property joins the class once its tag is
-          ;; chosen (`defer-class-add?`).
+          ;; properties. A new property joins the class once its toolbar
+          ;; closes (`defer-class-add?`).
           add-class-property? (and (ldb/class? entity) class-schema? (not defer-class-add?))
           property (db-async/<get-block repo id-or-name {:children? false})
           property? (ldb/property? property)
@@ -90,7 +90,8 @@
 
    - :choose-tag   a node property picks the tag its values are filtered by
                    first; on a tag, it joins the tag once that is done
-   - :done         a tag's property has joined the tag: nothing more to choose
+   - :done         a tag's property: nothing more to choose, it joins the tag
+                   as the toolbar closes
    - :none         batch editing: the values come later
    - :add-checkbox a checkbox is added with its default value
    - :edit-block   text or a URL gets a block to type its value in
@@ -159,7 +160,10 @@
                class-property? (and (ldb/class? block) class-schema?)
                step (new-property-next-step type {:class-property? class-property?
                                                   :batch? (pv/batch-operation?)})
-               defer-class-add? (and class-property? (= step :choose-tag))]
+               ;; A tag's property joins the tag once the toolbar has
+               ;; closed (`property-input`), so the row's still copy of it
+               ;; holds the band until the property lands there.
+               defer-class-add? class-property?]
            (when *show-new-property-config?
              (reset! *show-new-property-config? :adding-property))
            (p/let [property' (when block (<add-property-from-dropdown block property-name schema
@@ -168,7 +172,8 @@
              (when *property (reset! *property property))
              (when defer-class-add? (reset! *pending-class-property property))
              (p/do!
-              (when *show-new-property-config?
+              ;; Done: the toolbar keeps the chosen type until it closes.
+              (when (and *show-new-property-config? (not= step :done))
                 (reset! *show-new-property-config? false))
               (when (= step :choose-tag) (reset! *show-class-select? true))
               (db-property-handler/upsert-property!
@@ -623,8 +628,8 @@
         *show-new-property-config? (hooks/use-memo #(atom false) [])
         *show-class-select? (hooks/use-memo #(atom false) [])
         *property-schema (hooks/use-memo #(atom {}) [])
-        ;; A new node property of a tag, created but kept off the tag until
-        ;; its tag filter is chosen (see `new-property-next-step`)
+        ;; A tag's new property, created but kept off the tag until its
+        ;; toolbar closes (see `new-property-next-step`)
         *pending-class-property (hooks/use-memo #(atom nil) [])
         latest-args-ref (hooks/use-ref nil)
         [property] (hooks/use-atom *property)
@@ -667,9 +672,10 @@
             (let [[block *property-key {:keys [original-block edit-original-block]}] (hooks/deref latest-args-ref)
                   editing-default-property? (and original-block (state/get-edit-block)
                                                  (not= (:db/id original-block) (:db/id (state/get-edit-block))))]
-              ;; A tag's new node property joins the tag once the toolbar
-              ;; closes: on choosing its tag filter or skipping it, and
-              ;; also on Esc or a click outside, unfiltered then.
+              ;; A tag's new property joins the tag once the toolbar
+              ;; closes: on choosing its type, or for a node property its
+              ;; tag filter (or skipping it), and also on Esc or a click
+              ;; outside, unfiltered then.
               (when-let [property @*pending-class-property]
                 (pv/<add-property! block (:db/ident property) "" {:class-schema? true :exit-edit? false}))
               (when *property-key (reset! *property-key nil))
@@ -1108,6 +1114,9 @@
       (.setAttribute ghost "aria-hidden" "true")
       (set! (.-inert ghost) true)
       (doto (.-style ghost)
+        ;; Where the combobox was, margin and all: the toolbar's margin
+        ;; (add_property_morph.css) would move it.
+        (.setProperty "margin" "0")
         (.setProperty "left" (str (.-left rect) "px"))
         (.setProperty "top" (str (.-top rect) "px"))
         (.setProperty "width" (str (.-width rect) "px"))
