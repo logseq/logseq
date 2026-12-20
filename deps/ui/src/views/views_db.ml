@@ -117,29 +117,6 @@ let pull_many ?(on_error = fun () -> ()) selector_edn ids f =
   |> catch_quiet ~on_error
   |> ignore
 
-(* A node value can be a property block whose title is the target UUID.
-   Resolve the targets in one batch and keep the property UUID for matching. *)
-let pull_node_labels ~on_error choices f =
-  let targets = List.map (fun (uuid, title) ->
-    uuid, if W.is_uuid_string title then title else uuid) choices in
-  let ids = List.map snd targets |> List.sort_uniq String.compare in
-  let labels = Hashtbl.create (List.length choices) in
-  if ids = [] then f labels
-  else pull_many ~on_error "[:block/uuid :block/title {:block/page [:block/title]}]" ids
-    (fun nodes ->
-      let titles = Hashtbl.create (List.length nodes) in
-      List.iter (fun node ->
-        match W.map_get_uuid node "block/uuid", W.map_get_string node "block/title" with
-        | Some uuid, Some title ->
-            let page = Option.bind (W.get node "block/page") (fun p -> W.map_get_string p "block/title") in
-            Hashtbl.replace titles uuid (match page with
-              | Some parent when parent <> title -> title ^ " (" ^ parent ^ ")"
-              | _ -> title)
-        | _ -> ()) nodes;
-      List.iter (fun (uuid, target) ->
-        Option.iter (Hashtbl.replace labels uuid) (Hashtbl.find_opt titles target)) targets;
-      f labels)
-
 let get_view_filter_data ?(opts = W.Map []) property f =
   (let* w =
     Runtime.invoke2 "thread-api/get-view-filter-data" (W.String (repo ()))
@@ -288,6 +265,38 @@ let get_blocks uuids ?(metadata = false) ?(children_for = fun _ -> No_children)
          on_error ();
          Js.Promise.resolve ())
   |> ignore
+
+(* A node value can be a property block whose title is the target UUID.
+   Resolve the targets in one batch and keep the property UUID for matching. *)
+let pull_node_labels ~on_error choices f =
+  let targets = List.map (fun (uuid, title) ->
+    uuid, if W.is_uuid_string title then title else uuid) choices in
+  let ids = List.map snd targets |> List.sort_uniq String.compare in
+  let labels = Hashtbl.create (List.length choices) in
+  if ids = [] then f labels
+  else get_blocks ids ~on_error ~breadcrumb_for:(fun _ -> true) (fun nodes ->
+    let titles = Hashtbl.create (List.length nodes) in
+    let counts = Hashtbl.create (List.length nodes) in
+    List.iter (fun node ->
+      match W.map_get_uuid node "block/uuid", W.map_get_string node "block/title" with
+      | Some uuid, Some title ->
+          let path = Option.fold ~none:[] ~some:W.elems (W.get node "block.temp/reference-breadcrumb")
+            |> List.filter_map (fun parent -> W.map_get_string parent "block/title") in
+          let label = match path with
+            | [] -> title
+            | _ -> title ^ " (" ^ String.concat " / " path ^ ")" in
+          Hashtbl.replace titles uuid (label, node);
+          let count = Option.value ~default:0 (Hashtbl.find_opt counts label) in
+          Hashtbl.replace counts label (count + 1)
+      | _ -> ()) nodes;
+    List.iter (fun (uuid, target) ->
+      match Hashtbl.find_opt titles target with
+      | Some (label, node) ->
+          let label = if Hashtbl.find counts label = 1 then label
+            else label ^ " #" ^ string_of_int (Option.get (W.map_get_int node "db/id")) in
+          Hashtbl.replace labels uuid label
+      | None -> ()) targets;
+    f labels)
 
 let q query_edn f =
   (let* w =

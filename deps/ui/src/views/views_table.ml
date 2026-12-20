@@ -782,7 +782,7 @@ let property_cell inst ~row_uuid ~blk (c : V.column) p value =
   in
   pctx, row
 
-let cell_content ~bind_edit inst ~row_uuid ~blk (c : V.column) : t =
+let cell_content ?bind_edit inst ~row_uuid ~blk (c : V.column) : t =
   match c.V.c_id with
        | "select" -> select_cell inst ~row_uuid ~blk
        | "block/title" -> title_cell inst ~row_uuid ~blk c
@@ -796,7 +796,7 @@ let cell_content ~bind_edit inst ~row_uuid ~blk (c : V.column) : t =
                   property-panel cell on a row synthesized from the
                   column's property entity + this row's value *)
                let pctx, row = property_cell inst ~row_uuid ~blk c p (cell_value blk c) in
-               let value = Properties_value.view ~bind_edit ~table_view:true ~compact:true ~hover:None pctx row in
+               let value = Properties_value.view ?bind_edit ~table_view:true ~compact:true ~hover:None pctx row in
                (* Read-only inline fragments need a parent even in a recycled cell. *)
                if Properties_value.read_only_in_table p then inner_cell [value] else value
            | None -> (

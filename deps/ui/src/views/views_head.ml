@@ -812,23 +812,16 @@ let rec show_more_menu inst =
                              (I.t "view.table/group-page-created-date") ] ) ]
                  else [])
               ; (if V.effective_group_by s <> None then
-                   let desc =
-                     match s.V.group_desc with
-                     | Some d -> d
-                     | None -> true
-                   in
+                   let order_item label descending =
+                     P.MLiveCheck (label, sig_of inst,
+                       (fun state -> Option.value ~default:true state.V.group_desc = descending),
+                       (fun () ->
+                         V.persist_group_desc inst descending;
+                         refresh inst)) in
                    [ P.MSub
                        ( (I.t "view.table/sort-groups-order")
-                       , [ P.MCheck
-                             ( (I.t "view.table/descending"), desc
-                             , fun _ ->
-                                 V.persist_group_desc inst true;
-                                 refresh inst )
-                         ; P.MCheck
-                             ( (I.t "view.table/ascending"), not desc
-                             , fun _ ->
-                                 V.persist_group_desc inst false;
-                                 refresh inst ) ] ) ]
+                       , [ order_item (I.t "view.table/descending") true
+                         ; order_item (I.t "view.table/ascending") false ] ) ]
                  else [])
               ]
           in
@@ -839,12 +832,10 @@ let rec show_more_menu inst =
                   ]))
 
 and mk_group_sort inst ident label =
-  P.MCheck
-    ( label
-    , Option.value ~default:"block/journal-day" (V.get inst).V.group_sort_by = ident
-    , fun checked ->
-        V.persist_group_sort_by_ident inst (if checked then Some ident else None)
-          (fun () -> refresh inst) )
+  let selected s = Option.value ~default:"block/journal-day" s.V.group_sort_by = ident in
+  P.MLiveCheck (label, sig_of inst, selected, fun () ->
+    let next = if selected (V.get inst) then None else Some ident in
+    V.persist_group_sort_by_ident inst next (fun () -> refresh inst))
 
 let more_actions_el inst : toolbar_el =
   toolbar_action_button
