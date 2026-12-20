@@ -81,6 +81,11 @@ let () =
       [""; "{}"; "null"; {|{"paintsCaret":"false"}|};
        {|{"paintsCaret":false,"paintsCaret":true}|};
        {|{"paintsCaret":false,"unknown":true}|}];
+    (* chrome_hooks installs at app startup; the test boots the shell
+       directly, so it must install the hooks itself — without them
+       document_refresh stays unset and the language switch's doc_reload
+       throws inside its promise chain, silently rolling back *)
+    Chrome_hooks.install ();
     ignore (Native_embed.initialize 1 0 {|{"paintsCaret":false}|});
     expect "A native host without a caret painter must enable the shared overlay"
       (Native_embed.with_entry_lock (fun () -> not (Ui_services.env_paints_caret ())));
