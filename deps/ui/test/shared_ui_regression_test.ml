@@ -2815,7 +2815,7 @@ let run_views ~registry ~profile ~finish =
               let select_all = I18n.t "view.table/select-all" in
               let expected = if used=None then [] else
                 select_all :: Option.to_list label |> List.sort String.compare in
-              check "Query property choices match Master closed/used content and Select all"
+              check "Query property choices prefer presets over used values and include Select all"
                 (options=expected);
               if used=None then
                 check "Failed property choices cannot save a query clause" (!saved=[])
@@ -2830,7 +2830,12 @@ let run_views ~registry ~profile ~finish =
       [[],Some [choice (Wire.Int 19)],Some "19"," 19";
        [],Some [choice (Wire.String "Alpha")],Some "Alpha"," \"Alpha\"";
        [Wire.Map [Wire.kw "logseq.property/value",Wire.Int 19]],
-         Some [choice (Wire.Int 42)],Some "19"," \"19\"";
+         Some [choice (Wire.Int 42)],Some "19"," 19";
+       [Wire.Map [Wire.kw "logseq.property/value",Wire.Float 2.5;
+                  Wire.kw "block/title",Wire.String "2.5"]],
+         Some [],Some "2.5"," 2.5";
+       [Wire.Map [Wire.kw "logseq.property/value",Wire.String "19"]],
+         Some [],Some "19"," \"19\"";
        [Wire.Map [Wire.kw "block/title",Wire.String "Closed"]],
          Some [choice (Wire.Int 42)],Some "Closed"," \"Closed\"";
        [],Some [],None,"";
