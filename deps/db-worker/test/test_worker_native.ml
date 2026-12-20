@@ -615,6 +615,14 @@ let () =
     (Date_time_util.capitalize_all "中文  éCOLE 𐐨" = "中文  École 𐐀");
   check "page keys apply contextual final sigma"
     (Unicode.lowercase "ΟΣ ΟΣΑ ΌΣ́" = "ος οσα ός́");
+  check "page lookup validates legacy sigma keys against the stored title"
+    (let open Datascript in
+     let conn = conn_from_db (empty_db ~schema:(Db_schema.schema ()) ()) in
+     ignore (transact_conn_string conn
+       {|[{:db/id 1 :block/title "ΟΣ" :block/name "οσ"}
+          {:db/id 2 :block/title "ασ" :block/name "ασ"}]|});
+     Ldb.first_page_by_name (db conn) "ΟΣ" = Some 1
+     && Ldb.first_page_by_name (db conn) "ας" = None);
   check "filename stops before an incomplete UTF-8 scalar"
     (let prefix = String.make 254 'a' in
      Sanitize_filename.of_string (prefix ^ "中") = prefix);

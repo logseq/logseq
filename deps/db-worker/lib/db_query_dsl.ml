@@ -1169,8 +1169,8 @@ let page_exists_ids (db : db) (page_name : string) (tag_idents : string list) : 
     datoms db Avet ~a:"block/title" ~v:(String page_name) ()
     |> List.of_seq |> List.filter check_tags |> List.map (fun d -> d.e)
   else
-    datoms db Avet ~a:"block/name" ~v:(String (Ldb.page_name_sanity_lc page_name)) ()
-    |> List.of_seq |> List.filter check_tags |> List.map (fun d -> d.e)
+    Ldb.pages_by_name db page_name
+    |> List.filter check_tags |> List.map (fun d -> d.e)
 
 (* ->db-property-value *)
 let db_property_value (db : db) (k : string) (v : query_form) : query_form =
