@@ -386,19 +386,6 @@ let toggle_row (ctx : V.ctx) : t =
     ])
 
 (* split rows into block-left chips, block-below pills and panel rows *)
-let partition_rows rows =
-  let left, rest =
-    List.partition
-      (fun r -> D.row_position r = "block-left")
-      rows
-  in
-  let below, panel =
-    List.partition
-      (fun r ->
-        D.row_position r = "block-below")
-      rest
-  in
-  (left, below, panel)
 
 (* cljs show-hidden-properties-toggle-button?: the toggle row only
    renders when the owning surface is the current route page or the

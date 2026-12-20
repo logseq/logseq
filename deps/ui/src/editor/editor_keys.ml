@@ -134,11 +134,6 @@ let ac_owned_key = function
    forward/backward-word) — pure Edit_model transforms returned to
    the keymap; buffer publishing happens in apply_input -- *)
 
-let is_word_char c =
-  (c >= 'a' && c <= 'z')
-  || (c >= 'A' && c <= 'Z')
-  || (c >= '0' && c <= '9')
-  || c = '_' || Char.code c > 127
 
 let word_separator = function ' ' | '\n' -> true | _ -> false
 

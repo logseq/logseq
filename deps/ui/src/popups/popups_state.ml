@@ -3231,9 +3231,6 @@ let anchor_above atop abot =
 (* cm anchor: (center-x, top, bottom) of the event target element; a
    native host without hit-testing synthesizes a 1px rect at the
    pointer *)
-let anchor_of_el (el : Ui_services.el) =
-  let x, y, w, h = el.Ui_services.rect () in
-  (x +. (w /. 2.), y, y +. h)
 
 let anchor_at_point ~x ~y = (x, y, y)
 

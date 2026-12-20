@@ -479,8 +479,6 @@ let all_classes () =
     ]
 
 (* page-summary for a journal day ({db/id, block/title, ...}) *)
-let journal_page_by_day day =
-  invoke "get-journal-page-by-day" [ repo (); W.Int day ]
 
 (* worker entity-of-arg rejects a bare Uuid — pass a [:block/uuid _]
    lookup-ref wherever an endpoint arg is an entity ref *)

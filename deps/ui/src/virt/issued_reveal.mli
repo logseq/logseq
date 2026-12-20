@@ -33,5 +33,4 @@ val dispose : t -> unit
 val scroll_completed : t -> Lui_protocol.event -> unit
 
 (** Native entry only; call under the application's entry lock. *)
-val has_editor_work : unit -> bool
 val poll : unit -> demand list

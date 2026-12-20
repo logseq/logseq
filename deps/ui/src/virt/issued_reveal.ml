@@ -156,11 +156,6 @@ let advance producer =
   | _ -> ()
 
 (* Called under native_embed's entry lock after committing current app rows. *)
-let has_editor_work () =
-  Hashtbl.fold (fun _ producer work -> work ||
-    match producer.current with
-    | Some { kind = Editor _; retention = Some _; _ } -> true
-    | _ -> false) producers false
 
 let poll () =
   Hashtbl.fold (fun _ producer demands ->

@@ -62,15 +62,7 @@ let install_outside_close =
                       List.iter (fun o -> o.on_escape ()) os;
                       overlays := []))))
 
-let push_overlay (el : Ui_services.el) ~on_escape =
-  incr overlay_generation;
-  install_outside_close ();
-  overlays := { el; on_escape } :: !overlays
 
-let remove_overlay_el (el : Ui_services.el) =
-  incr overlay_generation;
-  List.iter (fun o -> if same_el o.el el then o.on_escape ()) !overlays;
-  overlays := List.filter (fun o -> not (same_el o.el el)) !overlays
 
 (* hit-test against registered overlay roots — registered state, no
    selector list *)
@@ -126,19 +118,7 @@ let push_view_overlay ?(transient = false) context ~key ~view ~on_escape =
   let cur = List.filter (fun o -> o.vo_key <> key) cur in
   Signal.set s (cur @ [ { vo_key = key; vo_view = view; vo_on_escape = on_escape; vo_transient = transient } ])
 
-let pop_view_overlay context =
-  incr overlay_generation;
-  let s = view_overlays_state_of context in
-  match List.rev (Runtime.signal_get s) with
-  | top :: rest ->
-      Signal.set s (List.rev rest);
-      top.vo_on_escape ()
-  | [] -> ()
 
-let close_view_overlays context =
-  incr overlay_generation;
-  let s = view_overlays_state_of context in
-  Signal.set s []
 
 (* context-free variant for openers that run before/without a mount
    (the property dialog clears all view overlays on open) *)
@@ -194,21 +174,6 @@ let remove_view_overlay key =
 (* "close the top popup" for imperative callers: popovers live on the
    view-overlay stack, tracked surfaces on the overlay stack — the
    view stack holds the most recently opened surface in practice *)
-let pop_overlay () =
-  incr overlay_generation;
-  match !view_overlays_state with
-  | Some s when Runtime.signal_get s <> [] -> (
-      match List.rev (Runtime.signal_get s) with
-      | top :: rest ->
-          Runtime.signal_set s (List.rev rest);
-          top.vo_on_escape ()
-      | [] -> ())
-  | _ -> (
-      match !overlays with
-      | top :: rest ->
-          overlays := rest;
-          top.on_escape ()
-      | [] -> ())
 
 let close_overlays () =
   List.iter (fun o -> o.on_escape ()) !overlays;
@@ -739,8 +704,6 @@ let () =
 (* Immediate refresh for flows that must render before the next user
    action (e.g. a pending inline editor must mount before the user can
    click elsewhere — a late mount would open into a moved focus). *)
-let refresh_now () =
-  List.iter (fun a -> ignore (guarded a.a_fetch)) (live_areas ())
 
 (* ---------- sync-db-changes hook ---------- *)
 

@@ -31,8 +31,6 @@ let add_document_listener (name : string) (f : event -> unit)
   Platform.add_event_listener ~capture name (fun j -> f j)
 
 let key_ (ev : event) : string option = str_prop "key" ev
-let input_type (ev : event) : string =
-  Option.value (str_prop "inputType" ev) ~default:""
 
 let target (ev : event) : element option =
   match prop "target" ev with
@@ -930,11 +928,6 @@ let bool_prop (name : string) (j : Js.Json.t) : bool option =
       Option.bind (List.assoc_opt name kvs) Js.Json.decodeBoolean
   | _ -> None
 
-let payload_string (p : string) (name : string) : string option =
-  match (try Some (Js.Json.parseExn p) with _ -> None) with
-  | Some (Js.Json.JObject kvs) ->
-      Option.bind (List.assoc_opt name kvs) Js.Json.decodeString
-  | _ -> None
 
 let payload_num (p : string) (name : string) : float option =
   match (try Some (Js.Json.parseExn p) with _ -> None) with

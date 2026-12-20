@@ -91,8 +91,6 @@
 (rule
  (copy ../src/core/menu_item.ml menu_item.ml))
 (rule
- (copy ../src/core/overlay.ml overlay.ml))
-(rule
  (copy ../subs/promise_ext.ml promise_ext.ml))
 (rule
  (copy ../src/core/str_util.ml str_util.ml))

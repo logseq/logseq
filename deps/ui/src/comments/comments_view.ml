@@ -697,5 +697,3 @@ let area_el ?(scope = "main") (blocks : Model.block Signal.signal) : t =
           reactive ~equal:(fun (a : Model.block) b -> a.block_uuid = b.block_uuid)
             (fun block -> add_box ~scope (Option.value block.block_uuid ~default:"")) blocks ]) ]) blocks))
 
-let area_el_static ?scope (block : Model.block) : t =
- Lui_elements.scoped (fun ctx -> (area_el ?scope (Signal.constant ctx.Lui_ui.ui_scheduler block)))

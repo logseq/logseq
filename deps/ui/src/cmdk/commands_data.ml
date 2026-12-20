@@ -98,5 +98,3 @@ let display = function
   | Disabled -> I18n.t "keymap/disabled"
   | Binds bs -> String.concat " | " (List.map decorate_binding bs)
 
-let command_by_id cid =
-  List.find_opt (fun c -> c.id = cid) (Lazy.force table)

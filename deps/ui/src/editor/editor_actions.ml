@@ -4112,18 +4112,6 @@ let refresh_lines m (conduit : Edit_input.conduit) =
   | None -> m
 
 (* wrap the model selection with a markdown marker pair *)
-let wrap_selection uuid marker =
-  match edit_model uuid with
-  | Some m ->
-      let s, e = sel_span_of m in
-      let ml = String.length marker in
-      update_model uuid (fun _ ->
-          let inner = String.sub m.Edit_model.source s (e - s) in
-          let m' =
-            Edit_model.splice m s e (marker ^ inner ^ marker)
-          in
-          Edit_model.select m' ~anchor:(s + ml) ~focus:(e + ml))
-  | None -> ()
 
 (* arrow up/down inside editor -> move edit focus to neighbor block *)
 (* ArrowUp past the first block lands in the page title — cljs
@@ -4450,61 +4438,6 @@ let zoom_out () =
    current title into logseq.property/query, tag Query, clear title.
    /Advanced Query (advanced-query-steps): keep the title, create an
    empty query value block with display-type=code + code/lang=clojure. -- *)
-let run_query_command ~advanced =
-  match S.editing () with
-  | None -> ()
-  | Some e ->
-      let buf = live_buffer e.uuid in
-      let quuid = Ui_services.env_random_uuid () in
-      if advanced then (
-        S.set (fun st -> { st with S.editing = None });
-        ignore
-          (let* sop = Ops.save_block_parsed e.uuid buf in
-           let* () =
-             Ops.apply_and_refresh
-               [ sop
-               ; Ops.op "create-property-text-block"
-                   [ Wire.Uuid e.uuid
-                   ; Wire.Keyword "logseq.property/query"
-                   ; Wire.String ""
-                   ; Wire.Map
-                       [ Ops.kw "set-block-property?" (Wire.Bool true)
-                       ; Ops.kw "new-block-id" (Wire.Uuid quuid)
-                       ]
-                   ]
-               ; Ops.set_block_property e.uuid "block/tags"
-                   (Wire.Keyword "logseq.class/Query")
-               ; Ops.set_block_property quuid
-                   "logseq.property.node/display-type"
-                   (Wire.Keyword "code")
-               ; Ops.set_block_property quuid "logseq.property.code/lang"
-                   (Wire.String "clojure")
-               ]
-           in
-           Js.Promise.resolve ()))
-      else (
-        (* pin empty title so exit-edit does not flash the old text *)
-        S.override_title e.uuid "";
-        S.set (fun st -> { st with S.editing = None });
-        ignore
-          (let* sop = Ops.save_block_parsed e.uuid "" in
-           let* () =
-             Ops.apply_and_refresh
-               [ Ops.op "create-property-text-block"
-                   [ Wire.Uuid e.uuid
-                   ; Wire.Keyword "logseq.property/query"
-                   ; Wire.String buf
-                   ; Wire.Map
-                       [ Ops.kw "set-block-property?" (Wire.Bool true)
-                       ; Ops.kw "new-block-id" (Wire.Uuid quuid)
-                       ]
-                   ]
-               ; Ops.set_block_property e.uuid "block/tags"
-                   (Wire.Keyword "logseq.class/Query")
-               ; sop
-               ]
-           in
-           Js.Promise.resolve ()))
 
 (* -- upload asset (cljs handler/editor/assets.cljs
    db-based-save-assets!): write each file to pfs
