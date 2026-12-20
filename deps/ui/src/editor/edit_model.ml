@@ -618,6 +618,18 @@ let atomic_expanded m (r : E.run) =
 (* A pointer cannot split a page delimiter or leave half of a collapsed
    link selected. Keyboard moves still reach each editable character. *)
 let pointer_offset ?(extend = false) m off =
+  (* A margin hit can include a zero-width delimiter. Keep the moving
+     edge inside the markup when the drag started inside it. *)
+  let off =
+    if not (extend && m.folded_entry) then off
+    else
+      let anchor = Option.value m.anchor ~default:m.caret in
+      List.fold_left (fun edge (r : E.run) ->
+        let lo, hi = r.reveal in
+        if r.kind <> E.Delim || anchor <= lo || anchor >= hi then edge
+        else if edge = hi && r.end_off = hi then r.start_off
+        else if edge = lo && r.start_off = lo then r.end_off
+        else edge) off m.runs in
   match List.find_opt (fun (r : E.run) ->
     r.kind = E.Atomic && r.start_off < off && off < r.end_off) m.runs with
   | Some r when editable_page_ref r ->
@@ -680,27 +692,25 @@ let atomic_starting_at m off =
     (fun (r : E.run) -> r.kind = E.Atomic && r.start_off = off)
     m.runs
 
-(* NB: a caret strictly inside an atomic run deletes per-codepoint —
-   the run is already expanded to raw source there; the unit delete
-   applies only when the caret sits on the run's boundary *)
-
-(* Reveal a hidden marker before allowing a keystroke to remove it. *)
-let hidden_marker m pos =
-  m.folded_entry && List.exists (fun (r : E.run) ->
-    r.kind = E.Delim && r.start_off <= pos && pos < r.end_off
-    && in_reveal m r.reveal) m.runs
+(* Both character and word deletion can reach a hidden delimiter.
+   The first press exposes it without changing the document. *)
+let delete_span m lo hi =
+  if m.folded_entry && List.exists (fun (r : E.run) ->
+      r.kind = E.Delim && r.start_off < hi && lo < r.end_off
+      && in_reveal m r.reveal) m.runs
+  then { m with folded_entry = false }
+  else splice m lo hi ""
 
 let delete_backward m =
   match selection_range m with
   | Some (lo, hi) -> splice m lo hi ""
   | None -> (
       if m.caret <= 0 then m
-      else if hidden_marker m (m.caret - 1) then {m with folded_entry = false}
       else
         match atomic_ending_at m m.caret with
         | Some r -> splice m r.start_off r.end_off ""
         | None ->
-          splice m (prev_off m.units m.source m.caret) m.caret "")
+          delete_span m (prev_off m.units m.source m.caret) m.caret)
 
 let delete_forward m =
   match selection_range m with
@@ -708,12 +718,11 @@ let delete_forward m =
   | None -> (
       let n = String.length m.source in
       if m.caret >= n then m
-      else if hidden_marker m m.caret then {m with folded_entry = false}
       else
         match atomic_starting_at m m.caret with
         | Some r -> splice m r.start_off r.end_off ""
         | None ->
-          splice m m.caret (next_off m.units m.source m.caret) "")
+          delete_span m m.caret (next_off m.units m.source m.caret))
 
 let delete_word_backward ?(separate_line_endings = false) m =
   match selection_range m with
@@ -726,7 +735,7 @@ let delete_word_backward ?(separate_line_endings = false) m =
         | None ->
           let line_endings = if separate_line_endings then `Consume else `Cross in
           let target = word_left ~line_endings m.units m.source m.caret in
-          splice m target m.caret "")
+          delete_span m target m.caret)
 
 let delete_word_forward ?(to_next_word_start = false) m =
   match selection_range m with
@@ -743,7 +752,7 @@ let delete_word_forward ?(to_next_word_start = false) m =
           | None when to_next_word_start -> next_word_start m
           | None -> word_right m.units m.source m.caret
         in
-        splice m m.caret target "")
+        delete_span m m.caret target)
 
 (* --- caret movement ----------------------------------------------------------- *)
 

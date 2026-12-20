@@ -15060,6 +15060,19 @@ let () = with_test_entry (fun () ->
           (int_of_float (x +. 100. *. scale)) (int_of_float (y +. height /. 2.)) in
         expect (Printf.sprintf "A margin click on row %d must stop at byte %d, got %d" index ending hit)
           (hit = ending)) [0; 4; 30; 31; 32; 33; 63; 64; 65];
+      let folded = Edit_model.create ~units:Edit_model.Bytes "**abcdefghijk**"
+        |> (fun m -> Edit_model.select m ~anchor:4 ~focus:4) |> Edit_model.at_read_hit in
+      Signal.set (Option.get !model_cell) folded;
+      ignore (Lui_app.flush app); ignore (Lui_host.repaint h);
+      let context = Option.get (Host_requests.ed_ctx env "rich-editor-flow") in
+      let x,y,height = Host_requests.caret_rect env context 13 in
+      let offset = Host_requests.offset_at env context
+        (int_of_float (x +. 40. *. scale)) (int_of_float (y +. height /. 2.)) in
+      let dragged = Edit_input.handle ~route:Edit_input.no_route
+        ~conduit:Edit_input.no_conduit folded
+        (Edit_input.Pointer {offset; extend=true; upstream=false}) in
+      expect "Replacing a drag into the native margin retains the closing delimiter"
+        ((Edit_model.insert_text dragged "X").source = "**abX**");
       let source = "a\n**bold**\n" ^ source in
       Signal.set (Option.get !model_cell) (Edit_model.create ~units:Edit_model.Bytes source);
       ignore (Lui_app.flush app); ignore (Lui_host.repaint h);

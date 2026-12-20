@@ -166,6 +166,7 @@ let test_folded_pointer_drag () =
       ~conduit:Edit_input.no_conduit model
       (Edit_input.Pointer { offset; extend; upstream = false })
   in
+  let drag_to target = input (input entered 4 false) target true in
   let pressed = input entered 4 false in
   check "same-position press stays folded" (M.revealed_delims pressed = []);
   let dragged = input (input pressed 5 true) 7 true in
@@ -175,6 +176,24 @@ let test_folded_pointer_drag () =
   let typed = M.insert_text dragged "X" in
   eqs "typing replaces the full drag selection" "**abXfghijk**" typed.M.source;
   check "typing keeps the folded layout" (M.revealed_delims typed = []);
+  let end_dragged = drag_to 15 in
+  eq "folded drag to the trailing margin stops before the hidden closer"
+    (Some (4, 13)) (M.selection_range end_dragged)
+    (function Some (a, b) -> Printf.sprintf "(%d,%d)" a b | None -> "-");
+  let end_typed = M.insert_text end_dragged "X" in
+  eqs "typing at the trailing margin preserves the hidden closer"
+    "**abX**" end_typed.M.source;
+  check "trailing-margin typing keeps the folded layout"
+    (M.revealed_delims end_typed = []);
+  let start_dragged = drag_to 0 in
+  eq "reverse folded drag to the leading margin stops after the hidden opener"
+    (Some (2, 4)) (M.selection_range start_dragged)
+    (function Some (a, b) -> Printf.sprintf "(%d,%d)" a b | None -> "-");
+  let start_typed = M.insert_text start_dragged "X" in
+  eqs "reverse typing at the leading margin preserves the hidden opener"
+    "**Xcdefghijk**" start_typed.M.source;
+  check "leading-margin typing keeps the folded layout"
+    (M.revealed_delims start_typed = []);
   let moved = M.apply dragged (M.Caret_move M.Right) in
   check "explicit movement reveals delimiters" (M.revealed_delims moved <> [])
 
@@ -199,7 +218,17 @@ let test_concealed_delimiter_delete () =
   eqs "concealed forward reveals without deleting" "foo **bol** bar" forward.M.source;
   eqi "concealed forward keeps caret" 9 forward.M.caret;
   eqi "concealed forward shows both delimiters" 2
-    (List.length (M.revealed_delims forward))
+    (List.length (M.revealed_delims forward));
+  let word_backward = M.delete_word_backward (enter 6) in
+  eqs "word backspace preserves the hidden opener" "foo **bold** bar" word_backward.M.source;
+  eqi "word backspace keeps caret" 6 word_backward.M.caret;
+  eqi "word backspace shows both delimiters" 2
+    (List.length (M.revealed_delims word_backward));
+  let word_forward = M.delete_word_forward (enter 10) in
+  eqs "word forward preserves the hidden closer" "foo **bold** bar" word_forward.M.source;
+  eqi "word forward keeps caret" 10 word_forward.M.caret;
+  eqi "word forward shows both delimiters" 2
+    (List.length (M.revealed_delims word_forward))
 
 (* ---------- caret arithmetic / UTF-8 ---------- *)
 

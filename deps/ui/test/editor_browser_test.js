@@ -300,7 +300,8 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       await pause(100);
     }
     const rect = range.getBoundingClientRect();
-    const x = rect.x, y = rect.y + rect.height / 2;
+    const x = rect.x + (index === 0 ? 1 : index === needle.length ? -1 : 0);
+    const y = rect.y + rect.height / 2;
     const target = document.elementFromPoint(x, y);
     assert(content.contains(target), {needle, x, y});
     for (const type of ['mousedown', 'mouseup', 'click'])
@@ -320,6 +321,22 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     lines[1000] = 'Row 1X000 中文 🦉';
     key('Escape');
     await wait(async () => (await logseq.api.get_block(block.uuid)).content === lines.join('\n'));
+  });
+  await test('Regression: Rename reveals a page title above the viewport', async () => {
+    const {blocks: [block]} = await fixture(['line\n'.repeat(120) + 'end']);
+    key('Escape'); await pause(200);
+    const content = document.getElementById('block-content-' + block.uuid);
+    content.scrollIntoView({block: 'end'});
+    await wait(() => content.getBoundingClientRect().top < 0);
+    document.querySelector('.toolbar-dots-btn').click();
+    const rename = () => [...document.querySelectorAll('button, [role=menuitem], .lui-text')]
+      .find(el => el.textContent.trim() === 'Rename' && el.getClientRects().length);
+    await wait(rename);
+    rename().click();
+    await wait(() => input() && document.activeElement === input() && document.querySelector('.ed-caret'));
+    const caret = document.querySelector('.ed-caret').getBoundingClientRect();
+    assert(caret.top >= 0 && caret.bottom <= innerHeight, {caret: caret.toJSON()});
+    key('Escape');
   });
   await test('Regression: click entry keeps formatted text under the pointer', async () => {
     const cases = [['**bold**', 'bold'], ['`code`', 'code'], ['~~strike~~', 'strike'], ['==highlight==', 'highlight']];
@@ -358,14 +375,19 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     assert(text() === '**abXfghijk**', {value: text()});
   });
   await test('Regression: deletion reveals hidden delimiters before editing them', async () => {
-    const {blocks} = await fixture(['foo **bold** bar', 'foo **bold** bar']);
-    for (const [block, offset, direction, expected] of [
-      [blocks[0], 1, 'Backspace', 'foo **old** bar'],
-      [blocks[1], 3, 'Delete', 'foo **bol** bar'],
+    const source = 'foo **bold** bar';
+    const {blocks} = await fixture(Array(4).fill(source));
+    for (const [block, offset, direction, expected, word] of [
+      [blocks[0], 1, 'Backspace', 'foo **old** bar', false],
+      [blocks[1], 3, 'Delete', 'foo **bol** bar', false],
+      [blocks[2], 0, 'Backspace', source, true],
+      [blocks[3], 4, 'Delete', source, true],
     ]) {
       key('Escape'); await pause(150);
       await clickReadText(block.uuid, 'bold', offset);
-      key(direction); key(direction); await pause(40);
+      assert(input().__lsEd.caret_off === 6 + offset, {offset, hit: input().__lsEd.caret_off});
+      if (!word) key(direction);
+      key(direction, {altKey: word}); await pause(40);
       assert(text() === expected && surface().querySelector('.ed-delim:not(.ed-hidden)'),
         {direction, value: text()});
     }

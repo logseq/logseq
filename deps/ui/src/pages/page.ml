@@ -415,6 +415,9 @@ let title_editor (page : Model.page) : t =
   (Ui_parts.editor_wrapper ~key:"pt-edit" ~id
      ~on_appear:(fun _ ->
        Editor_sink.focus_input uuid;
+       if Option.is_none click then
+         Option.iter (fun el -> el.Ui_services.scroll_into_view_nearest ())
+           (Ui_services.dom_by_id id);
        List.iter (fun delay ->
          ignore (Ui_effect.timeout ~scope:ctx.Lui_ui.ui_scope delay place_click))
          [0; 40; 120; 300])
