@@ -524,14 +524,18 @@ let rec mark_default_collapsed (b : Model.block) : Model.block =
   }
 
 (* Library page outlines nested pages only (cljs with-library-child-uuids
-   keeps entity/page? children): drop non-page subtrees. *)
-let rec pages_only (bs : Model.block list) : Model.block list =
-  List.filter_map
-    (fun (b : Model.block) ->
-      if b.block_is_page then
-        Some { b with block_children = pages_only b.block_children }
-      else None)
-    bs
+   keeps entity/page? children): drop non-page subtrees. Unchanged page
+   rows keep their record identity so incremental splices do not remount
+   the whole outline. *)
+let rec pages_only (blocks : Model.block list) =
+  let changed = ref false in
+  let pages = List.filter_map (fun (b : Model.block) ->
+    if not b.block_is_page then (changed := true; None)
+    else
+      let children = pages_only b.block_children in
+      if children == b.block_children then Some b
+      else (changed := true; Some { b with block_children = children })) blocks in
+  if !changed then pages else blocks
 
 (* view-specific shaping of a fetched block tree *)
 let view_blocks ~(library : bool) (bs : Model.block list) :

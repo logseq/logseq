@@ -434,6 +434,23 @@ external set_viewport_size : Playwright.page -> 'a Js.t -> unit Js.Promise.t =
   "setViewportSize" [@@mel.send]
 
 let () =
+  Fest.Promise.test "journal-and-page-use-the-default-reading-width" (fun () ->
+    Fixtures.with_page_open (fun env ->
+      let page = Pw.page env in
+      let check_width () =
+        let* _ = Playwright.wait_for_function page
+          {|() => {
+            const column = document.querySelector(".cp__sidebar-main-content");
+            return column && column.offsetWidth === 960 && column.contains(document.querySelector(".ls-page-title"));
+          }|} in
+        Js.Promise.resolve ()
+      in
+      let* () = set_viewport_size page [%mel.obj { width = 1903; height = 920 }] in
+      let* () = check_width () in
+      let* () = Ls_page.new_page env "Reading width" in
+      check_width ()))
+
+let () =
   Fest.Promise.test "all-pages-resize-starts-at-the-rendered-column-width" (fun () ->
     let check_width width =
       Fixtures.with_page_open (fun env ->

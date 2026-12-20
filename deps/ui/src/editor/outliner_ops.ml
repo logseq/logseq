@@ -111,6 +111,10 @@ let title_kvs t =
   Render_inline.prime_ref_metas metas;
   List.map (fun (k, v) -> (Wire.String k, v)) kvs
 
+let page_fields title =
+  [ Wire.String "block/tags", Wire.Set [ Wire.Keyword "logseq.class/Page" ]
+  ; Wire.String "block/name", Wire.String (page_name_sanity_lc title) ]
+
 (* ~page:true page-ifies the new block (cljs outliner-insert-block!
    library branch): tags #{logseq.class/Page} + block/name; the worker's
    insert tx then dissocs block/page so the block lives only under
@@ -125,14 +129,7 @@ let block_map ?title ?(page = false) ?link uuid =
       | Some t -> title_kvs t
       | None -> [])
     @
-    (if page then
-      [ ( Wire.String "block/tags"
-        , Wire.Set [ Wire.Keyword "logseq.class/Page" ] )
-      ; ( Wire.String "block/name"
-        , Wire.String (page_name_sanity_lc (Option.value title ~default:""))
-        )
-      ]
-    else [])
+    (if page then page_fields (Option.value title ~default:"") else [])
     @ match link with
       | Some db_id -> [ str "block/link" (Wire.Int db_id) ]
       | None -> [])
@@ -277,13 +274,7 @@ let block_map_parsed_source ?(page = false) ~origin_repo ~source uuid title =
           | None -> [])
        @ Title_refs.kvs_of_parsed p
        @
-       if page then
-         [ ( Wire.String "block/tags"
-           , Wire.Set [ Wire.Keyword "logseq.class/Page" ] )
-         ; ( Wire.String "block/name"
-           , Wire.String (page_name_sanity_lc p.Title_refs.title) )
-         ]
-       else []))
+       if page then page_fields p.Title_refs.title else []))
 
 let block_map_parsed ?page uuid title =
   let origin_repo = Runtime.repo () in
@@ -1040,7 +1031,7 @@ let fetch_page_parents repo uuid : Model.block list Js.Promise.t =
 let fetch_unlinked_exists ~stale:(is_stale : unit -> bool)
     (p : Model.page) =
   match (Runtime.model ()).Model.repo, p.Model.page_uuid with
-  | Some repo, Some uuid ->
+  | Some repo, Some uuid when not (p.page_is_tag || p.page_is_property) ->
       let rk =
         Wire.Array
           [ Wire.Keyword "block-unlinked-ref-exists"; Wire.Uuid uuid ]

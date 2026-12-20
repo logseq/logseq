@@ -8,11 +8,8 @@ let preferred_repo () =
     Option.bind (Platform_native.local_storage_get key)
       (fun repo -> if List.mem repo repos then Some repo else None))
       [Boot.capture_preference; "ls-last-repo"] with
-  | Some repo -> repo
-  | None ->
-      match repos with
-      | first :: _ -> first
-      | [] -> failwith "Quick capture requires a local graph"
+  | Some _ as preferred -> preferred
+  | None -> List.nth_opt repos 0
 
 external keycode : string -> int = "logseq_native_quick_capture_keycode"
 let supports_key key = keycode key >= 0
