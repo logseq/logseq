@@ -503,7 +503,8 @@ let workspace_tab st (w : L.workspace) ~active =
       | None -> ()
     in
     Ui_components.with_props
-      [ Ui_components.Prop.overflow `hidden ]
+      [ Ui_components.Prop.overflow `hidden
+      ; Ui_components.Prop.position `relative ]
       (row ~key ~accessibility_identifier:key
          ~cross:`center ~height:26 ~padding_horizontal:10 ~corner_radius:13
          ~border_width:1
@@ -562,23 +563,27 @@ let workspace_tab st (w : L.workspace) ~active =
              ; box ~key:"spc" ~grow:1. ~width:2 ~height:0 [] ]
          ; reactive
              (fun (l : L.t) hov ->
-               (* Dia: the close slot is always reserved so hovering a
-                  background tab never reflows the strip; the × itself
-                  appears only on the active tab or under the pointer *)
-               if List.length l.L.workspaces <= 1 then
+               (* Dia: the × overlays the tab's right end — it reserves
+                  no width, so neither its appearance nor hover reflows
+                  the strip; visible on the active tab or under the
+                  pointer. The overlay is exactly the button's footprint:
+                  anything larger would swallow drags starting on the
+                  tab's right edge *)
+               if List.length l.L.workspaces <= 1 || (not active && not hov) then
                  box ~key:"wx-no" ~width:0 ~height:0 []
                else
-                 row ~key:"wxw" ~shrink:0. ~width:16 ~height:26
-                   ~main:`center ~cross:`center
-                   [ if active || hov then
-                       Ui_components.button ~key:"wx" ~variant:`ghost ~text:""
+                 Ui_components.with_props
+                   [ Ui_components.Prop.position `absolute
+                   ; Ui_components.Prop.inset_right 2.
+                   ; Ui_components.Prop.inset_top 5. ]
+                   (box ~key:"wxw" ~width:16 ~height:16
+                     [ Ui_components.button ~key:"wx" ~variant:`ghost ~text:""
                          ~label:(t "ui/close-tab") ~tooltip:(t "ui/close-tab")
-                         ~padding:0 ~width:14 ~height:14 ~min_width:14 ~min_height:14
-                         ~main:`center ~cross:`center ~corner_radius:7
+                         ~padding:0 ~width:16 ~height:16 ~min_width:16 ~min_height:16
+                         ~main:`center ~cross:`center ~corner_radius:8
                          ~on_press:(fun _ -> Layout_state.close_workspace st w.ws_id)
                          [ icon ~key:"wxi" ~name:(`app "x") ~point_size:10
-                             ~foreground:"hsl(var(--muted-foreground))" [] ]
-                     else box ~key:"wx-off" ~width:0 ~height:0 [] ])
+                             ~foreground:"hsl(var(--muted-foreground))" [] ] ]))
              (Signal.value st.Layout_state.layout)
              (Signal.value hovered) ]))
 
