@@ -360,6 +360,12 @@ let services ?(root = ".cp__cmdk__modal") () : Svs.t =
             (Ui_services.dom_query ".cp__right-sidebar-scrollable")))
   ; sidebar_open_uuid =
       (fun uuid -> with_sidebar (fun sst -> Sidebar_state.open_uuid sst uuid))
+  ; layout_open_tab_uuid =
+      (fun uuid ->
+        match !Layout_state.st_ref with
+        | Some lst ->
+            Layout_state.open_in_new_workspace lst (Layout_model.Page uuid)
+        | None -> ())
   ; sidebar_open_today = (fun () -> with_sidebar Sidebar_state.open_today_journal)
   ; sidebar_open_uuids =
       (fun us ->

@@ -1577,13 +1577,37 @@ let page_ref_destination el =
       | Some u when u <> "" -> Some u
       | _ -> el.Ui_services.attr "data-ref"
 
-let activate_page_ref st ev ref_ =
-  (* cljs open-page-ref: Shift opens in the sidebar. *)
-  if ev.Ui_services.shift then begin
+(* workspace tab gesture vocabulary — aligned with browsers/Obsidian:
+   plain click navigates in place, mod+click opens a new tab, shift+click
+   opens the right sidebar (long-standing Logseq vocabulary) *)
+let activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt:_ ref_ =
+  let mod_ = if Ui_services.env_is_mac () then meta else ctrl in
+  if mod_ then begin
+    Page_ops.cancel_title_navigation ();
+    (match !Layout_state.st_ref with
+     | Some lst -> Layout_state.open_in_new_workspace lst (Layout_model.Page ref_)
+     | None -> ())
+  end
+  else if shift then begin
     Page_ops.cancel_title_navigation ();
     open_ref st ref_
   end else
     Page_ops.after_title_edit (fun () -> navigate_to_page ref_)
+
+let activate_page_ref st ev ref_ =
+  (* cljs open-page-ref: Shift opens in the sidebar. *)
+  activate_page_ref_gesture st ~ctrl:ev.Ui_services.ctrl
+    ~shift:ev.Ui_services.shift ~meta:ev.Ui_services.meta
+    ~alt:ev.Ui_services.alt ref_
+
+(* native element presses reach the dispatcher through the render_inline
+   hook; the latest sidebar state is resolved at press time *)
+let () =
+  Render_inline.page_ref_gesture_press :=
+    fun ~ctrl ~shift ~meta ~alt target ->
+      (match !st_ref with
+       | Some st -> activate_page_ref_gesture st ~ctrl ~shift ~meta ~alt target
+       | None -> ())
 
 let on_doc_click st ev =
   (* in-app anchors all render href="#" (page-ref, tag, link-item,
@@ -1595,6 +1619,10 @@ let on_doc_click st ev =
    | Some _ -> prevent_default ev
    | None -> ());
   match page_ref_target ev with
+  | Some el when closest el "[data-property-chip]" <> None ->
+      (* property value chips carry their own press handling with the
+           same gesture vocabulary; the delegation must not double-dispatch *)
+      prevent_default ev
   | Some el ->
       prevent_default ev;
       Option.iter (activate_page_ref st ev) (page_ref_destination el)
