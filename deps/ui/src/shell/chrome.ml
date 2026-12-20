@@ -144,9 +144,69 @@ let transfer_detail_widget ~downloading (ms : Model.t Signal.signal) : t
    logged in + rtc-group. The rtc-graph-uuid lookup is async, same as
    cljs use-db-rtc-uuid (the button can flash on a remote graph until
    the uuid resolves — cljs has the same window) *)
+(* legacy native/chrome.ml local_graph_upload_action — the native button
+   stays hidden until the rtc-graph-uuid lookup AND the first cloud list
+   resolve, and only appears when no same-named cloud graph exists *)
+let local_graph_upload_action ctx repo cloud_graphs : t =
+  let open Promise_ext in
+  let session = Rtc_flows.graph_session () in
+  let still_current () =
+    Ui_effect.alive ctx.Lui_ui.ui_scope
+    && Option.equal ( == ) session (Rtc_flows.graph_session ())
+  in
+  let lookup =
+    let* uuid = Runtime.invoke1 "thread-api/get-rtc-graph-uuid" (Wire.String repo) in
+    match uuid with
+    | Wire.Nil when still_current () ->
+        let* remote = Runtime.invoke2 "thread-api/get-key-value"
+          (Wire.String repo) (Wire.kw "logseq.kv/graph-remote?") in
+        if (remote = Wire.Nil || remote = Wire.Bool false) && still_current () then
+          (Graphs_ops.ensure_remote_graphs ();
+           Js.Promise.resolve true)
+        else Js.Promise.resolve false
+    | _ -> Js.Promise.resolve false
+  in
+  let uploadable =
+    Ui_effect.load ~sched:ctx.Lui_ui.ui_scheduler ~scope:ctx.Lui_ui.ui_scope
+      (Subs_state.task_of_promise lookup)
+  in
+  let name = Graphs_ops.short_name repo in
+  if_ ~test:(reactive (fun local graphs ->
+    match local, graphs with
+    | Ui_effect.Ready true, Some graphs ->
+        not (List.exists (fun (graph : Graphs_ops.remote_graph) -> graph.name = name) graphs)
+    | _ -> false) uploadable cloud_graphs)
+    (Ui_components.icon_button ~key:"lgs" ~variant:`ghost ~size:`icon
+       ~style_class:(ghost_btn_cls ())
+       ~label:(I18n.t "graph/use-sync-beta") ~icon:(`app "cloud")
+       ~on_press:(fun _ -> Graphs_ops.ask_upload repo)
+       [])
+
 let local_graph_sync_button (ms : Model.t Signal.signal) : t =
  Lui_elements.scoped (fun ctx ->
   let auth = Rtc_flows.auth_signal ctx in
+  if Lui_ui.host ctx = Lui_protocol.GenericHost then begin
+    let cloud_graphs = Graphs_ops.cached_remote_graphs_signal ctx in
+    let local_repo = Logseq_el.own ctx (Signal.map (fun (m : Model.t) ->
+      match m.repo with
+      | Some repo when m.phase = Model.Ready && m.rtc = None && List.mem repo m.repos ->
+          Some repo
+      | _ -> None) ms)
+    in
+    let transfer = Graphs_ops.transfer_signal ~scheduler:ctx.ui_scheduler in
+    let hidden = box ~key:"lgs-off" ~display:`none [] in
+    reactive (fun repo _ ->
+      match repo with
+      | Some repo when Rtc_flows.logged_in () && Rtc_flows.rtc_group () ->
+          let uploading = function Some (Graphs_ops.Uploading current) -> current = repo
+            | _ -> false in
+          reactive ~equal:(fun a b -> uploading a = uploading b)
+            (fun transfer ->
+              if uploading transfer then hidden
+              else local_graph_upload_action ctx repo cloud_graphs)
+            transfer
+      | _ -> hidden) local_repo auth
+  end else
   (reactive
     (fun (((repo : string option), (repos : string list), (_rtc : Model.rtc option)),
           (_auth : int)) ->

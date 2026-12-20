@@ -12,16 +12,24 @@ end
 module Make (A : ARG) = struct
   let st : A.t Signal.state option ref = ref None
 
+  (* the cell belongs to the mounting application's scheduler — a cell
+     whose owning scope has been disposed is dead weight from a previous
+     application (test harnesses run many apps in one process) and must
+     not be reused: combining its signals with the new application's
+     inputs raises cross-scheduler errors. Production has a single app
+     whose scope never dies, so the check never fires there *)
+  let alive_scope = ref None
+
+  let stale () =
+    match !alive_scope with
+    | Some scope -> Signal.scope_is_disposed scope
+    | None -> false
+
   let mount (ctx : Lui_ui.ui_context) (init : A.t) =
-    match !st with
-    | Some _ -> ()
-    | None ->
-        st := Some (Signal.state ctx.ui_scheduler init);
-        (* the cell belongs to the mounting application's scheduler —
-           when that app is disposed the dead cell must not leak into the
-           next application (test harnesses run many apps in one process);
-           production has a single app whose scope never dies *)
-        Signal.on_dispose ctx.ui_scope (fun () -> st := None)
+    if stale () || not (Option.is_some !st) then begin
+      st := Some (Signal.state ctx.ui_scheduler init);
+      alive_scope := Some ctx.ui_scope
+    end
 
   (* create-on-first-use variant for cells without a mount point *)
   let get_or_init scheduler init =
@@ -32,7 +40,11 @@ module Make (A : ARG) = struct
         st := Some s;
         s
 
-  let ready () = Option.is_some !st
+  (* a cell whose owning application was disposed reports not-ready so
+     ensure-style callers re-mount into the live application; the raw
+     accessors below still resolve the stale cell so teardown code
+     running during disposal does not trip the fail-fast getter *)
+  let ready () = Option.is_some !st && not (stale ())
 
   let state () =
     match !st with
