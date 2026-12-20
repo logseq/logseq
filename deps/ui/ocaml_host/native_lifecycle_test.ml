@@ -382,7 +382,8 @@ let () = Native_embed.with_entry_lock (fun () ->
   let menu = {base with Ui_services.rect=(fun () -> (0., 0., 240., 32.)); focus=(fun () -> ()); scroll_into_view_nearest=(fun () -> ())} in
   let dom = {Ui_dom_native.ops with
     by_id=(fun _ -> incr queries; Some menu);
-    dispatch_json=(fun name _ -> if name="ls:editor-command" then incr commands)} in
+    dispatch_json=(fun name detail -> if name="ls:editor-command" then incr commands
+      else Ui_dom_native.ops.dispatch_json name detail)} in
   Platform.install_ui_services ~paints_caret:true ~assert_owner:Native_embed.assert_entry_owner
     ~request_flush:(fun () -> ()) ~dom ~timers:Ui_dom_native.timers ~files:Ui_dom_native.files;
   check "Native block menus use the shared popover implementation"
@@ -795,3 +796,26 @@ let () = Native_embed.with_entry_lock (fun () ->
     scroll 200.;
     check "A reference must remount on return" (present ()));
   print_endline "native linked reference viewport and export: OK")
+
+let () = Native_embed.with_entry_lock (fun () ->
+  let previous_host = !Host.host_op in
+  let errors = ref [] and accepted = ref false in
+  Ui_services.dom_on_document_event "ls:toast" (fun ev ->
+    errors := ev.Ui_services.detail "key" :: !errors);
+  Ui_services.dom_on_document_event "ls:toast-close" (fun ev ->
+    let key = ev.Ui_services.detail "key" in
+    errors := List.filter (fun k -> k = None || k <> key) !errors);
+  Fun.protect ~finally:(fun () -> Host.host_op := previous_host) (fun () ->
+    Host.host_op := (fun _ _ -> ());
+    let pick fields =
+      Browser_ui.open_file_picker ~directory:true (fun _ -> accepted := true);
+      Platform.emit_event "files-picked" (Js.Json.JObject
+        (("request", Js.Json.JNumber (float_of_int !Browser_ui.pick_req)) :: fields));
+      Host.drain () in
+    pick ["error", Js.Json.JString "Unreadable import path"];
+    check "An invalid directory reports an import error" (List.length !errors = 1);
+    pick ["cancelled", Js.Json.JBoolean true];
+    check "Cancelling keeps the import error" (not !accepted && List.length !errors = 1);
+    Ui_services.dom_dispatch_json "ls:toast" (Json.Object ["key", Json.String "unrelated"]);
+    pick ["files", Js.Json.JArray [|Js.Json.JObject ["name", Js.Json.JString "note.md"]|]];
+    check "A directory retry clears only the import error" (!accepted && !errors = [Some "unrelated"])))

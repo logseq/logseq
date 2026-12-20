@@ -176,6 +176,16 @@ let result_count n =
   match t_locale "search/result-count" with
   | Some format -> sub format [string_of_int n]
   | None -> string_of_int n ^ (if n > 1 then " results" else " result")
+let library_move_label count =
+  let action = t "library/add-pages" in
+  if count = 0 then action
+  else
+    let key = if count = 1 then "library/move-one" else "library/move-many" in
+    match t_locale key with
+    | Some format -> sub format [string_of_int count]
+    | None when current_lang () = "en" -> t1 key (string_of_int count)
+    | None -> Printf.sprintf "%s (%d)" action count
+
 let no_group_value prop = tf "view.table/no-group-value" [ prop ]
 let selected_count n = tf "view.table/selected-count" [ string_of_int n ]
 let total n = tf "view.table/total-count" [ string_of_int n ]

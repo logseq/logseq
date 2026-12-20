@@ -870,8 +870,8 @@
  :keymap/unset "미설정"
  :keymap/used-by-action "다음 명령에서 사용 중 {1}"
 
- :library/add-existing-pages "기존 페이지를 라이브러리에 추가"
- :library/add-pages "페이지 추가"
+ :library/add-existing-pages "기존 페이지 이동"
+ :library/add-pages "라이브러리로 이동"
  :library/title "라이브러리"
 
  :mobile/camera-access-denied "카메라 액세스가 거부되었습니다. 설정 > Logseq에서 활성화하세요."

@@ -68,10 +68,17 @@ let localization () =
        "settings.sync-server/url","Translated Sync server";
        "page/not-found-title","Translated Not Found";
        "library/add-existing-pages","Translated Add Pages";
+       "library/add-pages","Translated Move";
        "view.table/select-column","Translated Select column";
        "cmdk/current-page-badge","Translated Current Page badge"];
     Hashtbl.replace I18n.locale_tbls "zh-CN" (Some dictionary);
     Platform.local_storage_set "preferred-language" "\"zh-CN\"";
+    check "Library keeps the localized action when count-specific forms are unavailable"
+      (List.map I18n.library_move_label [0;1;2]
+       = ["Translated Move";"Translated Move (1)";"Translated Move (2)"]);
+    Hashtbl.add dictionary "library/move-many" "Move translated {1}";
+    eqs "Library uses the localized count form when available" "Move translated 2"
+      (I18n.library_move_label 2);
     check "Locale fixture loads after application modules initialize"
       (I18n.t "settings/general"="Translated General");
     List.iter (fun (operator,label) ->
@@ -4382,6 +4389,13 @@ let run_views ~registry ~profile ~finish =
     in
     check "A selected matching many-value choice leads the fuzzy results"
       (item_keys selected_searched = item_keys (selected @ unselected));
+    let stable_searched =
+      Properties_select.visible_items_with_selection ~multiple_choices:true
+        ~stable_selection:true ~selected_keys:[ "entity-81" ]
+        ~items ~filter:"a" ~searched:None ~new_option:None ~new_case_sensitive:false ()
+    in
+    check "Stable selection keeps the fuzzy result rank while checking choices"
+      (item_keys stable_searched = item_keys searched);
     let toggle_count = ref 0 and selected_signal = ref None in
     let previous_flush = !Runtime.app_flush in
     let selector = mount (fun _ -> Lui_elements.scoped (fun context ->
@@ -5210,6 +5224,177 @@ let run_views ~registry ~profile ~finish =
     S.submit selector input.M.id;
     check "property selector empty results do not choose a stale item" (!chosen=["Gamma";"Beta"]);
     ignore (Lui_app.dispose selector.S.app)) [false;true];
+  let stable_chosen = ref [] in
+  let long_title = "Beta page with a deliberately long title that should wrap within two lines" in
+  let stable_selector = mount (fun _ -> Lui_elements.scoped (fun context ->
+    let selected = Signal.state context.Lui_ui.ui_scheduler [] in
+    let choose key () =
+      let current = Runtime.signal_get selected in
+      let removing = List.mem key current in
+      stable_chosen := ((if removing then "-" else "+") ^ key) :: !stable_chosen;
+      Runtime.signal_set selected
+        (if removing then List.filter ((<>) key) current else key :: current)
+    in
+    (Properties_select.view ~placeholder:"Stable fixture" ~compact:true
+       ~multiple_choices:true ~stable_selection:true
+       ~selected_keys:(Signal.value selected)
+       [Properties_select.item ~key:"first" ~detail:"Library / Alpha" "Alpha page" (choose "first");
+        Properties_select.item ~key:"second" ~detail:"Library / Beta" long_title (choose "second");
+        Properties_select.item ~key:"third" "Gamma page" (choose "third")]))) in
+  let stable_input_node () = List.find (fun n -> n.M.kind="text-field") (nodes stable_selector) in
+  let stable_list_node () = List.find (fun n -> n.M.kind="list") (nodes stable_selector) in
+  let stable_input = stable_input_node () in
+  let stable_rows () =
+    let list = stable_list_node () in
+    M.children stable_selector.S.tree list.M.id
+    |> List.filter (fun n -> n.M.kind="list-item")
+  in
+  let stable_row_keys () = List.filter_map (fun n -> M.string_prop n "key") (stable_rows ()) in
+  let stable_row_ids () = List.map (fun n -> n.M.id) (stable_rows ()) in
+  let stable_row_for key =
+    List.find (fun n -> M.string_prop n "key"=Some key) (stable_rows ())
+  in
+  let stable_scroll_target () =
+    let list = List.find (fun n -> n.M.kind="list") (nodes stable_selector) in
+    M.string_prop list "scroll-target"
+  in
+  let stable_data_attr node key =
+    match M.string_prop node "data-attrs" with
+    | Some attrs -> List.assoc_opt key (P.data_attrs_decode attrs)
+    | None -> None
+  in
+  S.text_changed stable_selector stable_input.M.id "page";
+  S.flush stable_selector;
+  let initial_keys = stable_row_keys () in
+  let initial_row_ids = stable_row_ids () in
+  check "stable selection mounts every filtered result" (List.length initial_keys=3);
+  let second_key = List.nth initial_keys 1 in
+  navigate stable_selector stable_input (P.NavigateNext stable_input.M.id);
+  S.flush stable_selector;
+  check "stable selection wires the search input to the active listbox option"
+    (let input_now = stable_input_node () and list_now =
+       List.find (fun n -> stable_data_attr n "role"=Some "listbox") (nodes stable_selector) in
+     stable_data_attr input_now "role"=Some "combobox"
+     && stable_data_attr input_now "aria-autocomplete"=Some "list"
+     && stable_data_attr input_now "aria-controls"
+        =M.string_prop list_now "accessibility-identifier"
+     && stable_data_attr input_now "aria-expanded"=Some "true"
+     && stable_data_attr input_now "aria-activedescendant"
+        =M.string_prop (stable_row_for second_key) "accessibility-identifier"
+     && stable_data_attr list_now "role"=Some "listbox"
+     && stable_data_attr list_now "aria-multiselectable"=Some "true"
+     && stable_data_attr list_now "tabindex"=Some "0");
+  S.submit stable_selector stable_input.M.id;
+  S.flush stable_selector;
+  check "stable selection keeps query rank and focus after checking"
+    (stable_row_keys ()=initial_keys
+     && stable_row_ids ()=initial_row_ids
+     && stable_scroll_target ()=Some second_key
+     && !stable_chosen=["+" ^ second_key]);
+  check "stable selection exposes checked state on the whole row"
+    (Hashtbl.find_opt (stable_row_for second_key).M.props "selected"
+     =Some (P.BoolValue true)
+     && stable_data_attr (stable_row_for second_key) "aria-selected"=Some "true");
+  S.submit stable_selector stable_input.M.id;
+  S.flush stable_selector;
+  check "stable selection keeps Enter on the same UUID after unchecking"
+    (!stable_chosen=["-" ^ second_key;"+" ^ second_key]
+     && stable_row_keys ()=initial_keys
+     && stable_row_ids ()=initial_row_ids
+     && stable_scroll_target ()=Some second_key
+     && Hashtbl.find_opt (stable_row_for second_key).M.props "selected"
+        =Some (P.BoolValue false)
+     && stable_data_attr (stable_row_for second_key) "aria-selected"=Some "false");
+  S.press stable_selector (stable_row_for "third").M.id;
+  S.flush stable_selector;
+  check "stable selection row press toggles without a nested checkbox"
+    (!stable_chosen=["+third";"-" ^ second_key;"+" ^ second_key]
+     && stable_row_keys ()=initial_keys
+     && not (List.exists (fun n -> n.M.kind="checkbox") (nodes stable_selector)));
+  let beta_row = stable_row_for "second" in
+  check "stable selection rows are not keyboard stops outside the search input"
+    (stable_data_attr beta_row "tabindex"=Some "-1"
+     && Hashtbl.find_opt beta_row.M.props "min-height"=Some (P.IntValue (if Ui_services.dom_viewport_width () <= 600. then 44 else 32))
+     && not (Hashtbl.mem beta_row.M.props "height"));
+  check "stable selection exposes the result name and parent detail"
+    (M.string_prop beta_row "accessibility-label"
+     =Some (long_title ^ ", Library / Beta")
+     && List.exists (fun n -> M.string_prop n "text"=Some "Library / Beta")
+       (nodes stable_selector));
+  let long_label = List.find (fun n -> M.string_prop n "text"=Some long_title)
+    (nodes stable_selector) in
+  check "stable selection long labels wrap within two lines"
+    (M.string_prop long_label "white-space"=Some "normal"
+     && Hashtbl.find_opt long_label.M.props "line-clamp"=Some (P.IntValue 2)
+     && M.string_prop long_label "text-overflow"=Some "ellipsis");
+  ignore (Lui_app.dispose stable_selector.S.app);
+  let failed_search_enter_check done_ =
+    let pending = ref [] in
+    let search q = Js.Promise.make (fun ~resolve ~reject ->
+      pending:= !pending @ [q,resolve,reject]) in
+    let chosen = ref [] in
+    let reported = ref [] in
+    let selector = mount (fun _ -> Properties_select.view ~placeholder:"Failed search fixture"
+      ~on_search_results:(fun items -> reported := List.map (fun it -> it.Properties_select.it_key) items)
+      ~compact:true ~multiple_choices:true ~stable_selection:true
+      ~on_search:(Some search) []) in
+    let input = List.find (fun n -> n.M.kind="text-field") (nodes selector) in
+    let result_item () =
+      Properties_select.item ~key:"async-page" "Async page"
+        (fun () -> chosen:="async-page"::!chosen)
+    in
+    let resolve index =
+      let _,resolve,_ = List.nth !pending index in
+      let more = List.init Properties_select.result_limit (fun i ->
+        let title = "Async " ^ string_of_int (i+1) in
+        Properties_select.item ~key:title title ignore) in
+      resolve (result_item () :: more) [@u]
+    in
+    let reject index =
+      let _,_,reject = List.nth !pending index in
+      reject (Failure "search failed") [@u]
+    in
+    S.text_changed selector input.M.id "Async";
+    S.submit selector input.M.id;
+    reject 0;
+    let open Promise_ext in
+    let after_rejection () =
+      (* A rejected search propagates through the success handler before catch. *)
+      Js.Promise.then_ Js.Promise.resolve (Js.Promise.resolve ())
+    in
+    ignore (
+      let* () = after_rejection () in
+      S.flush selector;
+      check "failed search keeps the submitted Enter from choosing immediately"
+        (!chosen=[]
+         && List.exists (fun n -> M.string_prop n "text"=Some (I18n.t "search/select-error"))
+           (nodes selector));
+      let retry = List.find (fun n ->
+        n.M.kind="button" && M.string_prop n "text"=Some (I18n.t "ui/retry"))
+        (nodes selector) in
+      S.press selector retry.M.id;
+      resolve 1;
+      let* () = Js.Promise.resolve () in
+      S.flush selector;
+      check "Accepted search results only report choices in the visible slice"
+        (List.length !reported = 100 && List.hd (List.rev !reported) = Some "Async 99");
+      check "retrying a failed search does not replay the failed pending Enter"
+        (!chosen=[]
+         && List.exists (fun n -> n.M.kind="list-item"
+           && M.string_prop n "key"=Some "async-page") (nodes selector));
+      S.submit selector input.M.id;
+      check "a fresh Enter after retry chooses the loaded result" (!chosen=["async-page"]);
+      S.text_changed selector input.M.id "Next search";
+      reject 2;
+      let* () = after_rejection () in
+      S.flush selector;
+      check "A failed follow-up search releases previously matched choices for deselection"
+        (!reported = [] && not (List.exists (fun n -> n.M.kind="list-item"
+          && M.string_prop n "key"=Some "async-page") (nodes selector)));
+      ignore (Lui_app.dispose selector.S.app);
+      done_ ();
+      Js.Promise.resolve ())
+  in
   let entered = ref [] in
   let raw = mount (fun _ -> Properties_select.view ~placeholder:"Raw fixture"
     ~on_enter_text:(Some (fun value -> entered:=value::!entered)) []) in
@@ -5258,7 +5443,7 @@ let run_views ~registry ~profile ~finish =
         resolve 3 "Disposed";
         Js.Promise.then_ (fun () ->
           check "property selector ignores async completion after disposal" (nodes selector=[]);
-          done_ ();Js.Promise.resolve ()) (Js.Promise.resolve ())) (Js.Promise.resolve ()))
+          failed_search_enter_check done_;Js.Promise.resolve ()) (Js.Promise.resolve ())) (Js.Promise.resolve ()))
       (Js.Promise.resolve ()))
   in
   let previous_sidebar = !Sidebar_state.st_ref
@@ -6954,6 +7139,7 @@ let run_views ~registry ~profile ~finish =
   in
   let handlers : Cmdk_services.handlers option ref = ref None in
   let shortcut_actions = ref 0 in
+  let bracket_toggles = ref 0 in
   let shortcut_dialogs = ref [] in
   let highlight_toggles = ref 0 in
   let routed_commands = ref [] and legacy_selection = ref 0 in
@@ -6963,6 +7149,7 @@ let run_views ~registry ~profile ~finish =
     ; focus_input_init = (fun _ -> ())
     ; install_listeners = (fun _scope h -> handlers := Some h)
     ; toggle_left_sidebar = (fun () -> incr shortcut_actions)
+    ; config_toggle = (fun key _ -> if key = "ui/show-brackets?" then incr bracket_toggles)
     ; dialogs_open = (fun name -> shortcut_dialogs := name :: !shortcut_dialogs)
     ; settings_toggle_recent = (fun () -> incr highlight_toggles)
     ; dialogs_is_open = (fun _ -> false)
@@ -7338,6 +7525,21 @@ let run_views ~registry ~profile ~finish =
       = Some (I18n.t "cmdk.action/copy-ref")) (nodes footer)));
   ignore (Lui_app.dispose footer.S.app);
   let stroke key = Editor_keys.on_global_key (key_event key) in
+  let input = { (Ui_services.dom_body ()) with editable = (fun () -> true) } in
+  let type_text text =
+    let prevented = ref false in
+    String.iter (fun c ->
+      Editor_keys.on_global_key
+        { (key_event (String.make 1 c)) with target = Some input;
+          prevent_default = (fun () -> prevented := true) }) text;
+    check ("Typing " ^ text ^ " preserves every key") (not !prevented)
+  in
+  type_text "football tn";
+  stroke "t"; type_text "b";
+  type_text "t"; stroke "b";
+  eqi "Typing and focus changes cannot toggle brackets" 0 !bracket_toggles;
+  stroke "t"; stroke "b";
+  eqi "The brackets shortcut still works outside inputs" 1 !bracket_toggles;
   stroke "t"; stroke "l";
   eqi "default global sequence dispatches once" 1 !shortcut_actions;
   stroke "t"; stroke "p";
@@ -7385,6 +7587,16 @@ let run_views ~registry ~profile ~finish =
       (nodes binding_settings) in
     S.press binding_settings refresh.M.id
   in
+  Ui_services.storage_set "ls-shortcuts"
+    {|{:ui/toggle-left-sidebar ["meta+8"] :ui/toggle-brackets ["q"]}|};
+  refresh_bindings ();
+  type_text "q";
+  eqi "Custom single-letter bindings yield to text input" 1 !bracket_toggles;
+  let before_meta = !shortcut_actions in
+  Editor_keys.on_global_key (key_event ~meta:true "8");
+  eqi "A recorded Command binding invokes the action" (before_meta + 1) !shortcut_actions;
+  Ui_services.storage_set "ls-shortcuts" {|{:ui/toggle-left-sidebar ["f8"]}|};
+  refresh_bindings ();
   let before_replaced = !shortcut_actions in
   stroke "t"; stroke "l";
   eqi "replacing a global sequence removes its previous execution" before_replaced

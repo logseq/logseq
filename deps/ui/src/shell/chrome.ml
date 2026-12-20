@@ -120,9 +120,12 @@ let transfer_detail_widget ~downloading (ms : Model.t Signal.signal) : t
   (reactive
     (fun (active : bool) ->
       if not (Rtc_flows.logged_in () && active) then
-        box ~key:"td-off" ~display:`none []
+        (* the download and upload widgets sit as siblings in the header —
+           their keys must differ or a document-refresh reconcile hits
+           duplicate reload keys and crashes the shell *)
+        box ~key:(if downloading then "td-off-dl" else "td-off-ul") ~display:`none []
       else
-        Ui_components.button ~key:"td" ~variant:`ghost
+        Ui_components.button ~key:(if downloading then "td-dl" else "td-ul") ~variant:`ghost
           ~style_class:"ui__button as-ghost"
           ~data_attrs:[ ("style", "opacity:0.5") ]
           ~text:
@@ -533,12 +536,6 @@ let main_content (ms : Model.t Signal.signal) : t =
                    centering *)
              column ~key:"main-inner" ~grow:1.
                   ~style_class:"cp__sidebar-main-content"
-                  ~data_attrs:
-                    [ ( "style"
-                      , "width:100%;\
-                         max-width:var(--ls-main-content-max-width);\
-                         margin-inline:auto;container-type:inline-size" )
-                    ]
                   ~data_attrs_signal:
                     (Signal.map
                        (fun (m : Model.t) ->
@@ -556,49 +553,35 @@ let main_content (ms : Model.t Signal.signal) : t =
                                      | None -> false)) )
                          ])
                        ms)
-                  [ Ui_parts.class_signal ms
-                      (fun (m : Model.t) ->
-                        (* cljs container.cljs: div.mx-auto.pb-24 around
-                           main-content — the graphs view also mounts its
-                           host under this .mx-auto; home/margin-less
-                           routes keep the flush variant *)
-                        match m.route with
-                        | Model.Journals | Model.Home | Model.Plugin_page _ ->
-                            "cp__content-wrap cp__content-wrap--flush"
-                        | _ -> "cp__content-wrap")
-                      (reactive
-                         ~equal:Page.same_page_route
-                         (fun (m : Model.t) ->
-                           let data_attrs =
-                             (* cljs div.mx-auto centers the content
-                                column on margin-less routes *)
-                             match m.route with
-                             | Model.Journals | Model.Home | Model.Plugin_page _ -> []
-                             | _ ->
-                                 [ ( "style"
-                                   , "width:100%;margin-left:auto;margin-right:auto" )
-                                 ]
-                           in
-                           match m.route with
-                           | Model.Plugin_page _ ->
-                               (* full-area webview plugin surfaces need
-                                  an unbroken flex column so the island
-                                  can grow to the viewport; other routes
-                                  keep the plain block wrapper *)
-                               column ~key:"content-wrap" ~grow:1. ~min_height:0
-                                 ~data_attrs
-                                 [ Page.region ms ]
-                           | _ ->
-                               box ~key:"content-wrap" ~data_attrs
-                                 [ Page.region ms
-                                 ; (* pb-24 scroll breathing room as a
-                                      typed spacer — keeps the
-                                      host/backend-agnostic bottom gap
-                                      without a stylesheet rule *)
-                                   if_ ~test:(Signal.map not all_pages)
-                                     (box ~key:"cw-pad" ~height:96 [])
-                                 ])
-                         ms)
+                  [ reactive
+                     ~equal:Page.same_page_route
+                     (fun (m : Model.t) ->
+                       let style_class =
+                         match m.route with
+                         | Model.Journals | Model.Home | Model.Plugin_page _ ->
+                             "cp__content-wrap cp__content-wrap--flush"
+                         | _ -> "cp__content-wrap"
+                       in
+                       match m.route with
+                       | Model.Plugin_page _ ->
+                           (* full-area webview plugin surfaces need
+                              an unbroken flex column so the island
+                              can grow to the viewport; other routes
+                              keep the plain block wrapper *)
+                           column ~key:"content-wrap" ~grow:1. ~min_height:0
+                             ~style_class
+                             [ Page.region ms ]
+                       | _ ->
+                           box ~key:"content-wrap" ~style_class
+                             [ Page.region ms
+                             ; (* pb-24 scroll breathing room as a
+                                  typed spacer — keeps the
+                                  host/backend-agnostic bottom gap
+                                  without a stylesheet rule *)
+                               if_ ~test:(Signal.map not all_pages)
+                                 (box ~key:"cw-pad" ~height:96 [])
+                             ])
+                     ms
                   ]
            ]
        ])))

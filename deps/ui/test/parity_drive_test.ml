@@ -711,6 +711,10 @@ let test_editor_format_wraps () =
   Editor_actions.update_model "b1"
     (fun m -> Edit_model.select m ~anchor:0 ~focus:5);
   Editor_keys.on_keydown (key_event ~meta:true "i");
+  check "Enter after formatting splits beyond the closing marker"
+    (match Editor_state.editing () with
+     | Some e -> e.Editor_state.model.Edit_model.caret = 7
+     | None -> false);
   check "mod+i wraps the selection with *"
     (Editor_actions.live_buffer "b1" = "*hello* world");
   clear_editing ();

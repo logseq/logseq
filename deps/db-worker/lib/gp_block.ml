@@ -942,13 +942,13 @@ let sanity_blocks_data (blocks : Block_map.t list) : Block_map.t list =
     blocks
 
 (* gp-block/get-block-content *)
-let get_block_content (utf8_content : string) (block : Block_map.t)
+let get_block_content (utf8_content : Gp_utf8.source) (block : Block_map.t)
     (format : string) (meta' : value) (block_pattern : string) : string =
   let start_pos =
     match Clj_value.map_get_int meta' "start_pos" with Some p -> p | None -> 0
   in
   let end_pos = Clj_value.map_get_int meta' "end_pos" in
-  let content = Gp_utf8.substring utf8_content start_pos ?end_:end_pos () in
+  let content = Gp_utf8.slice utf8_content start_pos ?end_:end_pos () in
   let block_format =
     match Block_map.attr_value block "format" with
     | Some (String f) -> f
@@ -1045,7 +1045,7 @@ type extract_options =
 (* gp-block/with-pre-block-if-exists *)
 let with_pre_block_if_exists (blocks : Block_map.t list) (body : value list)
     (pre_block_properties : extract_properties_result)
-    (encoded_content : string) (opts : extract_options) : Block_map.t list =
+    (encoded_content : Gp_utf8.source) (opts : extract_options) : Block_map.t list =
   let first_block = List.nth_opt blocks 0 in
   let first_block_start_pos =
     match first_block with
@@ -1060,7 +1060,7 @@ let with_pre_block_if_exists (blocks : Block_map.t list) (body : value list)
     || blocks = []
   then
     let start_pos = match first_block_start_pos with Some p -> p | None -> 0 in
-    let content = Gp_utf8.substring encoded_content 0 ~end_:start_pos () in
+    let content = Gp_utf8.slice encoded_content 0 ~end_:start_pos () in
     let id = get_custom_id_or_new_id pre_block_properties.properties in
     let property_refs =
       List.filter_map
@@ -1146,7 +1146,7 @@ let with_heading_property (properties : (attr * value) list)
 (* gp-block/construct-block — [block] is the mldoc heading data map *)
 let construct_block (ast_block : value) (properties : extract_properties_result)
     (timestamps : (string * value) list) (body : value list)
-    (encoded_content : string) (format : string) (pos_meta : value)
+    (encoded_content : Gp_utf8.source) (format : string) (pos_meta : value)
     (opts : extract_options) : Block_map.t =
   let id = get_custom_id_or_new_id properties.properties in
   let block_tags =

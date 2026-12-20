@@ -4083,7 +4083,7 @@ let () = with_test_entry (fun () ->
     (allocated < 1_000_000. && String.length payload < 65536);
   List.iter (fun name ->
     check ("Lazy native icon lookup lost " ^ name) (Host_icons.svg_of name <> None))
-    ["app:menu-2"; "app:search"; "app:dots"; "app:layout-sidebar-right"];
+    ["app:menu-2"; "app:search"; "app:dots"; "app:layout-sidebar"; "app:layout-sidebar-right"];
   List.iter (fun (name,svg) ->
     check ("Custom native icon changed " ^ name) (Host_icons.svg_of ("app:" ^ name) = Some svg))
     (Icons.custom_icons @ Icons.extension_icons @ Icons.status_icons @ Icons.priority_icons);
@@ -4165,9 +4165,13 @@ let () = with_test_entry (fun () ->
   let sidebar = List.find (fun id ->
     Lui_store.string_prop store id "accessibility-identifier" = Some "left-sidebar")
     (Lui_store.preorder store) in
-  let left_menu = List.find (fun id ->
-    Lui_store.string_prop store id "accessibility-identifier" = Some "left-menu")
+  let toggle name = List.find (fun id ->
+    Lui_store.string_prop store id "accessibility-identifier" = Some name)
     (Lui_store.preorder store) in
+  let left_menu = toggle "left-menu" in
+  check "Native sidebar toggles use mirrored panel icons"
+    (Lui_store.string_prop store left_menu "icon" = Some "app:layout-sidebar"
+     && Lui_store.string_prop store (toggle "rs-toggle") "icon" = Some "app:layout-sidebar-right");
   Lui_layout.sync ~scale:2. ~width:2880. ~height:1800. layout store;
   let menu_rect = Option.get (Lui_layout.rect layout left_menu) in
   let sidebar_rect = Option.get (Lui_layout.rect layout sidebar) in
