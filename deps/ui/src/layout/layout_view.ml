@@ -575,8 +575,10 @@ let workspace_tab st (w : L.workspace) ~active =
                  Ui_components.with_props
                    [ Ui_components.Prop.position `absolute
                    ; Ui_components.Prop.inset_right 2.
-                   ; Ui_components.Prop.inset_top 5. ]
-                   (box ~key:"wxw" ~width:16 ~height:16
+                     (* (26-16)/2 = 5 less the tab's 1px border: inset
+                        measures inside the padding box *)
+                   ; Ui_components.Prop.inset_top 4. ]
+                   (row ~key:"wxw" ~width:16 ~height:16 ~main:`center ~cross:`center
                      [ Ui_components.button ~key:"wx" ~variant:`ghost ~text:""
                          ~label:(t "ui/close-tab") ~tooltip:(t "ui/close-tab")
                          ~padding:0 ~width:16 ~height:16 ~min_width:16 ~min_height:16
