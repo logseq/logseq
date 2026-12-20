@@ -532,6 +532,20 @@
       (handler)
       #(.removeEventListener js/window.visualViewport "resize" handler))))
 
+(defn- scroll-row-into-view!
+  "Scrolls `scroller` the least that shows all of `row`, a row in it. Only
+  it, not the page or the popup around it; the focus stays where it is."
+  [^js scroller ^js row]
+  (when (and scroller row)
+    (let [s (.getBoundingClientRect scroller)
+          r (.getBoundingClientRect row)]
+      (cond
+        (< (.-top r) (.-top s))
+        (set! (.-scrollTop scroller) (- (.-scrollTop scroller) (- (.-top s) (.-top r))))
+
+        (> (.-bottom r) (.-bottom s))
+        (set! (.-scrollTop scroller) (+ (.-scrollTop scroller) (- (.-bottom r) (.-bottom s))))))))
+
 (hsx/defc auto-complete
   [matched
    {:keys [on-chosen
@@ -554,8 +568,10 @@
   ;; then re-sorting once the pick is saved): its item's row wherever it
   ;; is, and no row while it isn't listed, until the user moves the chosen
   ;; row. Another `:id` is another pick. Dropped by the caller before
-  ;; that, the chosen row is the first again.
+  ;; that, the chosen row is the first again. Moved, the row's scrolled
+  ;; into view in the same frame.
   (let [*own-idx (hooks/use-memo #(atom 0) [])
+        *root (hooks/use-ref nil)
         *caller-idx (:*current-idx opts)
         *current-idx (or *caller-idx *own-idx)
         [current-idx] (hooks/use-atom *current-idx)
@@ -584,6 +600,13 @@
              (when (and (or pinned-idx dropped?)
                         (not= chosen-idx @*current-idx))
                (reset! *current-idx chosen-idx))))
+        _ (hooks/use-layout-effect!
+           (fn []
+             (when (and pinned-idx (<= 0 pinned-idx))
+               (when-let [root (hooks/deref *root)]
+                 (scroll-row-into-view! (.-parentElement root)
+                                        (.querySelector root (str "#" (or id-prefix "ac") "-" pinned-idx))))))
+           [(:id pinned) pinned-idx])
         shortcut-state {:matched matched
                         :opts opts
                         ::current-idx *current-idx}
@@ -621,7 +644,8 @@
                             [:div.ui__ac-group-name group-name]
                             item-cp])
                          item-cp))))]
-    [:div#ui__ac {:class class}
+    [:div#ui__ac {:class class
+                  :ref *root}
      (if (seq matched)
        [:div#ui__ac-inner.hide-scrollbar
         (when header header)

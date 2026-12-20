@@ -72,7 +72,7 @@
   [item chosen? {:keys [multi-select? selected-choices extract-value-fn]}]
   (when multi-select?
     (let [value (if extract-value-fn (extract-value-fn item) (:value item))
-          checked? (boolean (and selected-choices (contains? @selected-choices value)))]
+          checked? (contains? selected-choices value)]
       (shui/checkbox {:checked checked?
                       :on-click (fn [e]
                                   (.preventDefault e))
@@ -261,7 +261,7 @@
    - :query-fn (fn [] current-query-string)
    - :highlight-fn (fn [query text] highlighted-hiccup)
    - :multi-select? boolean - show checkbox on left for multi-select
-   - :selected-choices atom - set of selected values for multi-select
+   - :selected-choices set - selected values for multi-select
    - :extract-value-fn (fn [item] value) - extract value for multi-select
    - :right-checkbox-fn (fn [item] {:checked? bool :on-checked-change fn}) - checkbox on right
    - :shortcut-fn (fn [item] shortcut) or :shortcut-key :shortcut - shortcut on right

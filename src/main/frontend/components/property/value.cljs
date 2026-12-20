@@ -859,33 +859,39 @@
      items)))
 
 (hsx/defc select-aux
-  [block property {:keys [items selected-choices multiple-choices?] :as opts}]
-  (let [selected-choices (->> selected-choices
-                              (remove nil?)
-                              (remove #(= :logseq.property/empty-placeholder %))
-                              set)
-        clear-value (t :property/clear-value)
+  "`:chosen->items`, if given, is a fn of the chosen values to the items,
+  for items that depend on them."
+  [block property {:keys [items chosen->items selected-choices multiple-choices?] :as opts}]
+  (let [clear-value (t :property/clear-value)
+        chosen-set (fn [choices]
+                     (->> choices
+                          (remove nil?)
+                          (remove #(contains? #{:logseq.property/empty-placeholder clear-value} %))
+                          set))
+        selected-choices (chosen-set selected-choices)
         clear-value-label [:div.flex.flex-row.items-center.gap-1.text-sm
                            (ui/icon "x" {:size 14})
                            [:div clear-value]]
-        sorted-items (hooks/use-memo
-                      #(sort-select-items property selected-choices items)
-                      [property selected-choices items])
-        items' (->>
-                (if (and (seq selected-choices)
-                         (not multiple-choices?)
-                         (not (and (ldb/class? block) (= (:db/ident property) :logseq.property.class/extends)))
-                         (not= (:db/ident property) :logseq.property.view/type))
-                  (concat sorted-items
-                          (when-not (or (= (:logseq.property/default-value property)
-                                           (get block (:db/ident property)))
-                                        (= (:logseq.property/scalar-default-value property)
-                                           (get block (:db/ident property))))
-                            [{:value clear-value
-                              :label clear-value-label
-                              :clear? true}]))
-                  sorted-items)
-                (remove #(= :logseq.property/empty-placeholder (:value %))))
+        ;; The select's items for what it shows chosen: from a pick on,
+        ;; before it's saved, so the pick re-sorts the list at once.
+        chosen->items' (fn [chosen]
+                    (let [chosen (chosen-set chosen)
+                          sorted-items (sort-select-items property chosen (if chosen->items (chosen->items chosen) items))]
+                      (->>
+                       (if (and (seq chosen)
+                                (not multiple-choices?)
+                                (not (and (ldb/class? block) (= (:db/ident property) :logseq.property.class/extends)))
+                                (not= (:db/ident property) :logseq.property.view/type))
+                         (concat sorted-items
+                                 (when-not (or (= (:logseq.property/default-value property)
+                                                  (get block (:db/ident property)))
+                                               (= (:logseq.property/scalar-default-value property)
+                                                  (get block (:db/ident property))))
+                                   [{:value clear-value
+                                     :label clear-value-label
+                                     :clear? true}]))
+                         sorted-items)
+                       (remove #(= :logseq.property/empty-placeholder (:value %))))))
         k :on-chosen
         f (get opts k)
         f' (fn [chosen selected?]
@@ -903,11 +909,12 @@
                 (when-not (false? (:exit-edit? opts))
                   (shui/popup-hide!)))
                (f chosen selected?)))]
-    (select/select (assoc opts
-                          :selected-choices selected-choices
-                          :items items'
-                          :close-modal? false
-                          k f'))))
+    (select/select (-> opts
+                       (dissoc :items)
+                       (assoc :selected-choices selected-choices
+                              :chosen->items chosen->items'
+                              :close-modal? false
+                              k f')))))
 
 (defn- add-initial-node-choice
   [initial-choices new-choice]
@@ -1001,13 +1008,9 @@
         property-type (:logseq.property/type property)
         nodes (cond
                 extends-property?
-                (let [extends (->> (mapcat (fn [e] (ldb/get-class-extends e)) (:logseq.property.class/extends block))
-                                   distinct)
-                      ;; Disallows cyclic hierarchies
+                (let [;; Disallows cyclic hierarchies
                       exclude-ids (-> (set (map (fn [id] (:block/uuid (db/entity id))) children-pages))
-                                      (conj (:block/uuid block)) ; break cycle
-                                      ;; hide parent extends for existing values
-                                      (set/union (set (map :block/uuid extends))))
+                                      (conj (:block/uuid block))) ; break cycle
                       options (if (ldb/class? block)
                                 (model/get-all-classes repo {:except-extends-hidden-tags? true})
                                 result)
@@ -1112,6 +1115,15 @@
                   (if (and tags? allow-page-class? page-class page-class-title)
                     (cons page-option (remove #(= (:value %) page-class-id) options))
                     options))
+        ;; hides the extends of the chosen parents, as chosen in the list
+        ;; (from a pick on, before it's saved)
+        extends-options (fn [chosen]
+                          (let [extends (->> chosen
+                                             (keep #(when (integer? %) (db/entity %)))
+                                             (mapcat ldb/get-class-extends)
+                                             (map :db/id)
+                                             set)]
+                            (remove #(contains? extends (:value %)) options)))
         classes' (remove (fn [class] (= :logseq.class/Root (:db/ident class))) classes)
         opts' (cond->
                (merge
@@ -1162,6 +1174,9 @@
                                          :label (:block/title e)}))))
                                   (when-not add-tag-property?
                                     (log/error :msg "No :db/id found or created for chosen" :chosen chosen)))))})
+
+                extends-property?
+                (assoc :chosen->items extends-options)
 
                 (= :block/tags (:db/ident property))
                 (assoc :exact-match-exclude-items

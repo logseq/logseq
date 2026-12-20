@@ -22,9 +22,9 @@
 
 (defn- create-item-renderer-config
   "Create unified item renderer config for select component."
-  [multiple-choices? *selected-choices extract-value-fn]
+  [multiple-choices? selected-choices extract-value-fn]
   {:multi-select? multiple-choices?
-   :selected-choices *selected-choices
+   :selected-choices selected-choices
    :extract-value-fn extract-value-fn
    ;; An item can bring its own icon and variant; `:icon false` for none
    ;; (one in its label).
@@ -77,6 +77,28 @@
       #(= text' (title (extract-fn %))))
     #(= value (extract-chosen-fn %))))
 
+(defn- pick-choices
+  "The chosen values a pick makes of `choices`: its value added, or removed
+  (unchecked); a single select's, its value alone."
+  [choices {:keys [value deselect? single?]}]
+  (cond
+    single? #{value}
+    deselect? (disj choices value)
+    :else (conj choices value)))
+
+(defn- live-picks
+  "The picks still shown over the caller's chosen values `saved`, in the
+  order made: all but the first ones done with. A pick is done with once
+  saved (the promise its on-chosen returned resolved, or it returned none)
+  and `saved` has it, or has changed since, whatever order the caller's
+  update and the promise come in. A later pick waits for the earlier ones."
+  [saved picks]
+  (drop-while (fn [{:keys [settled? saved-then] :as pick}]
+                (and settled?
+                     (or (not= saved saved-then)
+                         (= saved (pick-choices saved pick)))))
+              picks))
+
 (hsx/defc search-input
   [*input {:keys [prompt-key input-default-placeholder input-opts on-input]}]
   (let [[input set-input!] (hooks/use-state @*input)
@@ -118,7 +140,11 @@
 
 (hsx/defc ^:large-vars/cleanup-todo select
   "Provides a select dropdown powered by a fuzzy search. Takes the following options:
-   * :items - Vec of things to select from. Assumes a vec of maps with :value key by default. Required option
+   * :items - Vec of things to select from. Assumes a vec of maps with :value key by default. Required option,
+     unless :chosen->items
+   * :chosen->items - Fn of the chosen values (a set) to the items, for items that depend on them: sorted
+     chosen first, say. Called with the chosen values shown, a pick's from the pick on, before it's saved
+   * :selected-choices - The chosen values, as saved
    * :limit - Limit number of items to search. Default is 100
    * :on-chosen - Optional fn to perform an action with chosen item
    * :extract-fn - Fn applied to each item during fuzzy search. Default is :value
@@ -129,7 +155,7 @@
    * :new-case-sensitive? - Boolean to allow new values to be case sensitive
    * :loading? - whether it's loading the items
    TODO: Describe more options"
-  [{:keys [items limit on-chosen empty-placeholder grouped?
+  [{:keys [items chosen->items limit on-chosen empty-placeholder grouped?
            prompt-key input-default-placeholder close-modal?
            extract-fn extract-chosen-fn host-opts on-input input-opts
            item-cp transform-fn tap-*input-val
@@ -151,12 +177,25 @@
   (shortcut/use-disable-all-shortcuts!)
   (let [*input (hooks/use-memo #(atom "") [])
         *toggle (hooks/use-memo #(atom nil) [])
-        *selected-choices (hooks/use-memo #(atom (set (:selected-choices opts))) [])
+        ;; the picks not yet saved, shown at once (see choose-result!)
+        *picks (hooks/use-memo #(atom []) [])
         ;; the last pick, kept the highlighted row (see choose-result!)
         *pinned (hooks/use-memo #(atom nil) [])
         [input] (hooks/use-atom *input)
-        [selected-choices] (hooks/use-atom *selected-choices)
+        [picks] (hooks/use-atom *picks)
         [pinned] (hooks/use-atom *pinned)
+        saved-choices (set (:selected-choices opts))
+        ;; the latest, for a pick's save resolving
+        *saved-choices (hooks/use-ref saved-choices)
+        _ (hooks/set-ref! *saved-choices saved-choices)
+        live-picks' (live-picks saved-choices picks)
+        ;; what's shown chosen: the saved values and the picks made since
+        selected-choices (reduce pick-choices saved-choices live-picks')
+        _ (hooks/use-effect!
+           (fn []
+             (when (not= (count live-picks') (count picks))
+               (swap! *picks #(vec (live-picks saved-choices %)))))
+           [saved-choices picks])
         _ (hooks/use-effect!
            (fn []
              ;; a query typed after the pick ends it
@@ -167,12 +206,6 @@
            [])
         _ (hooks/use-effect!
            (fn []
-             (let [choices (set (:selected-choices opts))]
-               (when (not= choices @*selected-choices)
-                 (reset! *selected-choices choices))))
-           [(:selected-choices opts)])
-        _ (hooks/use-effect!
-           (fn []
              #(shui/dialog-close! :ls-select-modal))
            [])
         _ (hooks/use-effect!
@@ -180,15 +213,33 @@
              (when (fn? tap-*input-val)
                (tap-*input-val *input)))
            [tap-*input-val *input])
-        full-choices (cond->>
-                      (remove nil? items)
+        choices-of (fn [chosen]
+                     (cond->>
+                      (remove nil? (if chosen->items (chosen->items chosen) items))
                        (seq input)
-                       (remove :clear?))
-        search-result' (->>
-                        (cond-> (search/fuzzy-search full-choices input :limit limit :extract-fn extract-fn)
-                          (fn? transform-fn)
-                          (transform-fn input))
-                        (remove nil?))
+                       (remove :clear?)))
+        found (fn [choices n]
+                (->>
+                 (cond-> (search/fuzzy-search choices input :limit n :extract-fn extract-fn)
+                   (fn? transform-fn)
+                   (transform-fn input))
+                 (remove nil?)))
+        ;; the items as a pick not yet saved makes them
+        picked-items? (and chosen->items (not= selected-choices saved-choices))
+        saved-full-choices (choices-of saved-choices)
+        full-choices (if picked-items?
+                       (choices-of selected-choices)
+                       saved-full-choices)
+        search-result' (if picked-items?
+                         ;; A pick not yet saved shows what it does to the
+                         ;; rows listed: their order, the rows it hides. It
+                         ;; lists no row the saved values don't: one past
+                         ;; the shown rows waits for the save.
+                         (let [listed (set (map extract-chosen-fn (found saved-full-choices limit)))]
+                           (->> (found full-choices (count full-choices))
+                                (filter #(contains? listed (extract-chosen-fn %)))
+                                (take limit)))
+                         (found full-choices limit))
         exact-transform-fn (if new-case-sensitive? identity string/lower-case)
         exact-match? (contains? (set (map (comp exact-transform-fn str extract-fn) search-result'))
                                 (exact-transform-fn input))
@@ -233,7 +284,7 @@
         pin-gone? (boolean (and pinned
                                 (or (not pin-awaited?)
                                     (and (not pin-listed?)
-                                         (pin-let-go? pinned (:selected-choices opts))))))
+                                         (pin-let-go? pinned saved-choices)))))
         _ (hooks/use-effect!
            (fn []
              (when pin-gone?
@@ -244,8 +295,12 @@
                          (when clear-input-on-chosen?
                            (reset! *input ""))
                          (let [chosen (extract-chosen-fn raw-chosen)
-                               deselect? (boolean (and multiple-choices? (selected-choices chosen)))
-                               pin-id (random-uuid)]
+                               deselect? (and multiple-choices? (contains? selected-choices chosen))
+                               pick-id (random-uuid)
+                               pick {:id pick-id
+                                     :value chosen
+                                     :deselect? deselect?
+                                     :single? (not multiple-choices?)}]
                            ;; The list changes under the pick: the query is
                            ;; cleared now, and the caller's save re-sorts it
                            ;; later, frames or seconds. Its row stays the
@@ -256,40 +311,52 @@
                            ;; failing ends it.
                            (reset! *pinned
                                    (if (= raw-chosen new-option)
-                                     {:id pin-id
+                                     {:id pick-id
                                       :new? true
                                       :text input}
-                                     {:id pin-id
+                                     {:id pick-id
                                       :value chosen
                                       :deselect? deselect?
-                                      :was-chosen? (contains? (set (:selected-choices opts)) chosen)}))
-                           (let [result (if multiple-choices?
-                                          (if deselect?
-                                            (do
-                                              (swap! *selected-choices disj chosen)
-                                              (when on-chosen (on-chosen chosen false @*selected-choices e)))
-                                            (do
-                                              (swap! *selected-choices conj chosen)
-                                              (when on-chosen (on-chosen chosen true @*selected-choices e))))
+                                      :was-chosen? (contains? saved-choices chosen)}))
+                           ;; Shown at once, in this frame: checked or not,
+                           ;; and where the caller's items put it, until the
+                           ;; save lands, or fails.
+                           (swap! *picks conj pick)
+                           (let [chosen-choices (pick-choices selected-choices pick)
+                                 result (if multiple-choices?
+                                          (when on-chosen (on-chosen chosen (not deselect?) chosen-choices e))
                                           (do
                                             (when (and close-modal? (not multiple-choices?))
                                               (state/close-modal!))
                                             (when on-chosen
-                                              (on-chosen chosen true @*selected-choices e))))
+                                              (on-chosen chosen true chosen-choices e))))
                                  ;; this pick's pin, not a later pick's
                                  update-pin! (fn [f]
                                                (swap! *pinned
                                                       (fn [pin]
-                                                        (if (= pin-id (:id pin)) (f pin) pin))))]
-                             (when (and (some? result) (fn? (.-then ^js result)))
+                                                        (if (= pick-id (:id pin)) (f pin) pin))))
+                                 saved! (fn []
+                                          (swap! *picks
+                                                 (fn [picks]
+                                                   (mapv #(cond-> %
+                                                            (= pick-id (:id %))
+                                                            (assoc :settled? true
+                                                                   :saved-then (hooks/deref *saved-choices)))
+                                                         picks))))]
+                             (if (and (some? result) (fn? (.-then ^js result)))
                                (.then ^js result
-                                      (fn [_] (update-pin! #(assoc % :settled? true)))
+                                      (fn [_]
+                                        (update-pin! #(assoc % :settled? true))
+                                        (saved!))
                                       (fn [error]
                                         ;; nothing to wait for: the first row's
                                         ;; highlighted again, for ↵
                                         (update-pin! (constantly nil))
+                                        ;; and the pick's undone
+                                        (swap! *picks (fn [picks] (filterv #(not= pick-id (:id %)) picks)))
                                         ;; still the caller's to handle
-                                        (js/Promise.reject error)))))))
+                                        (js/Promise.reject error)))
+                               (saved!)))))
         input-opts* (if (fn? input-opts) (input-opts (empty? search-result)) input-opts)
         input-opts' (if choose-first-on-enter?
                       (let [on-key-down (:on-key-down input-opts*)]
@@ -324,7 +391,7 @@
                                    :width :default
                                    :item-render item-cp
                                    :item-renderer-config (when (not item-cp)
-                                                           (create-item-renderer-config multiple-choices? *selected-choices extract-chosen-fn))
+                                                           (create-item-renderer-config multiple-choices? selected-choices extract-chosen-fn))
                                    :on-chosen choose-result!
                                    :pinned (when pin-awaited?
                                              {:id (:id pinned) :item? pin-item?})
