@@ -155,6 +155,52 @@ let test_reveal () =
   check "atomic collapsed at right edge"
     (not (M.atomic_expanded { m2 with caret = at.R.end_off } at))
 
+let test_folded_pointer_drag () =
+  let source = "**abcdefghijk**" in
+  let entered =
+    M.at_read_hit (M.select (M.create source) ~anchor:4 ~focus:4)
+  in
+  check "read hit starts folded" (M.revealed_delims entered = []);
+  let input model offset extend =
+    Edit_input.handle ~route:Edit_input.no_route
+      ~conduit:Edit_input.no_conduit model
+      (Edit_input.Pointer { offset; extend; upstream = false })
+  in
+  let pressed = input entered 4 false in
+  check "same-position press stays folded" (M.revealed_delims pressed = []);
+  let dragged = input (input pressed 5 true) 7 true in
+  eq "folded drag selects cde" (Some (4, 7)) (M.selection_range dragged)
+    (function Some (a, b) -> Printf.sprintf "(%d,%d)" a b | None -> "-");
+  check "folded drag keeps delimiters hidden" (M.revealed_delims dragged = []);
+  let typed = M.insert_text dragged "X" in
+  eqs "typing replaces the full drag selection" "**abXfghijk**" typed.M.source;
+  check "typing keeps the folded layout" (M.revealed_delims typed = []);
+  let moved = M.apply dragged (M.Caret_move M.Right) in
+  check "explicit movement reveals delimiters" (M.revealed_delims moved <> [])
+
+let test_concealed_delimiter_delete () =
+  let enter caret =
+    M.at_read_hit (M.select (M.create "foo **bold** bar") ~anchor:caret ~focus:caret)
+  in
+  let backward = M.delete_backward (enter 7) in
+  eqs "backspace deletes the visible letter" "foo **old** bar" backward.M.source;
+  eqi "visible-letter backspace caret" 6 backward.M.caret;
+  check "visible-letter backspace stays folded" (M.revealed_delims backward = []);
+  let backward = M.delete_backward backward in
+  eqs "concealed backspace reveals without deleting" "foo **old** bar" backward.M.source;
+  eqi "concealed backspace keeps caret" 6 backward.M.caret;
+  eqi "concealed backspace shows both delimiters" 2
+    (List.length (M.revealed_delims backward));
+  let forward = M.delete_forward (enter 9) in
+  eqs "forward delete removes the visible letter" "foo **bol** bar" forward.M.source;
+  eqi "visible-letter forward caret" 9 forward.M.caret;
+  check "visible-letter forward stays folded" (M.revealed_delims forward = []);
+  let forward = M.delete_forward forward in
+  eqs "concealed forward reveals without deleting" "foo **bol** bar" forward.M.source;
+  eqi "concealed forward keeps caret" 9 forward.M.caret;
+  eqi "concealed forward shows both delimiters" 2
+    (List.length (M.revealed_delims forward))
+
 (* ---------- caret arithmetic / UTF-8 ---------- *)
 
 let test_utf8 () =
@@ -469,6 +515,8 @@ let run () =
   test_multiline_runs {js|中文🦉|js} {js|西湖|js};
   test_page_alias_autocomplete_range ();
   test_reveal ();
+  test_folded_pointer_drag ();
+  test_concealed_delimiter_delete ();
   test_utf8 ();
   test_units_multibyte ();
   test_caret_moves ();

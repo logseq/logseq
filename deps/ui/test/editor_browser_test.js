@@ -273,6 +273,14 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     assert(input().__lsEd.caret_off === end, {edge: 'end', offset: input().__lsEd.caret_off, expected: end});
     await click(brackets[0].getBoundingClientRect(), 'start');
     assert(input().__lsEd.caret_off === 7, {edge: 'start', offset: input().__lsEd.caret_off, expected: 7});
+    const last = [...content.getClientRects()].filter(r => r.width > 48).at(-1);
+    assert(last, {rects: content.getClientRects().length});
+    const interior = {left: last.left + last.width / 4, right: last.right - last.width / 4,
+      top: last.top, height: last.height};
+    await click(interior, 'end');
+    assert(input().__lsEd.caret_off === end, {edge: 'right half', offset: input().__lsEd.caret_off});
+    await click(interior, 'start');
+    assert(input().__lsEd.caret_off === 7, {edge: 'left half', offset: input().__lsEd.caret_off});
   });
   const clickReadText = async (id, needle, index, center = false) => {
     const content = document.getElementById('block-content-' + id);
@@ -326,6 +334,42 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
       assert(surface().querySelector('.ed-delim:not(.ed-hidden)'), {word});
     }
   });
+  await test('Regression: dragging inside folded bold text replaces the visual selection', async () => {
+    const {blocks: [block]} = await fixture(['**abcdefghijk**']);
+    key('Escape'); await pause(150);
+    await clickReadText(block.uuid, 'abcdefghijk', 2);
+    const run = [...surface().querySelectorAll('.ed-r')].find(el => el.textContent === 'abcdefghijk');
+    const points = [2, 3, 4, 5].map(offset => {
+      const range = document.createRange();
+      range.setStart(run.firstChild, offset); range.collapse(true);
+      const r = range.getBoundingClientRect();
+      return {clientX: r.left, clientY: r.top + r.height / 2};
+    });
+    const send = (type, point) => document.elementFromPoint(point.clientX, point.clientY)
+      .dispatchEvent(new MouseEvent(type, {...point, buttons: type === 'mouseup' ? 0 : 1,
+        bubbles: true, cancelable: true}));
+    send('mousedown', points[0]);
+    for (const point of points.slice(1)) {
+      send('mousemove', point);
+      await pause(30);
+    }
+    send('mouseup', points.at(-1));
+    insert('X'); await pause(40);
+    assert(text() === '**abXfghijk**', {value: text()});
+  });
+  await test('Regression: deletion reveals hidden delimiters before editing them', async () => {
+    const {blocks} = await fixture(['foo **bold** bar', 'foo **bold** bar']);
+    for (const [block, offset, direction, expected] of [
+      [blocks[0], 1, 'Backspace', 'foo **old** bar'],
+      [blocks[1], 3, 'Delete', 'foo **bol** bar'],
+    ]) {
+      key('Escape'); await pause(150);
+      await clickReadText(block.uuid, 'bold', offset);
+      key(direction); key(direction); await pause(40);
+      assert(text() === expected && surface().querySelector('.ed-delim:not(.ed-hidden)'),
+        {direction, value: text()});
+    }
+  });
   await test('Regression: Chinese double click selects a word without punctuation or adjacent scripts', async () => {
     const source = '周末去西湖骑行，带上水壶。🦉Logseq';
     await fixture([source]);
@@ -340,6 +384,10 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     await wait(() => input().__lsEd.caret_off === 5);
     insert('X');
     await wait(() => text() === source.replace('西湖', 'X'));
+    key('z', {metaKey: true});
+    await wait(() => text() === source && surface().querySelector('.ed-sel'));
+    insert('Y');
+    await wait(() => text() === source.replace('西湖', 'Y'));
   });
   await test('Regression: click entry never paints the fallback end caret', async () => {
     const value = 'click near the start rather than at the end of this long block';

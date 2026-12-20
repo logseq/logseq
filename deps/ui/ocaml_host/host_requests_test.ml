@@ -363,6 +363,17 @@ let () =
     check "Natural measurement must preserve mandatory platform line breaks"
       (rows (Text_engine.fit_multiline shape 300.) = rows (shape 300.)))
     ["\u{2028}"; "\u{2029}"; "\u{85}"; "\r"; "\011"; "\012"];
+  let reference = "[[A long first line of a reference\nshort]]" in
+  let layout = Host_platform.Text.layout ~width:500. (Text_engine.font_of store 4) reference in
+  let stop = String.length reference in
+  let projection = Text_engine.{flow_lo=0; flow_hi=stop; content_lo=0; content_hi=stop} in
+  let last = List.hd (List.rev (Text_engine.flow_span_rects layout 0 stop)) in
+  let hit fraction =
+    Host_requests.flow_atomic_boundary layout projection
+      ~x:(last.rx +. fraction *. last.rw) ~y:(last.ry +. last.rh /. 2.)
+      (stop - 4) 7 47 in
+  check "The short final reference row has its own left and right halves"
+    (hit 0.25 = Some 7 && hit 0.75 = Some 47);
   let multiline = "中\n\nend" in
   Lui_store.apply_op store (SetProp (4, TextValue, StringValue multiline));
   let bounds = {rect with h = 120.} in
@@ -2812,6 +2823,10 @@ let () =
       Host_requests.reveal_editor tall 32;
       check "Tall editor reveals the caret by only the missing distance"
         (abs_float (Lui_window.Ui.scroll_offset ui 31 -. 516.) < 0.01);
+      shift := visible.y -. (outer.y -. 15.);
+      Host_requests.reveal_editor tall 32;
+      check "Tall editor reveals a line hidden by the outer scroll edge"
+        (abs_float (Lui_window.Ui.scroll_offset ui 31 -. 501.) < 0.01);
       shift := visible.y -. outer.y +. visible.h /. 2.;
       let clipped = {visible with y=outer.y; h=visible.h /. 2.} in
       check "The native caret must stop at the outer scroll edge"

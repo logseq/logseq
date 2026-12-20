@@ -2146,6 +2146,34 @@ let test_reference_undo_caret_after_pointer (h : host) =
   reset_editor ();
   Js.Promise.resolve ()
 
+let test_restore_history_pointer_selection (h : host) =
+  let source = "weekend westlake ride" in
+  let pointer offset extend =
+    Editor_keys.apply_input "b1" (EI.Pointer {offset; extend; upstream = false})
+  in
+  let* () = settle h 40 in
+  reset_editor ();
+  stage_page h [Test_check.block "b1" source];
+  set_editing ~uuid:"b1" ~buffer:source ~caret:0 ~base:source;
+  install_worker ~repo:h.repo h;
+  pointer 8 false;
+  pointer 16 true;
+  Editor_keys.apply_input "b1" (EI.Insert "X");
+  let save = Option.get (Ops.pending_save_for "b1") in
+  let before_cursor =
+    Option.get (W.map_get save.Ops.opts "undo-redo/editor-info")
+  in
+  let* () = A.restore_history
+      (W.Map [ W.Keyword "undo?", W.Bool true
+             ; W.Keyword "editor-cursors", W.List [before_cursor] ]) in
+  check "undo restores the replaced pointer selection"
+    (EM.selection_range (editing_now ()).S.model = Some (8, 16));
+  Editor_keys.apply_input "b1" (EI.Insert "Y");
+  check "typing after undo replaces the restored selection"
+    ((editing_now ()).S.buffer = "weekend Y ride");
+  reset_editor ();
+  Js.Promise.resolve ()
+
 (* ---------- run ---------- *)
 
 let test_exit_waits_for_save (h : host) =
@@ -5034,6 +5062,7 @@ let async_stage (h : host) : unit Js.Promise.t =
   let* () = test_indent_type_double_undo_caret h in
   let* () = test_indent_undo_restores_start_pos h in
   let* () = test_reference_undo_caret_after_pointer h in
+  let* () = test_restore_history_pointer_selection h in
   let* () = test_exit_waits_for_save h in
   let* () = test_modifier_select_preserves_sidebar_scope h in
   let* () = test_sidebar_escape_selection h in

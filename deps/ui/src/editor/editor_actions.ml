@@ -3994,6 +3994,13 @@ let restore_history result =
              | _ -> Option.fold ~none:false ~some:(fun source ->
                  source.S.source_kind = S.Field_editor) (S.block_source scope) in
            let e = S.mk_editing ~caret ~submit_on_enter ~uuid ~buffer:title ~scope ~base:title () in
+           (* A movement before a structural edit can supply a different
+              start position. Only restore an anchor for its recorded focus. *)
+           let e = match Wire.map_get cursor "anchor", Wire.map_get cursor "end-pos" with
+             | Some (Wire.Int anchor), Some (Wire.Int focus)
+               when undo && caret = focus && anchor <> caret ->
+                 S.with_model e (Edit_model.select e.S.model ~anchor ~focus)
+             | _ -> e in
            S.clear_editor_start_pos ();
            S.set (fun st -> { st with S.editing = Some e;
              S.selected = S.String_set.empty; anchor = None; action_bar = false });

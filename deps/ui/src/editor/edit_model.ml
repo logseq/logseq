@@ -380,7 +380,7 @@ type t =
   ; runs : E.run list         (* display runs over [source] *)
   ; units : units             (* what offsets count — see above *)
   ; caret : int               (* focus end; unit offset, codepoint-aligned *)
-  ; folded_entry : bool      (* keep the read layout through pointer entry and typing *)
+  ; folded_entry : bool      (* keep the read layout through pointer entry, dragging and typing *)
   ; caret_upstream : bool     (* use the preceding row at a shared wrap offset *)
   ; anchor : int option       (* selection anchor; None = collapsed *)
   ; pending_ref_closers : int  (* overtype remaining brackets after a UUID snaps the caret forward *)
@@ -461,10 +461,11 @@ let offset_of_utf16 m target =
       in
       walk 0 0
 
-let with_selection m ~caret ~anchor =
+let with_selection ?(keep_folded = false) m ~caret ~anchor =
   let document = Block_document.select m.units m.source m.document ~anchor ~caret in
-  let folded_entry = m.folded_entry && caret = m.caret
-    && Option.fold ~none:true ~some:(( = ) caret) anchor in
+  let same_point = caret = m.caret && Option.value m.anchor ~default:caret = caret
+    && Option.value anchor ~default:caret = caret in
+  let folded_entry = m.folded_entry && (keep_folded || same_point) in
   { m with document; caret; anchor; folded_entry }
 
 let rebuild m transaction source ~caret ~anchor ~dirty =
@@ -602,8 +603,8 @@ let delim_shown m (r : E.run) =
   let upstream = Option.value m.pointer_anchor_upstream ~default:m.caret_upstream in
   r.kind = E.Delim && not m.folded_entry && in_reveal ~include_start:(not upstream) m r.reveal
 
-(* Opening the source must not displace the glyph that was hit. An
-   explicit move or selection reveals the markup as usual. *)
+(* Opening the source must not displace the glyph that was hit. Keep
+   the same layout during a drag so the pointer tracks the same text. *)
 let at_read_hit m =
   if List.exists (delim_shown m) m.runs then {m with folded_entry = true}
   else m
@@ -683,11 +684,18 @@ let atomic_starting_at m off =
    the run is already expanded to raw source there; the unit delete
    applies only when the caret sits on the run's boundary *)
 
+(* Reveal a hidden marker before allowing a keystroke to remove it. *)
+let hidden_marker m pos =
+  m.folded_entry && List.exists (fun (r : E.run) ->
+    r.kind = E.Delim && r.start_off <= pos && pos < r.end_off
+    && in_reveal m r.reveal) m.runs
+
 let delete_backward m =
   match selection_range m with
   | Some (lo, hi) -> splice m lo hi ""
   | None -> (
       if m.caret <= 0 then m
+      else if hidden_marker m (m.caret - 1) then {m with folded_entry = false}
       else
         match atomic_ending_at m m.caret with
         | Some r -> splice m r.start_off r.end_off ""
@@ -700,6 +708,7 @@ let delete_forward m =
   | None -> (
       let n = String.length m.source in
       if m.caret >= n then m
+      else if hidden_marker m m.caret then {m with folded_entry = false}
       else
         match atomic_starting_at m m.caret with
         | Some r -> splice m r.start_off r.end_off ""
@@ -794,7 +803,7 @@ let select ?(upstream = false) ?(pointer_selection = false) m ~anchor ~focus =
   let caret = snap_ref m (clamp_caret m.units m.source focus) ~forward:(focus > anchor) in
   (* The caller knows the hit row even when the line table is still pending. *)
   let anchor = Some (snap_ref m (clamp_caret m.units m.source anchor) ~forward:(anchor > focus)) in
-  { (with_selection m ~caret ~anchor) with
+  { (with_selection ~keep_folded:pointer_selection m ~caret ~anchor) with
     pending_ref_closers = 0
   ; pointer_anchor_upstream =
       if pointer_selection then Some (Option.value m.pointer_anchor_upstream ~default:m.caret_upstream)

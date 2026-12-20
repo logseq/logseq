@@ -1367,11 +1367,14 @@ let reveal_editor e editor =
   in
   match viewport editor with
   | Some (id, port) when (e.rect_of editor).h > port.h ->
-      Option.iter (fun (caret : Lui_scene.rect) ->
-          let dy = if caret.y < port.y then caret.y -. port.y
-            else max 0. (caret.y +. caret.h -. port.y -. port.h) in
-          if dy <> 0. then e.apply_actions (Ui.scroll_by e.ui e.store id dy))
-        (laid_out_editor_caret e)
+      let port = Host_interaction.clip_to_scroll_ancestors
+          ~store:e.store ~rect_of:e.rect_of editor port in
+      if not (Lui_scene.rect_empty port) then
+        Option.iter (fun (caret : Lui_scene.rect) ->
+            let dy = if caret.y < port.y then caret.y -. port.y
+              else max 0. (caret.y +. caret.h -. port.y -. port.h) in
+            if dy <> 0. then e.apply_actions (Ui.scroll_by e.ui e.store id dy))
+          (laid_out_editor_caret e)
   | _ -> e.apply_actions (Ui.scroll_show e.ui e.store editor)
 
 let flush_pending_focus () =
