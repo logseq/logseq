@@ -158,10 +158,14 @@ let save_feature_enabled t enabled =
   publish t
 
 let set_mcp_enabled t enabled =
-  if enabled && not (get_state t).server_feature_enabled then save_feature_enabled t true;
   match set_config t {empty_patch with patch_mcp_enabled = Some enabled} with
-  | Ok () when (get_state t).server_status = "running" -> restart t
-  | result -> result
+  | Error _ as error -> error
+  | Ok () ->
+      let state = get_state t in
+      if enabled && not state.server_feature_enabled then save_feature_enabled t true;
+      if state.server_status = "running" then restart t
+      else if enabled then start t
+      else Ok ()
 
 (* Only status and switch values cross the Settings pipe. Server credentials
    and listener lifecycle stay with the owning window. *)
