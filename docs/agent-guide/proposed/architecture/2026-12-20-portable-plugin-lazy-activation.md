@@ -4,16 +4,6 @@ Status: proposed
 Date: 2026-12-20
 Refines: `2026-12-03-cross-platform-plugin-system.md`
 
-## Decision
-
-Adopt manifest-driven lazy activation for non-theme portable plugins. Installing or enabling a plugin must not execute its JavaScript. The host scans the manifest, builds a typed catalog of contributions, and creates the QuickJS runtime only when a declared activation trigger occurs.
-
-The manifest becomes the authoritative source for host-visible contributions. Runtime API calls bind callbacks and implementations to those declared contributions. They no longer create host-visible chrome entries or surfaces by themselves.
-
-When a plugin surface becomes hidden, the host may destroy its surface tree. Hiding or destroying a surface does not unload the runtime. Runtime unload remains tied to disable, uninstall, update, crash handling, reload, explicit stop, or application shutdown.
-
-This ADR covers non-theme QuickJS packages in the plugin package store. Themes keep their existing lifecycle. Built-in webview island plugins already use static manifest registration and keep their existing mount lifecycle; their asset ownership remains part of the shared conflict catalog.
-
 ## Problem
 
 The current native lifecycle treats installation, contribution registration, activation, and surface rendering as one operation. `Plugin_packages.autoload` scans the package store and then calls `load_all` for every enabled package. Each non-theme load creates a fresh QuickJS runtime and evaluates the plugin bundle.
@@ -36,6 +26,16 @@ A Linux release-profile measurement used an empty Demo graph, host plus db-worke
 | All three opened | +14.8 MB |
 
 The 6.4 MB figure is not three independent per-plugin costs. The first plugin pays shared QuickJS and broker initialization that later plugins reuse. It still proves that enabled but unused plugins have a nonzero startup cost. The measurement does not show what happens with dozens of plugins, so the design must not assume linear growth. It only needs to remove the avoidable work.
+
+## Proposal
+
+Adopt manifest-driven lazy activation for non-theme portable plugins. Installing or enabling a plugin must not execute its JavaScript. The host scans the manifest, builds a typed catalog of contributions, and creates the QuickJS runtime only when a declared activation trigger occurs.
+
+The manifest becomes the authoritative source for host-visible contributions. Runtime API calls bind callbacks and implementations to those declared contributions. They no longer create host-visible chrome entries or surfaces by themselves.
+
+When a plugin surface becomes hidden, the host may destroy its surface tree. Hiding or destroying a surface does not unload the runtime. Runtime unload remains tied to disable, uninstall, update, crash handling, reload, explicit stop, or application shutdown.
+
+This ADR covers non-theme QuickJS packages in the plugin package store. Themes keep their existing lifecycle. Built-in webview island plugins already use static manifest registration and keep their existing mount lifecycle; their asset ownership remains part of the shared conflict catalog.
 
 ## Domain model
 
@@ -291,7 +291,29 @@ Deliver the change in verifiable units:
 
 Do not keep the old dynamic chrome registration path as a second lifecycle. The migration is coordinated inside the portable plugin system, and the plugin demos can move in the same wave.
 
-## Verification
+## Alternatives considered
+
+### Keep eager activation
+
+Rejected. It preserves the current startup memory and startup latency cost. It also prevents precise trigger replay because the host cannot know contribution keys before execution.
+
+### Execute once at install time to discover registrations
+
+Rejected. Install-time discovery executes untrusted plugin code before the user enables or invokes the plugin. The result is non-deterministic, can perform network or graph effects during discovery, and can diverge from later runtime behavior. The manifest is a safer and simpler source of truth.
+
+### Load all plugins after the first frame
+
+Rejected. Delaying eager work improves perceived startup but does not remove the memory cost. The legacy web runtime already delays some plugin registration until after preboot, and that delay is not lazy activation.
+
+### Unload the runtime whenever the surface closes
+
+Rejected. It makes surface close destructive and changes plugin semantics. Surface trees can be destroyed without discarding runtime state.
+
+### Share one QuickJS runtime across plugins
+
+Rejected. Shared runtime state would weaken isolation, make unload unsafe, and turn one plugin crash into a multi-plugin failure. Lazy activation attacks the startup cost without giving up per-plugin ownership.
+
+## Acceptance criteria
 
 Acceptance requires behavior evidence, not only type checks:
 
@@ -318,28 +340,6 @@ Acceptance requires behavior evidence, not only type checks:
 - a failing plugin shows the error in the manager and can retry after an explicit trigger
 - the Linux release memory check shows three installed but unopened plugins within 0.5 MB of baseline, excluding measurement noise
 - the first activation of the small fixture plugin shows progress in the next rendered frame and reaches Ready within 100 ms on the Linux release reference build
-
-## Alternatives considered
-
-### Keep eager activation
-
-Rejected. It preserves the current startup memory and startup latency cost. It also prevents precise trigger replay because the host cannot know contribution keys before execution.
-
-### Execute once at install time to discover registrations
-
-Rejected. Install-time discovery executes untrusted plugin code before the user enables or invokes the plugin. The result is non-deterministic, can perform network or graph effects during discovery, and can diverge from later runtime behavior. The manifest is a safer and simpler source of truth.
-
-### Load all plugins after the first frame
-
-Rejected. Delaying eager work improves perceived startup but does not remove the memory cost. The legacy web runtime already delays some plugin registration until after preboot, and that delay is not lazy activation.
-
-### Unload the runtime whenever the surface closes
-
-Rejected. It makes surface close destructive and changes plugin semantics. Surface trees can be destroyed without discarding runtime state.
-
-### Share one QuickJS runtime across plugins
-
-Rejected. Shared runtime state would weaken isolation, make unload unsafe, and turn one plugin crash into a multi-plugin failure. Lazy activation attacks the startup cost without giving up per-plugin ownership.
 
 ## Risks
 
