@@ -344,19 +344,7 @@ let expect_graph_list_output root expected =
          Output.Mode.Packed Output.Mode.Edn;
        |])
 
-let invoke_args body =
-  match Json_util.object_of_json_string body with
-  | Some object_ -> (
-      match
-        Option.bind (Js.Dict.get object_ "argsTransit") Js.Json.decodeString
-      with
-      | Some args -> Transit_melange.Transit.Json.(of_string args |> to_edn)
-      | None ->
-          fail_test ("missing invoke argsTransit: " ^ body);
-          Edn_util.vector_vec Vec.empty)
-  | None ->
-      fail_test ("invalid invoke JSON body: " ^ body);
-      Edn_util.vector_vec Vec.empty
+let invoke_args body = Transit_melange.Transit.Json.(of_string body |> to_edn)
 
 let invoke_arg_string body index =
   let args =
@@ -2006,8 +1994,8 @@ let () =
     (fun () ->
       let call_count = ref 0 in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/cli-list-pages" body then (
+        invoke_server (fun method_ _body ->
+            if method_ = "thread-api/cli-list-pages" then (
               incr call_count;
               match !call_count with
               | 1 ->
@@ -2102,8 +2090,8 @@ let () =
     "CLI parity list property execute supports cardinality sort and fields"
     (fun () ->
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/cli-list-properties" body
+        invoke_server (fun method_ _body ->
+            if method_ = "thread-api/cli-list-properties"
             then
               "[[\"^ \
                \",\"~:db/id\",30,\"~:block/title\",\"Gamma\",\"~:db/cardinality\",\"~:db.cardinality/one\"],[\"^ \
@@ -2176,11 +2164,12 @@ let () =
     (fun () ->
       let calls = ref Vec.empty in
       let server =
-        invoke_server (fun body ->
-            calls := Vec.push_front !calls body;
-            if Js.String.includes ~search:"thread-api/pull" body then
+        invoke_server (fun method_ body ->
+            calls := Vec.push_front !calls (method_ ^ "
+" ^ body);
+            if method_ = "thread-api/pull" then
               "[\"^ \",\"~:db/id\",900]"
-            else if Js.String.includes ~search:"thread-api/cli-list-nodes" body
+            else if method_ = "thread-api/cli-list-nodes"
             then (
               expect_named_contains "asset tag id option" body "900";
               "[[\"^ \
@@ -2283,9 +2272,10 @@ let () =
     (fun () ->
       let calls = ref Vec.empty in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/q" body then (
-              calls := Vec.push_front !calls body;
+        invoke_server (fun method_ body ->
+            if method_ = "thread-api/q" then (
+              calls := Vec.push_front !calls (method_ ^ "
+" ^ body);
               "[[\"^ \
                \",\"~:db/id\",9,\"~:block/title\",\"beta\",\"~:unused\",true],[\"^ \
                \",\"^0\",7,\"^1\",\"Alpha\"]]")
@@ -2376,8 +2366,8 @@ let () =
       in
       let call_count = ref 0 in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/q" body then (
+        invoke_server (fun method_ _body ->
+            if method_ = "thread-api/q" then (
               incr call_count;
               if !call_count = 1 then block_results else page_results)
             else "null")
@@ -2432,12 +2422,13 @@ let () =
       let ref_uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" in
       let calls = ref Vec.empty in
       let server =
-        invoke_server (fun body ->
-            calls := Vec.push_front !calls body;
-            if Js.String.includes ~search:"thread-api/q" body then
+        invoke_server (fun method_ body ->
+            calls := Vec.push_front !calls (method_ ^ "
+" ^ body);
+            if method_ = "thread-api/q" then
               "[[\"^ \",\"~:db/id\",7,\"~:block/title\",\"foo \
                [[aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa]]\"]]"
-            else if Js.String.includes ~search:"thread-api/pull" body then
+            else if method_ = "thread-api/pull" then
               "[\"^ \
                \",\"~:db/id\",99,\"~:block/uuid\",\"~uaaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"~:block/title\",\"bar\"]"
             else "null")
@@ -2564,12 +2555,12 @@ let () =
 
   test_promise "CLI parity remove page unwraps apply result map" (fun () ->
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/cli-list-pages" body then
+        invoke_server (fun method_ _body ->
+            if method_ = "thread-api/cli-list-pages" then
               "[[\"^ \
                \",\"~:db/id\",190,\"~:block/title\",\"Home\",\"~:block/name\",\"home\",\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000190\"]]"
             else if
-              Js.String.includes ~search:"thread-api/apply-outliner-ops" body
+              method_ = "thread-api/apply-outliner-ops"
             then "[\"^ \",\"~:result\",true]"
             else "null")
       in
@@ -2611,13 +2602,14 @@ let () =
     (fun () ->
       let calls = ref Vec.empty in
       let server =
-        invoke_server (fun body ->
-            calls := Vec.push_front !calls body;
-            if Js.String.includes ~search:"thread-api/cli-list-pages" body then
+        invoke_server (fun method_ body ->
+            calls := Vec.push_front !calls (method_ ^ "
+" ^ body);
+            if method_ = "thread-api/cli-list-pages" then
               "[[\"^ \
                \",\"~:db/id\",190,\"~:block/title\",\"Home\",\"~:block/name\",\"home\",\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000190\"]]"
             else if
-              Js.String.includes ~search:"thread-api/apply-outliner-ops" body
+              method_ = "thread-api/apply-outliner-ops"
             then "[\"^ \",\"~:result\",true]"
             else "null")
       in
@@ -2657,9 +2649,7 @@ let () =
           let ops_call =
             expect_some "apply-outliner-ops call"
               (Vec.find_opt
-                 (fun body ->
-                   Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                     body)
+                 (fun entry -> Js.String.includes ~search:"thread-api/apply-outliner-ops" entry)
                  !calls)
           in
           expect_named_contains "force sends delete-page op" ops_call
@@ -2672,12 +2662,12 @@ let () =
     (fun () ->
       let apply_called = ref false in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/pull" body then
+        invoke_server (fun method_ _body ->
+            if method_ = "thread-api/pull" then
               "[\"^ \
                \",\"~:db/id\",190,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000190\",\"~:block/title\",\"a block\"]"
             else if
-              Js.String.includes ~search:"thread-api/apply-outliner-ops" body
+              method_ = "thread-api/apply-outliner-ops"
             then (
               apply_called := true;
               "[\"^ \",\"~:result\",true]")
@@ -2719,12 +2709,12 @@ let () =
     (fun () ->
       let apply_called = ref false in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/pull" body then
+        invoke_server (fun method_ _body ->
+            if method_ = "thread-api/pull" then
               "[\"^ \
                \",\"~:db/id\",190,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000190\",\"~:block/name\",\"some-page\"]"
             else if
-              Js.String.includes ~search:"thread-api/apply-outliner-ops" body
+              method_ = "thread-api/apply-outliner-ops"
             then (
               apply_called := true;
               "[\"^ \",\"~:result\",true]")
@@ -2767,12 +2757,12 @@ let () =
     (fun () ->
       let captured_apply_body = ref None in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/pull" body then
+        invoke_server (fun method_ body ->
+            if method_ = "thread-api/pull" then
               "[\"^ \
                \",\"~:db/id\",190,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000190\"]"
             else if
-              Js.String.includes ~search:"thread-api/apply-outliner-ops" body
+              method_ = "thread-api/apply-outliner-ops"
             then (
               captured_apply_body := Some body;
               "[\"^ \",\"~:result\",true]")
@@ -2937,11 +2927,11 @@ let () =
 
   test_promise "CLI parity show rejects recycled pages" (fun () ->
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/pull" body then
+        invoke_server (fun method_ _body ->
+            if method_ = "thread-api/pull" then
               "[\"^ \
                \",\"~:db/id\",42,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000042\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]"
-            else if Js.String.includes ~search:"thread-api/q" body then "[]"
+            else if method_ = "thread-api/q" then "[]"
             else "null")
       in
       with_server server (fun base_url ->
@@ -3056,12 +3046,12 @@ let () =
     (fun () ->
       let apply_called = ref false in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/q" body then
+        invoke_server (fun method_ _body ->
+            if method_ = "thread-api/q" then
               "[[\"^ \
                \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]]"
             else if
-              Js.String.includes ~search:"thread-api/apply-outliner-ops" body
+              method_ = "thread-api/apply-outliner-ops"
             then (
               apply_called := true;
               "true")
@@ -3106,12 +3096,12 @@ let () =
     (fun () ->
       let apply_called = ref false in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/pull" body then
+        invoke_server (fun method_ _body ->
+            if method_ = "thread-api/pull" then
               "[\"^ \
                \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]"
             else if
-              Js.String.includes ~search:"thread-api/apply-outliner-ops" body
+              method_ = "thread-api/apply-outliner-ops"
             then (
               apply_called := true;
               "true")
@@ -3156,14 +3146,15 @@ let () =
     (fun () ->
       let apply_calls = ref Vec.empty in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/q" body then
+        invoke_server (fun method_ body ->
+            if method_ = "thread-api/q" then
               "[[\"^ \
                \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]]"
             else if
-              Js.String.includes ~search:"thread-api/apply-outliner-ops" body
+              method_ = "thread-api/apply-outliner-ops"
             then (
-              apply_calls := Vec.push_back !apply_calls body;
+              apply_calls := Vec.push_back !apply_calls (method_ ^ "
+" ^ body);
               "true")
             else "null")
       in
@@ -3220,12 +3211,12 @@ let () =
     (fun () ->
       let apply_called = ref false in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/q" body then
+        invoke_server (fun method_ _body ->
+            if method_ = "thread-api/q" then
               "[[\"^ \
                \",\"~:db/id\",50,\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]]"
             else if
-              Js.String.includes ~search:"thread-api/apply-outliner-ops" body
+              method_ = "thread-api/apply-outliner-ops"
             then (
               apply_called := true;
               "true")
@@ -3272,12 +3263,12 @@ let () =
     (fun () ->
       let apply_called = ref false in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/pull" body then
+        invoke_server (fun method_ _body ->
+            if method_ = "thread-api/pull" then
               "[\"^ \
                \",\"~:db/id\",50,\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]"
             else if
-              Js.String.includes ~search:"thread-api/apply-outliner-ops" body
+              method_ = "thread-api/apply-outliner-ops"
             then (
               apply_called := true;
               "true")
@@ -3323,12 +3314,12 @@ let () =
     (fun () ->
       let apply_called = ref false in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/q" body then
+        invoke_server (fun method_ _body ->
+            if method_ = "thread-api/q" then
               "[[\"^ \
                \",\"~:db/id\",50,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000050\",\"~:block/name\",\"home\",\"~:block/title\",\"Home\",\"~:logseq.property/deleted-at\",1712000000000]]"
             else if
-              Js.String.includes ~search:"thread-api/apply-outliner-ops" body
+              method_ = "thread-api/apply-outliner-ops"
             then (
               apply_called := true;
               "true")
@@ -3378,8 +3369,8 @@ let () =
       let apply_called = ref false in
       let pull_count = ref 0 in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/pull" body then (
+        invoke_server (fun method_ body ->
+            if method_ = "thread-api/pull" then (
               incr pull_count;
               match !pull_count with
               | 1 ->
@@ -3393,7 +3384,7 @@ let () =
                     (Printf.sprintf "unexpected pull %d: %s" !pull_count body);
                   "")
             else if
-              Js.String.includes ~search:"thread-api/apply-outliner-ops" body
+              method_ = "thread-api/apply-outliner-ops"
             then (
               apply_called := true;
               "true")
@@ -3981,10 +3972,9 @@ let () =
               id uuid
           in
           let server =
-            invoke_server (fun body ->
+            invoke_server (fun method_ body ->
                 if
-                  Js.String.includes ~search:"thread-api/apply-outliner-ops"
-                    body
+                  method_ = "thread-api/apply-outliner-ops"
                 then
                   "[\"^ \",\"~:cli/created-block-ids\",[801,"
                   ^ (if missing_child then "null" else "802")
@@ -4168,8 +4158,8 @@ let () =
      insert target" (fun () ->
       let pull_count = ref 0 in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/pull" body then (
+        invoke_server (fun method_ _body ->
+            if method_ = "thread-api/pull" then (
               incr pull_count;
               match !pull_count with
               | 1 ->
@@ -4177,7 +4167,7 @@ let () =
                    \",\"~:db/id\",627,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000627\"]"
               | _ -> "null")
             else if
-              Js.String.includes ~search:"thread-api/apply-outliner-ops" body
+              method_ = "thread-api/apply-outliner-ops"
             then "null"
             else "null")
       in
@@ -4458,20 +4448,19 @@ let () =
       let request_called = ref false in
       let asset_uuid = "00000000-0000-4000-8000-000000000abc" in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/pull" body then (
+        invoke_server (fun method_ body ->
+            if method_ = "thread-api/pull" then (
               expect_named_contains "uuid lookup" body asset_uuid;
               "[\"^ \
                \",\"~:db/id\",123,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000abc\",\"~:block/tags\",[[\"^ \
                \",\"~:db/ident\",\"~:logseq.class/Asset\"]],\"~:logseq.property.asset/type\",\"png\",\"~:logseq.property.asset/checksum\",\"sha\",\"~:logseq.property.asset/remote-metadata\",[\"^ \
                \"]]")
-            else if Js.String.includes ~search:"thread-api/db-sync-status" body
+            else if method_ = "thread-api/db-sync-status"
             then
               "[\"^ \
                \",\"~:repo\",\"logseq_db_demo\",\"~:graph-id\",\"graph-id\",\"~:ws-state\",\"~:open\"]"
             else if
-              Js.String.includes
-                ~search:"thread-api/db-sync-request-asset-download" body
+              method_ = "thread-api/db-sync-request-asset-download"
             then (
               request_called := true;
               expect_named_contains "download request uuid" body asset_uuid;
@@ -4526,19 +4515,18 @@ let () =
       let request_called = ref false in
       let asset_uuid = "00000000-0000-4000-8000-000000000abc" in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/pull" body then
+        invoke_server (fun method_ _body ->
+            if method_ = "thread-api/pull" then
               "[\"^ \
                \",\"~:db/id\",123,\"~:block/uuid\",\"~u00000000-0000-4000-8000-000000000abc\",\"~:block/tags\",[[\"^ \
                \",\"~:db/ident\",\"~:logseq.class/Asset\"]],\"~:logseq.property.asset/type\",\"png\",\"~:logseq.property.asset/checksum\",\"sha\",\"~:logseq.property.asset/remote-metadata\",[\"^ \
                \"]]"
-            else if Js.String.includes ~search:"thread-api/db-sync-status" body
+            else if method_ = "thread-api/db-sync-status"
             then
               "[\"^ \
                \",\"~:repo\",\"logseq_db_demo\",\"~:graph-id\",\"graph-id\",\"~:ws-state\",\"~:stopped\"]"
             else if
-              Js.String.includes
-                ~search:"thread-api/db-sync-request-asset-download" body
+              method_ = "thread-api/db-sync-request-asset-download"
             then (
               request_called := true;
               "[\"^ \",\"~:result\",true]")
@@ -4595,12 +4583,11 @@ let () =
         let root = temp_dir ("logseq-cli-sync-asset-" ^ label ^ "-") in
         let request_called = ref false in
         let server =
-          invoke_server (fun body ->
-              if Js.String.includes ~search:"thread-api/pull" body then
+          invoke_server (fun method_ _body ->
+              if method_ = "thread-api/pull" then
                 asset_transit
               else if
-                Js.String.includes
-                  ~search:"thread-api/db-sync-request-asset-download" body
+                method_ = "thread-api/db-sync-request-asset-download"
               then (
                 request_called := true;
                 "[\"^ \",\"~:result\",true]")
@@ -5803,7 +5790,7 @@ let () =
   test_promise "CLI parity EDN export rejects before any worker RPC" (fun () ->
       let calls = ref 0 in
       let server =
-        invoke_server (fun _ ->
+        invoke_server (fun _method_ _body ->
             incr calls;
             "null")
       in
@@ -5841,8 +5828,8 @@ let () =
     (fun () ->
       let run_validate response_transit assert_result =
         let server =
-          invoke_server (fun body ->
-              if Js.String.includes ~search:"thread-api/validate-db" body then
+          invoke_server (fun method_ _body ->
+              if method_ = "thread-api/validate-db" then
                 response_transit
               else "null")
         in
@@ -5895,8 +5882,8 @@ let () =
     "CLI parity graph validate error includes structured errors context"
     (fun () ->
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/validate-db" body then
+        invoke_server (fun method_ _body ->
+            if method_ = "thread-api/validate-db" then
               "[\"^ \",\"~:errors\",[[\"^ \",\"~:entity\",[\"^ \
                \",\"~:db/id\",1],\"^0\",[\"^ \",\"~:foo\",[\"bad\"]]]]]"
             else "null")
@@ -5982,8 +5969,8 @@ let () =
     (fun () ->
       let q_called = ref false in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/q" body then (
+        invoke_server (fun method_ body ->
+            if method_ = "thread-api/q" then (
               q_called := true;
               expect_named_contains "graph info repo" body "logseq_db_demo";
               expect_named_contains "graph info query namespace" body
@@ -6097,9 +6084,10 @@ let () =
       let root = temp_dir "logseq-cli-backup-create-" in
       let invoke_calls = ref Vec.empty in
       let server =
-        invoke_server (fun body ->
-            invoke_calls := Vec.push_front !invoke_calls body;
-            if Js.String.includes ~search:"thread-api/backup-db-sqlite" body
+        invoke_server (fun method_ body ->
+            invoke_calls := Vec.push_front !invoke_calls (method_ ^ "
+" ^ body);
+            if method_ = "thread-api/backup-db-sqlite"
             then (
               let tmp_path = invoke_arg_string body 1 in
               mkdir_p (Filename.dirname tmp_path);
@@ -6165,8 +6153,8 @@ let () =
         Node.Path.join [| root; "graphs"; "demo"; "backup"; backup_name |]
       in
       let server =
-        invoke_server (fun body ->
-            if Js.String.includes ~search:"thread-api/backup-db-sqlite" body
+        invoke_server (fun method_ _body ->
+            if method_ = "thread-api/backup-db-sqlite"
             then failwith "snapshot failed"
             else "null")
       in
@@ -6241,9 +6229,10 @@ let () =
       write_file other_backup "other";
       let calls = ref Vec.empty in
       let server =
-        invoke_server (fun body ->
-            calls := Vec.push_front !calls body;
-            if Js.String.includes ~search:"thread-api/import-db-binary" body
+        invoke_server (fun method_ body ->
+            calls := Vec.push_front !calls (method_ ^ "
+" ^ body);
+            if method_ = "thread-api/import-db-binary"
             then "[\"^ \",\"~:ok\",true]"
             else "null")
       in
@@ -6311,8 +6300,7 @@ let () =
           expect_bool "restore ok" false (Cli_result.is_error restore_result);
           expect_bool "restore invokes import" true
             (Vec.exists
-               (fun body ->
-                 Js.String.includes ~search:"thread-api/import-db-binary" body)
+               (fun entry -> Js.String.includes ~search:"thread-api/import-db-binary" entry)
                !calls);
           let* missing_remove =
             effect_to_promise
@@ -6347,15 +6335,16 @@ let () =
       write_file import_sqlite "sqlite";
       let calls = ref Vec.empty in
       let server =
-        invoke_server (fun body ->
-            calls := Vec.push_front !calls body;
-            if Js.String.includes ~search:"thread-api/backup-db-sqlite" body
+        invoke_server (fun method_ body ->
+            calls := Vec.push_front !calls (method_ ^ "
+" ^ body);
+            if method_ = "thread-api/backup-db-sqlite"
             then (
               let path = invoke_arg_string body 1 in
               mkdir_p (Filename.dirname path);
               write_file path "sqlite-copy";
               "[\"^ \",\"~:ok\",true]")
-            else if Js.String.includes ~search:"thread-api/export-edn" body then (
+            else if method_ = "thread-api/export-edn" then (
               let args =
                 expect_some "export args" (Edn_util.as_seq (invoke_args body))
               in
@@ -6421,10 +6410,10 @@ let () =
                     (Edn_util.get options "graph-options")
               | value -> fail_test ("unexpected export type: " ^ value));
               "[\"^ \",\"~:exported\",true]")
-            else if Js.String.includes ~search:"thread-api/import-edn" body then
+            else if method_ = "thread-api/import-edn" then
               "[\"^ \",\"~:ok\",true]"
             else if
-              Js.String.includes ~search:"thread-api/import-db-binary" body
+              method_ = "thread-api/import-db-binary"
             then "[\"^ \",\"~:ok\",true]"
             else "null")
       in
@@ -7646,15 +7635,14 @@ let () =
 
   test_promise
     "CLI parity transport thread-api invoke sends transit args and decodes \
-     resultTransit" (fun () ->
+     bare transit result" (fun () ->
       let request_count = ref 0 in
       let large_int = 1_773_666_723_828L in
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun method_ body ->
             incr request_count;
-            expect_named_contains "invoke method" body "thread-api/q";
+            assert_true "invoke method" (method_ = "thread-api/q") method_;
             expect_named_contains "invoke repo" body "logseq_db_alpha";
-            expect_named_contains "invoke args transit field" body "argsTransit";
             let args =
               expect_some "invoke args" (Edn_util.as_seq (invoke_args body))
             in
@@ -7715,7 +7703,7 @@ let () =
     "CLI parity transport keeps prefixed symbol-looking strings as strings"
     (fun () ->
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun _method_ body ->
             let args =
               expect_some "invoke args" (Edn_util.as_seq (invoke_args body))
             in
@@ -7751,7 +7739,7 @@ let () =
     "CLI parity transport thread-api invoke decodes cached keyword vectors"
     (fun () ->
       let server =
-        invoke_server (fun body ->
+        invoke_server (fun _method_ body ->
             expect_named_contains "invoke method" body "thread-api/q";
             "[\"~:block/uuid\",[\"^0\",\"x\"]]")
       in

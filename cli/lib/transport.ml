@@ -89,33 +89,28 @@ let request ?timeout_span method_ uri ~headers ~body =
 
 let method_name method_ = Edn_util.keyword_to_string method_ |> String.trim
 
-let invoke_body method_ args =
-  let args_transit = transit_json_of_value (Edn_util.vector_vec args) in
-  Json_util.string_of_string_fields
-    (Vec.of_array
-       [| ("method", method_name method_); ("argsTransit", args_transit) |])
+(* the wire speaks bare transit both ways: the method travels as a
+   percent-encoded query parameter, the request body is exactly the
+   argsTransit string, and a success body is exactly the result transit —
+   no JSON envelope on either side *)
+let invoke_body args = transit_json_of_value (Edn_util.vector_vec args)
 
 let invoke config method_ args =
   let base_url = normalize_base_url config.base_url in
   let stage = "transport.invoke:" ^ method_name method_ in
   Profile_types.time config.profile_session stage (fun () ->
       Cli_effect.map
-        (fun (_response, body) ->
-          match Json_util.object_of_json_string body with
-          | Some object_ -> (
-              match Json_util.string_field object_ "resultTransit" with
-              | Some result_transit -> value_of_transit_string result_transit
-              | None -> Edn_util.nil)
-          | None -> Edn_util.nil)
+        (fun (_response, body) -> value_of_transit_string body)
         (request ~timeout_span:config.timeout_span Fetch.Post
-           (base_url ^ "/v1/invoke")
+           (base_url ^ "/v1/invoke?method="
+            ^ Js.Global.encodeURIComponent (method_name method_))
            ~headers:
              (Vec.of_array
                 [|
-                  ("Content-Type", "application/json");
-                  ("Accept", "application/json");
+                  ("Content-Type", "application/transit+json");
+                  ("Accept", "application/transit+json");
                 |])
-           ~body:(invoke_body method_ args)))
+           ~body:(invoke_body args)))
 
 let repo_value repo = Edn_util.string (Cli_primitive.string_of_repo repo)
 

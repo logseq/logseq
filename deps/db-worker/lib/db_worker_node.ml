@@ -94,6 +94,18 @@ let send_text (res : Http_server.res) (status : int) (text : string) : unit =
   Http_server.write res text;
   Http_server.res_end res
 
+(* /v1/invoke speaks bare transit both ways: the request body is exactly
+   the argsTransit string the internal invoke layer consumes (the method
+   travels as a percent-encoded query parameter), and a success response
+   is exactly the resultTransit string the invoke produced. Nothing is
+   re-encoded or embedded in a second envelope on either side. *)
+let send_transit (res : Http_server.res) (status : int) (payload : string) :
+    unit =
+  Http_server.write_head res ~status
+    ~headers:(response_headers [ "Content-Type", "application/transit+json" ]);
+  Http_server.write res payload;
+  Http_server.res_end res
+
 let smap (kvs : (string * Wire.t) list) : Wire.t =
   Wire.Map (List.map (fun (k, v) -> Wire.String k, v) kvs)
 
@@ -458,9 +470,11 @@ let log_invoke_error (res : Http_server.res) (error : exn)
     ; "error", Printexc.to_string error
     ; "message", message
     ; "method", Option.value method_label ~default:"" ];
-  send_json res status
-    (smap [ "ok", Wire.Bool false
-          ; "error", smap [ "code", code; "message", Wire.String message ] ])
+  send_transit res status
+    (Transit_codec.to_string
+       (Wire.Map
+          [ Wire.Keyword "code", code
+          ; Wire.Keyword "message", Wire.String message ]))
 
 (* assert-lock-owner! — lifecycle/assertOwnership on the admission,
    JS errors rethrown as {:code :repo-locked}. *)
@@ -499,7 +513,7 @@ let handle_import_db_binary (proxy : proxy) (bound_repo : string)
          in
          match repo_error ~method_str args_for_validation bound_repo with
          | Some (status, error) ->
-             send_json res status (smap [ "ok", Wire.Bool false; "error", error ]);
+             send_transit res status (Transit_codec.to_string error);
              E.pure ()
          | None ->
              assert_lock_owner ();
@@ -507,45 +521,28 @@ let handle_import_db_binary (proxy : proxy) (bound_repo : string)
                (invoke_binary ~proxy ~method_str
                   ~method_label:method_str ~repo ~payload:binary)
                (fun result ->
-                  send_json res 200
-                    (smap
-                       [ "ok", Wire.Bool true
-                       ; "resultTransit",
-                         Wire.String (Transit_codec.to_string result) ]);
+                  send_transit res 200 (Transit_codec.to_string result);
                   E.pure ())))
     (fun error -> log_invoke_error res error (Some method_str); E.pure ())
 
 let handle_invoke (proxy : proxy) (bound_repo : string)
-    (req : Http_server.req) (res : Http_server.res) : unit E.t =
+    (parsed_url : Node_url.t) (req : Http_server.req)
+    (res : Http_server.res) : unit E.t =
+  let method_str =
+    match Node_url.search_param parsed_url "method" with
+    | Some m -> m
+    | None -> ""
+  in
   E.catch
     (E.bind (Http_server.read_body req) (fun body ->
-         let payload = Json.parse body in
-         let get k = Wire.get k payload in
-         let method_w = get "method" in
-         let method_str =
-           match method_w with
-           | Some (Wire.String s) -> s
-           | Some (Wire.Keyword s) -> s
-           | _ -> ""
-         in
-         let args' =
-           match get "argsTransit", get "args" with
-           | Some (Wire.String t), _ -> `Transit t
-           | Some w, _ -> `Wire w
-           | None, Some a -> `Wire a
-           | None, None -> `Wire Wire.Nil
-         in
+         (* the body is exactly the argsTransit string consumed by the
+            internal invoke layer — no envelope, no re-encoding *)
+         let args_transit = body in
+         let args_for_validation = Transit_codec.of_string body in
          E.catch
-           (E.bind (E.pure args') (fun args' ->
-                let args_transit, args_for_validation =
-                  match args' with
-                  | `Transit t -> (t, Transit_codec.of_string t)
-                  | `Wire w -> (Transit_codec.to_string w, w)
-                in
-                match repo_error ~method_str args_for_validation bound_repo with
+           (match repo_error ~method_str args_for_validation bound_repo with
             | Some (status, error) ->
-                send_json res status
-                  (smap [ "ok", Wire.Bool false; "error", error ]);
+                send_transit res status (Transit_codec.to_string error);
                 E.pure ()
             | None ->
                 if not (List.mem method_str non_repo_methods) then
@@ -554,11 +551,8 @@ let handle_invoke (proxy : proxy) (bound_repo : string)
                   (invoke_transit ~proxy ~method_str ~method_label:method_str
                      ~args_transit)
                   (fun result ->
-                     send_json res 200
-                       (smap
-                          [ "ok", Wire.Bool true
-                          ; "resultTransit", Wire.String result ]);
-                     E.pure ())))
+                     send_transit res 200 result;
+                     E.pure ()))
            (fun error ->
               log_invoke_error res error (Some method_str);
               E.pure ())))
@@ -686,7 +680,8 @@ let handle_request (proxy : proxy) ~(bound_repo : string)
       handle_import_db_binary proxy bound_repo parsed_url req res
     else (send_text res 405 "method-not-allowed"; E.pure ())
   else if request_path = "/v1/invoke" then
-    if http_method = "POST" then handle_invoke proxy bound_repo req res
+    if http_method = "POST" then
+      handle_invoke proxy bound_repo parsed_url req res
     else (send_text res 405 "method-not-allowed"; E.pure ())
   else if url = "/v1/shutdown" then
     if http_method = "POST" then (handle_shutdown stop_fn res; E.pure ())
