@@ -610,6 +610,7 @@ let health_payload ~(bound_repo : string) ~(host : string)
       Wire.String
         (Db_worker_daemon.normalize_owner_source (Wire.String owner_source))
     ; "ownership-protocol", Wire.String "sqlite-v1"
+    ; "invoke-protocol", Wire.String "bare-transit-v1"
     ; "ticket",
       (match !admission with
        | Some rt ->

@@ -424,12 +424,18 @@ let daemon_health ~pid ~port =
           if p = "" || Filename.is_relative p then invalid_arg "daemon storage";
           Unix.realpath p
         in
+        (* an invoke-protocol mismatch (a pre-upgrade daemon still
+           running) is reported through the same fingerprint slot so the
+           caller recycles the incompatible daemon and spawns a fresh one *)
+        let compatible =
+          member "invoke-protocol" health = `String "bare-transit-v1"
+        in
         if member "status" health = `String "ready"
            && member "pid" health = `Int pid && member "port" health = `Int port
         then
           let fingerprint =
             match member "embedding-config-fingerprint" health with
-            | `String fingerprint -> Some fingerprint
+            | `String fingerprint when compatible -> Some fingerprint
             | _ -> None
           in
           Some
