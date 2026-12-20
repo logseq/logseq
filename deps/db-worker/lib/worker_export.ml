@@ -60,11 +60,15 @@ let context_of_value (v : value) : Export_file.context =
    transform-content's {:or {include-properties? true}}). *)
 let tree_opts_of_value (v : value) : Export_file.tree_opts =
   let m = Sqlite_build.bm_of_value v in
+  (* Mixed clipboard selections need page titles as roots above their children,
+     just like a page linked into an outline. *)
+  let include_pages = Clj_value.truthy (Clj_value.map_get v "include-page-content?") in
   { Export_file.default_tree_opts with
-    init_level =
+    link = include_pages
+  ; init_level =
       (match Sqlite_build.bm_get_opt m "init-level" with
        | Some (Int64 n) -> Datascript.Util.int64_to_int n
-       | _ -> None)
+       | _ -> if include_pages then Some 1 else None)
   ; open_blocks_only =
       (match Sqlite_build.bm_get_opt m "open-blocks-only?" with
        | Some v -> Sqlite_build.truthy v
@@ -183,7 +187,7 @@ let get_blocks_export_data (db : db) (root_block_uuids_or_page_uuid : value)
           | Some u -> Export_file.block_to_content db ~block_uuid:u ~opts ~ctx
           | None -> "")
       | None -> "")
-    else if selection.all_pages then
+    else if selection.all_pages && not opts.link then
       (* all pages => just send page titles; cljs (str nil) => "" in the join *)
       String.concat "\n"
         (List.map
@@ -220,7 +224,7 @@ let get_blocks_export_tree db (root_block_uuids_or_page_uuid : value)
       match uuid_of_v (List.hd selection.root_block_uuids) with
       | Some u -> Export_file.structured_tree db ~block_uuid:u ~opts ~ctx
       | None -> []
-    else if selection.all_pages then
+    else if selection.all_pages && not opts.link then
       List.filter_map
         (fun (e : entity option) ->
           match e with
@@ -305,7 +309,8 @@ let export_blocks_as_format (db : db) (root_block_uuids_or_page_uuid : value)
   let opts_v =
     Map
       [ Keyword "open-blocks-only?", Bool open_blocks_only
-      ; Keyword "include-properties?", Bool include_properties ]
+      ; Keyword "include-properties?", Bool include_properties
+      ; Keyword "include-page-content?", Clj_value.map_get options_v "include-page-content?" ]
   in
   let format_string = function Keyword f | String f -> f | _ -> "markdown" in
   match format_type with

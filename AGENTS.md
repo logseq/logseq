@@ -1,5 +1,7 @@
 # Repository Guidelines
 
+For OCaml Unicode, text encoding, offsets, casing, escaping, hashing or truncation, load [ocaml-unicode](.agents/skills/ocaml-unicode/SKILL.md) before editing or reviewing.
+
 ## Build, Test, and Development Commands
 - `bb dev:lint-and-test` runs linters and unit tests.
 - `bb dev:test -v <namespace/testcase-name>` runs a single unit test (example: `bb dev:test -v logseq.some-test/foo`).

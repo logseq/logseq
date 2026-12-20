@@ -150,11 +150,7 @@ let journal_day_local_range_ms (day : int) (future_days : int)
    common-util/capitalize-all *)
 let capitalize_all (s : string) : string =
   String.split_on_char ' ' s
-  |> List.map (fun w ->
-         if w = "" then w
-         else
-           Unicode.uppercase (String.sub w 0 1)
-           ^ Unicode.lowercase (String.sub w 1 (String.length w - 1)))
+  |> List.map Unicode.capitalize
   |> String.concat " "
 
 let month_short =

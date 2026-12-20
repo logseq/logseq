@@ -750,7 +750,7 @@ let empty_value_button ?data_attrs row ~on_press () : t =
        ~data_attrs:(edit_attrs (Option.value data_attrs ~default:[])) ~on_press [icon_el])
 
 (* text/number cell: ghost button <-> autofocused text_field *)
-let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ?(table_view = false) ctx row : t =
+let scalar_edit_cell ?bind_edit ?(jump_target = true) ?(bottom_pill = false) ?(table_view = false) ctx row : t =
  Lui_elements.scoped (fun context ->
   let sched = context.Lui_ui.ui_scheduler in
   let ident = D.row_ident row |> Option.value ~default:"" in
@@ -793,6 +793,7 @@ let scalar_edit_cell ?(jump_target = true) ?(bottom_pill = false) ?(table_view =
     close_editor := commit;
     if steal then !(Editor_state.close_block_editor) ()
   in
+  Option.iter (fun bind -> bind context.Lui_ui.ui_scope (open_editor ~steal:true)) bind_edit;
   if Runtime.signal_get editing then (
     if not (has_active_edit ctx row) then add_active_edit ctx row;
     close_editor := commit);
@@ -2366,7 +2367,7 @@ let with_refresh ~table_view ctx =
   { ctx with refresh }
 
 (* Panel and pill controls have different hover boundaries. *)
-let rec view ?panel_active ?(jump_target = true) ?(positioned = false) ?(table_view = false)
+let rec view ?bind_edit ?panel_active ?(jump_target = true) ?(positioned = false) ?(table_view = false)
     ?(compact = false)
     ?(bottom_pill = false) ?(bottom_expanded = false) ?(positioned_icon_size = 18.)
     ?(panel_indent = false) ~(hover : bool Signal.state option)
@@ -2414,7 +2415,7 @@ let rec view ?panel_active ?(jump_target = true) ?(positioned = false) ?(table_v
     | "checkbox" -> checkbox_view ~jump_target ctx row'
     | "number" ->
         if D.row_many row then many_number_values_view ~jump_target ctx row'
-        else scalar_edit_cell ~jump_target ~bottom_pill ~table_view ctx row'
+        else scalar_edit_cell ?bind_edit ~jump_target ~bottom_pill ~table_view ctx row'
     | "date" | "datetime" ->
         date_view ?panel_active ~jump_target ~bottom_pill ~bottom_expanded
           ~raw_value:(D.row_value row) ~hover ctx row'

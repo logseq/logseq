@@ -12,38 +12,6 @@
    00000002-2737-8382-7000-000000000000 and
    00000004-1294-7765-6000-000000000000. *)
 
-(* UTF-8 -> UTF-16 code units (surrogate pairs for code points > 0xFFFF),
-   which is what cljs string iteration yields. *)
-let utf16_units (s : string) : int list =
-  let n = String.length s in
-  let rec decode i acc =
-    if i >= n then List.rev acc
-    else
-      let b = Char.code s.[i] in
-      if b < 0x80 then decode (i + 1) (b :: acc)
-      else if b < 0xE0 then
-        let cp = ((b land 0x1F) lsl 6) lor (Char.code s.[i + 1] land 0x3F) in
-        decode (i + 2) (cp :: acc)
-      else if b < 0xF0 then
-        let cp =
-          ((b land 0x0F) lsl 12)
-          lor ((Char.code s.[i + 1] land 0x3F) lsl 6)
-          lor (Char.code s.[i + 2] land 0x3F)
-        in
-        decode (i + 3) (cp :: acc)
-      else
-        let cp =
-          ((b land 0x07) lsl 18)
-          lor ((Char.code s.[i + 1] land 0x3F) lsl 12)
-          lor ((Char.code s.[i + 2] land 0x3F) lsl 6)
-          lor (Char.code s.[i + 3] land 0x3F)
-        in
-        let hi = 0xD800 + ((cp - 0x10000) lsr 10) in
-        let lo = 0xDC00 + ((cp - 0x10000) land 0x3FF) in
-        decode (i + 4) (lo :: hi :: acc)
-  in
-  decode 0 []
-
 (* murmur3 hashUnencodedChars (clojure.lang.Murmur3). *)
 let hash_unencoded_chars (s : string) : int =
   let i32 = Int32.logand in
@@ -57,7 +25,7 @@ let hash_unencoded_chars (s : string) : int =
     Int32.shift_left h1 13 |> Int32.logor (Int32.shift_right_logical h1 19)
     |> fun r -> Int32.add (Int32.mul r 5l) 0xe6546b64l
   in
-  let units = Array.of_list (utf16_units s) in
+  let units = Unicode.utf16_units s in
   let n = Array.length units in
   let h = ref 0l in
   let i = ref 1 in
@@ -108,9 +76,9 @@ let m3_hash_int i =
    units. hash-symbol hashes the namespace with this, and (hash "s") wraps it
    in m3-hash-int. *)
 let hash_string_java (s : string) : int32 =
-  List.fold_left
+  Array.fold_left
     (fun h u -> Int32.add (Int32.mul 31l h) (Int32.of_int u))
-    0l (utf16_units s)
+    0l (Unicode.utf16_units s)
 
 (* cljs (hash "s") = m3-hash-int (hash-string s) *)
 let hash_string (s : string) : int =
