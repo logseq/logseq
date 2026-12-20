@@ -437,8 +437,9 @@ let the_ws_drag = {
 
 (* each header tab is a workspace: click switches, drag reorders
    (Rex-style live reorder against slots frozen at drag start), × closes
-   (except the last one), middle-click closes. The × is hover-revealed
-   like Rex: its width is always reserved so the label never shifts *)
+   (except the last one), middle-click closes. Dia-style: the active tab
+   always shows its ×, background tabs reveal it only on hover with no
+   width reserved while hidden, so inactive tabs pack tight *)
 let workspace_tab st (w : L.workspace) ~active =
   let key = Printf.sprintf "ws-%d" w.ws_id in
   let title =
@@ -494,11 +495,11 @@ let workspace_tab st (w : L.workspace) ~active =
     Ui_components.with_props
       [ Ui_components.Prop.overflow `hidden ]
       (row ~key ~accessibility_identifier:key
-         ~cross:`center ~height:26 ~padding_horizontal:12 ~corner_radius:13
+         ~cross:`center ~height:26 ~padding_horizontal:10 ~corner_radius:13
          ~border_width:(if active then 1 else 0)
          ~border_color:(if active then "hsl(var(--foreground) / 0.09)" else "transparent")
-         ~max_width:180
-         ~transition:"background-color 150ms ease-out, layout 150ms ease-out"
+         ~max_width:180 ~shrink:1. ~min_width:0
+         ~transition:"background-color 180ms ease-out, layout 180ms ease-out"
          ~background:(reactive (fun l hov ->
            if l.L.active_ws = w.ws_id then "var(--ls-primary-background-color, hsl(var(--background)))"
            else if hov then "hsl(var(--foreground) / 0.06)"
@@ -542,21 +543,22 @@ let workspace_tab st (w : L.workspace) ~active =
              [ text ~key:"t" ~value:title
                  ~font_size:"0.75rem" ~line_height:"1.125rem" ~white_space:`nowrap
                  ~truncate:true ~min_width:0 ~text_overflow:`ellipsis
-                 ~transition:"color 150ms ease-out"
-                 ~foreground:
-                   (if active then "var(--ls-primary-text-color)"
-                    else "hsl(var(--muted-foreground))")
+                 ~transition:"color 180ms ease-out"
+                 ~foreground:"var(--ls-primary-text-color)"
                  []
              ; box ~key:"spc" ~grow:1. ~width:2 ~height:0 [] ]
          ; reactive
              (fun (l : L.t) hov ->
-               if List.length l.L.workspaces <= 1 then box ~key:"wx-no" ~width:0 ~height:0 []
+               (* Dia: the active tab always carries its close button;
+                  background tabs are bare text until hovered, and the ×
+                  reserves no width while hidden so tabs pack tight *)
+               if List.length l.L.workspaces <= 1 || (not active && not hov) then
+                 box ~key:"wx-no" ~width:0 ~height:0 []
                else
-                 box ~key:"wxw" ~shrink:0. ~width:20 ~height:24
+                 box ~key:"wxw" ~shrink:0. ~width:18 ~height:24
                    ~main:`center ~cross:`center
-                   ~opacity:(if hov then 1.0 else 0.0)
                    [ Ui_components.icon_button ~key:"wx" ~variant:`ghost ~size:`icon
-                       ~width:16 ~height:16 ~padding:2 ~corner_radius:4
+                       ~width:16 ~height:16 ~padding:2 ~corner_radius:8
                        ~label:(t "ui/close-tab") ~icon:(`app "x")
                        ~foreground:"hsl(var(--muted-foreground))"
                        ~on_press:(fun _ -> Layout_state.close_workspace st w.ws_id) [] ])
@@ -567,7 +569,7 @@ let workspace_tab st (w : L.workspace) ~active =
 let main_tab_strip st : t =
   reactive
     (fun (layout : L.t) _gen ->
-      row ~key:"ws-strip" ~height:32 ~min_height:32 ~cross:`center ~gap:4
+      row ~key:"ws-strip" ~height:32 ~min_height:32 ~cross:`center ~gap:2
         ~padding_horizontal:4
         ~style_class:"ls-tab-strip"
         (List.map
