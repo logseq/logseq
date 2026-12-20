@@ -558,11 +558,14 @@
            grouped?
            id-prefix
            item-props-fn
+           combobox-input-fn
            pinned]
     :as opts}]
   ;; A caller that handles the keys itself passes `:*current-idx`, the
   ;; atom it moves the chosen row with; no shortcut handler is installed
   ;; then. `:item-props-fn` (fn [item idx chosen?]) adds attributes to a row.
+  ;; `:combobox-input-fn` returns the input whose aria-activedescendant names
+  ;; the chosen row, set as it's drawn chosen.
   ;; `:pinned` {:id any :item? (fn [item])} is a pick that stays the chosen
   ;; row while `matched` changes under it (a select clearing its query,
   ;; then re-sorting once the pick is saved): its item's row wherever it
@@ -600,6 +603,14 @@
              (when (and (or pinned-idx dropped?)
                         (not= chosen-idx @*current-idx))
                (reset! *current-idx chosen-idx))))
+        _ (hooks/use-layout-effect!
+           (fn []
+             (when-let [^js input (when combobox-input-fn (combobox-input-fn))]
+               (if-let [^js row (when (<= 0 chosen-idx)
+                                  (some-> (hooks/deref *root)
+                                          (.querySelector (str "#" (or id-prefix "ac") "-" chosen-idx))))]
+                 (.setAttribute input "aria-activedescendant" (.-id row))
+                 (.removeAttribute input "aria-activedescendant")))))
         _ (hooks/use-layout-effect!
            (fn []
              (when (and pinned-idx (<= 0 pinned-idx))

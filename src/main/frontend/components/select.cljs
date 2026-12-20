@@ -177,6 +177,7 @@
   (shortcut/use-disable-all-shortcuts!)
   (let [*input (hooks/use-memo #(atom "") [])
         *toggle (hooks/use-memo #(atom nil) [])
+        listbox-id (hooks/use-memo #(str "ls-select-" (random-uuid)) [])
         ;; the picks not yet saved, shown at once (see choose-result!)
         *picks (hooks/use-memo #(atom []) [])
         ;; the last pick, kept the highlighted row (see choose-result!)
@@ -370,6 +371,14 @@
                                    (when on-key-down
                                      (on-key-down e))))))
                       input-opts*)
+        ;; the input names the list it controls and its highlighted row
+        input-opts' (if dropdown?
+                      input-opts'
+                      (merge {:role "combobox"
+                              :aria-expanded true
+                              :aria-controls listbox-id
+                              :aria-autocomplete "list"}
+                             input-opts'))
         input-container (or
                          input-container
                          (search-input *input
@@ -383,19 +392,27 @@
                                  (ui/loading (t :ui/loading))]
                                 [:div
                                  {:class (when (seq search-result) "py-1")}
-                                 (combobox/combobox
-                                  search-result
-                                  {:show-search-input? true
-                                   :show-separator? false
-                                   :grouped? grouped?
-                                   :width :default
-                                   :item-render item-cp
-                                   :item-renderer-config (when (not item-cp)
-                                                           (create-item-renderer-config multiple-choices? selected-choices extract-chosen-fn))
-                                   :on-chosen choose-result!
-                                   :pinned (when pin-awaited?
-                                             {:id (:id pinned) :item? pin-item?})
-                                   :empty-placeholder (empty-placeholder t)})
+                                 [:div {:role "listbox"
+                                        :id listbox-id}
+                                  (combobox/combobox
+                                   search-result
+                                   {:show-search-input? true
+                                    :show-separator? false
+                                    :grouped? grouped?
+                                    :width :default
+                                    :item-render item-cp
+                                    :item-renderer-config (when (not item-cp)
+                                                            (create-item-renderer-config multiple-choices? selected-choices extract-chosen-fn))
+                                    :item-props-fn (fn [item _idx chosen?]
+                                                     {:role "option"
+                                                      :aria-selected chosen?
+                                                      :aria-checked (when multiple-choices?
+                                                                      (contains? selected-choices (extract-chosen-fn item)))})
+                                    :combobox-input-fn #(js/document.querySelector (str "input[aria-controls=\"" listbox-id "\"]"))
+                                    :on-chosen choose-result!
+                                    :pinned (when pin-awaited?
+                                              {:id (:id pinned) :item? pin-item?})
+                                    :empty-placeholder (empty-placeholder t)})]
 
                                  (when (and multiple-choices? (fn? on-apply))
                                    [:div.p-4 (ui/button (t :ui/apply)
