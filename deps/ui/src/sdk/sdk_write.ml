@@ -1241,15 +1241,18 @@ let upsert_nodes a b _c _d =
   let ops = list_items (arg_wire a) in
   let opts = arg_map b in
   let dry_run = opt_bool "dry-run" opts || opt_bool "dryRun" opts in
+  (* capture the target repo before the first await — reading it after an
+     async boundary could target a graph the user switched to mid-flight *)
+  let origin_repo = repo () in
   let* edn =
     Runtime.invoke2 "thread-api/api-build-upsert-nodes-edn"
-      (Wire.String (repo ()))
+      (Wire.String origin_repo)
       (Wire.Array ops)
   in
   let* result =
     if dry_run then Js.Promise.resolve Wire.Nil
     else
-      apply_op "batch-import-edn"
+      apply_op_for_repo ~origin:Sdk origin_repo "batch-import-edn"
         [ edn; Wire.Map [ (Wire.kw "validate-scope", Wire.Keyword "tx") ] ]
   in
   (match Wire.get result "error" with
