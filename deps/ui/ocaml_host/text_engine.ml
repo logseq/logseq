@@ -332,6 +332,17 @@ let is_code_editor store id =
   Lui_store.kind store id = "textarea"
   && Lui_query.data_attr store id "data-native-code-editor" = Some "true"
 
+(* Calc output rows align with logical source lines; wrapping the input
+   would break that correspondence. *)
+let nowrap_code_editor store id =
+  is_code_editor store id
+  && Lui_query.data_attr store id "data-lang" = Some "calc"
+
+(* The per-instance wrap override and user config resolve inside the
+   CodeMirror runtime; a disabled wrap keeps the host layout unwrapped. *)
+let wrap_disabled store id =
+  is_code_editor store id && Logseq_codemirror.wraps id = Some false
+
 let gutter_inset store id =
   if not (is_code_editor store id) then 0.
   else
@@ -988,7 +999,8 @@ let text_layout ?(display_only = false) t id (r : Lui_scene.rect) s =
   let wrap_w =
     if r.w <= 0. || inherited_str store id "white-space" = Some "nowrap" then 0.
     else match Lui_store.kind store id with
-    | "textarea" when not (is_code_editor store id) -> w' /. scale
+    | "textarea" when nowrap_code_editor store id || wrap_disabled store id -> 0.
+    | "textarea" -> w' /. scale
     | "text" | "label" | "paragraph" | "heading" | "dialog" | "sheet" | "drawer"
     | "popover" | "alert" ->
       text_fit_width w' /. scale
@@ -1365,7 +1377,8 @@ let measure_text ?(width = 0.) t id s =
   else
     let scale = t.scale () in
     let width =
-      if code || inherited_str store id "white-space" = Some "nowrap" then 0.
+      if inherited_str store id "white-space" = Some "nowrap"
+         || nowrap_code_editor store id || wrap_disabled store id then 0.
       else if Float.is_finite width && width > 0. then width /. scale else 0.
     in
     let layout = layout_string t store id ~width ~display_only:true s in

@@ -2521,12 +2521,20 @@ let () =
   let region = Lui_scene.rect 0. 0. 500. 100. in
   let paint = Text_engine.input_layout ~display_only:true engine 4 region source in
   let edit = Text_engine.input_layout engine 4 region source in
+  (* Code editors wrap at the padded width, so the shaped line count is
+     the wrapped row count rather than the logical line count; the exact
+     count is font-metric dependent. Inactive and editing geometry must
+     agree, only the editing layout computes every caret, and the
+     unconstrained measure stays unwrapped (intrinsic measure has no
+     width to wrap at). *)
+  let measure_w, measure_h = Text_engine.measure_text engine 4 source in
   check "Inactive code keeps editing geometry without computing every caret"
-    (Array.length paint.shaped.lay_lines = 2 &&
+    (Array.length paint.shaped.lay_lines > 2 &&
      Array.length paint.shaped.lay_breaks = 0 &&
      Array.length edit.shaped.lay_breaks > 3000 &&
+     Array.length paint.shaped.lay_lines = Array.length edit.shaped.lay_lines &&
      paint.origin_x = edit.origin_x && paint.origin_y = edit.origin_y &&
-     Text_engine.measure_text engine 4 source = (edit.shaped.lay_width, edit.shaped.lay_height));
+     measure_w >= edit.shaped.lay_width && measure_h < edit.shaped.lay_height);
   let height () = snd (Text_engine.measure_text engine 1 "Text") in
   let initial_height = height () in
   Theme_vars.install_snapshot (Yojson.Safe.to_string (`Assoc

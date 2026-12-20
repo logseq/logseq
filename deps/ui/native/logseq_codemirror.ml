@@ -104,6 +104,9 @@ let unfold_placeholder ~node ~first =
 let line_count node =
   Option.bind (current ()) (fun backend -> backend.line_count node)
 
+let wraps node =
+  Option.bind (current ()) (fun backend -> backend.wraps node)
+
 let accessibility_snapshot store node =
   Option.bind (current ()) (fun backend -> backend.accessibility_snapshot store node)
 
@@ -135,12 +138,13 @@ let line_separator value =
   | Some _, None -> "\r"
   | _ -> "\n"
 
-let mount_editor context node ~uuid ~lang ~value ~read_only ~publish ~mirror_source =
+let mount_editor context node ~uuid ~instance_key ~lang ~value ~read_only ~publish ~mirror_source
+    ~notify_focus ~key_event =
   let application = context.Lui_ui.ui_application in
   let os = context.Lui_ui.ui_profile.profile_os in
   let mount =
-    { application; node; os; uuid; lang; value; line_separator = line_separator value;
-      read_only; publish; mirror_source } in
+    { application; node; os; uuid; instance_key; lang; value; line_separator = line_separator value;
+      read_only; publish; mirror_source; notify_focus; key_event } in
   mounts := mount :: !mounts;
   Signal.on_dispose context.Lui_ui.ui_scope (fun () ->
     mounts := List.filter (fun current -> current != mount) !mounts)
@@ -221,9 +225,11 @@ let file_editor ?key ?(uuid = "") ?(lang = "") ?(value = "")
         Lui_ui.font_family context node "Fira Code, Monaco, Menlo, Consolas, monospace";
         Lui_ui.font_size context node "14px";
         Lui_ui.line_height context node "1.45";
-        mount_editor context node ~uuid ~lang ~value ~read_only:false
+        mount_editor context node ~uuid ~instance_key:("file-" ^ uuid ^ "-" ^ id) ~lang ~value ~read_only:false
           ~mirror_source:(fun next -> Signal.set source next)
           ~publish:(fun next -> publish next; Host.enqueue (fun () -> ()))
+          ~notify_focus:(fun _ -> ())
+          ~key_event:(fun ~key:_ ~source:_ -> ())
       end;
       node
   | None -> invalid_arg "logseq-codemirror file surface requires a parent")
@@ -233,7 +239,6 @@ let cm ?key ?(uuid = "") ?(instance_key = "") ?(lang = "") ?(value = "")
     ?on_event ()
     : Lui_elements.t =
  Lui_elements.custom (fun context parent ->
-  ignore instance_key;
   if source_role <> "block" && source_role <> "query-code" then
     Lui_elements.mount context ?parent (extension_cm ?key ~uuid ~lang ~value ~read_only ~source_role ~id
       ~style_class ?on_event ())
@@ -276,9 +281,17 @@ let cm ?key ?(uuid = "") ?(instance_key = "") ?(lang = "") ?(value = "")
           Lui_ui.font_family context node "Fira Code, Monaco, Menlo, Consolas, monospace";
           Lui_ui.font_size context node "14px";
           Lui_ui.line_height context node "1.45";
-          mount_editor context node ~uuid ~lang ~value ~read_only
+          mount_editor context node ~uuid ~instance_key ~lang ~value ~read_only
             ~mirror_source:(fun next -> Signal.set source next)
             ~publish:(fun next -> publish next; Host.enqueue (fun () -> ()))
+            ~notify_focus:(fun focused ->
+              Option.iter (fun handler ->
+                handler ~name:(if focused then "focus" else "blur") ~value:None ~key:None)
+                on_event)
+            ~key_event:(fun ~key ~source ->
+              Option.iter (fun handler ->
+                handler ~name:"key" ~value:(Some source) ~key:(Some key))
+                on_event)
         end;
         if lang = "calc" then begin
           let output =
