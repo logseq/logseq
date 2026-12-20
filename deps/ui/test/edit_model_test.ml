@@ -403,6 +403,10 @@ let test_double_click () =
     ; "one  two", 4, 2, Some (3, 5)
     ; "", 0, 2, None
     ; "中文 word", 7, 2, Some (7, 11)
+    ; "西湖，Logseq", 6, 2, Some (6, 9)
+    ; "西湖Logseq", 6, 2, Some (6, 12)
+    ; "湖👩‍💻Logseq", 7, 2, Some (3, 14)
+    ; "湖é", 4, 2, Some (3, 6)
     ; "one two", 4, 3, Some (0, 7)
     ]
 

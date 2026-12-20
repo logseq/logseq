@@ -265,6 +265,9 @@ let apply_action ~route ~conduit m (a : Edit_model.edit_action) =
       vertical ~conduit ~extend:true m d
   | _ -> m
 
+(* Dictionary boundaries use the host's source units, like pointer hits. *)
+let word_segmenter : (string -> int -> int * int) option ref = ref None
+
 let handle ~route ~conduit m (ev : event) : Edit_model.t =
   let preserves_vertical_goal =
     match ev with
@@ -297,7 +300,7 @@ let handle ~route ~conduit m (ev : event) : Edit_model.t =
   | Dblclick (off, clicks) ->
       let anchor, focus =
         if clicks >= 3 then Edit_model.line_bounds_at m off
-        else Edit_model.word_bounds m.Edit_model.units m.Edit_model.source off
+        else Edit_model.word_bounds ?segment:!word_segmenter m.Edit_model.units m.Edit_model.source off
       in
       Edit_model.select m ~anchor ~focus
   | Menu name -> route.menu name; m

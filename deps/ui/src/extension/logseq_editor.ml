@@ -154,7 +154,14 @@ external prevent_default : Js.Json.t -> unit = "preventDefault"
 
 external ev_cancelable : Js.Json.t -> bool = "cancelable" [@@mel.get]
 
-external focus : W.Element.t -> unit = "focus" [@@mel.send]
+external focus_with_options : W.Element.t -> Js.Json.t -> unit = "focus" [@@mel.send]
+
+(* The scratch input starts at the block origin. Focusing it must not
+   move the viewport before the pointer is mapped to a source offset.
+   position_input reveals the measured caret instead. *)
+let focus_options = Js.Json.parseExn {|{"preventScroll":true}|}
+let focus el = focus_with_options el focus_options
+
 external blur : W.Element.t -> unit = "blur" [@@mel.send]
 external set_value : W.Element.t -> string -> unit = "value" [@@mel.set]
 
@@ -557,6 +564,26 @@ let select_range_el el lo hi : bool =
       true
     | None -> false
 
+(* Inline elements already expose one rectangle per visual fragment.
+   The union can put a short closing line entirely in the left half. *)
+let atomic_ref_boundary rel hit x y lo hi =
+  let bracket = j_closest hit ".bracket" in
+  match if js_nullish bracket then "" else j_text_content bracket with
+  | "[[" -> lo
+  | "]]" -> hi
+  | _ ->
+      let rects = el_rects rel in
+      let distance r =
+        let top = rect_top r in
+        max 0. (max (top -. y) (y -. top -. rect_height r)) in
+      let rec closest i best =
+        if i = rl_len rects || distance best = 0. then best
+        else
+          let r = rl_at rects i in
+          closest (i + 1) (if distance r < distance best then r else best) in
+      let rect = if rl_len rects = 0 then j_brect rel else closest 1 (rl_at rects 0) in
+      if 2. *. x < rect_left rect +. rect_right rect then lo else hi
+
 (* px -> model unit offset: caretRangeFromPoint hits a text node inside
    an .ed-r element (frag lo + DOM offset) or an element boundary (the
    frag before the hit index ends there). Pads hit their [e]. *)
@@ -596,10 +623,24 @@ let offset_at_el ?index ?(word = false) el ~x ~y : int option =
         else if word && tag = "a" && not (js_nullish (j_closest rel ".ed-block-ref")) then
           Some (a + 2) (* select the UUID word, which snaps to the entire reference *)
         else if tag = "a" && not (js_nullish (j_closest rel ".ed-tag-ref, .ed-block-ref")) then
-          let rect = j_brect rel in
-          Some (if 2. *. x < rect_left rect +. rect_right rect then a else b)
+          Some (atomic_ref_boundary rel frag_el x y a b)
         else if tag = "a" then Some (a + 1) (* pill interior expands *)
-        else Some (a + u16)
+        else if word && u16 > 0 && j_node_type cont = 3 then begin
+          (* A caret hit on the trailing half of a glyph is already at
+             the next boundary. Double click selects the glyph itself. *)
+          let previous = Edit_model.prev_caret_off U16 (j_text_content cont) u16 in
+          let range = create_range () in
+          range_set_start range cont previous;
+          range_set_end range cont u16;
+          let rects = range_rects range in
+          let rec inside i =
+            if i = rl_len rects then false else
+            let r = rl_at rects i in
+            (rect_left r <= x && x < rect_right r
+             && rect_top r <= y && y < rect_top r +. rect_height r)
+            || inside (i + 1) in
+          Some (a + if inside 0 then previous else u16)
+        end else Some (a + u16)
 
 (* visual lines as [lo, hi) unit ranges: group every .ed-r element's
    client rects by row top, then hit-test each row's left/right edge *)
@@ -1122,7 +1163,24 @@ let container_rect block_id : (float * float * float * float) option =
 (* install this surface's implementation for shared editor code; module
    load order guarantees it is set before any mounted editor produces
    events (Editor_sink defaults make early calls no-ops anyway) *)
+type segmenter
+type segments
+type segment
+external make_segmenter : string -> Js.Json.t -> segmenter = "Segmenter"
+  [@@mel.new] [@@mel.scope "Intl"]
+external segment_text : segmenter -> string -> segments = "segment" [@@mel.send]
+external containing : segments -> int -> segment = "containing" [@@mel.send]
+external segment_index : segment -> int = "index" [@@mel.get]
+external segment_value : segment -> string = "segment" [@@mel.get]
+
+let dictionary = lazy (make_segmenter "zh" (Js.Json.parseExn {|{"granularity":"word"}|}))
+let word_segment text offset =
+  let word = containing (segment_text (Lazy.force dictionary) text) offset in
+  let first = segment_index word in
+  first, first + String.length (segment_value word)
+
 let () =
+  Edit_input.word_segmenter := Some word_segment;
   Editor_sink.register
     { Editor_sink.conduit
     ; focus_input

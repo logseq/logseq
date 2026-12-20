@@ -2123,9 +2123,11 @@ and apply_input ?frame ?(vertical_retry = false) uuid ev =
              [uuid, m'.source])
       end;
       (match ev, S.editing () with
-       | Edit_input.Key
+       (* A pointer establishes a new editing position just like plain
+          arrow motion. Replace any pre-navigation undo cursor. *)
+       | (Edit_input.Pointer _ | Edit_input.Dblclick _ | Edit_input.Key
            ({ Edit_model.key = "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown"
-            ; meta = false; ctrl = false; alt = false; shift = false; _ }, _), Some current
+            ; meta = false; ctrl = false; alt = false; shift = false; _ }, _)), Some current
          when current.S.epoch == e.S.epoch ->
            S.note_editor_start_pos_from_arrow current.S.model.Edit_model.caret;
            S.record_history_start ~force:true current

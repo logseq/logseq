@@ -246,8 +246,100 @@ globalThis.runEditorBrowserTests = async function (filter = '') {
     const content = document.querySelector('.ed-block-ref');
     const range = document.createRange(); range.selectNodeContents(content);
     const rects = [...range.getClientRects()].filter(r => r.width > 0);
-    const last = rects.at(-1); const caret = document.querySelector('.ed-caret').getBoundingClientRect();
+    const last = rects.at(-1);
+    await wait(() => input().__lsEd.caret_off === 47
+      && Math.abs(document.querySelector('.ed-caret').getBoundingClientRect().top - last.top) < 5);
+    const caret = document.querySelector('.ed-caret').getBoundingClientRect();
     assert(Math.abs(caret.top - last.top) < 5 && Math.abs(caret.left - last.right) < 5, {caret: {top: caret.top, left: caret.left}, last: {top: last.top, right: last.right}});
+  });
+  await test('Regression: wrapped block reference bracket clicks use their visual row', async () => {
+    const {target} = await blockReferenceFixture('long reference ' + 'one two three four five six seven eight '.repeat(12));
+    const content = document.querySelector('.ed-block-ref');
+    const range = document.createRange(); range.selectNodeContents(content);
+    const rects = [...range.getClientRects()].filter(r => r.width > 0 && r.height > 0);
+    assert(rects.length > 1 && rects[0].top < rects.at(-1).top,
+      {rects: rects.map(r => [r.left, r.top, r.width, r.height])});
+    const click = async (rect, edge) => {
+      const x = edge === 'start' ? rect.left + 4 : rect.right - 4;
+      const y = rect.top + rect.height / 2;
+      content.dispatchEvent(new MouseEvent('mousedown', {clientX: x, clientY: y, button: 0, buttons: 1, bubbles: true, cancelable: true}));
+      content.dispatchEvent(new MouseEvent('mouseup', {clientX: x, clientY: y, button: 0, buttons: 0, bubbles: true, cancelable: true}));
+      await pause(30);
+    };
+    const brackets = [...content.querySelectorAll('.bracket')];
+    assert(brackets.length >= 2, {brackets: brackets.length});
+    const end = 7 + target.uuid.length + 4;
+    await click(brackets.at(-1).getBoundingClientRect(), 'end');
+    assert(input().__lsEd.caret_off === end, {edge: 'end', offset: input().__lsEd.caret_off, expected: end});
+    await click(brackets[0].getBoundingClientRect(), 'start');
+    assert(input().__lsEd.caret_off === 7, {edge: 'start', offset: input().__lsEd.caret_off, expected: 7});
+  });
+  const clickReadText = async (id, needle, index, center = false) => {
+    const content = document.getElementById('block-content-' + id);
+    const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode()) && !node.data.includes(needle)) {}
+    assert(node, {needle});
+    const range = document.createRange();
+    range.setStart(node, node.data.indexOf(needle) + index);
+    range.collapse(true);
+    if (center) {
+      let port = content;
+      while (port && !(port.scrollHeight > port.clientHeight
+        && /auto|scroll/.test(getComputedStyle(port).overflowY))) port = port.parentElement;
+      assert(port, {needle});
+      port.scrollTop += range.getBoundingClientRect().top - innerHeight / 2;
+      await pause(100);
+    }
+    const rect = range.getBoundingClientRect();
+    const x = rect.x, y = rect.y + rect.height / 2;
+    const target = document.elementFromPoint(x, y);
+    assert(content.contains(target), {needle, x, y});
+    for (const type of ['mousedown', 'mouseup', 'click'])
+      target.dispatchEvent(new MouseEvent(type, {bubbles: true, clientX: x, clientY: y}));
+    await wait(() => input() && document.activeElement === input() && document.querySelector('.ed-caret'));
+    await pause(50);
+    const caret = document.querySelector('.ed-caret').getBoundingClientRect();
+    assert(Math.abs(caret.x - x) < 2 && Math.abs(caret.y + caret.height / 2 - y) < 3,
+      {needle, x, y, caret: caret.toJSON()});
+  };
+  await test('Regression: click entry preserves a deep line through typing and save', async () => {
+    const lines = Array.from({length: 2500}, (_, i) => 'Row ' + String(i).padStart(4, '0') + ' 中文 🦉');
+    const {blocks: [block]} = await fixture([lines.join('\n')]);
+    key('Escape'); await pause(200);
+    await clickReadText(block.uuid, lines[1000], 5, true);
+    insert('X');
+    lines[1000] = 'Row 1X000 中文 🦉';
+    key('Escape');
+    await wait(async () => (await logseq.api.get_block(block.uuid)).content === lines.join('\n'));
+  });
+  await test('Regression: click entry keeps formatted text under the pointer', async () => {
+    const cases = [['**bold**', 'bold'], ['`code`', 'code'], ['~~strike~~', 'strike'], ['==highlight==', 'highlight']];
+    const {blocks} = await fixture(cases.map(([source]) => source));
+    for (const [i, [source, word]] of cases.entries()) {
+      key('Escape'); await pause(150);
+      await clickReadText(blocks[i].uuid, word, 2);
+      assert(input().__lsEd.caret_off === source.indexOf(word) + 2, {word, offset: input().__lsEd.caret_off});
+      insert('X'); await pause(40);
+      assert(text() === source.replace(word, word.slice(0, 2) + 'X' + word.slice(2)), {word, value: text()});
+      key('ArrowLeft'); await pause(40);
+      assert(surface().querySelector('.ed-delim:not(.ed-hidden)'), {word});
+    }
+  });
+  await test('Regression: Chinese double click selects a word without punctuation or adjacent scripts', async () => {
+    const source = '周末去西湖骑行，带上水壶。🦉Logseq';
+    await fixture([source]);
+    const run = surface().querySelector('.ed-r');
+    const range = document.createRange();
+    range.setStart(run.firstChild, 3);
+    range.setEnd(run.firstChild, 5);
+    const r = range.getBoundingClientRect();
+    run.dispatchEvent(new MouseEvent('dblclick', {
+      clientX: r.right - 2, clientY: r.top + r.height / 2, detail: 2, bubbles: true, cancelable: true,
+    }));
+    await wait(() => input().__lsEd.caret_off === 5);
+    insert('X');
+    await wait(() => text() === source.replace('西湖', 'X'));
   });
   await test('Regression: click entry never paints the fallback end caret', async () => {
     const value = 'click near the start rather than at the end of this long block';

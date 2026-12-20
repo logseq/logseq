@@ -332,21 +332,44 @@ let word_left ?(line_endings = `Cross) u s off =
       in
       go i
 
-let word_bounds u s off =
+(* Double-click selection is local to the clicked script. Only send the
+   adjacent CJK text to the host dictionary, even in a very large block. *)
+let selection_class u s i =
+  let cp = decode_cp u s i in
+  if (cp >= 0x3040 && cp <= 0x30ff) || (cp >= 0x3400 && cp <= 0x9fff)
+     || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0x20000 && cp <= 0x323af)
+  then `Cjk
+  else if (cp >= 0x2000 && cp <= 0x206f) || (cp >= 0x3000 && cp <= 0x303f)
+       || (cp >= 0xff01 && cp <= 0xff0f) || (cp >= 0xff1a && cp <= 0xff20)
+       || (cp >= 0xff3b && cp <= 0xff40) || (cp >= 0xff5b && cp <= 0xff65)
+       || (cp >= 0x2600 && cp <= 0x27bf) || (cp >= 0x1f000 && cp <= 0x1faff)
+  then `Cluster
+  else `Text (cp_class u s i)
+
+let word_bounds ?segment u s off =
   let n = String.length s in
   if n = 0 then 0, 0 else
   let off = clamp_caret u s off in
-  let off = if off = n then prev_cp u s off else off in
-  let cls = cp_class u s off in
+  let off = if off = n then prev_caret_off u s n
+    else prev_caret_off u s (next_caret_off u s off) in
+  let cls = selection_class u s off in
   let rec left i =
     if i = 0 then i else
-    let p = prev_cp u s i in
-    if cp_class u s p = cls then left p else i
+    let p = prev_caret_off u s i in
+    if selection_class u s p = cls then left p else i
   in
   let rec right i =
-    if i < n && cp_class u s i = cls then right (i + cp_len u s i) else i
+    if i < n && selection_class u s i = cls then right (next_caret_off u s i) else i
   in
-  left off, right off
+  match cls, segment with
+  | `Cluster, _ | `Cjk, None -> off, next_caret_off u s off
+  | `Cjk, Some segment ->
+      let lo, hi = left off, right off in
+      let a, b = segment (String.sub s lo (hi - lo)) (off - lo) in
+      if a < 0 || a > off - lo || b <= off - lo || b > hi - lo then
+        invalid_arg "Word segment must contain its hit";
+      lo + a, lo + b
+  | `Text _, _ -> left off, right off
 
 (* --- model ------------------------------------------------------------------ *)
 
@@ -357,6 +380,7 @@ type t =
   ; runs : E.run list         (* display runs over [source] *)
   ; units : units             (* what offsets count — see above *)
   ; caret : int               (* focus end; unit offset, codepoint-aligned *)
+  ; folded_entry : bool      (* keep the read layout through pointer entry and typing *)
   ; caret_upstream : bool     (* use the preceding row at a shared wrap offset *)
   ; anchor : int option       (* selection anchor; None = collapsed *)
   ; pending_ref_closers : int  (* overtype remaining brackets after a UUID snaps the caret forward *)
@@ -439,12 +463,15 @@ let offset_of_utf16 m target =
 
 let with_selection m ~caret ~anchor =
   let document = Block_document.select m.units m.source m.document ~anchor ~caret in
-  { m with document; caret; anchor }
+  let folded_entry = m.folded_entry && caret = m.caret
+    && Option.fold ~none:true ~some:(( = ) caret) anchor in
+  { m with document; caret; anchor; folded_entry }
 
 let rebuild m transaction source ~caret ~anchor ~dirty =
   let document = Codemirror_ml_state.Transaction.state transaction in
   let next =
     { m with source; document; version = m.version + 1; runs = E.runs source
+    ; folded_entry = m.folded_entry && Option.is_some dirty
     ; caret; caret_upstream = false; anchor; pending_ref_closers = 0
     ; pointer_anchor_upstream = None; composition = None; composition_text = ""
     ; lines = lines_of_source source; vertical_goal_x = None; dirty }
@@ -460,6 +487,7 @@ let create ?(units = Bytes) source =
   ; runs = E.runs source
   ; units
   ; caret = 0
+  ; folded_entry = false
   ; caret_upstream = false
   ; anchor = None
   ; pending_ref_closers = 0; pointer_anchor_upstream = None
@@ -572,7 +600,13 @@ let delim_shown m (r : E.run) =
   (* An upstream caret at the opening edge still belongs to the row
      before the construct. A selection inside it can still reveal it. *)
   let upstream = Option.value m.pointer_anchor_upstream ~default:m.caret_upstream in
-  r.kind = E.Delim && in_reveal ~include_start:(not upstream) m r.reveal
+  r.kind = E.Delim && not m.folded_entry && in_reveal ~include_start:(not upstream) m r.reveal
+
+(* Opening the source must not displace the glyph that was hit. An
+   explicit move or selection reveals the markup as usual. *)
+let at_read_hit m =
+  if List.exists (delim_shown m) m.runs then {m with folded_entry = true}
+  else m
 
 let atomic_expanded m (r : E.run) =
   r.kind = E.Atomic

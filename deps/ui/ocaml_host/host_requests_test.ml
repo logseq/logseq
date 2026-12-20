@@ -9,6 +9,16 @@ let () =
 
 let check message condition = if not condition then failwith message
 
+let () =
+  if Host_platform.is_macos then begin
+    let source = "周末去西湖骑行，带上水壶。🦉Logseq" in
+    let segment = Host_requests.word_segment in
+    check "Native word selection reports UTF-8 offsets for Chinese text"
+      (Edit_model.word_bounds ~segment Edit_model.Bytes source 9 = (9, 15));
+    check "Native word selection preserves supplementary characters"
+      (Edit_model.word_bounds ~segment Edit_model.Bytes "𠮷，" 0 = (0, 4))
+  end
+
 let set_structure_gate_pending pending =
   if pending then
     Editor_state.structure_owner := Some
@@ -2787,6 +2797,21 @@ let () =
       text_layout=(fun id text -> Text_engine.text_layout engine id (rect_of id) text)};
     match Host_requests.editor_overlay_ops ~ime:Lui_ime.initial ~color with
     | [Lui_scene.Fill {frect=visible; _}] ->
+      (* A pasted block can be much taller than the scrollport. Keep
+         the visible caret still, then reveal only a clipped caret. *)
+      let env = Option.get !Host_requests.env in
+      let tall = { env with rect_of = (function
+        | 32 -> Lui_scene.rect 0. (-500.) 400. 2000.
+        | id -> rect_of id) } in
+      Lui_window.Ui.set_scroll_cap ui 31 1800.;
+      ignore (Lui_window.Ui.scroll_to ui store 31 500.);
+      Host_requests.reveal_editor tall 32;
+      check "Visible line in a tall editor must stay in place"
+        (Lui_window.Ui.scroll_offset ui 31 = 500.);
+      shift := visible.y +. visible.h -. (inner.y +. inner.h +. 16.);
+      Host_requests.reveal_editor tall 32;
+      check "Tall editor reveals the caret by only the missing distance"
+        (abs_float (Lui_window.Ui.scroll_offset ui 31 -. 516.) < 0.01);
       shift := visible.y -. outer.y +. visible.h /. 2.;
       let clipped = {visible with y=outer.y; h=visible.h /. 2.} in
       check "The native caret must stop at the outer scroll edge"

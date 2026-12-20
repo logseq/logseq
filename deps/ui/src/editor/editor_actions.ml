@@ -206,7 +206,8 @@ let resolve_initial_click (request : S.focus_request) (editing : S.editing) =
       | None -> false
       | Some offset ->
           let offset = Edit_model.pointer_offset editing.S.model offset in
-          let model = Edit_model.select editing.S.model ~anchor:offset ~focus:offset in
+          let model = Edit_model.select editing.S.model ~anchor:offset ~focus:offset
+            |> Edit_model.at_read_hit in
           S.set_silent (fun st ->
               match st.S.editing with
               | Some current when current.S.epoch == editing.S.epoch
@@ -786,6 +787,9 @@ let enter_edit ?scope ?(submit_on_enter = false) uuid caret =
             (if Lazy.force perf_keys then
                Printf.eprintf "PERF editing-set src=enter_edit uuid=%s\n%!" uuid);
             let editing = S.mk_editing ~caret ~submit_on_enter ~uuid ~buffer ~scope ~base:buffer () in
+            let editing = match read_offset with
+              | Some _ -> S.with_model editing (Edit_model.at_read_hit editing.S.model)
+              | None -> editing in
             S.history_input_before := None;
             S.clear_editor_start_pos ();
             arm_focus ~schedule:false
