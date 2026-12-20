@@ -240,6 +240,14 @@ let test_server_control () =
   let disabled = service.server_get_state () in
   check (not disabled.server_feature_enabled && disabled.server_status = "closed")
     "Disabling HTTP should stop the listener";
+  check (service.server_set_mcp_enabled false = Ok ()
+         && (service.server_get_state ()).server_status = "closed")
+    "Disabling MCP should leave a stopped listener closed";
+  check (service.server_set_mcp_enabled true = Ok ()) "could not enable MCP with HTTP off";
+  let mcp = service.server_get_state () in
+  check (mcp.server_feature_enabled && mcp.server_mcp_enabled && mcp.server_status = "running"
+         && not mcp.server_autostart && mcp.server_tokens = [token])
+    "Enabling MCP should start HTTP without changing launch preferences or tokens";
   Native_server_control.shutdown ();
   pass "server control lifecycle and config"
 
