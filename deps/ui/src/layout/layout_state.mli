@@ -29,9 +29,13 @@ val toggle_zoom : t -> L.id -> unit
 val nav_back : t -> unit
 val nav_fwd : t -> unit
 val open_in_new_workspace : t -> L.payload -> unit
+val apply : t -> (L.t -> L.t) -> unit
+val main_leaf_id : L.t -> L.id
+val target_leaf_id : L.t -> L.id
 val new_workspace : t -> unit
 val switch_workspace : t -> L.id -> unit
 val close_workspace : t -> L.id -> unit
 val reorder_workspace : t -> L.id -> L.id -> unit
 val ensure : Model.t Signal.signal -> t
 val get : unit -> t
+val init : Model.t Signal.signal -> t

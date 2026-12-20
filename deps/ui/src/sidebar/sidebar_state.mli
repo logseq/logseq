@@ -145,3 +145,5 @@ val toggle_group_collapsed : t -> string -> unit
 val toggle_nav : t -> string -> bool -> unit
 val open_as_page : t -> item -> unit
 val fetch_blocks : Model.page -> Model.page Js.Promise.t
+val strip_pane_seeder : (int -> repo:string -> item -> unit) ref
+val on_measure_mousemove : Ui_services.ev -> unit

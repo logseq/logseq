@@ -18,4 +18,7 @@ val main_tab_strip :
   Layout_state.t -> hovered:bool Signal.state -> Lui_elements.t
 val render : Layout_state.t -> main_content:Lui_elements.t -> Lui_elements.t
 val render_strip : Layout_state.t -> Lui_elements.t
+val render_floating : Layout_state.t -> Lui_elements.t
 val truncate_title : string -> string
+val plugin_pane_renderer :
+  (string -> string -> string option -> Lui_elements.t) ref

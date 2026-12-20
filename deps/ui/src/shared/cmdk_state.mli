@@ -192,7 +192,8 @@ val open_current_item_link : t -> unit
 val open_commands : t -> unit
 val dispatch_id : string -> unit
 val run_highlighted_sidebar : t -> unit
-val run_highlighted_tab : t -> unit
+val run_highlighted_floating : t -> unit
+val run_highlighted_layout : t -> split:bool -> unit
 val hl_group : t -> group_id option
 val open_latest : ?move:bool -> unit -> unit
 val open_in_page : unit -> unit
