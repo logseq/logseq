@@ -242,7 +242,8 @@ let install ~request_flush ~dom ~timers ~files =
     ; perf = { mark = Platform.perf_mark }
     ; uri = { encode_component = Platform.encode_uri_component }
     ; clipboard =
-        { copy = Platform.copy_to_clipboard
+        { supports_html = Platform.has_clipboard_item ()
+        ; copy = Platform.copy_to_clipboard
         ; write_text = (fun s -> task_of (Platform.clipboard_write_text s))
         ; write_blocks = (fun ~cut:_ data ->
             task_of (Platform.clipboard_write_blocks (promise_of data)))

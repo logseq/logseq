@@ -1248,15 +1248,21 @@ let submit_result ?(invoke3 = Runtime.invoke3) ?current ?(capture_history = true
         let* r = Outliner_request.submit ~origin:User_edit invoke3
             (Wire.String repo) (Wire.Array ops) opts in
         check_loader_result r;
-        (* Autosave has no immediate refresh. Only its current context
-           may consume the returned delta on a later broadcast. *)
-        if current () then begin
-          (* Master outliner pipeline clears :editor/start-pos after each tx. *)
-          S.clear_editor_start_pos ();
-          if not !Quick_add_state.standalone then
-            Option.iter Page_delta.stash_deferred (Wire.get r "delta")
-        end;
-        Js.Promise.resolve (if current () then Some r else None)
+        if Option.bind (Wire.get r "result") (fun v -> Wire.get v "embed-cycle?")
+           = Some (Wire.Bool true) then (
+          if current () then Toast.error (I18n.t "editor/cannot-embed-ancestor");
+          Js.Promise.resolve None)
+        else begin
+          (* Autosave has no immediate refresh. Only its current context
+             may consume the returned delta on a later broadcast. *)
+          if current () then begin
+            (* Master outliner pipeline clears :editor/start-pos after each tx. *)
+            S.clear_editor_start_pos ();
+            if not !Quick_add_state.standalone then
+              Option.iter Page_delta.stash_deferred (Wire.get r "delta")
+          end;
+          Js.Promise.resolve (if current () then Some r else None)
+        end
       in
       p |> Js.Promise.catch (fun e ->
           Ui_services.log_error ("apply-outliner-ops failed", op_names ops, e);
