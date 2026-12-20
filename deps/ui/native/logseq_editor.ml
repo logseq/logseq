@@ -194,8 +194,30 @@ let epochs : (string, int) Hashtbl.t = Hashtbl.create 8
 let epoch_of block_id =
   Option.value (Hashtbl.find_opt epochs block_id) ~default:0
 
+(* cached replies for a block whose epoch just bumped can never answer
+   again — the epoch equality check rejects them on every future query.
+   Drop them here so the tables stay bounded by live editing state
+   instead of relying on the wholesale 512-entry reset. Pending request
+   entries are deliberately kept: a reply for a pre-edit in-flight
+   request must stay recognizable as stale rather than looking like an
+   unsolicited push. *)
+let prune_block key_block tbl block_id =
+  let dead =
+    Hashtbl.fold
+      (fun key _ acc -> if key_block key = block_id then key :: acc else acc)
+      tbl []
+  in
+  List.iter (fun key -> Hashtbl.remove tbl key) dead
+
+let triple_block (block_id, _, _) = block_id
+
 let invalidate block_id =
-  Hashtbl.replace epochs block_id (epoch_of block_id + 1)
+  Hashtbl.replace epochs block_id (epoch_of block_id + 1);
+  prune_block triple_block caret_rects block_id;
+  prune_block triple_block selection_rects block_id;
+  prune_block triple_block offset_ats block_id;
+  Hashtbl.remove line_ranges_store block_id;
+  Hashtbl.remove scroll_heights block_id
 
 (* request keys issued through the conduit and awaiting their host
    reply, tagged with the epoch they were issued under *)
@@ -203,6 +225,22 @@ let pending : (string * string, int) Hashtbl.t = Hashtbl.create 64
 
 let issue block_id name arg =
   Hashtbl.replace pending (block_id, name ^ "|" ^ arg) (epoch_of block_id)
+
+(* duplicate-suppression count per in-flight request key. The host
+   silently drops a measurement request when the editor sink is not
+   mounted yet (`ed_ctx` miss), and a dropped request never gets a
+   reply that would clear `pending` — so suppression of duplicate
+   issues must be bounded or the retry-until-mount loop would stall.
+   Replies normally land within a frame or two; eight suppressed
+   duplicates cover the reply-driven measure-pass amplification while
+   guaranteeing a re-issue after a handful of unanswered passes. *)
+let suppression_limit = 8
+
+let suppressed : (string * string, int) Hashtbl.t = Hashtbl.create 64
+
+let clear_pending key =
+  Hashtbl.remove pending key;
+  Hashtbl.remove suppressed key
 
 (* a reply only lands when a request for it is still live at the
    current epoch — unsolicited pushes are always fresh *)
@@ -266,7 +304,7 @@ let note_measurement name (j : Js.Json.t) : unit =
               let upstream = Js.Json.decodeBoolean (jprop "upstream" j) = Some true in
               let arg = caret_arg off upstream in
               if reply_fresh block_id name arg then begin
-                Hashtbl.remove pending (block_id, name ^ "|" ^ arg);
+                clear_pending (block_id, name ^ "|" ^ arg);
                 cap caret_rects;
                 store_measurement block_id caret_rects (block_id, off, upstream)
                   ( { cx = int_of_float x
@@ -283,7 +321,7 @@ let note_measurement name (j : Js.Json.t) : unit =
           | Some x, Some y, Some off ->
               let arg = Printf.sprintf "%d,%d" (int_of_float x) (int_of_float y) in
               if reply_fresh block_id name arg then begin
-                Hashtbl.remove pending (block_id, name ^ "|" ^ arg);
+                clear_pending (block_id, name ^ "|" ^ arg);
                 cap offset_ats;
                 store_measurement block_id offset_ats
                   (block_id, int_of_float x, int_of_float y)
@@ -296,7 +334,7 @@ let note_measurement name (j : Js.Json.t) : unit =
             let first,last=int_of_float first,int_of_float last in
             let arg=Printf.sprintf "%d,%d" first last in
             if reply_fresh block_id name arg then begin
-              Hashtbl.remove pending (block_id,name ^ "|" ^ arg);
+              clear_pending (block_id,name ^ "|" ^ arg);
               let rects=Array.to_list values |> List.map (fun value ->
                 let x=Option.get (jnum "x" value) and y=Option.get (jnum "y" value)
                 and w=Option.get (jnum "w" value) and h=Option.get (jnum "h" value) in
@@ -316,7 +354,7 @@ let note_measurement name (j : Js.Json.t) : unit =
           match jstr "ranges" j with
           | Some s ->
               if reply_fresh block_id name "" then begin
-                Hashtbl.remove pending (block_id, name ^ "|");
+                clear_pending (block_id, name ^ "|");
                 store_measurement block_id line_ranges_store block_id
                   (parse_ranges s, ep)
               end
@@ -325,7 +363,7 @@ let note_measurement name (j : Js.Json.t) : unit =
           match jnum "height" j with
           | Some h ->
               if reply_fresh block_id name "" then begin
-                Hashtbl.remove pending (block_id, name ^ "|");
+                clear_pending (block_id, name ^ "|");
                 store_measurement block_id scroll_heights block_id (int_of_float h, ep)
               end
           | None -> ())
@@ -350,8 +388,30 @@ let request_geometry block_id name arg fields =
   match model with
   | Some model ->
       let model = Edit_model.display_model model in
-      issue block_id name arg;
-      request block_id name (("source", Js.Json.JString model.source) :: fields);
+      (* An identical request already in flight measures host state no
+         older than a duplicate issued now would — the host consumes
+         dom-ops in order, so the first reply reflects at least every
+         patch a second request could see. Re-issuing only doubles the
+         host measurement and the reply traffic, so duplicates are
+         suppressed — but only up to suppression_limit unanswered
+         passes, because the host silently drops requests issued before
+         the sink mounts and suppression must not stall the retry loop.
+         The pending entry is epoch-tagged, so a stale in-flight
+         request never suppresses a fresh one. *)
+      let key = (block_id, name ^ "|" ^ arg) in
+      let reissue () =
+        issue block_id name arg;
+        request block_id name (("source", Js.Json.JString model.source) :: fields)
+      in
+      (match Hashtbl.find_opt pending key with
+       | Some ep when ep = epoch_of block_id ->
+           let n = Option.value (Hashtbl.find_opt suppressed key) ~default:0 in
+           if n < suppression_limit then Hashtbl.replace suppressed key (n + 1)
+           else begin
+             Hashtbl.remove suppressed key;
+             reissue ()
+           end
+       | _ -> reissue ());
       true
   | None -> false
 
