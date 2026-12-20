@@ -91,7 +91,8 @@ pin_tar melange-transit-melange https://github.com/logseq/melange-transit/archiv
 pin_tar melange-transit-native https://github.com/logseq/melange-transit/archive/refs/heads/main.tar.gz
 pin_tar rrbvec https://github.com/logseq/rrbvec/archive/refs/heads/main.tar.gz
 # alcotest fork: MSVC underscore fd duplication calls
-pin_tar alcotest.1.10.2 https://github.com/logseq/alcotest-1/archive/db7c96ec60b200bd5b7c2f7d0c2b5ea38a841462.tar.gz
+# single-pin repo: no cache race, and git pins keep dune subst working
+opam pin add -y -n alcotest.1.10.2 git+https://github.com/logseq/alcotest-1#msvc-shims-1.10.2
 if [ "${OPAM_INSTALL_LOCKED_PINS:-}" != 1 ]; then
   pin_tar angstrom https://github.com/logseq/angstrom/archive/refs/heads/fork.tar.gz
   pin_tar xmlm https://github.com/logseq/xmlm/archive/refs/heads/master.tar.gz
