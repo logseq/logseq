@@ -10,6 +10,7 @@ type ctx = {
   refresh : unit -> unit;
   is_page : bool;
   class_schema : bool;
+  read_only : bool;
 }
 val commit_date_text : ctx -> string -> is_datetime:bool -> string -> unit
 val closed_values_for_owner :
