@@ -233,7 +233,6 @@ jobs:
         with:
           path: D:\opamroot
           key: win-arm64-opam-deps-${{ env.OCAML_VERSION }}-${{ hashFiles('deps/db-worker/scripts/install-opam-deps.sh') }}
-          restore-keys: win-arm64-opam-deps-${{ env.OCAML_VERSION }}-
 
       - name: Build db-worker native
         working-directory: deps/db-worker
