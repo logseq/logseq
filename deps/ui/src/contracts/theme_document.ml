@@ -392,7 +392,6 @@ type schema =
 let color = Leaf Color_leaf
 let length = Leaf Length_leaf
 let number = Leaf Number_leaf
-let alpha = Leaf Alpha_leaf
 let font = Leaf Font_leaf
 let enum values = Leaf (Enum_leaf values)
 let duration = Leaf Duration_leaf

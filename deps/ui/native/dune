@@ -27,43 +27,83 @@
 (rule
  (copy ../subs/action.ml action.ml))
 (rule
+ (copy ../subs/action.mli action.mli))
+(rule
  (copy ../src/app/boot.ml boot.ml))
+(rule
+ (copy ../src/app/boot.mli boot.mli))
 (rule
  (copy ../src/pages/page_menu.ml page_menu.ml))
 (rule
+ (copy ../src/pages/page_menu.mli page_menu.mli))
+(rule
  (copy ../subs/decode.ml decode.ml))
+(rule
+ (copy ../subs/decode.mli decode.mli))
 (rule
  (copy ../src/app/graph.ml graph.ml))
 (rule
+ (copy ../src/app/graph.mli graph.mli))
+(rule
  (copy ../subs/model.ml model.ml))
+(rule
+ (copy ../subs/model.mli model.mli))
 (rule
  (copy ../subs/page_delta.ml page_delta.ml))
 (rule
+ (copy ../subs/page_delta.mli page_delta.mli))
+(rule
  (copy ../subs/subs.ml subs.ml))
+(rule
+ (copy ../subs/subs.mli subs.mli))
 (rule
  (copy ../subs/subs_state.ml subs_state.ml))
 (rule
+ (copy ../subs/subs_state.mli subs_state.mli))
+(rule
  (copy ../src/app/runtime.ml runtime.ml))
+(rule
+ (copy ../src/app/runtime.mli runtime.mli))
 (rule
  (copy ../subs/update.ml update.ml))
 (rule
+ (copy ../subs/update.mli update.mli))
+(rule
  (copy ../src/app/view.ml view.ml))
+(rule
+ (copy ../src/app/view.mli view.mli))
 (rule
  (copy ../src/app/worker_events.ml worker_events.ml))
 (rule
+ (copy ../src/app/worker_events.mli worker_events.mli))
+(rule
  (copy ../src/blocks/add_button.ml add_button.ml))
+(rule
+ (copy ../src/blocks/add_button.mli add_button.mli))
 (rule
  (copy ../src/blocks/comments_ops.ml comments_ops.ml))
 (rule
+ (copy ../src/blocks/comments_ops.mli comments_ops.mli))
+(rule
  (copy ../src/blocks/query_builder.ml query_builder.ml))
+(rule
+ (copy ../src/blocks/query_builder.mli query_builder.mli))
 (rule
  (copy ../src/blocks/selection_bar.ml selection_bar.ml))
 (rule
+ (copy ../src/blocks/selection_bar.mli selection_bar.mli))
+(rule
  (copy ../src/blocks/tree.ml tree.ml))
+(rule
+ (copy ../src/blocks/tree.mli tree.mli))
 (rule
  (copy ../src/virt/outline_motion.ml outline_motion.ml))
 (rule
+ (copy ../src/virt/outline_motion.mli outline_motion.mli))
+(rule
  (copy ../src/virt/outliner_projection.ml outliner_projection.ml))
+(rule
+ (copy ../src/virt/outliner_projection.mli outliner_projection.mli))
 (rule
  (copy ../src/virt/issued_reveal.ml issued_reveal.ml))
 (rule
@@ -71,268 +111,520 @@
 (rule
  (copy ../src/virt/outline_viewport_state.ml outline_viewport_state.ml))
 (rule
+ (copy ../src/virt/outline_viewport_state.mli outline_viewport_state.mli))
+(rule
  (copy ../src/virt/navigation_reveal.ml navigation_reveal.ml))
+(rule
+ (copy ../src/virt/navigation_reveal.mli navigation_reveal.mli))
 (rule
  (copy ../src/virt/flat_outliner.ml flat_outliner.ml))
 (rule
+ (copy ../src/virt/flat_outliner.mli flat_outliner.mli))
+(rule
  (copy ../src/cards/cards_state.ml cards_state.ml))
+(rule
+ (copy ../src/cards/cards_state.mli cards_state.mli))
 (rule
  (copy ../src/cards/cards_view.ml cards_view.ml))
 (rule
+ (copy ../src/cards/cards_view.mli cards_view.mli))
+(rule
  (copy ../src/cards/fsrs_sched.ml fsrs_sched.ml))
+(rule
+ (copy ../src/cards/fsrs_sched.mli fsrs_sched.mli))
 (rule
  (copy ../src/cmdk/commands_data.ml commands_data.ml))
 (rule
+ (copy ../src/cmdk/commands_data.mli commands_data.mli))
+(rule
  (copy ../src/comments/comments_view.ml comments_view.ml))
+(rule
+ (copy ../src/comments/comments_view.mli comments_view.mli))
 (rule
  (copy ../src/core/edn.ml edn.ml))
 (rule
+ (copy ../src/core/edn.mli edn.mli))
+(rule
  (copy ../src/core/i18n.ml i18n.ml))
+(rule
+ (copy ../src/core/i18n.mli i18n.mli))
 (rule
  (copy ../src/core/menu_item.ml menu_item.ml))
 (rule
+ (copy ../src/core/menu_item.mli menu_item.mli))
+(rule
  (copy ../subs/promise_ext.ml promise_ext.ml))
+(rule
+ (copy ../subs/promise_ext.mli promise_ext.mli))
 (rule
  (copy ../src/core/str_util.ml str_util.ml))
 (rule
+ (copy ../src/core/str_util.mli str_util.mli))
+(rule
  (copy ../src/dialogs/dialogs_state.ml dialogs_state.ml))
+(rule
+ (copy ../src/dialogs/dialogs_state.mli dialogs_state.mli))
 (rule
  (copy ../src/dialogs/dialogs_view.ml dialogs_view.ml))
 (rule
+ (copy ../src/dialogs/dialogs_view.mli dialogs_view.mli))
+(rule
  (copy ../src/dialogs/login_view.ml login_view.ml))
+(rule
+ (copy ../src/dialogs/login_view.mli login_view.mli))
 (rule
  (copy ../src/dialogs/plugins_view.ml plugins_view.ml))
 (rule
+ (copy ../src/dialogs/plugins_view.mli plugins_view.mli))
+(rule
  (copy ../src/dialogs/quick_add_state.ml quick_add_state.ml))
+(rule
+ (copy ../src/dialogs/quick_add_state.mli quick_add_state.mli))
 (rule
  (copy ../src/dialogs/quick_add_view.ml quick_add_view.ml))
 (rule
+ (copy ../src/dialogs/quick_add_view.mli quick_add_view.mli))
+(rule
  (copy ../src/dialogs/themes_select_view.ml themes_select_view.ml))
+(rule
+ (copy ../src/dialogs/themes_select_view.mli themes_select_view.mli))
 (rule
  (copy ../src/dialogs/ui_requests.ml ui_requests.ml))
 (rule
+ (copy ../src/dialogs/ui_requests.mli ui_requests.mli))
+(rule
  (copy ../src/sdk/sdk_util.ml sdk_util.ml))
+(rule
+ (copy ../src/sdk/sdk_util.mli sdk_util.mli))
 (rule
  (copy ../src/sdk/sdk_write.ml sdk_write.ml))
 (rule
+ (copy ../src/sdk/sdk_write.mli sdk_write.mli))
+(rule
  (copy ../src/blocks/comments.ml comments.ml))
+(rule
+ (copy ../src/blocks/comments.mli comments.mli))
 (rule
  (copy ../src/cmdk/cmdk_host_core.ml cmdk_host_core.ml))
 (rule
  (copy ../src/editor/code_mirror_options.ml code_mirror_options.ml))
 (rule
+ (copy ../src/cmdk/cmdk_host_core.mli cmdk_host_core.mli))
+(rule
  (copy ../src/extension/logseq_el_tags.ml logseq_el_tags.ml))
+(rule
+ (copy ../src/extension/logseq_el_tags.mli logseq_el_tags.mli))
 (rule
  (copy ../src/editor/block_drag_session.ml block_drag_session.ml))
 (rule
+ (copy ../src/editor/block_drag_session.mli block_drag_session.mli))
+(rule
  (copy ../src/editor/block_parse.ml block_parse.ml))
+(rule
+ (copy ../src/editor/block_parse.mli block_parse.mli))
 (rule
  (copy ../src/editor/block_selection.ml block_selection.ml))
 (rule
+ (copy ../src/editor/block_selection.mli block_selection.mli))
+(rule
  (copy ../src/editor/edit_input.ml edit_input.ml))
+(rule
+ (copy ../src/editor/edit_input.mli edit_input.mli))
 (rule
  (copy ../src/editor/edit_model.ml edit_model.ml))
 (rule
+ (copy ../src/editor/edit_model.mli edit_model.mli))
+(rule
  (copy ../src/editor/edit_runs.ml edit_runs.ml))
+(rule
+ (copy ../src/editor/edit_runs.mli edit_runs.mli))
 (rule
  (copy ../src/editor/edit_view.ml edit_view.ml))
 (rule
+ (copy ../src/editor/edit_view.mli edit_view.mli))
+(rule
  (copy ../src/editor/jump_state.ml jump_state.ml))
+(rule
+ (copy ../src/editor/jump_state.mli jump_state.mli))
 (rule
  (copy ../src/editor/property_navigation.ml property_navigation.ml))
 (rule
+ (copy ../src/editor/property_navigation.mli property_navigation.mli))
+(rule
  (copy ../src/editor/editor_actions.ml editor_actions.ml))
+(rule
+ (copy ../src/editor/editor_actions.mli editor_actions.mli))
 (rule
  (copy ../src/editor/editor_commands.ml editor_commands.ml))
 (rule
+ (copy ../src/editor/editor_commands.mli editor_commands.mli))
+(rule
  (copy ../src/editor/editor_cmds.ml editor_cmds.ml))
+(rule
+ (copy ../src/editor/editor_cmds.mli editor_cmds.mli))
 (rule
  (copy ../src/editor/editor_keys.ml editor_keys.ml))
 (rule
+ (copy ../src/editor/editor_keys.mli editor_keys.mli))
+(rule
  (copy ../src/editor/editor_selectors.ml editor_selectors.ml))
+(rule
+ (copy ../src/editor/editor_selectors.mli editor_selectors.mli))
 (rule
  (copy ../src/editor/editor_sink.ml editor_sink.ml))
 (rule
+ (copy ../src/editor/editor_sink.mli editor_sink.mli))
+(rule
  (copy ../src/editor/editor_state.ml editor_state.ml))
+(rule
+ (copy ../src/editor/editor_state.mli editor_state.mli))
 (rule
  (copy ../src/editor/editor_surface.ml editor_surface.ml))
 (rule
+ (copy ../src/editor/editor_surface.mli editor_surface.mli))
+(rule
  (copy ../src/editor/outliner_ops.ml outliner_ops.ml))
+(rule
+ (copy ../src/editor/outliner_ops.mli outliner_ops.mli))
 (rule
  (copy ../src/export/export_filename.ml export_filename.ml))
 (rule
+ (copy ../src/export/export_filename.mli export_filename.mli))
+(rule
  (copy ../src/export/export_state.ml export_state.ml))
+(rule
+ (copy ../src/export/export_state.mli export_state.mli))
 (rule
  (copy ../src/export/export_view.ml export_view.ml))
 (rule
+ (copy ../src/export/export_view.mli export_view.mli))
+(rule
  (copy ../src/export/publish_view.ml publish_view.ml))
+(rule
+ (copy ../src/export/publish_view.mli publish_view.mli))
 (rule
  (copy ../src/extension/pdf_state.ml pdf_state.ml))
 (rule
+ (copy ../src/extension/pdf_state.mli pdf_state.mli))
+(rule
  (copy ../src/graphs/graphs_meta.ml graphs_meta.ml))
+(rule
+ (copy ../src/graphs/graphs_meta.mli graphs_meta.mli))
 (rule
  (copy ../src/graphs/graphs_ops.ml graphs_ops.ml))
 (rule
+ (copy ../src/graphs/graphs_ops.mli graphs_ops.mli))
+(rule
  (copy ../src/graphs/graphs_view.ml graphs_view.ml))
 (rule
+ (copy ../src/graphs/graphs_view.mli graphs_view.mli))
+(rule
  (copy ../src/graphs/collaborators.ml collaborators.ml))
+(rule
+ (copy ../src/graphs/collaborators.mli collaborators.mli))
  (rule
  (copy ../src/graphs/asset_progress.ml asset_progress.ml))
 (rule
+ (copy ../src/graphs/asset_progress.mli asset_progress.mli))
+(rule
  (copy ../src/graphs/importer.ml importer.ml))
+(rule
+ (copy ../src/graphs/importer.mli importer.mli))
 (rule
  (copy ../src/graphs/new_graph.ml new_graph.ml))
 (rule
+ (copy ../src/graphs/new_graph.mli new_graph.mli))
+(rule
  (copy ../src/graphs/recycle.ml recycle.ml))
+(rule
+ (copy ../src/graphs/recycle.mli recycle.mli))
 (rule
  (copy ../src/graphs/rtc_error.ml rtc_error.ml))
 (rule
+ (copy ../src/graphs/rtc_error.mli rtc_error.mli))
+(rule
  (copy ../src/graphs/rtc_flows.ml rtc_flows.ml))
+(rule
+ (copy ../src/graphs/rtc_flows.mli rtc_flows.mli))
 (rule
  (copy ../src/graphs/rtc_indicator.ml rtc_indicator.ml))
 (rule
+ (copy ../src/graphs/rtc_indicator.mli rtc_indicator.mli))
+(rule
  (copy ../src/graphs/rtc_ops.ml rtc_ops.ml))
+(rule
+ (copy ../src/graphs/rtc_ops.mli rtc_ops.mli))
 (rule
  (copy ../src/graphs/zip.ml zip.ml))
 (rule
+ (copy ../src/graphs/zip.mli zip.mli))
+(rule
  (copy ../src/graphs/exporter.ml exporter.ml))
+(rule
+ (copy ../src/graphs/exporter.mli exporter.mli))
 (rule
  (copy ../src/icon/icon_picker.ml icon_picker.ml))
 (rule
+ (copy ../src/icon/icon_picker.mli icon_picker.mli))
+(rule
  (copy ../src/popups/tooltip.ml tooltip.ml))
+(rule
+ (copy ../src/popups/tooltip.mli tooltip.mli))
 (rule
  (copy ../src/pages/bug_report.ml bug_report.ml))
 (rule
+ (copy ../src/pages/bug_report.mli bug_report.mli))
+(rule
  (copy ../src/pages/handbook_data.ml handbook_data.ml))
+(rule
+ (copy ../src/pages/handbook_data.mli handbook_data.mli))
 (rule
  (copy ../src/pages/handbook.ml handbook.ml))
 (rule
+ (copy ../src/pages/handbook.mli handbook.mli))
+(rule
  (copy ../src/pages/file_view.ml file_view.ml))
+(rule
+ (copy ../src/pages/file_view.mli file_view.mli))
 (rule
  (copy ../src/pages/page.ml page.ml))
 (rule
+ (copy ../src/pages/page.mli page.mli))
+(rule
  (copy ../src/pages/page_ops.ml page_ops.ml))
+(rule
+ (copy ../src/pages/page_ops.mli page_ops.mli))
 (rule
  (copy ../src/pages/scheduled_deadlines.ml scheduled_deadlines.ml))
 (rule
+ (copy ../src/pages/scheduled_deadlines.mli scheduled_deadlines.mli))
+(rule
  (copy ../src/popups/popups_state.ml popups_state.ml))
+(rule
+ (copy ../src/popups/popups_state.mli popups_state.mli))
 (rule
  (copy ../src/popups/popups_view.ml popups_view.ml))
 (rule
+ (copy ../src/popups/popups_view.mli popups_view.mli))
+(rule
  (copy ../src/properties/properties_area.ml properties_area.ml))
+(rule
+ (copy ../src/properties/properties_area.mli properties_area.mli))
 (rule
  (copy ../src/properties/properties_data.ml properties_data.ml))
 (rule
+ (copy ../src/properties/properties_data.mli properties_data.mli))
+(rule
  (copy ../src/properties/properties_dialog.ml properties_dialog.ml))
+(rule
+ (copy ../src/properties/properties_dialog.mli properties_dialog.mli))
 (rule
  (copy ../src/properties/properties_menu.ml properties_menu.ml))
 (rule
+ (copy ../src/properties/properties_menu.mli properties_menu.mli))
+(rule
  (copy ../src/properties/properties_popup.ml properties_popup.ml))
+(rule
+ (copy ../src/properties/properties_popup.mli properties_popup.mli))
 (rule
  (copy ../src/properties/properties_select.ml properties_select.ml))
 (rule
+ (copy ../src/properties/properties_select.mli properties_select.mli))
+(rule
  (copy ../src/properties/properties_state.ml properties_state.ml))
+(rule
+ (copy ../src/properties/properties_state.mli properties_state.mli))
 (rule
  (copy ../src/properties/properties_value.ml properties_value.ml))
 (rule
+ (copy ../src/properties/properties_value.mli properties_value.mli))
+(rule
  (copy ../src/properties/properties_view.ml properties_view.ml))
+(rule
+ (copy ../src/properties/properties_view.mli properties_view.mli))
 (rule
  (copy ../src/render/render.ml render.ml))
 (rule
+ (copy ../src/render/render.mli render.mli))
+(rule
  (copy ../src/render/render_calc.ml render_calc.ml))
+(rule
+ (copy ../src/render/render_calc.mli render_calc.mli))
 (rule
  (copy ../src/render/render_code.ml render_code.ml))
 (rule
+ (copy ../src/render/render_code.mli render_code.mli))
+(rule
  (copy ../src/render/render_html.ml render_html.ml))
+(rule
+ (copy ../src/render/render_html.mli render_html.mli))
 (rule
  (copy ../src/render/render_inline.ml render_inline.ml))
 (rule
+ (copy ../src/render/render_inline.mli render_inline.mli))
+(rule
  (copy ../src/render/render_state.ml render_state.ml))
+(rule
+ (copy ../src/render/render_state.mli render_state.mli))
 (rule
  (copy ../src/routing/router.ml router.ml))
 (rule
+ (copy ../src/routing/router.mli router.mli))
+(rule
  (copy ../src/sdk/sdk_api.ml sdk_api.ml))
+(rule
+ (copy ../src/sdk/sdk_api.mli sdk_api.mli))
 (rule
  (copy ../src/sdk/sdk_config.ml sdk_config.ml))
 (rule
+ (copy ../src/sdk/sdk_config.mli sdk_config.mli))
+(rule
  (copy ../src/sdk/sdk_read.ml sdk_read.ml))
+(rule
+ (copy ../src/sdk/sdk_read.mli sdk_read.mli))
 (rule
  (copy ../src/sdk/plugin_read_services.ml plugin_read_services.ml))
 (rule
  (copy ../src/sdk/plugin_surface_view.ml plugin_surface_view.ml))
 (rule
+ (copy ../src/sdk/plugin_surface_view.mli plugin_surface_view.mli))
+(rule
  (copy ../src/sdk/plugin_read_services.mli plugin_read_services.mli))
 (rule
  (copy ../src/sdk/sdk_ui.ml sdk_ui.ml))
 (rule
+ (copy ../src/sdk/sdk_ui.mli sdk_ui.mli))
+(rule
  (copy ../src/sdk/title_refs.ml title_refs.ml))
+(rule
+ (copy ../src/sdk/title_refs.mli title_refs.mli))
 (rule
  (copy ../src/settings/keymap_data.ml keymap_data.ml))
 (rule
+ (copy ../src/settings/keymap_data.mli keymap_data.mli))
+(rule
  (copy ../src/settings/keymap_record.ml keymap_record.ml))
+(rule
+ (copy ../src/settings/keymap_record.mli keymap_record.mli))
 (rule
  (copy ../src/settings/settings_appearance.ml settings_appearance.ml))
 (rule
+ (copy ../src/settings/settings_appearance.mli settings_appearance.mli))
+(rule
  (copy ../src/settings/settings_navigation.ml settings_navigation.ml))
+(rule
+ (copy ../src/settings/settings_navigation.mli settings_navigation.mli))
 (rule
  (copy ../src/settings/settings_shortcuts.ml settings_shortcuts.ml))
 (rule
+ (copy ../src/settings/settings_shortcuts.mli settings_shortcuts.mli))
+(rule
  (copy ../src/settings/settings_page.ml settings_page.ml))
+(rule
+ (copy ../src/settings/settings_page.mli settings_page.mli))
 (rule
  (copy ../src/settings/settings_server_view.ml settings_server_view.ml))
 (rule
+ (copy ../src/settings/settings_server_view.mli settings_server_view.mli))
+(rule
  (copy ../src/settings/settings_state.ml settings_state.ml))
+(rule
+ (copy ../src/settings/settings_state.mli settings_state.mli))
 (rule
  (copy ../src/settings/settings_url_view.ml settings_url_view.ml))
 (rule
+ (copy ../src/settings/settings_url_view.mli settings_url_view.mli))
+(rule
  (copy ../src/settings/settings_view.ml settings_view.ml))
+(rule
+ (copy ../src/settings/settings_view.mli settings_view.mli))
 (rule
  (copy ../src/sidebar/left_sidebar_view.ml left_sidebar_view.ml))
 (rule
+ (copy ../src/sidebar/left_sidebar_view.mli left_sidebar_view.mli))
+(rule
  (copy ../src/sidebar/right_sidebar_view.ml right_sidebar_view.ml))
+(rule
+ (copy ../src/sidebar/right_sidebar_view.mli right_sidebar_view.mli))
 (rule
  (copy ../src/sidebar/sidebar_state.ml sidebar_state.ml))
 (rule
+ (copy ../src/sidebar/sidebar_state.mli sidebar_state.mli))
+(rule
  (copy ../src/layout/layout_model.ml layout_model.ml))
+(rule
+ (copy ../src/layout/layout_model.mli layout_model.mli))
 
 (rule
  (copy ../src/layout/layout_json.ml layout_json.ml))
+(rule
+ (copy ../src/layout/layout_json.mli layout_json.mli))
 
 (rule
  (copy ../src/layout/layout_state.ml layout_state.ml))
+(rule
+ (copy ../src/layout/layout_state.mli layout_state.mli))
 
 (rule
  (copy ../src/layout/pane_items.ml pane_items.ml))
+(rule
+ (copy ../src/layout/pane_items.mli pane_items.mli))
 
 (rule
  (copy ../src/layout/layout_view.ml layout_view.ml))
+(rule
+ (copy ../src/layout/layout_view.mli layout_view.mli))
 
 (rule
  (copy ../src/toasts/toast.ml toast.ml))
 (rule
+ (copy ../src/toasts/toast.mli toast.mli))
+(rule
  (copy ../src/toasts/toasts_view.ml toasts_view.ml))
+(rule
+ (copy ../src/toasts/toasts_view.mli toasts_view.mli))
 (rule
  (copy ../src/views/views_builder.ml views_builder.ml))
 (rule
+ (copy ../src/views/views_builder.mli views_builder.mli))
+(rule
  (copy ../src/views/views_db.ml views_db.ml))
 (rule
+ (copy ../src/views/views_db.mli views_db.mli))
+(rule
  (copy ../src/views/views_head.ml views_head.ml))
+(rule
+ (copy ../src/views/views_head.mli views_head.mli))
 
 (rule
  (copy ../src/views/views_query.ml views_query.ml))
+(rule
+ (copy ../src/views/views_query.mli views_query.mli))
 
 (rule
  (copy ../src/views/views_table.ml views_table.ml))
 (rule
+ (copy ../src/views/views_table.mli views_table.mli))
+(rule
  (copy ../src/views/table_title_editor.ml table_title_editor.ml))
+(rule
+ (copy ../src/views/table_title_editor.mli table_title_editor.mli))
 (rule
  (copy ../src/views/views_popup.ml views_popup.ml))
 (rule
+ (copy ../src/views/views_popup.mli views_popup.mli))
+(rule
  (copy ../src/views/views_state.ml views_state.ml))
+(rule
+ (copy ../src/views/views_state.mli views_state.mli))
 (rule
  (copy ../src/views/views_view.ml views_view.ml))
 (rule
+ (copy ../src/views/views_view.mli views_view.mli))
+(rule
  (copy ../src/views/views_wire.ml views_wire.ml))
+(rule
+ (copy ../src/views/views_wire.mli views_wire.mli))
 
 (rule
  (target katex_bundle.ml)
