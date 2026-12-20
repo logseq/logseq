@@ -3299,20 +3299,12 @@
          (not= (nth value pos) sym)
          true)))
 
-(defn- last-backtick-runs
-  [value]
-  (let [pattern (js/RegExp. "`+" "g")]
-    (loop [positions {}]
-      (if-let [match (.exec pattern value)]
-        (recur (assoc positions (count (aget match 0)) (.-index match)))
-        positions))))
-
 (defn- closing-display-math-dollar?
   "Check whether `pos` is on the second dollar of a display math closer."
   [value pos]
   (let [delimiters (js/RegExp. #"\\[\s\S]|`+|\$+" "g")
         ticks (js/RegExp. "`+" "g")
-        last-backticks (delay (last-backtick-runs value))]
+        last-backticks (delay (editor-autopair/last-backtick-runs value))]
     (loop [from 0 code-width nil display-math? false]
       ;; Inside code, only a backtick run of the opening width can close it.
       (let [pattern (if code-width ticks delimiters)]

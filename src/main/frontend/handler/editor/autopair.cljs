@@ -42,28 +42,58 @@
   (assoc autopair-map
          ":" ":"))
 
+(defn last-backtick-runs
+  [value]
+  (let [pattern (js/RegExp. "`+" "g")]
+    (loop [positions {}]
+      (if-let [match (.exec pattern value)]
+        (recur (assoc positions (count (aget match 0)) (.-index match)))
+        positions))))
+
 (defn inside-inline-code?
-  "Check the current line up to `pos`, including an unfinished code span.
-  Escaped backticks outside code are literal; inside code only a backtick run
-  of the opening width closes the span."
+  "Check whether `pos` is inside inline code on the current line.
+  Resolve matching backtick runs first; a trailing unmatched run is treated
+  as unfinished code for editing. Backslash escapes apply only outside code."
   [value pos]
   (when (and (string? value) (number? pos) (<= 0 pos (count value)))
     (let [prefix (subs value 0 pos)
-          line (subs prefix (inc (or (string/last-index-of prefix "\n") -1)))
-          outside-code (js/RegExp. #"\\[\s\S]|`+" "g")
-          inside-code (js/RegExp. "`+" "g")]
-      (loop [from 0 code-width nil]
-        (let [pattern (if code-width inside-code outside-code)]
-          (set! (.-lastIndex pattern) from)
-          (if-let [match (.exec pattern line)]
-            (let [token (aget match 0)
-                  width (count token)]
-              (recur (.-lastIndex pattern)
-                     (cond
-                       code-width (when-not (= width code-width) code-width)
-                       (= "`" (.charAt token 0)) width
-                       :else nil)))
-            (some? code-width)))))))
+          line-start (inc (or (string/last-index-of prefix "\n") -1))]
+      (if-not (string/includes? (subs prefix line-start) "`")
+        false
+        (let [line-end (or (string/index-of value "\n" pos) (count value))
+              line (subs value line-start line-end)
+              caret (- pos line-start)
+              outside-code (js/RegExp. #"\\[\s\S]|`+" "g")
+              inside-code (js/RegExp. "`+" "g")
+              last-backticks (delay (last-backtick-runs line))]
+          (loop [from 0 code-width nil unfinished? false]
+            (let [pattern (if code-width inside-code outside-code)]
+              (set! (.-lastIndex pattern) from)
+              (if-let [match (.exec pattern line)]
+                (let [token (aget match 0)
+                      start (.-index match)
+                      end (.-lastIndex pattern)
+                      width (count token)]
+                  (cond
+                    code-width
+                    (if (= width code-width)
+                      (if (< caret end) true (recur end nil false))
+                      (recur end code-width false))
+
+                    (not= "`" (.charAt token 0))
+                    (recur end nil unfinished?)
+
+                    (< start (get @last-backticks width start))
+                    ;; Even after the caret, a closing run takes precedence
+                    ;; over a shorter backtick pair inside the span.
+                    (if (<= caret start) false (recur end width false))
+
+                    (< start caret end)
+                    ;; Keep the empty autopair (`|`) an editing context.
+                    true
+
+                    :else (recur end nil (or unfinished? (< start caret)))))
+                unfinished?))))))))
 
 (defn autopair
   [input-id prefix _format _option]
