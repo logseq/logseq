@@ -246,10 +246,23 @@ jobs:
           PKG_CONFIG_PATH: /cygdrive/d/sqlite3-arm64/lib/pkgconfig
         run: |
           export PATH="/usr/bin:$PATH"
-          # --no-buffer streams test output live; timeout caps hangs (pipe-tail
-          # would otherwise swallow all evidence when killed).
-          timeout 600 opam exec --switch=arm64 -- dune runtest test/native --no-buffer 2>&1 | tail -250
-          echo "runtest rc=$?"
+          # run each test exe isolated: output to files (no pipes — orphan
+          # grandchildren can hold a pipe open forever after timeout kills
+          # the direct child), per-test timeout, full evidence preserved.
+          opam exec --switch=arm64 -- dune build test/native 2>&1 | tail -5
+          fails=""
+          for exe in _build/default/test/native/test_*.exe; do
+            name=$(basename "$exe" .exe)
+            log="$RUNNER_TEMP/$name.log"
+            echo "=== RUN $name"
+            (cd _build/default/test/native && timeout -k 10 300 "./$name.exe") > "$log" 2>&1
+            rc=$?
+            echo "=== $name rc=$rc"
+            tail -15 "$log"
+            [ $rc -ne 0 ] && fails="$fails $name(rc=$rc)"
+          done
+          echo "FAILURES:$fails"
+          [ -z "$fails" ]
 
       - name: Inspect native artifacts
         working-directory: deps/db-worker
