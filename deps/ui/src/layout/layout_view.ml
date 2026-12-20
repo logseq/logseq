@@ -557,11 +557,13 @@ let workspace_tab st (w : L.workspace) ~active =
                else
                  row ~key:"wxw" ~shrink:0. ~width:16 ~height:26
                    ~main:`center ~cross:`center
-                   [ Ui_components.icon_button ~key:"wx" ~variant:`ghost ~size:`icon
-                       ~width:14 ~height:14 ~padding:2 ~corner_radius:7
-                       ~label:(t "ui/close-tab") ~icon:(`app "x")
-                       ~foreground:"hsl(var(--muted-foreground))"
-                       ~on_press:(fun _ -> Layout_state.close_workspace st w.ws_id) [] ])
+                   [ Ui_components.button ~key:"wx" ~variant:`ghost ~text:""
+                       ~label:(t "ui/close-tab") ~tooltip:(t "ui/close-tab")
+                       ~padding:0 ~width:14 ~height:14 ~min_width:14 ~min_height:14
+                       ~main:`center ~cross:`center ~corner_radius:7
+                       ~on_press:(fun _ -> Layout_state.close_workspace st w.ws_id)
+                       [ icon ~key:"wxi" ~name:(`app "x") ~point_size:10
+                           ~foreground:"hsl(var(--muted-foreground))" [] ] ])
              (Signal.value st.Layout_state.layout)
              (Signal.value hovered) ]))
 
